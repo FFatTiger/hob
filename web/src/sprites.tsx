@@ -173,8 +173,8 @@ export function Avatar({
       style={{
         "--av-size": `${size}px`,
         "--av-bg": rendered.bg,
-        // 眼睛动画的位移按 16 格网格写，更大的像素网格按比例放大，画面上才和火苗一样大
-        ...(rendered.kind === "pixel" ? { "--eye-step": `${rendered.size / 16}px` } : {}),
+        // 眼睛动画的步长：按这个角色眼睛周围能挪的范围算，横向纵向分开
+        ...(rendered.kind === "pixel" ? { "--eye-sx": `${rendered.eyeStep.x}px`, "--eye-sy": `${rendered.eyeStep.y}px` } : {}),
       } as CSSProperties}
     >
       {rendered.kind === "image" ? (

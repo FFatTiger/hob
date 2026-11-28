@@ -82,11 +82,13 @@ describe("头像组件按系列画", () => {
     expect(drawnColors(html)).toContain("#ffcf4a");
   });
 
-  it("像素网格大于 16 时眼睛位移按网格放大，火苗还是 1px", () => {
+  it("眼睛步长横向纵向分开给：狮子横向 2px、纵向 1px，火苗还是 1px", () => {
     const flame = renderToStaticMarkup(<Avatar sprite="hob" size={40} motion="think" />);
-    expect(flame).toMatch(/--eye-step:1px/);
+    expect(flame).toMatch(/--eye-sx:1px/);
+    expect(flame).toMatch(/--eye-sy:1px/);
     const lion = renderToStaticMarkup(<Avatar series={PIXEL_LION_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
-    expect(lion).toMatch(/--eye-step:2px/);
+    expect(lion).toMatch(/--eye-sx:2px/);
+    expect(lion).toMatch(/--eye-sy:1px/);
   });
 
   it("生图系列直接画那张图，不跟助手颜色变，也不做眨眼动画", () => {

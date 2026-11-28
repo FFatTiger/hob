@@ -10,6 +10,7 @@ import {
   FLAME_SERIES,
   PIXEL_LION_SERIES,
   draftCharacter,
+  eyeTravel,
   getAvatarSeries,
   isAvatarSeriesId,
   renderAvatar,
@@ -183,6 +184,58 @@ describe("头像系列格式", () => {
     if (art.kind !== "pixel") return;
     expect(art.rows).toHaveLength(32);
     expect(art.rows.join("").split("e").length - 1).toBe(8);
+  });
+
+  it("眼睛能动的范围：狮子横向走满、纵向只到鼻子上面；火苗按内焰算横向 0.7", () => {
+    const lion = PIXEL_LION_SERIES.characters[0];
+    expect(eyeTravel(lion.art, "c", 2)).toEqual({ x: 2, y: 1 });
+    const flame = FLAME_SERIES.characters.find((c) => c.id === "hob")!;
+    const travel = eyeTravel(flame.art, "y", 1);
+    expect(travel.x).toBeCloseTo(0.7, 2);
+    expect(travel.y).toBeCloseTo(1, 2);
+  });
+
+  it("眼睛下面就是鼻子时动不了，校验报出原因", () => {
+    const tight = {
+      ...clone(FLAME_SERIES.characters.find((c) => c.id === "hob")!),
+      id: "tight",
+      name: "贴鼻子",
+      eyeBg: "c",
+      pal: { c: "#fbe5b5" },
+      art: [
+        "................",
+        "................",
+        "................",
+        "................",
+        "....cccccccc....",
+        "....cccccccc....",
+        "....cceeccceec..",
+        "....cceeccceec..",
+        "....cckkkkcc....",
+        "....cccccccc....",
+        "....cccccccc....",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+      ],
+    };
+    const series = { ...clone(FLAME_SERIES), id: "tight-eyes", characters: [tight] };
+    expect(eyeTravel(tight.art, "c", 1).y).toBe(0);
+    const result = validateAvatarSeries(series);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join("；")).toContain("眼睛周围空地太小");
+  });
+
+  it("渲染时给出按角色算的步长：狮子横向 2、纵向 1，火苗保持原样", () => {
+    const lion = renderAvatar({ series: PIXEL_LION_SERIES, characterId: "lion", sprite: "hob" });
+    expect(lion.kind).toBe("pixel");
+    if (lion.kind === "pixel") expect(lion.eyeStep).toEqual({ x: 2, y: 1 });
+    const flame = renderAvatar({ series: FLAME_SERIES, characterId: "server", sprite: "server" });
+    expect(flame.kind).toBe("pixel");
+    if (flame.kind === "pixel") expect(flame.eyeStep).toEqual({ x: 1, y: 1 });
   });
 
   it("像素系列：尺寸、颜色数、眼睛、Hob 位、重复 id 都有校验", () => {

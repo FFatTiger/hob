@@ -363,6 +363,22 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
       if (eyeCount < 2) errors.push(`${prefix} 缺少足够的眼睛标记（至少 2 个 e 像素，收到 ${eyeCount}）`);
       if (solidCount < 16) errors.push(`${prefix} 有效像素太少（至少 16 个，收到 ${solidCount}）`);
 
+      // 眼睛周围要有空地，动画才不会压到鼻子、嘴和描边。
+      // 火苗是参照系列：关键帧就是照它调的，道具故意画到睑边，它的步长也固定不动，所以不查。
+      if (raw.id !== "flame" && eyeCount >= 2 && Number.isInteger(size)) {
+        const artRows = (char.art as unknown[]).filter((row): row is string => typeof row === "string" && row.length === size);
+        if (artRows.length === size) {
+          const travel = eyeTravel(artRows, eyeBackgroundOf(artRows, typeof char.eyeBg === "string" ? char.eyeBg : undefined), size / 16);
+          const rangeX = EYE_MOTION_X * travel.x;
+          const rangeY = EYE_MOTION_Y * travel.y;
+          if (rangeX < MIN_EYE_TRAVEL || rangeY < MIN_EYE_TRAVEL) {
+            errors.push(
+              `${prefix}（「${cid}」）眼睛周围空地太小：横向只能挪 ${rangeX.toFixed(1)} 格、纵向 ${rangeY.toFixed(1)} 格（至少要 ${MIN_EYE_TRAVEL} 格），眼睛动画会压到鼻子、嘴或描边；把眼睛挪到脸中间的空地，或给眼睛四周多留几格`,
+            );
+          }
+        }
+      }
+
       if (char.expressions !== undefined) {
         if (!isObject(char.expressions)) errors.push(`${prefix}.expressions 必须是对象`);
         else {
@@ -864,7 +880,96 @@ export interface RenderedPixelAvatar {
   bg: string;
   offset: [number, number];
   eyeBg?: string;
+  /** 眼睛动画的步长（格/关键帧单位），按这个角色眼睛周围能挪的范围算，横向纵向分开 */
+  eyeStep: EyeTravel;
   hasCustomExpression: boolean;
+}
+
+/** 眼睛动画的步长：横向、纵向分开，单位是格（SVG 用户单位）/ 关键帧单位。 */
+export interface EyeTravel {
+  x: number;
+  y: number;
+}
+
+/**
+ * 关键帧里两只眼睛一起平移最大的系数（16 格单位）：横向 ±1.4、纵向 -1..+1。
+ * CSS 里的位移点都落在这个矩形里；改关键帧时若超出，这里跟着改。
+ */
+export const EYE_MOTION_X = 1.4;
+export const EYE_MOTION_Y = 1;
+
+/** 眼睛至少能挪这么多格，动画才看得出来；比这小就当这个角色动不了。 */
+export const MIN_EYE_TRAVEL = 0.5;
+
+/** 眼睛像素平移时扫过的格子必须全是 eyeBg（不压描边、鼻子、嘴和脸外）。 */
+function eyeSweepFits(art: string[], eyeBg: string, eyes: [number, number][], sx: number, sy: number): boolean {
+  const mx = EYE_MOTION_X * sx;
+  const my = EYE_MOTION_Y * sy;
+  for (const [x, y] of eyes) {
+    const left = Math.floor(x - mx);
+    const right = Math.floor(x + 1 + mx - 1e-6);
+    const top = Math.floor(y - my);
+    const bottom = Math.floor(y + 1 + my - 1e-6);
+    for (let cy = top; cy <= bottom; cy++) {
+      const row = art[cy];
+      if (!row) return false;
+      for (let cx = left; cx <= right; cx++) {
+        if (cx < 0 || cx >= row.length || (row[cx] !== eyeBg && row[cx] !== "e")) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** 从 0 往上找能成立的最大步长（扫过的范围随步长变大，所以第一个不成立的就可以停）。 */
+function largestStep(fits: (step: number) => boolean, nominal: number): number {
+  let best = 0;
+  for (let step = 0.05; step <= nominal + 1e-9; step += 0.05) {
+    if (!fits(step)) break;
+    best = step;
+  }
+  return Math.min(Math.round(best * 100) / 100, nominal);
+}
+
+/** 眼睛背后那块“空地”的字符：给了 eyeBg 就用它，没给就从眼睛旁边推断。 */
+export function eyeBackgroundOf(art: string[], eyeBg?: string): string {
+  if (eyeBg) return eyeBg;
+  for (let y = 0; y < art.length; y++) {
+    for (let x = 0; x < art[y].length; x++) {
+      if (art[y][x] !== "e") continue;
+      for (const [dy, dx] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+        const ch = art[y + dy]?.[x + dx];
+        if (ch && ch !== "." && ch !== "k" && ch !== "e") return ch;
+      }
+    }
+  }
+  return ".";
+}
+
+/** 眼睛像素的坐标。 */
+export function eyePixels(art: string[]): [number, number][] {
+  const eyes: [number, number][] = [];
+  art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "e") eyes.push([x, y]); }));
+  return eyes;
+}
+
+const travelCache = new WeakMap<string[], EyeTravel>();
+
+/**
+ * 两只眼睛一起平移时，横向、纵向各能走多远（格/关键帧单位）：
+ * 先找两轴同步缩放能走的最大值（保住斜着看的比例），再把每一轴在不压到别处的前提下尽量放大，
+ * 最后不超过 size/16（关键帧是按 16 格调好的）。眼睛周围没空地时返回 0。
+ */
+export function eyeTravel(art: string[], eyeBg: string, nominal: number): EyeTravel {
+  const cached = travelCache.get(art);
+  if (cached) return { x: Math.min(cached.x, nominal), y: Math.min(cached.y, nominal) };
+  const eyes = eyePixels(art);
+  const uniform = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, step, step), nominal) : nominal;
+  const x = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, step, uniform), nominal) : nominal;
+  const y = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, x, step), nominal) : nominal;
+  const travel = { x, y };
+  travelCache.set(art, travel);
+  return { x: Math.min(x, nominal), y: Math.min(y, nominal) };
 }
 
 export interface RenderedVectorPart {
@@ -959,6 +1064,7 @@ export function renderPixelCharacter(
     }),
   );
   const offset: [number, number] = x1 > x0 ? [(x0 + x1 - series.size) / 2, (y0 + y1 - series.size) / 2] : [0, 0];
+  const eyeBg = eyeBackgroundOf(rows, character.eyeBg);
 
   return {
     kind: "pixel",
@@ -967,7 +1073,8 @@ export function renderPixelCharacter(
     pal,
     bg: c.bg,
     offset,
-    ...(character.eyeBg ? { eyeBg: character.eyeBg } : {}),
+    eyeBg,
+    eyeStep: eyeTravel(rows, eyeBg, series.size / 16),
     hasCustomExpression,
   };
 }
@@ -1051,6 +1158,8 @@ export function renderAvatar(options: {
       bg: art.bg,
       offset: art.offset,
       eyeBg: "y",
+      // 火苗是参照：关键帧就是照它的内焰调的，步长保持原样（size/16 = 1）
+      eyeStep: { x: SPRITE_SIZE / 16, y: SPRITE_SIZE / 16 },
       hasCustomExpression: false,
     };
   }

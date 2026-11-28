@@ -363,17 +363,18 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
       if (eyeCount < 2) errors.push(`${prefix} 缺少足够的眼睛标记（至少 2 个 e 像素，收到 ${eyeCount}）`);
       if (solidCount < 16) errors.push(`${prefix} 有效像素太少（至少 16 个，收到 ${solidCount}）`);
 
-      // 眼睛周围要有空地，动画才不会压到鼻子、嘴和描边。
+      // 眼睛四边都要留一格空地，动画才不会贴到鼻子、嘴和描边。
       // 火苗是参照系列：关键帧就是照它调的，道具故意画到睑边，它的步长也固定不动，所以不查。
       if (raw.id !== "flame" && eyeCount >= 2 && Number.isInteger(size)) {
         const artRows = (char.art as unknown[]).filter((row): row is string => typeof row === "string" && row.length === size);
         if (artRows.length === size) {
-          const travel = eyeTravel(artRows, eyeBackgroundOf(artRows, typeof char.eyeBg === "string" ? char.eyeBg : undefined), size / 16);
-          const rangeX = EYE_MOTION_X * travel.x;
-          const rangeY = EYE_MOTION_Y * travel.y;
-          if (rangeX < MIN_EYE_TRAVEL || rangeY < MIN_EYE_TRAVEL) {
+          const reach = eyeReach(artRows, eyeBackgroundOf(artRows, typeof char.eyeBg === "string" ? char.eyeBg : undefined), size / 16);
+          const movable = (["l", "r", "u", "d"] as const).filter((dir) => reach[dir] >= MIN_EYE_TRAVEL);
+          if (movable.length < 2) {
+            const names = { l: "往左", r: "往右", u: "往上", d: "往下" } as const;
+            const blocked = (["l", "r", "u", "d"] as const).filter((dir) => reach[dir] < MIN_EYE_TRAVEL).map((dir) => names[dir]).join("、");
             errors.push(
-              `${prefix}（「${cid}」）眼睛周围空地太小：横向只能挪 ${rangeX.toFixed(1)} 格、纵向 ${rangeY.toFixed(1)} 格（至少要 ${MIN_EYE_TRAVEL} 格），眼睛动画会压到鼻子、嘴或描边；把眼睛挪到脸中间的空地，或给眼睛四周多留几格`,
+              `${prefix}（「${cid}」）眼睛能动的地方太少：只有 ${movable.length} 个方向能挪（至少 2 个），${blocked || "四边"}都不行，眼睛动画会贴到鼻子、嘴或描边；把眼睛挪到脸中间的空地，或给眼睛四周多留几格`,
             );
           }
         }
@@ -880,15 +881,25 @@ export interface RenderedPixelAvatar {
   bg: string;
   offset: [number, number];
   eyeBg?: string;
-  /** 眼睛动画的步长（格/关键帧单位），按这个角色眼睛周围能挪的范围算，横向纵向分开 */
-  eyeStep: EyeTravel;
+  /** 眼睛动画的步长：四个方向各“每 1 个关键帧系数”走多少格，按这个角色眼睛周围能挪的范围算 */
+  eyeStep: EyeStep;
   hasCustomExpression: boolean;
 }
 
-/** 眼睛动画的步长：横向、纵向分开，单位是格（SVG 用户单位）/ 关键帧单位。 */
-export interface EyeTravel {
-  x: number;
-  y: number;
+/** 眼睛四个方向各能挪几格（左、右、上、下），单位是格（SVG 用户单位）。 */
+export interface EyeReach {
+  l: number;
+  r: number;
+  u: number;
+  d: number;
+}
+
+/** 渲染用的眼睛步长：四个方向各“每 1 个关键帧系数”走多少格。 */
+export interface EyeStep {
+  l: number;
+  r: number;
+  u: number;
+  d: number;
 }
 
 /**
@@ -898,18 +909,52 @@ export interface EyeTravel {
 export const EYE_MOTION_X = 1.4;
 export const EYE_MOTION_Y = 1;
 
-/** 眼睛至少能挪这么多格，动画才看得出来；比这小就当这个角色动不了。 */
+/** 一个方向至少要能挪这么多格，才算这个方向能动。 */
 export const MIN_EYE_TRAVEL = 0.5;
 
-/** 眼睛像素平移时扫过的格子必须全是 eyeBg（不压描边、鼻子、嘴和脸外）。 */
-function eyeSweepFits(art: string[], eyeBg: string, eyes: [number, number][], sx: number, sy: number): boolean {
-  const mx = EYE_MOTION_X * sx;
-  const my = EYE_MOTION_Y * sy;
+export type EyeDirection = "l" | "r" | "u" | "d";
+
+/** 眼睛往这个方向还有几格空地（到第一个非 eyeBg 格子）。 */
+function gapToObstacle(art: string[], eyeBg: string, eyes: [number, number][], dir: EyeDirection): number {
+  const xs = eyes.map((e) => e[0]);
+  const ys = eyes.map((e) => e[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) + 1;
+  const y0 = Math.min(...ys), y1 = Math.max(...ys) + 1;
+  const free = (x: number, y: number) => {
+    const row = art[y];
+    return Boolean(row) && x >= 0 && x < row.length && (row[x] === eyeBg || row[x] === "e");
+  };
+  let t = 0;
+  while (t <= 64) {
+    let ok = true;
+    if (dir === "l" || dir === "r") {
+      const x = dir === "l" ? x0 - 1 - t : x1 + t;
+      for (let y = y0; y < y1 && ok; y++) ok = free(x, y);
+    } else {
+      const y = dir === "u" ? y0 - 1 - t : y1 + t;
+      for (let x = x0; x < x1 && ok; x++) ok = free(x, y);
+    }
+    if (!ok) return t;
+    t += 1;
+  }
+  return t;
+}
+
+/**
+ * 眼睛和别的部位之间要隔几格：原图里够一格就隔一格；本来就贴着（间距 0）的，
+ * 这一侧不能比原图更近（不要求额外间隔，只是不能再靠近）。
+ */
+function requiredGap(art: string[], eyeBg: string, eyes: [number, number][], dir: EyeDirection): number {
+  return gapToObstacle(art, eyeBg, eyes, dir) >= 1 ? 1 : 0;
+}
+
+/** 眼睛按 reach 平移时扫过的格子，加上移动方向那一侧要留的间隔，必须全是 eyeBg。 */
+function eyeSweepFits(art: string[], eyeBg: string, eyes: [number, number][], reach: EyeReach, gap: EyeReach): boolean {
   for (const [x, y] of eyes) {
-    const left = Math.floor(x - mx);
-    const right = Math.floor(x + 1 + mx - 1e-6);
-    const top = Math.floor(y - my);
-    const bottom = Math.floor(y + 1 + my - 1e-6);
+    const left = Math.floor(x - reach.l - (reach.l > 0 ? gap.l : 0));
+    const right = Math.floor(x + 1 + reach.r + (reach.r > 0 ? gap.r : 0) - 1e-6);
+    const top = Math.floor(y - reach.u - (reach.u > 0 ? gap.u : 0));
+    const bottom = Math.floor(y + 1 + reach.d + (reach.d > 0 ? gap.d : 0) - 1e-6);
     for (let cy = top; cy <= bottom; cy++) {
       const row = art[cy];
       if (!row) return false;
@@ -921,14 +966,14 @@ function eyeSweepFits(art: string[], eyeBg: string, eyes: [number, number][], sx
   return true;
 }
 
-/** 从 0 往上找能成立的最大步长（扫过的范围随步长变大，所以第一个不成立的就可以停）。 */
-function largestStep(fits: (step: number) => boolean, nominal: number): number {
+/** 从一个方向 0.05 格往上找能走的最大距离（范围随距离变大，第一个不成立的就可以停）。 */
+function largestIn(direction: EyeDirection, bound: number, fits: (reach: EyeReach) => boolean, base: EyeReach): number {
   let best = 0;
-  for (let step = 0.05; step <= nominal + 1e-9; step += 0.05) {
-    if (!fits(step)) break;
-    best = step;
+  for (let t = 0.05; t <= bound + 1e-9; t += 0.05) {
+    if (!fits({ ...base, [direction]: t })) break;
+    best = t;
   }
-  return Math.min(Math.round(best * 100) / 100, nominal);
+  return Math.round(best * 100) / 100;
 }
 
 /** 眼睛背后那块“空地”的字符：给了 eyeBg 就用它，没给就从眼睛旁边推断。 */
@@ -953,23 +998,68 @@ export function eyePixels(art: string[]): [number, number][] {
   return eyes;
 }
 
-const travelCache = new WeakMap<string[], EyeTravel>();
+const reachCache = new WeakMap<string[], EyeReach>();
+const ZERO_REACH: EyeReach = { l: 0, r: 0, u: 0, d: 0 };
 
 /**
- * 两只眼睛一起平移时，横向、纵向各能走多远（格/关键帧单位）：
- * 先找两轴同步缩放能走的最大值（保住斜着看的比例），再把每一轴在不压到别处的前提下尽量放大，
- * 最后不超过 size/16（关键帧是按 16 格调好的）。眼睛周围没空地时返回 0。
+ * 四个方向各能挪几格：
+ * 1. 先每个方向单独算（另一个轴不动）：扫过的格子加上移动那一侧要留的一格间隔，都得是 eyeBg。
+ * 2. 再按四个象限查斜着的组合（左下、左上、右下、右上）：两个方向同时到最大时放不下，
+ *    就把其中空间小的那个往下压，压到 0 就这个方向不动（只改一个方向，尽量保住另一个）。
+ * 最大不超过 size/16 按关键帧系数换算出来的距离。
  */
-export function eyeTravel(art: string[], eyeBg: string, nominal: number): EyeTravel {
-  const cached = travelCache.get(art);
-  if (cached) return { x: Math.min(cached.x, nominal), y: Math.min(cached.y, nominal) };
+export function eyeReach(art: string[], eyeBg: string, nominal: number): EyeReach {
+  const maxX = nominal * EYE_MOTION_X;
+  const maxY = nominal * EYE_MOTION_Y;
+  const clamp = (reach: EyeReach): EyeReach => ({
+    l: Math.min(reach.l, maxX),
+    r: Math.min(reach.r, maxX),
+    u: Math.min(reach.u, maxY),
+    d: Math.min(reach.d, maxY),
+  });
+  const cached = reachCache.get(art);
+  if (cached) return clamp(cached);
+
   const eyes = eyePixels(art);
-  const uniform = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, step, step), nominal) : nominal;
-  const x = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, step, uniform), nominal) : nominal;
-  const y = eyes.length ? largestStep((step) => eyeSweepFits(art, eyeBg, eyes, x, step), nominal) : nominal;
-  const travel = { x, y };
-  travelCache.set(art, travel);
-  return { x: Math.min(x, nominal), y: Math.min(y, nominal) };
+  if (!eyes.length) {
+    reachCache.set(art, ZERO_REACH);
+    return { ...ZERO_REACH };
+  }
+  const gap: EyeReach = {
+    l: requiredGap(art, eyeBg, eyes, "l"),
+    r: requiredGap(art, eyeBg, eyes, "r"),
+    u: requiredGap(art, eyeBg, eyes, "u"),
+    d: requiredGap(art, eyeBg, eyes, "d"),
+  };
+  const fits = (reach: EyeReach) => eyeSweepFits(art, eyeBg, eyes, reach, gap);
+  const reach: EyeReach = { ...ZERO_REACH };
+  reach.r = largestIn("r", maxX, fits, ZERO_REACH);
+  reach.l = largestIn("l", maxX, fits, ZERO_REACH);
+  reach.u = largestIn("u", maxY, fits, ZERO_REACH);
+  reach.d = largestIn("d", maxY, fits, ZERO_REACH);
+  const quadrants: [EyeDirection, EyeDirection][] = [["l", "d"], ["l", "u"], ["r", "d"], ["r", "u"]];
+  for (const [xd, yd] of quadrants) {
+    if (fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) continue;
+    // 放不下时压一个方向：上象限先保住“抬眼”（压横向），下象限先保住左右看（压往下的），
+    // 因为关键帧里横向位移更大、左右看用得最多，而往下最容易碰到鼻子
+    const first = yd === "u" ? xd : yd;
+    const second = first === xd ? yd : xd;
+    const keep = reach[second];
+    reach[first] = largestIn(first, reach[first], (base) => fits({ ...ZERO_REACH, [first]: base[first], [second]: keep }), ZERO_REACH);
+    if (!fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) reach[first] = 0;
+  }
+  reachCache.set(art, reach);
+  return clamp(reach);
+}
+
+/** 把能走的格数换算成渲染用的步长（每 1 个关键帧系数走多少格）。 */
+export function eyeStepOf(reach: EyeReach): EyeStep {
+  return {
+    l: reach.l / EYE_MOTION_X,
+    r: reach.r / EYE_MOTION_X,
+    u: reach.u / EYE_MOTION_Y,
+    d: reach.d / EYE_MOTION_Y,
+  };
 }
 
 export interface RenderedVectorPart {
@@ -1074,7 +1164,7 @@ export function renderPixelCharacter(
     bg: c.bg,
     offset,
     eyeBg,
-    eyeStep: eyeTravel(rows, eyeBg, series.size / 16),
+    eyeStep: eyeStepOf(eyeReach(rows, eyeBg, series.size / 16)),
     hasCustomExpression,
   };
 }
@@ -1159,7 +1249,7 @@ export function renderAvatar(options: {
       offset: art.offset,
       eyeBg: "y",
       // 火苗是参照：关键帧就是照它的内焰调的，步长保持原样（size/16 = 1）
-      eyeStep: { x: SPRITE_SIZE / 16, y: SPRITE_SIZE / 16 },
+      eyeStep: { l: SPRITE_SIZE / 16, r: SPRITE_SIZE / 16, u: SPRITE_SIZE / 16, d: SPRITE_SIZE / 16 },
       hasCustomExpression: false,
     };
   }

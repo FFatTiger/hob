@@ -1061,8 +1061,10 @@ svg.i {
  * 关了系统动画的人看不到眼睛动，才退回显示绿点。
  */
 .av {
-  --eye-sx: 1px;
-  --eye-sy: 1px;
+  --eye-l: 1px;
+  --eye-r: 1px;
+  --eye-u: 1px;
+  --eye-d: 1px;
   width: var(--av-size);
   height: var(--av-size);
   display: grid;
@@ -1123,7 +1125,8 @@ svg.i {
  * 动画：身体不动，只有眼睛。像人环视：有长停、有很快的一瞥（约 0.1 秒）、有慢慢挪过去的，还有斜着看、眯眼、睁大、眨两下。
  * 视线（.av-eyes）和眼皮（.av-blink）两条动画周期互质，叠在一起很久才重复；每个助手的起点再错开（--eye-delay），一屏好几个不会同步。
  * 眼睛只在内焰里动：平视或往下看时左右最多约 1.4 格；往上看时内焰变窄，左右只到 1 格，不压到外焰。
- * 位移按 16 格网格写（--eye-sx / --eye-sy 默认 1px），由 sprites.tsx 按这个角色眼睛周围能挪的范围设，最多不超过 size/16。
+ * 位移按 16 格网格写，四个方向各一个变量（--eye-l / --eye-r / --eye-u / --eye-d，默认 1px），
+ * 由 sprites.tsx 按这个角色眼睛周围能挪的范围设，不超过 size/16；正 x 用 --eye-r、负 x 用 --eye-l，y 同理。
  * 关键帧里写的 animation-timing-function 只管从这一帧到下一帧那段：默认是快速一瞥，慢慢挪的段落单独写。
  */
 .av-motion .av-eyes, .av-motion .av-blink { transform-box: fill-box; transform-origin: center; animation-delay: var(--eye-delay, 0s); animation-iteration-count: infinite; animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1); }
@@ -1136,13 +1139,13 @@ svg.i {
 /* 思考：往上看着出神，慢慢挪到另一边，偶尔低头想一下，想到了就回正 */
 @keyframes eye-think {
   0%, 10.9% { transform: translate(0, 0); }
-  12.3%, 30.9% { transform: translate(calc(var(--eye-sx) * 1), calc(var(--eye-sy) * -0.9)); }
-  31.8% { transform: translate(calc(var(--eye-sx) * 0.7), calc(var(--eye-sy) * -1)); }
-  38.2% { transform: translate(calc(var(--eye-sx) * 0.7), calc(var(--eye-sy) * -1)); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  47.3%, 58.2% { transform: translate(calc(var(--eye-sx) * -1), calc(var(--eye-sy) * -0.9)); }
+  12.3%, 30.9% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.9)); }
+  31.8% { transform: translate(calc(var(--eye-r) * 0.7), calc(var(--eye-u) * -1)); }
+  38.2% { transform: translate(calc(var(--eye-r) * 0.7), calc(var(--eye-u) * -1)); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
+  47.3%, 58.2% { transform: translate(calc(var(--eye-l) * -1), calc(var(--eye-u) * -0.9)); }
   59.3%, 62.7% { transform: translate(0, 0); }
-  63.6%, 71.8% { transform: translate(calc(var(--eye-sx) * -1.3), calc(var(--eye-sy) * 0.7)); }
-  73.2%, 87.3% { transform: translate(calc(var(--eye-sx) * 0.4), calc(var(--eye-sy) * -0.9)); }
+  63.6%, 71.8% { transform: translate(calc(var(--eye-l) * -1.3), calc(var(--eye-d) * 0.7)); }
+  73.2%, 87.3% { transform: translate(calc(var(--eye-r) * 0.4), calc(var(--eye-u) * -0.9)); }
   88.6%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-think {
@@ -1154,16 +1157,16 @@ svg.i {
 }
 /* 干活：盯着下面一行行看过去（慢慢往右挪、一下跳回左边），中间抬头核一眼 */
 @keyframes eye-work {
-  0% { transform: translate(calc(var(--eye-sx) * -1.4), calc(var(--eye-sy) * 0.8)); }
-  5% { transform: translate(calc(var(--eye-sx) * -1.4), calc(var(--eye-sy) * 0.8)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  20%, 23.3% { transform: translate(calc(var(--eye-sx) * 1.3), calc(var(--eye-sy) * 0.8)); }
-  25% { transform: translate(calc(var(--eye-sx) * -1.4), calc(var(--eye-sy) * 1)); }
-  28.3% { transform: translate(calc(var(--eye-sx) * -1.4), calc(var(--eye-sy) * 1)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  43.3%, 48.3% { transform: translate(calc(var(--eye-sx) * 1.3), calc(var(--eye-sy) * 1)); }
-  50%, 60% { transform: translate(0, calc(var(--eye-sy) * -0.3)); }
-  61.7%, 71.7% { transform: translate(calc(var(--eye-sx) * 1.2), calc(var(--eye-sy) * 0.6)); }
-  73.3%, 80% { transform: translate(calc(var(--eye-sx) * -1), calc(var(--eye-sy) * 0.9)); }
-  81.7%, 100% { transform: translate(calc(var(--eye-sx) * -1.4), calc(var(--eye-sy) * 0.8)); }
+  0% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); }
+  5% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  20%, 23.3% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 0.8)); }
+  25% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 1)); }
+  28.3% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 1)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  43.3%, 48.3% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 1)); }
+  50%, 60% { transform: translate(0, calc(var(--eye-u) * -0.3)); }
+  61.7%, 71.7% { transform: translate(calc(var(--eye-r) * 1.2), calc(var(--eye-d) * 0.6)); }
+  73.3%, 80% { transform: translate(calc(var(--eye-l) * -1), calc(var(--eye-d) * 0.9)); }
+  81.7%, 100% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); }
 }
 @keyframes lid-work {
   0%, 30% { transform: scaleY(1); }
@@ -1175,13 +1178,13 @@ svg.i {
 /* 首页忙着：大多时候平视，偶尔往旁边瞥、往上看看，左右来回扫一下 */
 @keyframes eye-home {
   0%, 22% { transform: translate(0, 0); }
-  23%, 36% { transform: translate(calc(var(--eye-sx) * -1.3), 0); }
+  23%, 36% { transform: translate(calc(var(--eye-l) * -1.3), 0); }
   37.5% { transform: translate(0, 0); }
   50% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  55%, 62% { transform: translate(calc(var(--eye-sx) * 1), calc(var(--eye-sy) * -0.8)); }
+  55%, 62% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.8)); }
   63%, 75% { transform: translate(0, 0); }
-  76%, 79% { transform: translate(calc(var(--eye-sx) * 1.3), calc(var(--eye-sy) * 0.3)); }
-  80%, 84% { transform: translate(calc(var(--eye-sx) * -1.3), calc(var(--eye-sy) * 0.3)); }
+  76%, 79% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 0.3)); }
+  80%, 84% { transform: translate(calc(var(--eye-l) * -1.3), calc(var(--eye-d) * 0.3)); }
   85.5%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-home {
@@ -1198,10 +1201,10 @@ svg.i {
 .av-peek .av-blink { animation-name: lid-peek; animation-duration: 30s; }
 @keyframes eye-peek {
   0% { transform: translate(0, 0); }
-  1%, 4% { transform: translate(calc(var(--eye-sx) * -1.3), 0); }
+  1%, 4% { transform: translate(calc(var(--eye-l) * -1.3), 0); }
   5% { transform: translate(0, 0); }
   6.5% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  8%, 10.5% { transform: translate(calc(var(--eye-sx) * 1), calc(var(--eye-sy) * -0.8)); }
+  8%, 10.5% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.8)); }
   12%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-peek {

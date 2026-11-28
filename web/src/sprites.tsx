@@ -173,8 +173,15 @@ export function Avatar({
       style={{
         "--av-size": `${size}px`,
         "--av-bg": rendered.bg,
-        // 眼睛动画的步长：按这个角色眼睛周围能挪的范围算，横向纵向分开
-        ...(rendered.kind === "pixel" ? { "--eye-sx": `${rendered.eyeStep.x}px`, "--eye-sy": `${rendered.eyeStep.y}px` } : {}),
+        // 眼睛动画的步长：四个方向分开，按这个角色眼睛周围能挪的范围算
+        ...(rendered.kind === "pixel"
+          ? {
+              "--eye-l": `${rendered.eyeStep.l}px`,
+              "--eye-r": `${rendered.eyeStep.r}px`,
+              "--eye-u": `${rendered.eyeStep.u}px`,
+              "--eye-d": `${rendered.eyeStep.d}px`,
+            }
+          : {}),
       } as CSSProperties}
     >
       {rendered.kind === "image" ? (

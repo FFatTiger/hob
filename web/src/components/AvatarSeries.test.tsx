@@ -82,13 +82,14 @@ describe("头像组件按系列画", () => {
     expect(drawnColors(html)).toContain("#ffcf4a");
   });
 
-  it("眼睛步长横向纵向分开给：狮子横向 2px、纵向 1px，火苗还是 1px", () => {
+  it("眼睛四个方向各一个步长：狮子往上是 2px、往下是 0，火苗四个方向都还是 1px", () => {
     const flame = renderToStaticMarkup(<Avatar sprite="hob" size={40} motion="think" />);
-    expect(flame).toMatch(/--eye-sx:1px/);
-    expect(flame).toMatch(/--eye-sy:1px/);
+    for (const dir of ["l", "r", "u", "d"]) expect(flame).toMatch(new RegExp(`--eye-${dir}:1px`));
     const lion = renderToStaticMarkup(<Avatar series={PIXEL_LION_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
-    expect(lion).toMatch(/--eye-sx:2px/);
-    expect(lion).toMatch(/--eye-sy:1px/);
+    expect(lion).toMatch(/--eye-u:2px/);
+    expect(lion).toMatch(/--eye-d:0px/);
+    expect(lion).toMatch(/--eye-l:0\.7142857142857143px/);
+    expect(lion).toMatch(/--eye-r:0\.7142857142857143px/);
   });
 
   it("生图系列直接画那张图，不跟助手颜色变，也不做眨眼动画", () => {

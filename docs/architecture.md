@@ -22,6 +22,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 ## 进程和底座
 
 - 单个 Node 22 进程：`server/`（Hono + WebSocket 实时事件，连不上时退回 SSE）+ `web/`（Vite + React，构建后由 server 静态托管）。入口是 `server/src/boot.ts`。
+- 桌面主区域是暖灰外底上的圆角内嵌画布：左栏直接铺在外底上，对话区、首页、右栏和设置、插件、知识库、收藏等整页的正文是内嵌的圆角画布（0.5px 发丝描边 + 分层阴影），浅色和深色各一套变量；手机端仍整页平铺。
 - 底座是 pi SDK `@earendil-works/pi-coding-agent@1.5.2`（引擎），在进程内 `createAgentSession`。界面、提示词、错误信息里不出现 pi：用户不需要知道它。
   - 服务商和凭据全归 Hob 自己管：引擎目录是 `HOB_HOME/system/engine`（`authPath` 在这里，模型配置 `modelsPath` 是 `HOB_HOME/system/engine/models.json`），不读不写任何别的工具的配置。
   - Hob 为每个 Router 和 Worker 会话显式设置 `cacheWarming: "streaming"`。1.5.1 的默认值改为 `idle`，只对模型声明了 prompt cache 生命周期且预计节省达到阈值的请求生效；Hob 同时维护许多可独立空闲的会话，idle 会在两轮之间额外发刷新请求，因此保留升级前只在活动运行期间预热的行为。

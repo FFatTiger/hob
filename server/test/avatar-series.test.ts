@@ -189,7 +189,7 @@ describe("头像系列格式", () => {
 
   it("像素动物的眼睛四方向各算各的：狮子四边都能动，猫头鹰左边和下面贴着羽毛", () => {
     const lion = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "lion")!;
-    expect(eyeReach(lion.art, lion.eyeBg!, 36 / 16)).toEqual({ l: 2.28, r: 2.99, u: 1.81, d: 1.91 });
+    expect(eyeReach(lion.art, lion.eyeBg!, 36 / 16)).toEqual({ l: 2.67, r: 2.67, u: 1.91, d: 1.91 });
     const owl = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "owl")!;
     // 猫头鹰左边和下面本来就被深色羽毛贴着，只能往右、往上
     expect(eyeReach(owl.art, owl.eyeBg!, 36 / 16)).toEqual({ l: 0, r: 1.89, u: 1.35, d: 0 });
@@ -234,9 +234,9 @@ describe("头像系列格式", () => {
     const lion = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: "lion", sprite: "hob" });
     expect(lion.kind).toBe("pixel");
     if (lion.kind === "pixel") {
-      expect(lion.eyeStep.l).toBeCloseTo(2.28 / 1.4, 3);
-      expect(lion.eyeStep.r).toBeCloseTo(2.99 / 1.4, 3);
-      expect(lion.eyeStep.u).toBeCloseTo(1.81, 3);
+      expect(lion.eyeStep.l).toBeCloseTo(2.67 / 1.4, 3);
+      expect(lion.eyeStep.r).toBeCloseTo(2.67 / 1.4, 3);
+      expect(lion.eyeStep.u).toBeCloseTo(1.91, 3);
       expect(lion.eyeStep.d).toBeCloseTo(1.91, 3);
     }
     const flame = renderAvatar({ series: FLAME_SERIES, characterId: "server", sprite: "server" });

@@ -86,9 +86,9 @@ describe("头像组件按系列画", () => {
     const flame = renderToStaticMarkup(<Avatar sprite="hob" size={40} motion="think" />);
     for (const dir of ["l", "r", "u", "d"]) expect(flame).toMatch(new RegExp(`--eye-${dir}:1px`));
     const lion = renderToStaticMarkup(<Avatar series={ANIMALS_PIXEL_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
-    expect(lion).toMatch(/--eye-l:1\.6285714285714286px/);
-    expect(lion).toMatch(/--eye-r:2\.135714285714286px/);
-    expect(lion).toMatch(/--eye-u:1\.81px/);
+    expect(lion).toMatch(/--eye-l:1\.9071428571428573px/);
+    expect(lion).toMatch(/--eye-r:1\.9071428571428573px/);
+    expect(lion).toMatch(/--eye-u:1\.91px/);
     expect(lion).toMatch(/--eye-d:1\.91px/);
   });
 

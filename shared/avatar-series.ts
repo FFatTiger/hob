@@ -997,27 +997,27 @@ export function eyeReach(art: string[], eyeBg: string, nominal: number): EyeReac
     d: requiredGap(art, eyeBg, eyes, "d"),
   };
   const fits = (reach: EyeReach) => eyeSweepFits(art, eyeBg, eyes, reach, gap);
-  const reach: EyeReach = { ...ZERO_REACH };
-  reach.r = largestIn("r", maxX, fits, ZERO_REACH);
-  reach.l = largestIn("l", maxX, fits, ZERO_REACH);
-  reach.u = largestIn("u", maxY, fits, ZERO_REACH);
-  reach.d = largestIn("d", maxY, fits, ZERO_REACH);
+  // 先算每个方向单独能挪多少（单轴上限），斜着的组合各自从这个上限起算，不按顺序互相影响
+  const max: EyeReach = {
+    l: largestIn("l", maxX, fits, ZERO_REACH),
+    r: largestIn("r", maxX, fits, ZERO_REACH),
+    u: largestIn("u", maxY, fits, ZERO_REACH),
+    d: largestIn("d", maxY, fits, ZERO_REACH),
+  };
+  const reach: EyeReach = { ...max };
   const quadrants: [EyeDirection, EyeDirection][] = [["l", "d"], ["l", "u"], ["r", "d"], ["r", "u"]];
   for (const [xd, yd] of quadrants) {
-    if (fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) continue;
+    if (fits({ ...ZERO_REACH, [xd]: max[xd], [yd]: max[yd] })) continue;
     // 斜着放不下时两个轴按同一比例一起缩，保住斜着看的方向（不是把一个轴直接砍成 0），
-    // 取能放下的最大比例
+    // 取能放下的最大比例；每个方向取所有象限里最紧的那一个。比例按 0.05 一档往下取，
+    // 缩完的值只减不增，四舍五入不会超出验过的范围
     let best = 0;
     for (let k = 0.05; k <= 1 + 1e-9; k += 0.05) {
-      if (!fits({ ...ZERO_REACH, [xd]: reach[xd] * k, [yd]: reach[yd] * k })) break;
+      if (!fits({ ...ZERO_REACH, [xd]: max[xd] * k, [yd]: max[yd] * k })) break;
       best = k;
     }
-    reach[xd] = Math.round(reach[xd] * best * 100) / 100;
-    reach[yd] = Math.round(reach[yd] * best * 100) / 100;
-    if (!fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) {
-      reach[xd] = 0;
-      reach[yd] = 0;
-    }
+    reach[xd] = Math.min(reach[xd], Math.floor(max[xd] * best * 100) / 100);
+    reach[yd] = Math.min(reach[yd], Math.floor(max[yd] * best * 100) / 100);
   }
   reachCache.set(art, reach);
   return clamp(reach);

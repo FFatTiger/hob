@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, FLAME_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, FLAME_SERIES, renderAvatar, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 
 vi.mock("../store.ts", () => ({
@@ -90,6 +90,9 @@ describe("头像组件按系列画", () => {
     expect(lion).toMatch(/--eye-r:1\.9071428571428573px/);
     expect(lion).toMatch(/--eye-u:1\.91px/);
     expect(lion).toMatch(/--eye-d:1\.91px/);
+    // 画框按角色外框算，不是整个网格：DOM 里的 viewBox 和渲染数据一致
+    const art = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: "lion", sprite: "hob" });
+    if (art.kind === "pixel") expect(lion).toContain(`viewBox="${art.offset[0]} ${art.offset[1]} ${art.size} ${art.size}"`);
   });
 
   it("生图系列直接画那张图，不跟助手颜色变，状态标记照常", () => {

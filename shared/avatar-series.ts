@@ -840,10 +840,12 @@ export function draftCharacter(
 
 export interface RenderedPixelAvatar {
   kind: "pixel";
+  /** 画框边长（SVG 用户单位）：viewBox 是 offset 起、size 见方的窗口，不一定等于网格大小 */
   size: number;
   rows: string[];
   pal: Record<string, string>;
   bg: string;
+  /** viewBox 左上角（SVG 用户单位） */
   offset: [number, number];
   eyeBg?: string;
   /** 眼睛动画的步长：四个方向各“每 1 个关键帧系数”走多少格，按这个角色眼睛周围能挪的范围算 */
@@ -876,6 +878,14 @@ export const EYE_MOTION_Y = 1;
 
 /** 一个方向至少要能挪这么多格，才算这个方向能动。 */
 export const MIN_EYE_TRAVEL = 0.5;
+
+/**
+ * 像素系列的画框：按角色外框（非透明像素的包围盒）最长边算，占画框这么大，居中。
+ * 头像圆是画框的内切圆（`.av svg` 占圆的 78%），0.9 对应外框约占圆直径 70%：
+ * 伸到外框角上的耳朵、角也不会出圆（实测最远的猫头鹰 0.674 × 0.70 = 0.47）。
+ * 火苗系列不用这个（它本来就在 16 格里留了边，输出要保持原样）。
+ */
+export const PIXEL_FRAME_FILL = 0.85;
 
 export type EyeDirection = "l" | "r" | "u" | "d";
 
@@ -1124,12 +1134,19 @@ export function renderPixelCharacter(
       [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x + 1), Math.max(y1, y + 1)];
     }),
   );
-  const offset: [number, number] = x1 > x0 ? [(x0 + x1 - series.size) / 2, (y0 + y1 - series.size) / 2] : [0, 0];
+  const bboxW = x1 - x0;
+  const bboxH = y1 - y0;
+  const longest = Math.max(bboxW, bboxH);
+  // 画框按这个角色画面的外框算：最长边占画框 PIXEL_FRAME_FILL，居中（短边方向留空）。
+  // 圆底是画框的内切圆，0.9 对应外框最长边约占圆直径 70%，耳朵、角伸到外框角上也不出圆；
+  // 每个角色按自己的外框缩放，并排看起来一样大。空图（理论上的）退回整个网格。
+  const frame = longest > 0 ? longest / PIXEL_FRAME_FILL : series.size;
+  const offset: [number, number] = longest > 0 ? [(x0 + x1 - frame) / 2, (y0 + y1 - frame) / 2] : [0, 0];
   const eyeBg = eyeBackgroundOf(rows, character.eyeBg);
 
   return {
     kind: "pixel",
-    size: series.size,
+    size: frame,
     rows,
     pal,
     bg: c.bg,

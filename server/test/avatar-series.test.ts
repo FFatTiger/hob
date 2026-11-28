@@ -8,6 +8,7 @@ import {
   BUILTIN_AVATAR_SERIES,
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
+  PIXEL_FRAME_FILL,
   draftCharacter,
   eyeReach,
   getAvatarSeries,
@@ -17,6 +18,7 @@ import {
   validateAvatarSeries,
   type AvatarSeries,
   type ImageAvatarSeries,
+  type PixelAvatarSeries,
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { COLOR_IDS, PROP_IDS, customSprite, spriteArt, spriteId } from "../../shared/sprites.ts";
@@ -351,6 +353,71 @@ describe("火苗系列和改之前一模一样", () => {
     const art = renderAvatar({ series: FLAME_SERIES, characterId: "server", sprite: "server:slate" });
     expect(art.kind).toBe("pixel");
     if (art.kind === "pixel") expect(art.rows).toMatchSnapshot();
+  });
+});
+
+describe("像素系列按外框缩放进圆框", () => {
+  // 头像圆是 svg 画框的内切圆：`.av svg` 占圆直径的 78%，所以圆的半径相当于画框边长的 0.5/0.78
+  const CIRCLE_RADIUS = 0.5 / 0.78;
+
+  const pixels = (rows: string[]) => rows.flatMap((row, y) => [...row].flatMap((ch, x) => (ch === "." ? [] : [[x, y] as [number, number]])));
+
+  it("每只按自己外框的最长边缩放并居中，16 只占的比例一样", () => {
+    for (const c of ANIMALS_PIXEL_SERIES.characters) {
+      const art = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: c.id, sprite: "hob" });
+      expect(art.kind, c.id).toBe("pixel");
+      if (art.kind !== "pixel") continue;
+      const pts = pixels(art.rows);
+      const x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0])) + 1;
+      const y0 = Math.min(...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1])) + 1;
+      // 画框边长按外框最长边算，不同大小的角色并排看着一样大
+      expect(art.size, c.id).toBeCloseTo(Math.max(x1 - x0, y1 - y0) / PIXEL_FRAME_FILL, 6);
+      // 外框中心落在画框正中；没有圆底的 free 用的也是这个框
+      expect(art.offset[0] + art.size / 2, c.id).toBeCloseTo((x0 + x1) / 2, 6);
+      expect(art.offset[1] + art.size / 2, c.id).toBeCloseTo((y0 + y1) / 2, 6);
+    }
+  });
+
+  it("耳朵、鬃毛、角都在圆里，四周还留一点边", () => {
+    for (const c of ANIMALS_PIXEL_SERIES.characters) {
+      const art = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: c.id, sprite: "hob" });
+      if (art.kind !== "pixel") continue;
+      const cx = art.offset[0] + art.size / 2;
+      const cy = art.offset[1] + art.size / 2;
+      let farthest = 0;
+      for (const [x, y] of pixels(art.rows)) {
+        for (const [px, py] of [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]]) {
+          farthest = Math.max(farthest, Math.hypot(px - cx, py - cy) / art.size);
+        }
+      }
+      // 像素的远角也不能出圆，并且至少留出圆半径 3% 的边
+      expect(farthest, c.id).toBeLessThan(CIRCLE_RADIUS * 0.97);
+    }
+  });
+
+  it("插件装来的像素系列也按自己外框缩放，火苗的画框保持原样", () => {
+    // 32 格网格里只占左上角 10×8 的一块
+    const rows = Array.from({ length: 32 }, (_, y) => Array.from({ length: 32 }, (_, x) => (y >= 5 && y < 13 && x >= 7 && x < 17 ? "k" : ".")).join(""));
+    const series: PixelAvatarSeries = {
+      ...clone(FLAME_SERIES),
+      id: "blob-series",
+      name: "一块",
+      nameEn: "Blob",
+      size: 32,
+      characters: [{ id: "blob", name: "块", nameEn: "Blob", keywords: [], eyeBg: "k", pal: { k: "#222222" }, art: rows }],
+      hob: "blob",
+      colorSlots: {},
+    };
+    const art = renderAvatar({ series, characterId: "blob", sprite: "hob" });
+    expect(art.kind).toBe("pixel");
+    if (art.kind === "pixel") {
+      expect(art.size).toBeCloseTo(10 / PIXEL_FRAME_FILL, 6);
+      expect(art.offset[0] + art.size / 2).toBeCloseTo(12, 6);
+      expect(art.offset[1] + art.size / 2).toBeCloseTo(9, 6);
+    }
+    // 火苗不过这一道：画框还是 16 格
+    const flame = renderAvatar({ series: FLAME_SERIES, characterId: "hob", sprite: "hob" });
+    if (flame.kind === "pixel") expect(flame.size).toBe(16);
   });
 });
 

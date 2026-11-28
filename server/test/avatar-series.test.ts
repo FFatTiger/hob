@@ -8,6 +8,7 @@ import {
   BUILTIN_AVATAR_SERIES,
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
+  PIXEL_LION_SERIES,
   draftCharacter,
   getAvatarSeries,
   isAvatarSeriesId,
@@ -103,8 +104,8 @@ const assistant = (over: Partial<Assistant> & { id: string }): Assistant => ({
 const webPublic = join(import.meta.dirname, "..", "..", "web", "public");
 
 describe("头像系列格式", () => {
-  it("自带四套系列都能通过校验，默认是火苗", () => {
-    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel"]);
+  it("自带五套系列都能通过校验，默认是火苗", () => {
+    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel", "pixel-lion"]);
     for (const series of BUILTIN_AVATAR_SERIES) {
       const result = validateAvatarSeries(series);
       expect(result.ok, `${series.id}: ${result.ok ? "" : result.errors.join("；")}`).toBe(true);
@@ -163,6 +164,25 @@ describe("头像系列格式", () => {
     expect(bad((s) => { s.kind = "gif"; })).toContain("kind 必须是 image、pixel 或 vector");
     // 图片系列不要求 ink 和 colorSlots，不写也能过
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
+  });
+
+  it("试做的像素狮子：32×32、每只眼睛 2×2、周围是奶油色，校验能过", () => {
+    expect(validateAvatarSeries(PIXEL_LION_SERIES).ok).toBe(true);
+    expect(PIXEL_LION_SERIES.size).toBe(32);
+    expect(PIXEL_LION_SERIES.hob).toBe("lion");
+    const lion = PIXEL_LION_SERIES.characters[0];
+    expect(lion.art).toHaveLength(32);
+    for (const row of lion.art) expect(row).toHaveLength(32);
+    const eyes: [number, number][] = [];
+    lion.art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "e") eyes.push([x, y]); }));
+    expect(eyes).toEqual([[11, 16], [12, 16], [19, 16], [20, 16], [11, 17], [12, 17], [19, 17], [20, 17]]);
+    expect(lion.eyeBg).toBe("c");
+    // 画出来是 32 行，眼睛还是 8 个像素
+    const art = renderAvatar({ series: PIXEL_LION_SERIES, characterId: "lion", sprite: "hob" });
+    expect(art.kind).toBe("pixel");
+    if (art.kind !== "pixel") return;
+    expect(art.rows).toHaveLength(32);
+    expect(art.rows.join("").split("e").length - 1).toBe(8);
   });
 
   it("像素系列：尺寸、颜色数、眼睛、Hob 位、重复 id 都有校验", () => {

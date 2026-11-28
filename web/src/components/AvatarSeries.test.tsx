@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_FLAT_SERIES, FLAME_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, FLAME_SERIES, PIXEL_LION_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 
 vi.mock("../store.ts", () => ({
@@ -80,6 +80,13 @@ describe("头像组件按系列画", () => {
   it("没有系列上下文时照旧画火苗", () => {
     const html = renderToStaticMarkup(<Avatar sprite="hob" size={40} />);
     expect(drawnColors(html)).toContain("#ffcf4a");
+  });
+
+  it("像素网格大于 16 时眼睛位移按网格放大，火苗还是 1px", () => {
+    const flame = renderToStaticMarkup(<Avatar sprite="hob" size={40} motion="think" />);
+    expect(flame).toMatch(/--eye-step:1px/);
+    const lion = renderToStaticMarkup(<Avatar series={PIXEL_LION_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
+    expect(lion).toMatch(/--eye-step:2px/);
   });
 
   it("生图系列直接画那张图，不跟助手颜色变，也不做眨眼动画", () => {

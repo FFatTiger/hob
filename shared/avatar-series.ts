@@ -656,11 +656,76 @@ export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "
 export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine");
 export const ANIMALS_PIXEL_SERIES = imageSeries("animals-pixel", "精细像素", "Detailed pixel art");
 
+/* ---------------- 试做：生图规整成像素网格的狮子（32×32，带眼睛标记） ---------------- */
+
+/**
+ * 试做系列：生图出一张像素风头像，规整成 32×32 的网格和调色板，把眼睛标成 e，
+ * 直接用火苗那套眨眼 / 思考 / 干活 / 看一圈的动画。现在只有一只狮子，同时当 Hob 位。
+ * 画里没用助手色位（colorSlots 为空），颜色固定。
+ */
+export const PIXEL_LION_SERIES: PixelAvatarSeries = {
+  id: "pixel-lion",
+  name: "像素动物（试做）",
+  nameEn: "Pixel animals (trial)",
+  kind: "pixel",
+  size: 32,
+  ink: "#380d00",
+  hob: "lion",
+  supportsProps: false,
+  colorSlots: {},
+  characters: [
+    {
+      id: "lion",
+      name: "狮子",
+      nameEn: "Lion",
+      keywords: ["主助手", "统筹", "协调", "总管"],
+      defaultColor: "orange",
+      eyeBg: "c",
+      pal: { m: "#d85407", c: "#fbe5b5", y: "#fbb916" },
+      art: [
+        "..............kkkk..............",
+        ".............kkmmkk.............",
+        ".........kkkkkmmmmkkkkk.........",
+        "........kkmmmkmmmmkmmmkk........",
+        ".....kkkkmmmmmmmmmmmmmmkkkk.....",
+        "...kkyyyykkmmmmmmmmmmkkyyyykk...",
+        "...kyymmyykmmmmmmmmmmkyymmyyk...",
+        "...kymccmymmmmmmmmmmmmymccmyk...",
+        "...kymccmmmmmyymmyymmmmmccmyk...",
+        "...kymccmmmmmyyyyyymmmmmccmyk...",
+        "...kkycmmmyyyyyyyyyyyymmmcykk...",
+        "..kmmkmmyyyyyyyyyyyyyyyymmkmmk..",
+        ".kmmmmmmyyccccyyyyccccyyymmmmmk.",
+        ".kmmmmmmyccccccccccccccyymmmmmk.",
+        ".kmmmmmyyccccccccccccccyymmmmmk.",
+        "kmmmmmmyccccccccccccccccymmmmmmk",
+        "kmmkmmyyccceecccccceecccyymmkmmk",
+        "kkkmmmyyccceecccccceecccyymmmkkk",
+        "..kmmmyccccccccccccccccccymmmk..",
+        ".kkmmmyccccccckkkkcccccccymmmkk.",
+        ".kmmmmyyccccccckkcccccccyymmmmk.",
+        ".kmmmmyyccccckcccckcccccyymmmmk.",
+        ".kkmmmmyyccccckkkkcccccyymmmmkk.",
+        "..kmmmmyyyyccccccccccyyymmmmmk..",
+        "..kkkmmmmyyyyccccccyyyymmmmkkk..",
+        "....kmmmmmmmyyyyyyyymmmmmmmk....",
+        "....kmmmmmmmmmmyymmmmmmmmmmk....",
+        ".....kkkkmmmmmmmmmmmmmmmkmk.....",
+        ".......kkmmmkmmmmmmkmmmmk.......",
+        "......kkkmmkkmmmmmmkkmmkkk......",
+        ".....kkykkkcckmmmmkcckkkykk.....",
+        ".....kyyyyyccckmmkcccyyyyykk....",
+      ],
+    },
+  ],
+};
+
 export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
   FLAME_SERIES,
   ANIMALS_FLAT_SERIES,
   ANIMALS_CLAY_SERIES,
   ANIMALS_PIXEL_SERIES,
+  PIXEL_LION_SERIES,
 ];
 export const DEFAULT_AVATAR_SERIES = "flame";
 

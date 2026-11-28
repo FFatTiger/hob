@@ -75,6 +75,7 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
+import { isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
@@ -369,6 +370,11 @@ function buildDb(scene: SceneId): Db {
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   const draftPending = scene === "s4";
+  // 演示时可以用 ?series=<系列 id> 直接看某一套头像，不用为每种组合单开一个场景
+  const seriesParam = typeof location !== "undefined" ? new URLSearchParams(location.search).get("series") : null;
+  const avatarSeries = seriesParam && isAvatarSeriesId(seriesParam)
+    ? seriesParam
+    : scene === "avatar-clay" ? "animals-clay" : scene === "avatar-pixel" ? "animals-pixel" : scene.startsWith("avatar-") ? "animals-flat" : "flame";
   // 需要演示“待确认”的场景：桌面的 s1 和手机列表的 mlist（两边截图看同一套内容）
   const pending = s1 || scene === "mlist";
   const publishAnswered = !pending && scene !== "mchat";
@@ -2443,7 +2449,7 @@ cp now.txt "$seen"`,
         general: {
           theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
           timezone: "Asia/Tokyo",
-          avatarSeries: scene === "avatar-clay" ? "animals-clay" : scene === "avatar-pixel" ? "animals-pixel" : scene.startsWith("avatar-") ? "animals-flat" : "flame",
+          avatarSeries,
           proxy: scene === "s1" || scene === "h-settings" ? "http://demo-user:demo-pass@proxy.example.test:8080" : "",
           noProxy: "localhost,127.0.0.1,::1",
           aboutYou: { name: L("小林", "Sam"), language: L("中文", "English"), notes: "" },

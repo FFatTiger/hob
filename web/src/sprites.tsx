@@ -170,7 +170,12 @@ export function Avatar({
       className={`av${free ? " av-free" : ""}${useMotion && motion ? ` av-motion av-${motion}` : ""} av-marked`}
       title={title}
       onClick={onClick}
-      style={{ "--av-size": `${size}px`, "--av-bg": rendered.bg } as CSSProperties}
+      style={{
+        "--av-size": `${size}px`,
+        "--av-bg": rendered.bg,
+        // 眼睛动画的位移按 16 格网格写，更大的像素网格按比例放大，画面上才和火苗一样大
+        ...(rendered.kind === "pixel" ? { "--eye-step": `${rendered.size / 16}px` } : {}),
+      } as CSSProperties}
     >
       {rendered.kind === "image" ? (
         <img className="av-img" src={rendered.src} alt="" draggable={false} />

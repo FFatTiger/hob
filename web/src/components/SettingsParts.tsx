@@ -147,6 +147,8 @@ export function SeriesGallery({
     <div className="series-gallery" role="radiogroup">
       {items.map((series) => {
         const picks = resolveSeriesPicks(series, faces);
+        // 同一个角色不重复摆（只有一个角色的试做系列只画一张）
+        const shown = faces.filter((a, i) => faces.findIndex((b) => picks[b.id] === picks[a.id]) === i);
         const on = series.id === value;
         return (
           <button
@@ -160,7 +162,7 @@ export function SeriesGallery({
             disabled={disabled}
           >
             <span className="series-faces" aria-hidden="true">
-              {faces.map((a) => (
+              {shown.map((a) => (
                 <Avatar key={a.id} series={series} character={picks[a.id]} sprite={a.sprite} prop={a.prop} size={38} />
               ))}
             </span>

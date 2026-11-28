@@ -187,12 +187,16 @@ describe("头像系列格式", () => {
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
   });
 
-  it("像素动物的眼睛四方向各算各的：狮子四边都能动，猫头鹰左边和下面贴着羽毛", () => {
+  it("像素动物的眼睛四方向各算各的，16 只每个方向都能动", () => {
     const lion = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "lion")!;
     expect(eyeReach(lion.art, lion.eyeBg!, 36 / 16)).toEqual({ l: 2.67, r: 2.67, u: 1.91, d: 1.91 });
     const owl = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "owl")!;
-    // 猫头鹰左边和下面本来就被深色羽毛贴着，只能往右、往上
-    expect(eyeReach(owl.art, owl.eyeBg!, 36 / 16)).toEqual({ l: 0, r: 1.89, u: 1.35, d: 0 });
+    // 脸盘往上变窄，往上比左右少
+    expect(eyeReach(owl.art, owl.eyeBg!, 36 / 16)).toEqual({ l: 1.89, r: 1.89, u: 1.35, d: 1.91 });
+    for (const c of ANIMALS_PIXEL_SERIES.characters) {
+      const r = eyeReach(c.art, c.eyeBg!, 36 / 16);
+      expect(Math.min(r.l, r.r, r.u, r.d), c.id).toBeGreaterThan(0.5);
+    }
   });
 
   it("四边都贴着时动不了，校验报出原因和方向", () => {

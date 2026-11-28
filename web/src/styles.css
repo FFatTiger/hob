@@ -3383,19 +3383,22 @@ html:lang(en) .screen .v {
   width: 8px;
   height: 8px;
 }
+/* 滚动条平时藏起来，鼠标移到能滚的区域上才出现；轨道上下各让开 20px，不跑进画布的圆角 */
 ::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: transparent;
   border-radius: 4px;
+}
+:hover::-webkit-scrollbar-thumb {
+  background: var(--line);
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+  margin-block: 20px;
 }
-/* 左边列表的滚动条平时藏起来，鼠标移上去才出现 */
-.side-scroll::-webkit-scrollbar-thumb {
-  background: transparent;
-}
-.side-scroll:hover::-webkit-scrollbar-thumb {
-  background: var(--line);
+/* Firefox 不认上面的写法：同样平时藏起来、悬停才出现（Chrome 设了 scrollbar-color 会忽略上面的样式，所以只给不支持 ::-webkit-scrollbar 的浏览器） */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  :hover { scrollbar-color: var(--line) transparent; }
 }
 
 /* 交互补充：气泡里的附件、任务回复框、定时时间编辑器、启动/提示 */

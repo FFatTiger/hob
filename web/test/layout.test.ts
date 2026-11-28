@@ -80,8 +80,9 @@ describe("界面样式", () => {
 
 describe("圆角画布的样式", () => {
   it("画布规则全挂在 html:not([data-layout=flat]) 下", () => {
-    const start = css.indexOf("界面样式「圆角」，默认");
-    const block = css.slice(start, css.indexOf("/* 设置搜索")).replace(/\/\*[\s\S]*?\*\//g, "");
+    const block = css.slice(css.indexOf("@media (min-width: 768px)", css.indexOf("界面样式「圆角」，默认")), css.indexOf("/* 设置搜索")).replace(/\/\*[\s\S]*?\*\//g, "");
+    // 手机不套画布：整块都在桌面宽度断点里
+    expect(block.trimStart().startsWith("@media (min-width: 768px)")).toBe(true);
     // @media 里的每条规则都缩进两个空格（声明缩进四格）；选择器换行时每行同样以它开头
     const ruleLines = block.split("\n").filter((line) => /^ {2}\S/.test(line) && line.trim() !== "}");
     expect(ruleLines.length).toBeGreaterThan(20);

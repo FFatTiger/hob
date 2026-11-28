@@ -21,8 +21,10 @@ export const FLAME = [
   "..kkkkkkkk..",
 ];
 
-const SIZE = 16;
-const INK = "#40261a";
+export const SPRITE_SIZE = 16;
+export const SPRITE_INK = "#40261a";
+const SIZE = SPRITE_SIZE;
+const INK = SPRITE_INK;
 
 export const COLORS = {
   orange: { name: "橙", o: "#ff7a2e", y: "#ffcf4a", bg: "#ffe6d3" },
@@ -608,15 +610,24 @@ export function spriteArt(
 /**
  * 动画用：把眼睛从画里拿出来单独动（看方向、眨眼），身体只整体浮动，不换帧。
  * 眼睛就是画里的 e 像素：道具不能用 e（validateCustomProp 拦着，内置道具也没用），也盖不住眼睛，所以任何头像都拆得出来。
- * body 是挖掉眼睛、补上内焰色的画；eyes 是眼睛像素的 [x, y]。
+ * body 是挖掉眼睛、补上底色（指定 eyeBg 或取相邻面色，火苗为 y）的画；eyes 是眼睛像素的 [x, y]。
  */
-export function spriteEyes(art: { rows: string[] }): { body: string[]; eyes: [number, number][] } {
+export function spriteEyes(art: { rows: string[]; eyeBg?: string }): { body: string[]; eyes: [number, number][] } {
   const eyes: [number, number][] = [];
-  const body = art.rows.map((row, y) =>
+  const rows = art.rows;
+  const eyeFill = (y: number, x: number): string => {
+    if (art.eyeBg) return art.eyeBg;
+    for (const [dy, dx] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const ch = rows[y + dy]?.[x + dx];
+      if (ch && ch !== "." && ch !== "k" && ch !== "e") return ch;
+    }
+    return "y";
+  };
+  const body = rows.map((row, y) =>
     [...row].map((ch, x) => {
       if (ch !== "e") return ch;
       eyes.push([x, y]);
-      return "y";
+      return eyeFill(y, x);
     }).join(""),
   );
   return { body, eyes };

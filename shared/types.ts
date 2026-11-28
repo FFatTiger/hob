@@ -590,6 +590,8 @@ export interface Assistant {
   sprite: SpriteId;
   /** sprite 是 custom / custom:* 时的画法；换成内置道具后保留，随时能换回来 */
   prop?: CustomProp;
+  /** 按头像系列保存的角色 id（{ [seriesId]: characterId }）；火苗系列仍用 sprite/prop */
+  avatarPicks?: Record<string, string>;
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */
@@ -1240,6 +1242,8 @@ export interface GeneralSettings {
   showPage?: boolean;
   /** 头像带不带彩色圆底；旧设置缺省为带。 */
   avatarBackground?: boolean;
+  /** 当前启用的头像系列 id；缺省为 "flame"（火苗系列）。 */
+  avatarSeries?: string;
   theme: Theme;
   locale?: Locale;
   timezone: string; // IANA 时区名，默认系统时区

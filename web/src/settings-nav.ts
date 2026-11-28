@@ -68,7 +68,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "general":
       return [t("时区"), t("网络代理"), t("不走代理的地址"), t("展示页面"), t("个人信息"), t("称呼"), t("语言"), t("其他"), t("登录密码"), "timezone proxy password"].join(" ");
     case "appearance":
-      return [t("主题"), t("配色"), t("界面语言"), t("头像系列"), "theme palette color language avatar"].join(" ");
+      return [t("主题"), t("配色"), t("界面样式"), t("圆角"), t("平铺"), t("界面语言"), t("头像系列"), "theme palette color layout rounded flat language avatar"].join(" ");
     case "rules":
       return [t("全局规则"), t("添加规则"), "rules policy"].join(" ");
     case "push":

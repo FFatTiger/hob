@@ -78,6 +78,7 @@ import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
+import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
 import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type PanelPage } from "./panel-stack.ts";
 export type { FilePreviewState, PanelPage } from "./panel-stack.ts";
@@ -213,6 +214,7 @@ export interface State {
   nowWide: boolean; // 右栏「正在做」展开成宽栏
   theme: Theme;
   palette: Palette;
+  layout: Layout;
   query: string;
   homeFilter: "all" | "assistants" | "jobs" | "routines";
   homeOrder: "recent" | "custom";
@@ -401,6 +403,7 @@ function initial(): State {
     nowWide: false,
     theme: storedTheme() ?? "system",
     palette: readStoredPalette() ?? "default",
+    layout: readStoredLayout() ?? "rounded",
     query: "",
     homeFilter: storedHomeFilter(),
     homeOrder: storedHomeOrder(),
@@ -1137,6 +1140,14 @@ darkQuery.addEventListener("change", () => {
   flashThemeSwitch();
   applyLook(state.theme, state.palette);
 });
+
+/** 换界面样式只改这台浏览器：圆角画布和平铺的样式都在样式表里，挂属性就换过来了。 */
+export function setLayout(layout: Layout) {
+  if (layout === state.layout) return;
+  applyLayout(layout);
+  set({ layout });
+  storeLayout(layout);
+}
 
 /* ---------------- 启动与事件 ---------------- */
 

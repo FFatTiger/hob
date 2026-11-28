@@ -17,6 +17,9 @@ describe("设置搜索", () => {
     expect(firstMatchingSetting(sectionGroups(), "推送服务联系邮箱")).toBe("push");
     expect(firstMatchingSetting(sectionGroups(), "头像系列")).toBe("appearance");
     expect(firstMatchingSetting(sectionGroups(), "配色")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "界面样式")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "圆角")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "平铺")).toBe("appearance");
   });
 
   it("多个匹配时给出第一个匹配的分区", () => {
@@ -36,6 +39,7 @@ describe("设置搜索", () => {
     expect(filterSettings(groups, "embedding").flatMap((group) => group.items.map((item) => item.id))).toEqual(["knowledge"]);
     expect(firstMatchingSetting(groups, "stall timeout")).toBe("work");
     expect(firstMatchingSetting(groups, "通知")).toBeNull();
+    expect(firstMatchingSetting(groups, "layout style")).toBe("appearance");
   });
 
   it("Escape 先清空搜索，再退出子页，再回到列表，最后离开设置", () => {

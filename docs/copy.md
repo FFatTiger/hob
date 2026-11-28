@@ -98,6 +98,7 @@
 | 职责简介 / 详细职责 | role / responsibilities |
 | 补充提示词（助手） | Additional prompt |
 | 头像系列 | Avatar style |
+| 界面样式 / 圆角 / 平铺 | Layout style / Rounded / Flat |
 | 外观（设置分区） | Appearance |
 | 个人信息 | About you |
 | 网络代理 | Network proxy |

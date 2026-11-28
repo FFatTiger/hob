@@ -43,6 +43,7 @@ import {
   type SearchView,
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
+import type { Layout } from "../layout.ts";
 import { BUILTIN_AVATAR_SERIES, getAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -106,6 +107,7 @@ import {
   saveSettings,
   sendTestPush,
   setLocale,
+  setLayout,
   setPalette,
   setSection,
   openSub,
@@ -196,6 +198,14 @@ function paletteItems(): { key: Palette; label: string }[] {
     { key: "forest", label: t("森林") },
     { key: "dusk", label: t("暮紫") },
     { key: "rose", label: t("玫瑰") },
+  ];
+}
+
+/** 界面样式：只换桌面上的布局，和配色一样只存在这台设备的浏览器里。 */
+function layoutItems(): { key: Layout; label: string }[] {
+  return [
+    { key: "rounded", label: t("圆角") },
+    { key: "flat", label: t("平铺") },
   ];
 }
 
@@ -572,7 +582,7 @@ function AppearanceSection() {
   const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
   return (
     <>
-      <PageHead title={t("外观")} desc={t("主题、配色、界面语言和头像系列。")} />
+      <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像系列。")} />
       <Group>
         <div className="lbl">{t("主题")}</div>
         <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
@@ -588,6 +598,12 @@ function AppearanceSection() {
           onChange={setPalette}
         />
         <div className="note">{t("深色和浅色各有一套颜色，配色不影响深浅；选了只存在这台设备的浏览器里，不跟着账号同步。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("界面样式")}</div>
+        <Seg items={layoutItems()} value={s.layout} onChange={setLayout} />
+        <div className="note">{t("只影响电脑上的布局，手机不变；和配色一样只存在这台设备的浏览器里。")}</div>
       </Group>
 
       <Group>

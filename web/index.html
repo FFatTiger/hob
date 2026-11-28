@@ -20,6 +20,11 @@
           const palette = localStorage.getItem("hob.palette");
           if (palette && palette !== "default") root.setAttribute("data-palette", palette);
         } catch {}
+        // 界面样式（圆角画布 / 平铺）：没选过就是圆角，不用等脚本也已经是圆角，不会先闪一下平铺；
+        // 选了平铺才挂属性，样式表里圆角那一块整块不生效。
+        try {
+          if (localStorage.getItem("hob.layout") === "flat") root.setAttribute("data-layout", "flat");
+        } catch {}
         // iPhone 主屏应用冷启动时这段脚本跑得早，innerWidth 偶尔还是 980 这类默认值，会被当成宽屏取 --side（深色 #1b1b1d），
         // 而 iOS 状态栏只认启动时的颜色。屏幕宽度启动时就是准的，取两者较小的。
         const narrow = Math.min(innerWidth || Infinity, screen.width || Infinity) < 768;

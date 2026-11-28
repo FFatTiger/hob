@@ -16,6 +16,7 @@ import {
 import { COLOR_IDS, PROP_IDS, customSprite, spriteArt, spriteId } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
+import { buildRouterTools } from "../src/router-tools.ts";
 import { SettingsStore } from "../src/settings.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -383,6 +384,38 @@ describe("设置里存头像系列", () => {
       // 换颜色照旧生效（动物系列下也有效）
       expect((await patch({ sprite: "hob:teal" })).status).toBe(200);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("动物系列下 set_avatar 改颜色生效，改道具只记下来并在返回里写明", async () => {
+    const hob = makeHob();
+    try {
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals" } });
+      const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "set_avatar")!;
+      const run = async (args: Record<string, unknown>) => {
+        const result = (await tool.execute("t", args)) as { content: { text: string }[]; isError?: boolean };
+        return { text: result.content[0].text, isError: Boolean(result.isError) };
+      };
+
+      // 只改颜色：照旧生效，返回不多说
+      const colored = await run({ sprite: "hob", color: "teal" });
+      expect(colored.isError).toBe(false);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
+      expect(colored.text).not.toContain("火苗系列");
+
+      // 改道具：存下来，返回里写明当前系列和道具在哪显示
+      const propped = await run({ sprite: "bird" });
+      expect(propped.isError).toBe(false);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird");
+      expect(propped.text).toContain("当前头像系列是动物，道具在火苗系列里显示");
+
+      // 当前系列下画出来的还是分到的动物，不受道具影响
+      const picks = resolveSeriesPicks(ANIMALS_SERIES, hob.runtime.store.assistants());
+      const art = renderAvatar({ series: ANIMALS_SERIES, characterId: picks.hob, sprite: "bird" });
+      expect(art.kind).toBe("pixel");
+      if (art.kind === "pixel") expect(art.rows).toEqual(ANIMALS_SERIES.characters.find((c) => c.id === ANIMALS_SERIES.hob)!.art);
     } finally {
       hob.close();
     }

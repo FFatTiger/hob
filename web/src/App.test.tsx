@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   phase: "ready", page: "main", mobile: "chat", sel: "hob", sheet: false,
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
   livePages: {}, collapsed: true, nowWide: false,
+  settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
   notice: null, updateReady: false, offline: null,
   knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [{ id: "k-1", name: "测试文档.md", kind: "markdown", path: "/mock/test.md", size: 100, updatedAt: "2026-01-01T00:00:00Z", collections: [] }], collections: [], loading: false, hasMore: false, error: null },
 }));

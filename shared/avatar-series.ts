@@ -50,6 +50,22 @@ export interface PixelAvatarCharacter {
   expressions?: Partial<Record<AvatarExpressionState, PixelExpression>>;
 }
 
+/**
+ * 生成模板：给映射不上的助手补一个角色时怎么出图（设置 → 外观 → 头像系列详情页）。
+ * 模板里只写画风、构图和硬要求，不写具体画什么（动物还是别的东西由模型按助手职责定，填进 prompt 的 {subject}）。
+ * 插件装来的系列也能带；没带就不能生成。火苗靠自画道具，不带。
+ */
+export interface AvatarGenerationTemplate {
+  /** 画风的一句话描述，写主体那一步的提示词用它（「画风：…」） */
+  style: string;
+  /** 给图像模型的提示词正文（英文），{subject} 处填主体；构图、硬要求、背景、约束都写在里面 */
+  prompt: string;
+  /** 出图时带哪几个已有角色当风格参考（2 到 3 个角色 id） */
+  refs: string[];
+  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉 */
+  background: string;
+}
+
 export interface PixelAvatarSeries {
   id: string;
   name: string;
@@ -62,6 +78,7 @@ export interface PixelAvatarSeries {
   propAnchor?: { dx: number; dy: number };
   colorSlots: Record<string, ColorSlotRole>;
   characters: PixelAvatarCharacter[];
+  generation?: AvatarGenerationTemplate;
 }
 
 export interface VectorPathPart {
@@ -101,6 +118,7 @@ export interface VectorAvatarSeries {
   propAnchor?: { x: number; y: number; scale?: number };
   colorSlots: Record<string, ColorSlotRole>;
   characters: VectorAvatarCharacter[];
+  generation?: AvatarGenerationTemplate;
 }
 
 /**
@@ -125,10 +143,34 @@ export interface ImageAvatarSeries {
   hob: string;
   supportsProps: boolean;
   characters: ImageAvatarCharacter[];
+  generation?: AvatarGenerationTemplate;
 }
 
 export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | ImageAvatarCharacter;
 export type AvatarSeries = PixelAvatarSeries | VectorAvatarSeries | ImageAvatarSeries;
+
+/**
+ * 生成出来的角色：在角色数据上多几样。带 owner（助手 id），只给这个助手用，不进别的助手的自动分配。
+ * 像素系列带 art / pal / eyeBg / eyeColor，图片系列带 src（服务端提供的图片路径）。
+ */
+export interface GeneratedAvatarCharacter {
+  id: string;
+  seriesId: string;
+  owner: string;
+  createdAt: string;
+  /** 写主体那一步定下的外观描述（英文名词短语） */
+  subject: string;
+  character: PixelAvatarCharacter | ImageAvatarCharacter;
+}
+
+/** 合并后的系列里，角色可能带 owner（生成的）；内置角色没有。 */
+export type OwnedAvatarCharacter = AvatarCharacter & { owner?: string };
+
+export type MergedAvatarSeries<T extends AvatarSeries = AvatarSeries> = T extends PixelAvatarSeries
+  ? Omit<PixelAvatarSeries, "characters"> & { characters: (PixelAvatarCharacter & { owner?: string })[] }
+  : T extends VectorAvatarSeries
+    ? Omit<VectorAvatarSeries, "characters"> & { characters: (VectorAvatarCharacter & { owner?: string })[] }
+    : Omit<ImageAvatarSeries, "characters"> & { characters: (ImageAvatarCharacter & { owner?: string })[] };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const SLUG = /^[a-z0-9-]+$/;
@@ -556,6 +598,19 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     errors.push("缺少有效的 hob 主助手角色指定（hob 必须在 characters 里）");
   }
 
+  if (raw.generation !== undefined) {
+    const template = raw.generation;
+    if (!isObject(template)) errors.push("generation 必须是对象");
+    else {
+      if (typeof template.style !== "string" || !template.style.trim()) errors.push("generation.style 不能为空");
+      if (typeof template.prompt !== "string" || !template.prompt.includes("{subject}")) errors.push("generation.prompt 要是带 {subject} 占位的提示词");
+      if (!Array.isArray(template.refs) || template.refs.some((ref) => typeof ref !== "string" || !seenIds.has(ref))) {
+        errors.push("generation.refs 要是已有角色的 id 数组");
+      }
+      if (typeof template.background !== "string" || !HEX.test(template.background)) errors.push("generation.background 必须是 #rrggbb");
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return { ok: true, series: raw as unknown as AvatarSeries };
 }
@@ -660,7 +715,7 @@ const ANIMAL_SPECS: AnimalSpec[] = [
   { id: "turtle", name: "乌龟", nameEn: "Turtle", defaultColor: "teal", keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"] },
 ];
 
-function imageSeries(id: string, name: string, nameEn: string): ImageAvatarSeries {
+function imageSeries(id: string, name: string, nameEn: string, generation: AvatarGenerationTemplate): ImageAvatarSeries {
   return {
     id,
     name,
@@ -669,12 +724,35 @@ function imageSeries(id: string, name: string, nameEn: string): ImageAvatarSerie
     hob: "lion",
     supportsProps: false,
     characters: ANIMAL_SPECS.map((animal) => ({ ...animal, src: `/avatars/${id}/${animal.id}.webp` })),
+    generation,
   };
 }
 
 /** 扁平插画、黏土玩偶：同一个主题两种生图画风。 */
-export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration");
-export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine");
+export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration", {
+  style: "扁平插画：简洁的矢量风插画，大色块、干净的轮廓线、少量柔和渐变，可爱友好",
+  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a flat vector-style illustration of {subject}: head portrait only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, cute and friendly, bold simple shapes, clean outlines, soft shading, a small harmonious palette. Style: flat illustration, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame.",
+  refs: ["lion", "cat", "fox"],
+  background: "#ff00ff",
+});
+export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine", {
+  style: "黏土玩偶：像手工捏的黏土小像，圆润的造型、柔和的棚拍光、看得出黏土质感，可爱友好",
+  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a cute clay figurine of {subject} photographed as a product shot: head only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, soft studio lighting, visible clay texture, rounded shapes, friendly expression. Style: clay figurine, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow on the background, no frame.",
+  refs: ["lion", "cat", "fox"],
+  background: "#ff00ff",
+});
+
+/**
+ * 生图像素系列的提示词：只画头、正面、2×2 纯色眼睛、眼睛落在一块纯色区域中间且四周留 3 格以上、
+ * 鼻子在眼睛下方 3 行以上、深色描边、平涂、颜色上限、纯品红背景、不要文字边框阴影。
+ * 模板里不写画什么动物，主体由写主体那一步填进 {subject}。参考 .scratch/v2/ref/avatar-gen/pixel16/gen.sh。
+ */
+const PIXEL_HEAD_TEMPLATE: AvatarGenerationTemplate = {
+  style: "经典干净的像素画：一格深棕色描边、平涂、不用渐变和抖动、颜色很少，可爱友好",
+  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a 32x32 pixel-art head portrait of {subject}, shown hugely upscaled with nearest-neighbor so every pixel is a crisp square block on an exact 32x32 grid. Composition: head only (no body, no shoulders), front-facing, centered, filling about 85% of the grid width; if the subject includes a small prop, keep it small and away from the face and eyes. Face layout (important, the eyes will be animated to glance around): a large, flat, single-color face area. Eyes: two simple solid dark-brown eyes, each exactly a 2x2 pixel block, no white highlight pixels. Each eye has at least 3 pixels of plain face color on its left, right and above, and the nose/muzzle starts at least 3 pixel rows below the bottom of the eyes. Eyes sit in the upper-middle of the face, 6 pixels apart. Small nose and simple mouth low on the face. Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame, perfectly square pixel grid.",
+  refs: ["lion", "cat", "fox"],
+  background: "#ff00ff",
+};
 
 /* ---------------- 像素动物：生图 → 规整网格 → 标眼睛，直接用火苗那套眼睛动画 ---------------- */
 
@@ -701,6 +779,7 @@ export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
     defaultColor: animal.defaultColor,
     ...ANIMAL_PIXEL_ART[animal.id],
   })),
+  generation: PIXEL_HEAD_TEMPLATE,
 };
 
 export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
@@ -715,8 +794,41 @@ export function isAvatarSeriesId(id: unknown): id is string {
   return typeof id === "string" && BUILTIN_AVATAR_SERIES.some((s) => s.id === id);
 }
 
+/* ---------------- 本机生成的角色：合并进系列，前后端共用 ---------------- */
+
+let generatedCharacters: readonly GeneratedAvatarCharacter[] = [];
+
+/** 本机生成出来的角色（服务端从 HOB_HOME/avatars 读出来；前端从 bootstrap 和 avatar-gen 事件拿）。改了就换整份。 */
+export function setGeneratedAvatarCharacters(list: readonly GeneratedAvatarCharacter[]): void {
+  generatedCharacters = list;
+}
+
+export function generatedAvatarCharacters(): readonly GeneratedAvatarCharacter[] {
+  return generatedCharacters;
+}
+
+/** 一个生成出来的角色换算成系列里的角色（带 owner）。id 和系列里已有的撞上就不要：内置的优先。 */
+function ownedCharacter(entry: GeneratedAvatarCharacter): OwnedAvatarCharacter | undefined {
+  if (!entry.character || typeof entry.character.id !== "string") return undefined;
+  return { ...entry.character, owner: entry.owner } as OwnedAvatarCharacter;
+}
+
+/** 把这个系列本机生成的角色接在内置角色后面。 */
+export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): T {
+  const own = generated.filter((entry) => entry.seriesId === series.id).map(ownedCharacter).filter((c): c is OwnedAvatarCharacter => Boolean(c));
+  if (!own.length) return series;
+  const builtinIds = new Set(series.characters.map((c) => c.id));
+  const extra = own.filter((c) => !builtinIds.has(c.id));
+  return { ...series, characters: [...series.characters, ...extra] } as T;
+}
+
+/** 全部系列（内置 + 本机生成的角色）。 */
+export function allAvatarSeries(generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): AvatarSeries[] {
+  return BUILTIN_AVATAR_SERIES.map((series) => mergeGeneratedCharacters(series, generated));
+}
+
 export function getAvatarSeries(id?: string): AvatarSeries {
-  return BUILTIN_AVATAR_SERIES.find((s) => s.id === id) ?? FLAME_SERIES;
+  return allAvatarSeries().find((s) => s.id === id) ?? FLAME_SERIES;
 }
 
 /* ---------------- 自动分配：按职责关键词，撞了顺延 ---------------- */
@@ -789,7 +901,9 @@ export function resolveSeriesPicks(
   const unassigned: typeof assistants[number][] = [];
   for (const a of assistants) {
     const picked = a.avatarPicks?.[series.id];
-    if (picked && validIds.has(picked)) {
+    const pickedChar = picked ? series.characters.find((c) => c.id === picked) : undefined;
+    // 生成的角色只给 owner 用：别的助手存着指向它的选择，当没选过
+    if (picked && pickedChar && (!("owner" in pickedChar) || pickedChar.owner === a.id)) {
       claim(a.id, picked);
     } else if (a.primary || a.id === "hob") {
       claim(a.id, series.hob);
@@ -801,9 +915,10 @@ export function resolveSeriesPicks(
   // 稳定排序：同一组助手在任何排序/置顶操作后都拿到同一套分配
   unassigned.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "") || a.id.localeCompare(b.id));
 
-  const pool = series.characters.length > 1
-    ? series.characters.filter((c) => c.id !== series.hob)
-    : series.characters;
+  // 自动分配只从内置角色里挑，生成的角色不进池子
+  const pool = (series.characters.length > 1 ? series.characters.filter((c) => c.id !== series.hob) : [...series.characters])
+    .filter((c) => !("owner" in c));
+  if (!pool.length) pool.push(...series.characters.filter((c) => !("owner" in c)));
 
   for (const a of unassigned) {
     const start = hashId(a.id) % pool.length;
@@ -834,6 +949,50 @@ export function draftCharacter(
 ): string {
   const seed = { ...draft, primary: false, avatarPicks: undefined };
   return resolveSeriesPicks(series, [...assistants.filter((a) => a.id !== seed.id), seed])[seed.id] ?? series.hob;
+}
+
+/* ---------------- 详情页：每个助手在这个系列里对上了没有 ---------------- */
+
+export type AvatarMappingKind = "auto" | "picked" | "generated" | "custom" | "unmapped";
+
+export interface AvatarMapping {
+  assistantId: string;
+  characterId: string;
+  /**
+   * auto：按职责分配，没和别人重复；picked：你选的；generated：生成的（owner 是它自己）；
+   * custom：火苗系列里用自画道具；unmapped：映射不上（自画头像还没在这个系列里选过角色，或者预设角色不够分、和别的助手重复了）
+   */
+  kind: AvatarMappingKind;
+  /** unmapped 的原因 */
+  reason?: "custom" | "duplicate";
+  /** 和哪些助手分到了同一个角色 */
+  sharedWith: string[];
+}
+
+/** 一组助手在一个系列里的映射：谁用哪个角色、怎么对上的。 */
+export function seriesMappings(
+  series: AvatarSeries,
+  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "prop" | "primary" | "createdAt" | "avatarPicks">[],
+): AvatarMapping[] {
+  const picks = resolveSeriesPicks(series, assistants);
+  const characters = new Map(series.characters.map((c) => [c.id, c as OwnedAvatarCharacter]));
+  const byCharacter = new Map<string, string[]>();
+  for (const [aid, cid] of Object.entries(picks)) byCharacter.set(cid, [...(byCharacter.get(cid) ?? []), aid]);
+  return assistants.map((a) => {
+    const characterId = picks[a.id] ?? series.hob;
+    const explicit = a.avatarPicks?.[series.id];
+    const character = characters.get(characterId);
+    const sharedWith = (byCharacter.get(characterId) ?? []).filter((other) => other !== a.id);
+    if (series.id === "flame") {
+      const custom = parseSprite(a.sprite)?.prop === "custom";
+      return { assistantId: a.id, characterId, kind: custom ? "custom" : explicit ? "picked" : "auto", sharedWith };
+    }
+    if (character?.owner && character.owner === a.id) return { assistantId: a.id, characterId, kind: "generated", sharedWith };
+    if (explicit && character && !character.owner) return { assistantId: a.id, characterId, kind: "picked", sharedWith };
+    if (parseSprite(a.sprite)?.prop === "custom") return { assistantId: a.id, characterId, kind: "unmapped", reason: "custom", sharedWith };
+    if (sharedWith.length) return { assistantId: a.id, characterId, kind: "unmapped", reason: "duplicate", sharedWith };
+    return { assistantId: a.id, characterId, kind: "auto", sharedWith };
+  });
 }
 
 /* ---------------- 渲染数据构建（pixel / vector / 表情） ---------------- */

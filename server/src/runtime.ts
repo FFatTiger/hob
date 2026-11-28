@@ -41,6 +41,7 @@ import { UsageService as UsageServiceImpl } from "./usage.ts";
 import { UpdateChecker } from "./update-check.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
+import { AvatarStore } from "./avatars.ts";
 
 /**
  * 进程内的全部服务。构造时先建 store/bus/pi，再把 router / jobs / routines 挂上去
@@ -55,6 +56,8 @@ export interface HobRuntime {
   store: Store;
   bus: Bus;
   knowledge: KnowledgeStore;
+  /** 本机生成的头像角色（avatars/<系列 id>/）和它们的登记表 */
+  avatars: AvatarStore;
   pi: PiHost;
   plugins: PluginHost;
   /** 带模型的插件：共享 Bun 宿主、账号凭据、五种登录流程、模型缓存与内部代理 */
@@ -117,6 +120,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   store.migrateAssistantDuties();
   migrateProductOwnerDuty(store);
   const bus = new BusImpl();
+  const avatars = new AvatarStore(options.home);
+  avatars.load();
   const settings = new SettingsStoreImpl(options.home, {
     ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),
   });
@@ -161,6 +166,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     config: options.config,
     store,
     bus,
+    avatars,
     knowledge: new KnowledgeStore(options.home, bus, store, undefined, () => settings.settings.knowledge?.embedding ?? { source: "off" }),
     pi: options.pi,
     plugins,

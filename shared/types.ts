@@ -2,6 +2,7 @@
 import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
+import type { GeneratedAvatarCharacter } from "./avatar-series.ts";
 export type {
   Card,
   CardActionRequest,
@@ -616,6 +617,63 @@ export interface Assistant {
   topics?: { enabledAt: Iso };
   createdAt: Iso;
   splitFrom?: { from: string; at: Iso; readonly conversations?: number }; // conversations 仅供读取旧数据
+}
+
+/* ---------------- 头像生成（设置 → 外观 → 头像系列详情页） ---------------- */
+
+/** 生成流程里的一项检查：通过与否，原因要能直接拿去改提示词重画。 */
+export interface AvatarGenCheck {
+  /** eyes：找到一对眼睛；eyeReach：四个方向能动；colors：颜色数；frame：头在圆框里；contrast：浅色深色底上都看得清；format：整体过系列格式校验 */
+  key: "eyes" | "eyeReach" | "colors" | "frame" | "contrast" | "format";
+  ok: boolean;
+  text: string;
+}
+
+/** 一次出图（含它的规整和检查）。不通过就带着原因重画，一个 run 里最多三次。 */
+export interface AvatarGenAttempt {
+  /** 第几次生成，从 1 起；每次都是一次图像生成调用，失败也算 */
+  n: number;
+  /** 出图的原图（服务端提供的路径） */
+  image?: { path: string; width: number; height: number };
+  /** 规整后的结果：像素系列是网格数据（放大显示），图片系列是 256×256 圆形 webp 的路径 */
+  result?: PixelAvatarResult | { kind: "image"; src: string };
+  checks?: AvatarGenCheck[];
+  /** 出图或规整这一步失败的原因 */
+  error?: string;
+}
+
+export interface PixelAvatarResult {
+  kind: "pixel";
+  art: string[];
+  pal: Record<string, string>;
+  eyeBg?: string;
+  eyeColor?: string;
+  ink: string;
+}
+
+/** 一个助手在一个系列里生成头像的整个过程；生成在服务端跑，和页面开没开无关。 */
+export interface AvatarGenRun {
+  id: string;
+  seriesId: string;
+  assistantId: string;
+  assistantName: string;
+  status: "running" | "done" | "failed";
+  /** 正在跑的那一步 */
+  step?: "subject" | "image" | "normalize" | "check";
+  /** 写主体那一步定下的外观描述 */
+  subject?: string;
+  attempts: AvatarGenAttempt[];
+  /** 成功后生成的角色 */
+  characterId?: string;
+  /** 最终失败的原因 */
+  error?: string;
+  startedAt: Iso;
+  endedAt?: Iso;
+}
+
+export interface AvatarGenView {
+  generated: GeneratedAvatarCharacter[];
+  runs: AvatarGenRun[];
 }
 
 export type RouterActivity = { state: "thinking" | "tool"; label: string };
@@ -1509,6 +1567,8 @@ export interface Bootstrap {
   delegations?: Delegation[];
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
+  /** 本机生成出来的头像角色和最近的生成过程（详情页刷新后能接着看） */
+  avatars?: AvatarGenView;
 }
 
 export type HobEvent =
@@ -1543,7 +1603,8 @@ export type HobEvent =
   | { type: "update"; update: UpdateCheck } // 版本检查结果变化
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
-  | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView }; // 供应商插件宿主、账号、登录或模型有变化
+  | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[] }; // 头像生成的过程有变化（run），或本机生成的角色增减（换整份 generated）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

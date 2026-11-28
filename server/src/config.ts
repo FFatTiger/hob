@@ -148,6 +148,15 @@ export function archiveAssistantsDir(home: string): string {
   return join(home, "archive", "assistants");
 }
 
+/** 本机生成的头像角色：avatars/<系列 id>/<角色 id>.json 和同名图片；生成过程在 runs/ 下。 */
+export function avatarsDir(home: string): string {
+  return join(home, "avatars");
+}
+
+export function avatarSeriesDir(home: string, seriesId: string): string {
+  return join(avatarsDir(home), seriesId);
+}
+
 /** v1 → v2 迁移记下的「旧路径 → 新路径」；会话文件里的老路径靠它解析。 */
 export function movesFile(home: string): string {
   return join(systemDir(home), "moves.json");

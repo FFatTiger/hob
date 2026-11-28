@@ -707,8 +707,12 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
       if (typeof charId !== "string" || !charId.trim()) {
         return { status: 400, body: { error: "头像角色选择无效。" } };
       }
-      if (isAvatarSeriesId(seriesId) && !getAvatarSeries(seriesId).characters.some((c) => c.id === charId)) {
-        return { status: 400, body: { error: "头像角色不存在。" } };
+      if (isAvatarSeriesId(seriesId)) {
+        const character = getAvatarSeries(seriesId).characters.find((c) => c.id === charId);
+        // 生成的角色只给它的 owner 用：别的助手选它当不存在
+        if (!character || ("owner" in character && character.owner !== id)) {
+          return { status: 400, body: { error: "头像角色不存在。" } };
+        }
       }
       merged[seriesId] = charId;
     }
@@ -921,6 +925,8 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   }
 
   router.forget(id);
+  // 它生成的头像角色跟着它走：别的助手用不上，留着也没人认得
+  if (runtime.avatars.removeOwnedBy(id).length) bus.emit({ type: "avatar-gen", generated: [...runtime.avatars.list()] });
   // 助手走了：从它所在的群里移出，群主换人；群里没人了就一起归档
   await runtime.groups.assistantArchived(id);
   const routines = store.routines().filter((routine) => routine.assistantId === id);

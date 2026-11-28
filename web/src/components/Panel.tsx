@@ -1468,9 +1468,9 @@ function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: stri
           {t("完成")}
         </button>
       </div>
-      <div className="note">
+      <div className="note sprite-note">
         {series.kind === "image"
-          ? t("这个系列按图片显示，不跟助手颜色变；换回火苗或像素系列时仍用这个助手的颜色。")
+          ? t("这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。")
           : t("角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。")}
       </div>
     </>

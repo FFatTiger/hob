@@ -13,6 +13,7 @@ import {
   type PropId,
 } from "./sprites.ts";
 import { currentLocale } from "./i18n.ts";
+import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
 import type { Assistant, CustomProp } from "./types.ts";
 
 /** 系列和角色的名字：数据里中文、英文各存一份，按界面语言取（没英文就用中文）。 */
@@ -270,8 +271,8 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     }
   } else if (raw.kind === "pixel") {
     const size = Number(raw.size);
-    if (!Number.isInteger(size) || size < 8 || size > 32) {
-      errors.push("像素系列 size 必须是 8 到 32 的整数");
+    if (!Number.isInteger(size) || size < 8 || size > 48) {
+      errors.push("像素系列 size 必须是 8 到 48 的整数");
     }
     for (const [index, char] of raw.characters.entries()) {
       const prefix = `characters[${index}]`;
@@ -433,7 +434,8 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
         const eyeHex = typeof char.eyeColor === "string" && HEX.test(char.eyeColor) ? char.eyeColor : ink;
         for (const bgKey of eyeBgKeys) {
           const bgHex = resolved(bgKey);
-          if (bgHex && contrastRatio(eyeHex, bgHex) < 3.0) {
+          // 眼睛是 2×2 的整块，不需要正文那样的对比度，只要看得出是眼睛；2.5 是「看得见」的底线
+          if (bgHex && contrastRatio(eyeHex, bgHex) < 2.5) {
             errors.push(`${prefix}（「${cid || "?"}」）眼睛与面部颜色对比度不足`);
           }
         }
@@ -635,25 +637,27 @@ interface AnimalSpec {
   name: string;
   nameEn: string;
   keywords: string[];
+  /** 自动分配撞车时用来错开、圆底的默认色 */
+  defaultColor: ColorId;
 }
 
 const ANIMAL_SPECS: AnimalSpec[] = [
-  { id: "lion", name: "狮子", nameEn: "Lion", keywords: ["主助手", "统筹", "协调", "总管", "日常", "hob", "main"] },
-  { id: "cat", name: "猫", nameEn: "Cat", keywords: ["写作", "文档", "文章", "周报", "编辑", "文案", "笔记", "整理", "内容"] },
-  { id: "dog", name: "狗", nameEn: "Dog", keywords: ["助手", "提醒", "日程", "待办", "消息", "客服", "陪伴", "邮件", "通知"] },
-  { id: "fox", name: "狐狸", nameEn: "Fox", keywords: ["策划", "产品", "需求", "市场", "运营", "营销", "创意", "分析"] },
-  { id: "owl", name: "猫头鹰", nameEn: "Owl", keywords: ["调研", "研究", "学习", "读书", "知识", "审查", "学术", "翻译", "论文", "夜班"] },
-  { id: "rabbit", name: "兔子", nameEn: "Rabbit", keywords: ["设计", "界面", "视觉", "排版", "美工", "画图", "图像", "敏捷", "迭代"] },
-  { id: "bear", name: "熊", nameEn: "Bear", keywords: ["管理", "项目", "仓库", "备份", "存储", "文件", "归档", "管理员"] },
-  { id: "penguin", name: "企鹅", nameEn: "Penguin", keywords: ["服务器", "运维", "linux", "部署", "容器", "系统", "主机", "监控"] },
-  { id: "beaver", name: "海狸", nameEn: "Beaver", keywords: ["代码", "开发", "编程", "工程", "架构", "构建", "前端", "后端", "脚本"] },
-  { id: "hedgehog", name: "刺猬", nameEn: "Hedgehog", keywords: ["安全", "权限", "审计", "密码", "隐私", "合规", "防护", "告警", "值班"] },
-  { id: "squirrel", name: "松鼠", nameEn: "Squirrel", keywords: ["记账", "财务", "账单", "预算", "报销", "钱", "资产", "采购", "购物"] },
-  { id: "frog", name: "青蛙", nameEn: "Frog", keywords: ["测试", "质量", "bug", "qa", "验证", "检查", "回归", "调试"] },
-  { id: "deer", name: "鹿", nameEn: "Deer", keywords: ["健康", "运动", "健身", "饮食", "睡眠", "医疗", "习惯"] },
-  { id: "panda", name: "熊猫", nameEn: "Panda", keywords: ["家庭", "家居", "nas", "生活", "旅行", "美食", "清单"] },
-  { id: "whale", name: "鲸", nameEn: "Whale", keywords: ["数据", "数据库", "sql", "统计", "报表", "ai", "终端", "命令行"] },
-  { id: "turtle", name: "乌龟", nameEn: "Turtle", keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"] },
+  { id: "lion", name: "狮子", nameEn: "Lion", defaultColor: "orange", keywords: ["主助手", "统筹", "协调", "总管", "日常", "hob", "main"] },
+  { id: "cat", name: "猫", nameEn: "Cat", defaultColor: "purple", keywords: ["写作", "文档", "文章", "周报", "编辑", "文案", "笔记", "整理", "内容"] },
+  { id: "dog", name: "狗", nameEn: "Dog", defaultColor: "blue", keywords: ["助手", "提醒", "日程", "待办", "消息", "客服", "陪伴", "邮件", "通知"] },
+  { id: "fox", name: "狐狸", nameEn: "Fox", defaultColor: "red", keywords: ["策划", "产品", "需求", "市场", "运营", "营销", "创意", "分析"] },
+  { id: "owl", name: "猫头鹰", nameEn: "Owl", defaultColor: "slate", keywords: ["调研", "研究", "学习", "读书", "知识", "审查", "学术", "翻译", "论文", "夜班"] },
+  { id: "rabbit", name: "兔子", nameEn: "Rabbit", defaultColor: "pink", keywords: ["设计", "界面", "视觉", "排版", "美工", "画图", "图像", "敏捷", "迭代"] },
+  { id: "bear", name: "熊", nameEn: "Bear", defaultColor: "orange", keywords: ["管理", "项目", "仓库", "备份", "存储", "文件", "归档", "管理员"] },
+  { id: "penguin", name: "企鹅", nameEn: "Penguin", defaultColor: "slate", keywords: ["服务器", "运维", "linux", "部署", "容器", "系统", "主机", "监控"] },
+  { id: "beaver", name: "海狸", nameEn: "Beaver", defaultColor: "teal", keywords: ["代码", "开发", "编程", "工程", "架构", "构建", "前端", "后端", "脚本"] },
+  { id: "hedgehog", name: "刺猬", nameEn: "Hedgehog", defaultColor: "blue", keywords: ["安全", "权限", "审计", "密码", "隐私", "合规", "防护", "告警", "值班"] },
+  { id: "squirrel", name: "松鼠", nameEn: "Squirrel", defaultColor: "green", keywords: ["记账", "财务", "账单", "预算", "报销", "钱", "资产", "采购", "购物"] },
+  { id: "frog", name: "青蛙", nameEn: "Frog", defaultColor: "green", keywords: ["测试", "质量", "bug", "qa", "验证", "检查", "回归", "调试"] },
+  { id: "deer", name: "鹿", nameEn: "Deer", defaultColor: "pink", keywords: ["健康", "运动", "健身", "饮食", "睡眠", "医疗", "习惯"] },
+  { id: "panda", name: "熊猫", nameEn: "Panda", defaultColor: "teal", keywords: ["家庭", "家居", "nas", "生活", "旅行", "美食", "清单"] },
+  { id: "whale", name: "鲸", nameEn: "Whale", defaultColor: "blue", keywords: ["数据", "数据库", "sql", "统计", "报表", "ai", "终端", "命令行"] },
+  { id: "turtle", name: "乌龟", nameEn: "Turtle", defaultColor: "teal", keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"] },
 ];
 
 function imageSeries(id: string, name: string, nameEn: string): ImageAvatarSeries {
@@ -668,73 +672,35 @@ function imageSeries(id: string, name: string, nameEn: string): ImageAvatarSerie
   };
 }
 
-/** 扁平插画、黏土玩偶、精细像素：同一个主题三种风格，让用户看得出风格可选。 */
+/** 扁平插画、黏土玩偶：同一个主题两种生图画风。 */
 export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration");
 export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine");
-export const ANIMALS_PIXEL_SERIES = imageSeries("animals-pixel", "精细像素", "Detailed pixel art");
 
-/* ---------------- 试做：生图规整成像素网格的狮子（32×32，带眼睛标记） ---------------- */
+/* ---------------- 像素动物：生图 → 规整网格 → 标眼睛，直接用火苗那套眼睛动画 ---------------- */
 
 /**
- * 试做系列：生图出一张像素风头像，规整成 32×32 的网格和调色板，把眼睛标成 e，
- * 直接用火苗那套眨眼 / 思考 / 干活 / 看一圈的动画。现在只有一只狮子，同时当 Hob 位。
- * 画里没用助手色位（colorSlots 为空），颜色固定。
+ * 16 只生图做的像素动物（36×36）：生图、`convert.py` 规整成网格和调色板、2×2 眼睛标成 `e`，
+ * 直接用火苗那套眨眼 / 思考 / 干活 / 看一圈的动画。画里没用助手色位（colorSlots 为空），
+ * 颜色固定，圆底仍跟着助手颜色走；描边统一用深棕 #3a1300。
  */
-export const PIXEL_LION_SERIES: PixelAvatarSeries = {
-  id: "pixel-lion",
-  name: "像素动物（试做）",
-  nameEn: "Pixel animals (trial)",
+export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
+  id: "animals-pixel",
+  name: "像素动物",
+  nameEn: "Pixel animals",
   kind: "pixel",
-  size: 32,
-  ink: "#380d00",
+  size: 36,
+  ink: "#3a1300",
   hob: "lion",
   supportsProps: false,
   colorSlots: {},
-  characters: [
-    {
-      id: "lion",
-      name: "狮子",
-      nameEn: "Lion",
-      keywords: ["主助手", "统筹", "协调", "总管"],
-      defaultColor: "orange",
-      eyeBg: "c",
-      pal: { m: "#d85407", c: "#fbe5b5", y: "#fbb916" },
-      art: [
-        "..............kkkk..............",
-        ".............kkmmkk.............",
-        ".........kkkkkmmmmkkkkk.........",
-        "........kkmmmkmmmmkmmmkk........",
-        ".....kkkkmmmmmmmmmmmmmmkkkk.....",
-        "...kkyyyykkmmmmmmmmmmkkyyyykk...",
-        "...kyymmyykmmmmmmmmmmkyymmyyk...",
-        "...kymccmymmmmmmmmmmmmymccmyk...",
-        "...kymccmmmmmyymmyymmmmmccmyk...",
-        "...kymccmmmmmyyyyyymmmmmccmyk...",
-        "...kkycmmmyyyyyyyyyyyymmmcykk...",
-        "..kmmkmmyyyyyyyyyyyyyyyymmkmmk..",
-        ".kmmmmmmyyccccyyyyccccyyymmmmmk.",
-        ".kmmmmmmyccccccccccccccyymmmmmk.",
-        ".kmmmmmyyccccccccccccccyymmmmmk.",
-        "kmmmmmmyccccccccccccccccymmmmmmk",
-        "kmmkmmyyccceecccccceecccyymmkmmk",
-        "kkkmmmyyccceecccccceecccyymmmkkk",
-        "..kmmmyccccccccccccccccccymmmk..",
-        ".kkmmmyccccccckkkkcccccccymmmkk.",
-        ".kmmmmyyccccccckkcccccccyymmmmk.",
-        ".kmmmmyyccccckcccckcccccyymmmmk.",
-        ".kkmmmmyyccccckkkkcccccyymmmmkk.",
-        "..kmmmmyyyyccccccccccyyymmmmmk..",
-        "..kkkmmmmyyyyccccccyyyymmmmkkk..",
-        "....kmmmmmmmyyyyyyyymmmmmmmk....",
-        "....kmmmmmmmmmmyymmmmmmmmmmk....",
-        ".....kkkkmmmmmmmmmmmmmmmkmk.....",
-        ".......kkmmmkmmmmmmkmmmmk.......",
-        "......kkkmmkkmmmmmmkkmmkkk......",
-        ".....kkykkkcckmmmmkcckkkykk.....",
-        ".....kyyyyyccckmmkcccyyyyykk....",
-      ],
-    },
-  ],
+  characters: ANIMAL_SPECS.map((animal) => ({
+    id: animal.id,
+    name: animal.name,
+    nameEn: animal.nameEn,
+    keywords: animal.keywords,
+    defaultColor: animal.defaultColor,
+    ...ANIMAL_PIXEL_ART[animal.id],
+  })),
 };
 
 export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
@@ -742,7 +708,6 @@ export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
   ANIMALS_FLAT_SERIES,
   ANIMALS_CLAY_SERIES,
   ANIMALS_PIXEL_SERIES,
-  PIXEL_LION_SERIES,
 ];
 export const DEFAULT_AVATAR_SERIES = "flame";
 
@@ -1040,13 +1005,19 @@ export function eyeReach(art: string[], eyeBg: string, nominal: number): EyeReac
   const quadrants: [EyeDirection, EyeDirection][] = [["l", "d"], ["l", "u"], ["r", "d"], ["r", "u"]];
   for (const [xd, yd] of quadrants) {
     if (fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) continue;
-    // 放不下时压一个方向：上象限先保住“抬眼”（压横向），下象限先保住左右看（压往下的），
-    // 因为关键帧里横向位移更大、左右看用得最多，而往下最容易碰到鼻子
-    const first = yd === "u" ? xd : yd;
-    const second = first === xd ? yd : xd;
-    const keep = reach[second];
-    reach[first] = largestIn(first, reach[first], (base) => fits({ ...ZERO_REACH, [first]: base[first], [second]: keep }), ZERO_REACH);
-    if (!fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) reach[first] = 0;
+    // 斜着放不下时两个轴按同一比例一起缩，保住斜着看的方向（不是把一个轴直接砍成 0），
+    // 取能放下的最大比例
+    let best = 0;
+    for (let k = 0.05; k <= 1 + 1e-9; k += 0.05) {
+      if (!fits({ ...ZERO_REACH, [xd]: reach[xd] * k, [yd]: reach[yd] * k })) break;
+      best = k;
+    }
+    reach[xd] = Math.round(reach[xd] * best * 100) / 100;
+    reach[yd] = Math.round(reach[yd] * best * 100) / 100;
+    if (!fits({ ...ZERO_REACH, [xd]: reach[xd], [yd]: reach[yd] })) {
+      reach[xd] = 0;
+      reach[yd] = 0;
+    }
   }
   reachCache.set(art, reach);
   return clamp(reach);

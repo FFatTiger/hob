@@ -1082,6 +1082,36 @@ svg.i {
 /* 生图系列：图片本身已经圆形裁好、外面透明，直接填满头像圆，不再叠圆底色 */
 .av-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
 .av-free .av-img { border-radius: 0; }
+/* 图片系列没有五官级别的眼动，整张图轻轻动一下：思考歪头、干活点头、首页偶尔歪一下；
+   只动 <img> 本身，右下角状态小标不动；起点用 --eye-delay 错开 */
+.av-img-motion {
+  transform-origin: 50% 62%;
+  animation-delay: var(--eye-delay, 0s);
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+}
+.av-img-think { animation-name: img-think; animation-duration: 9s; }
+.av-img-work { animation-name: img-work; animation-duration: 5s; }
+.av-img-home, .av-img-peek { animation-name: img-home; animation-duration: 17s; }
+/* 思考：慢慢歪一下，停一会儿，再回正 */
+@keyframes img-think {
+  0%, 14% { transform: rotate(0deg); }
+  26%, 54% { transform: rotate(2.5deg); }
+  66%, 100% { transform: rotate(0deg); }
+}
+/* 干活：小幅点头，幅度不到一格 */
+@keyframes img-work {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  28% { transform: translateY(1.5%) rotate(0.7deg); }
+  52% { transform: translateY(0.3%) rotate(0deg); }
+  76% { transform: translateY(1.3%) rotate(-0.7deg); }
+}
+/* 首页 / 看一圈：大多时候不动，一圈开头轻轻歪一下 */
+@keyframes img-home {
+  0%, 6% { transform: rotate(0deg); }
+  9%, 15% { transform: rotate(-2deg); }
+  18%, 100% { transform: rotate(0deg); }
+}
 /* 右下角状态符号：淡蓝 ··· 正在工作，? 等你确认，红 ! 受阻，绿色对勾完成未读；外圈和列表底色一样 */
 .av-marked { position: relative; }
 .av-mark {
@@ -1224,7 +1254,7 @@ svg.i {
 @keyframes activity-shimmer { to { background-position: -220% 0; } }
 .boot-loading { display: flex; flex-direction: column; align-items: center; gap: 16px; }
 @media (prefers-reduced-motion: reduce) {
-  .av-motion .av-eyes, .av-motion .av-blink, .activity-shimmer { animation: none; }
+  .av-motion .av-eyes, .av-motion .av-blink, .activity-shimmer, .av-img-motion { animation: none; }
   .activity-shimmer { color: var(--text2); }
 }
 
@@ -3005,6 +3035,10 @@ html:lang(en) .screen .v {
 }
 .sprite-colors .hob-btn {
   margin-left: 6px;
+}
+/* 头像选择器下面那行说明：和后面的「基本信息」拉开一点 */
+.sprite-note {
+  margin-bottom: 20px;
 }
 /* 助手设置底部：收起 / 归档，确认就地展开 */
 .mergebar {

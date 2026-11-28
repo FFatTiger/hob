@@ -8,10 +8,8 @@ import {
   BUILTIN_AVATAR_SERIES,
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
-  PIXEL_LION_SERIES,
   draftCharacter,
   eyeReach,
-  eyeStepOf,
   getAvatarSeries,
   isAvatarSeriesId,
   renderAvatar,
@@ -106,25 +104,26 @@ const assistant = (over: Partial<Assistant> & { id: string }): Assistant => ({
 const webPublic = join(import.meta.dirname, "..", "..", "web", "public");
 
 describe("头像系列格式", () => {
-  it("自带五套系列都能通过校验，默认是火苗", () => {
-    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel", "pixel-lion"]);
+  it("自带四套系列都能通过校验，默认是火苗；试做的 pixel-lion 已去掉", () => {
+    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel"]);
     for (const series of BUILTIN_AVATAR_SERIES) {
       const result = validateAvatarSeries(series);
       expect(result.ok, `${series.id}: ${result.ok ? "" : result.errors.join("；")}`).toBe(true);
     }
     expect(DEFAULT_AVATAR_SERIES).toBe("flame");
     expect(isAvatarSeriesId("animals-flat")).toBe(true);
-    // 旧的、手画的 animals 系列已经去掉
+    // 旧的、手画的 animals 系列和试做的 pixel-lion 都已经去掉
     expect(isAvatarSeriesId("animals")).toBe(false);
+    expect(isAvatarSeriesId("pixel-lion")).toBe(false);
     expect(isAvatarSeriesId("nope")).toBe(false);
     expect(getAvatarSeries(undefined).id).toBe("flame");
     expect(getAvatarSeries("missing").id).toBe("flame");
   });
 
-  it("三套生图动物是同一个主题：16 个角色、Hob 是狮子、名字写的是画风", () => {
-    const styles = [ANIMALS_FLAT_SERIES, ANIMALS_CLAY_SERIES, ANIMALS_PIXEL_SERIES];
-    expect(styles.map((series) => series.name)).toEqual(["扁平插画", "黏土玩偶", "精细像素"]);
-    expect(styles.map((series) => series.nameEn)).toEqual(["Flat illustration", "Clay figurine", "Detailed pixel art"]);
+  it("两套图片动物是同一个主题：16 个角色、Hob 是狮子、图随包发出去", () => {
+    const styles = [ANIMALS_FLAT_SERIES, ANIMALS_CLAY_SERIES];
+    expect(styles.map((series) => series.name)).toEqual(["扁平插画", "黏土玩偶"]);
+    expect(styles.map((series) => series.nameEn)).toEqual(["Flat illustration", "Clay figurine"]);
     for (const series of styles) {
       expect(series.kind).toBe("image");
       expect(series.hob).toBe("lion");
@@ -137,9 +136,29 @@ describe("头像系列格式", () => {
         expect(existsSync(join(webPublic, character.src)), character.src).toBe(true);
       }
     }
-    // 三套是同一批角色
+    // 两套是同一批角色
     expect(ANIMALS_CLAY_SERIES.characters.map((c) => c.id)).toEqual(ANIMALS_FLAT_SERIES.characters.map((c) => c.id));
-    expect(ANIMALS_PIXEL_SERIES.characters.map((c) => c.id)).toEqual(ANIMALS_FLAT_SERIES.characters.map((c) => c.id));
+  });
+
+  it("像素动物：36×36、16 只、每只 8 个眼睛像素，校验能过", () => {
+    expect(ANIMALS_PIXEL_SERIES.kind).toBe("pixel");
+    expect(ANIMALS_PIXEL_SERIES.size).toBe(36);
+    expect(ANIMALS_PIXEL_SERIES.name).toBe("像素动物");
+    expect(ANIMALS_PIXEL_SERIES.hob).toBe("lion");
+    expect(ANIMALS_PIXEL_SERIES.characters).toHaveLength(16);
+    const lion = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "lion")!;
+    expect(lion.art).toHaveLength(36);
+    for (const row of lion.art) expect(row).toHaveLength(36);
+    const eyes: [number, number][] = [];
+    lion.art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "e") eyes.push([x, y]); }));
+    expect(eyes).toEqual([[12, 17], [13, 17], [21, 17], [22, 17], [12, 18], [13, 18], [21, 18], [22, 18]]);
+    expect(lion.eyeBg).toBe("b");
+    // 画出来是 36 行，眼睛还是 8 个像素
+    const art = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: "lion", sprite: "hob" });
+    expect(art.kind).toBe("pixel");
+    if (art.kind !== "pixel") return;
+    expect(art.rows).toHaveLength(36);
+    expect(art.rows.join("").split("e").length - 1).toBe(8);
   });
 
   it("生图系列：图片路径、表情、Hob 位、重复 id 都有校验", () => {
@@ -168,32 +187,12 @@ describe("头像系列格式", () => {
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
   });
 
-  it("试做的像素狮子：32×32、每只眼睛 2×2、周围是奶油色，校验能过", () => {
-    expect(validateAvatarSeries(PIXEL_LION_SERIES).ok).toBe(true);
-    expect(PIXEL_LION_SERIES.size).toBe(32);
-    expect(PIXEL_LION_SERIES.hob).toBe("lion");
-    const lion = PIXEL_LION_SERIES.characters[0];
-    expect(lion.art).toHaveLength(32);
-    for (const row of lion.art) expect(row).toHaveLength(32);
-    const eyes: [number, number][] = [];
-    lion.art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "e") eyes.push([x, y]); }));
-    expect(eyes).toEqual([[11, 16], [12, 16], [19, 16], [20, 16], [11, 17], [12, 17], [19, 17], [20, 17]]);
-    expect(lion.eyeBg).toBe("c");
-    // 画出来是 32 行，眼睛还是 8 个像素
-    const art = renderAvatar({ series: PIXEL_LION_SERIES, characterId: "lion", sprite: "hob" });
-    expect(art.kind).toBe("pixel");
-    if (art.kind !== "pixel") return;
-    expect(art.rows).toHaveLength(32);
-    expect(art.rows.join("").split("e").length - 1).toBe(8);
-  });
-
-  it("眼睛四个方向各算各的：狮子左右各 1 格、往上 2 格、往下被鼻子堵死；火苗是参照不参与", () => {
-    const lion = PIXEL_LION_SERIES.characters[0];
-    expect(eyeReach(lion.art, "c", 2)).toEqual({ l: 1, r: 1, u: 2, d: 0 });
-    const step = eyeStepOf(eyeReach(lion.art, "c", 2));
-    expect(step.l).toBeCloseTo(1 / 1.4, 3);
-    expect(step.u).toBe(2);
-    expect(step.d).toBe(0);
+  it("像素动物的眼睛四方向各算各的：狮子四边都能动，猫头鹰左边和下面贴着羽毛", () => {
+    const lion = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "lion")!;
+    expect(eyeReach(lion.art, lion.eyeBg!, 36 / 16)).toEqual({ l: 2.28, r: 2.99, u: 1.81, d: 1.91 });
+    const owl = ANIMALS_PIXEL_SERIES.characters.find((c) => c.id === "owl")!;
+    // 猫头鹰左边和下面本来就被深色羽毛贴着，只能往右、往上
+    expect(eyeReach(owl.art, owl.eyeBg!, 36 / 16)).toEqual({ l: 0, r: 1.89, u: 1.35, d: 0 });
   });
 
   it("四边都贴着时动不了，校验报出原因和方向", () => {
@@ -232,12 +231,13 @@ describe("头像系列格式", () => {
   });
 
   it("渲染时给出按角色算的步长，火苗四个方向都保持原来的 1px", () => {
-    const lion = renderAvatar({ series: PIXEL_LION_SERIES, characterId: "lion", sprite: "hob" });
+    const lion = renderAvatar({ series: ANIMALS_PIXEL_SERIES, characterId: "lion", sprite: "hob" });
     expect(lion.kind).toBe("pixel");
     if (lion.kind === "pixel") {
-      expect(lion.eyeStep.d).toBe(0);
-      expect(lion.eyeStep.u).toBe(2);
-      expect(lion.eyeStep.l).toBeCloseTo(1 / 1.4, 3);
+      expect(lion.eyeStep.l).toBeCloseTo(2.28 / 1.4, 3);
+      expect(lion.eyeStep.r).toBeCloseTo(2.99 / 1.4, 3);
+      expect(lion.eyeStep.u).toBeCloseTo(1.81, 3);
+      expect(lion.eyeStep.d).toBeCloseTo(1.91, 3);
     }
     const flame = renderAvatar({ series: FLAME_SERIES, characterId: "server", sprite: "server" });
     expect(flame.kind).toBe("pixel");

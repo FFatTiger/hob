@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_FLAT_SERIES, FLAME_SERIES, PIXEL_LION_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, FLAME_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 
 vi.mock("../store.ts", () => ({
@@ -82,27 +82,46 @@ describe("头像组件按系列画", () => {
     expect(drawnColors(html)).toContain("#ffcf4a");
   });
 
-  it("眼睛四个方向各一个步长：狮子往上是 2px、往下是 0，火苗四个方向都还是 1px", () => {
+  it("眼睛四个方向各一个步长：像素动物按角色算，火苗四个方向都还是 1px", () => {
     const flame = renderToStaticMarkup(<Avatar sprite="hob" size={40} motion="think" />);
     for (const dir of ["l", "r", "u", "d"]) expect(flame).toMatch(new RegExp(`--eye-${dir}:1px`));
-    const lion = renderToStaticMarkup(<Avatar series={PIXEL_LION_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
-    expect(lion).toMatch(/--eye-u:2px/);
-    expect(lion).toMatch(/--eye-d:0px/);
-    expect(lion).toMatch(/--eye-l:0\.7142857142857143px/);
-    expect(lion).toMatch(/--eye-r:0\.7142857142857143px/);
+    const lion = renderToStaticMarkup(<Avatar series={ANIMALS_PIXEL_SERIES} character="lion" sprite="hob" size={96} motion="think" />);
+    expect(lion).toMatch(/--eye-l:1\.6285714285714286px/);
+    expect(lion).toMatch(/--eye-r:2\.135714285714286px/);
+    expect(lion).toMatch(/--eye-u:1\.81px/);
+    expect(lion).toMatch(/--eye-d:1\.91px/);
   });
 
-  it("生图系列直接画那张图，不跟助手颜色变，也不做眨眼动画", () => {
+  it("生图系列直接画那张图，不跟助手颜色变，状态标记照常", () => {
     const html = renderToStaticMarkup(
       <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
         <Avatar assistantId="a" sprite="server:teal" size={40} motion="think" mark="done" />
       </AvatarSeriesProvider>,
     );
     expect(html).toContain('src="/avatars/animals-flat/panda.webp"');
-    expect(html).not.toContain("av-motion");
     expect(html).not.toContain("av-eyes");
-    // 状态标记照常
+    // 思考时整张图歪一下，状态标记不跟着动
+    expect(html).toMatch(/class="av-img av-img-motion av-img-think"/);
     expect(html).toContain("av-mark present done");
+    expect(html).toMatch(/--eye-delay:-?[0-9.]+s/);
+  });
+
+  it("图片系列的简单动作：思考歪头、执行点头、首页偶尔歪一下，不动时没有动画类", () => {
+    const work = renderToStaticMarkup(
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+        <Avatar assistantId="a" sprite="hob" size={40} motion="work" />
+      </AvatarSeriesProvider>,
+    );
+    expect(work).toMatch(/av-img-work/);
+    const home = renderToStaticMarkup(
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+        <Avatar assistantId="a" sprite="hob" size={40} motion="home" />
+      </AvatarSeriesProvider>,
+    );
+    expect(home).toMatch(/av-img-home/);
+    const still = renderToStaticMarkup(<Avatar series={ANIMALS_FLAT_SERIES} character="panda" sprite="hob" size={40} />);
+    expect(still).toContain('class="av-img"');
+    expect(still).not.toContain("av-img-motion");
   });
 
   it("换了系列，同一个助手的头像跟着变", () => {

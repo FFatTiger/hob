@@ -154,38 +154,38 @@ export function Avatar({
 
   // 动起来时眼睛单独一层：外层管看的方向，内层管眨眼，两个 transform 互不覆盖；若当前状态用了自定义表情则停用通用眼动
   const useMotion = Boolean(motion && rendered.kind !== "image" && !rendered.hasCustomExpression);
+  // 图片系列没有五官级别的动画，整张图轻轻动一下（歪头 / 点头）
+  const imageMotion = motion && rendered.kind === "image" ? motion : undefined;
   const split = useMotion && rendered.kind === "pixel"
     ? spriteEyes({ rows: rendered.rows, eyeBg: rendered.eyeBg })
     : undefined;
   const delaySeed = assistantId ?? resolvedCharacter ?? sprite;
   // 同一个助手在各处一样，不同助手错开起点
-  const eyeDelay = useMotion && motion === "peek"
-    ? `${((slot ?? 0) % PEEK_TURNS) * PEEK_GAP_S}s`
-    : useMotion
-      ? `${-([...delaySeed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 7) % 4000) / 1000}s`
-      : undefined;
+  const eyeDelay = useMotion || imageMotion
+    ? motion === "peek"
+      ? `${((slot ?? 0) % PEEK_TURNS) * PEEK_GAP_S}s`
+      : `${-([...delaySeed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 7) % 4000) / 1000}s`
+    : undefined;
+  // 眼睛动画的步长：四个方向分开，按这个角色眼睛周围能挪的范围算；图片系列用同一个延迟变量错开全身动作
+  const vars: Record<string, string> = { "--av-size": `${size}px`, "--av-bg": rendered.bg };
+  if (rendered.kind === "pixel") {
+    vars["--eye-l"] = `${rendered.eyeStep.l}px`;
+    vars["--eye-r"] = `${rendered.eyeStep.r}px`;
+    vars["--eye-u"] = `${rendered.eyeStep.u}px`;
+    vars["--eye-d"] = `${rendered.eyeStep.d}px`;
+  } else if (eyeDelay) {
+    vars["--eye-delay"] = eyeDelay;
+  }
 
   return (
     <div
       className={`av${free ? " av-free" : ""}${useMotion && motion ? ` av-motion av-${motion}` : ""} av-marked`}
       title={title}
       onClick={onClick}
-      style={{
-        "--av-size": `${size}px`,
-        "--av-bg": rendered.bg,
-        // 眼睛动画的步长：四个方向分开，按这个角色眼睛周围能挪的范围算
-        ...(rendered.kind === "pixel"
-          ? {
-              "--eye-l": `${rendered.eyeStep.l}px`,
-              "--eye-r": `${rendered.eyeStep.r}px`,
-              "--eye-u": `${rendered.eyeStep.u}px`,
-              "--eye-d": `${rendered.eyeStep.d}px`,
-            }
-          : {}),
-      } as CSSProperties}
+      style={vars as CSSProperties}
     >
       {rendered.kind === "image" ? (
-        <img className="av-img" src={rendered.src} alt="" draggable={false} />
+        <img className={`av-img${imageMotion ? ` av-img-motion av-img-${imageMotion}` : ""}`} src={rendered.src} alt="" draggable={false} />
       ) : rendered.kind === "pixel" ? (
         <svg
           viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}

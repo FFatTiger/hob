@@ -43,6 +43,7 @@ import {
   type SearchView,
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
+import { BUILTIN_AVATAR_SERIES, getAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -116,7 +117,7 @@ import {
   type SettingsSection,
   type Theme,
 } from "../store.ts";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { PageHead, Group, PalettePicker, Seg, LinkRow, SeriesGallery, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { UsageSection } from "./Usage.tsx";
 
 /** 保存行的提示：成功和失败跟按钮同一行，各页一个样子。 */
@@ -177,7 +178,7 @@ function AutoField({ value, placeholder, multiline, onSave }: { value: string; p
 }
 
 const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
-  { id: "basics", items: ["general", "rules", "push"] },
+  { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
   { id: "workspace", items: ["skills", "desktop", "work"] },
   { id: "usage", items: ["usage", "about"] },
@@ -195,6 +196,7 @@ function sectionGroupLabel(id: (typeof SECTION_GROUPS)[number]["id"]): string {
 function sectionLabel(id: SettingsSection): string {
   switch (id) {
     case "general": return t("通用设置");
+    case "appearance": return t("外观");
     case "rules": return t("规则");
     case "providers": return t("服务商");
     case "models": return t("模型");
@@ -214,6 +216,7 @@ function sectionLabel(id: SettingsSection): string {
 function sectionIcon(id: SettingsSection): IconName {
   switch (id) {
     case "general": return "gear";
+    case "appearance": return "smile";
     case "rules": return "rule";
     case "push": return "bell";
     case "providers": return "server";
@@ -363,6 +366,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
       <div className="setmain" ref={main}>
         {current === "rules" ? (
           <RulesSection />
+        ) : current === "appearance" ? (
+          <AppearanceSection />
         ) : current === "providers" ? (
           <ProvidersSection />
         ) : current === "models" ? (
@@ -561,9 +566,55 @@ function DesktopSection() {
   );
 }
 
-function GeneralSection() {
+function AppearanceSection() {
   const s = useApp();
   const themes = themeItems();
+  const feedback = useSaveFeedback();
+  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  return (
+    <>
+      <PageHead title={t("外观")} desc={t("主题、配色、界面语言和头像系列。")} />
+      <Group>
+        <div className="lbl">{t("主题")}</div>
+        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <SaveFeedback message={feedback.message} />
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("配色")}</div>
+        <PalettePicker
+          items={paletteItems()}
+          value={s.palette}
+          dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
+          onChange={setPalette}
+        />
+        <div className="note">{t("深色和浅色各有一套颜色，配色不影响深浅；选了只存在这台设备的浏览器里，不跟着账号同步。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("界面语言")}</div>
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
+        <SaveFeedback message={feedback.message} />
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("头像系列")}</div>
+        <SeriesGallery
+          items={BUILTIN_AVATAR_SERIES}
+          value={series.id}
+          assistants={s.assistants}
+          disabled={feedback.busy}
+          onChange={(id) => void feedback.save({ general: { avatarSeries: id } })}
+        />
+        <SaveFeedback message={feedback.message} />
+        <div className="note">{t("所有助手一起换成这个系列，包括主助手。每个助手用哪个角色可以单独选，颜色不变。")}</div>
+      </Group>
+    </>
+  );
+}
+
+function GeneralSection() {
+  const s = useApp();
   const about = s.settings.settings.general.aboutYou;
   const feedback = useSaveFeedback();
   const timezoneFeedback = useSaveFeedback();
@@ -588,29 +639,7 @@ function GeneralSection() {
 
   return (
     <>
-      <PageHead title={t("通用设置")} desc={t("主题、时区、网络代理、个人信息、登录密码。")} />
-      <Group>
-        <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
-        <SaveFeedback message={feedback.message} />
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("配色")}</div>
-        <PalettePicker
-          items={paletteItems()}
-          value={s.palette}
-          dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
-          onChange={setPalette}
-        />
-        <div className="note">{t("深色和浅色各有一套颜色，配色不影响深浅；选了只存在这台设备的浏览器里，不跟着账号同步。")}</div>
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
-        <SaveFeedback message={feedback.message} />
-      </Group>
+      <PageHead title={t("通用设置")} desc={t("时区、网络代理、个人信息、登录密码。")} />
 
       <Group>
         <div className="lbl">{t("时区")}</div>

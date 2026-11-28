@@ -35,7 +35,7 @@ export function Home() {
   return (
     <main className="home">
       <div className="home-in">
-        {primary ? <Avatar sprite={primary.sprite} prop={primary.prop} size={72} motion="home" /> : null}
+        {primary ? <Avatar assistantId={primary.id} sprite={primary.sprite} prop={primary.prop} size={72} motion="home" /> : null}
         <h1>{greeting()}</h1>
         <p className="home-sum">{summary}</p>
         <div className="comp home-ask">

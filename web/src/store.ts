@@ -3022,12 +3022,15 @@ export async function patchAssistant(id: string, patch: Partial<Assistant>) {
   const before = state.assistants.find((a) => a.id === id);
   const beforeProfile = state.profiles[id];
   if (!before) return t("助手不存在。");
+  const mergedPatch: Partial<Assistant> = patch.avatarPicks
+    ? { ...patch, avatarPicks: { ...(before.avatarPicks ?? {}), ...patch.avatarPicks } }
+    : patch;
   set((s) => ({
-    assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+    assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...mergedPatch } : a)),
     profiles: s.profiles[id]
       ? {
           ...s.profiles,
-          [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...patch } },
+          [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...mergedPatch } },
         }
       : s.profiles,
   }));

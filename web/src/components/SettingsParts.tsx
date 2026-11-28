@@ -4,6 +4,9 @@ import { t } from "../../../shared/i18n.ts";
 import type { UpdateCheck } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
+import type { AssistantSummary } from "../../../shared/types.ts";
+import { avatarName, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { Avatar } from "../sprites.tsx";
 
 /** 有新版本时返回最新版本号，其余情况（最新、失败、未查）返回 null。 */
 export function availableVersion(update: UpdateCheck | null | undefined): string | null {
@@ -111,6 +114,64 @@ export function LinkRow({ icon, label, value, href }: { icon?: IconName; label: 
         <Icon name="out" size={13} />
       </span>
     </a>
+  );
+}
+
+/** 画廊里摆哪几位：主助手在前，其余按现有顺序取五个（先取没收起的）。 */
+function galleryFaces(assistants: AssistantSummary[]): AssistantSummary[] {
+  const primary = assistants.filter((a) => a.primary);
+  const others = assistants.filter((a) => !a.primary && !a.hidden);
+  const hidden = assistants.filter((a) => !a.primary && a.hidden);
+  return [...primary, ...others, ...hidden].slice(0, 6);
+}
+
+/**
+ * 头像系列画廊：每个系列一张卡，卡上摆出这个系列里 Hob 和几位助手的样子。
+ * 点一下整体换掉，卡上的样子就是换完以后的样子。
+ */
+export function SeriesGallery({
+  items,
+  value,
+  assistants,
+  onChange,
+  disabled,
+}: {
+  items: readonly AvatarSeries[];
+  value: string;
+  assistants: AssistantSummary[];
+  onChange: (id: string) => void;
+  disabled?: boolean;
+}) {
+  const faces = galleryFaces(assistants);
+  return (
+    <div className="series-gallery" role="radiogroup">
+      {items.map((series) => {
+        const picks = resolveSeriesPicks(series, faces);
+        const on = series.id === value;
+        return (
+          <button
+            key={series.id}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={avatarName(series)}
+            className={`series-card${on ? " on" : ""}`}
+            onClick={() => onChange(series.id)}
+            disabled={disabled}
+          >
+            <span className="series-faces" aria-hidden="true">
+              {faces.map((a) => (
+                <Avatar key={a.id} series={series} character={picks[a.id]} sprite={a.sprite} prop={a.prop} size={38} />
+              ))}
+            </span>
+            <span className="series-name">{avatarName(series)}</span>
+            <span className="series-meta">
+              {series.kind === "pixel" ? t("像素") : t("矢量")} · {t("{n} 个角色", { n: series.characters.length })}
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

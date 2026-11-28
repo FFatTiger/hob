@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getAvatarSeries, resolveSeriesPicks } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
@@ -27,7 +28,7 @@ import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
 import { isNarrow, updateStatusColor } from "./theme.ts";
 import { useDesktopScreens } from "./desktop-screens.ts";
-import { Avatar } from "./sprites.tsx";
+import { Avatar, AvatarSeriesProvider } from "./sprites.tsx";
 
 const LoginDesktop = lazy(() => import("./components/DesktopView.tsx").then((module) => ({ default: module.DesktopView })));
 
@@ -54,6 +55,17 @@ function rawError(text: string): string {
 }
 
 export function App() {
+  const s = useApp();
+  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  const picks = useMemo(() => resolveSeriesPicks(series, s.assistants), [series, s.assistants]);
+  return (
+    <AvatarSeriesProvider series={series} picks={picks}>
+      <AppShell />
+    </AvatarSeriesProvider>
+  );
+}
+
+function AppShell() {
   const s = useApp();
   const desktop = useDesktopScreens();
   const [narrow, setNarrow] = useState(isNarrow);

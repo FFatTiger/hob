@@ -119,7 +119,7 @@ export function buildLocalPaletteItems(
       detail: a.duty,
       meta: pinShortcut.get(`assistant:${a.id}`),
       keywords: `${a.duty} ${a.id}`,
-      icon: <Avatar sprite={a.sprite} prop={a.prop} size={28} />,
+      icon: <Avatar assistantId={a.id} sprite={a.sprite} prop={a.prop} size={28} />,
       run: () => {
         ensureMain();
         void openAssistant(a.id);
@@ -360,7 +360,7 @@ function messageResultIcon(
   if (row.conversation.kind === "group") {
     const group = groups.find((g) => g.id === row.conversation.id);
     const speaker = row.speaker !== "user" ? assistants.find((a) => a.id === row.speaker) : undefined;
-    if (speaker) return <Avatar sprite={speaker.sprite} prop={speaker.prop} size={28} />;
+    if (speaker) return <Avatar assistantId={speaker.id} sprite={speaker.sprite} prop={speaker.prop} size={28} />;
     if (group) return <GroupCluster g={group} assistants={assistants} size={28} />;
     return <span className="cmdk-ico"><Icon name="hash" size={15} /></span>;
   }
@@ -368,7 +368,7 @@ function messageResultIcon(
     ? assistantTopics.find((item) => item.id === row.conversation.id)
     : undefined;
   const assistant = assistants.find((a) => a.id === (topic?.assistantId ?? row.conversation.id));
-  if (assistant) return <Avatar sprite={assistant.sprite} prop={assistant.prop} size={28} />;
+  if (assistant) return <Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={28} />;
   return <span className="cmdk-ico"><Icon name="user" size={15} /></span>;
 }
 

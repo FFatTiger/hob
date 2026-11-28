@@ -19,6 +19,7 @@ import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, customSprite, parseSprite, PROP_IDS, PROPS, spriteId } from "../../../shared/sprites.ts";
+import { avatarName, getAvatarSeries, resolveSeriesPicks } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -121,7 +122,7 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
     <aside className={`panel${focus ? " desktop-focus" : ""}`} onScroll={(event) => { if (kind === "now") { const card = event.currentTarget.querySelector(".sidebar-card"); const head = event.currentTarget.querySelector(".phead"); setRootScrolled(!!card && !!head && card.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom); } }}>
-      {!focus ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar sprite={selectedAssistant.sprite} prop={selectedAssistant.prop} size={24} />{selectedAssistant.name}</span> : title}</span>}>
+      {!focus ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar assistantId={selectedAssistant.id} sprite={selectedAssistant.sprite} prop={selectedAssistant.prop} size={24} />{selectedAssistant.name}</span> : title}</span>}>
         {kind === "now" && !group && !assistantTopic ? <button className="hob-icon-btn" title={t("编辑助手")} onClick={openAssistantPanel}><Icon name="edit" size={17} /></button> : null}
         {kind === "now" && group ? <button className="hob-icon-btn" title={t("编辑群")} onClick={() => openGroupSettings(group.parentId ?? group.id)}><Icon name="edit" size={17} /></button> : null}
         {kind === "routines" ? <button className="hob-icon-btn" title={t("新建定时任务")} onClick={openNewRoutine}><Icon name="plus" size={17} /></button> : null}
@@ -301,7 +302,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
                 onClick={() => openMemberPanel(m.id)}
               >
                 <span className="gm-avatar">
-                  <Avatar sprite={m.sprite} prop={m.prop} size={30} />
+                  <Avatar assistantId={m.id} sprite={m.sprite} prop={m.prop} size={30} />
                   {count > 0 || speaking ? <i className="gm-dot" aria-hidden="true" /> : null}
                 </span>
                 <span className="gm-info">
@@ -358,7 +359,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
             </div>
             {s.assistants.filter((a) => !g.members.includes(a.id)).map((a) => (
               <button key={a.id} className="gm-row gm-pick" onClick={() => void change({ members: [...g.members, a.id] }).then((ok) => { if (ok) setAdding(false); })}>
-                <Avatar sprite={a.sprite} prop={a.prop} size={30} />
+                <Avatar assistantId={a.id} sprite={a.sprite} prop={a.prop} size={30} />
                 <span><strong>{a.name}</strong><small>{a.duty}</small></span>
                 <em className="gm-pick-add"><Icon name="plus" size={14} />{t("加入")}</em>
               </button>
@@ -571,7 +572,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   return (
     <>
     <div className="group-card sidebar-card">
-      {assistant ? <div className="sidebar-identity"><Avatar sprite={assistant.sprite} prop={assistant.prop} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em></div> : null}
+      {assistant ? <div className="sidebar-identity"><Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em></div> : null}
       {topic ? (
         assistant?.cwd ? (
           <div className="gpanel-origin"><small>{t("工作目录")} · {t("跟随助手")}</small>{assistant.cwd}</div>
@@ -592,7 +593,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
       {Object.values(s.delegations).filter((delegation) => delegation.from === aid && (topic ? delegation.fromTopicId === topic.id : true) && (delegation.status === "running" || delegation.status === "waiting")).map((delegation) => {
         const target = s.assistants.find((assistant) => assistant.id === delegation.to);
         const fromTopic = topicTag(delegation.fromTopicId);
-        return <button className="sidebar-delegation" key={delegation.id} onClick={() => void jumpToDelegation(aid, delegation.id, false)}>{target ? <Avatar sprite={target.sprite} prop={target.prop} size={22} /> : null}<span>{fromTopic ? `${fromTopic} · ` : ""}{t("交给「{name}」", { name: target?.name ?? delegation.to })}</span><small><StatusTag meta={DELEGATION_STATUS[delegation.status]} /></small> ›</button>;
+        return <button className="sidebar-delegation" key={delegation.id} onClick={() => void jumpToDelegation(aid, delegation.id, false)}>{target ? <Avatar assistantId={target.id} sprite={target.sprite} prop={target.prop} size={22} /> : null}<span>{fromTopic ? `${fromTopic} · ` : ""}{t("交给「{name}」", { name: target?.name ?? delegation.to })}</span><small><StatusTag meta={DELEGATION_STATUS[delegation.status]} /></small> ›</button>;
       })}
     </div>
     {children?.(desktopRow)}
@@ -887,7 +888,7 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
           return (
             <div key={m.id}>
               <div className="lbl tm-lbl">
-                <span className="tm-member"><Avatar sprite={m.sprite} prop={m.prop} size={18} />{m.name}</span>
+                <span className="tm-member"><Avatar assistantId={m.id} sprite={m.sprite} prop={m.prop} size={18} />{m.name}</span>
                 {isTopicMember ? <button type="button" className="rule-reset" onClick={() => saveMember(m.id, null)}>{t("恢复跟随")}</button> : null}
               </div>
               <Select
@@ -1395,37 +1396,61 @@ function AssistantSkills({ aid }: { aid: string }) {
   </>;
 }
 
-/** 换头像：自画的道具（有就排第一个）+ 内置道具，都按当前颜色预览，下面一排换颜色。 */
+/**
+ * 换头像：按当前头像系列选角色和颜色。火苗系列下是道具（自画的排第一个）；其它系列下是角色。
+ * 颜色一直是助手的颜色身份，换系列不变。
+ */
 function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: string; prop?: CustomProp; onDone: () => void }) {
+  const s = useApp();
   const feedback = useAssistantSave(aid);
+  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
   const parsed = parseSprite(sprite) ?? { prop: "hob" as const, color: "slate" as const };
+  const current = resolveSeriesPicks(series, s.assistants)[aid];
   const pick = (next: string) => {
     if (next !== sprite) void feedback.save({ sprite: next });
+  };
+  const pickCharacter = (character: string) => {
+    if (character !== current) void feedback.save({ avatarPicks: { [series.id]: character } });
   };
   return (
     <>
       <PanelSaveStatus message={feedback.message} />
-      <div className="sprite-pick">
-        {prop ? (
-          <button
-            className={parsed.prop === "custom" ? "on" : undefined}
-            title={t("自画道具")}
-            onClick={() => pick(customSprite(parsed.color))}
-          >
-            <Avatar sprite={customSprite(parsed.color)} prop={prop} size={34} />
-          </button>
-        ) : null}
-        {PROP_IDS.map((p) => (
-          <button
-            key={p}
-            className={p === parsed.prop ? "on" : undefined}
-            title={PROPS[p].label}
-            onClick={() => pick(spriteId(p, parsed.color))}
-          >
-            <Avatar sprite={spriteId(p, parsed.color)} size={34} />
-          </button>
-        ))}
-      </div>
+      {series.id === "flame" ? (
+        <div className="sprite-pick">
+          {prop ? (
+            <button
+              className={parsed.prop === "custom" ? "on" : undefined}
+              title={t("自画道具")}
+              onClick={() => pick(customSprite(parsed.color))}
+            >
+              <Avatar series={series} sprite={customSprite(parsed.color)} prop={prop} size={34} />
+            </button>
+          ) : null}
+          {PROP_IDS.map((p) => (
+            <button
+              key={p}
+              className={p === parsed.prop ? "on" : undefined}
+              title={PROPS[p].label}
+              onClick={() => pick(spriteId(p, parsed.color))}
+            >
+              <Avatar series={series} sprite={spriteId(p, parsed.color)} size={34} />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="sprite-pick">
+          {series.characters.map((character) => (
+            <button
+              key={character.id}
+              className={character.id === current ? "on" : undefined}
+              title={avatarName(character)}
+              onClick={() => pickCharacter(character.id)}
+            >
+              <Avatar series={series} character={character.id} sprite={sprite} prop={prop} size={34} />
+            </button>
+          ))}
+        </div>
+      )}
       <div className="sprite-colors">
         {COLOR_IDS.map((c) => (
           <button
@@ -1440,6 +1465,7 @@ function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: stri
           {t("完成")}
         </button>
       </div>
+      <div className="note">{t("角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。")}</div>
     </>
   );
 }
@@ -1579,7 +1605,7 @@ function AssistantSettings() {
     <>
       <div className="pgroup">
         <div className="bigav">
-          <Avatar sprite={a.sprite} prop={a.prop} size={96} motion="home" onClick={() => setPicking((v) => !v)} title={t("更换头像")} />
+          <Avatar assistantId={a.id} sprite={a.sprite} prop={a.prop} size={96} motion="home" onClick={() => setPicking((v) => !v)} title={t("更换头像")} />
         </div>
         <div className="avatar-hint">{t("点击头像更换")}</div>
         {picking ? <SpritePicker aid={aid} sprite={a.sprite} prop={a.prop} onDone={() => setPicking(false)} /> : null}

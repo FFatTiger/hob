@@ -382,7 +382,7 @@ function mockAvatarGen(): AvatarGenView {
   const tight = { ...pixel(squirrel.art.map((row, y) => (y === 18 ? row.replace(/ee/g, "kk") : row))), eyeBg: squirrel.eyeBg } as PixelAvatarResult;
   const pass = (n: number): AvatarGenAttempt => ({
     n,
-    image: { path: "/avatars/animals-pixel/squirrel.webp", width: 1024, height: 1024 },
+    image: { path: "/avatars/animals-flat/squirrel.webp", width: 1024, height: 1024 },
     result: pixel(squirrel.art),
     checks: [
       { key: "eyes", ok: true, text: "找到一对 2×2 眼睛（第 17、18 行，深色眼睛）" },
@@ -395,7 +395,7 @@ function mockAvatarGen(): AvatarGenView {
   });
   const fail = (n: number, reason: string): AvatarGenAttempt => ({
     n,
-    image: { path: "/avatars/animals-pixel/panda.webp", width: 1024, height: 1024 },
+    image: { path: "/avatars/animals-flat/panda.webp", width: 1024, height: 1024 },
     error: reason,
     checks: [{ key: "eyes", ok: false, text: reason }],
   });
@@ -410,7 +410,7 @@ function mockAvatarGen(): AvatarGenView {
       status: "running",
       step: "check",
       subject: "a round orange hamster with a tiny photo frame",
-      attempts: [{ n: 1, image: { path: "/avatars/animals-pixel/fox.webp", width: 1024, height: 1024 }, result: pixel(fox.art, { pal: fox.pal, eyeBg: fox.eyeBg }) }],
+      attempts: [{ n: 1, image: { path: "/avatars/animals-flat/fox.webp", width: 1024, height: 1024 }, result: pixel(fox.art, { pal: fox.pal, eyeBg: fox.eyeBg }) }],
       startedAt: at(1),
     },
     {
@@ -3893,7 +3893,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       db.avatars.runs = [run, ...db.avatars.runs];
       emit({ type: "avatar-gen", run: clone(run) });
       const art = Object.values(ANIMAL_PIXEL_ART)[index % 16]!;
-      const image = { path: "/avatars/animals-pixel/owl.webp", width: 1024, height: 1024 };
+      const image = { path: "/avatars/animals-flat/owl.webp", width: 1024, height: 1024 };
       const steps: Partial<AvatarGenRun>[] = [
         { subject: "a small round owl with a tiny book", step: "image" },
         { attempts: [{ n: 1, image }], step: "normalize" },

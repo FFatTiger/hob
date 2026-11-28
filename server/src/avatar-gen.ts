@@ -61,10 +61,11 @@ export function cleanSubject(text: string): string {
   return words.length > SUBJECT_MAX_WORDS ? words.slice(0, SUBJECT_MAX_WORDS).join(" ") : unquoted;
 }
 
-const NAMED_COLORS: [string, [number, number, number]][] = [
-  ["红", [220, 40, 40]], ["橙", [240, 130, 30]], ["黄", [250, 210, 40]], ["绿", [60, 170, 70]], ["青", [40, 180, 180]],
-  ["蓝", [50, 110, 230]], ["紫", [150, 60, 210]], ["粉", [245, 130, 180]], ["棕", [130, 80, 40]], ["灰", [140, 140, 140]],
-  ["黑", [20, 20, 20]], ["白", [245, 245, 245]], ["米白", [240, 230, 200]],
+/** 颜色的名字，显示时再翻。 */
+const NAMED_COLORS: [() => string, [number, number, number]][] = [
+  [() => t("红"), [220, 40, 40]], [() => t("橙"), [240, 130, 30]], [() => t("黄"), [250, 210, 40]], [() => t("绿"), [60, 170, 70]], [() => t("青"), [40, 180, 180]],
+  [() => t("蓝"), [50, 110, 230]], [() => t("紫"), [150, 60, 210]], [() => t("粉"), [245, 130, 180]], [() => t("棕"), [130, 80, 40]], [() => t("灰"), [140, 140, 140]],
+  [() => t("黑"), [20, 20, 20]], [() => t("白"), [245, 245, 245]], [() => t("米白"), [240, 230, 200]],
 ];
 
 /** 自画道具的说明：画里没存文字，只能照像素说：多大、什么颜色、画在火苗的哪儿。 */
@@ -87,7 +88,7 @@ export function describeCustomProp(prop: Assistant["prop"]): string {
       const d = (c: [number, number, number]) => Math.abs(c[0] - rgb[0]) + Math.abs(c[1] - rgb[1]) + Math.abs(c[2] - rgb[2]);
       if (d(entry[1]) < d(best[1])) best = entry;
     }
-    return t(best[0]);
+    return best[0]();
   });
   const where = prop.dx === 2 ? t("头顶上") : t("身侧");
   const size = x1 >= 0 ? t("大约 {w}×{h} 像素", { w: x1 - x0 + 1, h: y1 - y0 + 1 }) : "";

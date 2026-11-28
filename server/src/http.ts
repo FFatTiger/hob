@@ -1127,7 +1127,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/avatar-gen", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { seriesId?: unknown; assistantIds?: unknown } | null;
     if (typeof body?.seriesId !== "string" || !Array.isArray(body.assistantIds) || !body.assistantIds.length || body.assistantIds.some((id) => typeof id !== "string")) {
-      return c.json({ error: "参数无效：要指定系列和助手。" }, 400);
+      return c.json({ error: t("参数无效：要指定系列和助手。") }, 400);
     }
     const result = runtime.avatarGen.start(body.seriesId, body.assistantIds as string[]);
     if (result.error) return c.json({ error: result.error }, result.status as 400);

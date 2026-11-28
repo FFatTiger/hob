@@ -4818,8 +4818,8 @@ button:not(:disabled):active {
 .series-picker { padding: 2px 0 12px; }
 .series-foot { flex-wrap: wrap; }
 .series-foot .sline { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.series-foot .link { font: inherit; }
-.series-cost { margin-top: -14px; }
+.series-foot .link { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.series-cost { margin-top: 0; }
 .gen-card { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
 .gen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .gen-title { font-size: 13px; font-weight: 500; }

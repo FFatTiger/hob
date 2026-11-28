@@ -23,7 +23,8 @@ const MAX_PALETTE = 8;
 /** 头像圆是画框的内切圆（`.av svg` 占圆的 78%）：外框的角离画框中心最远不超过画框的这么多，才不出圆。 */
 export const CIRCLE_RADIUS_RATIO = 0.64;
 
-const DIRECTION_NAMES = { l: "往左", r: "往右", u: "往上", d: "往下" } as const;
+/** 四个方向的名字，显示时再翻。 */
+const DIRECTION_NAMES = { l: () => t("往左"), r: () => t("往右"), u: () => t("往上"), d: () => t("往下") } as const;
 const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
 
 function candidateOf(result: PixelAvatarResult): PixelAvatarCharacter {
@@ -67,7 +68,7 @@ export function checkPixelAvatar(series: PixelAvatarSeries, result: PixelAvatarR
     text: blocked.length === 0
       ? t("眼睛四个方向能动：左右 {l}/{r} 格，上下 {u}/{d} 格", { l: fmt(reach.l), r: fmt(reach.r), u: fmt(reach.u), d: fmt(reach.d) })
       : t("眼睛能动的地方太少：{blocked}。眼睛四周要留出空白的脸，鼻子、嘴离眼睛下面至少 3 行，眼睛离描边至少 3 格", {
-          blocked: blocked.map((dir) => t("{dir}只能挪 {n} 格", { dir: t(DIRECTION_NAMES[dir]), n: fmt(reach[dir]) })).join("，"),
+          blocked: blocked.map((dir) => t("{dir}只能挪 {n} 格", { dir: DIRECTION_NAMES[dir](), n: fmt(reach[dir]) })).join("，"),
         }),
   });
 

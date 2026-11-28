@@ -42,7 +42,7 @@ export function latestRun(runs: AvatarGenRun[], seriesId: string, assistantId: s
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
 }
 
-const KIND_LABEL: Record<AvatarSeries["kind"], string> = { image: "图片系列", pixel: "像素系列", vector: "矢量系列" };
+const kindLabel = (kind: AvatarSeries["kind"]) => kind === "image" ? t("图片系列") : kind === "pixel" ? t("像素系列") : t("矢量系列");
 
 export function SeriesDetail({ id }: { id: string }) {
   const s = useApp();
@@ -80,7 +80,7 @@ export function SeriesDetail({ id }: { id: string }) {
   return (
     <>
       <SubBack label={t("外观")} />
-      <PageHead title={avatarName(series)} desc={`${t(KIND_LABEL[series.kind])} · ${t("{n} 个角色", { n: series.characters.length })}`} />
+      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.characters.length })}`} />
 
       <Group>
         <div className="series-family" aria-label={t("全家福")}>
@@ -150,9 +150,10 @@ export function SeriesDetail({ id }: { id: string }) {
   );
 }
 
-const STEP_LABEL = { subject: "写主体", image: "出图", normalize: "规整", check: "检查" } as const;
-type StepKey = keyof typeof STEP_LABEL;
+type StepKey = "subject" | "image" | "normalize" | "check";
 type StepState = "active" | "done" | "failed";
+
+const stepLabel = (key: StepKey) => key === "subject" ? t("写主体") : key === "image" ? t("出图") : key === "normalize" ? t("规整") : t("检查");
 
 /** 一次出图里已经走过的步骤和各自的状态；还没走到的步骤不列出。 */
 export function attemptSteps(attempt: AvatarGenAttempt, isLast: boolean, current: StepKey | undefined): { key: StepKey; state: StepState }[] {
@@ -251,12 +252,12 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
         </span>
         {run.subject ? <span className="gen-subject">{run.subject}</span> : null}
       </div>
-      <Step label={t(STEP_LABEL.subject)} state={run.subject ? "done" : current === "subject" ? "active" : "done"} />
+      <Step label={stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"} />
       {run.attempts.map((attempt, index) => (
         <div key={attempt.n} className="gen-attempt">
           {index > 0 ? <div className="gen-retry">{t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}</div> : null}
           {attemptSteps(attempt, index === run.attempts.length - 1, current).map(({ key, state }) => (
-            <Step key={key} label={t(STEP_LABEL[key])} state={state}>{product(attempt, key)}</Step>
+            <Step key={key} label={stepLabel(key)} state={state}>{product(attempt, key)}</Step>
           ))}
         </div>
       ))}

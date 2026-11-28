@@ -21,6 +21,7 @@ import {
   validateCustomProp,
 } from "../../shared/sprites.ts";
 import type { ColorId } from "../../shared/sprites.ts";
+import { DEFAULT_AVATAR_SERIES, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
@@ -1083,6 +1084,7 @@ export function buildRouterTools(
         if (color !== undefined && !Object.hasOwn(COLORS, color)) {
           return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
         }
+        const oldParsed = parseSprite(target.sprite);
         let sprite: string;
         let prop: CustomProp | undefined;
         if (parsed.prop === "custom") {
@@ -1106,6 +1108,11 @@ export function buildRouterTools(
             ? `自画道具 · ${COLORS[(color ?? parsed.color) as ColorId].name}`
             : `${PROPS[parsed.prop].label} · ${COLORS[(color ?? parsed.color) as ColorId].name}`;
         await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: desc }));
+        const seriesId = runtime.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES;
+        const propChanged = parsed.prop !== oldParsed?.prop || prop !== undefined;
+        if (seriesId !== DEFAULT_AVATAR_SERIES && (propChanged || color === undefined)) {
+          return ok(`${t("已更换头像。")}当前头像系列是${getAvatarSeries(seriesId).name}，道具在火苗系列里显示。`);
+        }
         return ok(t("已更换头像。"));
       },
     },

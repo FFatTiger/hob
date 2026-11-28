@@ -29,6 +29,7 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
+import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
 const FILE = "settings.json";
@@ -91,7 +92,7 @@ export function systemTimezone(): string {
 
 export function defaultSettings(timezone = systemTimezone(), models: ModelSettings = seedModels()): Settings {
   return {
-    general: { theme: "system", timezone, showPage: true, avatarBackground: true, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" } },
+    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" } },
     providers: [],
     models,
     image: { source: "off" },
@@ -236,6 +237,7 @@ function normalize(raw: unknown, base: Settings): Settings {
       timezone: checkTimezone(text(general.timezone, "") || base.general.timezone),
       showPage: typeof general.showPage === "boolean" ? general.showPage : base.general.showPage !== false,
       avatarBackground: typeof general.avatarBackground === "boolean" ? general.avatarBackground : base.general.avatarBackground !== false,
+      avatarSeries: isAvatarSeriesId(general.avatarSeries) ? general.avatarSeries : (base.general.avatarSeries ?? DEFAULT_AVATAR_SERIES),
       proxy: normalizeProxy(general.proxy, base.general.proxy),
       noProxy: normalizeNoProxy(general.noProxy, base.general.noProxy),
       aboutYou: {
@@ -392,6 +394,9 @@ export class SettingsStore {
     const general = patch.general ?? {};
     const models = patch.models ?? {};
     if (general.proxy !== undefined) checkProxy(general.proxy);
+    if (general.avatarSeries !== undefined && !isAvatarSeriesId(general.avatarSeries)) {
+      throw new Error("头像系列无效。");
+    }
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {
       throw new Error("任务思考档选择方式无效：可选值为 auto 或 fixed。");
     }

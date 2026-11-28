@@ -1,6 +1,7 @@
 import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
+import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -657,6 +658,7 @@ export interface AssistantPatch {
   dutyLong?: unknown;
   instructions?: unknown;
   sprite?: unknown;
+  avatarPicks?: unknown;
   pinned?: unknown;
   pinOrder?: unknown;
   listOrder?: unknown;
@@ -690,6 +692,28 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     // custom 要有画法数据才收（画法在 prop 字段上，这里不改它）；否则渲染成空手火苗，不如拒绝
     if (!parsed || (parsed.prop === "custom" && !assistant.prop)) return { status: 400, body: { error: "头像无效。" } };
   }
+  let nextAvatarPicks = assistant.avatarPicks;
+  if (body.avatarPicks !== undefined) {
+    if (!body.avatarPicks || typeof body.avatarPicks !== "object" || Array.isArray(body.avatarPicks)) {
+      return { status: 400, body: { error: "头像系列选择无效。" } };
+    }
+    const merged: Record<string, string> = { ...(assistant.avatarPicks ?? {}) };
+    for (const [seriesId, charId] of Object.entries(body.avatarPicks as Record<string, unknown>)) {
+      if (!seriesId.trim()) return { status: 400, body: { error: "头像系列选择无效。" } };
+      if (charId === null) {
+        delete merged[seriesId];
+        continue;
+      }
+      if (typeof charId !== "string" || !charId.trim()) {
+        return { status: 400, body: { error: "头像角色选择无效。" } };
+      }
+      if (isAvatarSeriesId(seriesId) && !getAvatarSeries(seriesId).characters.some((c) => c.id === charId)) {
+        return { status: 400, body: { error: "头像角色不存在。" } };
+      }
+      merged[seriesId] = charId;
+    }
+    nextAvatarPicks = Object.keys(merged).length ? merged : undefined;
+  }
   let models;
   let abilities;
   try {
@@ -720,6 +744,10 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     ...(abilities ? { abilities } : {}),
     ...(Array.isArray(body.knowledge) ? { knowledge: [...new Set(body.knowledge as string[])] } : {}),
   };
+  if (body.avatarPicks !== undefined) {
+    if (nextAvatarPicks) next.avatarPicks = nextAvatarPicks;
+    else delete next.avatarPicks;
+  }
   // topics 只允许通过 /topic-mode 单向开启，PATCH 忽略该字段以保留原值
   store.saveAssistant(next);
   // 工具说明和注册取决于模型及助手能力，变化后重开会话

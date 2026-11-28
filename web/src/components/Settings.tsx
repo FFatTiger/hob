@@ -111,6 +111,7 @@ import {
   setPalette,
   setSection,
   openSub,
+  openAvatarSeries,
   closeSub,
   testImage,
   testMemoryLore,
@@ -118,7 +119,8 @@ import {
   useApp,
   type Theme,
 } from "../store.ts";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SeriesGallery, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { PageHead, Group, PalettePicker, Seg, LinkRow, SeriesGallery, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { SeriesDetail } from "./SeriesDetail.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
 
@@ -580,6 +582,7 @@ function AppearanceSection() {
   const themes = themeItems();
   const feedback = useSaveFeedback();
   const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  if (s.sub?.kind === "avatarSeries") return <SeriesDetail id={s.sub.id} />;
   return (
     <>
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像系列。")} />
@@ -618,11 +621,10 @@ function AppearanceSection() {
           items={BUILTIN_AVATAR_SERIES}
           value={series.id}
           assistants={s.assistants}
-          disabled={feedback.busy}
-          onChange={(id) => void feedback.save({ general: { avatarSeries: id } })}
+          onOpen={openAvatarSeries}
         />
         <SaveFeedback message={feedback.message} />
-        <div className="note">{t("所有助手一起换成这个系列，包括主助手。每个助手用哪个角色可以单独选，颜色不变。")}</div>
+        <div className="note">{t("所有助手一起换成这个系列，包括主助手。点进去可以在这个系列里给每个助手换角色，映射不上的助手还能生成一个。")}</div>
       </Group>
     </>
   );
@@ -1942,16 +1944,6 @@ function useModelSettings() {
 
 function roleLabel(key: "conversation" | "work" | "suggest"): string {
   return key === "conversation" ? t("对话") : key === "work" ? t("任务执行") : t("推荐提问");
-}
-
-function SubBack({ label }: { label?: string }) {
-  const title = label ?? t("模型");
-  return (
-    <button className="subback" onClick={closeSub}>
-      <Icon name="left" size={15} />
-      {title}
-    </button>
-  );
 }
 
 function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {

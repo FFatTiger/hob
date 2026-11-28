@@ -3,6 +3,8 @@ import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
+import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
+import { avatarName, getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type {
@@ -15,6 +17,8 @@ import type {
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
+  AvatarGenRun,
+  AvatarGenView,
   Bootstrap,
   ClaudeCodeSettings,
   Delegation,
@@ -110,7 +114,8 @@ export type SettingsSub =
   | { kind: "importProviders"; title: string }
   | { kind: "skill"; key: string; title: string }
   | { kind: "importSkills"; title: string }
-  | { kind: "searchProvider"; name: SearchProviderName; title: string };
+  | { kind: "searchProvider"; name: SearchProviderName; title: string }
+  | { kind: "avatarSeries"; id: string; title: string };
 
 const EMPTY_SETTINGS: Settings = {
   general: { theme: "system", timezone: "UTC", proxy: "", noProxy: "localhost,127.0.0.1,::1", aboutYou: { name: "", language: "", notes: "" } },
@@ -184,6 +189,8 @@ export interface State {
   pluginProviderTick: number;
   pluginSignIn: Record<string, PluginSignInSessionView>;
   pluginUpdates: PluginUpdate[];
+  /** 本机生成的头像角色和生成过程（设置 → 外观 → 头像系列详情页）；角色同时登记进 shared 的表，getAvatarSeries 会合并它们 */
+  avatarGen: AvatarGenView;
   knowledge: { category: string; q: string; kind: KnowledgeGroup | ""; assistantId: string; entries: (KnowledgeEntry & { snippet?: string })[]; collections: KnowledgeCollection[]; collectionsLoaded: boolean; hasMore: boolean; loading: boolean; error: string | null };
   section: SettingsSection | null; // 设置页当前分栏；null = 手机上的列表（桌面当通用看）
   sub: SettingsSub | null; // 分栏里再进一层（模型详情、添加模型）；null = 分栏本身
@@ -341,6 +348,12 @@ const themeFromUrl = params.get("dark") === "1";
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
 const bootRoute = parseRoute(location.hash);
 
+/** 地址里带着头像系列详情（#/settings/appearance/series/<id>）时对应的子页；系列不认识就是没有。 */
+export function settingsSubOf(seriesId: string | null | undefined): SettingsSub | null {
+  if (!seriesId || !isAvatarSeriesId(seriesId)) return null;
+  return { kind: "avatarSeries", id: seriesId, title: avatarName(getAvatarSeries(seriesId)) };
+}
+
 function initial(): State {
   const ui = SCENE_UI[MOCK ? scene : "s1"];
   const state: State = {
@@ -374,6 +387,7 @@ function initial(): State {
     pluginProviderTick: 0,
     pluginSignIn: {},
     pluginUpdates: [],
+    avatarGen: { generated: [], runs: [] },
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
     section: null,
     sub: null,
@@ -459,6 +473,7 @@ function initial(): State {
   if (bootRoute.settings) {
     state.page = "settings";
     state.section = bootRoute.section;
+    state.sub = settingsSubOf(bootRoute.avatarSeries);
   }
   const pParam = params.get("panel");
   if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
@@ -1281,6 +1296,7 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
+      avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [] }),
       ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
       theme: boot.settings.settings.general.theme,
     });
@@ -1610,7 +1626,22 @@ function applyEventState(ev: HobEvent) {
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });
       break;
+    case "avatar-gen":
+      set((s) => ({
+        avatarGen: {
+          generated: ev.generated ?? s.avatarGen.generated,
+          runs: ev.run ? [ev.run, ...s.avatarGen.runs.filter((run) => run.id !== ev.run!.id)] : s.avatarGen.runs,
+        },
+      }));
+      if (ev.generated) setGeneratedAvatarCharacters(ev.generated);
+      break;
   }
+}
+
+/** 登记本机生成的角色（getAvatarSeries 会合并它们），run 按开始时间新的在前。 */
+function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
+  setGeneratedAvatarCharacters(view.generated);
+  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)) };
 }
 
 function endedStatus(status: JobStatus): boolean {
@@ -2048,7 +2079,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: null, sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -3063,6 +3094,36 @@ export async function patchAssistant(id: string, patch: Partial<Assistant>) {
   }
 }
 
+/** 头像生成：开始 / 重试 / 用这个。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
+export async function startAvatarGen(seriesId: string, assistantIds: string[]): Promise<string | null> {
+  try {
+    const { runs } = await api.avatarGenStart(seriesId, assistantIds);
+    if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+export async function retryAvatarGen(runId: string): Promise<string | null> {
+  try {
+    await api.avatarGenRetry(runId);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+export async function acceptAvatarGen(runId: string): Promise<string | null> {
+  try {
+    const { assistant } = await api.avatarGenAccept(runId);
+    set((s) => ({ assistants: s.assistants.map((a) => (a.id === assistant.id ? assistant : a)) }));
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
 export async function enableAssistantTopics(id: string): Promise<string | null> {
   try {
     const assistant = await api.enableAssistantTopics(id);
@@ -3637,6 +3698,12 @@ export function setSection(section: SettingsSection | null) {
 
 export function openSub(sub: SettingsSub) {
   set({ sub });
+}
+
+/** 从画廊进某个系列的详情页：外观分栏下的子页，地址也跟着变（前进后退能回来）。 */
+export function openAvatarSeries(id: string) {
+  const sub = settingsSubOf(id);
+  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [] });
 }
 
 export function closeSub() {

@@ -4809,6 +4809,41 @@ button:not(:disabled):active {
 .series-name { font-size: 14px; font-weight: 500; color: var(--text); }
 .series-meta { font-size: 12px; color: var(--text3); }
 
+/* 头像系列详情页：全家福一行；每个助手一行（现在的头像 → 这个系列里的角色 + 映射方式），行下展开进度卡 */
+.series-family { display: flex; flex-wrap: wrap; gap: 10px 12px; }
+.series-row { gap: 8px; }
+.series-arrow { flex: none; color: var(--text3); }
+.series-main { text-align: left; }
+.series-main .series-unmapped { color: var(--accent); }
+.series-picker { padding: 2px 0 12px; }
+.series-foot { flex-wrap: wrap; }
+.series-foot .sline { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.series-foot .link { font: inherit; }
+.series-cost { margin-top: -14px; }
+.gen-card { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
+.gen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gen-title { font-size: 13px; font-weight: 500; }
+.gen-subject { font-size: 12px; color: var(--text3); }
+.gen-step { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; min-height: 22px; }
+.gen-state { flex: none; width: 18px; height: 18px; margin-top: 1px; display: inline-flex; align-items: center; justify-content: center; color: var(--text3); }
+.gen-step.done .gen-state { color: var(--ok); }
+.gen-step.failed .gen-state { color: var(--danger, #d93f2f); }
+.gen-step.active .gen-state { color: var(--accent); }
+.gen-label { flex: none; width: 44px; color: var(--text2); }
+.gen-product { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gen-thumb { width: 48px; height: 48px; border-radius: 8px; background: var(--field); object-fit: cover; }
+.gen-text { font-size: 12.5px; color: var(--text2); }
+.gen-text.bad, .gen-fail { color: var(--danger, #d93f2f); font-size: 12.5px; }
+.gen-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.gen-checks li { display: flex; gap: 6px; align-items: flex-start; color: var(--text2); }
+.gen-checks li .i { flex: none; margin-top: 2px; }
+.gen-checks li.ok .i { color: var(--ok); }
+.gen-checks li.bad, .gen-checks li.bad .i { color: var(--danger, #d93f2f); }
+.gen-retry { font-size: 12px; color: var(--text3); margin-top: 4px; }
+.gen-result { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+.gen-sizes { display: flex; align-items: center; gap: 10px; }
+.gen-actions { display: flex; gap: 8px; margin-left: auto; }
+
 /* 只读的值：和输入框同一个框，字色压一档，看得出不能改 */
 .field.ro {
   color: var(--text2);

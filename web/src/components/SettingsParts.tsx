@@ -7,6 +7,7 @@ import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import { avatarName, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
+import { closeSub } from "../store.ts";
 
 /** 有新版本时返回最新版本号，其余情况（最新、失败、未查）返回 null。 */
 export function availableVersion(update: UpdateCheck | null | undefined): string | null {
@@ -117,6 +118,17 @@ export function LinkRow({ icon, label, value, href }: { icon?: IconName; label: 
   );
 }
 
+/** 分栏里子页顶上的返回：桌面显示，手机由标题栏的返回按钮负责（.setpage.narrow 里隐藏）。 */
+export function SubBack({ label }: { label?: string }) {
+  const title = label ?? t("模型");
+  return (
+    <button className="subback" onClick={closeSub}>
+      <Icon name="left" size={15} />
+      {title}
+    </button>
+  );
+}
+
 /** 画廊里摆哪几位：主助手在前，其余按现有顺序取五个（先取没收起的）。 */
 function galleryFaces(assistants: AssistantSummary[]): AssistantSummary[] {
   const primary = assistants.filter((a) => a.primary);
@@ -127,24 +139,22 @@ function galleryFaces(assistants: AssistantSummary[]): AssistantSummary[] {
 
 /**
  * 头像系列画廊：每个系列一张卡，卡上摆出这个系列里 Hob 和几位助手的样子。
- * 点一下整体换掉，卡上的样子就是换完以后的样子。
+ * 点一下进这个系列的详情页（在那里使用、换角色、生成），卡上的样子就是换过去以后的样子。
  */
 export function SeriesGallery({
   items,
   value,
   assistants,
-  onChange,
-  disabled,
+  onOpen,
 }: {
   items: readonly AvatarSeries[];
   value: string;
   assistants: AssistantSummary[];
-  onChange: (id: string) => void;
-  disabled?: boolean;
+  onOpen: (id: string) => void;
 }) {
   const faces = galleryFaces(assistants);
   return (
-    <div className="series-gallery" role="radiogroup">
+    <div className="series-gallery" role="list">
       {items.map((series) => {
         const picks = resolveSeriesPicks(series, faces);
         // 同一个角色不重复摆（只有一个角色的试做系列只画一张）
@@ -154,12 +164,11 @@ export function SeriesGallery({
           <button
             key={series.id}
             type="button"
-            role="radio"
-            aria-checked={on}
-            aria-label={avatarName(series)}
+            role="listitem"
+            aria-current={on ? "true" : undefined}
+            aria-label={t("查看系列：{name}", { name: avatarName(series) })}
             className={`series-card${on ? " on" : ""}`}
-            onClick={() => onChange(series.id)}
-            disabled={disabled}
+            onClick={() => onOpen(series.id)}
           >
             <span className="series-faces" aria-hidden="true">
               {shown.map((a) => (

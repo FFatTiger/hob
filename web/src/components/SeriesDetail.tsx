@@ -1,0 +1,286 @@
+// 头像系列详情页（设置 → 外观 → 画廊点进去）：系列全家福、每个助手在这个系列里的映射（按职责 / 你选的 / 生成的 / 映射不上）、
+// 使用这个系列、为映射不上的助手生成头像；生成过程展开在对应助手行下面（写主体 → 出图 → 规整 → 检查，重画追加一组）。
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  avatarName,
+  getAvatarSeries,
+  seriesMappings,
+  type AvatarMapping,
+  type AvatarSeries,
+  type PixelAvatarSeries,
+} from "../../../shared/avatar-series.ts";
+import { t } from "../../../shared/i18n.ts";
+import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
+import { Icon } from "../icons.tsx";
+import { Avatar } from "../sprites.tsx";
+import { acceptAvatarGen, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
+import { Group, PageHead, SubBack } from "./SettingsParts.tsx";
+import { SpritePicker } from "./Panel.tsx";
+
+/** 映射方式的小字说明。 */
+export function mappingLabel(mapping: AvatarMapping, series: AvatarSeries, nameOf: (id: string) => string): string {
+  switch (mapping.kind) {
+    case "auto":
+      return series.id === "flame" ? t("按火苗道具") : t("按职责分配");
+    case "picked":
+      return t("你选的");
+    case "generated":
+      return t("生成的");
+    case "custom":
+      return t("自画道具");
+    case "unmapped":
+      return mapping.reason === "custom"
+        ? t("映射不上：原来是自画头像")
+        : t("映射不上：和{name}重复", { name: mapping.sharedWith.map(nameOf).join("、") || t("别的助手") });
+  }
+}
+
+/** 一个助手在这个系列里最新的那次生成（按开始时间取最新，别依赖传入顺序）。 */
+export function latestRun(runs: AvatarGenRun[], seriesId: string, assistantId: string): AvatarGenRun | undefined {
+  return runs
+    .filter((run) => run.seriesId === seriesId && run.assistantId === assistantId)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+}
+
+const KIND_LABEL: Record<AvatarSeries["kind"], string> = { image: "图片系列", pixel: "像素系列", vector: "矢量系列" };
+
+export function SeriesDetail({ id }: { id: string }) {
+  const s = useApp();
+  const series = getAvatarSeries(id);
+  const active = s.settings.settings.general.avatarSeries;
+  const [picking, setPicking] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setPicking(null); setError(null); }, [id]);
+
+  const assistants = [...s.assistants].sort((a, b) => Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden));
+  const mappings = seriesMappings(series, assistants);
+  const nameOf = (assistantId: string) => assistants.find((a) => a.id === assistantId)?.name ?? assistantId;
+  const unmapped = mappings.filter((m) => m.kind === "unmapped");
+  const canGenerate = Boolean(series.generation) && series.kind !== "vector";
+  const imageOff = s.settings.settings.image.source === "off";
+  const generate = async (assistantIds: string[]) => {
+    setBusy(true);
+    setError(null);
+    const message = await startAvatarGen(series.id, assistantIds);
+    setBusy(false);
+    if (message) setError(message);
+  };
+  const characterName = (characterId: string) => {
+    const character = series.characters.find((c) => c.id === characterId);
+    return character ? avatarName(character) : characterId === "custom" ? t("自画道具") : characterId;
+  };
+  const use = async () => {
+    setBusy(true);
+    const ok = await saveSettings({ general: { avatarSeries: series.id } });
+    setBusy(false);
+    if (!ok) setError(s.notice ?? t("保存失败，请重试。"));
+  };
+
+  return (
+    <>
+      <SubBack label={t("外观")} />
+      <PageHead title={avatarName(series)} desc={`${t(KIND_LABEL[series.kind])} · ${t("{n} 个角色", { n: series.characters.length })}`} />
+
+      <Group>
+        <div className="series-family" aria-label={t("全家福")}>
+          {[...series.characters].sort((a, b) => Number(b.id === series.hob) - Number(a.id === series.hob)).map((character) => (
+            <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={avatarName(character)} />
+          ))}
+        </div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("你的助手在这个系列里")}</div>
+        <div className="group-card settings-card">
+          {assistants.map((assistant) => {
+            const mapping = mappings.find((m) => m.assistantId === assistant.id)!;
+            const run = latestRun(s.avatarGen.runs, series.id, assistant.id);
+            const running = run?.status === "running";
+            return (
+              <div key={assistant.id} className="series-assistant">
+                <div className="list-row setting-row series-row">
+                  <Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("现在的头像")} />
+                  <Icon name="arrowDown" size={14} className="series-arrow" />
+                  <Avatar series={series} character={mapping.characterId} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("在这个系列里的角色")} />
+                  <button type="button" className="rmain rbtn series-main" onClick={() => setPicking(picking === assistant.id ? null : assistant.id)} aria-expanded={picking === assistant.id} title={t("换一个角色")}>
+                    <span className="rname">{assistant.name}{assistant.primary ? <span className="tag">{t("主助手")}</span> : null}</span>
+                    <span className="rprov">
+                      {characterName(mapping.characterId)} · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{mappingLabel(mapping, series, nameOf)}</span>
+                    </span>
+                  </button>
+                  {mapping.kind === "unmapped" && canGenerate && !running && !imageOff ? (
+                    <button type="button" className="hob-btn" disabled={busy || imageOff} onClick={() => void generate([assistant.id])}>
+                      {run ? t("重新生成") : t("生成")}
+                    </button>
+                  ) : null}
+                </div>
+                {picking === assistant.id ? (
+                  <div className="series-picker">
+                    <SpritePicker aid={assistant.id} sprite={assistant.sprite} prop={assistant.prop} series={series} onDone={() => setPicking(null)} />
+                  </div>
+                ) : null}
+                {run ? <GenCard run={run} series={series} sprite={assistant.sprite} prop={assistant.prop} onUsePreset={() => setPicking(assistant.id)} onRetry={() => void generate([assistant.id])} /> : null}
+              </div>
+            );
+          })}
+        </div>
+        {error ? <div className="badline" role="alert">{error}</div> : null}
+      </Group>
+
+      <div className="sfoot series-foot">
+        {active === series.id ? (
+          <button type="button" className="hob-btn hob-btn-primary" disabled>{t("正在使用")}</button>
+        ) : (
+          <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void use()}>{t("使用这个系列")}</button>
+        )}
+        {canGenerate ? (
+          unmapped.length && !imageOff ? (
+            <button type="button" className="hob-btn" disabled={busy} onClick={() => void generate(unmapped.filter((m) => latestRun(s.avatarGen.runs, series.id, m.assistantId)?.status !== "running").map((m) => m.assistantId))}>
+              {t("为 {n} 个助手生成头像", { n: unmapped.length })}
+            </button>
+          ) : imageOff ? (
+            <span className="sline">{t("生成头像要用图像生成，还没配置。")}<button type="button" className="link" onClick={() => setSection("image")}>{t("去设置 → 图像生成")}</button></span>
+          ) : null
+        ) : null}
+      </div>
+      {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
+      {series.id === "flame" ? <div className="note series-cost">{t("火苗系列靠自画道具区分助手，不用生成。点一行可以换道具。")}</div> : null}
+    </>
+  );
+}
+
+const STEP_LABEL = { subject: "写主体", image: "出图", normalize: "规整", check: "检查" } as const;
+type StepKey = keyof typeof STEP_LABEL;
+type StepState = "active" | "done" | "failed";
+
+/** 一次出图里已经走过的步骤和各自的状态；还没走到的步骤不列出。 */
+export function attemptSteps(attempt: AvatarGenAttempt, isLast: boolean, current: StepKey | undefined): { key: StepKey; state: StepState }[] {
+  const steps: { key: StepKey; state: StepState }[] = [];
+  const pending = (key: StepKey) => isLast && current === key;
+  if (attempt.image) steps.push({ key: "image", state: "done" });
+  else if (attempt.error) steps.push({ key: "image", state: "failed" });
+  else if (pending("image")) steps.push({ key: "image", state: "active" });
+  if (!attempt.image) return steps;
+  if (attempt.result) steps.push({ key: "normalize", state: "done" });
+  else if (attempt.error) steps.push({ key: "normalize", state: "failed" });
+  else if (pending("normalize")) steps.push({ key: "normalize", state: "active" });
+  if (!attempt.result) return steps;
+  if (attempt.checks) steps.push({ key: "check", state: attempt.checks.every((check) => check.ok) ? "done" : "failed" });
+  else if (pending("check")) steps.push({ key: "check", state: "active" });
+  return steps;
+}
+
+/** 一行一步：进行中有动画，完成打勾，失败打叉；右边是这一步的产物。 */
+function Step({ label, state, children }: { label: string; state: StepState; children?: ReactNode }) {
+  return (
+    <div className={`gen-step ${state}`}>
+      <span className="gen-state" aria-hidden="true">
+        {state === "active" ? <Icon name="spin" size={14} className="spin" /> : state === "done" ? <Icon name="check" size={14} /> : <Icon name="close" size={14} />}
+      </span>
+      <span className="gen-label">{label}</span>
+      <span className="gen-product">{children}</span>
+    </div>
+  );
+}
+
+/** 规整后的像素结果（还不一定是角色）：套一个临时系列画出来，放大看。 */
+function PixelPreview({ result, size }: { result: PixelAvatarResult; size: number }) {
+  const character = { id: "candidate", name: "candidate", keywords: [], defaultColor: "slate" as const, art: result.art, pal: result.pal, eyeBg: result.eyeBg, eyeColor: result.eyeColor };
+  const series: PixelAvatarSeries = { id: "candidate", name: "candidate", kind: "pixel", size: result.art.length, ink: result.ink, hob: "candidate", supportsProps: false, colorSlots: {}, characters: [character] };
+  return <Avatar series={series} character="candidate" sprite="hob" size={size} />;
+}
+
+function Checks({ checks }: { checks: AvatarGenCheck[] }) {
+  return (
+    <ul className="gen-checks">
+      {checks.map((check) => (
+        <li key={check.key} className={check.ok ? "ok" : "bad"}>
+          {check.ok ? <Icon name="check" size={13} /> : <Icon name="close" size={13} />}
+          <span>{check.text}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function failureOf(attempt: AvatarGenAttempt): string {
+  if (attempt.error) return attempt.error;
+  return (attempt.checks ?? []).filter((check) => !check.ok).map((check) => check.text).join("；");
+}
+
+/** 生成进度卡：一个助手一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和两个按钮，失败是原因和重试。 */
+export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
+  run: AvatarGenRun;
+  series: AvatarSeries;
+  sprite: string;
+  prop?: AssistantSummary["prop"];
+  onRetry: () => void;
+  onUsePreset: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = run.status === "running" ? run.step : undefined;
+  const accept = async () => {
+    setBusy(true);
+    const message = await acceptAvatarGen(run.id);
+    setBusy(false);
+    if (message) setError(message);
+  };
+  const retry = async () => {
+    setBusy(true);
+    setError(null);
+    const message = await retryAvatarGen(run.id);
+    setBusy(false);
+    if (message) setError(message);
+  };
+  const product = (attempt: AvatarGenAttempt, key: StepKey): ReactNode => {
+    if (key === "image") return attempt.image ? <img className="gen-thumb" src={attempt.image.path} alt={t("出图的原图")} width={48} height={48} /> : attempt.error ? <span className="gen-text bad">{attempt.error}</span> : null;
+    if (key === "normalize") {
+      return attempt.result?.kind === "pixel" ? <PixelPreview result={attempt.result} size={48} />
+        : attempt.result?.kind === "image" ? <img className="gen-thumb" src={attempt.result.src} alt={t("规整后的结果")} width={48} height={48} />
+        : attempt.error ? <span className="gen-text bad">{attempt.error}</span> : null;
+    }
+    return attempt.checks ? <Checks checks={attempt.checks} /> : null;
+  };
+  return (
+    <div className="gen-card" role="status" aria-live="polite">
+      <div className="gen-head">
+        <span className="gen-title">
+          {run.status === "running" ? t("正在生成 · 第 {n} 次", { n: run.attempts.length || 1 }) : run.status === "done" ? t("已生成 · 共 {n} 次出图", { n: run.attempts.length }) : t("生成失败 · 共 {n} 次出图", { n: run.attempts.length })}
+        </span>
+        {run.subject ? <span className="gen-subject">{run.subject}</span> : null}
+      </div>
+      <Step label={t(STEP_LABEL.subject)} state={run.subject ? "done" : current === "subject" ? "active" : "done"} />
+      {run.attempts.map((attempt, index) => (
+        <div key={attempt.n} className="gen-attempt">
+          {index > 0 ? <div className="gen-retry">{t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}</div> : null}
+          {attemptSteps(attempt, index === run.attempts.length - 1, current).map(({ key, state }) => (
+            <Step key={key} label={t(STEP_LABEL[key])} state={state}>{product(attempt, key)}</Step>
+          ))}
+        </div>
+      ))}
+      {run.status === "done" && run.characterId ? (
+        <div className="gen-result">
+          <div className="gen-sizes">
+            {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} prop={prop} size={size} />)}
+          </div>
+          <div className="gen-actions">
+            <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>
+            <button type="button" className="hob-btn" disabled={busy} onClick={onRetry}>{t("重新生成")}</button>
+          </div>
+        </div>
+      ) : null}
+      {run.status === "failed" ? (
+        <div className="gen-result">
+          <div className="gen-fail">{run.error}</div>
+          <div className="gen-actions">
+            <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void retry()}>{t("重试")}</button>
+            <button type="button" className="hob-btn" disabled={busy} onClick={onUsePreset}>{t("改用预设角色")}</button>
+          </div>
+        </div>
+      ) : null}
+      {error ? <div className="badline" role="alert">{error}</div> : null}
+    </div>
+  );
+}

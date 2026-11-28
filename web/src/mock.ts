@@ -6,6 +6,10 @@ import type {
   AssistantSummary,
   AssistantTopicSummary,
   Bootstrap,
+  AvatarGenAttempt,
+  AvatarGenRun,
+  AvatarGenView,
+  PixelAvatarResult,
   Delegation,
   DesktopView,
   Draft,
@@ -76,11 +80,12 @@ import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename }
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { isAvatarSeriesId } from "../../shared/avatar-series.ts";
+import { ANIMAL_PIXEL_ART } from "../../shared/avatar-animals-pixel.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel";
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -218,6 +223,8 @@ export const SCENE_UI: Record<
   // 同一个主题的另外两种画风，用来看切换后的效果
   "avatar-clay": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "avatar-pixel": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  // 头像系列详情页：图像生成没配置时按钮换成说明
+  "avatar-nogen": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
 };
 
 const uid = (() => {
@@ -339,6 +346,8 @@ interface Db {
   worklog: Record<string, WorklogEntry[]>;
   settings: Bootstrap["settings"];
   cards: Record<string, CardRecord>;
+  /** 头像系列详情页的演示数据：一个生成的角色，三张进度卡（正在检查、重画一次后完成、三次都失败） */
+  avatars: AvatarGenView;
 }
 
 /**
@@ -363,6 +372,90 @@ function hobTaskActivity(L: Say): Job["activity"] {
     { at: minsAgo(2), verb: "读", text: "client/src/chat/Transcript.tsx" },
     { at: minsAgo(1), verb: "读", text: "client/src/chat/ToolRow.tsx" },
   ];
+}
+
+/** 头像系列详情页的演示数据：像素动物系列下一个生成好的角色和三张进度卡。 */
+function mockAvatarGen(): AvatarGenView {
+  const squirrel = ANIMAL_PIXEL_ART.squirrel!;
+  const fox = ANIMAL_PIXEL_ART.fox!;
+  const pixel = (art: string[], extra: Partial<PixelAvatarResult> = {}): PixelAvatarResult => ({ kind: "pixel", art, pal: squirrel.pal, eyeBg: squirrel.eyeBg, ink: "#3a1300", ...extra });
+  const tight = { ...pixel(squirrel.art.map((row, y) => (y === 18 ? row.replace(/ee/g, "kk") : row))), eyeBg: squirrel.eyeBg } as PixelAvatarResult;
+  const pass = (n: number): AvatarGenAttempt => ({
+    n,
+    image: { path: "/avatars/animals-pixel/squirrel.webp", width: 1024, height: 1024 },
+    result: pixel(squirrel.art),
+    checks: [
+      { key: "eyes", ok: true, text: "找到一对 2×2 眼睛（第 17、18 行，深色眼睛）" },
+      { key: "eyeReach", ok: true, text: "眼睛四个方向能动：左右 2.1/2.1 格，上下 1.24/1.24 格" },
+      { key: "colors", ok: true, text: "颜色 4 种（含描边，上限 9）" },
+      { key: "frame", ok: true, text: "头的外框 33×32 格，在圆框里" },
+      { key: "contrast", ok: true, text: "浅色底、深色底上都看得清，眼睛和眼睛底色对比 8.9:1" },
+      { key: "format", ok: true, text: "通过系列格式校验" },
+    ],
+  });
+  const fail = (n: number, reason: string): AvatarGenAttempt => ({
+    n,
+    image: { path: "/avatars/animals-pixel/panda.webp", width: 1024, height: 1024 },
+    error: reason,
+    checks: [{ key: "eyes", ok: false, text: reason }],
+  });
+  const now = Date.now();
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const runs: AvatarGenRun[] = [
+    {
+      id: "gen-runing",
+      seriesId: "animals-pixel",
+      assistantId: "house",
+      assistantName: "家里 NAS",
+      status: "running",
+      step: "check",
+      subject: "a round orange hamster with a tiny photo frame",
+      attempts: [{ n: 1, image: { path: "/avatars/animals-pixel/fox.webp", width: 1024, height: 1024 }, result: pixel(fox.art, { pal: fox.pal, eyeBg: fox.eyeBg }) }],
+      startedAt: at(1),
+    },
+    {
+      id: "gen-done01",
+      seriesId: "animals-pixel",
+      assistantId: "coin",
+      assistantName: "记账",
+      status: "done",
+      subject: "a golden squirrel holding a tiny coin purse",
+      attempts: [
+        { ...pass(1), result: tight, checks: pass(1).checks!.map((check) => check.key === "eyeReach" ? { key: "eyeReach", ok: false, text: "眼睛能动的地方太少：往下只能挪 0 格。眼睛四周要留出空白的脸，鼻子、嘴离眼睛下面至少 3 行，眼睛离描边至少 3 格" } : check) },
+        pass(2),
+      ],
+      characterId: "gen-done01",
+      startedAt: at(9),
+      endedAt: at(6),
+    },
+    {
+      id: "gen-fail01",
+      seriesId: "animals-pixel",
+      assistantId: "leaf",
+      assistantName: "健康",
+      status: "failed",
+      subject: "a green tree frog with a tiny heart-shaped leaf",
+      attempts: [
+        fail(1, "找不到一对方眼睛：图里没有同一行、大小相近的一对 2×2 深色（或浅色）方块，可能不是按像素网格画的"),
+        fail(2, "找不到一对方眼睛：图里没有同一行、大小相近的一对 2×2 深色（或浅色）方块，可能不是按像素网格画的"),
+        fail(3, "规整后的网格 38×39 超过了 36×36：格子量错了，或者主体画得太满"),
+      ],
+      error: "3 次都没通过检查：规整后的网格 38×39 超过了 36×36：格子量错了，或者主体画得太满",
+      startedAt: at(40),
+      endedAt: at(31),
+    },
+  ];
+  return {
+    generated: [{
+      id: "gen-done01",
+      seriesId: "animals-pixel",
+      owner: "coin",
+      createdAt: at(6),
+      subject: "a golden squirrel holding a tiny coin purse",
+      character: { id: "gen-done01", name: "a golden squirrel holding a tiny coin purse", keywords: [], defaultColor: "green", ...pixel(squirrel.art) },
+    }],
+    runs,
+  };
 }
 
 function buildDb(scene: SceneId): Db {
@@ -447,7 +540,9 @@ function buildDb(scene: SceneId): Db {
       id: "house",
       name: L("家里 NAS", "Photos"),
       duty: L("相册和备份", "Photos and backups"),
-      sprite: "house",
+      // 自画头像：换了动物系列就映射不上，详情页里要给它生成
+      sprite: "custom",
+      prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwrk....", "....krrrrrrrk....", "................"], pal: { r: "#ff8a00", w: "#fff3d6" }, dx: 2 },
       primary: false,
       pinned: false,
       hidden: false,
@@ -462,6 +557,8 @@ function buildDb(scene: SceneId): Db {
       name: L("记账", "Budget"),
       duty: L("账单和预算", "Bills and budgets"),
       sprite: "coin",
+      // 像素动物系列里用的是生成出来的角色
+      avatarPicks: { "animals-pixel": "gen-done01" },
       primary: false,
       pinned: false,
       hidden: false,
@@ -2173,6 +2270,7 @@ cp now.txt "$seen"`,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
+    avatars: mockAvatarGen(),
     routines: scene.startsWith("readme-") ? routines.filter((r) => r.id === "r-weekly-draft" || r.id === "r-daily") : routines,
     assistantSkills: { bird: [
       { name: "daily-brief", title: "每日行业简报", description: "整理值得关注的行业动态。", path: "/mock/assistants/bird/skills/daily-brief/SKILL.md", version: 2, createdAt: at(7, 9), updatedAt: at(1, 9), uses: 3, lastUsedAt: at(0, 9), enabled: true },
@@ -2482,7 +2580,7 @@ cp now.txt "$seen"`,
           conversation: { ref: "faux/fast", thinking: "low" },
           work: { ref: "faux/smart", thinking: "high" },
         },
-        image: { source: "off" },
+        image: scene.startsWith("avatar-") && scene !== "avatar-nogen" ? { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" } : { source: "off" },
         search: [
           { name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" },
           { name: "exa", enabled: true },
@@ -3781,6 +3879,44 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
     return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
   }) : [];
+  // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
+  const startAvatarGen = async (seriesId: string, assistantIds: string[]) => {
+    if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
+    const runs = assistantIds.flatMap((assistantId) => {
+      const target = assistant(assistantId);
+      if (!target) throw new ApiError(404, "助手不存在。");
+      if (db.avatars.runs.some((run) => run.seriesId === seriesId && run.assistantId === assistantId && run.status === "running")) return [];
+      const run: AvatarGenRun = { id: uid("gen-"), seriesId, assistantId, assistantName: target.name, status: "running", step: "subject", attempts: [], startedAt: new Date().toISOString() };
+      return [run];
+    });
+    runs.forEach((run, index) => {
+      db.avatars.runs = [run, ...db.avatars.runs];
+      emit({ type: "avatar-gen", run: clone(run) });
+      const art = Object.values(ANIMAL_PIXEL_ART)[index % 16]!;
+      const image = { path: "/avatars/animals-pixel/owl.webp", width: 1024, height: 1024 };
+      const steps: Partial<AvatarGenRun>[] = [
+        { subject: "a small round owl with a tiny book", step: "image" },
+        { attempts: [{ n: 1, image }], step: "normalize" },
+        { attempts: [{ n: 1, image, result: { kind: "pixel", art: art.art, pal: art.pal, eyeBg: art.eyeBg, ink: "#3a1300" } }], step: "check" },
+      ];
+      steps.forEach((patch, step) => setTimeout(() => {
+        const latest = db.avatars.runs.find((entry) => entry.id === run.id);
+        if (!latest || latest.status !== "running") return;
+        Object.assign(latest, clone(patch));
+        emit({ type: "avatar-gen", run: clone(latest) });
+      }, 900 * (step + 1)));
+      setTimeout(() => {
+        const latest = db.avatars.runs.find((entry) => entry.id === run.id);
+        if (!latest || latest.status !== "running") return;
+        const subject = latest.subject ?? "";
+        const character = { id: run.id, name: subject, keywords: [], defaultColor: "blue" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg };
+        db.avatars.generated = [...db.avatars.generated.filter((entry) => entry.id !== run.id), { id: run.id, seriesId, owner: run.assistantId, createdAt: new Date().toISOString(), subject, character }];
+        Object.assign(latest, { status: "done", step: undefined, characterId: run.id, endedAt: new Date().toISOString() });
+        emit({ type: "avatar-gen", run: clone(latest), generated: clone(db.avatars.generated) });
+      }, 900 * 4);
+    });
+    return { runs: clone(runs) };
+  };
   return {
     stars: async () => ({ stars: clone(stars) }),
     addStar: async ({ conversation, itemId }) => {
@@ -3874,6 +4010,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       settings: clone(db.settings),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
+      avatars: clone(db.avatars),
     }),
     settings: async () => clone(db.settings),
     rules: async () => ({ rules: clone(globalRules) }),
@@ -5197,6 +5334,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         return { rule: clone(rule) };
       }
       setAssistant(assistantId, patch);
+    },
+    // 头像生成（演示）：见上面的 startAvatarGen
+    avatarGenStart: (seriesId, assistantIds) => startAvatarGen(seriesId, assistantIds),
+    avatarGenRetry: async (runId) => {
+      const previous = db.avatars.runs.find((run) => run.id === runId);
+      if (!previous) throw new ApiError(404, "生成记录不存在。");
+      const { runs } = await startAvatarGen(previous.seriesId, [previous.assistantId]);
+      if (!runs.length) throw new ApiError(409, "这个助手已经在生成了。");
+      return { run: runs[0]! };
+    },
+    avatarGenAccept: async (runId) => {
+      const run = db.avatars.runs.find((entry) => entry.id === runId);
+      if (!run) throw new ApiError(404, "生成记录不存在。");
+      if (run.status !== "done" || !run.characterId) throw new ApiError(400, "这个生成还没有结果。");
+      setAssistant(run.assistantId, { avatarPicks: { [run.seriesId]: run.characterId } });
+      return { run: clone(run), assistant: clone(assistant(run.assistantId)!) };
     },
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);

@@ -8,6 +8,7 @@ import type {
   AnswerApprovalBody,
   Assistant,
   AssistantSummary,
+  AvatarGenRun,
   AssistantTopicSummary,
   Bootstrap,
   ClaudeCodeSettings,
@@ -277,6 +278,10 @@ export interface HobApi {
   deleteAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   resetAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string } }): Promise<{ rule?: Rule } | void>;
+  /** 头像生成：为映射不上的助手开始 / 重试一个 run；「用这个」把生成的角色记成助手的选择 */
+  avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
+  avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
+  avatarGenAccept(runId: string): Promise<{ run: AvatarGenRun; assistant: AssistantSummary }>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -555,6 +560,9 @@ export const realApi: HobApi = {
     }),
   archiveAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
+  avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
+  avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
+  avatarGenAccept: (runId) => req<{ run: AvatarGenRun; assistant: AssistantSummary }>(`/api/avatar-gen/${encodeURIComponent(runId)}/accept`, json({})),
   deleteRule: (assistantId, ruleId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",

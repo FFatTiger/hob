@@ -19,7 +19,7 @@ import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, customSprite, parseSprite, PROP_IDS, PROPS, spriteId } from "../../../shared/sprites.ts";
-import { avatarName, getAvatarSeries, resolveSeriesPicks } from "../../../shared/avatar-series.ts";
+import { avatarName, getAvatarSeries, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -1398,14 +1398,16 @@ function AssistantSkills({ aid }: { aid: string }) {
 
 /**
  * 换头像：按当前头像系列选角色和颜色。火苗系列下是道具（自画的排第一个）；其它系列下是角色。
- * 颜色一直是助手的颜色身份，换系列不变。
+ * 颜色一直是助手的颜色身份，换系列不变。系列详情页传 series 在那个系列里选（不一定是当前启用的）。
+ * 生成的角色只给它的 owner 选：列表里只摆内置角色和这个助手自己生成的。
  */
-function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: string; prop?: CustomProp; onDone: () => void }) {
+export function SpritePicker({ aid, sprite, prop, series: seriesOverride, onDone }: { aid: string; sprite: string; prop?: CustomProp; series?: AvatarSeries; onDone: () => void }) {
   const s = useApp();
   const feedback = useAssistantSave(aid);
-  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  const series = seriesOverride ?? getAvatarSeries(s.settings.settings.general.avatarSeries);
   const parsed = parseSprite(sprite) ?? { prop: "hob" as const, color: "slate" as const };
   const current = resolveSeriesPicks(series, s.assistants)[aid];
+  const pickable = series.characters.filter((character) => !("owner" in character) || character.owner === aid);
   const pick = (next: string) => {
     if (next !== sprite) void feedback.save({ sprite: next });
   };
@@ -1439,7 +1441,7 @@ function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: stri
         </div>
       ) : (
         <div className="sprite-pick">
-          {series.characters.map((character) => (
+          {pickable.map((character) => (
             <button
               key={character.id}
               className={character.id === current ? "on" : undefined}

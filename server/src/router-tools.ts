@@ -1110,7 +1110,7 @@ export function buildRouterTools(
         await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: desc }));
         const seriesId = runtime.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES;
         const propChanged = parsed.prop !== oldParsed?.prop || prop !== undefined;
-        if (seriesId !== DEFAULT_AVATAR_SERIES && (propChanged || color === undefined)) {
+        if (seriesId !== DEFAULT_AVATAR_SERIES && propChanged) {
           return ok(`${t("已更换头像。")}当前头像系列是${getAvatarSeries(seriesId).name}，道具在火苗系列里显示。`);
         }
         return ok(t("已更换头像。"));

@@ -61,6 +61,8 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "所有助手一起换成这个系列，包括主助手。每个助手用哪个角色可以单独选，颜色不变。": "Every assistant switches to this style, including the main assistant. Each assistant's character can be picked separately; its color stays the same.",
   "角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。": "Characters come from the current avatar style, and the color always belongs to this assistant. Switch styles in Settings → Appearance.",
   "像素": "Pixel", "矢量": "Vector", "{n} 个角色": { one: "{n} character", other: "{n} characters" },
+  "图片 · {n} 个角色": { one: "Image · {n} character", other: "Image · {n} characters" },
+  "这个系列按图片显示，不跟助手颜色变；换回火苗或像素系列时仍用这个助手的颜色。": "This style shows images and does not follow the assistant colour; switching back to Flame or a pixel style keeps this assistant's colour.",
   "智能 {smart}% · 成本 {cost}% · 速度 {speed}%": "Intelligence {smart}% · Cost {cost}% · Speed {speed}%",
   "来自插件 {plugin}": "From plugin {plugin}",
   "来自插件的服务商点击后前往对应插件页管理账号与模型；从本机导入会只读本机配置并一次性复制到 Hob。": "Click a plugin provider to manage its accounts and models on its plugin page. Local import reads your local configuration once without changing the source.",

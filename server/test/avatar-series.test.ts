@@ -1,6 +1,10 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  ANIMALS_SERIES,
+  ANIMALS_CLAY_SERIES,
+  ANIMALS_FLAT_SERIES,
+  ANIMALS_PIXEL_SERIES,
   BUILTIN_AVATAR_SERIES,
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
@@ -11,6 +15,7 @@ import {
   resolveSeriesPicks,
   validateAvatarSeries,
   type AvatarSeries,
+  type ImageAvatarSeries,
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { COLOR_IDS, PROP_IDS, customSprite, spriteArt, spriteId } from "../../shared/sprites.ts";
@@ -59,6 +64,26 @@ export const VECTOR_SAMPLE: VectorAvatarSeries = {
   ],
 };
 
+/** 最小的生图系列样例：两个角色，一个按状态另给一张图。 */
+const IMAGE_SAMPLE: ImageAvatarSeries = {
+  id: "image-sample",
+  name: "图片样例",
+  nameEn: "Image sample",
+  kind: "image",
+  hob: "hub",
+  supportsProps: false,
+  characters: [
+    {
+      id: "hub",
+      name: "中枢",
+      keywords: ["主助手"],
+      src: "/avatars/animals-flat/lion.webp",
+      expressions: { done: "/avatars/animals-flat/lion.webp" },
+    },
+    { id: "node", name: "节点", keywords: ["任务"], src: "/avatars/animals-flat/cat.webp" },
+  ],
+};
+
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -75,58 +100,77 @@ const assistant = (over: Partial<Assistant> & { id: string }): Assistant => ({
   ...over,
 });
 
+const webPublic = join(import.meta.dirname, "..", "..", "web", "public");
+
 describe("头像系列格式", () => {
-  it("自带的两套系列都能通过校验，默认是火苗", () => {
+  it("自带四套系列都能通过校验，默认是火苗", () => {
+    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel"]);
     for (const series of BUILTIN_AVATAR_SERIES) {
       const result = validateAvatarSeries(series);
       expect(result.ok, `${series.id}: ${result.ok ? "" : result.errors.join("；")}`).toBe(true);
     }
     expect(DEFAULT_AVATAR_SERIES).toBe("flame");
-    expect(isAvatarSeriesId("animals")).toBe(true);
+    expect(isAvatarSeriesId("animals-flat")).toBe(true);
+    // 旧的、手画的 animals 系列已经去掉
+    expect(isAvatarSeriesId("animals")).toBe(false);
     expect(isAvatarSeriesId("nope")).toBe(false);
     expect(getAvatarSeries(undefined).id).toBe("flame");
     expect(getAvatarSeries("missing").id).toBe("flame");
   });
 
-  it("动物系列是 16×16、18 个角色，Hob 有自己的形象，关键词齐全", () => {
-    expect(ANIMALS_SERIES.characters).toHaveLength(18);
-    expect(ANIMALS_SERIES.characters.map((c) => c.id)).toContain(ANIMALS_SERIES.hob);
-    for (const character of ANIMALS_SERIES.characters) {
-      expect(character.art).toHaveLength(16);
-      for (const row of character.art) expect(row).toHaveLength(16);
-      expect(character.keywords.length).toBeGreaterThan(0);
+  it("三套生图动物是同一个主题：16 个角色、Hob 是狮子、名字写的是画风", () => {
+    const styles = [ANIMALS_FLAT_SERIES, ANIMALS_CLAY_SERIES, ANIMALS_PIXEL_SERIES];
+    expect(styles.map((series) => series.name)).toEqual(["扁平插画", "黏土玩偶", "精细像素"]);
+    expect(styles.map((series) => series.nameEn)).toEqual(["Flat illustration", "Clay figurine", "Detailed pixel art"]);
+    for (const series of styles) {
+      expect(series.kind).toBe("image");
+      expect(series.hob).toBe("lion");
+      expect(series.characters).toHaveLength(16);
+      expect(series.characters.map((c) => c.id)).toContain(series.hob);
+      for (const character of series.characters) {
+        expect(character.keywords.length).toBeGreaterThan(0);
+        expect(character.src).toBe(`/avatars/${series.id}/${character.id}.webp`);
+        // 图真的在会随 npm 包发出去的前端静态目录里
+        expect(existsSync(join(webPublic, character.src)), character.src).toBe(true);
+      }
     }
-    // 眼睛都在同一位置，现有的眨眼、看一圈才用得上
-    const eyeSpots = ANIMALS_SERIES.characters.map((character) => {
-      const spots: string[] = [];
-      character.art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "e") spots.push(`${x},${y}`); }));
-      return spots.join(" ");
-    });
-    expect(new Set(eyeSpots).size).toBe(1);
-    expect(eyeSpots[0]).toBe("5,6 10,6 5,7 10,7");
+    // 三套是同一批角色
+    expect(ANIMALS_CLAY_SERIES.characters.map((c) => c.id)).toEqual(ANIMALS_FLAT_SERIES.characters.map((c) => c.id));
+    expect(ANIMALS_PIXEL_SERIES.characters.map((c) => c.id)).toEqual(ANIMALS_FLAT_SERIES.characters.map((c) => c.id));
   });
 
-  it("领口只有一块主色领巾，不再画两道横条", () => {
-    for (const character of ANIMALS_SERIES.characters) {
-      const primaryRows = character.art
-        .map((row, y) => ({ y, row }))
-        .filter(({ row }) => row.includes("a"));
-      expect(primaryRows.length, `${character.id} 的领巾行数`).toBeLessThanOrEqual(2);
-      if (primaryRows.length === 2) expect(primaryRows[1].y - primaryRows[0].y, `${character.id} 的领巾不连续`).toBe(1);
-      for (const { row } of primaryRows) {
-        expect([...row].filter((ch) => ch === "a").length, `${character.id} 的领巾太宽`).toBeLessThanOrEqual(8);
-      }
-      // 次色不再上身，动物身上只有一种助手颜色
-      expect(character.art.join(""), `${character.id} 还在用次色`).not.toContain("b");
-    }
+  it("生图系列：图片路径、表情、Hob 位、重复 id 都有校验", () => {
+    expect(validateAvatarSeries(clone(IMAGE_SAMPLE)).ok).toBe(true);
+
+    const bad = (mutate: (series: any) => void) => {
+      const series = clone(IMAGE_SAMPLE) as any;
+      mutate(series);
+      const result = validateAvatarSeries(series);
+      expect(result.ok).toBe(false);
+      return result.ok ? [] : result.errors.join("；");
+    };
+
+    expect(bad((s) => { delete s.characters[0].src; })).toContain(".src 要是一个以 / 开头");
+    expect(bad((s) => { s.characters[0].src = "avatars/cat.webp"; })).toContain(".src 要是一个以 / 开头");
+    expect(bad((s) => { s.characters[0].src = "/avatars/cat.gif"; })).toContain(".src 要是一个以 / 开头");
+    expect(bad((s) => { s.characters[0].src = "/avatars/../secret.webp"; })).toContain(".src 要是一个以 / 开头");
+    expect(bad((s) => { s.characters[0].src = "https://example.com/cat.webp"; })).toContain(".src 要是一个以 / 开头");
+    expect(bad((s) => { s.characters[0].expressions.done = "/avatars/nope.svg"; })).toContain("要是一个图片路径");
+    expect(bad((s) => { s.characters[0].expressions = { party: "/a.webp" }; })).toContain("未知状态");
+    expect(bad((s) => { s.characters[1].id = "hub"; })).toContain("角色 id 重复");
+    expect(bad((s) => { s.hob = "nobody"; })).toContain("hob");
+    expect(bad((s) => { s.characters[0].name = " "; })).toContain("name 不能为空");
+    expect(bad((s) => { s.kind = "gif"; })).toContain("kind 必须是 image、pixel 或 vector");
+    // 图片系列不要求 ink 和 colorSlots，不写也能过
+    expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
   });
 
   it("像素系列：尺寸、颜色数、眼睛、Hob 位、重复 id 都有校验", () => {
-    const base = clone(ANIMALS_SERIES) as AvatarSeries;
+    const base = clone(FLAME_SERIES) as AvatarSeries;
     expect(validateAvatarSeries(base).ok).toBe(true);
 
     const bad = (mutate: (series: any) => void) => {
-      const series = clone(ANIMALS_SERIES) as any;
+      const series = clone(FLAME_SERIES) as any;
       mutate(series);
       const result = validateAvatarSeries(series);
       expect(result.ok).toBe(false);
@@ -141,7 +185,7 @@ describe("头像系列格式", () => {
     expect(bad((s) => { s.characters.push({ ...s.characters[0] }); })).toContain("角色 id 重复");
     expect(bad((s) => { s.characters[0].pal = Object.fromEntries(["a", "b", "c", "d", "f", "g", "h", "i", "j"].map((k) => [k, "#123456"])); })).toContain("颜色数过多");
     expect(bad((s) => { s.colorSlots = { e: "primary" }; })).toContain("colorSlots");
-    expect(bad((s) => { s.kind = "svg"; })).toContain("kind 必须是 pixel 或 vector");
+    expect(bad((s) => { s.kind = "svg"; })).toContain("kind 必须是 image、pixel 或 vector");
     expect(bad((s) => { s.characters[0].expressions = { party: {} }; })).toContain("未知状态");
     // 描边色在浅色底上看不见、身上颜色在深色底上看不见，都要报出来
     expect(bad((s) => { s.ink = "#fbfbfb"; })).toContain("在浅色背景上对比度不足");
@@ -228,43 +272,48 @@ describe("火苗系列和改之前一模一样", () => {
 });
 
 describe("按系列渲染", () => {
-  it("动物系列画的是分到的动物，颜色还是助手自己的颜色", () => {
-    const art = renderAvatar({ series: ANIMALS_SERIES, characterId: "panda", sprite: "server:teal" });
-    expect(art.kind).toBe("pixel");
-    if (art.kind !== "pixel") return;
-    expect(art.rows).toEqual(ANIMALS_SERIES.characters.find((c) => c.id === "panda")!.art);
-    // teal 的主色进了色位 a
-    expect(art.pal.a).toBe("#20b8b0");
-    expect(art.bg).toBe("#d6f3f1");
+  it("生图系列直接画那张图，不跟助手颜色变", () => {
+    const art = renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: "panda", sprite: "server:teal" });
+    expect(art).toMatchObject({ kind: "image", src: "/avatars/animals-flat/panda.webp", bg: "transparent", hasCustomExpression: false });
+    // 换个颜色、换个 sprite，图片都一样
+    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: "panda", sprite: "hob:red" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/panda.webp" });
   });
 
-  it("没有分到角色时退到系列的 Hob 形象，不报错", () => {
-    const art = renderAvatar({ series: ANIMALS_SERIES, sprite: "hob" });
-    expect(art.kind).toBe("pixel");
-    if (art.kind === "pixel") expect(art.rows).toEqual(ANIMALS_SERIES.characters.find((c) => c.id === ANIMALS_SERIES.hob)!.art);
+  it("生图系列没分到角色时用 Hob 那张；按状态另给图就换，没给就用 idle", () => {
+    expect(renderAvatar({ series: ANIMALS_CLAY_SERIES, sprite: "hob" })).toMatchObject({ kind: "image", src: "/avatars/animals-clay/lion.webp" });
+    const withExpression: ImageAvatarSeries = {
+      ...clone(IMAGE_SAMPLE),
+      characters: [
+        { id: "hub", name: "中枢", keywords: ["主助手"], src: "/a.webp", expressions: { done: "/b.webp" } },
+        { id: "node", name: "节点", keywords: ["任务"], src: "/c.webp" },
+      ],
+    };
+    expect(renderAvatar({ series: withExpression, characterId: "hub", sprite: "hob", expression: "done" })).toMatchObject({ kind: "image", src: "/b.webp", hasCustomExpression: true });
+    // 没给的状态用 src 那张
+    expect(renderAvatar({ series: withExpression, characterId: "hub", sprite: "hob", expression: "think" })).toMatchObject({ kind: "image", src: "/a.webp", hasCustomExpression: false });
+    expect(renderAvatar({ series: withExpression, characterId: "node", sprite: "hob", expression: "done" })).toMatchObject({ kind: "image", src: "/c.webp" });
   });
 
-  it("按状态给的表情会换掉眼睛，没给的退回原来的眼睛", () => {
+  it("像素系列的按状态表情：换了眼睛，没给的状态退回原来的眼睛", () => {
     const series: AvatarSeries = {
-      ...clone(ANIMALS_SERIES),
-      characters: clone(ANIMALS_SERIES.characters).map((c) =>
-        c.id === "cat"
-          ? { ...c, expressions: { done: { eyes: [{ x: 5, y: 6 }, { x: 10, y: 6 }, { x: 5, y: 7 }, { x: 10, y: 7 }] } } }
+      ...clone(FLAME_SERIES),
+      id: "pixel-sample",
+      characters: clone(FLAME_SERIES.characters).map((c) =>
+        c.id === "page"
+          ? { ...c, expressions: { done: { eyes: [{ x: 5, y: 6, ch: "k" }, { x: 10, y: 6, ch: "k" }] } } }
           : c,
       ),
     };
-    const cat = series.characters.find((c) => c.id === "cat")!;
-    const normal = renderAvatar({ series, characterId: "cat", sprite: "page" });
-    const done = renderAvatar({ series, characterId: "cat", sprite: "page", expression: "done" });
+    const normal = renderAvatar({ series, characterId: "page", sprite: "page" });
+    const done = renderAvatar({ series, characterId: "page", sprite: "page", expression: "done" });
     expect(done.kind).toBe("pixel");
     if (done.kind !== "pixel" || normal.kind !== "pixel") return;
     expect(done.hasCustomExpression).toBe(true);
     expect(normal.hasCustomExpression).toBe(false);
-    // 眼睛还是 4 个像素，只是眼睛下面的底色换成了脸
-    expect(done.rows.join("").split("e").length - 1).toBe(4);
-    expect(done.rows.join("")).toBe(cat.art.join(""));
-    // 没给这个状态：和平时一样
-    const think = renderAvatar({ series, characterId: "cat", sprite: "page", expression: "think" });
+    // 闭眼：原来的四个眼睛像素没了，换成两个描边色的像素
+    expect(done.rows.join("").split("e").length - 1).toBe(0);
+    expect(done.rows.join("")).not.toBe(normal.rows.join(""));
+    const think = renderAvatar({ series, characterId: "page", sprite: "page", expression: "think" });
     if (think.kind === "pixel") expect(think.rows).toEqual(normal.rows);
   });
 
@@ -296,17 +345,17 @@ describe("换系列时怎么分角色", () => {
   ];
 
   it("同一组助手每次分到的一样，换个顺序也不变", () => {
-    const first = resolveSeriesPicks(ANIMALS_SERIES, team);
-    const again = resolveSeriesPicks(ANIMALS_SERIES, [...team].reverse());
+    const first = resolveSeriesPicks(ANIMALS_FLAT_SERIES, team);
+    const again = resolveSeriesPicks(ANIMALS_FLAT_SERIES, [...team].reverse());
     expect(again).toEqual(first);
-    expect(first.hob).toBe(ANIMALS_SERIES.hob);
+    expect(first.hob).toBe(ANIMALS_FLAT_SERIES.hob);
     expect(Object.keys(first)).toHaveLength(team.length);
     // 每个角色只分给一个助手
     expect(new Set(Object.values(first)).size).toBe(team.length);
   });
 
   it("按职责关键词挑：写文章的分到猫，线上机器的分到企鹅", () => {
-    const picks = resolveSeriesPicks(ANIMALS_SERIES, team);
+    const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, team);
     expect(picks.writer).toBe("cat");
     expect(picks.ops).toBe("penguin");
   });
@@ -317,15 +366,15 @@ describe("换系列时怎么分角色", () => {
       assistant({ id: "a", name: "写作一号", duty: "周报和文章", sprite: "page", createdAt: "2026-01-02T00:00:00.000Z" }),
       assistant({ id: "b", name: "写作二号", duty: "周报和文章", sprite: "page", createdAt: "2026-01-03T00:00:00.000Z" }),
     ];
-    const picks = resolveSeriesPicks(ANIMALS_SERIES, twins);
+    const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, twins);
     expect(picks.a).toBe("cat");
     expect(picks.b).not.toBe("cat");
     expect(new Set([picks.a, picks.b]).size).toBe(2);
   });
 
-  it("选过的角色优先，换回原来的系列也还在", () => {
-    const picked = team.map((a) => (a.id === "ops" ? { ...a, avatarPicks: { animals: "whale" } } : a));
-    expect(resolveSeriesPicks(ANIMALS_SERIES, picked).ops).toBe("whale");
+  it("选过的角色优先，换回原来的系列也还在；旧的 animals 选择当没选过", () => {
+    const picked = team.map((a) => (a.id === "ops" ? { ...a, avatarPicks: { "animals-flat": "whale" } } : a));
+    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, picked).ops).toBe("whale");
     // 火苗系列仍然按 sprite 里的道具
     expect(resolveSeriesPicks(FLAME_SERIES, picked).ops).toBe("server");
     // 自画的记成 custom
@@ -334,10 +383,14 @@ describe("换系列时怎么分角色", () => {
     // 火苗系列选过道具时也优先
     const flamePicked = [assistant({ id: "y", sprite: "page", avatarPicks: { flame: "book" } })];
     expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("book");
+    // 手画的 animals 系列已经没有了：存着的选择不报错，重新自动分配
+    const old = [assistant({ id: "old", name: "写作", duty: "周报和文章", sprite: "page", avatarPicks: { animals: "frog" } })];
+    expect(() => resolveSeriesPicks(ANIMALS_FLAT_SERIES, old)).not.toThrow();
+    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, old).old).toBe("cat");
   });
 
   it("草稿也先分一个角色，避开已经用掉的", () => {
-    const character = draftCharacter(ANIMALS_SERIES, team, {
+    const character = draftCharacter(ANIMALS_FLAT_SERIES, team, {
       id: "d-1",
       name: "写作二号",
       duty: "周报和文章",
@@ -345,23 +398,23 @@ describe("换系列时怎么分角色", () => {
       sprite: "page",
       createdAt: "2026-02-01T00:00:00.000Z",
     });
-    const taken = new Set(Object.values(resolveSeriesPicks(ANIMALS_SERIES, team)));
+    const taken = new Set(Object.values(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team)));
     expect(taken.has(character)).toBe(false);
   });
 });
 
 describe("设置里存头像系列", () => {
-  it("能存、重启后还在；不认识的值存不进去", () => {
+  it("能存、重启后还在；不认识的值存不进去；旧的 animals 读回默认", () => {
     const hob = makeHob();
     try {
       const settings = hob.runtime.settings;
       expect(settings.settings.general.avatarSeries).toBe("flame");
       const revision = settings.get().revision;
-      const next = settings.patch(revision, { general: { avatarSeries: "animals" } });
-      expect(next?.settings.general.avatarSeries).toBe("animals");
+      const next = settings.patch(revision, { general: { avatarSeries: "animals-clay" } });
+      expect(next?.settings.general.avatarSeries).toBe("animals-clay");
       expect(() => settings.patch(next!.revision, { general: { avatarSeries: "space" as never } })).toThrow("头像系列无效");
       // 重新打开（模拟重启）读回同一个值
-      expect(new SettingsStore(hob.home).settings.general.avatarSeries).toBe("animals");
+      expect(new SettingsStore(hob.home).settings.general.avatarSeries).toBe("animals-clay");
     } finally {
       hob.close();
     }
@@ -383,20 +436,20 @@ describe("设置里存头像系列", () => {
           headers: { cookie, "content-type": "application/json" },
           body: JSON.stringify(body),
         });
-      expect((await patch({ avatarPicks: { animals: "whale" } })).status).toBe(200);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ animals: "whale" });
+      expect((await patch({ avatarPicks: { "animals-flat": "whale" } })).status).toBe(200);
+      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale" });
       // 再换火苗系列的角色：两个系列各记各的
       expect((await patch({ avatarPicks: { flame: "book" } })).status).toBe(200);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ animals: "whale", flame: "book" });
+      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale", flame: "book" });
       // 不存在的角色不收
-      const bad = await patch({ avatarPicks: { animals: "dragon" } });
+      const bad = await patch({ avatarPicks: { "animals-flat": "dragon" } });
       expect(bad.status).toBe(400);
       expect(((await bad.json()) as { error: string }).error).toBe("头像角色不存在。");
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ animals: "whale", flame: "book" });
+      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale", flame: "book" });
       // 传 null 清掉一个系列
-      expect((await patch({ avatarPicks: { animals: null } })).status).toBe(200);
+      expect((await patch({ avatarPicks: { "animals-flat": null } })).status).toBe(200);
       expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ flame: "book" });
-      // 换颜色照旧生效（动物系列下也有效）
+      // 换颜色照旧生效（生图系列下也有效，只是不显示）
       expect((await patch({ sprite: "hob:teal" })).status).toBe(200);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
     } finally {
@@ -404,10 +457,10 @@ describe("设置里存头像系列", () => {
     }
   });
 
-  it("动物系列下 set_avatar 改颜色生效，改道具只记下来并在返回里写明", async () => {
+  it("生图系列下 set_avatar 改颜色生效，改道具只记下来并在返回里写明", async () => {
     const hob = makeHob();
     try {
-      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals" } });
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-flat" } });
       const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "set_avatar")!;
       const run = async (args: Record<string, unknown>) => {
         const result = (await tool.execute("t", args)) as { content: { text: string }[]; isError?: boolean };
@@ -424,13 +477,12 @@ describe("设置里存头像系列", () => {
       const propped = await run({ sprite: "bird" });
       expect(propped.isError).toBe(false);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird");
-      expect(propped.text).toContain("当前头像系列是动物，道具在火苗系列里显示");
+      expect(propped.text).toContain("当前头像系列是扁平插画，道具在火苗系列里显示");
 
-      // 当前系列下画出来的还是分到的动物，不受道具影响
-      const picks = resolveSeriesPicks(ANIMALS_SERIES, hob.runtime.store.assistants());
-      const art = renderAvatar({ series: ANIMALS_SERIES, characterId: picks.hob, sprite: "bird" });
-      expect(art.kind).toBe("pixel");
-      if (art.kind === "pixel") expect(art.rows).toEqual(ANIMALS_SERIES.characters.find((c) => c.id === ANIMALS_SERIES.hob)!.art);
+      // 当前系列下画出来的还是分到的角色，不受道具影响
+      const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, hob.runtime.store.assistants());
+      const art = renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: picks.hob, sprite: "bird" });
+      expect(art).toMatchObject({ kind: "image", src: "/avatars/animals-flat/lion.webp" });
     } finally {
       hob.close();
     }

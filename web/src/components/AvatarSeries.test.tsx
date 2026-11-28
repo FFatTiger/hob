@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_SERIES, FLAME_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, FLAME_SERIES, type VectorAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 
 vi.mock("../store.ts", () => ({
@@ -82,17 +82,17 @@ describe("头像组件按系列画", () => {
     expect(drawnColors(html)).toContain("#ffcf4a");
   });
 
-  it("动物系列按分到的角色画，颜色还是助手的颜色", () => {
+  it("生图系列直接画那张图，不跟助手颜色变，也不做眨眼动画", () => {
     const html = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_SERIES} picks={{ a: "panda" }}>
-        <Avatar assistantId="a" sprite="server:teal" size={40} />
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+        <Avatar assistantId="a" sprite="server:teal" size={40} motion="think" mark="done" />
       </AvatarSeriesProvider>,
     );
-    const colors = drawnColors(html);
-    expect(colors).toContain("#ffffff");
-    expect(colors).toContain("#20b8b0");
-    // 熊猫自己的鼻子颜色
-    expect(colors).toContain("#2a2c35");
+    expect(html).toContain('src="/avatars/animals-flat/panda.webp"');
+    expect(html).not.toContain("av-motion");
+    expect(html).not.toContain("av-eyes");
+    // 状态标记照常
+    expect(html).toContain("av-mark present done");
   });
 
   it("换了系列，同一个助手的头像跟着变", () => {
@@ -101,12 +101,13 @@ describe("头像组件按系列画", () => {
         <Avatar assistantId="a" sprite="server:teal" size={40} />
       </AvatarSeriesProvider>,
     );
-    const animals = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_SERIES} picks={{ a: "penguin" }}>
+    const image = renderToStaticMarkup(
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "penguin" }}>
         <Avatar assistantId="a" sprite="server:teal" size={40} />
       </AvatarSeriesProvider>,
     );
-    expect(flame).not.toBe(animals);
+    expect(flame).not.toContain("<img");
+    expect(image).toContain('src="/avatars/animals-flat/penguin.webp"');
   });
 
   it("矢量系列画成 path，表情按状态换", () => {
@@ -133,16 +134,13 @@ describe("头像组件按系列画", () => {
     } as GroupSummary;
     const picks = { hob: "lion", writer: "cat", ops: "penguin" };
     const html = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_SERIES} picks={picks}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={picks}>
         <GroupCluster g={group} assistants={[hob, writer, ops]} size={40} />
       </AvatarSeriesProvider>,
     );
-    expect(html.match(/<image /g)).toHaveLength(3);
-    // 狮子（橙鬃毛）、猫（米色脸）、企鹅（深色身子）各自的颜色都在
-    const svgs = [...html.matchAll(/href="data:image\/svg\+xml,([^"]+)"/g)].map((match) => decodeURIComponent(match[1]));
-    const colors = svgs.flatMap((svg) => [...svg.matchAll(/fill="(#[0-9a-f]{6})"/gi)].map((match) => match[1].toLowerCase()));
-    expect(colors).toContain("#e8963c");
-    expect(colors).toContain("#f7d9b5");
-    expect(colors).toContain("#39475c");
+    expect(html.match(/<img /g)).toHaveLength(3);
+    expect(html).toContain("/avatars/animals-flat/lion.webp");
+    expect(html).toContain("/avatars/animals-flat/cat.webp");
+    expect(html).toContain("/avatars/animals-flat/penguin.webp");
   });
 });

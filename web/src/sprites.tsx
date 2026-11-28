@@ -153,7 +153,7 @@ export function Avatar({
   });
 
   // 动起来时眼睛单独一层：外层管看的方向，内层管眨眼，两个 transform 互不覆盖；若当前状态用了自定义表情则停用通用眼动
-  const useMotion = Boolean(motion && !rendered.hasCustomExpression);
+  const useMotion = Boolean(motion && rendered.kind !== "image" && !rendered.hasCustomExpression);
   const split = useMotion && rendered.kind === "pixel"
     ? spriteEyes({ rows: rendered.rows, eyeBg: rendered.eyeBg })
     : undefined;
@@ -172,7 +172,9 @@ export function Avatar({
       onClick={onClick}
       style={{ "--av-size": `${size}px`, "--av-bg": rendered.bg } as CSSProperties}
     >
-      {rendered.kind === "pixel" ? (
+      {rendered.kind === "image" ? (
+        <img className="av-img" src={rendered.src} alt="" draggable={false} />
+      ) : rendered.kind === "pixel" ? (
         <svg
           viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}
           shapeRendering="crispEdges"

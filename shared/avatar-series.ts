@@ -20,7 +20,7 @@ export function avatarName(entry: { name: string; nameEn?: string }): string {
   return currentLocale() === "en" && entry.nameEn ? entry.nameEn : entry.name;
 }
 
-export type AvatarSeriesKind = "pixel" | "vector";
+export type AvatarSeriesKind = "image" | "pixel" | "vector";
 
 export const AVATAR_EXPRESSION_STATES = ["idle", "think", "work", "ask", "done", "stuck"] as const;
 export type AvatarExpressionState = (typeof AVATAR_EXPRESSION_STATES)[number];
@@ -102,8 +102,32 @@ export interface VectorAvatarSeries {
   characters: VectorAvatarCharacter[];
 }
 
-export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter;
-export type AvatarSeries = PixelAvatarSeries | VectorAvatarSeries;
+/**
+ * 生图做的系列：每个角色一张方形小图（256×256，圆形裁好、外面透明），不跟助手颜色变。
+ * 按状态换表情就另给一张图，没给的状态用 idle（就是 src 那张）。
+ */
+export interface ImageAvatarCharacter {
+  id: string;
+  name: string;
+  nameEn?: string;
+  keywords: string[];
+  /** 图片路径，以 / 开头、相对于 web 根目录，如 /avatars/animals-flat/lion.webp */
+  src: string;
+  expressions?: Partial<Record<AvatarExpressionState, string>>;
+}
+
+export interface ImageAvatarSeries {
+  id: string;
+  name: string;
+  nameEn?: string;
+  kind: "image";
+  hob: string;
+  supportsProps: boolean;
+  characters: ImageAvatarCharacter[];
+}
+
+export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | ImageAvatarCharacter;
+export type AvatarSeries = PixelAvatarSeries | VectorAvatarSeries | ImageAvatarSeries;
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const SLUG = /^[a-z0-9-]+$/;
@@ -131,6 +155,13 @@ export function contrastRatio(hexA: string, hexB: string): number {
 function resolveColorRole(role: ColorSlotRole, color: ColorId): string {
   const entry = COLORS[color];
   return role === "primary" ? entry.o : entry.y;
+}
+
+/** 图片路径：以 / 开头、相对于 web 根目录，只认 webp / png / jpg，不许带 .. */
+const IMAGE_SRC = /^\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]+\.(?:webp|png|jpe?g)$/;
+
+function isImageSrc(value: unknown): value is string {
+  return typeof value === "string" && IMAGE_SRC.test(value) && !value.includes("..") && !value.includes("//");
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -185,14 +216,17 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
 
   if (typeof raw.id !== "string" || !SLUG.test(raw.id)) errors.push("系列 id 必须是非空小写字母/数字/连字符");
   if (typeof raw.name !== "string" || !raw.name.trim()) errors.push("系列名称不能为空");
-  if (raw.kind !== "pixel" && raw.kind !== "vector") {
-    errors.push("kind 必须是 pixel 或 vector");
+  if (raw.kind !== "pixel" && raw.kind !== "vector" && raw.kind !== "image") {
+    errors.push("kind 必须是 image、pixel 或 vector");
     return { ok: false, errors };
   }
-  if (typeof raw.ink !== "string" || !HEX.test(raw.ink)) errors.push("ink 必须是 #rrggbb 格式的颜色");
-  if (typeof raw.supportsProps !== "boolean") errors.push("supportsProps 必须是布尔值");
+  // 图片系列没有描边和色位，这两项只对像素、矢量要求
+  if (raw.kind !== "image" && (typeof raw.ink !== "string" || !HEX.test(raw.ink))) {
+    errors.push("ink 必须是 #rrggbb 格式的颜色");
+  }
+  if (raw.supportsProps !== undefined && typeof raw.supportsProps !== "boolean") errors.push("supportsProps 必须是布尔值");
 
-  const colorSlots = validateColorSlots(raw.colorSlots, raw.kind, errors);
+  const colorSlots = raw.kind === "image" ? {} : validateColorSlots(raw.colorSlots, raw.kind, errors);
   if (!Array.isArray(raw.characters) || raw.characters.length === 0) {
     errors.push("characters 不能为空");
     return { ok: false, errors };
@@ -201,7 +235,40 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
   const ink = typeof raw.ink === "string" && HEX.test(raw.ink) ? raw.ink : SPRITE_INK;
   const seenIds = new Set<string>();
 
-  if (raw.kind === "pixel") {
+  if (raw.kind === "image") {
+    for (const [index, char] of raw.characters.entries()) {
+      const prefix = `characters[${index}]`;
+      if (!isObject(char)) {
+        errors.push(`${prefix} 必须是对象`);
+        continue;
+      }
+      const cid = typeof char.id === "string" ? char.id : "";
+      if (!SLUG.test(cid)) errors.push(`${prefix}.id 无效`);
+      else if (seenIds.has(cid)) errors.push(`角色 id 重复：「${cid}」`);
+      else seenIds.add(cid);
+
+      if (typeof char.name !== "string" || !char.name.trim()) errors.push(`${prefix}.name 不能为空`);
+      if (!Array.isArray(char.keywords) || char.keywords.some((k) => typeof k !== "string")) {
+        errors.push(`${prefix}.keywords 必须是字符串数组`);
+      }
+      if (!isImageSrc(char.src)) {
+        errors.push(`${prefix}.src 要是一个以 / 开头、以 .webp / .png / .jpg 结尾的图片路径，收到「${String(char.src)}」`);
+      }
+      if (char.expressions !== undefined) {
+        if (!isObject(char.expressions)) {
+          errors.push(`${prefix}.expressions 必须是对象`);
+        } else {
+          for (const [state, src] of Object.entries(char.expressions)) {
+            if (!AVATAR_EXPRESSION_STATES.includes(state as AvatarExpressionState)) {
+              errors.push(`${prefix}.expressions 包含未知状态「${state}」`);
+              continue;
+            }
+            if (!isImageSrc(src)) errors.push(`${prefix}.expressions.${state} 要是一个图片路径`);
+          }
+        }
+      }
+    }
+  } else if (raw.kind === "pixel") {
     const size = Number(raw.size);
     if (!Number.isInteger(size) || size < 8 || size > 32) {
       errors.push("像素系列 size 必须是 8 到 32 的整数");
@@ -540,510 +607,61 @@ export const FLAME_SERIES: PixelAvatarSeries = {
   })),
 };
 
-/* ---------------- 原创像素系列：动物（16×16，共 18 个形象） ---------------- */
+/* ---------------- 生图做的动物系列：同一主题三种风格 ---------------- */
 
-export const ANIMALS_SERIES: PixelAvatarSeries = {
-  id: "animals",
-  name: "动物",
-  nameEn: "Animals",
-  kind: "pixel",
-  size: 16,
-  ink: SPRITE_INK,
-  hob: "lion",
-  supportsProps: false,
-  colorSlots: { a: "primary", b: "secondary" },
-  characters: [
-    {
-      id: "lion",
-      name: "狮子",
-      nameEn: "Lion",
-      keywords: ["主助手", "统筹", "协调", "总管", "日常", "hob", "main"],
-      defaultColor: "orange",
-      eyeBg: "c",
-      pal: { m: "#e8963c", c: "#ffe7ba", n: "#e07a5f" },
-      art: [
-        "...kkk....kkk...",
-        "..kmmmk..kmmmk..",
-        ".kmmmmmmmmmmmmk.",
-        "kmmmmmkkkkmmmmmk",
-        "kmmmmkcccckmmmmk",
-        "kmmmkcccccckmmmk",
-        "kmmkcecccceckmmk",
-        "kmmkcecccceckmmk",
-        "kmmkcccnnccckmmk",
-        "kmmmkcccccckmmmk",
-        "kmmmmkcccckmmmmk",
-        ".kmmmmkkkkmmmmk.",
-        "..kkkkkkkkkkkk..",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "cat",
-      name: "猫",
-      nameEn: "Cat",
-      keywords: ["写作", "文档", "文章", "周报", "编辑", "文案", "笔记", "整理", "内容"],
-      defaultColor: "purple",
-      eyeBg: "f",
-      pal: { f: "#f7d9b5", p: "#ff9fb2", n: "#f27d8f", d: "#d4a373", c: "#fff3e2" },
-      art: [
-        "..kk........kk..",
-        ".kffk......kffk.",
-        ".kfpfkkkkkkfpfk.",
-        ".kffffffddffffk.",
-        "kffffffddddffffk",
-        "kffffffffffffffk",
-        "kdfffeffffefffdk",
-        "kffffeffffeffffk",
-        "kdfffffnnfffffdk",
-        ".kffffffffffffk.",
-        "..kkkkkkkkkkkk..",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        "....kffffffk....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "dog",
-      name: "狗",
-      nameEn: "Dog",
-      keywords: ["助手", "提醒", "日程", "待办", "消息", "客服", "陪伴", "邮件", "通知"],
-      defaultColor: "blue",
-      eyeBg: "f",
-      pal: { f: "#f2c58a", d: "#b5754a", c: "#fff2dc", n: "#4d3124" },
-      art: [
-        "....kkkkkkkk....",
-        "...kffffffffk...",
-        "..kffffffffffk..",
-        "kdkffffffffffkdk",
-        "kdkffffffffffkdk",
-        "kdkffffffffffkdk",
-        "kdkffeffffeffkdk",
-        "kdkffeffffeffkdk",
-        "kdkfffccnnccfkdk",
-        ".kffffccccffffk.",
-        "..kkkkkkkkkkkk..",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        "....kcccccck....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "fox",
-      name: "狐狸",
-      nameEn: "Fox",
-      keywords: ["策划", "产品", "需求", "市场", "运营", "营销", "创意", "分析"],
-      defaultColor: "red",
-      eyeBg: "f",
-      pal: { f: "#f06e32", d: "#522e22", p: "#ffbdad", w: "#fff8f0", n: "#522e22" },
-      art: [
-        ".kk..........kk.",
-        ".kdk........kdk.",
-        ".kffk......kffk.",
-        ".kfpfkkkkkkfpfk.",
-        "kffffffddffffffk",
-        "kffffffffffffffk",
-        "kffffeffffeffffk",
-        "kwwffeffffeffwwk",
-        ".kwwwffnnffwwwk.",
-        "..kwwwwwwwwwwk..",
-        "...kkkkkkkkkk...",
-        "...kwwwwwwwwk...",
-        "....kaaaaaak....",
-        "....kwwwwwwk....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-    {
-      id: "owl",
-      name: "猫头鹰",
-      nameEn: "Owl",
-      keywords: ["调研", "研究", "学习", "读书", "知识", "审查", "学术", "翻译", "论文", "夜班"],
-      defaultColor: "slate",
-      eyeBg: "c",
-      pal: { f: "#7c5c46", c: "#f5ebd6", n: "#ffb627" },
-      art: [
-        ".kk..........kk.",
-        ".kfk........kfk.",
-        "..kfkkkkkkkkfk..",
-        ".kffffffffffffk.",
-        "kffcccckkccccffk",
-        "kffccccccccccffk",
-        "kffccecccceccffk",
-        "kffccecccceccffk",
-        "kfffcccnncffcfff",
-        ".kffffcnncffffk.",
-        "..kkkkkkkkkkkk..",
-        "...kffccccffk...",
-        "....kaaaaaak....",
-        "...kffccccffk...",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "rabbit",
-      name: "兔子",
-      nameEn: "Rabbit",
-      keywords: ["设计", "界面", "视觉", "排版", "美工", "画图", "图像", "敏捷", "迭代"],
-      defaultColor: "pink",
-      eyeBg: "w",
-      pal: { w: "#fff9f7", p: "#ffa8bd", c: "#ffd0dc", n: "#ff7d9d" },
-      art: [
-        "...kk......kk...",
-        "..kwwk....kwwk..",
-        "..kwpk....kpwk..",
-        "..kwpk....kpwk..",
-        "..kwwkkkkkkwwk..",
-        ".kwwwwwwwwwwwwk.",
-        ".kwwwewwwwewwwk.",
-        ".kwwwewwwwewwwk.",
-        ".kwcwwwnnwwwcwk.",
-        "..kwwwwwwwwwwk..",
-        "...kkkkkkkkkk...",
-        "...kwwwwwwwwk...",
-        "....kaaaaaak....",
-        "....kwwwwwwk....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-    {
-      id: "bear",
-      name: "熊",
-      nameEn: "Bear",
-      keywords: ["管理", "项目", "仓库", "备份", "存储", "文件", "归档", "管理员"],
-      defaultColor: "orange",
-      eyeBg: "f",
-      pal: { f: "#b87344", p: "#e09c6e", c: "#f7dec0", d: "#4a2c1d" },
-      art: [
-        "..kkkk....kkkk..",
-        ".kffffk..kffffk.",
-        ".kfppfk..kfppfk.",
-        ".kffffkkkkffffk.",
-        "kffffffffffffffk",
-        "kffffffffffffffk",
-        "kffffeffffeffffk",
-        "kffffeffffeffffk",
-        "kffffccddccffffk",
-        ".kffffccccffffk.",
-        "..kkkkkkkkkkkk..",
-        "...kffffffffk...",
-        "....kaaaaaak....",
-        "....kffffffk....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "penguin",
-      name: "企鹅",
-      nameEn: "Penguin",
-      keywords: ["服务器", "运维", "linux", "部署", "容器", "系统", "主机", "监控"],
-      defaultColor: "slate",
-      eyeBg: "w",
-      pal: { d: "#39475c", w: "#ffffff", n: "#ffb020" },
-      art: [
-        ".....kkkkkk.....",
-        "...kkddddddkk...",
-        "..kddddddddddk..",
-        ".kddddddddddddk.",
-        ".kdddwwkkwwdddk.",
-        "kdddwwwwwwwwdddk",
-        "kddwwewwwwewwddk",
-        "kddwwewwwwewwddk",
-        "kdddwwwnnwwwdddk",
-        ".kdddwwnnwwdddk.",
-        ".kddddkkkkddddk.",
-        "..kddddddddddk..",
-        "...kdaaaaaadk...",
-        "...kdwwwwwwdk...",
-        "...kdwwwwwwdk...",
-        "....kkkkkkkk....",
-      ],
-    },
-    {
-      id: "beaver",
-      name: "海狸",
-      nameEn: "Beaver",
-      keywords: ["代码", "开发", "编程", "工程", "架构", "构建", "前端", "后端", "脚本"],
-      defaultColor: "teal",
-      eyeBg: "f",
-      pal: { f: "#cc8e5a", c: "#f5dfb8", w: "#ffffff", n: "#4d3124", s: "#a9764c" },
-      art: [
-        "..kkk......kkk..",
-        ".kfffk....kfffk.",
-        ".kfffk....kfffk.",
-        "..kfffkkkkfffk..",
-        ".kffffffffffffk.",
-        "kffffffffffffffk",
-        "kffffeffffeffffk",
-        "kffffeffffeffffk",
-        "kffffffffffffffk",
-        "kffffccccccffffk",
-        ".kfffccnnccfffk.",
-        "..kkkkkwwkkkkk..",
-        "....kaaaaaak....",
-        "....kffffffkkssk",
-        "....kffffffkkssk",
-        ".....kkkkkk.kkk.",
-      ],
-    },
-    {
-      id: "hedgehog",
-      name: "刺猬",
-      nameEn: "Hedgehog",
-      keywords: ["安全", "权限", "审计", "密码", "隐私", "合规", "防护", "告警", "值班"],
-      defaultColor: "blue",
-      eyeBg: "c",
-      pal: { q: "#6e4b3a", s: "#9e7356", c: "#fae2c3", n: "#523224" },
-      art: [
-        ".k..k..k..k..k..",
-        "kqkkqkkqkkqkkqk.",
-        "kqqqqqqqqqqqqqqk",
-        "kqqqqqqqqqqqqqqk",
-        "kqqqqqqqqqqqqqqk",
-        "kqqqqqqqqqqqqqqk",
-        "kqqqceccccecqqqk",
-        "kqqqceccccecqqqk",
-        ".kqqccccccccqqk.",
-        "..kqqccnnccqqk..",
-        "...kqccccccqk...",
-        "....kkcccckk....",
-        ".....kkkkkk.....",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "squirrel",
-      name: "松鼠",
-      nameEn: "Squirrel",
-      keywords: ["记账", "财务", "账单", "预算", "报销", "钱", "资产", "采购", "购物"],
-      defaultColor: "green",
-      eyeBg: "f",
-      pal: { f: "#c86528", s: "#e88b48", c: "#fbe2c0", n: "#523224" },
-      art: [
-        "..kk....kk......",
-        ".kffk..kffk...kk",
-        ".kffkkkkffk..ksk",
-        "kffffffffffkkssk",
-        "kffffffffffksssk",
-        "kffffffffffksssk",
-        "kffffeffffeksssk",
-        "kffffeffffeksssk",
-        "kffffffffffksssk",
-        ".kffffffffk.kssk",
-        "..kkkkkkkk..kssk",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        "....kcccccck....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "frog",
-      name: "青蛙",
-      nameEn: "Frog",
-      keywords: ["测试", "质量", "bug", "qa", "验证", "检查", "回归", "调试"],
-      defaultColor: "green",
-      eyeBg: "g",
-      pal: { g: "#52c468", c: "#ccf5c8", p: "#ff9fb2" },
-      art: [
-        "..kkkk....kkkk..",
-        ".kggggk..kggggk.",
-        ".kggggk..kggggk.",
-        ".kggggkkkkggggk.",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        "kggggeggggeggggk",
-        "kggggeggggeggggk",
-        "kggkkkkkkkkkkggk",
-        ".kggggggggggggk.",
-        "..kkkkkkkkkkkk..",
-        "...kggggggggk...",
-        "....kaaaaaak....",
-        "....kcccccck....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "deer",
-      name: "鹿",
-      nameEn: "Deer",
-      keywords: ["健康", "运动", "健身", "饮食", "睡眠", "医疗", "习惯"],
-      defaultColor: "pink",
-      eyeBg: "f",
-      pal: { f: "#dda15e", t: "#8f5a38", c: "#fff1d6", n: "#4a2c1d" },
-      art: [
-        ".k..k......k..k.",
-        ".ktk.k....k.ktk.",
-        "..ktk......ktk..",
-        "kkktkkkkkkkkktkk",
-        "kffkffffffffkffk",
-        ".kkffffffffffkk.",
-        "..kffeffffeffk..",
-        "..kffeffffeffk..",
-        "..kfffcnncfffk..",
-        "...kffccccffk...",
-        "...kkkkkkkkkk...",
-        "...kffffffffk...",
-        "....kaaaaaak....",
-        "....kffffffk....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-    {
-      id: "panda",
-      name: "熊猫",
-      nameEn: "Panda",
-      keywords: ["家庭", "家居", "nas", "生活", "旅行", "美食", "清单"],
-      defaultColor: "teal",
-      eyeBg: "d",
-      eyeColor: "#ffffff",
-      pal: { w: "#ffffff", d: "#2a2c35", n: "#2a2c35" },
-      art: [
-        "..kkk......kkk..",
-        ".kdddk....kdddk.",
-        ".kdddkkkkkkdddk.",
-        ".kwwwwwwwwwwwwk.",
-        "kwwwwwwwwwwwwwwk",
-        "kwddddwwwwddddwk",
-        "kwwddedwwdeddwwk",
-        "kwwddedwwdeddwwk",
-        "kwddddwnnwddddwk",
-        ".kwwwwwwwwwwwwk.",
-        "..kkkkkkkkkkkk..",
-        "...kwwwwwwwwk...",
-        "....kaaaaaak....",
-        "....kwwwwwwk....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-    {
-      id: "whale",
-      name: "鲸",
-      nameEn: "Whale",
-      keywords: ["数据", "数据库", "sql", "统计", "报表", "ai", "终端", "命令行"],
-      defaultColor: "blue",
-      eyeBg: "f",
-      pal: { f: "#4e9ae6", c: "#eef7ff", s: "#a6dcff" },
-      art: [
-        "......k.k.......",
-        ".....k.k.k......",
-        "......kkk.......",
-        "...kkkkkkkkkk...",
-        "..kffffffffffk..",
-        ".kffffffffffffk.",
-        "kffffeffffeffffk",
-        "kffffeffffeffffk",
-        "kffffffffffffffk",
-        "kffffccccccffffk",
-        ".kffccccccccffk.",
-        "..kcccccccccck..",
-        "...kcccccccckkk.",
-        "....kkkkkkkkkssk",
-        "..............kk",
-        "................",
-      ],
-    },
-    {
-      id: "turtle",
-      name: "乌龟",
-      nameEn: "Turtle",
-      keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"],
-      defaultColor: "teal",
-      eyeBg: "g",
-      pal: { g: "#56b868", s: "#b07b48", d: "#7d522d", c: "#f7e6b7" },
-      art: [
-        "................",
-        "...kkkkkkkkkk...",
-        "..kssksssskssk..",
-        ".kssssksskssssk.",
-        "kssskkkkkkkksssk",
-        "ksskggggggggkssk",
-        "ksskgeggggegkssk",
-        "ksskgeggggegkssk",
-        "ksskggggggggkssk",
-        ".kskggggggggksk.",
-        "..kkkkkkkkkkkk..",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        "....kcccccck....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-      ],
-    },
-    {
-      id: "duck",
-      name: "鸭",
-      nameEn: "Duck",
-      keywords: ["资讯", "新闻", "动态", "热点", "rss", "订阅", "播客", "广播"],
-      defaultColor: "orange",
-      eyeBg: "f",
-      pal: { f: "#ffd447", c: "#fff2a6", n: "#ff7d2e" },
-      art: [
-        "......kkkk......",
-        ".....kffffk.....",
-        "...kkffffffkk...",
-        "..kffffffffffk..",
-        ".kffffffffffffk.",
-        ".kffffffffffffk.",
-        ".kfffeffffefffk.",
-        ".kfffeffffefffk.",
-        ".kfffcnnnncfffk.",
-        "..kffcnnnncffk..",
-        "...kkkkkkkkkk...",
-        "...kcccccccck...",
-        "....kaaaaaak....",
-        "....kcccccck....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-    {
-      id: "koala",
-      name: "考拉",
-      nameEn: "Koala",
-      keywords: ["音乐", "播单", "电影", "娱乐", "宠物", "休闲", "日志"],
-      defaultColor: "purple",
-      eyeBg: "f",
-      pal: { f: "#9ba4b5", w: "#f7f5f0", c: "#e6eaf0", n: "#473c38" },
-      art: [
-        ".kkk........kkk.",
-        "kfffk......kfffk",
-        "kfwwkkkkkkkkwwfk",
-        "kfwwffffffffwwfk",
-        "kffkkffffffkkffk",
-        ".kkffffffffffkk.",
-        "..kffeffffeffk..",
-        "..kffefnnfeffk..",
-        "..kfffcnncfffk..",
-        "...kffccccffk...",
-        "...kkkkkkkkkk...",
-        "...kffffffffk...",
-        "....kaaaaaak....",
-        "....kffffffk....",
-        ".....kkkkkk.....",
-        "................",
-      ],
-    },
-  ],
-};
+/**
+ * 同一套 16 个动物，三种画风各生成一张 256×256 的圆形头像（webp，外面透明）。
+ * 图在 web/public/avatars/<系列 id>/，随前端构建一起发出去（dist/web 在 package.json 的 files 里）。
+ */
+interface AnimalSpec {
+  id: string;
+  name: string;
+  nameEn: string;
+  keywords: string[];
+}
 
-export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [FLAME_SERIES, ANIMALS_SERIES];
+const ANIMAL_SPECS: AnimalSpec[] = [
+  { id: "lion", name: "狮子", nameEn: "Lion", keywords: ["主助手", "统筹", "协调", "总管", "日常", "hob", "main"] },
+  { id: "cat", name: "猫", nameEn: "Cat", keywords: ["写作", "文档", "文章", "周报", "编辑", "文案", "笔记", "整理", "内容"] },
+  { id: "dog", name: "狗", nameEn: "Dog", keywords: ["助手", "提醒", "日程", "待办", "消息", "客服", "陪伴", "邮件", "通知"] },
+  { id: "fox", name: "狐狸", nameEn: "Fox", keywords: ["策划", "产品", "需求", "市场", "运营", "营销", "创意", "分析"] },
+  { id: "owl", name: "猫头鹰", nameEn: "Owl", keywords: ["调研", "研究", "学习", "读书", "知识", "审查", "学术", "翻译", "论文", "夜班"] },
+  { id: "rabbit", name: "兔子", nameEn: "Rabbit", keywords: ["设计", "界面", "视觉", "排版", "美工", "画图", "图像", "敏捷", "迭代"] },
+  { id: "bear", name: "熊", nameEn: "Bear", keywords: ["管理", "项目", "仓库", "备份", "存储", "文件", "归档", "管理员"] },
+  { id: "penguin", name: "企鹅", nameEn: "Penguin", keywords: ["服务器", "运维", "linux", "部署", "容器", "系统", "主机", "监控"] },
+  { id: "beaver", name: "海狸", nameEn: "Beaver", keywords: ["代码", "开发", "编程", "工程", "架构", "构建", "前端", "后端", "脚本"] },
+  { id: "hedgehog", name: "刺猬", nameEn: "Hedgehog", keywords: ["安全", "权限", "审计", "密码", "隐私", "合规", "防护", "告警", "值班"] },
+  { id: "squirrel", name: "松鼠", nameEn: "Squirrel", keywords: ["记账", "财务", "账单", "预算", "报销", "钱", "资产", "采购", "购物"] },
+  { id: "frog", name: "青蛙", nameEn: "Frog", keywords: ["测试", "质量", "bug", "qa", "验证", "检查", "回归", "调试"] },
+  { id: "deer", name: "鹿", nameEn: "Deer", keywords: ["健康", "运动", "健身", "饮食", "睡眠", "医疗", "习惯"] },
+  { id: "panda", name: "熊猫", nameEn: "Panda", keywords: ["家庭", "家居", "nas", "生活", "旅行", "美食", "清单"] },
+  { id: "whale", name: "鲸", nameEn: "Whale", keywords: ["数据", "数据库", "sql", "统计", "报表", "ai", "终端", "命令行"] },
+  { id: "turtle", name: "乌龟", nameEn: "Turtle", keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"] },
+];
+
+function imageSeries(id: string, name: string, nameEn: string): ImageAvatarSeries {
+  return {
+    id,
+    name,
+    nameEn,
+    kind: "image",
+    hob: "lion",
+    supportsProps: false,
+    characters: ANIMAL_SPECS.map((animal) => ({ ...animal, src: `/avatars/${id}/${animal.id}.webp` })),
+  };
+}
+
+/** 扁平插画、黏土玩偶、精细像素：同一个主题三种风格，让用户看得出风格可选。 */
+export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration");
+export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine");
+export const ANIMALS_PIXEL_SERIES = imageSeries("animals-pixel", "精细像素", "Detailed pixel art");
+
+export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
+  FLAME_SERIES,
+  ANIMALS_FLAT_SERIES,
+  ANIMALS_CLAY_SERIES,
+  ANIMALS_PIXEL_SERIES,
+];
 export const DEFAULT_AVATAR_SERIES = "flame";
 
 export function isAvatarSeriesId(id: unknown): id is string {
@@ -1082,7 +700,8 @@ function scoreCharacter(char: AvatarCharacter, assistant: Pick<Assistant, "name"
     else if (longText.includes(kw)) score += 4;
   }
   const color = parseSprite(assistant.sprite)?.color;
-  if (color && char.defaultColor === color) score += 1;
+  // 图片系列的角色没有默认颜色，只有像素/矢量角色才按颜色加一分
+  if (color && "defaultColor" in char && char.defaultColor === color) score += 1;
   return score;
 }
 
@@ -1202,7 +821,16 @@ export interface RenderedVectorAvatar {
   hasCustomExpression: boolean;
 }
 
-export type RenderedAvatar = RenderedPixelAvatar | RenderedVectorAvatar;
+export interface RenderedImageAvatar {
+  kind: "image";
+  /** 图片路径（相对 web 根目录） */
+  src: string;
+  /** 图片自己就带了圆形底，不再叠圆底色 */
+  bg: string;
+  hasCustomExpression: boolean;
+}
+
+export type RenderedAvatar = RenderedPixelAvatar | RenderedVectorAvatar | RenderedImageAvatar;
 
 export function renderPixelCharacter(
   series: PixelAvatarSeries,
@@ -1335,7 +963,7 @@ export function renderVectorCharacter(
 }
 
 /**
- * 统一渲染接口：把任意系列（含火苗 custom 道具、动物系列、矢量系列）转换成前后端通用的绘制数据。
+ * 统一渲染接口：把任意系列（含火苗 custom 道具、生图系列、矢量系列）转换成前后端通用的绘制数据。
  */
 export function renderAvatar(options: {
   series: AvatarSeries;
@@ -1365,7 +993,19 @@ export function renderAvatar(options: {
   const char = series.characters.find((c) => c.id === characterId)
     ?? series.characters.find((c) => c.id === series.hob)
     ?? series.characters[0];
-  const resolvedColor: ColorId = parsed?.color ?? char.defaultColor;
+
+  if (series.kind === "image") {
+    const character = char as ImageAvatarCharacter;
+    const expressionSrc = expression && expression !== "idle" ? character.expressions?.[expression] : undefined;
+    return {
+      kind: "image",
+      src: expressionSrc ?? character.src,
+      bg: "transparent",
+      hasCustomExpression: Boolean(expressionSrc),
+    };
+  }
+
+  const resolvedColor: ColorId = parsed?.color ?? (char as PixelAvatarCharacter | VectorAvatarCharacter).defaultColor;
 
   if (series.kind === "pixel") {
     return renderPixelCharacter(series, char as PixelAvatarCharacter, resolvedColor, expression);

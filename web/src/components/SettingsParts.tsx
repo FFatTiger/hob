@@ -166,7 +166,9 @@ export function SeriesGallery({
             </span>
             <span className="series-name">{avatarName(series)}</span>
             <span className="series-meta">
-              {series.kind === "pixel" ? t("像素") : t("矢量")} · {t("{n} 个角色", { n: series.characters.length })}
+              {series.kind === "image"
+                ? t("图片 · {n} 个角色", { n: series.characters.length })
+                : `${series.kind === "pixel" ? t("像素") : t("矢量")} · ${t("{n} 个角色", { n: series.characters.length })}`}
             </span>
           </button>
         );

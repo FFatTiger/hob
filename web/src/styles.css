@@ -1075,6 +1075,9 @@ svg.i {
 }
 .av-free { background: none; border-radius: 0; }
 .av-free svg { width: 96%; height: 96%; }
+/* 生图系列：图片本身已经圆形裁好、外面透明，直接填满头像圆，不再叠圆底色 */
+.av-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.av-free .av-img { border-radius: 0; }
 /* 右下角状态符号：淡蓝 ··· 正在工作，? 等你确认，红 ! 受阻，绿色对勾完成未读；外圈和列表底色一样 */
 .av-marked { position: relative; }
 .av-mark {
@@ -4724,16 +4727,16 @@ button:not(:disabled):active {
 .palette.on .palette-name { color: var(--text); font-weight: 500; }
 /* 头像系列画廊：每个系列一张卡，卡上摆出 Hob 和几位助手的样子；选中的和配色色卡一个样子 */
 .series-gallery {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
   gap: 10px;
 }
 .series-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 8px;
-  min-width: 220px;
+  min-width: 0;
   padding: 14px 14px 12px;
   border-radius: 12px;
   background: var(--field);
@@ -4745,7 +4748,7 @@ button:not(:disabled):active {
 }
 .series-card.on { background: var(--seg-thumb); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
 .series-card:disabled { cursor: default; opacity: .6; }
-.series-faces { display: flex; align-items: center; gap: 6px; }
+.series-faces { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .series-name { font-size: 14px; font-weight: 500; color: var(--text); }
 .series-meta { font-size: 12px; color: var(--text3); }
 

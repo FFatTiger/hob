@@ -1452,20 +1452,27 @@ function SpritePicker({ aid, sprite, prop, onDone }: { aid: string; sprite: stri
         </div>
       )}
       <div className="sprite-colors">
-        {COLOR_IDS.map((c) => (
-          <button
-            key={c}
-            className={c === parsed.color ? "on" : undefined}
-            title={COLORS[c].name}
-            style={{ background: COLORS[c].o }}
-            onClick={() => pick(parsed.prop === "custom" ? customSprite(c) : spriteId(parsed.prop, c))}
-          />
-        ))}
+        {/* 生图系列不跟助手颜色变，这一排没有意义，就不摆出来 */}
+        {series.kind !== "image"
+          ? COLOR_IDS.map((c) => (
+              <button
+                key={c}
+                className={c === parsed.color ? "on" : undefined}
+                title={COLORS[c].name}
+                style={{ background: COLORS[c].o }}
+                onClick={() => pick(parsed.prop === "custom" ? customSprite(c) : spriteId(parsed.prop, c))}
+              />
+            ))
+          : null}
         <button className="hob-btn" onClick={onDone}>
           {t("完成")}
         </button>
       </div>
-      <div className="note">{t("角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。")}</div>
+      <div className="note">
+        {series.kind === "image"
+          ? t("这个系列按图片显示，不跟助手颜色变；换回火苗或像素系列时仍用这个助手的颜色。")
+          : t("角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。")}
+      </div>
     </>
   );
 }

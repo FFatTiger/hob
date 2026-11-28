@@ -2,8 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { Hono } from "hono";
+import { extname, join } from "node:path";
+import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -71,6 +71,9 @@ import {
 const COOKIE = "hob";
 const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
+/** 头像图片的路径：系列 id 和文件名都只认安全字符，不许带路径。 */
+const AVATAR_SERIES_ID = /^[a-z0-9-]+$/;
+const AVATAR_FILE = /^[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/
 
 function signature(secret: string, token: string): string {
   return createHmac("sha256", secret).update(token).digest("hex");
@@ -1115,6 +1118,48 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const failed: ImageTestResult = { ok: false, error: error instanceof Error ? error.message : String(error) };
       return c.json(failed);
     }
+  });
+
+  // 头像生成（设置 → 外观 → 头像系列详情页）：本机生成的角色和生成过程；为一个助手开始 / 重试 / 用这个。
+  // 生成在服务端跑，进度通过 avatar-gen 事件推；页面刷新从 GET 这份接着看。
+  runtime.avatarGen.setWebDir(options.webDir);
+  app.get("/api/avatar-gen", (c) => c.json(runtime.avatarGen.view()));
+  app.post("/api/avatar-gen", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { seriesId?: unknown; assistantIds?: unknown } | null;
+    if (typeof body?.seriesId !== "string" || !Array.isArray(body.assistantIds) || !body.assistantIds.length || body.assistantIds.some((id) => typeof id !== "string")) {
+      return c.json({ error: "参数无效：要指定系列和助手。" }, 400);
+    }
+    const result = runtime.avatarGen.start(body.seriesId, body.assistantIds as string[]);
+    if (result.error) return c.json({ error: result.error }, result.status as 400);
+    return c.json({ runs: result.runs });
+  });
+  app.post("/api/avatar-gen/:id/retry", (c) => {
+    const result = runtime.avatarGen.retry(c.req.param("id"));
+    if (result.error) return c.json({ error: result.error }, result.status as 400);
+    return c.json({ run: result.run });
+  });
+  app.post("/api/avatar-gen/:id/accept", async (c) => {
+    const result = await runtime.avatarGen.accept(c.req.param("id"));
+    if (result.error) return c.json({ error: result.error }, result.status as 400);
+    return c.json({ run: result.run, assistant: router.summary(store.assistant(result.run.assistantId)!) });
+  });
+  // 生成角色的图片（图片系列的 webp、像素系列的放大预览）和过程里的原图：只认 avatars/<系列 id>/ 下的图片文件名
+  const avatarImage = (dir: string, file: string, c: Context) => {
+    if (!AVATAR_FILE.test(file)) return c.json({ error: "文件不存在" }, 404);
+    const path = join(dir, file);
+    if (!existsSync(path)) return c.json({ error: "文件不存在" }, 404);
+    const ext = extname(file).toLowerCase();
+    return c.body(readFileSync(path), 200, { "content-type": ext === ".webp" ? "image/webp" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png", "cache-control": "private, max-age=86400" });
+  };
+  app.get("/api/avatars/:seriesId/runs/:file", (c) => {
+    const seriesId = c.req.param("seriesId");
+    if (!AVATAR_SERIES_ID.test(seriesId)) return c.json({ error: "文件不存在" }, 404);
+    return avatarImage(runtime.avatars.runsDir(seriesId), c.req.param("file"), c);
+  });
+  app.get("/api/avatars/:seriesId/:file", (c) => {
+    const seriesId = c.req.param("seriesId");
+    if (!AVATAR_SERIES_ID.test(seriesId)) return c.json({ error: "文件不存在" }, 404);
+    return avatarImage(runtime.avatars.seriesDir(seriesId), c.req.param("file"), c);
   });
 
   app.put("/api/memory/lore", async (c) => {

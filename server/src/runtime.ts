@@ -42,6 +42,7 @@ import { UpdateChecker } from "./update-check.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
+import { AvatarGenManager } from "./avatar-gen.ts";
 
 /**
  * 进程内的全部服务。构造时先建 store/bus/pi，再把 router / jobs / routines 挂上去
@@ -58,6 +59,8 @@ export interface HobRuntime {
   knowledge: KnowledgeStore;
   /** 本机生成的头像角色（avatars/<系列 id>/）和它们的登记表 */
   avatars: AvatarStore;
+  /** 为映射不上的助手生成头像：写主体 → 出图 → 规整 → 检查 → 重画 */
+  avatarGen: AvatarGenManager;
   pi: PiHost;
   plugins: PluginHost;
   /** 带模型的插件：共享 Bun 宿主、账号凭据、五种登录流程、模型缓存与内部代理 */
@@ -191,6 +194,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   setLocale(settings.settings.general.locale ?? "zh-CN");
   if (settings.settings.general.locale) runtime.initializeLocale(settings.settings.general.locale);
   runtime.jobs = new JobManagerImpl(runtime);
+  runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
+  runtime.avatarGen.recover();
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
   runtime.push = new PushServiceImpl({

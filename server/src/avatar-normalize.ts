@@ -470,19 +470,25 @@ export const IMAGE_CIRCLE_BG: [number, number, number] = [245, 242, 236];
  */
 export function normalizeImage(raster: Raster, size = 256, background?: [number, number, number]): { kind: "image"; raster: Raster; report: NormalizeReport } {
   const { width: W, height: H, data } = raster;
-  let bg = background;
-  if (!bg) {
-    const counts = new Map<string, { rgb: [number, number, number]; n: number }>();
-    const sample = (x: number, y: number) => {
-      const i = (y * W + x) * 4;
-      const rgb: [number, number, number] = [data[i]!, data[i + 1]!, data[i + 2]!];
+  let bg: [number, number, number] | undefined = background;
+  // 背景色：模板要求的颜色（品红）在图片四角占多数才信它，否则按四角的多数色定（模型没按要求画背景时也能规整）
+  const counts = new Map<string, { rgb: [number, number, number]; n: number }>();
+  const samples: [number, number, number][] = [];
+  const sample = (x: number, y: number) => {
+    const i = (y * W + x) * 4;
+    samples.push([data[i]!, data[i + 1]!, data[i + 2]!]);
+  };
+  for (let x = 0; x < W; x += 3) { sample(x, 0); sample(x, H - 1); }
+  for (let y = 0; y < H; y += 3) { sample(0, y); sample(W - 1, y); }
+  const near = (rgb: [number, number, number], other: [number, number, number]) => Math.abs(rgb[0] - other[0]) + Math.abs(rgb[1] - other[1]) + Math.abs(rgb[2] - other[2]) < 90;
+  const wanted = bg;
+  if (!wanted || !samples.length || samples.filter((rgb) => near(rgb, wanted)).length < samples.length / 2) {
+    for (const rgb of samples) {
       const key = rgb.map((v) => Math.floor(v / 8)).join(",");
       const entry = counts.get(key);
       if (entry) entry.n++;
       else counts.set(key, { rgb, n: 1 });
-    };
-    for (let x = 0; x < W; x += 3) { sample(x, 0); sample(x, H - 1); }
-    for (let y = 0; y < H; y += 3) { sample(0, y); sample(W - 1, y); }
+    }
     let dominant: { rgb: [number, number, number]; n: number } | undefined;
     for (const entry of counts.values()) if (!dominant || entry.n > dominant.n) dominant = entry;
     if (!dominant) throw new NormalizeError(t("规整失败：图片是空的"));

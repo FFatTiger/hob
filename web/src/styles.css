@@ -3383,22 +3383,19 @@ html:lang(en) .screen .v {
   width: 8px;
   height: 8px;
 }
-/* 滚动条平时藏起来，鼠标移到能滚的区域上才出现；轨道上下各让开 20px，不跑进画布的圆角 */
 ::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 4px;
-}
-:hover::-webkit-scrollbar-thumb {
   background: var(--line);
+  border-radius: 4px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
-  margin-block: 20px;
 }
-/* Firefox 不认上面的写法：同样平时藏起来、悬停才出现（Chrome 设了 scrollbar-color 会忽略上面的样式，所以只给不支持 ::-webkit-scrollbar 的浏览器） */
-@supports not selector(::-webkit-scrollbar) {
-  * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-  :hover { scrollbar-color: var(--line) transparent; }
+/* 左边列表的滚动条平时藏起来，鼠标移上去才出现 */
+.side-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+.side-scroll:hover::-webkit-scrollbar-thumb {
+  background: var(--line);
 }
 
 /* 交互补充：气泡里的附件、任务回复框、定时时间编辑器、启动/提示 */
@@ -8822,128 +8819,11 @@ button.screen,
   }
 }
 
-/* ==========================================================================
-   桌面：暖灰外底上的圆角内嵌画布（照 PR #53 的画布方案）
-   左栏直接铺在外底上；对话区、首页、右栏和设置、插件、知识库、收藏等
-   整页的正文是内嵌的圆角画布，带 0.5px 发丝描边和分层阴影。手机不套画布。
-   ========================================================================== */
 :root {
   --surface-hairline: color-mix(in srgb, var(--text) 7%, transparent);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 1px rgba(0, 0, 0, 0.03);
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 .dark {
   --surface-hairline: color-mix(in srgb, #ffffff 8%, transparent);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.28);
-}
-@media (min-width: 768px) {
-  .app {
-    background: var(--side);
-  }
-  .side {
-    border-right: 0;
-    padding: 14px 10px 12px 12px;
-  }
-  .app > .chat,
-  .app > .home {
-    margin: 8px 8px 8px 0;
-    border-radius: 20px;
-    background: var(--bg);
-    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm);
-    transition: margin var(--t-slow) var(--ease-in);
-  }
-  .app > .chat {
-    overflow: hidden;
-  }
-  .app > .home {
-    overflow-y: auto;
-    overflow-x: hidden;
-    background:
-      radial-gradient(ellipse 62% 38% at 50% 14%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 72%),
-      radial-gradient(ellipse 46% 32% at 50% 24%, color-mix(in srgb, var(--text) 3%, transparent), transparent 76%),
-      var(--bg);
-  }
-  .dark .app > .home {
-    background:
-      radial-gradient(ellipse 64% 40% at 50% 14%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
-      radial-gradient(ellipse 52% 36% at 50% 28%, color-mix(in srgb, #ffffff 3%, transparent), transparent 76%),
-      var(--bg);
-  }
-  .app > .home .home-in {
-    padding-bottom: 12vh;
-  }
-  .app.side-collapsed > .chat,
-  .app.side-collapsed > .home {
-    margin-left: 8px;
-  }
-  /* 设置、插件、知识库、收藏：左栏照旧铺在外底上，正文是内嵌画布 */
-  .setpage:not(.narrow) {
-    background: var(--side);
-  }
-  .setpage:not(.narrow) > .setnav {
-    background: transparent;
-    border-right: 0;
-  }
-  .setpage:not(.narrow) > .setmain,
-  .setpage:not(.narrow) > .stars-main,
-  .setpage:not(.narrow) > .knowledge-main {
-    margin: 8px 8px 8px 0;
-    border-radius: 20px;
-    background: var(--bg);
-    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm);
-  }
-  .setpage:not(.narrow) > .knowledge-main {
-    overflow: hidden;
-  }
-  .setpage.knowledge:not(.narrow) > .knowledge-preview {
-    margin: 8px 8px 8px 0;
-    border-radius: 20px;
-    border-left: 0;
-    background: var(--bg);
-    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm);
-    overflow: hidden;
-  }
-  /* 右栏是另一块内嵌画布：收起、展开和拖宽时都留出同样的 8px 间距 */
-  .panelwrap {
-    background: var(--side);
-    box-shadow: none;
-  }
-  .panelwrap:not(.off) {
-    overflow: hidden;
-  }
-  .panelwrap:not(.off):not(.full) > .panel,
-  .panelwrap:not(.off):not(.full) > .panel-layer {
-    top: 8px;
-    bottom: 8px;
-    right: 8px;
-    left: 0;
-    height: calc(100% - 16px);
-    width: auto;
-    border-radius: 20px;
-    border-left: 0;
-    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-xs);
-  }
-  .panelwrap:not(.off):not(.full) > .panel {
-    overflow-x: hidden;
-    overflow-y: auto;
-  }
-  .panelwrap:not(.off):not(.full) > .panel-layer {
-    overflow: hidden;
-  }
-  .panelwrap:not(.off):not(.full) > .panel-layer > .panel,
-  .panelwrap:not(.off):not(.full) > .panel-layer .jd,
-  .panelwrap:not(.off):not(.full) > .panel-layer .fp {
-    border-left: 0;
-  }
-  .panelwrap.off > .panel {
-    top: 8px;
-    bottom: 8px;
-    right: 8px;
-    height: calc(100% - 16px);
-    border-radius: 20px;
-    border-left: 0;
-  }
 }
 
 /* 设置搜索：桌面侧栏和手机设置列表共用 */

@@ -210,7 +210,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `create_group(name, purpose, members, ownerId)` | 所有助手都能用：创建群 |
 | `update_group(groupId, ...)` / `manage_topic(action, groupId?, topicId?, title?, note?)` | 仅 Hob：改群、开关重命名群话题 |
 | `save_skill(name, from?, edits?, general?, assistantId?)` / `delete_skill(name, replaced_by?, assistantId?)` | 助手和任务都用 `save_skill` 从工作目录整份保存技能或替换已有文本；`general` 换范围，主助手单聊可指定 `assistantId`。删除会检查正在使用的任务；`replaced_by` 指定接替的技能 |
-| `set_avatar(sprite, color?, prop_art?, assistant?)` | 换头像：内置道具/颜色，或 custom（+ prop_art 自画）；主助手可传 assistant 给其他助手换；成功后推 assistant 事件，对话里出一行「已换头像」 |
+| `set_avatar(sprite, color?, prop_art?, assistant?)` | 换头像：内置道具/颜色，或 custom（+ prop_art 自画）；主助手可传 assistant 给其他助手换；成功后推 assistant 事件，对话里出一行「已换头像」。颜色在任何系列下都生效；道具只在支持道具的系列（火苗）里显示，别的系列下只记下来，返回里写明当前系列 |
 | `overview(sinceHours = 24)` | 只读，各助手这段时间的工作日志、结束的任务、在跑的任务、未答审批（写早报/汇总用） |
 | `message_assistant(assistantId, note, files?)` | 所有助手都能用：只把助手写的交接说明和显式文件交给另一个助手（默认落到对方主对话），创建持久化委派卡并在发起方会话显示转交记录，目标回合及关联任务结束后只向发起方原会话（含助手话题）回流一次结果，本轮结束；转交回合中不能再转交；普通助手不能转给主助手（主助手没法再往下转），要交给它用 `hand_back` |
 | `message_group(groupId, title? / topic?, note, files?, cwd?)` | 所有助手都能用：只把助手写的交接说明和显式文件交给一个群。`title` 与 `topic` 二选一：填 `title` 在群里开新话题并由群主接手；填 `topic` 转到自己交给过这个群的已有话题（已关闭则重开且不恢复定时任务，并清空上次的 `handover.result` / `resultFiles` / `deliveredAt` 并刷新 `handover.at`，下次关闭再次送回结论与已交付文件），结论回到发起方原会话（含助手话题） |
@@ -610,7 +610,13 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 ## 前端
 
 - 照 `docs/design/v2/index.html` 做（那是唯一的视觉真相源：CSS 变量、尺寸、组件都直接搬）。截图 `s1~s6.png` 是验收对照。
-- 头像：都是 Hob 的像素小火苗，换一种颜色、带一件职责道具（安全帽、放大镜、Wi-Fi…），数据和画法在 `shared/sprites.ts`，前端画成 SVG。sprite 记成「道具」或「道具:颜色」；库里没有贴合职责的道具时，AI 可以自己画一件：sprite 记成 `custom` 或 `custom:颜色`，画法存在 `Assistant.prop`（`{ art, pal, dx }`，格式和 PROPS 里的一项相同；校验在 `shared/sprites.ts` 的 `validateCustomProp`，前后端共用，最多 16 行 × 16 字符、最多 6 种颜色、不能动火苗的 o y e 和描边 k、不能盖住眼睛、至少 6 个像素），草稿同样能带一份；自画道具在头像选择器里排第一个，换成内置道具后画法保留、能换回来；建助手时模型按职责挑道具（道具表同时生成提示词里的那行说明），和已有助手撞了就自动换颜色（自画的图案各不相同，不算撞）；助手设置里可以换道具和颜色。
+- 头像：所有助手（含主助手）共用当前启用的一套**头像系列**，全局只有一个系列，在设置 → 外观 →「头像系列」里换。系列是一份数据，不存图片（`shared/avatar-series.ts`）：
+  - `pixel`（16×16 网格 + 调色板，描边色 `k`、眼睛 `e`）或 `vector`（每个部件一条 SVG path）；`characters` 里每个角色有 id、名字、职责关键词和画法；`hob` 指定主助手用哪个角色；`colorSlots` 标出哪些色位跟着助手的颜色走（`primary` / `secondary`，颜色身份换系列不变）；眼睛是像素里的 `e` 或矢量的 `role: "eyes"` 部件，眨眼、思考、看一圈这些动作靠它跑；`expressions` 可选按状态（`idle` / `think` / `work` / `ask` / `done` / `stuck`）换眼睛或嘴，没给的退回通用小动作；`supportsProps` + `propAnchor` 声明能不能叠道具。
+  - 校验 `validateAvatarSeries` 前后端共用：尺寸、颜色数、眼睛标记、Hob 位、角色 id 不重复，以及描边在浅色底、身上颜色在深色底上的对比度；坏数据给出逐条原因。
+  - 内置两套：**火苗**（默认）由现有 `shared/sprites.ts` 的 `FLAME` / `PROPS` 生成，每件道具一个角色，画出来和以前一模一样，现有数据不用迁移；**动物**是 18 个原创 16×16 像素形象（狮子给 Hob），眼睛都在同一位置，不叠道具。
+  - 助手照旧存颜色和火苗系列的道具（`sprite` 记成「道具」或「道具:颜色」，自画的记成 `custom` / `custom:颜色`，画法在 `Assistant.prop`，校验 `validateCustomProp`，最多 16 行 × 16 字符、最多 6 种颜色、不能动火苗的 o y e 和描边 k、不能盖住眼睛、至少 6 个像素），另按系列存 `Assistant.avatarPicks: { [系列 id]: 角色 id }`。没选过的助手按职责关键词自动分配（同一组助手结果稳定，撞了就换下一个最合适的），主助手默认用系列的 `hob` 形象；换回原来的系列，之前选过的角色还在。
+  - 渲染走 `renderAvatar`：输出像素行/调色板或矢量部件，前端 `Avatar`（`web/src/sprites.tsx`）画成 SVG；动起来时眼睛单独一层（像素按 `e` 像素、矢量按眼睛部件）。群头像（成员头像叠成一簇）、草稿卡、右栏、任务详情和收藏都跟着当前系列走。
+  - 助手设置的头像选择器在当前系列里选角色和颜色；火苗系列下还是道具选择（自画的排第一个，换成内置道具后画法保留、能换回来）。建助手时模型按职责挑道具（道具表同时生成提示词里的那行说明），和已有助手撞了就自动换颜色（自画的图案各不相同，不算撞）。`set_avatar` / `create_assistant` 的参数和说明不变：动物系列下改颜色照样生效，改道具只记下来、在火苗系列里显示，工具返回里如实写明。
 - 桌面三栏与多话题二级页：左栏首页（置顶大头像可按住拖动换位置，先后存助手的 `pinOrder`，下面是分组列表、收起的助手、底部设置）、中间对话、右栏（正在做 + 定时 / 定时编辑 / 规则 / 模型 / 助手与群设置，可收起）。多话题助手和群共用二级页交互（桌面左栏切为 `AssistantSidebar` / `GroupSidebar`，手机在列表页和对话页之间增加 `"topics"` 话题列表页 `MobileAssistantTopics` / `MobileTopics`），列出主对话/综合、进行中话题（群话题置顶的排前）和已关闭话题；多话题助手新建话题先进入空白输入页、发出首句才真正创建。首页列表不展开话题行，由 `web/src/home.ts` 把主对话与各话题的未读数、忙闲、待答审批和最近一条汇总到首页助手行（单会话助手行为不变）。助手设置页提供单向「对话方式」切换及确认框，草稿卡显示对话方式。
 - 路由（`web/src/route.ts`）：`#/chat/<aid>[/<右栏页>]`、`#/chat/<aid>/topic/<tid>[/<右栏页>]`、`#/group/<gid>[/<右栏页>]`、`#/settings[/<分栏>]`、`#/plugins[/<id|market|new>]`、`#/knowledge`、`#/stars`；右栏子页支持 `topicRules`、`topicModels` 等。
 - 右栏按当前会话呈现：群综合与多话题助手主对话汇总全部话题（标注话题名），在这里改设置改的是上级；群话题与助手话题右栏仅显示本话题的任务、定时、知识库产出（`exact` / `topicId`）、规则页（`topicRules`，展示跟随/改过/本话题及停用的上级规则并支持恢复跟随）、模型页（`topicModels`）和云桌面状态（`panelDesk`）。群右栏成员行显示头像忙闲圆点与生效的任务模型下拉框；成员详情页（`GroupMemberModels`）只编辑任务模型，对话模型为只读显示及来源提示。

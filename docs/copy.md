@@ -97,6 +97,8 @@
 | 通用技能 / 本群技能 / 你的技能 | shared skill / group skill / your skill |
 | 职责简介 / 详细职责 | role / responsibilities |
 | 补充提示词（助手） | Additional prompt |
+| 头像系列 | Avatar style |
+| 外观（设置分区） | Appearance |
 | 个人信息 | About you |
 | 网络代理 | Network proxy |
 | 不走代理的地址 | Bypass proxy for |

@@ -1,0 +1,22 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`火苗系列和改之前一模一样 > 火苗的像素画有一份快照，改画法时看得出来 1`] = `
+[
+  "................",
+  "................",
+  "......kkkk......",
+  ".....khhwwk.....",
+  "....khhhhwhk....",
+  "....khhhhhhk....",
+  "...kkkkkkkkkk...",
+  "....k.koook.....",
+  "...kokoooook....",
+  "...kooooooook...",
+  "..kooyyyyyyook..",
+  "..koyyeyyeyyok..",
+  "..koyyeyyeyyok..",
+  "..koyyyyyyyyok..",
+  "...kooyyyyook...",
+  "....kkkkkkkk....",
+]
+`;

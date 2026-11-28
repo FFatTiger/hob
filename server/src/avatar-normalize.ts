@@ -259,7 +259,23 @@ export function estimatePixelGrid(raster: Raster, background: [number, number, n
  * 1. 量格子（estimatePixelGrid）；2. 逐格取主色，裁到主体外框；3. 颜色聚类，最暗的一类当描边 k；
  * 4. 眼睛标成 e，清掉眼睛旁的描边残留，眼睛落在描边色的眼罩上就把眼罩换成单独的色键。
  */
+/**
+ * 透明的地方铺上背景色：有的图像接口不按要求涂品红，直接给透明背景，
+ * 透明像素的 RGB 多半是黑的，不铺就会被当成描边，整张图都成了主体。
+ */
+export function flattenOnto(raster: Raster, background: [number, number, number]): Raster {
+  const data = new Uint8Array(raster.data);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3]! / 255;
+    if (a === 1) continue;
+    for (let c = 0; c < 3; c++) data[i + c] = Math.round(data[i + c]! * a + background[c]! * (1 - a));
+    data[i + 3] = 255;
+  }
+  return { ...raster, data };
+}
+
 export function normalizePixel(raster: Raster, size: number, background: [number, number, number]): { kind: "pixel"; result: PixelAvatarResult; report: NormalizeReport } {
+  raster = flattenOnto(raster, background);
   const { width: W, height: H, data } = raster;
   const px = (i: number): [number, number, number] => [data[i * 4]!, data[i * 4 + 1]!, data[i * 4 + 2]!];
   const { bgm, candidates } = estimatePixelGrid(raster, background);
@@ -469,6 +485,7 @@ export const IMAGE_CIRCLE_BG: [number, number, number] = [245, 242, 236];
  * 图片系列：去掉纯色背景（按四角的多数色定），按主体外框居中缩放进 256×256 的圆，圆外透明、圆内铺米白。
  */
 export function normalizeImage(raster: Raster, size = 256, background?: [number, number, number]): { kind: "image"; raster: Raster; report: NormalizeReport } {
+  if (background) raster = flattenOnto(raster, background);
   const { width: W, height: H, data } = raster;
   let bg: [number, number, number] | undefined = background;
   // 背景色：模板要求的颜色（品红）在图片四角占多数才信它，否则按四角的多数色定（模型没按要求画背景时也能规整）

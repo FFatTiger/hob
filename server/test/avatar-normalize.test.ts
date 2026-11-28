@@ -26,6 +26,18 @@ function nearHex(hex: string, expected: string): boolean {
 }
 
 describe("像素系列规整（移植 convert.py）", () => {
+  it("接口给的是透明背景（透明像素是黑的）时，按品红背景一样规整", async () => {
+    const raster = await fixture("pixel-pass");
+    const data = new Uint8Array(raster.data);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i]! > 200 && data[i + 1]! < 60 && data[i + 2]! > 200) data.set([0, 0, 0, 0], i);
+    }
+    const transparent = normalizePixel({ ...raster, data }, 36, [255, 0, 255]);
+    const magenta = normalizePixel(raster, 36, [255, 0, 255]);
+    expect(transparent.result.art).toEqual(magenta.result.art);
+    expect(transparent.report.touchesEdge).toBe(false);
+  });
+
   it("像素狮子：网格、眼睛、眼睛底色和原型结果一致，四个方向都能动", async () => {
     const expected = JSON.parse(readFileSync(join(reference, "lion.json"), "utf8")) as { art: string[]; eyeBg: string; eyeColor: string | null; pal: Record<string, string>; ink: string; eyes: number; grid: number[] };
     const { result, report } = normalizePixel(await fixture("pixel-pass"), 36, [255, 0, 255]);

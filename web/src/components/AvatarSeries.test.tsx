@@ -141,7 +141,7 @@ describe("头像组件按系列画", () => {
     // 狮子（橙鬃毛）、猫（米色脸）、企鹅（深色身子）各自的颜色都在
     const svgs = [...html.matchAll(/href="data:image\/svg\+xml,([^"]+)"/g)].map((match) => decodeURIComponent(match[1]));
     const colors = svgs.flatMap((svg) => [...svg.matchAll(/fill="(#[0-9a-f]{6})"/gi)].map((match) => match[1].toLowerCase()));
-    expect(colors).toContain("#f29f3d");
+    expect(colors).toContain("#e8963c");
     expect(colors).toContain("#f7d9b5");
     expect(colors).toContain("#39475c");
   });

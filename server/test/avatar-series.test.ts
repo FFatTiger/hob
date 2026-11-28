@@ -106,6 +106,21 @@ describe("头像系列格式", () => {
     expect(eyeSpots[0]).toBe("5,6 10,6 5,7 10,7");
   });
 
+  it("领口只有一块主色领巾，不再画两道横条", () => {
+    for (const character of ANIMALS_SERIES.characters) {
+      const primaryRows = character.art
+        .map((row, y) => ({ y, row }))
+        .filter(({ row }) => row.includes("a"));
+      expect(primaryRows.length, `${character.id} 的领巾行数`).toBeLessThanOrEqual(2);
+      if (primaryRows.length === 2) expect(primaryRows[1].y - primaryRows[0].y, `${character.id} 的领巾不连续`).toBe(1);
+      for (const { row } of primaryRows) {
+        expect([...row].filter((ch) => ch === "a").length, `${character.id} 的领巾太宽`).toBeLessThanOrEqual(8);
+      }
+      // 次色不再上身，动物身上只有一种助手颜色
+      expect(character.art.join(""), `${character.id} 还在用次色`).not.toContain("b");
+    }
+  });
+
   it("像素系列：尺寸、颜色数、眼睛、Hob 位、重复 id 都有校验", () => {
     const base = clone(ANIMALS_SERIES) as AvatarSeries;
     expect(validateAvatarSeries(base).ok).toBe(true);

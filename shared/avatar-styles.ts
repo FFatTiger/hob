@@ -12,19 +12,88 @@ export interface AvatarStyle {
   method: "svg" | "image";
   /** 生图以后转成格子（像素画风）：转完的头像能用眼睛动画 */
   grid: boolean;
+  /** 给出图模型的那一句固定的英文画风描述：拼进出图提示词，不让模型每次现写 */
+  prompt: string;
 }
 
+/**
+ * 画风库：每一种画风给模型的一句话都是定死的（票里给的原文），出图提示词直接拼这一句。
+ * 用户自己写的画风不走这里，原话直接当那一句用。
+ */
 export const AVATAR_STYLES: readonly AvatarStyle[] = [
-  { id: "pixel", name: "像素", nameEn: "Pixel", method: "image", grid: true },
-  { id: "flat", name: "扁平插画", nameEn: "Flat illustration", method: "image", grid: false },
-  { id: "clay", name: "黏土玩偶", nameEn: "Clay figurine", method: "image", grid: false },
-  { id: "painted", name: "手绘动画", nameEn: "Hand-painted", method: "image", grid: false },
+  {
+    id: "pixel",
+    name: "像素",
+    nameEn: "Pixel",
+    method: "image",
+    grid: true,
+    prompt: "Pixel-art-adjacent digital mascot with a chunky silhouette, simple dark outline, limited palette, flat cel shading, and visible stepped edges.",
+  },
+  {
+    id: "flat",
+    name: "扁平插画",
+    nameEn: "Flat illustration",
+    method: "image",
+    grid: false,
+    prompt: "Flat vector-style illustration with simple geometric forms, crisp color areas, clean outline, and minimal shading.",
+  },
+  {
+    id: "clay",
+    name: "黏土玩偶",
+    nameEn: "Clay figurine",
+    method: "image",
+    grid: false,
+    prompt: "Handmade clay mascot with rounded sculpted forms, soft material texture, simple features, and clean readable edges.",
+  },
+  {
+    id: "painted",
+    name: "手绘动画",
+    nameEn: "Hand-painted",
+    method: "image",
+    grid: false,
+    prompt: "Hand-painted animation film style: soft watercolor washes, gentle pencil outlines, warm natural palette, simple readable forms.",
+  },
+  {
+    id: "plush",
+    name: "毛绒玩偶",
+    nameEn: "Plush toy",
+    method: "image",
+    grid: false,
+    prompt: "Needle-felted wool toy with fuzzy fibers, soft rounded forms, simple stitched or bead features, and readable toy-like proportions.",
+  },
+  {
+    id: "sticker",
+    name: "贴纸",
+    nameEn: "Sticker",
+    method: "image",
+    grid: false,
+    prompt: "Polished sticker mascot with bold clean shapes, crisp dark outline, flat colors, and minimal highlight detail.",
+  },
+  {
+    id: "anime",
+    name: "二次元 Q 版",
+    nameEn: "Anime chibi",
+    method: "image",
+    grid: false,
+    prompt: "Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.",
+  },
+  {
+    id: "toy3d",
+    name: "3D 玩具",
+    nameEn: "3D toy",
+    method: "image",
+    grid: false,
+    prompt: "Stylized 3D toy mascot with smooth rounded forms, soft matte material, simple features, clear silhouette.",
+  },
 ];
 
 /** 画风库里的这一种画风（没写、不认识就是没有）。 */
 export function avatarStyleById(id: string | undefined): AvatarStyle | undefined {
   return AVATAR_STYLES.find((style) => style.id === id);
 }
+
+/** 设计新系列时默认选中的画风（最常用的一种）。 */
+export const DEFAULT_AVATAR_STYLE = "flat";
 
 /* ---------------- 归类：一组系列按形象分组，每个形象下面是它已经有的画风 ---------------- */
 

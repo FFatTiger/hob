@@ -8,16 +8,35 @@ import {
   type AvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
-import { AVATAR_STYLES, avatarStyleById, avatarStyleEntry, avatarStyleEntryName, groupAvatarSeries } from "../../shared/avatar-styles.ts";
+import { AVATAR_STYLES, DEFAULT_AVATAR_STYLE, avatarStyleById, avatarStyleEntry, avatarStyleEntryName, groupAvatarSeries } from "../../shared/avatar-styles.ts";
 
 describe("画风库", () => {
-  it("每种画风有 id、中英文名、制作方式和生图后转不转格子", () => {
+  it("每种画风有 id、中英文名、制作方式、生图后转不转格子，还有给出图模型的一句固定的英文描述", () => {
     expect(AVATAR_STYLES.map((style) => [style.id, style.name, style.nameEn, style.method, style.grid])).toEqual([
       ["pixel", "像素", "Pixel", "image", true],
       ["flat", "扁平插画", "Flat illustration", "image", false],
       ["clay", "黏土玩偶", "Clay figurine", "image", false],
       ["painted", "手绘动画", "Hand-painted", "image", false],
+      ["plush", "毛绒玩偶", "Plush toy", "image", false],
+      ["sticker", "贴纸", "Sticker", "image", false],
+      ["anime", "二次元 Q 版", "Anime chibi", "image", false],
+      ["toy3d", "3D 玩具", "3D toy", "image", false],
     ]);
+  });
+
+  it("给出图模型的那一句是票里给的原文，都是英文、不以句号以外的标点结尾", () => {
+    expect(AVATAR_STYLES.map((style) => style.prompt)).toEqual([
+      "Pixel-art-adjacent digital mascot with a chunky silhouette, simple dark outline, limited palette, flat cel shading, and visible stepped edges.",
+      "Flat vector-style illustration with simple geometric forms, crisp color areas, clean outline, and minimal shading.",
+      "Handmade clay mascot with rounded sculpted forms, soft material texture, simple features, and clean readable edges.",
+      "Hand-painted animation film style: soft watercolor washes, gentle pencil outlines, warm natural palette, simple readable forms.",
+      "Needle-felted wool toy with fuzzy fibers, soft rounded forms, simple stitched or bead features, and readable toy-like proportions.",
+      "Polished sticker mascot with bold clean shapes, crisp dark outline, flat colors, and minimal highlight detail.",
+      "Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.",
+      "Stylized 3D toy mascot with smooth rounded forms, soft matte material, simple features, clear silhouette.",
+    ]);
+    for (const style of AVATAR_STYLES) expect(style.prompt.endsWith(".")).toBe(true);
+    expect(DEFAULT_AVATAR_STYLE).toBe("flat");
   });
 
   it("按 id 取画风，不认识的返回 undefined", () => {

@@ -2,6 +2,7 @@
 // sprite 记成「道具」或「道具:颜色」，如 "server"、"wifi:green"；只写道具时用这件道具的默认颜色。
 // 库里没有合适的道具时，AI 可以自己画一件：sprite 记成 "custom" 或 "custom:颜色"，画法存在 Assistant.prop，格式和 PROPS 里的一项相同。
 // 旧数据里的 page、server、bird 这些 id 就是道具 id，不用迁移。
+// 每件内置道具配一个物件名（emblem）：助手没单独写标志物时，形象定义（shared/look.ts）从它推。
 
 import type { CustomProp } from "./types.ts";
 
@@ -41,6 +42,8 @@ export type ColorId = keyof typeof COLORS;
 interface Prop {
   /** 适合的职责，建助手时给模型挑头像用 */
   label: string;
+  /** 这件道具对应的物件名（2 到 6 个字），助手的形象定义没单独写标志物时从它推（shared/look.ts）；主助手没有 */
+  emblem?: string;
   color: ColorId;
   /** 火苗在 16×16 里的横向位置：头顶的道具居中（2），手边的靠左（0、1），道具放右边不挡右眼 */
   dx: number;
@@ -55,6 +58,7 @@ export const PROPS = {
   hob: { label: "主助手", color: "orange", dx: 2, pal: {}, art: [] },
   page: {
     label: "写作/文档",
+    emblem: "一页纸",
     color: "purple",
     dx: 1,
     pal: { p: "#ff9db0", g: "#b9c0c8", h: "#ffc21a", b: "#f2c58f" },
@@ -73,6 +77,7 @@ export const PROPS = {
   },
   server: {
     label: "服务器/运维",
+    emblem: "小机箱",
     color: "slate",
     dx: 2,
     pal: { h: "#ffc21a", w: "#fff1b8" },
@@ -86,6 +91,7 @@ export const PROPS = {
   },
   bird: {
     label: "资讯/动态",
+    emblem: "小飞鸟",
     color: "blue",
     dx: 0,
     pal: { l: "#dff3ff", w: "#ffffff" },
@@ -103,6 +109,7 @@ export const PROPS = {
   },
   house: {
     label: "家/NAS/生活",
+    emblem: "小房子",
     color: "teal",
     dx: 0,
     pal: { r: "#ff8b6a", w: "#fff7ea", d: "#9b6b52" },
@@ -118,6 +125,7 @@ export const PROPS = {
   },
   coin: {
     label: "钱/记账",
+    emblem: "小金币",
     color: "green",
     dx: 0,
     pal: { h: "#ffc21a", w: "#fff1b8", d: "#d18f00" },
@@ -133,6 +141,7 @@ export const PROPS = {
   },
   book: {
     label: "学习/读书",
+    emblem: "小书",
     color: "red",
     dx: 2,
     pal: { d: "#3a3f58", t: "#ffc21a" },
@@ -149,6 +158,7 @@ export const PROPS = {
   },
   leaf: {
     label: "健康/植物",
+    emblem: "小嫩芽",
     color: "pink",
     dx: 2,
     pal: { g: "#5ccf6b", s: "#3a9a4f" },
@@ -161,6 +171,7 @@ export const PROPS = {
   },
   wifi: {
     label: "网络/路由器",
+    emblem: "信号弧",
     color: "teal",
     dx: 2,
     pal: {},
@@ -168,6 +179,7 @@ export const PROPS = {
   },
   calendar: {
     label: "日程/提醒",
+    emblem: "小日历",
     color: "purple",
     dx: 0,
     pal: { r: "#ff4d4d", w: "#ffffff" },
@@ -184,6 +196,7 @@ export const PROPS = {
   },
   chef: {
     label: "做饭/饮食",
+    emblem: "厨师帽",
     color: "red",
     dx: 2,
     pal: { w: "#ffffff", g: "#d9dde2" },
@@ -199,6 +212,7 @@ export const PROPS = {
   },
   chart: {
     label: "股票/数据",
+    emblem: "走势图",
     color: "slate",
     dx: 0,
     pal: { w: "#ffffff", g: "#f04848" },
@@ -214,6 +228,7 @@ export const PROPS = {
   },
   bag: {
     label: "旅行/出行",
+    emblem: "小行李箱",
     color: "blue",
     dx: 0,
     pal: { b: "#e8833a", s: "#ffd59a" },
@@ -229,6 +244,7 @@ export const PROPS = {
   },
   paw: {
     label: "宠物",
+    emblem: "小爪印",
     color: "purple",
     dx: 0,
     pal: { c: "#ffb36b", p: "#ff8fa6" },
@@ -243,6 +259,7 @@ export const PROPS = {
   },
   note: {
     label: "音乐",
+    emblem: "小音符",
     color: "pink",
     dx: 1,
     pal: {},
@@ -258,6 +275,7 @@ export const PROPS = {
   },
   code: {
     label: "代码/开发",
+    emblem: "小终端",
     color: "green",
     dx: 0,
     pal: { d: "#2b3240", g: "#6ef0a0" },
@@ -272,6 +290,7 @@ export const PROPS = {
   },
   gym: {
     label: "健身/运动",
+    emblem: "小杠铃",
     color: "blue",
     dx: 2,
     pal: { r: "#ff3b5c" },
@@ -280,6 +299,7 @@ export const PROPS = {
   // 软件工程和敏捷开发里的角色
   sticky: {
     label: "需求/产品负责人",
+    emblem: "便利贴",
     color: "purple",
     dx: 0,
     pal: { n: "#ffe066", d: "#c9a227" },
@@ -295,6 +315,7 @@ export const PROPS = {
   },
   timer: {
     label: "迭代/敏捷教练",
+    emblem: "小秒表",
     color: "teal",
     dx: 0,
     pal: { w: "#ffffff", r: "#ff5a3c" },
@@ -311,6 +332,7 @@ export const PROPS = {
   },
   bug: {
     label: "测试/质量",
+    emblem: "小虫子",
     color: "green",
     dx: 0,
     pal: { r: "#ff4d4d" },
@@ -327,6 +349,7 @@ export const PROPS = {
   },
   magnifier: {
     label: "代码审查/调研",
+    emblem: "放大镜",
     color: "blue",
     dx: 0,
     pal: { l: "#cfe8ff", w: "#ffffff", h: "#8a5a3c" },
@@ -342,6 +365,7 @@ export const PROPS = {
   },
   blocks: {
     label: "架构/系统设计",
+    emblem: "积木",
     color: "slate",
     dx: 0,
     pal: { a: "#ff8b6a", b: "#4ea3ff", c: "#ffc21a" },
@@ -357,6 +381,7 @@ export const PROPS = {
   },
   rocket: {
     label: "发布/部署",
+    emblem: "小火箭",
     color: "purple",
     dx: 0,
     pal: { w: "#e8edf3", r: "#ff5a3c", b: "#4ea3ff", f: "#ffb020" },
@@ -375,6 +400,7 @@ export const PROPS = {
   },
   shield: {
     label: "安全/权限",
+    emblem: "小盾牌",
     color: "blue",
     dx: 0,
     pal: { s: "#5b8def", w: "#ffffff" },
@@ -390,6 +416,7 @@ export const PROPS = {
   },
   database: {
     label: "数据库/数据",
+    emblem: "小圆柱",
     color: "teal",
     dx: 0,
     pal: { d: "#5fa8ff", t: "#cfe6ff" },
@@ -405,6 +432,7 @@ export const PROPS = {
   },
   palette: {
     label: "界面/视觉设计",
+    emblem: "调色盘",
     color: "pink",
     dx: 0,
     pal: { p: "#f2c58f", a: "#ff4d4d", b: "#4ea3ff", c: "#5ccf6b" },
@@ -419,6 +447,7 @@ export const PROPS = {
   },
   siren: {
     label: "值班/告警",
+    emblem: "小警灯",
     color: "red",
     dx: 2,
     pal: { r: "#ff3b3b", w: "#ffd0d0" },
@@ -431,6 +460,7 @@ export const PROPS = {
   },
   kanban: {
     label: "项目管理/看板",
+    emblem: "小看板",
     color: "green",
     dx: 0,
     pal: { w: "#ffffff", a: "#ff8b6a", b: "#ffc21a", c: "#5ccf6b" },
@@ -445,6 +475,7 @@ export const PROPS = {
   },
   wrench: {
     label: "维护/修复",
+    emblem: "扳手",
     color: "slate",
     dx: 0,
     pal: { g: "#b9c0c8" },
@@ -461,6 +492,7 @@ export const PROPS = {
   },
   bolt: {
     label: "性能/优化",
+    emblem: "闪电",
     color: "purple",
     dx: 0,
     pal: { b: "#ffc21a" },

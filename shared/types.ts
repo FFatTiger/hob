@@ -596,6 +596,12 @@ export interface Assistant {
   prop?: CustomProp;
   /** 按头像系列保存的角色 id（{ [seriesId]: characterId }）；火苗系列仍用 sprite/prop */
   avatarPicks?: Record<string, string>;
+  /**
+   * 形象定义：标志物和气质（代表色就是 sprite 里的颜色，不另存，取定义用 shared/look.ts 的 lookOf）。
+   * 只在画头像时用：不进系统提示词、助手名单、工具返回和任务说明，助手干活时看不到。
+   * error 是上一次让模型写失败的原因，设置页显示、能重试；写过内容就清掉。
+   */
+  look?: { emblem?: string; vibe?: string; error?: string };
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */
@@ -1608,6 +1614,7 @@ export type HobEvent =
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }
+  | { type: "assistant-look"; assistantId: string; writing: boolean } // 正在用模型写这个助手的形象定义（新建助手后的后台写、设置页上的「让模型写」）；写完写失败都再发一条 writing: false，结果在 assistant 事件里
   | { type: "assistant_topic"; topic: AssistantTopicSummary } // 助手话题新建或变化
   | { type: "group"; group: GroupSummary } // 新建或变化
   | { type: "group_removed"; id: string }

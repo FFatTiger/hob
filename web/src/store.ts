@@ -359,7 +359,7 @@ const SERIES_ID_IN_URL = /^[A-Za-z0-9_-]+(?:(?:\/|%2[fF])[a-z0-9-]+)?$/;
  */
 export function settingsSubOf(seriesId: string | null | undefined): SettingsSub | null {
   if (!seriesId) return null;
-  if (seriesId === "new") return { kind: "avatarSeriesDesign", id: "new", title: t("设计一套新系列") };
+  if (seriesId === "new") return { kind: "avatarSeriesDesign", id: "new", title: t("设计一套新头像") };
   if (!SERIES_ID_IN_URL.test(seriesId)) return null;
   return { kind: "avatarSeries", id: seriesId, title: avatarName(getAvatarSeries(seriesId)) };
 }

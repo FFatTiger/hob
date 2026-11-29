@@ -16,13 +16,14 @@ import { Group, PageHead, Seg, SubBack } from "./SettingsParts.tsx";
 
 const MAX_REFS = 3;
 
-/** 设计页的四步：准备、选角、定基准、画其余的。 */
+/** 设计页的四步：准备、选角、定基准、画其余的。旧的设计流程做的系列（没有选角表）如实标出来。 */
 export function designStage(series: AvatarSeries): string {
   const design = series.design;
   if (!design) return "";
   if (design.step === "drawing") return t("画其余的");
   if (design.step === "base") return t("定基准");
   if (design.casting) return t("正在选角");
+  if (!design.roles?.length && !design.error) return t("旧的设计流程");
   return t("选角");
 }
 
@@ -181,8 +182,8 @@ function CastRow({ role, assistantName, canEmblem, onChange, disabled }: {
         <span className="cast-role">{role.name}</span>
         {canEmblem ? <button type="button" className={`tog${role.emblem ? "" : " off"}`} role="switch" aria-checked={role.emblem} aria-label={t("{name}带标志物", { name: assistantName })} disabled={disabled} onClick={() => onChange({ ...role, emblem: !role.emblem })} /> : null}
       </div>
-      <div className="field"><textarea rows={2} value={role.subject} maxLength={200} aria-label={t("{name}的外观", { name: assistantName })} onChange={(e) => onChange({ ...role, subject: e.target.value })} disabled={disabled} /></div>
-      <div className="field"><textarea rows={1} value={role.action} maxLength={200} aria-label={t("{name}的动作", { name: assistantName })} placeholder={t("一个和标志物有关的动作或神态")} onChange={(e) => onChange({ ...role, action: e.target.value })} disabled={disabled} /></div>
+      <div className="field"><textarea rows={3} value={role.subject} maxLength={200} aria-label={t("{name}的外观", { name: assistantName })} onChange={(e) => onChange({ ...role, subject: e.target.value })} disabled={disabled} /></div>
+      <div className="field"><textarea rows={2} value={role.action} maxLength={200} aria-label={t("{name}的动作", { name: assistantName })} placeholder={t("一个和标志物有关的动作或神态")} onChange={(e) => onChange({ ...role, action: e.target.value })} disabled={disabled} /></div>
     </div>
   );
 }
@@ -330,15 +331,25 @@ export function SeriesDesign({ id }: { id: string }) {
 
       {!roles.length ? (
         <Group>
-          <div className="lbl">{t("选角")}</div>
-          {design.casting ? <Step line={t("模型正在读所有助手，给每个助手选一个角色…")}><Icon name="spin" size={14} className="spin" /></Step> : null}
-          {!design.casting && design.error ? (
-            <div className="gen-result">
-              <div className="gen-fail">{design.error}</div>
-              <div className="gen-actions"><button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run(() => designAvatarSeries.cast(series.id))}>{t("重试")}</button></div>
-            </div>
-          ) : null}
-          {!design.casting && !design.error ? <div className="note">{t("等模型给每个助手选角。")}</div> : null}
+          {!design.step && !design.casting && !design.error ? (
+            <>
+              <div className="lbl">{t("旧的设计流程")}</div>
+              <div className="note">{t("这套是旧的设计流程做的系列，没有选角表。已经画好的角色照样能用；剩下的可以在这套的详情页里单个重画。")}</div>
+              {series.hob ? <div className="sfoot"><span className="sp" /><button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run(() => designAvatarSeries.finish(series.id))}>{t("收进画廊")}</button></div> : null}
+            </>
+          ) : (
+            <>
+              <div className="lbl">{t("选角")}</div>
+              {design.casting ? <Step line={t("模型正在读所有助手，给每个助手选一个角色…")}><Icon name="spin" size={14} className="spin" /></Step> : null}
+              {!design.casting && design.error ? (
+                <div className="gen-result">
+                  <div className="gen-fail">{design.error}</div>
+                  <div className="gen-actions"><button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run(() => designAvatarSeries.cast(series.id))}>{t("重试")}</button></div>
+                </div>
+              ) : null}
+              {!design.casting && !design.error ? <div className="note">{t("等模型给每个助手选角。")}</div> : null}
+            </>
+          )}
         </Group>
       ) : null}
 
@@ -393,8 +404,8 @@ export function SeriesDesign({ id }: { id: string }) {
           {rows.filter((role) => role.assistantId === mainId).map((role) => (
             <div key={role.assistantId} className="cast-row">
               <div className="lbl">{t("主助手的外观和动作")}</div>
-              <div className="field"><textarea rows={2} value={subjects[role.assistantId] ?? role.subject} aria-label={t("{name}的外观", { name: t("主助手") })} onChange={(e) => setSubjects((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
-              <div className="field"><textarea rows={1} value={actions[role.assistantId] ?? role.action} aria-label={t("{name}的动作", { name: t("主助手") })} onChange={(e) => setActions((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
+              <div className="field"><textarea rows={3} value={subjects[role.assistantId] ?? role.subject} aria-label={t("{name}的外观", { name: t("主助手") })} onChange={(e) => setSubjects((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
+              <div className="field"><textarea rows={2} value={actions[role.assistantId] ?? role.action} aria-label={t("{name}的动作", { name: t("主助手") })} onChange={(e) => setActions((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
             </div>
           ))}
           {mainRun?.status === "done" && mainRun.characterId ? (
@@ -418,6 +429,23 @@ export function SeriesDesign({ id }: { id: string }) {
               {running > 0 ? <Icon name="spin" size={14} className="spin" /> : <Icon name="check" size={14} />}
             </Step>
             <div className="note">{t("每张都带着基准画，检查不过重画最多 3 次；不满意的可以单独重画。")}</div>
+            <div className="lbl">{t("全家福")}</div>
+            <div className="cast-lineup">
+              {roles.map((role) => {
+                const assistant = assistantOf(role.assistantId);
+                return <LineupCell key={role.assistantId} series={series} assistantId={role.assistantId} assistantName={assistant?.name ?? role.assistantId} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} size={48} />;
+              })}
+            </div>
+            <div className="note">{t("并排看一眼是不是同一套；哪张不满意在下面单独重画。")}</div>
+            <div className="sfoot">
+              <button type="button" className="hob-btn" disabled={busy || running > 0} onClick={() => void run(() => designAvatarSeries.generateAll(series.id))}>{t("重画没画好的")}</button>
+              <span className="sp" />
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy || !design.base} onClick={() => { void run(async () => { const result = await designAvatarSeries.finish(series.id); if (!result.error) await saveSettings({ general: { avatarSeries: series.id } }); return result; }); }}>{t("启用这一套")}</button>
+            </div>
+          </Group>
+
+          <Group>
+            <div className="lbl">{t("每一张")}</div>
             <div className="group-card settings-card">
               {roles.map((role) => {
                 const assistant = assistantOf(role.assistantId);
@@ -436,8 +464,8 @@ export function SeriesDesign({ id }: { id: string }) {
                     </div>
                     {open ? (
                       <div className="cast-row">
-                        <div className="field"><textarea rows={2} value={subjects[role.assistantId] ?? role.subject} aria-label={t("{name}的外观", { name: assistant?.name ?? role.assistantId })} onChange={(e) => setSubjects((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
-                        <div className="field"><textarea rows={1} value={actions[role.assistantId] ?? role.action} aria-label={t("{name}的动作", { name: assistant?.name ?? role.assistantId })} onChange={(e) => setActions((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
+                        <div className="field"><textarea rows={3} value={subjects[role.assistantId] ?? role.subject} aria-label={t("{name}的外观", { name: assistant?.name ?? role.assistantId })} onChange={(e) => setSubjects((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
+                        <div className="field"><textarea rows={2} value={actions[role.assistantId] ?? role.action} aria-label={t("{name}的动作", { name: assistant?.name ?? role.assistantId })} onChange={(e) => setActions((current) => ({ ...current, [role.assistantId]: e.target.value }))} disabled={busy} /></div>
                         <div className="gen-actions">
                           <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => {
                             const editedRole = edited(role);
@@ -446,26 +474,10 @@ export function SeriesDesign({ id }: { id: string }) {
                         </div>
                       </div>
                     ) : null}
-                    {latest ? <GenCard run={latest} series={series} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} onRetry={() => void run(() => designAvatarSeries.redraw(series.id, { assistantId: role.assistantId }))} /> : null}
+                    {latest && latest.status !== "done" ? <GenCard run={latest} series={series} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} onRetry={() => void run(() => designAvatarSeries.redraw(series.id, { assistantId: role.assistantId }))} /> : null}
                   </div>
                 );
               })}
-            </div>
-          </Group>
-
-          <Group>
-            <div className="lbl">{t("全家福")}</div>
-            <div className="cast-lineup">
-              {roles.map((role) => {
-                const assistant = assistantOf(role.assistantId);
-                return <LineupCell key={role.assistantId} series={series} assistantId={role.assistantId} assistantName={assistant?.name ?? role.assistantId} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} size={48} />;
-              })}
-            </div>
-            <div className="note">{t("并排看一眼是不是同一套；哪张不满意在下面单独重画。")}</div>
-            <div className="sfoot">
-              <button type="button" className="hob-btn" disabled={busy || running > 0} onClick={() => void run(() => designAvatarSeries.generateAll(series.id))}>{t("重画没画好的")}</button>
-              <span className="sp" />
-              <button type="button" className="hob-btn hob-btn-primary" disabled={busy || !design.base} onClick={() => { void run(async () => { const result = await designAvatarSeries.finish(series.id); if (!result.error) await saveSettings({ general: { avatarSeries: series.id } }); return result; }); }}>{t("启用这一套")}</button>
             </div>
           </Group>
         </>

@@ -695,7 +695,12 @@ function mockAvatarGen(current: string, scene: SceneId): AvatarGenView {
     ],
     // 一个新建的助手正在自动生成（当前系列下，auto）
     runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns, ...castRuns302],
-    series: [INK, WATERCOLOR, MONSTERS, forest, ...(scene === "cast-new" ? [] : [ROBOTS]), ...CAST_SERIES],
+    series: [
+      ...(scene === "cast-new" ? [] : [INK]),
+      WATERCOLOR, MONSTERS, forest,
+      ...(scene === "cast-new" ? [] : [ROBOTS]),
+      ...CAST_SERIES,
+    ],
     seriesErrors: [],
   };
 }

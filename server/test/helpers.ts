@@ -1,7 +1,9 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ThinkingLevelMap } from "@earendil-works/pi-ai";
+import type { AddressInfo } from "node:net";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
@@ -158,4 +160,44 @@ export async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Pro
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   throw new Error("等到超时");
+}
+
+/**
+ * 假的 OpenAI 兼容图像接口：按请求顺序返回 server/test/fixtures/avatar-gen/ 里的图（files 用完回 500），
+ * 记下每次的提示词和参考图数量，数最大并发。
+ */
+export function fakeImageServer(files: string[]) {
+  const fixtures = join(import.meta.dirname, "fixtures", "avatar-gen");
+  const requests: { prompt: string; refs: number; at: number }[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const body = Buffer.concat(chunks).toString("utf8");
+      const prompt = /name="prompt"\r\n\r\n([\s\S]*?)\r\n--/.exec(body)?.[1] ?? (JSON.parse(body).prompt as string);
+      const refs = (body.match(/name="image(?:\[\])?"/g) ?? []).length;
+      requests.push({ prompt, refs, at: Date.now() });
+      const file = files[requests.length - 1];
+      setTimeout(() => {
+        inFlight--;
+        if (!file) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "no more fixtures" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: readFileSync(join(fixtures, file)).toString("base64") }] }));
+      }, 30);
+    });
+  });
+  return new Promise<{ base: string; requests: typeof requests; maxInFlight: () => number; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ base: `http://127.0.0.1:${port}`, requests, maxInFlight: () => maxInFlight, close: () => new Promise<void>((done) => server.close(() => done())) });
+    });
+  });
 }

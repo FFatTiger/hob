@@ -87,14 +87,16 @@ export class AvatarSeriesRegistry {
       }
       const design = isObject(raw.design) ? raw.design : undefined;
       const draft = design?.status === "draft";
-      const result = validateAvatarSeries(raw);
-      if (!result.ok && !(draft && Array.isArray(raw.characters) && raw.characters.length === 0)) {
+      // 自己设计的系列文件里只有定义，角色是旁边的 gen-*.json：并进来再校验
+      const base = { ...raw, id, origin: { source: "user" } } as AvatarSeries;
+      const merged = mergeGeneratedCharacters(base, this.avatars.list());
+      const result = validateAvatarSeries(merged);
+      if (!result.ok && !(draft && merged.characters.length === 0)) {
         errors.push({ id, source: "user", ...(typeof raw.name === "string" ? { name: raw.name } : {}), errors: result.ok ? [] : result.errors });
         continue;
       }
-      const base = (result.ok ? result.series : { ...raw, hob: typeof raw.hob === "string" ? raw.hob : "" }) as AvatarSeries;
       if (typeof raw.name === "string") this.names.set(id, raw.name);
-      series.push(mergeGeneratedCharacters({ ...base, id, origin: { source: "user" } }, this.avatars.list()));
+      series.push(merged);
     }
     for (const pluginId of installedPluginIds(this.home)) {
       const pluginDir = join(this.home, "plugins", pluginId);

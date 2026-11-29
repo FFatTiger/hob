@@ -39,6 +39,7 @@ import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./deskto
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
+import type { DesignInput } from "./avatar-design.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -1205,6 +1206,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.avatarSeries.clearNotice();
     return c.json({ ok: true });
   });
+  // 自己设计一整套系列：开始 / 改描述重来 / 重试写画风 / 重画一个样图 / 给所有助手生成 / 直接收工。都返回整份视图（登记表变了）。
+  const designResult = (c: Context, result: { error?: string; status?: number }) => (result.error ? c.json({ error: result.error }, result.status as 400) : c.json(runtime.avatarGen.view()));
+  app.post("/api/avatar-series/design", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as DesignInput | null;
+    return designResult(c, runtime.avatarDesign.start(body ?? {}));
+  });
+  app.post("/api/avatar-series/design/:id", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as DesignInput;
+    return designResult(c, runtime.avatarDesign.restart(c.req.param("id"), body));
+  });
+  app.post("/api/avatar-series/design/:id/style", (c) => designResult(c, runtime.avatarDesign.retryStyle(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/redraw", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown };
+    return designResult(c, runtime.avatarDesign.redraw(c.req.param("id"), body.assistantId));
+  });
+  app.post("/api/avatar-series/design/:id/generate-all", (c) => designResult(c, runtime.avatarDesign.generateAll(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/finish", (c) => designResult(c, runtime.avatarDesign.finish(c.req.param("id"))));
 
   app.put("/api/memory/lore", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; token?: unknown };

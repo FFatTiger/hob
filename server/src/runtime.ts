@@ -44,6 +44,7 @@ import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { AvatarGenManager } from "./avatar-gen.ts";
 import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
+import { AvatarSeriesDesigner } from "./avatar-design.ts";
 
 /**
  * 进程内的全部服务。构造时先建 store/bus/pi，再把 router / jobs / routines 挂上去
@@ -62,6 +63,8 @@ export interface HobRuntime {
   avatars: AvatarStore;
   /** 头像系列登记表：自带的 + 自己设计的 + 插件装的 */
   avatarSeries: AvatarSeriesRegistry;
+  /** 自己设计一整套系列：写画风 → 样图 → 给所有助手生成 */
+  avatarDesign: AvatarSeriesDesigner;
   /** 为映射不上的助手生成头像：写主体 → 出图 → 规整 → 检查 → 重画 */
   avatarGen: AvatarGenManager;
   pi: PiHost;
@@ -206,6 +209,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.jobs = new JobManagerImpl(runtime);
   runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
   runtime.avatarGen.recover();
+  runtime.avatarDesign = new AvatarSeriesDesigner(runtime, avatars);
+  runtime.avatarDesign.recover();
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
   runtime.push = new PushServiceImpl({

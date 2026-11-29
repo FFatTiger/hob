@@ -484,6 +484,16 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - 当前用的系列不在登记表里了（`settings.json` 里原来那个 id 原样留着，`normalize` 不改它）：退回火苗，原因写进 `avatarGen.notice`，外观页说一句、看过就清（`POST /api/avatar-series/notice`）。`DELETE /api/avatar-series/<user-…>` 删掉整套自己设计的系列。
 - 前端的系列列表来自 `registeredAvatarSeries()`（自带 + 登记表），登记表随 bootstrap 和 `avatar-gen` 事件整份换。
 
+### 自己设计一整套系列（`server/src/avatar-design.ts`）
+
+- 入口是画廊末尾的「设计一套新系列」（`#/settings/appearance/series/new`）。表单：系列名、类型（像素 / 插画）、画风描述、参考图（可选，最多 3 张，走现有上传接口放在主助手名下，开始时拷进 `avatars/<系列 id>/ref-<n>.<ext>`）。新系列的 id 是 `user-` 加 6 位随机串；像素系列的网格、描边色照像素动物那套定死，`colorSlots` 为空；定义和设计进度（`design`：状态、描述、参考图、是否在给所有助手生成、写画风失败的原因）存在 `series.json`，角色仍是旁边的 `gen-*.json`。
+- **写画风**：用默认的对话模型，提示词是票里的原文（`STYLE_PROMPT`，三行输出：主体类别、中文画风、英文画风）。`parseStyleAnswer` 按顺序取前三行（行首标签、序号、引号不影响），顺序不对就按内容找；缺中文或英文算失败，原因记在 `design.error`，页面可以重试。英文画风截到 40 个词。
+- **拼模板**（`designTemplate`）：像素系列用 `animals-pixel` 那份骨架（32×32 网格、2×2 眼睛、眼睛四周留 3 格、深棕描边、颜色上限、品红背景原样保留），插画系列用 `animals-flat` 那份，只把 `Style:` 那一句换成模型写的英文画风；`generation.style` 是中文画风（写主体那一步的 `{style}`，后面带一句「这套是 X 系列」），`generation.subjectClass` 是主体类别。网格大小、眼睛检查、颜色上限在骨架和代码里定死，用户和模型都改不了。
+- **样图**：画风写好先给 Hob 出一个（`auto: true`，生成好自动记成它的选择）；Hob 通过后 `series.hob` 定成它、`generation.refs` 带上它，再给另外 3 个没出过的普通助手出（没收起的在前、按左栏顺序）。出图的参考图：用户上传的 + 模板 refs 里的角色（Hob 通过后就是 Hob），都没有就不带。每个样图走 296 的流程和进度卡，可以单独重画（新开一个 run）。
+- **给所有助手生成**：剩下没有角色的助手都排队（并发 2），`design.generateAll` 记着；每个 run 跑完 `avatarGen.onFinish` 通知设计流程，排队的都跑完（有失败的也算）就 `status: "ready"`，系列进画廊。也可以「先这样」直接收工。进画廊时把每个样图记成它的助手在这个系列里的选择（`avatarPicks`）。
+- **改描述重来**回到写画风：角色、生成过程、每个助手在这个系列里的选择都丢掉，参考图留着（换了就重新拷）；**删掉整套**是 `DELETE /api/avatar-series/<id>`。重启后 `recover()` 按磁盘状态接着走：写画风被中断的说清原因，排队的都完了就进画廊。
+- 接口：`POST /api/avatar-series/design`（表单）、`POST /api/avatar-series/design/:id`（改描述重来）、`/style`（重试写画风）、`/redraw { assistantId }`、`/generate-all`、`/finish`，都返回整份头像视图。页面是 `web/src/components/SeriesDesign.tsx`：设计中的系列在画廊里标「设计中」，点进去接着做。
+
 ## 填写登录
 
 Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。

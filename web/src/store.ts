@@ -71,7 +71,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -1307,6 +1307,8 @@ async function loadBootstrap(reconnect = false) {
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
+      // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
+      ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
       ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
       theme: boot.settings.settings.general.theme,
     });
@@ -3144,6 +3146,29 @@ export async function acceptAvatarGen(runId: string): Promise<string | null> {
     return errText(e);
   }
 }
+
+/** 设计一套系列、删掉一套系列：接口都返回整份头像视图（登记表和 run 一起换）。失败给原因。 */
+async function avatarViewCall(call: () => Promise<AvatarGenView>): Promise<{ error: string | null; view?: AvatarGenView }> {
+  try {
+    const view = await call();
+    set({ avatarGen: applyAvatarGenView(view) });
+    return { error: null, view };
+  } catch (e) {
+    return { error: errText(e) };
+  }
+}
+
+export const designAvatarSeries = {
+  start: (input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignStart(input)),
+  restart: (id: string, input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignRestart(id, input)),
+  retryStyle: (id: string) => avatarViewCall(() => api.avatarDesignStyle(id)),
+  redraw: (id: string, assistantId: string) => avatarViewCall(() => api.avatarDesignRedraw(id, assistantId)),
+  generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
+  finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
+  remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),
+  /** 参考图走现有上传（放在主助手名下），返回服务端的路径 */
+  uploadRef: (file: File) => api.upload(file, { assistantId: "hob" }),
+};
 
 export async function enableAssistantTopics(id: string): Promise<string | null> {
   try {

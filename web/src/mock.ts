@@ -80,7 +80,7 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { isAvatarSeriesId, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, isAvatarSeriesId, type AvatarSeries, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
@@ -5381,6 +5381,25 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { run: clone(run), assistant: clone(assistant(run.assistantId)!) };
     },
     avatarNoticeDismiss: async () => ({ ok: true }),
+    // 设计一系列（演示）：建一套设计中的系列，样图按场景准备好的那样摆着
+    avatarDesignStart: async (input) => {
+      const id = uid("user-").replace(/[^a-z0-9-]/g, "").toLowerCase();
+      const base = input.kind === "pixel" ? ANIMALS_PIXEL_SERIES : ANIMALS_FLAT_SERIES;
+      const created = { ...base, id, name: input.name, kind: input.kind, hob: "", supportsProps: false, characters: [], origin: { source: "user" }, design: { status: "draft", description: input.description, refs: input.refs ?? [], createdAt: new Date().toISOString() } } as unknown as AvatarSeries;
+      db.avatars.series = [...db.avatars.series.filter((series) => series.id !== id), created];
+      return clone(db.avatars);
+    },
+    avatarDesignRestart: async () => clone(db.avatars),
+    avatarDesignStyle: async () => clone(db.avatars),
+    avatarDesignRedraw: async () => clone(db.avatars),
+    avatarDesignGenerateAll: async () => clone(db.avatars),
+    avatarDesignFinish: async () => clone(db.avatars),
+    deleteAvatarSeries: async (id) => {
+      db.avatars.series = db.avatars.series.filter((series) => series.id !== id);
+      db.avatars.generated = db.avatars.generated.filter((entry) => entry.seriesId !== id);
+      db.avatars.runs = db.avatars.runs.filter((run) => run.seriesId !== id);
+      return clone(db.avatars);
+    },
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);
       if (!target) throw new ApiError(404, "助手不存在");

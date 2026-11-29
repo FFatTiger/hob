@@ -123,6 +123,7 @@ import {
 } from "../store.ts";
 import { PageHead, Group, PalettePicker, Seg, LinkRow, SeriesGallery, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
+import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
 
@@ -584,7 +585,13 @@ function AppearanceSection() {
   const themes = themeItems();
   const feedback = useSaveFeedback();
   const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
-  if (s.sub?.kind === "avatarSeries") return <SeriesDetail id={s.sub.id} />;
+  if (s.sub?.kind === "avatarSeriesDesign") return <SeriesDesign id="new" />;
+  if (s.sub?.kind === "avatarSeries") {
+    // 自己设计的还在设计中：进去接着做；别的是详情页（不认识的 id 也走详情页，那里会说找不到）
+    const sub = s.sub;
+    const target = s.avatarGen.series.find((item) => item.id === sub.id);
+    return target?.design?.status === "draft" ? <SeriesDesign id={target.id} /> : <SeriesDetail id={sub.id} />;
+  }
   return (
     <>
       <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像系列。")} />
@@ -624,6 +631,7 @@ function AppearanceSection() {
           value={series.id}
           assistants={s.assistants}
           onOpen={openAvatarSeries}
+          onDesign={() => openAvatarSeries("new")}
           errors={s.avatarGen.seriesErrors}
         />
         <SaveFeedback message={feedback.message} />

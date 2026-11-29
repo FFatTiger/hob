@@ -9,6 +9,7 @@ import type {
   Assistant,
   AssistantSummary,
   AvatarGenRun,
+  AvatarGenView,
   AssistantTopicSummary,
   Bootstrap,
   ClaudeCodeSettings,
@@ -81,6 +82,8 @@ import type { SearchSettings, SearchView } from "../../shared/search.ts";
 import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
+/** 自己设计一系列的表单 */
+export type AvatarDesignInput = { name: string; kind: "pixel" | "image"; description: string; refs?: string[] };
 
 export class ApiError extends Error {
   status: number;
@@ -284,6 +287,13 @@ export interface HobApi {
   avatarGenAccept(runId: string): Promise<{ run: AvatarGenRun; assistant: AssistantSummary }>;
   /** 「退回火苗」的说明看过了 */
   avatarNoticeDismiss(): Promise<{ ok: true }>;
+  avatarDesignStart(input: AvatarDesignInput): Promise<AvatarGenView>;
+  avatarDesignRestart(id: string, input: AvatarDesignInput): Promise<AvatarGenView>;
+  avatarDesignStyle(id: string): Promise<AvatarGenView>;
+  avatarDesignRedraw(id: string, assistantId: string): Promise<AvatarGenView>;
+  avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
+  avatarDesignFinish(id: string): Promise<AvatarGenView>;
+  deleteAvatarSeries(id: string): Promise<AvatarGenView>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -566,6 +576,14 @@ export const realApi: HobApi = {
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
   avatarGenAccept: (runId) => req<{ run: AvatarGenRun; assistant: AssistantSummary }>(`/api/avatar-gen/${encodeURIComponent(runId)}/accept`, json({})),
   avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
+  /** 自己设计一整套系列：开始 / 改描述重来 / 重试写画风 / 重画一个样图 / 给所有助手生成 / 直接收工；删掉整套。都返回整份头像视图。 */
+  avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("/api/avatar-series/design", json(input)),
+  avatarDesignRestart: (id, input) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}`, json(input)),
+  avatarDesignStyle: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/style`, json({})),
+  avatarDesignRedraw: (id, assistantId) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json({ assistantId })),
+  avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
+  avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
+  deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),
   deleteRule: (assistantId, ruleId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",

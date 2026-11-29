@@ -219,7 +219,8 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
   sprite: string;
   prop?: AssistantSummary["prop"];
   onRetry: () => void;
-  onUsePreset: () => void;
+  /** 失败时「改用预设角色」；设计新系列时没有预设，不传就不出这个按钮 */
+  onUsePreset?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,7 +287,7 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
           <div className="gen-fail">{run.error}</div>
           <div className="gen-actions">
             <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void retry()}>{t("重试")}</button>
-            <button type="button" className="hob-btn" disabled={busy} onClick={onUsePreset}>{t("改用预设角色")}</button>
+            {onUsePreset ? <button type="button" className="hob-btn" disabled={busy} onClick={onUsePreset}>{t("改用预设角色")}</button> : null}
           </div>
         </div>
       ) : null}

@@ -45,6 +45,10 @@ export interface AvatarSeriesDesign {
   refs: string[];
   /** 点了「给所有助手生成」：排队的都跑完（有失败的也算）就进画廊 */
   generateAll?: boolean;
+  /** 正在写画风 */
+  step?: "style";
+  /** 写画风失败的原因（改描述重来或重试） */
+  error?: string;
   createdAt: string;
 }
 

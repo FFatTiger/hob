@@ -3,10 +3,33 @@
 // 像素系列的角色网格在同目录的 avatar-<系列 id>-pixel.ts；插画系列的图在 web/public/avatars/<系列 id>/。
 import type { AvatarSeries } from "./avatar-series.ts";
 // @@imports
+import { WHALE_GIRL_CAST } from "./avatar-cast.ts";
 import { ANIMALS_CAST } from "./avatar-cast.ts";
 
 export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
   // @@series
+  {
+    "id": "whale-girl",
+    "name": "小鲸鱼",
+    "nameEn": "Chubby whale girl",
+    "kind": "image",
+    "hob": "main",
+    "supportsProps": false,
+    "cast": "whale-girl",
+    "style": "anime",
+    "generation": {
+      "style": "二次元 Q 版",
+      "prompt": "A single character avatar for a small round profile picture: upper body, the face large and centered, the whole pose inside the frame, a clear and distinctive silhouette that stays readable at very small size. Plain flat white background. No text, no logo, no border, no frame, no scenery.\nStyle: Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.\nCharacter: {subject}.",
+      "refs": [
+        "main",
+        "writing",
+        "assistant"
+      ],
+      "background": "#ffffff",
+      "subjectClass": "小鲸鱼"
+    },
+    characters: WHALE_GIRL_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/whale-girl/${character.id}.webp` })),
+  },
   {
     "id": "animals-anime",
     "name": "手绘动画",

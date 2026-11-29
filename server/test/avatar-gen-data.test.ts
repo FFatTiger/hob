@@ -68,7 +68,7 @@ describe("系列格式：生成模板", () => {
         expect(series.generation?.refs.length).toBeLessThanOrEqual(3);
         for (const ref of series.generation!.refs) expect(series.characters.some((c) => c.id === ref)).toBe(true);
         expect(series.generation?.prompt).toContain("{subject}");
-        expect(series.generation?.background).toBe("#ff00ff");
+        expect(series.generation?.background).toBe(series.id === "whale-girl" ? "#ffffff" : "#ff00ff");
         // 模板里不出现具体动物的名字：主体由写主体那一步填进去
         expect(series.generation!.prompt).not.toMatch(/\b(lion|cat|fox|dog|bear|panda|owl|rabbit|frog)\b/i);
       }

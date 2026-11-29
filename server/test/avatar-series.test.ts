@@ -107,7 +107,7 @@ const webPublic = join(import.meta.dirname, "..", "..", "web", "public");
 
 describe("头像系列格式", () => {
   it("自带的系列都能通过校验，默认是火苗；试做的 pixel-lion 已去掉", () => {
-    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel", "animals-anime"]);
+    expect(BUILTIN_AVATAR_SERIES.map((series) => series.id)).toEqual(["flame", "animals-flat", "animals-clay", "animals-pixel", "whale-girl", "animals-anime"]);
     for (const series of BUILTIN_AVATAR_SERIES) {
       const result = validateAvatarSeries(series);
       expect(result.ok, `${series.id}: ${result.ok ? "" : result.errors.join("；")}`).toBe(true);

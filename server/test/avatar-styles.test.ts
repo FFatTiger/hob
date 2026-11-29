@@ -47,8 +47,8 @@ describe("画风库", () => {
 });
 
 describe("自带系列的画风", () => {
-  it("自带五套都标了画风，而且都在画风库里", () => {
-    expect(BUILTIN_AVATAR_SERIES).toHaveLength(5);
+  it("自带的每一套都标了画风，而且都在画风库里", () => {
+    expect(BUILTIN_AVATAR_SERIES.length).toBeGreaterThanOrEqual(5);
     for (const series of BUILTIN_AVATAR_SERIES) {
       expect(series.style, `${series.id} 没标画风`).toBeTruthy();
       expect(avatarStyleById(series.style), `${series.id} 的画风「${series.style}」不在画风库里`).toBeDefined();
@@ -74,11 +74,12 @@ const madeOnCast = (id: string, name: string, over: Partial<AvatarSeries> = {}):
 const ownCast = (id: string, name: string, over: Partial<AvatarSeries> = {}): AvatarSeries => series({ id, name, cast: undefined, style: undefined, origin: { source: "user" }, ...over });
 
 describe("按形象归类", () => {
-  it("自带五套归成两个形象：火苗一种画风，动物四种画风", () => {
+  it("自带的归成三个形象：火苗一种画风，动物四种画风，小鲸鱼一种", () => {
     const shapes = groupAvatarSeries(BUILTIN_AVATAR_SERIES);
     expect(shapes.map((shape) => [shape.key, shape.name, shape.styles.map((entry) => entry.series.id)])).toEqual([
       ["series:flame", "火苗", ["flame"]],
       ["cast:animals", "动物", ["animals-flat", "animals-clay", "animals-pixel", "animals-anime"]],
+      ["cast:whale-girl", "小鲸鱼", ["whale-girl"]],
     ]);
     expect(shapes[0]!.styles.map(avatarStyleEntryName)).toEqual(["像素"]);
     expect(shapes[1]!.styles.map(avatarStyleEntryName)).toEqual(["扁平插画", "黏土玩偶", "像素", "手绘动画"]);
@@ -91,7 +92,7 @@ describe("按形象归类", () => {
   it("角色表相同的自己做的系列归到同一个形象下，画风用它的系列名", () => {
     const watercolor = madeOnCast("user-wca012", "水彩动物");
     const shapes = groupAvatarSeries([...BUILTIN_AVATAR_SERIES, watercolor]);
-    expect(shapes).toHaveLength(2);
+    expect(shapes).toHaveLength(3);
     const animals = shapes[1]!;
     expect(animals.styles.map((entry) => entry.series.id).at(-1)).toBe("user-wca012");
     expect(avatarStyleEntry(watercolor)).toMatchObject({ label: "series" });
@@ -130,7 +131,7 @@ describe("按形象归类", () => {
     const robots = ownCast("user-robots", "圆脸机器人");
     const pluginFelt = madeOnCast("some-pack/felt", "毛毡动物", { origin: { source: "plugin", pluginId: "some-pack", pluginName: "毛毡包" } });
     const shapes = groupAvatarSeries([...BUILTIN_AVATAR_SERIES, watercolor, robots, pluginFelt]);
-    expect(shapes.map((shape) => shape.name)).toEqual(["火苗", "动物", "圆脸机器人"]);
+    expect(shapes.map((shape) => shape.name)).toEqual(["火苗", "动物", "小鲸鱼", "圆脸机器人"]);
     expect(shapes[1]!.styles.map((entry) => entry.series.id)).toEqual(["animals-flat", "animals-clay", "animals-pixel", "animals-anime", "user-wca012", "some-pack/felt"]);
     // 列表为空：没有形象
     expect(groupAvatarSeries([])).toEqual([]);

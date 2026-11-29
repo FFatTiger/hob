@@ -256,19 +256,19 @@ describe("scripts/import-builtin-series.mjs", () => {
     it("插画：新角色表写进 shared/avatar-cast.ts（顺序照职责位），系列定义的 cast 指向它，生成模板用画风的固定句和契约句拼", async () => {
       const root = fakeRepo();
       const dir = dutySeriesDir("image");
-      const result = run([dir, "whale-girl", "Whale girl"], root);
+      const result = run([dir, "tide-set", "Tide set"], root);
       expect(result.stderr).toBe("");
       expect(result.code).toBe(0);
-      expect(result.stdout).toContain("新角色表写进了 shared/avatar-cast.ts：WHALE_GIRL_CAST");
+      expect(result.stdout).toContain("新角色表写进了 shared/avatar-cast.ts：TIDE_SET_CAST");
       // 图按职责位 id 命名：助手分到哪个职责就换哪张
-      const target = join(root, "web", "public", "avatars", "whale-girl");
+      const target = join(root, "web", "public", "avatars", "tide-set");
       expect(readdirSync(target).sort()).toEqual(DUTY_SLOTS.map((slot) => `${slot.id}.webp`).sort());
 
       // 角色表：id 是职责位，名字是系列里这个角色的名字，关键词 / 默认颜色 / 外观来自职责位和选角表
       const mod = (await import(pathToFileURL(join(root, "shared", "avatar-cast.ts")).href)) as { AVATAR_CASTS: AvatarCast[] };
-      expect(mod.AVATAR_CASTS.map((entry) => entry.id)).toEqual(["animals", "whale-girl"]);
-      const cast = mod.AVATAR_CASTS.find((entry) => entry.id === "whale-girl")!;
-      expect(cast).toMatchObject({ id: "whale-girl", name: "小鲸鱼", nameEn: "Whale girl", hob: "main" });
+      expect(mod.AVATAR_CASTS.map((entry) => entry.id)).toEqual(["animals", "whale-girl", "tide-set"]);
+      const cast = mod.AVATAR_CASTS.find((entry) => entry.id === "tide-set")!;
+      expect(cast).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", hob: "main" });
       expect(cast.characters.map((character) => character.id)).toEqual(DUTY_SLOTS.map((slot) => slot.id));
       cast.characters.forEach((character, index) => {
         const slot = DUTY_SLOTS[index]!;
@@ -281,10 +281,10 @@ describe("scripts/import-builtin-series.mjs", () => {
 
       // 系列定义：cast 指向新角色表，角色按角色表拼；生成模板是契约句 + 画风句 + 外观那一行
       const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
-      expect(extra).toContain('import { WHALE_GIRL_CAST } from "./avatar-cast.ts";');
-      expect(extra).toContain("characters: WHALE_GIRL_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/whale-girl/${character.id}.webp` })),");
+      expect(extra).toContain('import { TIDE_SET_CAST } from "./avatar-cast.ts";');
+      expect(extra).toContain("characters: TIDE_SET_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/tide-set/${character.id}.webp` })),");
       const literal = itemFields(extra);
-      expect(literal).toMatchObject({ id: "whale-girl", name: "小鲸鱼", nameEn: "Whale girl", kind: "image", hob: "main", supportsProps: false, cast: "whale-girl", generation: { refs: ["main", "writing", "assistant"], background: "#ffffff", subjectClass: "小鲸鱼" } });
+      expect(literal).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", kind: "image", hob: "main", supportsProps: false, cast: "tide-set", generation: { refs: ["main", "writing", "assistant"], background: "#ffffff", subjectClass: "小鲸鱼" } });
       expect(literal).not.toHaveProperty("style");
       const generation = literal.generation as { style: string; prompt: string };
       expect(generation.style).toBe("扁平插画");
@@ -293,7 +293,7 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(generation.prompt).toContain("Character: {subject}.");
 
       // 拼出来的系列能过格式校验；自带系列按职责把助手分到角色
-      const composed = { ...literal, characters: cast.characters.map((character) => ({ ...character, src: `/avatars/whale-girl/${character.id}.webp` })) } as unknown as AvatarSeries;
+      const composed = { ...literal, characters: cast.characters.map((character) => ({ ...character, src: `/avatars/tide-set/${character.id}.webp` })) } as unknown as AvatarSeries;
       expect(validateAvatarSeries(composed).ok).toBe(true);
       const team = [
         assistant({ id: "hob", name: "Hob", duty: "主助手", primary: true, sprite: "hob" }),
@@ -310,43 +310,43 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(picks.a4).toBe("test");
 
       // 再收一次同一个 id：拒绝（角色表、系列定义都不写）
-      const again = run([dir, "whale-girl"], root);
+      const again = run([dir, "tide-set"], root);
       expect(again.code).toBe(1);
-      expect(again.stderr).toContain("shared/avatar-cast.ts 里已经有「whale-girl」");
+      expect(again.stderr).toContain("shared/avatar-cast.ts 里已经有「tide-set」");
     });
 
     it("像素：网格写进 shared/avatar-<id>-pixel.ts，生成模板换成像素契约（品红底）", async () => {
       const root = fakeRepo();
-      const result = run([dutySeriesDir("pixel"), "whale-girl-pixel", "", "pixel"], root);
+      const result = run([dutySeriesDir("pixel"), "tide-set-pixel", "", "pixel"], root);
       expect(result.stderr).toBe("");
       expect(result.code).toBe(0);
-      expect(result.stdout).toContain("写了 shared/avatar-whale-girl-pixel-pixel.ts");
+      expect(result.stdout).toContain("写了 shared/avatar-tide-set-pixel-pixel.ts");
       expect(existsSync(join(root, "web", "public", "avatars"))).toBe(false);
-      const dataFile = join(root, "shared", "avatar-whale-girl-pixel-pixel.ts");
-      const art = (await import(pathToFileURL(dataFile).href)) as { WHALE_GIRL_PIXEL_PIXEL_ART: Record<string, unknown> };
-      expect(Object.keys(art.WHALE_GIRL_PIXEL_PIXEL_ART)).toEqual(DUTY_SLOTS.map((slot) => slot.id));
+      const dataFile = join(root, "shared", "avatar-tide-set-pixel-pixel.ts");
+      const art = (await import(pathToFileURL(dataFile).href)) as { TIDE_SET_PIXEL_PIXEL_ART: Record<string, unknown> };
+      expect(Object.keys(art.TIDE_SET_PIXEL_PIXEL_ART)).toEqual(DUTY_SLOTS.map((slot) => slot.id));
       const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
-      expect(extra).toContain('import { WHALE_GIRL_PIXEL_CAST } from "./avatar-cast.ts";');
-      expect(extra).toContain('import { WHALE_GIRL_PIXEL_PIXEL_ART } from "./avatar-whale-girl-pixel-pixel.ts";');
-      expect(extra).toContain("...WHALE_GIRL_PIXEL_PIXEL_ART[character.id]");
+      expect(extra).toContain('import { TIDE_SET_PIXEL_CAST } from "./avatar-cast.ts";');
+      expect(extra).toContain('import { TIDE_SET_PIXEL_PIXEL_ART } from "./avatar-tide-set-pixel-pixel.ts";');
+      expect(extra).toContain("...TIDE_SET_PIXEL_PIXEL_ART[character.id]");
       const literal = itemFields(extra);
-      expect(literal).toMatchObject({ id: "whale-girl-pixel", kind: "pixel", hob: "main", cast: "whale-girl-pixel", size: 36, ink: "#3a1300", colorSlots: {}, style: "pixel", generation: { background: "#ff00ff", refs: ["main", "writing", "assistant"] } });
+      expect(literal).toMatchObject({ id: "tide-set-pixel", kind: "pixel", hob: "main", cast: "tide-set-pixel", size: 36, ink: "#3a1300", colorSlots: {}, style: "pixel", generation: { background: "#ff00ff", refs: ["main", "writing", "assistant"] } });
       const generation = literal.generation as { prompt: string };
       expect(generation.prompt.startsWith(PIXEL_CONTRACT)).toBe(true);
       expect(generation.prompt).toContain("solid flat pure magenta #FF00FF");
       expect(generation.prompt).toContain("Character: {subject}.");
       const mod = (await import(pathToFileURL(join(root, "shared", "avatar-cast.ts")).href)) as { AVATAR_CASTS: AvatarCast[] };
-      const cast = mod.AVATAR_CASTS.find((entry) => entry.id === "whale-girl-pixel")!;
+      const cast = mod.AVATAR_CASTS.find((entry) => entry.id === "tide-set-pixel")!;
       const composed = {
         ...literal,
-        characters: cast.characters.map((character) => ({ ...character, ...(art.WHALE_GIRL_PIXEL_PIXEL_ART[character.id] as object) })),
+        characters: cast.characters.map((character) => ({ ...character, ...(art.TIDE_SET_PIXEL_PIXEL_ART[character.id] as object) })),
       } as unknown as AvatarSeries;
       expect(validateAvatarSeries(composed).ok).toBe(true);
     });
 
     it("同一个角色的变体：生成模板的外观那一行写「同参考图里的角色」，映射不上的助手补出来仍是这个角色", () => {
       const root = fakeRepo();
-      const result = run([dutySeriesDir("image", { variant: true }), "whale-girl", "", "flat"], root);
+      const result = run([dutySeriesDir("image", { variant: true }), "tide-set", "", "flat"], root);
       expect(result.stderr).toBe("");
       expect(result.code).toBe(0);
       const generation = itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).generation as { prompt: string };
@@ -357,14 +357,14 @@ describe("scripts/import-builtin-series.mjs", () => {
       const root = fakeRepo();
       const beforeCast = readFileSync(join(root, "shared", "avatar-cast.ts"), "utf8");
       const beforeExtra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
-      const result = run([dutySeriesDir("image", { missing: ["writing", "network"] }), "whale-girl"], root);
+      const result = run([dutySeriesDir("image", { missing: ["writing", "network"] }), "tide-set"], root);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain("有 2 个职责位没画完，不收：写作、网络");
       expect(existsSync(join(root, "web", "public", "avatars"))).toBe(false);
       expect(readFileSync(join(root, "shared", "avatar-cast.ts"), "utf8")).toBe(beforeCast);
       expect(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).toBe(beforeExtra);
       // 只画了主助手一张的也认得出是按职责位设计的，报出剩下 15 个
-      const onlyMain = run([dutySeriesDir("image", { missing: DUTY_SLOTS.slice(1).map((slot) => slot.id) }), "whale-girl"], root);
+      const onlyMain = run([dutySeriesDir("image", { missing: DUTY_SLOTS.slice(1).map((slot) => slot.id) }), "tide-set"], root);
       expect(onlyMain.code).toBe(1);
       expect(onlyMain.stderr).toContain(`有 ${DUTY_SLOTS.length - 1} 个职责位没画完，不收：`);
       expect(onlyMain.stderr).toContain("写作");

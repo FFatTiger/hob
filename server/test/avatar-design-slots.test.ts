@@ -117,14 +117,14 @@ describe("按常见职责位设计一套自带系列（假模型 + 假图像服�
       mkdirSync(join(fakeRepo, "shared"), { recursive: true });
       copyFileSync(join(repoRoot, "shared", "avatar-builtin-extra.ts"), join(fakeRepo, "shared", "avatar-builtin-extra.ts"));
       copyFileSync(join(repoRoot, "shared", "avatar-cast.ts"), join(fakeRepo, "shared", "avatar-cast.ts"));
-      execFileSync(process.execPath, [join(repoRoot, "scripts", "import-builtin-series.mjs"), join(out, "files"), "whale-girl", "Whale girl", "flat"], { cwd: fakeRepo, encoding: "utf8", stdio: "pipe" });
+      execFileSync(process.execPath, [join(repoRoot, "scripts", "import-builtin-series.mjs"), join(out, "files"), "tide-set", "Tide set", "flat"], { cwd: fakeRepo, encoding: "utf8", stdio: "pipe" });
       const casts = readFileSync(join(fakeRepo, "shared", "avatar-cast.ts"), "utf8");
-      expect(casts).toContain("export const WHALE_GIRL_CAST: AvatarCast = {");
-      expect(casts).toContain("  WHALE_GIRL_CAST,");
+      expect(casts).toContain("export const TIDE_SET_CAST: AvatarCast = {");
+      expect(casts).toContain("  TIDE_SET_CAST,");
       const extra = readFileSync(join(fakeRepo, "shared", "avatar-builtin-extra.ts"), "utf8");
-      expect(extra).toContain('"id": "whale-girl"');
-      expect(extra).toContain('"cast": "whale-girl"');
-      expect(readdirSync(join(fakeRepo, "web", "public", "avatars", "whale-girl")).sort()).toEqual(DUTY_SLOTS.map((slot) => `${slot.id}.webp`).sort());
+      expect(extra).toContain('"id": "tide-set"');
+      expect(extra).toContain('"cast": "tide-set"');
+      expect(readdirSync(join(fakeRepo, "web", "public", "avatars", "tide-set")).sort()).toEqual(DUTY_SLOTS.map((slot) => `${slot.id}.webp`).sort());
     } finally {
       close(ctx);
     }

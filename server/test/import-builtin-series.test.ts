@@ -93,13 +93,15 @@ function dutySeriesDir(kind: "pixel" | "image", options: { missing?: string[]; v
   temps.push(dir);
   const roles: AvatarRole[] = [];
   DUTY_SLOTS.forEach((slot, index) => {
-    if ((options.missing ?? []).includes(slot.id)) return;
     // 主助手是内置的，id 固定是 hob；其余职责位的助手 id 就是职责位 id
     const owner = slot.id === "main" ? "hob" : slot.id;
     const name = DUTY_ROLE_NAMES[index]!;
     const subject = options.variant
       ? "a chubby chibi whale girl with a round face and a bow"
       : `a chubby chibi whale girl number ${index + 1} with a round face`;
+    // 选角表在选角那一步就给全部 16 个助手写好了，没画好的只是没有角色文件
+    roles.push({ assistantId: owner, name, subject, action: `holding a small prop number ${index + 1}`, emblem: slot.id !== "main" });
+    if ((options.missing ?? []).includes(slot.id)) return;
     const id = `gen-d${String(index).padStart(3, "0")}`;
     const animal = ANIMALS_PIXEL_SERIES.characters[index]!;
     const character = kind === "pixel"
@@ -107,7 +109,6 @@ function dutySeriesDir(kind: "pixel" | "image", options: { missing?: string[]; v
       : { id, name, keywords: [], src: `/api/avatars/user-src001/${id}.webp` };
     if (kind === "image") copyFileSync(join(repo, "web", "public", "avatars", "animals-flat", `${animal.id}.webp`), join(dir, `${id}.webp`));
     writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, seriesId: "user-src001", owner, createdAt: new Date(Date.now() + index).toISOString(), subject, character }, null, 2));
-    roles.push({ assistantId: owner, name, subject, action: `holding a small prop number ${index + 1}`, emblem: slot.id !== "main" });
   });
   const style = kind === "pixel" ? "pixel" : "flat";
   const series = {
@@ -362,6 +363,12 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(existsSync(join(root, "web", "public", "avatars"))).toBe(false);
       expect(readFileSync(join(root, "shared", "avatar-cast.ts"), "utf8")).toBe(beforeCast);
       expect(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).toBe(beforeExtra);
+      // 只画了主助手一张的也认得出是按职责位设计的，报出剩下 15 个
+      const onlyMain = run([dutySeriesDir("image", { missing: DUTY_SLOTS.slice(1).map((slot) => slot.id) }), "whale-girl"], root);
+      expect(onlyMain.code).toBe(1);
+      expect(onlyMain.stderr).toContain(`有 ${DUTY_SLOTS.length - 1} 个职责位没画完，不收：`);
+      expect(onlyMain.stderr).toContain("写作");
+      expect(readFileSync(join(root, "shared", "avatar-cast.ts"), "utf8")).toBe(beforeCast);
     });
   });
 });

@@ -62,8 +62,15 @@ const generated = (existsSync(dir) ? readdirSync(dir) : [])
 
 const cast = castById(raw.cast);
 const slotIds = new Set(DUTY_SLOTS.map((slot) => slot.id));
-if (!cast && !generated.some((entry) => slotIds.has(entry.owner))) {
-  fail("这套系列没有写角色表（cast），角色也没带常见职责位（owner），收不进自带系列：要用「沿用动物」或按常见职责位（DUTY_SLOTS）设计。");
+// 按职责位设计：选角表和画好的角色都落在职责位的助手身上（主助手那一个是内置的 hob）
+const dutyOwners = new Set([...slotIds, PRIMARY_ASSISTANT_ID]);
+const roleOwners = (raw.design?.roles ?? []).map((role) => role.assistantId);
+const dutyMode = !cast
+  && roleOwners.length > 1
+  && roleOwners.every((owner) => dutyOwners.has(owner))
+  && generated.every((entry) => dutyOwners.has(entry.owner));
+if (!cast && !dutyMode) {
+  fail("这套系列没有写角色表（cast），角色也不是按常见职责位（选角表 16 行、owner 是 DUTY_SLOTS 的 id）设计的，收不进自带系列：要用「沿用动物」或按常见职责位设计。");
 }
 
 const id = idArg;

@@ -281,6 +281,8 @@ export interface HobApi {
   deleteAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   resetAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string } }): Promise<{ rule?: Rule } | void>;
+  /** 让模型写形象定义：只填空着的项；rewrite 整份重写。写失败时 error 是原因（也记在 assistant.look.error） */
+  writeAssistantLook(assistantId: string, rewrite?: boolean): Promise<{ assistant: AssistantSummary; written: boolean; error?: string }>;
   /** 头像生成：为映射不上的助手开始 / 重试一个 run；「用这个」把生成的角色记成助手的选择 */
   avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
   /** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run */
@@ -576,6 +578,8 @@ export const realApi: HobApi = {
     }),
   archiveAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
+  writeAssistantLook: (assistantId, rewrite) =>
+    req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
   avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
   avatarGenCast: (seriesId, castCharacters) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, castCharacters })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),

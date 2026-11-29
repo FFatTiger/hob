@@ -19,6 +19,7 @@ import { PanelRootDetails } from "./PanelRootDetails.tsx";
 import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, customSprite, parseSprite, PROP_IDS, PROPS, spriteId } from "../../../shared/sprites.ts";
+import { lookOf } from "../../../shared/look.ts";
 import { avatarName, getAvatarSeries, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
@@ -70,6 +71,8 @@ import {
   setNowWide,
   toggleNowWide,
   useApp,
+  subscribeEvents,
+  writeAssistantLook,
   type PanelPage,
 } from "../store.ts";
 import { cronText, fmtElapsed, fmtWhen, parseCron, routineRunUsage, scheduleCron, timePointText, WEEK, type Schedule } from "../util.ts";
@@ -1218,11 +1221,85 @@ function PanelSaveStatus({ message }: { message: string | null }) {
   return <SaveMessage message={message} />;
 }
 
-function PanelText({ value, multiline, placeholder, long, save }: { value: string; multiline?: boolean; placeholder?: string; long?: boolean; save: (text: string) => Promise<boolean> }) {
+function PanelText({ value, multiline, placeholder, long, label, save }: { value: string; multiline?: boolean; placeholder?: string; long?: boolean; label?: string; save: (text: string) => Promise<boolean> }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const props = { value: text, placeholder, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value), onBlur: () => { if (text !== value) void save(text).then((ok) => { if (!ok) setText(value); }); }, onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !long) { e.preventDefault(); e.currentTarget.blur(); } } };
-  return <label className={`field${long ? " instructions-field" : ""}`}>{multiline ? <textarea aria-label={long ? t("补充提示词") : undefined} rows={long ? 8 : 2} {...props} /> : <input {...props} />}</label>;
+  const props = { value: text, placeholder, "aria-label": label ?? (multiline && long ? t("补充提示词") : undefined), onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value), onBlur: () => { if (text !== value) void save(text).then((ok) => { if (!ok) setText(value); }); }, onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !long) { e.preventDefault(); e.currentTarget.blur(); } } };
+  return <label className={`field${long ? " instructions-field" : ""}`}>{multiline ? <textarea rows={long ? 8 : 2} {...props} /> : <input {...props} />}</label>;
+}
+
+/**
+ * 形象定义：标志物、代表色、气质。只在画头像时用，助手工作时看不到。
+ * 标志物和气质可以直接改；空着的让模型写（只填空着的项），写过以后「重新写」整份换。正在写时显示进行中的状态，失败显示原因。
+ * 代表色只显示：改颜色走上面头像那个入口。标志物是从火苗的道具推出来时标一句。
+ */
+function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => void }) {
+  const s = useApp();
+  const feedback = useAssistantSave(aid);
+  const profile = s.profiles[aid];
+  const [writing, setWriting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  // 新建助手后的后台写、别的页面点的「让模型写」也在这里显示成进行中
+  useEffect(() => subscribeEvents((ev) => {
+    if (ev.type === "assistant-look" && ev.assistantId === aid) setWriting(ev.writing);
+  }), [aid]);
+  if (!profile) return null;
+  const a = profile.assistant;
+  const look = lookOf(a);
+  const fromProp = Boolean(look.emblem) && !a.look?.emblem;
+  const missing = !look.vibe || (!a.primary && !look.emblem);
+  // 存的是整份：改一项时带上另一项；不带 error，改过内容上一次写失败的原因就不用了
+  const save = (patch: { emblem?: string; vibe?: string }) => feedback.save({ look: { ...(a.look?.emblem ? { emblem: a.look.emblem } : {}), ...(a.look?.vibe ? { vibe: a.look.vibe } : {}), ...patch } });
+  const write = async (rewrite: boolean) => {
+    if (writing) return;
+    setFailure(null);
+    setWriting(true);
+    try {
+      // 写完的结果（含记在 look.error 里的原因）已并进助手；这里只记请求本身的失败（比如没配模型）
+      const error = await writeAssistantLook(aid, rewrite);
+      if (error) setFailure(error);
+    } finally {
+      setWriting(false);
+    }
+  };
+  const error = failure ?? a.look?.error;
+  return (
+    <>
+      <div className="sech">
+        <span>{t("形象定义")}</span>
+        <button type="button" className="hob-btn" disabled={writing || feedback.busy} onClick={() => void write(!missing)}>
+          {writing ? t("正在写…") : missing ? t("让模型写") : t("重新写")}
+        </button>
+      </div>
+      <div className="group-card sidebar-card-group">
+        <PanelSaveStatus message={feedback.message} />
+        <div className="lbl">
+          {t("标志物")}
+          {fromProp ? <span className="rule-badge look-badge">{t("来自火苗的道具")}</span> : null}
+        </div>
+        {a.primary ? (
+          <>
+            <div className="field ro">{t("主助手没有标志物")}</div>
+            <div className="note">{t("它是整套头像的基准。")}</div>
+          </>
+        ) : (
+          <PanelText label={t("标志物")} value={look.emblem ?? ""} placeholder={t("还没写")} save={(emblem) => save({ emblem })} />
+        )}
+        <div className="lbl">{t("代表色")}</div>
+        <div className="ctl">
+          <span className="look-swatch" style={{ background: COLORS[look.color].o }} />
+          <span className="asst-mode-val">{t(COLORS[look.color].name)}</span>
+          <span className="sp" />
+          <button type="button" className="hob-btn" onClick={onPickColor}>{t("更换")}</button>
+        </div>
+        <div className="lbl">{t("气质")}</div>
+        <PanelText label={t("气质")} value={a.look?.vibe ?? ""} placeholder={t("还没写")} save={(vibe) => save({ vibe })} />
+        {writing ? <div className="note">{t("正在让模型写…")}</div> : null}
+        {error ? <div className="look-error">{error}</div> : null}
+        <div className="note">{t("只在画头像时用，助手工作时看不到。")}</div>
+      </div>
+    </>
+  );
 }
 
 function AssistantModels({ aid }: { aid: string }) {
@@ -1598,8 +1675,14 @@ function AssistantSettings() {
   const [topicModeBusy, setTopicModeBusy] = useState(false);
   const [topicModeError, setTopicModeError] = useState("");
   const feedback = useAssistantSave(aid);
+  const bigav = useRef<HTMLDivElement>(null);
   if (!profile) return <Empty><DelayedText text={t("正在读取档案…")} /></Empty>;
   const a = profile.assistant;
+  // 形象定义里点「更换」代表色：打开上面头像的那个选择器（颜色在它那一排），滚到看得到的地方
+  const pickColor = () => {
+    setPicking(true);
+    bigav.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
   const switchTopics = async () => {
     if (topicModeBusy) return;
     setTopicModeBusy(true);
@@ -1613,7 +1696,7 @@ function AssistantSettings() {
   return (
     <>
       <div className="pgroup">
-        <div className="bigav">
+        <div className="bigav" ref={bigav}>
           <Avatar assistantId={a.id} sprite={a.sprite} prop={a.prop} size={96} motion="home" onClick={() => setPicking((v) => !v)} title={t("更换头像")} />
         </div>
         <div className="avatar-hint">{t("点击头像更换")}</div>
@@ -1666,6 +1749,7 @@ function AssistantSettings() {
         ) : null}
 
         </div>
+        <AssistantLook aid={aid} onPickColor={pickColor} />
       </div>
 
       {confirmTopics ? (

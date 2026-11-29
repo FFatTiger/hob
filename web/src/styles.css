@@ -8695,6 +8695,23 @@ button.screen,
   font-size: 14px;
   color: var(--text);
 }
+/* 助手设置里的形象定义：代表色的色块，标志物旁边的「来自火苗的道具」，写失败的原因 */
+.look-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  flex: none;
+}
+.look-badge {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+.look-error {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--danger, #d92d20);
+}
 .topic-mode-dialog .gcreate-card {
   width: min(390px, calc(100vw - 32px));
 }

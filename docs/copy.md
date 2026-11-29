@@ -98,6 +98,7 @@
 | 职责简介 / 详细职责 | role / responsibilities |
 | 补充提示词（助手） | Additional prompt |
 | 头像系列 | Avatar style |
+| 形象定义 / 标志物 / 代表色 / 气质（助手设置里只在画头像时用的一项） | Look / Emblem / Color / Vibe |
 | 界面样式 / 圆角 / 平铺 | Layout style / Rounded / Flat |
 | 外观（设置分区） | Appearance |
 | 个人信息 | About you |

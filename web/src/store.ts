@@ -3117,6 +3117,20 @@ export async function patchAssistant(id: string, patch: Partial<Assistant>) {
   }
 }
 
+/** 让模型写形象定义：写完的结果（含写失败时记在 look.error 的原因）并进助手；请求本身失败返回原因。 */
+export async function writeAssistantLook(id: string, rewrite = false): Promise<string | null> {
+  try {
+    const { assistant } = await api.writeAssistantLook(id, rewrite);
+    set((s) => ({
+      assistants: upsert(s.assistants, assistant),
+      profiles: s.profiles[id] ? { ...s.profiles, [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...assistant } } } : s.profiles,
+    }));
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
 /** 头像生成：开始 / 重试 / 用这个。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
 export async function startAvatarGen(seriesId: string, assistantIds: string[]): Promise<string | null> {
   try {

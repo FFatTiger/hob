@@ -181,4 +181,20 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "搜索设置…": "Search settings…",
   "清除搜索": "Clear search",
   "没有匹配的设置": "No matching settings",
+  // 助手设置里的形象定义（Panel.tsx AssistantLook）
+  "形象定义": "Look",
+  "标志物": "Emblem",
+  "代表色": "Color",
+  "气质": "Vibe",
+  "让模型写": "Write with the model",
+  "重新写": "Rewrite",
+  "正在写…": "Writing…",
+  "正在让模型写…": "The model is writing…",
+  "还没写": "Not written yet",
+  "来自火苗的道具": "From the flame's prop",
+  "主助手没有标志物": "The main assistant has no emblem",
+  "它是整套头像的基准。": "It is the baseline for the whole avatar set.",
+  "只在画头像时用，助手工作时看不到。": "Only used when drawing avatars. Assistants do not see it while working.",
+  // 代表色的名字（shared/sprites.ts COLORS 的 name，显示时翻）
+  "橙": "Orange", "红": "Red", "粉": "Pink", "紫": "Purple", "蓝": "Blue", "灰蓝": "Slate", "青": "Teal", "绿": "Green",
 };

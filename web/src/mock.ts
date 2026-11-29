@@ -88,6 +88,17 @@ import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.t
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
 
+/** 演示里「让模型写」会给每个助手写的内容（现编，换不同领域）；主助手没有标志物。 */
+const MOCK_LOOKS: Record<string, { emblem?: string; vibe: string }> = {
+  default: { emblem: "小徽章", vibe: "认真可靠，说话简洁" },
+  hob: { vibe: "稳重，什么都知道一点" },
+  page: { vibe: "安静，喜欢把话说清楚" },
+  house: { emblem: "小相框", vibe: "念旧，东西都收得妥妥当当" },
+  server: { emblem: "小螺丝刀", vibe: "沉着，先查再说" },
+  bird: { emblem: "小望远镜", vibe: "消息灵通，说话干脆" },
+  coin: { emblem: "小算盘", vibe: "细心稳重，账目清清楚楚" },
+};
+
 export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
@@ -663,6 +674,8 @@ function buildDb(scene: SceneId): Db {
       name: L("服务器", "Ops"),
       duty: L("线上和机器", "Servers and machines"),
       sprite: "server",
+      // 形象定义只写了气质：标志物从火苗的道具推（小机箱）
+      look: { vibe: "沉着，先查再说" },
       primary: false,
       pinned: true,
       hidden: false,
@@ -677,6 +690,7 @@ function buildDb(scene: SceneId): Db {
       name: L("行业动态", "Industry news"),
       duty: L("每天 6 条行业动态", "Six industry updates a day"),
       sprite: "bird",
+      look: { emblem: "小望远镜", vibe: "消息灵通，说话干脆" },
       primary: false,
       pinned: false,
       hidden: false,
@@ -708,6 +722,7 @@ function buildDb(scene: SceneId): Db {
       name: L("记账", "Budget"),
       duty: L("账单和预算", "Bills and budgets"),
       sprite: "coin",
+      look: { emblem: "小算盘", vibe: "细心稳重，账目清清楚楚" },
       // 像素动物系列里用的是生成出来的角色（第 3 次换了主体才过的那个）
       avatarPicks: { "animals-pixel": "gen-switch1" },
       primary: false,
@@ -5558,6 +5573,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         return { rule: clone(rule) };
       }
       setAssistant(assistantId, patch);
+    },
+    // 让模型写形象定义（演示）：假模假样等一下，按 MOCK_LOOKS 填空着的项（rewrite 整份换）
+    writeAssistantLook: async (assistantId, rewrite) => {
+      const a = assistant(assistantId);
+      if (!a) throw new ApiError(404, "助手不存在。");
+      emit({ type: "assistant-look", assistantId, writing: true });
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const canned = MOCK_LOOKS[assistantId] ?? MOCK_LOOKS.default;
+      const current = a.look ?? {};
+      const keep = rewrite ? {} : current;
+      const look = {
+        ...(a.primary ? {} : keep.emblem ? { emblem: keep.emblem } : canned.emblem ? { emblem: canned.emblem } : {}),
+        ...(keep.vibe ? { vibe: keep.vibe } : { vibe: canned.vibe }),
+      };
+      setAssistant(assistantId, { look });
+      emit({ type: "assistant-look", assistantId, writing: false });
+      return { assistant: clone(a), written: true };
     },
     // 头像生成（演示）：见上面的 startAvatarGen
     avatarGenStart: (seriesId, assistantIds) => startAvatarGen(seriesId, assistantIds),

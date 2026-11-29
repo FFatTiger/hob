@@ -44,7 +44,7 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import type { Layout } from "../layout.ts";
-import { BUILTIN_AVATAR_SERIES, getAvatarSeries } from "../../../shared/avatar-series.ts";
+import { getAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -113,6 +113,8 @@ import {
   openSub,
   openAvatarSeries,
   closeSub,
+  avatarSeriesList,
+  dismissAvatarNotice,
   testImage,
   testMemoryLore,
   testProviderConnection,
@@ -618,12 +620,19 @@ function AppearanceSection() {
       <Group>
         <div className="lbl">{t("头像系列")}</div>
         <SeriesGallery
-          items={BUILTIN_AVATAR_SERIES}
+          items={avatarSeriesList()}
           value={series.id}
           assistants={s.assistants}
           onOpen={openAvatarSeries}
+          errors={s.avatarGen.seriesErrors}
         />
         <SaveFeedback message={feedback.message} />
+        {s.avatarGen.notice ? (
+          <div className="note series-notice" role="status">
+            <span>{s.avatarGen.notice}</span>
+            <button type="button" className="link" onClick={() => void dismissAvatarNotice()}>{t("知道了")}</button>
+          </div>
+        ) : null}
         <div className="note">{t("所有助手一起换成这个系列，包括主助手。点进去可以在这个系列里给每个助手换角色，映射不上的助手还能生成一个。")}</div>
       </Group>
     </>

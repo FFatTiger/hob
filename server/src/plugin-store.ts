@@ -2,11 +2,11 @@ import { validateMcpEntry, mcpConfigPath } from "./mcp.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PluginSources, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
-import { binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
+import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { systemDir } from "./config.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
@@ -45,6 +45,13 @@ const secretPrefix = (id: string) => `plugin:${id}:config:`;
 const profileSecretPrefix = (id: string, profileId: string) => `plugin:${id}:profile:${profileId}:config:`;
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const object = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value);
+/** 只带数据的插件（声明了头像系列、或只带模型供应商）可以没有 mcp.json，当成没有服务。 */
+const mcpOrEmpty = (dir: string, manifest: unknown): Obj => {
+  const mcpPath = join(dir, "mcp.json");
+  if (existsSync(mcpPath)) return readJson(mcpPath) as Obj;
+  if (providerDeclarations(manifest).length > 0 || avatarSeriesDeclarations(manifest).length > 0) return { mcpServers: {} };
+  throw new Error(`插件 ${basename(dir)} 缺少 mcp.json`);
+};
 
 /** Plugin files and user state are independent: updating files preserves settings. */
 export class PluginStore {
@@ -100,8 +107,7 @@ export class PluginStore {
     const manifest = readJson(join(dir, "plugin.json"));
     if (!object(manifest)) throw new Error(`插件 ${id} 清单无效`);
     const providers = providerDeclarations(manifest);
-    const mcpPath = join(dir, "mcp.json");
-    const mcp = existsSync(mcpPath) ? readJson(mcpPath) : providers.length > 0 ? { mcpServers: {} } : undefined;
+    const mcp = mcpOrEmpty(dir, manifest);
     if (!object(mcp)) throw new Error(`插件 ${id} 清单无效`);
     return { manifest, mcp, config: pluginConfig(manifest, mcp) };
   }
@@ -184,9 +190,7 @@ export class PluginStore {
     if (entry.error) throw new Error(entry.error);
     const source = preparedSource ?? entry.path;
     const manifest = readJson(join(source, "plugin.json"));
-    const providers = providerDeclarations(manifest);
-    const mcpPath = join(source, "mcp.json");
-    const mcp = existsSync(mcpPath) ? readJson(mcpPath) : providers.length > 0 ? { mcpServers: {} } : (() => { throw new Error(`插件 ${id} 缺少 mcp.json`); })();
+    const mcp = mcpOrEmpty(source, manifest);
     const definitions = pluginConfig(manifest, mcp);
     if (old && !update && old.source !== wanted) {
       const installedManifest = this.files(id).manifest;

@@ -1,14 +1,30 @@
 // 本机生成的头像角色和生成过程：存在 HOB_HOME/avatars/<系列 id>/。
 // 角色一个 json（带 owner 助手 id，只给它用）加同名图片；生成过程一个 run 一个 json，放在 runs/ 下。
+// 自己设计的系列（user-…）的 series.json、参考图（ref-<n>.<ext>）也在这个目录；插件系列的 id 里有「/」，目录名换成「__」。
 // 读出来登记进 shared/avatar-series 的表：前后端共用的 getAvatarSeries 会把这些角色合并进系列。
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
+import { avatarSeriesDirName, setGeneratedAvatarCharacters, type AvatarSeries, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
 import type { AvatarGenRun } from "../../shared/types.ts";
 import { avatarSeriesDir, avatarsDir } from "./config.ts";
 
 const CHARACTER_ID = /^gen-[a-z0-9]{6,}$/;
-const SERIES_DIR = /^[a-z0-9-]+$/;
+/** 目录名：系列 id 里的「/」换成「__」；插件 id 允许大写、下划线。 */
+const SERIES_DIR = /^[A-Za-z0-9_-]+$/;
+const SERIES_ID = /^[A-Za-z0-9_-]+(?:\/[a-z0-9-]+)?$/;
+
+/** 系列.id 合法的形式（自带的、user-…、<插件 id>/<系列 id>）；目录里的名字按它反推。 */
+export function isAvatarSeriesDirName(name: string): boolean {
+  return SERIES_DIR.test(name);
+}
+
+export function seriesIdOfDir(dirName: string): string {
+  return dirName.replace("__", "/");
+}
+
+export function assertSeriesId(seriesId: string): void {
+  if (!SERIES_ID.test(seriesId)) throw new Error(`头像系列 id 无效：${seriesId}`);
+}
 
 function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -51,7 +67,7 @@ export class AvatarStore {
           if (!file.endsWith(".json")) continue;
           const path = join(root, series.name, file);
           const entry = readCharacter(path);
-          if (entry && entry.seriesId === series.name) out.push(entry);
+          if (entry && avatarSeriesDirName(entry.seriesId) === series.name) out.push(entry);
           else if (existsSync(path)) renameSync(path, `${path}.bak`);
         }
       }
@@ -93,8 +109,42 @@ export class AvatarStore {
     return removed;
   }
 
+  /** 删掉整套系列的目录（自己设计的系列不要了，或插件卸载）：角色、图片、series.json、生成过程都走。 */
+  removeSeries(seriesId: string): void {
+    assertSeriesId(seriesId);
+    const dir = avatarSeriesDir(this.home, seriesId);
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    this.characters = this.characters.filter((item) => item.seriesId !== seriesId);
+    setGeneratedAvatarCharacters(this.characters);
+  }
+
   seriesDir(seriesId: string): string {
     return avatarSeriesDir(this.home, seriesId);
+  }
+
+  /** 自己设计的系列的 series.json。 */
+  seriesFile(seriesId: string): string {
+    return join(this.seriesDir(seriesId), "series.json");
+  }
+
+  readSeries(seriesId: string): AvatarSeries | undefined {
+    return readJson<AvatarSeries>(this.seriesFile(seriesId));
+  }
+
+  writeSeries(series: AvatarSeries): void {
+    writeJsonAtomic(this.seriesFile(series.id), series);
+  }
+
+  /** 自己设计的系列名下有哪些目录（user-…）。 */
+  userSeriesDirs(): string[] {
+    const root = avatarsDir(this.home);
+    if (!existsSync(root)) return [];
+    return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith("user-") && SERIES_DIR.test(entry.name)).map((entry) => entry.name);
+  }
+
+  /** 参考图：avatars/<系列 id>/ref-<n>.<ext>。 */
+  refFile(seriesId: string, n: number, ext: string): string {
+    return join(this.seriesDir(seriesId), `ref-${n}.${ext}`);
   }
 
   characterFile(seriesId: string, id: string): string {
@@ -121,12 +171,12 @@ export class AvatarStore {
     if (!existsSync(root)) return out;
     for (const series of readdirSync(root, { withFileTypes: true })) {
       if (!series.isDirectory() || !SERIES_DIR.test(series.name)) continue;
-      const dir = this.runsDir(series.name);
+      const dir = this.runsDir(seriesIdOfDir(series.name));
       if (!existsSync(dir)) continue;
       for (const file of readdirSync(dir)) {
         if (!file.endsWith(".json")) continue;
         const run = readJson<AvatarGenRun>(join(dir, file));
-        if (run && typeof run.id === "string" && run.seriesId === series.name && Array.isArray(run.attempts)) out.push(run);
+        if (run && typeof run.id === "string" && avatarSeriesDirName(run.seriesId) === series.name && Array.isArray(run.attempts)) out.push(run);
       }
     }
     out.sort((a, b) => b.startedAt.localeCompare(a.startedAt));

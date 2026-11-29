@@ -27,7 +27,7 @@ function panelHash(page: PanelPage): string {
   return `/${page.kind}`;
 }
 
-/** 地址里的 hash：刷新时据此回到原来那页。设置里的子页只有头像系列详情进了地址（#/settings/appearance/series/<系列 id>），前进后退才能回到它。 */
+/** 地址里的 hash：刷新时据此回到原来那页。设置里的子页只有头像系列详情和设计页进了地址（#/settings/appearance/series/<系列 id 或 new>），前进后退才能回到它。 */
 export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
   const [kind, arg, panel, panelArg, subPanel, subPanelArg] = hash.replace(/^#\/?/, "").split("/");
   const value = decode(arg);
@@ -75,7 +75,7 @@ export function routeHash(s: RouteState, narrow: boolean): string {
   if (s.page === "knowledge") return "#/knowledge";
   if (s.page === "settings") {
     const base = s.section ? `#/settings/${s.section}` : "#/settings";
-    if (s.sub?.kind === "avatarSeries" && s.sub.id) return `${base}/series/${encodeURIComponent(s.sub.id)}`;
+    if ((s.sub?.kind === "avatarSeries" || s.sub?.kind === "avatarSeriesDesign") && s.sub.id) return `${base}/series/${encodeURIComponent(s.sub.id)}`;
     return !narrow && topHash ? `#/settings/${s.section ?? "general"}${topHash}` : base;
   }
   const conv = s.gsel ?? s.sel;

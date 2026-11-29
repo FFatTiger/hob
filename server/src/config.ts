@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { avatarSeriesDirName } from "../../shared/avatar-series.ts";
 import { isValidTopicId } from "./place.ts";
 import { hashPassword, isPasswordHash } from "./password.ts";
 import type { ThinkingLevel } from "../../shared/types.ts";
@@ -148,13 +149,16 @@ export function archiveAssistantsDir(home: string): string {
   return join(home, "archive", "assistants");
 }
 
-/** 本机生成的头像角色：avatars/<系列 id>/<角色 id>.json 和同名图片；生成过程在 runs/ 下。 */
+/**
+ * 本机生成的头像角色：avatars/<系列 id>/<角色 id>.json 和同名图片；生成过程在 runs/ 下。
+ * 自己设计的系列（user-…）的 series.json、参考图也在这个目录；插件系列的 id 里有「/」，目录名换成「__」，和插件分开。
+ */
 export function avatarsDir(home: string): string {
   return join(home, "avatars");
 }
 
 export function avatarSeriesDir(home: string, seriesId: string): string {
-  return join(avatarsDir(home), seriesId);
+  return join(avatarsDir(home), avatarSeriesDirName(seriesId));
 }
 
 /** v1 → v2 迁移记下的「旧路径 → 新路径」；会话文件里的老路径靠它解析。 */

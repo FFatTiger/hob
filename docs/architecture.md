@@ -476,6 +476,14 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 生成在服务端跑，和页面开没开无关，最多两个同时；每个 run 存 `avatars/<系列 id>/runs/<run id>.json`，每次出图原图改名 `<run id>-<n>.<ext>`，每一步都推 `avatar-gen` 事件；重启后还在跑的标为失败。生成的角色带 `owner`（助手 id），合并进系列（`shared/avatar-series.ts` 的 `getAvatarSeries`，前后端共用），只给 owner 用，不进别的助手的自动分配，换系列再换回来、重启后都在；助手归档时一起删。
 - 接口：`GET /api/avatar-gen`（本机生成的角色和 run）、`POST /api/avatar-gen {seriesId, assistantIds}`（没配图像生成或模型 400）、`POST /api/avatar-gen/:id/retry`、`POST /api/avatar-gen/:id/accept`（把生成的角色记成 `avatarPicks`）、`GET /api/avatars/<系列 id>/<角色 id>.webp|png` 和 `/runs/<文件>`（只认安全文件名）。bootstrap 带 `avatars`，页面刷新后能接着看。
 
+### 头像系列登记表（`server/src/avatar-series-registry.ts`）
+
+- 系列有三个来源：自带的（`shared/avatar-series.ts`）、自己设计的（`HOB_HOME/avatars/user-<短随机串>/series.json`）、已安装插件里声明的（`plugin.json` 的 `extensions["com.hob.plugins"].avatarSeries: [{ path }]`，指向插件目录里的 `series.json`；系列 id 是「<插件 id>/<系列 id>」）。插件系列只带数据，Hob 只读、只过 `validateAvatarSeries`，不运行插件里的任何代码；图片系列的角色图以 `/` 开头、相对插件根目录，登记时换成 `/api/plugins/<插件 id>/avatars/<系列 id>/<文件>`（只认安全文件名、不解符号链接）。
+- 登记表在 `createRuntime` 里读设置之前建好（设置里指着 user-… 或插件系列时才认得），插件装、更新、卸载和自己设计的系列变了都重读。每套过格式校验，不合格的不进列表，原因随 `GET /api/avatar-gen` 的 `seriesErrors` 给系列列表、随 `PluginView.avatarSeries` 给插件详情。自己设计的系列还在设计中、一个角色都没有时不拦（hob 位要等主角出来才有）。
+- 系列 id 里有 `/` 的，磁盘目录名换成 `__`（`avatars/<插件 id>__<系列 id>/`），为插件系列生成的角色存在那里，卸载插件时一起删。
+- 当前用的系列不在登记表里了（`settings.json` 里原来那个 id 原样留着，`normalize` 不改它）：退回火苗，原因写进 `avatarGen.notice`，外观页说一句、看过就清（`POST /api/avatar-series/notice`）。`DELETE /api/avatar-series/<user-…>` 删掉整套自己设计的系列。
+- 前端的系列列表来自 `registeredAvatarSeries()`（自带 + 登记表），登记表随 bootstrap 和 `avatar-gen` 事件整份换。
+
 ## 填写登录
 
 Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。

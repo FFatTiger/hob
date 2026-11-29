@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -38,6 +38,7 @@ import { checkDesktopUrl } from "./desktop.ts";
 import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
+import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -71,9 +72,11 @@ import {
 const COOKIE = "hob";
 const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
-/** 头像图片的路径：系列 id 和文件名都只认安全字符，不许带路径。 */
-const AVATAR_SERIES_ID = /^[a-z0-9-]+$/;
+/** 头像图片的路径：目录名是系列 id 里的「/」换成「__」（插件 id 允许大写、下划线），文件名只认安全字符，不许带路径。 */
+const AVATAR_SERIES_ID = /^[A-Za-z0-9_-]+$/;
 const AVATAR_FILE = /^[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/
+/** 插件里头像系列的图片：avatars/<系列 id>/<文件>，每段都是安全名字。 */
+const PLUGIN_AVATAR_FILE = /^avatars\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/
 
 function signature(secret: string, token: string): string {
   return createHmac("sha256", secret).update(token).digest("hex");
@@ -374,10 +377,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const hasDeclaredProviders = (() => {
       try { return runtime.plugins.store.providersOf(id).length > 0; } catch { return false; }
     })();
+    // 插件声明的头像系列：合格的和没进的都在（没进的带原因）
+    const avatarSeries = [
+      ...runtime.avatarSeries.list().filter((series) => series.origin?.source === "plugin" && series.origin.pluginId === id).map((series) => ({ id: series.id, name: series.name, errors: [] as string[] })),
+      ...runtime.avatarSeries.errorsList().filter((error) => error.source === "plugin" && error.pluginId === id).map((error) => ({ id: error.id, name: error.name ?? error.id, errors: error.errors })),
+    ];
     return {
       ...view,
       credentialRoles,
       ...(login ? { login } : {}),
+      ...(avatarSeries.length ? { avatarSeries } : {}),
       skills: runtime.plugins.store.skills(id),
       autoLogins: readLoginAuto(options.home).filter((entry) => entry.provider === id),
       services: services.map(({ login: _login, ...service }) => ({ ...service, tools: service.tools.filter(tool => !appOnly(tool)).map(tool => ({ ...tool, toolName: pluginToolName(id, tool.name), enabled: view.plugin.tools[tool.name]?.enabled !== false })) })),
@@ -385,6 +394,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     };
   };
   const pluginError = (error: unknown) => error instanceof Error ? error.message : String(error);
+  /** 插件装了、卸了、更新了：登记表重读一遍；当前用的系列不在了就退回火苗。 */
+  const refreshAvatarSeries = () => {
+    runtime.avatarSeries.refresh();
+    runtime.avatarSeries.ensureCurrent(runtime.settings);
+  };
   app.get("/api/plugins", (c) => {
     try { return c.json({ plugins: runtime.plugins.store.list().map(p => pluginView(p.id)), migrationErrors: runtime.plugins.migrationErrors, providerHost: runtime.providerPlugins.hostStatus() }); }
     catch (error) { return c.json({ error: pluginError(error) }, 500); }
@@ -509,6 +523,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       staged = runtime.plugins.store.prepareProviderDirectory(id, false, body.source);
       await runtime.providerPlugins.installPluginProviders(id, staged);
       runtime.plugins.store.install(id, false, false, body.source, staged);
+      refreshAvatarSeries();
       await runtime.plugins.reload(id);
       await runtime.providerPlugins.onPluginStateChanged(id);
       return c.json(pluginView(id));
@@ -523,6 +538,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await runtime.providerPlugins.installPluginProviders(id, staged);
       const before = runtime.plugins.store.list().find(plugin => plugin.id === id)?.version;
       if (runtime.plugins.store.install(id, true, false, undefined, staged).version !== before) retirePluginCards(runtime, id);
+      refreshAvatarSeries();
       await runtime.plugins.reload(id);
       await runtime.providerPlugins.onPluginStateChanged(id);
       return c.json(pluginView(id));
@@ -591,9 +607,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.delete("/api/plugins/:id", async c => {
     try {
       const id = c.req.param("id");
+      // 它声明的头像系列名下生成的角色（avatars/<插件 id>__<系列 id>/）跟插件一起删
+      const seriesIds = pluginSeriesIds(options.home, id);
       await runtime.plugins.stopPlugin(id);
       await runtime.providerPlugins.onPluginRemoved(id);
       runtime.plugins.store.remove(id);
+      for (const seriesId of seriesIds) runtime.avatars.removeSeries(seriesId);
+      refreshAvatarSeries();
       router.releaseSessions();
       return c.json({ ok: true });
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
@@ -1160,6 +1180,30 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const seriesId = c.req.param("seriesId");
     if (!AVATAR_SERIES_ID.test(seriesId)) return c.json({ error: "文件不存在" }, 404);
     return avatarImage(runtime.avatars.seriesDir(seriesId), c.req.param("file"), c);
+  });
+  // 插件里头像系列的图片（图片系列的角色图）：只认 avatars/<系列 id>/<图片文件名>，不解符号链接
+  app.get("/api/plugins/:id/avatars/*", (c) => {
+    const id = c.req.param("id");
+    const prefix = `/api/plugins/${id}/avatars/`;
+    const rest = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) : "";
+    if (!AVATAR_SERIES_ID.test(id) || !PLUGIN_AVATAR_FILE.test(`avatars/${rest}`)) return c.json({ error: "文件不存在" }, 404);
+    const dir = join(options.home, "plugins", id);
+    if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return c.json({ error: "文件不存在" }, 404);
+    const file = join(dir, "avatars", rest);
+    if (!existsSync(file) || lstatSync(file).isSymbolicLink() || !statSync(file).isFile()) return c.json({ error: "文件不存在" }, 404);
+    const ext = extname(file).toLowerCase();
+    return c.body(readFileSync(file), 200, { "content-type": ext === ".webp" ? "image/webp" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png", "cache-control": "private, max-age=86400" });
+  });
+  // 删掉一套自己设计的系列（整套目录）；看过「退回火苗」的说明了就清掉
+  app.delete("/api/avatar-series/:id", (c) => {
+    try {
+      runtime.avatarSeries.removeUser(c.req.param("id"), runtime.settings);
+      return c.json({ ok: true, ...runtime.avatarGen.view() });
+    } catch (error) { return c.json({ error: pluginError(error) }, 400); }
+  });
+  app.post("/api/avatar-series/notice", (c) => {
+    runtime.avatarSeries.clearNotice();
+    return c.json({ ok: true });
   });
 
   app.put("/api/memory/lore", async (c) => {

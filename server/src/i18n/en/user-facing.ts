@@ -374,6 +374,14 @@ export const userFacingEn: Record<string, TranslationEntry> = {
 
   // 头像生成（设置 → 外观 → 头像系列详情页）
   "头像系列不存在。": "Avatar style not found.",
+  // 系列登记表（自己设计的、插件装的）
+  "series.json 读不到，或不是 JSON": "series.json cannot be read or is not JSON",
+  "系列文件不存在：{path}": "Series file not found: {path}",
+  "系列文件读不到，或不是 JSON：{path}": "Series file cannot be read or is not JSON: {path}",
+  "只能删掉自己设计的系列。": "Only styles you designed yourself can be deleted.",
+  "头像系列「{name}」已经不在了（系列被删掉，或提供它的插件被卸载），已退回火苗系列。": "Avatar style “{name}” is gone (the style was deleted or the plugin providing it was uninstalled); switched back to the Flame style.",
+  "头像系列 id 无效：{seriesId}": "Invalid avatar style id: {seriesId}",
+  "{style}（这套是{subjectClass}系列）": "{style} (a {subjectClass} style)",
   "这个系列不能生成头像：没有生成模板，或者不是像素 / 图片系列。": "This style cannot generate avatars: it has no generation template or is not a pixel or image style.",
   "这个系列不能生成头像：矢量系列没有生成流程。": "This style cannot generate avatars: vector styles have no generation pipeline.",
   "尚未配置图像生成：请在「设置 → 图像生成」中配置。": "Image generation is not configured. Set it up in Settings → Image generation.",

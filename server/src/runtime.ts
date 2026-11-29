@@ -43,6 +43,7 @@ import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { AvatarGenManager } from "./avatar-gen.ts";
+import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
 
 /**
  * 进程内的全部服务。构造时先建 store/bus/pi，再把 router / jobs / routines 挂上去
@@ -59,6 +60,8 @@ export interface HobRuntime {
   knowledge: KnowledgeStore;
   /** 本机生成的头像角色（avatars/<系列 id>/）和它们的登记表 */
   avatars: AvatarStore;
+  /** 头像系列登记表：自带的 + 自己设计的 + 插件装的 */
+  avatarSeries: AvatarSeriesRegistry;
   /** 为映射不上的助手生成头像：写主体 → 出图 → 规整 → 检查 → 重画 */
   avatarGen: AvatarGenManager;
   pi: PiHost;
@@ -125,6 +128,9 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   const bus = new BusImpl();
   const avatars = new AvatarStore(options.home);
   avatars.load();
+  // 登记表要在读设置之前建好：设置里指着一套自己设计的或插件装的系列时才认得，不会被当成无效退回火苗
+  const avatarSeries = new AvatarSeriesRegistry(options.home, avatars);
+  avatarSeries.refresh();
   const settings = new SettingsStoreImpl(options.home, {
     ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),
   });
@@ -170,6 +176,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store,
     bus,
     avatars,
+    avatarSeries,
     knowledge: new KnowledgeStore(options.home, bus, store, undefined, () => settings.settings.knowledge?.embedding ?? { source: "off" }),
     pi: options.pi,
     plugins,
@@ -192,6 +199,9 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   };
   // 单用户：服务端给用户看的文字（接口错误、对话里的提示行、推送）跟着设置里的界面语言
   setLocale(settings.settings.general.locale ?? "zh-CN");
+  // 当前用的系列被删了、插件卸载了：退回火苗，外观里说一句为什么
+  avatarSeries.onChange = () => bus.emit({ type: "avatar-gen", ...avatarSeries.view() });
+  avatarSeries.ensureCurrent(settings);
   if (settings.settings.general.locale) runtime.initializeLocale(settings.settings.general.locale);
   runtime.jobs = new JobManagerImpl(runtime);
   runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });

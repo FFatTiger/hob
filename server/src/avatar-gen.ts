@@ -2,11 +2,12 @@
 // 规整（avatar-normalize.ts）→ 检查（avatar-check.ts）→ 不通过带着原因重画，最多 3 次。
 // 在服务端跑，和页面开没开无关；几个助手并发（最多 2 个），每一步的状态和产物通过 avatar-gen 事件推给页面。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assistantColorOf,
   avatarName,
+  avatarSeriesDirName,
   getAvatarSeries,
   type AvatarSeries,
   type GeneratedAvatarCharacter,
@@ -65,6 +66,12 @@ export interface Subject {
   ok: true;
   shortName: string;
   subject: string;
+}
+
+/** 开始生成时多带的选项。 */
+export interface AvatarGenStartOptions {
+  /** 生成好自动换上（新建助手自动配头像、设计新系列时的样图） */
+  auto?: boolean;
 }
 
 const CJK = /[\u3400-\u9fff]/;
@@ -134,6 +141,8 @@ export class AvatarGenManager {
   private queue: string[] = [];
   private active = 0;
   private options: AvatarGenManagerOptions;
+  /** 一个 run 跑完（成功或失败）后告诉设计流程：样图出来了好接着排下一个，排队的都跑完了进画廊 */
+  onFinish?: (run: AvatarGenRun) => void;
 
   constructor(private readonly runtime: HobRuntime, options: AvatarGenManagerOptions = {}) {
     this.options = options;
@@ -159,7 +168,12 @@ export class AvatarGenManager {
 
   view(): AvatarGenView {
     const runs = [...this.runs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-    return { generated: [...this.runtime.avatars.list()], runs };
+    return { generated: [...this.runtime.avatars.list()], runs, ...this.runtime.avatarSeries.view() };
+  }
+
+  /** 还在跑的 run 数（设计流程用它判断排队的都跑完没有）。 */
+  runningCount(seriesId: string): number {
+    return [...this.runs.values()].filter((run) => run.seriesId === seriesId && run.status === "running").length;
   }
 
   run(id: string): AvatarGenRun | undefined {
@@ -182,7 +196,7 @@ export class AvatarGenManager {
   }
 
   /** 开始生成：一个助手一个 run，排进队列，最多 MAX_CONCURRENT 个同时跑。 */
-  start(seriesId: string, assistantIds: string[]): { runs: AvatarGenRun[]; error?: string; status?: number } {
+  start(seriesId: string, assistantIds: string[], options: AvatarGenStartOptions = {}): { runs: AvatarGenRun[]; error?: string; status?: number } {
     const series = getAvatarSeries(seriesId);
     if (series.id !== seriesId) return { runs: [], error: t("头像系列不存在。"), status: 404 };
     if (!series.generation || (series.kind !== "pixel" && series.kind !== "image")) {
@@ -212,6 +226,7 @@ export class AvatarGenManager {
         step: "subject",
         attempts: [],
         startedAt: now,
+        ...(options.auto ? { auto: true } : {}),
       };
       this.runs.set(run.id, run);
       this.runtime.avatars.saveRun(run);
@@ -262,6 +277,8 @@ export class AvatarGenManager {
         })
         .finally(() => {
           this.active--;
+          // 跑完（成功、失败都算）先告诉设计流程，再接着排下一个
+          this.onFinish?.(this.runs.get(id) ?? run);
           this.pump();
         });
     }
@@ -338,7 +355,7 @@ export class AvatarGenManager {
         } else if (series.kind === "image") {
           const normalized = normalizeImage(raster, 256, bg);
           cropped = normalized.raster;
-          attempt.result = { kind: "image", src: `/api/avatars/${series.id}/${run.id}.webp` };
+          attempt.result = { kind: "image", src: `/api/avatars/${avatarSeriesDirName(series.id)}/${run.id}.webp` };
           setAttempts("check");
           const candidate: ImageAvatarCharacter = { id: run.id, name: subject.shortName, keywords: [], src: attempt.result.src };
           checks = checkImageAvatar(series, candidate, normalized.report, 256);
@@ -375,7 +392,8 @@ export class AvatarGenManager {
     const custom = parseSprite(assistant.sprite)?.prop === "custom" ? t("它原来的头像上画的是：{desc}。", { desc: describeCustomProp(assistant.prop) }) : "";
     let prompt = SUBJECT_PROMPT
       .replace("{series}", avatarName(series))
-      .replace("{style}", series.generation?.style ?? "")
+      // 画风用模板里那句中文；自己设计的系列多带一句主体类别（写画风那一步定的），让挑角色的知道该往哪类里挑
+      .replace("{style}", series.generation?.subjectClass ? t("{style}（这套是{subjectClass}系列）", { style: series.generation.style, subjectClass: series.generation.subjectClass }) : series.generation?.style ?? "")
       .replace("{existing}", existing)
       .replace("{name}", assistant.name)
       .replace("{duty}", assistant.duty)
@@ -403,26 +421,45 @@ export class AvatarGenManager {
     return reason ? `${prompt}\n\nThe previous attempt failed these checks; fix them in the new image:\n- ${reason}` : prompt;
   }
 
-  /** 风格参考：模板指定的 2 到 3 个已有角色。像素系列把网格放大画成 png，图片系列直接用 webp。 */
+  /**
+   * 风格参考：模板指定的已有角色（最多 3 个）加上自己设计的系列里用户上传的参考图。
+   * 像素系列把网格放大画成 png；图片系列用 webp：自带的在前端静态目录，生成出来的在 avatars/<系列 id>/ 下，插件装的在插件目录里。
+   */
   private async referenceImages(series: AvatarSeries): Promise<string[]> {
-    const refs = (series.generation?.refs ?? []).slice(0, 3);
     const out: string[] = [];
-    for (const id of refs) {
+    for (const id of (series.generation?.refs ?? []).slice(0, 3)) {
       const character = series.characters.find((c) => c.id === id);
       if (!character) continue;
       if (series.kind === "pixel" && "art" in character) {
-        const file = join(cacheDir(this.runtime.home), "avatar-refs", series.id, `${id}.png`);
+        const file = join(cacheDir(this.runtime.home), "avatar-refs", avatarSeriesDirName(series.id), `${id}.png`);
         if (!existsSync(file)) {
           mkdirSync(join(file, ".."), { recursive: true });
           writeFileSync(file, await renderPixelArtPng({ kind: "pixel", art: character.art, pal: character.pal, eyeBg: character.eyeBg, eyeColor: character.eyeColor, ink: series.ink }));
         }
         out.push(file);
       } else if (series.kind === "image" && "src" in character) {
-        const file = this.findWebFile(`avatars/${series.id}/${id}.webp`);
+        const file = this.characterImageFile(series, character.src, character.id);
         if (file) out.push(file);
       }
     }
+    for (const ref of series.design?.refs ?? []) {
+      const file = join(this.runtime.avatars.seriesDir(series.id), basename(ref));
+      if (AVATAR_FILE_NAME.test(basename(ref)) && existsSync(file)) out.push(file);
+    }
     return out;
+  }
+
+  /** 一个图片系列角色的图在本机的位置：插件装的在插件目录，生成出来的在 avatars/<系列 id>/，自带的在前端静态目录。 */
+  private characterImageFile(series: AvatarSeries, src: string, id: string): string | undefined {
+    if (series.origin?.source === "plugin" && src.startsWith(`/api/plugins/${encodeURIComponent(series.origin.pluginId ?? "")}/`)) {
+      const file = join(this.runtime.home, "plugins", series.origin.pluginId!, decodeURIComponent(src.slice(`/api/plugins/${encodeURIComponent(series.origin.pluginId ?? "")}/`.length)));
+      return existsSync(file) ? file : undefined;
+    }
+    if (series.origin?.source === "user") {
+      const file = this.runtime.avatars.imageFile(series.id, id, "webp");
+      return existsSync(file) ? file : undefined;
+    }
+    return this.findWebFile(`avatars/${series.id}/${id}.webp`);
   }
 
   /** 前端静态目录里的文件：生产是 dist/web，开发仓库里是 web/public。 */
@@ -443,10 +480,13 @@ export class AvatarGenManager {
     mkdirSync(join(file, ".."), { recursive: true });
     if (file !== rawPath) renameSync(rawPath, file);
     const raster = await decodeImage(new Uint8Array(readFileSync(file)));
-    return { image: { path: `/api/avatars/${seriesId}/runs/${runId}-${n}.${ext}`, width: raster.width, height: raster.height }, file };
+    return { image: { path: `/api/avatars/${avatarSeriesDirName(seriesId)}/runs/${runId}-${n}.${ext}`, width: raster.width, height: raster.height }, file };
   }
 
-  /** 通过了：存成这个助手的角色（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。 */
+  /**
+   * 通过了：存成这个助手的角色（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。
+   * 标了 auto 的（新建助手自动配、设计新系列的样图）顺手记成这个助手的选择，不用用户点「用这个」；登记表里这套系列多了一个角色，刷新一下。
+   */
   private async finish(run: AvatarGenRun, series: AvatarSeries, subject: Subject, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
     const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, owner: run.assistantId, createdAt: new Date().toISOString(), subject: subject.subject, character };
     mkdirSync(this.runtime.avatars.seriesDir(series.id), { recursive: true });
@@ -457,10 +497,16 @@ export class AvatarGenManager {
       writeFileSync(this.runtime.avatars.imageFile(series.id, run.id, "webp"), await encodeWebp(cropped));
     }
     this.runtime.avatars.save(entry);
+    if (series.origin) this.runtime.avatarSeries.refresh();
     this.update(run.id, { status: "done", step: undefined, characterId: entry.id, endedAt: new Date().toISOString() });
     this.runtime.bus.emit({ type: "avatar-gen", generated: [...this.runtime.avatars.list()] });
+    if (run.auto && this.runtime.store.assistant(run.assistantId)) {
+      await updateAssistant(this.runtime, run.assistantId, { avatarPicks: { [run.seriesId]: run.id } });
+    }
   }
 }
+
+const AVATAR_FILE_NAME = /^[A-Za-z0-9-]+\.(?:webp|png|jpe?g)$/;
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;

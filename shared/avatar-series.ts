@@ -23,6 +23,31 @@ export function avatarName(entry: { name: string; nameEn?: string }): string {
 
 export type AvatarSeriesKind = "image" | "pixel" | "vector";
 
+/**
+ * 系列从哪来。自带的没有 origin；自己设计的 source 是 user；插件装的 source 是 plugin，pluginId / pluginName 记来自哪个插件。
+ * 系列的 id：自己设计的是 user- 加短随机串，插件的是「<插件 id>/<系列 id>」，都不和自带的撞。
+ */
+export interface AvatarSeriesOrigin {
+  source: "user" | "plugin";
+  pluginId?: string;
+  pluginName?: string;
+}
+
+/**
+ * 自己设计的系列：设计到哪一步了。draft 是还在做（写画风、出样图、给所有助手生成），能接着做但不进画廊的可用系列；
+ * ready 是做完了。只在 source 为 user 的系列上。
+ */
+export interface AvatarSeriesDesign {
+  status: "draft" | "ready";
+  /** 用户填的画风描述 */
+  description: string;
+  /** 参考图（页面能读的路径，最多 3 张） */
+  refs: string[];
+  /** 点了「给所有助手生成」：排队的都跑完（有失败的也算）就进画廊 */
+  generateAll?: boolean;
+  createdAt: string;
+}
+
 export const AVATAR_EXPRESSION_STATES = ["idle", "think", "work", "ask", "done", "stuck"] as const;
 export type AvatarExpressionState = (typeof AVATAR_EXPRESSION_STATES)[number];
 
@@ -64,6 +89,8 @@ export interface AvatarGenerationTemplate {
   refs: string[];
   /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉 */
   background: string;
+  /** 这套角色是哪一类主体（中文几个字，如「动物」「小怪兽」）：写主体时告诉挑角色的人 */
+  subjectClass?: string;
 }
 
 export interface PixelAvatarSeries {
@@ -79,6 +106,8 @@ export interface PixelAvatarSeries {
   colorSlots: Record<string, ColorSlotRole>;
   characters: PixelAvatarCharacter[];
   generation?: AvatarGenerationTemplate;
+  origin?: AvatarSeriesOrigin;
+  design?: AvatarSeriesDesign;
 }
 
 export interface VectorPathPart {
@@ -119,6 +148,8 @@ export interface VectorAvatarSeries {
   colorSlots: Record<string, ColorSlotRole>;
   characters: VectorAvatarCharacter[];
   generation?: AvatarGenerationTemplate;
+  origin?: AvatarSeriesOrigin;
+  design?: AvatarSeriesDesign;
 }
 
 /**
@@ -144,6 +175,8 @@ export interface ImageAvatarSeries {
   supportsProps: boolean;
   characters: ImageAvatarCharacter[];
   generation?: AvatarGenerationTemplate;
+  origin?: AvatarSeriesOrigin;
+  design?: AvatarSeriesDesign;
 }
 
 export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | ImageAvatarCharacter;
@@ -603,6 +636,7 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     if (!isObject(template)) errors.push("generation 必须是对象");
     else {
       if (typeof template.style !== "string" || !template.style.trim()) errors.push("generation.style 不能为空");
+      if (template.subjectClass !== undefined && (typeof template.subjectClass !== "string" || !template.subjectClass.trim())) errors.push("generation.subjectClass 不能为空");
       if (typeof template.prompt !== "string" || !template.prompt.includes("{subject}")) errors.push("generation.prompt 要是带 {subject} 占位的提示词");
       if (!Array.isArray(template.refs) || template.refs.some((ref) => typeof ref !== "string" || !seenIds.has(ref))) {
         errors.push("generation.refs 要是已有角色的 id 数组");
@@ -790,8 +824,31 @@ export const BUILTIN_AVATAR_SERIES: readonly AvatarSeries[] = [
 ];
 export const DEFAULT_AVATAR_SERIES = "flame";
 
+/* ---------------- 登记表：自带的 + 自己设计的 + 插件装的（服务端读盘后登记，前端从 bootstrap 和事件里拿） ---------------- */
+
+let extraSeries: readonly AvatarSeries[] = [];
+
+/** 自己设计的、插件装的系列（服务端从 HOB_HOME 读出来；前端从 bootstrap 和 avatar-gen 事件拿）。改了就换整份。 */
+export function setExtraAvatarSeries(list: readonly AvatarSeries[]): void {
+  extraSeries = list;
+}
+
+export function extraAvatarSeries(): readonly AvatarSeries[] {
+  return extraSeries;
+}
+
+/** 全部登记过的系列（含还在设计中的）：自带的在前。 */
+export function registeredAvatarSeries(): AvatarSeries[] {
+  return [...BUILTIN_AVATAR_SERIES, ...extraSeries];
+}
+
+/** 系列在磁盘上的目录名：插件系列的 id 里有「/」，换成「__」。 */
+export function avatarSeriesDirName(seriesId: string): string {
+  return seriesId.replace("/", "__");
+}
+
 export function isAvatarSeriesId(id: unknown): id is string {
-  return typeof id === "string" && BUILTIN_AVATAR_SERIES.some((s) => s.id === id);
+  return typeof id === "string" && registeredAvatarSeries().some((s) => s.id === id);
 }
 
 /* ---------------- 本机生成的角色：合并进系列，前后端共用 ---------------- */
@@ -822,9 +879,9 @@ export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, gene
   return { ...series, characters: [...series.characters, ...extra] } as T;
 }
 
-/** 全部系列（内置 + 本机生成的角色）。 */
+/** 全部系列（内置 + 自己设计的 + 插件装的，各自并入本机生成的角色）。 */
 export function allAvatarSeries(generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): AvatarSeries[] {
-  return BUILTIN_AVATAR_SERIES.map((series) => mergeGeneratedCharacters(series, generated));
+  return registeredAvatarSeries().map((series) => mergeGeneratedCharacters(series, generated));
 }
 
 export function getAvatarSeries(id?: string): AvatarSeries {

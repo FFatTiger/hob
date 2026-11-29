@@ -481,6 +481,8 @@ function mockAvatarGen(): AvatarGenView {
       { id: "gen-switch1", seriesId: "animals-pixel", owner: "coin", createdAt: at(15), subject: BEAVER, character: character("gen-switch1", "工具海狸", MOCK_GEN_ART.beaver, "orange") },
     ],
     runs,
+    series: [],
+    seriesErrors: [],
   };
 }
 
@@ -5378,6 +5380,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       setAssistant(run.assistantId, { avatarPicks: { [run.seriesId]: run.characterId } });
       return { run: clone(run), assistant: clone(assistant(run.assistantId)!) };
     },
+    avatarNoticeDismiss: async () => ({ ok: true }),
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);
       if (!target) throw new ApiError(404, "助手不存在");

@@ -4,7 +4,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { UpdateCheck } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
-import type { AssistantSummary } from "../../../shared/types.ts";
+import type { AssistantSummary, AvatarSeriesError } from "../../../shared/types.ts";
 import { avatarName, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { closeSub } from "../store.ts";
@@ -137,54 +137,82 @@ function galleryFaces(assistants: AssistantSummary[]): AssistantSummary[] {
   return [...primary, ...others, ...hidden].slice(0, 6);
 }
 
+/** 系列卡上的来源小字：自己设计的、插件装的（标上插件名）；自带的没有。 */
+export function seriesOriginLabel(series: AvatarSeries): string | null {
+  if (series.design?.status === "draft") return t("设计中");
+  if (series.origin?.source === "user") return t("自己设计");
+  if (series.origin?.source === "plugin") return series.origin.pluginName ? t("来自插件 {name}", { name: series.origin.pluginName }) : t("来自插件");
+  return null;
+}
+
 /**
- * 头像系列画廊：每个系列一张卡，卡上摆出这个系列里 Hob 和几位助手的样子。
- * 点一下进这个系列的详情页（在那里使用、换角色、生成），卡上的样子就是换过去以后的样子。
+ * 头像系列画廊：每个系列一张卡，卡上摆出这个系列里 Hob 和几位助手的样子，卡上标来源。
+ * 点一下进这个系列的详情页（在那里使用、换角色、生成），卡上的样子就是换过去以后的样子；还在设计中的进去接着做。
+ * 末尾一张「设计一套新系列」。没进登记表的系列（文件坏了、过不了校验）在下面说清哪里不对。
  */
 export function SeriesGallery({
   items,
   value,
   assistants,
   onOpen,
+  onDesign,
+  errors = [],
 }: {
   items: readonly AvatarSeries[];
   value: string;
   assistants: AssistantSummary[];
   onOpen: (id: string) => void;
+  /** 传了就在末尾摆一张「设计一套新系列」 */
+  onDesign?: () => void;
+  errors?: AvatarSeriesError[];
 }) {
   const faces = galleryFaces(assistants);
   return (
-    <div className="series-gallery" role="list">
-      {items.map((series) => {
-        const picks = resolveSeriesPicks(series, faces);
-        // 同一个角色不重复摆（只有一个角色的试做系列只画一张）
-        const shown = faces.filter((a, i) => faces.findIndex((b) => picks[b.id] === picks[a.id]) === i);
-        const on = series.id === value;
-        return (
-          <button
-            key={series.id}
-            type="button"
-            role="listitem"
-            aria-current={on ? "true" : undefined}
-            aria-label={t("查看系列：{name}", { name: avatarName(series) })}
-            className={`series-card${on ? " on" : ""}`}
-            onClick={() => onOpen(series.id)}
-          >
-            <span className="series-faces" aria-hidden="true">
-              {shown.map((a) => (
-                <Avatar key={a.id} series={series} character={picks[a.id]} sprite={a.sprite} prop={a.prop} size={38} />
-              ))}
-            </span>
-            <span className="series-name">{avatarName(series)}</span>
-            <span className="series-meta">
-              {series.kind === "image"
-                ? t("图片 · {n} 个角色", { n: series.characters.length })
-                : `${series.kind === "pixel" ? t("像素") : t("矢量")} · ${t("{n} 个角色", { n: series.characters.length })}`}
-            </span>
+    <>
+      <div className="series-gallery" role="list">
+        {items.map((series) => {
+          const picks = resolveSeriesPicks(series, faces);
+          // 同一个角色不重复摆（只有一个角色的试做系列只画一张）
+          const shown = faces.filter((a, i) => faces.findIndex((b) => picks[b.id] === picks[a.id]) === i);
+          const on = series.id === value;
+          const origin = seriesOriginLabel(series);
+          const meta = series.kind === "image"
+            ? t("图片 · {n} 个角色", { n: series.characters.length })
+            : `${series.kind === "pixel" ? t("像素") : t("矢量")} · ${t("{n} 个角色", { n: series.characters.length })}`;
+          return (
+            <button
+              key={series.id}
+              type="button"
+              role="listitem"
+              aria-current={on ? "true" : undefined}
+              aria-label={t("查看系列：{name}", { name: avatarName(series) })}
+              className={`series-card${on ? " on" : ""}${series.design?.status === "draft" ? " draft" : ""}`}
+              onClick={() => onOpen(series.id)}
+            >
+              <span className="series-faces" aria-hidden="true">
+                {shown.map((a) => (
+                  <Avatar key={a.id} series={series} character={picks[a.id]} sprite={a.sprite} prop={a.prop} size={38} />
+                ))}
+              </span>
+              <span className="series-name">{avatarName(series)}{origin ? <span className="tag">{origin}</span> : null}</span>
+              <span className="series-meta">{meta}</span>
+            </button>
+          );
+        })}
+        {onDesign ? (
+          <button type="button" role="listitem" className="series-card series-new" onClick={onDesign} aria-label={t("设计一套新系列")}>
+            <span className="series-faces series-new-faces" aria-hidden="true"><Icon name="plus" size={22} /></span>
+            <span className="series-name">{t("设计一套新系列")}</span>
+            <span className="series-meta">{t("用一段话描述画风，也可以附参考图；先看样图，满意了再给所有助手生成。")}</span>
           </button>
-        );
-      })}
-    </div>
+        ) : null}
+      </div>
+      {errors.map((error) => (
+        <div key={`${error.source}:${error.id}`} className="badline" role="alert">
+          {t("头像系列「{name}」没有加载：{errors}", { name: error.name ?? error.id, errors: error.errors.join("；") })}
+        </div>
+      ))}
+    </>
   );
 }
 

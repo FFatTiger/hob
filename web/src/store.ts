@@ -4,7 +4,7 @@ import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
-import { avatarName, getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
+import { avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type {
@@ -115,7 +115,9 @@ export type SettingsSub =
   | { kind: "skill"; key: string; title: string }
   | { kind: "importSkills"; title: string }
   | { kind: "searchProvider"; name: SearchProviderName; title: string }
-  | { kind: "avatarSeries"; id: string; title: string };
+  | { kind: "avatarSeries"; id: string; title: string }
+  /** 设计一套新系列（#/settings/appearance/series/new） */
+  | { kind: "avatarSeriesDesign"; id: string; title: string };
 
 const EMPTY_SETTINGS: Settings = {
   general: { theme: "system", timezone: "UTC", proxy: "", noProxy: "localhost,127.0.0.1,::1", aboutYou: { name: "", language: "", notes: "" } },
@@ -348,9 +350,17 @@ const themeFromUrl = params.get("dark") === "1";
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
 const bootRoute = parseRoute(location.hash);
 
-/** 地址里带着头像系列详情（#/settings/appearance/series/<id>）时对应的子页；系列不认识就是没有。 */
+/** 地址里的系列 id：自带的、user-…、<插件 id>/<系列 id>（编码后的 / 也认）。 */
+const SERIES_ID_IN_URL = /^[A-Za-z0-9_-]+(?:\/|%2[fF])[a-z0-9-]+$/;
+
+/**
+ * 地址里带着头像系列详情（#/settings/appearance/series/<id>）时对应的子页：new 是设计一套新系列；
+ * 其他 id 先照着建（登记表要等 bootstrap 才到，这时候还不知道它认不认得），页面渲染时再按登记表里的数据画。
+ */
 export function settingsSubOf(seriesId: string | null | undefined): SettingsSub | null {
-  if (!seriesId || !isAvatarSeriesId(seriesId)) return null;
+  if (!seriesId) return null;
+  if (seriesId === "new") return { kind: "avatarSeriesDesign", id: "new", title: t("设计一套新系列") };
+  if (!SERIES_ID_IN_URL.test(seriesId)) return null;
   return { kind: "avatarSeries", id: seriesId, title: avatarName(getAvatarSeries(seriesId)) };
 }
 
@@ -387,7 +397,7 @@ function initial(): State {
     pluginProviderTick: 0,
     pluginSignIn: {},
     pluginUpdates: [],
-    avatarGen: { generated: [], runs: [] },
+    avatarGen: { generated: [], runs: [], series: [], seriesErrors: [] },
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
     section: null,
     sub: null,
@@ -1296,7 +1306,7 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
-      avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [] }),
+      avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
       theme: boot.settings.settings.general.theme,
     });
@@ -1631,17 +1641,28 @@ function applyEventState(ev: HobEvent) {
         avatarGen: {
           generated: ev.generated ?? s.avatarGen.generated,
           runs: ev.run ? [ev.run, ...s.avatarGen.runs.filter((run) => run.id !== ev.run!.id)] : s.avatarGen.runs,
+          // 登记表变了就整份换（自己设计的、插件装的系列）；没带就沿用
+          series: ev.series ?? s.avatarGen.series,
+          seriesErrors: ev.seriesErrors ?? s.avatarGen.seriesErrors,
+          notice: ev.notice !== undefined ? ev.notice : ev.series ? undefined : s.avatarGen.notice,
         },
       }));
       if (ev.generated) setGeneratedAvatarCharacters(ev.generated);
+      if (ev.series) setExtraAvatarSeries(ev.series);
       break;
   }
 }
 
-/** 登记本机生成的角色（getAvatarSeries 会合并它们），run 按开始时间新的在前。 */
+/** 登记本机生成的角色（getAvatarSeries 会合并它们）和登记表里的系列，run 按开始时间新的在前。 */
 function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
   setGeneratedAvatarCharacters(view.generated);
-  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)) };
+  setExtraAvatarSeries(view.series ?? []);
+  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.notice ? { notice: view.notice } : {}) };
+}
+
+/** 画廊和详情页用的系列列表：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */
+export function avatarSeriesList(): AvatarSeries[] {
+  return registeredAvatarSeries();
 }
 
 function endedStatus(status: JobStatus): boolean {
@@ -3708,6 +3729,15 @@ export function openAvatarSeries(id: string) {
 
 export function closeSub() {
   set({ sub: null });
+}
+
+/** 「退回火苗」的那句说明看过了：本地先清，服务端也记一下（刷新后不再出）。 */
+export function dismissAvatarNotice() {
+  set((s) => {
+    const { notice: _notice, ...rest } = s.avatarGen;
+    return { avatarGen: rest };
+  });
+  return api.avatarNoticeDismiss().catch(() => undefined);
 }
 
 export function toggleNowWide() {

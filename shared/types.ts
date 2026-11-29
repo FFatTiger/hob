@@ -2,7 +2,7 @@
 import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
-import type { GeneratedAvatarCharacter } from "./avatar-series.ts";
+import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
 export type {
   Card,
   CardActionRequest,
@@ -325,7 +325,10 @@ export interface PluginView {
   providers?: PluginProviderView[];
   /** 共享 Bun 宿主状态（有 providers 贡献时存在） */
   providerHost?: ProviderHostStatusView;
+  /** 插件声明的头像系列：每个一份，合格时 errors 为空 */
+  avatarSeries?: PluginAvatarSeriesView[];
 }
+export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
 export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean }
 export interface PluginCatalogView { plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[]; sources?: PluginSourceView[] }
@@ -671,13 +674,31 @@ export interface AvatarGenRun {
   characterId?: string;
   /** 最终失败的原因 */
   error?: string;
+  /** 生成好自动换上（新建助手自动配头像、设计新系列时的样图）：不用用户点「用这个」 */
+  auto?: boolean;
   startedAt: Iso;
   endedAt?: Iso;
+}
+
+/** 一套系列没进登记表的原因：文件坏了、过不了格式校验。在插件详情或系列列表里说清哪里不对。 */
+export interface AvatarSeriesError {
+  id: string;
+  source: "user" | "plugin";
+  pluginId?: string;
+  /** 文件里写的名字（有就带） */
+  name?: string;
+  errors: string[];
 }
 
 export interface AvatarGenView {
   generated: GeneratedAvatarCharacter[];
   runs: AvatarGenRun[];
+  /** 登记表里自己设计的、插件装的系列（自带的在前端代码里）；含还在设计中的 */
+  series: AvatarSeries[];
+  /** 没进登记表的系列和原因 */
+  seriesErrors: AvatarSeriesError[];
+  /** 当前用的系列被删掉或插件被卸载、退回火苗时的一句说明（看过就没了） */
+  notice?: string;
 }
 
 export type RouterActivity = { state: "thinking" | "tool"; label: string };
@@ -1306,6 +1327,8 @@ export interface GeneralSettings {
   avatarBackground?: boolean;
   /** 当前启用的头像系列 id；缺省为 "flame"（火苗系列）。 */
   avatarSeries?: string;
+  /** 新建的助手在当前系列里挑不到角色时自动生成头像；旧设置没有这个字段按开。 */
+  avatarAutoGenerate?: boolean;
   theme: Theme;
   locale?: Locale;
   timezone: string; // IANA 时区名，默认系统时区
@@ -1608,7 +1631,7 @@ export type HobEvent =
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
-  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[] }; // 头像生成的过程有变化（run），或本机生成的角色增减（换整份 generated）
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string }; // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

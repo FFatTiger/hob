@@ -282,6 +282,8 @@ export interface HobApi {
   avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
   avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
   avatarGenAccept(runId: string): Promise<{ run: AvatarGenRun; assistant: AssistantSummary }>;
+  /** 「退回火苗」的说明看过了 */
+  avatarNoticeDismiss(): Promise<{ ok: true }>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -563,6 +565,7 @@ export const realApi: HobApi = {
   avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
   avatarGenAccept: (runId) => req<{ run: AvatarGenRun; assistant: AssistantSummary }>(`/api/avatar-gen/${encodeURIComponent(runId)}/accept`, json({})),
+  avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
   deleteRule: (assistantId, ruleId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",

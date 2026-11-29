@@ -237,7 +237,9 @@ function normalize(raw: unknown, base: Settings): Settings {
       timezone: checkTimezone(text(general.timezone, "") || base.general.timezone),
       showPage: typeof general.showPage === "boolean" ? general.showPage : base.general.showPage !== false,
       avatarBackground: typeof general.avatarBackground === "boolean" ? general.avatarBackground : base.general.avatarBackground !== false,
-      avatarSeries: isAvatarSeriesId(general.avatarSeries) ? general.avatarSeries : (base.general.avatarSeries ?? DEFAULT_AVATAR_SERIES),
+      // 不认识的 id 原样留着（自己设计的系列被删、插件被卸载）：登记表看到它不在了会退回火苗并说清原因
+      avatarSeries: typeof general.avatarSeries === "string" && general.avatarSeries.trim() ? general.avatarSeries : (base.general.avatarSeries ?? DEFAULT_AVATAR_SERIES),
+      avatarAutoGenerate: typeof general.avatarAutoGenerate === "boolean" ? general.avatarAutoGenerate : base.general.avatarAutoGenerate !== false,
       proxy: normalizeProxy(general.proxy, base.general.proxy),
       noProxy: normalizeNoProxy(general.noProxy, base.general.noProxy),
       aboutYou: {

@@ -63,7 +63,7 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
   setGeneratedAvatarCharacters([generated]);
   state.data = {
     assistants: team,
-    avatarGen: { generated: [generated], runs: [] },
+    avatarGen: { generated: [generated], runs: [], series: [], seriesErrors: [] },
     settings: { revision: 1, settings: { general: { avatarSeries: "flame" }, image: { source: "openai", baseUrl: "http://x/v1", model: "m" } } },
     notice: null,
     ...over,

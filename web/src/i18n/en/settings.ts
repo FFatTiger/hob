@@ -78,6 +78,12 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。": "Characters come from the current avatar style, and the color always belongs to this assistant. Switch styles in Settings → Appearance.",
   "像素": "Pixel", "矢量": "Vector", "{n} 个角色": { one: "{n} character", other: "{n} characters" },
   "图片 · {n} 个角色": { one: "Image · {n} character", other: "Image · {n} characters" },
+  // 头像系列的来源（自己设计的、插件装的）和设计入口
+  "设计中": "In design", "自己设计": "Designed by you", "来自插件 {name}": "From plugin {name}", "来自插件": "From a plugin",
+  "设计一套新系列": "Design a new style",
+  "用一段话描述画风，也可以附参考图；先看样图，满意了再给所有助手生成。": "Describe the style in a sentence or two, optionally with reference images; preview a few samples first, then generate for every assistant once you like them.",
+  "头像系列「{name}」没有加载：{errors}": "Avatar style “{name}” was not loaded: {errors}",
+  "知道了": "Got it",
   "这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。": "This style shows images and does not follow the assistant colour; the whole picture tilts slightly while thinking or executing. Switching back to Flame or a pixel style keeps this assistant's colour.",
   "智能 {smart}% · 成本 {cost}% · 速度 {speed}%": "Intelligence {smart}% · Cost {cost}% · Speed {speed}%",
   "来自插件 {plugin}": "From plugin {plugin}",

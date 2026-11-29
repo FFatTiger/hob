@@ -374,6 +374,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
 
   // 头像生成（设置 → 外观 → 头像系列详情页）
   "头像系列不存在。": "Avatar style not found.",
+  "头像系列不存在": "avatar style not found",
   // 系列登记表（自己设计的、插件装的）
   "series.json 读不到，或不是 JSON": "series.json cannot be read or is not JSON",
   "系列文件不存在：{path}": "Series file not found: {path}",

@@ -1,6 +1,7 @@
 // 最小的 zip 读写（标准库 zlib + 手写头）：给头像系列插件导出和本地安装用。
 // 读：解析 EOCD 和中央目录，支持 Store / Deflate，拒绝越界路径、符号链接和解压炸弹；写：Deflate，带 CRC32。
 import { inflateRawSync, deflateRawSync } from "node:zlib";
+import { t } from "../../shared/i18n.ts";
 
 export interface ZipEntry {
   /** 相对路径，目录以 / 结尾 */
@@ -43,14 +44,14 @@ export function readZip(zip: Buffer, limits: { maxFileBytes: number; maxTotalByt
       break;
     }
   }
-  if (eocd < 0) throw new Error("ZIP 里找不到目录结束标记");
+  if (eocd < 0) throw new Error(t("ZIP 里找不到目录结束标记"));
   const count = zip.readUInt16LE(eocd + 10);
   let pos = zip.readUInt32LE(eocd + 16);
   const entries: ZipEntry[] = [];
   const seen = new Set<string>();
   let total = 0;
   for (let i = 0; i < count; i++) {
-    if (pos + 46 > zip.length || zip.readUInt32LE(pos) !== SIG_CENTRAL) throw new Error("ZIP 目录项损坏");
+    if (pos + 46 > zip.length || zip.readUInt32LE(pos) !== SIG_CENTRAL) throw new Error(t("ZIP 目录项损坏"));
     const flags = zip.readUInt16LE(pos + 8);
     const method = zip.readUInt16LE(pos + 10);
     const crc = zip.readUInt32LE(pos + 16);
@@ -64,28 +65,28 @@ export function readZip(zip: Buffer, limits: { maxFileBytes: number; maxTotalByt
     const rawName = zip.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
     pos += 46 + nameLen + extraLen + commentLen;
     const name = safeZipPath(rawName);
-    if (name === null) throw new Error(`ZIP 里有不安全的路径：${rawName}`);
+    if (name === null) throw new Error(t("ZIP 里有不安全的路径：{path}", { path: rawName }));
     // Unix 模式位里的文件类型是符号链接就不要
-    if (((attrs >>> 16) & 0o170000) === 0o120000) throw new Error(`ZIP 里不能有符号链接：${rawName}`);
+    if (((attrs >>> 16) & 0o170000) === 0o120000) throw new Error(t("ZIP 里不能有符号链接：{path}", { path: rawName }));
     const isDir = rawName.endsWith("/") || ((attrs >>> 16) & 0o170000) === 0o040000;
     if (isDir || uncompressedSize === 0 && compressedSize === 0) continue;
-    if (seen.has(name)) throw new Error(`ZIP 里有重复的文件：${name}`);
+    if (seen.has(name)) throw new Error(t("ZIP 里有重复的文件：{name}", { name }));
     seen.add(name);
-    if (uncompressedSize > limits.maxFileBytes) throw new Error(`ZIP 里的文件超过上限：${name}`);
+    if (uncompressedSize > limits.maxFileBytes) throw new Error(t("ZIP 里的文件超过上限：{name}", { name }));
     total += uncompressedSize;
-    if (total > limits.maxTotalBytes) throw new Error("ZIP 解开以后超过大小上限");
-    if (localOffset + 30 > zip.length || zip.readUInt32LE(localOffset) !== SIG_LOCAL) throw new Error("ZIP 本地文件头损坏");
+    if (total > limits.maxTotalBytes) throw new Error(t("ZIP 解开以后超过大小上限"));
+    if (localOffset + 30 > zip.length || zip.readUInt32LE(localOffset) !== SIG_LOCAL) throw new Error(t("ZIP 本地文件头损坏"));
     const localNameLen = zip.readUInt16LE(localOffset + 26);
     const localExtraLen = zip.readUInt16LE(localOffset + 28);
     const start = localOffset + 30 + localNameLen + localExtraLen;
     const end = start + compressedSize;
-    if (end > zip.length) throw new Error("ZIP 文件数据越界");
+    if (end > zip.length) throw new Error(t("ZIP 文件数据越界"));
     const compressed = zip.subarray(start, end);
     // 加密标志位
-    if (flags & 0x1) throw new Error(`ZIP 里的文件是加密的：${name}`);
-    const data = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed, { maxOutputLength: limits.maxFileBytes }) : (() => { throw new Error(`ZIP 用了不支持的压缩方式：${name}`); })();
-    if (data.length !== uncompressedSize) throw new Error(`ZIP 解压大小不对：${name}`);
-    if (crc32(data) !== crc) throw new Error(`ZIP 校验不对：${name}`);
+    if (flags & 0x1) throw new Error(t("ZIP 里的文件是加密的：{name}", { name }));
+    const data = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed, { maxOutputLength: limits.maxFileBytes }) : (() => { throw new Error(t("ZIP 用了不支持的压缩方式：{name}", { name })); })();
+    if (data.length !== uncompressedSize) throw new Error(t("ZIP 解压大小不对：{name}", { name }));
+    if (crc32(data) !== crc) throw new Error(t("ZIP 校验不对：{name}", { name }));
     entries.push({ name, data });
   }
   return entries;

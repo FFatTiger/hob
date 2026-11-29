@@ -346,12 +346,12 @@ export class PluginStore {
   installLocal(source: string, manifest: unknown): InstalledPlugin {
     if (!object(manifest)) throw new Error("插件清单无效");
     const id = typeof manifest.name === "string" ? manifest.name.trim() : "";
-    if (!validId.test(id)) throw new Error("插件清单缺少有效的 name（插件 id）");
+    if (!validId.test(id)) throw new Error(t("插件清单缺少有效的 name（插件 id）"));
     const version = typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
     const mcp = mcpOrEmpty(source, manifest);
     pluginConfig(manifest, mcp);
     const doc = this.read();
-    if (doc.plugins.some((p) => p.id === id)) throw new Error(`插件 ${id} 已安装，先卸载再装`);
+    if (doc.plugins.some((p) => p.id === id)) throw new Error(t("插件 {id} 已安装，先卸载再装", { id }));
     const declaration = profileDeclaration(manifest);
     const next: InstalledPlugin = {
       id,

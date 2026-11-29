@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { avatarSeriesDirName, setGeneratedAvatarCharacters, type AvatarSeries, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
+import { t } from "../../shared/i18n.ts";
 import type { AvatarGenRun } from "../../shared/types.ts";
 import { avatarSeriesDir, avatarsDir } from "./config.ts";
 
@@ -23,7 +24,7 @@ export function seriesIdOfDir(dirName: string): string {
 }
 
 export function assertSeriesId(seriesId: string): void {
-  if (!SERIES_ID.test(seriesId)) throw new Error(`头像系列 id 无效：${seriesId}`);
+  if (!SERIES_ID.test(seriesId)) throw new Error(t("头像系列 id 无效：{seriesId}", { seriesId }));
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {

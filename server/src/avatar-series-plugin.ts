@@ -42,7 +42,8 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
     id: innerId,
     characters: series.characters.map((character) => {
       const { owner: _owner, ...rest } = character as { owner?: string };
-      const keywords = exportKeywords(character.name, sources.subjectOf(character.id) ?? "");
+      // 生成出来的角色（带 owner）拿短名和主体描述当关键词；按角色表来的角色本来就带着角色表的关键词，原样带走
+      const keywords = "owner" in character ? exportKeywords(character.name, sources.subjectOf(character.id) ?? "") : character.keywords;
       return "src" in character
         ? { ...rest, src: `/avatars/${innerId}/${character.id}.webp`, keywords }
         : { ...rest, keywords };

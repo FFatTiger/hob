@@ -669,6 +669,8 @@ export interface AvatarGenRun {
   subject?: string;
   /** 模型起的中文短名（没给就退回英文描述）：界面上显示它 */
   shortName?: string;
+  /** 按角色表画的时候（设计新系列选了「沿用动物」、给没画好的角色重画）：画的是角色表里的哪个角色；这时没有助手，assistantId 为空 */
+  castCharacter?: string;
   attempts: AvatarGenAttempt[];
   /** 成功后生成的角色 */
   characterId?: string;

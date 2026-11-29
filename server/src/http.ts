@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
@@ -41,7 +41,7 @@ import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
-import { getAvatarSeries } from "../../shared/avatar-series.ts";
+import { avatarSeriesDirName, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -1163,11 +1163,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   runtime.avatarGen.setWebDir(options.webDir);
   app.get("/api/avatar-gen", (c) => c.json(runtime.avatarGen.view()));
   app.post("/api/avatar-gen", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as { seriesId?: unknown; assistantIds?: unknown } | null;
-    if (typeof body?.seriesId !== "string" || !Array.isArray(body.assistantIds) || !body.assistantIds.length || body.assistantIds.some((id) => typeof id !== "string")) {
+    const body = (await c.req.json().catch(() => null)) as { seriesId?: unknown; assistantIds?: unknown; castCharacters?: unknown } | null;
+    const ids = body?.castCharacters !== undefined ? body.castCharacters : body?.assistantIds;
+    if (typeof body?.seriesId !== "string" || !Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== "string")) {
       return c.json({ error: t("参数无效：要指定系列和助手。") }, 400);
     }
-    const result = runtime.avatarGen.start(body.seriesId, body.assistantIds as string[]);
+    // castCharacters：按角色表画（设计新系列选了沿用动物时给没画好的角色重画）；assistantIds：为映射不上的助手生成
+    const result = body.castCharacters !== undefined
+      ? runtime.avatarGen.startCast(body.seriesId, ids as string[])
+      : runtime.avatarGen.start(body.seriesId, ids as string[]);
     if (result.error) return c.json({ error: result.error }, result.status as 400);
     return c.json({ runs: result.runs });
   });
@@ -1235,8 +1239,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
   app.post("/api/avatar-series/design/:id/style", (c) => designResult(c, runtime.avatarDesign.retryStyle(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/redraw", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown };
-    return designResult(c, runtime.avatarDesign.redraw(c.req.param("id"), body.assistantId));
+    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown; character?: unknown };
+    return designResult(c, runtime.avatarDesign.redraw(c.req.param("id"), body));
   });
   app.post("/api/avatar-series/design/:id/generate-all", (c) => designResult(c, runtime.avatarDesign.generateAll(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/finish", (c) => designResult(c, runtime.avatarDesign.finish(c.req.param("id"))));
@@ -1245,9 +1249,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       const series = runtime.avatarSeries.list().find((item) => item.id === c.req.param("id"));
       if (!series || series.origin?.source !== "user") return c.json({ error: t("只能导出自己设计的系列。") }, 404);
-      const { filename, zip } = exportSeriesPlugin(getAvatarSeries(series.id), {
+      const full = getAvatarSeries(series.id);
+      const { filename, zip } = exportSeriesPlugin(full, {
+        // 角色的图：按 src 的文件名在系列目录里找（生成的是一个 run 一张图；按角色表画的也是），老的按角色 id 命名的也认
         imageOf: (characterId) => {
-          const file = runtime.avatars.imageFile(series.id, characterId, "webp");
+          const character = full.characters.find((c) => c.id === characterId);
+          const prefix = `/api/avatars/${avatarSeriesDirName(series.id)}/`;
+          const fromSrc = character && "src" in character && character.src.startsWith(prefix) ? join(runtime.avatars.seriesDir(series.id), basename(character.src)) : undefined;
+          const file = fromSrc && existsSync(fromSrc) ? fromSrc : runtime.avatars.imageFile(series.id, characterId, "webp");
           return existsSync(file) ? readFileSync(file) : undefined;
         },
         subjectOf: (characterId) => runtime.avatars.character(series.id, characterId)?.subject,

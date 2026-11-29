@@ -45,8 +45,10 @@ export interface AvatarSeriesDesign {
   description: string;
   /** 参考图（页面能读的路径，最多 3 张） */
   refs: string[];
-  /** 点了「给所有助手生成」：排队的都跑完（有失败的也算）就进画廊 */
+  /** 点了「画完整套」（按角色表来的）或「给所有助手生成」：排队的都跑完（有失败的也算）就进画廊 */
   generateAll?: boolean;
+  /** 按角色表出样图：主助手那个角色跑完以后，另外 3 个角色已经排过队了（只排一次，之后重画由用户点） */
+  sampled?: boolean;
   /** 正在写画风 */
   step?: "style";
   /** 写画风失败的原因（改描述重来或重试） */

@@ -164,9 +164,9 @@ export async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Pro
 
 /**
  * 假的 OpenAI 兼容图像接口：按请求顺序返回 server/test/fixtures/avatar-gen/ 里的图（files 用完回 500），
- * 记下每次的提示词和参考图数量，数最大并发。
+ * 记下每次的提示词和参考图数量，数最大并发。files 也可以给一个函数：按提示词和第几次请求决定返回哪张（并发的几次顺序不定，按内容挑才稳）。
  */
-export function fakeImageServer(files: string[]) {
+export function fakeImageServer(files: string[] | ((prompt: string, index: number) => string | undefined)) {
   const fixtures = join(import.meta.dirname, "fixtures", "avatar-gen");
   const requests: { prompt: string; refs: number; at: number }[] = [];
   let inFlight = 0;
@@ -181,7 +181,7 @@ export function fakeImageServer(files: string[]) {
       const prompt = /name="prompt"\r\n\r\n([\s\S]*?)\r\n--/.exec(body)?.[1] ?? (JSON.parse(body).prompt as string);
       const refs = (body.match(/name="image(?:\[\])?"/g) ?? []).length;
       requests.push({ prompt, refs, at: Date.now() });
-      const file = files[requests.length - 1];
+      const file = typeof files === "function" ? files(prompt, requests.length - 1) : files[requests.length - 1];
       setTimeout(() => {
         inFlight--;
         if (!file) {

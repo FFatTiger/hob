@@ -1,6 +1,7 @@
 // 新建的助手在当前头像系列里配头像：当前系列不是火苗时先按 296 的映射挑角色；挑不到（映射不上：原来是自画头像，
 // 或者预设角色不够分和别的助手重复）且设置里开关开着、系列有生成模板、图像生成配了，就自动排一次生成（生成好自动换上）。
 import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, resolveSeriesPicks, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { castOf, isPendingCastCharacter } from "../../shared/avatar-cast.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
@@ -8,7 +9,7 @@ import { imageConfigured } from "./image.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export type AvatarAssignResult =
-  | { kind: "assigned"; seriesId: string; characterId: string; characterName: string }
+  | { kind: "assigned"; seriesId: string; characterId: string; characterName: string; /** 按角色表来的系列：分到的角色还没画好，先退回火苗 */ pending?: boolean }
   | { kind: "generating"; seriesId: string }
   /** 没配：火苗系列不用配；或者挑不到又不能生成，reason 说清去哪里开 / 配置 */
   | { kind: "none"; seriesId: string; reason: string };
@@ -32,8 +33,10 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   const why = unmappedReason(series, assistant, others);
   if (!why) {
     const picks = resolveSeriesPicks(series, [...others, assistant]);
-    const character = series.characters.find((c) => c.id === picks[assistant.id]);
-    return { kind: "assigned", seriesId, characterId: picks[assistant.id] ?? series.hob, characterName: character ? avatarName(character) : series.name };
+    const characterId = picks[assistant.id] ?? series.hob;
+    const character = series.characters.find((c) => c.id === characterId) ?? castOf(series)?.characters.find((c) => c.id === characterId);
+    const pending = isPendingCastCharacter(series, characterId);
+    return { kind: "assigned", seriesId, characterId, characterName: character ? avatarName(character) : series.name, ...(pending ? { pending: true } : {}) };
   }
   if (settings.general.avatarAutoGenerate === false) {
     return { kind: "none", seriesId, reason: t("设置里关着「新助手挑不到角色时自动生成头像」") };
@@ -47,7 +50,11 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
 
 /** 给工具返回用的那一句事实（当前系列是火苗时不出）。 */
 export function avatarAssignLine(result: AvatarAssignResult): string {
-  if (result.kind === "assigned") return t("头像：按职责配了「{name}」。", { name: result.characterName });
+  if (result.kind === "assigned") {
+    return result.pending
+      ? t("头像：按职责分到了「{name}」，这个角色还没画好，先用火苗头像。", { name: result.characterName })
+      : t("头像：按职责配了「{name}」。", { name: result.characterName });
+  }
   if (result.kind === "generating") return t("头像：这套系列里没有合适的角色，已开始生成。");
   if (result.reason === "flame") return "";
   return t("头像：这套系列里没有合适的角色；{reason}。", { reason: result.reason });

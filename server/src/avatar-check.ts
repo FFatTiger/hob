@@ -42,11 +42,13 @@ function candidateOf(result: PixelAvatarResult): PixelAvatarCharacter {
 
 /** 拿系列的格式校验跑一遍这个角色（和 Hob 位一起组成一套临时系列），只留这个角色的原因。 */
 function formatErrors(series: PixelAvatarSeries | ImageAvatarSeries, character: PixelAvatarCharacter | ImageAvatarCharacter): string[] {
-  const hob = series.characters.find((c) => c.id === series.hob) ?? series.characters[0]!;
-  const candidate = { ...series, characters: [hob, character] };
+  // 按角色表画到一半的系列可能还没有主助手那个角色（它正在画、或者画失败待重画）：临时系列里就只放这个角色，Hob 位靠角色表过校验
+  const hob = series.characters.find((c) => c.id === series.hob) ?? series.characters[0];
+  const index = hob ? 1 : 0;
+  const candidate = { ...series, characters: hob ? [hob, character] : [character] };
   const result = validateAvatarSeries(candidate);
   if (result.ok) return [];
-  return result.errors.filter((error) => error.includes("characters[1]")).map((error) => error.replace(/^characters\[1\]（「[^」]*」）/, "").replace(/^characters\[1\]/, ""));
+  return result.errors.filter((error) => error.includes(`characters[${index}]`)).map((error) => error.replace(/^characters\[\d\]（「[^」]*」）/, "").replace(/^characters\[\d\]/, ""));
 }
 
 export function checkPixelAvatar(series: PixelAvatarSeries, result: PixelAvatarResult, report: NormalizeReport): AvatarGenCheck[] {

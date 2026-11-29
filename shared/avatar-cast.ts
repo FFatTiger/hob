@@ -1,7 +1,7 @@
 // 角色表：一组角色，每个有 id、中英文名、职责关键词、默认颜色，加一句出图用的英文外观描述；还记着哪个角色是主助手的。
 // 一套头像系列 = 一张角色表 + 一种画风。自带的扁平、黏土、像素三套动物系列都是「动物」这张表拼出来的；
 // 设计新系列选「沿用动物」时按这张表把每个角色用新画风再画一遍，角色 id、名字、关键词不变，所以助手照旧按职责分到角色。
-import type { ColorId } from "./sprites.ts";
+import type { ColorId, PropId } from "./sprites.ts";
 
 export interface CastCharacter {
   id: string;
@@ -51,7 +51,68 @@ export const ANIMALS_CAST: AvatarCast = {
   ],
 };
 
-export const AVATAR_CASTS: readonly AvatarCast[] = [ANIMALS_CAST];
+/**
+ * 一个常见职责位：「动物」角色表里的那 16 个职责各占一个位，自带系列按位预先画好一张角色表。
+ * 设计这类系列时把这 16 个职责各当一个助手（id 就是这里的 id），画出来的角色带职责位的关键词，
+ * 收进仓库时按 `owner` 认出是哪个职责（scripts/import-builtin-series.mjs）。
+ */
+export interface DutySlot {
+  /** 英文 slug，也是设计时那个助手的 id */
+  id: string;
+  /** 中文名，设计时那个助手的名字 */
+  label: string;
+  /** 职责关键词：和「动物」角色表里同一个位置的角色一样，助手按职责分到角色 */
+  keywords: string[];
+  defaultColor: ColorId;
+  /** 这个职责在火苗里的那件道具（PROPS 的 id）：设计时当这个助手的标志物；主助手没有 */
+  emblem?: PropId;
+}
+
+/** 职责位的名字和标志物；关键词、默认颜色按同一个位置的「动物」角色取，不另写一份。 */
+const DUTY_SLOT_META: readonly { id: string; label: string; emblem?: PropId }[] = [
+  { id: "main", label: "主助手" },
+  { id: "writing", label: "写作", emblem: "page" },
+  { id: "assistant", label: "日程提醒", emblem: "calendar" },
+  { id: "planning", label: "策划", emblem: "rocket" },
+  { id: "research", label: "调研", emblem: "book" },
+  { id: "design", label: "设计", emblem: "palette" },
+  { id: "management", label: "项目管理", emblem: "kanban" },
+  { id: "server", label: "服务器", emblem: "server" },
+  { id: "code", label: "代码", emblem: "code" },
+  { id: "security", label: "安全", emblem: "shield" },
+  { id: "finance", label: "记账", emblem: "coin" },
+  { id: "test", label: "测试", emblem: "bug" },
+  { id: "health", label: "健康", emblem: "gym" },
+  { id: "home", label: "家庭", emblem: "house" },
+  { id: "data", label: "数据", emblem: "database" },
+  { id: "network", label: "网络", emblem: "wifi" },
+];
+
+/**
+ * 常见职责表：16 个职责位，顺序和「动物」角色表一致（第一个是主助手）。
+ * 自带系列可以是动物以外的任何世界，但角色照样按这 16 个职责分给用户自己的助手。
+ */
+export const DUTY_SLOTS: readonly DutySlot[] = DUTY_SLOT_META.map((meta, index) => {
+  const animal = ANIMALS_CAST.characters[index]!;
+  return {
+    id: meta.id,
+    label: meta.label,
+    keywords: [...animal.keywords],
+    defaultColor: animal.defaultColor,
+    ...(meta.emblem ? { emblem: meta.emblem } : {}),
+  };
+});
+
+/**
+ * 收进来的角色表（scripts/import-builtin-series.mjs 写）：每收一套新系列在这里多一个常量，并加进 AVATAR_CASTS。
+ * 新的写在标记上面，不要手改。
+ */
+// @@casts
+
+export const AVATAR_CASTS: readonly AvatarCast[] = [
+  ANIMALS_CAST,
+  // @@more-casts
+];
 
 export function castById(id: string | undefined): AvatarCast | undefined {
   return AVATAR_CASTS.find((cast) => cast.id === id);

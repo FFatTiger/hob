@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ANIMALS_CAST, castOf, isPendingCastCharacter, pendingCastCharacters } from "../../shared/avatar-cast.ts";
+import { ANIMALS_CAST, castOf, DUTY_SLOTS, isPendingCastCharacter, pendingCastCharacters } from "../../shared/avatar-cast.ts";
 import {
   ANIMALS_CLAY_SERIES,
   ANIMALS_FLAT_SERIES,
@@ -14,7 +14,7 @@ import {
   type AvatarSeries,
   type ImageAvatarSeries,
 } from "../../shared/avatar-series.ts";
-import { SPRITE_SIZE, spriteArt, spriteId } from "../../shared/sprites.ts";
+import { PROPS, SPRITE_SIZE, spriteArt, spriteId } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 
 /** 改成「角色表 + 画风」拼出来之前，三套自带动物系列的数据（2026-11-29 从代码里导出的）。 */
@@ -81,6 +81,43 @@ describe("角色表「动物」", () => {
     expect(resolveSeriesPicks(ANIMALS_PIXEL_SERIES, picked).writer).toBe("owl");
     expect(resolveSeriesPicks(ANIMALS_CLAY_SERIES, picked).writer).toBe("whale");
     expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team)).toEqual(resolveSeriesPicks({ ...ANIMALS_FLAT_SERIES, cast: undefined }, team));
+  });
+});
+
+describe("常见职责表", () => {
+  it("16 个职责位，顺序和「动物」角色表一致，主助手是第一个", () => {
+    expect(DUTY_SLOTS.map((slot) => slot.id)).toEqual([
+      "main", "writing", "assistant", "planning", "research", "design", "management", "server",
+      "code", "security", "finance", "test", "health", "home", "data", "network",
+    ]);
+    expect(DUTY_SLOTS.map((slot) => slot.label)).toEqual([
+      "主助手", "写作", "日程提醒", "策划", "调研", "设计", "项目管理", "服务器",
+      "代码", "安全", "记账", "测试", "健康", "家庭", "数据", "网络",
+    ]);
+    expect(DUTY_SLOTS).toHaveLength(ANIMALS_CAST.characters.length);
+    expect(new Set(DUTY_SLOTS.map((slot) => slot.id)).size).toBe(16);
+    expect(DUTY_SLOTS[0]!.id).toBe("main");
+  });
+
+  it("关键词和默认颜色就是「动物」角色表里同一个位置那个角色的，不另写一份", () => {
+    DUTY_SLOTS.forEach((slot, index) => {
+      const animal = ANIMALS_CAST.characters[index]!;
+      expect(slot.keywords, slot.id).toEqual(animal.keywords);
+      expect(slot.defaultColor, slot.id).toBe(animal.defaultColor);
+    });
+  });
+
+  it("每个职责有一位火苗里的道具当标志物，主助手没有", () => {
+    expect(DUTY_SLOTS[0]!.emblem).toBeUndefined();
+    for (const slot of DUTY_SLOTS.slice(1)) {
+      expect(slot.emblem, slot.id).toBeTruthy();
+      expect(Object.hasOwn(PROPS, slot.emblem!), `${slot.id} 的标志物 ${slot.emblem}`).toBe(true);
+      expect((PROPS[slot.emblem!] as { emblem?: string }).emblem, slot.id).toBeTruthy();
+    }
+    expect(DUTY_SLOTS.slice(1).map((slot) => slot.emblem)).toEqual([
+      "page", "calendar", "rocket", "book", "palette", "kanban", "server", "code",
+      "shield", "coin", "bug", "gym", "house", "database", "wifi",
+    ]);
   });
 });
 

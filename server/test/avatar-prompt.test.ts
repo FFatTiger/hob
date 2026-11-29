@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
-import { castImagePrompt, colorNameEn, IMAGE_CONTRACT } from "../src/avatar-prompt.ts";
+import { castImagePrompt, colorNameEn, IMAGE_CONTRACT, PIXEL_CONTRACT, seriesTemplatePrompt } from "../src/avatar-prompt.ts";
 
 const role = (over: Partial<AvatarRole> = {}): AvatarRole => ({
   assistantId: "page",
@@ -53,5 +53,30 @@ describe("出图提示词由代码拼", () => {
     expect(colorNameEn("orange")).toBe("orange");
     expect(colorNameEn("green")).toBe("green");
     expect(colorNameEn("slate")).toBe("slate");
+  });
+
+  describe("自带系列的生成模板正文", () => {
+    it("契约句 → 画风 → 外观那一行，{subject} 留给写主体那一步；纯白底", () => {
+      const prompt = seriesTemplatePrompt({ style: "Handmade clay mascot with rounded sculpted forms.", pixel: false, sameCharacter: false });
+      expect(prompt.split("\n")).toEqual([
+        IMAGE_CONTRACT,
+        "Style: Handmade clay mascot with rounded sculpted forms.",
+        "Character: {subject}.",
+      ]);
+      expect(prompt).toContain("Plain flat white background");
+    });
+
+    it("同一个角色的变体：外观那一行写「同参考图里的角色」，补出来仍是这个角色", () => {
+      const prompt = seriesTemplatePrompt({ style: "Soft gouache.", pixel: false, sameCharacter: true });
+      expect(prompt).toContain("Character: the same character as the reference images, same face and body shape: {subject}.");
+    });
+
+    it("像素画风：换成像素模板的契约和收尾（品红底、32×32 网格），外观那一行不变", () => {
+      const prompt = seriesTemplatePrompt({ style: "Pixel-art-adjacent digital mascot.", pixel: true, sameCharacter: false });
+      expect(prompt.startsWith(PIXEL_CONTRACT)).toBe(true);
+      expect(prompt).toContain("Character: {subject}.");
+      expect(prompt).toContain("solid flat pure magenta #FF00FF");
+      expect(prompt).not.toContain("Plain flat white background");
+    });
   });
 });

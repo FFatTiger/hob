@@ -154,7 +154,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 ## 核心对象（契约在 `shared/types.ts`，前后端共用，改它要两边一起改）
 
 - **`Place`（会话地址，`server/src/place.ts`）**：`{ groupId?: string; topicId?: string }`，统一表达一件事属于哪个会话——都不填是助手的主对话（单会话助手即单聊），`groupId` 是群的综合或群话题，`topicId` 是助手自己的话题；两者不同时存在。`Job`、`Approval`、`CardRecord`、`Routine`、`PageLive`、`DesktopScreenUser` 和相关实时事件都据此定位会话和回流；`Delegation` 另记 `fromTopicId` / `toTopicId`，`TopicHandover` 记 `fromTopicId`。
-- **Assistant（助手）**：主助手 `id = "hob"` 唯一内置，首次启动自动创建；其余都是用户数据。首次启动另外带上「敏捷团队」：5 个收起的助手（产品负责人、架构师、开发、测试、发布）和一个默认群，只建一次，标记写在 `system/seeded.json`，用户删了、归档了都不补回来；这 5 个是 `hidden`（收起的助手），老用户已经占了同名 id（`po`、`dev`…）就换一个不冲突的，不覆盖原来的助手。`duty` 是职责简介，`dutyLong` 是详细职责；创建助手时从草稿复制，旧助手启动时从对应的已创建草稿幂等回填。`topics?: { enabledAt: Iso }` 是多话题模式的单向开关：存在即为多话题模式，缺失为单会话；只能开启不能关回，主助手不支持。长期记忆不属于某个助手（见下文“记忆”）。
+- **Assistant（助手）**：主助手 `id = "hob"` 唯一内置，首次启动自动创建；其余都是用户数据。首次启动另外带上「敏捷团队」：5 个收起的助手（产品负责人、架构师、开发、测试、发布）和一个默认群，只建一次，标记写在 `system/seeded.json`，用户删了、归档了都不补回来；这 5 个是 `hidden`（收起的助手），老用户已经占了同名 id（`po`、`dev`…）就换一个不冲突的，不覆盖原来的助手。`duty` 是职责简介，`dutyLong` 是详细职责；创建助手时从草稿复制，旧助手启动时从对应的已创建草稿幂等回填。`topics?: { enabledAt: Iso }` 是多话题模式的单向开关：存在即为多话题模式，缺失为单会话；只能开启不能关回，主助手不支持。`look?: { emblem?, vibe?, error? }` 是形象定义（标志物、气质），只在画头像时用、不进任何给模型的上下文（见下文“助手的形象定义”）。长期记忆不属于某个助手（见下文“记忆”）。
 - **AssistantTopic（助手话题）**：多话题助手名下的独立会话（id 为 `tp-` + 6 位），记录 `id`、`assistantId`、`name`（最多 40 字）、`nameAuto`（未指定标题时自动生成，改名后去掉）、`cwd`（助手未绑定目录时可在创建时绑定）、`overrides`、`createdAt`、`createdBy`、`closedAt`、`closeNote`；主对话仍是原 `router.jsonl`。摘要类型 `AssistantTopicSummary` 附带 `last`、`unread`、`busy`、`activity`、`todos`、`suggestions`。
 - **话题覆盖层（`TopicOverrides` / `RuleOverrides`）**：群话题和助手话题共用。`TopicOverrides` 存话题自己改过的配置：`models?: { conversation?: ModelPick; work?: ModelPick }`，群话题另含 `memberModels?: Record<string, { work?: ModelPick }>`（成员只单设任务模型）和 `replyMode?: GroupReplyMode`；未写的项跟随上级。`RuleOverrides`（存 `rule-overrides.json`）记录 `own: Rule[]`（仅本话题规则）、`changed`（对上级某条规则文字的覆盖）和 `hidden`（本话题停用的上级规则）。每条 `Rule` 只含 `id`、`text`、`changedAt`，是一行完整的话；读旧数据时把残留的 `mode` 就地拼成「执行前确认：…」或「直接执行：…」，下次保存写回新格式。
 - **Group（群与群话题）**：群记录成员、群主、职责、`replyMode`、默认 `models`、`memberModels`（仅 `{ work?: ModelPick }`，成员不再单设对话模型）、`cwd`；群话题是带 `parentId` 的 `Group`，文件只存话题自身字段及 `overrides` 原值，另带 `pinnedAt?: Iso`（进行中话题置顶时间，关闭与重开时清除）、`closedAt`、`closeNote`、`handover`。
@@ -463,6 +463,16 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - 任务工具 `generate_image(prompt, size?, refs?)`：图片存任务工作目录，返回绝对路径；任务要以 `report` 的 `files` 交回才会显示。
 - 图片进对话：任务的 `report.files` 先交给助手，由助手决定是否用 `send_file` 发到对话；前端渲染成内联缩略图（最大宽 320、圆角），点开全屏。`GET /api/files` 按扩展名给 content-type。
 
+### 助手的形象定义（`shared/look.ts`、`server/src/assistant-look.ts`）
+
+设计见 `.scratch/v2/design-avatar-identity.md` 的「助手定义」。每个助手一份形象定义，换什么头像都不变：**标志物**（一个小物件的中文名，2 到 6 个字）、**代表色**（就是 `sprite` 里的颜色，不另存）、**气质**（一句中文，不超过 30 个字）。以后画头像的代码只从 `lookOf(assistant)` 取：标志物单独写过的优先（`Assistant.look.emblem`），没写时从火苗的内置道具推（`PROPS[*].emblem`，每件道具配一个物件名），自画道具和主助手没有标志物（主助手是整套头像的基准）。
+
+- **不进任何给模型的上下文**：不进系统提示词、主助手看到的助手名单、群里的成员说明、任务说明；`show_assistant` 的返回不带；`create_assistant` / `update_assistant` 没有这两项参数。能读到它的只有网页的接口和画头像的代码。测试（`server/test/assistant-look.test.ts`）把写了定义前后的提示词、名单、工具返回逐字对比锁住。
+- **让模型写**：缺标志物或缺气质时用全局的对话模型单独调一次（`reasoning: "off"`、45 秒超时，和写主体、写画风同样的取法），提示词是票里的原文（`LOOK_PROMPT_FULL` 两行、`LOOK_PROMPT_VIBE` 一行）。解析按行取，去掉「第一行：」这类前缀和首尾的引号、标点；超过 6 个字 / 30 个字截断不算失败，该有的行是空的算失败并把原因记在 `look.error`。
+- **什么时候写**：新建助手以后在后台写一次（`createFromDraft` → `assistantLook.writeInBackground`，不挡建助手；没配对话模型时不写、不报错；写失败不影响助手）；老助手不批量补，设置页上点「让模型写」；改了职责不自动重写。模型只填空着的项，用户写过的不会被覆盖；「重新写」整份重写。
+- **接口**：`PATCH /api/assistants/:id { look: { emblem?, vibe? } }` 整份换（设置页编辑，空字符串算清掉，主助手不存标志物）；`POST /api/assistants/:id/look { rewrite? }` 让模型写，返回 `{ assistant, written, error? }`（写失败也是 200，原因在 `error` 里并记在 `look.error`；没配模型 400、正在写 409）。实时事件 `assistant-look { assistantId, writing }` 只说正在写与否，结果在 `assistant` 事件里。
+- **设置页**：助手设置的「形象定义」一块（`Panel.tsx` 的 `AssistantLook`）：标志物、代表色、气质三行；代表色只显示，改颜色走上方的头像选择器；从火苗道具推出来的标志物旁注「来自火苗的道具」。
+
 ### 为助手生成头像（`server/src/avatar-gen.ts`）
 
 设置 → 外观 → 头像系列详情页里，映射不上的助手（原来是自画头像、或者预设角色不够分和别的助手重复）可以生成一个：
@@ -625,7 +635,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - `GET /api/assistants/:id/items?before&limit` → 条目 + 引用到的 approvals/jobs/drafts
   - `GET /api/assistants/:id/profile` → 助手 + rules + routines + 最近工作日志
   - `POST /api/assistants/:id/messages {text, quote?, files?}`、`POST /api/assistants/:id/stop`、`POST /api/assistants/:id/read`
-  - `PATCH /api/assistants/:id`（助手设置或 `{ rule: { id?, text?, mode? } }` 保存规则；不传 id 时必须提供文字和模式并新增，返回规则；忽略 `topics` 字段）、`DELETE /api/assistants/:id/rules/:rid`、`POST /api/assistants/:id/topic-mode`（单向开启多话题模式，无损且幂等，主助手回 400）、`POST /api/assistants/:id/archive`（归档助手，见上文）
+  - `PATCH /api/assistants/:id`（助手设置或 `{ rule: { id?, text?, mode? } }` 保存规则；不传 id 时必须提供文字和模式并新增，返回规则；忽略 `topics` 字段；`look` 整份换形象定义）、`DELETE /api/assistants/:id/rules/:rid`、`POST /api/assistants/:id/topic-mode`（单向开启多话题模式，无损且幂等，主助手回 400）、`POST /api/assistants/:id/look { rewrite? }`（让模型写形象定义，见上文）、`POST /api/assistants/:id/archive`（归档助手，见上文）
   - 助手话题接口：`GET /api/assistants/:id/topics`（列表）、`POST /api/assistants/:id/topics {title?, cwd?, text?, quote?, files?}`（创建话题；带 `text` 或 `files` 同时发首条消息，失败回滚目录；未传 `title` 自动起名）、`PATCH /api/assistants/:id/topics/:tid {title}`（改名并清 `nameAuto`；传 `cwd` 回 400）、`POST /api/assistants/:id/topics/:tid/close {note?}`、`POST /api/assistants/:id/topics/:tid/reopen`
   - 助手话题会话与配置：`GET /api/assistants/:id/topics/:tid/items?before&limit`、`POST /api/assistants/:id/topics/:tid/messages {text, quote?, files?}`（已关闭回 400）、`POST /api/assistants/:id/topics/:tid/read`、`POST /api/assistants/:id/topics/:tid/stop`、`GET /api/assistants/:id/topics/:tid/config`（`TopicConfigView`）、`PATCH /api/assistants/:id/topics/:tid/config {models?}`（更新模型覆盖，`null` 恢复跟随）、`POST /api/assistants/:id/topics/:tid/rules`、`PUT /api/assistants/:id/topics/:tid/rules/:rid`、`DELETE /api/assistants/:id/topics/:tid/rules/:rid`、`POST /api/assistants/:id/topics/:tid/rules/:rid/reset`
   - `GET /api/groups`（群和话题，话题带 `parentId`、`overrides`、`pinnedAt` 和 `todos`）、`GET /api/groups/:id/profile`（`GroupProfile`：合成规则、`hiddenRules`、`replyMode` 来源、群/话题默认模型与各成员模型）、`POST /api/groups {name, purpose, ownerId, members, cwd?}`、`PATCH /api/groups/:id`（群忽略旧 `workflow` 字段；群话题支持改名、`pinned`、`replyMode`、`models` 和 `{ rule }` 写入话题覆盖层）、`PATCH /api/groups/:id/members/:assistantId/models {work}`（仅接受 `work`，`null` 恢复跟随，传 `conversation` 回 400）、`DELETE /api/groups/:id/rules/:rid`、`POST /api/groups/:id/rules/:rid/reset`（群话题单条规则恢复跟随）、`POST /api/groups/:id/archive`（群按组归，话题用关闭）、`POST /api/groups/:gid/topics {title, cwd?}`（开话题）、`POST /api/groups/:tid/close {note?}`、`POST /api/groups/:tid/reopen`

@@ -4784,7 +4784,9 @@ button:not(:disabled):active {
 .palette.on .palette-name { color: var(--text); font-weight: 500; }
 /* 头像：第一行形象（每个形象一张卡，摆几个头像、形象名、有几种画风），第二行选中形象的画风（一种画风一张小卡）。
    选中的和配色色卡一样：白底轻阴影；正在用的画风卡上再打一个勾。手机两行都能横向滑动，不挤成一堆。 */
-.avatar-rows { display: flex; flex-direction: column; gap: 10px; }
+.avatar-rows { display: flex; flex-direction: column; gap: 12px; }
+.avatar-row-group { display: flex; flex-direction: column; min-width: 0; }
+.avatar-row-label { margin-bottom: 5px; font-size: 12px; color: var(--text3); }
 .avatar-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .avatar-card {
   display: flex;

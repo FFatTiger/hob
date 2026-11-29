@@ -72,7 +72,9 @@ export function AvatarPicker({
     <>
       {shape ? (
         <div className="avatar-rows">
-          <div className="avatar-row" role="radiogroup" aria-label={t("形象")}>
+          <div className="avatar-row-group">
+            <div className="avatar-row-label">{t("形象")}</div>
+            <div className="avatar-row" role="radiogroup" aria-label={t("形象")}>
             {shapes.map((item) => {
               const on = item.key === shape.key;
               const origin = seriesOriginLabel(item.series);
@@ -100,8 +102,11 @@ export function AvatarPicker({
                 </button>
               );
             })}
+            </div>
           </div>
-          <div className="avatar-row" role="radiogroup" aria-label={t("画风")}>
+          <div className="avatar-row-group">
+            <div className="avatar-row-label">{t("画风")}</div>
+            <div className="avatar-row" role="radiogroup" aria-label={t("画风")}>
             {shape.styles.map((entry) => {
               const on = entry.series.id === value;
               const draft = entry.series.design?.status === "draft";
@@ -126,6 +131,7 @@ export function AvatarPicker({
                 </button>
               );
             })}
+            </div>
           </div>
         </div>
       ) : null}

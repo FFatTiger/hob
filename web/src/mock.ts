@@ -493,7 +493,7 @@ function mockAvatarGen(current: string): AvatarGenView {
   // 读书点了一次重画（正在检查），旅行重画三次没过（失败）——四个角色都是真图，名字、过程照当时的写。
   const ROBOTS: AvatarSeries = { ...MOCK_ROBOT_SERIES, characters: [] };
   const MONSTERS: AvatarSeries = { ...MOCK_MONSTER_SERIES, characters: [] };
-  const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion", "cat"] }, origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
+  const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", style: undefined, characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion", "cat"] }, origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
   // 评测时是四个临时建的助手（hob / fitness / reading / travel），演示数据里对应 Hob、健身、读书、旅行助手
   const OWNER: Record<string, string> = { hob: "hob", fitness: "leaf", reading: "book", travel: "travel" };
   const robotCharacters = MOCK_ROBOT_CHARACTERS.map((entry) => ({ ...entry, owner: OWNER[entry.owner] ?? entry.owner }));

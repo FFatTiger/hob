@@ -24,7 +24,8 @@ type LookSource = Pick<Assistant, "primary" | "sprite" | "look">;
 export function propEmblem(sprite: string): string | undefined {
   const parsed = parseSprite(sprite);
   if (!parsed || parsed.prop === "custom") return undefined;
-  return PROPS[parsed.prop].emblem;
+  // 主助手那一件没有 emblem，PROPS 的字面量类型里就没有这个键
+  return (PROPS[parsed.prop] as { emblem?: string }).emblem;
 }
 
 /** 取这个助手的形象定义。主助手是整套头像的基准，没有标志物，只有代表色和气质。 */

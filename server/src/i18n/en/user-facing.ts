@@ -468,6 +468,13 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "Hob 重启，生成中断了": "Hob restarted and the generation was interrupted",
   "写主体失败：模型没有给出英文描述（回答：{answer}）": "Couldn't write the subject: the model gave no English description (answer: {answer})",
   "写主体失败：{reason}": "Couldn't write the subject: {reason}",
+  // 助手的形象定义（assistant-look.ts、actions.ts 的 PATCH）
+  "写形象定义失败：模型没有给标志物（回答：{answer}）": "Couldn't write the look: the model gave no emblem (answer: {answer})",
+  "写形象定义失败：模型没有给气质（回答：{answer}）": "Couldn't write the look: the model gave no vibe (answer: {answer})",
+  "写形象定义失败：{reason}": "Couldn't write the look: {reason}",
+  "这个助手的形象定义正在写。": "This assistant's look is already being written.",
+  "形象定义无效。": "Invalid look.",
+  "标志物和气质要是文字。": "Emblem and vibe must be text.",
   // 按角色表画（avatar-gen.ts startCast、avatar-design.ts redrawCharacter）
   "这套系列没有角色表，不能按角色表画。": "This style has no character cast, so it cannot be drawn from one.",
   "只有自己设计的系列能按角色表画。": "Only styles you designed yourself can be drawn from a cast.",

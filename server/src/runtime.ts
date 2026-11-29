@@ -45,6 +45,7 @@ import { AvatarStore } from "./avatars.ts";
 import { AvatarGenManager } from "./avatar-gen.ts";
 import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
 import { AvatarSeriesDesigner } from "./avatar-design.ts";
+import { AssistantLookManager } from "./assistant-look.ts";
 
 /**
  * 进程内的全部服务。构造时先建 store/bus/pi，再把 router / jobs / routines 挂上去
@@ -67,6 +68,8 @@ export interface HobRuntime {
   avatarDesign: AvatarSeriesDesigner;
   /** 为映射不上的助手生成头像：写主体 → 出图 → 规整 → 检查 → 重画 */
   avatarGen: AvatarGenManager;
+  /** 助手的形象定义：缺标志物或缺气质时让模型写（新建助手后的后台写、设置页上的「让模型写」） */
+  assistantLook: AssistantLookManager;
   pi: PiHost;
   plugins: PluginHost;
   /** 带模型的插件：共享 Bun 宿主、账号凭据、五种登录流程、模型缓存与内部代理 */
@@ -209,6 +212,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.jobs = new JobManagerImpl(runtime);
   runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
   runtime.avatarGen.recover();
+  runtime.assistantLook = new AssistantLookManager(runtime);
   runtime.avatarDesign = new AvatarSeriesDesigner(runtime, avatars);
   runtime.avatarDesign.recover();
   runtime.delegations = new DelegationManager(runtime);

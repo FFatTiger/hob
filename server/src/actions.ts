@@ -3,6 +3,7 @@ import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../.
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
 import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
+import { EMBLEM_MAX, clampLookText, VIBE_MAX } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -669,6 +670,8 @@ export interface AssistantPatch {
   abilities?: unknown;
   knowledge?: unknown;
   cwd?: unknown;
+  /** 形象定义（标志物、气质），整份换；只有网页的 PATCH 和写形象定义的代码会带，模型用的工具不带 */
+  look?: unknown;
 }
 
 /**
@@ -683,6 +686,22 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     return { status: 400, body: { error: assistant.primary ? PRIMARY_CWD_FORBIDDEN : CWD_IMMUTABLE } };
   }
   if (body.instructions !== undefined && typeof body.instructions !== "string") return { status: 400, body: { error: "说明必须是文字。" } };
+  let look: Assistant["look"] | undefined;
+  if (body.look !== undefined) {
+    if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("形象定义无效。") } };
+    const { emblem, vibe, error } = body.look as Record<string, unknown>;
+    if ((emblem !== undefined && typeof emblem !== "string") || (vibe !== undefined && typeof vibe !== "string") || (error !== undefined && typeof error !== "string")) {
+      return { status: 400, body: { error: t("标志物和气质要是文字。") } };
+    }
+    const next: NonNullable<Assistant["look"]> = {};
+    // 主助手是整套头像的基准，没有标志物
+    const emblemText = assistant.primary ? undefined : clampLookText(emblem, EMBLEM_MAX);
+    const vibeText = clampLookText(vibe, VIBE_MAX);
+    if (emblemText) next.emblem = emblemText;
+    if (vibeText) next.vibe = vibeText;
+    if (error) next.error = error;
+    look = Object.keys(next).length ? next : undefined;
+  }
   if (body.knowledge !== undefined) {
     if (!Array.isArray(body.knowledge) || body.knowledge.some((item) => typeof item !== "string")) return { status: 400, body: { error: "知识库绑定无效。" } };
     const collections = (await runtime.knowledge.list()).collections;
@@ -748,7 +767,9 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     ...(models ? { models } : {}),
     ...(abilities ? { abilities } : {}),
     ...(Array.isArray(body.knowledge) ? { knowledge: [...new Set(body.knowledge as string[])] } : {}),
+    ...(look ? { look } : {}),
   };
+  if (look === undefined && body.look !== undefined) delete next.look;
   if (body.avatarPicks !== undefined) {
     if (nextAvatarPicks) next.avatarPicks = nextAvatarPicks;
     else delete next.avatarPicks;
@@ -886,6 +907,8 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
   bus.emit({ type: "assistant", assistant: router.summary(assistant) });
   // 头像：当前系列不是火苗时按职责挑角色，挑不到看开关和配置要不要自动生成（所有新建入口都从这里走）
   const avatar = assignAvatarForNewAssistant(runtime, assistant);
+  // 形象定义：建好以后在后台让模型写一次，不挡建助手；写失败不影响助手，原因记在设置页上看得到
+  void runtime.assistantLook.writeInBackground(assistant.id);
   return { status: 200, body: { assistant: router.summary(assistant), routineReport, avatar } };
 }
 

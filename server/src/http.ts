@@ -1574,6 +1574,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 
+  // 让模型写形象定义：只填空着的项；rewrite 整份重写。写失败也是 200，原因在 error 里并记在 assistant.look.error；written 是这次有没有写进东西
+  app.post("/api/assistants/:id/look", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { rewrite?: boolean };
+    const result = await runtime.assistantLook.write(c.req.param("id"), { rewrite: body.rewrite === true });
+    if (!result.ok) return c.json({ error: result.error }, result.status as 200);
+    return c.json({ assistant: result.assistant, written: result.written, ...(result.error ? { error: result.error } : {}) });
+  });
+
   const topicErr = (c: { json: (data: unknown, status?: any) => any }, error: unknown) => {
     const status = error instanceof TopicError ? error.status : 500;
     return c.json({ error: error instanceof Error ? error.message : String(error) }, status);

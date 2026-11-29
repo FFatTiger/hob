@@ -37,6 +37,8 @@ export interface MakeHobOptions {
   models?: { id: string; input?: ("text" | "image")[]; reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap }[];
   /** 测试是否显式开启推荐提问；默认关闭以隔离旧测试的模型响应队列 */
   followUpSuggestions?: boolean;
+  /** 测试要不要开「新建助手后在后台写形象定义」；默认关（那一次会抢假模型排好的回答） */
+  assistantLook?: boolean;
   /** 不去写 settings.json（测迁移用） */
   keepSettings?: boolean;
   /** 记忆提供者：写进 settings.json 的 memory 键（不写就按有没有配好 Lore 推） */
@@ -128,6 +130,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });
+  runtime.assistantLook.autoWrite = options.assistantLook === true;
   return {
     runtime,
     home,

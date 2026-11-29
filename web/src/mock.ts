@@ -572,7 +572,7 @@ function mockAvatarGen(current: string): AvatarGenView {
     id: "user-ink034",
     name: "水墨动物",
     design: { status: "draft", description: "水墨淡彩，留白多一点，淡淡的", refs: [], createdAt: at(40), sampled: true },
-    characters: ["lion", "cat"].map((id) => castCharacter(id, `/mock/design-297/monster/gen-${id === "lion" ? "bcgo5z" : "2y8ko2"}.webp`)),
+    characters: ["lion", "cat"].map((c) => castCharacter(c, flat(c))),
     generation: {
       style: "水墨淡彩：淡墨勾勒的轮廓、大面积留白、一点点淡彩",
       prompt: ANIMALS_FLAT_SERIES.generation!.prompt.replace("Style: flat illustration, consistent with the reference images.", "Style: light ink outlines, lots of white space, a touch of pale color, consistent with the reference images."),
@@ -580,19 +580,19 @@ function mockAvatarGen(current: string): AvatarGenView {
     },
   };
   const castOfRun = (id: string) => ANIMALS_CAST.characters.find((c) => c.id === id)!;
-  const inkImage = { path: "/mock/design-297/monster/gen-bcgo5z.webp", width: 1024, height: 1024 };
+  const inkImage = (id: string) => ({ path: flat(id), width: 1024, height: 1024 });
   const inkChecks: AvatarGenCheck[] = [{ key: "frame", ok: true, text: "主体居中缩放进 256×256 的圆" }, { key: "format", ok: true, text: "通过系列格式校验" }];
   const inkRun = (characterId: string, status: "done" | "running" | "failed", attempts: AvatarGenAttempt[], extra: Partial<AvatarGenRun> = {}): AvatarGenRun => ({
     id: `gen-ink${characterId}`, seriesId: INK.id, assistantId: "", assistantName: castOfRun(characterId).name, castCharacter: characterId, subject: castOfRun(characterId).subject, shortName: castOfRun(characterId).name,
     status, attempts, auto: true, startedAt: at(0), ...extra,
   });
   const castRuns: AvatarGenRun[] = [
-    inkRun("lion", "done", [{ n: 1, image: inkImage, result: { kind: "image", src: `/mock/design-297/monster/gen-bcgo5z.webp` }, checks: inkChecks }], { characterId: "lion", step: undefined, startedAt: at(38), endedAt: at(37) }),
-    inkRun("cat", "done", [{ n: 1, image: inkImage, result: { kind: "image", src: `/mock/design-297/monster/gen-2y8ko2.webp` }, checks: inkChecks }], { characterId: "cat", step: undefined, startedAt: at(36), endedAt: at(35) }),
+    inkRun("lion", "done", [{ n: 1, image: inkImage("lion"), result: { kind: "image", src: flat("lion") }, checks: inkChecks }], { characterId: "lion", step: undefined, startedAt: at(38), endedAt: at(37) }),
+    inkRun("cat", "done", [{ n: 1, image: inkImage("cat"), result: { kind: "image", src: flat("cat") }, checks: inkChecks }], { characterId: "cat", step: undefined, startedAt: at(36), endedAt: at(35) }),
     // 狗：正在出图
     inkRun("dog", "running", [{ n: 1 }], { step: "image", startedAt: at(1) }),
     // 狐狸：三次主体都太小
-    inkRun("fox", "failed", [1, 2, 3].map((n) => ({ n, image: inkImage, result: { kind: "image", src: "/mock/design-297/monster/gen-2mx5uu.webp" }, checks: [{ key: "frame", ok: false, text: "主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右" }, inkChecks[1]!] })), { error: "3 次都没通过检查：主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右", startedAt: at(34), endedAt: at(30) }),
+    inkRun("fox", "failed", [1, 2, 3].map((n) => ({ n, image: inkImage("fox"), result: { kind: "image", src: flat("fox") }, checks: [{ key: "frame", ok: false, text: "主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右" }, inkChecks[1]!] })), { error: "3 次都没通过检查：主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右", startedAt: at(34), endedAt: at(30) }),
   ];
   return {
     generated: [

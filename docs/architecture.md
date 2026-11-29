@@ -492,7 +492,15 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **样图**：画风写好先给 Hob 出一个（`auto: true`，生成好自动记成它的选择）；Hob 通过后 `series.hob` 定成它、`generation.refs` 带上它，再给另外 3 个没出过的普通助手出（没收起的在前、按左栏顺序）。出图的参考图：用户上传的 + 模板 refs 里的角色（Hob 通过后就是 Hob），都没有就不带。每个样图走 296 的流程和进度卡，可以单独重画（新开一个 run）。
 - **给所有助手生成**：剩下没有角色的助手都排队（并发 2），`design.generateAll` 记着；每个 run 跑完 `avatarGen.onFinish` 通知设计流程，排队的都跑完（有失败的也算）就 `status: "ready"`，系列进画廊。也可以「先这样」直接收工。进画廊时把每个样图记成它的助手在这个系列里的选择（`avatarPicks`）。
 - **改描述重来**回到写画风：角色、生成过程、每个助手在这个系列里的选择都丢掉，参考图留着（换了就重新拷）；**删掉整套**是 `DELETE /api/avatar-series/<id>`。重启后 `recover()` 按磁盘状态接着走：写画风被中断的说清原因，排队的都完了就进画廊。
-- 接口：`POST /api/avatar-series/design`（表单）、`POST /api/avatar-series/design/:id`（改描述重来）、`/style`（重试写画风）、`/redraw { assistantId }`、`/generate-all`、`/finish`，都返回整份头像视图。页面是 `web/src/components/SeriesDesign.tsx`：设计中的系列在画廊里标「设计中」，点进去接着做。
+- 接口：`POST /api/avatar-series/design`（表单）、`POST /api/avatar-series/design/:id`（改描述重来）、`/style`（重试写画风）、`/redraw { assistantId }` 或 `{ character }`（按角色表画的系列重画角色）、`/generate-all`、`/finish`，都返回整份头像视图。页面是 `web/src/components/SeriesDesign.tsx`：设计中的系列在画廊里标「设计中」，点进去接着做。
+
+### 角色表与「沿用动物」（`shared/avatar-cast.ts`）
+
+- 一套系列 = 一张角色表 + 一种画风。角色表（`AvatarCast`）是一组角色：id、中英文名、职责关键词、默认颜色、一句出图用的英文外观描述（`subject`，不带道具），还记着哪个角色是主助手的。第一张是「动物」（`ANIMALS_CAST`，16 只，Hob 是狮子）；自带的扁平、黏土、像素三套都由它拼出来，系列上写 `cast: "animals"`（校验：`cast` 要是字符串；按角色表来的系列 `hob` 可以是角色表里还没画好的角色）。
+- 设计表单的「角色」：**沿用「动物」**（默认）或**新想一类角色**（297 的做法）。沿用时写画风用 `CAST_STYLE_PROMPT`（两行：中文画风、英文画风，主体类别就是角色表的类别，提示词里带类别、个数和前 4 个角色的例子）；样图和整套都走 `avatarGen.startCast`：一个角色一个 run（`castCharacter` 记着画的是谁，`assistantId` 为空），主体直接用角色表的英文描述、不调写主体的模型，第 3 次不换主体，三次没过就失败、可以单独重画。画好的角色**不带 `owner`**，id、名字、关键词照角色表，写进 `series.json` 的 `characters`（顺序照角色表），所以助手按职责自动分到角色，不记 `avatarPicks`。
+- 分角色看整张角色表：`resolveSeriesPicks` 的池子是角色表里的全部角色，还没画好的也占着位，这样画好以后分到它的助手自动换上；画好以前 `renderAvatar` 退回火苗（助手自己的道具和颜色），`seriesMappings` 标 `pending`，详情页写「这个角色还没画好」。主助手那个角色跑完（过没过都算）就排另外 3 个（`design.sampled` 记着只排一次），整套照样能画完。
+- 接口：`POST /api/avatar-gen { seriesId, castCharacters }` 按角色表画（只有自己设计的系列可以，自带的和插件的是只读的）；导出成插件时按角色表来的角色原样带角色表的关键词和 `cast`。
+- 收进自带系列：`scripts/import-builtin-series.mjs <HOB_HOME>/avatars/<系列目录> <新的系列 id> [英文名]`——有角色没画完的不收；像素系列把网格写进 `shared/avatar-<系列 id>-pixel.ts`，插画系列把图拷（png / jpg 转）成 `web/public/avatars/<系列 id>/<角色 id>.webp`，系列定义加进 `shared/avatar-builtin-extra.ts`（标记处追加），`BUILTIN_AVATAR_SERIES` 带上它；写之前先过格式校验，写完跑 `npm run typecheck`。
 
 ### 系列导出成插件、本地安装（`server/src/avatar-series-plugin.ts`、`server/src/zip.ts`）
 

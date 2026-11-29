@@ -298,7 +298,9 @@ export class AvatarGenManager {
     const previous = this.runs.get(runId);
     if (!previous) return { run: previous as unknown as AvatarGenRun, error: t("生成记录不存在。"), status: 404 };
     const started = previous.castCharacter ? this.startCast(previous.seriesId, [previous.castCharacter]) : this.start(previous.seriesId, [previous.assistantId]);
-    if (started.error || !started.runs.length) return { run: previous, error: started.error ?? t(previous.castCharacter ? "这个角色已经在画了。" : "这个助手已经在生成了。"), status: started.status ?? 409 };
+    if (started.error || !started.runs.length) {
+      return { run: previous, error: started.error ?? (previous.castCharacter ? t("这个角色已经在画了。") : t("这个助手已经在生成了。")), status: started.status ?? 409 };
+    }
     return { run: started.runs[0]! };
   }
 

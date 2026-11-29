@@ -22,10 +22,10 @@ afterAll(async () => { await browser?.close(); await server?.close(); });
 const settings = (id: string) => page.goto(`${base}/?mock=1&scene=s1#/chat/${id}/assistant`);
 const block = () => page.locator(".sidebar-page-assistant");
 
-describe("助手设置里的形象定义", () => {
+describe("助手设置里的头像特征", () => {
   it("写好的：标志物和代表色，没有气质那一行；从火苗的道具推出来的标志目标一句，有标志物就是「重新写」", async () => {
     await settings("bird");
-    await block().getByText("形象定义").waitFor();
+    await block().getByText("头像特征").waitFor();
     expect(await block().getByLabel("标志物").inputValue()).toBe("小望远镜");
     expect(await block().getByText("蓝", { exact: true }).count()).toBeGreaterThan(0);
     expect(await block().getByText("代表色").count()).toBe(1);

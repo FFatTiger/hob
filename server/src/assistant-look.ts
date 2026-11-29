@@ -1,4 +1,4 @@
-// 助手的形象定义（标志物；代表色就是 sprite 里的颜色）：标志物缺的时候让模型选一个。
+// 助手的头像特征（标志物；代表色就是 sprite 里的颜色）：标志物缺的时候让模型选一个。
 // 用全局的对话模型单独调一次（reasoning off，45 秒超时），不走助手自己的会话。
 // 什么时候选：新建助手以后在后台选一次（标志物能从火苗的道具推出来就不调；不挡建助手；选失败不影响助手，
 // 原因记在 look.error，设置页上看得到、能重试；没配对话模型时不写、不报错）；老助手不批量补，设置页上点「让模型写」；
@@ -52,10 +52,10 @@ function stripLabel(line: string): string {
 export function parseLookAnswer(text: string): { ok: false; error: string } | { ok: true; emblem: string } {
   const answer = text.trim().slice(0, 120) || t("空");
   const line = text.split(/\r?\n/).find((raw) => stripLabel(raw));
-  if (!line) return { ok: false, error: t("写形象定义失败：模型没有给标志物（回答：{answer}）", { answer }) };
+  if (!line) return { ok: false, error: t("写头像特征失败：模型没有给标志物（回答：{answer}）", { answer }) };
   const name = stripLabel(line).split(NOT_IN_NAME)[0]!.replace(QUOTES, "").replace(TRAILING, "").trim();
   const emblem = clampLookText(name, EMBLEM_MAX);
-  if (!emblem) return { ok: false, error: t("写形象定义失败：模型没有给标志物（回答：{answer}）", { answer }) };
+  if (!emblem) return { ok: false, error: t("写头像特征失败：模型没有给标志物（回答：{answer}）", { answer }) };
   return { ok: true, emblem };
 }
 
@@ -98,7 +98,7 @@ export class AssistantLookManager {
     if (assistant.primary) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
     const current: AssistantLook = lookOf(assistant);
     if (current.emblem && options.rewrite !== true) return { ok: true, written: false, assistant: this.runtime.router.summary(assistant) };
-    if (this.writing.has(assistantId)) return { ok: false, status: 409, error: t("这个助手的形象定义正在写。") };
+    if (this.writing.has(assistantId)) return { ok: false, status: 409, error: t("这个助手的头像特征正在写。") };
     let ref: string;
     try {
       ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
@@ -136,11 +136,11 @@ export class AssistantLookManager {
         { reasoning: "off", maxTokens: 80, signal: AbortSignal.timeout(45_000), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
       );
       if (response.stopReason === "error" || response.stopReason === "aborted") {
-        return { ok: false, error: t("写形象定义失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("45 秒内没有回答") : t("模型没有给出回答")) }) };
+        return { ok: false, error: t("写头像特征失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("45 秒内没有回答") : t("模型没有给出回答")) }) };
       }
       return parseLookAnswer(textOfContent(response.content));
     } catch (error) {
-      return { ok: false, error: t("写形象定义失败：{reason}", { reason: error instanceof Error ? error.message : String(error) }) };
+      return { ok: false, error: t("写头像特征失败：{reason}", { reason: error instanceof Error ? error.message : String(error) }) };
     }
   }
 }

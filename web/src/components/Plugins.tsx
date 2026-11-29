@@ -338,7 +338,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     <div className="plugin-local-install">
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
       <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("本地安装插件")}</button>
-      <span className="plugin-note">{t("上传一个插件目录打成的 zip（比如别人导出的头像系列）。只解压和校验，不运行里面的任何东西。")}</span>
+      <span className="plugin-note">{t("上传一个插件目录打成的 zip（比如别人导出的头像）。只解压和校验，不运行里面的任何东西。")}</span>
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件")} onChange={(event) => setQuery(event.target.value)} /></label>
     {categories.length > 1 && <div className="home-filters plugin-category-filter"><button className={`home-filter${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`home-filter${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}

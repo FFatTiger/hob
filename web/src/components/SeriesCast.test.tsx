@@ -98,12 +98,12 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
 const text = (html: string) => html.replace(/<[^>]+>/g, "\n").replace(/\n · \n/g, " · ").replace(/\n+/g, "\n");
 
 describe("详情页：按角色表来的系列", () => {
-  it("标「角色：动物 · 16 个」，没画好的数出来；全家福里没画好的是占位；没画好的角色列出原因、可以重画；分到它的助手标「这个角色还没画好」并能重画", () => {
+  it("标「形象：动物（16 个角色）· 画风：水墨动物」，没画好的数出来；全家福里没画好的是占位；没画好的角色列出原因、可以重画；分到它的助手标「这个角色还没画好」并能重画", () => {
     setup({ avatarGen: { generated: [], runs: [foxFailed], series: [INK], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDetail id={INK.id} />);
     const plain = text(html);
-    expect(plain).toContain("角色：动物 · 16 个，还有 14 个没画好");
-    expect(plain).toContain("图片系列 · 2 个角色");
+    expect(plain).toContain("形象：动物（16 个角色）· 画风：水墨动物，还有 14 个没画好");
+    expect(plain).toContain("图片系列");
     expect(html).toContain('class="series-pending"');
     expect(plain).toContain("3 次都没通过检查：主体太小");
     expect(plain).toContain("没画好的角色：分到它的助手先退回火苗头像，画好以后自动换上。");
@@ -122,7 +122,7 @@ describe("详情页：按角色表来的系列", () => {
     setup({ avatarGen: { generated: [], runs: [], series: [FULL], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDetail id={FULL.id} />);
     const plain = text(html);
-    expect(plain).toContain("角色：动物 · 16 个");
+    expect(plain).toContain("形象：动物（16 个角色）· 画风：水彩动物");
     expect(plain).not.toContain("没画好");
     expect(html).not.toContain('class="series-pending"');
     expect(plain).toContain("猫 · 按职责分配");

@@ -216,7 +216,7 @@ describe("让模型选标志物", () => {
       // 模型请求出错
       ctx.answers.push(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider down" }));
       const second = (await (await ctx.post(`/api/assistants/${ctx.assistant.id}/look`, { rewrite: true })).json()) as { assistant: Assistant; error?: string };
-      expect(second.error).toContain("写形象定义失败");
+      expect(second.error).toContain("写头像特征失败");
       expect(second.error).toContain("provider down");
       expect(ctx.hob.runtime.store.assistant(ctx.assistant.id)!.look?.emblem).toBe("原来写的");
       // 再写成功：原因清掉

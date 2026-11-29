@@ -1229,7 +1229,7 @@ function PanelText({ value, multiline, placeholder, long, label, save }: { value
 }
 
 /**
- * 形象定义：标志物和代表色。只在画头像时用，助手工作时看不到。
+ * 头像特征：标志物和代表色。只在画头像时用，助手工作时看不到。
  * 标志物可以直接改；没有时（自画道具、没有道具推得出来的）放一个「让模型写」，有了以后是「重新写」。
  * 正在写时显示进行中的状态，失败显示原因。代表色只显示：改颜色走上面头像那个入口。
  * 主助手是整套头像的基准，没有标志物，也就没有可写的东西，不放按钮。
@@ -1267,7 +1267,7 @@ function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => v
   return (
     <>
       <div className="sech">
-        <span>{t("形象定义")}</span>
+        <span>{t("头像特征")}</span>
         {a.primary ? null : (
           <button type="button" className="hob-btn" disabled={writing || feedback.busy} onClick={() => void write(!missing)}>
             {writing ? t("正在写…") : missing ? t("让模型写") : t("重新写")}
@@ -1551,7 +1551,7 @@ export function SpritePicker({ aid, sprite, prop, series: seriesOverride, onDone
       <div className="note sprite-note">
         {series.kind === "image"
           ? t("这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。")
-          : t("角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。")}
+          : t("角色在当前这一套头像里选，颜色一直跟着这个助手；换形象和画风在设置 → 外观里。")}
       </div>
     </>
   );
@@ -1679,7 +1679,7 @@ function AssistantSettings() {
   const bigav = useRef<HTMLDivElement>(null);
   if (!profile) return <Empty><DelayedText text={t("正在读取档案…")} /></Empty>;
   const a = profile.assistant;
-  // 形象定义里点「更换」代表色：打开上面头像的那个选择器（颜色在它那一排），滚到看得到的地方
+  // 头像特征里点「更换」代表色：打开上面头像的那个选择器（颜色在它那一排），滚到看得到的地方
   const pickColor = () => {
     setPicking(true);
     bigav.current?.scrollIntoView({ block: "start", behavior: "smooth" });

@@ -11,6 +11,7 @@ import {
   type PixelAvatarSeries,
 } from "../../../shared/avatar-series.ts";
 import { castOf } from "../../../shared/avatar-cast.ts";
+import { avatarStyleEntry, avatarStyleEntryName } from "../../../shared/avatar-styles.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
@@ -68,7 +69,7 @@ export function SeriesDetail({ id }: { id: string }) {
     return (
       <>
         <SubBack label={t("外观")} />
-        <PageHead title={id} desc={t("找不到这套头像系列：它被删掉了，或者提供它的插件被卸载了。")} />
+        <PageHead title={id} desc={t("找不到这套头像：它被删掉了，或者提供它的插件被卸载了。")} />
       </>
     );
   }
@@ -116,8 +117,15 @@ export function SeriesDetail({ id }: { id: string }) {
   return (
     <>
       <SubBack label={t("外观")} />
-      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.origin?.source === "user" ? series.characters.length : series.characters.filter((character) => !("owner" in character)).length })}`} />
-      {cast ? <div className="note">{t("角色：{cast} · {n} 个", { cast: avatarName(cast), n: cast.characters.length })}{pending.length ? t("，还有 {n} 个没画好", { n: pending.length }) : null}</div> : null}
+      <PageHead title={avatarName(series)} desc={kindLabel(series.kind)} />
+      <div className="note">
+        {t("形象：{cast}（{n} 个角色）· 画风：{style}", {
+          cast: cast ? avatarName(cast) : avatarName(series),
+          n: cast ? cast.characters.length : series.characters.length,
+          style: avatarStyleEntryName(avatarStyleEntry(series)),
+        })}
+        {cast && pending.length ? t("，还有 {n} 个没画好", { n: pending.length }) : null}
+      </div>
       {series.origin?.source === "user" && !cast ? <div className="note">{t("自己设计的系列：每个助手的角色都是在这台机器上生成的。可以导出成插件包分享给别人。")}</div> : null}
       {series.origin?.source === "user" && cast ? <div className="note">{t("自己设计的系列：沿用角色表，角色表里的每个角色都是在这台机器上用新画风画的。可以导出成插件包分享给别人。")}</div> : null}
       {series.origin?.source === "plugin" ? <div className="note">{t("来自插件{plugin}的系列，只读：不能在这里改画法，可以为映射不上的助手生成。", { plugin: series.origin.pluginName ? `「${series.origin.pluginName}」` : "" })}</div> : null}

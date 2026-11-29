@@ -670,7 +670,7 @@ export interface AssistantPatch {
   abilities?: unknown;
   knowledge?: unknown;
   cwd?: unknown;
-  /** 形象定义（标志物），整份换；只有网页的 PATCH 和选标志物的代码会带，模型用的工具不带 */
+  /** 头像特征（标志物），整份换；只有网页的 PATCH 和选标志物的代码会带，模型用的工具不带 */
   look?: unknown;
 }
 
@@ -688,7 +688,7 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   if (body.instructions !== undefined && typeof body.instructions !== "string") return { status: 400, body: { error: "说明必须是文字。" } };
   let look: Assistant["look"] | undefined;
   if (body.look !== undefined) {
-    if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("形象定义无效。") } };
+    if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("头像特征无效。") } };
     const { emblem, error } = body.look as Record<string, unknown>;
     if ((emblem !== undefined && typeof emblem !== "string") || (error !== undefined && typeof error !== "string")) {
       return { status: 400, body: { error: t("标志物要是文字。") } };
@@ -905,7 +905,7 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
   bus.emit({ type: "assistant", assistant: router.summary(assistant) });
   // 头像：当前系列不是火苗时按职责挑角色，挑不到看开关和配置要不要自动生成（所有新建入口都从这里走）
   const avatar = assignAvatarForNewAssistant(runtime, assistant);
-  // 形象定义：建好以后在后台让模型写一次，不挡建助手；写失败不影响助手，原因记在设置页上看得到
+  // 头像特征：建好以后在后台让模型写一次，不挡建助手；写失败不影响助手，原因记在设置页上看得到
   void runtime.assistantLook.writeInBackground(assistant.id);
   return { status: 200, body: { assistant: router.summary(assistant), routineReport, avatar } };
 }

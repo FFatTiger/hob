@@ -539,7 +539,7 @@ export function PluginDetail({ id }: { id: string }) {
 
     {!hasList && !dataOnly && (!hasProviders || tools.total > 0) ? assistantSection : null}
     {!!item.skills?.length && <section className="plugin-section"><h2>{t("技能")}</h2><div className="plugin-list">{item.skills.map(skill => <div className="plugin-tool" key={skill}>{skill}</div>)}</div></section>}
-    {item.avatarSeries?.length ? <section className="plugin-section"><h2>{t("头像系列")} <span className="plugin-state">{t("只带数据，不运行代码")}</span></h2><div className="plugin-list">{item.avatarSeries.map(series => <div className="plugin-tool" key={series.id}>{series.errors.length ? <span className="plugin-tool-name">{series.name}</span> : <button type="button" className="rbtn plugin-tool-link" onClick={() => openAvatarSeries(series.id)}>{series.name}<Icon name="chev" size={13} /></button>}{series.errors.length ? <span className="plugin-series-errors">{series.errors.join("；")}</span> : null}</div>)}</div></section> : null}
+    {item.avatarSeries?.length ? <section className="plugin-section"><h2>{t("头像")} <span className="plugin-state">{t("只带数据，不运行代码")}</span></h2><div className="plugin-list">{item.avatarSeries.map(series => <div className="plugin-tool" key={series.id}>{series.errors.length ? <span className="plugin-tool-name">{series.name}</span> : <button type="button" className="rbtn plugin-tool-link" onClick={() => openAvatarSeries(series.id)}>{series.name}<Icon name="chev" size={13} /></button>}{series.errors.length ? <span className="plugin-series-errors">{series.errors.join("；")}</span> : null}</div>)}</div></section> : null}
   </div>;
 }
 

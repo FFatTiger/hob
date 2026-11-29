@@ -15,7 +15,9 @@ describe("设置搜索", () => {
     expect(firstMatchingSetting(sectionGroups(), "向量模型")).toBe("knowledge");
     expect(firstMatchingSetting(sectionGroups(), "最大并行任务数")).toBe("work");
     expect(firstMatchingSetting(sectionGroups(), "推送服务联系邮箱")).toBe("push");
-    expect(firstMatchingSetting(sectionGroups(), "头像系列")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "头像")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "形象")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "画风")).toBe("appearance");
     expect(firstMatchingSetting(sectionGroups(), "配色")).toBe("appearance");
     expect(firstMatchingSetting(sectionGroups(), "界面样式")).toBe("appearance");
     expect(firstMatchingSetting(sectionGroups(), "圆角")).toBe("appearance");

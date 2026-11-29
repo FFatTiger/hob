@@ -44,7 +44,6 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import type { Layout } from "../layout.ts";
-import { getAvatarSeries } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -121,7 +120,8 @@ import {
   useApp,
   type Theme,
 } from "../store.ts";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SeriesGallery, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
@@ -584,7 +584,6 @@ function AppearanceSection() {
   const s = useApp();
   const themes = themeItems();
   const feedback = useSaveFeedback();
-  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
   if (s.sub?.kind === "avatarSeriesDesign") return <SeriesDesign id="new" />;
   if (s.sub?.kind === "avatarSeries") {
     // 自己设计的还在设计中：进去接着做；别的是详情页（不认识的 id 也走详情页，那里会说找不到）
@@ -592,9 +591,14 @@ function AppearanceSection() {
     const target = s.avatarGen.series.find((item) => item.id === sub.id);
     return target?.design?.status === "draft" ? <SeriesDesign id={target.id} /> : <SeriesDetail id={sub.id} />;
   }
+  // 选中的那一张：点画风卡才换过去；已经是这一套就什么都不存
+  const pickSeries = (id: string) => {
+    if (id === s.settings.settings.general.avatarSeries) return;
+    void feedback.save({ general: { avatarSeries: id } });
+  };
   return (
     <>
-      <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像系列。")} />
+      <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
       <Group>
         <div className="lbl">{t("主题")}</div>
         <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
@@ -625,11 +629,12 @@ function AppearanceSection() {
       </Group>
 
       <Group>
-        <div className="lbl">{t("头像系列")}</div>
-        <SeriesGallery
+        <div className="lbl">{t("头像")}</div>
+        <AvatarPicker
           items={avatarSeriesList()}
-          value={series.id}
+          value={s.settings.settings.general.avatarSeries}
           assistants={s.assistants}
+          onPick={pickSeries}
           onOpen={openAvatarSeries}
           onDesign={() => openAvatarSeries("new")}
           errors={s.avatarGen.seriesErrors}
@@ -641,14 +646,14 @@ function AppearanceSection() {
             <button type="button" className="link" onClick={() => void dismissAvatarNotice()}>{t("知道了")}</button>
           </div>
         ) : null}
-        <div className="note">{t("所有助手一起换成这个系列，包括主助手。点进去可以在这个系列里给每个助手换角色，映射不上的助手还能生成一个。")}</div>
+        <div className="note">{t("形象决定每个助手是谁，画风决定怎么画，两样可以分开换。换了以后所有助手一起换，包括主助手。")}</div>
       </Group>
 
       <Group>
         <div className="lbl">{t("新助手挑不到角色时自动生成头像")}</div>
         <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("新助手挑不到角色时自动生成头像")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })} />
         <SaveFeedback message={feedback.message} />
-        <div className="note">{t("新建的助手在当前系列里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前系列里生成一个，要几分钟，生成好自动换上；过程在 设置 → 外观 → 头像系列 的详情里能看到。关着的话详情页照旧标「映射不上」，可以手动生成。")}</div>
+        <div className="note">{t("新建的助手在当前这一套里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前这一套里生成一个，要几分钟，生成好自动换上；过程在 设置 → 外观 的头像详情里能看到。关着的话详情页照旧标「映射不上」，可以手动生成。")}</div>
       </Group>
     </>
   );

@@ -116,8 +116,10 @@ export interface PixelAvatarSeries {
   generation?: AvatarGenerationTemplate;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
-  /** 角色表 id（如 animals）：这套的角色来自哪张角色表，界面上标「角色：动物 · 16 个」；没写就是这套自己的角色 */
+  /** 角色表 id（如 animals）：这套的角色来自哪张角色表，设置里按它归到形象「动物」；没写就是这套自己的角色（自己一个形象） */
   cast?: string;
+  /** 画风 id（shared/avatar-styles.ts 的画风库）：和 cast 一起决定这套归到哪个形象的哪种画风；没写时画风一栏用这套自己的名字 */
+  style?: string;
 }
 
 export interface VectorPathPart {
@@ -161,6 +163,7 @@ export interface VectorAvatarSeries {
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
   cast?: string;
+  style?: string;
 }
 
 /**
@@ -189,6 +192,7 @@ export interface ImageAvatarSeries {
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
   cast?: string;
+  style?: string;
 }
 
 export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | ImageAvatarCharacter;
@@ -713,6 +717,7 @@ export const FLAME_SERIES: PixelAvatarSeries = {
   name: "火苗",
   nameEn: "Flame",
   kind: "pixel",
+  style: "pixel",
   size: SPRITE_SIZE,
   ink: SPRITE_INK,
   hob: "hob",
@@ -737,12 +742,13 @@ export const FLAME_SERIES: PixelAvatarSeries = {
  * 图在 web/public/avatars/<系列 id>/，随前端构建一起发出去（dist/web 在 package.json 的 files 里）。
  * 角色 id、名字、关键词都来自角色表（shared/avatar-cast.ts），这里只负责画风和图。
  */
-function imageSeries(id: string, name: string, nameEn: string, generation: AvatarGenerationTemplate): ImageAvatarSeries {
+function imageSeries(id: string, name: string, nameEn: string, style: string, generation: AvatarGenerationTemplate): ImageAvatarSeries {
   return {
     id,
     name,
     nameEn,
     kind: "image",
+    style,
     hob: ANIMALS_CAST.hob,
     supportsProps: false,
     cast: ANIMALS_CAST.id,
@@ -752,13 +758,13 @@ function imageSeries(id: string, name: string, nameEn: string, generation: Avata
 }
 
 /** 扁平插画、黏土玩偶：同一个主题两种生图画风。 */
-export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration", {
+export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration", "flat", {
   style: "扁平插画：简洁的矢量风插画，大色块、干净的轮廓线、少量柔和渐变，可爱友好",
   prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a flat vector-style illustration of {subject}: head portrait only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, cute and friendly, bold simple shapes, clean outlines, soft shading, a small harmonious palette. Style: flat illustration, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame.",
   refs: ["lion", "cat", "fox"],
   background: "#ff00ff",
 });
-export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine", {
+export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine", "clay", {
   style: "黏土玩偶：像手工捏的黏土小像，圆润的造型、柔和的棚拍光、看得出黏土质感，可爱友好",
   prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a cute clay figurine of {subject} photographed as a product shot: head only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, soft studio lighting, visible clay texture, rounded shapes, friendly expression. Style: clay figurine, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow on the background, no frame.",
   refs: ["lion", "cat", "fox"],
@@ -789,6 +795,7 @@ export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
   name: "像素动物",
   nameEn: "Pixel animals",
   kind: "pixel",
+  style: "pixel",
   size: 36,
   ink: "#3a1300",
   hob: ANIMALS_CAST.hob,

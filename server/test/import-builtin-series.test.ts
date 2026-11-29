@@ -133,6 +133,29 @@ describe("scripts/import-builtin-series.mjs", () => {
     expect(extra).toContain('import { ANIMALS_CAST } from "./avatar-cast.ts";');
   });
 
+  it("给了画风 id 就写进收进来的系列定义；不认识的说清可选哪几种", () => {
+    const root = fakeRepo();
+    const dir = seriesDir("image");
+    const result = run([dir, "animals-paper", "Paper cut", "clay"], root);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8"))).toMatchObject({ id: "animals-paper", name: "水彩动物", nameEn: "Paper cut", cast: "animals", style: "clay" });
+    // 不给画风：定义里不写这一项
+    const plain = run([seriesDir("pixel"), "animals-wool"], root);
+    expect(plain.code).toBe(0);
+    const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
+    expect(itemFields(extra)).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", cast: "animals" });
+    expect(itemFields(extra)).not.toHaveProperty("style");
+    expect(extra.split("// @@series")[1]).toContain("\"id\": \"animals-paper\"");
+    // 不认识的画风：说清可选哪几种，什么都没写
+    const before = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
+    const bad = run([seriesDir("image"), "animals-other", "", "watercolor"], root);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("画风「watercolor」不认识");
+    expect(bad.stderr).toContain("pixel、flat、clay、painted");
+    expect(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).toBe(before);
+  });
+
   it("有角色没画完的不收，报出是哪几个；不是沿用角色表的、主助手角色不对的、id 不合法的也说清；什么都没写", () => {
     const root = fakeRepo();
     const missing = run([seriesDir("pixel", { missing: ["owl", "turtle"] }), "animals-x"], root);

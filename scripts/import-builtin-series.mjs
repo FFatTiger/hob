@@ -1,7 +1,8 @@
 // 把一套用「沿用动物」设计完的系列收进仓库，成为自带系列（给总指挥用）。
 // 用法：
-//   node scripts/import-builtin-series.mjs <HOB_HOME>/avatars/<系列目录> <新的系列 id> [英文名]
-//   例：node scripts/import-builtin-series.mjs ~/.hob/avatars/user-abc123 animals-wool "Wool felt"
+//   node scripts/import-builtin-series.mjs <HOB_HOME>/avatars/<系列目录> <新的系列 id> [英文名] [画风 id]
+//   例：node scripts/import-builtin-series.mjs ~/.hob/avatars/user-abc123 animals-wool "Wool felt" clay
+// 画风 id 是画风库（shared/avatar-styles.ts）里的一种，写进收进来的系列定义；不给就不写，界面上画风一栏用系列自己的名字。
 // 输入是数据目录里那套系列的目录（series.json + 图片），脚本不读线上数据目录，用哪个目录由调用的人定。
 // 做的事：
 //   - 像素系列：角色网格写进 shared/avatar-<系列 id>-pixel.ts（和 avatar-animals-pixel.ts 一样的格式）
@@ -12,6 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { basename, join, resolve } from "node:path";
 import { castById } from "../shared/avatar-cast.ts";
 import { validateAvatarSeries } from "../shared/avatar-series.ts";
+import { AVATAR_STYLES, avatarStyleById } from "../shared/avatar-styles.ts";
 import { decodeImage, encodeWebp } from "../server/src/avatar-normalize.ts";
 
 const BUILTIN_IDS = ["flame", "animals-flat", "animals-clay", "animals-pixel"];
@@ -23,12 +25,13 @@ function fail(message) {
   process.exit(1);
 }
 
-const [dirArg, idArg, nameEnArg] = process.argv.slice(2);
+const [dirArg, idArg, nameEnArg, styleArg] = process.argv.slice(2);
 if (!dirArg || !idArg) {
-  console.error("用法：node scripts/import-builtin-series.mjs <系列目录> <新的系列 id> [英文名]");
+  console.error("用法：node scripts/import-builtin-series.mjs <系列目录> <新的系列 id> [英文名] [画风 id]");
   process.exit(2);
 }
 if (!SLUG.test(idArg) || BUILTIN_IDS.includes(idArg)) fail(`系列 id「${idArg}」无效：要小写字母、数字、连字符，且不和已有的自带系列重复。`);
+if (styleArg && !avatarStyleById(styleArg)) fail(`画风「${styleArg}」不认识：可选 ${AVATAR_STYLES.map((style) => style.id).join("、")}。`);
 const dir = resolve(dirArg);
 const seriesFile = join(dir, "series.json");
 if (!existsSync(seriesFile)) fail(`找不到 ${seriesFile}：第一个参数要是 HOB_HOME/avatars/<系列目录>。`);
@@ -62,6 +65,7 @@ const definition = {
   hob: cast.hob,
   supportsProps: false,
   cast: cast.id,
+  ...(styleArg ? { style: styleArg } : {}),
   generation: {
     style: raw.generation?.style,
     prompt: raw.generation?.prompt,

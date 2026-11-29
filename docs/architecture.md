@@ -500,6 +500,10 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - 本地安装：插件页的「本地安装插件」（`POST /api/plugins/upload`，multipart 的 `file`）上传 zip，`readZip` 解开（只认 Store / Deflate；越界路径、符号链接、加密、重复文件、校验不对都拒绝；每文件 1 MB、总共 20 MB），plugin.json 在根上或唯一的一级目录里都认，写进临时目录后走 `PluginStore.installLocal`：清单要能读、`name` 是合法插件 id，同 id 已装的要先卸载；来源记成 `local`（界面上叫「本地安装」），不从插件源更新。全程只解压和校验，不运行插件里的任何东西。
 - 插件详情列出它声明的系列（`PluginView.avatarSeries`）：合格的点进画廊详情，不合格的写清哪里不对。卸载插件时它声明的系列名下生成的角色目录（`avatars/<插件 id>__<系列 id>/`）一起删。zip 读写是自己写的最小实现（标准库 zlib），没有加依赖。
 
+### 新助手自动配头像（`server/src/avatar-auto.ts`）
+
+- 设置 → 外观有开关「新助手挑不到角色时自动生成头像」（`general.avatarAutoGenerate`，默认开，旧设置文件没有按开）。所有新建入口（`create_assistant` 工具、界面上点草稿卡的「创建」）都走 `createFromDraft`，建好以后 `assignAvatarForNewAssistant`：当前系列是火苗不配；别的系列先按 296 的映射挑角色——映射得上就只在工具返回里说一句「头像：按职责配了「X」。」（不持久化，和详情页的按职责分配一样稳定算出来）；映射不上（原来是自画头像，或者和别的助手分到了同一个角色）时，开关开着、系列有生成模板、图像生成配了就排一次生成（run 标 `auto`，生成好自动记成 `avatarPicks`，过程在详情页可见），工具返回「头像：这套系列里没有合适的角色，已开始生成。」；不能生成的写清原因（设置里关着 / 没有生成模板 / 图像生成没配去哪里配），详情页照旧标「映射不上」。只管新建的助手，换系列时映射不上的仍由用户在详情页点「为 N 个助手生成头像」。
+
 ## 填写登录
 
 Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。
@@ -559,7 +563,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 ## 设置（settings.json / secrets.json）
 
 - 界面能改的东西都在 `HOB_HOME/system/settings.json`：`{ revision, settings: { general, providers, models, image, work } }`。
-  - `general`：`theme`（system / light / dark）、`timezone`（默认系统时区）、`proxy`（HTTP/HTTPS 代理地址，空表示关闭）、`noProxy`（逗号分隔的 NO_PROXY 地址，默认 `localhost,127.0.0.1,::1`）、`aboutYou`（称呼、语言、其他说明）。
+  - `general`：`theme`（system / light / dark）、`timezone`（默认系统时区）、`proxy`（HTTP/HTTPS 代理地址，空表示关闭）、`noProxy`（逗号分隔的 NO_PROXY 地址，默认 `localhost,127.0.0.1,::1`）、`avatarSeries`（当前头像系列，不认识的 id 原样留着，由登记表决定退不退回火苗）、`avatarAutoGenerate`（新助手挑不到角色时自动生成，默认开）、`aboutYou`（称呼、语言、其他说明）。
   - `models`：`roster`（能用哪些模型 + 每句定位 + 默认思考档）、`conversation` / `work` 两个角色、`thinking`（每个模型的自定义思考档，键是 `"服务商/模型"`；没存就用默认规则，见“思考档”）。
   - `providers`：`ProviderSettings[]`，只有 `kind: "builtin"`（引擎自带服务商，只填 Key）和 `kind: "custom"`（兼容接口：`id` slug、`name`、`api`、`baseUrl`、`models[]`，每个模型可带 `extra` 原样透传给引擎）。Key 在 `secrets.json` 的 `provider:<id>`，接口只给 `keyConfigured`。写入走 `PUT /api/providers/:id`。
   - `search`：联网搜索服务商顺序、开关和服务地址（支持 SearXNG、Exa、Tavily、Brave、Serper、Jina、Firecrawl、Perplexity、You.com、Ollama、OpenAI、DeepSeek；其中 DeepSeek、Exa、Tavily、Jina、Firecrawl 兼作 `web_fetch` 原生网页抓取，其余或 `raw=true` 走通用 HTML 抓取），密钥手动填写并存入 `secrets.json` 的 `search:<name>`（OpenAI 可复用已配置的模型服务商）。搜索与抓取工具对 Router 和 Worker 可用。

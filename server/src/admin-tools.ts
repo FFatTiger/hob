@@ -16,6 +16,7 @@ import { THINKING_TEXT } from "../../shared/thinking.ts";
 import type { Assistant, Draft, Group, GroupItem, Place } from "../../shared/types.ts";
 import type { AssistantPatch } from "./actions.ts";
 import { createFromDraft, updateAssistant } from "./actions.ts";
+import { avatarAssignLine, type AvatarAssignResult } from "./avatar-auto.ts";
 import { listAssistantSkills } from "./assistant-skills.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { newId } from "./ids.ts";
@@ -448,9 +449,10 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           const reason = (created.body as { error?: string }).error ?? "原因不明";
           return fail(`创建失败：${reason}。草稿卡还在，可以在卡上点「创建」。`);
         }
-        const { assistant, routineReport } = created.body as { assistant: { id: string; name: string }; routineReport: string[] };
+        const { assistant, routineReport, avatar } = created.body as { assistant: { id: string; name: string }; routineReport: string[]; avatar: AvatarAssignResult };
         if (groupId) await announce({ conversation: t("已创建助手「{name}」", { name: assistant.name }) });
-        return ok([t("已创建助手「{name}」（{id}）。", { name: assistant.name, id: assistant.id }), ...routineReport].join("\n"));
+        const avatarLine = avatarAssignLine(avatar);
+        return ok([t("已创建助手「{name}」（{id}）。", { name: assistant.name, id: assistant.id }), ...routineReport, ...(avatarLine ? [avatarLine] : [])].join("\n"));
       },
     },
     {

@@ -2,6 +2,7 @@ import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
 import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
+import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -883,7 +884,9 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
   store.saveDraft(created);
   bus.emit({ type: "draft", draft: created });
   bus.emit({ type: "assistant", assistant: router.summary(assistant) });
-  return { status: 200, body: { assistant: router.summary(assistant), routineReport } };
+  // 头像：当前系列不是火苗时按职责挑角色，挑不到看开关和配置要不要自动生成（所有新建入口都从这里走）
+  const avatar = assignAvatarForNewAssistant(runtime, assistant);
+  return { status: 200, body: { assistant: router.summary(assistant), routineReport, avatar } };
 }
 
 export function dismissDraft(runtime: HobRuntime, draftId: string): ActionResult {

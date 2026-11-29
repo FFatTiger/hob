@@ -643,6 +643,13 @@ function AppearanceSection() {
         ) : null}
         <div className="note">{t("所有助手一起换成这个系列，包括主助手。点进去可以在这个系列里给每个助手换角色，映射不上的助手还能生成一个。")}</div>
       </Group>
+
+      <Group>
+        <div className="lbl">{t("新助手的头像")}</div>
+        <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("新助手挑不到角色时自动生成头像")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })}>{t("新助手挑不到角色时自动生成头像")}</button>
+        <SaveFeedback message={feedback.message} />
+        <div className="note">{t("新建的助手在当前系列里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前系列里生成一个，要几分钟，生成好自动换上；过程在 设置 → 外观 → 头像系列 的详情里能看到。关着的话详情页照旧标「映射不上」，可以手动生成。")}</div>
+      </Group>
     </>
   );
 }

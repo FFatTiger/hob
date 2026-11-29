@@ -33,17 +33,25 @@ export const MAX_CONCURRENT = 2;
 export const MAX_ATTEMPTS = 3;
 /** 写主体那一句最多几个词。 */
 const SUBJECT_MAX_WORDS = 25;
+/** 中文短名最多几个字（提示词要求 2 到 6 个，模型写长了就截）。 */
+const SHORT_NAME_MAX = 6;
 
 /** 查默认对话模型用的空助手（不看助手自己的模型）。 */
 const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
 
-/** 写主体用的提示词（票里给的原文，不改字）。 */
+/** 写主体用的提示词（票里给的原文，不改字；真实评测后用户同意改成两行输出的这一版）。 */
 export const SUBJECT_PROMPT = `你在为一套头像系列补一个角色。
 系列：{series}。画风：{style}。
 这套里已有的角色：{existing}。
 要补的助手叫「{name}」，职责：{duty}。{custom}
 选一个和这套系列同一类的主体（比如这是动物系列就选一种动物），不要和已有角色重复，最好让人一看就能联想到这个助手是做什么的；可以带一件和职责有关的小道具，道具要小，不能挡住脸和眼睛。
-用一句英文名词短语描述这个角色的外观（是什么、主要颜色、道具），不超过 25 个词。只输出这句话。`;
+头像的眼睛会上下左右看，所以眼睛四周要留一圈干净的单色脸：和职责有关的配饰放在头顶、耳朵或手里的道具上，眼睛附近不戴东西（比如眼镜、护目镜、帽檐），也不画条纹、斑块。
+输出两行，只输出这两行：
+第一行：这个角色的中文短名，2 到 6 个字。
+第二行：一句英文名词短语，描述这个角色的外观（是什么、主要颜色、道具），不超过 25 个词。`;
+
+/** 第 3 次重画前换主体时，接在写主体提示词后面的一段（票里给的原文，不改字）。 */
+export const SUBJECT_SWITCH_PROMPT = `上一个主体是「{previousName}」（{previousSubject}），画了两次，眼睛四周都不够空，眼睛动不起来。换一个主体，这次让眼睛四周留出更多干净的脸。`;
 
 export interface AvatarGenManagerOptions {
   /** 测试注入假的服务商接口（出图） */
@@ -52,13 +60,39 @@ export interface AvatarGenManagerOptions {
   webDir?: string;
 }
 
-/** 模型输出为空、超长或带了多余内容：截取第一行，超长就截断，空的就当失败（不编一个默认值冒充）。 */
-export function cleanSubject(text: string): string {
-  const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line) ?? "";
-  const unquoted = firstLine.replace(/^["“”'「」]+|["“”'「」]+$/g, "").replace(/[.。!！]+$/, "").trim();
-  if (!unquoted) return "";
-  const words = unquoted.split(/\s+/);
-  return words.length > SUBJECT_MAX_WORDS ? words.slice(0, SUBJECT_MAX_WORDS).join(" ") : unquoted;
+/** 写主体 parsed：中文短名（没有就退回英文描述）和出图用的英文描述。 */
+export interface Subject {
+  ok: true;
+  shortName: string;
+  subject: string;
+}
+
+const CJK = /[\u3400-\u9fff]/;
+const LINE_LABEL = /^(?:第[一二两]\行|中文短名|短名|名字|英文描述|英文短语|英文名|外观|描述)\s*[:：]\s*/;
+
+/**
+ * 解析模型的回答：含中文的那一行是短名，另一行是英文描述（出图只用它）。
+ * 带了多余内容就取对应的那一行；超长截断；空的当失败（不编一个默认值冒充）。
+ * 没有英文描述算失败；只缺中文短名时短名退回用英文描述，不算失败。
+ */
+export function parseSubjectAnswer(text: string): { ok: false; error: string } | ({ ok: true } & Subject) {
+  const lines = text.split(/\r?\n/).map((line) => line.replace(LINE_LABEL, "").replace(/^[\*\-•\d.、\s]+/, "").replace(/^["“”'「」]+|["“”'「」]+$/g, "").trim()).filter((line) => line && !/^[（(]?\s*[)）]$/.test(line));
+  const cleanEnglish = (line: string): string => {
+    const unquoted = line.replace(/[.。!！]+$/, "").trim();
+    const words = unquoted.split(/\s+/);
+    return words.length > SUBJECT_MAX_WORDS ? words.slice(0, SUBJECT_MAX_WORDS).join(" ") : unquoted;
+  };
+  let shortName = "";
+  let subject = "";
+  for (const line of lines) {
+    if (CJK.test(line)) {
+      if (!shortName) shortName = line.replace(/[。.!！，,、\s]+$/g, "").slice(0, SHORT_NAME_MAX);
+    } else if (!subject && /[a-z]/i.test(line)) {
+      subject = cleanEnglish(line);
+    }
+  }
+  if (!subject) return { ok: false, error: t("写主体失败：模型没有给出英文描述（回答：{answer}）", { answer: text.trim().slice(0, 120) || t("空") }) };
+  return { ok: true, shortName: shortName || subject, subject };
 }
 
 /** 颜色的名字，显示时再翻。 */
@@ -249,12 +283,12 @@ export class AvatarGenManager {
     }
     // 1. 写主体
     this.update(run.id, { step: "subject" });
-    const subject = await this.writeSubject(series, assistant);
-    if (!subject) {
-      this.update(run.id, { status: "failed", step: undefined, error: t("写主体失败：模型没有给出外观描述。"), endedAt: new Date().toISOString() });
+    let subject = await this.writeSubject(series, assistant);
+    if (subject.ok) this.update(run.id, { subject: subject.subject, shortName: subject.shortName });
+    else {
+      this.update(run.id, { status: "failed", step: undefined, error: subject.error, endedAt: new Date().toISOString() });
       return;
     }
-    this.update(run.id, { subject });
 
     // 2. 出图 → 规整 → 检查，不通过带着原因重画，最多 MAX_ATTEMPTS 次。每次出图都是一次图像生成调用，都记在 attempts 里
     const attempts: AvatarGenAttempt[] = [];
@@ -263,13 +297,25 @@ export class AvatarGenManager {
     for (let n = 1; n <= MAX_ATTEMPTS; n++) {
       const attempt: AvatarGenAttempt = { n };
       attempts.push(attempt);
+      // 前两次都是眼睛能动的地方不够（主体本身把眼睛围住了，比如戴眼镜）：同一个主体画几次都过不了，第 3 次前先换一个主体。
+      // 其他原因（格子量错、贴边、找不到眼睛）照旧沿用原主体重画
+      if (n === MAX_ATTEMPTS && attempts.slice(0, -1).length === MAX_ATTEMPTS - 1 && attempts.slice(0, -1).every((a) => a.checks?.some((check) => check.key === "eyeReach" && !check.ok))) {
+        this.update(run.id, { step: "subject" });
+        const next = await this.writeSubject(series, assistant, subject);
+        if (next.ok) {
+          // 进度里看得出这一次换了主体；最终结果里的 subject / 短名是最后用的这个
+          attempt.subjectSwitch = { shortName: next.shortName, subject: next.subject, previous: { shortName: subject.shortName, subject: subject.subject } };
+          subject = next;
+          this.update(run.id, { subject: next.subject, shortName: next.shortName });
+        }
+      }
       let rawFile = "";
       let checks: NonNullable<AvatarGenAttempt["checks"]>;
       let character: GeneratedAvatarCharacter["character"] | undefined;
       let cropped: Raster | undefined;
       setAttempts("image");
       try {
-        const raw = await generateImage(this.imageContext(run.seriesId), { prompt: this.imagePrompt(series, subject, reason), refs: await this.referenceImages(series) });
+        const raw = await generateImage(this.imageContext(run.seriesId), { prompt: this.imagePrompt(series, subject.subject, reason), refs: await this.referenceImages(series) });
         const kept = await this.keepRawImage(run.seriesId, run.id, n, raw);
         attempt.image = kept.image;
         rawFile = kept.file;
@@ -288,13 +334,13 @@ export class AvatarGenManager {
           attempt.result = result;
           setAttempts("check");
           checks = checkPixelAvatar(series, result, report);
-          if (checks.every((check) => check.ok)) character = { id: run.id, name: subject, keywords: [], defaultColor: assistantColorOf(assistant.sprite), art: result.art, pal: result.pal, ...(result.eyeBg ? { eyeBg: result.eyeBg } : {}), ...(result.eyeColor ? { eyeColor: result.eyeColor } : {}) };
+          if (checks.every((check) => check.ok)) character = { id: run.id, name: subject.shortName, keywords: [], defaultColor: assistantColorOf(assistant.sprite), art: result.art, pal: result.pal, ...(result.eyeBg ? { eyeBg: result.eyeBg } : {}), ...(result.eyeColor ? { eyeColor: result.eyeColor } : {}) };
         } else if (series.kind === "image") {
           const normalized = normalizeImage(raster, 256, bg);
           cropped = normalized.raster;
           attempt.result = { kind: "image", src: `/api/avatars/${series.id}/${run.id}.webp` };
           setAttempts("check");
-          const candidate: ImageAvatarCharacter = { id: run.id, name: subject, keywords: [], src: attempt.result.src };
+          const candidate: ImageAvatarCharacter = { id: run.id, name: subject.shortName, keywords: [], src: attempt.result.src };
           checks = checkImageAvatar(series, candidate, normalized.report, 256);
           if (checks.every((check) => check.ok)) character = candidate;
         } else {
@@ -317,32 +363,36 @@ export class AvatarGenManager {
     this.update(run.id, { status: "failed", step: undefined, error: t("{n} 次都没通过检查：{reason}", { n: MAX_ATTEMPTS, reason }), endedAt: new Date().toISOString() });
   }
 
-  /** 写主体：用默认的对话模型调一次，照提示词原文。没配模型就抛错（原因原样给用户），模型没给内容返回空。 */
-  private async writeSubject(series: AvatarSeries, assistant: Assistant): Promise<string> {
+  /**
+   * 写主体：用默认的对话模型调一次，照提示词原文；换了主体那一次在后面接一段说上一个主体为什么不行。
+   * 没配模型就抛错（原因原样给用户）；模型没给英文描述返回失败和原因。
+   */
+  private async writeSubject(series: AvatarSeries, assistant: Assistant, previous?: Subject): Promise<{ ok: false; error: string } | Subject> {
     const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
     const model = await this.runtime.pi.model(ref);
     const piRuntime = await this.runtime.pi.runtime();
     const existing = series.characters.map((character) => avatarName(character)).join("，");
     const custom = parseSprite(assistant.sprite)?.prop === "custom" ? t("它原来的头像上画的是：{desc}。", { desc: describeCustomProp(assistant.prop) }) : "";
-    const prompt = SUBJECT_PROMPT
+    let prompt = SUBJECT_PROMPT
       .replace("{series}", avatarName(series))
       .replace("{style}", series.generation?.style ?? "")
       .replace("{existing}", existing)
       .replace("{name}", assistant.name)
       .replace("{duty}", assistant.duty)
       .replace("{custom}", custom);
+    if (previous) prompt += `\n${SUBJECT_SWITCH_PROMPT.replace("{previousName}", previous.shortName).replace("{previousSubject}", previous.subject)}`;
     const response = await piRuntime.completeSimple(
       model,
       { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
       {
         reasoning: "off",
-        maxTokens: 120,
+        maxTokens: 160,
         signal: AbortSignal.timeout(45_000),
         disableContinuation: true,
       } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
     );
-    if (response.stopReason === "error" || response.stopReason === "aborted") return "";
-    return cleanSubject(textOfContent(response.content));
+    if (response.stopReason === "error" || response.stopReason === "aborted") return { ok: false, error: t("写主体失败：模型没有给出回答。") };
+    return parseSubjectAnswer(textOfContent(response.content));
   }
 
   /** 出图的提示词：模板正文填进主体；重画时把上一次不通过的原因附在后面。 */
@@ -395,8 +445,8 @@ export class AvatarGenManager {
   }
 
   /** 通过了：存成这个助手的角色（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。 */
-  private async finish(run: AvatarGenRun, series: AvatarSeries, subject: string, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
-    const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, owner: run.assistantId, createdAt: new Date().toISOString(), subject, character };
+  private async finish(run: AvatarGenRun, series: AvatarSeries, subject: Subject, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
+    const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, owner: run.assistantId, createdAt: new Date().toISOString(), subject: subject.subject, character };
     mkdirSync(this.runtime.avatars.seriesDir(series.id), { recursive: true });
     if (series.kind === "pixel") {
       const pixel = character as PixelAvatarCharacter;

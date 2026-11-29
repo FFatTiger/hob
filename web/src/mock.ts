@@ -7,6 +7,7 @@ import type {
   AssistantTopicSummary,
   Bootstrap,
   AvatarGenAttempt,
+  AvatarGenCheck,
   AvatarGenRun,
   AvatarGenView,
   PixelAvatarResult,
@@ -79,8 +80,8 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { isAvatarSeriesId } from "../../shared/avatar-series.ts";
-import { ANIMAL_PIXEL_ART } from "../../shared/avatar-animals-pixel.ts";
+import { isAvatarSeriesId, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
@@ -374,34 +375,39 @@ function hobTaskActivity(L: Say): Job["activity"] {
   ];
 }
 
-/** 头像系列详情页的演示数据：像素动物系列下一个生成好的角色和三张进度卡。 */
+/**
+ * 头像系列详情页的演示数据：像素动物系列下两个生成好的角色和四张进度卡。
+ * 原图是真实评测出的图（web/public/mock/avatar-gen/，透明背景），主体和短名照那时的写；
+ * 规整后的网格在 mock-avatar-gen-art.ts（用同一套规整脚本从这些图算出来的）。
+ */
 function mockAvatarGen(): AvatarGenView {
-  const squirrel = ANIMAL_PIXEL_ART.squirrel!;
-  const fox = ANIMAL_PIXEL_ART.fox!;
-  const pixel = (art: string[], extra: Partial<PixelAvatarResult> = {}): PixelAvatarResult => ({ kind: "pixel", art, pal: squirrel.pal, eyeBg: squirrel.eyeBg, ink: "#3a1300", ...extra });
-  const tight = { ...pixel(squirrel.art.map((row, y) => (y === 18 ? row.replace(/ee/g, "kk") : row))), eyeBg: squirrel.eyeBg } as PixelAvatarResult;
-  const pass = (n: number): AvatarGenAttempt => ({
-    n,
-    image: { path: "/avatars/animals-flat/squirrel.webp", width: 1024, height: 1024 },
-    result: pixel(squirrel.art),
-    checks: [
-      { key: "eyes", ok: true, text: "找到一对 2×2 眼睛（第 17、18 行，深色眼睛）" },
-      { key: "eyeReach", ok: true, text: "眼睛四个方向能动：左右 2.1/2.1 格，上下 1.24/1.24 格" },
-      { key: "colors", ok: true, text: "颜色 4 种（含描边，上限 9）" },
-      { key: "frame", ok: true, text: "头的外框 33×32 格，在圆框里" },
-      { key: "contrast", ok: true, text: "浅色底、深色底上都看得清，眼睛和眼睛底色对比 8.9:1" },
-      { key: "format", ok: true, text: "通过系列格式校验" },
-    ],
-  });
-  const fail = (n: number, reason: string): AvatarGenAttempt => ({
-    n,
-    image: { path: "/avatars/animals-flat/panda.webp", width: 1024, height: 1024 },
-    error: reason,
-    checks: [{ key: "eyes", ok: false, text: reason }],
-  });
+  const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
+  const passChecks = (eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenCheck[] => [
+    { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows} 行，深色眼睛）` },
+    { key: "eyeReach", ok: true, text: `眼睛四个方向能动：${reach}` },
+    { key: "colors", ok: true, text: `颜色 ${colors} 种（含描边，上限 9）` },
+    { key: "frame", ok: true, text: `头的外框 ${box} 格，在圆框里` },
+    { key: "contrast", ok: true, text: `浅色底、深色底上都看得清，眼睛和眼睛底色对比 ${ratio}:1` },
+    { key: "format", ok: true, text: "通过系列格式校验" },
+  ];
+  const eyeBlocked = (dirs: string): AvatarGenCheck[] => [
+    { key: "eyes", ok: true, text: "找到一对 2×2 眼睛（第 18、19 行，深色眼睛）" },
+    { key: "eyeReach", ok: false, text: `眼睛能动的地方太少：${dirs}。眼睛四周要留出空白的脸，鼻子、嘴离眼睛下面至少 3 行，眼睛离描边至少 3 格` },
+    { key: "colors", ok: true, text: "颜色 7 种（含描边，上限 9）" },
+    { key: "frame", ok: true, text: "头的外框 33×33 格，在圆框里" },
+    { key: "contrast", ok: true, text: "浅色底、深色底上都看得清，眼睛和眼睛底色对比 7.2:1" },
+    { key: "format", ok: false, text: "系列格式校验不通过：眼睛能动的地方太少：只有 1 个方向能挪（至少 2 个），往左、往右、往下都不行，眼睛动画会贴到鼻子、嘴或描边；把眼睛挪到脸中间的空地，或给眼睛四周多留几格" },
+  ];
+  const passed = (n: number, file: string, art: PixelAvatarResult, eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenAttempt => ({ n, image: img(file), result: art, checks: passChecks(eyeRows, reach, colors, box, ratio) });
   const now = Date.now();
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const BULL = "A muscular brown bull in a tiny whistle, pixel animal avatar";
+  const VISOR = "A meticulous beaver in a green visor holding a tiny receipt";
+  const BEAVER = "A small brown beaver with a tiny tool belt and wrench";
+  const PARROT = "A small green parrot wearing tiny round glasses with a small scroll tucked under its wing";
+  const OWL = "A small brown owl wearing tiny round glasses, holding a little open book";
   const runs: AvatarGenRun[] = [
+    // 正在生成：停在检查这一步
     {
       id: "gen-runing",
       seriesId: "animals-pixel",
@@ -409,51 +415,71 @@ function mockAvatarGen(): AvatarGenView {
       assistantName: "家里 NAS",
       status: "running",
       step: "check",
-      subject: "a round orange hamster with a tiny photo frame",
-      attempts: [{ n: 1, image: { path: "/avatars/animals-flat/fox.webp", width: 1024, height: 1024 }, result: pixel(fox.art, { pal: fox.pal, eyeBg: fox.eyeBg }) }],
+      subject: "A small gray songbird wearing tiny headphones, pixel animal avatar",
+      shortName: "灰雀",
+      attempts: [{ n: 1, image: img("music-1-pass"), result: MOCK_GEN_ART.songbird }],
       startedAt: at(1),
     },
+    // 第一次头贴边，第二次通过
     {
       id: "gen-done01",
       seriesId: "animals-pixel",
-      assistantId: "coin",
-      assistantName: "记账",
+      assistantId: "leaf",
+      assistantName: "健身",
       status: "done",
-      subject: "a golden squirrel holding a tiny coin purse",
+      subject: BULL,
+      shortName: "壮牛",
       attempts: [
-        { ...pass(1), result: tight, checks: pass(1).checks!.map((check) => check.key === "eyeReach" ? { key: "eyeReach", ok: false, text: "眼睛能动的地方太少：往下只能挪 0 格。眼睛四周要留出空白的脸，鼻子、嘴离眼睛下面至少 3 行，眼睛离描边至少 3 格" } : check) },
-        pass(2),
+        { n: 1, image: img("fitness-2-pass"), result: MOCK_GEN_ART.bull, checks: passChecks("18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2").map((check) => check.key === "frame" ? { key: "frame", ok: false, text: "头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右" } : check) },
+        passed(2, "fitness-2-pass", MOCK_GEN_ART.bull, "18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2"),
       ],
       characterId: "gen-done01",
       startedAt: at(9),
       endedAt: at(6),
     },
+    // 前两次眼睛被帽檐围住，第 3 次换了主体
+    {
+      id: "gen-switch1",
+      seriesId: "animals-pixel",
+      assistantId: "coin",
+      assistantName: "记账",
+      status: "done",
+      subject: BEAVER,
+      shortName: "工具海狸",
+      attempts: [
+        { n: 1, image: img("taxes-1-fail"), result: MOCK_GEN_ART.visorBeaver, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往下只能挪 0 格") },
+        { n: 2, image: img("taxes-1-fail"), result: MOCK_GEN_ART.visorBeaver, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往下只能挪 0 格") },
+        { subjectSwitch: { shortName: "工具海狸", subject: BEAVER, previous: { shortName: "绿帽海狸", subject: VISOR } }, ...passed(3, "repair-2-pass", MOCK_GEN_ART.beaver, "18、19", "左右 1.9/1.9 格，上下 1.1/1.1 格", 6, "31×30", "6.8") },
+      ],
+      characterId: "gen-switch1",
+      startedAt: at(22),
+      endedAt: at(15),
+    },
+    // 前两次眼镜挡住眼睛，第 3 次换了主体还是戴眼镜、还画得太满
     {
       id: "gen-fail01",
       seriesId: "animals-pixel",
-      assistantId: "leaf",
-      assistantName: "健康",
+      assistantId: "book",
+      assistantName: "读书",
       status: "failed",
-      subject: "a green tree frog with a tiny heart-shaped leaf",
+      subject: OWL,
+      shortName: "眼镜鸮",
       attempts: [
-        fail(1, "找不到一对方眼睛：图里没有同一行、大小相近的一对 2×2 深色（或浅色）方块，可能不是按像素网格画的"),
-        fail(2, "找不到一对方眼睛：图里没有同一行、大小相近的一对 2×2 深色（或浅色）方块，可能不是按像素网格画的"),
-        fail(3, "规整后的网格 38×39 超过了 36×36：格子量错了，或者主体画得太满"),
+        { n: 1, image: img("translator-1-fail"), result: MOCK_GEN_ART.glassesParrot, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往上只能挪 0 格") },
+        { n: 2, image: img("translator-1-fail"), result: MOCK_GEN_ART.glassesParrot, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往上只能挪 0 格") },
+        { n: 3, subjectSwitch: { shortName: "眼镜鸮", subject: OWL, previous: { shortName: "眼镜鹦鹉", subject: PARROT } }, image: img("reading-1-fail"), error: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满", checks: [{ key: "eyes", ok: false, text: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满" }] },
       ],
-      error: "3 次都没通过检查：规整后的网格 38×39 超过了 36×36：格子量错了，或者主体画得太满",
+      error: "3 次都没通过检查：规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满",
       startedAt: at(40),
       endedAt: at(31),
     },
   ];
+  const character = (id: string, name: string, art: PixelAvatarResult, defaultColor: PixelAvatarCharacter["defaultColor"]): PixelAvatarCharacter => ({ id, name, keywords: [], defaultColor, art: art.art, pal: art.pal, eyeBg: art.eyeBg, ...(art.eyeColor ? { eyeColor: art.eyeColor } : {}) });
   return {
-    generated: [{
-      id: "gen-done01",
-      seriesId: "animals-pixel",
-      owner: "coin",
-      createdAt: at(6),
-      subject: "a golden squirrel holding a tiny coin purse",
-      character: { id: "gen-done01", name: "a golden squirrel holding a tiny coin purse", keywords: [], defaultColor: "green", ...pixel(squirrel.art) },
-    }],
+    generated: [
+      { id: "gen-done01", seriesId: "animals-pixel", owner: "leaf", createdAt: at(6), subject: BULL, character: character("gen-done01", "壮牛", MOCK_GEN_ART.bull, "green") },
+      { id: "gen-switch1", seriesId: "animals-pixel", owner: "coin", createdAt: at(15), subject: BEAVER, character: character("gen-switch1", "工具海狸", MOCK_GEN_ART.beaver, "orange") },
+    ],
     runs,
   };
 }
@@ -557,8 +583,8 @@ function buildDb(scene: SceneId): Db {
       name: L("记账", "Budget"),
       duty: L("账单和预算", "Bills and budgets"),
       sprite: "coin",
-      // 像素动物系列里用的是生成出来的角色
-      avatarPicks: { "animals-pixel": "gen-done01" },
+      // 像素动物系列里用的是生成出来的角色（第 3 次换了主体才过的那个）
+      avatarPicks: { "animals-pixel": "gen-switch1" },
       primary: false,
       pinned: false,
       hidden: false,
@@ -587,6 +613,7 @@ function buildDb(scene: SceneId): Db {
       name: L("健身", "Fitness"),
       duty: L("每周训练", "Weekly training"),
       sprite: "leaf",
+      avatarPicks: { "animals-pixel": "gen-done01" },
       primary: false,
       pinned: false,
       hidden: true,
@@ -3892,12 +3919,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     runs.forEach((run, index) => {
       db.avatars.runs = [run, ...db.avatars.runs];
       emit({ type: "avatar-gen", run: clone(run) });
-      const art = Object.values(ANIMAL_PIXEL_ART)[index % 16]!;
-      const image = { path: "/avatars/animals-flat/owl.webp", width: 1024, height: 1024 };
+      const art = Object.values(MOCK_GEN_ART)[index % 3]!;
+      const image = { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 };
       const steps: Partial<AvatarGenRun>[] = [
-        { subject: "a small round owl with a tiny book", step: "image" },
+        { subject: "A muscular brown bull in a tiny whistle, pixel animal avatar", shortName: "壮牛", step: "image" },
         { attempts: [{ n: 1, image }], step: "normalize" },
-        { attempts: [{ n: 1, image, result: { kind: "pixel", art: art.art, pal: art.pal, eyeBg: art.eyeBg, ink: "#3a1300" } }], step: "check" },
+        { attempts: [{ n: 1, image, result: art }], step: "check" },
       ];
       steps.forEach((patch, step) => setTimeout(() => {
         const latest = db.avatars.runs.find((entry) => entry.id === run.id);
@@ -3909,7 +3936,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         const latest = db.avatars.runs.find((entry) => entry.id === run.id);
         if (!latest || latest.status !== "running") return;
         const subject = latest.subject ?? "";
-        const character = { id: run.id, name: subject, keywords: [], defaultColor: "blue" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg };
+        const character = { id: run.id, name: latest.shortName ?? subject, keywords: [], defaultColor: "blue" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg };
         db.avatars.generated = [...db.avatars.generated.filter((entry) => entry.id !== run.id), { id: run.id, seriesId, owner: run.assistantId, createdAt: new Date().toISOString(), subject, character }];
         Object.assign(latest, { status: "done", step: undefined, characterId: run.id, endedAt: new Date().toISOString() });
         emit({ type: "avatar-gen", run: clone(latest), generated: clone(db.avatars.generated) });

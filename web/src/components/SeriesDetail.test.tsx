@@ -48,7 +48,7 @@ const generated: GeneratedAvatarCharacter = {
   owner: "writer",
   createdAt: "2026-05-01T00:00:00.000Z",
   subject: "a purple cat holding a tiny pencil",
-  character: { ...ANIMAL_PIXEL_ART.cat!, id: "gen-abc123", name: "a purple cat holding a tiny pencil", keywords: [], defaultColor: "purple" },
+  character: { ...ANIMAL_PIXEL_ART.cat!, id: "gen-abc123", name: "紫猫", keywords: [], defaultColor: "purple" },
 };
 
 const team: AssistantSummary[] = [
@@ -87,8 +87,13 @@ describe("头像系列详情页", () => {
     setup();
     const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
     expect(html).toContain("像素系列");
-    // 16 个内置角色 + 1 个生成的
-    expect(html).toContain("17 个角色");
+    // 角色数只数系列自带的，生成的角色在行里和选择器里显示
+    expect(html).toContain("16 个角色");
+    expect(html).not.toContain("17 个角色");
+    // 生成出来的角色显示中文短名，英文描述在鼠标悬停里
+    expect(html).toContain('title="a purple cat holding a tiny pencil">紫猫</span> · <span>生成的</span>');
+    expect(html).toContain('title="a purple cat holding a tiny pencil"');
+    expect(html).not.toContain("a purple cat holding a tiny pencil · ");
     // 全家福：Hob（狮子）排第一
     expect(html.indexOf('data-char="lion" data-size="40"')).toBeLessThan(html.indexOf('data-char="cat" data-size="40"'));
     // 行：现在的头像走当前系列（ctx），右边是像素动物里的角色
@@ -173,8 +178,10 @@ describe("进度卡", () => {
   const image = { path: "/api/avatars/animals-pixel/runs/gen-run0001-1.png", width: 1024, height: 1024 };
 
   it("停在检查这一步：前三步打勾，检查那一步转圈", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ step: "check", subject: "a fox", attempts: [{ n: 1, image, result }] })} />);
+    const html = renderToStaticMarkup(<GenCard {...base} run={run({ step: "check", subject: "a fox", shortName: "狐狸", attempts: [{ n: 1, image, result }] })} />);
     expect(html).toContain("正在生成 · 第 1 次");
+    // 短名在进度里显示，英文描述放在悬停里
+    expect(html).toContain('<span class="gen-subject" title="a fox">狐狸</span>');
     expect(html.match(/gen-step done/g)).toHaveLength(3);
     expect(html.match(/gen-step active/g)).toHaveLength(1);
     expect(html).toContain("gen-step active");
@@ -183,19 +190,30 @@ describe("进度卡", () => {
   });
 
   it("重画一次后完成：两组，第二组写原因；最终头像 24/40/64 和两个按钮", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "done", step: undefined, characterId: "gen-run0001", subject: "a fox", attempts: [
+    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "done", step: undefined, characterId: "gen-run0001", subject: "a fox", shortName: "狐狸", attempts: [
       { n: 1, image, result, checks: [{ key: "eyeReach", ok: false, text: "往下只能挪 0 格" }] },
       { n: 2, image, result, checks: [{ key: "eyes", ok: true, text: "找到一对 2×2 眼睛" }] },
     ] })} />);
     expect(html).toContain("已生成 · 共 2 次出图");
     expect(html).toContain("第 2 次：原因 往下只能挪 0 格");
+    expect(html).not.toContain("换了主体");
     expect(html).toContain("用这个");
     expect(html).toContain("重新生成");
     for (const size of [24, 40, 64]) expect(html).toContain(`data-char="gen-run0001" data-size="${size}"`);
   });
 
+  it("第 3 次换了主体：那一次标上换了主体和新短名，最终的短名是新的", () => {
+    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "done", step: undefined, characterId: "gen-run0001", subject: "a small brown rabbit with a tiny receipt", shortName: "棕兔", attempts: [
+      { n: 1, image, result, checks: [{ key: "eyeReach", ok: false, text: "往左只能挪 0 格" }] },
+      { n: 2, image, result, checks: [{ key: "eyeReach", ok: false, text: "往左只能挪 0 格" }] },
+      { n: 3, subjectSwitch: { shortName: "棕兔", subject: "a small brown rabbit with a tiny receipt", previous: { shortName: "绿帽海狸", subject: "A meticulous beaver in a green visor" } }, image, result, checks: [{ key: "eyes", ok: true, text: "找到一对 2×2 眼睛" }] },
+    ] })} />);
+    expect(html).toContain("第 3 次：换了主体「棕兔」 · 原因 往左只能挪 0 格");
+    expect(html).toContain('<span class="gen-subject" title="a small brown rabbit with a tiny receipt">棕兔</span>');
+  });
+
   it("失败：原因、「重试」「改用预设角色」", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "failed", step: undefined, error: "3 次都没通过检查：找不到一对方眼睛", subject: "a frog", attempts: [{ n: 1, error: "找不到一对方眼睛" }, { n: 2, error: "找不到一对方眼睛" }, { n: 3, error: "找不到一对方眼睛" }] })} />);
+    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "failed", step: undefined, error: "3 次都没通过检查：找不到一对方眼睛", subject: "a frog", shortName: "树蛙", attempts: [{ n: 1, error: "找不到一对方眼睛" }, { n: 2, error: "找不到一对方眼睛" }, { n: 3, error: "找不到一对方眼睛" }] })} />);
     expect(html).toContain("生成失败 · 共 3 次出图");
     expect(html).toContain("3 次都没通过检查");
     expect(html.match(/>重试<\/button>/g)).toHaveLength(1);

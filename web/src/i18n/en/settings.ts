@@ -73,7 +73,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "火苗系列靠自画道具区分助手，不用生成。点一行可以换道具。": "The flame style tells assistants apart by hand-drawn props, so nothing to generate. Click a row to change the prop.",
   "写主体": "Subject", "出图": "Image", "规整": "Normalize", "检查": "Checks",
   "正在生成 · 第 {n} 次": "Generating · attempt {n}", "已生成 · 共 {n} 次出图": { one: "Generated · {n} image call", other: "Generated · {n} image calls" }, "生成失败 · 共 {n} 次出图": { one: "Generation failed · {n} image call", other: "Generation failed · {n} image calls" },
-  "第 {n} 次：原因 {reason}": "Attempt {n}: {reason}", "出图的原图": "Raw generated image", "规整后的结果": "Normalized result",
+  "第 {n} 次：原因 {reason}": "Attempt {n}: {reason}", "第 {n} 次：换了主体「{name}」 · 原因 {reason}": "Attempt {n}: switched subject to “{name}” · {reason}", "出图的原图": "Raw generated image", "规整后的结果": "Normalized result",
   "用这个": "Use this", "改用预设角色": "Use a preset character",
   "角色在当前头像系列里选，颜色一直跟着这个助手；换系列在设置 → 外观里。": "Characters come from the current avatar style, and the color always belongs to this assistant. Switch styles in Settings → Appearance.",
   "像素": "Pixel", "矢量": "Vector", "{n} 个角色": { one: "{n} character", other: "{n} characters" },

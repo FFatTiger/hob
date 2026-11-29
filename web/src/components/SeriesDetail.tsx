@@ -70,6 +70,8 @@ export function SeriesDetail({ id }: { id: string }) {
     const character = series.characters.find((c) => c.id === characterId);
     return character ? avatarName(character) : characterId === "custom" ? t("自画道具") : characterId;
   };
+  // 生成出来的角色：显示模型起的中文短名，英文描述放在鼠标悬停里
+  const englishSubject = (characterId: string) => s.avatarGen.generated.find((entry) => entry.id === characterId)?.subject;
   const use = async () => {
     setBusy(true);
     const ok = await saveSettings({ general: { avatarSeries: series.id } });
@@ -80,12 +82,12 @@ export function SeriesDetail({ id }: { id: string }) {
   return (
     <>
       <SubBack label={t("外观")} />
-      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.characters.length })}`} />
+      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.characters.filter((character) => !("owner" in character)).length })}`} />
 
       <Group>
         <div className="series-family" aria-label={t("全家福")}>
           {[...series.characters].sort((a, b) => Number(b.id === series.hob) - Number(a.id === series.hob)).map((character) => (
-            <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={avatarName(character)} />
+            <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={englishSubject(character.id) ?? avatarName(character)} />
           ))}
         </div>
       </Group>
@@ -103,10 +105,10 @@ export function SeriesDetail({ id }: { id: string }) {
                   <Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("现在的头像")} />
                   <Icon name="arrowDown" size={14} className="series-arrow" />
                   <Avatar series={series} character={mapping.characterId} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("在这个系列里的角色")} />
-                  <button type="button" className="rmain rbtn series-main" onClick={() => setPicking(picking === assistant.id ? null : assistant.id)} aria-expanded={picking === assistant.id} title={t("换一个角色")}>
+                  <button type="button" className="rmain rbtn series-main" onClick={() => setPicking(picking === assistant.id ? null : assistant.id)} aria-expanded={picking === assistant.id} title={englishSubject(mapping.characterId) ?? t("换一个角色")}>
                     <span className="rname">{assistant.name}{assistant.primary ? <span className="tag">{t("主助手")}</span> : null}</span>
                     <span className="rprov">
-                      {characterName(mapping.characterId)} · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{mappingLabel(mapping, series, nameOf)}</span>
+                      <span title={englishSubject(mapping.characterId)}>{characterName(mapping.characterId)}</span> · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{mappingLabel(mapping, series, nameOf)}</span>
                     </span>
                   </button>
                   {mapping.kind === "unmapped" && canGenerate && !running && !imageOff ? (
@@ -250,12 +252,19 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
         <span className="gen-title">
           {run.status === "running" ? t("正在生成 · 第 {n} 次", { n: run.attempts.length || 1 }) : run.status === "done" ? t("已生成 · 共 {n} 次出图", { n: run.attempts.length }) : t("生成失败 · 共 {n} 次出图", { n: run.attempts.length })}
         </span>
-        {run.subject ? <span className="gen-subject">{run.subject}</span> : null}
+        {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
       </div>
-      <Step label={stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"} />
+      <Step label={stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
+        {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
+      </Step>
       {run.attempts.map((attempt, index) => (
         <div key={attempt.n} className="gen-attempt">
-          {index > 0 ? <div className="gen-retry">{t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}</div> : null}
+          {index > 0 ? (
+            <div className="gen-retry">
+              {attempt.subjectSwitch ? <span title={attempt.subjectSwitch.subject}>{t("第 {n} 次：换了主体「{name}」 · 原因 {reason}", { n: attempt.n, name: attempt.subjectSwitch.shortName, reason: failureOf(run.attempts[index - 1]!) })}</span>
+                : t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}
+            </div>
+          ) : null}
           {attemptSteps(attempt, index === run.attempts.length - 1, current).map(({ key, state }) => (
             <Step key={key} label={stepLabel(key)} state={state}>{product(attempt, key)}</Step>
           ))}

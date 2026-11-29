@@ -1,0 +1,26 @@
+{
+  "id": "user-74hef6",
+  "name": "水彩小怪兽",
+  "hob": "gen-bcgo5z",
+  "supportsProps": false,
+  "origin": {
+    "source": "user"
+  },
+  "design": {
+    "status": "draft",
+    "description": "毛茸茸的小怪兽，水彩晕染，柔和的粉蓝配色，圆眼睛，表情憨憨的",
+    "refs": [],
+    "createdAt": "2026-11-29T09:42:19.040Z"
+  },
+  "kind": "image",
+  "generation": {
+    "style": "水彩晕染的插画风，柔和粉蓝配色，毛茸茸圆眼睛、憨憨表情，同一系列只换主体与小道具",
+    "prompt": "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a flat vector-style illustration of {subject}: head portrait only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, cute and friendly, bold simple shapes, clean outlines, soft shading, a small harmonious palette. Style: Soft watercolor illustration, fluffy texture, pastel pink and blue palette, round friendly eyes, gentle diffused lighting, delicate ink outlines, airy washes, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame.",
+    "refs": [
+      "gen-bcgo5z"
+    ],
+    "background": "#ff00ff",
+    "subjectClass": "小怪兽"
+  },
+  "characters": []
+}

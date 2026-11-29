@@ -80,8 +80,9 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, isAvatarSeriesId, type AvatarSeries, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
+import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
@@ -475,37 +476,88 @@ function mockAvatarGen(current: string): AvatarGenView {
     },
   ];
   const character = (id: string, name: string, art: PixelAvatarResult, defaultColor: PixelAvatarCharacter["defaultColor"]): PixelAvatarCharacter => ({ id, name, keywords: [], defaultColor, art: art.art, pal: art.pal, eyeBg: art.eyeBg, ...(art.eyeColor ? { eyeColor: art.eyeColor } : {}) });
-  // 297：自己设计的（做完了）「像素伙伴」、插件装的「森林小队」、设计到一半的「圆脸机器人」（看样图：Hob 通过、一个在检查、一个失败）
-  const BUDDIES = "user-buddies";
-  const buddies: AvatarSeries = { id: BUDDIES, name: "像素伙伴", kind: "pixel", size: 36, ink: ANIMALS_PIXEL_SERIES.ink, hob: "gen-buddy1", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, design: { status: "ready", description: "圆滚滚的小怪兽，柔和的糖果色，粗描边", refs: [], createdAt: at(3 * 24 * 60) }, generation: { style: "圆滚滚的像素小怪兽，柔和的糖果色，粗描边", subjectClass: "小怪兽", prompt: "", refs: ["gen-buddy1"], background: "#ff00ff" } };
+
+  // 297：真实模型 + 真实生图跑出来的两套「自己设计」的系列（数据在 mock-design-297.ts），加一套插件装的。
+  // 像素「圆脸机器人」是设计中的那套：Hob 第三次才过（前两次网格超出 36×36），健身第一次贴边、第二次通过；
+  // 读书点了一次重画（正在检查），旅行重画三次没过（失败）——四个角色都是真图，名字、过程照当时的写。
+  const ROBOTS: AvatarSeries = { ...MOCK_ROBOT_SERIES, characters: [] };
+  const MONSTERS: AvatarSeries = { ...MOCK_MONSTER_SERIES, characters: [] };
   const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion", "cat"] }, origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
-  const ROBOTS = "user-robots";
-  // 拼好的模板：骨架里的画风那一句换成模型写的英文画风
-  const styled = (en: string) => ANIMALS_PIXEL_SERIES.generation!.prompt.replace("Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.", `Style: ${en}. Keep a one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.`);
-  (buddies.generation as { prompt: string }).prompt = styled("round chubby pixel monsters, soft candy colors, thick dark outlines, flat shading");
-  const robots: AvatarSeries = { ...buddies, id: ROBOTS, name: "圆脸机器人", hob: "gen-robot1", design: { status: "draft", description: "圆滚滚的圆脸机器人，金属质感，糖果色的按键，眼睛是大大的圆灯", refs: [], createdAt: at(25) }, generation: { style: "圆滚滚的金属机器人，糖果色按键，大圆灯眼睛", subjectClass: "机器人", prompt: styled("round metal robots with candy-colored buttons and big round lamp eyes, brushed steel texture, soft highlights"), refs: ["gen-robot1"], background: "#ff00ff" } };
+  // 评测时是四个临时建的助手（hob / fitness / reading / travel），演示数据里对应 Hob、健身、读书、旅行助手
+  const OWNER: Record<string, string> = { hob: "hob", fitness: "leaf", reading: "book", travel: "travel" };
+  const robotCharacters = MOCK_ROBOT_CHARACTERS.map((entry) => ({ ...entry, owner: OWNER[entry.owner] ?? entry.owner }));
+  const monsterCharacters = MOCK_MONSTER_CHARACTERS.map((entry) => ({ ...entry, owner: OWNER[entry.owner] ?? entry.owner }));
+  const robotById = (owner: string) => robotCharacters.find((entry) => entry.owner === owner)!;
+
+  /** 像素角色的出图预览（放大 12 倍的 png，演示目录里就是真实跑出来的那张）。 */
+  const robotImage = (id: string) => ({ path: `/mock/design-297/robot/${id}.png`, width: 432, height: 432 });
+  /** 规整后的结果：直接从真实网格数据算。 */
+  const robotResult = (entry: GeneratedAvatarCharacter): PixelAvatarResult => {
+    const c = entry.character as PixelAvatarCharacter;
+    return { kind: "pixel", art: c.art, pal: c.pal, ...(c.eyeBg ? { eyeBg: c.eyeBg } : {}), ...(c.eyeColor ? { eyeColor: c.eyeColor } : {}), ink: (ROBOTS as { ink: string }).ink };
+  };
+  /** 通过的检查：眼睛、四个方向能挪多少、颜色数、外框、对比度、系列校验，都从真实网格算。 */
+  const robotChecks = (entry: GeneratedAvatarCharacter): AvatarGenCheck[] => {
+    const c = entry.character as PixelAvatarCharacter;
+    const eyeBg = eyeBackgroundOf(c.art, c.eyeBg);
+    const reach = eyeReach(c.art, eyeBg, c.art.length / 16);
+    const eyeRows = c.art.map((row, y) => (row.includes("e") ? y + 1 : 0)).filter((y) => y > 0);
+    const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
+    let x0 = c.art.length, y0 = c.art.length, x1 = 0, y1 = 0;
+    c.art.forEach((row, y) => [...row].forEach((ch, x) => { if (ch !== ".") { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); } }));
+    const ink = (ROBOTS as { ink: string }).ink;
+    const ratio = contrastRatio(c.eyeColor ?? ink, c.pal[eyeBg] ?? ink);
+    return [
+      { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows.join("、")} 行，深色眼睛）` },
+      { key: "eyeReach", ok: true, text: `眼睛四个方向能动：左右 ${fmt(reach.l)}/${fmt(reach.r)} 格，上下 ${fmt(reach.u)}/${fmt(reach.d)} 格` },
+      { key: "colors", ok: true, text: `颜色 ${Object.keys(c.pal).length + 1} 种（含描边，上限 9）` },
+      { key: "frame", ok: true, text: `头的外框 ${x1 - x0}×${y1 - y0} 格，在圆框里` },
+      { key: "contrast", ok: true, text: `浅色底、深色底上都看得清，眼睛和眼睛底色对比 ${ratio.toFixed(1)}:1` },
+      { key: "format", ok: true, text: "通过系列格式校验" },
+    ];
+  };
+  const gridFail = (n: number, entry: GeneratedAvatarCharacter, grid: string): AvatarGenAttempt => ({
+    n,
+    image: robotImage(entry.id),
+    error: `规整后的网格 ${grid} 超过了 36×36：格子量错了，或者主体画得太满`,
+    checks: [{ key: "eyes", ok: false, text: `规整后的网格 ${grid} 超过了 36×36：格子量错了，或者主体画得太满` }],
+  });
+  const robotPassed = (n: number, entry: GeneratedAvatarCharacter): AvatarGenAttempt => ({ n, image: robotImage(entry.id), result: robotResult(entry), checks: robotChecks(entry) });
+  /** 规整出来了，但头贴到了图片边缘（真实跑的时候健身第一次就是这样）：结果有，检查里 frame 没过。 */
+  const frameFail = (n: number, entry: GeneratedAvatarCharacter): AvatarGenAttempt => ({
+    n,
+    image: robotImage(entry.id),
+    result: robotResult(entry),
+    checks: robotChecks(entry).map((check) => check.key === "frame" ? { key: "frame", ok: false, text: "头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右" } : check),
+  });
+  const hobRobot = robotById("hob");
+  const fitnessRobot = robotById("leaf");
+  const readingRobot = robotById("book");
+  const travelRobot = robotById("travel");
   const designRuns: AvatarGenRun[] = [
-    { id: "gen-robot1", seriesId: ROBOTS, assistantId: "hob", assistantName: "Hob", status: "done", subject: BULL, shortName: "壮牛", attempts: [passed(1, "fitness-2-pass", MOCK_GEN_ART.bull, "18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2")], characterId: "gen-robot1", auto: true, startedAt: at(24), endedAt: at(21) },
-    { id: "gen-robot2", seriesId: ROBOTS, assistantId: "leaf", assistantName: "健身", status: "done", subject: BEAVER, shortName: "工具海狸", attempts: [passed(1, "repair-2-pass", MOCK_GEN_ART.beaver, "18、19", "左右 1.9/1.9 格，上下 1.1/1.1 格", 6, "31×30", "6.8")], characterId: "gen-robot2", auto: true, startedAt: at(20), endedAt: at(17) },
-    // 正在检查
-    { id: "gen-robot3", seriesId: ROBOTS, assistantId: "house", assistantName: "家里 NAS", status: "running", step: "check", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1, image: img("music-1-pass"), result: MOCK_GEN_ART.songbird }], auto: true, startedAt: at(2) },
-    // 三次都没过
-    { ...runs[3]!, id: "gen-robot4", seriesId: ROBOTS, assistantId: "coin", auto: true, startedAt: at(15), endedAt: at(6) },
+    // Hob：前两次网格超出 36×36，第三次才过
+    { id: hobRobot.id, seriesId: ROBOTS.id, assistantId: "hob", assistantName: "Hob", status: "done", subject: hobRobot.subject, shortName: hobRobot.character.name, attempts: [gridFail(1, hobRobot, "34×37"), gridFail(2, hobRobot, "38×41"), robotPassed(3, hobRobot)], characterId: hobRobot.id, auto: true, startedAt: at(26), endedAt: at(22) },
+    // 健身：第一次头贴边，第二次通过
+    { id: fitnessRobot.id, seriesId: ROBOTS.id, assistantId: "leaf", assistantName: "健身", status: "done", subject: fitnessRobot.subject, shortName: fitnessRobot.character.name, attempts: [frameFail(1, fitnessRobot), robotPassed(2, fitnessRobot)], characterId: fitnessRobot.id, auto: true, startedAt: at(20), endedAt: at(16) },
+    // 读书：第一次网格超出，第二次通过（角色已经生成）
+    { id: readingRobot.id, seriesId: ROBOTS.id, assistantId: "book", assistantName: "读书", status: "done", subject: readingRobot.subject, shortName: readingRobot.character.name, attempts: [gridFail(1, readingRobot, "37×39"), robotPassed(2, readingRobot)], characterId: readingRobot.id, auto: true, startedAt: at(14), endedAt: at(11) },
+    // 旅行：一次就过了
+    { id: travelRobot.id, seriesId: ROBOTS.id, assistantId: "travel", assistantName: "旅行助手", status: "done", subject: travelRobot.subject, shortName: travelRobot.character.name, attempts: [robotPassed(1, travelRobot)], characterId: travelRobot.id, auto: true, startedAt: at(9), endedAt: at(7) },
+    // 读书点了一次重画：停在检查这一步（上一次的角色还在）
+    { id: "gen-redraw1", seriesId: ROBOTS.id, assistantId: "book", assistantName: "读书", status: "running", step: "check", subject: readingRobot.subject, shortName: readingRobot.character.name, attempts: [{ n: 1, image: robotImage(readingRobot.id), result: robotResult(readingRobot) }], auto: true, startedAt: at(2) },
+    // 旅行重画了三次都没过（第一次网格超出，第三次头贴边）
+    { id: "gen-redraw2", seriesId: ROBOTS.id, assistantId: "travel", assistantName: "旅行助手", status: "failed", subject: travelRobot.subject, shortName: travelRobot.character.name, attempts: [gridFail(1, travelRobot, "34×37"), gridFail(2, travelRobot, "38×41"), frameFail(3, travelRobot)], error: "3 次都没通过检查：头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右", auto: true, startedAt: at(1), endedAt: at(0) },
   ];
   return {
     generated: [
       { id: "gen-done01", seriesId: "animals-pixel", owner: "leaf", createdAt: at(6), subject: BULL, character: character("gen-done01", "壮牛", MOCK_GEN_ART.bull, "green") },
       { id: "gen-switch1", seriesId: "animals-pixel", owner: "coin", createdAt: at(15), subject: BEAVER, character: character("gen-switch1", "工具海狸", MOCK_GEN_ART.beaver, "orange") },
-      { id: "gen-buddy1", seriesId: BUDDIES, owner: "hob", createdAt: at(3 * 24 * 60), subject: BULL, character: character("gen-buddy1", "壮牛", MOCK_GEN_ART.bull, "orange") },
-      { id: "gen-buddy2", seriesId: BUDDIES, owner: "house", createdAt: at(3 * 24 * 60 - 1), subject: "A small gray songbird wearing tiny headphones", character: character("gen-buddy2", "灰雀", MOCK_GEN_ART.songbird, "slate") },
-      { id: "gen-buddy3", seriesId: BUDDIES, owner: "leaf", createdAt: at(3 * 24 * 60 - 2), subject: BEAVER, character: character("gen-buddy3", "工具海狸", MOCK_GEN_ART.beaver, "green") },
-      { id: "gen-buddy4", seriesId: BUDDIES, owner: "coin", createdAt: at(3 * 24 * 60 - 3), subject: VISOR, character: character("gen-buddy4", "绿帽海狸", MOCK_GEN_ART.visorBeaver, "orange") },
-      { id: "gen-robot1", seriesId: ROBOTS, owner: "hob", createdAt: at(21), subject: BULL, character: character("gen-robot1", "壮牛", MOCK_GEN_ART.bull, "orange") },
-      { id: "gen-robot2", seriesId: ROBOTS, owner: "leaf", createdAt: at(17), subject: BEAVER, character: character("gen-robot2", "工具海狸", MOCK_GEN_ART.beaver, "green") },
+      ...robotCharacters,
+      ...monsterCharacters,
     ],
     // 一个新建的助手正在自动生成（当前系列下，auto）
     runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...runs, ...designRuns],
-    series: [buddies, forest, robots],
+    series: [MONSTERS, forest, ROBOTS],
     seriesErrors: [],
   };
 }
@@ -530,6 +582,7 @@ function buildDb(scene: SceneId): Db {
       name: "Hob",
       duty: L("主助手", "Main assistant"),
       sprite: "hob",
+      avatarPicks: { "user-3266hg": "gen-w17r1o", "user-74hef6": "gen-bcgo5z" },
       primary: true,
       pinned: true,
       hidden: false,
@@ -594,8 +647,6 @@ function buildDb(scene: SceneId): Db {
       duty: L("相册和备份", "Photos and backups"),
       // 自画头像：换了动物系列就映射不上，详情页里要给它生成
       sprite: "custom",
-      // 自己设计的「像素伙伴」里有它自己的角色
-      avatarPicks: { "user-buddies": "gen-buddy2" },
       prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwrk....", "....krrrrrrrk....", "................"], pal: { r: "#ff8a00", w: "#fff3d6" }, dx: 2 },
       primary: false,
       pinned: false,
@@ -612,7 +663,7 @@ function buildDb(scene: SceneId): Db {
       duty: L("账单和预算", "Bills and budgets"),
       sprite: "coin",
       // 像素动物系列里用的是生成出来的角色（第 3 次换了主体才过的那个）
-      avatarPicks: { "animals-pixel": "gen-switch1", "user-buddies": "gen-buddy4" },
+      avatarPicks: { "animals-pixel": "gen-switch1" },
       primary: false,
       pinned: false,
       hidden: false,
@@ -627,6 +678,8 @@ function buildDb(scene: SceneId): Db {
       name: L("读书", "Reading"),
       duty: L("读书笔记", "Reading notes"),
       sprite: "book",
+      // 自己设计的「圆脸机器人」和「水彩小怪兽」里都有它自己的角色
+      avatarPicks: { "user-3266hg": "gen-26ikcy", "user-74hef6": "gen-2y8ko2" },
       primary: false,
       pinned: false,
       hidden: true,
@@ -641,13 +694,29 @@ function buildDb(scene: SceneId): Db {
       name: L("健身", "Fitness"),
       duty: L("每周训练", "Weekly training"),
       sprite: "leaf",
-      avatarPicks: { "animals-pixel": "gen-done01", "user-buddies": "gen-buddy3", "user-robots": "gen-robot2" },
+      avatarPicks: { "animals-pixel": "gen-done01", "user-3266hg": "gen-aslr1i", "user-74hef6": "gen-2mx5uu" },
       primary: false,
       pinned: false,
       hidden: true,
       notify: false,
       createdAt: at(18, 9, 0),
       last: { text: L("本周三次训练已记录", "Three sessions recorded this week"), at: at(2, 19, 0) },
+      unread: 0,
+      busy: false,
+    },
+    {
+      id: "travel",
+      name: L("旅行助手", "Travel"),
+      duty: L("行程和订票", "Trips and bookings"),
+      sprite: "bag",
+      // 自己设计的「圆脸机器人」和「水彩小怪兽」里都有它自己的角色
+      avatarPicks: { "user-3266hg": "gen-nhlk9b", "user-74hef6": "gen-24kb03" },
+      primary: false,
+      pinned: false,
+      hidden: true,
+      notify: false,
+      createdAt: at(16, 9, 0),
+      last: { text: L("下周三的行程已排好，酒店确认函在文件里", "Next week's trip is planned; the hotel confirmation is attached"), at: at(1, 18, 20) },
       unread: 0,
       busy: false,
     },

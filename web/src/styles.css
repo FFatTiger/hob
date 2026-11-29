@@ -4815,6 +4815,11 @@ button:not(:disabled):active {
 .series-new-faces { justify-content: center; height: 38px; color: var(--text3); }
 .series-notice { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .series-notice .link { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+/* 手机：卡片一张一行、不超屏幕宽，头像从左排，多了换行 */
+@media (max-width: 767px) {
+  .series-gallery { grid-template-columns: minmax(0, 1fr); }
+  .series-faces { flex-wrap: wrap; justify-content: flex-start; }
+}
 /* 设计一套新系列：参考图、写出来的画风 */
 .series-refs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .series-ref { position: relative; display: inline-flex; }

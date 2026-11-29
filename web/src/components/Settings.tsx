@@ -44,6 +44,7 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import type { Layout } from "../layout.ts";
+import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -632,7 +633,7 @@ function AppearanceSection() {
         <div className="lbl">{t("头像")}</div>
         <AvatarPicker
           items={avatarSeriesList()}
-          value={s.settings.settings.general.avatarSeries}
+          value={s.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES}
           assistants={s.assistants}
           onPick={pickSeries}
           onOpen={openAvatarSeries}

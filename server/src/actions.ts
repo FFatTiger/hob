@@ -3,7 +3,7 @@ import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../.
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
 import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
-import { EMBLEM_MAX, clampLookText, VIBE_MAX } from "../../shared/look.ts";
+import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -689,16 +689,14 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   let look: Assistant["look"] | undefined;
   if (body.look !== undefined) {
     if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("形象定义无效。") } };
-    const { emblem, vibe, error } = body.look as Record<string, unknown>;
-    if ((emblem !== undefined && typeof emblem !== "string") || (vibe !== undefined && typeof vibe !== "string") || (error !== undefined && typeof error !== "string")) {
-      return { status: 400, body: { error: t("标志物和气质要是文字。") } };
+    const { emblem, error } = body.look as Record<string, unknown>;
+    if ((emblem !== undefined && typeof emblem !== "string") || (error !== undefined && typeof error !== "string")) {
+      return { status: 400, body: { error: t("标志物要是文字。") } };
     }
     const next: NonNullable<Assistant["look"]> = {};
     // 主助手是整套头像的基准，没有标志物
     const emblemText = assistant.primary ? undefined : clampLookText(emblem, EMBLEM_MAX);
-    const vibeText = clampLookText(vibe, VIBE_MAX);
     if (emblemText) next.emblem = emblemText;
-    if (vibeText) next.vibe = vibeText;
     if (error) next.error = error;
     look = Object.keys(next).length ? next : undefined;
   }

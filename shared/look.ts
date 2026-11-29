@@ -1,21 +1,18 @@
-// 助手的形象定义：标志物、代表色、气质（设计见 .scratch/v2/design-avatar-identity.md 的「助手定义」）。
+// 助手的形象定义：标志物和代表色（设计见 .scratch/v2/design-avatar-identity.md 的「助手定义」）。
 // 每个助手一份，换什么头像都不变：以后画头像时从这里取特征（比如园艺顾问不管画成机器人还是小怪兽，手里都有一把小铲子）。
 // 只在画头像时用：不进系统提示词、主助手看到的助手名单、群里的成员说明、任务说明，show_assistant 的返回也不带。
 // 能读到它的只有网页的接口（设置页显示、修改）和画头像的代码；画头像的代码只从 lookOf 取。
 import { parseSprite, PROPS, type ColorId } from "./sprites.ts";
 import type { Assistant } from "./types.ts";
 
-/** 标志物最多几个字、气质最多几个字（提示词里要求的上限；写长了截断，不算失败）。 */
+/** 标志物最多几个字（提示词里要求的上限；写长了截断，不算失败）。 */
 export const EMBLEM_MAX = 6;
-export const VIBE_MAX = 30;
 
 export interface AssistantLook {
   /** 标志物：单独写过的优先；没写时从火苗的内置道具推；自画道具和主助手没有 */
   emblem?: string;
   /** 代表色：就是 sprite 里的颜色，换头像系列不变 */
   color: ColorId;
-  /** 气质：一句中文，说性格和给人的感觉 */
-  vibe?: string;
 }
 
 type LookSource = Pick<Assistant, "primary" | "sprite" | "look">;
@@ -28,18 +25,16 @@ export function propEmblem(sprite: string): string | undefined {
   return (PROPS[parsed.prop] as { emblem?: string }).emblem;
 }
 
-/** 取这个助手的形象定义。主助手是整套头像的基准，没有标志物，只有代表色和气质。 */
+/** 取这个助手的形象定义。主助手是整套头像的基准，没有标志物，只有代表色。 */
 export function lookOf(assistant: LookSource): AssistantLook {
-  const written = clampLookText(assistant.look?.emblem, EMBLEM_MAX);
   // 认不出的 sprite 画成灰蓝的空手火苗（spriteArt），代表色跟着它
   const color = parseSprite(assistant.sprite)?.color ?? "slate";
-  const vibe = clampLookText(assistant.look?.vibe, VIBE_MAX);
-  if (assistant.primary) return { color, ...(vibe ? { vibe } : {}) };
-  const emblem = written ?? propEmblem(assistant.sprite);
-  return { ...(emblem ? { emblem } : {}), color, ...(vibe ? { vibe } : {}) };
+  if (assistant.primary) return { color };
+  const emblem = clampLookText(assistant.look?.emblem, EMBLEM_MAX) ?? propEmblem(assistant.sprite);
+  return { ...(emblem ? { emblem } : {}), color };
 }
 
-/** 用户或模型写的标志物、气质：去首尾空白，超过 max 个字按码点截断（不劈开代理对）；空的就是没写。 */
+/** 用户或模型写的标志物：去首尾空白，超过 max 个字按码点截断（不劈开代理对）；空的就是没写。 */
 export function clampLookText(value: string | undefined, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const chars = [...value.replace(/\s+/g, " ").trim()];

@@ -61,11 +61,11 @@ describe("角色表「动物」", () => {
     expect(castOf({})).toBeUndefined();
   });
 
-  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast）", () => {
+  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast 和 style）", () => {
     const now: Record<string, AvatarSeries> = { flat: ANIMALS_FLAT_SERIES, clay: ANIMALS_CLAY_SERIES, pixel: ANIMALS_PIXEL_SERIES };
     for (const [key, series] of Object.entries(now)) {
       expect(series.cast, key).toBe("animals");
-      expect({ ...series, cast: undefined }, key).toEqual(before[key]);
+      expect({ ...series, cast: undefined, style: undefined }, key).toEqual(before[key]);
       expect(validateAvatarSeries(series).ok, key).toBe(true);
     }
     // 角色的 id、名字、关键词和角色表一致：用户已有的 avatarPicks（按角色 id 存）不会失效

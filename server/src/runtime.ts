@@ -68,7 +68,7 @@ export interface HobRuntime {
   avatarDesign: AvatarSeriesDesigner;
   /** 为映射不上的助手生成头像：写主体 → 出图 → 规整 → 检查 → 重画 */
   avatarGen: AvatarGenManager;
-  /** 助手的形象定义：缺标志物或缺气质时让模型写（新建助手后的后台写、设置页上的「让模型写」） */
+  /** 助手的形象定义：标志物缺的时候让模型选一个（新建助手后的后台选、设置页上的「让模型写」） */
   assistantLook: AssistantLookManager;
   pi: PiHost;
   plugins: PluginHost;

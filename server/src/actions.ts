@@ -670,7 +670,7 @@ export interface AssistantPatch {
   abilities?: unknown;
   knowledge?: unknown;
   cwd?: unknown;
-  /** 形象定义（标志物、气质），整份换；只有网页的 PATCH 和写形象定义的代码会带，模型用的工具不带 */
+  /** 形象定义（标志物），整份换；只有网页的 PATCH 和选标志物的代码会带，模型用的工具不带 */
   look?: unknown;
 }
 

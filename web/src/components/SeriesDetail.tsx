@@ -93,7 +93,7 @@ export function SeriesDetail({ id }: { id: string }) {
   return (
     <>
       <SubBack label={t("外观")} />
-      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.characters.filter((character) => !("owner" in character)).length })}`} />
+      <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.origin?.source === "user" ? series.characters.length : series.characters.filter((character) => !("owner" in character)).length })}`} />
       {series.origin?.source === "user" ? <div className="note">{t("自己设计的系列：每个助手的角色都是在这台机器上生成的。可以导出成插件包分享给别人。")}</div> : null}
       {series.origin?.source === "plugin" ? <div className="note">{t("来自插件{plugin}的系列，只读：不能在这里改画法，可以为映射不上的助手生成。", { plugin: series.origin.pluginName ? `「${series.origin.pluginName}」` : "" })}</div> : null}
       {error ? <div className="badline" role="alert">{error}</div> : null}

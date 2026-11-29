@@ -1229,9 +1229,10 @@ function PanelText({ value, multiline, placeholder, long, label, save }: { value
 }
 
 /**
- * 形象定义：标志物、代表色、气质。只在画头像时用，助手工作时看不到。
- * 标志物和气质可以直接改；空着的让模型写（只填空着的项），写过以后「重新写」整份换。正在写时显示进行中的状态，失败显示原因。
- * 代表色只显示：改颜色走上面头像那个入口。标志物是从火苗的道具推出来时标一句。
+ * 形象定义：标志物和代表色。只在画头像时用，助手工作时看不到。
+ * 标志物可以直接改；没有时（自画道具、没有道具推得出来的）放一个「让模型写」，有了以后是「重新写」。
+ * 正在写时显示进行中的状态，失败显示原因。代表色只显示：改颜色走上面头像那个入口。
+ * 主助手是整套头像的基准，没有标志物，也就没有可写的东西，不放按钮。
  */
 function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => void }) {
   const s = useApp();
@@ -1247,9 +1248,9 @@ function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => v
   const a = profile.assistant;
   const look = lookOf(a);
   const fromProp = Boolean(look.emblem) && !a.look?.emblem;
-  const missing = !look.vibe || (!a.primary && !look.emblem);
-  // 存的是整份：改一项时带上另一项；不带 error，改过内容上一次写失败的原因就不用了
-  const save = (patch: { emblem?: string; vibe?: string }) => feedback.save({ look: { ...(a.look?.emblem ? { emblem: a.look.emblem } : {}), ...(a.look?.vibe ? { vibe: a.look.vibe } : {}), ...patch } });
+  const missing = !look.emblem;
+  // 存的是整份：改过内容就带上；不带 error，改过内容上一次写失败的原因就不用了
+  const save = (emblem: string) => feedback.save({ look: { ...(emblem.trim() ? { emblem } : {}) } });
   const write = async (rewrite: boolean) => {
     if (writing) return;
     setFailure(null);
@@ -1267,9 +1268,11 @@ function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => v
     <>
       <div className="sech">
         <span>{t("形象定义")}</span>
-        <button type="button" className="hob-btn" disabled={writing || feedback.busy} onClick={() => void write(!missing)}>
-          {writing ? t("正在写…") : missing ? t("让模型写") : t("重新写")}
-        </button>
+        {a.primary ? null : (
+          <button type="button" className="hob-btn" disabled={writing || feedback.busy} onClick={() => void write(!missing)}>
+            {writing ? t("正在写…") : missing ? t("让模型写") : t("重新写")}
+          </button>
+        )}
       </div>
       <div className="group-card sidebar-card-group">
         <PanelSaveStatus message={feedback.message} />
@@ -1283,7 +1286,7 @@ function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => v
             <div className="note">{t("它是整套头像的基准。")}</div>
           </>
         ) : (
-          <PanelText label={t("标志物")} value={look.emblem ?? ""} placeholder={t("还没写")} save={(emblem) => save({ emblem })} />
+          <PanelText label={t("标志物")} value={look.emblem ?? ""} placeholder={t("还没写")} save={save} />
         )}
         <div className="lbl">{t("代表色")}</div>
         <div className="ctl">
@@ -1292,8 +1295,6 @@ function AssistantLook({ aid, onPickColor }: { aid: string; onPickColor: () => v
           <span className="sp" />
           <button type="button" className="hob-btn" onClick={onPickColor}>{t("更换")}</button>
         </div>
-        <div className="lbl">{t("气质")}</div>
-        <PanelText label={t("气质")} value={a.look?.vibe ?? ""} placeholder={t("还没写")} save={(vibe) => save({ vibe })} />
         {writing ? <div className="note">{t("正在让模型写…")}</div> : null}
         {error ? <div className="look-error">{error}</div> : null}
         <div className="note">{t("只在画头像时用，助手工作时看不到。")}</div>

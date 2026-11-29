@@ -185,7 +185,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "形象定义": "Look",
   "标志物": "Emblem",
   "代表色": "Color",
-  "气质": "Vibe",
   "让模型写": "Write with the model",
   "重新写": "Rewrite",
   "正在写…": "Writing…",

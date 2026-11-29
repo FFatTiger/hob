@@ -391,7 +391,9 @@ export class AvatarGenManager {
         disableContinuation: true,
       } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
     );
-    if (response.stopReason === "error" || response.stopReason === "aborted") return { ok: false, error: t("写主体失败：模型没有给出回答。") };
+    if (response.stopReason === "error" || response.stopReason === "aborted") {
+      return { ok: false, error: t("写主体失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("45 秒内没有回答") : t("模型没有给出回答")) }) };
+    }
     return parseSubjectAnswer(textOfContent(response.content));
   }
 

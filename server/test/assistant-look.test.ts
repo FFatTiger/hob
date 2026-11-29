@@ -5,6 +5,8 @@ import type { Assistant, HobEvent } from "../../shared/types.ts";
 import { createFromDraft } from "../src/actions.ts";
 import { lookPrompt, LOOK_PROMPT_FULL, LOOK_PROMPT_VIBE, parseLookAnswer } from "../src/assistant-look.ts";
 import { createApp } from "../src/http.ts";
+import { buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
+import { buildRouterTools } from "../src/router-tools.ts";
 import { fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
@@ -365,6 +367,74 @@ describe("网页改形象定义", () => {
       expect(((await primary.json()) as { assistant: Assistant }).assistant.look).toEqual({ vibe: "稳重" });
     } finally {
       ctx.hob.close();
+    }
+  });
+});
+
+describe("形象定义不进任何给模型的上下文", () => {
+  const settings = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
+  const LOOK = { emblem: "独一无二的小扳手", vibe: "独一无二沉稳气质，先查再说", error: "上次写失败的原因" };
+
+  it("自己的提示词、主助手看到的名单、群里的成员说明、任务提示词：写了定义前后一字不差", () => {
+    const ctx = makeHob();
+    try {
+      const store = ctx.runtime.store;
+      const group = ctx.runtime.groups.create({ name: "交付小组", purpose: "一起做软件", ownerId: "hob", members: ["hob", "hob"] });
+      const ops: Assistant = { ...store.assistant("hob")!, id: "ops", name: "服务器", duty: "机器", primary: false, sprite: "wrench" };
+      store.saveAssistant(ops);
+      store.saveJob({ id: "t-look", assistantId: "ops", title: "测试", instruction: "", status: "done", createdAt: "", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
+      ctx.runtime.groups.appendItem(group.id, "user", { kind: "user", text: "开始" });
+      const snapshots = () => [
+        buildSystemPrompt(store, "ops", settings),
+        buildSystemPrompt(store, "hob", settings),
+        buildSystemPrompt(store, "hob", { ...settings, group }),
+        buildWorkerPrompt(store, "t-look", settings),
+      ];
+      const before = snapshots();
+      // 之前就带不上（道具推出来的标志物也带不上）
+      expect(before.join("\n")).not.toContain("扳手");
+      store.saveAssistant({ ...ops, look: LOOK });
+      expect(snapshots()).toEqual(before);
+      expect(snapshots().join("\n")).not.toContain("小扳手");
+      expect(snapshots().join("\n")).not.toContain("沉稳气质");
+      expect(snapshots().join("\n")).not.toContain("写失败的原因");
+      // 对照：职责是带进去的，说明拼出来的确实是这些文字
+      expect(buildSystemPrompt(store, "hob", settings)).toContain("服务器（ops）：机器");
+      expect(buildWorkerPrompt(store, "t-look", settings)).toContain("「服务器」");
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it("show_assistant / show_group 的返回里没有定义；建助手、改助手的工具没有这两项参数，传了也不改", async () => {
+    const ctx = makeHob();
+    try {
+      const store = ctx.runtime.store;
+      const group = ctx.runtime.groups.create({ name: "交付小组", purpose: "一起做软件", ownerId: "hob", members: ["hob"] });
+      const ops: Assistant = { ...store.assistant("hob")!, id: "ops", name: "服务器", duty: "机器", primary: false, sprite: "wrench" };
+      store.saveAssistant(ops);
+      const tool = (id: string, name: string) => buildRouterTools(ctx.runtime, id).find((item) => item.name === name)!;
+      const said = async (id: string, name: string, args: Record<string, unknown> = {}) =>
+        ((await tool(id, name).execute("call", args)) as { content: { text: string }[] }).content.map((block) => block.text).join("\n");
+      const before = [await said("hob", "show_assistant", { assistantId: "ops" }), await said("hob", "show_assistant"), await said("hob", "show_group", { groupId: group.id }), await said("ops", "show_assistant", { assistantId: "ops" })];
+      expect(before.join("\n")).toContain("服务器（ops）：机器");
+      expect(before.join("\n")).not.toContain("扳手");
+      store.saveAssistant({ ...ops, look: LOOK });
+      const after = [await said("hob", "show_assistant", { assistantId: "ops" }), await said("hob", "show_assistant"), await said("hob", "show_group", { groupId: group.id }), await said("ops", "show_assistant", { assistantId: "ops" })];
+      expect(after).toEqual(before);
+      // 工具说明和参数里没有标志物、气质（道具的物件名也不进说明）
+      for (const name of ["create_assistant", "update_assistant", "show_assistant"]) {
+        const definition = tool("hob", name).parameters as unknown as { properties: Record<string, unknown> };
+        expect(Object.keys(definition.properties), name).not.toContain("look");
+        expect(Object.keys(definition.properties), name).not.toContain("emblem");
+        expect(Object.keys(definition.properties), name).not.toContain("vibe");
+        expect(tool("hob", name).description, name).not.toMatch(/标志物|气质|一页纸/);
+      }
+      // 模型给工具传了 look 也不改
+      await tool("hob", "update_assistant").execute("call", { assistantId: "ops", look: { emblem: "改掉的", vibe: "改掉的" } });
+      expect(store.assistant("ops")!.look).toEqual(LOOK);
+    } finally {
+      ctx.close();
     }
   });
 });

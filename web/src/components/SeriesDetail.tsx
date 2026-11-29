@@ -78,7 +78,19 @@ export function SeriesDetail({ id }: { id: string }) {
   const [picking, setPicking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setPicking(null); setError(null); }, [id]);
+  /** 新流程里正在给哪些助手单独选角（还没开始出图） */
+  const [casting, setCasting] = useState<Record<string, boolean>>({});
+  useEffect(() => { setPicking(null); setError(null); setCasting({}); }, [id]);
+  // 新流程：这个助手的 run 出来了就不再显示「正在选角」
+  useEffect(() => {
+    setCasting((current) => {
+      const next = { ...current };
+      for (const assistantId of Object.keys(current)) {
+        if (s.avatarGen.runs.some((run) => run.seriesId === id && run.assistantId === assistantId)) delete next[assistantId];
+      }
+      return next;
+    });
+  }, [s.avatarGen.runs, id]);
 
   const assistants = [...s.assistants].sort((a, b) => Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden));
   const mappings = seriesMappings(series, assistants);
@@ -89,9 +101,18 @@ export function SeriesDetail({ id }: { id: string }) {
   const generate = async (assistantIds: string[]) => {
     setBusy(true);
     setError(null);
-    const message = await startAvatarGen(series.id, assistantIds);
+    for (const assistantId of assistantIds) {
+      // 新流程做的系列（有选角表）：给这个助手单独选角，再带着基准画一张
+      if (series.design?.roles) setCasting((current) => ({ ...current, [assistantId]: true }));
+      const message = series.design?.roles
+        ? (await designAvatarSeries.generate(series.id, assistantId)).error
+        : await startAvatarGen(series.id, [assistantId]);
+      if (message) {
+        setError(message);
+        setCasting((current) => ({ ...current, [assistantId]: false }));
+      }
+    }
     setBusy(false);
-    if (message) setError(message);
   };
   const characterName = (characterId: string) => {
     const character = series.characters.find((c) => c.id === characterId) ?? cast?.characters.find((c) => c.id === characterId);
@@ -172,6 +193,7 @@ export function SeriesDetail({ id }: { id: string }) {
             const mapping = mappings.find((m) => m.assistantId === assistant.id)!;
             const run = latestRun(s.avatarGen.runs, series.id, assistant.id);
             const running = run?.status === "running";
+            const castingNow = casting[assistant.id] && !run;
             return (
               <div key={assistant.id} className="series-assistant">
                 <div className="list-row setting-row series-row">
@@ -181,13 +203,13 @@ export function SeriesDetail({ id }: { id: string }) {
                   <button type="button" className="rmain rbtn series-main" onClick={() => setPicking(picking === assistant.id ? null : assistant.id)} aria-expanded={picking === assistant.id} title={englishSubject(mapping.characterId) ?? t("换一个角色")}>
                     <span className="rname">{assistant.name}{assistant.primary ? <span className="tag">{t("主助手")}</span> : null}</span>
                     <span className="rprov">
-                      <span title={englishSubject(mapping.characterId)}>{characterName(mapping.characterId)}</span> · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{mappingLabel(mapping, series, nameOf)}</span>
+                      <span title={englishSubject(mapping.characterId)}>{characterName(mapping.characterId)}</span> · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{castingNow ? t("正在选角") : mappingLabel(mapping, series, nameOf)}</span>
                     </span>
                   </button>
                   {mapping.pending && canGenerate && !running && !imageOff ? (
                     <button type="button" className="hob-btn" disabled={busy} onClick={() => redrawPending([mapping.characterId])}>{t("重画")}</button>
                   ) : null}
-                  {mapping.kind === "unmapped" && canGenerate && !running && !imageOff ? (
+                  {mapping.kind === "unmapped" && canGenerate && !running && !castingNow && !imageOff ? (
                     <button type="button" className="hob-btn" disabled={busy || imageOff} onClick={() => void generate([assistant.id])}>
                       {run ? t("重新生成") : t("生成")}
                     </button>
@@ -221,7 +243,7 @@ export function SeriesDetail({ id }: { id: string }) {
           ) : null
         ) : null}
       </div>
-      {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
+      {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{series.design?.roles ? t("新助手先单独选角，再带着基准画一张；每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）。") : t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
       {series.id === "flame" ? <div className="note series-cost">{t("火苗系列靠自画道具区分助手，不用生成。点一行可以换道具。")}</div> : null}
       {series.origin?.source === "user" ? (
         <Group>
@@ -354,7 +376,7 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
         </span>
         {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
       </div>
-      <Step label={run.castCharacter ? t("角色") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
+      <Step label={run.castCharacter || run.role ? t("角色") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
         {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (

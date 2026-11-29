@@ -41,6 +41,13 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   if (settings.general.avatarAutoGenerate === false) {
     return { kind: "none", seriesId, reason: t("设置里关着「新助手挑不到角色时自动生成头像」") };
   }
+  // 新流程做的系列（有选角表、定了基准）：对这个助手单独选角，再带着基准画一张
+  if (series.design?.roles) {
+    if (!series.design.base) return { kind: "none", seriesId, reason: t("这套系列还没定下基准") };
+    const started = runtime.avatarDesign.generateForAssistant(seriesId, assistant.id);
+    if (started.error || started.status) return { kind: "none", seriesId, reason: started.error ?? t("这个助手已经在生成了") };
+    return { kind: "generating", seriesId };
+  }
   if (!series.generation) return { kind: "none", seriesId, reason: t("这套系列没有生成模板") };
   if (!imageConfigured(settings.image)) return { kind: "none", seriesId, reason: t("图像生成还没配置，去 设置 → 图像生成 配置") };
   const started = runtime.avatarGen.start(seriesId, [assistant.id], { auto: true });

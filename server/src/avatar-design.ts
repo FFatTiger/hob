@@ -1,23 +1,29 @@
-// 自己设计一整套头像系列：填名字、类型、角色（沿用「动物」角色表 / 新想一类角色）、画风描述（可附参考图）→ 写画风（对话模型）→ 拼生成模板 →
-// 先给 Hob 和另外 3 个出样图（走 296 的生成流程）→ 用户看样图、重画、改描述重来 → 画完整套 → 全部跑完进画廊。
-// 沿用角色表时：写画风是两行（主体类别就是角色表的类别），样图和整套都按角色表画（主体直接用角色表里的英文描述，不写主体），
-// 画好的角色不带 owner、进系列定义，助手按职责自动分到角色。
+// 自己设计一整套头像：说一句话（可附参考图）→ 模型一次读完所有助手，给每个助手选一个角色和一个和标志物有关的动作 →
+// 用户看选角表、改任何一行 → 先画主助手，满意了这张当基准 → 其余每张带着基准画 → 全家福，不满意的单独重画 → 启用。
+// 画风、契约、出图提示词都在代码里定死（shared/avatar-styles.ts、server/src/avatar-prompt.ts），不让模型每次现写。
+// 世界的来源可以是「按这句话新想」（调一次模型选角），也可以是「沿用当前这套的角色」（照源系列每个助手现在的角色，不调选角，只换画风）。
 // 状态存在系列的 series.json 里（design 段），设计到一半退出下次接着做；每一步的变化通过登记表刷新推给页面。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
+import { avatarStyleById, type AvatarStyle } from "../../shared/avatar-styles.ts";
 import {
-  ANIMALS_FLAT_SERIES,
   ANIMALS_PIXEL_SERIES,
+  allAvatarSeries,
+  avatarName,
   avatarSeriesDirName,
   mergeGeneratedCharacters,
+  resolveSeriesPicks,
   type AvatarSeries,
   type AvatarSeriesDesign,
   type AvatarGenerationTemplate,
 } from "../../shared/avatar-series.ts";
-import { castById, castOf, pendingCastCharacters, type AvatarCast, type CastCharacter } from "../../shared/avatar-cast.ts";
+import { castOf } from "../../shared/avatar-cast.ts";
+import { isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
+import { lookOf } from "../../shared/look.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Assistant, AvatarGenRun } from "../../shared/types.ts";
 import { updateAssistant } from "./actions.ts";
+import { castPrompt, parseCastAnswer, type CastPromptRow } from "./avatar-cast-select.ts";
 import type { AvatarStore } from "./avatars.ts";
 import { lookupFile } from "./files.ts";
 import { newId } from "./ids.ts";
@@ -26,152 +32,59 @@ import { conversationPick } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
 
-/** 写画风用的提示词（票里给的原文，不改字）。 */
-export const STYLE_PROMPT = `用户想要一套新的头像系列{refs}。
-系列名：{name}。类型：{kind}。
-用户的描述：{description}
-这套头像会给一组助手用，每个助手一个角色。同一套里的角色属于同一类主体（比如都是动物、都是机器人），只换主体和手里的小道具，画风保持一致。
-输出三行，只输出这三行：
-第一行：这套角色是哪一类主体，中文，几个字，比如「动物」「小怪兽」。
-第二行：用中文一句话说清画风，给之后挑角色的人看。
-第三行：用英文写画风描述，给出图模型看，只写线条、配色、质感、光影，不超过 40 个词；构图、背景、尺寸另有固定要求。`;
-
-/** 沿用角色表时写画风用的提示词（票里给的原文，不改字）：主体类别就是角色表的类别，不用模型写，只要两行。 */
-export const CAST_STYLE_PROMPT = `用户想要一套新的头像系列{refs}。
-系列名：{name}。类型：{kind}。
-用户的描述：{description}
-这套头像沿用一组现成的角色：{cast}，有 {count} 个，比如{examples}。角色不变，只换画法。
-输出两行，只输出这两行：
-第一行：用中文一句话说清画风，给之后看系列的人看。
-第二行：用英文写画风描述，给出图模型看，只写线条、配色、质感、光影，不超过 40 个词；构图、背景、尺寸另有固定要求。`;
-
-/** 写画风的回答解析出来的三样。 */
-export interface StyleAnswer {
-  /** 第一行：主体类别（中文几个字） */
-  subjectClass: string;
-  /** 第二行：中文画风一句话（写主体的 {style}、详情页显示） */
-  style: string;
-  /** 第三行：英文画风（拼进出图模板） */
-  styleEn: string;
-}
-
-/** 参考图最多几张。 */
+/** 参考图最多几张（加上基准最多 3 张一起给出图模型）。 */
 export const MAX_REFS = 3;
-/** 样图：Hob 之外再给几个助手出。 */
-export const SAMPLE_COUNT = 3;
-/** 英文画风最多几个词（提示词要求 40，模型写长了就截）。 */
-const STYLE_MAX_WORDS = 40;
-/** 主体类别最多几个字。 */
-const CLASS_MAX_CHARS = 8;
-const CJK = /[\u3400-\u9fff]/;
-const LINE_LABEL = /^(?:第[一二三]行|主体类别|类别|画风|中文画风|英文画风|英文描述|描述)\s*[:：]\s*/;
+/** 选角一次模型调用最多等多久。 */
+const CAST_TIMEOUT_MS = 90_000;
+/** 一句话（世界描述）最多几个字。 */
+const DESCRIPTION_MAX = 2000;
+/** 自己写的画风最多几个字。 */
+const STYLE_TEXT_MAX = 400;
+/** 中文名和外观、动作的上限（提示词里也是这几个数，写长了截断不算失败）。 */
+const ROLE_NAME_MAX = 6;
+const ROLE_TEXT_MAX_WORDS = 20;
+/** 不填系列名时，用一句话的前几个字。 */
+const NAME_FROM_DESCRIPTION = 12;
 const REF_EXTS = ["webp", "png", "jpg"];
+const CJK = /[\u3400-\u9fff]/;
 
-/** 去掉行首标签、序号、引号和首尾空白。 */
-function cleanLine(line: string): string {
-  return line.replace(LINE_LABEL, "").replace(/^[\*\-•\d.、\s]+/, "").replace(/^["“”'「」]+|["“”'「」*]+$/g, "").trim();
-}
-
-/**
- * 解析写画风的三行：按顺序取前三行（第一行中文是主体类别、第二行中文是画风、第三行英文是出图用的画风），行首的标签、序号、引号不影响。
- * 顺序不对时按内容找：英文的那行是英文画风，中文的一行是画风（两行就短的是类别）；找不到或多了对不上算失败并说清（不编默认值冒充）。
- * 英文超长截到 40 个词，类别最多 8 个字。
- */
-export function parseStyleAnswer(text: string): { ok: false; error: string } | ({ ok: true } & StyleAnswer) {
-  const lines = text.split(/\r?\n/).map(cleanLine).filter((line) => line && !/^[（(]?\s*[)）]$/.test(line));
-  const answer = text.trim().slice(0, 120) || t("空");
-  const isChinese = (line: string) => CJK.test(line);
-  const isEnglish = (line: string) => !CJK.test(line) && /[a-z]/i.test(line);
-  let classLine = "";
-  let styleLine = "";
-  let englishLine = "";
-  if (lines.length >= 3 && isChinese(lines[0]!) && isChinese(lines[1]!) && isEnglish(lines[2]!)) {
-    [classLine, styleLine, englishLine] = lines as [string, string, string];
-  } else {
-    const chinese = lines.filter(isChinese);
-    englishLine = lines.find(isEnglish) ?? "";
-    if (chinese.length === 2) [classLine, styleLine] = chinese;
-    else if (chinese.length === 1) [styleLine] = chinese;
-    else if (chinese.length > 2) return { ok: false, error: t("写画风失败：回答里的中文超过了三行里的两行，分不清哪行是主体类别、哪行是画风（回答：{answer}）", { answer }) };
-  }
-  if (!styleLine) return { ok: false, error: t("写画风失败：回答里没有中文的主体类别和画风（回答：{answer}）", { answer }) };
-  if (!englishLine) return { ok: false, error: t("写画风失败：回答里没有英文的画风描述（回答：{answer}）", { answer }) };
-  const subjectClass = classLine.replace(/[，,。.\s]+$/g, "").replace(/["“”'」]+$/, "").slice(0, CLASS_MAX_CHARS);
-  const style = styleLine.replace(/[。.!！]+$/, "").replace(/["“”'」]+$/, "").slice(0, 60);
-  const words = englishLine.replace(/[.。!！]+$/, "").split(/\s+/);
-  const styleEn = (words.length > STYLE_MAX_WORDS ? words.slice(0, STYLE_MAX_WORDS) : words).join(" ");
-  return { ok: true, subjectClass, style, styleEn };
-}
+/** 查默认对话模型、判断主助手用的空助手。 */
+const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
 
 /**
- * 沿用角色表时解析写画风的两行：按顺序取前两行（中文是画风、英文是出图用的画风），行首的标签、序号、引号不影响；
- * 顺序不对时按内容找。中文不是正好一行、或没有英文，都算失败并说清（不编默认值冒充）。英文超长截到 40 个词。
+ * 新流程的生成模板：提示词由代码拼，这里只留规整要用的背景色（和自带系列一致，去背景时按品红认）；
+ * style / prompt 只为过系列格式校验和旧流程兼容，新流程的出图不会用到。
  */
-export function parseCastStyleAnswer(text: string): { ok: false; error: string } | ({ ok: true } & Pick<StyleAnswer, "style" | "styleEn">) {
-  const lines = text.split(/\r?\n/).map(cleanLine).filter((line) => line && !/^[（(]?\s*[)）]$/.test(line));
-  const answer = text.trim().slice(0, 120) || t("空");
-  const isChinese = (line: string) => CJK.test(line);
-  const isEnglish = (line: string) => !CJK.test(line) && /[a-z]/i.test(line);
-  let styleLine = "";
-  let englishLine = "";
-  if (lines.length >= 2 && isChinese(lines[0]!) && isEnglish(lines[1]!)) {
-    [styleLine, englishLine] = lines as [string, string];
-  } else {
-    const chinese = lines.filter(isChinese);
-    englishLine = lines.find(isEnglish) ?? "";
-    if (chinese.length > 1) return { ok: false, error: t("写画风失败：回答里的中文不止一行，分不清哪行是画风（回答：{answer}）", { answer }) };
-    [styleLine] = chinese;
-  }
-  if (!styleLine) return { ok: false, error: t("写画风失败：回答里没有中文的画风（回答：{answer}）", { answer }) };
-  if (!englishLine) return { ok: false, error: t("写画风失败：回答里没有英文的画风描述（回答：{answer}）", { answer }) };
-  const style = styleLine.replace(/[。.!！]+$/, "").replace(/["“”'」]+$/, "").slice(0, 60);
-  const words = englishLine.replace(/[.。!！]+$/, "").split(/\s+/);
-  const styleEn = (words.length > STYLE_MAX_WORDS ? words.slice(0, STYLE_MAX_WORDS) : words).join(" ");
-  return { ok: true, style, styleEn };
+function castTemplate(): AvatarGenerationTemplate {
+  return { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" };
 }
 
-/** 骨架里「画风那一句」：像素系列和插画系列各一处，拼模板时只换它。 */
-const IMAGE_FLAT_WORDS: [string, string][] = [
-  ["a flat vector-style illustration of {subject}", "an illustration of {subject}"],
-  [", bold simple shapes, clean outlines, soft shading, a small harmonious palette.", "."],
-];
-
-const STYLE_SENTENCES: Record<"pixel" | "image", { find: string; replace: (styleEn: string) => string }> = {
-  pixel: {
-    find: "Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.",
-    replace: (styleEn) => `Style: ${styleEn}. Keep a one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.`,
-  },
-  image: {
-    find: "Style: flat illustration, consistent with the reference images.",
-    replace: (styleEn) => `Style: ${styleEn}, consistent with the reference images.`,
-  },
-};
-
-/**
- * 拼生成模板：固定骨架 + 模型写的英文画风。像素系列用 animals-pixel 那份骨架（网格、2×2 眼睛、眼睛四周留脸、描边、
- * 颜色数、品红背景原样保留，只换画风那一句），插画系列用 animals-flat 那份。网格大小、眼睛检查、颜色上限在骨架和代码里定死，
- * 用户和模型都改不了。style（中文画风）由调用方填。
- */
-export function designTemplate(kind: "pixel" | "image", styleEn: string, subjectClass: string): AvatarGenerationTemplate {
-  const base = kind === "pixel" ? ANIMALS_PIXEL_SERIES.generation! : ANIMALS_FLAT_SERIES.generation!;
-  const sentence = STYLE_SENTENCES[kind];
-  if (!base.prompt.includes(sentence.find)) throw new Error(t("生成模板的骨架变了，拼不出画风那一句。"));
-  let prompt = base.prompt.replace(sentence.find, sentence.replace(styleEn));
-  // 插画骨架借的是扁平那套，主请求里还写着扁平的画法；不去掉会和新画风打架
-  if (kind === "image") {
-    for (const [find, replace] of IMAGE_FLAT_WORDS) {
-      if (!prompt.includes(find)) throw new Error(t("生成模板的骨架变了，拼不出画风那一句。"));
-      prompt = prompt.replace(find, replace);
-    }
-  }
-  return { style: "", prompt, refs: [], background: base.background, ...(subjectClass ? { subjectClass } : {}) };
+/** 这套系列的画风（没选画风库时没有）。 */
+export function designStyle(design: Pick<AvatarSeriesDesign, "style">): AvatarStyle | undefined {
+  return avatarStyleById(design.style);
 }
 
-/** 一套自己设计的系列的初始定义（还没有角色）。像素系列的网格、描边色照像素动物那套定死。沿用角色表时 hob 就是角色表里主助手的那个角色。 */
-export function newDesignedSeries(id: string, input: { name: string; kind: "pixel" | "image"; description: string; refs: string[]; cast?: AvatarCast; createdAt: string }): AvatarSeries {
-  const design: AvatarSeriesDesign = { status: "draft", description: input.description, refs: input.refs, createdAt: input.createdAt };
-  const common = { id, name: input.name, hob: input.cast?.hob ?? "", supportsProps: false, origin: { source: "user" as const }, design, characters: [], ...(input.cast ? { cast: input.cast.id } : {}) };
-  if (input.kind === "pixel") {
+/** 用这套的画风那一句英文：选了自己写的原话就是原话，选画风库的是库里的固定句（旧数据退回模板里的）。 */
+export function designStyleSentence(series: AvatarSeries): string {
+  const design = series.design;
+  const style = design ? designStyle(design) : undefined;
+  return design?.styleText?.trim() || style?.prompt || series.generation?.style || "";
+}
+
+/** 一套自己设计的系列的初始定义（还没有角色和选角表）：像素画风用像素动物那套的网格和描边色，其余是生图。 */
+export function newDesignedSeries(id: string, input: { name: string; style?: AvatarStyle; styleText?: string; description: string; refs: string[]; source?: string; createdAt: string }): AvatarSeries {
+  const design: AvatarSeriesDesign = {
+    status: "draft",
+    description: input.description,
+    refs: input.refs,
+    createdAt: input.createdAt,
+    step: "cast",
+    ...(input.style ? { style: input.style.id, styleText: input.style.prompt } : {}),
+    ...(!input.style && input.styleText ? { styleText: input.styleText } : {}),
+    ...(input.source ? { source: input.source } : {}),
+  };
+  const common = { id, name: input.name, hob: "", supportsProps: false, origin: { source: "user" as const }, design, characters: [], generation: castTemplate(), ...(input.style ? { style: input.style.id } : {}) };
+  if (input.style?.grid) {
     const base = ANIMALS_PIXEL_SERIES;
     return { ...common, kind: "pixel", size: base.size, ink: base.ink, colorSlots: {} } as unknown as AvatarSeries;
   }
@@ -184,44 +97,68 @@ export function newUserSeriesId(): string {
 
 export interface DesignInput {
   name?: unknown;
-  kind?: unknown;
+  /** 用户说的那一句话（世界描述） */
   description?: unknown;
   refs?: unknown;
-  /** 沿用哪张角色表（如 animals）；null 是新想一类角色；没写就照旧（新开一套时也是新想） */
-  cast?: unknown;
+  /** 画风库的画风 id；没选时没有 */
+  style?: unknown;
+  /** 用户自己写的英文画风；和 style 二选一 */
+  styleText?: unknown;
+  /** 沿用哪个系列每个助手现在的角色（源系列 id）；没写就是按那句话新想 */
+  source?: unknown;
 }
 
-/** 校验设计表单：名字、类型、描述；参考图最多 3 张；角色表要存在。 */
-export function checkDesignInput(input: DesignInput): { ok: true; name: string; kind: "pixel" | "image"; description: string; refs: string[]; cast?: AvatarCast } | { ok: false; error: string } {
-  const name = typeof input.name === "string" ? input.name.trim() : "";
-  if (!name) return { ok: false, error: t("系列名不能为空。") };
-  if (name.length > 30) return { ok: false, error: t("系列名最多 30 个字。") };
-  if (input.kind !== "pixel" && input.kind !== "image") return { ok: false, error: t("类型要是像素头像或插画头像。") };
+export interface CheckedDesignInput {
+  name: string;
+  description: string;
+  refs: string[];
+  style?: AvatarStyle;
+  styleText?: string;
+  source?: string;
+}
+
+/** 系列名没填时，用一句话的前几个字（去掉空白和标点尾巴）。 */
+export function seriesNameFromDescription(description: string): string {
+  const chars = [...description.replace(/\s+/g, " ").trim()];
+  const cut = chars.slice(0, NAME_FROM_DESCRIPTION).join("").replace(/[，,。.、：:；;！!？?\s]+$/g, "");
+  return cut || t("新的头像");
+}
+
+/** 校验设计表单：一句话必填；参考图最多 3 张；画风要么是画风库的 id，要么是自己写的一句话；沿用的源系列要存在、得有角色。 */
+export function checkDesignInput(input: DesignInput, lookupSeries?: (id: string) => AvatarSeries | undefined): { ok: true } & CheckedDesignInput | { ok: false; error: string } {
   const description = typeof input.description === "string" ? input.description.trim() : "";
-  if (!description) return { ok: false, error: t("画风描述不能为空。") };
-  if (description.length > 2000) return { ok: false, error: t("画风描述最多 2000 个字。") };
+  if (!description) return { ok: false, error: t("先用一句话说说这套头像是哪个世界。") };
+  if (description.length > DESCRIPTION_MAX) return { ok: false, error: t("一句话最多 {n} 个字。", { n: DESCRIPTION_MAX }) };
+  const rawName = typeof input.name === "string" ? input.name.trim() : "";
+  if (rawName.length > 30) return { ok: false, error: t("系列名最多 30 个字。") };
+  const name = rawName || seriesNameFromDescription(description);
   const refs = Array.isArray(input.refs) ? input.refs.filter((ref): ref is string => typeof ref === "string") : [];
   if (refs.length > MAX_REFS) return { ok: false, error: t("参考图最多 {n} 张。", { n: MAX_REFS }) };
-  if (input.cast !== undefined && input.cast !== null) {
-    const cast = typeof input.cast === "string" ? castById(input.cast) : undefined;
-    if (!cast) return { ok: false, error: t("角色表不存在。") };
-    return { ok: true, name, kind: input.kind, description, refs, cast };
+  const styleId = typeof input.style === "string" && input.style.trim() ? input.style.trim() : undefined;
+  const style = styleId ? avatarStyleById(styleId) : undefined;
+  if (styleId && !style) return { ok: false, error: t("画风库里没有这种画风。") };
+  const styleText = typeof input.styleText === "string" ? input.styleText.trim() : "";
+  if (style && styleText) return { ok: false, error: t("画风只能选一个：画风库里的，或者自己写一句。") };
+  if (!style && styleText && styleText.length > STYLE_TEXT_MAX) return { ok: false, error: t("自己写的画风最多 {n} 个字。", { n: STYLE_TEXT_MAX }) };
+  const sourceId = typeof input.source === "string" && input.source.trim() ? input.source.trim() : undefined;
+  if (sourceId) {
+    const source = lookupSeries?.(sourceId);
+    if (!source) return { ok: false, error: t("要沿用的那套头像不在了。") };
+    if (!source.characters.length) return { ok: false, error: t("要沿用的那套头像还没有画好的角色。") };
   }
-  return { ok: true, name, kind: input.kind, description, refs };
+  return { ok: true, name, description, refs, ...(style ? { style } : {}), ...(!style && styleText ? { styleText } : {}), ...(sourceId ? { source: sourceId } : {}) };
 }
-
-/** 查默认对话模型用的空助手。 */
-const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
 
 export class AvatarSeriesDesigner {
   constructor(private readonly runtime: HobRuntime, private readonly avatars: AvatarStore) {
     runtime.avatarGen.onFinish = (run) => this.runFinished(run);
   }
 
-  /** 系列的定义（series.json）并上旁边生成的角色（gen-*.json）：设计流程里看到的始终是完整的。 */
+  /** 系列的定义（series.json）并上旁边生成的角色（gen-*.json）；插件装的系列从登记表拿。设计流程里看到的始终是完整的。 */
   private read(id: string): AvatarSeries | undefined {
     const raw = this.avatars.readSeries(id);
-    return raw ? mergeGeneratedCharacters(raw, this.avatars.list()) : undefined;
+    if (raw) return mergeGeneratedCharacters(raw, this.avatars.list());
+    return this.runtime.avatarSeries.list().find((series) => series.id === id);
   }
 
   /** 只写定义：生成的角色各有自己的文件，不并进 series.json。 */
@@ -236,10 +173,9 @@ export class AvatarSeriesDesigner {
     return this.runtime.avatarSeries.list().find((series) => series.design?.status === "draft");
   }
 
-  /** 出图和写画风的前提：图像生成配了；要写画风（新开、重来、重试）时默认对话模型也要有。没有就返回原因。 */
-  private cannotGenerateReason(needModel = true): string | undefined {
+  /** 出图和选角的前提：图像生成配了、默认对话模型也有。没有就返回原因。 */
+  private cannotGenerateReason(): string | undefined {
     if (!imageConfigured(this.runtime.settings.settings.image)) return t("设计系列要用图像生成，还没配置：请在「设置 → 图像生成」中配置。");
-    if (!needModel) return undefined;
     try {
       conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT);
       return undefined;
@@ -248,242 +184,398 @@ export class AvatarSeriesDesigner {
     }
   }
 
+  /** 要画的助手：主助手永远第 1 个，其余按左栏顺序（收起的在后）。 */
+  private designAssistants(): Assistant[] {
+    return [...this.runtime.store.assistants()].sort((a, b) =>
+      Number(b.primary) - Number(a.primary)
+      || Number(a.hidden) - Number(b.hidden)
+      || (a.listOrder ?? 1e9) - (b.listOrder ?? 1e9)
+      || a.createdAt.localeCompare(b.createdAt),
+    );
+  }
+
+  private mainAssistantId(): string {
+    return this.runtime.store.assistants().find((assistant) => assistant.primary)?.id ?? "hob";
+  }
+
   /**
-   * 开始设计：建系列目录和 series.json，参考图拷进来，然后写画风（异步，结果推事件）。
-   * 返回建好的系列；写画风的进度在 design 里看。
+   * 开始设计：建系列目录和 series.json，参考图拷进来，然后选角（异步，结果推事件）。
+   * 沿用当前这套的角色时不调模型：角色照源系列里每个助手现在的角色。
    */
   start(input: DesignInput): { series?: AvatarSeries; error?: string; status?: number } {
-    const checked = checkDesignInput(input);
+    const lookup = (seriesId: string) => allAvatarSeries().find((series) => series.id === seriesId) ?? this.read(seriesId);
+    const checked = checkDesignInput(input, lookup);
     if (!checked.ok) return { error: checked.error, status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     const id = newUserSeriesId();
     const series = newDesignedSeries(id, { ...checked, createdAt: new Date().toISOString() });
+    const assistants = this.designAssistants();
+    if (!assistants.length) return { error: t("还没有助手，先建一个再设计头像。"), status: 400 };
     const refs = this.copyRefs(id, checked.refs);
     if (refs.error) return { error: refs.error, status: 400 };
     series.design = { ...(series.design as AvatarSeriesDesign), refs: refs.paths };
+    if (checked.source) {
+      const roles = this.sourceRoles(checked.source, assistants);
+      if (!roles.length) return { error: t("要沿用的那套头像还没有画好的角色。"), status: 400 };
+      series.design = { ...series.design, roles };
+    } else {
+      series.design = { ...series.design, casting: true };
+    }
     this.avatars.writeSeries(series);
     this.runtime.avatarSeries.refresh();
-    void this.writeStyle(id);
+    if (!checked.source) void this.cast(id);
     return { series: this.read(id) };
   }
 
-  /** 改描述重来：回到第 1 步，已生成的样图丢掉（角色、过程、每个助手在这个系列里的选择）。角色那项没重填就照旧。 */
-  restart(id: string, input: DesignInput): { series?: AvatarSeries; error?: string; status?: number } {
+  /** 把源系列里每个助手现在的角色抄过来：外观取角色表里的 subject，动作留空，不调选角模型。 */
+  private sourceRoles(sourceId: string, assistants: Assistant[]): AvatarRole[] {
+    const source = allAvatarSeries().find((series) => series.id === sourceId) ?? this.read(sourceId);
+    if (!source) return [];
+    const cast = castOf(source);
+    const picks = resolveSeriesPicks(source, assistants);
+    const roles: AvatarRole[] = [];
+    for (const assistant of assistants) {
+      const characterId = picks[assistant.id];
+      if (!characterId) continue;
+      const character = source.characters.find((entry) => entry.id === characterId);
+      const castCharacter = cast?.characters.find((entry) => entry.id === characterId);
+      const generated = this.avatars.list().find((entry) => entry.id === characterId);
+      const subject = castCharacter?.subject ?? generated?.subject ?? "the character from the reference image";
+      roles.push({ assistantId: assistant.id, name: character ? avatarName(character) : avatarName({ name: characterId }), subject, action: "", emblem: false });
+    }
+    return roles;
+  }
+
+  /** 选角表里的这一行（没改过就用现在存的）。 */
+  private roleOf(series: AvatarSeries, assistantId: string): AvatarRole | undefined {
+    return series.design?.roles?.find((role) => role.assistantId === assistantId);
+  }
+
+  /** 选角：缺标志物的助手先用 300 的写一次，然后一次模型调用读完所有助手。整个世界重新选。 */
+  recast(id: string): { error?: string; status?: number } {
     const series = this.read(id);
-    if (!series || series.origin?.source !== "user" || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    const design = series.design;
-    const castId = input.cast === undefined ? series.cast : input.cast;
-    const checked = checkDesignInput({ name: input.name ?? series.name, kind: input.kind ?? series.kind, description: input.description ?? design.description, refs: input.refs ?? design.refs, cast: castId === undefined ? null : castId });
-    if (!checked.ok) return { error: checked.error, status: 400 };
+    if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在选角这一步。"), status: 400 };
+    if (series.design.casting) return { error: t("正在选角。"), status: 409 };
+    if (series.design.source) return { error: t("这套沿用了另一套的角色，不能重新选角。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
-    this.dropSamples(series);
-    // 参考图换了就重新拷；没换沿用系列目录里已有的
-    const refsChanged = input.refs !== undefined && JSON.stringify(input.refs) !== JSON.stringify(design.refs);
-    const refs = refsChanged ? this.copyRefs(id, checked.refs) : { paths: checked.refs, error: undefined as string | undefined };
-    if (refs.error) return { error: refs.error, status: 400 };
-    this.write({ ...newDesignedSeries(id, { name: checked.name, kind: checked.kind, description: checked.description, refs: refs.paths, cast: checked.cast, createdAt: design.createdAt }) });
-    void this.writeStyle(id);
-    return { series: this.read(id) };
+    this.write({ ...series, design: { ...series.design, casting: true, error: undefined } });
+    void this.cast(id);
+    return {};
   }
 
   /**
-   * 单独重画一个样图：新开一个 run（auto：出来就换上）。按角色表来的系列重画的是角色表里的角色（整套进画廊以后也能重画没画好的），
-   * 那时按 character 给；别的按 assistantId 给。
+   * 调模型选角：沿用「重新想角色」和「新助手挑不到角色时」都走这里。
+   * 缺标志物的助手先调 300 写一个（写不出来就按「无」选）；解析失败把原因记在 design.error，页面可重试。
    */
-  redraw(id: string, target: { assistantId?: unknown; character?: unknown }): { error?: string; status?: number } {
-    const series = this.read(id);
-    if (!series) return { error: t("这套系列不在设计中。"), status: 400 };
-    if (castOf(series) && target.character !== undefined) return this.redrawCharacter(id, target.character);
-    if (series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (typeof target.assistantId !== "string" || !this.runtime.store.assistant(target.assistantId)) return { error: t("助手不存在。"), status: 404 };
-    if (!series.generation) return { error: t("先等画风写出来。"), status: 400 };
-    const started = this.runtime.avatarGen.start(id, [target.assistantId], { auto: true });
-    return started.error ? { error: started.error, status: started.status } : {};
-  }
-
-  /** 按角色表重画一个角色（没画好的、或者看着不满意的）：不写主体，直接出图。 */
-  redrawCharacter(id: string, characterId: unknown): { error?: string; status?: number } {
-    const series = this.read(id);
-    if (!series) return { error: t("这套系列不在设计中。"), status: 400 };
-    const cast = castOf(series);
-    if (!cast) return { error: t("这套系列没有角色表，不能按角色表画。"), status: 400 };
-    if (typeof characterId !== "string" || !cast.characters.some((c) => c.id === characterId)) return { error: t("角色表里没有这个角色。"), status: 400 };
-    if (!series.generation) return { error: t("先等画风写出来。"), status: 400 };
-    const started = this.runtime.avatarGen.startCast(id, [characterId], { auto: true });
-    return started.error ? { error: started.error, status: started.status } : {};
-  }
-
-  /** 画完整套：按角色表来的系列把角色表里剩下的角色都排队；别的系列把剩下没有角色的助手都排队；全部跑完（有失败的也算）进画廊。 */
-  generateAll(id: string): { error?: string; status?: number } {
-    const series = this.read(id);
-    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (!series.generation || !series.hob) return { error: t("先等主助手的样图出来。"), status: 400 };
-    const cast = castOf(series);
-    const reason = this.cannotGenerateReason(!cast);
-    if (reason) return { error: reason, status: 400 };
-    const started = cast
-      ? this.runtime.avatarGen.startCast(id, pendingCastCharacters(series), { auto: true })
-      : this.runtime.avatarGen.start(id, this.assistantsWithoutCharacter(series).map((a) => a.id), { auto: true });
-    if (started.error) return { error: started.error, status: started.status };
-    this.write({ ...series, design: { ...series.design, generateAll: true } });
-    if (!started.runs.length) this.markReady(id);
-    return {};
-  }
-
-  /** 样图看着行，直接收工（剩下没生成的助手以后在详情页按需生成）。 */
-  finish(id: string): { error?: string; status?: number } {
-    const series = this.read(id);
-    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (!series.hob) return { error: t("先等主助手的样图出来。"), status: 400 };
-    this.markReady(id);
-    return {};
-  }
-
-  /** 重试写画风（上一次失败以后）。 */
-  retryStyle(id: string): { error?: string; status?: number } {
-    const series = this.read(id);
-    if (!series || series.design?.status !== "draft" || series.generation) return { error: t("这套系列的画风已经写好了。"), status: 400 };
-    if (series.design.step === "style") return { error: t("正在写画风。"), status: 409 };
-    const reason = this.cannotGenerateReason();
-    if (reason) return { error: reason, status: 400 };
-    void this.writeStyle(id);
-    return {};
-  }
-
-  /** 写画风：用默认的对话模型调一次，照提示词原文；失败把原因记在 design 上，页面能重试。 */
-  private async writeStyle(id: string): Promise<void> {
-    const series = this.read(id);
-    if (!series || !series.design) return;
-    this.write({ ...series, design: { ...series.design, step: "style", error: undefined } });
+  private async cast(id: string, options: { assistantId?: string } = {}): Promise<void> {
+    const started = this.read(id);
+    if (!started || !started.design) return;
+    const assistants = options.assistantId
+      ? this.designAssistants().filter((assistant) => assistant.id === options.assistantId)
+      : this.designAssistants();
     let failure: string | undefined;
     try {
-      const answer = await this.askStyle(series);
-      if (!answer.ok) failure = answer.error;
-      else {
-        const current = this.read(id);
-        if (!current || !current.design) return;
-        const template = designTemplate(current.kind === "pixel" ? "pixel" : "image", answer.styleEn, answer.subjectClass);
-        this.write({ ...current, generation: { ...template, style: answer.style }, design: { ...current.design, step: undefined } });
-        // 第 2 步：先给 Hob 出样图，通过了再给另外 3 个助手出（按角色表来的：先画主助手那个角色，跑完再画另外 3 个角色）
-        const cast = castOf(current);
-        const started = cast
-          ? this.runtime.avatarGen.startCast(id, [cast.hob], { auto: true })
-          : this.runtime.avatarGen.start(id, ["hob"], { auto: true });
-        if (started.error) failure = started.error;
+      const answer = await this.askRoles(id, assistants, options);
+      if (!answer.ok) {
+        failure = answer.error;
+      } else {
+        const latest = this.read(id);
+        if (!latest || !latest.design) return;
+        const replaced = new Set(answer.roles.map((role) => role.assistantId));
+        const roles = [...(latest.design.roles ?? []).filter((role) => !replaced.has(role.assistantId)), ...answer.roles];
+        const style = designStyle(latest.design);
+        const styleText = style ? style.prompt : latest.design.styleText || answer.styleEn || "";
+        this.write({ ...latest, design: { ...latest.design, roles, ...(styleText ? { styleText } : {}), casting: false, error: undefined } });
+        return;
       }
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
-    if (!failure) return;
-    const current = this.read(id);
-    if (current?.design) this.write({ ...current, design: { ...current.design, step: undefined, error: failure } });
+    const latest = this.read(id);
+    if (!latest?.design) return;
+    this.write({ ...latest, design: { ...latest.design, casting: false, error: failure } });
   }
 
-  private async askStyle(series: AvatarSeries): Promise<{ ok: false; error: string } | ({ ok: true } & StyleAnswer)> {
-    const design = series.design!;
-    const cast = castOf(series);
-    const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
-    const model = await this.runtime.pi.model(ref);
-    const piRuntime = await this.runtime.pi.runtime();
-    const fill = (template: string) => template
-      .replace("{refs}", design.refs.length ? t("，还附了参考图") : "")
-      .replace("{name}", series.name)
-      .replace("{kind}", series.kind === "pixel" ? t("像素头像") : t("插画头像"))
-      .replace("{description}", design.description);
-    const prompt = cast
-      ? fill(CAST_STYLE_PROMPT)
-        .replace("{cast}", cast.name)
-        .replace("{count}", String(cast.characters.length))
-        .replace("{examples}", cast.characters.slice(0, 4).map((character) => character.name).join("、"))
-      : fill(STYLE_PROMPT);
-    const response = await piRuntime.completeSimple(
-      model,
-      { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      { reasoning: "off", maxTokens: cast ? 200 : 300, signal: AbortSignal.timeout(60_000), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
-    );
-    if (response.stopReason === "error" || response.stopReason === "aborted") {
-      return { ok: false, error: t("写画风失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("60 秒内没有回答") : t("模型没有给出回答")) }) };
+  /** 选角的一次模型调用（不落盘）：给出这次要选的助手，返回选角表。 */
+  private async askRoles(id: string, assistants: Assistant[], options: { assistantId?: string } = {}): Promise<{ ok: true; roles: AvatarRole[]; styleEn?: string } | { ok: false; error: string }> {
+    // 缺标志物的助手（自画道具、没有道具推得出来的）先让模型写一个：选角时要照着它写动作
+    for (const assistant of assistants) {
+      if (assistant.primary || lookOf(assistant).emblem) continue;
+      await this.runtime.assistantLook.write(assistant.id);
     }
-    if (!cast) return parseStyleAnswer(textOfContent(response.content));
-    // 沿用角色表：主体类别就是角色表的类别
-    const answer = parseCastStyleAnswer(textOfContent(response.content));
-    return answer.ok ? { ok: true, subjectClass: cast.name, style: answer.style, styleEn: answer.styleEn } : answer;
+    const current = this.read(id);
+    if (!current?.design) return { ok: false, error: t("这套系列不在了。") };
+    const rows: CastPromptRow[] = assistants.map((assistant) => {
+      const look = lookOf(assistant);
+      return { name: assistant.name, duty: assistant.duty, ...(look.emblem ? { emblem: look.emblem } : {}) };
+    });
+    const style = designStyle(current.design);
+    const existing = (current.design.roles ?? []).map((role) => role.name);
+    const world = existing.length && options.assistantId
+      ? `${current.design.description}\n${t("这套里已有这些角色：{names}，给新助手选一个不一样的。", { names: existing.join("、") })}`
+      : current.design.description;
+    const prompt = castPrompt({
+      world,
+      refs: current.design.refs.length > 0,
+      // 用户自己写的原话直接用；选了画风库用中文名；都没选时让模型按描述定
+      ...(style ? { style: avatarName(style) } : current.design.styleText ? { style: current.design.styleText } : {}),
+      rows,
+    });
+    const reply = await this.askCast(prompt, assistants.length + (style || current.design.styleText ? 0 : 1));
+    if (!reply.ok) return reply;
+    const answer = parseCastAnswer(reply.text, {
+      assistants: assistants.map((assistant) => ({ id: assistant.id, name: assistant.name, hasEmblem: Boolean(lookOf(assistant).emblem) })),
+      needStyle: !style && !current.design.styleText,
+    });
+    return answer.ok ? answer : { ok: false, error: answer.error };
+  }
+
+  /** 调一次选角模型：reasoning off，90 秒超时。没配模型、模型报错、超时都算失败，原因照实给。 */
+  private async askCast(prompt: string, lines: number): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    try {
+      const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
+      const model = await this.runtime.pi.model(ref);
+      const piRuntime = await this.runtime.pi.runtime();
+      const response = await piRuntime.completeSimple(
+        model,
+        { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+        { reasoning: "off", maxTokens: Math.min(4000, 200 + lines * 120), signal: AbortSignal.timeout(CAST_TIMEOUT_MS), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
+      );
+      if (response.stopReason === "error" || response.stopReason === "aborted") {
+        return { ok: false, error: t("选角失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("90 秒内没有回答") : t("模型没有给出回答")) }) };
+      }
+      return { ok: true, text: textOfContent(response.content) };
+    } catch (error) {
+      return { ok: false, error: t("选角失败：{reason}", { reason: error instanceof Error ? error.message : String(error) }) };
+    }
   }
 
   /**
-   * 一个 run 跑完：Hob 的样图出来了就把它定成主角（后面的样图带上它当参考）、接着给另外 3 个助手出；
-   * 按角色表来的：主助手那个角色跑完（过没过都算）就排另外 3 个角色，只排一次，之后重画由用户点；
-   * 点了「画完整套」的都跑完了就进画廊。
+   * 保存用户改过的选角表：每行必须是这套里已有的助手，中文名、外观、动作按上限截断，空的算没填（页面上的校验）。
+   * 也可以只改一行（为单个助手重新选角之后保存用）。
+   */
+  saveRoles(id: string, input: unknown): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
+    if (!Array.isArray(input)) return { error: t("选角表不对。"), status: 400 };
+    const known = new Set((series.design.roles ?? []).map((role) => role.assistantId));
+    const roles: AvatarRole[] = [];
+    for (const raw of input) {
+      if (!raw || typeof raw !== "object") return { error: t("选角表不对。"), status: 400 };
+      const row = raw as Record<string, unknown>;
+      const assistantId = typeof row.assistantId === "string" ? row.assistantId : "";
+      if (!known.has(assistantId)) return { error: t("选角表里有这套系列没有的助手。"), status: 400 };
+      const name = clampChars(typeof row.name === "string" ? row.name : "", ROLE_NAME_MAX);
+      const subject = clampWords(typeof row.subject === "string" ? row.subject : "", ROLE_TEXT_MAX_WORDS);
+      const action = clampWords(typeof row.action === "string" ? row.action : "", ROLE_TEXT_MAX_WORDS);
+      if (!name) return { error: t("每个角色都要有中文名。"), status: 400 };
+      if (!subject) return { error: t("每个角色都要有英文外观描述。"), status: 400 };
+      roles.push({ assistantId, name, subject, action, emblem: row.emblem !== false });
+    }
+    if (roles.length !== known.size) return { error: t("选角表少了助手。"), status: 400 };
+    this.write({ ...series, design: { ...series.design!, roles, error: undefined } });
+    return {};
+  }
+
+  /** 开始画主助手（定基准）：走现在的出图 → 规整 → 检查 → 重画。 */
+  drawBase(id: string): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在定基准这一步。"), status: 400 };
+    if (!series.design.roles?.length) return { error: t("先看选角表再开始画。"), status: 400 };
+    if (!series.design.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
+    const reason = this.cannotGenerateReason();
+    if (reason) return { error: reason, status: 400 };
+    const mainId = this.mainAssistantId();
+    if (!this.roleOf(series, mainId)) return { error: t("选角表里没有主助手。"), status: 400 };
+    this.write({ ...series, design: { ...series.design, base: undefined, step: "base", error: undefined } });
+    const started = this.runtime.avatarGen.startRoles(id, [mainId], { auto: true });
+    return started.error ? { error: started.error, status: started.status } : {};
+  }
+
+  /** 「重新想角色」：丢掉基准和画好的角色，回到选角（已改的选角表先由页面确认）。 */
+  recastReset(id: string): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
+    if (series.design.step !== "cast") return { error: t("只有看选角这一步能重新想角色。"), status: 400 };
+    this.dropSamples(series);
+    const cleared = this.read(id);
+    if (!cleared?.design) return { error: t("这套系列不在了。"), status: 404 };
+    this.write({ ...cleared, hob: "", design: { ...cleared.design, roles: undefined, base: undefined, casting: true, error: undefined } });
+    if (cleared.design.source) {
+      const assistants = this.designAssistants();
+      const roles = this.sourceRoles(cleared.design.source, assistants);
+      this.write({ ...cleared, design: { ...cleared.design, roles, casting: false } });
+      return {};
+    }
+    void this.cast(id);
+    return {};
+  }
+
+  /** 用这张定调：主助手那张记为基准，进入画其余的（剩下没画的都排队）。 */
+  confirmBase(id: string): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft" || series.design.step !== "base") return { error: t("这套系列不在定基准这一步。"), status: 400 };
+    const mainId = this.mainAssistantId();
+    const latest = this.runtime.avatarGen.latestRoleRun(id, mainId);
+    const drawn = latest?.status === "done" && latest.characterId
+      ? series.characters.find((character) => character.id === latest.characterId)
+      : undefined;
+    if (!drawn) return { error: t("主助手那张还没画好。"), status: 400 };
+    const design = series.design;
+    this.write({ ...series, hob: drawn.id, design: { ...design, base: drawn.id, step: "drawing", error: undefined } });
+    void this.queueRest(id);
+    return {};
+  }
+
+  /** 画其余的：还没画好的助手都排队（主助手那张已经在基准里了）。都跑完（有失败的也算）进画廊。 */
+  generateAll(id: string): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft" || series.design.step !== "drawing") return { error: t("这套系列不在画其余的这一步。"), status: 400 };
+    if (!series.design.base) return { error: t("先定下基准再画其余的。"), status: 400 };
+    const reason = this.cannotGenerateReason();
+    if (reason) return { error: reason, status: 400 };
+    void this.queueRest(id);
+    return {};
+  }
+
+  /** 排剩下没画好的助手（已有角色的跳过）。 */
+  private async queueRest(id: string): Promise<void> {
+    const series = this.read(id);
+    if (!series || !series.design) return;
+    const drawn = new Set(series.characters.flatMap((character) => ("owner" in character && character.owner ? [character.owner] : [])));
+    const pending = this.designAssistants().filter((assistant) => !drawn.has(assistant.id) && this.roleOf(series, assistant.id));
+    if (!pending.length) return;
+    const started = this.runtime.avatarGen.startRoles(id, pending.map((assistant) => assistant.id), { auto: true });
+    if (started.error) {
+      const latest = this.read(id);
+      if (latest?.design) this.write({ ...latest, design: { ...latest.design, error: started.error } });
+    }
+  }
+
+  /**
+   * 单独重画一个助手：可以顺带改它那一行的外观和动作。定基准这一步重画的是主助手；画其余的这一步可以重画任何一张。
+   * 新助手挑不到角色时也走这里（先给它选角，再画）。
+   */
+  redraw(id: string, target: { assistantId?: unknown; role?: unknown }): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
+    const assistantId = typeof target.assistantId === "string" ? target.assistantId : "";
+    const assistant = this.runtime.store.assistant(assistantId);
+    if (!assistant) return { error: t("助手不存在。"), status: 404 };
+    let updated = series;
+    if (target.role) {
+      const saved = this.saveRoles(id, [{ ...(series.design.roles?.find((role) => role.assistantId === assistantId) ?? {}), ...(target.role as object), assistantId }]);
+      if (saved.error) return saved;
+      updated = this.read(id) ?? series;
+    }
+    if (!this.roleOf(updated, assistantId)) return { error: t("选角表里没有这个助手。"), status: 400 };
+    if (!updated.design?.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
+    const step = updated.design.step;
+    if (step === "cast") return { error: t("先开始画主助手。"), status: 400 };
+    if (step === "base" && assistantId !== this.mainAssistantId()) return { error: t("先定下基准再画其余的。"), status: 400 };
+    if (step === "drawing" && !updated.design.base) return { error: t("先定下基准再画其余的。"), status: 400 };
+    const reason = this.cannotGenerateReason();
+    if (reason) return { error: reason, status: 400 };
+    const started = this.runtime.avatarGen.startRoles(id, [assistantId], { auto: true });
+    return started.error ? { error: started.error, status: started.status } : {};
+  }
+
+  /** 启用这一套：设为当前头像，设计收工进画廊。旧流程做的系列（没有选角表）只要主助手的样图出来了就能收工。 */
+  finish(id: string): { error?: string; status?: number } {
+    const series = this.read(id);
+    if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
+    if (series.design.roles?.length ? !series.design.base : !series.hob) return { error: t("先定下基准再启用。"), status: 400 };
+    this.markReady(id);
+    const settings = this.runtime.settings;
+    settings.patch(settings.get().revision, { general: { avatarSeries: id } });
+    return {};
+  }
+
+  /** 新助手挑不到角色时（这个流程做的系列）：先单独给它选角（后台），再带着基准画一张。插件装的系列不写它的定义，选角结果只给这一次出图用。 */
+  generateForAssistant(seriesId: string, assistantId: string): { error?: string; status?: number } {
+    const series = this.read(seriesId);
+    if (!series || !series.design?.roles) return { error: t("这套系列没有选角表，不能按新流程画。"), status: 400 };
+    if (!series.design.base) return { error: t("这套系列还没定下基准。"), status: 400 };
+    const assistant = this.runtime.store.assistant(assistantId);
+    if (!assistant) return { error: t("助手不存在。"), status: 404 };
+    const known = this.roleOf(series, assistantId) ?? this.roleFromCharacter(seriesId, assistantId);
+    if (known) {
+      const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles: [known] });
+      return started.error ? { error: started.error, status: started.status } : {};
+    }
+    const reason = this.cannotGenerateReason();
+    if (reason) return { error: reason, status: 400 };
+    if (this.casting.has(assistantId)) return { error: t("正在给这个助手选角。"), status: 409 };
+    const writable = series.origin?.source === "user";
+    this.casting.add(assistantId);
+    void (async () => {
+      try {
+        let role: AvatarRole | undefined;
+        if (writable) {
+          await this.cast(seriesId, { assistantId });
+          const latest = this.read(seriesId);
+          role = latest ? this.roleOf(latest, assistantId) : undefined;
+        } else {
+          const answer = await this.askRoles(seriesId, [assistant], { assistantId });
+          if (answer.ok) role = answer.roles[0];
+          else this.failSeries(seriesId, answer.error);
+        }
+        if (!role) return;
+        const roles = [...(series.design?.roles ?? []).filter((entry) => entry.assistantId !== assistantId), role];
+        const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles });
+        if (started.error) this.failSeries(seriesId, started.error);
+      } catch (error) {
+        this.failSeries(seriesId, error instanceof Error ? error.message : String(error));
+      } finally {
+        this.casting.delete(assistantId);
+      }
+    })();
+    return {};
+  }
+
+  /** 这个助手在这套系列里已经画好的角色（插件装的系列、重启以后）：拿角色的名字和主体当这次的选角。 */
+  private roleFromCharacter(seriesId: string, assistantId: string): AvatarRole | undefined {
+    const generated = this.runtime.avatars.list().find((entry) => entry.seriesId === seriesId && entry.owner === assistantId);
+    return generated ? { assistantId, name: generated.character.name, subject: generated.subject, action: "", emblem: false } : undefined;
+  }
+
+  /** 正在单独选角的助手（页面显示「正在选角」）。 */
+  private casting = new Set<string>();
+
+  isCasting(assistantId: string): boolean {
+    return this.casting.has(assistantId);
+  }
+
+  private failSeries(id: string, error: string): void {
+    const series = this.read(id);
+    if (series?.design && series.origin?.source === "user") this.write({ ...series, design: { ...series.design, error } });
+  }
+
+  /**
+   * 一个 run 跑完：不自动往下一步走。定基准那一步等用户确认；画其余的也没画够的（失败的）时用户自己决定直接启用还是重画。
    */
   private runFinished(run: AvatarGenRun): void {
-    const series = this.read(run.seriesId);
-    if (!series || series.design?.status !== "draft") return;
-    const cast = castOf(series);
-    if (cast) {
-      if (!series.design.generateAll && run.castCharacter === cast.hob && !series.design.sampled) {
-        const drawn = series.characters.some((c) => c.id === cast.hob);
-        this.write({ ...series, generation: series.generation && drawn ? { ...series.generation, refs: [cast.hob] } : series.generation, design: { ...series.design, sampled: true } });
-        this.runtime.avatarGen.startCast(series.id, this.sampleCharacters(cast, series).map((character) => character.id), { auto: true });
-        return;
-      }
-      this.settle(run.seriesId);
-      return;
-    }
-    if (run.status === "done" && run.characterId && run.assistantId === "hob" && !series.hob) {
-      const template = series.generation;
-      if (!template) return;
-      this.write({ ...series, hob: run.characterId, generation: { ...template, refs: [run.characterId] } });
-      for (const assistant of this.sampleAssistants(series)) this.runtime.avatarGen.start(series.id, [assistant.id], { auto: true });
-      return;
-    }
-    this.settle(run.seriesId);
+    void run;
   }
 
-  /** 这套系列没有在跑的生成了：点了「给所有助手生成」就进画廊。 */
-  private settle(id: string): void {
-    const series = this.read(id);
-    if (!series || series.design?.status !== "draft" || !series.design.generateAll) return;
-    if (this.runtime.avatarGen.runningCount(id) > 0) return;
-    this.markReady(id);
-  }
-
-  /** 重启后：还在跑的生成已经标成失败了，设计流程按磁盘上的状态接着走。 */
+  /** 重启后：还在跑的生成已经标成失败了，选角断了的标出来。 */
   recover(): void {
     for (const series of this.runtime.avatarSeries.list()) {
       if (series.design?.status !== "draft") continue;
-      if (series.design.step === "style") this.write({ ...series, design: { ...series.design, step: undefined, error: t("Hob 重启，写画风中断了") } });
-      else this.settle(series.id);
+      if (series.design.casting) this.write({ ...series, design: { ...series.design, casting: false, error: t("Hob 重启，选角中断了") } });
     }
-  }
-
-  /** 样图阶段除了 Hob 还给谁出：还没出过的普通助手，没收起的在前，按左栏顺序取前几个。 */
-  private sampleAssistants(series: AvatarSeries): Assistant[] {
-    return this.assistantsWithoutCharacter(series).filter((a) => !a.primary).slice(0, SAMPLE_COUNT);
-  }
-
-  /** 按角色表出样图：除了主助手那个角色，按角色表顺序取前几个还没画好的。 */
-  private sampleCharacters(cast: AvatarCast, series: AvatarSeries): CastCharacter[] {
-    const drawn = new Set(series.characters.map((c) => c.id));
-    return cast.characters.filter((c) => c.id !== cast.hob && !drawn.has(c.id)).slice(0, SAMPLE_COUNT);
-  }
-
-  private assistantsWithoutCharacter(series: AvatarSeries): Assistant[] {
-    const taken = new Set(series.characters.flatMap((c) => ((c as { owner?: string }).owner ? [(c as { owner?: string }).owner!] : [])));
-    return this.runtime.store.assistants()
-      .filter((a) => !taken.has(a.id))
-      .sort((a, b) => Number(a.hidden) - Number(b.hidden) || (a.listOrder ?? 1e9) - (b.listOrder ?? 1e9) || a.createdAt.localeCompare(b.createdAt));
   }
 
   private markReady(id: string): void {
     const series = this.read(id);
     if (!series || !series.design) return;
-    this.write({ ...series, design: { ...series.design, status: "ready", step: undefined, generateAll: undefined } });
-    // 每个样图记成它的助手在这个系列里的选择（run 标了 auto 的完成时已经记过，这里补齐重启前没记上的）
+    this.write({ ...series, design: { ...series.design, status: "ready", step: undefined, casting: undefined, error: undefined } });
     void this.acceptAll(series);
   }
 
+  /** 每个样图记成它的助手在这个系列里的选择（run 标了 auto 的完成时已经记过，这里补齐重启前没记上的）。 */
   private async acceptAll(series: AvatarSeries): Promise<void> {
     for (const character of series.characters) {
       const owner = (character as { owner?: string }).owner;
@@ -493,7 +585,7 @@ export class AvatarSeriesDesigner {
     }
   }
 
-  /** 丢掉样图：角色（json 和图）、生成过程，还有每个助手在这个系列里的选择；series.json 和参考图留着。 */
+  /** 丢掉画好的角色和基准：角色（json 和图）、生成过程、每个助手在这个系列里的选择；series.json 和参考图留着。 */
   private dropSamples(series: AvatarSeries): void {
     const dir = this.avatars.seriesDir(series.id);
     if (existsSync(dir)) {
@@ -528,4 +620,20 @@ export class AvatarSeriesDesigner {
     }
     return { paths: out };
   }
+}
+
+/** 按码点截断中文。 */
+function clampChars(text: string, max: number): string {
+  return [...text.replace(/\s+/g, " ").trim()].slice(0, max).join("").trim();
+}
+
+/** 按词截断英文（去掉句尾标点）。 */
+function clampWords(text: string, max: number): string {
+  const words = text.replace(/[.。!！]+$/, "").trim().split(/\s+/).filter(Boolean);
+  return words.length > max ? words.slice(0, max).join(" ") : words.join(" ");
+}
+
+/** 这套系列是不是同一个角色的变体（出图时外观那一行换成「同参考图里的角色」）。 */
+export function isVariantSeries(series: AvatarSeries): boolean {
+  return isSameCharacter(series.design?.roles ?? []);
 }

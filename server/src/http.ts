@@ -1227,20 +1227,28 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.avatarSeries.clearNotice();
     return c.json({ ok: true });
   });
-  // 自己设计一整套系列：开始 / 改描述重来 / 重试写画风 / 重画一个样图 / 给所有助手生成 / 直接收工。都返回整份视图（登记表变了）。
+  // 自己设计一整套系列：开始 / 保存选角表 / 重新选角 / 定基准 / 重画一张 / 画其余的 / 启用。都返回整份视图（登记表变了）。
   const designResult = (c: Context, result: { error?: string; status?: number }) => (result.error ? c.json({ error: result.error }, result.status as 400) : c.json(runtime.avatarGen.view()));
   app.post("/api/avatar-series/design", async (c) => {
     const body = (await c.req.json().catch(() => null)) as DesignInput | null;
     return designResult(c, runtime.avatarDesign.start(body ?? {}));
   });
-  app.post("/api/avatar-series/design/:id", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as DesignInput;
-    return designResult(c, runtime.avatarDesign.restart(c.req.param("id"), body));
+  app.post("/api/avatar-series/design/:id/roles", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { roles?: unknown };
+    return designResult(c, runtime.avatarDesign.saveRoles(c.req.param("id"), body.roles));
   });
-  app.post("/api/avatar-series/design/:id/style", (c) => designResult(c, runtime.avatarDesign.retryStyle(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/cast", (c) => designResult(c, runtime.avatarDesign.recast(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/recast", (c) => designResult(c, runtime.avatarDesign.recastReset(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/base", (c) => designResult(c, runtime.avatarDesign.drawBase(c.req.param("id"))));
+  app.post("/api/avatar-series/design/:id/base/confirm", (c) => designResult(c, runtime.avatarDesign.confirmBase(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/redraw", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown; character?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown; role?: unknown };
     return designResult(c, runtime.avatarDesign.redraw(c.req.param("id"), body));
+  });
+  app.post("/api/avatar-series/design/:id/generate", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown };
+    if (typeof body.assistantId !== "string") return c.json({ error: t("助手不存在。") }, 400);
+    return designResult(c, runtime.avatarDesign.generateForAssistant(c.req.param("id"), body.assistantId));
   });
   app.post("/api/avatar-series/design/:id/generate-all", (c) => designResult(c, runtime.avatarDesign.generateAll(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/finish", (c) => designResult(c, runtime.avatarDesign.finish(c.req.param("id"))));

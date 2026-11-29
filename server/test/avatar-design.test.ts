@@ -1,9 +1,15 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, getAvatarSeries, isAvatarSeriesId, type AvatarSeries } from "../../shared/avatar-series.ts";
-import type { AvatarGenView } from "../../shared/types.ts";
-import { designTemplate, parseStyleAnswer, STYLE_PROMPT } from "../src/avatar-design.ts";
+import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
+import { getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { avatarStyleById } from "../../shared/avatar-styles.ts";
+import { lookOf } from "../../shared/look.ts";
+import type { AvatarGenRun, AvatarGenView } from "../../shared/types.ts";
+import { IMAGE_CONTRACT } from "../src/avatar-prompt.ts";
+import { castPrompt } from "../src/avatar-cast-select.ts";
+import { updateAssistant } from "../src/actions.ts";
+import { designStyleSentence, seriesNameFromDescription } from "../src/avatar-design.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
@@ -14,12 +20,32 @@ async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
   return response.headers.get("set-cookie")?.split(";")[0] ?? "";
 }
 
-async function setup(files: string[], options: { image?: "off" } = {}) {
+/** 设计流程要画的助手：主助手永远第一个，其余按左栏顺序（和 server/src/avatar-design.ts 一样）。 */
+function designAssistants(hob: TestHob) {
+  return [...hob.runtime.store.assistants()].sort((a, b) =>
+    Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden) || (a.listOrder ?? 1e9) - (b.listOrder ?? 1e9) || a.createdAt.localeCompare(b.createdAt),
+  );
+}
+
+const ROLE_NAMES = ["铁皮队长", "纸卷打字机", "机柜看门人", "齿轮调度员", "弹簧信使", "灯罩学者", "发条报时员"];
+
+/** 假模型给的选角回答：一行一个助手，序号从 1 起。 */
+function castReply(count: number, subjectOf: (index: number) => string = (index) => `robot number ${index + 1} with a round head and one antenna`): string {
+  return Array.from({ length: count }, (_, index) => `${index + 1}|${ROLE_NAMES[index] ?? `角色${index + 1}`}|${subjectOf(index)}|holding tool number ${index + 1}`).join("\n");
+}
+
+function fixture(name: string): string {
+  return readFileSync(join(import.meta.dirname, "fixtures", "avatar-gen", name));
+}
+
+async function setup(files: string[] | ((prompt: string, index: number) => string | undefined)) {
   const server = await fakeImageServer(files);
   const hob = makeHob();
-  if (options.image !== "off") {
-    hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: server.base, model: "test-image" });
-    writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+  hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: server.base, model: "test-image" });
+  writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+  // 每个助手都有标志物：选角不用再单独调模型写（那次会抢假模型的回答）
+  for (const assistant of hob.runtime.store.assistants()) {
+    if (!assistant.primary) await updateAssistant(hob.runtime, assistant.id, { look: { emblem: "小工具" } });
   }
   const app = createApp(hob.runtime, { home: hob.home });
   const cookie = await signIn(app);
@@ -30,245 +56,279 @@ async function setup(files: string[], options: { image?: "off" } = {}) {
   return { hob, app, cookie, post, get, server, view, seriesOf };
 }
 
-const STYLE_ANSWER = "小怪兽\n圆滚滚的像素小怪兽，柔和的糖果色，粗描边\nchubby pixel monsters, soft candy colors, thick dark outlines, flat shading, no gradients";
-
 /** 等这套系列里在跑的生成都没了。 */
 async function idle(hob: TestHob, seriesId: string): Promise<void> {
-  await waitFor(() => hob.runtime.avatarGen.runningCount(seriesId) === 0, 30_000);
+  await waitFor(() => hob.runtime.avatarGen.runningCount(seriesId) === 0, 60_000);
 }
 
-describe("写画风的三行解析", () => {
-  it("三行各取所需：短的中文是类别、长的中文是画风、英文是出图用的画风；标签、引号、序号不影响", () => {
-    expect(parseStyleAnswer(STYLE_ANSWER)).toEqual({ ok: true, subjectClass: "小怪兽", style: "圆滚滚的像素小怪兽，柔和的糖果色，粗描边", styleEn: "chubby pixel monsters, soft candy colors, thick dark outlines, flat shading, no gradients" });
-    expect(parseStyleAnswer("第一行：动物。\n第二行：扁平矢量风，大色块。\n第三行：Flat vector, bold shapes.")).toEqual({ ok: true, subjectClass: "动物", style: "扁平矢量风，大色块", styleEn: "Flat vector, bold shapes" });
-    expect(parseStyleAnswer("「机器人」\n“圆脸机器人，金属质感”。\n*Round-faced robots, brushed metal*\n\n希望有帮助！")).toEqual({ ok: true, subjectClass: "机器人", style: "圆脸机器人，金属质感", styleEn: "Round-faced robots, brushed metal" });
-  });
-  it("缺了算失败并说清原因：没有中文、没有英文、空回答；只有一行中文时类别留空；英文超长截到 40 个词", () => {
-    expect(parseStyleAnswer("chubby monsters, candy colors")).toMatchObject({ ok: false });
-    expect(parseStyleAnswer("小怪兽\n圆滚滚的小怪兽")).toMatchObject({ ok: false });
-    expect(parseStyleAnswer("")).toMatchObject({ ok: false });
-    expect(parseStyleAnswer("   ")).toMatchObject({ ok: false });
-    expect(parseStyleAnswer("圆滚滚的小怪兽，糖果色\nround monsters, candy colors")).toEqual({ ok: true, subjectClass: "", style: "圆滚滚的小怪兽，糖果色", styleEn: "round monsters, candy colors" });
-    const long = parseStyleAnswer(`小怪兽\n圆滚滚\n${Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ")}`);
-    expect(long.ok && long.styleEn.split(" ").length).toBe(40);
-    expect(parseStyleAnswer("小怪兽\n圆滚滚")).toMatchObject({ ok: false, error: expect.stringContaining("没有英文") });
-    expect(parseStyleAnswer("round monsters")).toMatchObject({ ok: false, error: expect.stringContaining("没有中文") });
-  });
-});
+/** 上传一张参考图，返回服务端路径（放进主助手的上传目录）。 */
+function uploadRef(hob: TestHob, name: string): string {
+  const dir = join(hob.home, "assistants", "hob", "files", "uploads");
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(import.meta.dirname, "fixtures", "avatar-gen", "image-flat-raw.png"), join(dir, name));
+  return join(dir, name);
+}
 
-describe("拼生成模板", () => {
-  it("像素模板保留骨架里的固定要求（32×32 网格、2×2 眼睛、眼睛四周留 3 格、描边、颜色上限、品红背景、不要文字），只换了画风那一句", () => {
-    const template = designTemplate("pixel", "chubby pixel monsters, candy colors", "小怪兽")!;
-    expect(template.background).toBe("#ff00ff");
-    expect(template.subjectClass).toBe("小怪兽");
-    expect(template.refs).toEqual([]);
-    for (const kept of ["32x32 pixel-art head portrait of {subject}", "each exactly a 2x2 pixel block", "at least 3 pixels of plain face color on its left, right and above", "one-pixel very dark brown outline", "at most 7 colors total", "pure magenta #FF00FF", "no text, no border, no shadow, no frame"]) {
-      expect(template.prompt).toContain(kept);
-    }
-    expect(template.prompt).toContain("Style: chubby pixel monsters, candy colors.");
-    expect(template.prompt).not.toContain("classic clean pixel art");
-    // 骨架本身没被改掉
-    expect(ANIMALS_PIXEL_SERIES.generation!.prompt).toContain("classic clean pixel art");
-  });
-  it("插画模板用 animals-flat 那份骨架，画风换成模型写的；主体类别带在模板上", () => {
-    const template = designTemplate("image", "soft watercolor, paper texture", "小怪兽")!;
-    expect(template.prompt).toContain("Style: soft watercolor, paper texture, consistent with the reference images.");
-    expect(template.prompt).toContain("an illustration of {subject}");
-    expect(template.prompt).not.toContain("flat vector-style");
-    expect(template.prompt).not.toContain("bold simple shapes");
-    expect(template.prompt).toContain("pure magenta #FF00FF");
-    expect(template.subjectClass).toBe("小怪兽");
-    expect(template.prompt).not.toBe(ANIMALS_FLAT_SERIES.generation!.prompt);
-  });
-});
-
-describe("自己设计一整套系列", () => {
-  it("填表 → 写画风（提示词照原文，系列名、类型、描述填进去）→ 拼模板 → 先 Hob 后 3 个样图（后面的带 Hob 当参考）→ 给所有助手生成 → 进画廊", async () => {
-    const ctx = await setup(["pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png"]);
+describe("设计一套新头像：选角 → 定基准 → 画其余的", () => {
+  it("说一句话、选画风、附参考图 → 一次选角（提示词照原文）→ 看选角可改 → 先画主助手 → 用这张定调 → 其余每张带着基准画 → 启用", async () => {
+    const ctx = await setup(Array.from({ length: 10 }, () => "image-flat-raw.png"));
     const { hob } = ctx;
     const prompts: string[] = [];
     try {
-      // 图像生成没配的话先验证错误（下面再配回去）
+      const assistants = designAssistants(hob);
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text(castReply(assistants.length)); }]);
+      const passed = await ctx.post("/api/avatar-series/design", { description: "一群住在旧收音机里的小机器人", style: "flat", refs: [uploadRef(hob, "u-ref1.png")] });
+      expect(passed.status).toBe(200);
+      const created = ((await passed.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      const id = created.id;
+      expect(created).toMatchObject({ kind: "image", style: "flat", characters: [], design: { status: "draft", step: "cast", casting: true, description: "一群住在旧收音机里的小机器人" } });
+      expect(created.name).toBe(seriesNameFromDescription("一群住在旧收音机里的小机器人")); // 不填系列名时用一句话的前几个字
+      const ref = await ctx.get(`/api/avatars/${id}/ref-1.png`);
+      expect(ref.status).toBe(200);
+
+      // 等选角结果出来
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 20_000);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toBe(castPrompt({
+        world: "一群住在旧收音机里的小机器人",
+        refs: true,
+        style: "扁平插画",
+        rows: assistants.map((assistant) => ({ name: assistant.name, duty: assistant.duty, emblem: lookOf(assistant).emblem! })),
+      }));
+      const reviewed = (await ctx.seriesOf(id))!;
+      expect(reviewed.design!.step).toBe("cast");
+      expect(reviewed.design!.casting).toBe(false);
+      expect(reviewed.design!.roles!.map((role) => role.name)).toEqual(ROLE_NAMES.slice(0, assistants.length));
+      expect(reviewed.design!.roles![0]).toMatchObject({ assistantId: assistants[0]!.id, emblem: false });
+      expect(reviewed.design!.roles![1]).toMatchObject({ emblem: true });
+      // 画风用画风库里的固定句
+      expect(reviewed.design!.styleText).toBe(avatarStyleById("flat")!.prompt);
+
+      // 看选角：改第 2 行的外观、动作，关掉标志物
+      const edited = reviewed.design!.roles!.map((role, index) => index === 1 ? { ...role, subject: "a cream typewriter robot with a paper roll", action: "typing on tiny brass keys", emblem: false } : role);
+      expect((await ctx.post(`/api/avatar-series/design/${id}/roles`, { roles: edited })).status).toBe(200);
+      expect((await ctx.seriesOf(id))!.design!.roles![1]).toMatchObject({ subject: "a cream typewriter robot with a paper roll", action: "typing on tiny brass keys", emblem: false });
+
+      // 先画主助手：提示词由代码拼，带用户参考图、不带基准
+      const base = await ctx.post(`/api/avatar-series/design/${id}/base`);
+      expect(base.status).toBe(200);
+      await waitFor(() => ctx.server.requests.length >= 1, 20_000);
+      const main = assistants[0]!;
+      const basePrompt = ctx.server.requests[0]!.prompt;
+      expect(basePrompt).toContain(IMAGE_CONTRACT);
+      expect(basePrompt).toContain(`Style: ${avatarStyleById("flat")!.prompt}`);
+      expect(basePrompt).toContain(`Character: robot number 1 with a round head and one antenna. The character's main accent color is ${lookOf(main).color}:`);
+      expect(basePrompt).not.toContain("The reference image is the lead character of this set.");
+      expect(ctx.server.requests[0]!.refs).toBe(1);
+      await waitFor(() => hob.runtime.avatarGen.latestRoleRun(id, main.id)?.status === "done", 30_000);
+      const baseRun = hob.runtime.avatarGen.latestRoleRun(id, main.id)!;
+      expect(baseRun.role).toMatchObject({ assistantId: main.id });
+      expect(baseRun.characterId).toBeTruthy();
+      // 还没定调之前不能画别的
+      const other = assistants[1]!;
+      const tooEarly = await ctx.post(`/api/avatar-series/design/${id}/redraw`, { assistantId: other.id });
+      expect(tooEarly.status).toBe(400);
+
+      // 用这张定调 → 其余一张张带着基准画
+      expect((await ctx.post(`/api/avatar-series/design/${id}/base/confirm`)).status).toBe(200);
+      await waitFor(() => ctx.server.requests.length >= assistants.length, 60_000);
+      await idle(hob, id);
+      const drawing = (await ctx.seriesOf(id))!;
+      expect(drawing.design!.base).toBe(baseRun.characterId);
+      expect(drawing.hob).toBe(baseRun.characterId);
+      expect(drawing.design!.step).toBe("drawing");
+      expect(drawing.characters.map((character) => (character as { owner?: string }).owner).sort()).toEqual(assistants.map((assistant) => assistant.id).sort());
+      const others = ctx.server.requests.slice(1);
+      expect(others).toHaveLength(assistants.length - 1);
+      for (const request of others) {
+        expect(request.refs).toBe(2); // 基准 + 用户参考图
+        expect(request.prompt).toContain("The reference image is the lead character of this set. Keep exactly the same art style, line quality, eye design and proportions, but draw the character described above.");
+      }
+      // 画其余的排队都跑完：进画廊；启用这一套设为当前头像
+      const finished = await ctx.post(`/api/avatar-series/design/${id}/finish`);
+      expect(finished.status).toBe(200);
+      expect((await ctx.seriesOf(id))!.design!.status).toBe("ready");
+      expect(hob.runtime.settings.get().settings.general.avatarSeries).toBe(id);
+    } finally {
+      await ctx.server.close();
+      hob.close();
+    }
+  }, 120_000);
+
+  it("像素画风用像素模板的契约；同一个角色的变体每行外观相同，非基准那一张换成「同参考图里的角色」；一张三次不过其余照样可用", async () => {
+    const ctx = await setup((prompt) => prompt.includes("tool number 2") ? "pixel-not-pixel.png" : "pixel-pass.png");
+    const { hob } = ctx;
+    try {
+      const list = designAssistants(hob);
+      // 同一个角色的变体：每个助手的外观写成同一句
+      hob.faux.setResponses([text(castReply(list.length, () => "a small round ghost with a wavy tail"))]);
+      const started = await ctx.post("/api/avatar-series/design", { description: "同一只小幽灵，每个助手一个分身", style: "pixel", name: "小幽灵" });
+      const created = ((await started.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      const id = created.id;
+      expect(created).toMatchObject({ kind: "pixel", style: "pixel" });
+      expect((created as unknown as { size: number }).size).toBe(36);
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 20_000);
+      const styled = (await ctx.seriesOf(id))!;
+      expect(styled.design!.styleText).toContain("Pixel-art-adjacent digital mascot");
+      expect(styled.design!.roles!.every((role) => role.subject === "a small round ghost with a wavy tail")).toBe(true);
+
+      expect((await ctx.post(`/api/avatar-series/design/${id}/base`)).status).toBe(200);
+      await waitFor(() => hob.runtime.avatarGen.latestRoleRun(id, list[0]!.id)?.status === "done", 30_000);
+      expect(ctx.server.requests[0]!.prompt).toContain("32x32 pixel-art head portrait");
+      expect(ctx.server.requests[0]!.prompt).toContain("solid flat pure magenta #FF00FF");
+      await ctx.post(`/api/avatar-series/design/${id}/base/confirm`);
+      // 第 2 个助手的图三次都过不了检查；其余照样画完
+      await waitFor(() => ctx.server.requests.length >= list.length + 2, 60_000);
+      await idle(hob, id);
+      const done = (await ctx.seriesOf(id))!;
+      const drawn = done.characters.map((character) => (character as { owner?: string }).owner);
+      expect(drawn).toContain(list[0]!.id);
+      expect(drawn).not.toContain(list[1]!.id);
+      expect(done.design!.status).toBe("draft");
+      // 失败了也能直接启用
+      expect((await ctx.post(`/api/avatar-series/design/${id}/finish`)).status).toBe(200);
+      expect((await ctx.seriesOf(id))!.design!.status).toBe("ready");
+      // 同一个角色的变体：非基准的外观那一行换成「同参考图里的角色」，参考图那一句去掉后半句
+      const variant = ctx.server.requests.find((request) => request.prompt.includes("same character as the reference image"));
+      expect(variant).toBeTruthy();
+      expect(variant!.prompt).not.toContain("but draw the character described above");
+    } finally {
+      await ctx.server.close();
+      hob.close();
+    }
+  }, 120_000);
+
+  it("沿用当前这套的角色：不调选角模型，外观取角色表里的 subject，动作留空；每张附源系列的图当参考", async () => {
+    const ctx = await setup(Array.from({ length: 8 }, () => "image-flat-raw.png"));
+    const { hob } = ctx;
+    const prompts: string[] = [];
+    try {
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("不该调我"); }]);
+      const started = await ctx.post("/api/avatar-series/design", { description: "同一批动物换一种画法", style: "clay", source: "animals-flat" });
+      expect(started.status).toBe(200);
+      const created = ((await started.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 10_000);
+      const series = (await ctx.seriesOf(created.id))!;
+      expect(prompts).toHaveLength(0);
+      expect(series.design!.source).toBe("animals-flat");
+      const main = designAssistants(hob)[0]!;
+      const mainRole = series.design!.roles!.find((role) => role.assistantId === main.id)!;
+      expect(mainRole.subject).toBe(ANIMALS_CAST.characters[0]!.subject);
+      expect(mainRole.action).toBe("");
+      expect(series.design!.roles!.every((role) => !role.emblem)).toBe(true);
+
+      expect((await ctx.post(`/api/avatar-series/design/${created.id}/base`)).status).toBe(200);
+      await waitFor(() => ctx.server.requests.length >= 1, 20_000);
+      // 主助手那张带源系列里这个角色的图（扁平动物狮子）当参考
+      expect(ctx.server.requests[0]!.refs).toBe(1);
+      expect(ctx.server.requests[0]!.prompt).toContain(`Character: ${ANIMALS_CAST.characters[0]!.subject}.`);
+      await waitFor(() => hob.runtime.avatarGen.latestRoleRun(created.id, main.id)?.status === "done", 30_000);
+      await ctx.post(`/api/avatar-series/design/${created.id}/base/confirm`);
+      await waitFor(() => ctx.server.requests.length >= designAssistants(hob).length, 60_000);
+      const next = ctx.server.requests[1]!;
+      expect(next.refs).toBe(2); // 基准 + 源系列里这个角色的图
+      await idle(hob, created.id);
+      expect((await ctx.seriesOf(created.id))!.design!.status).toBe("draft");
+    } finally {
+      await ctx.server.close();
+      hob.close();
+    }
+  }, 120_000);
+
+  it("选角失败说清原因、可以重试；看选角那一步可以丢掉重来", async () => {
+    const ctx = await setup(Array.from({ length: 6 }, () => "image-flat-raw.png"));
+    const { hob } = ctx;
+    try {
+      hob.faux.setResponses([text("我不知道。")]);
+      const started = await ctx.post("/api/avatar-series/design", { description: "一支乐队", style: "sticker" });
+      const created = ((await started.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.error), 20_000);
+      const failed = (await ctx.seriesOf(created.id))!;
+      expect(failed.design!.roles).toBeUndefined();
+      expect(failed.design!.error).toContain("选角失败");
+      // 重试（不丢已改的选角表：这时还没有表）
+      const list = designAssistants(hob);
+      hob.faux.setResponses([text(castReply(list.length))]);
+      expect((await ctx.post(`/api/avatar-series/design/${created.id}/cast`)).status).toBe(200);
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 20_000);
+      expect((await ctx.seriesOf(created.id))!.design!.error).toBeUndefined();
+      // 重新想角色：丢掉选角表，再来一次
+      hob.faux.setResponses([text(castReply(list.length, (index) => `a different robot ${index}`))]);
+      expect((await ctx.post(`/api/avatar-series/design/${created.id}/recast`)).status).toBe(200);
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles?.[0]?.subject.startsWith("a different robot")), 20_000);
+      const again = (await ctx.seriesOf(created.id))!;
+      expect(again.design!.roles![0]!.subject).toBe("a different robot 0");
+      expect(again.design!.error).toBeUndefined();
+    } finally {
+      await ctx.server.close();
+      hob.close();
+    }
+  });
+
+  it("图像生成没配时说清去哪里配；一句话必填", async () => {
+    const ctx = await setup(["image-flat-raw.png"]);
+    const { hob } = ctx;
+    try {
       hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "off" });
-      const off = await ctx.post("/api/avatar-series/design", { name: "小怪兽", kind: "pixel", description: "圆滚滚的小怪兽，柔和的糖果色" });
+      const off = await ctx.post("/api/avatar-series/design", { description: "一支乐队", style: "flat" });
       expect(off.status).toBe(400);
       expect(((await off.json()) as { error: string }).error).toContain("图像生成");
-      const noName = await ctx.post("/api/avatar-series/design", { kind: "pixel", description: "x" });
-      expect(noName.status).toBe(400);
-      const server = ctx.server;
-      hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: server.base, model: "test-image" });
+      const empty = await ctx.post("/api/avatar-series/design", { style: "flat" });
+      expect(empty.status).toBe(400);
+      expect(((await empty.json()) as { error: string }).error).toContain("一句话");
+      const badStyle = await ctx.post("/api/avatar-series/design", { description: "一支乐队", style: "nope" });
+      expect(badStyle.status).toBe(400);
+      expect(((await badStyle.json()) as { error: string }).error).toContain("画风库里没有");
+    } finally {
+      await ctx.server.close();
+      hob.close();
+    }
+  });
+});
 
-      // 参考图：先走上传接口传一张，再把路径给设计接口
-      const uploadDir = join(hob.home, "assistants", "hob", "files", "uploads");
-      mkdirSync(uploadDir, { recursive: true });
-      writeFileSync(join(uploadDir, "u-ref1.png"), readFileSync(join(import.meta.dirname, "fixtures", "avatar-gen", "pixel-pass.png")));
-      const refPath = join(uploadDir, "u-ref1.png");
-
-      const capture = (reply: string) => (context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text(reply); };
-      hob.faux.setResponses([capture(STYLE_ANSWER), ...Array.from({ length: 8 }, (_, i) => capture(`monster number ${i} with a tiny badge`))]);
-      const started = await ctx.post("/api/avatar-series/design", { name: "小怪兽", kind: "pixel", description: "圆滚滚的小怪兽，柔和的糖果色", refs: [refPath] });
-      expect(started.status).toBe(200);
-      const afterStart = (await started.json()) as AvatarGenView;
-      const series = afterStart.series.find((item) => item.origin?.source === "user")!;
-      expect(series.id).toMatch(/^user-[a-z0-9]{6}$/);
-      expect(series).toMatchObject({ name: "小怪兽", kind: "pixel", hob: "", characters: [], origin: { source: "user" }, design: { status: "draft", description: "圆滚滚的小怪兽，柔和的糖果色", refs: [`/api/avatars/${series.id}/ref-1.png`], step: "style" } });
-      expect((series as unknown as { size: number; ink: string }).size).toBe(ANIMALS_PIXEL_SERIES.size);
-      // 参考图拷进了系列目录，页面读得到
-      const ref = await ctx.get(`/api/avatars/${series.id}/ref-1.png`);
-      expect(ref.status).toBe(200);
-      // 写画风的提示词是票里原文，填了系列名、类型、描述，附了参考图那句
-      await waitFor(() => prompts.length >= 1, 10_000);
-      expect(prompts[0]).toBe(STYLE_PROMPT.replace("{refs}", "，还附了参考图").replace("{name}", "小怪兽").replace("{kind}", "像素头像").replace("{description}", "圆滚滚的小怪兽，柔和的糖果色"));
-
-      // 画风写出来 → 模板拼好 → Hob 的样图开始
-      await waitFor(() => Boolean(ctx.hob.runtime.avatarDesign.draft()?.generation), 10_000);
-      const styled = (await ctx.seriesOf(series.id))!;
-      expect(styled.generation).toMatchObject({ style: "圆滚滚的像素小怪兽，柔和的糖果色，粗描边", subjectClass: "小怪兽", refs: [] });
-      expect(styled.generation!.prompt).toContain("chubby pixel monsters, soft candy colors, thick dark outlines, flat shading, no gradients");
-      expect(styled.design?.status).toBe("draft");
-      expect(styled.design?.step).toBeUndefined();
-      expect(styled.design?.error).toBeUndefined();
-      // Hob 先出，带用户上传的参考图
-      await waitFor(() => ctx.server.requests.length >= 1, 10_000);
-      expect(ctx.server.requests[0]!.refs).toBe(1);
-      expect(ctx.server.requests[0]!.prompt).toContain("monster number 0");
-      // Hob 通过 → 定成主角，后面的样图带 Hob 当参考；另外 3 个助手开始
-      await waitFor(() => ctx.server.requests.length >= 2, 20_000);
-      expect(ctx.server.requests[1]!.refs).toBe(2);
-      const withHob = (await ctx.seriesOf(series.id))!;
-      expect(withHob.hob).not.toBe("");
-      expect(withHob.generation!.refs).toEqual([withHob.hob]);
-      expect(withHob.design!.status).toBe("draft");
-      await idle(hob, series.id);
-      const sampled = (await ctx.seriesOf(series.id))!;
-      // Hob + 3 个样图 = 4 个角色，都记成了各自助手的选择
-      expect(sampled.characters.length).toBe(4);
-      const hobPick = hob.runtime.store.assistant("hob")!.avatarPicks?.[series.id];
-      expect(hobPick).toBe(withHob.hob);
-      expect(isAvatarSeriesId(series.id)).toBe(true);
-      // 样图阶段的主体提示词里带着主体类别那句
-      expect(prompts[1]).toContain("画风：圆滚滚的像素小怪兽，柔和的糖果色，粗描边（这套是小怪兽系列）。");
-      // 还没进画廊（draft），但详情页已经认得它
-      expect(sampled.design!.status).toBe("draft");
-
-      // 给所有助手生成：剩下的助手都排队，跑完进画廊
-      const before = ctx.server.requests.length;
-      const rest = hob.runtime.store.assistants().filter((a) => !sampled.characters.some((c) => (c as { owner?: string }).owner === a.id));
-      const all = await ctx.post(`/api/avatar-series/design/${series.id}/generate-all`);
-      expect(all.status).toBe(200);
-      expect(((await all.json()) as AvatarGenView).series.find((item) => item.id === series.id)!.design!.generateAll).toBe(true);
-      await waitFor(() => hob.runtime.avatarDesign.draft()?.id !== series.id, 60_000);
-      const readyView = await ctx.view();
-      expect(readyView.seriesErrors, JSON.stringify(readyView.seriesErrors)).toEqual([]);
-      const ready = readyView.series.find((item) => item.id === series.id)!;
-      expect(ready.design?.status).toBe("ready");
-      expect(ready.design?.generateAll).toBeUndefined();
-      expect(ready.characters.length).toBe(rest.length + 4);
-      expect(ctx.server.requests.length).toBe(before + rest.length);
-      // 每个助手在这个系列里都有了角色
-      for (const a of hob.runtime.store.assistants()) {
-        expect(typeof hob.runtime.store.assistant(a.id)!.avatarPicks?.[series.id]).toBe("string");
-      }
-      expect(getAvatarSeries(series.id).characters.length).toBe(rest.length + 4);
-      // 详情页能用它
-      const settings = hob.runtime.settings;
-      expect(settings.patch(settings.get().revision, { general: { avatarSeries: series.id } })?.settings.general.avatarSeries).toBe(series.id);
+describe("新流程的系列", () => {
+  it("画风那一句跟着设计数据走：选画风库用库里的固定句，自己写的原话直接用", async () => {
+    const ctx = await setup(["image-flat-raw.png"]);
+    const { hob } = ctx;
+    try {
+      hob.faux.setResponses([text(castReply(designAssistants(hob).length))]);
+      const ctx2 = await ctx.post("/api/avatar-series/design", { description: "一支乐队", styleText: "Soft pastel gouache, thick outlines." });
+      expect(ctx2.status).toBe(200);
+      const created = ((await ctx2.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 20_000);
+      const series = (await ctx.seriesOf(created.id))!;
+      expect(designStyleSentence(series)).toBe("Soft pastel gouache, thick outlines.");
+      expect(series.design!.style).toBeUndefined();
+      // 没选画风也没自己写：选角那一次顺带写一句英文画风，存进设计数据，出图就用它
+      hob.faux.setResponses([text(`soft gouache with thick outlines\n${castReply(designAssistants(hob).length)}`)]);
+      const auto = await ctx.post("/api/avatar-series/design", { description: "另一支乐队" });
+      const autoCreated = ((await auto.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      await waitFor(() => Boolean(hob.runtime.avatarSeries.list().find((series) => series.id === autoCreated.id)?.design?.roles), 20_000);
+      const autoSeries = (await ctx.seriesOf(autoCreated.id))!;
+      expect(autoSeries.design!.style).toBeUndefined();
+      expect(designStyleSentence(autoSeries)).toBe("soft gouache with thick outlines");
     } finally {
       await ctx.server.close();
       hob.close();
     }
   });
 
-  it("写画风的模型答得不对：原因记在设计上，重试后接着做； Hob 的样图失败可以重画", async () => {
-    const ctx = await setup(["pixel-not-pixel.png", "pixel-not-pixel.png", "pixel-not-pixel.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png"]);
-    const { hob } = ctx;
+  it("老系列（没有选角表）还能直接收工进画廊", () => {
+    const hob = makeHob();
     try {
-      hob.faux.setResponses([() => text("round monsters, candy colors"), () => text(STYLE_ANSWER), ...Array.from({ length: 8 }, () => () => text("a round blue monster with a tiny badge"))]);
-      const started = (await (await ctx.post("/api/avatar-series/design", { name: "小怪兽", kind: "pixel", description: "圆滚滚的小怪兽" })).json()) as AvatarGenView;
-      const id = started.series.find((item) => item.origin?.source === "user")!.id;
-      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.error), 10_000);
-      const failed = (await ctx.seriesOf(id))!;
-      expect(failed.design!.error).toContain("没有中文");
-      expect(failed.generation).toBeUndefined();
-      // 重试：第二次答对了，接着往下走；Hob 的样图前 3 次都没过：标成失败，角色没有
-      const retried = await ctx.post(`/api/avatar-series/design/${id}/style`);
-      expect(retried.status).toBe(200);
-      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === id && run.assistantId === "hob" && run.status === "failed"), 30_000);
-      await idle(hob, id);
-      const hobRun = hob.runtime.avatarGen.view().runs.find((run) => run.seriesId === id && run.assistantId === "hob")!;
-      expect(hobRun.attempts).toHaveLength(3);
-      expect(hob.runtime.avatarSeries.list().find((series) => series.id === id)?.hob).toBe("");
-      // 没有主助手的样图时不能给所有助手生成
-      const early = await ctx.post(`/api/avatar-series/design/${id}/generate-all`);
-      expect(early.status).toBe(400);
-      // 重画一次出一个新的 run，通过了就定成主角，接着出另外 3 个样图
-      const redrawn = await ctx.post(`/api/avatar-series/design/${id}/redraw`, { assistantId: "hob" });
-      expect(redrawn.status).toBe(200);
-      await waitFor(() => Boolean(hob.runtime.avatarSeries.list().find((series) => series.id === id)?.hob), 30_000);
-      await idle(hob, id);
-      const again = hob.runtime.avatarGen.view().runs.filter((run) => run.seriesId === id && run.assistantId === "hob");
-      expect(again).toHaveLength(2);
-      expect(hob.runtime.avatarSeries.list().find((series) => series.id === id)!.characters.length).toBe(4);
-    } finally {
-      await ctx.server.close();
-      hob.close();
-    }
-  });
-
-  it("改描述重来：丢掉旧样图（角色、过程、选择），回到写画风；删掉整套系列目录也没了", async () => {
-    const ctx = await setup(["pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png", "pixel-pass.png"]);
-    const { hob } = ctx;
-    try {
-      hob.faux.setResponses([() => text(STYLE_ANSWER), ...Array.from({ length: 8 }, (_, i) => () => text(`monster number ${i} with a tiny badge`))]);
-      const started = (await (await ctx.post("/api/avatar-series/design", { name: "小怪兽", kind: "pixel", description: "圆滚滚的小怪兽" })).json()) as AvatarGenView;
-      const id = started.series.find((item) => item.origin?.source === "user")!.id;
-      await waitFor(() => Boolean(hob.runtime.avatarSeries.list().find((series) => series.id === id)?.hob), 30_000);
-      await idle(hob, id);
-      expect(existsSync(join(hob.home, "avatars", id, "runs"))).toBe(true);
-      expect(hob.runtime.avatars.list().filter((entry) => entry.seriesId === id).length).toBeGreaterThan(0);
-      const restart = await ctx.post(`/api/avatar-series/design/${id}`, { name: "小怪兽", kind: "pixel", description: "换一种：扁扁的小怪兽，荧光色" });
-      expect(restart.status).toBe(200);
-      const after = (await ctx.seriesOf(id))!;
-      expect(after).toMatchObject({ hob: "", characters: [], design: { status: "draft", description: "换一种：扁扁的小怪兽，荧光色", step: "style" } });
-      expect(after.generation).toBeUndefined();
-      expect(hob.runtime.avatars.list().filter((entry) => entry.seriesId === id)).toEqual([]);
-      expect(existsSync(join(hob.home, "avatars", id, "runs"))).toBe(false);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks?.[id]).toBeUndefined();
-      await idle(hob, id);
-      // 删掉整套
-      const removed = await ctx.app.request(`/api/avatar-series/${id}`, { method: "DELETE", headers: { cookie: ctx.cookie } });
-      expect(removed.status).toBe(200);
-      expect(existsSync(join(hob.home, "avatars", id))).toBe(false);
-      expect(isAvatarSeriesId(id)).toBe(false);
-    } finally {
-      await ctx.server.close();
-      hob.close();
-    }
-  });
-
-  it("重启后：设计中的系列按磁盘状态接着走（写画风被中断的说清；给所有助手生成排完的进画廊）", async () => {
-    const ctx = await setup([]);
-    const { hob } = ctx;
-    try {
-      const id = "user-recov1";
-      const base = { ...ANIMALS_PIXEL_SERIES, id, name: "接上的", origin: { source: "user" }, generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion"] } } as unknown as AvatarSeries;
-      mkdirSync(join(hob.home, "avatars", id), { recursive: true });
-      writeFileSync(join(hob.home, "avatars", id, "series.json"), JSON.stringify({ ...base, hob: "lion", characters: [ANIMALS_PIXEL_SERIES.characters[0]], design: { status: "draft", description: "x", refs: [], createdAt: "", generateAll: true } }));
+      const dir = join(hob.home, "avatars", "user-old001");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "gen-old001.json"), JSON.stringify({ id: "gen-old001", seriesId: "user-old001", owner: "hob", createdAt: "", subject: "an old mascot", character: { id: "gen-old001", name: "旧角色", keywords: [], src: "/api/avatars/user-old001/gen-old001.webp" } }));
+      const series: AvatarSeries = { id: "user-old001", name: "旧系列", kind: "image", hob: "gen-old001", supportsProps: false, origin: { source: "user" }, characters: [], design: { status: "draft", description: "旧的", refs: [], createdAt: "" }, generation: { style: "扁平", prompt: "A flat illustration of {subject}.", refs: [], background: "#ff00ff" } } as unknown as AvatarSeries;
+      writeFileSync(join(dir, "series.json"), JSON.stringify(series));
+      hob.runtime.avatars.load();
       hob.runtime.avatarSeries.refresh();
-      hob.runtime.avatarDesign.recover();
-      expect(hob.runtime.avatarSeries.list().find((series) => series.id === id)?.design?.status).toBe("ready");
-      // 写画风中途中断
-      const id2 = "user-recov2";
-      mkdirSync(join(hob.home, "avatars", id2), { recursive: true });
-      writeFileSync(join(hob.home, "avatars", id2, "series.json"), JSON.stringify({ ...base, id: id2, name: "中断的", hob: "", characters: [], design: { status: "draft", description: "x", refs: [], createdAt: "", step: "style" } }));
-      hob.runtime.avatarSeries.refresh();
-      hob.runtime.avatarDesign.recover();
-      const interrupted = hob.runtime.avatarSeries.list().find((series) => series.id === id2);
-      expect(interrupted?.design?.status).toBe("draft");
-      expect(interrupted?.design?.step).toBeUndefined();
-      expect(interrupted?.design?.error).toContain("重启");
+      expect(hob.runtime.avatarSeries.errorsList()).toEqual([]);
+      expect(hob.runtime.avatarSeries.list().map((entry) => entry.id)).toContain("user-old001");
+      expect(hob.runtime.avatarDesign.finish("user-old001")).toEqual({});
+      expect(hob.runtime.avatarSeries.list().find((entry) => entry.id === "user-old001")!.design!.status).toBe("ready");
+      void getAvatarSeries;
     } finally {
-      await ctx.server.close();
       hob.close();
     }
   });

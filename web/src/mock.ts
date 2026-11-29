@@ -84,6 +84,8 @@ import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackground
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
+import { avatarStyleById } from "../../shared/avatar-styles.ts";
+import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.21.0" };
@@ -98,7 +100,21 @@ const MOCK_LOOKS: Record<string, string> = {
   coin: "小算盘",
 };
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen";
+/**
+ * 302 演示用的一套选角：原创世界「旧收音机里的小机器人」，角色、动作都是现编的，不写用户自己的环境。
+ * 图用现有的扁平动物图标代替，页面上标「演示」。
+ */
+const CAST_WORLD = "一群住在旧收音机里的小机器人，各有各的岗位";
+const CAST_ROLES: AvatarRole[] = [
+  { assistantId: "hob", name: "铁皮队长", subject: "a rounded tin robot captain with a dented chest plate and one antenna", action: "standing straight with both hands behind its back", emblem: false },
+  { assistantId: "page", name: "纸卷打字机", subject: "a cream typewriter robot with a paper roll curling out of its back", action: "typing on tiny brass keys with a paper roll in its mouth", emblem: true },
+  { assistantId: "server", name: "机柜看门人", subject: "a tall slate server-rack robot with blinking status lights", action: "dragging a wrench that is far too big for it", emblem: true },
+  { assistantId: "bird", name: "天线小哨兵", subject: "a small teal robot with a dish antenna for a head", action: "turning its dish toward a tiny floating radio wave", emblem: true },
+];
+
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+  // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
+  | "cast-new" | "cast-review" | "cast-base" | "cast-lineup";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -238,6 +254,11 @@ export const SCENE_UI: Record<
   "avatar-pixel": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   // 头像系列详情页：图像生成没配置时按钮换成说明
   "avatar-nogen": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  // 302：新的头像设计流程（表单、看选角、定基准、全家福）；手机版另截第一步和看选角
+  "cast-new": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "cast-review": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "cast-base": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "cast-lineup": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
 };
 
 const uid = (() => {
@@ -392,7 +413,7 @@ function hobTaskActivity(L: Say): Job["activity"] {
  * 原图是真实评测出的图（web/public/mock/avatar-gen/，透明背景），主体和短名照那时的写；
  * 规整后的网格在 mock-avatar-gen-art.ts（用同一套规整脚本从这些图算出来的）。
  */
-function mockAvatarGen(current: string): AvatarGenView {
+function mockAvatarGen(current: string, scene: SceneId): AvatarGenView {
   const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
   const passChecks = (eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenCheck[] => [
     { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows} 行，深色眼睛）` },
@@ -581,7 +602,7 @@ function mockAvatarGen(current: string): AvatarGenView {
     ...WATERCOLOR,
     id: "user-ink034",
     name: "水墨动物",
-    design: { status: "draft", description: "水墨淡彩，留白多一点，淡淡的", refs: [], createdAt: at(40), sampled: true },
+    design: { status: "draft", description: "水墨淡彩，留白多一点，淡淡的", refs: [], createdAt: at(40) },
     characters: ["lion", "cat"].map((c) => castCharacter(c, flat(c))),
     generation: {
       style: "水墨淡彩：淡墨勾勒的轮廓、大面积留白、一点点淡彩",
@@ -604,16 +625,77 @@ function mockAvatarGen(current: string): AvatarGenView {
     // 狐狸：三次主体都太小
     inkRun("fox", "failed", [1, 2, 3].map((n) => ({ n, image: inkImage("fox"), result: { kind: "image", src: flat("fox") }, checks: [{ key: "frame", ok: false, text: "主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右" }, inkChecks[1]!] })), { error: "3 次都没通过检查：主体太小（原图里只占 312 像素）：头画大一点，占满画面的 80% 左右", startedAt: at(34), endedAt: at(30) }),
   ];
+  // 302：新的设计流程演示（300 行）——角色、动作现编，图用现有的扁平动物图标代替（演示）。
+  // 三个场景分别停在看选角、定基准、全家福。
+  const castScene = scene === "cast-new" || scene === "cast-review" || scene === "cast-base" || scene === "cast-lineup";
+  // 每个角色一张演示图（现有的扁平动物），character 是图片系列的角色
+  const castArt = (role: AvatarRole, animal: string, id: string): ImageAvatarCharacter => ({ id, name: role.name, keywords: [], src: `/avatars/animals-flat/${animal}.webp` });
+  const castStyle = avatarStyleById("flat")!;
+  const castSeriesId = "user-cast302";
+  const castEntries = CAST_ROLES.map((role, index) => ({ id: `gen-cast${index + 1}`, seriesId: castSeriesId, owner: role.assistantId, createdAt: at(20), subject: role.subject, character: castArt(role, ["lion", "dog", "bear", "owl"][index]!, `gen-cast${index + 1}`) }));
+  const castEntry = (characterId: string) => castEntries.find((entry) => entry.id === characterId);
+  const castRunFor = (role: AvatarRole, characterId: string, status: AvatarGenRun["status"], startedAgo: number): AvatarGenRun => ({
+    id: `gen-cast-${role.assistantId}`,
+    seriesId: castSeriesId,
+    assistantId: role.assistantId,
+    assistantName: role.name,
+    status,
+    step: status === "running" ? "image" : undefined,
+    subject: role.subject,
+    shortName: role.name,
+    role,
+    attempts: [{ n: 1, image: { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntry(characterId)?.character.src ?? "/avatars/animals-flat/lion.webp" } }],
+    ...(status === "done" ? { characterId } : {}),
+    auto: true,
+    startedAt: at(startedAgo),
+    ...(status === "done" ? { endedAt: at(Math.max(0, startedAgo - 1)) } : {}),
+  });
+  const CAST_LINEUP: AvatarSeries = {
+    id: castSeriesId,
+    name: "旧收音机（演示）",
+    kind: "image",
+    style: castStyle.id,
+    hob: castEntries[0]!.id,
+    supportsProps: false,
+    origin: { source: "user" },
+    generation: { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" },
+    characters: [],
+    design: {
+      status: "draft",
+      description: CAST_WORLD,
+      refs: [],
+      style: castStyle.id,
+      styleText: castStyle.prompt,
+      roles: CAST_ROLES,
+      step: "cast",
+      createdAt: at(40),
+    },
+  };
+  const CAST_SERIES: AvatarSeries[] = !castScene || scene === "cast-new"
+    ? []
+    : scene === "cast-review"
+      ? [CAST_LINEUP]
+      : scene === "cast-base"
+        ? [{ ...CAST_LINEUP, design: { ...CAST_LINEUP.design!, step: "base" } }]
+        : [{ ...CAST_LINEUP, design: { ...CAST_LINEUP.design!, step: "drawing", base: castEntries[0]!.id } }];
+  const CAST_CHARACTERS = scene === "cast-lineup" ? castEntries : scene === "cast-base" ? [castEntries[0]!] : [];
+  const castRuns302: AvatarGenRun[] = scene === "cast-lineup"
+    ? CAST_ROLES.map((role, index) => castRunFor(role, castEntries[index]!.id, "done", 18 - index * 2))
+    : scene === "cast-base"
+      ? [castRunFor(CAST_ROLES[0]!, castEntries[0]!.id, "done", 6)]
+      : [];
+  const CAST_GENERATED: GeneratedAvatarCharacter[] = CAST_CHARACTERS;
   return {
     generated: [
       { id: "gen-done01", seriesId: "animals-pixel", owner: "leaf", createdAt: at(6), subject: BULL, character: character("gen-done01", "壮牛", MOCK_GEN_ART.bull, "green") },
       { id: "gen-switch1", seriesId: "animals-pixel", owner: "coin", createdAt: at(15), subject: BEAVER, character: character("gen-switch1", "工具海狸", MOCK_GEN_ART.beaver, "orange") },
       ...robotCharacters,
       ...monsterCharacters,
+      ...CAST_GENERATED,
     ],
     // 一个新建的助手正在自动生成（当前系列下，auto）
-    runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns],
-    series: [INK, WATERCOLOR, MONSTERS, forest, ROBOTS],
+    runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns, ...castRuns302],
+    series: [INK, WATERCOLOR, MONSTERS, forest, ...(scene === "cast-new" ? [] : [ROBOTS]), ...CAST_SERIES],
     seriesErrors: [],
   };
 }
@@ -2453,7 +2535,7 @@ cp now.txt "$seen"`,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
-    avatars: mockAvatarGen(avatarSeries),
+    avatars: mockAvatarGen(avatarSeries, scene),
     routines: scene.startsWith("readme-") ? routines.filter((r) => r.id === "r-weekly-draft" || r.id === "r-daily") : routines,
     assistantSkills: { bird: [
       { name: "daily-brief", title: "每日行业简报", description: "整理值得关注的行业动态。", path: "/mock/assistants/bird/skills/daily-brief/SKILL.md", version: 2, createdAt: at(7, 9), updatedAt: at(1, 9), uses: 3, lastUsedAt: at(0, 9), enabled: true },
@@ -2763,7 +2845,7 @@ cp now.txt "$seen"`,
           conversation: { ref: "faux/fast", thinking: "low" },
           work: { ref: "faux/smart", thinking: "high" },
         },
-        image: scene.startsWith("avatar-") && scene !== "avatar-nogen" ? { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" } : { source: "off" },
+        image: (scene.startsWith("avatar-") || scene.startsWith("cast-")) && scene !== "avatar-nogen" ? { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" } : { source: "off" },
         search: [
           { name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" },
           { name: "exa", enabled: true },
@@ -2975,6 +3057,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "calendar", version: "1.0.0", manifest: { name: "日历", description: "查看和安排日程。", extensions: { "com.hob.plugins": { categories: ["productivity"] } } }, installed: false },
   ];
   const mockPluginModelOriginals = new Map<string, import("../../shared/types.ts").PluginProviderModelView>();
+  /** 302 演示：给这套系列的一个助手画一张（直接算完成），定基准那一步不自动确认。 */
+  const mockCastDraw = (series: AvatarSeries, assistantId: string): void => {
+    const role = series.design?.roles?.find((entry) => entry.assistantId === assistantId);
+    if (!role) return;
+    const id = uid("gen-cast");
+    const assistant = db.assistants.find((entry) => entry.id === assistantId);
+    const animals = ["lion", "dog", "bear", "owl", "cat", "fox"];
+    const animal = animals[db.avatars.generated.filter((entry) => entry.seriesId === series.id).length % animals.length]!;
+    const character: ImageAvatarCharacter = { id, name: role.name, keywords: [], src: `/avatars/animals-flat/${animal}.webp` };
+    db.avatars.generated = [...db.avatars.generated, { id, seriesId: series.id, owner: assistantId, createdAt: new Date().toISOString(), subject: role.subject, character }];
+    db.avatars.runs = [{ id, seriesId: series.id, assistantId, assistantName: assistant?.name ?? assistantId, status: "done", subject: role.subject, shortName: role.name, role, characterId: id, attempts: [{ n: 1 }], auto: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() }, ...db.avatars.runs];
+  };
   const mockPluginUpdates = (): PluginUpdate[] => {
     const out: PluginUpdate[] = [];
     for (const view of pluginViews) {
@@ -5603,19 +5697,107 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     avatarNoticeDismiss: async () => ({ ok: true }),
     // 设计一系列（演示）：建一套设计中的系列，样图按场景准备好的那样摆着
+    // 设计一系列（演示）：新建一套选角表已就绪的系列（图用现有的扁平动物图标代替，标「演示」）
     avatarDesignStart: async (input) => {
       const id = uid("user-").replace(/[^a-z0-9-]/g, "").toLowerCase();
-      const base = input.kind === "pixel" ? ANIMALS_PIXEL_SERIES : ANIMALS_FLAT_SERIES;
-      const cast = input.cast === "animals" ? ANIMALS_CAST : undefined;
-      const created = { ...base, id, name: input.name, kind: input.kind, hob: cast?.hob ?? "", supportsProps: false, characters: [], ...(cast ? { cast: cast.id } : {}), origin: { source: "user" }, design: { status: "draft", description: input.description, refs: input.refs ?? [], createdAt: new Date().toISOString() } } as unknown as AvatarSeries;
+      const style = avatarStyleById(input.style ?? "flat");
+      const created: AvatarSeries = {
+        id,
+        name: input.name || input.description.slice(0, 12),
+        kind: style?.grid ? "pixel" : "image",
+        ...(style ? { style: style.id } : {}),
+        hob: "",
+        supportsProps: false,
+        ...(style?.grid ? { size: 36, ink: "#3a1300", colorSlots: {} } : {}),
+        origin: { source: "user" },
+        generation: { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" },
+        characters: [],
+        design: {
+          status: "draft",
+          description: input.description,
+          refs: input.refs ?? [],
+          ...(style ? { style: style.id, styleText: style.prompt } : {}),
+          ...(!style && input.styleText ? { styleText: input.styleText } : {}),
+          ...(input.source ? { source: input.source } : {}),
+          roles: CAST_ROLES.map((role) => ({ ...role })),
+          step: "cast",
+          createdAt: new Date().toISOString(),
+        },
+      } as unknown as AvatarSeries;
       db.avatars.series = [...db.avatars.series.filter((series) => series.id !== id), created];
       return clone(db.avatars);
     },
-    avatarDesignRestart: async () => clone(db.avatars),
-    avatarDesignStyle: async () => clone(db.avatars),
-    avatarDesignRedraw: async () => clone(db.avatars),
-    avatarDesignGenerateAll: async () => clone(db.avatars),
-    avatarDesignFinish: async () => clone(db.avatars),
+    avatarDesignRoles: async (id, roles) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design) throw new ApiError(400, "这套系列不在设计中。");
+      series.design = { ...series.design, roles };
+      return clone(db.avatars);
+    },
+    avatarDesignCast: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design) throw new ApiError(400, "这套系列不在设计中。");
+      series.design = { ...series.design, casting: false, error: undefined, roles: series.design.roles ?? CAST_ROLES.map((role) => ({ ...role })) };
+      return clone(db.avatars);
+    },
+    avatarDesignRecast: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design) throw new ApiError(400, "这套系列不在设计中。");
+      db.avatars.generated = db.avatars.generated.filter((entry) => entry.seriesId !== id);
+      db.avatars.runs = db.avatars.runs.filter((run) => run.seriesId !== id);
+      series.characters = [];
+      series.hob = "";
+      series.design = { ...series.design, roles: CAST_ROLES.map((role) => ({ ...role })), base: undefined, step: "cast", casting: false, error: undefined };
+      return clone(db.avatars);
+    },
+    avatarDesignBase: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design?.roles?.length) throw new ApiError(400, "先看选角表再开始画。");
+      series.design = { ...series.design, step: "base", error: undefined };
+      const main = db.assistants.find((assistant) => assistant.primary)?.id ?? "hob";
+      mockCastDraw(series, main);
+      return clone(db.avatars);
+    },
+    avatarDesignConfirmBase: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design) throw new ApiError(400, "这套系列不在设计中。");
+      const main = db.assistants.find((assistant) => assistant.primary)?.id ?? "hob";
+      const drawn = db.avatars.generated.find((entry) => entry.seriesId === id && entry.owner === main);
+      if (!drawn) throw new ApiError(400, "主助手那张还没画好。");
+      series.hob = drawn.id;
+      series.design = { ...series.design, base: drawn.id, step: "drawing", error: undefined };
+      for (const role of series.design.roles ?? []) if (!db.avatars.generated.some((entry) => entry.seriesId === id && entry.owner === role.assistantId)) mockCastDraw(series, role.assistantId);
+      return clone(db.avatars);
+    },
+    avatarDesignRedraw: async (id, target) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design) throw new ApiError(400, "这套系列不在设计中。");
+      if (target.role) series.design = { ...series.design, roles: series.design.roles?.map((role) => role.assistantId === target.assistantId ? { ...role, ...target.role } : role) };
+      mockCastDraw(series, target.assistantId);
+      return clone(db.avatars);
+    },
+    avatarDesignGenerate: async (id, assistantId) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有选角表。");
+      if (!series.design.roles.some((role) => role.assistantId === assistantId)) {
+        const role = CAST_ROLES.find((entry) => entry.assistantId === assistantId) ?? { assistantId, name: "新角色", subject: "a small invented mascot", action: "", emblem: false };
+        series.design = { ...series.design, roles: [...series.design.roles, role] };
+      }
+      mockCastDraw(series, assistantId);
+      return clone(db.avatars);
+    },
+    avatarDesignGenerateAll: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有选角表。");
+      for (const role of series.design.roles) if (!db.avatars.generated.some((entry) => entry.seriesId === id && entry.owner === role.assistantId)) mockCastDraw(series, role.assistantId);
+      return clone(db.avatars);
+    },
+    avatarDesignFinish: async (id) => {
+      const series = db.avatars.series.find((entry) => entry.id === id);
+      if (!series?.design?.base) throw new ApiError(400, "先定下基准再启用。");
+      series.design = { ...series.design, status: "ready", step: undefined };
+      db.settings.settings.general.avatarSeries = id;
+      return clone(db.avatars);
+    },
     deleteAvatarSeries: async (id) => {
       db.avatars.series = db.avatars.series.filter((series) => series.id !== id);
       db.avatars.generated = db.avatars.generated.filter((entry) => entry.seriesId !== id);

@@ -36,9 +36,23 @@ export interface ExportSources {
 export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources): { filename: string; zip: Buffer } {
   if (series.origin?.source !== "user") throw new Error(t("只能导出自己设计的系列。"));
   const innerId = series.id.replace(/^user-/, "");
-  const { origin: _origin, design: _design, characters: _characters, generation, ...definition } = series;
+  const { origin: _origin, design: sourceDesign, characters: _characters, generation, ...definition } = series;
+  // 导出的设计数据只带世界描述、画风、选角表和基准；不带本机助手 id（选角表里的 assistantId 清空，靠角色名对回来）
+  const design = sourceDesign
+    ? {
+        status: "ready",
+        description: sourceDesign.description,
+        refs: [],
+        ...(sourceDesign.style ? { style: sourceDesign.style } : {}),
+        ...(sourceDesign.styleText ? { styleText: sourceDesign.styleText } : {}),
+        ...(sourceDesign.roles?.length ? { roles: sourceDesign.roles.map(({ assistantId: _assistantId, ...role }) => ({ ...role, assistantId: "" })) } : {}),
+        ...(sourceDesign.base ? { base: sourceDesign.base } : {}),
+        createdAt: sourceDesign.createdAt,
+      }
+    : undefined;
   const exported: Record<string, unknown> = {
     ...definition,
+    ...(design ? { design } : {}),
     id: innerId,
     characters: series.characters.map((character) => {
       const { owner: _owner, ...rest } = character as { owner?: string };

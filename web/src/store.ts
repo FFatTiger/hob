@@ -71,7 +71,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type AvatarDesignInput, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -3185,9 +3185,13 @@ async function avatarViewCall(call: () => Promise<AvatarGenView>): Promise<{ err
 
 export const designAvatarSeries = {
   start: (input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignStart(input)),
-  restart: (id: string, input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignRestart(id, input)),
-  retryStyle: (id: string) => avatarViewCall(() => api.avatarDesignStyle(id)),
-  redraw: (id: string, target: { assistantId?: string; character?: string }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
+  saveRoles: (id: string, roles: AvatarDesignRole[]) => avatarViewCall(() => api.avatarDesignRoles(id, roles)),
+  cast: (id: string) => avatarViewCall(() => api.avatarDesignCast(id)),
+  recast: (id: string) => avatarViewCall(() => api.avatarDesignRecast(id)),
+  drawBase: (id: string) => avatarViewCall(() => api.avatarDesignBase(id)),
+  confirmBase: (id: string) => avatarViewCall(() => api.avatarDesignConfirmBase(id)),
+  redraw: (id: string, target: { assistantId: string; role?: Partial<AvatarDesignRole> }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
+  generate: (id: string, assistantId: string) => avatarViewCall(() => api.avatarDesignGenerate(id, assistantId)),
   generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
   finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
   remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),

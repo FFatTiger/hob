@@ -16,6 +16,7 @@ import { currentLocale } from "./i18n.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
 import { ANIMALS_CAST, castOf, isPendingCastCharacter } from "./avatar-cast.ts";
 import { EXTRA_BUILTIN_SERIES } from "./avatar-builtin-extra.ts";
+import type { AvatarRole } from "./avatar-roles.ts";
 import type { Assistant, CustomProp } from "./types.ts";
 
 /** 系列和角色的名字：数据里中文、英文各存一份，按界面语言取（没英文就用中文）。 */
@@ -36,22 +37,30 @@ export interface AvatarSeriesOrigin {
 }
 
 /**
- * 自己设计的系列：设计到哪一步了。draft 是还在做（写画风、出样图、给所有助手生成），能接着做但不进画廊的可用系列；
+ * 自己设计的系列：设计到哪一步了。draft 是还在做（选角、定基准、画其余的），能接着做但不进画廊的可用系列；
  * ready 是做完了。只在 source 为 user 的系列上。
  */
 export interface AvatarSeriesDesign {
   status: "draft" | "ready";
-  /** 用户填的画风描述 */
+  /** 用户说的那一句话（世界描述）：这套头像是哪个世界 */
   description: string;
   /** 参考图（页面能读的路径，最多 3 张） */
   refs: string[];
-  /** 点了「画完整套」（按角色表来的）或「给所有助手生成」：排队的都跑完（有失败的也算）就进画廊 */
-  generateAll?: boolean;
-  /** 按角色表出样图：主助手那个角色跑完以后，另外 3 个角色已经排过队了（只排一次，之后重画由用户点） */
-  sampled?: boolean;
-  /** 正在写画风 */
-  step?: "style";
-  /** 写画风失败的原因（改描述重来或重试） */
+  /** 画风库里的画风 id；没选（自己写画风、或让模型按描述定）时没有 */
+  style?: string;
+  /** 出图用的那一句英文画风：自己写的原话、或者选角时模型按描述定的一句；选了画风库的也有（存画风库那句，便于导出） */
+  styleText?: string;
+  /** 世界的来源：沿用某个系列里每个助手现在的角色（记源系列 id）；没有就是按那句话新想 */
+  source?: string;
+  /** 选角表：每个助手在这套里演谁；还没有时是 undefined（正在选角或选角失败） */
+  roles?: AvatarRole[];
+  /** 基准：主助手那张图的角色 id；用户确认以后才有 */
+  base?: string;
+  /** 走到哪一步了：选角（含看选角）、定基准、画其余的 */
+  step?: "cast" | "base" | "drawing";
+  /** 正在调模型选角 */
+  casting?: boolean;
+  /** 选角/出图失败的原因 */
   error?: string;
   createdAt: string;
 }

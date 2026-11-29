@@ -7,7 +7,10 @@ import type { AvatarGenView, GeneratedAvatarCharacter, PluginView } from "../../
 import { createApp } from "../src/http.ts";
 import { exportKeywords, exportSeriesPlugin, pluginRootOf } from "../src/avatar-series-plugin.ts";
 import { buildZip, readZip } from "../src/zip.ts";
-import { makeHob, type TestHob } from "./helpers.ts";
+import { fakeImageServer, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { IMAGE_KEY_SECRET } from "../src/image.ts";
+import { writeSecret } from "../src/secrets.ts";
+import { updateAssistant } from "../src/actions.ts";
 
 /** 在数据目录里放一套做完了的自己设计的系列：两只生成出来的像素角色（Hob 和一位助手）。 */
 function seedUserSeries(hob: TestHob, id = "user-exp001"): { poId: string } {
@@ -79,7 +82,7 @@ describe("导出成插件、本地安装回来", () => {
       const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; owner?: string; keywords: string[] }[]; generation: { refs: string[] }; origin?: unknown; design?: unknown };
       expect(exported.id).toBe("exp001");
       expect(exported.origin).toBeUndefined();
-      expect(exported.design).toBeUndefined();
+      expect(exported.design).toMatchObject({ status: "ready", description: "圆滚滚的小怪兽" });
       expect(exported.hob).toBe("gen-aaa001");
       expect(exported.characters.map((c) => [c.id, c.owner, c.keywords[0]])).toEqual([["gen-aaa001", undefined, "狮子"], ["gen-aaa002", undefined, "猫"]]);
       expect(exported.characters[0]!.keywords).toContain("crown");
@@ -165,6 +168,80 @@ describe("导出成插件、本地安装回来", () => {
       expect((await app.request("/api/avatar-series/avatar-series-img0001/img0001/export", { headers: { cookie } })).status).toBe(404);
       expect((await app.request("/api/avatar-series/animals-flat/export", { headers: { cookie } })).status).toBe(404);
     } finally {
+      hob.close();
+    }
+  });
+
+  it("新流程做的系列：导出带上世界描述、画风、选角表和基准；装回来还能给新助手生成", async () => {
+    const imageServer = await fakeImageServer(["image-flat-raw.png"]);
+    const hob = makeHob();
+    hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: imageServer.base, model: "test-image" });
+    writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const id = "user-cast001";
+      const dir = join(hob.home, "avatars", id);
+      mkdirSync(dir, { recursive: true });
+      const webp = Buffer.from("RIFF-webp-cast");
+      writeFileSync(join(dir, "gen-cast001.webp"), webp);
+      writeFileSync(join(dir, "gen-cast001.json"), JSON.stringify({ id: "gen-cast001", seriesId: id, owner: "hob", createdAt: "", subject: "a rounded tin robot captain with one antenna", character: { id: "gen-cast001", name: "铁皮队长", keywords: [], src: `/api/avatars/${id}/gen-cast001.webp` } }));
+      writeFileSync(join(dir, "series.json"), JSON.stringify({
+        id,
+        name: "旧收音机",
+        kind: "image",
+        style: "flat",
+        hob: "gen-cast001",
+        supportsProps: false,
+        origin: { source: "user" },
+        characters: [],
+        design: {
+          status: "ready",
+          description: "一群住在旧收音机里的小机器人",
+          refs: [],
+          style: "flat",
+          styleText: "Flat vector-style illustration with simple geometric forms.",
+          roles: [
+            { assistantId: "hob", name: "铁皮队长", subject: "a rounded tin robot captain with one antenna", action: "standing straight", emblem: false },
+            { assistantId: "page", name: "纸卷打字机", subject: "a cream typewriter robot with a paper roll", action: "typing on brass keys", emblem: true },
+          ],
+          base: "gen-cast001",
+          createdAt: "",
+        },
+        generation: { style: "扁平", prompt: "A flat illustration of {subject}.", refs: [], background: "#ff00ff" },
+      }));
+      hob.runtime.avatars.load();
+      hob.runtime.avatarSeries.refresh();
+      const series = getAvatarSeries(id);
+      const { zip } = exportSeriesPlugin(series, { imageOf: (cid) => (cid === "gen-cast001" ? webp : undefined), subjectOf: () => undefined });
+      const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
+      const exported = JSON.parse(entries.find((entry) => entry.name === "avatars/cast001/series.json")!.data.toString()) as { design: { description: string; style: string; styleText: string; base: string; roles: { assistantId: string; name: string }[] } };
+      expect(exported.design).toMatchObject({ description: "一群住在旧收音机里的小机器人", style: "flat", styleText: "Flat vector-style illustration with simple geometric forms.", base: "gen-cast001" });
+      expect(exported.design.roles.map((role) => [role.name, role.assistantId])).toEqual([["铁皮队长", ""], ["纸卷打字机", ""]]);
+      // 装回来
+      const form = new FormData();
+      form.append("file", new Blob([zip]), "cast.zip");
+      expect((await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form })).status).toBe(200);
+      const installedId = "avatar-series-cast001/cast001";
+      const installed = getAvatarSeries(installedId);
+      expect(installed.design).toMatchObject({ description: "一群住在旧收音机里的小机器人", style: "flat", styleText: "Flat vector-style illustration with simple geometric forms.", base: "gen-cast001" });
+      expect(installed.design?.roles?.map((role) => role.name)).toEqual(["铁皮队长", "纸卷打字机"]);
+      // 新助手：单独选角（提示词里带着已有角色的名字），再带着基准画一张
+      const po = hob.runtime.store.assistants().find((assistant) => assistant.id === "po")!;
+      await updateAssistant(hob.runtime, po.id, { look: { emblem: "小旗子" } });
+      const asks: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { asks.push(String(context.messages.at(-1)?.content)); return text("1|天线小哨兵|a small robot with a dish antenna|holding a tiny flag"); }]);
+      expect(hob.runtime.avatarDesign.generateForAssistant(installedId, po.id)).toEqual({});
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === installedId), 20_000);
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).toContain("这套里已有这些角色：铁皮队长、纸卷打字机");
+      const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === installedId)!;
+      expect(run.role).toMatchObject({ assistantId: po.id, name: "天线小哨兵" });
+      await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status === "done", 20_000);
+      expect(imageServer.requests[0]!.refs).toBe(1); // 基准
+      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ [installedId]: run.id });
+    } finally {
+      await imageServer.close();
       hob.close();
     }
   });

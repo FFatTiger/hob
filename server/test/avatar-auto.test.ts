@@ -127,6 +127,47 @@ describe("新建助手自动配头像", () => {
     }
   });
 
+  it("新流程做的系列（有选角表、定了基准）：新助手先单独选角，再带着基准画一张", async () => {
+    const server = await fakeImageServer(["image-flat-raw.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      // 一套做完了的新流程系列：只有一个已有角色，主助手那张是基准
+      const id = "user-cast002";
+      const dir = join(hob.home, "avatars", id);
+      const { mkdirSync, writeFileSync } = await import("node:fs");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "gen-auto001.webp"), Buffer.from("RIFF-webp-auto"));
+      writeFileSync(join(dir, "gen-auto001.json"), JSON.stringify({ id: "gen-auto001", seriesId: id, owner: "hob", createdAt: "", subject: "a rounded tin robot captain", character: { id: "gen-auto001", name: "铁皮队长", keywords: [], src: `/api/avatars/${id}/gen-auto001.webp` } }));
+      writeFileSync(join(dir, "series.json"), JSON.stringify({
+        id, name: "旧收音机", kind: "image", style: "flat", hob: "gen-auto001", supportsProps: false, origin: { source: "user" }, characters: [],
+        design: { status: "ready", description: "一群住在旧收音机里的小机器人", refs: [], style: "flat", styleText: "Flat vector-style illustration.", roles: [{ assistantId: "hob", name: "铁皮队长", subject: "a rounded tin robot captain", action: "standing straight", emblem: false }], base: "gen-auto001", createdAt: "" },
+        generation: { style: "扁平", prompt: "A flat illustration of {subject}.", refs: [], background: "#ff00ff" },
+      }));
+      hob.runtime.avatars.load();
+      hob.runtime.avatarSeries.refresh();
+      expect(hob.runtime.avatarSeries.errorsList()).toEqual([]);
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: id } });
+      // 第一个回答是给新助手写标志物（自画道具推不出标志物），第二个是选角
+      hob.faux.setResponses([text("小日历"), text("1|天线小哨兵|a small robot with a dish antenna|holding a tiny calendar")]);
+      const tool = buildAdminTools(hob.runtime, "hob", undefined, { primary: true }).find((item) => item.name === "create_assistant")!;
+      const result = await run(tool, { ...NEW_ASSISTANT, name: "排日程的", sprite: "custom", prop_art: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 } });
+      expect(result.ok).toBe(true);
+      expect(result.text).toContain("头像：这套系列里没有合适的角色，已开始生成。");
+      const assistant = hob.runtime.store.assistants().find((entry) => entry.name === "排日程的")!;
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run_) => run_.seriesId === id && run_.assistantId === assistant.id), 20_000);
+      const run_ = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === id && entry.assistantId === assistant.id)!;
+      expect(run_.role).toMatchObject({ assistantId: assistant.id, name: "天线小哨兵" });
+      await waitFor(() => hob.runtime.avatarGen.run(run_.id)!.status === "done", 20_000);
+      expect(hob.runtime.avatarGen.run(run_.id)!.status).toBe("done");
+      expect(server.requests[0]!.refs).toBe(1); // 带着基准画
+      expect(hob.runtime.store.assistant(assistant.id)!.avatarPicks).toEqual({ [id]: run_.id });
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  });
+
   it("默认开关是开的：旧设置文件没有这个字段按开", () => {
     const hob = makeHob();
     try {

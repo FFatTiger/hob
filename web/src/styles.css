@@ -4851,6 +4851,23 @@ button:not(:disabled):active {
 .series-style dd { margin: 0; color: var(--text); }
 .series-style-en { color: var(--text2); font-size: 12.5px; }
 .gen-step .series-step-label { width: auto; color: var(--text2); }
+/* 设计新头像：画风芯片、选角表和全家福 */
+.cast-styles { display: flex; flex-wrap: wrap; gap: 6px; }
+.cast-chip { font: inherit; font-size: 13px; color: var(--text2); background: var(--field); border: 1px solid transparent; border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.cast-chip.on { background: var(--seg-thumb); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
+.cast-chip:disabled { cursor: default; opacity: 0.6; }
+.cast-line { display: flex; align-items: center; gap: 8px; }
+.cast-value { color: var(--text2); font-size: 13.5px; }
+.cast-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; }
+.cast-row + .cast-row { border-top: 1px solid var(--line); }
+.cast-head { display: flex; align-items: center; gap: 8px; }
+.cast-who { font-size: 13.5px; color: var(--text); }
+.cast-role { font-size: 12.5px; color: var(--text3); }
+.cast-head .tog { margin-left: auto; }
+.cast-all-emblem { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); }
+.cast-lineup { display: flex; flex-wrap: wrap; gap: 14px 16px; }
+.cast-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.cast-cell-name { font-size: 12.5px; color: var(--text2); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 头像系列详情页：全家福一行；每个助手一行（现在的头像 → 这个系列里的角色 + 映射方式），行下展开进度卡 */
 .series-family { display: flex; flex-wrap: wrap; gap: 10px 12px; }

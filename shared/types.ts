@@ -3,6 +3,7 @@ import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
+import type { AvatarRole } from "./avatar-roles.ts";
 export type {
   Card,
   CardActionRequest,
@@ -677,6 +678,8 @@ export interface AvatarGenRun {
   shortName?: string;
   /** 按角色表画的时候（设计新系列选了「沿用动物」、给没画好的角色重画）：画的是角色表里的哪个角色；这时没有助手，assistantId 为空 */
   castCharacter?: string;
+  /** 新流程（选角表）里这个助手的角色：有它就不再写主体，出图提示词按这张角色拼 */
+  role?: AvatarRole;
   attempts: AvatarGenAttempt[];
   /** 成功后生成的角色 */
   characterId?: string;

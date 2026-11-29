@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ANIMALS_CAST } from "../../../shared/avatar-cast.ts";
 import { ANIMALS_FLAT_SERIES, setExtraAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
+import type { AvatarRole } from "../../../shared/avatar-roles.ts";
 
 const state = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
@@ -22,9 +23,13 @@ vi.mock("../store.ts", () => ({
   fileUrl: (path: string) => path,
   designAvatarSeries: {
     start: async (...args: unknown[]) => { state.calls.start.push(args); return { error: null, view: undefined }; },
-    restart: async (...args: unknown[]) => { state.calls.restart.push(args); return { error: null }; },
-    retryStyle: async () => ({ error: null }),
+    saveRoles: async (...args: unknown[]) => { state.calls.restart.push(args); return { error: null }; },
+    cast: async () => ({ error: null }),
+    recast: async () => ({ error: null }),
+    drawBase: async (...args: unknown[]) => { state.calls.generateAll.push(args); return { error: null }; },
+    confirmBase: async (...args: unknown[]) => { state.calls.finish.push(args); return { error: null }; },
     redraw: async (...args: unknown[]) => { state.calls.redraw.push(args); return { error: null }; },
+    generate: async () => ({ error: null }),
     generateAll: async (...args: unknown[]) => { state.calls.generateAll.push(args); return { error: null }; },
     finish: async (...args: unknown[]) => { state.calls.finish.push(args); return { error: null }; },
     remove: async () => ({ error: null }),
@@ -68,7 +73,7 @@ const generation = { ...ANIMALS_FLAT_SERIES.generation!, style: "水墨淡彩：
 /** 用「沿用动物」做的一套：狮子、猫画好，狐狸没画好（产品负责人分到它）。 */
 const INK: AvatarSeries = {
   id: "user-ink034", name: "水墨动物", kind: "image", hob: "lion", supportsProps: false, cast: "animals", origin: { source: "user" },
-  design: { status: "draft", description: "水墨淡彩", refs: [], createdAt: "2026-05-01T00:00:00.000Z", sampled: true },
+  design: { status: "draft", description: "水墨淡彩", refs: [], createdAt: "2026-05-01T00:00:00.000Z", roles: undefined },
   characters: ["lion", "cat"].map(castCharacter),
   generation,
 };
@@ -131,54 +136,84 @@ describe("详情页：按角色表来的系列", () => {
   });
 });
 
-describe("设计页：角色那一项", () => {
-  it("表单里两个选项都看得到，默认沿用「动物」；提交时带 cast", async () => {
+describe("设计页：说一句话 → 选角 → 定基准 → 画其余的", () => {
+  const role = (assistantId: string, name: string, subject: string, action: string, emblem: boolean): AvatarRole => ({ assistantId, name, subject, action, emblem });
+  const roles = [
+    role("hob", "铁皮队长", "a rounded tin robot captain with one antenna", "standing straight with both hands behind its back", false),
+    role("page", "纸卷打字机", "a cream typewriter robot with a paper roll on its back", "typing on tiny brass keys with a paper roll", true),
+    role("po", "齿轮调度员", "a small brass dispatcher robot with a headset", "holding a tiny clipboard above its head", true),
+  ];
+  const base = { id: "user-cast01", name: "旧收音机", kind: "image" as const, style: "flat", hob: "", supportsProps: false, origin: { source: "user" as const }, generation: { style: "", prompt: "", refs: [], background: "#ff00ff" }, characters: [] };
+  const REVIEW: AvatarSeries = { ...base, design: { status: "draft", description: "一群住在旧收音机里的小机器人", refs: [], style: "flat", styleText: "Flat vector-style illustration.", roles, step: "cast", createdAt: "2026-05-01T00:00:00.000Z" } } as unknown as AvatarSeries;
+  const BASE: AvatarSeries = { ...REVIEW, design: { ...REVIEW.design!, step: "base" } } as AvatarSeries;
+  const imageCharacter = (assistantId: string, name: string, animal: string) => ({ id: `gen-${animal}`, name, keywords: [], src: `/avatars/animals-flat/${animal}.webp`, owner: assistantId });
+  const LINEUP: AvatarSeries = { ...REVIEW, hob: "gen-lion", characters: [imageCharacter("hob", "铁皮队长", "lion"), imageCharacter("page", "纸卷打字机", "dog"), imageCharacter("po", "齿轮调度员", "bear")] as AvatarSeries["characters"], design: { ...REVIEW.design!, base: "gen-lion", step: "drawing" } } as AvatarSeries;
+  const castRun302 = (assistantId: string, animal: string, over: Partial<AvatarGenRun> = {}): AvatarGenRun => ({
+    id: `gen-${animal}`, seriesId: REVIEW.id, assistantId, assistantName: assistantId, status: "done", subject: "x", shortName: "x", role: roles.find((entry) => entry.assistantId === assistantId)!, characterId: `gen-${animal}`, attempts: [{ n: 1 }], auto: true, startedAt: "2026-05-01T00:00:00.000Z", endedAt: "2026-05-01T00:01:00.000Z", ...over,
+  });
+
+  it("表单里有一句话、参考图、画风（画风库 / 自己写 / 让模型定）、制作方式、世界的来源、系列名；没说一句话不能提交", () => {
     const onSubmit = vi.fn(async () => null);
     const html = renderToStaticMarkup(<DesignForm submitLabel="开始设计" onSubmit={onSubmit} />);
     const plain = text(html);
-    expect(plain).toContain("角色");
-    expect(plain).toContain("沿用「动物」");
-    expect(plain).toContain("新想一类角色");
-    expect(plain).toContain("保留现有的 16 个动物角色，只换画风；助手按职责分到角色，和自带系列一样。");
-    expect(html).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>沿用「动物」<\/button>/);
-    expect(html).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="false"[^>]*>新想一类角色<\/button>/);
+    expect(plain).toContain("一句话：这套头像是哪个世界");
+    expect(plain).toContain("参考图");
+    expect(plain).toContain("画风");
+    for (const name of ["像素", "扁平插画", "黏土玩偶", "手绘动画", "毛绒玩偶", "贴纸", "二次元 Q 版", "3D 玩具", "自己写", "让模型按描述定"]) expect(plain).toContain(name);
+    expect(plain).toContain("制作方式");
+    expect(plain).toContain("生图");
+    expect(plain).toContain("世界的来源");
+    expect(plain).toContain("按这句话新想");
+    expect(plain).toContain("沿用当前这套的角色");
+    expect(plain).toContain("系列名");
+    // 默认选常用的一种画风
+    expect(html).toMatch(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>扁平插画<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>开始设计<\/button>/);
   });
 
-  it("沿用动物的进度页：停在看样图，一行一个角色（Hob 的角色排第一），进度卡第一步写「角色」；画完整套按角色表计数", () => {
-    const runs = [castRun("lion", { status: "done", characterId: "lion", attempts: [{ n: 1 }], endedAt: "" }), castRun("cat", { status: "done", characterId: "cat", attempts: [{ n: 1 }], endedAt: "" }), castRun("dog", { status: "running" }), foxFailed];
-    setup({ avatarGen: { generated: [], runs, series: [INK], seriesErrors: [] } });
-    const html = renderToStaticMarkup(<SeriesDesign id={INK.id} />);
+  it("看选角：每个助手一行（角色名、外观、动作），有标志物的带开关；整套一个都带 / 都不带；可以重新想角色、开始画", () => {
+    const team302 = team.map((assistant) => assistant.id === "page" || assistant.id === "po" ? { ...assistant, look: { emblem: "小本子" } } : assistant);
+    setup({ assistants: team302, avatarGen: { generated: [], runs: [], series: [REVIEW], seriesErrors: [] } });
+    const html = renderToStaticMarkup(<SeriesDesign id={REVIEW.id} />);
     const plain = text(html);
-    expect(designStage(INK)).toBe("看样图");
-    expect(plain).toContain("插画头像 · 看样图");
-    expect(plain).toContain("角色：动物 · 16 个");
-    expect(plain).toContain("3 · 画完整套");
-    expect(plain).toContain("画完整套");
-    // 狗还在画：先等样图
-    expect(plain).toContain("样图还在出，等它跑完再画完整套。");
-    expect(plain).not.toContain("给所有助手生成");
-    const lion = plain.indexOf("狮子");
-    expect(plain.slice(lion, lion + 40)).toContain("Hob 的角色");
-    expect(plain.slice(lion, lion + 60)).toContain("已画好");
-    expect(plain).toContain("狗\n正在生成");
-    expect(plain).toContain("狐狸\n生成失败");
+    expect(designStage(REVIEW)).toBe("选角");
+    expect(plain).toContain("看选角");
+    expect(plain).toContain("一群住在旧收音机里的小机器人");
+    for (const name of ["铁皮队长", "纸卷打字机", "齿轮调度员"]) expect(plain).toContain(name);
+    expect(plain).toContain("a cream typewriter robot with a paper roll on its back");
+    expect(plain).toContain("typing on tiny brass keys with a paper roll");
+    expect(plain).toContain("都带标志物");
+    expect((html.match(/role="switch"/g) ?? []).length).toBe(3);
+    expect(plain).toContain("重新想角色");
+    expect(plain).toContain("开始画");
+  });
+
+  it("定基准：只画主助手，画好了有「用这张定调」和「重画」", () => {
+    const team302 = team.map((assistant) => assistant.id === "page" || assistant.id === "po" ? { ...assistant, look: { emblem: "小本子" } } : assistant);
+    setup({ assistants: team302, avatarGen: { generated: [], runs: [castRun302("hob", "lion")], series: [BASE], seriesErrors: [] } });
+    const html = renderToStaticMarkup(<SeriesDesign id={BASE.id} />);
+    const plain = text(html);
+    expect(designStage(BASE)).toBe("定基准");
+    expect(plain).toContain("定基准");
+    expect(plain).toContain("先画主助手");
+    expect(plain).toContain("主助手的外观和动作");
+    expect(plain).toContain("用这张定调");
+    expect(plain).toContain("重画");
+  });
+
+  it("画其余的：进度、全家福并排、单张可以改外观和动作重画、启用这一套", () => {
+    const team302 = team.map((assistant) => assistant.id === "page" || assistant.id === "po" ? { ...assistant, look: { emblem: "小本子" } } : assistant);
+    setup({ assistants: team302, avatarGen: { generated: [], runs: [castRun302("hob", "lion"), castRun302("page", "dog"), castRun302("po", "bear", { status: "failed", error: "3 次都没通过检查：主体太小", characterId: undefined })], series: [LINEUP], seriesErrors: [] } });
+    const html = renderToStaticMarkup(<SeriesDesign id={LINEUP.id} />);
+    const plain = text(html);
+    expect(designStage(LINEUP)).toBe("画其余的");
+    expect(plain).toContain("画其余的");
+    expect(plain).toContain("都画完了：3 / 3");
+    expect(plain).toContain("全家福");
+    expect(plain).toContain("铁皮队长");
+    expect(plain).toContain("齿轮调度员");
     expect(plain).toContain("3 次都没通过检查：主体太小");
-    // 进度卡第一步是「角色」不是「写主体」
-    const card = renderToStaticMarkup(<GenCard run={runs[2]!} series={INK} sprite="hob" onRetry={() => {}} />);
-    expect(text(card)).toContain("角色");
-    expect(text(card)).not.toContain("写主体");
-    // 画完整套进行中：按角色表计数（兔子在画，其余 11 个排队）
-    const progressing: AvatarSeries = { ...INK, design: { ...INK.design!, generateAll: true } };
-    setup({ avatarGen: { generated: [], runs: [...runs, castRun("rabbit", { status: "running" })], series: [progressing], seriesErrors: [] } });
-    expect(designStage(progressing)).toBe("正在画完整套");
-    const midHtml = text(renderToStaticMarkup(<SeriesDesign id={progressing.id} />));
-    expect(midHtml).toContain("按角色表画第 1 个 / 共 12 个");
-    expect(midHtml).not.toContain("角色表里剩下的");
-    // 都跑完：进画廊了，没画好的数出来
-    const done: AvatarSeries = { ...progressing, characters: [...INK.characters, castCharacter("dog")] };
-    setup({ avatarGen: { generated: [], runs: [runs[0]!, runs[1]!, runs[3]!, castRun("dog", { status: "done", characterId: "dog", attempts: [{ n: 1 }] })], series: [done], seriesErrors: [] } });
-    const doneHtml = text(renderToStaticMarkup(<SeriesDesign id={done.id} />));
-    expect(doneHtml).toContain("都跑完了，这套系列进画廊了");
-    expect(doneHtml).toContain("有 13 个角色没画好");
+    expect(plain).toContain("修改");
+    expect(plain).toContain("启用这一套");
   });
 });

@@ -3128,6 +3128,17 @@ export async function startAvatarGen(seriesId: string, assistantIds: string[]): 
   }
 }
 
+/** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run。失败返回原因，成功返回 null。 */
+export async function startAvatarGenCast(seriesId: string, characterIds: string[]): Promise<string | null> {
+  try {
+    const { runs } = await api.avatarGenCast(seriesId, characterIds);
+    if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
 export async function retryAvatarGen(runId: string): Promise<string | null> {
   try {
     await api.avatarGenRetry(runId);
@@ -3162,7 +3173,7 @@ export const designAvatarSeries = {
   start: (input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignStart(input)),
   restart: (id: string, input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignRestart(id, input)),
   retryStyle: (id: string) => avatarViewCall(() => api.avatarDesignStyle(id)),
-  redraw: (id: string, assistantId: string) => avatarViewCall(() => api.avatarDesignRedraw(id, assistantId)),
+  redraw: (id: string, target: { assistantId?: string; character?: string }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
   generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
   finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
   remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),

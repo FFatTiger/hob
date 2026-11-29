@@ -4837,6 +4837,10 @@ button:not(:disabled):active {
 
 /* 头像系列详情页：全家福一行；每个助手一行（现在的头像 → 这个系列里的角色 + 映射方式），行下展开进度卡 */
 .series-family { display: flex; flex-wrap: wrap; gap: 10px 12px; }
+/* 按角色表来的系列里还没画好的角色：虚线圆里写名字的第一个字；详情页下面列出原因和重画 */
+.series-pending { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; border: 1.5px dashed var(--line); color: var(--text3); background: var(--field); }
+.series-pending-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.series-pending-list .note .hob-btn { margin-left: 10px; }
 .series-row { gap: 8px; }
 .series-arrow { flex: none; color: var(--text3); }
 .series-main { text-align: left; }

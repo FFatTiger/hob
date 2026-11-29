@@ -10,16 +10,18 @@ import {
   type AvatarSeries,
   type PixelAvatarSeries,
 } from "../../../shared/avatar-series.ts";
+import { castOf } from "../../../shared/avatar-cast.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
+import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, startAvatarGenCast, useApp } from "../store.ts";
 import { Group, PageHead, SubBack } from "./SettingsParts.tsx";
 import { SpritePicker } from "./Panel.tsx";
 
 /** 映射方式的小字说明。 */
 export function mappingLabel(mapping: AvatarMapping, series: AvatarSeries, nameOf: (id: string) => string): string {
+  if (mapping.pending) return t("这个角色还没画好");
   switch (mapping.kind) {
     case "auto":
       return series.id === "flame" ? t("按火苗道具") : t("按职责分配");
@@ -43,6 +45,18 @@ export function latestRun(runs: AvatarGenRun[], seriesId: string, assistantId: s
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
 }
 
+/** 角色表里这个角色在这个系列里最新的那次生成（按角色表画的 run 没有助手，按 castCharacter 找）。 */
+export function latestCastRun(runs: AvatarGenRun[], seriesId: string, characterId: string): AvatarGenRun | undefined {
+  return runs
+    .filter((run) => run.seriesId === seriesId && run.castCharacter === characterId)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+}
+
+/** 还没画好的角色：虚线圆里写名字的第一个字，代替头像。 */
+export function PendingAvatar({ name, size, title }: { name: string; size: number; title?: string }) {
+  return <span className="series-pending" style={{ width: size, height: size, fontSize: Math.round(size * 0.45) }} title={title ?? name} aria-label={name}>{[...name][0]}</span>;
+}
+
 const kindLabel = (kind: AvatarSeries["kind"]) => kind === "image" ? t("图片系列") : kind === "pixel" ? t("像素系列") : t("矢量系列");
 
 export function SeriesDetail({ id }: { id: string }) {
@@ -59,6 +73,7 @@ export function SeriesDetail({ id }: { id: string }) {
     );
   }
   const active = s.settings.settings.general.avatarSeries;
+  const cast = castOf(series);
   const [picking, setPicking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,11 +93,19 @@ export function SeriesDetail({ id }: { id: string }) {
     if (message) setError(message);
   };
   const characterName = (characterId: string) => {
-    const character = series.characters.find((c) => c.id === characterId);
+    const character = series.characters.find((c) => c.id === characterId) ?? cast?.characters.find((c) => c.id === characterId);
     return character ? avatarName(character) : characterId === "custom" ? t("自画道具") : characterId;
   };
   // 生成出来的角色：显示模型起的中文短名，英文描述放在鼠标悬停里
   const englishSubject = (characterId: string) => s.avatarGen.generated.find((entry) => entry.id === characterId)?.subject;
+  // 按角色表来的系列：全家福按角色表排，没画好的列出来带原因，可以重画
+  const pending = cast ? cast.characters.filter((c) => !series.characters.some((drawn) => drawn.id === c.id)) : [];
+  const pendingRunning = pending.filter((c) => latestCastRun(s.avatarGen.runs, series.id, c.id)?.status === "running");
+  const redrawPending = (characterIds: string[]) => {
+    setBusy(true);
+    setError(null);
+    startAvatarGenCast(series.id, characterIds).then((message) => { setBusy(false); if (message) setError(message); });
+  };
   const use = async () => {
     setBusy(true);
     const ok = await saveSettings({ general: { avatarSeries: series.id } });
@@ -94,16 +117,44 @@ export function SeriesDetail({ id }: { id: string }) {
     <>
       <SubBack label={t("外观")} />
       <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.origin?.source === "user" ? series.characters.length : series.characters.filter((character) => !("owner" in character)).length })}`} />
-      {series.origin?.source === "user" ? <div className="note">{t("自己设计的系列：每个助手的角色都是在这台机器上生成的。可以导出成插件包分享给别人。")}</div> : null}
+      {cast ? <div className="note">{t("角色：{cast} · {n} 个", { cast: avatarName(cast), n: cast.characters.length })}{pending.length ? t("，还有 {n} 个没画好", { n: pending.length }) : null}</div> : null}
+      {series.origin?.source === "user" && !cast ? <div className="note">{t("自己设计的系列：每个助手的角色都是在这台机器上生成的。可以导出成插件包分享给别人。")}</div> : null}
+      {series.origin?.source === "user" && cast ? <div className="note">{t("自己设计的系列：沿用角色表，角色表里的每个角色都是在这台机器上用新画风画的。可以导出成插件包分享给别人。")}</div> : null}
       {series.origin?.source === "plugin" ? <div className="note">{t("来自插件{plugin}的系列，只读：不能在这里改画法，可以为映射不上的助手生成。", { plugin: series.origin.pluginName ? `「${series.origin.pluginName}」` : "" })}</div> : null}
       {error ? <div className="badline" role="alert">{error}</div> : null}
 
       <Group>
         <div className="series-family" aria-label={t("全家福")}>
-          {[...series.characters].sort((a, b) => Number(b.id === series.hob) - Number(a.id === series.hob)).map((character) => (
-            <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={englishSubject(character.id) ?? avatarName(character)} />
-          ))}
+          {cast
+            ? cast.characters.map((character) => series.characters.some((drawn) => drawn.id === character.id)
+              ? <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={avatarName(character)} />
+              : <PendingAvatar key={character.id} name={avatarName(character)} size={40} title={t("还没画好")} />)
+            : [...series.characters].sort((a, b) => Number(b.id === series.hob) - Number(a.id === series.hob)).map((character) => (
+              <Avatar key={character.id} series={series} character={character.id} sprite="hob" size={40} title={englishSubject(character.id) ?? avatarName(character)} />
+            ))}
         </div>
+        {cast && pending.length ? (
+          <div className="series-pending-list">
+            {pending.map((character) => {
+              const latest = latestCastRun(s.avatarGen.runs, series.id, character.id);
+              const runningNow = latest?.status === "running";
+              return (
+                <div key={character.id} className="list-row setting-row series-row">
+                  <PendingAvatar name={avatarName(character)} size={36} title={character.subject} />
+                  <span className="rmain rbtn series-main">
+                    <span className="rname">{avatarName(character)}</span>
+                    <span className={latest?.status === "failed" ? "rprov series-unmapped" : "rprov"}>{runningNow ? t("正在生成") : latest?.status === "failed" ? latest.error ?? t("生成失败") : t("还没画好")}</span>
+                  </span>
+                  {!runningNow && !imageOff ? <button type="button" className="hob-btn" disabled={busy} onClick={() => redrawPending([character.id])}>{t("重画")}</button> : null}
+                </div>
+              );
+            })}
+            <div className="note">
+              {t("没画好的角色：分到它的助手先退回火苗头像，画好以后自动换上。")}
+              {pending.length > 1 && pendingRunning.length < pending.length && !imageOff ? <button type="button" className="hob-btn" disabled={busy} onClick={() => redrawPending(pending.filter((c) => latestCastRun(s.avatarGen.runs, series.id, c.id)?.status !== "running").map((c) => c.id))}>{t("重画没画好的 {n} 个", { n: pending.length - pendingRunning.length })}</button> : null}
+            </div>
+          </div>
+        ) : null}
       </Group>
 
       <Group>
@@ -125,6 +176,9 @@ export function SeriesDetail({ id }: { id: string }) {
                       <span title={englishSubject(mapping.characterId)}>{characterName(mapping.characterId)}</span> · <span className={mapping.kind === "unmapped" ? "series-unmapped" : undefined}>{mappingLabel(mapping, series, nameOf)}</span>
                     </span>
                   </button>
+                  {mapping.pending && canGenerate && !running && !imageOff ? (
+                    <button type="button" className="hob-btn" disabled={busy} onClick={() => redrawPending([mapping.characterId])}>{t("重画")}</button>
+                  ) : null}
                   {mapping.kind === "unmapped" && canGenerate && !running && !imageOff ? (
                     <button type="button" className="hob-btn" disabled={busy || imageOff} onClick={() => void generate([assistant.id])}>
                       {run ? t("重新生成") : t("生成")}
@@ -292,7 +346,7 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
         </span>
         {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
       </div>
-      <Step label={stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
+      <Step label={run.castCharacter ? t("角色") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
         {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (
@@ -314,8 +368,8 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
             {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} prop={prop} size={size} />)}
           </div>
           <div className="gen-actions">
-            {run.auto ? null : <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>}
-            <span className="gen-auto" title={t("生成好自动换上")}>{run.auto ? t("已自动换上") : null}</span>
+            {run.auto || run.castCharacter ? null : <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>}
+            <span className="gen-auto" title={run.castCharacter ? t("按职责分给助手") : t("生成好自动换上")}>{run.castCharacter ? t("按职责分给助手") : run.auto ? t("已自动换上") : null}</span>
             <button type="button" className="hob-btn" disabled={busy} onClick={onRetry}>{t("重新生成")}</button>
           </div>
         </div>

@@ -82,8 +82,8 @@ import type { SearchSettings, SearchView } from "../../shared/search.ts";
 import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
-/** 自己设计一系列的表单 */
-export type AvatarDesignInput = { name: string; kind: "pixel" | "image"; description: string; refs?: string[] };
+/** 自己设计一系列的表单；cast 是沿用的角色表 id（如 animals），null 是新想一类角色 */
+export type AvatarDesignInput = { name: string; kind: "pixel" | "image"; description: string; refs?: string[]; cast?: string | null };
 
 export class ApiError extends Error {
   status: number;
@@ -283,6 +283,8 @@ export interface HobApi {
   patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string } }): Promise<{ rule?: Rule } | void>;
   /** 头像生成：为映射不上的助手开始 / 重试一个 run；「用这个」把生成的角色记成助手的选择 */
   avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
+  /** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run */
+  avatarGenCast(seriesId: string, characterIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
   avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
   avatarGenAccept(runId: string): Promise<{ run: AvatarGenRun; assistant: AssistantSummary }>;
   /** 「退回火苗」的说明看过了 */
@@ -290,7 +292,7 @@ export interface HobApi {
   avatarDesignStart(input: AvatarDesignInput): Promise<AvatarGenView>;
   avatarDesignRestart(id: string, input: AvatarDesignInput): Promise<AvatarGenView>;
   avatarDesignStyle(id: string): Promise<AvatarGenView>;
-  avatarDesignRedraw(id: string, assistantId: string): Promise<AvatarGenView>;
+  avatarDesignRedraw(id: string, target: { assistantId?: string; character?: string }): Promise<AvatarGenView>;
   avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
@@ -575,6 +577,7 @@ export const realApi: HobApi = {
   archiveAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
   avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
+  avatarGenCast: (seriesId, castCharacters) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, castCharacters })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
   avatarGenAccept: (runId) => req<{ run: AvatarGenRun; assistant: AssistantSummary }>(`/api/avatar-gen/${encodeURIComponent(runId)}/accept`, json({})),
   avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
@@ -582,7 +585,7 @@ export const realApi: HobApi = {
   avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("/api/avatar-series/design", json(input)),
   avatarDesignRestart: (id, input) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}`, json(input)),
   avatarDesignStyle: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/style`, json({})),
-  avatarDesignRedraw: (id, assistantId) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json({ assistantId })),
+  avatarDesignRedraw: (id, target) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
   avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
   avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
   deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),

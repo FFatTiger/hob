@@ -65,7 +65,8 @@ const definition = {
   generation: {
     style: raw.generation?.style,
     prompt: raw.generation?.prompt,
-    refs: (raw.generation?.refs ?? []).filter((ref) => drawn.has(ref)),
+    // 以后给映射不上的助手生成时要 2～3 张参考图：设计时只带了 Hob 一张，就按角色表顺序补齐
+    refs: [...new Set([...(raw.generation?.refs ?? []), ...cast.characters.map((c) => c.id)])].filter((ref) => drawn.has(ref)).slice(0, 3),
     background: raw.generation?.background,
     subjectClass: cast.name,
   },

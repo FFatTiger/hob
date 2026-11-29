@@ -73,7 +73,9 @@ describe("拼生成模板", () => {
   it("插画模板用 animals-flat 那份骨架，画风换成模型写的；主体类别带在模板上", () => {
     const template = designTemplate("image", "soft watercolor, paper texture", "小怪兽")!;
     expect(template.prompt).toContain("Style: soft watercolor, paper texture, consistent with the reference images.");
-    expect(template.prompt).toContain("flat vector-style illustration of {subject}");
+    expect(template.prompt).toContain("an illustration of {subject}");
+    expect(template.prompt).not.toContain("flat vector-style");
+    expect(template.prompt).not.toContain("bold simple shapes");
     expect(template.prompt).toContain("pure magenta #FF00FF");
     expect(template.subjectClass).toBe("小怪兽");
     expect(template.prompt).not.toBe(ANIMALS_FLAT_SERIES.generation!.prompt);

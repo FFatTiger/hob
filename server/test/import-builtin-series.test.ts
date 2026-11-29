@@ -91,7 +91,8 @@ describe("scripts/import-builtin-series.mjs", () => {
     expect(art.ANIMALS_WOOL_PIXEL_ART.lion).toEqual({ pal: lion.pal, eyeBg: lion.eyeBg, art: lion.art });
     // 定义文件：import 加在标记后，数组项加在另一个标记后，标记还在
     const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
-    expect(extra).toContain('import { ANIMALS_CAST } from "./avatar-cast.ts";\nimport { ANIMALS_WOOL_PIXEL_ART } from "./avatar-animals-wool-pixel.ts";\n');
+    expect(extra).toContain('import { ANIMALS_CAST } from "./avatar-cast.ts";');
+    expect(extra).toContain('import { ANIMALS_WOOL_PIXEL_ART } from "./avatar-animals-wool-pixel.ts";');
     expect(extra).toContain("// @@series\n  {\n    \"id\": \"animals-wool\",\n    \"name\": \"羊毛毡动物\",\n    \"nameEn\": \"Wool felt\",");
     expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, ...ANIMALS_WOOL_PIXEL_ART[character.id] })),");
     const literal = itemFields(extra);

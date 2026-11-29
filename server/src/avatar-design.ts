@@ -131,6 +131,11 @@ export function parseCastStyleAnswer(text: string): { ok: false; error: string }
 }
 
 /** 骨架里「画风那一句」：像素系列和插画系列各一处，拼模板时只换它。 */
+const IMAGE_FLAT_WORDS: [string, string][] = [
+  ["a flat vector-style illustration of {subject}", "an illustration of {subject}"],
+  [", bold simple shapes, clean outlines, soft shading, a small harmonious palette.", "."],
+];
+
 const STYLE_SENTENCES: Record<"pixel" | "image", { find: string; replace: (styleEn: string) => string }> = {
   pixel: {
     find: "Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.",
@@ -151,7 +156,15 @@ export function designTemplate(kind: "pixel" | "image", styleEn: string, subject
   const base = kind === "pixel" ? ANIMALS_PIXEL_SERIES.generation! : ANIMALS_FLAT_SERIES.generation!;
   const sentence = STYLE_SENTENCES[kind];
   if (!base.prompt.includes(sentence.find)) throw new Error(t("生成模板的骨架变了，拼不出画风那一句。"));
-  return { style: "", prompt: base.prompt.replace(sentence.find, sentence.replace(styleEn)), refs: [], background: base.background, ...(subjectClass ? { subjectClass } : {}) };
+  let prompt = base.prompt.replace(sentence.find, sentence.replace(styleEn));
+  // 插画骨架借的是扁平那套，主请求里还写着扁平的画法；不去掉会和新画风打架
+  if (kind === "image") {
+    for (const [find, replace] of IMAGE_FLAT_WORDS) {
+      if (!prompt.includes(find)) throw new Error(t("生成模板的骨架变了，拼不出画风那一句。"));
+      prompt = prompt.replace(find, replace);
+    }
+  }
+  return { style: "", prompt, refs: [], background: base.background, ...(subjectClass ? { subjectClass } : {}) };
 }
 
 /** 一套自己设计的系列的初始定义（还没有角色）。像素系列的网格、描边色照像素动物那套定死。沿用角色表时 hob 就是角色表里主助手的那个角色。 */

@@ -302,7 +302,7 @@ describe("新流程的系列", () => {
       // 没选画风也没自己写：选角那一次顺带写一句英文画风，存进设计数据，出图就用它
       hob.faux.setResponses([text(`soft gouache with thick outlines\n${castReply(designAssistants(hob).length)}`)]);
       const auto = await ctx.post("/api/avatar-series/design", { description: "另一支乐队" });
-      const autoCreated = ((await auto.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
+      const autoCreated = ((await auto.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user" && item.id !== created.id)!;
       await waitFor(() => Boolean(hob.runtime.avatarSeries.list().find((series) => series.id === autoCreated.id)?.design?.roles), 20_000);
       const autoSeries = (await ctx.seriesOf(autoCreated.id))!;
       expect(autoSeries.design!.style).toBeUndefined();

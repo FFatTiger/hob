@@ -4865,6 +4865,9 @@ button:not(:disabled):active {
 .cast-role { font-size: 12.5px; color: var(--text3); }
 .cast-head .tog { margin-left: auto; }
 .cast-all-emblem { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); }
+.cast-stages { display: flex; align-items: center; gap: 6px; margin: 0 0 18px; font-size: 12.5px; color: var(--text3); }
+.cast-stages span { padding: 3px 10px; border-radius: 999px; background: var(--field); }
+.cast-stages span.on { color: var(--text); background: var(--seg-thumb); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
 .cast-lineup { display: flex; flex-wrap: wrap; gap: 14px 16px; }
 .cast-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .cast-cell-name { font-size: 12.5px; color: var(--text2); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -31,6 +31,16 @@ function Step({ line, children }: { line: string; children?: ReactNode }) {
   return <div className="gen-step active"><span className="gen-state">{children}</span><span className="gen-label series-step-label">{line}</span></div>;
 }
 
+/** 进度四步：准备、选角、定基准、画其余的。当前这一步高亮。 */
+function StageLine({ current }: { current: "prepare" | "cast" | "base" | "drawing" }) {
+  const steps: [typeof current, string][] = [["prepare", t("准备")], ["cast", t("选角")], ["base", t("定基准")], ["drawing", t("画其余的")]];
+  return (
+    <div className="cast-stages" aria-label={t("进度")}>
+      {steps.map(([key, label]) => <span key={key} className={key === current ? "on" : undefined}>{label}</span>)}
+    </div>
+  );
+}
+
 export interface DesignFormInput {
   description: string;
   name?: string;
@@ -249,6 +259,7 @@ export function SeriesDesign({ id }: { id: string }) {
       <>
         <SubBack label={t("外观")} />
         <PageHead title={t("设计一套新头像")} desc={t("说一句话，选个画风；模型给每个助手选一个角色，先画主助手，满意了这张当基准，其余的带着基准画。")} />
+        <StageLine current="prepare" />
         {draft && draft.id !== series?.id ? (
           <Group>
             <div className="lbl">{t("有一套还在设计中")}</div>
@@ -310,6 +321,7 @@ export function SeriesDesign({ id }: { id: string }) {
     <>
       <SubBack label={t("外观")} />
       <PageHead title={series.name} desc={`${series.kind === "pixel" ? t("像素头像") : t("插画头像")} · ${designStage(series)}`} />
+      {design.step ? <StageLine current={design.step} /> : null}
       {imageOff ? <div className="badline" role="alert">{t("生成头像要用图像生成，还没配置。")}<button type="button" className="link" onClick={() => setSection("image")}>{t("去设置 → 图像生成")}</button></div> : null}
       {error ? <div className="badline" role="alert">{error}</div> : null}
 

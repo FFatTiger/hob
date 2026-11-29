@@ -55,7 +55,7 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
     name: pluginId,
     displayName: series.name,
     version: "1.0.0",
-    description: t("头像系列「{name}」，从 Hob 导出。装上以后在 设置 → 外观 的头像系列画廊里。", { name: series.name }),
+    description: t("头像「{name}」，从 Hob 导出。装上以后在 设置 → 外观 的头像里。", { name: series.name }),
     extensions: { "com.hob.plugins": { avatarSeries: [{ path: `avatars/${innerId}/series.json` }] } },
   };
   const entries: ZipEntry[] = [

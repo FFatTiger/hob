@@ -380,7 +380,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "系列文件不存在：{path}": "Series file not found: {path}",
   "系列文件读不到，或不是 JSON：{path}": "Series file cannot be read or is not JSON: {path}",
   "只能删掉自己设计的系列。": "Only styles you designed yourself can be deleted.",
-  "头像系列「{name}」已经不在了（系列被删掉，或提供它的插件被卸载），已退回火苗系列。": "Avatar style “{name}” is gone (the style was deleted or the plugin providing it was uninstalled); switched back to the Flame style.",
+  "头像「{name}」已经不在了（这一套被删掉，或提供它的插件被卸载），已退回火苗。": "Avatars “{name}” are gone (the set was deleted or the plugin providing it was uninstalled); switched back to Flame.",
   "头像系列 id 无效：{seriesId}": "Invalid avatar style id: {seriesId}",
   "{style}（这套是{subjectClass}系列）": "{style} (a {subjectClass} style)",
   // 自己设计一整套系列（avatar-design.ts）
@@ -409,7 +409,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "参考图只认 webp / png / jpg。": "Reference images must be webp, png or jpg.",
   // 系列导出成插件、本地安装 zip（avatar-series-plugin.ts、zip.ts、plugin-store.ts）
   "只能导出自己设计的系列。": "Only styles you designed yourself can be exported.",
-  "头像系列「{name}」，从 Hob 导出。装上以后在 设置 → 外观 的头像系列画廊里。": "Avatar style “{name}”, exported from Hob. After installing it appears in the avatar style gallery under Settings → Appearance.",
+  "头像「{name}」，从 Hob 导出。装上以后在 设置 → 外观 的头像里。": "Avatars “{name}”, exported from Hob. After installing it appears under Settings → Appearance → Avatars.",
   "压缩包里找不到 plugin.json：要是插件目录打成的 zip。": "plugin.json was not found in the archive: it must be a zip of a plugin directory.",
   "plugin.json 不是 JSON。": "plugin.json is not JSON.",
   "ZIP 里找不到目录结束标记": "The ZIP has no end-of-central-directory marker",

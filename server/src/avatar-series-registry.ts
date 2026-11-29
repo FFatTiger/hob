@@ -159,7 +159,7 @@ export class AvatarSeriesRegistry {
     if (current === DEFAULT_AVATAR_SERIES || this.series.some((series) => series.id === current)) return;
     const name = this.names.get(current) ?? current;
     settings.patch(settings.get().revision, { general: { avatarSeries: DEFAULT_AVATAR_SERIES } });
-    this.noticeValue = t("头像系列「{name}」已经不在了（系列被删掉，或提供它的插件被卸载），已退回火苗系列。", { name });
+    this.noticeValue = t("头像「{name}」已经不在了（这一套被删掉，或提供它的插件被卸载），已退回火苗。", { name });
     this.onChange?.();
   }
 }

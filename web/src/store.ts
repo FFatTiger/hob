@@ -3170,6 +3170,34 @@ export const designAvatarSeries = {
   uploadRef: (file: File) => api.upload(file, { assistantId: "hob" }),
 };
 
+/** 自己设计的系列导出成插件 zip，浏览器直接下载。失败返回原因。 */
+export async function exportAvatarSeries(id: string): Promise<string | null> {
+  try {
+    const { filename, blob } = await api.exportAvatarSeries(id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 本地安装一个插件 zip；成功返回插件 id，失败返回原因。 */
+export async function uploadPluginZip(file: File): Promise<{ id?: string; error?: string }> {
+  try {
+    const view = await api.installPluginZip(file);
+    return { id: view.plugin.id };
+  } catch (e) {
+    return { error: errText(e) };
+  }
+}
+
 export async function enableAssistantTopics(id: string): Promise<string | null> {
   try {
     const assistant = await api.enableAssistantTopics(id);

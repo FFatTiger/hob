@@ -64,7 +64,8 @@ export class AvatarStore {
       for (const series of readdirSync(root, { withFileTypes: true })) {
         if (!series.isDirectory() || !SERIES_DIR.test(series.name)) continue;
         for (const file of readdirSync(join(root, series.name))) {
-          if (!file.endsWith(".json")) continue;
+          // series.json 是自己设计的系列的定义，不是角色
+          if (!file.endsWith(".json") || file === "series.json") continue;
           const path = join(root, series.name, file);
           const entry = readCharacter(path);
           if (entry && avatarSeriesDirName(entry.seriesId) === series.name) out.push(entry);

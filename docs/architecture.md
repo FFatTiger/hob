@@ -494,6 +494,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **改描述重来**回到写画风：角色、生成过程、每个助手在这个系列里的选择都丢掉，参考图留着（换了就重新拷）；**删掉整套**是 `DELETE /api/avatar-series/<id>`。重启后 `recover()` 按磁盘状态接着走：写画风被中断的说清原因，排队的都完了就进画廊。
 - 接口：`POST /api/avatar-series/design`（表单）、`POST /api/avatar-series/design/:id`（改描述重来）、`/style`（重试写画风）、`/redraw { assistantId }`、`/generate-all`、`/finish`，都返回整份头像视图。页面是 `web/src/components/SeriesDesign.tsx`：设计中的系列在画廊里标「设计中」，点进去接着做。
 
+### 系列导出成插件、本地安装（`server/src/avatar-series-plugin.ts`、`server/src/zip.ts`）
+
+- 自己设计的系列详情页有「导出成插件」（`GET /api/avatar-series/<id>/export`）：下载一个 Agent Plugins 格式的 zip——`plugin.json`（name 是 `avatar-series-<系列随机串>`、displayName 是系列名、`extensions["com.hob.plugins"].avatarSeries` 指向 `avatars/<系列 id>/series.json`）+ `series.json` + 图片系列的角色 webp。导出的角色**不带 `owner`**、不带助手 id 和本机路径，`keywords` 用角色名（中文短名）和主体描述里有内容的词，装上以后按关键词参与自动分配；`origin`、`design` 不导出。
+- 本地安装：插件页的「本地安装插件」（`POST /api/plugins/upload`，multipart 的 `file`）上传 zip，`readZip` 解开（只认 Store / Deflate；越界路径、符号链接、加密、重复文件、校验不对都拒绝；每文件 1 MB、总共 20 MB），plugin.json 在根上或唯一的一级目录里都认，写进临时目录后走 `PluginStore.installLocal`：清单要能读、`name` 是合法插件 id，同 id 已装的要先卸载；来源记成 `local`（界面上叫「本地安装」），不从插件源更新。全程只解压和校验，不运行插件里的任何东西。
+- 插件详情列出它声明的系列（`PluginView.avatarSeries`）：合格的点进画廊详情，不合格的写清哪里不对。卸载插件时它声明的系列名下生成的角色目录（`avatars/<插件 id>__<系列 id>/`）一起删。zip 读写是自己写的最小实现（标准库 zlib），没有加依赖。
+
 ## 填写登录
 
 Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。

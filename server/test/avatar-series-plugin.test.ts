@@ -1,0 +1,171 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { deflateRawSync } from "node:zlib";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, getAvatarSeries, isAvatarSeriesId, type PixelAvatarSeries } from "../../shared/avatar-series.ts";
+import type { AvatarGenView, GeneratedAvatarCharacter, PluginView } from "../../shared/types.ts";
+import { createApp } from "../src/http.ts";
+import { exportKeywords, exportSeriesPlugin, pluginRootOf } from "../src/avatar-series-plugin.ts";
+import { buildZip, readZip } from "../src/zip.ts";
+import { makeHob, type TestHob } from "./helpers.ts";
+
+/** 在数据目录里放一套做完了的自己设计的系列：两只生成出来的像素角色（Hob 和一位助手）。 */
+function seedUserSeries(hob: TestHob, id = "user-exp001"): { poId: string } {
+  const dir = join(hob.home, "avatars", id);
+  mkdirSync(dir, { recursive: true });
+  const base = ANIMALS_PIXEL_SERIES as PixelAvatarSeries;
+  const lion = base.characters.find((c) => c.id === "lion")!;
+  const cat = base.characters.find((c) => c.id === "cat")!;
+  const po = hob.runtime.store.assistants().find((a) => a.id === "po") ?? hob.runtime.store.assistants().find((a) => !a.primary)!;
+  const entry = (genId: string, owner: string, subject: string, source: typeof lion): GeneratedAvatarCharacter => ({ id: genId, seriesId: id, owner, createdAt: "2026-11-01T00:00:00.000Z", subject, character: { id: genId, name: source.name, keywords: [], defaultColor: source.defaultColor, art: source.art, pal: source.pal, eyeBg: source.eyeBg, ...(source.eyeColor ? { eyeColor: source.eyeColor } : {}) } });
+  writeFileSync(join(dir, "gen-aaa001.json"), JSON.stringify(entry("gen-aaa001", "hob", "A round orange monster with a tiny crown", lion)));
+  writeFileSync(join(dir, "gen-aaa002.json"), JSON.stringify(entry("gen-aaa002", po.id, "A small gray monster holding a tiny wrench", cat)));
+  writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小怪兽", kind: "pixel", size: base.size, ink: base.ink, hob: "gen-aaa001", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, design: { status: "ready", description: "圆滚滚的小怪兽", refs: [], createdAt: "" }, generation: { style: "圆滚滚的像素小怪兽", prompt: base.generation!.prompt, refs: ["gen-aaa001", "gen-aaa002"], background: "#ff00ff", subjectClass: "小怪兽" } }));
+  hob.runtime.avatars.load();
+  hob.runtime.avatarSeries.refresh();
+  return { poId: po.id };
+}
+
+async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
+  const response = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+  return response.headers.get("set-cookie")?.split(";")[0] ?? "";
+}
+
+describe("zip 读写", () => {
+  it("打出来的能读回来；越界路径、符号链接、校验不对的都不要", () => {
+    const zip = buildZip([{ name: "plugin.json", data: Buffer.from("{}") }, { name: "avatars/x/a.webp", data: Buffer.from("RIFF") }]);
+    const entries = readZip(zip, { maxFileBytes: 1024, maxTotalBytes: 4096 });
+    expect(entries.map((e) => e.name).sort()).toEqual(["avatars/x/a.webp", "plugin.json"]);
+    expect(entries.find((e) => e.name === "plugin.json")!.data.toString()).toBe("{}");
+    expect(() => readZip(buildZip([{ name: "../evil.json", data: Buffer.from("x") }]), { maxFileBytes: 1024, maxTotalBytes: 4096 })).toThrow();
+    expect(() => readZip(buildZip([{ name: "a/b.webp", data: Buffer.alloc(2048) }]), { maxFileBytes: 1024, maxTotalBytes: 4096 })).toThrow("超过上限");
+    // 改数据区一个字节：解压报错或校验不过
+    const payload = Buffer.alloc(100, 7);
+    const single = buildZip([{ name: "a.bin", data: payload }]);
+    const dataStart = 30 + "a.bin".length;
+    const broken = Buffer.from(single);
+    broken[dataStart + Math.floor(deflateRawSync(payload).length / 2)] = (broken[dataStart + Math.floor(deflateRawSync(payload).length / 2)]! + 1) & 0xff;
+    expect(() => readZip(broken, { maxFileBytes: 1024, maxTotalBytes: 4096 })).toThrow();
+    expect(pluginRootOf(["plugin.json", "x/a.json"])).toBe("");
+    expect(pluginRootOf(["pack/plugin.json", "pack/x/a.json"])).toBe("pack/");
+    expect(() => pluginRootOf(["a/plugin.json", "b/other.json"])).toThrow("plugin.json");
+  });
+});
+
+describe("导出成插件、本地安装回来", () => {
+  it("像素系列：zip 里没有 owner、助手 id、本机路径；关键词用角色名和主体描述；装上以后进画廊、插件详情里列出来；卸载一起删", async () => {
+    const hob = makeHob();
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const { poId } = seedUserSeries(hob);
+      const series = getAvatarSeries("user-exp001");
+      expect(series.characters).toHaveLength(2);
+      const { filename, zip } = exportSeriesPlugin(series, {
+        imageOf: () => undefined,
+        subjectOf: (cid) => hob.runtime.avatars.character("user-exp001", cid)?.subject,
+      });
+      expect(filename).toBe("avatar-series-exp001.zip");
+      const text = zip.toString("latin1");
+      expect(text).not.toContain("owner");
+      expect(text).not.toContain(`"${poId}"`);
+      expect(text).not.toContain(hob.home);
+      expect(text).not.toContain("user-exp001");
+      const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
+      expect(entries.map((e) => e.name)).toEqual(["plugin.json", "avatars/exp001/series.json"]);
+      const manifest = JSON.parse(entries[0]!.data.toString()) as { name: string; extensions: Record<string, { avatarSeries: { path: string }[] }> };
+      expect(manifest.name).toBe("avatar-series-exp001");
+      expect(manifest.extensions["com.hob.plugins"].avatarSeries).toEqual([{ path: "avatars/exp001/series.json" }]);
+      const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; owner?: string; keywords: string[] }[]; generation: { refs: string[] }; origin?: unknown; design?: unknown };
+      expect(exported.id).toBe("exp001");
+      expect(exported.origin).toBeUndefined();
+      expect(exported.design).toBeUndefined();
+      expect(exported.hob).toBe("gen-aaa001");
+      expect(exported.characters.map((c) => [c.id, c.owner, c.keywords[0]])).toEqual([["gen-aaa001", undefined, "狮子"], ["gen-aaa002", undefined, "猫"]]);
+      expect(exported.characters[0]!.keywords).toContain("crown");
+      expect(exported.generation.refs).toEqual(["gen-aaa001", "gen-aaa002"]);
+      expect(exportKeywords("工具海狸", "A small brown beaver with a tiny tool belt and wrench")).toEqual(["工具海狸", "brown", "beaver", "tool", "belt", "wrench"]);
+
+      // 导出的能装回来：zip 根上就是插件目录
+      const form = new FormData();
+      form.append("file", new Blob([zip]), filename);
+      const uploaded = await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form });
+      expect(uploaded.status).toBe(200);
+      const view = (await uploaded.json()) as PluginView;
+      expect(view.plugin).toMatchObject({ id: "avatar-series-exp001", source: "local", enabled: true });
+      expect(view.avatarSeries).toEqual([{ id: "avatar-series-exp001/exp001", name: "小怪兽", errors: [] }]);
+      expect(isAvatarSeriesId("avatar-series-exp001/exp001")).toBe(true);
+      const installed = getAvatarSeries("avatar-series-exp001/exp001");
+      expect(installed.origin).toMatchObject({ source: "plugin", pluginId: "avatar-series-exp001", pluginName: "小怪兽" });
+      // 系列内容和导出前一致（角色、主角、模板），没有 owner 的进自动分配池
+      expect(installed.hob).toBe("gen-aaa001");
+      expect(installed.characters.map((c) => c.id)).toEqual(["gen-aaa001", "gen-aaa002"]);
+      expect(installed.characters.every((c) => !("owner" in c))).toBe(true);
+      expect(installed.generation?.subjectClass).toBe("小怪兽");
+      expect(existsSync(join(hob.home, "plugins", "avatar-series-exp001", "avatars", "exp001", "series.json"))).toBe(true);
+      const genView = (await (await app.request("/api/avatar-gen", { headers: { cookie } })).json()) as AvatarGenView;
+      expect(genView.series.map((s) => s.id).sort()).toEqual(["avatar-series-exp001/exp001", "user-exp001"]);
+      // 同一个再装一次：要先卸载
+      const again = await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: (() => { const f = new FormData(); f.append("file", new Blob([zip]), filename); return f; })() });
+      expect(again.status).toBe(400);
+      expect(((await again.json()) as { error: string }).error).toContain("已安装");
+      // 不是 zip 的、没有 plugin.json 的都说清
+      const bad = await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: (() => { const f = new FormData(); f.append("file", new Blob([buildZip([{ name: "readme.txt", data: Buffer.from("x") }])]), "x.zip"); return f; })() });
+      expect(bad.status).toBe(400);
+      expect(((await bad.json()) as { error: string }).error).toContain("plugin.json");
+
+      // 卸载：系列和它名下生成的角色目录一起删
+      mkdirSync(join(hob.home, "avatars", "avatar-series-exp001__exp001"), { recursive: true });
+      const removed = await app.request("/api/plugins/avatar-series-exp001", { method: "DELETE", headers: { cookie } });
+      expect(removed.status).toBe(200);
+      expect(isAvatarSeriesId("avatar-series-exp001/exp001")).toBe(false);
+      expect(existsSync(join(hob.home, "avatars", "avatar-series-exp001__exp001"))).toBe(false);
+      expect(existsSync(join(hob.home, "plugins", "avatar-series-exp001"))).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("图片系列：带 webp；装上以后角色图走插件文件接口；插件里一个目录打成的 zip（多一层目录）也认", async () => {
+    const hob = makeHob();
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const id = "user-img0001";
+      const dir = join(hob.home, "avatars", id);
+      mkdirSync(dir, { recursive: true });
+      const webp = Buffer.from("RIFF-webp-bytes");
+      writeFileSync(join(dir, "gen-bbb001.webp"), webp);
+      writeFileSync(join(dir, "gen-bbb001.json"), JSON.stringify({ id: "gen-bbb001", seriesId: id, owner: "hob", createdAt: "", subject: "A round orange monster with a tiny crown", character: { id: "gen-bbb001", name: "橙怪", keywords: [], src: `/api/avatars/${id}/gen-bbb001.webp` } }));
+      writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "插画小怪兽", kind: "image", hob: "gen-bbb001", supportsProps: false, characters: [], origin: { source: "user" }, design: { status: "ready", description: "", refs: [], createdAt: "" }, generation: { ...ANIMALS_FLAT_SERIES.generation!, refs: ["gen-bbb001"] } }));
+      hob.runtime.avatars.load();
+      hob.runtime.avatarSeries.refresh();
+      const { zip } = exportSeriesPlugin(getAvatarSeries(id), { imageOf: (cid) => (cid === "gen-bbb001" ? webp : undefined), subjectOf: () => undefined });
+      const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
+      expect(entries.map((e) => e.name)).toEqual(["plugin.json", "avatars/img0001/series.json", "avatars/img0001/gen-bbb001.webp"]);
+      const exported = JSON.parse(entries[1]!.data.toString()) as { characters: { src: string }[] };
+      expect(exported.characters[0]!.src).toBe("/avatars/img0001/gen-bbb001.webp");
+      // 多包一层目录再装
+      const wrapped = buildZip(entries.map((e) => ({ ...e, name: `pack/${e.name}` })));
+      const form = new FormData();
+      form.append("file", new Blob([wrapped]), "pack.zip");
+      const uploaded = await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form });
+      expect(uploaded.status).toBe(200);
+      const installed = getAvatarSeries("avatar-series-img0001/img0001");
+      expect(installed.kind).toBe("image");
+      expect(installed.characters[0]).toMatchObject({ id: "gen-bbb001", src: "/api/plugins/avatar-series-img0001/avatars/img0001/gen-bbb001.webp" });
+      const image = await app.request("/api/plugins/avatar-series-img0001/avatars/img0001/gen-bbb001.webp", { headers: { cookie } });
+      expect(image.status).toBe(200);
+      expect(Buffer.from(await image.arrayBuffer()).equals(webp)).toBe(true);
+      // 导出接口：只能导出自己设计的
+      const exportOwn = await app.request(`/api/avatar-series/${id}/export`, { headers: { cookie } });
+      expect(exportOwn.status).toBe(200);
+      expect(exportOwn.headers.get("content-type")).toBe("application/zip");
+      expect(readZip(Buffer.from(await exportOwn.arrayBuffer()), { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 })).toHaveLength(3);
+      expect((await app.request("/api/avatar-series/avatar-series-img0001/img0001/export", { headers: { cookie } })).status).toBe(404);
+      expect((await app.request("/api/avatar-series/animals-flat/export", { headers: { cookie } })).status).toBe(404);
+    } finally {
+      hob.close();
+    }
+  });
+});

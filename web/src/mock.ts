@@ -5400,6 +5400,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       db.avatars.runs = db.avatars.runs.filter((run) => run.seriesId !== id);
       return clone(db.avatars);
     },
+    exportAvatarSeries: async () => { throw new ApiError(501, "演示模式不能导出。"); },
+    installPluginZip: async () => { throw new ApiError(501, "演示模式不能安装。"); },
     archiveAssistant: async (assistantId) => {
       const target = assistant(assistantId);
       if (!target) throw new ApiError(404, "助手不存在");

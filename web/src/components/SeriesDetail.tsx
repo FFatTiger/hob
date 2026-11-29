@@ -2,6 +2,7 @@
 // 使用这个系列、为映射不上的助手生成头像；生成过程展开在对应助手行下面（写主体 → 出图 → 规整 → 检查，重画追加一组）。
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  BUILTIN_AVATAR_SERIES,
   avatarName,
   getAvatarSeries,
   seriesMappings,
@@ -13,7 +14,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { acceptAvatarGen, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
+import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
 import { Group, PageHead, SubBack } from "./SettingsParts.tsx";
 import { SpritePicker } from "./Panel.tsx";
 
@@ -46,7 +47,17 @@ const kindLabel = (kind: AvatarSeries["kind"]) => kind === "image" ? t("图片�
 
 export function SeriesDetail({ id }: { id: string }) {
   const s = useApp();
+  // 地址里的 id 不在登记表里（被删了、插件卸载了）：如实说找不到，不用火苗冒充
+  const registered = s.avatarGen.series.some((item) => item.id === id) || BUILTIN_AVATAR_SERIES.some((item) => item.id === id);
   const series = getAvatarSeries(id);
+  if (!registered) {
+    return (
+      <>
+        <SubBack label={t("外观")} />
+        <PageHead title={id} desc={t("找不到这套头像系列：它被删掉了，或者提供它的插件被卸载了。")} />
+      </>
+    );
+  }
   const active = s.settings.settings.general.avatarSeries;
   const [picking, setPicking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +94,9 @@ export function SeriesDetail({ id }: { id: string }) {
     <>
       <SubBack label={t("外观")} />
       <PageHead title={avatarName(series)} desc={`${kindLabel(series.kind)} · ${t("{n} 个角色", { n: series.characters.filter((character) => !("owner" in character)).length })}`} />
+      {series.origin?.source === "user" ? <div className="note">{t("自己设计的系列：每个助手的角色都是在这台机器上生成的。可以导出成插件包分享给别人。")}</div> : null}
+      {series.origin?.source === "plugin" ? <div className="note">{t("来自插件{plugin}的系列，只读：不能在这里改画法，可以为映射不上的助手生成。", { plugin: series.origin.pluginName ? `「${series.origin.pluginName}」` : "" })}</div> : null}
+      {error ? <div className="badline" role="alert">{error}</div> : null}
 
       <Group>
         <div className="series-family" aria-label={t("全家福")}>
@@ -127,7 +141,6 @@ export function SeriesDetail({ id }: { id: string }) {
             );
           })}
         </div>
-        {error ? <div className="badline" role="alert">{error}</div> : null}
       </Group>
 
       <div className="sfoot series-foot">
@@ -148,8 +161,32 @@ export function SeriesDetail({ id }: { id: string }) {
       </div>
       {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
       {series.id === "flame" ? <div className="note series-cost">{t("火苗系列靠自画道具区分助手，不用生成。点一行可以换道具。")}</div> : null}
+      {series.origin?.source === "user" ? (
+        <Group>
+          <div className="sfoot">
+            <button type="button" className="hob-btn" disabled={busy} onClick={() => void exportZip()}>{t("导出成插件")}</button>
+            <span className="sp" />
+            <button type="button" className="hob-btn" disabled={busy} onClick={() => void remove()}>{t("删掉这套")}</button>
+          </div>
+          <div className="note">{t("导出的插件包只带系列数据和图片，不带哪个助手用哪个角色；别人装上以后在画廊里按职责给助手分角色。")}</div>
+        </Group>
+      ) : null}
     </>
   );
+
+  async function exportZip() {
+    setBusy(true);
+    const message = await exportAvatarSeries(series.id);
+    setBusy(false);
+    if (message) setError(message);
+  }
+
+  async function remove() {
+    if (!window.confirm(t("删掉这套系列？已生成的角色、参考图都会删掉，不能恢复。"))) return;
+    const { error: message } = await designAvatarSeries.remove(series.id);
+    if (message) setError(message);
+    else closeSub();
+  }
 }
 
 type StepKey = "subject" | "image" | "normalize" | "check";

@@ -3,7 +3,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { PluginCatalogView, PluginServiceStatus, PluginToolLoginStatus, PluginToolView, PluginView } from "../../../shared/types.ts";
 import { Avatar } from "../sprites.tsx";
 import { Icon } from "../icons.tsx";
-import { MOCK, deletePlugin, deletePluginProfile, disconnectPluginOAuth, loadPluginCatalog, loadPluginLogins, loadPlugins, logoutPluginToolLogin, openPlugins, patchPlugin, pollPluginToolLogin, removePluginLoginAuto, savePluginConfig, savePluginProfileConfig, startPluginOAuth, startPluginToolLogin, updatePlugin, updatePluginProfile, addPluginProfile, useApp } from "../store.ts";
+import { MOCK, deletePlugin, deletePluginProfile, disconnectPluginOAuth, loadPluginCatalog, loadPluginLogins, loadPlugins, logoutPluginToolLogin, openAvatarSeries, openPlugins, patchPlugin, pollPluginToolLogin, removePluginLoginAuto, savePluginConfig, savePluginProfileConfig, startPluginOAuth, startPluginToolLogin, updatePlugin, updatePluginProfile, addPluginProfile, useApp } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { Select } from "./Select.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
@@ -286,7 +286,7 @@ export function PluginDetail({ id }: { id: string }) {
   const toolErrors = item.services.flatMap(serviceItem => serviceItem.toolErrors ?? []);
   const latestVersion = pluginUpdateVersion(item, catalog, pluginUpdates);
   const source = catalog?.sources?.find(source => source.id === item.plugin.source);
-  const origin = item.plugin.source === "custom" ? t("自定义") : item.plugin.source === "builtin" ? t("Hob 自带") : item.plugin.source === "official" ? t("Hob 官方") : source?.name ?? t("{name}（已移除）", { name: item.plugin.sourceName ?? item.plugin.source });
+  const origin = item.plugin.source === "custom" ? t("自定义") : item.plugin.source === "local" ? t("本地安装") : item.plugin.source === "builtin" ? t("Hob 自带") : item.plugin.source === "official" ? t("Hob 官方") : source?.name ?? t("{name}（已移除）", { name: item.plugin.sourceName ?? item.plugin.source });
   const name = pluginName(item.manifest, id);
   const publisher = typeof hob?.publisher === "string" ? hob.publisher : "";
   const hasProviders = hasProviderContribution(item.manifest, Boolean(item.providers?.length));
@@ -537,6 +537,7 @@ export function PluginDetail({ id }: { id: string }) {
 
     {!hasList && (!hasProviders || tools.total > 0) ? assistantSection : null}
     {!!item.skills?.length && <section className="plugin-section"><h2>{t("技能")}</h2><div className="plugin-list">{item.skills.map(skill => <div className="plugin-tool" key={skill}>{skill}</div>)}</div></section>}
+    {item.avatarSeries?.length ? <section className="plugin-section"><h2>{t("头像系列")} <span className="plugin-state">{t("只带数据，不运行代码")}</span></h2><div className="plugin-list">{item.avatarSeries.map(series => <div className="plugin-tool" key={series.id}>{series.errors.length ? <span className="plugin-tool-name">{series.name}</span> : <button type="button" className="rbtn plugin-tool-link" onClick={() => openAvatarSeries(series.id)}>{series.name}<Icon name="chev" size={13} /></button>}{series.errors.length ? <span className="plugin-series-errors">{series.errors.join("；")}</span> : null}</div>)}</div></section> : null}
   </div>;
 }
 

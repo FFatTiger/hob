@@ -294,6 +294,8 @@ export interface HobApi {
   avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
+  exportAvatarSeries(id: string): Promise<{ filename: string; blob: Blob }>;
+  installPluginZip(file: File): Promise<PluginView>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -584,6 +586,22 @@ export const realApi: HobApi = {
   avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
   avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
   deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** 自己设计的系列导出成插件 zip */
+  exportAvatarSeries: async (id) => {
+    const response = await fetch(`/api/avatar-series/${encodeURIComponent(id)}/export`, { credentials: "same-origin" });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? t("导出失败"));
+    }
+    const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "avatar-series.zip";
+    return { filename: decodeURIComponent(filename), blob: await response.blob() };
+  },
+  /** 本地安装一个插件 zip（比如别人导出的头像系列） */
+  installPluginZip: (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return req<PluginView>("/api/plugins/upload", { method: "POST", body: form });
+  },
   deleteRule: (assistantId, ruleId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",

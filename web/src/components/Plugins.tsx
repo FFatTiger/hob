@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { newerPluginVersion } from "../../../shared/plugin-version.ts";
 import type { PluginCatalogView, PluginServiceStatus, PluginUpdate, PluginsView } from "../../../shared/types.ts";
@@ -7,7 +7,7 @@ import type { Brand } from "../brand-recognition.ts";
 import { SetNavHead, UpdateDot } from "./SettingsParts.tsx";
 import { Icon, type IconName } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
-import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openPlugins, useApp, MOCK, type PluginPage } from "../store.ts";
+import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { PluginDetail } from "./PluginDetail.tsx";
 import { PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
@@ -319,10 +319,27 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const hasProviderCards = shown.some((item) => hasProviderContribution(item.manifest, item.hasProviders));
   const check = <button className="hob-icon-btn" title={t("检查更新")} aria-label={t("检查更新")} disabled={checking} onClick={() => { setChecking(true); run(() => refreshPluginSources().finally(() => setChecking(false))); }}><Icon name={checking ? "spin" : "retry"} size={18} className={checking ? "spin" : undefined} /></button>;
   const plus = <span className="plugin-head-actions">{check}<button className="hob-icon-btn" title={t("添加插件源")} aria-label={t("添加插件源")} onClick={() => setSourceDialog(true)}><Icon name="plus" size={18} /></button></span>;
+  const zipInput = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadZip = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setError("");
+    const result = await uploadPluginZip(file);
+    setUploading(false);
+    await refresh().catch((errorValue) => setError(errorValue instanceof Error ? errorValue.message : String(errorValue)));
+    if (result.error) setError(result.error);
+    else if (result.id) openPlugins(result.id);
+  };
   const landing = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow) ? <>
     {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} description={t("安装插件后，助手可使用它的模型和工具。")} /></div>{plus}</div>}
     {sources.filter(source => source.error).map(source => <div className="badline" key={source.id}>{source.updatedAt ? t("「{name}」没有更新：{error}（上次更新 {time}）", { name: sourceName(source), error: source.error!, time: fmtWhen(source.updatedAt) }) : t("「{name}」读取失败：{error}", { name: sourceName(source), error: source.error! })}</div>)}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
+    <div className="plugin-local-install">
+      <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
+      <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("本地安装插件")}</button>
+      <span className="plugin-note">{t("上传一个插件目录打成的 zip（比如别人导出的头像系列）。只解压和校验，不运行里面的任何东西。")}</span>
+    </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件")} onChange={(event) => setQuery(event.target.value)} /></label>
     {categories.length > 1 && <div className="home-filters plugin-category-filter"><button className={`home-filter${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`home-filter${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}
     {sources.length > 1 && <div className="plugin-filter plugin-source-filter"><button className={sourceFilter === "all" ? "on" : ""} onClick={() => setSourceFilter("all")}>{t("全部来源")}</button>{sources.map(source => <button key={source.id} className={sourceFilter === source.id ? "on" : ""} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}</button>)}</div>}

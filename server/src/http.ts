@@ -40,6 +40,8 @@ import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
+import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
+import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -530,6 +532,21 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json(pluginView(id));
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
     finally { if (staged) rmSync(staged, { recursive: true, force: true }); }
+  });
+  // 本地安装：上传一个插件目录打成的 zip（比如别人导出的头像系列）。只解压、校验，不运行任何东西。
+  app.post("/api/plugins/upload", async (c) => {
+    try {
+      const body = await c.req.parseBody({ all: true });
+      const file = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value])).find((value) => value instanceof File);
+      if (!file) return c.json({ error: t("没有收到文件：要上传一个插件 zip。") }, 400);
+      if (file.size > 20 * 1024 * 1024) return c.json({ error: t("插件包超过 20 MB。") }, 400);
+      const installed = installPluginZip(runtime.plugins.store, Buffer.from(await file.arrayBuffer()));
+      refreshAvatarSeries();
+      await runtime.plugins.reload(installed.id);
+      await runtime.providerPlugins.onPluginStateChanged(installed.id);
+      router.releaseSessions();
+      return c.json(pluginView(installed.id));
+    } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
   app.post("/api/plugins/:id/update", async c => {
     const id = c.req.param("id");
@@ -1223,6 +1240,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
   app.post("/api/avatar-series/design/:id/generate-all", (c) => designResult(c, runtime.avatarDesign.generateAll(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/finish", (c) => designResult(c, runtime.avatarDesign.finish(c.req.param("id"))));
+  // 自己设计的系列导出成插件 zip（下载）
+  app.get("/api/avatar-series/:id/export", (c) => {
+    try {
+      const series = runtime.avatarSeries.list().find((item) => item.id === c.req.param("id"));
+      if (!series || series.origin?.source !== "user") return c.json({ error: t("只能导出自己设计的系列。") }, 404);
+      const { filename, zip } = exportSeriesPlugin(getAvatarSeries(series.id), {
+        imageOf: (characterId) => {
+          const file = runtime.avatars.imageFile(series.id, characterId, "webp");
+          return existsSync(file) ? readFileSync(file) : undefined;
+        },
+        subjectOf: (characterId) => runtime.avatars.character(series.id, characterId)?.subject,
+      });
+      return new Response(zip as unknown as BodyInit, { status: 200, headers: { "content-type": "application/zip", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` } });
+    } catch (error) {
+      return c.json({ error: pluginError(error) }, 400);
+    }
+  });
 
   app.put("/api/memory/lore", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; token?: unknown };

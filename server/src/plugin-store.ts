@@ -10,6 +10,7 @@ import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapab
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { systemDir } from "./config.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
+import { t } from "../../shared/i18n.ts";
 
 export interface PluginProfile {
   id: string;
@@ -325,6 +326,48 @@ export class PluginStore {
     const temp = `${dir}.${randomUUID()}.tmp`;
     try {
       cpSync(sourceDir, temp, { recursive: true, errorOnExist: true });
+      this.ensureBinExecutable(temp, manifest);
+      renameSync(temp, dir);
+      try {
+        this.write({ plugins: [...doc.plugins, next] });
+      } catch (error) {
+        rmSync(dir, { recursive: true, force: true });
+        throw error;
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+    return next;
+  }
+  /**
+   * 本地安装：上传的插件 zip 解开以后的目录。清单要能读（name 是插件 id，没有 mcp.json 的只带数据 / 只带模型的插件也行），
+   * 同 id 的已经装了就先卸载。来源记成 local，不从插件源更新。
+   */
+  installLocal(source: string, manifest: unknown): InstalledPlugin {
+    if (!object(manifest)) throw new Error("插件清单无效");
+    const id = typeof manifest.name === "string" ? manifest.name.trim() : "";
+    if (!validId.test(id)) throw new Error("插件清单缺少有效的 name（插件 id）");
+    const version = typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
+    const mcp = mcpOrEmpty(source, manifest);
+    pluginConfig(manifest, mcp);
+    const doc = this.read();
+    if (doc.plugins.some((p) => p.id === id)) throw new Error(`插件 ${id} 已安装，先卸载再装`);
+    const declaration = profileDeclaration(manifest);
+    const next: InstalledPlugin = {
+      id,
+      version,
+      source: "local",
+      sourceName: t("本地安装"),
+      enabled: true,
+      tools: {},
+      approvedCapabilities: pluginCapabilities(manifest, mcp),
+      ...(declaration ? { profiles: [] } : { config: {} }),
+    };
+    const dir = this.dir(id);
+    mkdirSync(join(this.home, "plugins"), { recursive: true });
+    const temp = `${dir}.${randomUUID()}.tmp`;
+    try {
+      cpSync(source, temp, { recursive: true, errorOnExist: true });
       this.ensureBinExecutable(temp, manifest);
       renameSync(temp, dir);
       try {

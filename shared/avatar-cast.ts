@@ -1,0 +1,78 @@
+// 角色表：一组角色，每个有 id、中英文名、职责关键词、默认颜色，加一句出图用的英文外观描述；还记着哪个角色是主助手的。
+// 一套头像系列 = 一张角色表 + 一种画风。自带的扁平、黏土、像素三套动物系列都是「动物」这张表拼出来的；
+// 设计新系列选「沿用动物」时按这张表把每个角色用新画风再画一遍，角色 id、名字、关键词不变，所以助手照旧按职责分到角色。
+import type { ColorId } from "./sprites.ts";
+
+export interface CastCharacter {
+  id: string;
+  name: string;
+  nameEn: string;
+  /** 职责关键词：助手按职责自动分到角色（resolveSeriesPicks） */
+  keywords: string[];
+  /** 自动分配撞车时用来错开、圆底的默认色 */
+  defaultColor: ColorId;
+  /** 出图用的主体：一句英文名词短语，写清是什么、主要颜色、一眼能认出的特征，不带道具 */
+  subject: string;
+}
+
+export interface AvatarCast {
+  id: string;
+  /** 这类角色叫什么（中文几个字）：写进提示词给模型看，界面上标「角色：动物 · 16 个」 */
+  name: string;
+  nameEn: string;
+  /** 哪个角色是主助手的 */
+  hob: string;
+  characters: CastCharacter[];
+}
+
+/** 第一份角色表「动物」：外观描述照扁平 / 黏土图里这些动物的样子写，新画风画出来的要和老的认得出是同一只。 */
+export const ANIMALS_CAST: AvatarCast = {
+  id: "animals",
+  name: "动物",
+  nameEn: "Animals",
+  hob: "lion",
+  characters: [
+    { id: "lion", name: "狮子", nameEn: "Lion", defaultColor: "orange", subject: "a friendly lion with a big golden mane", keywords: ["主助手", "统筹", "协调", "总管", "日常", "hob", "main"] },
+    { id: "cat", name: "猫", nameEn: "Cat", defaultColor: "purple", subject: "a gray tabby cat with dark stripes and pink ears", keywords: ["写作", "文档", "文章", "周报", "编辑", "文案", "笔记", "整理", "内容"] },
+    { id: "dog", name: "狗", nameEn: "Dog", defaultColor: "blue", subject: "a friendly cream-colored dog with floppy ears", keywords: ["助手", "提醒", "日程", "待办", "消息", "客服", "陪伴", "邮件", "通知"] },
+    { id: "fox", name: "狐狸", nameEn: "Fox", defaultColor: "red", subject: "an orange fox with white cheeks and pointed ears", keywords: ["策划", "产品", "需求", "市场", "运营", "营销", "创意", "分析"] },
+    { id: "owl", name: "猫头鹰", nameEn: "Owl", defaultColor: "slate", subject: "a brown owl with big round eyes and a cream face", keywords: ["调研", "研究", "学习", "读书", "知识", "审查", "学术", "翻译", "论文", "夜班"] },
+    { id: "rabbit", name: "兔子", nameEn: "Rabbit", defaultColor: "pink", subject: "a white rabbit with tall pink-lined ears", keywords: ["设计", "界面", "视觉", "排版", "美工", "画图", "图像", "敏捷", "迭代"] },
+    { id: "bear", name: "熊", nameEn: "Bear", defaultColor: "orange", subject: "a brown bear with small round ears", keywords: ["管理", "项目", "仓库", "备份", "存储", "文件", "归档", "管理员"] },
+    { id: "penguin", name: "企鹅", nameEn: "Penguin", defaultColor: "slate", subject: "a black-and-white penguin with an orange beak", keywords: ["服务器", "运维", "linux", "部署", "容器", "系统", "主机", "监控"] },
+    { id: "beaver", name: "海狸", nameEn: "Beaver", defaultColor: "teal", subject: "a brown beaver with two big front teeth and a flat tail", keywords: ["代码", "开发", "编程", "工程", "架构", "构建", "前端", "后端", "脚本"] },
+    { id: "hedgehog", name: "刺猬", nameEn: "Hedgehog", defaultColor: "blue", subject: "a hedgehog with dark brown spikes and a cream face", keywords: ["安全", "权限", "审计", "密码", "隐私", "合规", "防护", "告警", "值班"] },
+    { id: "squirrel", name: "松鼠", nameEn: "Squirrel", defaultColor: "green", subject: "an orange-brown squirrel with a big bushy tail", keywords: ["记账", "财务", "账单", "预算", "报销", "钱", "资产", "采购", "购物"] },
+    { id: "frog", name: "青蛙", nameEn: "Frog", defaultColor: "green", subject: "a green frog with big round eyes and darker spots", keywords: ["测试", "质量", "bug", "qa", "验证", "检查", "回归", "调试"] },
+    { id: "deer", name: "鹿", nameEn: "Deer", defaultColor: "pink", subject: "a light brown deer with small antlers and a spotted forehead", keywords: ["健康", "运动", "健身", "饮食", "睡眠", "医疗", "习惯"] },
+    { id: "panda", name: "熊猫", nameEn: "Panda", defaultColor: "teal", subject: "a black-and-white panda bear with black eye patches", keywords: ["家庭", "家居", "nas", "生活", "旅行", "美食", "清单"] },
+    { id: "whale", name: "鲸", nameEn: "Whale", defaultColor: "blue", subject: "a blue whale with a cream belly and a small water spout", keywords: ["数据", "数据库", "sql", "统计", "报表", "ai", "终端", "命令行"] },
+    { id: "turtle", name: "乌龟", nameEn: "Turtle", defaultColor: "teal", subject: "a green turtle with dark spots on its head and a shell", keywords: ["网络", "路由", "dns", "代理", "后台", "稳定", "定时", "服务器"] },
+  ],
+};
+
+export const AVATAR_CASTS: readonly AvatarCast[] = [ANIMALS_CAST];
+
+export function castById(id: string | undefined): AvatarCast | undefined {
+  return AVATAR_CASTS.find((cast) => cast.id === id);
+}
+
+/** 系列用的角色表（没写、或不认识就是没有）。 */
+export function castOf(series: { cast?: string }): AvatarCast | undefined {
+  return castById(series.cast);
+}
+
+/** 按角色表来的系列里，这个角色还没画好：角色表里有它，系列里还没有。分到它的助手先退回火苗头像。 */
+export function isPendingCastCharacter(series: { cast?: string; characters: readonly { id: string }[] }, characterId: string | undefined): boolean {
+  if (!series.cast || !characterId) return false;
+  const cast = castById(series.cast);
+  return Boolean(cast?.characters.some((c) => c.id === characterId) && !series.characters.some((c) => c.id === characterId));
+}
+
+/** 系列按角色表来、还没画好的角色 id（按角色表顺序）。 */
+export function pendingCastCharacters(series: { cast?: string; hob: string; characters: readonly { id: string }[] }): string[] {
+  const cast = castOf(series);
+  if (!cast) return [];
+  const drawn = new Set(series.characters.map((c) => c.id));
+  return cast.characters.filter((c) => !drawn.has(c.id)).map((c) => c.id);
+}

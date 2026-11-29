@@ -1131,11 +1131,15 @@ export function buildRouterTools(
             `sprite 要是内置道具 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}）或 custom，收到「${params.sprite}」。`,
           );
         }
+        const oldParsed = parseSprite(target.sprite);
+        // 别的系列下道具画不出来：换道具、自画都看不到变化；只改颜色照常生效
+        if (!flame && (parsed.prop !== oldParsed?.prop || params.prop_art !== undefined)) {
+          return fail(t("当前头像系列是「{series}」，sprite 的道具只在火苗系列里画出来，现在的头像不会变。换头像用 character 选一个角色（可选：{list}），或填 generate 生成一个。", { series: avatarName(series), list: characterListOf(series, target.id) }));
+        }
         const color = typeof params.color === "string" ? params.color : undefined;
         if (color !== undefined && !Object.hasOwn(COLORS, color)) {
           return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
         }
-        const oldParsed = parseSprite(target.sprite);
         let sprite: string;
         let prop: CustomProp | undefined;
         if (parsed.prop === "custom") {
@@ -1159,10 +1163,6 @@ export function buildRouterTools(
             ? `自画道具 · ${COLORS[(color ?? parsed.color) as ColorId].name}`
             : `${PROPS[parsed.prop].label} · ${COLORS[(color ?? parsed.color) as ColorId].name}`;
         await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: desc }));
-        const propChanged = parsed.prop !== oldParsed?.prop || prop !== undefined;
-        if (!flame && propChanged) {
-          return ok(`${t("已更换头像。")}当前头像系列是${avatarName(series)}，道具在火苗系列里显示。`);
-        }
         return ok(t("已更换头像。"));
       },
     },

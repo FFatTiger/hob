@@ -607,7 +607,7 @@ describe("设置里存头像系列", () => {
     }
   });
 
-  it("生图系列下 set_avatar 改颜色生效，改道具只记下来并在返回里写明", async () => {
+  it("生图系列下 set_avatar 改颜色生效，改道具看不到变化所以不改、返回里说清该用什么", async () => {
     const hob = makeHob();
     try {
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-flat" } });
@@ -623,15 +623,16 @@ describe("设置里存头像系列", () => {
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
       expect(colored.text).not.toContain("火苗系列");
 
-      // 改道具：存下来，返回里写明当前系列和道具在哪显示
+      // 改道具：当前系列画不出来，不改，返回里说清用 character 或 generate
       const propped = await run({ sprite: "bird" });
-      expect(propped.isError).toBe(false);
-      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird");
-      expect(propped.text).toContain("当前头像系列是扁平插画，道具在火苗系列里显示");
+      expect(propped.isError).toBe(true);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
+      expect(propped.text).toContain("当前头像系列是「扁平插画」");
+      expect(propped.text).toContain("character");
 
       // 当前系列下画出来的还是分到的角色，不受道具影响
       const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, hob.runtime.store.assistants());
-      const art = renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: picks.hob, sprite: "bird" });
+      const art = renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: picks.hob, sprite: "hob:teal" });
       expect(art).toMatchObject({ kind: "image", src: "/avatars/animals-flat/lion.webp" });
     } finally {
       hob.close();

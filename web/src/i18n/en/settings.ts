@@ -91,7 +91,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "插画头像：每个角色一张 256×256 的小图，不跟助手颜色变，思考时整张图轻轻动一下。": "Illustrated avatars are one 256×256 image per character; they do not follow the assistant colour and tilt slightly while thinking.",
   "画风描述": "Style description", "一段话，比如：圆滚滚的小怪兽，柔和的糖果色，粗描边，眯眯眼": "A sentence or two, for example: chubby little monsters, soft candy colors, bold outlines, squinting eyes",
   "参考图": "Reference images", "参考图 {n}": "Reference image {n}", "添加图片": "Add image",
-  "参考图可选，最多 {n} 张：写画风时告诉模型长什么样，出样图时给出图模型当参考。": "Reference images are optional, up to {n}: they show the model what you mean when writing the style and are passed to the image model for the samples.",
+  "参考图可选，最多 {n} 张：出样图时交给出图模型当参考。": "Reference images are optional, up to {n}: they are passed to the image model as references for the samples.",
   "开始设计": "Start designing",
   "正在写画风": "Writing the style", "写画风失败": "Writing the style failed", "等写画风": "Waiting for the style", "正在出 Hob 的样图": "Generating Hob's sample", "正在给所有助手生成": "Generating for every assistant", "看样图": "Reviewing samples",
   "有一套还在设计中": "A style is still being designed", "点它接着做；下面重新填一套新的，和它互不影响。": "Click it to continue; fill in a new one below, they do not affect each other.",

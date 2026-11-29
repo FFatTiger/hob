@@ -446,6 +446,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "sprite、character、generate 只能填一个，收到 {n} 个：{given}。": "Pass only one of sprite, character, generate; received {n}: {given}.",
   "generate 填 true，收到「{value}」。": "generate must be true; received “{value}”.",
   "当前是火苗系列，用 sprite 换道具和颜色；generate 用于别的系列。": "The current style is Flame: use sprite to change the prop or color; generate is for other styles.",
+  "当前头像系列是「{series}」，sprite 的道具只在火苗系列里画出来，现在的头像不会变。换头像用 character 选一个角色（可选：{list}），或填 generate 生成一个。": "The current avatar style is \"{series}\": sprite props are only drawn in the Flame style, so the avatar would not change. To change the avatar, pick a character with character (options: {list}) or set generate to make one.",
   "当前是火苗系列，用 sprite 换道具和颜色；character 用于别的系列。": "The current style is Flame: use sprite to change the prop or color; character is for other styles.",
   "这套系列没有生成模板，不能生成；用 character 选一个角色。": "This style has no generation template, so nothing can be generated; pick a character with character.",
   "图像生成还没配置：去 设置 → 图像生成 配置以后再生成。": "Image generation is not configured; set it up in Settings → Image generation before generating.",

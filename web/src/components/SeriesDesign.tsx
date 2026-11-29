@@ -96,7 +96,7 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel }: {
           </>
         ) : null}
       </div>
-      <div className="note">{t("参考图可选，最多 {n} 张：写画风时告诉模型长什么样，出样图时给出图模型当参考。", { n: MAX_REFS })}</div>
+      <div className="note">{t("参考图可选，最多 {n} 张：出样图时交给出图模型当参考。", { n: MAX_REFS })}</div>
       {error ? <div className="badline" role="alert">{error}</div> : null}
       <div className="sfoot">
         {onCancel ? <button type="button" className="hob-btn" disabled={busy} onClick={onCancel}>{t("取消")}</button> : null}

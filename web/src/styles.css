@@ -4863,7 +4863,8 @@ button:not(:disabled):active {
 .gen-retry { font-size: 12px; color: var(--text3); margin-top: 4px; }
 .gen-result { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
 .gen-sizes { display: flex; align-items: center; gap: 10px; }
-.gen-actions { display: flex; gap: 8px; margin-left: auto; }
+.gen-actions { display: flex; gap: 8px; margin-left: auto; align-items: center; }
+.gen-auto { font-size: 12px; color: var(--text3); }
 
 /* 只读的值：和输入框同一个框，字色压一档，看得出不能改 */
 .field.ro {

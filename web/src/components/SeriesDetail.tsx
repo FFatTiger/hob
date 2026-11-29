@@ -314,7 +314,8 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
             {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} prop={prop} size={size} />)}
           </div>
           <div className="gen-actions">
-            <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>
+            {run.auto ? null : <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>}
+            <span className="gen-auto" title={t("生成好自动换上")}>{run.auto ? t("已自动换上") : null}</span>
             <button type="button" className="hob-btn" disabled={busy} onClick={onRetry}>{t("重新生成")}</button>
           </div>
         </div>

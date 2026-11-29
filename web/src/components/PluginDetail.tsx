@@ -290,6 +290,8 @@ export function PluginDetail({ id }: { id: string }) {
   const name = pluginName(item.manifest, id);
   const publisher = typeof hob?.publisher === "string" ? hob.publisher : "";
   const hasProviders = hasProviderContribution(item.manifest, Boolean(item.providers?.length));
+  // 只带头像系列数据的插件：没有服务、模型、技能，不显示连接状态和「给哪些助手用」
+  const dataOnly = Boolean(item.avatarSeries?.length) && item.services.length === 0 && !hasProviders && !item.skills?.length;
   const unofficial = isUnofficialPlugin(item.manifest, Boolean(item.providers?.length));
   const reviewed = pluginReviewedVersion(item.manifest, item.plugin.version);
   const subtitle = item.plugin.source === "builtin" && hasList
@@ -432,7 +434,7 @@ export function PluginDetail({ id }: { id: string }) {
       />
     ) : null}
 
-    {(!credentialConnected || configFields) && (!hasProviders || (item.services.length > 0 && serviceStatus !== "connected" && serviceStatus !== "idle")) ? <section className={`plugin-connection ${effectiveTone}`}>
+    {!dataOnly && (!credentialConnected || configFields) && (!hasProviders || (item.services.length > 0 && serviceStatus !== "connected" && serviceStatus !== "idle")) ? <section className={`plugin-connection ${effectiveTone}`}>
       {toolLoginReady && toolLogin && !toolLoginSignedIn ? (
         <ToolPluginLoginRow
           status={toolLogin.status}
@@ -524,7 +526,7 @@ export function PluginDetail({ id }: { id: string }) {
       {profileError && <div className="badline" role="alert">{profileError}</div>}
     </section> : null}
 
-    {hasList ? assistantSection : null}
+    {hasList && !dataOnly ? assistantSection : null}
     {tools.total > 0 ? <section className="plugin-section"><div className="plugin-tools-head"><h2>{t("工具")} <span className="plugin-state">{t("{n} 个 · {changed} 个会改动", { n: tools.total, changed: tools.changed })}</span></h2>
       {hasAnnotations ? <div className="plugin-filter" role="tablist">{([ ["all", t("全部")], ["readOnly", t("只读")], ["mutating", t("会改动")] ] as const).map(([key, label]) => <button key={key} className={toolFilter === key ? "on" : ""} role="tab" aria-selected={toolFilter === key} onClick={() => { setToolFilter(key); setToolsOpen(false); }}>{label}</button>)}</div> : null}
     </div>
@@ -535,7 +537,7 @@ export function PluginDetail({ id }: { id: string }) {
       {toolErrors.map(toolError => <div className="plugin-tool-error" key={`${toolError.name}:${toolError.reason}`}>{toolError.name}: {toolError.reason}</div>)}
     </section> : toolErrors.length ? <div className="plugin-tool-errors">{toolErrors.map(toolError => <div className="plugin-tool-error" key={`${toolError.name}:${toolError.reason}`}>{toolError.name}: {toolError.reason}</div>)}</div> : null}
 
-    {!hasList && (!hasProviders || tools.total > 0) ? assistantSection : null}
+    {!hasList && !dataOnly && (!hasProviders || tools.total > 0) ? assistantSection : null}
     {!!item.skills?.length && <section className="plugin-section"><h2>{t("技能")}</h2><div className="plugin-list">{item.skills.map(skill => <div className="plugin-tool" key={skill}>{skill}</div>)}</div></section>}
     {item.avatarSeries?.length ? <section className="plugin-section"><h2>{t("头像系列")} <span className="plugin-state">{t("只带数据，不运行代码")}</span></h2><div className="plugin-list">{item.avatarSeries.map(series => <div className="plugin-tool" key={series.id}>{series.errors.length ? <span className="plugin-tool-name">{series.name}</span> : <button type="button" className="rbtn plugin-tool-link" onClick={() => openAvatarSeries(series.id)}>{series.name}<Icon name="chev" size={13} /></button>}{series.errors.length ? <span className="plugin-series-errors">{series.errors.join("；")}</span> : null}</div>)}</div></section> : null}
   </div>;

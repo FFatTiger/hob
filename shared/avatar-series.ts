@@ -937,6 +937,11 @@ export function resolveSeriesPicks(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   const validIds = new Set(series.characters.map((c) => c.id));
+  // 还没有角色的新系列（设计到一半）：谁都分不到
+  if (series.id !== "flame" && !series.characters.length) {
+    for (const a of assistants) out[a.id] = "";
+    return out;
+  }
 
   if (series.id === "flame") {
     for (const a of assistants) {
@@ -976,10 +981,10 @@ export function resolveSeriesPicks(
   // 稳定排序：同一组助手在任何排序/置顶操作后都拿到同一套分配
   unassigned.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "") || a.id.localeCompare(b.id));
 
-  // 自动分配只从内置角色里挑，生成的角色不进池子
+  // 自动分配只从内置角色里挑，生成的角色不进池子；全是生成的角色（自己设计的系列）时退回到全部角色，宁可重复也不分不到
   const pool = (series.characters.length > 1 ? series.characters.filter((c) => c.id !== series.hob) : [...series.characters])
     .filter((c) => !("owner" in c));
-  if (!pool.length) pool.push(...series.characters.filter((c) => !("owner" in c)));
+  if (!pool.length) pool.push(...(series.characters.length > 1 ? series.characters.filter((c) => c.id !== series.hob) : series.characters));
 
   for (const a of unassigned) {
     const start = hashId(a.id) % pool.length;
@@ -1465,6 +1470,10 @@ export function renderAvatar(options: {
   const char = series.characters.find((c) => c.id === characterId)
     ?? series.characters.find((c) => c.id === series.hob)
     ?? series.characters[0];
+  // 没有角色的系列（设计到一半、角色还没出来）：画一个空的，不崩
+  if (!char) {
+    return { kind: "pixel", size: SPRITE_SIZE, rows: Array<string>(SPRITE_SIZE).fill(".".repeat(SPRITE_SIZE)), pal: { k: SPRITE_INK, e: SPRITE_INK }, bg: COLORS[color].bg, offset: [0, 0], eyeBg: "y", eyeStep: { l: 0, r: 0, u: 0, d: 0 }, hasCustomExpression: false };
+  }
 
   if (series.kind === "image") {
     const character = char as ImageAvatarCharacter;

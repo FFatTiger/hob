@@ -2,7 +2,7 @@
 // 填名字、类型、画风描述、参考图 → 写画风（对话模型，三行）→ 看样图（Hob 和另外 3 个助手，走 296 的进度卡，可以单独重画）→
 // 满意了「给所有助手生成」，全部跑完进画廊。改描述重来回到第一步，已生成的样图丢掉；也可以删掉整套。
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { avatarName, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { avatarName, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { t } from "../../../shared/i18n.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -109,8 +109,10 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel }: {
 
 export function SeriesDesign({ id }: { id: string }) {
   const s = useApp();
-  const series = id === "new" ? undefined : s.avatarGen.series.find((item) => item.id === id);
-  const draft = s.avatarGen.series.find((item) => item.design?.status === "draft");
+  // 登记表里的是定义；画角色要并上生成的角色，所以用 getAvatarSeries 的那份
+  const series = id === "new" || !s.avatarGen.series.some((item) => item.id === id) ? undefined : getAvatarSeries(id);
+  const draftRaw = s.avatarGen.series.find((item) => item.design?.status === "draft");
+  const draft = draftRaw ? getAvatarSeries(draftRaw.id) : undefined;
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

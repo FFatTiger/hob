@@ -4,7 +4,7 @@ import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
-import { avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type {
@@ -351,7 +351,7 @@ const themeFromUrl = params.get("dark") === "1";
 const bootRoute = parseRoute(location.hash);
 
 /** 地址里的系列 id：自带的、user-…、<插件 id>/<系列 id>（编码后的 / 也认）。 */
-const SERIES_ID_IN_URL = /^[A-Za-z0-9_-]+(?:\/|%2[fF])[a-z0-9-]+$/;
+const SERIES_ID_IN_URL = /^[A-Za-z0-9_-]+(?:(?:\/|%2[fF])[a-z0-9-]+)?$/;
 
 /**
  * 地址里带着头像系列详情（#/settings/appearance/series/<id>）时对应的子页：new 是设计一套新系列；
@@ -1662,9 +1662,9 @@ function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
   return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.notice ? { notice: view.notice } : {}) };
 }
 
-/** 画廊和详情页用的系列列表：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */
+/** 画廊和详情页用的系列列表（并上了本机生成的角色）：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */
 export function avatarSeriesList(): AvatarSeries[] {
-  return registeredAvatarSeries();
+  return allAvatarSeries();
 }
 
 function endedStatus(status: JobStatus): boolean {

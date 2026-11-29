@@ -176,9 +176,11 @@ export function SeriesGallery({
           const shown = faces.filter((a, i) => faces.findIndex((b) => picks[b.id] === picks[a.id]) === i);
           const on = series.id === value;
           const origin = seriesOriginLabel(series);
+          // 角色数只数系列自带的（插件装的、自己设计的全部算）；别的系列里本机生成的不算
+          const count = series.origin?.source === "user" ? series.characters.length : series.characters.filter((character) => !("owner" in character)).length;
           const meta = series.kind === "image"
-            ? t("图片 · {n} 个角色", { n: series.characters.length })
-            : `${series.kind === "pixel" ? t("像素") : t("矢量")} · ${t("{n} 个角色", { n: series.characters.length })}`;
+            ? t("图片 · {n} 个角色", { n: count })
+            : `${series.kind === "pixel" ? t("像素") : t("矢量")} · ${t("{n} 个角色", { n: count })}`;
           return (
             <button
               key={series.id}

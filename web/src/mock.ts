@@ -380,7 +380,7 @@ function hobTaskActivity(L: Say): Job["activity"] {
  * 原图是真实评测出的图（web/public/mock/avatar-gen/，透明背景），主体和短名照那时的写；
  * 规整后的网格在 mock-avatar-gen-art.ts（用同一套规整脚本从这些图算出来的）。
  */
-function mockAvatarGen(): AvatarGenView {
+function mockAvatarGen(current: string): AvatarGenView {
   const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
   const passChecks = (eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenCheck[] => [
     { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows} 行，深色眼睛）` },
@@ -475,13 +475,37 @@ function mockAvatarGen(): AvatarGenView {
     },
   ];
   const character = (id: string, name: string, art: PixelAvatarResult, defaultColor: PixelAvatarCharacter["defaultColor"]): PixelAvatarCharacter => ({ id, name, keywords: [], defaultColor, art: art.art, pal: art.pal, eyeBg: art.eyeBg, ...(art.eyeColor ? { eyeColor: art.eyeColor } : {}) });
+  // 297：自己设计的（做完了）「像素伙伴」、插件装的「森林小队」、设计到一半的「圆脸机器人」（看样图：Hob 通过、一个在检查、一个失败）
+  const BUDDIES = "user-buddies";
+  const buddies: AvatarSeries = { id: BUDDIES, name: "像素伙伴", kind: "pixel", size: 36, ink: ANIMALS_PIXEL_SERIES.ink, hob: "gen-buddy1", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, design: { status: "ready", description: "圆滚滚的小怪兽，柔和的糖果色，粗描边", refs: [], createdAt: at(3 * 24 * 60) }, generation: { style: "圆滚滚的像素小怪兽，柔和的糖果色，粗描边", subjectClass: "小怪兽", prompt: "", refs: ["gen-buddy1"], background: "#ff00ff" } };
+  const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion", "cat"] }, origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
+  const ROBOTS = "user-robots";
+  // 拼好的模板：骨架里的画风那一句换成模型写的英文画风
+  const styled = (en: string) => ANIMALS_PIXEL_SERIES.generation!.prompt.replace("Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.", `Style: ${en}. Keep a one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple.`);
+  (buddies.generation as { prompt: string }).prompt = styled("round chubby pixel monsters, soft candy colors, thick dark outlines, flat shading");
+  const robots: AvatarSeries = { ...buddies, id: ROBOTS, name: "圆脸机器人", hob: "gen-robot1", design: { status: "draft", description: "圆滚滚的圆脸机器人，金属质感，糖果色的按键，眼睛是大大的圆灯", refs: [], createdAt: at(25) }, generation: { style: "圆滚滚的金属机器人，糖果色按键，大圆灯眼睛", subjectClass: "机器人", prompt: styled("round metal robots with candy-colored buttons and big round lamp eyes, brushed steel texture, soft highlights"), refs: ["gen-robot1"], background: "#ff00ff" } };
+  const designRuns: AvatarGenRun[] = [
+    { id: "gen-robot1", seriesId: ROBOTS, assistantId: "hob", assistantName: "Hob", status: "done", subject: BULL, shortName: "壮牛", attempts: [passed(1, "fitness-2-pass", MOCK_GEN_ART.bull, "18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2")], characterId: "gen-robot1", auto: true, startedAt: at(24), endedAt: at(21) },
+    { id: "gen-robot2", seriesId: ROBOTS, assistantId: "leaf", assistantName: "健身", status: "done", subject: BEAVER, shortName: "工具海狸", attempts: [passed(1, "repair-2-pass", MOCK_GEN_ART.beaver, "18、19", "左右 1.9/1.9 格，上下 1.1/1.1 格", 6, "31×30", "6.8")], characterId: "gen-robot2", auto: true, startedAt: at(20), endedAt: at(17) },
+    // 正在检查
+    { id: "gen-robot3", seriesId: ROBOTS, assistantId: "house", assistantName: "家里 NAS", status: "running", step: "check", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1, image: img("music-1-pass"), result: MOCK_GEN_ART.songbird }], auto: true, startedAt: at(2) },
+    // 三次都没过
+    { ...runs[3]!, id: "gen-robot4", seriesId: ROBOTS, assistantId: "coin", auto: true, startedAt: at(15), endedAt: at(6) },
+  ];
   return {
     generated: [
       { id: "gen-done01", seriesId: "animals-pixel", owner: "leaf", createdAt: at(6), subject: BULL, character: character("gen-done01", "壮牛", MOCK_GEN_ART.bull, "green") },
       { id: "gen-switch1", seriesId: "animals-pixel", owner: "coin", createdAt: at(15), subject: BEAVER, character: character("gen-switch1", "工具海狸", MOCK_GEN_ART.beaver, "orange") },
+      { id: "gen-buddy1", seriesId: BUDDIES, owner: "hob", createdAt: at(3 * 24 * 60), subject: BULL, character: character("gen-buddy1", "壮牛", MOCK_GEN_ART.bull, "orange") },
+      { id: "gen-buddy2", seriesId: BUDDIES, owner: "house", createdAt: at(3 * 24 * 60 - 1), subject: "A small gray songbird wearing tiny headphones", character: character("gen-buddy2", "灰雀", MOCK_GEN_ART.songbird, "slate") },
+      { id: "gen-buddy3", seriesId: BUDDIES, owner: "leaf", createdAt: at(3 * 24 * 60 - 2), subject: BEAVER, character: character("gen-buddy3", "工具海狸", MOCK_GEN_ART.beaver, "green") },
+      { id: "gen-buddy4", seriesId: BUDDIES, owner: "coin", createdAt: at(3 * 24 * 60 - 3), subject: VISOR, character: character("gen-buddy4", "绿帽海狸", MOCK_GEN_ART.visorBeaver, "orange") },
+      { id: "gen-robot1", seriesId: ROBOTS, owner: "hob", createdAt: at(21), subject: BULL, character: character("gen-robot1", "壮牛", MOCK_GEN_ART.bull, "orange") },
+      { id: "gen-robot2", seriesId: ROBOTS, owner: "leaf", createdAt: at(17), subject: BEAVER, character: character("gen-robot2", "工具海狸", MOCK_GEN_ART.beaver, "green") },
     ],
-    runs,
-    series: [],
+    // 一个新建的助手正在自动生成（当前系列下，auto）
+    runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...runs, ...designRuns],
+    series: [buddies, forest, robots],
     seriesErrors: [],
   };
 }
@@ -570,6 +594,8 @@ function buildDb(scene: SceneId): Db {
       duty: L("相册和备份", "Photos and backups"),
       // 自画头像：换了动物系列就映射不上，详情页里要给它生成
       sprite: "custom",
+      // 自己设计的「像素伙伴」里有它自己的角色
+      avatarPicks: { "user-buddies": "gen-buddy2" },
       prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwrk....", "....krrrrrrrk....", "................"], pal: { r: "#ff8a00", w: "#fff3d6" }, dx: 2 },
       primary: false,
       pinned: false,
@@ -586,7 +612,7 @@ function buildDb(scene: SceneId): Db {
       duty: L("账单和预算", "Bills and budgets"),
       sprite: "coin",
       // 像素动物系列里用的是生成出来的角色（第 3 次换了主体才过的那个）
-      avatarPicks: { "animals-pixel": "gen-switch1" },
+      avatarPicks: { "animals-pixel": "gen-switch1", "user-buddies": "gen-buddy4" },
       primary: false,
       pinned: false,
       hidden: false,
@@ -615,7 +641,7 @@ function buildDb(scene: SceneId): Db {
       name: L("健身", "Fitness"),
       duty: L("每周训练", "Weekly training"),
       sprite: "leaf",
-      avatarPicks: { "animals-pixel": "gen-done01" },
+      avatarPicks: { "animals-pixel": "gen-done01", "user-buddies": "gen-buddy3", "user-robots": "gen-robot2" },
       primary: false,
       pinned: false,
       hidden: true,
@@ -2299,7 +2325,7 @@ cp now.txt "$seen"`,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
-    avatars: mockAvatarGen(),
+    avatars: mockAvatarGen(avatarSeries),
     routines: scene.startsWith("readme-") ? routines.filter((r) => r.id === "r-weekly-draft" || r.id === "r-daily") : routines,
     assistantSkills: { bird: [
       { name: "daily-brief", title: "每日行业简报", description: "整理值得关注的行业动态。", path: "/mock/assistants/bird/skills/daily-brief/SKILL.md", version: 2, createdAt: at(7, 9), updatedAt: at(1, 9), uses: 3, lastUsedAt: at(0, 9), enabled: true },
@@ -3510,6 +3536,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     }
   } else {
     pluginViews.push(github, gmail, email, vault, custom);
+  }
+  // 297：本地装的头像系列插件（画廊里有它的「森林小队」，插件详情里列出来）
+  if (scene.startsWith("avatar-")) {
+    pluginViews.push({
+      plugin: { id: "forest-pack", version: "1.0.0", source: "local", sourceName: "本地安装", enabled: true, tools: {}, config: {} },
+      manifest: { name: "forest-pack", displayName: "森林头像包", version: "1.0.0", description: "一套像素动物头像：狮子、猫、猫头鹰、狐狸、兔子、熊。只带数据，装上以后在 设置 → 外观 的画廊里。", extensions: { "com.hob.plugins": { avatarSeries: [{ path: "avatars/forest/series.json" }] } } },
+      config: {},
+      missing: [],
+      services: [],
+      avatarSeries: [{ id: "forest-pack/forest", name: "森林小队", errors: [] }],
+    });
   }
   const mockPluginProviderSummaries: import("../../shared/types.ts").PluginProviderSummary[] = isProviderScene
     ? [

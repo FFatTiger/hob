@@ -319,7 +319,7 @@ describe("set_avatar 工具", () => {
       expect(sprites).toContain("wifi:green");
       const bad = await run(hob, "hob", "set_avatar", { sprite: "nope" });
       expect(bad.isError).toBe(true);
-      expect(bad.text).toContain("sprite 要是内置头像 id");
+      expect(bad.text).toContain("sprite 要是预设头像 id");
     } finally {
       hob.close();
     }
@@ -339,9 +339,9 @@ describe("set_avatar 工具", () => {
       expect(created.flame).toEqual(GOOD);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe(`${created.id}:orange`);
 
-      // 换走以后头像还在，换回来还是它
+      // 换走以后头像还在，换回来还是它；换头像不改颜色（代表色跟着助手，还是 started 的橙）
       await run(hob, "hob", "set_avatar", { sprite: "bird" });
-      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird");
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird:orange");
       const back = await run(hob, "hob", "set_avatar", { sprite: "custom", color: "teal" });
       expect(back.isError).toBe(false);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe(`${created.id}:teal`);
@@ -362,7 +362,7 @@ describe("set_avatar 工具", () => {
       addOps(hob);
       const byHob = await run(hob, "hob", "set_avatar", { sprite: "bird", assistant: "ops" });
       expect(byHob.isError).toBe(false);
-      expect(hob.runtime.store.assistant("ops")!.sprite).toBe("bird");
+      expect(hob.runtime.store.assistant("ops")!.sprite).toBe("bird:slate");
       // 提示行出在主助手的对话里，写明换的是谁
       expect(
         hob.runtime.router.items("hob").items.some((item) => item.kind === "note" && item.text.includes("已更换头像 · 运维")),
@@ -371,8 +371,7 @@ describe("set_avatar 工具", () => {
       const byOps = await run(hob, "ops", "set_avatar", { sprite: "coin", assistant: "hob" });
       expect(byOps.isError).toBe(true);
       expect(byOps.text).toContain("只有主助手");
-      expect(hob.runtime.store.assistant("hob")!.sprite).not.toBe("coin");
-    } finally {
+      expect(hob.runtime.store.assistant("hob")!.sprite).not.toBe("coin");    } finally {
       hob.close();
     }
   });

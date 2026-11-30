@@ -6,11 +6,10 @@ import { Type } from "typebox";
 import { propArtSchema } from "./prop-art-schema.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
-  PROP_IDS,
-  PROPS,
   parseSprite,
   validateCustomProp,
 } from "../../shared/sprites.ts";
+import { customFaceList, presetFaceList } from "../../shared/faces.ts";
 import { THINKING_TEXT } from "../../shared/thinking.ts";
 import type { Assistant, Draft, Group, GroupItem, Place } from "../../shared/types.ts";
 import type { AssistantPatch } from "./actions.ts";
@@ -387,7 +386,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         cwd: Type.Optional(Type.String({ description: "可选，助手的工作目录（绝对路径，如 /workspace/app），在和它单聊时生效；在群里用群和话题的目录。创建后不可修改；不填则使用系统默认目录。" })),
         topics: Type.Optional(Type.Boolean({ description: "可选，是否开启多话题模式，默认单会话；主助手不支持多话题，仅普通助手可用；开启后不能改回单会话。" })),
         sprite: Type.String({
-          description: `内置道具：${PROP_IDS.filter((id) => id !== "hob").map((id) => `${id} ${PROPS[id].label}`).join("，")}；或 custom（同时填 prop_art，自己画一件）`,
+          description: `头像：预设的有 ${presetFaceList()}；自定义的有 ${customFaceList()}；几个助手可以用同一个。填 custom 并同时给 prop_art 是自画一个。`,
         }),
         prop_art: propArtSchema,
         routines: Type.Optional(
@@ -404,7 +403,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const given = parseSprite(String(params.sprite ?? ""));
         if (given?.face === "hob") return fail("hob 火苗是主助手专用的。");
         if (checked?.ok && given && given.face !== "custom") {
-          return fail("sprite 填了内置道具就不要传 prop_art；要自画一件就把 sprite 填 custom。");
+          return fail("sprite 填了已有的头像就不要传 prop_art；要自画一件就把 sprite 填 custom。");
         }
         if (given?.face === "custom" && !checked?.ok) {
           return fail("sprite 是 custom 时要同时给 prop_art（art、pal、dx）画一件。");

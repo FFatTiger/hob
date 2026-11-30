@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { characterForFace, getAvatarSeries, renderAvatar } from "../../shared/avatar-series.ts";
 import { DUTY_SLOTS } from "../../shared/avatar-cast.ts";
 import { faceById } from "../../shared/faces.ts";
-import { parseSprite } from "../../shared/sprites.ts";
+import { COLOR_IDS, PROPS, PROP_IDS, parseSprite } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { buildAdminTools } from "../src/admin-tools.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { fakeImageServer, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
@@ -53,7 +54,7 @@ describe("set_avatar：三种用法", () => {
       const po = nonPrimary(hob);
       const result = await run(hob, "hob", { character: "owl", assistant: po.id });
       expect(result.isError).toBeUndefined();
-      expect(result.text).toBe("已换成「猫头鹰」。");
+      expect(result.text).toBe("已换成「猫头鹰」这个头像。");
       // 猫头鹰那张图是脸为 book 的那个头像
       expect(faceOf(hob, po.id)).toBe(DUTY_SLOTS.find((slot) => slot.id === "research")!.face);
       expect(characterForFace(getAvatarSeries("animals-pixel"), faceOf(hob, po.id))?.id).toBe("owl");
@@ -209,7 +210,7 @@ describe("set_avatar：填错了", () => {
       use(hob, "animals-pixel");
       const fresh = (await builtUnderFlame.execute("call", { character: "owl" })) as { content: { text: string }[]; isError?: boolean };
       expect(fresh.isError).toBeUndefined();
-      expect(fresh.content[0]!.text).toBe("已换成「猫头鹰」。");
+      expect(fresh.content[0]!.text).toBe("已换成「猫头鹰」这个头像。");
       expect(faceOf(hob, "hob")).toBe(DUTY_SLOTS.find((slot) => slot.id === "research")!.face);
     } finally {
       hob.close();
@@ -232,6 +233,79 @@ describe("set_avatar：填错了", () => {
       const back = await run(hob, "hob", { sprite: "book", assistant: po.id });
       expect(back.isError).toBeUndefined();
       expect(renderAvatar({ series: getAvatarSeries("flame"), sprite: spriteOf(hob, po.id) })).toMatchObject({ kind: "pixel" });
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("set_avatar：代表色跟着助手", () => {
+  it("换头像不填 color：保持助手现在的颜色，不用头像自带的默认色", async () => {
+    const hob = makeHob();
+    try {
+      use(hob, "animals-pixel");
+      const po = nonPrimary(hob);
+      hob.runtime.store.saveAssistant({ ...po, sprite: "book:purple" });
+      const result = await run(hob, "hob", { sprite: "page", assistant: po.id });
+      expect(result.isError).toBeUndefined();
+      expect(parseSprite(spriteOf(hob, po.id))).toEqual({ face: "page", color: "purple" });
+      // 填了 color 就用填的
+      const colored = await run(hob, "hob", { sprite: "coin", color: "teal", assistant: po.id });
+      expect(colored.isError).toBeUndefined();
+      expect(parseSprite(spriteOf(hob, po.id))).toEqual({ face: "coin", color: "teal" });
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("工具说明", () => {
+  it("set_avatar 和 create_assistant 按 320 的原文：头像是助手挑的样子，id 分预设和自定义", () => {
+    const hob = makeHob();
+    try {
+      const po = nonPrimary(hob);
+      const custom = hob.runtime.faces.create({ name: "翻跟头的火苗", createdBy: po.id });
+      const setAvatar = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "set_avatar")!;
+      const params = setAvatar.parameters.properties as Record<string, { description?: string }>;
+      expect(setAvatar.description).toBe(
+        "更换头像。头像是助手挑来用的样子，几个助手可以用同一个；换了以后，所有形象里都跟着变。用 sprite 换成一个已有的头像；用 prop_art 自画火苗手上的一件东西，做成新头像换上；用 character 填当前这一套里一张图的 id，换成那张图对应的头像；用 generate 新做一个头像，并在当前这一套里画它的图。主助手还可以传 assistant 给其他助手更换。",
+      );
+      const preset = PROP_IDS.filter((id) => id !== "hob").map((id) => `${id} ${PROPS[id].label}`).join("，");
+      expect(params.sprite!.description).toBe(
+        `头像 id：预设的有 ${preset}；自定义的有 ${custom.id} 翻跟头的火苗。填 custom 并同时给 prop_art 是自画一个；已画过时只填 custom 就是换回自己最近画的那个。`,
+      );
+      expect(params.color!.description).toBe(`可选：代表色，${COLOR_IDS.join(" ")} 之一；不填保持现在的颜色`);
+      expect(params.generate!.description).toBe("填 true：新做一个头像换上，并在当前这一套里画它的图，要几分钟，画好自动显示");
+      const create = buildAdminTools(hob.runtime, "hob", undefined, { primary: true }).find((tool) => tool.name === "create_assistant")!;
+      const createSprite = (create.parameters.properties as Record<string, { description?: string }>).sprite!;
+      expect(createSprite.description).toBe(
+        `头像：预设的有 ${preset}；自定义的有 ${custom.id} 翻跟头的火苗；几个助手可以用同一个。填 custom 并同时给 prop_art 是自画一个。`,
+      );
+      // 另一个数据目录（没有自定义头像）里写「暂无」；全局头像表是模块级的，所以放在最后
+      const bare = makeHob();
+      try {
+        const onlyPreset = buildRouterTools(bare.runtime, "hob").find((tool) => tool.name === "set_avatar")!.parameters.properties as Record<string, { description?: string }>;
+        expect(onlyPreset.sprite!.description).toContain("；自定义的有 暂无。");
+        const bareCreate = buildAdminTools(bare.runtime, "hob", undefined, { primary: true }).find((tool) => tool.name === "create_assistant")!;
+        const bareSprite = (bareCreate.parameters.properties as Record<string, { description?: string }>).sprite!;
+        expect(bareSprite.description).toBe(
+          `头像：预设的有 ${preset}；自定义的有 暂无；几个助手可以用同一个。填 custom 并同时给 prop_art 是自画一个。`,
+        );
+      } finally {
+        bare.close();
+      }
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("character 的说明列的是当前这一套里的图，不再叫角色", () => {
+    const hob = makeHob();
+    try {
+      use(hob, "animals-pixel");
+      const setAvatar = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "set_avatar")!;
+      const params = setAvatar.parameters.properties as Record<string, { description?: string }>;
+      expect(params.character!.description).toBe("当前这一套里一张图的 id，换成它对应的头像：lion 狮子、cat 猫、dog 狗、fox 狐狸、owl 猫头鹰、rabbit 兔子、bear 熊、penguin 企鹅、beaver 海狸、hedgehog 刺猬、squirrel 松鼠、frog 青蛙、deer 鹿、panda 熊猫、whale 鲸、turtle 乌龟");
     } finally {
       hob.close();
     }

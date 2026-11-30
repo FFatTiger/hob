@@ -14,11 +14,10 @@ import {
   COLORS,
   COLOR_IDS,
   parseSprite,
-  PROP_IDS,
   validateCustomProp,
 } from "../../shared/sprites.ts";
 import type { ColorId } from "../../shared/sprites.ts";
-import { faceById } from "../../shared/faces.ts";
+import { customFaceList, faceById, presetFaceList } from "../../shared/faces.ts";
 import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
@@ -1072,19 +1071,19 @@ export function buildRouterTools(
     {
       name: "set_avatar",
       label: "更换头像",
-      description: "给自己更换头像。当前头像系列是火苗时，用 sprite 换道具和颜色，或用 prop_art 自画一件像素道具；是别的系列时，用 character 从这套里选一个角色，或用 generate 为这个助手新生成一个。主助手还可以传 assistant 给其他助手更换。",
+      description: "更换头像。头像是助手挑来用的样子，几个助手可以用同一个；换了以后，所有形象里都跟着变。用 sprite 换成一个已有的头像；用 prop_art 自画火苗手上的一件东西，做成新头像换上；用 character 填当前这一套里一张图的 id，换成那张图对应的头像；用 generate 新做一个头像，并在当前这一套里画它的图。主助手还可以传 assistant 给其他助手更换。",
       parameters: Type.Object({
         sprite: Type.Optional(
           Type.String({
-            description: `内置道具 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}），或 custom（自画的，同时填 prop_art；已画过时不填 prop_art 就是换回那件）`,
+            description: `头像 id：预设的有 ${presetFaceList()}；自定义的有 ${customFaceList()}。填 custom 并同时给 prop_art 是自画一个；已画过时只填 custom 就是换回自己最近画的那个。`,
           }),
         ),
         color: Type.Optional(
-          Type.String({ description: `可选：火苗颜色，${COLOR_IDS.join(" ")} 之一；不填用道具的默认色` }),
+          Type.String({ description: `可选：代表色，${COLOR_IDS.join(" ")} 之一；不填保持现在的颜色` }),
         ),
         prop_art: propArtSchema,
-        character: Type.Optional(Type.String({ description: `当前头像系列里的角色 id：${characterListOf(currentAvatarSeriesOf(runtime))}` })),
-        generate: Type.Optional(Type.Boolean({ description: "填 true：按这个助手的名字和职责，在当前系列里新生成一个角色，要几分钟，生成好自动换上" })),
+        character: Type.Optional(Type.String({ description: `当前这一套里一张图的 id，换成它对应的头像：${characterListOf(currentAvatarSeriesOf(runtime))}` })),
+        generate: Type.Optional(Type.Boolean({ description: "填 true：新做一个头像换上，并在当前这一套里画它的图，要几分钟，画好自动显示" })),
         assistant: Type.Optional(Type.String({ description: "仅主助手：要更换头像的助手 id；不填是自己" })),
       }),
       execute: async (_id, params: any) => {
@@ -1133,12 +1132,12 @@ export function buildRouterTools(
           store.saveAssistant(next);
           bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
           await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: `${avatarName(series)} · ${avatarName(character)}` }));
-          return ok(t("已换成「{name}」。", { name: avatarName(character) }));
+          return ok(t("已换成「{name}」这个头像。", { name: avatarName(character) }));
         }
         const parsed = parseSprite(String(params.sprite ?? ""));
         if (!parsed) {
           return fail(
-            `sprite 要是内置头像 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}）或 custom，收到「${params.sprite}」。`,
+            `sprite 要是预设头像 id 之一（${presetFaceList()}）、自定义头像 id（${customFaceList()}）或 custom，收到「${params.sprite}」。`,
           );
         }
         const oldParsed = parseSprite(target.sprite);
@@ -1146,12 +1145,12 @@ export function buildRouterTools(
         if (color !== undefined && !Object.hasOwn(COLORS, color)) {
           return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
         }
-        // 换色不换头像时沿用当前的色；换头像时没指定就用这件头像的默认色（换回自己画的那件也沿用）
-        const nextColor = (color ?? (parsed.face === oldParsed?.face || parsed.face === "custom" ? oldParsed?.color : parsed.color)) as ColorId;
+        // 换头像不填颜色就保持助手现在的颜色：代表色跟着助手，不跟着头像
+        const nextColor = (color ?? oldParsed?.color ?? "orange") as ColorId;
         let faceId = parsed.face;
         let custom: CustomProp | undefined;
         if (params.prop_art !== undefined) {
-          if (parsed.face !== "custom") return fail("sprite 是内置头像时不要传 prop_art；要自画一件就把 sprite 填 custom。");
+          if (parsed.face !== "custom") return fail("sprite 是已有头像时不要传 prop_art；要自画一件就把 sprite 填 custom。");
           const checked = validateCustomProp(params.prop_art);
           if (!checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
           custom = checked.prop;
@@ -1175,7 +1174,7 @@ export function buildRouterTools(
             runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
           }
         } else {
-          if (!faceById(parsed.face)) return fail(`没有这个头像：「${parsed.face}」。可选的内置头像 id：${PROP_IDS.filter((id) => id !== "hob").join(" ")}。`);
+          if (!faceById(parsed.face)) return fail(`没有这个头像：「${parsed.face}」。可选的头像 id：预设的有 ${presetFaceList()}；自定义的有 ${customFaceList()}。`);
         }
         const sprite = spriteForFace(faceId, nextColor);
         const next = { ...target, sprite };

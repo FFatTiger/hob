@@ -48,6 +48,16 @@ export function faceById(id: string | undefined): Face | undefined {
   return PRESET_FACES.find((face) => face.id === id) ?? custom.find((face) => face.id === id);
 }
 
+/** 工具说明里「预设的有 …」：主助手的 hob 不算可挑的。 */
+export function presetFaceList(): string {
+  return PRESET_FACES.filter((face) => face.id !== "hob").map((face) => `${face.id} ${face.name}`).join("，");
+}
+
+/** 工具说明里「自定义的有 …」：还没有就是「暂无」。 */
+export function customFaceList(): string {
+  return custom.map((face) => `${face.id} ${face.name}`).join("，") || "暂无";
+}
+
 /** 头像 id 的形状对不对（预设的键、f-…，或旧数据里还留着的 custom）。内容坏没坏由 faceById 判断。 */
 export function isFaceIdShape(id: string): boolean {
   return Object.hasOwn(PROPS, id) || FACE_ID.test(id) || id === "custom";

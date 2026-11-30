@@ -1,21 +1,23 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
-import { ANIMAL_PIXEL_ART } from "../../../shared/avatar-animals-pixel.ts";
+import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, seriesMappings, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
 import { parseRoute, routeHash } from "../route.ts";
 
 const state = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
-  calls: { start: [] as unknown[], accept: [] as unknown[], retry: [] as unknown[], save: [] as unknown[], section: [] as unknown[] },
+  calls: { start: [] as unknown[], cast: [] as unknown[], retry: [] as unknown[], accept: [] as unknown[], save: [] as unknown[], section: [] as unknown[] },
 }));
 vi.mock("../store.ts", () => ({
   useApp: () => state.data,
   startAvatarGen: async (...args: unknown[]) => { state.calls.start.push(args); return null; },
+  startAvatarGenCast: async (...args: unknown[]) => { state.calls.cast.push(args); return null; },
   retryAvatarGen: async (...args: unknown[]) => { state.calls.retry.push(args); return null; },
   acceptAvatarGen: async (...args: unknown[]) => { state.calls.accept.push(args); return null; },
   saveSettings: async (...args: unknown[]) => { state.calls.save.push(args); return true; },
   setSection: (...args: unknown[]) => { state.calls.section.push(args); },
+  exportAvatarSeries: async () => null,
+  designAvatarSeries: { generate: async () => ({ error: null }), remove: async () => ({ error: null }) },
   closeSub: vi.fn(),
   openAvatarSeries: vi.fn(),
   openSub: vi.fn(),
@@ -27,7 +29,7 @@ vi.mock("../sprites.tsx", () => ({
   ),
 }));
 
-import { GenCard, SeriesDetail, attemptSteps, latestRun, mappingLabel } from "./SeriesDetail.tsx";
+import { SeriesDetail, SeriesFaceSheet, buildFaces, failReason, latestRun } from "./SeriesDetail.tsx";
 
 const custom = (over: Partial<AssistantSummary> & { id: string }): AssistantSummary => ({
   name: over.id,
@@ -50,7 +52,7 @@ const generated: GeneratedAvatarCharacter = {
   owner: "writer",
   createdAt: "2026-05-01T00:00:00.000Z",
   subject: "a purple cat holding a tiny pencil",
-  character: { ...ANIMAL_PIXEL_ART.cat!, id: "gen-abc123", name: "紫猫", keywords: [], defaultColor: "purple" },
+  character: { ...ANIMAL_PIXEL_ART_SERIES.characters[1]!, id: "gen-abc123", name: "紫猫", keywords: [], defaultColor: "purple" },
 };
 
 const team: AssistantSummary[] = [
@@ -63,6 +65,7 @@ const team: AssistantSummary[] = [
 
 function setup(over: Partial<Record<string, unknown>> = {}) {
   setGeneratedAvatarCharacters([generated]);
+  setExtraAvatarSeries([]);
   state.data = {
     assistants: team,
     avatarGen: { generated: [generated], runs: [], series: [], seriesErrors: [] },
@@ -84,177 +87,171 @@ const run = (over: Partial<AvatarGenRun>): AvatarGenRun => ({
   ...over,
 });
 
-describe("头像系列详情页", () => {
-  it("像素动物：每个助手一行，左边现在的头像、右边这个系列里的角色，行尾写映射方式；映射不上的行有「生成」", () => {
+/** 一个助手那一格：从 class 里找 running，从名字找它在全家福里的位置。 */
+const cellOf = (html: string, name: string) => {
+  const at = html.indexOf(`<span class="series-cell-name">${name}</span>`);
+  expect(at).toBeGreaterThan(-1);
+  return html.slice(html.lastIndexOf("<button", at), at);
+};
+
+describe("头像详情页：一屏只有系列名、全家福和主按钮", () => {
+  it("标题只有系列名，全家福按助手排（Hob 在前），没有类型说明、形象画风行和说明段落", () => {
     setup();
     const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
-    expect(html).toContain("像素系列");
-    // 角色数只数系列自带的，生成的角色在行里和选择器里显示
-    expect(html).toContain("16 个角色");
-    expect(html).not.toContain("17 个角色");
-    // 生成出来的角色显示中文短名，英文描述在鼠标悬停里
-    expect(html).toContain('title="a purple cat holding a tiny pencil">紫猫</span> · <span>生成的</span>');
-    expect(html).toContain('title="a purple cat holding a tiny pencil"');
-    expect(html).not.toContain("a purple cat holding a tiny pencil · ");
-    // 全家福：Hob（狮子）排第一
-    expect(html.indexOf('data-char="lion" data-size="40"')).toBeLessThan(html.indexOf('data-char="cat" data-size="40"'));
-    // 行：看的不是正在用的那一套，左边走当前启用的那一套（ctx），右边是像素动物里的角色
-    expect(html).toContain('data-char="ctx:page"');
-    expect(html).toContain('title="现在的头像"');
-    expect(html).not.toContain('title="原来的头像"');
-    expect(html).toContain("按职责分配");
-    expect(html).toContain("你选的");
-    expect(html).toContain("生成的");
-    expect(html).toContain("映射不上：原来是自画头像");
-    // 生成按钮只在映射不上的行（coach）有，底部是「为 N 个助手生成头像」
-    expect(html.match(/>生成<\/button>/g)).toHaveLength(1);
-    expect(html).toContain("为 1 个助手生成头像");
-    expect(html).toContain("至少调用 1 次图像生成");
-    expect(html).toContain("使用这个系列");
-    expect(html).not.toContain("正在使用");
-    expect(html).not.toContain("去设置 → 图像生成");
+    const plain = html.replace(/<[^>]+>/g, "\n");
+    expect(plain).toContain("像素动物");
+    expect(plain).not.toContain("像素系列");
+    expect(plain).not.toContain("形象：");
+    expect(plain).not.toContain("按职责分配");
+    expect(plain).not.toContain("你选的");
+    expect(plain).not.toContain("生成的");
+    expect(plain).not.toContain("映射不上");
+    expect(plain).not.toContain("至少调用 1 次图像生成");
+    // 全家福：每个助手一格，主助手排第一
+    expect(html.indexOf('series-cell-name">Hob')).toBeLessThan(html.indexOf('series-cell-name">写作'));
+    for (const assistant of team) expect(plain).toContain(assistant.name);
+    // 生成出来的角色显示在这个助手那一格（紫猫）
+    expect(cellOf(html, "写作二号")).toContain("gen-abc123");
   });
 
-  it("已经在用这个系列时按钮显示「正在使用」且不可点", () => {
+  it("正在生成的头像在呼吸（转圈），失败的头像角上一个红点，映射不上的位置是占位", () => {
+    setup({
+      avatarGen: {
+        generated: [generated],
+        runs: [
+          run({ id: "r-page", assistantId: "page", status: "running", step: "check" }),
+          run({ id: "r-ops", assistantId: "ops", status: "failed", step: undefined, error: "3 次都没通过检查：头贴到了图片边缘", attempts: [{ n: 1, error: "头贴到了图片边缘" }] }),
+        ],
+        series: [],
+        seriesErrors: [],
+      },
+    });
+    const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
+    expect(cellOf(html, "写作")).toContain("series-cell running");
+    expect(cellOf(html, "服务器")).toContain('class="series-dot"');
+    expect(cellOf(html, "写作")).not.toContain("series-dot");
+    // 自画头像的助手映射不上：占位（虚线圆加名字的第一个字）和「生成 1 个」
+    expect(cellOf(html, "敏捷")).toContain('class="series-pending"');
+    expect(cellOf(html, "敏捷")).toContain(">敏</span>");
+    expect(html).toContain("生成 1 个");
+    // 过程一条都不显示
+    for (const step of ["写主体", "出图", "规整", "gen-card", "正在生成 · 第"]) expect(html).not.toContain(step);
+  });
+
+  it("主按钮：没用这一套时是「使用」，正在用的那一套是「正在使用」且不能点", () => {
+    setup();
+    expect(renderToStaticMarkup(<SeriesDetail id="animals-pixel" />)).toContain(">使用</button>");
     setup({ settings: { revision: 1, settings: { general: { avatarSeries: "animals-pixel" }, image: { source: "off" } } } });
     const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
     expect(html).toMatch(/<button[^>]*class="hob-btn hob-btn-primary"[^>]*disabled="">正在使用<\/button>/);
-    expect(html).not.toContain("使用这个系列");
+    expect(html).not.toContain(">使用</button>");
   });
 
-  it("图像生成没配置：生成按钮换成一句说明和去设置的链接", () => {
+  it("图像生成没配置：不摆「生成 n 个」，说一句为什么和去哪里配置", () => {
     setup({ settings: { revision: 1, settings: { general: { avatarSeries: "flame" }, image: { source: "off" } } } });
     const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
-    expect(html).not.toContain("为 1 个助手生成头像");
-    expect(html).not.toContain(">生成</button>");
+    expect(html).not.toContain("生成 1 个");
     expect(html).toContain("生成头像要用图像生成，还没配置。");
     expect(html).toContain("去设置 → 图像生成");
   });
 
-  it("火苗系列：能进，没有生成；自画道具标「自画道具」", () => {
+  it("火苗系列：每个助手都是画出来的，没有占位也没有生成", () => {
     setup();
     const html = renderToStaticMarkup(<SeriesDetail id="flame" />);
-    expect(html).toContain("自画道具");
-    expect(html).toContain("按火苗道具");
-    expect(html).toContain("火苗系列靠自画道具区分助手，不用生成");
-    expect(html).not.toContain(">生成</button>");
-    expect(html).not.toContain("映射不上");
+    expect(html).not.toContain('class="series-pending"');
+    expect(html).not.toContain("生成 1 个");
+    expect(html).not.toContain("自画道具");
+    for (const assistant of team) expect(cellOf(html, assistant.name)).toContain('class="av"');
   });
 
-  it("看的就是正在用的那一套：左边换成「原来的头像」，是火苗里这个助手自己的头像，自画道具也带上", () => {
-    setup({ settings: { revision: 1, settings: { general: { avatarSeries: "animals-pixel" }, image: { source: "openai", baseUrl: "http://x/v1", model: "m" } } } });
-    const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
-    expect(html).not.toContain('title="现在的头像"');
-    // 每一行左边都换成火苗系列里按助手自己的 sprite / prop 画的，不再走当前启用那一套（ctx）
-    expect(html.match(/title="原来的头像"/g)).toHaveLength(team.length);
-    expect(html).not.toContain("ctx:");
-    // 自画道具的助手（敏捷，sprite 是 custom）：左边带着它自己的道具
-    expect(html).toContain('data-series="flame" data-prop="#ffc21a,#ff8a00"');
-    // 右边仍是像素动物里的角色
-    expect(html.match(/title="在这个系列里的角色"/g)).toHaveLength(team.length);
-  });
-
-  it("火苗正在用、看火苗：左右本来就是同一个，只留右边那个，没有箭头", () => {
+  it("导出、删除收进标题右边的「…」：只有自己设计的系列有，内置系列没有", () => {
     setup();
-    const html = renderToStaticMarkup(<SeriesDetail id="flame" />);
-    expect(html).not.toContain('title="现在的头像"');
-    expect(html).not.toContain('title="原来的头像"');
-    expect(html).not.toContain("series-arrow");
-    expect(html.match(/title="在这个系列里的角色"/g)).toHaveLength(team.length);
-  });
-
-  it("和别的助手重复也算映射不上，说明里写和谁重复", () => {
-    setup({
-      assistants: [
-        ...Array.from({ length: 16 }, (_, i) => custom({ id: `a${i}`, name: `助手${i}`, sprite: "page", prop: undefined, createdAt: `2026-02-${String(i + 1).padStart(2, "0")}T00:00:00.000Z` })),
-        custom({ id: "b", name: "多出来的", sprite: "page", prop: undefined, createdAt: "2026-03-01T00:00:00.000Z" }),
-      ],
-    });
-    const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
-    expect(html).toMatch(/映射不上：和[^<]+重复/);
+    expect(renderToStaticMarkup(<SeriesDetail id="animals-pixel" />)).not.toContain('aria-label="更多"');
+    const mine = { ...ANIMAL_PIXEL_ART_SERIES, id: "user-mine", name: "我的动物", origin: { source: "user" as const } };
+    setup({ avatarGen: { generated: [], runs: [], series: [mine], seriesErrors: [] } });
+    // 前端从 bootstrap 拿到的登记表：自己设计的系列在这里（详情页画角色要用 getAvatarSeries 那份）
+    setExtraAvatarSeries([mine]);
+    const html = renderToStaticMarkup(<SeriesDetail id="user-mine" />);
+    expect(html).toContain('aria-label="更多"');
+    expect(html).not.toContain("导出成插件");
+    expect(html).not.toContain("删掉这套");
   });
 });
 
-describe("映射方式和生成过程的小字", () => {
-  it("mappingLabel 按种类给文字", () => {
-    const none = () => "";
-    expect(mappingLabel({ assistantId: "x", characterId: "cat", kind: "auto", sharedWith: [] }, ANIMAL_PIXEL_ART_SERIES, none)).toBe("按职责分配");
-    expect(mappingLabel({ assistantId: "x", characterId: "cat", kind: "unmapped", reason: "duplicate", sharedWith: ["a", "b"] }, ANIMAL_PIXEL_ART_SERIES, (id) => id.toUpperCase())).toBe("映射不上：和A、B重复");
+describe("全家福的每一格", () => {
+  const mappings = () => seriesMappings(ANIMAL_PIXEL_ART_SERIES, team);
+
+  it("按角色表来的系列：分到没画好的角色是占位，重画按角色；没有助手分到的没画好角色也摆进来", () => {
+    const ink = {
+      ...ANIMAL_PIXEL_ART_SERIES,
+      id: "user-ink",
+      name: "水墨动物",
+      cast: "animals",
+      characters: ANIMAL_PIXEL_ART_SERIES.characters.filter((character) => ["lion", "cat"].includes(character.id)),
+    };
+    const faces = buildFaces(ink, team, seriesMappings(ink, team), []);
+    const coach = faces.find((face) => face.name === "敏捷")!;
+    expect(coach.characterId).toBeUndefined();
+    expect(coach.redrawCharacter).toBeDefined();
+    // 角色表里剩下没画好的角色（没有人分到的）也在
+    const extra = faces.filter((face) => face.key.startsWith("c:"));
+    expect(extra.length).toBeGreaterThan(0);
+    expect(extra[0]!.redrawCharacter).toBe(extra[0]!.key.slice(2));
+  });
+
+  it("正在选角（还没有 run）也算进行中", () => {
+    const faces = buildFaces(ANIMAL_PIXEL_ART_SERIES, team, mappings(), [], { coach: true });
+    expect(faces.find((face) => face.name === "敏捷")!.running).toBe(true);
+  });
+});
+
+describe("点开一格的面板", () => {
+  const series = ANIMAL_PIXEL_ART_SERIES;
+  const base = { series, picking: false, busy: false, canGenerate: true, imageOff: false, onTogglePicker: vi.fn(), onRedraw: vi.fn(), onClose: vi.fn() };
+  const failedRun = run({ status: "failed", step: undefined, error: "3 次都没通过检查：主体太小", attempts: [{ n: 1, checks: [{ key: "frame", ok: false, text: "主体太小" }] }] });
+
+  it("失败：一句话原因和「重试」，没有过程明细", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:coach", name: "敏捷", assistant: team[4]!, redrawCharacter: "lion", running: false, failed: failedRun }} />);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain("3 次都没通过检查：主体太小");
+    expect(html).toContain(">换一个角色</button>");
+    expect(html).toContain(">重试</button>");
+    for (const step of ["写主体", "出图", "规整", "gen-checks", "gen-step"]) expect(html).not.toContain(step);
+  });
+
+  it("没画好的助手：大头像位置是占位，重新生成按助手来", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:coach", name: "敏捷", assistant: team[4]!, running: false }} />);
+    expect(html).toContain('class="series-pending"');
+    expect(html).toContain(">重新生成</button>");
+    expect(html).not.toContain("series-dot");
+  });
+
+  it("正在生成：大头像在呼吸，「重新生成」不能点", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: true }} />);
+    expect(html).toContain("series-sheet-face running");
+    expect(html).toMatch(/<button[^>]*disabled="">重新生成<\/button>/);
+  });
+
+  it("换一个角色：展开的是现有的选择器", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} picking face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: false }} />);
+    expect(html).toContain('data-picker="page"');
+  });
+
+  it("没画好的角色没有换角色，只有重画", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "c:fox", name: "狐狸", redrawCharacter: "fox", running: false }} />);
+    expect(html).not.toContain("换一个角色");
+    expect(html).toContain(">重画</button>");
+  });
+});
+
+describe("原因和最新的那次生成", () => {
+  it("failReason：run 记了原因就用它，没有就用最后那次没过的检查", () => {
+    expect(failReason(run({ status: "failed", error: "出图失败" }))).toBe("出图失败");
+    expect(failReason(run({ status: "failed", attempts: [{ n: 1, checks: [{ key: "eyes", ok: false, text: "找不到一对方眼睛" }, { key: "frame", ok: true, text: "在圆框里" }] }] }))).toBe("找不到一对方眼睛");
+  });
+
+  it("latestRun 按开始时间取最新", () => {
     expect(latestRun([run({ id: "r1", assistantId: "coach", startedAt: "2026-05-02T00:00:00.000Z" }), run({ id: "r2", assistantId: "coach", startedAt: "2026-05-03T00:00:00.000Z" })], "animals-pixel", "coach")?.id).toBe("r2");
-  });
-
-  it("attemptSteps：走到哪一步列到哪一步，正在走的标 active", () => {
-    expect(attemptSteps({ n: 1 }, true, "image")).toEqual([{ key: "image", state: "active" }]);
-    expect(attemptSteps({ n: 1 }, true, "subject")).toEqual([]);
-    expect(attemptSteps({ n: 1, image: { path: "/x.png", width: 1, height: 1 } }, true, "normalize")).toEqual([{ key: "image", state: "done" }, { key: "normalize", state: "active" }]);
-    expect(attemptSteps({ n: 1, image: { path: "/x.png", width: 1, height: 1 }, result: { kind: "image", src: "/y.webp" } }, true, "check")).toEqual([{ key: "image", state: "done" }, { key: "normalize", state: "done" }, { key: "check", state: "active" }]);
-    expect(attemptSteps({ n: 1, image: { path: "/x.png", width: 1, height: 1 } }, true, "check")).toEqual([{ key: "image", state: "done" }]);
-    expect(attemptSteps({ n: 1, image: { path: "/x.png", width: 1, height: 1 }, error: "规整失败" }, true, "check")).toEqual([{ key: "image", state: "done" }, { key: "normalize", state: "failed" }]);
-    expect(attemptSteps({ n: 1, image: { path: "/x.png", width: 1, height: 1 }, result: { kind: "image", src: "/y.webp" }, checks: [{ key: "frame", ok: false, text: "贴边" }] }, false, undefined)).toEqual([
-      { key: "image", state: "done" }, { key: "normalize", state: "done" }, { key: "check", state: "failed" },
-    ]);
-    expect(attemptSteps({ n: 1, error: "出图失败" }, false, undefined)).toEqual([{ key: "image", state: "failed" }]);
-  });
-});
-
-describe("进度卡", () => {
-  const base = { series: ANIMAL_PIXEL_ART_SERIES, sprite: "hob", onRetry: vi.fn(), onUsePreset: vi.fn() };
-  const art = ANIMAL_PIXEL_ART.fox!;
-  const result = { kind: "pixel" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg, ink: "#3a1300" };
-  const image = { path: "/api/avatars/animals-pixel/runs/gen-run0001-1.png", width: 1024, height: 1024 };
-
-  it("停在检查这一步：前三步打勾，检查那一步转圈", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ step: "check", subject: "a fox", shortName: "狐狸", attempts: [{ n: 1, image, result }] })} />);
-    expect(html).toContain("正在生成 · 第 1 次");
-    // 短名在进度里显示，英文描述放在悬停里
-    expect(html).toContain('<span class="gen-subject" title="a fox">狐狸</span>');
-    expect(html.match(/gen-step done/g)).toHaveLength(3);
-    expect(html.match(/gen-step active/g)).toHaveLength(1);
-    expect(html).toContain("gen-step active");
-    expect(html).toContain("src=\"/api/avatars/animals-pixel/runs/gen-run0001-1.png\"");
-    expect(html).not.toContain("用这个");
-  });
-
-  it("重画一次后完成：两组，第二组写原因；最终头像 24/40/64 和两个按钮", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "done", step: undefined, characterId: "gen-run0001", subject: "a fox", shortName: "狐狸", attempts: [
-      { n: 1, image, result, checks: [{ key: "eyeReach", ok: false, text: "往下只能挪 0 格" }] },
-      { n: 2, image, result, checks: [{ key: "eyes", ok: true, text: "找到一对 2×2 眼睛" }] },
-    ] })} />);
-    expect(html).toContain("已生成 · 共 2 次出图");
-    expect(html).toContain("第 2 次：原因 往下只能挪 0 格");
-    expect(html).not.toContain("换了主体");
-    expect(html).toContain("用这个");
-    expect(html).toContain("重新生成");
-    for (const size of [24, 40, 64]) expect(html).toContain(`data-char="gen-run0001" data-size="${size}"`);
-  });
-
-  it("第 3 次换了主体：那一次标上换了主体和新短名，最终的短名是新的", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "done", step: undefined, characterId: "gen-run0001", subject: "a small brown rabbit with a tiny receipt", shortName: "棕兔", attempts: [
-      { n: 1, image, result, checks: [{ key: "eyeReach", ok: false, text: "往左只能挪 0 格" }] },
-      { n: 2, image, result, checks: [{ key: "eyeReach", ok: false, text: "往左只能挪 0 格" }] },
-      { n: 3, subjectSwitch: { shortName: "棕兔", subject: "a small brown rabbit with a tiny receipt", previous: { shortName: "绿帽海狸", subject: "A meticulous beaver in a green visor" } }, image, result, checks: [{ key: "eyes", ok: true, text: "找到一对 2×2 眼睛" }] },
-    ] })} />);
-    expect(html).toContain("第 3 次：换了主体「棕兔」 · 原因 往左只能挪 0 格");
-    expect(html).toContain('<span class="gen-subject" title="a small brown rabbit with a tiny receipt">棕兔</span>');
-  });
-
-  it("失败：原因、「重试」「改用预设角色」", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} run={run({ status: "failed", step: undefined, error: "3 次都没通过检查：找不到一对方眼睛", subject: "a frog", shortName: "树蛙", attempts: [{ n: 1, error: "找不到一对方眼睛" }, { n: 2, error: "找不到一对方眼睛" }, { n: 3, error: "找不到一对方眼睛" }] })} />);
-    expect(html).toContain("生成失败 · 共 3 次出图");
-    expect(html).toContain("3 次都没通过检查");
-    expect(html.match(/>重试<\/button>/g)).toHaveLength(1);
-    expect(html).toContain("改用预设角色");
-    expect(html).not.toContain("用这个");
-  });
-
-  it("新流程里选角就失败：第一步写「选角」并打叉，下面是原因和重试", () => {
-    const html = renderToStaticMarkup(<GenCard {...base} newFlow run={run({ status: "failed", step: undefined, error: "选角失败：少了第 1 行，助手「敏捷」还没有角色", attempts: [] })} />);
-    expect(html).toContain("生成失败 · 共 0 次出图");
-    expect(html).toContain(">选角<");
-    expect(html).toContain("gen-step failed");
-    expect(html).not.toContain("写主体");
-    expect(html).toContain("选角失败：少了第 1 行");
-    expect(html.match(/>重试<\/button>/g)).toHaveLength(1);
   });
 });
 

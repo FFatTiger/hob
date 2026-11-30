@@ -4366,6 +4366,18 @@ button:not(:disabled):active {
 .setintro {
   margin-bottom: 24px;
 }
+.setintro-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.setintro-row .h {
+  flex: 1;
+  min-width: 0;
+}
+.setintro-row > :not(.h) {
+  margin-left: auto;
+}
 .setintro .h {
   font-size: 18px;
   font-weight: 600;
@@ -4787,11 +4799,12 @@ button:not(:disabled):active {
 .avatar-rows { display: flex; flex-direction: column; gap: 12px; }
 .avatar-row-group { display: flex; flex-direction: column; min-width: 0; }
 .avatar-row-label { margin-bottom: 5px; font-size: 12px; color: var(--text3); }
-.avatar-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.avatar-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
 .avatar-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  align-self: stretch;
   gap: 6px;
   min-width: 0;
   padding: 10px 12px 9px;
@@ -4804,10 +4817,10 @@ button:not(:disabled):active {
   .avatar-card:not(:disabled):hover { background: color-mix(in srgb, var(--text) 6%, var(--field)); }
 }
 .avatar-card.on { background: var(--seg-thumb); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
-.avatar-card.draft .avatar-card-name { color: var(--text2); }
+.avatar-card.is-draft .avatar-card-name { color: var(--text2); }
 .avatar-card .avatar-card-name .tag { margin-left: 6px; vertical-align: 1px; }
 .avatar-faces { display: flex; align-items: center; gap: 4px; }
-.avatar-card-name { font-size: 13.5px; font-weight: 500; color: var(--text); white-space: nowrap; }
+.avatar-card-name { display: inline-flex; align-items: center; font-size: 13.5px; font-weight: 500; color: var(--text); white-space: nowrap; }
 .avatar-card-meta { font-size: 12px; color: var(--text3); white-space: nowrap; }
 .avatar-style {
   position: relative;
@@ -4830,9 +4843,11 @@ button:not(:disabled):active {
 .avatar-style .avatar-check .i { width: 10px; height: 10px; }
 .avatar-style-name { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text2); white-space: nowrap; }
 .avatar-style.on .avatar-style-name { color: var(--text); font-weight: 500; }
-.avatar-style.draft .avatar-style-name { color: var(--text3); }
-.avatar-links { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.avatar-links .link { font: inherit; font-size: 13px; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.avatar-style.is-draft .avatar-style-name { color: var(--text3); }
+.avatar-style-chev { color: var(--text3); }
+/* 形象那行最后一张：一个窄窄的「＋」，设计一套新的 */
+.avatar-new { align-items: center; justify-content: center; align-self: stretch; width: 44px; padding: 0; }
+.avatar-new-plus { color: var(--text2); font-size: 20px; line-height: 1; }
 @media (max-width: 767px) {
   .avatar-row { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 0 2px 2px; }
   .avatar-row::-webkit-scrollbar { display: none; }
@@ -4872,21 +4887,43 @@ button:not(:disabled):active {
 .cast-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .cast-cell-name { font-size: 12.5px; color: var(--text2); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 头像系列详情页：全家福一行；每个助手一行（现在的头像 → 这个系列里的角色 + 映射方式），行下展开进度卡 */
-.series-family { display: flex; flex-wrap: wrap; gap: 10px 12px; }
-/* 按角色表来的系列里还没画好的角色：虚线圆里写名字的第一个字；详情页下面列出原因和重画 */
+/* 头像系列详情页：一屏只有系列名、全家福（每个助手一格：头像加名字）和主按钮。
+   正在生成的头像在呼吸，失败的头像角上一个红点；点开是一张浮层（手机上是底部抽屉）。 */
+.series-family { display: grid; grid-template-columns: repeat(auto-fill, 56px); justify-items: center; gap: 20px 36px; }
+.series-cell { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 0; border: 0; background: none; font: inherit; color: inherit; }
+.series-cell-face { position: relative; display: grid; place-items: center; width: 56px; height: 56px; }
+.series-cell-name { max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text2); }
+.series-cell.running .series-cell-face > :first-child { animation: series-breathe 1.6s ease-in-out infinite; }
+.series-cell.running .series-cell-face::after,
+.series-sheet-face.running::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 18%, transparent); border-top-color: var(--accent); animation: spin 1s linear infinite; }
+/* 失败：头像角上一个红点；原因在点开的面板里 */
+.series-dot { position: absolute; right: 2px; bottom: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--danger, #d93f2f); border: 2px solid var(--bg); }
+@keyframes series-breathe { 50% { opacity: .5; transform: scale(.94); } }
+/* 按角色表来的系列里还没画好的角色：虚线圆里写名字的第一个字 */
 .series-pending { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; border: 1.5px dashed var(--line); color: var(--text3); background: var(--field); }
-.series-pending-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.series-pending-list .note .hob-btn { margin-left: 10px; }
 .series-row { gap: 8px; }
 .series-arrow { flex: none; color: var(--text3); }
 .series-main { text-align: left; }
 .series-main .series-unmapped { color: var(--accent); }
-.series-picker { padding: 2px 0 12px; }
 .series-foot { flex-wrap: wrap; }
 .series-foot .sline { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .series-foot .link { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.series-cost { margin-top: 0; }
+.series-foot-note { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.series-foot-note .link { font: inherit; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+/* 点开一个助手：桌面居中一张浮层，手机从下面上来一个抽屉 */
+.series-sheet { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / 0.28); }
+.series-sheet-card { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(320px, 100%); max-height: 86vh; overflow-y: auto; padding: 20px 18px 18px; border-radius: 18px; background: var(--bg); box-shadow: 0 24px 60px rgb(0 0 0 / 22%); animation: popup-in var(--t-mid) var(--ease-in); }
+.series-sheet-face { position: relative; display: grid; place-items: center; width: 96px; height: 96px; }
+.series-sheet-name { font-size: 15px; font-weight: 600; }
+.series-sheet-reason { max-height: 4.8em; overflow: hidden; font-size: 12.5px; line-height: 1.6; color: var(--danger, #d93f2f); text-align: center; }
+.series-sheet-acts { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.series-sheet-picker { width: 100%; padding-top: 6px; border-top: 1px solid var(--line); }
+@media (max-width: 767px) {
+  .series-family { gap: 16px 24px; }
+  .series-sheet { place-items: end stretch; padding: 0; }
+  .series-sheet-card { width: 100%; max-height: 88vh; gap: 10px; padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); border-radius: 20px 20px 0 0; animation: sheet-up var(--t-slow) var(--ease-in); }
+  .series-sheet-card::before { content: ""; width: 36px; height: 4px; margin: -4px 0 2px; border-radius: 999px; background: var(--line); }
+}
 .gen-card { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
 .gen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .gen-title { font-size: 13px; font-weight: 500; }

@@ -17,11 +17,14 @@ export function UpdateDot({ version, label }: { version?: string; label?: string
   return <span className="update-dot" title={text} role="img" aria-label={text} />;
 }
 
-export function PageHead({ title, desc }: { title: string; desc: ReactNode }) {
+export function PageHead({ title, desc, actions }: { title: string; desc?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="setintro">
-      <div className="h">{title}</div>
-      <div className="d">{desc}</div>
+      <div className="setintro-row">
+        <div className="h">{title}</div>
+        {actions}
+      </div>
+      {desc ? <div className="d">{desc}</div> : null}
     </div>
   );
 }

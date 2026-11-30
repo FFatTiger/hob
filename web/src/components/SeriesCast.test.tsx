@@ -41,7 +41,7 @@ vi.mock("../sprites.tsx", () => ({
   Avatar: ({ character, assistantId, size }: { character?: string; assistantId?: string; size: number }) => <span className="av" data-char={character ?? `ctx:${assistantId}`} data-size={size}>头像</span>,
 }));
 
-import { GenCard, SeriesDetail, mappingLabel } from "./SeriesDetail.tsx";
+import { GenCard, SeriesDetail } from "./SeriesDetail.tsx";
 import { DesignForm, SeriesDesign, designStage } from "./SeriesDesign.tsx";
 
 const custom = (over: Partial<AssistantSummary> & { id: string }): AssistantSummary => ({
@@ -103,36 +103,31 @@ function setup(over: Partial<Record<string, unknown>> = {}) {
 const text = (html: string) => html.replace(/<[^>]+>/g, "\n").replace(/\n · \n/g, " · ").replace(/\n+/g, "\n");
 
 describe("详情页：按角色表来的系列", () => {
-  it("标「形象：动物（16 个角色）· 画风：水墨动物」，没画好的数出来；全家福里没画好的是占位；没画好的角色列出原因、可以重画；分到它的助手标「这个角色还没画好」并能重画", () => {
+  it("分到没画好的角色的助手是占位；没画好的角色摆进全家福，重画按角色来", () => {
     setup({ avatarGen: { generated: [], runs: [foxFailed], series: [INK], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDetail id={INK.id} />);
     const plain = text(html);
-    expect(plain).toContain("形象：动物（16 个角色）· 画风：水墨动物，还有 14 个没画好");
-    expect(plain).toContain("图片系列");
+    expect(plain).toContain("水墨动物");
+    expect(plain).not.toContain("形象：");
+    expect(plain).not.toContain("图片系列");
+    expect(plain).not.toContain("没画好");
+    expect(plain).not.toContain("这个角色还没画好");
     expect(html).toContain('class="series-pending"');
-    expect(plain).toContain("3 次都没通过检查：主体太小");
-    expect(plain).toContain("没画好的角色：分到它的助手先退回火苗头像，画好以后自动换上。");
-    expect(plain).toContain("重画没画好的 14 个");
-    expect(plain).toContain("狐狸");
-    // 产品负责人按职责分到狐狸：标没画好，有重画
-    const row = plain.slice(plain.indexOf("产品负责人"));
-    expect(row.slice(0, 200)).toContain("狐狸 · 这个角色还没画好");
-    expect(row.slice(0, 400)).toContain("重画");
-    const mappings = team.map((a) => mappingLabel({ assistantId: a.id, characterId: "fox", kind: "auto", sharedWith: [], pending: true }, INK, (id) => id));
-    expect(mappings[0]).toBe("这个角色还没画好");
-    expect(mappingLabel({ assistantId: "page", characterId: "cat", kind: "auto", sharedWith: [] }, INK, (id) => id)).toBe("按职责分配");
+    // 狐狸三次没过：分到它的产品负责人那格是占位，角上一个红点
+    expect(plain).toContain("产品负责人");
+    expect(html).toContain('class="series-dot"');
   });
 
-  it("16 个都画好的：每个助手按职责分配，没有占位和重画", () => {
+  it("16 个都画好的：每个助手一格头像，没有占位、没有红点", () => {
     setup({ avatarGen: { generated: [], runs: [], series: [FULL], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDetail id={FULL.id} />);
     const plain = text(html);
-    expect(plain).toContain("形象：动物（16 个角色）· 画风：水彩动物");
+    expect(plain).toContain("水彩动物");
     expect(plain).not.toContain("没画好");
     expect(html).not.toContain('class="series-pending"');
-    expect(plain).toContain("猫 · 按职责分配");
-    expect(plain).toContain("狐狸 · 按职责分配");
-    expect(plain).toContain("沿用角色表");
+    expect(html).not.toContain('class="series-dot"');
+    expect(plain).not.toContain("沿用角色表");
+    for (const assistant of team) expect(plain).toContain(assistant.name);
   });
 });
 

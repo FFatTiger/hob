@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { readSecrets } from "./secrets.ts";
 import { pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, type PluginOAuthConfig } from "./plugin-oauth.ts";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
-import { JSON_RPC_ERROR_CODES, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type Tool } from "@earendil-works/pi-mcp";
+import { JSON_RPC_ERROR_CODES, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
 import type { Card, CardActionRequest, CardActionResult } from "../../shared/cards.ts";
 import type { PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
@@ -33,28 +33,47 @@ type ActiveCallContext = {
 type PendingElicitation = {
   pluginId: string;
   service: string;
+  /** 这张卡是这条连接上那次调用发起的 */
+  connection: Connection;
   elicitationId?: string;
   parsed: ParsedMcpElicitation;
   resolve: (result: McpElicitationResult) => void;
 };
+/** 一条实际连接（一个 MCP 客户端：stdio 进程或一条 HTTP 会话），同一时刻最多跑一次调用。 */
 type Connection = {
-  state: PluginServiceState;
+  service: Service;
   client?: McpClient;
   retry?: NodeJS.Timeout;
   retryCount?: number;
-  activeCalls?: number;
-  callContexts?: ActiveCallContext[];
+  /** 正在进行的调用（最多一个）：插件在这条连接上发来的确认请求就是它发起的 */
+  active?: ActiveCallContext;
+  /** 这条连接被一次调用占着（不管这次调用能不能出卡） */
+  busy: boolean;
   onIdle?: Set<() => void>;
   idle?: NodeJS.Timeout;
   connecting?: Promise<void>;
   closing?: Promise<void>;
-  raw?: unknown;
   kind?: "stdio" | "http";
   keepAlive?: boolean;
   stopped: boolean;
   hadCredentials?: boolean;
+  /** 并发时临时多开、专门跑一次调用的连接，闲下来就关掉 */
+  spare: boolean;
+};
+/** 插件服务（插件 + 服务名）：状态、工具列表、登录、配置打码每个服务一份，连接按并发开几条。 */
+type Service = {
+  pluginId: string;
+  name: string;
+  state: PluginServiceState;
+  raw?: unknown;
+  conns: Connection[];
+  /** 第一条连接：负责服务的连接状态、重试和闲置停止，插件页看到的工具列表也来自它 */
+  primary?: Connection;
+  stopped: boolean;
 };
 export const PLUGIN_IDLE_MS = 10 * 60 * 1000;
+/** 多开的连接闲着多久关掉：够覆盖同一轮里接连几次调用，又不让多出来的进程一直占着内存。 */
+export const PLUGIN_SPARE_IDLE_MS = 60 * 1000;
 const execSecret = promisify(execCallback);
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const LOGIN_ROLES = new Set<PluginLoginRole>(["status", "start", "poll", "logout"]);
@@ -155,10 +174,14 @@ function parseLoginPoll(
   };
 }
 
-/** Owns one connection per enabled, configured service; all sessions share these clients. */
+/**
+ * Owns the connections of every enabled, configured service. All sessions share them, but a connection runs at
+ * most one tool call at a time: a call that arrives while they are all busy gets another connection, so a
+ * server's elicitation request always belongs to the one call running on that connection.
+ */
 export class PluginHost {
   readonly store: PluginStore;
-  private connections = new Map<string, Connection>();
+  private services = new Map<string, Service>();
   private reloads = new Map<string, Promise<void>>();
   private redactionValues = new Map<string, string[]>();
   private pendingElicitations = new Map<string, PendingElicitation>();
@@ -167,7 +190,7 @@ export class PluginHost {
   onToolsChanged?: () => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
-  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
+  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root: join(this.store.home, "plugins", id), plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
@@ -180,7 +203,7 @@ export class PluginHost {
   }
   private key(id: string, name: string): string { return JSON.stringify([id, name]); }
   states(id?: string): PluginServiceState[] {
-    return [...this.connections.values()].filter(c => !id || c.state.pluginId === id).map(c => structuredClone(c.state));
+    return [...this.services.values()].filter(c => !id || c.pluginId === id).map(c => structuredClone(c.state));
   }
   binDirsForAssistant(assistantId: string): string[] {
     const dirs: string[] = [];
@@ -209,14 +232,14 @@ export class PluginHost {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return [];
     const providers: CredentialProvider[] = [];
-    for (const state of this.connections.values()) {
-      if (state.state.pluginId !== plugin.id || !["connected", "idle", "connecting"].includes(state.state.status)) continue;
-      for (const tool of state.state.tools) {
+    for (const service of this.services.values()) {
+      if (service.pluginId !== plugin.id || !["connected", "idle", "connecting"].includes(service.state.status)) continue;
+      for (const tool of service.state.tools) {
         const meta = isObject(tool._meta) ? tool._meta : undefined;
         const value = meta?.["hob/credentials"];
         if (!["list", "secret", "generate", "save", "delete"].includes(String(value)) || (role && value !== role)) continue;
         if (plugin.tools[tool.name]?.enabled === false) continue;
-        providers.push({ pluginId: plugin.id, providerName: this.displayName(plugin.id), service: state.state.name, tool: tool.name, role: value as PluginCredentialRole });
+        providers.push({ pluginId: plugin.id, providerName: this.displayName(plugin.id), service: service.name, tool: tool.name, role: value as PluginCredentialRole });
       }
     }
     return providers;
@@ -238,64 +261,62 @@ export class PluginHost {
     if (!isObject(response.structuredContent)) throw new Error("凭据工具没有返回结构化结果");
     return response.structuredContent;
   }
-  private findLoginTool(pluginId: string, role: PluginLoginRole, service?: string): { connection: Connection; tool: Tool } | undefined {
+  private findLoginTool(pluginId: string, role: PluginLoginRole, service?: string): { service: Service; tool: Tool } | undefined {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return undefined;
-    for (const connection of this.connections.values()) {
-      const { state } = connection;
-      if (state.pluginId !== pluginId || (service && state.name !== service)) continue;
-      if (!["connected", "idle", "connecting"].includes(state.status)) continue;
-      const tool = loginToolsIn(state.tools)[role];
-      if (tool) return { connection, tool };
+    for (const slot of this.services.values()) {
+      if (slot.pluginId !== pluginId || (service && slot.name !== service)) continue;
+      if (!["connected", "idle", "connecting"].includes(slot.state.status)) continue;
+      const tool = loginToolsIn(slot.state.tools)[role];
+      if (tool) return { service: slot, tool };
     }
     return undefined;
   }
   loginView(pluginId: string): PluginToolLoginView | undefined {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return undefined;
-    for (const connection of this.connections.values()) {
-      const { state } = connection;
-      if (state.pluginId !== pluginId || !state.login) continue;
+    for (const service of this.services.values()) {
+      if (service.pluginId !== pluginId || !service.state.login) continue;
       return {
-        service: state.name,
-        roles: [...state.login.roles],
-        ...(state.login.status ? { status: { ...state.login.status } } : {}),
+        service: service.name,
+        roles: [...service.state.login.roles],
+        ...(service.state.login.status ? { status: { ...service.state.login.status } } : {}),
       };
     }
     return undefined;
   }
-  private setLoginStatus(connection: Connection, status: PluginToolLoginStatus): void {
-    const roles = (Object.keys(loginToolsIn(connection.state.tools)) as PluginLoginRole[]);
-    connection.state.login = { roles, status };
+  private setLoginStatus(service: Service, status: PluginToolLoginStatus): void {
+    const roles = (Object.keys(loginToolsIn(service.state.tools)) as PluginLoginRole[]);
+    service.state.login = { roles, status };
   }
   // 登录、退出会改变插件能给出的工具（没登录时可能只有登录工具），重新列一次
-  private async relistTools(pluginId: string, service: string): Promise<void> {
-    const connection = this.connections.get(this.key(pluginId, service));
-    const client = connection?.client;
-    if (!connection || !client) return;
+  private async relistTools(service: Service): Promise<void> {
+    const client = service.primary?.client;
+    if (!client) return;
     try {
       const tools = await client.listTools();
-      if (connection.client !== client || JSON.stringify(tools) === JSON.stringify(connection.state.tools)) return;
-      connection.state.tools = tools;
+      if (service.primary?.client !== client || JSON.stringify(tools) === JSON.stringify(service.state.tools)) return;
+      service.state.tools = tools;
       this.onToolsChanged?.();
     } catch { /* 列不出来就保留原来的工具，下次重连再列 */ }
   }
   private async refreshLoginStatus(pluginId: string, service: string, fallbackSignedIn: boolean): Promise<PluginToolLoginStatus | undefined> {
-    await this.relistTools(pluginId, service);
+    const slot = this.services.get(this.key(pluginId, service));
+    if (!slot) return undefined;
+    await this.relistTools(slot);
     const statusTarget = this.findLoginTool(pluginId, "status", service);
     if (statusTarget) {
       try {
         return await this.loginStatus(pluginId, service);
       } catch {
         const fallback: PluginToolLoginStatus = { signedIn: fallbackSignedIn };
-        this.setLoginStatus(statusTarget.connection, fallback);
+        this.setLoginStatus(statusTarget.service, fallback);
         return fallback;
       }
     }
-    const connection = this.connections.get(this.key(pluginId, service));
-    if (connection?.state.login) {
+    if (slot.state.login) {
       const fallback: PluginToolLoginStatus = { signedIn: fallbackSignedIn };
-      connection.state.login = { ...connection.state.login, status: fallback };
+      slot.state.login = { ...slot.state.login, status: fallback };
       return fallback;
     }
     return undefined;
@@ -304,46 +325,46 @@ export class PluginHost {
     const target = this.findLoginTool(pluginId, "status", service);
     if (!target) throw new Error("这个插件没有声明登录状态工具");
     try {
-      const response = await this.call(pluginId, target.connection.state.name, target.tool.name, {});
+      const response = await this.call(pluginId, target.service.name, target.tool.name, {});
       const status = parseLoginStatus(response, (text) => this.redact(pluginId, text));
-      this.setLoginStatus(target.connection, status);
+      this.setLoginStatus(target.service, status);
       return status;
     } catch (error) {
       const message = this.redact(pluginId, error instanceof Error ? error.message : String(error));
-      this.setLoginStatus(target.connection, { signedIn: false, error: message });
+      this.setLoginStatus(target.service, { signedIn: false, error: message });
       throw new Error(message, { cause: error });
     }
   }
   async loginStart(pluginId: string, service?: string): Promise<PluginToolLoginStartResult> {
     const target = this.findLoginTool(pluginId, "start", service);
     if (!target) throw new Error("这个插件没有声明开始登录工具");
-    const response = await this.call(pluginId, target.connection.state.name, target.tool.name, {});
+    const response = await this.call(pluginId, target.service.name, target.tool.name, {});
     const result = parseLoginStart(response, (text) => this.redact(pluginId, text));
     if (result.kind === "done") {
-      await this.refreshLoginStatus(pluginId, target.connection.state.name, true);
+      await this.refreshLoginStatus(pluginId, target.service.name, true);
     }
     return result;
   }
   async loginPoll(pluginId: string, service?: string): Promise<PluginToolLoginPollResult> {
     const target = this.findLoginTool(pluginId, "poll", service);
     if (!target) throw new Error("这个插件没有声明登录轮询工具");
-    const response = await this.call(pluginId, target.connection.state.name, target.tool.name, {});
+    const response = await this.call(pluginId, target.service.name, target.tool.name, {});
     const result = parseLoginPoll(response, (text) => this.redact(pluginId, text));
     if (result.state === "done") {
-      await this.refreshLoginStatus(pluginId, target.connection.state.name, true);
+      await this.refreshLoginStatus(pluginId, target.service.name, true);
     }
     return result;
   }
   async loginLogout(pluginId: string, service?: string): Promise<{ ok: true; status?: PluginToolLoginStatus }> {
     const target = this.findLoginTool(pluginId, "logout", service);
     if (!target) throw new Error("这个插件没有声明退出登录工具");
-    const response = await this.call(pluginId, target.connection.state.name, target.tool.name, {});
+    const response = await this.call(pluginId, target.service.name, target.tool.name, {});
     parseLoginPayload(response, (text) => this.redact(pluginId, text), "退出登录失败");
-    const status = await this.refreshLoginStatus(pluginId, target.connection.state.name, false);
+    const status = await this.refreshLoginStatus(pluginId, target.service.name, false);
     return { ok: true, ...(status ? { status } : {}) };
   }
   setToolErrors(id: string, service: string, errors: { name: string; reason: string }[]): void {
-    const state = this.connections.get(this.key(id, service))?.state;
+    const state = this.services.get(this.key(id, service))?.state;
     if (!state) return;
     if (errors.length) state.toolErrors = errors;
     else delete state.toolErrors;
@@ -365,7 +386,7 @@ export class PluginHost {
     try { files = this.store.files(id); values = plugin.profiles ? {} : this.store.values(id); }
     catch (error) {
       const reason = this.redact(id, error instanceof Error ? error.message : String(error));
-      this.connections.set(this.key(id, id), { stopped: false, state: { pluginId: id, name: id, status: "error", error: reason, tools: [] } });
+      this.services.set(this.key(id, id), { pluginId: id, name: id, stopped: false, conns: [], state: { pluginId: id, name: id, status: "error", error: reason, tools: [] } });
       return;
     }
     const { mcp, config } = files;
@@ -376,7 +397,7 @@ export class PluginHost {
       ? (profileValues!.length ? [] : plugin.profiles.length ? [...new Set(plugin.profiles.flatMap(profile => this.store.profileMissing(id, profile.id)))] : Object.entries(config).filter(([, field]) => field.required).map(([key]) => key))
       : validatePluginValues(config, values);
     if (missing.length) {
-      for (const [name, entry] of Object.entries(mcp.mcpServers)) this.connections.set(this.key(id, name), { stopped: false, state: { pluginId: id, name, status: "pending_config", missing, tools: [], ...(isObject(entry) && typeof entry.url === "string" ? { oauth: { declared: isObject(entry.oauth), loggedIn: false } } : {}) } });
+      for (const [name, entry] of Object.entries(mcp.mcpServers)) this.services.set(this.key(id, name), { pluginId: id, name, stopped: false, conns: [], state: { pluginId: id, name, status: "pending_config", missing, tools: [], ...(isObject(entry) && typeof entry.url === "string" ? { oauth: { declared: isObject(entry.oauth), loggedIn: false } } : {}) } });
       return;
     }
     try {
@@ -388,7 +409,7 @@ export class PluginHost {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      for (const name of Object.keys(mcp.mcpServers)) this.connections.set(this.key(id, name), { stopped: false, state: { pluginId: id, name, status: "error", error: reason, tools: [] } });
+      for (const name of Object.keys(mcp.mcpServers)) this.services.set(this.key(id, name), { pluginId: id, name, stopped: false, conns: [], state: { pluginId: id, name, status: "error", error: reason, tools: [] } });
       return;
     }
     this.redactionValues.set(id, Object.entries(config).flatMap(([key, field]) => field.sensitive && typeof values[key] === "string" && values[key] ? [values[key] as string] : []).concat((profileValues ?? []).flatMap(profile => Object.entries(profile.config).filter(([key]) => config[key]?.sensitive && typeof profile.config[key] === "string" && profile.config[key]).map(([, value]) => value as string))));
@@ -396,9 +417,9 @@ export class PluginHost {
     if (!isObject(resolved.mcpServers)) throw new Error("mcpServers 必须是对象");
     await Promise.all(Object.entries(resolved.mcpServers).map(async ([name, raw]) => {
       if (isObject(raw) && raw.enabled === false) return;
-      const connection: Connection = { stopped: false, raw, keepAlive: this.pluginKeepAlive(id), state: { pluginId: id, name, status: "connecting", tools: [] } };
-      this.connections.set(this.key(id, name), connection);
-      await this.connect(connection, raw);
+      const service: Service = { pluginId: id, name, raw, stopped: false, conns: [], state: { pluginId: id, name, status: "connecting", tools: [] } };
+      this.services.set(this.key(id, name), service);
+      await this.connect(this.addConn(service, false));
     }));
   }
   oauthTarget(id: string, service: string): { home: string; id: string; service: string; url: string; config: PluginOAuthConfig } {
@@ -410,86 +431,185 @@ export class PluginHost {
     const oauth = isObject(server.oauth) ? server.oauth as PluginOAuthConfig : {};
     return { home: this.store.home, id, service, url: server.url, config: oauth };
   }
-  private scheduleRetry(connection: Connection, raw: unknown): void {
-    if (connection.stopped || this.closed || connection.retry) return;
+  /** 服务下新开一条连接；非多开的那条就是主连接（连接状态、重试、闲置停止都归它）。 */
+  private addConn(service: Service, spare: boolean): Connection {
+    const connection: Connection = { service, stopped: false, spare, busy: false };
+    if (!spare) {
+      connection.keepAlive = this.pluginKeepAlive(service.pluginId);
+      service.primary = connection;
+    }
+    service.conns.push(connection);
+    return connection;
+  }
+  private dropConn(service: Service, connection: Connection): void {
+    const index = service.conns.indexOf(connection);
+    if (index >= 0) service.conns.splice(index, 1);
+    if (service.primary === connection) service.primary = undefined;
+    connection.stopped = true;
+    if (connection.idle) clearTimeout(connection.idle);
+    connection.idle = undefined;
+    if (connection.retry) clearTimeout(connection.retry);
+    connection.retry = undefined;
+  }
+  private async closeClient(connection: Connection): Promise<void> {
+    if (connection.closing) { await connection.closing; return; }
+    const client = connection.client;
+    connection.client = undefined;
+    if (!client) return;
+    connection.closing = client.close().catch(() => {}).finally(() => {
+      if (connection.closing) connection.closing = undefined;
+    });
+    await connection.closing;
+  }
+  private scheduleRetry(connection: Connection): void {
+    const { service } = connection;
+    if (connection.stopped || service.stopped || this.closed || connection.retry) return;
     const delay = Math.min(1000 * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
     connection.retryCount = (connection.retryCount ?? 0) + 1;
     connection.retry = setTimeout(() => {
       connection.retry = undefined;
-      void this.connect(connection, raw);
+      void this.connect(connection);
     }, delay);
     connection.retry.unref();
   }
   private armIdle(connection: Connection): void {
     if (connection.idle) clearTimeout(connection.idle);
     connection.idle = undefined;
-    if (connection.keepAlive || connection.kind !== "stdio" || connection.stopped || this.closed || !connection.client || connection.state.status !== "connected") return;
+    const { service } = connection;
+    if (connection.stopped || service.stopped || this.closed) return;
+    if (connection.spare) {
+      // 多开的连接只服务一次并发调用：忙完先留着（同一轮里常常接着还要用），没人用就关
+      if (!connection.client || connection.busy) return;
+      connection.idle = setTimeout(() => void this.stopSpare(connection), this.spareIdleMs);
+      connection.idle.unref();
+      return;
+    }
+    // 主连接：stdio 服务闲置一会见关掉本地进程，工具列表留着
+    if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || service.state.status !== "connected") return;
     connection.idle = setTimeout(() => void this.stopIdle(connection), this.idleMs);
     connection.idle.unref();
   }
   private async stopIdle(connection: Connection): Promise<void> {
     connection.idle = undefined;
-    if (connection.stopped || this.closed || connection.keepAlive || connection.kind !== "stdio" || connection.activeCalls || connection.state.status !== "connected") {
+    const { service } = connection;
+    if (connection.stopped || service.stopped || this.closed || connection.keepAlive || connection.kind !== "stdio" || connection.busy || service.state.status !== "connected") {
       this.armIdle(connection);
       return;
     }
-    const client = connection.client;
-    if (!client) return;
-    connection.client = undefined;
-    connection.state.status = "idle";
-    connection.closing = client.close().catch(() => {}).finally(() => {
-      if (connection.closing) connection.closing = undefined;
-    });
-    await connection.closing;
+    service.state.status = "idle";
+    await this.closeClient(connection);
   }
-  private async connect(connection: Connection, raw: unknown): Promise<void> {
-    if (connection.stopped || this.closed) return;
+  /** 多开的连接闲下来了：从池里拿掉并关掉，下次并发再开。 */
+  private async stopSpare(connection: Connection): Promise<void> {
+    connection.idle = undefined;
+    if (connection.stopped) return;
+    if (connection.busy || connection.connecting) { this.armIdle(connection); return; }
+    const { service } = connection;
+    if (service.stopped || this.closed) return;
+    this.dropConn(service, connection);
+    await this.closeClient(connection);
+  }
+  private async connect(connection: Connection): Promise<void> {
+    const { service } = connection;
+    if (connection.stopped || service.stopped || this.closed) return;
     if (connection.connecting) return connection.connecting;
-    const task = this.connectOnce(connection, raw);
+    const task = connection.spare ? this.connectSpare(connection) : this.connectPrimary(connection);
     connection.connecting = task;
     try { await task; } finally { if (connection.connecting === task) connection.connecting = undefined; }
   }
-  private async connectOnce(connection: Connection, raw: unknown): Promise<void> {
-    if (connection.stopped || this.closed) return;
-    const state = connection.state;
-    // 闲置后重新拉起：工具列表照旧时不算工具变化
-    const wake = state.status === "idle" ? JSON.stringify(state.tools) : undefined;
-    state.status = "connecting"; delete state.error;
-    const parsed = validateMcpServerConfig(state.name, raw);
-    if (parsed.kind === "invalid") { state.status = "error"; state.error = this.redact(state.pluginId, parsed.error); this.scheduleRetry(connection, raw); return; }
-    connection.kind = parsed.kind;
+  private newClient(connection: Connection, timeoutMs: number): McpClient {
     const client = new McpClient({
       name: "Hob",
       version: "1.0",
       capabilities: { elicitation: { form: {}, url: {} } },
-      requestTimeoutMs: (parsed.config.timeout ?? 15) * 1000,
+      requestTimeoutMs: timeoutMs,
     });
     connection.client = client;
     client.setRequestHandler("elicitation/create", (params, { signal }) => this.handleElicitation(connection, params, signal));
-    client.onNotification("notifications/elicitation/complete", (params) => this.handleElicitationComplete(state.pluginId, state.name, params));
-    client.onClose(() => {
-      if (connection.stopped || this.closed || connection.client !== client) return;
-      connection.client = undefined;
-      if (connection.idle) clearTimeout(connection.idle);
-      connection.idle = undefined;
-      this.cancelElicitationsForService(state.pluginId, state.name, t("这项确认已失效，请让助手重新发起。"));
-      state.status = "error"; state.error = "MCP 连接已断开"; state.tools = []; delete state.login;
-      this.onToolsChanged?.();
-      this.scheduleRetry(connection, raw);
-    });
+    client.onNotification("notifications/elicitation/complete", (params) => this.handleElicitationComplete(connection, params));
+    client.onClose(() => this.handleConnectionClosed(connection, client));
+    return client;
+  }
+  private handleConnectionClosed(connection: Connection, client: McpClient): void {
+    if (connection.stopped || this.closed || connection.client !== client) return;
+    const { service } = connection;
+    connection.client = undefined;
+    if (connection.idle) clearTimeout(connection.idle);
+    connection.idle = undefined;
+    this.cancelElicitationsForConnection(connection, t("这项确认已失效，请让助手重新发起。"));
+    if (connection.spare) {
+      // 多开的连接断了不影响服务本身，这次调用自己拿错误
+      this.dropConn(service, connection);
+      return;
+    }
+    service.state.status = "error";
+    service.state.error = "MCP 连接已断开";
+    service.state.tools = [];
+    delete service.state.login;
+    this.onToolsChanged?.();
+    this.scheduleRetry(connection);
+  }
+  private makeTransport(service: Service, parsed: Extract<McpServerConfigResult, { kind: "stdio" | "http" }>): StdioTransport | StreamableHttpTransport {
+    return parsed.kind === "stdio"
+      ? new StdioTransport({ command: parsed.config.command, args: parsed.config.args, cwd: parsed.config.cwd, env: { ...parsed.config.env, ...proxyEnvironment(process.env, this.proxySettings()) } })
+      : new StreamableHttpTransport({ url: parsed.config.url, headers: parsed.config.headers, authProvider: pluginOAuthProvider(this.oauthTarget(service.pluginId, service.name)) });
+  }
+  /**
+   * 多开的连接：只为一个并发调用而开，连上就够了（工具列表、登录状态、连接状态都算主连接那份），
+   * 连不上就把它从池里拿掉，原因照样告诉调用方。
+   */
+  private async connectSpare(connection: Connection): Promise<void> {
+    const { service } = connection;
+    if (connection.stopped || service.stopped || this.closed) return;
+    const parsed = validateMcpServerConfig(service.name, service.raw);
+    if (parsed.kind === "invalid") {
+      this.dropConn(service, connection);
+      throw new Error(this.redact(service.pluginId, parsed.error));
+    }
+    connection.kind = parsed.kind;
+    const client = this.newClient(connection, (parsed.config.timeout ?? 15) * 1000);
+    const transport = this.makeTransport(service, parsed);
+    try {
+      await client.connect(transport);
+      if (connection.stopped || service.stopped || this.closed) {
+        this.dropConn(service, connection);
+        await this.closeClient(connection);
+      }
+    } catch (error) {
+      if (connection.client === client) connection.client = undefined;
+      this.dropConn(service, connection);
+      await this.closeClient(connection);
+      throw new Error(this.redact(service.pluginId, this.describeConnectError(error, transport)), { cause: error });
+    }
+  }
+  /** 本地服务启动就退出时，原因在它的 stderr 里；只取最后几行。 */
+  private describeConnectError(error: unknown, transport: StdioTransport | StreamableHttpTransport): string {
+    const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").slice(-5).join("\n").slice(-600) : "";
+    const message = error instanceof Error ? error.message : String(error);
+    return stderr ? `${message}：${stderr}` : message;
+  }
+  private async connectPrimary(connection: Connection): Promise<void> {
+    const { service } = connection;
+    const state = service.state;
+    if (connection.stopped || service.stopped || this.closed) return;
+    // 闲置后重新拉起：工具列表照旧时不算工具变化
+    const wake = state.status === "idle" ? JSON.stringify(state.tools) : undefined;
+    state.status = "connecting"; delete state.error;
+    const parsed = validateMcpServerConfig(service.name, service.raw);
+    if (parsed.kind === "invalid") { state.status = "error"; state.error = this.redact(service.pluginId, parsed.error); this.scheduleRetry(connection); return; }
+    connection.kind = parsed.kind;
+    const client = this.newClient(connection, (parsed.config.timeout ?? 15) * 1000);
     let hadCredentials = false;
     let transport: StdioTransport | StreamableHttpTransport | undefined;
     try {
       if (parsed.kind === "http") {
-        connection.hadCredentials = hadCredentials = pluginOAuthLoggedIn(this.oauthTarget(state.pluginId, state.name));
-        state.oauth = { declared: isObject(raw) && isObject(raw.oauth), loggedIn: hadCredentials };
+        connection.hadCredentials = hadCredentials = pluginOAuthLoggedIn(this.oauthTarget(service.pluginId, service.name));
+        state.oauth = { declared: isObject(service.raw) && isObject((service.raw as Record<string, unknown>).oauth), loggedIn: hadCredentials };
       }
-      transport = parsed.kind === "stdio"
-        ? new StdioTransport({ command: parsed.config.command, args: parsed.config.args, cwd: parsed.config.cwd, env: { ...parsed.config.env, ...proxyEnvironment(process.env, this.proxySettings()) } })
-        : new StreamableHttpTransport({ url: parsed.config.url, headers: parsed.config.headers, authProvider: pluginOAuthProvider(this.oauthTarget(state.pluginId, state.name)) });
+      transport = this.makeTransport(service, parsed);
       await client.connect(transport);
       const tools = await client.listTools();
-      if (connection.stopped || this.closed) { await client.close(); return; }
+      if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
       state.tools = tools; connection.retryCount = 0;
       const loginTools = loginToolsIn(tools);
       const loginRoles = Object.keys(loginTools) as PluginLoginRole[];
@@ -498,11 +618,11 @@ export class PluginHost {
         if (loginTools.status) {
           try {
             const response = await client.callTool(loginTools.status.name, {});
-            if (connection.stopped || this.closed) { await client.close(); return; }
-            loginStatus = parseLoginStatus(response, (text) => this.redact(state.pluginId, text));
+            if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
+            loginStatus = parseLoginStatus(response, (text) => this.redact(service.pluginId, text));
           } catch (error) {
-            if (connection.stopped || this.closed) { await client.close(); return; }
-            loginStatus = { signedIn: false, error: this.redact(state.pluginId, error instanceof Error ? error.message : String(error)) };
+            if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
+            loginStatus = { signedIn: false, error: this.redact(service.pluginId, error instanceof Error ? error.message : String(error)) };
           }
         }
         state.login = { roles: loginRoles, ...(loginStatus ? { status: loginStatus } : {}) };
@@ -510,20 +630,23 @@ export class PluginHost {
         delete state.login;
       }
       // 有的服务不登录也能列出工具（如 Gmail），没登录就不算连上：工具留着给插件页看，不交给助手
-      if (state.oauth?.declared && !hadCredentials) { state.status = "needs_login"; state.error = undefined; if (connection.client === client) connection.client = undefined; await client.close().catch(() => {}); }
-      else { state.status = "connected"; this.armIdle(connection); }
+      if (state.oauth?.declared && !hadCredentials) {
+        state.status = "needs_login"; state.error = undefined;
+        await this.closeClient(connection);
+      } else {
+        state.status = "connected";
+        this.armIdle(connection);
+      }
       if (wake === undefined || state.status !== "connected" || JSON.stringify(tools) !== wake) this.onToolsChanged?.();
     } catch (error) {
       if (connection.stopped || this.closed) return;
       const authError = error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError || (error instanceof McpHttpError && (error.status === 401 || error.status === 403));
-      state.status = authError ? (hadCredentials || (parsed.kind === "http" && pluginOAuthNeedsRelogin(this.oauthTarget(state.pluginId, state.name))) ? "needs_relogin" : "needs_login") : "error";
-      // 本地服务启动就退出时，原因在它的 stderr 里；只取最后几行
-      const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").slice(-5).join("\n").slice(-600) : "";
-      const message = error instanceof Error ? error.message : String(error);
-      state.error = state.status === "needs_login" ? undefined : this.redact(state.pluginId, stderr ? `${message}：${stderr}` : message);
+      state.status = authError ? (hadCredentials || (parsed.kind === "http" && pluginOAuthNeedsRelogin(this.oauthTarget(service.pluginId, service.name))) ? "needs_relogin" : "needs_login") : "error";
+      const message = transport ? this.describeConnectError(error, transport) : (error instanceof Error ? error.message : String(error));
+      state.error = state.status === "needs_login" ? undefined : this.redact(service.pluginId, message);
       if (connection.client === client) connection.client = undefined;
       await client.close().catch(() => {});
-      this.scheduleRetry(connection, raw);
+      this.scheduleRetry(connection);
     }
   }
   displayName(id: string): string {
@@ -544,11 +667,42 @@ export class PluginHost {
     }
     return message;
   }
+  /** 把一条空闲连接拿来给这次调用用；都在忙就另开一条，这样一条连接上最多只有一个调用，确认请求分得清。 */
+  private pickConn(service: Service): Connection {
+    // 正在关（闲置停掉的主连接、多开的连接）的也算空闲：ensureConnected 会等它关完再把主连接拉起来
+    const free = service.conns.find(conn => !conn.stopped && !conn.busy && !conn.connecting);
+    if (free) return free;
+    if (!service.primary) throw new Error(service.state.error ?? `插件服务 ${service.pluginId}/${service.name} 未连接`);
+    return this.addConn(service, true);
+  }
+  private async acquire(service: Service): Promise<Connection> {
+    if (service.stopped || this.closed) throw new Error(`插件服务 ${service.pluginId}/${service.name} 未连接`);
+    const connection = this.pickConn(service);
+    connection.busy = true;
+    try {
+      await this.ensureConnected(connection);
+      return connection;
+    } catch (error) {
+      connection.busy = false;
+      if (connection.spare) {
+        this.dropConn(service, connection);
+        void this.closeClient(connection);
+      }
+      throw error;
+    }
+  }
   private async ensureConnected(connection: Connection): Promise<void> {
+    const { service } = connection;
+    const target = `${service.pluginId}/${service.name}`;
     if (connection.closing) await connection.closing;
-    if (connection.stopped || this.closed) throw new Error(`插件服务 ${connection.state.pluginId}/${connection.state.name} 未连接`);
-    if (connection.state.status === "idle" || connection.state.status === "connecting") await this.connect(connection, connection.raw);
-    if (connection.state.status !== "connected" || !connection.client) throw new Error(connection.state.error ?? `插件服务 ${connection.state.pluginId}/${connection.state.name} 未连接`);
+    if (connection.stopped || service.stopped || this.closed) throw new Error(`插件服务 ${target} 未连接`);
+    if (connection.spare) {
+      if (!connection.client) await this.connect(connection);
+      if (!connection.client || connection.stopped) throw new Error(`插件服务 ${target} 未连接`);
+      return;
+    }
+    if (service.state.status === "idle" || service.state.status === "connecting") await this.connect(connection);
+    if (service.state.status !== "connected" || !connection.client) throw new Error(service.state.error ?? `插件服务 ${target} 未连接`);
   }
   private async presentElicitation(
     connection: Connection,
@@ -557,8 +711,8 @@ export class PluginHost {
     requestSignal?: AbortSignal,
   ): Promise<McpElicitationResult> {
     if (requestSignal?.aborted || active.signal?.aborted) return { action: "cancel" };
-    const pluginId = connection.state.pluginId;
-    const service = connection.state.name;
+    const pluginId = connection.service.pluginId;
+    const service = connection.service.name;
     const pluginName = this.displayName(pluginId);
     const card = buildElicitationCard(parsed, pluginName, (text) => this.redact(pluginId, text));
     const validation = validateCard(card, { mode: "plugin" });
@@ -595,6 +749,7 @@ export class PluginHost {
           this.pendingElicitations.set(cardId, {
             pluginId,
             service,
+            connection,
             ...(parsed.mode === "url" && parsed.elicitationId ? { elicitationId: parsed.elicitationId } : {}),
             parsed,
             resolve: finish,
@@ -612,22 +767,17 @@ export class PluginHost {
   }
   private async handleElicitation(connection: Connection, params: unknown, requestSignal: AbortSignal): Promise<McpElicitationResult> {
     const parsed = parseElicitationRequest(params);
-    // MCP 2025-11-25 的 elicitation/create 载荷不含父 tools/call 的 requestId：这条连接上同时有几个调用在进行，就分不清该发给哪个对话，只能拒绝，不能猜。
-    if ((connection.activeCalls ?? 0) > 1) {
-      const reason = t("这条插件连接上同时有多个调用在进行，分不清这次确认该发给哪个对话，已拒绝。");
-      console.warn(`插件 ${connection.state.pluginId}/${connection.state.name} 的确认请求被拒绝：${reason}`);
-      throw new McpError(JSON_RPC_ERROR_CODES.internalError, reason);
-    }
-    // 只剩一个调用就是它；没有能出卡的调用上下文（脚本直调、回调卡）就礼貌拒绝
-    const active = [...(connection.callContexts ?? [])].reverse().find((ctx) => !ctx.signal?.aborted);
+    // MCP 2025-11-25 的 elicitation/create 载荷不带父 tools/call 的 id，所以一条连接同一时刻只跑一次调用（见 pickConn/acquire），
+    // 这条连接上正在跑的那次就是发起它的调用。没有在跑的调用（插件空闲时乱发、或这次调用不出卡）就礼貌拒绕。
+    const active = connection.active && !connection.active.signal?.aborted ? connection.active : undefined;
     if (!active) return { action: "decline" };
     return this.presentElicitation(connection, parsed, active, requestSignal);
   }
-  private handleElicitationComplete(pluginId: string, service: string, params: unknown): void {
+  private handleElicitationComplete(connection: Connection, params: unknown): void {
     const elicitationId = isObject(params) && typeof params.elicitationId === "string" ? params.elicitationId.trim() : "";
     if (!elicitationId) return;
     for (const [cardId, entry] of [...this.pendingElicitations]) {
-      if (entry.pluginId !== pluginId || entry.service !== service || entry.elicitationId !== elicitationId) continue;
+      if (entry.connection !== connection || entry.elicitationId !== elicitationId) continue;
       this.pendingElicitations.delete(cardId);
       this.settleCard?.(cardId, { result: { action: { tag: "button", elicitation_action: "accept" }, buttonText: t("已完成") } });
       entry.resolve({ action: "accept" });
@@ -642,9 +792,9 @@ export class PluginHost {
     pending.resolve(outcome.mcpResult);
     return { found: true, ok: true, cardResult: outcome.cardResult };
   }
-  private cancelElicitationsForService(pluginId: string, service: string, reason: string): void {
+  private cancelElicitationsForConnection(connection: Connection, reason: string): void {
     for (const [cardId, entry] of [...this.pendingElicitations]) {
-      if (entry.pluginId !== pluginId || entry.service !== service) continue;
+      if (entry.connection !== connection) continue;
       this.pendingElicitations.delete(cardId);
       this.settleCard?.(cardId, { unavailable: reason });
       entry.resolve({ action: "cancel" });
@@ -659,21 +809,23 @@ export class PluginHost {
     }
   }
   async call(id: string, service: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, options?: { onElicitation?: PluginElicitationHandler; onElicitationDone?: () => void }): Promise<CallToolResult> {
-    const connection = this.connections.get(this.key(id, service));
-    if (!connection) throw new Error(`插件服务 ${id}/${service} 未连接`);
-    await this.ensureConnected(connection);
+    const slot = this.services.get(this.key(id, service));
+    if (!slot) throw new Error(`插件服务 ${id}/${service} 未连接`);
+    const connection = await this.acquire(slot);
     const client = connection.client;
-    if (!client) throw new Error(connection.state.error ?? `插件服务 ${id}/${service} 未连接`);
+    if (!client) {
+      connection.busy = false;
+      throw new Error(slot.state.error ?? `插件服务 ${id}/${service} 未连接`);
+    }
     const hadCredentials = connection.hadCredentials === true;
-    connection.activeCalls = (connection.activeCalls ?? 0) + 1;
     // 超时照服务配置的秒数算，但表单卡挂着时停表：用户填表的时间不算插件响应慢。McpClient 自己的计时停不掉，这里自己计、把它的关掉。
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = client.options.requestTimeoutMs ?? 0;
     const timer = pausableTimer(timeoutMs, () => controller.abort("Request timed out"));
-    const callContext = options?.onElicitation ? { onElicitation: options.onElicitation, onElicitationDone: options.onElicitationDone, signal, timer } : undefined;
-    if (callContext) (connection.callContexts ??= []).push(callContext);
+    const callContext: ActiveCallContext | undefined = options?.onElicitation ? { onElicitation: options.onElicitation, onElicitationDone: options.onElicitationDone, signal, timer } : undefined;
+    connection.active = callContext;
     if (connection.idle) clearTimeout(connection.idle);
     connection.idle = undefined;
     const MAX_URL_ELICITATION_RETRIES = 3;
@@ -702,47 +854,43 @@ export class PluginHost {
     }
     catch (error) {
       const authError = error instanceof McpOAuthAuthorizationRequiredError || (error instanceof McpHttpError && (error.status === 401 || error.status === 403));
-      if (authError) connection.state.status = hadCredentials ? "needs_relogin" : "needs_login";
       const reason = this.redact(id, error instanceof Error ? error.message : String(error));
-      connection.state.error = reason;
+      // 状态和错误归主连接：多开的连接出问题不影响整个服务
+      if (!connection.spare) {
+        if (authError) slot.state.status = hadCredentials ? "needs_relogin" : "needs_login";
+        slot.state.error = reason;
+      }
       const name = this.displayName(id);
       const message = authError
         ? `${name} ${hadCredentials ? "需要重新登录" : "还没登录"}：请用户到「插件 → ${name}」点「${hadCredentials ? "重新连接" : "连接"}」。服务返回：${reason}`
         : reason;
-      if (connection.state.status !== "connected") this.onToolsChanged?.();
+      if (slot.state.status !== "connected") this.onToolsChanged?.();
       throw new Error(message, { cause: error });
     } finally {
       timer.stop();
       signal?.removeEventListener("abort", abort);
-      if (callContext && connection.callContexts) {
-        const index = connection.callContexts.indexOf(callContext);
-        if (index >= 0) connection.callContexts.splice(index, 1);
-      }
-      connection.activeCalls!--;
-      if (!connection.activeCalls) {
-        for (const resolve of connection.onIdle ?? []) resolve();
-        connection.onIdle?.clear();
-        this.armIdle(connection);
-      }
+      connection.active = undefined;
+      connection.busy = false;
+      for (const resolve of connection.onIdle ?? []) resolve();
+      connection.onIdle?.clear();
+      this.armIdle(connection);
     }
   }
   async stopPlugin(id: string): Promise<void> {
     this.cancelElicitationsForPlugin(id, t("这项确认已失效，请让助手重新发起。"));
     const closing: Promise<void>[] = [];
-    for (const [key, connection] of this.connections) {
-      if (connection.state.pluginId !== id) continue;
-      connection.stopped = true;
-      if (connection.retry) clearTimeout(connection.retry);
-      if (connection.idle) clearTimeout(connection.idle);
-      connection.idle = undefined;
-      this.connections.delete(key);
-      if (connection.client || connection.closing) {
-        const client = connection.client;
-        closing.push((async () => {
-          if (connection.activeCalls) await new Promise<void>(resolve => (connection.onIdle ??= new Set()).add(resolve));
-          if (connection.closing) await connection.closing;
-          else if (client) await client.close().catch(() => {});
-        })());
+    for (const [key, service] of this.services) {
+      if (service.pluginId !== id) continue;
+      service.stopped = true;
+      this.services.delete(key);
+      for (const connection of [...service.conns]) {
+        this.dropConn(service, connection);
+        if (connection.client || connection.closing) {
+          closing.push((async () => {
+            if (connection.busy) await new Promise<void>(resolve => (connection.onIdle ??= new Set()).add(resolve));
+            await this.closeClient(connection);
+          })());
+        }
       }
     }
     if (closing.length) this.onToolsChanged?.();
@@ -752,7 +900,7 @@ export class PluginHost {
   async close(): Promise<void> {
     this.closed = true;
     await Promise.all([...this.reloads.values()].map(task => task.catch(() => {})));
-    await Promise.all([...new Set([...this.connections.values()].map(c => c.state.pluginId))].map(id => this.stopPlugin(id)));
+    await Promise.all([...new Set([...this.services.values()].map(c => c.pluginId))].map(id => this.stopPlugin(id)));
   }
 }
 

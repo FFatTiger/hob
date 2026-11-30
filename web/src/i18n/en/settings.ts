@@ -65,7 +65,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "形象：{cast}（{n} 个角色）· 画风：{style}": { one: "Cast: {cast} ({n} character) · Style: {style}", other: "Cast: {cast} ({n} characters) · Style: {style}" },
   "图片系列": "Image", "像素系列": "Pixel", "矢量系列": "Vector",
   "全家福": "All characters", "你的助手在这个系列里": "Your assistants in this style",
-  "现在的头像": "Current avatar", "在这个系列里的角色": "Character in this style", "换一个角色": "Choose a different character",
+  "现在的头像": "Current avatar", "原来的头像": "Original avatar", "在这个系列里的角色": "Character in this style", "换一个角色": "Choose a different character",
   "按职责分配": "Assigned by role", "按火苗道具": "By flame prop", "你选的": "Chosen by you", "生成的": "Generated", "自画道具": "Hand-drawn prop",
   "映射不上：原来是自画头像": "No match: previously a hand-drawn avatar", "映射不上：和{name}重复": "No match: shares a character with {name}", "别的助手": "another assistant",
   "生成": "Generate", "重新生成": "Regenerate", "正在使用": "In use", "使用这个系列": "Use this style",

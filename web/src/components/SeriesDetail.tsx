@@ -74,6 +74,8 @@ export function SeriesDetail({ id }: { id: string }) {
     );
   }
   const active = s.settings.settings.general.avatarSeries;
+  // 看的这一套就是正在用的那一套：左边要画「换成这一套之前的样子」（火苗里助手自己的头像），不是当前的头像
+  const usingThis = active === series.id;
   const cast = castOf(series);
   const [picking, setPicking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -197,8 +199,14 @@ export function SeriesDetail({ id }: { id: string }) {
             return (
               <div key={assistant.id} className="series-assistant">
                 <div className="list-row setting-row series-row">
-                  <Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("现在的头像")} />
-                  <Icon name="arrowDown" size={14} className="series-arrow" />
+                  {usingThis
+                    ? series.id === "flame"
+                      // 火苗正在用：左右本来就是同一个，只留右边那个
+                      ? null
+                      // 火苗里按助手自己的 sprite / prop 画：自画道具也画出来，不带用户在别的系列里手选过的角色
+                      : <Avatar series="flame" sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("原来的头像")} />
+                    : <Avatar assistantId={assistant.id} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("现在的头像")} />}
+                  {usingThis && series.id === "flame" ? null : <Icon name="arrowDown" size={14} className="series-arrow" />}
                   <Avatar series={series} character={mapping.characterId} sprite={assistant.sprite} prop={assistant.prop} size={36} title={t("在这个系列里的角色")} />
                   <button type="button" className="rmain rbtn series-main" onClick={() => setPicking(picking === assistant.id ? null : assistant.id)} aria-expanded={picking === assistant.id} title={englishSubject(mapping.characterId) ?? t("换一个角色")}>
                     <span className="rname">{assistant.name}{assistant.primary ? <span className="tag">{t("主助手")}</span> : null}</span>

@@ -100,6 +100,7 @@
 | 补充提示词（助手） | Additional prompt |
 | 头像系列 | Avatar style |
 | 头像 / 形象 / 画风 / 原画风 | Avatars / Cast / Style / Original style |
+| 现在的头像 / 原来的头像（详情页左边的那个） | Current avatar / Original avatar |
 | 选角 / 选角表 / 角色 | cast / cast table / role |
 | 基准 / 全家福 | lead / lineup |
 | 头像特征 / 标志物 / 代表色（助手设置里只在画头像时用的一项） | Avatar traits / Emblem / Color |

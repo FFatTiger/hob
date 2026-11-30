@@ -792,7 +792,7 @@ function buildDb(scene: SceneId): Db {
       duty: L("相册和备份", "Photos and backups"),
       // 自画头像：换了动物系列就映射不上，详情页里要给它生成
       sprite: "custom",
-      prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwrk....", "....krrrrrrrk....", "................"], pal: { r: "#ff8a00", w: "#fff3d6" }, dx: 2 },
+      prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwk....", "....krrrrrrk....", "................"], pal: { r: "#ff8a00", w: "#fff3d6" }, dx: 2 },
       primary: false,
       pinned: false,
       hidden: false,

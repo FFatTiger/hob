@@ -22,7 +22,9 @@ vi.mock("../store.ts", () => ({
 }));
 vi.mock("./Panel.tsx", () => ({ SpritePicker: ({ aid }: { aid: string }) => <div data-picker={aid} /> }));
 vi.mock("../sprites.tsx", () => ({
-  Avatar: ({ character, assistantId, size }: { character?: string; assistantId?: string; size: number }) => <span className="av" data-char={character ?? `ctx:${assistantId}`} data-size={size}>头像</span>,
+  Avatar: ({ character, assistantId, series, prop, size, title }: { character?: string; assistantId?: string; series?: unknown; prop?: { pal: Record<string, string> }; size: number; title?: string }) => (
+    <span className="av" data-char={character ?? (assistantId ? `ctx:${assistantId}` : undefined)} data-series={typeof series === "string" ? series : undefined} data-prop={prop ? Object.values(prop.pal).join(",") : undefined} data-size={size} title={title}>头像</span>
+  ),
 }));
 
 import { GenCard, SeriesDetail, attemptSteps, latestRun, mappingLabel } from "./SeriesDetail.tsx";
@@ -31,7 +33,7 @@ const custom = (over: Partial<AssistantSummary> & { id: string }): AssistantSumm
   name: over.id,
   duty: "",
   sprite: "custom",
-  prop: { art: ["................", "......kkkk......", ".....khaahk......", ".....kaaaak......", "......kkkk......"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 },
+  prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwk....", "....krrrrrrk....", "................"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 },
   primary: false,
   pinned: false,
   hidden: false,
@@ -96,8 +98,10 @@ describe("头像系列详情页", () => {
     expect(html).not.toContain("a purple cat holding a tiny pencil · ");
     // 全家福：Hob（狮子）排第一
     expect(html.indexOf('data-char="lion" data-size="40"')).toBeLessThan(html.indexOf('data-char="cat" data-size="40"'));
-    // 行：现在的头像走当前系列（ctx），右边是像素动物里的角色
+    // 行：看的不是正在用的那一套，左边走当前启用的那一套（ctx），右边是像素动物里的角色
     expect(html).toContain('data-char="ctx:page"');
+    expect(html).toContain('title="现在的头像"');
+    expect(html).not.toContain('title="原来的头像"');
     expect(html).toContain("按职责分配");
     expect(html).toContain("你选的");
     expect(html).toContain("生成的");
@@ -135,6 +139,28 @@ describe("头像系列详情页", () => {
     expect(html).toContain("火苗系列靠自画道具区分助手，不用生成");
     expect(html).not.toContain(">生成</button>");
     expect(html).not.toContain("映射不上");
+  });
+
+  it("看的就是正在用的那一套：左边换成「原来的头像」，是火苗里这个助手自己的头像，自画道具也带上", () => {
+    setup({ settings: { revision: 1, settings: { general: { avatarSeries: "animals-pixel" }, image: { source: "openai", baseUrl: "http://x/v1", model: "m" } } } });
+    const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
+    expect(html).not.toContain('title="现在的头像"');
+    // 每一行左边都换成火苗系列里按助手自己的 sprite / prop 画的，不再走当前启用那一套（ctx）
+    expect(html.match(/title="原来的头像"/g)).toHaveLength(team.length);
+    expect(html).not.toContain("ctx:");
+    // 自画道具的助手（敏捷，sprite 是 custom）：左边带着它自己的道具
+    expect(html).toContain('data-series="flame" data-prop="#ffc21a,#ff8a00"');
+    // 右边仍是像素动物里的角色
+    expect(html.match(/title="在这个系列里的角色"/g)).toHaveLength(team.length);
+  });
+
+  it("火苗正在用、看火苗：左右本来就是同一个，只留右边那个，没有箭头", () => {
+    setup();
+    const html = renderToStaticMarkup(<SeriesDetail id="flame" />);
+    expect(html).not.toContain('title="现在的头像"');
+    expect(html).not.toContain('title="原来的头像"');
+    expect(html).not.toContain("series-arrow");
+    expect(html.match(/title="在这个系列里的角色"/g)).toHaveLength(team.length);
   });
 
   it("和别的助手重复也算映射不上，说明里写和谁重复", () => {

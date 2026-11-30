@@ -72,7 +72,7 @@ import {
   openAssistantPick,
   deleteAssistantFace,
   createAssistantFace,
-  startAvatarGen,
+  designAvatarSeries,
   showNowWide,
   setNowWide,
   toggleNowWide,
@@ -1579,7 +1579,7 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
   const retryNewFace = async () => {
     if (!newFace?.faceId) return;
     setBusy(true);
-    const error = await startAvatarGen(series.id, [newFace.faceId]);
+    const { error } = await designAvatarSeries.generate(series.id, newFace.faceId);
     setBusy(false);
     setNewFace(error ? { faceId: newFace.faceId, error } : null);
   };

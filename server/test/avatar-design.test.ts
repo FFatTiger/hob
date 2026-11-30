@@ -10,7 +10,8 @@ import type { AvatarGenRun, AvatarGenView } from "../../shared/types.ts";
 import { IMAGE_CONTRACT } from "../src/avatar-prompt.ts";
 import { castPrompt } from "../src/avatar-cast-select.ts";
 import { updateAssistant } from "../src/actions.ts";
-import { designStyleSentence, seriesNameFromDescription } from "../src/avatar-design.ts";
+import { seriesNameFromDescription } from "../src/avatar-design.ts";
+import { castDesignOf } from "../src/avatar-cast-plan.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
@@ -302,7 +303,7 @@ describe("新流程的系列", () => {
       const created = ((await ctx2.json()) as AvatarGenView).series.find((item) => item.origin?.source === "user")!;
       await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.roles), 20_000);
       const series = (await ctx.seriesOf(created.id))!;
-      expect(designStyleSentence(series)).toBe("Soft pastel gouache, thick outlines.");
+      expect(castDesignOf(series)?.style).toBe("Soft pastel gouache, thick outlines.");
       expect(series.design!.style).toBeUndefined();
       // 没选画风也没自己写：选角那一次顺带写一句英文画风，存进设计数据，出图就用它
       hob.faux.setResponses([text(`soft gouache with thick outlines\n${castReply(designAssistants(hob).length)}`)]);
@@ -311,7 +312,7 @@ describe("新流程的系列", () => {
       await waitFor(() => Boolean(hob.runtime.avatarSeries.list().find((series) => series.id === autoCreated.id)?.design?.roles), 20_000);
       const autoSeries = (await ctx.seriesOf(autoCreated.id))!;
       expect(autoSeries.design!.style).toBeUndefined();
-      expect(designStyleSentence(autoSeries)).toBe("soft gouache with thick outlines");
+      expect(castDesignOf(autoSeries)?.style).toBe("soft gouache with thick outlines");
     } finally {
       await ctx.server.close();
       hob.close();

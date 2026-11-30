@@ -62,8 +62,6 @@ export class AvatarGenManager {
   private queue: string[] = [];
   private active = 0;
   private options: AvatarGenManagerOptions;
-  /** 一个 run 跑完（成功或失败）后告诉设计流程：样图出来了好接着排下一个，排队的都跑完了进画廊 */
-  onFinish?: (run: AvatarGenRun) => void;
 
   constructor(private readonly runtime: HobRuntime, options: AvatarGenManagerOptions = {}) {
     this.options = options;
@@ -92,7 +90,7 @@ export class AvatarGenManager {
     return { generated: [...this.runtime.avatars.list()], runs, ...this.runtime.avatarSeries.view() };
   }
 
-  /** 还在跑的 run 数（设计流程用它判断排队的都跑完没有）。 */
+  /** 这套系列里还在跑的 run 数（测试等队列排空用）。 */
   runningCount(seriesId: string): number {
     return [...this.runs.values()].filter((run) => run.seriesId === seriesId && run.status === "running").length;
   }
@@ -233,8 +231,6 @@ export class AvatarGenManager {
         })
         .finally(() => {
           this.active--;
-          // 跑完（成功、失败都算）先告诉设计流程，再接着排下一个
-          this.onFinish?.(this.runs.get(id) ?? run);
           this.pump();
         });
     }

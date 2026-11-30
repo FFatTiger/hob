@@ -12,7 +12,6 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("../store.ts", () => ({
   useApp: () => state.data,
-  startAvatarGen: async (...args: unknown[]) => { state.calls.start.push(args); return null; },
   retryAvatarGen: async (...args: unknown[]) => { state.calls.retry.push(args); return null; },
   saveSettings: async (...args: unknown[]) => { state.calls.save.push(args); return true; },
   setSection: (...args: unknown[]) => { state.calls.section.push(args); },

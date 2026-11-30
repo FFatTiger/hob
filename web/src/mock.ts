@@ -81,7 +81,7 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, contrastRatio, eyeBackgroundOf, eyeReach, getAvatarSeries, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
@@ -470,9 +470,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const now = Date.now();
   const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
   const BULL = "A muscular brown bull in a tiny whistle, pixel animal avatar";
-  const VISOR = "A meticulous beaver in a green visor holding a tiny receipt";
   const BEAVER = "A small brown beaver with a tiny tool belt and wrench";
-  const PARROT = "A small green parrot wearing tiny round glasses with a small scroll tucked under its wing";
   const OWL = "A small brown owl wearing tiny round glasses, holding a little open book";
   const runs: AvatarGenRun[] = [
     // 正在生成：停在检查这一步
@@ -5704,8 +5702,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "faces", faces: clone(db.faces) });
       return { ok: true as const, faces: clone(db.faces) };
     },
-    // 头像生成（演示）：见上面的 startAvatarGen
-    avatarGenStart: (seriesId, faces) => startAvatarGen(seriesId, faces),
+    // 头像生成的重试（演示）：见上面的 startAvatarGen
     avatarGenRetry: async (runId) => {
       const previous = db.avatars.runs.find((run) => run.id === runId);
       if (!previous) throw new ApiError(404, "生成记录不存在。");

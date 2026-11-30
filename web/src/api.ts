@@ -291,8 +291,7 @@ export interface HobApi {
   deleteFace(faceId: string): Promise<{ ok: true; faces: Face[] }>;
   /** 挑头像的面板最后一格「＋」：新建一个自定义头像、指过去、开始画；画图没开始就带回原因 */
   createAvatarFace(assistantId: string): Promise<{ faces: Face[]; assistant: AssistantSummary; error?: string }>;
-  /** 头像生成：给一个头像开始 / 重试一个 run */
-  avatarGenStart(seriesId: string, faces: string[]): Promise<{ runs: AvatarGenRun[] }>;
+  /** 头像生成：重试一个 run */
   avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
   /** 「退回火苗」的说明看过了 */
   avatarNoticeDismiss(): Promise<{ ok: true }>;
@@ -592,7 +591,6 @@ export const realApi: HobApi = {
     req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
   deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`/api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
   createAvatarFace: (assistantId) => req<{ faces: Face[]; assistant: AssistantSummary; error?: string }>("/api/faces", json({ assistantId })),
-  avatarGenStart: (seriesId, faces) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, faces })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
   avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
   /** 自己设计一整套系列：开始 / 存选角表 / 重新选角 / 定基准 / 重画 / 画其余的 / 启用；删掉整套。都返回整份头像视图。 */

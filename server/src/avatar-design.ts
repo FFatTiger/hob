@@ -22,7 +22,7 @@ import { faceById } from "../../shared/faces.ts";
 import { roleOf, isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
-import type { Assistant, AvatarGenRun } from "../../shared/types.ts";
+import type { Assistant } from "../../shared/types.ts";
 import { castDesignOf, castStyleLabelOf } from "./avatar-cast-plan.ts";
 import { castPrompt, parseCastAnswer, type CastPromptRow } from "./avatar-cast-select.ts";
 import type { AvatarStore } from "./avatars.ts";
@@ -55,11 +55,6 @@ const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", 
 /** 这套系列的画风（没选画风库时没有）。 */
 export function designStyle(design: Pick<AvatarSeriesDesign, "style">): AvatarStyle | undefined {
   return avatarStyleById(design.style);
-}
-
-/** 用这套的画风那一句英文：选了自己写的原话就是原话，选画风库的是库里的固定句。 */
-export function designStyleSentence(series: AvatarSeries): string {
-  return castDesignOf(series)?.style ?? "";
 }
 
 /** 一套自己设计的系列的初始定义（还没有角色和选角表）：像素画风用像素动物那套的网格和描边色，其余是生图。 */
@@ -141,9 +136,7 @@ export function checkDesignInput(input: DesignInput, lookupSeries?: (id: string)
 }
 
 export class AvatarSeriesDesigner {
-  constructor(private readonly runtime: HobRuntime, private readonly avatars: AvatarStore) {
-    runtime.avatarGen.onFinish = (run) => this.runFinished(run);
-  }
+  constructor(private readonly runtime: HobRuntime, private readonly avatars: AvatarStore) {}
 
   /** 系列的定义（series.json）并上旁边生成的角色（gen-*.json）；自带的、插件装的系列从登记表拿。设计流程里看到的始终是完整的。 */
   private read(id: string): AvatarSeries | undefined {
@@ -586,20 +579,9 @@ export class AvatarSeriesDesigner {
   /** 正在单独选角的头像（页面显示「正在选角」）。 */
   private casting = new Set<string>();
 
-  isCasting(face: string): boolean {
-    return this.casting.has(face);
-  }
-
   private failSeries(id: string, error: string): void {
     const series = this.read(id);
     if (series?.design && series.origin?.source === "user") this.write({ ...series, design: { ...series.design, error } });
-  }
-
-  /**
-   * 一个 run 跑完：不自动往下一步走。定基准那一步等用户确认；画其余的也没画够的（失败的）时用户自己决定直接启用还是重画。
-   */
-  private runFinished(run: AvatarGenRun): void {
-    void run;
   }
 
   /** 重启后：还在跑的生成已经标成失败了，选角断了的标出来。 */
@@ -661,11 +643,6 @@ function clampChars(text: string, max: number): string {
 function clampWords(text: string, max: number): string {
   const words = text.replace(/[.。!！]+$/, "").trim().split(/\s+/).filter(Boolean);
   return words.length > max ? words.slice(0, max).join(" ") : words.join(" ");
-}
-
-/** 这套系列是不是同一个角色的变体（出图时外观那一行换成「同参考图里的角色」）。 */
-export function isVariantSeries(series: AvatarSeries): boolean {
-  return isSameCharacter(series.design?.roles ?? []);
 }
 
 /**

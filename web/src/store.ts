@@ -3169,17 +3169,7 @@ export async function createAssistantFace(assistantId: string): Promise<{ error:
   }
 }
 
-/** 头像生成：开始 / 重试。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
-export async function startAvatarGen(seriesId: string, faces: string[]): Promise<string | null> {
-  try {
-    const { runs } = await api.avatarGenStart(seriesId, faces);
-    if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));
-    return null;
-  } catch (e) {
-    return errText(e);
-  }
-}
-
+/** 头像生成的重试：失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
 export async function retryAvatarGen(runId: string): Promise<string | null> {
   try {
     await api.avatarGenRetry(runId);

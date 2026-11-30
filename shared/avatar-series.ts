@@ -123,7 +123,6 @@ export interface PixelAvatarSeries {
   ink: string;
   hob: string;
   supportsProps: boolean;
-  propAnchor?: { dx: number; dy: number };
   /**
    * 画框怎么定。默认 fit：按角色画面的外框缩放到 PIXEL_FRAME_FILL，几个角色并排看起来一样大，眼睛的步长按外框换算。
    * grid：网格本身就是画框（画的时候已经在格子里留好了边），不按外框缩放，眼睛每个关键帧系数走一格。
@@ -180,7 +179,6 @@ export interface VectorAvatarSeries {
   ink: string;
   hob: string;
   supportsProps: boolean;
-  propAnchor?: { x: number; y: number; scale?: number };
   colorSlots: Record<string, ColorSlotRole>;
   characters: VectorAvatarCharacter[];
   background?: string;
@@ -241,12 +239,6 @@ export interface GeneratedAvatarCharacter {
   subject: string;
   character: PixelAvatarCharacter | ImageAvatarCharacter;
 }
-
-export type MergedAvatarSeries<T extends AvatarSeries = AvatarSeries> = T extends PixelAvatarSeries
-  ? Omit<PixelAvatarSeries, "characters"> & { characters: PixelAvatarCharacter[] }
-  : T extends VectorAvatarSeries
-    ? Omit<VectorAvatarSeries, "characters"> & { characters: VectorAvatarCharacter[] }
-    : Omit<ImageAvatarSeries, "characters"> & { characters: ImageAvatarCharacter[] };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const SLUG = /^[a-z0-9-]+$/;
@@ -750,7 +742,6 @@ export const FLAME_SERIES: PixelAvatarSeries = {
   ink: SPRITE_INK,
   hob: FLAME_CHARACTER.id,
   supportsProps: true,
-  propAnchor: { dx: 2, dy: 0 },
   // 关键帧是照着这套的格子调的：画框就是 16 格，眼睛每个关键帧系数走一格
   frame: "grid",
   colorSlots: { o: "primary", y: "secondary" },

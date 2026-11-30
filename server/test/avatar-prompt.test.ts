@@ -34,7 +34,7 @@ describe("出图提示词由代码拼", () => {
 
   it("同一个角色的变体：外观那一行换成「同参考图里的角色」，参考图那一句去掉后半句", () => {
     const prompt = castImagePrompt({ style: "Soft gouache.", role: role(), color: "blue", base: false, sameCharacter: true, pixel: false });
-    expect(prompt).toContain("Character: the same character as the reference image, same face and body shape. The character's main accent color is blue:");
+    expect(prompt).toContain("Character: the same character as the reference image, same face and body shape. The character's accent color is blue: use it only for small accent details such as a bow, ribbon or trim;");
     expect(prompt).not.toContain("a cream typewriter robot");
     expect(prompt).toContain("The reference image is the lead character of this set. Keep exactly the same art style, line quality, eye design and proportions.");
     expect(prompt).not.toContain("but draw the character described above");

@@ -82,7 +82,11 @@ export function castImagePrompt(input: CastImagePromptInput): string {
   lines.push(input.pixel ? PIXEL_CONTRACT : IMAGE_CONTRACT);
   lines.push(input.pixel ? `Style: ${input.style} ${PIXEL_STYLE_TAIL}` : `Style: ${input.style}`);
   const subject = input.sameCharacter && !input.base ? SAME_CHARACTER_SUBJECT : input.role.subject;
-  lines.push(`Character: ${subject}. The character's main accent color is ${colorNameEn(input.color)}: use it for the largest colored area that is not the face.`);
+  // 世界是同一个角色的变体时，服装和外形是这个角色的一部分：代表色只落在蝴蝶结、饰边这类小处，不把整身衣服换色
+  const accent = input.sameCharacter
+    ? `The character's accent color is ${colorNameEn(input.color)}: use it only for small accent details such as a bow, ribbon or trim; the outfit and everything else keeps the character's own colors.`
+    : `The character's main accent color is ${colorNameEn(input.color)}: use it for the largest colored area that is not the face.`;
+  lines.push(`Character: ${subject}. ${accent}`);
   if (input.role.emblem && input.role.action.trim()) lines.push(`Action: ${input.role.action.trim()}`);
   if (!input.base) lines.push(input.sameCharacter ? REFERENCE_LINE_SAME : REFERENCE_LINE);
   if (input.pixel) lines.push(PIXEL_TAIL);

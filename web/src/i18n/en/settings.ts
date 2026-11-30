@@ -204,7 +204,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "重画没画好的": "Redraw the missing ones",
   "每一张": "Each one",
   "启用这一套": "Use this set",
-  "新助手先单独选角，再带着基准画一张；每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）。": "A new assistant is cast on its own, then drawn from the lead; each assistant makes at least 1 image generation call, and redraws after a failed check add more (up to 3).",
   "画其余的": "Drawing the rest",
   "准备": "Prepare",
   "进度": "Progress",

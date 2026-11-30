@@ -76,16 +76,23 @@ describe("设置 → 外观 → 头像", () => {
     expect(await page.getByRole("alert").textContent()).toBe("头像「坏掉的头像」没有加载：缺少 hob 主助手角色");
   }, BROWSER_TEST_TIMEOUT);
 
-  it("看这一套的全部角色进当前这一套的详情页，「设计一套新的」进设计页", async () => {
+  it("再点一次正在用的画风进这一套的详情页，「＋」进设计页", async () => {
     await fixture();
     await shapeCard("动物").click();
     await styleCard("黏土玩偶").click();
-    await page.getByRole("button", { name: "看这一套的全部角色" }).click();
+    expect(await value()).toBe("animals-clay");
+    // 已经在用的那种画风上有个很轻的「›」，再点一次进去看这一套
+    expect(await styleCard("黏土玩偶").locator(".avatar-style-chev").count()).toBe(1);
+    await styleCard("黏土玩偶").click();
     expect(await opened()).toContain("open:animals-clay");
-    // 换到还没启用的形象时，看的是这个形象的第一种画风
+    // 还没启用的画风点一次是换过去，再点一次才进去
     await shapeCard("火苗").click();
-    await page.getByRole("button", { name: "看这一套的全部角色" }).click();
+    await styleCard("像素").click();
+    expect(await value()).toBe("flame");
+    await styleCard("像素").click();
     expect(await opened()).toContain("open:flame");
+    //「＋」在形象那一行最后，进设计页
+    expect(await page.locator(".avatar-row").first().locator(".avatar-new").count()).toBe(1);
     await page.getByRole("button", { name: "设计一套新的" }).click();
     expect(await opened()).toContain("design:new");
   }, BROWSER_TEST_TIMEOUT);

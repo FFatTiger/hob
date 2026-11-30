@@ -456,6 +456,9 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这个助手的头像特征正在写。": "This assistant's avatar traits are already being written.",
   "头像特征无效。": "Invalid avatar traits.",
   "标志物要是文字。": "The emblem must be text.",
+  "写标志物失败的原因要是文字。": "The reason the emblem write failed must be text.",
+  "没有这个头像。": "There is no such avatar.",
+  "还有 {n} 个助手在用这个头像，先给它们换一个再删。": { one: "{n} assistant still uses this avatar; give it another one before deleting.", other: "{n} assistants still use this avatar; give them another one before deleting." },
   "标志物来源无效。": "Invalid emblem source.",
   // 按角色表画（avatar-gen.ts startCast、avatar-design.ts redrawCharacter）
   "这套系列没有角色表，不能按角色表画。": "This style has no character cast, so it cannot be drawn from one.",

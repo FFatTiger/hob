@@ -31,6 +31,7 @@ import type {
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { TopicError } from "./assistant-topics.ts";
+import { assistantsUsingFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
@@ -1234,6 +1235,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const ext = extname(file).toLowerCase();
     return c.body(readFileSync(file), 200, { "content-type": ext === ".webp" ? "image/webp" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png", "cache-control": "private, max-age=86400" });
   });
+  // 自己做的头像：列在 bootstrap / 事件里；没人在用的可以删，还有助手在用的拒并说清原因
+  app.delete("/api/faces/:id", (c) => {
+    const id = c.req.param("id");
+    const face = runtime.faces.face(id);
+    if (!face) return c.json({ error: t("没有这个头像。") }, 404);
+    const users = assistantsUsingFace(store.assistants(), id);
+    if (users.length) return c.json({ error: t("还有 {n} 个助手在用这个头像，先给它们换一个再删。", { n: users.length }) }, 400);
+    runtime.faces.remove(id);
+    runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
+    return c.json({ ok: true, faces: runtime.faces.list() });
+  });
   // 删掉一套自己设计的系列（整套目录）；看过「退回火苗」的说明了就清掉
   app.delete("/api/avatar-series/:id", (c) => {
     try {
@@ -1600,7 +1612,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 
-  // 让模型写形象定义：只填空着的项；rewrite 整份重写。写失败也是 200，原因在 error 里并记在 assistant.look.error；written 是这次有没有写进东西
+  // 让模型写标志物：只填空着的项；rewrite 整份重写。写失败也是 200，原因在 error 里并记在 assistant.faceError；written 是这次有没有写进东西
   app.post("/api/assistants/:id/look", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { rewrite?: boolean };
     const result = await runtime.assistantLook.write(c.req.param("id"), { rewrite: body.rewrite === true });

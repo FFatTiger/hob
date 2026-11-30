@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { FLAME_SERIES, renderAvatar } from "../../shared/avatar-series.ts";
 import { COLOR_IDS, PROPS, PROP_IDS, spriteId, type ColorId, type PropId } from "../../shared/sprites.ts";
-import type { CustomProp } from "../../shared/types.ts";
+import type { CustomProp, Face } from "../../shared/types.ts";
 
 /** 每件道具的默认色，外加一个和它隔开三种的颜色：两件不同道具撞上同一个颜色时也画得对。 */
 function twoColors(prop: PropId): ColorId[] {
@@ -43,8 +43,10 @@ describe("火苗的渲染数据，改动前后逐字节一样", () => {
   });
 
   it("自画道具、认不出的旧数据", () => {
+    // 旧数据里的 custom / custom:颜色还没迁：画法和颜色照旧（快照和 315 录的时候一样）
+    const face: Face = { id: "custom", name: "小钥匙", preset: false, flame: CUSTOM_PROP };
     for (const sprite of ["custom", "custom:teal"]) {
-      expect(renderAvatar({ series: FLAME_SERIES, sprite, prop: CUSTOM_PROP })).toMatchSnapshot(sprite);
+      expect(renderAvatar({ series: FLAME_SERIES, sprite, face })).toMatchSnapshot(sprite);
     }
     // 旧版生成头像留下的 sprite：画成灰蓝的空手火苗
     expect(renderAvatar({ series: FLAME_SERIES, sprite: "img:img-old.png" })).toMatchSnapshot("img:img-old.png");

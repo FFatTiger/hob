@@ -5,6 +5,8 @@ import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
 import type { CastingRegistry } from "./avatar-casting.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
+import type { Face } from "./faces.ts";
+export type { Face };
 export type {
   Card,
   CardActionRequest,
@@ -577,8 +579,14 @@ export interface LoreImportView {
   tokenPresent: boolean;
 }
 
-/** 头像：「道具」或「道具:颜色」，如 "server"、"wifi:green"；自画的记成 "custom" 或 "custom:颜色"（shared/sprites.ts） */
+/** 头像：「头像 id」或「头像 id:颜色」，如 "server"、"wifi:green"、"f-ab12cd:teal"（头像见 shared/faces.ts，旧数据里的 custom 会迁移掉） */
 export type SpriteId = string;
+
+/** 写标志物的那一段（PATCH /api/assistants/:id 的 look）：写在助手指向的头像上，不在助手上另存。 */
+export interface LookPatch {
+  emblem?: string;
+  emblemBy?: "model" | "user";
+}
 
 /** AI 画的自定义道具：画法格式和 PROPS 里的一项相同，从第 0 行起逐行盖在火苗上，`.` 不动，其它字符查 pal。 */
 export interface CustomProp {
@@ -593,18 +601,15 @@ export interface Assistant {
   duty: string; // 一句话职责，左栏大头像下的小字，如 "周报和文章"；主助手为 "主助手"
   dutyLong?: string; // 详细职责
   instructions?: string; // 用户写的说明
+  /** 助手指向的头像（shared/faces.ts）：冒号前面是头像 id，后面是代表色。标志物跟着头像走，不另存 */
   sprite: SpriteId;
-  /** sprite 是 custom / custom:* 时的画法；换成内置道具后保留，随时能换回来 */
-  prop?: CustomProp;
-  /** 按头像系列保存的角色 id（{ [seriesId]: characterId }）；火苗系列仍用 sprite/prop */
+  /** 按头像系列保存的角色 id（{ [seriesId]: characterId }）；火苗系列仍用 sprite */
   avatarPicks?: Record<string, string>;
   /**
-   * 形象定义：标志物（代表色就是 sprite 里的颜色，不另存，取定义用 shared/look.ts 的 lookOf）。
-   * 只在画头像时用：不进系统提示词、助手名单、工具返回和任务说明，助手干活时看不到。
-   * error 是上一次让模型选标志物失败的原因，设置页显示、能重试；写过内容就清掉。
-   * emblemBy 记标志物是谁写的（模型写的重新生成时会重写；老数据没有就当用户写的）。
+   * 上一次让模型选标志物失败的原因（标志物本身在头像上）；设置页显示、能重试；写过内容就清掉。
+   * 只在画头像和设置页用：不进系统提示词、助手名单、工具返回和任务说明。
    */
-  look?: { emblem?: string; error?: string; emblemBy?: "model" | "user" };
+  faceError?: string;
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */
@@ -1209,8 +1214,6 @@ export interface Draft {
   status: "pending" | "created" | "dismissed";
   name: string;
   sprite: SpriteId;
-  /** sprite 是 custom 时的画法（create_assistant / set_avatar 的 prop_art） */
-  prop?: CustomProp;
   duty: string; // 一句话职责
   dutyLong: string; // 草稿卡 "职责" 行
   instructions?: string; // 用户写的说明
@@ -1611,6 +1614,8 @@ export interface Bootstrap {
   pluginUpdates?: PluginUpdate[];
   /** 本机生成出来的头像角色和最近的生成过程（详情页刷新后能接着看） */
   avatars?: AvatarGenView;
+  /** 自己做的头像（预设头像在前端代码里）：火苗下挑头像用 */
+  faces?: Face[];
 }
 
 export type HobEvent =
@@ -1647,7 +1652,8 @@ export type HobEvent =
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
-  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string; casting?: CastingRegistry }; // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份），选角结果变了（casting，换整份）
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string; casting?: CastingRegistry } // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份），选角结果变了（casting，换整份）
+  | { type: "faces"; faces: Face[] }; // 自己做的头像增减（换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

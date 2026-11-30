@@ -13,14 +13,13 @@ import { assistantFilesDir, assistantTopicDir, assistantWorkDir } from "./config
 import {
   COLORS,
   COLOR_IDS,
-  customSprite,
   parseSprite,
   PROP_IDS,
-  PROPS,
-  spriteId,
   validateCustomProp,
 } from "../../shared/sprites.ts";
 import type { ColorId } from "../../shared/sprites.ts";
+import { faceById } from "../../shared/faces.ts";
+import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { isSelfCast } from "../../shared/avatar-casting.ts";
 import { buildAdminTools } from "./admin-tools.ts";
@@ -1140,40 +1139,58 @@ export function buildRouterTools(
         const parsed = parseSprite(String(params.sprite ?? ""));
         if (!parsed) {
           return fail(
-            `sprite 要是内置道具 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}）或 custom，收到「${params.sprite}」。`,
+            `sprite 要是内置头像 id 之一（${PROP_IDS.filter((id) => id !== "hob").join(" ")}）或 custom，收到「${params.sprite}」。`,
           );
         }
         const oldParsed = parseSprite(target.sprite);
-        // 这套不画道具（生图、矢量）：换道具、自画都看不到变化；只改颜色照常生效
-        if (!drawsProps && (parsed.prop !== oldParsed?.prop || params.prop_art !== undefined)) {
+        // 这套不画道具（生图、矢量）：换头像、自画都看不到变化；只改颜色照常生效
+        if (!drawsProps && (parsed.face !== oldParsed?.face || params.prop_art !== undefined)) {
           return fail(t("当前头像系列是「{series}」，sprite 的道具只在火苗系列里画出来，现在的头像不会变。换头像用 character 选一个角色（可选：{list}），或填 generate 生成一个。", { series: avatarName(series), list: characterListOf(series, target.id) }));
         }
         const color = typeof params.color === "string" ? params.color : undefined;
         if (color !== undefined && !Object.hasOwn(COLORS, color)) {
           return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
         }
-        let sprite: string;
-        let prop: CustomProp | undefined;
-        if (parsed.prop === "custom") {
-          if (params.prop_art !== undefined) {
-            const checked = validateCustomProp(params.prop_art);
-            if (!checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
-            prop = checked.prop;
-          } else if (!target.prop) {
-            return fail("sprite 是 custom 但还没有画过的道具：要给 prop_art（art、pal、dx）画一件。");
-          }
-          sprite = customSprite((color ?? parsed.color) as ColorId);
-        } else {
-          if (params.prop_art !== undefined) return fail("sprite 是内置道具时不要传 prop_art；要自画一件就把 sprite 填 custom。");
-          sprite = spriteId(parsed.prop, (color ?? parsed.color) as ColorId);
+        // 换色不换头像时沿用当前的色；换头像时没指定就用这件头像的默认色（换回自己画的那件也沿用）
+        const nextColor = (color ?? (parsed.face === oldParsed?.face || parsed.face === "custom" ? oldParsed?.color : parsed.color)) as ColorId;
+        let faceId = parsed.face;
+        let custom: CustomProp | undefined;
+        if (params.prop_art !== undefined) {
+          if (parsed.face !== "custom") return fail("sprite 是内置头像时不要传 prop_art；要自画一件就把 sprite 填 custom。");
+          const checked = validateCustomProp(params.prop_art);
+          if (!checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
+          custom = checked.prop;
         }
-        const next = { ...target, sprite, ...(prop ? { prop } : {}) };
+        if (parsed.face === "custom") {
+          // 不带 prop_art：换回这个助手以前画的那件
+          const previous = lastFaceOf(target.id);
+          if (!custom) {
+            if (!previous) return fail("sprite 是 custom 但还没有画过的头像：要给 prop_art（art、pal、dx）画一件。");
+            faceId = previous.id;
+          } else {
+            // 自画：正在用的头像只有这个助手在用就原地改它，不然新建一个
+            const current = faceById(oldParsed?.face);
+            const sole = current && !current.preset && assistantsUsingFace(store.assistants(), current.id).length === 1;
+            if (sole) {
+              runtime.faces.save({ ...current, flame: custom });
+              faceId = current.id;
+            } else {
+              faceId = runtime.faces.create({ flame: custom, name: `${target.name}的头像`, createdBy: target.id }).id;
+            }
+            runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
+          }
+        } else {
+          if (!faceById(parsed.face)) return fail(`没有这个头像：「${parsed.face}」。可选的内置头像 id：${PROP_IDS.filter((id) => id !== "hob").join(" ")}。`);
+        }
+        const sprite = spriteForFace(faceId, nextColor);
+        const next = { ...target, sprite };
         store.saveAssistant(next);
         bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
+        const face = faceById(faceId);
         const desc =
-          parsed.prop === "custom"
-            ? `自画道具 · ${COLORS[(color ?? parsed.color) as ColorId].name}`
-            : `${PROPS[parsed.prop].label} · ${COLORS[(color ?? parsed.color) as ColorId].name}`;
+          face && !face.preset
+            ? `自画头像 · ${COLORS[nextColor].name}`
+            : `${face?.name ?? faceId} · ${COLORS[nextColor].name}`;
         await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: desc }));
         return ok(t("已更换头像。"));
       },

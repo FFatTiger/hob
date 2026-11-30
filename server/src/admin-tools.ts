@@ -8,7 +8,6 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   PROP_IDS,
   PROPS,
-  distinctSprite,
   parseSprite,
   validateCustomProp,
 } from "../../shared/sprites.ts";
@@ -403,11 +402,11 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const checked = params.prop_art !== undefined ? validateCustomProp(params.prop_art) : undefined;
         if (checked && !checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
         const given = parseSprite(String(params.sprite ?? ""));
-        if (given?.prop === "hob") return fail("hob 火苗是主助手专用的。");
-        if (checked?.ok && given && given.prop !== "custom") {
+        if (given?.face === "hob") return fail("hob 火苗是主助手专用的。");
+        if (checked?.ok && given && given.face !== "custom") {
           return fail("sprite 填了内置道具就不要传 prop_art；要自画一件就把 sprite 填 custom。");
         }
-        if (given?.prop === "custom" && !checked?.ok) {
+        if (given?.face === "custom" && !checked?.ok) {
           return fail("sprite 是 custom 时要同时给 prop_art（art、pal、dx）画一件。");
         }
         let cwd: string | undefined;
@@ -418,17 +417,15 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           return fail(error instanceof Error ? error.message : String(error));
         }
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
-        const taken = store.assistants().map((item) => item.sprite);
-        // 自画的存画法（sprite 记成 custom）；内置道具的照旧，和已有助手撞了就换个颜色
-        const sprite = checked?.ok ? distinctSprite("custom", taken) : given ? distinctSprite(String(params.sprite), taken) : "page";
-        const prop = checked?.ok ? checked.prop : undefined;
+        // 自画的那件做成一个自定义头像（新助手指向它）；内置头像照旧，可以和已有助手同一个头像、同一个颜色
+        const face = checked?.ok ? runtime.faces.create({ flame: checked.prop, name: `${String(params.name)}的头像`, createdBy: assistantId }) : undefined;
+        const sprite = face ? `${face.id}:${given?.color ?? "orange"}` : given ? String(params.sprite) : "page";
         const draft: Draft = {
           id: newId("d-"),
           assistantId,
           status: "pending",
           name: String(params.name),
           sprite,
-          ...(prop ? { prop } : {}),
           duty: clampDuty(String(params.duty ?? "")),
           dutyLong: String(params.dutyLong),
           ...(typeof params.instructions === "string" && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),

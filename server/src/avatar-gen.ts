@@ -22,9 +22,10 @@ import { castOf, type CastCharacter } from "../../shared/avatar-cast.ts";
 import { castingRowForGenerated } from "../../shared/avatar-casting.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { lookOf } from "../../shared/look.ts";
+import { faceById } from "../../shared/faces.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
-import type { Assistant, AvatarGenAttempt, AvatarGenRun, AvatarGenView } from "../../shared/types.ts";
+import type { Assistant, AvatarGenAttempt, AvatarGenRun, AvatarGenView, CustomProp } from "../../shared/types.ts";
 import { castFlowOf } from "./avatar-cast-plan.ts";
 import { checkImageAvatar, checkPixelAvatar, failureReason } from "./avatar-check.ts";
 import { castImagePrompt } from "./avatar-prompt.ts";
@@ -121,7 +122,7 @@ const NAMED_COLORS: [() => string, [number, number, number]][] = [
 ];
 
 /** 自画道具的说明：画里没存文字，只能照像素说：多大、什么颜色、画在火苗的哪儿。 */
-export function describeCustomProp(prop: Assistant["prop"]): string {
+export function describeCustomProp(prop: CustomProp | undefined): string {
   if (!prop) return "";
   const rows = prop.art ?? [];
   let x0 = 16, y0 = 16, x1 = -1, y1 = -1;
@@ -544,7 +545,9 @@ export class AvatarGenManager {
     const model = await this.runtime.pi.model(ref);
     const piRuntime = await this.runtime.pi.runtime();
     const existing = series.characters.map((character) => avatarName(character)).join("，");
-    const custom = parseSprite(assistant.sprite)?.prop === "custom" ? t("它原来的头像上画的是：{desc}。", { desc: describeCustomProp(assistant.prop) }) : "";
+    const face = faceById(parseSprite(assistant.sprite)?.face);
+    const flame = face?.flame;
+    const custom = flame && typeof flame === "object" ? t("它原来的头像上画的是：{desc}。", { desc: describeCustomProp(flame) }) : "";
     let prompt = SUBJECT_PROMPT
       .replace("{series}", avatarName(series))
       // 画风用模板里那句中文；自己设计的系列多带一句主体类别（写画风那一步定的），让挑角色的知道该往哪类里挑

@@ -8,16 +8,16 @@ import {
   SPRITE_SIZE,
   overlayPropArt,
   parseSprite,
-  propOverlayOf,
   type ColorId,
   type PropOverlay,
 } from "./sprites.ts";
+import { faceById, faceOverlay, type Face } from "./faces.ts";
 import { currentLocale } from "./i18n.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
 import { ANIMALS_CAST, castOf, isPendingCastCharacter } from "./avatar-cast.ts";
 import { EXTRA_BUILTIN_SERIES } from "./avatar-builtin-extra.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
-import type { Assistant, CustomProp } from "./types.ts";
+import type { Assistant } from "./types.ts";
 
 /** 系列和角色的名字：数据里中文、英文各存一份，按界面语言取（没英文就用中文）。 */
 export function avatarName(entry: { name: string; nameEn?: string }): string {
@@ -961,15 +961,9 @@ function hashId(id: string): number {
   return h >>> 0;
 }
 
-function propKeywordsForAssistant(sprite: string): string {
-  const parsed = parseSprite(sprite);
-  if (!parsed || parsed.prop === "custom") return "";
-  return PROPS[parsed.prop].label;
-}
-
-/** 一个角色和这个助手的职责有多贴：名字、职责、道具名、长描述里的关键词加分，颜色相同再加一分。 */
+/** 一个角色和这个助手的职责有多贴：名字、职责、长描述里的关键词加分，颜色相同再加一分。 */
 export function castCharacterScore(char: { id: string; keywords: readonly string[]; defaultColor?: ColorId }, assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite">): number {
-  const shortText = `${assistant.name} ${assistant.duty} ${propKeywordsForAssistant(assistant.sprite)}`.toLowerCase();
+  const shortText = `${assistant.name} ${assistant.duty}`.toLowerCase();
   const longText = `${assistant.dutyLong ?? ""} ${assistant.instructions ?? ""}`.toLowerCase();
   let score = 0;
   for (const rawKw of char.keywords) {
@@ -1096,7 +1090,7 @@ export interface AvatarMapping {
  */
 export function seriesMappings(
   series: AvatarSeries,
-  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "prop" | "primary" | "createdAt" | "avatarPicks">[],
+  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
   options: { picks?: Record<string, string>; picked?: ReadonlySet<string> } = {},
 ): AvatarMapping[] {
   const picks = options.picks ?? resolveSeriesPicks(series, assistants);
@@ -1503,20 +1497,22 @@ export function renderVectorCharacter(
 
 /**
  * 统一渲染接口：把任意系列（含火苗、生图系列、矢量系列）转换成前后端通用的绘制数据。
- * 画助手本人的形象（supportsProps，如火苗）：颜色用助手的，标志物（道具或自画的那件）叠在画上。
+ * 画助手本人的形象（supportsProps，如火苗）：颜色用助手自己的，头像在火苗里手上那件东西叠在画上。
+ * face 不给时按 sprite 里的头像 id 从登记表里找（服务端读完 HOB_HOME/avatars/faces、前端拿到 bootstrap 之后都有）。
  */
 export function renderAvatar(options: {
   series: AvatarSeries;
   characterId?: string;
   sprite: string;
-  prop?: CustomProp;
+  face?: Face;
   expression?: AvatarExpressionState;
 }): RenderedAvatar {
-  const { series, characterId, sprite, prop, expression } = options;
+  const { series, characterId, sprite, expression } = options;
   const parsed = parseSprite(sprite);
+  const face = options.face ?? faceById(parsed?.face);
   const color: ColorId = parsed?.color ?? "slate";
-  // 按角色表来的系列里分到还没画好的角色：先退回火苗（这个助手自己的道具和颜色），画好以后自动换上
-  if (isPendingCastCharacter(series, characterId)) return renderAvatar({ series: FLAME_SERIES, sprite, prop, expression });
+  // 按角色表来的系列里分到还没画好的角色：先退回火苗（这个助手自己的头像和颜色），画好以后自动换上
+  if (isPendingCastCharacter(series, characterId)) return renderAvatar({ series: FLAME_SERIES, sprite, ...(face ? { face } : {}), ...(expression ? { expression } : {}) });
 
   const char = series.characters.find((c) => c.id === characterId)
     ?? series.characters.find((c) => c.id === series.hob)
@@ -1546,7 +1542,7 @@ export function renderAvatar(options: {
       char as PixelAvatarCharacter,
       resolvedColor,
       expression,
-      series.supportsProps ? propOverlayOf(sprite, prop) : undefined,
+      series.supportsProps ? faceOverlay(face) : undefined,
     );
   }
   return renderVectorCharacter(series, char as VectorAvatarCharacter, resolvedColor, expression);

@@ -1,6 +1,8 @@
 import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
-import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
+import { parseSprite } from "../../shared/sprites.ts";
+import { faceById } from "../../shared/faces.ts";
+import { spriteForFace } from "./faces.ts";
 import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import { castingRowForChoice, isSelfCast } from "../../shared/avatar-casting.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
@@ -706,8 +708,10 @@ export interface AssistantPatch {
   abilities?: unknown;
   knowledge?: unknown;
   cwd?: unknown;
-  /** 头像特征（标志物），整份换；只有网页的 PATCH 和选标志物的代码会带，模型用的工具不带 */
+  /** 标志物：写在这个助手指向的头像上（预设头像会被换成一个自定义头像）；模型写失败的原因走 faceError */
   look?: unknown;
+  /** 上一次让模型选标志物失败的原因（空字符串 = 清掉） */
+  faceError?: unknown;
 }
 
 /**
@@ -722,7 +726,8 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     return { status: 400, body: { error: assistant.primary ? PRIMARY_CWD_FORBIDDEN : CWD_IMMUTABLE } };
   }
   if (body.instructions !== undefined && typeof body.instructions !== "string") return { status: 400, body: { error: "说明必须是文字。" } };
-  let look: Assistant["look"] | undefined;
+  // 标志物写在头像上：自定义头像原地改（共用的助手一起变），预设头像新建一个头像再指过去
+  let emblemWrite: { emblem?: string; emblemBy?: "model" | "user" } | undefined;
   if (body.look !== undefined) {
     if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("头像特征无效。") } };
     const { emblem, error, emblemBy } = body.look as Record<string, unknown>;
@@ -732,16 +737,16 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     if (emblemBy !== undefined && emblemBy !== "model" && emblemBy !== "user") {
       return { status: 400, body: { error: t("标志物来源无效。") } };
     }
-    const next: NonNullable<Assistant["look"]> = {};
     // 主助手是整套头像的基准，没有标志物
-    const emblemText = assistant.primary ? undefined : clampLookText(emblem, EMBLEM_MAX);
-    if (emblemText) {
-      next.emblem = emblemText;
-      // 网页上改的就是用户写的；让模型写的那条路自己带上 "model"
-      next.emblemBy = emblemBy === "model" ? "model" : "user";
+    if (!assistant.primary) {
+      const text = clampLookText(emblem, EMBLEM_MAX);
+      emblemWrite = text ? { emblem: text, emblemBy: emblemBy === "model" ? "model" : "user" } : {};
     }
-    if (error) next.error = error;
-    look = Object.keys(next).length ? next : undefined;
+  }
+  let faceError: { value?: string } | undefined;
+  if (body.faceError !== undefined) {
+    if (typeof body.faceError !== "string") return { status: 400, body: { error: t("写标志物失败的原因要是文字。") } };
+    faceError = { ...(body.faceError.trim() ? { value: body.faceError.trim() } : {}) };
   }
   if (body.knowledge !== undefined) {
     if (!Array.isArray(body.knowledge) || body.knowledge.some((item) => typeof item !== "string")) return { status: 400, body: { error: "知识库绑定无效。" } };
@@ -750,8 +755,8 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   }
   if (typeof body.sprite === "string" && body.sprite !== assistant.sprite) {
     const parsed = parseSprite(body.sprite);
-    // custom 要有画法数据才收（画法在 prop 字段上，这里不改它）；否则渲染成空手火苗，不如拒绝
-    if (!parsed || (parsed.prop === "custom" && !assistant.prop)) return { status: 400, body: { error: "头像无效。" } };
+    // 认不出、或者指向一个已经不存在的头像：渲染出来是空手火苗，不如拒
+    if (!parsed || !faceById(parsed.face)) return { status: 400, body: { error: "头像无效。" } };
   }
   // 换角色写进选角结果（按形象存），不再往助手档案里写 avatarPicks。
   // 先把整份补丁校验完再落盘：有一条不合法就一个都不改。
@@ -794,13 +799,42 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   } catch (error) {
     return { status: 400, body: { error: error instanceof Error ? error.message : String(error) } };
   }
+  // 标志物写在头像上：自定义头像原地改（共用它的助手一起变），预设头像新建一个头像再指过去
+  let faceWriteSprite: string | undefined;
+  let facesChanged = false;
+  if (emblemWrite) {
+    const parsed = parseSprite(assistant.sprite);
+    const face = faceById(parsed?.face);
+    if (!emblemWrite.emblem) {
+      // 清空：自定义头像上删掉；预设头像自带的是画图参考，不动它
+      if (face && !face.preset) {
+        const { emblem: _drop, emblemBy: _dropBy, ...rest } = face;
+        runtime.faces.save(rest);
+        facesChanged = true;
+      }
+    } else if (face && !face.preset) {
+      runtime.faces.save({ ...face, emblem: emblemWrite.emblem, emblemBy: emblemWrite.emblemBy ?? "user" });
+      facesChanged = true;
+    } else {
+      const created = runtime.faces.create({
+        name: emblemWrite.emblem,
+        emblem: emblemWrite.emblem,
+        emblemBy: emblemWrite.emblemBy ?? "user",
+        ...(face?.flame ? { flame: face.flame } : {}),
+        createdBy: id,
+      });
+      faceWriteSprite = spriteForFace(created.id, parsed?.color ?? "orange");
+      facesChanged = true;
+    }
+  }
   const next: Assistant = {
     ...assistant,
     ...(typeof body.name === "string" ? { name: body.name } : {}),
     ...(typeof body.duty === "string" ? { duty: clampDuty(body.duty) } : {}),
     ...(typeof body.dutyLong === "string" ? { dutyLong: body.dutyLong } : {}),
     ...(typeof body.instructions === "string" ? { instructions: body.instructions.trim() || undefined } : {}),
-    ...(typeof body.sprite === "string" ? { sprite: body.sprite } : {}),
+    ...(typeof body.sprite === "string" && !faceWriteSprite ? { sprite: body.sprite } : {}),
+    ...(faceWriteSprite ? { sprite: faceWriteSprite } : {}),
     ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
     // 置顶区里的位置：拖动头像换位置后按 0、1、2… 存，取整且不为负
     ...(typeof body.pinOrder === "number" && Number.isFinite(body.pinOrder) ? { pinOrder: Math.max(0, Math.round(body.pinOrder)) } : {}),
@@ -811,9 +845,8 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     ...(models ? { models } : {}),
     ...(abilities ? { abilities } : {}),
     ...(Array.isArray(body.knowledge) ? { knowledge: [...new Set(body.knowledge as string[])] } : {}),
-    ...(look ? { look } : {}),
+    ...(faceError ? { faceError: faceError.value } : emblemWrite ? { faceError: undefined } : {}),
   };
-  if (look === undefined && body.look !== undefined) delete next.look;
   let castingChanged = false;
   for (const change of castingWrites) {
     if (!isAvatarSeriesId(change.seriesId)) continue;
@@ -829,6 +862,7 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   // topics 只允许通过 /topic-mode 单向开启，PATCH 忽略该字段以保留原值
   store.saveAssistant(next);
   if (castingChanged) bus.emit({ type: "avatar-gen", casting: runtime.casting.snapshot() });
+  if (facesChanged) bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
   // 工具说明和注册取决于模型及助手能力，变化后重开会话
   if (models || abilities) router.releaseSessions();
   const summary = router.summary(next);
@@ -897,8 +931,7 @@ export async function createFromDraft(runtime: HobRuntime, draftId: string, opti
     ...(cwd ? { cwd } : {}),
     ...(topicsEnabled ? { topics: { enabledAt: now } } : {}),
     // 和已有助手撞了头像就换个颜色（自画的图案各不相同，不算撞）
-    sprite: distinctSprite(draft.sprite, store.assistants().map((a) => a.sprite)),
-    ...(draft.prop ? { prop: draft.prop } : {}),
+    sprite: draft.sprite,
     primary: false,
     pinned: false,
     hidden: false,

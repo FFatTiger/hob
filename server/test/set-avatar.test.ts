@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { customSprite } from "../../shared/sprites.ts";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { lookOf } from "../../shared/look.ts";
 import type { Assistant } from "../../shared/types.ts";
@@ -213,9 +212,10 @@ describe("set_avatar：填错了", () => {
       const noImage = await run(hob, "hob", { generate: true });
       expect(noImage.isError).toBe(true);
       expect(noImage.text).toContain("图像生成还没配置：去 设置 → 图像生成 配置");
-      // 自画道具的助手在火苗下换回内置道具：照旧
+      // 自画头像的助手在火苗下换回内置头像：照旧
       const po = nonPrimary(hob);
-      hob.runtime.store.saveAssistant({ ...po, sprite: customSprite("blue") });
+      const face = hob.runtime.faces.create({ name: "蓝", createdBy: po.id });
+      hob.runtime.store.saveAssistant({ ...po, sprite: `${face.id}:blue` });
       use(hob, "flame");
       const back = await run(hob, "hob", { sprite: "book", assistant: po.id });
       expect(back.isError).toBeUndefined();

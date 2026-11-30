@@ -2663,6 +2663,7 @@ export class RouterManager {
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
       avatars: this.runtime.avatarGen.view(),
+      faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),
       pluginUpdates,
     };

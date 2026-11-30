@@ -161,6 +161,11 @@ export function avatarSeriesDir(home: string, seriesId: string): string {
   return join(avatarsDir(home), avatarSeriesDirName(seriesId));
 }
 
+/** 自己做的头像：avatars/faces/<头像 id>.json。 */
+export function facesDir(home: string): string {
+  return join(avatarsDir(home), "faces");
+}
+
 /** 选角结果按形象存：avatars/casts/<形象 id>/casting.json。 */
 export function avatarCastsDir(home: string): string {
   return join(avatarsDir(home), "casts");

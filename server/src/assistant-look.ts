@@ -1,8 +1,9 @@
 // 助手的头像特征（标志物；代表色就是 sprite 里的颜色）：标志物缺的时候让模型选一个。
 // 用全局的对话模型单独调一次（reasoning off，45 秒超时），不走助手自己的会话。
-// 什么时候选：新建助手以后在后台选一次（标志物能从火苗的道具推出来就不调；不挡建助手；选失败不影响助手，
-// 原因记在 look.error，设置页上看得到、能重试；没配对话模型时不写、不报错）；老助手不批量补，设置页上点「让模型写」；
+// 什么时候选：新建助手以后在后台选一次（助手指向的预设头像自带标志物就不调；不挡建助手；选失败不影响助手，
+// 原因记在 faceError，设置页上看得到、能重试；没配对话模型时不写、不报错）；老助手不批量补，设置页上点「让模型写」；
 // 改了职责不自动重选。用户写过的标志物不会被覆盖；点「重新写」才换。以后画头像的流程缺的时候调 write()。
+// 标志物写在头像上（shared/faces.ts）：自定义头像原地改，预设头像换成一个新的自定义头像。
 import { clampLookText, EMBLEM_MAX, lookOf, type AssistantLook } from "../../shared/look.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Assistant, AssistantSummary } from "../../shared/types.ts";
@@ -78,7 +79,7 @@ export class AssistantLookManager {
     return this.writing.has(assistantId);
   }
 
-  /** 新建助手以后在后台选一次：标志物能从道具推出来就不调；没配对话模型不写、不报错；选失败把原因记在 look.error。永远不抛。 */
+  /** 新建助手以后在后台选一次：预设头像自带标志物就不调；没配对话模型不写、不报错；选失败把原因记在 faceError。永远不抛。 */
   writeInBackground(assistantId: string): Promise<void> {
     if (!this.autoWrite) return Promise.resolve();
     return this.write(assistantId, { background: true }).then(
@@ -88,7 +89,7 @@ export class AssistantLookManager {
   }
 
   /**
-   * 让模型选一个标志物。不点「重新写」时只在标志物缺的时候写（自画道具、没有道具推得出来的）；
+   * 让模型选一个标志物。不点「重新写」时只在标志物缺的时候写（自定义头像没写过的）；
    * rewrite 换掉已经有的标志物。主助手没有标志物，没有可写的。没配对话模型：后台的那次悄悄跳过，设置页上点的回 400 说清原因。
    */
   async write(assistantId: string, options: { rewrite?: boolean; background?: boolean } = {}): Promise<LookWriteResult> {
@@ -111,15 +112,10 @@ export class AssistantLookManager {
     bus.emit({ type: "assistant-look", assistantId, writing: true });
     try {
       const answer = await this.ask(ref, assistant);
-      // 写失败不动已有的内容，只记原因；写成功清掉上一次的原因
-      const look: NonNullable<Assistant["look"]> = { ...(assistant.look ?? {}) };
-      delete look.error;
-      if (answer.ok) {
-        look.emblem = answer.emblem;
-        // 记下来是模型写的：没写偏的话用户不必管，写偏了在生成卡片上看得见、能改，重新生成时会重写
-        look.emblemBy = "model";
-      } else look.error = answer.error;
-      const saved = await updateAssistant(this.runtime, assistantId, { look });
+      // 写失败不动已有的内容，只记原因；写成功清掉上一次的原因。写完这次由头像表存（见 PATCH look 的处理）
+      const saved = answer.ok
+        ? await updateAssistant(this.runtime, assistantId, { look: { emblem: answer.emblem, emblemBy: "model" } })
+        : await updateAssistant(this.runtime, assistantId, { faceError: answer.error });
       if (saved.status !== 200) return { ok: false, status: saved.status, error: (saved.body as { error?: string }).error ?? t("保存失败。") };
       return { ok: true, written: answer.ok, assistant: (saved.body as { assistant: AssistantSummary }).assistant, ...(answer.ok ? {} : { error: answer.error }) };
     } finally {

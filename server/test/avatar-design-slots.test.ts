@@ -7,6 +7,7 @@ import { DUTY_SLOTS } from "../../shared/avatar-cast.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import { lookOf } from "../../shared/look.ts";
 import { parseSprite, PROPS } from "../../shared/sprites.ts";
+import { faceById } from "../../shared/faces.ts";
 import { designDutySeries } from "../../.scratch/v2/eval/avatar-builtin/design-slots.mjs";
 import { IMAGE_CONTRACT } from "../src/avatar-prompt.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
@@ -70,7 +71,10 @@ describe("按常见职责位设计一套自带系列（假模型 + 假图像服�
         expect(assistant, slot.id).toBeTruthy();
         expect(assistant.name, slot.id).toBe(slot.label);
         expect(assistant.duty, slot.id).toBe(slot.keywords.slice(0, 3).join("、"));
-        expect(parseSprite(assistant.sprite), slot.id).toMatchObject({ prop: "custom", color: slot.defaultColor });
+        const parsed = parseSprite(assistant.sprite)!;
+        expect(parsed.color, slot.id).toBe(slot.defaultColor);
+        const face = faceById(parsed.face)!;
+        expect(face.preset, slot.id).toBe(false);
         expect(lookOf(assistant).emblem, slot.id).toBe(slot.emblem ? PROPS[slot.emblem].emblem : undefined);
       });
 

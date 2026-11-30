@@ -1,8 +1,8 @@
-// 助手头像：都是 Hob 的像素小火苗，换一种颜色、带一件和职责有关的道具。
-// sprite 记成「道具」或「道具:颜色」，如 "server"、"wifi:green"；只写道具时用这件道具的默认颜色。
-// 库里没有合适的道具时，AI 可以自己画一件：sprite 记成 "custom" 或 "custom:颜色"，画法存在 Assistant.prop，格式和 PROPS 里的一项相同。
-// 旧数据里的 page、server、bird 这些 id 就是道具 id，不用迁移。
-// 每件内置道具配一个物件名（emblem）：助手没单独写标志物时，形象定义（shared/look.ts）从它推。
+// 火苗的像素画法：一个火苗本体（FLAME），加上手上可以拿的那几件东西（PROPS）。
+// PROPS 只是「火苗里手上那件东西怎么画」，不是头像的身份：头像在 shared/faces.ts，预设头像从 PROPS 生成。
+// sprite 记成「头像 id」或「头像 id:颜色」，如 "server"、"wifi:green"、"f-ab12cd:teal"；
+// 只写头像 id 时用这个预设头像的默认颜色（自定义头像没有默认色，就是橙色）。
+// 旧数据里还没迁的 "custom" / "custom:颜色" 仍然拆得出来（头像 id 是 custom），迁移时换成一个自定义头像。
 
 import type { CustomProp } from "./types.ts";
 
@@ -39,9 +39,9 @@ export const COLORS = {
 export type ColorId = keyof typeof COLORS;
 
 interface Prop {
-  /** 适合的职责，建助手时给模型挑头像用 */
+  /** 这件东西的画法对应的预设头像名（shared/faces.ts 拿它当 name） */
   label: string;
-  /** 这件道具对应的物件名（2 到 6 个字），助手的形象定义没单独写标志物时从它推（shared/look.ts）；主助手没有 */
+  /** 预设头像自带的标志物（2 到 6 个字），画图时当参考；主助手没有 */
   emblem?: string;
   color: ColorId;
   /** 火苗在 16×16 里的横向位置：头顶的道具居中（2），手边的靠左（0、1），道具放右边不挡右眼 */
@@ -512,25 +512,29 @@ export type PropId = keyof typeof PROPS;
 export const PROP_IDS = Object.keys(PROPS) as PropId[];
 export const COLOR_IDS = Object.keys(COLORS) as ColorId[];
 
-export type ParsedSprite = { prop: PropId; color: ColorId } | { prop: "custom"; color: ColorId };
+/** 自定义头像的 id 形状（见 shared/faces.ts）：f- 加 6 位小写字母数字。 */
+export const FACE_ID = /^f-[a-z0-9]{6}$/;
 
-/** 拆成道具和颜色；自画的记成 custom / custom:颜色（默认橙色）；不认识的（含旧的生成头像 img:…）返回 undefined。 */
+/** sprite 拆出来的两样：头像 id（预设的键、f-…，旧数据里的 custom）和代表色。 */
+export type ParsedSprite = { face: string; color: ColorId };
+
+/**
+ * 拆成头像和颜色。认的是预设头像的键、f-… 形状的自定义头像，和旧数据里的 custom / custom:颜色（默认橙色）；
+ * 其余（含旧的生成头像 img:…）返回 undefined，渲染时画成灰蓝的空手火苗。
+ */
 export function parseSprite(sprite: string): ParsedSprite | undefined {
-  if (sprite === "custom") return { prop: "custom", color: "orange" };
+  if (sprite === "custom") return { face: "custom", color: "orange" };
   if (sprite.startsWith("custom:")) {
     const color = sprite.slice("custom:".length);
-    return Object.hasOwn(COLORS, color) ? { prop: "custom", color: color as ColorId } : undefined;
+    return Object.hasOwn(COLORS, color) ? { face: "custom", color: color as ColorId } : undefined;
   }
-  const [prop, color, ...rest] = sprite.split(":");
-  if (rest.length || !Object.hasOwn(PROPS, prop)) return undefined;
-  const p = prop as PropId;
-  if (color === undefined) return { prop: p, color: PROPS[p].color };
-  return Object.hasOwn(COLORS, color) ? { prop: p, color: color as ColorId } : undefined;
-}
-
-/** 自画道具的 sprite：默认颜色（橙）就只写 custom。 */
-export function customSprite(color: ColorId): string {
-  return color === "orange" ? "custom" : `custom:${color}`;
+  const [face, color, ...rest] = sprite.split(":");
+  if (rest.length || (!Object.hasOwn(PROPS, face) && !FACE_ID.test(face))) return undefined;
+  if (color === undefined) {
+    const preset = Object.hasOwn(PROPS, face) ? PROPS[face as PropId] : undefined;
+    return { face, color: preset?.color ?? "orange" };
+  }
+  return Object.hasOwn(COLORS, color) ? { face, color: color as ColorId } : undefined;
 }
 
 const HEX = /^#[0-9a-f]{6}$/;
@@ -595,28 +599,19 @@ export function validateCustomProp(input: unknown): { ok: true; prop: CustomProp
   return { ok: true, prop: { art: art as string[], pal: pal as Record<string, string>, dx } };
 }
 
-/** 组回 sprite：颜色就是默认的就只写道具。 */
-export function spriteId(prop: PropId, color: ColorId): string {
-  return color === PROPS[prop].color ? prop : `${prop}:${color}`;
+/** 组回 sprite：颜色就是这位预设头像的默认色就只写头像 id。 */
+export function spriteId(face: PropId, color: ColorId): string {
+  return color === PROPS[face].color ? face : `${face}:${color}`;
 }
 
 /**
- * 一个助手在火苗这个形象里的标志物：要叠到画上的那一层。
- * 道具的 dx 是整幅画往右挪几格（火苗在格子左边，道具画在头顶或手边），art 逐行盖上去，pal 是道具自己的颜色。
- * sprite 是 custom 时用传入的自画道具（画坏了或没传就当空手）；认不出的 sprite（旧版生成头像）画空手火苗。都不报错。
+ * 一个头像在火苗里手上叠的那一层（由 shared/faces.ts 的 faceOverlay 取）。
+ * dx 是整幅画往右挪几格（火苗在格子左边，东西画在头顶或手边），art 逐行盖上去，pal 是它自己的颜色。
  */
 export interface PropOverlay {
   dx: number;
   art: string[];
   pal: Record<string, string>;
-}
-
-export function propOverlayOf(sprite: string, custom?: CustomProp): PropOverlay {
-  const parsed: ParsedSprite = parseSprite(sprite) ?? { prop: "hob", color: "slate" };
-  const checked = parsed.prop === "custom" && custom ? validateCustomProp(custom) : undefined;
-  const overlay: Pick<Prop, "dx" | "pal" | "art"> =
-    parsed.prop === "custom" ? (checked?.ok ? checked.prop : PROPS.hob) : PROPS[parsed.prop];
-  return { dx: overlay.dx, art: overlay.art, pal: overlay.pal };
 }
 
 /** 把标志物叠到画上：整幅往右挪 dx 格（超出画框的裁掉），道具的像素盖上去（'.' 不动）。 */
@@ -653,18 +648,4 @@ export function spriteEyes(art: { rows: string[]; eyeBg?: string }): { body: str
     }).join(""),
   );
   return { body, eyes };
-}
-
-/** 新建助手时：已有助手用着同一个头像就换成这件道具还没人用的颜色（橙色留给 Hob）；自画的图案各不相同，不算撞。 */
-export function distinctSprite(sprite: string, taken: string[]): string {
-  const want = parseSprite(sprite);
-  if (!want || want.prop === "custom") return sprite;
-  const key = (s: string) => {
-    const p = parseSprite(s);
-    return p ? `${p.prop}:${p.color}` : s;
-  };
-  const used = new Set(taken.map(key));
-  if (!used.has(`${want.prop}:${want.color}`)) return sprite;
-  const free = COLOR_IDS.find((c) => c !== "orange" && !used.has(`${want.prop}:${c}`));
-  return free ? spriteId(want.prop, free) : sprite;
 }

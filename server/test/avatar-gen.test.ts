@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { ANIMALS_PIXEL_SERIES, assistantColorOf, getAvatarSeries, seriesMappings, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
 import { displayPicks, pickedAssistantsOf } from "../../shared/avatar-casting.ts";
 import type { Assistant, AvatarGenRun, HobEvent } from "../../shared/types.ts";
-import { customSprite } from "../../shared/sprites.ts";
 import { AvatarGenManager, parseSubjectAnswer } from "../src/avatar-gen.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
@@ -300,12 +299,13 @@ describe("头像生成流程", () => {
     }
   });
 
-  it("助手原来是自画道具：写主体的提示词多一句「它原来的头像上画的是：…」", async () => {
+  it("助手原来是自画头像：写主体的提示词多一句「它原来的头像上画的是：…」", async () => {
     const ctx = await setup(["pixel-pass.png"]);
     try {
       const { hob } = ctx;
       const color = assistantColorOf(ctx.assistant.sprite);
-      hob.runtime.store.saveAssistant({ ...ctx.assistant, sprite: customSprite(color), prop: { art: ["................", "......kkkk......", ".....khaahk......", ".....kaaaak......", "......kkkk......"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 } });
+      const face = hob.runtime.faces.create({ name: "小帽子", flame: { art: ["................", "......kkkk......", ".....khaahk......", ".....kaaaak......", "......kkkk......"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 }, createdBy: ctx.assistant.id });
+      hob.runtime.store.saveAssistant({ ...ctx.assistant, sprite: `${face.id}:${color}` });
       let prompt = "";
       hob.faux.setResponses([(context) => { prompt = String(context.messages.at(-1)?.content); return text("an orange badger with a small yellow hard hat"); }]);
       const { runs } = hob.runtime.avatarGen.start("animals-pixel", [ctx.assistant.id]);

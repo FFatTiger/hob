@@ -23,7 +23,7 @@ import {
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
-import { COLORS, COLOR_IDS, PROP_IDS, customSprite, spriteId } from "../../shared/sprites.ts";
+import { COLORS, COLOR_IDS, PROP_IDS, spriteId } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -376,13 +376,13 @@ describe("火苗是一套形象：一个角色，道具和颜色叠上去", () =
       pal: { w: "#ffffff" },
       dx: 2,
     };
-    const art = renderAvatar({ series: FLAME_SERIES, sprite: "custom:teal", prop });
+    const art = renderAvatar({ series: FLAME_SERIES, sprite: "f-paint1:teal", face: { id: "f-paint1", name: "白块", preset: false, flame: prop } });
     expect(art).toMatchObject({ kind: "pixel", bg: COLORS.teal.bg });
     if (art.kind !== "pixel") return;
     expect(Object.values(art.pal)).toContain("#ffffff");
     expect(art.pal.o).toBe(COLORS.teal.o);
     // 画坏了（颜色写成三位）就当没画过：空手火苗，不报错
-    const broken = renderAvatar({ series: FLAME_SERIES, sprite: "custom:teal", prop: { ...prop, pal: { w: "#fff" } } });
+    const broken = renderAvatar({ series: FLAME_SERIES, sprite: "f-paint1:teal", face: { id: "f-paint1", name: "白块", preset: false, flame: { ...prop, pal: { w: "#fff" } } } });
     const emptyHanded = renderAvatar({ series: FLAME_SERIES, sprite: "hob:teal" });
     expect(broken).toEqual(emptyHanded);
   });

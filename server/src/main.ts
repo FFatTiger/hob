@@ -14,7 +14,8 @@ import { ensurePlaywrightCli } from "./playwright-cli.ts";
 import { readLegacyModels } from "./settings.ts";
 import { releaseIdleTodosAtStartup } from "./todos.ts";
 import { seedBuiltinVault, seedDefaultPlugins } from "./dev-team.ts";
-import { recoverElicitationCards, retirePluginCards } from "./actions.ts";
+import { retirePluginCards } from "./actions.ts";
+import { t } from "../../shared/i18n.ts";
 
 export interface StartOptions {
   home?: string;
@@ -74,7 +75,9 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   syncGeneralIndex(generalSkillsDir(home));
   runtime.jobs.recover();
   runtime.delegations.recover();
-  recoverElicitationCards(runtime);
+  // 重启后插件那边挂着的请求没了：开着的表单卡作废（回调卡不靠它，照常能点）
+  const restarted = t("服务已重启，这项确认已失效，请让助手重新发起。");
+  for (const plugin of runtime.plugins.store.list()) retirePluginCards(runtime, plugin.id, restarted);
   runtime.groups.recoverHandovers();
   await runtime.router.recover();
   // 重启后没有在跑的一轮（且不在等待自动续跑），任务按中断、转交按中断处理过了：手上没活的待办这时候收起

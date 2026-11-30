@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { McpError } from "@earendil-works/pi-mcp";
 import type { CardRecord } from "../../shared/types.ts";
-import { answerApproval, answerCard, recoverElicitationCards } from "../src/actions.ts";
+import { answerApproval, answerCard, retirePluginCards } from "../src/actions.ts";
 import { validateCard } from "../src/cards.ts";
 import { buildElicitationCard, parseElicitationRequest, resolveElicitationAction } from "../src/mcp-elicitation.ts";
 import { pluginToolsForAssistant } from "../src/plugin-host.ts";
@@ -380,8 +380,8 @@ describe("mcp elicitation runtime flow", () => {
       expect(res.status).toBe(409);
       expect(hob.runtime.store.card(stale.id)).toMatchObject({ status: "done", feedback: { unavailable: "这项确认已失效，请让助手重新发起。" } });
 
-      // 4. 启动恢复只作废 open 的 elicitation 卡片，不影响普通插件回调卡
-      const leftoverElicit: CardRecord = { ...stale, id: "c-recover-elicit" };
+      // 4. 进程重启后只作废 open 的表单卡（给了原因），不影响普通插件回调卡；插件更新时两种都作废
+      const leftoverElicit: CardRecord = { ...stale, id: "c-recover-elicit", status: "open" };
       const normalPluginCard: CardRecord = {
         id: "c-recover-normal",
         owner: { type: "plugin", pluginId: "github", assistantId: "hob" },
@@ -392,12 +392,17 @@ describe("mcp elicitation runtime flow", () => {
       };
       hob.runtime.store.saveCard(leftoverElicit);
       hob.runtime.store.saveCard(normalPluginCard);
-      recoverElicitationCards(hob.runtime);
+      retirePluginCards(hob.runtime, "github", "服务已重启，这项确认已失效，请让助手重新发起。");
       expect(hob.runtime.store.card(leftoverElicit.id)).toMatchObject({
         status: "done",
         feedback: { unavailable: "服务已重启，这项确认已失效，请让助手重新发起。" },
       });
       expect(hob.runtime.store.card(normalPluginCard.id)?.status).toBe("open");
+      retirePluginCards(hob.runtime, "github");
+      expect(hob.runtime.store.card(normalPluginCard.id)).toMatchObject({
+        status: "done",
+        feedback: { unavailable: "GitHub 更新了，这张卡是更新前出的，已作废。还需要的话，请助手重新发起。" },
+      });
     } finally {
       await hob.runtime.plugins.close();
       hob.close();

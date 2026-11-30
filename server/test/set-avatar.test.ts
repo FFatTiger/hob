@@ -126,7 +126,7 @@ describe("set_avatar：三种用法", () => {
     try {
       const po = nonPrimary(hob);
       const tool = buildRouterTools(hob.runtime, "hob").find((item) => item.name === "set_avatar")!;
-      expect(JSON.stringify(tool.parameters)).toContain("当前是火苗系列，没有角色可选");
+      expect(JSON.stringify(tool.parameters)).toContain("这套形象只有一个角色");
       const sprite = await run(hob, "hob", { sprite: "book", assistant: po.id });
       expect(sprite.isError).toBeUndefined();
       expect(sprite.text).toBe("已更换头像。");

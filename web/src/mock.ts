@@ -81,7 +81,7 @@ import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename }
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, getAvatarSeries, isAvatarSeriesId, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
-import { avatarCasting, castKeyOf, seedCastingRows, setAvatarCasting, type CastingRegistry } from "../../shared/avatar-casting.ts";
+import { avatarCasting, castKeyOf, isSelfCast, seedCastingRows, setAvatarCasting, type CastingRegistry } from "../../shared/avatar-casting.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
@@ -692,11 +692,11 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     ...(scene === "cast-new" ? [] : [ROBOTS]),
     ...CAST_SERIES,
   ];
-  // 演示数据里的旧 avatarPicks 当作已经迁进选角结果；同一个形象只算一次
+  // 演示数据里的旧 avatarPicks 当作已经迁进选角结果；同一个形象只算一次；只有一个角色的形象（火苗）没有选角
   const casting: CastingRegistry = {};
   for (const item of seriesList) {
     const castId = castKeyOf(item);
-    if (casting[castId]) continue;
+    if (casting[castId] || isSelfCast(item)) continue;
     const rows = seedCastingRows(item, assistants);
     for (const assistant of assistants) {
       const picked = assistant.avatarPicks?.[item.id];

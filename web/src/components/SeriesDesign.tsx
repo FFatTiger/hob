@@ -78,7 +78,8 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel, currentSe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const canReuse = Boolean(currentSeries && currentSeries.id !== "flame" && currentSeries.characters.length);
+  // 只有一个角色的形象（火苗）没有「每个助手现在的角色」可沿用
+  const canReuse = Boolean(currentSeries && currentSeries.characters.length > 1);
   const upload = async (files: FileList | null) => {
     const picked = Array.from(files ?? []).filter((f) => f.type.startsWith("image/")).slice(0, MAX_REFS - refs.length);
     if (!picked.length) return;

@@ -20,12 +20,12 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { basename, join, resolve } from "node:path";
 import { castById, DUTY_SLOTS } from "../shared/avatar-cast.ts";
 import { isSameCharacter } from "../shared/avatar-roles.ts";
-import { animalsCastDesign, validateAvatarSeries } from "../shared/avatar-series.ts";
+import { BUILTIN_AVATAR_SERIES, animalsCastDesign, validateAvatarSeries } from "../shared/avatar-series.ts";
 import { AVATAR_STYLES, avatarStyleById } from "../shared/avatar-styles.ts";
 import { seriesTemplatePrompt } from "../server/src/avatar-prompt.ts";
 import { decodeImage, encodeWebp } from "../server/src/avatar-normalize.ts";
 
-const BUILTIN_IDS = ["flame", "animals-flat", "animals-clay", "animals-pixel"];
+const BUILTIN_IDS = BUILTIN_AVATAR_SERIES.map((series) => series.id);
 const SLUG = /^[a-z0-9-]+$/;
 const PLACEHOLDER = "__CHARACTERS__";
 /** 主助手在内置数据里的 id 固定是 hob：职责位 main 对应的那个助手就是它。 */

@@ -15,6 +15,7 @@ import type {
   DesktopView,
   Draft,
   EffectiveRule,
+  Face,
   Group,
   GroupItem,
   GroupItemsPage,
@@ -86,6 +87,8 @@ import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
+import { faceById } from "../../shared/faces.ts";
+import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 
@@ -100,6 +103,30 @@ const MOCK_LOOKS: Record<string, string> = {
   bird: "小望远镜",
   coin: "小算盘",
 };
+
+/**
+ * 自己做的演示头像（现编）：一个举着小望远镜的（两个助手共用一个），一个手里拿着小照片的。
+ * 预设头像是火苗里那三十个，在前端代码里（shared/faces.ts），不在演示数据里。
+ */
+const MOCK_FACES: Face[] = [
+  { id: "f-scope1", name: "小望远镜", preset: false, emblem: "小望远镜", emblemBy: "user", flame: "bird", createdBy: "bird" },
+  {
+    id: "f-photo1",
+    name: "小照片",
+    preset: false,
+    createdBy: "house",
+    flame: {
+      art: [
+        "................", "................", "................", "................", "................",
+        "................", "................", "................", "................",
+        "..........kkkkk.", "..........kwwwk.", "..........kwrwk.", "..........kwrwk.", "..........kwwwk.", "..........kkkkk.",
+        "................",
+      ],
+      pal: { w: "#fff3d6", r: "#ff8a00" },
+      dx: 0,
+    },
+  },
+];
 
 /**
  * 302 演示用的一套选角：原创世界「旧收音机里的小机器人」，角色、动作都是现编的，不写用户自己的环境。
@@ -383,6 +410,8 @@ interface Db {
   cards: Record<string, CardRecord>;
   /** 头像系列详情页的演示数据：一个生成的角色，三张进度卡（正在检查、重画一次后完成、三次都失败） */
   avatars: AvatarGenView;
+  /** 自己做的头像（预设头像在前端代码里）；演示里有一个两个助手共用 */
+  faces: Face[];
 }
 
 /**
@@ -790,8 +819,7 @@ function buildDb(scene: SceneId): Db {
       id: "bird",
       name: L("行业动态", "Industry news"),
       duty: L("每天 6 条行业动态", "Six industry updates a day"),
-      sprite: "bird",
-      look: { emblem: "小望远镜" },
+      sprite: "f-scope1:blue",
       primary: false,
       pinned: false,
       hidden: false,
@@ -806,19 +834,8 @@ function buildDb(scene: SceneId): Db {
       id: "house",
       name: L("家里 NAS", "Photos"),
       duty: L("相册和备份", "Photos and backups"),
-      // 自画头像：换了动物系列就映射不上，详情页里要给它生成
-      sprite: "custom",
-      // 手里自己画的一张小照片（相册和备份），画在火苗右边
-      prop: {
-        art: [
-          "................", "................", "................", "................", "................",
-          "................", "................", "................", "................",
-          "..........kkkkk.", "..........kwwwk.", "..........kwrwk.", "..........kwrwk.", "..........kwwwk.", "..........kkkkk.",
-          "................",
-        ],
-        pal: { w: "#fff3d6", r: "#ff8a00" },
-        dx: 0,
-      },
+      // 相册和备份：用「家/NAS」那个预设头像（自画头像的演示放在 nobody 用的那个上）
+      sprite: "house",
       primary: false,
       pinned: false,
       hidden: false,
@@ -832,8 +849,7 @@ function buildDb(scene: SceneId): Db {
       id: "coin",
       name: L("记账", "Budget"),
       duty: L("账单和预算", "Bills and budgets"),
-      sprite: "coin",
-      look: { emblem: "小算盘" },
+      sprite: "f-scope1:green",
       // 像素动物系列里用的是生成出来的角色（第 3 次换了主体才过的那个）
       avatarPicks: { "animals-pixel": "gen-switch1" },
       primary: false,
@@ -2567,6 +2583,7 @@ cp now.txt "$seen"`,
     approvals,
     drafts: { "d-bird": draft },
     avatars: mockAvatarGen(avatarSeries, scene, assistants),
+    faces: clone(MOCK_FACES),
     routines: scene.startsWith("readme-") ? routines.filter((r) => r.id === "r-weekly-draft" || r.id === "r-daily") : routines,
     assistantSkills: { bird: [
       { name: "daily-brief", title: "每日行业简报", description: "整理值得关注的行业动态。", path: "/mock/assistants/bird/skills/daily-brief/SKILL.md", version: 2, createdAt: at(7, 9), updatedAt: at(1, 9), uses: 3, lastUsedAt: at(0, 9), enabled: true },
@@ -4381,6 +4398,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
       avatars: clone(db.avatars),
+      faces: clone(db.faces),
     }),
     settings: async () => clone(db.settings),
     rules: async () => ({ rules: clone(globalRules) }),
@@ -5712,10 +5730,34 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (a.primary) return { assistant: clone(a), written: false };
       emit({ type: "assistant-look", assistantId, writing: true });
       await new Promise((resolve) => setTimeout(resolve, 1200));
-      const look = rewrite || !a.look?.emblem ? { emblem: MOCK_LOOKS[assistantId] ?? MOCK_LOOKS.default } : a.look;
-      setAssistant(assistantId, { look });
+      const parsed = parseSprite(a.sprite);
+      const face = faceById(parsed?.face);
+      const emblem = MOCK_LOOKS[assistantId] ?? MOCK_LOOKS.default;
+      const written = Boolean(rewrite) || !face?.emblem;
+      if (written) {
+        if (face && !face.preset) {
+          face.emblem = emblem;
+          face.emblemBy = "model";
+        } else {
+          const created: Face = { id: `f-${db.faces.length.toString(36).padStart(2, "0")}abcd`, name: emblem, preset: false, emblem, emblemBy: "model", ...(face?.flame ? { flame: face.flame } : {}), createdBy: a.id };
+          db.faces = [...db.faces, created];
+          a.sprite = `${created.id}:${parsed?.color ?? "orange"}`;
+        }
+        emit({ type: "faces", faces: clone(db.faces) });
+      }
       emit({ type: "assistant-look", assistantId, writing: false });
-      return { assistant: clone(a), written: true };
+      emit({ type: "assistant", assistant: clone(a) });
+      return { assistant: clone(a), written };
+    },
+    // 删掉一个自己做的头像（演示）：还有助手在用就拒，原因和真的接口一样
+    deleteFace: async (faceId) => {
+      const face = db.faces.find((item) => item.id === faceId);
+      if (!face) throw new ApiError(404, "没有这个头像。");
+      const users = db.assistants.filter((item) => parseSprite(item.sprite)?.face === faceId);
+      if (users.length) throw new ApiError(400, `还有 ${users.length} 个助手在用这个头像，先给它们换一个再删。`);
+      db.faces = db.faces.filter((item) => item.id !== faceId);
+      emit({ type: "faces", faces: clone(db.faces) });
+      return { ok: true as const, faces: clone(db.faces) };
     },
     // 头像生成（演示）：见上面的 startAvatarGen
     avatarGenStart: (seriesId, assistantIds) => startAvatarGen(seriesId, assistantIds),

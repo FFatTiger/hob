@@ -26,6 +26,8 @@ import type {
   EmbeddingSettingsSaved,
   EmbeddingTestResult,
   ExportedMarkdown,
+  Face,
+  LookPatch,
   Group,
   GroupItemsPage,
   GroupProfile,
@@ -282,9 +284,11 @@ export interface HobApi {
   ): Promise<{ ok: true; rule: Rule }>;
   deleteAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   resetAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
-  patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string } }): Promise<{ rule?: Rule } | void>;
-  /** 让模型写形象定义：只填空着的项；rewrite 整份重写。写失败时 error 是原因（也记在 assistant.look.error） */
+  patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string }; look?: LookPatch }): Promise<{ rule?: Rule } | void>;
+  /** 让模型写标志物：只填空着的项；rewrite 整份重写。写失败时 error 是原因（也记在 assistant.faceError） */
   writeAssistantLook(assistantId: string, rewrite?: boolean): Promise<{ assistant: AssistantSummary; written: boolean; error?: string }>;
+  /** 删掉一个自己做的头像：没人在用的才删得掉，失败时给原因 */
+  deleteFace(faceId: string): Promise<{ ok: true; faces: Face[] }>;
   /** 头像生成：为映射不上的助手开始 / 重试一个 run；「用这个」把生成的角色记成助手的选择 */
   avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
   /** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run */
@@ -587,6 +591,7 @@ export const realApi: HobApi = {
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
   writeAssistantLook: (assistantId, rewrite) =>
     req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
+  deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`/api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
   avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
   avatarGenCast: (seriesId, castCharacters) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, castCharacters })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),

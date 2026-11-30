@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, avatarName, getAvatarSeries, seriesMappings, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
 import { setAvatarCasting } from "../../../shared/avatar-casting.ts";
 import { displayPicks, pickedAssistantsOf } from "../../../shared/avatar-casting.ts";
-import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
+import { setCustomFaces } from "../../../shared/faces.ts";
+import type { AssistantSummary, AvatarGenRun, Face } from "../../../shared/types.ts";
 import { parseRoute, routeHash } from "../route.ts";
 
 const state = vi.hoisted(() => ({
@@ -26,18 +27,25 @@ vi.mock("../store.ts", () => ({
 }));
 vi.mock("./Panel.tsx", () => ({ SpritePicker: ({ aid }: { aid: string }) => <div data-picker={aid} /> }));
 vi.mock("../sprites.tsx", () => ({
-  Avatar: ({ character, assistantId, series, prop, size, title }: { character?: string; assistantId?: string; series?: unknown; prop?: { pal: Record<string, string> }; size: number; title?: string }) => (
-    <span className="av" data-char={character ?? (assistantId ? `ctx:${assistantId}` : undefined)} data-series={typeof series === "string" ? series : undefined} data-prop={prop ? Object.values(prop.pal).join(",") : undefined} data-size={size} title={title}>头像</span>
+  Avatar: ({ character, assistantId, series, size, title }: { character?: string; assistantId?: string; series?: unknown; size: number; title?: string }) => (
+    <span className="av" data-char={character ?? (assistantId ? `ctx:${assistantId}` : undefined)} data-series={typeof series === "string" ? series : undefined} data-size={size} title={title}>头像</span>
   ),
 }));
 
 import { SeriesDetail, SeriesFaceSheet, buildFaces, failReason, latestRun } from "./SeriesDetail.tsx";
 
+/** 一个自己做的头像（演示）：手上画着一点东西；和「自画」有关的用例都用它。 */
+const CUSTOM_FACE: Face = {
+  id: "f-test01",
+  name: "自画",
+  preset: false,
+  flame: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwk....", "....krrrrrrk....", "................"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 },
+};
+
 const custom = (over: Partial<AssistantSummary> & { id: string }): AssistantSummary => ({
   name: over.id,
   duty: "",
-  sprite: "custom",
-  prop: { art: ["................", "......kkkk......", ".....krrrrk.....", "....krrrrrrk....", "....krwwrwwk....", "....krrrrrrk....", "................"], pal: { h: "#ffc21a", a: "#ff8a00" }, dx: 2 },
+  sprite: "f-test01",
   primary: false,
   pinned: false,
   hidden: false,
@@ -58,14 +66,15 @@ const generated: GeneratedAvatarCharacter = {
 };
 
 const team: AssistantSummary[] = [
-  custom({ id: "hob", name: "Hob", sprite: "hob", prop: undefined, primary: true }),
-  custom({ id: "page", name: "写作", sprite: "page", prop: undefined }),
-  custom({ id: "ops", name: "服务器", sprite: "server", prop: undefined, avatarPicks: { "animals-pixel": "whale" } }),
-  custom({ id: "writer", name: "写作二号", sprite: "page", prop: undefined, avatarPicks: { "animals-pixel": "gen-abc123" } }),
-  custom({ id: "coach", name: "敏捷", sprite: "custom" }),
+  custom({ id: "hob", name: "Hob", sprite: "hob", primary: true }),
+  custom({ id: "page", name: "写作", sprite: "page" }),
+  custom({ id: "ops", name: "服务器", sprite: "server", avatarPicks: { "animals-pixel": "whale" } }),
+  custom({ id: "writer", name: "写作二号", sprite: "page", avatarPicks: { "animals-pixel": "gen-abc123" } }),
+  custom({ id: "coach", name: "敏捷" }),
 ];
 
 function setup(over: Partial<Record<string, unknown>> = {}) {
+  setCustomFaces([CUSTOM_FACE]);
   setGeneratedAvatarCharacters([generated]);
   setExtraAvatarSeries([]);
   setAvatarCasting({ animals: { hob: { characterId: "lion" }, page: { characterId: "cat" }, ops: { characterId: "whale", picked: true }, writer: { characterId: "gen-abc123", picked: true }, coach: { characterId: "rabbit" } } });

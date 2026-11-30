@@ -109,7 +109,7 @@ export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onC
     <div className="series-sheet" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="series-sheet-card" role="dialog" aria-modal="true" aria-label={face.name}>
         <div className={`series-sheet-face${face.running ? " running" : ""}`}>
-          {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={128} /> : <PendingAvatar name={face.name} size={128} />}
+          {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} size={128} /> : <PendingAvatar name={face.name} size={128} />}
           {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
         </div>
         <div className="series-sheet-name">{face.name}</div>
@@ -120,7 +120,7 @@ export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onC
         ) : series.supportsProps ? (
           // 画助手本人的形象（火苗）：一个角色，能改的是标志物和颜色
           <div className="series-sheet-picker">
-            <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} prop={face.assistant.prop} series={series} onDone={onClose} />
+            <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} series={series} onDone={onClose} />
           </div>
         ) : (
           <FaceChoices face={face} assistant={face.assistant} series={series} busy={busy} canGenerate={canGenerate} onGenerate={onRedraw} />
@@ -146,7 +146,7 @@ function FaceChoices({ face, assistant, series, busy, canGenerate, onGenerate }:
           const on = character.id === face.characterId;
           return (
             <button key={character.id} type="button" className={`series-cell${on ? " on" : ""}`} aria-pressed={on} onClick={() => void pick(character.id)}>
-              <span className="series-cell-face"><Avatar series={series} character={character.id} sprite={assistant.sprite} prop={assistant.prop} size={64} /></span>
+              <span className="series-cell-face"><Avatar series={series} character={character.id} sprite={assistant.sprite} size={64} /></span>
               <span className="series-cell-name">{avatarName(character)}</span>
             </button>
           );
@@ -273,7 +273,7 @@ export function SeriesDetail({ id }: { id: string }) {
         {faces.map((face) => (
           <button key={face.key} type="button" className={`series-cell${face.running ? " running" : ""}`} onClick={() => setOpen(face.key)}>
             <span className="series-cell-face">
-              {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={88} /> : <PendingAvatar name={face.name} size={88} />}
+              {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} size={88} /> : <PendingAvatar name={face.name} size={88} />}
               {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
             </span>
             <span className="series-cell-name">{face.name}</span>
@@ -389,11 +389,10 @@ function failureOf(attempt: AvatarGenAttempt): string {
 }
 
 /** 生成进度卡：一个助手一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和两个按钮，失败是原因和重试。 */
-export function GenCard({ run, series, sprite, prop, newFlow, onRetry, onUsePreset }: {
+export function GenCard({ run, series, sprite, newFlow, onRetry, onUsePreset }: {
   run: AvatarGenRun;
   series: AvatarSeries;
   sprite: string;
-  prop?: AssistantSummary["prop"];
   onRetry: () => void;
   /** 这套系列走新流程：失败时「重试」也重新选角、带着基准画，不走老的写主体那一套 */
   newFlow?: boolean;
@@ -457,7 +456,7 @@ export function GenCard({ run, series, sprite, prop, newFlow, onRetry, onUsePres
       {run.status === "done" && run.characterId ? (
         <div className="gen-result">
           <div className="gen-sizes">
-            {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} prop={prop} size={size} />)}
+            {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} size={size} />)}
           </div>
           <div className="gen-actions">
             {run.auto || run.castCharacter ? null : <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>}

@@ -96,7 +96,7 @@ export function AvatarPicker({
                 >
                   <span className="avatar-faces" aria-hidden="true">
                     {facesOf(item.series).map(({ assistant, character }) => (
-                      <Avatar key={assistant.id} series={item.series} character={character} sprite={assistant.sprite} prop={assistant.prop} size={32} />
+                      <Avatar key={assistant.id} series={item.series} character={character} sprite={assistant.sprite} size={32} />
                     ))}
                   </span>
                   <span className="avatar-card-name">
@@ -131,7 +131,7 @@ export function AvatarPicker({
                   onClick={() => (styleTap({ draft, on }) === "open" ? onOpen(entry.series.id) : onPick(entry.series.id))}
                 >
                   <span className="avatar-style-face">
-                    {primary ? <Avatar series={entry.series} character={primary.character} sprite={primary.assistant.sprite} prop={primary.assistant.prop} size={40} /> : null}
+                    {primary ? <Avatar series={entry.series} character={primary.character} sprite={primary.assistant.sprite} size={40} /> : null}
                     {on ? <span className="avatar-check" aria-hidden="true"><Icon name="check" size={10} /></span> : null}
                   </span>
                   <span className="avatar-style-name">

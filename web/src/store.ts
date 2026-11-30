@@ -4,6 +4,7 @@ import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
+import { setCustomFaces } from "../../shared/faces.ts";
 import { setAvatarCasting } from "../../shared/avatar-casting.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
@@ -20,6 +21,8 @@ import type {
   AssistantTopicSummary,
   AvatarGenRun,
   AvatarGenView,
+  Face,
+  LookPatch,
   Bootstrap,
   ClaudeCodeSettings,
   Delegation,
@@ -194,6 +197,8 @@ export interface State {
   pluginUpdates: PluginUpdate[];
   /** 本机生成的头像角色和生成过程（设置 → 外观 → 头像系列详情页）；角色同时登记进 shared 的表，getAvatarSeries 会合并它们 */
   avatarGen: AvatarGenView;
+  /** 自己做的头像（预设的在前端代码里）：火苗下挑头像用，同时登记进 shared/faces 的表 */
+  faces: Face[];
   knowledge: { category: string; q: string; kind: KnowledgeGroup | ""; assistantId: string; entries: (KnowledgeEntry & { snippet?: string })[]; collections: KnowledgeCollection[]; collectionsLoaded: boolean; hasMore: boolean; loading: boolean; error: string | null };
   section: SettingsSection | null; // 设置页当前分栏；null = 手机上的列表（桌面当通用看）
   sub: SettingsSub | null; // 分栏里再进一层（模型详情、添加模型）；null = 分栏本身
@@ -399,6 +404,7 @@ function initial(): State {
     pluginSignIn: {},
     pluginUpdates: [],
     avatarGen: { generated: [], runs: [], series: [], seriesErrors: [] },
+    faces: [],
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
     section: null,
     sub: null,
@@ -1308,6 +1314,7 @@ async function loadBootstrap(reconnect = false) {
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
+      faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
       ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
       ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
@@ -1639,6 +1646,9 @@ function applyEventState(ev: HobEvent) {
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });
       break;
+    case "faces":
+      set({ faces: applyFaces(ev.faces) });
+      break;
     case "avatar-gen":
       set((s) => ({
         avatarGen: {
@@ -1656,6 +1666,12 @@ function applyEventState(ev: HobEvent) {
       if (ev.casting) setAvatarCasting(ev.casting);
       break;
   }
+}
+
+/** 登记自己做的头像（AllFaces / faceById 会用到，渲染头像时按 sprite 里的 id 查）。 */
+function applyFaces(faces: Face[]): Face[] {
+  setCustomFaces(faces);
+  return faces;
 }
 
 /** 登记本机生成的角色（getAvatarSeries 会合并它们）、登记表里的系列和选角结果，run 按开始时间新的在前。 */
@@ -3087,12 +3103,12 @@ export async function runRoutine(id: string) {
 
 /* ---------------- 助手档案 ---------------- */
 
-export async function patchAssistant(id: string, patch: Partial<Assistant>) {
+export async function patchAssistant(id: string, patch: Partial<Assistant> & { look?: LookPatch }) {
   const before = state.assistants.find((a) => a.id === id);
   const beforeProfile = state.profiles[id];
   if (!before) return t("助手不存在。");
-  // 选角结果存在服务端（选角结果），助手档案里不再写 avatarPicks；本地不合并这个旧字段
-  const { avatarPicks: _avatarPicks, ...mergedPatch } = patch;
+  // 选角结果存在服务端，标志物写在头像上：这两项不进助手档案的本地合并
+  const { avatarPicks: _avatarPicks, look: _look, ...mergedPatch } = patch;
   set((s) => ({
     assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...mergedPatch } : a)),
     profiles: s.profiles[id]
@@ -3134,8 +3150,18 @@ export async function writeAssistantLook(id: string, rewrite = false): Promise<s
   }
 }
 
-/** 头像生成：开始 / 重试 / 用这个。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
-export async function startAvatarGen(seriesId: string, assistantIds: string[]): Promise<string | null> {
+/** 删掉一个自己做的头像：还有助手在用时返回接口给的原因。 */
+export async function deleteAssistantFace(faceId: string): Promise<string | null> {
+  try {
+    const { faces } = await api.deleteFace(faceId);
+    set({ faces: applyFaces(faces) });
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 头像生成：开始 / 重试 / 用这个。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */export async function startAvatarGen(seriesId: string, assistantIds: string[]): Promise<string | null> {
   try {
     const { runs } = await api.avatarGenStart(seriesId, assistantIds);
     if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));

@@ -200,11 +200,11 @@ function CastRow({ role, assistantName, canEmblem, onChange, disabled }: {
 }
 
 /** 全家福的一格：这个助手的头像（还没画好的是占位）+ 名字 + 重画。 */
-function LineupCell({ series, assistantId, assistantName, sprite, prop, size }: { series: AvatarSeries; assistantId: string; assistantName: string; sprite: string; prop?: Parameters<typeof Avatar>[0]["prop"]; size: number }) {
+function LineupCell({ series, assistantId, assistantName, sprite, size }: { series: AvatarSeries; assistantId: string; assistantName: string; sprite: string; size: number }) {
   const drawn = series.characters.find((character) => "owner" in character && character.owner === assistantId);
   return (
     <div className="cast-cell">
-      {drawn ? <Avatar series={series} character={drawn.id} sprite={sprite} prop={prop} size={size} title={avatarName(drawn)} /> : <PendingAvatar name={assistantName} size={size} />}
+      {drawn ? <Avatar series={series} character={drawn.id} sprite={sprite} size={size} title={avatarName(drawn)} /> : <PendingAvatar name={assistantName} size={size} />}
       <span className="cast-cell-name">{assistantName}</span>
     </div>
   );
@@ -405,7 +405,7 @@ export function SeriesDesign({ id }: { id: string }) {
           <div className="note">{t("先画主助手。满意了就用这张定调：它是这套的基准，其余每张都带着它画，保持是同一套。")}</div>
           {mainRun ? (
             <div className="series-assistant">
-              <GenCard run={mainRun} series={series} sprite={assistantOf(mainId)?.sprite ?? "hob"} prop={assistantOf(mainId)?.prop} onRetry={() => {
+              <GenCard run={mainRun} series={series} sprite={assistantOf(mainId)?.sprite ?? "hob"} onRetry={() => {
                 const role = rows.find((entry) => entry.assistantId === mainId);
                 const editedRole = role ? edited(role) : undefined;
                 void run(() => designAvatarSeries.redraw(series.id, { assistantId: mainId, ...(editedRole ? { role: editedRole } : {}) }));
@@ -446,7 +446,7 @@ export function SeriesDesign({ id }: { id: string }) {
             <div className="cast-lineup">
               {roles.map((role) => {
                 const assistant = assistantOf(role.assistantId);
-                return <LineupCell key={role.assistantId} series={series} assistantId={role.assistantId} assistantName={assistant?.name ?? role.assistantId} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} size={48} />;
+                return <LineupCell key={role.assistantId} series={series} assistantId={role.assistantId} assistantName={assistant?.name ?? role.assistantId} sprite={assistant?.sprite ?? "hob"} size={48} />;
               })}
             </div>
             <div className="note">{t("并排看一眼是不是同一套；哪张不满意在下面单独重画。")}</div>
@@ -468,7 +468,7 @@ export function SeriesDesign({ id }: { id: string }) {
                 return (
                   <div key={role.assistantId} className="series-assistant">
                     <div className="list-row setting-row series-row">
-                      {drawn ? <Avatar series={series} character={drawn.id} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} size={36} /> : <PendingAvatar name={assistant?.name ?? role.assistantId} size={36} />}
+                      {drawn ? <Avatar series={series} character={drawn.id} sprite={assistant?.sprite ?? "hob"} size={36} /> : <PendingAvatar name={assistant?.name ?? role.assistantId} size={36} />}
                       <span className="rmain rbtn series-main">
                         <span className="rname">{assistant?.name ?? role.assistantId}<span className="tag">{role.name}</span></span>
                         <span className={latest?.status === "failed" && !drawn ? "rprov series-unmapped" : "rprov"} title={role.subject}>{drawn ? t("已画好") : latest?.status === "failed" ? t("生成失败") : latest ? t("正在画") : t("排队中")}</span>
@@ -487,7 +487,7 @@ export function SeriesDesign({ id }: { id: string }) {
                         </div>
                       </div>
                     ) : null}
-                    {latest && latest.status !== "done" ? <GenCard run={latest} series={series} sprite={assistant?.sprite ?? "hob"} prop={assistant?.prop} onRetry={() => void run(() => designAvatarSeries.redraw(series.id, { assistantId: role.assistantId }))} /> : null}
+                    {latest && latest.status !== "done" ? <GenCard run={latest} series={series} sprite={assistant?.sprite ?? "hob"} onRetry={() => void run(() => designAvatarSeries.redraw(series.id, { assistantId: role.assistantId }))} /> : null}
                   </div>
                 );
               })}

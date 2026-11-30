@@ -11,7 +11,7 @@ import {
 } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { spriteEyes } from "../../shared/sprites.ts";
-import type { CustomProp, SpriteId } from "../../shared/types.ts";
+import type { SpriteId } from "../../shared/types.ts";
 
 export interface AvatarSeriesContextValue {
   series: AvatarSeries;
@@ -94,7 +94,6 @@ const PEEK_TURNS = 7;
 export function Avatar({
   assistantId,
   sprite,
-  prop,
   series,
   character,
   expression,
@@ -108,7 +107,6 @@ export function Avatar({
 }: {
   assistantId?: string;
   sprite: SpriteId;
-  prop?: CustomProp;
   series?: AvatarSeries | string;
   character?: string;
   expression?: AvatarExpressionState;
@@ -148,7 +146,6 @@ export function Avatar({
     series: activeSeries,
     characterId: resolvedCharacter,
     sprite,
-    prop,
     expression: effectiveExpression,
   });
 

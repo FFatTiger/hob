@@ -12,6 +12,7 @@ import {
   draftCharacter,
   eyeReach,
   getAvatarSeries,
+  hasCastFlow,
   isAvatarSeriesId,
   renderAvatar,
   resolveSeriesPicks,
@@ -187,6 +188,37 @@ describe("头像系列格式", () => {
     expect(bad((s) => { s.kind = "gif"; })).toContain("kind 必须是 image、pixel 或 vector");
     // 图片系列不要求 ink 和 colorSlots，不写也能过
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
+  });
+
+  it("给新助手画头像用的设计（castDesign）：世界描述、画风、同一个角色、基准、标志物开关都有校验，有它才算走新流程", () => {
+    const design = { world: "同一个 Q 版鲸鱼娘，所有助手都是她", style: "Cute anime chibi sticker style.", character: "chibi whale girl, navy dress", base: "hub", emblem: true };
+    expect(hasCastFlow(IMAGE_SAMPLE)).toBe(false);
+    expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), castDesign: design }).ok).toBe(true);
+    // 一群不同的角色：不写 character；标志物可以关
+    const varied = { ...clone(IMAGE_SAMPLE), castDesign: { world: "一群住在旧收音机里的小机器人", style: "Flat vector-style illustration.", base: "node", emblem: false } };
+    expect(validateAvatarSeries(varied).ok).toBe(true);
+    // 自己设计的系列看选角表，不看 castDesign
+    const drafted = { ...clone(IMAGE_SAMPLE), design: { status: "ready" as const, description: "一支乐队", refs: [], roles: [{ assistantId: "a", name: "鼓手", subject: "a round drum robot", action: "hitting a big drum", emblem: true }], createdAt: "" } };
+    expect(hasCastFlow(drafted)).toBe(true);
+
+    const bad = (mutate: (series: any) => void) => {
+      const series = { ...clone(IMAGE_SAMPLE), castDesign: { ...design } } as any;
+      mutate(series);
+      const result = validateAvatarSeries(series);
+      expect(result.ok).toBe(false);
+      return result.ok ? [] : result.errors.join("；");
+    };
+    expect(bad((s) => { s.castDesign = "鲸鱼娘"; })).toContain("castDesign 必须是对象");
+    expect(bad((s) => { s.castDesign.world = " "; })).toContain("castDesign.world");
+    expect(bad((s) => { delete s.castDesign.world; })).toContain("castDesign.world");
+    expect(bad((s) => { s.castDesign.style = ""; })).toContain("castDesign.style");
+    expect(bad((s) => { s.castDesign.character = " "; })).toContain("castDesign.character");
+    expect(bad((s) => { s.castDesign.base = "nobody"; })).toContain("castDesign.base");
+    expect(bad((s) => { delete s.castDesign.base; })).toContain("castDesign.base");
+    expect(bad((s) => { s.castDesign.emblem = "yes"; })).toContain("castDesign.emblem");
+    // 基准角色可以只是角色表里有、还没画好（按角色表来的系列）
+    const castPending = { ...clone(IMAGE_SAMPLE), cast: "animals", castDesign: { ...design, base: "owl" } };
+    expect(validateAvatarSeries(castPending).ok).toBe(true);
   });
 
   it("像素动物的眼睛四方向各算各的，16 只每个方向都能动", () => {

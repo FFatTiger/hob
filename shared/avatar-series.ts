@@ -65,6 +65,24 @@ export interface AvatarSeriesDesign {
   createdAt: string;
 }
 
+/**
+ * 给新助手画头像用的设计（自带系列、插件装的系列）：这些系列是整套按常见职责画好的，没有逐助手的选角表，
+ * 但里面留着设计时的几样输入：世界描述、画风、是不是同一个角色、基准。
+ * 映射不上的助手要走新流程（先选角，再带着基准画）时照这一份；自己设计的系列用 design.roles，不走这里。
+ */
+export interface AvatarCastDesign {
+  /** 世界描述：设计这套时用户说的那句话 */
+  world: string;
+  /** 出图用的那一句英文画风（画风库里的固定句） */
+  style: string;
+  /** 同一个角色：所有助手都是它，外观就是这一句英文；没有就是一群不同的角色 */
+  character?: string;
+  /** 基准角色 id（主助手那个角色）：给新助手出图时拿它的图当参考 */
+  base: string;
+  /** 新助手带不带标志物 */
+  emblem: boolean;
+}
+
 export const AVATAR_EXPRESSION_STATES = ["idle", "think", "work", "ask", "done", "stuck"] as const;
 export type AvatarExpressionState = (typeof AVATAR_EXPRESSION_STATES)[number];
 
@@ -125,6 +143,8 @@ export interface PixelAvatarSeries {
   generation?: AvatarGenerationTemplate;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
+  /** 自带 / 插件装的系列：给新助手画头像用的设计（世界描述、画风、同一个角色、基准、标志物开关） */
+  castDesign?: AvatarCastDesign;
   /** 角色表 id（如 animals）：这套的角色来自哪张角色表，设置里按它归到形象「动物」；没写就是这套自己的角色（自己一个形象） */
   cast?: string;
   /** 画风 id（shared/avatar-styles.ts 的画风库）：和 cast 一起决定这套归到哪个形象的哪种画风；没写时画风一栏用这套自己的名字 */
@@ -171,6 +191,7 @@ export interface VectorAvatarSeries {
   generation?: AvatarGenerationTemplate;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
+  castDesign?: AvatarCastDesign;
   cast?: string;
   style?: string;
 }
@@ -200,6 +221,7 @@ export interface ImageAvatarSeries {
   generation?: AvatarGenerationTemplate;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
+  castDesign?: AvatarCastDesign;
   cast?: string;
   style?: string;
 }
@@ -673,6 +695,23 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     }
   }
 
+  if (raw.castDesign !== undefined) {
+    const design = raw.castDesign;
+    if (!isObject(design)) errors.push("castDesign 必须是对象");
+    else {
+      if (typeof design.world !== "string" || !design.world.trim()) errors.push("castDesign.world（世界描述）不能为空");
+      if (typeof design.style !== "string" || !design.style.trim()) errors.push("castDesign.style（英文画风那一句）不能为空");
+      if (design.character !== undefined && (typeof design.character !== "string" || !design.character.trim())) {
+        errors.push("castDesign.character 必须是一句非空的英文外观（同一个角色时写共用的那一句）");
+      }
+      // 基准角色可以还没画好（角色表里有、系列里没有），所以两张表都认
+      const castCharacters = typeof raw.cast === "string" ? castOf({ cast: raw.cast })?.characters : undefined;
+      const baseKnown = typeof design.base === "string" && (seenIds.has(design.base) || Boolean(castCharacters?.some((character) => character.id === design.base)));
+      if (!baseKnown) errors.push("castDesign.base 要是这套里的一个角色 id（基准角色）");
+      if (typeof design.emblem !== "boolean") errors.push("castDesign.emblem 必须是 true 或 false");
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return { ok: true, series: raw as unknown as AvatarSeries };
 }
@@ -853,6 +892,14 @@ export function registeredAvatarSeries(): AvatarSeries[] {
 /** 系列在磁盘上的目录名：插件系列的 id 里有「/」，换成「__」。 */
 export function avatarSeriesDirName(seriesId: string): string {
   return seriesId.replace("/", "__");
+}
+
+/**
+ * 这套系列有没有给新助手画头像的设计：自己设计的看选角表（design.roles），自带 / 插件装的看 castDesign。
+ * 有就走新流程（先给这个助手选角，再带着基准画），没有就走老的写主体。
+ */
+export function hasCastFlow(series: AvatarSeries): boolean {
+  return Boolean(series.design?.roles || series.castDesign);
 }
 
 export function isAvatarSeriesId(id: unknown): id is string {

@@ -65,6 +65,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     settings.json            界面可改的设置（主题、时区、网络代理、不走代理的地址、关于你、服务商、模型、并发、卡住判定、推送邮箱），带 revision，写入走 CAS
     secrets.json             密钥（0600，原子写），接口只写不读回：provider:<id>、imageApiKey
     push.json                Web Push：VAPID 密钥 + 订阅设备（0600，原子写）
+    proactive.json           主动联系：上次看过的时间、当天列过的条目、安静时段推迟的投递
     seeded.json              首次启动建过的内置内容（devTeam: true = 敏捷团队已建）
     engine/                  引擎目录：auth.json、models.json、bin（rg / fd）、资源；旧 mcp.json 迁移后保留为 mcp.json.bak
     plugins.json             已装插件、来源、开关、助手范围、工具开关和非敏感配置
@@ -327,6 +328,13 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - 群话题或助手话题关闭时，名下启用中的定时自动暂停（`active: false`，写 `pausedBy: "topicClosed"`）；用户自己手动暂停的定时不写 `pausedBy`。
   - 话题重新打开时，只恢复 `!active && pausedBy === "topicClosed"` 的定时，不覆盖用户手动暂停的项；若用户在话题关闭期间显式修改 `active: false`，会清掉 `pausedBy` 使其重开时不再自动恢复。重开恢复时若所有执行时间均已过去，按 `stopReason: "finished"` 停止。
   - 话题关闭期间到点直接跳过，且拒绝新建、手动启用（`active: true`）或立即运行（`runNow`）。
+
+## 主动联系（`server/src/proactive.ts`）
+
+- **设置**：`settings.general.proactive`（`ProactiveSettings`）：`enabled`、`times`（设置时区的 `HH:MM`，可多个）、`quietStart` / `quietEnd`。默认开、每天 09:00、安静时段 22:00–08:00；旧设置缺这一节时按默认补上。设置 → 通知里改，保存后立即重排。
+- **每天主动看一眼**：按 `times` 起 cron，范围是所有助手主对话/单聊、进行中的助手话题、群的综合和进行中的群话题。事实清单有六类：没做完的待办（带多久没动）、在等用户回答/确认的卡片和任务（带等了多久）、受阻或失败且用户还没看到的任务、今天和明天要到点的单次定时和跟进、上次主动看之后定时检查命中的、问过用户超过半天没回的对话。每条都带所在对话。清单为空或当天都已列过就不调用模型；有新的就作为 `[hob-event]` 送进主助手主对话，模型判断是否值得说、可以回 `NO_REPLY`。列过的条目按本地日期去重，第二天才重新列。
+- **安静时段**：主动看一眼和助手自己设的跟进到点时，若在安静时段内，记一条推迟记录，到安静时段结束再送；同一条已经排着就不重复记。推迟记录持久化在 `system/proactive.json`，启动时补送还没到的和已经到点的。用户自己在界面上设的定时、任务结果和对话里的回复不推迟。
+- **助手自己设的跟进**：用现有单次定时，`instructionBy` 是助手 id、`once: true`；不新增对象。定时列表、对话时间线照旧显示，列表里多一个「跟进」标记。什么时候设由系统提示词讲，代码只按 `instructionBy` 和 `once` 认定。
 
 ## 记忆（长期记忆）
 

@@ -7,6 +7,36 @@ export function pauseToolTimeoutForUser(signal?: AbortSignal): () => void {
   return (signal && userWaits.get(signal)?.()) ?? (() => {});
 }
 
+/** 按时长到期叫一次 expire 的计时，等人时可以停表、回来再接着走（和 limitToolCalls 的计时一个道理）。ms 不大于 0 就不计时。 */
+export function pausableTimer(ms: number, expire: () => void): { pause: () => void; resume: () => void; stop: () => void; readonly expired: boolean } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let remaining = ms;
+  let started = 0;
+  let pauses = 0;
+  let done = false;
+  let expired = false;
+  const arm = () => {
+    started = performance.now();
+    timer = setTimeout(() => { done = expired = true; expire(); }, remaining);
+    timer.unref?.();
+  };
+  if (ms > 0) arm();
+  return {
+    pause: () => {
+      if (done || pauses++ > 0) return;
+      clearTimeout(timer);
+      remaining = Math.max(0, remaining - (performance.now() - started));
+      if (remaining === 0) { done = expired = true; expire(); }
+    },
+    resume: () => {
+      if (done || pauses === 0 || --pauses > 0) return;
+      arm();
+    },
+    stop: () => { done = true; clearTimeout(timer); },
+    get expired() { return expired; },
+  };
+}
+
 /** 每次调用独立中止，保留工具最后一次输出供模型判断。 */
 export function limitToolCalls(tools: ToolDefinition<any, any>[], milliseconds: () => number): ToolDefinition<any, any>[] {
   return tools.map(tool => ({

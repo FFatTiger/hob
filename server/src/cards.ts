@@ -1,5 +1,6 @@
 import type {
   Card,
+  CardActionResult,
   CardBehavior,
   CardElement,
   CardText,
@@ -7,6 +8,9 @@ import type {
   CardValidationResult,
   ValidatedCard,
 } from "../../shared/cards.ts";
+
+/** 一张插件卡怎么结算：用户答了（结果留在卡上），或者没法再答了（写明原因）。 */
+export type PluginCardSettlement = { result: CardActionResult } | { unavailable: string };
 
 export const MAX_CARD_BYTES = 100 * 1024;
 export const MAX_CARD_ELEMENTS = 200;

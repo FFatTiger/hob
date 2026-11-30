@@ -176,6 +176,10 @@ export function validateMcpEntry(name: string, value: unknown): Validated {
     if (typeof toolExposure === "string") return { valid: false, reason: toolExposure };
     entry.toolExposure = toolExposure;
   }
+  // 只用一条连接：插件声明后并发调用排队、不多开第二个进程／会话
+  if (value.singleConnection !== undefined && typeof value.singleConnection !== "boolean") {
+    return { valid: false, reason: "singleConnection 必须是布尔值" };
+  }
   return { valid: true, entry };
 }
 
@@ -362,11 +366,11 @@ function applySecretMutations(
   return out;
 }
 
-/** 编辑时保留与服务种类无关的字段（提供方式、工具开关、超时、OAuth 客户端设置）。 */
+/** 编辑时保留与服务种类无关的字段（提供方式、工具开关、超时、OAuth 客户端设置、只用一条连接）。 */
 function preservedFields(previous: unknown): Record<string, unknown> {
   if (!isRecord(previous)) return {};
   const out: Record<string, unknown> = {};
-  for (const key of ["exposure", "toolExposure", "timeout", "oauth"]) {
+  for (const key of ["exposure", "toolExposure", "timeout", "oauth", "singleConnection"]) {
     if (previous[key] !== undefined) out[key] = previous[key];
   }
   if (previous.enabled === false) out.enabled = false;

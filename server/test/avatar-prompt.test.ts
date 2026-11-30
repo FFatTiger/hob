@@ -19,7 +19,7 @@ describe("出图提示词由代码拼", () => {
       IMAGE_CONTRACT,
       "Style: Flat vector-style illustration.",
       "Character: a cream typewriter robot with a paper roll. The character's main accent color is orange: use it for the largest colored area that is not the face.",
-      "Action: typing on tiny brass keys with a paper roll",
+      "Action: typing on tiny brass keys with a paper roll. Draw the held item oversized, about as big as the character, so it stays clear at a tiny size.",
     ]);
     expect(IMAGE_CONTRACT).toBe("A single character avatar for a small round profile picture: upper body, the face large and centered, the whole pose inside the frame, a clear and distinctive silhouette that stays readable at very small size. Plain flat white background. No text, no logo, no border, no frame, no scenery.");
   });

@@ -510,7 +510,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ### 出图提示词由代码拼（`server/src/avatar-prompt.ts`）
 
-`castImagePrompt` 按票里定的顺序一行一部分：契约句（`IMAGE_CONTRACT`，固定英文）→ `Style: {画风那一句}` → `Character: {外观}. The character's main accent color is {代表色}: use it for the largest colored area that is not the face.` → 带标志物时 `Action: {动作}` → 不是基准的再加 `The reference image is the lead character of this set. …`。世界是同一个角色的变体（每行外观描述相同，`isSameCharacter`）时，外观那一行换成 `the same character as the reference image, same face and body shape`，代表色那半句改成只落在蝴蝶结、饰边这类小处（`use it only for small accent details such as a bow, ribbon or trim`），不把整身衣服换色；参考图那一句去掉「but draw the character described above」。代表色用 `shared/sprites.ts` 的颜色 id（orange、green 等）。重画时把上一次检查没过的原因附在后面。像素画风把契约句换成像素模板的背景和尺寸要求（32×32 网格、2×2 眼睛、眼睛四周留 3 格、品红底、不要文字边框），其余照拼；规整、检查、尺寸和背景处理不变。
+`castImagePrompt` 按票里定的顺序一行一部分：契约句（`IMAGE_CONTRACT`，固定英文）→ `Style: {画风那一句}` → `Character: {外观}. The character's main accent color is {代表色}: use it for the largest colored area that is not the face.` → 带标志物时 `Action: {动作}. Draw the held item oversized, about as big as the character, so it stays clear at a tiny size.` → 不是基准的再加 `The reference image is the lead character of this set. …`。世界是同一个角色的变体（每行外观描述相同，`isSameCharacter`）时，外观那一行换成 `the same character as the reference image, same face and body shape`，代表色那半句改成只落在蝴蝶结、饰边这类小处（`use it only for small accent details such as a bow, ribbon or trim`），不把整身衣服换色；参考图那一句去掉「but draw the character described above」。代表色用 `shared/sprites.ts` 的颜色 id（orange、green 等）。重画时把上一次检查没过的原因附在后面。像素画风把契约句换成像素模板的背景和尺寸要求（32×32 网格、2×2 眼睛、眼睛四周留 3 格、品红底、不要文字边框），其余照拼；规整、检查、尺寸和背景处理不变。
 
 ### 角色表与「沿用动物」（`shared/avatar-cast.ts`）
 

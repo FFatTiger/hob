@@ -87,7 +87,7 @@ export function castImagePrompt(input: CastImagePromptInput): string {
     ? `The character's accent color is ${colorNameEn(input.color)}: use it only for small accent details such as a bow, ribbon or trim; the outfit and everything else keeps the character's own colors.`
     : `The character's main accent color is ${colorNameEn(input.color)}: use it for the largest colored area that is not the face.`;
   lines.push(`Character: ${subject}. ${accent}`);
-  if (input.role.emblem && input.role.action.trim()) lines.push(`Action: ${input.role.action.trim()}`);
+  if (input.role.emblem && input.role.action.trim()) lines.push(`Action: ${input.role.action.trim().replace(/[.\s]+$/, "")}. Draw the held item oversized, about as big as the character, so it stays clear at a tiny size.`);
   if (!input.base) lines.push(input.sameCharacter ? REFERENCE_LINE_SAME : REFERENCE_LINE);
   if (input.pixel) lines.push(PIXEL_TAIL);
   const prompt = lines.join("\n");

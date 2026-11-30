@@ -440,6 +440,50 @@ export function buildElicitationCard(parsed: ParsedMcpElicitation, pluginName: s
     };
   }
 
+  // 单个必填单选枚举（≤5 项）：直接画成一键操作按钮，省去“先选再点提交”与重复的拒绝按钮。
+  const sole = parsed.fields.length === 1 ? parsed.fields[0] : undefined;
+  if (sole && sole.kind === "enum" && sole.required && sole.options.length <= 5) {
+    const isDangerOption = (value: string) => /^(deny|reject|refuse|block|abort|no)$/i.test(value.trim());
+    let primaryAssigned = false;
+    const optionButtons: CardElement[] = sole.options.map((option) => {
+      let buttonType: "primary_filled" | "default" | "danger" = "default";
+      if (isDangerOption(option.value)) {
+        buttonType = "danger";
+      } else if (!primaryAssigned) {
+        buttonType = "primary_filled";
+        primaryAssigned = true;
+      }
+      return {
+        tag: "button",
+        text: redact(option.label),
+        type: buttonType,
+        behaviors: [{
+          type: "callback",
+          value: {
+            elicitation_action: "accept",
+            elicitation_choice_field: sole.name,
+            elicitation_choice_value: option.value,
+          },
+        }],
+      };
+    });
+    const subtitle = sole.label && sole.label !== sole.name ? redact(sole.label) : undefined;
+    return {
+      header: {
+        title: t("{plugin} 请求确认", { plugin: pluginName }),
+        ...(subtitle ? { subtitle } : {}),
+      },
+      body: {
+        elements: [
+          { tag: "markdown", content: safeMessage },
+          ...(sole.hint ? [{ tag: "div" as const, text: redact(sole.hint) }] : []),
+          ...optionButtons,
+          { tag: "button", text: t("取消"), type: "default", behaviors: [{ type: "callback", value: { elicitation_action: "cancel" } }] },
+        ],
+      },
+    };
+  }
+
   // 拒绝与取消按钮放在 form 外面：未填必填项时也可以直接拒绝或取消。
   return {
     header: { title: t("{plugin} 请求确认", { plugin: pluginName }) },
@@ -513,6 +557,28 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
       cardResult: {
         action: input.action,
         buttonText: input.button_text || t("已允许"),
+      },
+    };
+  }
+
+  // 一键单选按钮回调：直接校验并提交对应枚举值。
+  if (
+    parsed.fields.length === 1
+    && parsed.fields[0].kind === "enum"
+    && typeof input.action.elicitation_choice_field === "string"
+    && input.action.elicitation_choice_field === parsed.fields[0].name
+    && typeof input.action.elicitation_choice_value === "string"
+  ) {
+    const field = parsed.fields[0];
+    const selected = input.action.elicitation_choice_value;
+    const option = field.options.find((item) => item.value === selected);
+    if (!option) return { ok: false, errors: { [field.name]: t("请选择有效选项") } };
+    return {
+      ok: true,
+      mcpResult: { action: "accept", content: { [field.name]: option.value } },
+      cardResult: {
+        action: input.action,
+        buttonText: input.button_text || option.label,
       },
     };
   }

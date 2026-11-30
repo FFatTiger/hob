@@ -60,6 +60,44 @@ describe("mcp elicitation parser and card builder", () => {
     expect(urlCard.header?.subtitle).toBe("目标网站：sso.example.com");
     expect(urlCard.body.elements.filter((el) => el.tag === "button")).toHaveLength(4);
 
+    // 单个必填 oneOf 字段（如 opsctl mcp 审批）直接渲染成一键按钮，避免“选 chip + 点提交 + 两个拒绝”
+    const singleChoiceParsed = parseElicitationRequest({
+      message: "prod-web [ssh] rm -rf /tmp/foo",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          decision: {
+            type: "string",
+            title: "决定",
+            oneOf: [
+              { const: "allow", title: "允许一次" },
+              { const: "allowAll", title: "本会话允许" },
+              { const: "deny", title: "拒绝" },
+            ],
+          },
+        },
+        required: ["decision"],
+      },
+    });
+    const singleCard = buildElicitationCard(singleChoiceParsed, "OpsKat");
+    expect(validateCard(singleCard, { mode: "plugin" }).ok).toBe(true);
+    expect(singleCard.body.elements.some((el) => el.tag === "form")).toBe(false);
+    const singleButtons = singleCard.body.elements.filter((el) => el.tag === "button");
+    expect(singleButtons).toHaveLength(4);
+    expect(singleButtons.map((b) => b.type)).toEqual(["primary_filled", "default", "danger", "default"]);
+    const picked = resolveElicitationAction(singleChoiceParsed, {
+      action: { tag: "button", elicitation_action: "accept", elicitation_choice_field: "decision", elicitation_choice_value: "allowAll" },
+      button_text: "本会话允许",
+    });
+    expect(picked).toEqual({
+      ok: true,
+      mcpResult: { action: "accept", content: { decision: "allowAll" } },
+      cardResult: {
+        action: { tag: "button", elicitation_action: "accept", elicitation_choice_field: "decision", elicitation_choice_value: "allowAll" },
+        buttonText: "本会话允许",
+      },
+    });
+
     // 校验非法输入
     const invalid = resolveElicitationAction(formParsed, {
       action: { tag: "button", elicitation_action: "accept" },

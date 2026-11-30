@@ -63,7 +63,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "设计一套新的": "Design a new one",
   "全家福": "All characters",
   "删除头像": "Delete avatar", "删除头像「{name}」？": "Delete avatar “{name}”?",
-  "头像是助手挑来用的样子，几个助手可以挑同一个；颜色一直跟着这个助手，换形象和画风在设置 → 外观里。": "An avatar is the look an assistant picks; several assistants can pick the same one. The color always stays with the assistant; change the cast and style in Settings → Appearance.",
   "生成": "Generate", "正在使用": "In use", "使用": "Use",
   "生成 {n} 个": { one: "Generate {n}", other: "Generate {n}" },
   "生成头像要用图像生成，还没配置。": "Generating avatars needs image generation, which is not configured yet.", "去设置 → 图像生成": "Go to Settings → Image generation",
@@ -92,7 +91,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "找不到这套头像：它被删掉了，或者提供它的插件被卸载了。": "These avatars cannot be found: they were deleted, or the plugin providing them was uninstalled.",
   "导出失败": "Export failed", "已自动换上": "Applied automatically",
   // 新助手自动配头像
-  "这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。": "This style shows images and does not follow the assistant colour; the whole picture tilts slightly while thinking or executing. Switching back to Flame or a pixel style keeps this assistant's colour.",
   "智能 {smart}% · 成本 {cost}% · 速度 {speed}%": "Intelligence {smart}% · Cost {cost}% · Speed {speed}%",
   "来自插件 {plugin}": "From plugin {plugin}",
   "来自插件的服务商点击后前往对应插件页管理账号与模型；从本机导入会只读本机配置并一次性复制到 Hob。": "Click a plugin provider to manage its accounts and models on its plugin page. Local import reads your local configuration once without changing the source.",

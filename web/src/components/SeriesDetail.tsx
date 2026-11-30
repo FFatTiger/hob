@@ -99,6 +99,8 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
   for (const face of allFaces()) {
     if (used.has(face.id)) continue;
     const run = latestRun(runs, series.id, face.id);
+    // 没人用、这一套里也没有图的头像不属于这一套，不列（正在画、画失败的留着看结果）
+    if (!series.supportsProps && !drawn.has(face.id) && run?.status !== "running" && run?.status !== "failed" && !casting[face.id]) continue;
     out.push({
       face: face.id,
       users: "",

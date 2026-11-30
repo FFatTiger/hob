@@ -3076,8 +3076,8 @@ html:lang(en) .screen .v {
 .sprite-colors .hob-btn {
   margin-left: 6px;
 }
-/* 头像选择器下面那行说明：和后面的「基本信息」拉开一点 */
-.sprite-note {
+/* 头像选择器最下面那一排：和后面的「基本信息」拉开一点 */
+.sprite-colors {
   margin-bottom: 20px;
 }
 /* 助手设置底部：收起 / 归档，确认就地展开 */

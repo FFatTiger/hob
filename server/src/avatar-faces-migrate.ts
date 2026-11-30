@@ -4,9 +4,9 @@
 // 自己设计的系列里还有不带 face 的图。迁完：每张图带 face，助手只指向头像，选角结果删掉。
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { assistantsUsingFace } from "./faces.ts";
+import { castById, castFaceOf } from "../../shared/avatar-cast.ts";
 import { avatarSeriesDirName, registeredAvatarSeries } from "../../shared/avatar-series.ts";
-import { faceById, faceSprite, type Face } from "../../shared/faces.ts";
+import { faceById, faceSprite } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { avatarsDir, systemDir } from "./config.ts";
@@ -134,9 +134,10 @@ function castKeyOf(series: { id: string; cast?: string }): string {
  * 迁一次：图按头像存、助手只指向头像、选角结果删掉。迁完以后当前这一套里每个助手显示的还是原来那张图。
  * 规则（票里定的）：
  * 1. 当前在用的那一套不是火苗时，按它的选角结果定每个助手的头像：行指着自带的图，就把助手的头像换成这张图对应的头像，颜色不变。
- * 2. 生成出来的图（带 owner）：有选角行指着它的（任何形象里），给这个助手准备一个自定义头像，这些图都改成这个头像的图；
- *    当前这一套里这个助手的行指着它自己的图，助手才改指向这个自定义头像。没有选角行指着的生成图不迁，留在备份里。
- * 3. 自己设计的系列里不带 owner、也对不上头像的图（老流程画的）：每张建一个自定义头像，图归它。
+ * 2. 生成出来的图（带 owner）：有选角行指着它的（任何形象里）才迁，图归它主人迁完以后的头像，主人照旧显示这张，不另建头像。
+ *    两种情况单独建一个自定义头像：当前这一套里主人正显示着这张、而它的头像还有别的助手在用（主人改指向新头像，别人看到的不变）；
+ *    同一套里这个头像已经迁过来一张了（留着可以挑）。没有选角行指着的生成图不迁，留在备份里。
+ * 3. 自己设计的系列里不带 face 的图：沿用自带角色表画的照角色表对头像；老流程画的每张建一个自定义头像，图归它。
  * 4. design.roles[].assistantId 换成助手迁完以后的头像；助手已经不在的行删掉；几行落到同一个头像时留第一行。
  * 5. 迁完删掉所有 casts/<形象>/casting.json。
  */
@@ -147,57 +148,111 @@ export function migrateFacePictures(home: string, store: Store, faces: FaceStore
   const assistants = store.assistants();
   const casting = legacyCastingRows(home);
   const pictures = legacyPictures(home);
+  let faceCount = 0;
 
-  // 哪些生成图被选角行指着：图 → 助手（owner 自己）
-  const pointed = new Map<string, Set<string>>();
-  for (const rows of casting.values()) {
-    for (const [assistantId, row] of rows) {
-      for (const characterId of [row.characterId, row.fallback]) {
-        if (!characterId) continue;
-        const set = pointed.get(characterId) ?? new Set<string>();
-        set.add(assistantId);
-        pointed.set(characterId, set);
+  // 哪些生成图被选角行指着
+  const pointed = new Set<string>();
+  for (const rows of casting.values()) for (const row of rows.values()) pointed.add(row.characterId);
+
+  // 1. 自己设计的系列：不带 face 的图定下头像
+  const userSeries: { file: string; raw: Record<string, unknown>; changed: boolean }[] = [];
+  /** 自己设计的系列里每张图迁完以后对应的头像（内存里的登记表还是迁之前的）。 */
+  const seriesFaces = new Map<string, Map<string, string>>();
+  for (const seriesId of avatars.userSeriesDirs()) {
+    const file = avatars.seriesFile(seriesId);
+    const raw = readJson<Record<string, unknown>>(file);
+    if (!isObject(raw)) continue;
+    let changed = false;
+    const characters = Array.isArray(raw.characters) ? (raw.characters as Record<string, unknown>[]) : [];
+    if (raw.supportsProps !== true) {
+      // 沿用自带角色表画的那几张（只换画风的系列）：图对应的头像照角色表来，和自带的那几套一致；老流程画的各建一个自定义头像
+      const cast = typeof raw.cast === "string" ? castById(raw.cast) : undefined;
+      const known = new Map<string, string>();
+      for (const character of characters) {
+        const characterId = typeof character.id === "string" ? character.id : "";
+        if (!(typeof character.face === "string" && character.face)) {
+          const fromCast = cast?.characters.some((item) => item.id === characterId) ? castFaceOf(characterId) : undefined;
+          if (fromCast) {
+            character.face = fromCast;
+          } else {
+            const name = typeof character.name === "string" && character.name ? character.name : String(character.id ?? "头像");
+            character.face = faces.create({ name }).id;
+            faceCount++;
+          }
+          changed = true;
+        }
+        if (characterId) known.set(characterId, character.face as string);
       }
+      seriesFaces.set(seriesId, known);
+    }
+    userSeries.push({ file, raw, changed });
+  }
+
+  // 2. 每个助手迁完以后的头像：照现在的；当前这一套不是火苗时，它的行指着自带的图，就换成那张图对应的头像
+  const finalFace = new Map<string, string>();
+  for (const assistant of assistants) {
+    const face = parseSprite(assistant.sprite)?.face;
+    if (face) finalFace.set(assistant.id, face);
+  }
+  const pictureById = new Map(pictures.map((picture) => [picture.entry.id, picture]));
+  /** 当前这一套里正显示着自己生成的那张图的助手 → 图 id。 */
+  const ownShown = new Map<string, string>();
+  const current = currentSeriesId ? registeredAvatarSeries().find((series) => series.id === currentSeriesId) : undefined;
+  if (current && !current.supportsProps) {
+    const rows = casting.get(castKeyOf(current)) ?? new Map<string, LegacyCastingRow>();
+    const builtin = new Map(current.characters.map((character) => [character.id, character.face]));
+    const migrated = seriesFaces.get(current.id);
+    const faceOfPicture = (id: string | undefined) => (id ? builtin.get(id) ?? migrated?.get(id) : undefined);
+    for (const assistant of assistants) {
+      const row = rows.get(assistant.id);
+      if (!row) continue;
+      const own = pictureById.get(row.characterId);
+      if (own && own.entry.seriesId === current.id && own.entry.owner === assistant.id) {
+        ownShown.set(assistant.id, own.entry.id);
+        continue;
+      }
+      // 行指着的图不在这一套里（别的画风里生成的）：现在显示的是退回的那张
+      const face = faceOfPicture(row.characterId) ?? faceOfPicture(row.fallback);
+      if (face && faceById(face)) finalFace.set(assistant.id, face);
     }
   }
 
-  // 1. 生成图 → 自定义头像：每个助手最多新建一个，被它指着的那几张图都归这个头像
-  const faceOfAssistant = new Map<string, string>();
-  /** 旧图 id → 迁成的头像 id（当前这一套里助手的行指着它时用）。 */
-  const pictureFace = new Map<string, string>();
-  let faceCount = 0;
-  const migratedPaths = new Set<string>();
-  const pointedBy = new Map<string, LegacyPicture[]>();
-  for (const picture of pictures) {
-    if (!pointed.has(picture.entry.id)) continue;
-    pointedBy.set(picture.entry.owner, [...(pointedBy.get(picture.entry.owner) ?? []), picture.entry]);
-  }
-  for (const [assistantId, entries] of pointedBy) {
+  // 3. 生成的图（带 owner）：有选角行指着的才迁，图归它主人迁完以后的头像，主人照旧显示这张。
+  const ownFaceFor = (assistant: Assistant): string => {
+    const from = faceById(finalFace.get(assistant.id));
+    const created = faces.create({
+      name: `${assistant.name}的头像`,
+      ...(from?.flame ? { flame: from.flame } : {}),
+      ...(from?.emblem ? { emblem: from.emblem } : {}),
+      ...(from?.emblemBy ? { emblemBy: from.emblemBy } : {}),
+      createdBy: assistant.id,
+    });
+    faceCount++;
+    return created.id;
+  };
+  // 当前这一套里正显示着自己那张、而它的头像还有别的助手在用：给它单独建一个头像并指过去，别的助手看到的不变
+  for (const assistantId of ownShown.keys()) {
     const assistant = store.assistant(assistantId);
     if (!assistant) continue;
-    const currentFace = faceById(parseSprite(assistant.sprite)?.face);
-    const sole = currentFace && !currentFace.preset && assistantsUsingFace(assistants, currentFace.id).length === 1;
-    let target: Face;
-    if (sole) {
-      target = currentFace;
-    } else {
-      target = faces.create({
-        name: `${assistant.name}的头像`,
-        ...(currentFace?.flame ? { flame: currentFace.flame } : {}),
-        ...(currentFace?.emblem ? { emblem: currentFace.emblem } : {}),
-        ...(currentFace?.emblemBy ? { emblemBy: currentFace.emblemBy } : {}),
-        createdBy: assistantId,
-      });
-      faceCount++;
-    }
-    faceOfAssistant.set(assistantId, target.id);
-    for (const entry of entries) {
-      const found = pictures.find((item) => item.entry.id === entry.id && item.entry.seriesId === entry.seriesId);
-      if (!found) continue;
-      migratedPaths.add(found.path);
-      pictureFace.set(entry.id, target.id);
-      writeJsonAtomic(found.path, { ...entry, owner: undefined, face: target.id, character: { ...entry.character, face: target.id } });
-    }
+    const face = finalFace.get(assistantId);
+    const shared = face ? assistants.filter((item) => finalFace.get(item.id) === face).length > 1 : true;
+    if (shared) finalFace.set(assistantId, ownFaceFor(assistant));
+  }
+  const migratedPaths = new Set<string>();
+  /** 一套里一个头像只留一张迁过来的图：`系列\n头像`。 */
+  const bound = new Set<string>();
+  const toMigrate = pictures
+    .filter((picture) => pointed.has(picture.entry.id) && store.assistant(picture.entry.owner))
+    // 当前这一套里正显示着的排前面，先占住主人的头像
+    .sort((x, y) => Number(ownShown.get(y.entry.owner) === y.entry.id) - Number(ownShown.get(x.entry.owner) === x.entry.id));
+  for (const picture of toMigrate) {
+    const owner = store.assistant(picture.entry.owner)!;
+    let face = finalFace.get(owner.id);
+    // 这一套里这个头像已经有一张迁过来的图了（两个助手同一个头像、各画过一张）：这张单独建一个头像，留着可以挑
+    if (!face || bound.has(`${picture.entry.seriesId}\n${face}`)) face = ownFaceFor(owner);
+    bound.add(`${picture.entry.seriesId}\n${face}`);
+    migratedPaths.add(picture.path);
+    writeJsonAtomic(picture.path, { ...picture.entry, owner: undefined, face, character: { ...picture.entry.character, face } });
   }
   // 没有选角行指着的生成图不迁：json 和图删掉（备份里还在）
   for (const picture of pictures) {
@@ -206,25 +261,10 @@ export function migrateFacePictures(home: string, store: Store, faces: FaceStore
     for (const ext of ["webp", "png"]) rmSync(join(dirname(picture.path), `${picture.entry.id}.${ext}`), { force: true });
   }
 
-  // 2. 自己设计的系列：不带 face 的图（老流程画的）各建一个自定义头像；design.roles 换成头像
+  // 4. 自己设计的系列的选角表：一行一个头像（那个助手迁完以后的头像）；助手已经不在的行删掉，几行落到同一个头像留第一行
   let seriesChanged = 0;
-  for (const seriesId of avatars.userSeriesDirs()) {
-    const file = avatars.seriesFile(seriesId);
-    const raw = readJson<Record<string, unknown>>(file);
-    if (!isObject(raw)) continue;
-    let changed = false;
-    const characters = Array.isArray(raw.characters) ? (raw.characters as Record<string, unknown>[]) : [];
-    if (raw.supportsProps !== true) {
-      for (const character of characters) {
-        if (typeof character.face === "string" && character.face) continue;
-        const name = typeof character.name === "string" && character.name ? character.name : String(character.id ?? "头像");
-        const created = faces.create({ name });
-        faceCount++;
-        character.face = created.id;
-        changed = true;
-      }
-    }
-    const design = isObject(raw.design) ? raw.design : undefined;
+  for (const item of userSeries) {
+    const design = isObject(item.raw.design) ? item.raw.design : undefined;
     if (design && Array.isArray(design.roles)) {
       const byFace = new Map<string, Record<string, unknown>>();
       for (const row of design.roles) {
@@ -234,48 +274,34 @@ export function migrateFacePictures(home: string, store: Store, faces: FaceStore
           continue;
         }
         const assistantId = typeof row.assistantId === "string" ? row.assistantId : "";
-        const assistant = assistantId ? store.assistant(assistantId) : undefined;
-        const face = assistant ? parseSprite(assistant.sprite)?.face : undefined;
-        if (!assistant || !face) continue;
-        const next: Record<string, unknown> = { ...(row as Record<string, unknown>), face };
+        const face = assistantId && store.assistant(assistantId) ? finalFace.get(assistantId) : undefined;
+        item.changed = true;
+        if (!face) continue;
+        const next: Record<string, unknown> = { ...row, face };
         delete next.assistantId;
         if (!byFace.has(face)) byFace.set(face, next);
-        changed = true;
       }
       design.roles = [...byFace.values()];
-      raw.design = design;
+      item.raw.design = design;
     }
-    if (changed) {
-      writeJsonAtomic(file, raw);
+    if (item.changed) {
+      writeJsonAtomic(item.file, item.raw);
       seriesChanged++;
     }
   }
 
-  // 3. 当前在用的那一套：按选角结果定每个助手的头像
+  // 5. 助手改指向迁完以后的头像，颜色不变
   let assistantChanged = 0;
-  let pictureCount = 0;
-  const current = currentSeriesId ? registeredAvatarSeries().find((series) => series.id === currentSeriesId) : undefined;
-  if (current && !current.supportsProps && current.id !== "flame") {
-    const rows = casting.get(castKeyOf(current)) ?? new Map<string, LegacyCastingRow>();
-    const characters = new Map(current.characters.map((character) => [character.id, character]));
-    for (const assistant of assistants) {
-      const row = rows.get(assistant.id);
-      if (!row) continue;
-      const color = parseSprite(assistant.sprite)?.color ?? "orange";
-      const builtin = characters.get(row.characterId);
-      const face = builtin?.face
-        ? builtin.face
-        : pictureFace.get(row.characterId) ?? (row.fallback ? pictureFace.get(row.fallback) ?? characters.get(row.fallback)?.face : undefined);
-      if (!face || !faceById(face)) continue;
-      const sprite = faceSprite(face, color);
-      if (sprite === assistant.sprite) continue;
-      store.saveAssistant({ ...assistant, sprite } as Assistant);
-      assistantChanged++;
-    }
+  for (const assistant of assistants) {
+    const parsed = parseSprite(assistant.sprite);
+    const face = finalFace.get(assistant.id);
+    if (!face || face === parsed?.face || !faceById(face)) continue;
+    store.saveAssistant({ ...assistant, sprite: faceSprite(face, parsed?.color ?? "orange") } as Assistant);
+    assistantChanged++;
   }
-  pictureCount += migratedPaths.size;
+  const pictureCount = migratedPaths.size;
 
-  // 4. 选角结果删掉（迁完不再按形象选角）
+  // 6. 选角结果删掉（迁完不再按形象选角）
   const castsDir = join(avatarsDir(home), "casts");
   if (existsSync(castsDir)) {
     for (const dir of readdirSync(castsDir, { withFileTypes: true })) {

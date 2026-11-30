@@ -1563,7 +1563,9 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
   const pick = (next: string) => {
     if (next !== sprite) void feedback.save({ sprite: next });
   };
-  const faces = [...PRESET_FACES, ...s.faces];
+  // 这一套里有图的排前面，没图的（挑了要补画）排后面；火苗里每个头像都有图，顺序不变
+  const all = [...PRESET_FACES, ...s.faces];
+  const faces = [...all.filter((face) => characterForFace(series, face.id)), ...all.filter((face) => !characterForFace(series, face.id))];
   const usersOf = (faceId: string) => s.assistants.filter((a) => parseSprite(a.sprite)?.face === faceId).length;
   const canGenerate = series.kind !== "vector" && Boolean(series.generation) && !series.supportsProps && s.settings.settings.image.source !== "off";
   const [newFace, setNewFace] = useState<{ faceId?: string; error: string | null } | null>(null);
@@ -1636,11 +1638,6 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
         <button className="hob-btn" onClick={onDone}>
           {t("完成")}
         </button>
-      </div>
-      <div className="note sprite-note">
-        {series.kind === "image"
-          ? t("这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。")
-          : t("头像是助手挑来用的样子，几个助手可以挑同一个；颜色一直跟着这个助手，换形象和画风在设置 → 外观里。")}
       </div>
     </>
   );

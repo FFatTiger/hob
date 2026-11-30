@@ -310,3 +310,51 @@ describe("自带系列的助手生成走新流程", () => {
     }
   }, 60_000);
 });
+
+describe("POST /api/avatar-gen 和重试也走同一条路", () => {
+  async function cookies(hob: TestHob): Promise<{ app: ReturnType<typeof createApp>; headers: Record<string, string> }> {
+    const app = createApp(hob.runtime, { home: hob.home });
+    const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    return { app, headers: { cookie, "content-type": "application/json" } };
+  }
+
+  it("给 assistantIds：有设计的系列（小鲸鱼）走新流程（接口不马上有 run），老系列照旧写主体、马上有一个 run", async () => {
+    const server = await fakeImageServer(["image-flat-raw.png", "pixel-pass.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      const { app, headers } = await cookies(hob);
+      const assistant = hob.runtime.store.assistants().find((entry) => !entry.primary && lookOf(entry).emblem)!;
+      const prompts: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|望潮鲸娘|a totally different purple otter|holding a huge sign board"); }]);
+      const generated = await app.request("/api/avatar-gen", { method: "POST", headers, body: JSON.stringify({ seriesId: "whale-girl", assistantIds: [assistant.id] }) });
+      expect(generated.status).toBe(200);
+      expect(((await generated.json()) as { runs: AvatarGenRun[] }).runs).toEqual([]);
+      const run = await settled(hob, "whale-girl", assistant.id);
+      expect(run.status).toBe("done");
+      expect(run.role).toMatchObject({ name: "望潮鲸娘", subject: getAvatarSeries("whale-girl").castDesign!.character });
+      expect(prompts[0]).toContain("用户想要一套新的头像：");
+      expect(prompts[0]).toContain("同一个 Q 版二次元鲸鱼娘");
+      expect(server.requests[0]!.refs).toBe(1);
+
+      // 老系列：照旧写主体，马上排一个 run 回来
+      const legacy = useLegacySeries(hob, ANIMALS_PIXEL_SERIES);
+      const subjects: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { subjects.push(String(context.messages.at(-1)?.content)); return text("黄仓鼠\na yellow hamster with a tiny spoon"); }]);
+      const old = await app.request("/api/avatar-gen", { method: "POST", headers, body: JSON.stringify({ seriesId: legacy, assistantIds: [assistant.id] }) });
+      expect(old.status).toBe(200);
+      const started = (await old.json()) as { runs: AvatarGenRun[] };
+      expect(started.runs).toHaveLength(1);
+      const oldRun = await settled(hob, legacy, assistant.id);
+      expect(oldRun.status).toBe("done");
+      expect(oldRun.subject).toBe("a yellow hamster with a tiny spoon");
+      expect(subjects[0]).toContain("你在为一套头像系列补一个角色。");
+      // 老系列没有设计：参考图用模板里的 3 个角色
+      expect(server.requests[1]!.refs).toBe(3);
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
+});

@@ -41,7 +41,7 @@ import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
-import { avatarSeriesDirName, getAvatarSeries } from "../../shared/avatar-series.ts";
+import { avatarSeriesDirName, getAvatarSeries, hasCastFlow } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -1169,9 +1169,23 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: t("参数无效：要指定系列和助手。") }, 400);
     }
     // castCharacters：按角色表画（设计新系列选了沿用动物时给没画好的角色重画）；assistantIds：为映射不上的助手生成
-    const result = body.castCharacters !== undefined
-      ? runtime.avatarGen.startCast(body.seriesId, ids as string[])
-      : runtime.avatarGen.start(body.seriesId, ids as string[]);
+    if (body.castCharacters !== undefined) {
+      const result = runtime.avatarGen.startCast(body.seriesId, ids as string[]);
+      if (result.error) return c.json({ error: result.error }, result.status as 400);
+      return c.json({ runs: result.runs });
+    }
+    // 系列有给新助手画头像的设计：和详情页一样先给每个助手选角，再带着基准画（新流程不马上有 run，页面靠事件接）；
+    // 没有这份设计的老系列（297 / 298 做的、老插件包）照旧写主体
+    if (hasCastFlow(getAvatarSeries(body.seriesId))) {
+      let failure: { error: string; status: number } | undefined;
+      for (const assistantId of new Set(ids as string[])) {
+        const started = runtime.avatarDesign.generateForAssistant(body.seriesId, assistantId);
+        if (started.error && !failure) failure = { error: started.error, status: started.status ?? 400 };
+      }
+      if (failure) return c.json({ error: failure.error }, failure.status as 400);
+      return c.json({ runs: [] });
+    }
+    const result = runtime.avatarGen.start(body.seriesId, ids as string[]);
     if (result.error) return c.json({ error: result.error }, result.status as 400);
     return c.json({ runs: result.runs });
   });

@@ -126,6 +126,8 @@ const MOCK_FACES: Face[] = [
       dx: 0,
     },
   },
+  // 没人在用的一个：演示头像格子上的删除入口
+  { id: "f-flag01", name: "小旗子", preset: false, flame: "rocket", createdBy: "hob" },
 ];
 
 /**
@@ -834,8 +836,8 @@ function buildDb(scene: SceneId): Db {
       id: "house",
       name: L("家里 NAS", "Photos"),
       duty: L("相册和备份", "Photos and backups"),
-      // 相册和备份：用「家/NAS」那个预设头像（自画头像的演示放在 nobody 用的那个上）
-      sprite: "house",
+      // 手上的小照片是自己做的头像（相册和备份），还没写标志物
+      sprite: "f-photo1:orange",
       primary: false,
       pinned: false,
       hidden: false,
@@ -4085,6 +4087,29 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
   const assistant = (id: string) => db.assistants.find((a) => a.id === id);
+  /** 把标志物写在头像上（演示）：自定义头像原地改，预设头像新建一个自定义头像再指过去。改了返回 true。 */
+  const writeEmblem = (a: AssistantSummary, emblem: string | undefined, by: "user" | "model" = "user"): boolean => {
+    const parsed = parseSprite(a.sprite);
+    // 改的是 db 里那一份；共享登记表里的是克隆，只拿来查预设头像的画法
+    const stored = db.faces.find((item) => item.id === parsed?.face);
+    const preset = faceById(parsed?.face);
+    if (!emblem) {
+      if (!stored) return false;
+      delete stored.emblem;
+      delete stored.emblemBy;
+      return true;
+    }
+    if (stored) {
+      stored.emblem = emblem;
+      stored.emblemBy = by;
+      return true;
+    }
+    const id = `f-${Math.random().toString(36).slice(2, 8).padEnd(6, "0")}`;
+    const created: Face = { id, name: emblem, preset: false, emblem, emblemBy: by, ...(preset?.flame ? { flame: preset.flame } : {}), createdBy: a.id };
+    db.faces = [...db.faces, created];
+    a.sprite = `${id}:${parsed?.color ?? "orange"}`;
+    return true;
+  };
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
@@ -5721,6 +5746,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         emit({ type: "profile", assistantId });
         return { rule: clone(rule) };
       }
+      if (patch.look) {
+        const { look, ...rest } = patch;
+        const a = assistant(assistantId)!;
+        const changed = !a.primary && writeEmblem(a, look.emblem);
+        if (changed) emit({ type: "faces", faces: clone(db.faces) });
+        if (Object.keys(rest).length) setAssistant(assistantId, rest);
+        else emit({ type: "assistant", assistant: clone(a) });
+        return;
+      }
       setAssistant(assistantId, patch);
     },
     // 让模型写形象定义（演示）：假模假样等一下，按 MOCK_LOOKS 把缺的标志物填上（rewrite 换掉原有的）；主助手没有可写的
@@ -5734,17 +5768,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const face = faceById(parsed?.face);
       const emblem = MOCK_LOOKS[assistantId] ?? MOCK_LOOKS.default;
       const written = Boolean(rewrite) || !face?.emblem;
-      if (written) {
-        if (face && !face.preset) {
-          face.emblem = emblem;
-          face.emblemBy = "model";
-        } else {
-          const created: Face = { id: `f-${db.faces.length.toString(36).padStart(2, "0")}abcd`, name: emblem, preset: false, emblem, emblemBy: "model", ...(face?.flame ? { flame: face.flame } : {}), createdBy: a.id };
-          db.faces = [...db.faces, created];
-          a.sprite = `${created.id}:${parsed?.color ?? "orange"}`;
-        }
-        emit({ type: "faces", faces: clone(db.faces) });
-      }
+      if (written && writeEmblem(a, emblem, "model")) emit({ type: "faces", faces: clone(db.faces) });
       emit({ type: "assistant-look", assistantId, writing: false });
       emit({ type: "assistant", assistant: clone(a) });
       return { assistant: clone(a), written };

@@ -328,7 +328,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "还没有技能。助手会把完成的任务沉淀成技能，你也可以在任务详情中点击「沉淀成技能」。": "No skills yet. The assistant saves completed jobs as skills. You can also choose “Save as a skill” in job details.",
   "回退到上一版": "Roll back to the previous version",
   "删除「{title}」？": "Delete “{title}”?",
-  "自画道具": "Custom prop",
   "规则内容不能为空。": "Rule text cannot be empty.",
   "编辑规则": "Edit rule",
   "删除这条规则": "Delete this rule",

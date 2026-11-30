@@ -63,7 +63,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "设计一套新的": "Design a new one",
   "全家福": "All characters",
   "生成新的": "Create new",
-  "自画道具": "Hand-drawn prop",
   "删除头像": "Delete avatar", "删除头像「{name}」？": "Delete avatar “{name}”?",
   "头像是助手挑来用的样子，几个助手可以挑同一个；颜色一直跟着这个助手，换形象和画风在设置 → 外观里。": "An avatar is the look an assistant picks; several assistants can pick the same one. The color always stays with the assistant; change the cast and style in Settings → Appearance.",
   "生成": "Generate", "重新生成": "Regenerate", "正在使用": "In use", "使用": "Use",

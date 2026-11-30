@@ -12,6 +12,19 @@ function extra(base: Assistant, id: string, name: string, day: number): Assistan
 }
 
 describe("选角结果存在形象上", () => {
+  it("只有一个角色的形象（火苗）不存选角：没有 casting.json，每个助手都分到火苗", async () => {
+    const hob = makeHob();
+    try {
+      const assistants = hob.runtime.store.assistants();
+      expect(hob.runtime.casting.ensureAll(assistants)).toBe(false);
+      expect(existsSync(join(hob.home, "avatars", "casts", "flame", "casting.json"))).toBe(false);
+      // 渲染时现算：不问选角结果也每个人都是这一个角色
+      expect(displayPicks(getAvatarSeries("flame"), assistants)).toEqual(Object.fromEntries(assistants.map((assistant) => [assistant.id, "flame"])));
+    } finally {
+      hob.close();
+    }
+  });
+
   it("第一次用到动物形象时 seed 一份存在 HOB_HOME，之后改职责也不再变", async () => {
     const hob = makeHob();
     try {

@@ -5,6 +5,7 @@ import {
   BUILTIN_AVATAR_SERIES,
   avatarName,
   getAvatarSeries,
+  hasCastFlow,
   seriesMappings,
   type AvatarMapping,
   type AvatarSeries,
@@ -98,15 +99,17 @@ export function SeriesDetail({ id }: { id: string }) {
   const mappings = seriesMappings(series, assistants);
   const nameOf = (assistantId: string) => assistants.find((a) => a.id === assistantId)?.name ?? assistantId;
   const unmapped = mappings.filter((m) => m.kind === "unmapped");
+  // 这套系列有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：生成走新流程，不走写主体
+  const newFlow = hasCastFlow(series);
   const canGenerate = Boolean(series.generation) && series.kind !== "vector";
   const imageOff = s.settings.settings.image.source === "off";
   const generate = async (assistantIds: string[]) => {
     setBusy(true);
     setError(null);
     for (const assistantId of assistantIds) {
-      // 新流程做的系列（有选角表）：给这个助手单独选角，再带着基准画一张
-      if (series.design?.roles) setCasting((current) => ({ ...current, [assistantId]: true }));
-      const message = series.design?.roles
+      // 新流程：给这个助手单独选角，再带着基准画一张（已经画过的重新生成也走这里）
+      if (newFlow) setCasting((current) => ({ ...current, [assistantId]: true }));
+      const message = newFlow
         ? (await designAvatarSeries.generate(series.id, assistantId)).error
         : await startAvatarGen(series.id, [assistantId]);
       if (message) {
@@ -228,7 +231,7 @@ export function SeriesDetail({ id }: { id: string }) {
                     <SpritePicker aid={assistant.id} sprite={assistant.sprite} prop={assistant.prop} series={series} onDone={() => setPicking(null)} />
                   </div>
                 ) : null}
-                {run ? <GenCard run={run} series={series} sprite={assistant.sprite} prop={assistant.prop} onUsePreset={() => setPicking(assistant.id)} onRetry={() => void generate([assistant.id])} /> : null}
+                {run ? <GenCard run={run} series={series} sprite={assistant.sprite} prop={assistant.prop} newFlow={newFlow} onUsePreset={() => setPicking(assistant.id)} onRetry={() => void generate([assistant.id])} /> : null}
               </div>
             );
           })}
@@ -251,7 +254,7 @@ export function SeriesDetail({ id }: { id: string }) {
           ) : null
         ) : null}
       </div>
-      {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{series.design?.roles ? t("新助手先单独选角，再带着基准画一张；每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）。") : t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
+      {canGenerate && unmapped.length && !imageOff ? <div className="note series-cost">{newFlow ? t("新助手先单独选角，再带着基准画一张；每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）。") : t("每个助手至少调用 1 次图像生成，检查不过重画会多几次（最多 3 次）；写主体用默认的对话模型。")}</div> : null}
       {series.id === "flame" ? <div className="note series-cost">{t("火苗系列靠自画道具区分助手，不用生成。点一行可以换道具。")}</div> : null}
       {series.origin?.source === "user" ? (
         <Group>
@@ -342,12 +345,14 @@ function failureOf(attempt: AvatarGenAttempt): string {
 }
 
 /** 生成进度卡：一个助手一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和两个按钮，失败是原因和重试。 */
-export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
+export function GenCard({ run, series, sprite, prop, newFlow, onRetry, onUsePreset }: {
   run: AvatarGenRun;
   series: AvatarSeries;
   sprite: string;
   prop?: AssistantSummary["prop"];
   onRetry: () => void;
+  /** 这套系列走新流程：失败时「重试」也重新选角、带着基准画，不走老的写主体那一套 */
+  newFlow?: boolean;
   /** 失败时「改用预设角色」；设计新系列时没有预设，不传就不出这个按钮 */
   onUsePreset?: () => void;
 }) {
@@ -361,6 +366,11 @@ export function GenCard({ run, series, sprite, prop, onRetry, onUsePreset }: {
     if (message) setError(message);
   };
   const retry = async () => {
+    // 新流程的系列：失败也重新选角、带着基准画，和「生成」「重新生成」走同一条路
+    if (newFlow) {
+      onRetry();
+      return;
+    }
     setBusy(true);
     setError(null);
     const message = await retryAvatarGen(run.id);

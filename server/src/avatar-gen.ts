@@ -18,11 +18,12 @@ import {
   type PixelAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { castOf, type CastCharacter } from "../../shared/avatar-cast.ts";
-import { isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
+import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { lookOf } from "../../shared/look.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant, AvatarGenAttempt, AvatarGenRun, AvatarGenView } from "../../shared/types.ts";
+import { castFlowOf } from "./avatar-cast-plan.ts";
 import { checkImageAvatar, checkPixelAvatar, failureReason } from "./avatar-check.ts";
 import { castImagePrompt } from "./avatar-prompt.ts";
 import { NormalizeError, decodeImage, encodeWebp, normalizeImage, normalizePixel, renderPixelArtPng, type Raster } from "./avatar-normalize.ts";
@@ -317,7 +318,7 @@ export class AvatarGenManager {
     const checked = this.generatable(seriesId);
     if (checked.error) return { runs: [], error: checked.error, status: checked.status };
     const series = checked.series!;
-    const roles = options.roles ?? series.design?.roles ?? [];
+    const roles = options.roles ?? castFlowOf(series)?.roles ?? [];
     if (!roles.length) return { runs: [], error: t("这套系列还没有选角表。"), status: 400 };
     const created: AvatarGenRun[] = [];
     const now = new Date().toISOString();
@@ -351,7 +352,7 @@ export class AvatarGenManager {
     const previous = this.runs.get(runId);
     if (!previous) return { run: previous as unknown as AvatarGenRun, error: t("生成记录不存在。"), status: 404 };
     const started = previous.role
-      ? this.startRoles(previous.seriesId, [previous.assistantId])
+      ? this.startRoles(previous.seriesId, [previous.assistantId], { roles: [previous.role] })
       : previous.castCharacter ? this.startCast(previous.seriesId, [previous.castCharacter]) : this.start(previous.seriesId, [previous.assistantId]);
     if (started.error || !started.runs.length) {
       return { run: previous, error: started.error ?? (previous.castCharacter ? t("这个角色已经在画了。") : t("这个助手已经在生成了。")), status: started.status ?? 409 };
@@ -554,14 +555,14 @@ export class AvatarGenManager {
    * 定基准那一步（还没有 base）不算非基准；同一角色的变体里外观那一行换成「同参考图里的角色」。
    */
   private rolePrompt(series: AvatarSeries, run: AvatarGenRun, reason: string): string {
-    const design = series.design!;
+    const flow = castFlowOf(series);
     const assistant = this.runtime.store.assistant(run.assistantId);
     return castImagePrompt({
-      style: design.styleText || series.generation?.style || "",
+      style: flow?.styleText || series.generation?.style || "",
       role: run.role!,
       color: assistant ? lookOf(assistant).color : "slate",
-      base: !design.base,
-      sameCharacter: isSameCharacter(design.roles ?? []),
+      base: !flow?.base,
+      sameCharacter: Boolean(flow?.character),
       pixel: series.kind === "pixel",
       ...(reason ? { reason } : {}),
     });
@@ -574,14 +575,15 @@ export class AvatarGenManager {
    */
   private async referenceImages(series: AvatarSeries, run?: AvatarGenRun): Promise<string[]> {
     const out: string[] = [];
-    if (series.design?.roles) {
-      if (series.design.base) {
-        const base = await this.characterReferenceFile(series, series.design.base);
+    const flow = castFlowOf(series);
+    if (flow) {
+      if (flow.base) {
+        const base = await this.characterReferenceFile(series, flow.base);
         if (base) out.push(base);
       }
       const source = run?.role ? await this.sourceReferenceFile(series, run.assistantId) : undefined;
       if (source) out.push(source);
-      for (const ref of series.design.refs) {
+      for (const ref of flow.refs) {
         const file = join(this.runtime.avatars.seriesDir(series.id), basename(ref));
         if (AVATAR_FILE_NAME.test(basename(ref)) && existsSync(file)) out.push(file);
       }

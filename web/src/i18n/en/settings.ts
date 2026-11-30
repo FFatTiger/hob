@@ -276,6 +276,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "先开始画主助手。": "Start by drawing the main assistant.",
   "先定下基准再启用。": "Set the lead before using this set.",
   "这套系列没有选角表，不能按新流程画。": "This set has no cast table, so the new flow cannot draw it.",
+  "这套系列没有给新助手画头像的设计，不能按新流程画。": "This set has no design for drawing new assistants, so the new flow cannot draw it.",
   "正在给这个助手选角。": "This assistant is being cast.",
   "Hob 重启，选角中断了": "Hob restarted during casting",
   "这套系列还没有选角表。": "This set has no cast table yet.",

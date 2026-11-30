@@ -1,6 +1,6 @@
 // 新建的助手在当前头像系列里配头像：当前系列不是火苗时先按 296 的映射挑角色；挑不到（映射不上：原来是自画头像，
 // 或者预设角色不够分和别的助手重复）且设置里开关开着、系列有生成模板、图像生成配了，就自动排一次生成（生成好自动换上）。
-import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, resolveSeriesPicks, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, resolveSeriesPicks, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { castOf, isPendingCastCharacter } from "../../shared/avatar-cast.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
@@ -41,9 +41,9 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   if (settings.general.avatarAutoGenerate === false) {
     return { kind: "none", seriesId, reason: t("设置里关着「新助手挑不到角色时自动生成头像」") };
   }
-  // 新流程做的系列（有选角表、定了基准）：对这个助手单独选角，再带着基准画一张
-  if (series.design?.roles) {
-    if (!series.design.base) return { kind: "none", seriesId, reason: t("这套系列还没定下基准") };
+  // 有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的设计）：对这个助手单独选角，再带着基准画一张
+  if (hasCastFlow(series)) {
+    if (!(series.design?.base ?? series.castDesign?.base)) return { kind: "none", seriesId, reason: t("这套系列还没定下基准") };
     const started = runtime.avatarDesign.generateForAssistant(seriesId, assistant.id);
     if (started.error || started.status) return { kind: "none", seriesId, reason: started.error ?? t("这个助手已经在生成了") };
     return { kind: "generating", seriesId };

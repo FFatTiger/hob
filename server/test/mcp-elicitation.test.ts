@@ -217,6 +217,33 @@ describe("mcp elicitation parser and card builder", () => {
     expect(http.header?.subtitle).toBe("目标网站：portal.example.com（没有加密）");
     expect(validateCard(http, { mode: "plugin" }).ok).toBe(true);
   });
+
+  it("敏感字段的默认值不进卡片，敏感的数字、多选在结果里和字符串一样打码", () => {
+    const parsed = parseElicitationRequest({
+      message: "填写凭据",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          pin: { type: "integer", title: "数字口令", writeOnly: true, default: 1234 },
+          token: { type: "string", title: "令牌", format: "password", default: "abcd" },
+          scopes: { type: "array", title: "范围", writeOnly: true, items: { type: "string", enum: ["read", "write"] }, default: ["read"] },
+          retries: { type: "integer", title: "重试次数", default: 3 },
+        },
+      },
+    });
+    const [pin, token, scopes, retries] = buildElicitationCard(parsed, "OrbitKit").body.elements.find((el) => el.tag === "form")!.elements as Record<string, unknown>[];
+    // 卡片会存盘：敏感字段的默认值不写进去，默认值只在服务端解析时用
+    expect(pin).not.toHaveProperty("default_value");
+    expect(token).not.toHaveProperty("default_value");
+    expect(scopes).not.toHaveProperty("initial_options");
+    expect(retries).toMatchObject({ name: "retries", default_value: 3 });
+    const outcome = resolveElicitationAction(parsed, { action: { tag: "button", elicitation_action: "accept" }, form_value: { pin: "2468" } });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(outcome.mcpResult).toEqual({ action: "accept", content: { pin: 2468, token: "abcd", scopes: ["read"], retries: 3 } });
+      expect(outcome.cardResult.fields).toEqual({ pin: "••••••", token: "••••••", scopes: "••••••", retries: 3 });
+    }
+  });
 });
 
 describe("mcp elicitation runtime flow", () => {

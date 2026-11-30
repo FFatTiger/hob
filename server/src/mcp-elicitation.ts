@@ -304,18 +304,28 @@ function isValidIsoDateTime(value: string): boolean {
   return !Number.isNaN(Date.parse(value));
 }
 
+/** 敏感字段在卡片结果里显示成这个：值本身只交给插件。 */
+const MASKED = "••••••";
+
+/** 敏感字段（密码、writeOnly）的默认值不进卡片：卡片会存盘，默认值只在服务端解析时用。 */
+function initialValue<F extends ElicitationField>(field: F): F["default"] {
+  return field.sensitive ? undefined : field.default;
+}
+
 function fieldToCardElement(field: ElicitationField, redact: (text: string) => string): CardElement {
   const label = redact(field.label);
   const hint = field.hint ? redact(field.hint) : undefined;
   if (field.kind === "boolean") {
+    const initial = initialValue(field);
     return {
       tag: "checker",
       name: field.name,
       text: hint ? `${label}（${hint}）` : label,
-      ...(field.default !== undefined ? { checked: field.default } : {}),
+      ...(initial !== undefined ? { checked: initial } : {}),
     };
   }
   if (field.kind === "enum") {
+    const initial = initialValue(field);
     const options: CardSelectOption[] = field.options.map((option) => ({ text: redact(option.label), value: option.value }));
     return {
       tag: "select_static",
@@ -323,11 +333,12 @@ function fieldToCardElement(field: ElicitationField, redact: (text: string) => s
       label,
       ...(hint ? { hint } : {}),
       options,
-      ...(field.default !== undefined ? { initial_option: field.default } : {}),
+      ...(initial !== undefined ? { initial_option: initial } : {}),
       ...(field.required ? { required: true } : {}),
     };
   }
   if (field.kind === "multi_enum") {
+    const initial = initialValue(field);
     const options: CardSelectOption[] = field.options.map((option) => ({ text: redact(option.label), value: option.value }));
     return {
       tag: "multi_select_static",
@@ -335,11 +346,12 @@ function fieldToCardElement(field: ElicitationField, redact: (text: string) => s
       label,
       ...(hint ? { hint } : {}),
       options,
-      ...(field.default?.length ? { initial_options: field.default } : {}),
+      ...(initial?.length ? { initial_options: initial } : {}),
       ...(field.required ? { required: true } : {}),
     };
   }
   if (field.kind === "number") {
+    const initial = initialValue(field);
     return {
       tag: "input",
       name: field.name,
@@ -348,31 +360,34 @@ function fieldToCardElement(field: ElicitationField, redact: (text: string) => s
       input_type: "number",
       ...(field.min !== undefined ? { min: field.min } : {}),
       ...(field.max !== undefined ? { max: field.max } : {}),
-      ...(field.default !== undefined ? { default_value: field.default } : {}),
+      ...(initial !== undefined ? { default_value: initial } : {}),
       ...(field.required ? { required: true } : {}),
     };
   }
   if (field.format === "date") {
+    const initial = initialValue(field);
     return {
       tag: "date_picker",
       name: field.name,
       label,
       ...(hint ? { hint } : {}),
-      ...(field.default && isValidIsoDate(field.default) ? { initial_date: field.default } : {}),
+      ...(initial && isValidIsoDate(initial) ? { initial_date: initial } : {}),
       ...(field.required ? { required: true } : {}),
     };
   }
   if (field.format === "date-time") {
-    const initial = field.default ? toDatetimeLocal(field.default) : undefined;
+    const initial = initialValue(field);
+    const start = initial ? toDatetimeLocal(initial) : undefined;
     return {
       tag: "picker_datetime",
       name: field.name,
       label,
       ...(hint ? { hint } : {}),
-      ...(initial ? { initial_datetime: initial } : {}),
+      ...(start ? { initial_datetime: start } : {}),
       ...(field.required ? { required: true } : {}),
     };
   }
+  const initial = initialValue(field);
   return {
     tag: "input",
     name: field.name,
@@ -381,7 +396,7 @@ function fieldToCardElement(field: ElicitationField, redact: (text: string) => s
     input_type: field.sensitive ? "password" : "text",
     ...(field.minLength !== undefined ? { min_length: field.minLength } : {}),
     ...(field.maxLength !== undefined ? { max_length: field.maxLength } : {}),
-    ...(field.default !== undefined ? { default_value: field.default } : {}),
+    ...(initial !== undefined ? { default_value: initial } : {}),
     ...(field.required ? { required: true } : {}),
   };
 }
@@ -597,7 +612,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
     if (field.kind === "boolean") {
       const value = typeof raw === "boolean" ? raw : field.default ?? false;
       content[field.name] = value;
-      displayFields[field.name] = value;
+      displayFields[field.name] = field.sensitive ? MASKED : value;
       continue;
     }
 
@@ -633,7 +648,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
         continue;
       }
       content[field.name] = parsedNum;
-      displayFields[field.name] = parsedNum;
+      displayFields[field.name] = field.sensitive ? MASKED : parsedNum;
       continue;
     }
 
@@ -665,7 +680,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
         continue;
       }
       content[field.name] = selected;
-      displayFields[field.name] = selected.map((item) => optionMap.get(item) ?? item);
+      displayFields[field.name] = field.sensitive ? MASKED : selected.map((item) => optionMap.get(item) ?? item);
       continue;
     }
 
@@ -708,7 +723,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
       } catch { /* ignore invalid regex */ }
     }
     content[field.name] = text;
-    displayFields[field.name] = field.sensitive ? "••••••" : text;
+    displayFields[field.name] = field.sensitive ? MASKED : text;
   }
 
   if (Object.keys(errors).length) return { ok: false, errors };

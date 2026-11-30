@@ -410,11 +410,15 @@ export function buildElicitationCard(parsed: ParsedMcpElicitation, pluginName: s
     return {
       header: {
         title: t("{plugin} 请求外部确认", { plugin: pluginName }),
-        subtitle: t("目标网站：{host}", { host: parsed.host }),
+        // 纯 http 的地址在主机名那一行标出来
+        subtitle: parsed.url.startsWith("http:")
+          ? t("目标网站：{host}（没有加密）", { host: parsed.host })
+          : t("目标网站：{host}", { host: parsed.host }),
       },
       body: {
         elements: [
-          { tag: "markdown", content: safeMessage },
+          // 插件写的说明按纯文本显示，不按 markdown：否则链接文字能伪装成别的网址
+          { tag: "div", text: safeMessage },
           { tag: "div", text: parsed.url },
           { tag: "div", text: t("点击「打开链接」将在浏览器新窗口中打开外部页面，请确认目标网站可信。") },
           { tag: "button", text: t("打开链接"), type: "primary_filled", behaviors: [{ type: "open_url", default_url: parsed.url }] },

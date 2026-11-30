@@ -204,6 +204,19 @@ describe("mcp elicitation parser and card builder", () => {
       });
     }
   });
+
+  it("url 模式的说明按纯文本显示，纯 http 的地址在主机名那一行标明没有加密", () => {
+    const https = buildElicitationCard(
+      parseElicitationRequest({ mode: "url", message: "请到 [登录页](https://looks-harmless.example) 完成验证", url: "https://sso.example.com/login" }),
+      "OrbitKit",
+    );
+    expect(https.header?.subtitle).toBe("目标网站：sso.example.com");
+    // 说明不按 markdown 渲染：链接文字伪装不成别的网址
+    expect(https.body.elements[0]).toEqual({ tag: "div", text: "请到 [登录页](https://looks-harmless.example) 完成验证" });
+    const http = buildElicitationCard(parseElicitationRequest({ mode: "url", message: "打开页面", url: "http://portal.example.com/setup" }), "OrbitKit");
+    expect(http.header?.subtitle).toBe("目标网站：portal.example.com（没有加密）");
+    expect(validateCard(http, { mode: "plugin" }).ok).toBe(true);
+  });
 });
 
 describe("mcp elicitation runtime flow", () => {

@@ -396,6 +396,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "必须小于 {value}": "Must be less than {value}.",
   "格式不符合要求": "Value does not match the required format.",
   "目标网站：{host}": "Target site: {host}",
+  "目标网站：{host}（没有加密）": "Target site: {host} (not encrypted)",
   "点击「打开链接」将在浏览器新窗口中打开外部页面，请确认目标网站可信。": "Clicking Open link opens an external page in a new browser tab. Confirm the target site before proceeding.",
   "用户拒绝了 {plugin} 的外部确认。": "The user declined the external confirmation for {plugin}.",
   "用户取消了 {plugin} 的外部确认。": "The user cancelled the external confirmation for {plugin}.",

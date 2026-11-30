@@ -7,10 +7,10 @@ import { createPortal } from "react-dom";
 import {
   BUILTIN_AVATAR_SERIES,
   avatarName,
+  canGenerateAvatars,
   characterForFace,
   facesWithPictures,
   getAvatarSeries,
-  hasCastFlow,
   type AvatarSeries,
   type PixelAvatarSeries,
 } from "../../../shared/avatar-series.ts";
@@ -21,7 +21,7 @@ import { faceSprite } from "../../../shared/faces.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { closeSub, designAvatarSeries, patchAssistant, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
+import { closeSub, designAvatarSeries, patchAssistant, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, useApp } from "../store.ts";
 import { PageHead, SubBack } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
 
@@ -235,20 +235,17 @@ export function SeriesDetail({ id }: { id: string }) {
   const faces = buildFaces(series, s.assistants, s.avatarGen.runs, casting);
   const assistantCount = faces.filter((entry) => entry.users).length;
   const missing = faces.filter((entry) => !entry.drawn && entry.users);
-  // 这套系列有给头像画图的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：生成走新流程，不走写主体
-  const newFlow = hasCastFlow(series);
-  const canGenerate = Boolean(series.generation) && series.kind !== "vector";
+  // 这套系列能不能给缺图 / 要重画生成一张：像素或图片系列，而且带着给头像画图的输入（castDesign）
+  const canGenerate = canGenerateAvatars(series);
   const imageOff = s.settings.settings.image.source === "off";
   // 导出、删除只对自己设计的系列有
   const canManage = series.origin?.source === "user";
 
   // regenerate：画过一次以后再画，模型写的标志物先重写一遍
   const draw = async (face: string, regenerate = false) => {
-    // 新流程：给这个头像单独选角，再带着基准画一张（已经画过的重画也走这里）
-    if (newFlow) setCasting((current) => ({ ...current, [face]: true }));
-    const message = newFlow
-      ? (await designAvatarSeries.generate(series.id, face, regenerate)).error
-      : await startAvatarGen(series.id, [face]);
+    // 给这个头像单独选角，再带着基准画一张（已经画过的重画也走这里）
+    setCasting((current) => ({ ...current, [face]: true }));
+    const message = (await designAvatarSeries.generate(series.id, face, regenerate)).error;
     if (message) setCasting((current) => ({ ...current, [face]: false }));
     return message;
   };
@@ -364,10 +361,10 @@ export function SeriesDetail({ id }: { id: string }) {
   }
 }
 
-type StepKey = "subject" | "image" | "normalize" | "check";
+type StepKey = "image" | "normalize" | "check";
 type StepState = "active" | "done" | "failed";
 
-const stepLabel = (key: StepKey) => key === "subject" ? t("写主体") : key === "image" ? t("出图") : key === "normalize" ? t("规整") : t("检查");
+const stepLabel = (key: StepKey) => key === "image" ? t("出图") : key === "normalize" ? t("规整") : t("检查");
 
 /** 一次出图里已经走过的步骤和各自的状态；还没走到的步骤不列出。 */
 export function attemptSteps(attempt: AvatarGenAttempt, isLast: boolean, current: StepKey | undefined): { key: StepKey; state: StepState }[] {
@@ -425,12 +422,10 @@ function failureOf(attempt: AvatarGenAttempt): string {
 }
 
 /** 生成进度卡：一个头像一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和重画，失败是原因和重试。 */
-export function GenCard({ run, series, sprite, newFlow, onRetry }: {
+export function GenCard({ run, series, sprite, onRetry }: {
   run: AvatarGenRun;
   series: AvatarSeries;
   sprite: string;
-  /** 这套系列走新流程：失败时「重试」也重新选角、带着基准画，不走老的写主体那一套 */
-  newFlow?: boolean;
   onRetry: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -438,11 +433,6 @@ export function GenCard({ run, series, sprite, newFlow, onRetry }: {
   const current = run.status === "running" ? run.step : undefined;
   const picture = characterForFace(series, run.face);
   const retry = async () => {
-    // 新流程的系列：失败也重新选角、带着基准画，和「生成」「重画」走同一条路
-    if (newFlow) {
-      onRetry();
-      return;
-    }
     setBusy(true);
     setError(null);
     const message = await retryAvatarGen(run.id);
@@ -464,17 +454,16 @@ export function GenCard({ run, series, sprite, newFlow, onRetry }: {
         <span className="gen-title">
           {run.status === "running" ? t("正在生成 · 第 {n} 次", { n: run.attempts.length || 1 }) : run.status === "done" ? t("已生成 · 共 {n} 次出图", { n: run.attempts.length }) : t("生成失败 · 共 {n} 次出图", { n: run.attempts.length })}
         </span>
-        {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
+        {run.role ? <span className="gen-subject" title={run.role.subject}>{run.role.name}</span> : null}
       </div>
-      <Step label={run.role ? t("角色") : newFlow ? t("选角") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : newFlow && !run.role && run.status === "failed" ? "failed" : "done"}>
-        {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
+      <Step label={t("角色")} state={run.role ? "done" : run.status === "failed" ? "failed" : "done"}>
+        {run.role ? <span className="gen-text" title={run.role.subject}>{run.role.name}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (
         <div key={attempt.n} className="gen-attempt">
           {index > 0 ? (
             <div className="gen-retry">
-              {attempt.subjectSwitch ? <span title={attempt.subjectSwitch.subject}>{t("第 {n} 次：换了主体「{name}」 · 原因 {reason}", { n: attempt.n, name: attempt.subjectSwitch.shortName, reason: failureOf(run.attempts[index - 1]!) })}</span>
-                : t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}
+              {t("第 {n} 次：原因 {reason}", { n: attempt.n, reason: failureOf(run.attempts[index - 1]!) })}
             </div>
           ) : null}
           {attemptSteps(attempt, index === run.attempts.length - 1, current).map(({ key, state }) => (

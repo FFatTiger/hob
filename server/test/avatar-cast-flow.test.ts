@@ -282,7 +282,7 @@ describe("自带系列缺图时走新流程", () => {
     }
   }, 60_000);
 
-  it("没有这份设计的老系列：照旧写主体；按新流程调用会明确说这套没有设计", async () => {
+  it("没有这份设计的老系列：拒绝生成，说清为什么", async () => {
     const server = await fakeImageServer(["pixel-pass.png"]);
     const hob = makeHob();
     try {
@@ -293,15 +293,11 @@ describe("自带系列缺图时走新流程", () => {
       const refused = hob.runtime.avatarDesign.generateForFace(id, face);
       expect(refused.status).toBe(400);
       expect(refused.error).toContain("没有给头像画图的设计");
-      const prompts: string[] = [];
-      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("蓝企鹅\na blue penguin holding a tiny wrench"); }]);
-      const started = hob.runtime.avatarGen.start(id, [face]);
-      expect(started.error).toBeUndefined();
-      await settled(hob, id, face);
-      expect(prompts).toHaveLength(1);
-      expect(prompts[0]).toContain("你在为一套头像系列补一个角色。");
-      expect(prompts[0]).toContain("系列：老系列。");
-      expect(server.requests[0]!.prompt).toContain("a blue penguin holding a tiny wrench");
+      // 画图只有一个门：没有设计的系列排不进生成队列
+      const started = hob.runtime.avatarGen.startRoles(id, [face], { roles: [{ face, name: "蓝企鹅", subject: "a blue penguin holding a tiny wrench", action: "", emblem: false }] });
+      expect(started.status).toBe(400);
+      expect(started.error).toContain("没有给头像画图的设计");
+      expect(server.requests).toHaveLength(0);
     } finally {
       await server.close();
       hob.close();
@@ -317,7 +313,7 @@ describe("POST /api/avatar-gen 和重试也走同一条路", () => {
     return { app, headers: { cookie, "content-type": "application/json" } };
   }
 
-  it("给 faces：有设计的系列走新流程（接口不马上有 run），老系列照旧写主体、马上有一个 run", async () => {
+  it("给 faces：有设计的系列走选角（接口不马上有 run），没有设计的老系列拒绝并说清原因", async () => {
     const server = await fakeImageServer(["image-flat-raw.png", "pixel-pass.png"]);
     const hob = makeHob();
     try {
@@ -337,26 +333,19 @@ describe("POST /api/avatar-gen 和重试也走同一条路", () => {
       expect(prompts[0]).toContain("同一个 Q 版二次元鲸鱼娘");
       expect(server.requests[0]!.refs).toBe(1);
 
-      // 老系列：照旧写主体，马上排一个 run 回来
+      // 老系列：没有世界描述、画风、基准，补不了，拒绝并说清原因
       const legacy = useLegacySeries(hob, ANIMALS_PIXEL_SERIES);
-      const subjects: string[] = [];
-      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { subjects.push(String(context.messages.at(-1)?.content)); return text("黄仓鼠\na yellow hamster with a tiny spoon"); }]);
       const old = await app.request("/api/avatar-gen", { method: "POST", headers, body: JSON.stringify({ seriesId: legacy, faces: [face] }) });
-      expect(old.status).toBe(200);
-      const started = (await old.json()) as { runs: AvatarGenRun[] };
-      expect(started.runs).toHaveLength(1);
-      const oldRun = await settled(hob, legacy, face);
-      expect(oldRun.status).toBe("done");
-      expect(oldRun.subject).toBe("a yellow hamster with a tiny spoon");
-      expect(subjects[0]).toContain("你在为一套头像系列补一个角色。");
-      expect(server.requests[1]!.refs).toBe(3);
+      expect(old.status).toBe(400);
+      expect(((await old.json()) as { error: string }).error).toContain("没有给头像画图的设计");
+      expect(server.requests).toHaveLength(1);
     } finally {
       await server.close();
       hob.close();
     }
   }, 60_000);
 
-  it("失败后重试：有设计的系列重新走选角、带着基准画；老系列照旧重新写主体", async () => {
+  it("失败后重试：有设计的系列重新走选角、带着基准画；没有设计的老系列拒绝", async () => {
     const server = await fakeImageServer(["image-flat-raw.png", "pixel-pass.png"]);
     const hob = makeHob();
     try {
@@ -379,18 +368,12 @@ describe("POST /api/avatar-gen 和重试也走同一条路", () => {
       expect(server.requests[0]!.prompt).toContain("Character: a gray badger with a round bowl.");
       expect(server.requests[0]!.prompt).toContain("The reference image is the lead character of this set.");
 
-      // 老系列：重试照旧写主体，马上开一个新的 run
+      // 老系列：重试也走画图那一个门，没有设计就拒绝
       const legacy = useLegacySeries(hob, ANIMALS_PIXEL_SERIES);
       const oldFailed = hob.runtime.avatarGen.recordFailure(legacy, face, assistant.name, "写主体失败");
-      const subjects: string[] = [];
-      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { subjects.push(String(context.messages.at(-1)?.content)); return text("灰獭\na gray otter with a tiny basket"); }]);
       const oldRetry = await app.request(`/api/avatar-gen/${oldFailed.id}/retry`, { method: "POST", headers, body: "{}" });
-      expect(oldRetry.status).toBe(200);
-      const again = (await oldRetry.json()) as { run: AvatarGenRun };
-      expect(again.run.id).not.toBe(oldFailed.id);
-      expect(again.run.status).toBe("running");
-      await settled(hob, legacy, face);
-      expect(subjects[0]).toContain("你在为一套头像系列补一个角色。");
+      expect(oldRetry.status).toBe(400);
+      expect(((await oldRetry.json()) as { error: string }).error).toContain("没有给头像画图的设计");
     } finally {
       await server.close();
       hob.close();

@@ -81,7 +81,7 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, contrastRatio, eyeBackgroundOf, eyeReach, getAvatarSeries, isAvatarSeriesId, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, contrastRatio, eyeBackgroundOf, eyeReach, getAvatarSeries, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
@@ -448,6 +448,8 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
   /** 一个助手在这一套里指向的头像：演示数据里的生成图都按它带上 face。 */
   const faceOf = (assistantId: string) => parseSprite(assistants.find((entry) => entry.id === assistantId)?.sprite ?? "")?.face ?? assistantId;
+  /** 演示用的选角行：长什么样、动作、带不带标志物。 */
+  const roleOf = (face: string, name: string, subject: string): AvatarRole => ({ face, name, subject, action: "", emblem: false });
   const passChecks = (eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenCheck[] => [
     { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows} 行，深色眼睛）` },
     { key: "eyeReach", ok: true, text: `眼睛四个方向能动：${reach}` },
@@ -482,8 +484,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       assistantName: "家里 NAS",
       status: "running",
       step: "check",
-      subject: "A small gray songbird wearing tiny headphones, pixel animal avatar",
-      shortName: "灰雀",
+      role: roleOf(faceOf("house"), "灰雀", "A small gray songbird wearing tiny headphones, pixel animal avatar"),
       attempts: [{ n: 1, image: img("music-1-pass"), result: MOCK_GEN_ART.songbird }],
       startedAt: at(1),
     },
@@ -495,8 +496,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       assistantId: "leaf",
       assistantName: "健身",
       status: "done",
-      subject: BULL,
-      shortName: "壮牛",
+      role: roleOf(faceOf("leaf"), "壮牛", BULL),
       attempts: [
         { n: 1, image: img("fitness-2-pass"), result: MOCK_GEN_ART.bull, checks: passChecks("18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2").map((check) => check.key === "frame" ? { key: "frame", ok: false, text: "头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右" } : check) },
         passed(2, "fitness-2-pass", MOCK_GEN_ART.bull, "18、19", "左右 2.1/2.1 格，上下 1.24/1.24 格", 5, "32×35", "7.2"),
@@ -505,7 +505,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       startedAt: at(9),
       endedAt: at(6),
     },
-    // 前两次眼睛被帽檐围住，第 3 次换了主体
+    // 前两次眼睛被帽檐围住，第三次换了这个外观
     {
       id: "gen-switch1",
       seriesId: "animals-pixel",
@@ -513,18 +513,17 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       assistantId: "coin",
       assistantName: "记账",
       status: "done",
-      subject: BEAVER,
-      shortName: "工具海狸",
+      role: roleOf(faceOf("coin"), "工具海狸", BEAVER),
       attempts: [
         { n: 1, image: img("taxes-1-fail"), result: MOCK_GEN_ART.visorBeaver, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往下只能挪 0 格") },
         { n: 2, image: img("taxes-1-fail"), result: MOCK_GEN_ART.visorBeaver, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往下只能挪 0 格") },
-        { subjectSwitch: { shortName: "工具海狸", subject: BEAVER, previous: { shortName: "绿帽海狸", subject: VISOR } }, ...passed(3, "repair-2-pass", MOCK_GEN_ART.beaver, "18、19", "左右 1.9/1.9 格，上下 1.1/1.1 格", 6, "31×30", "6.8") },
+        passed(3, "repair-2-pass", MOCK_GEN_ART.beaver, "18、19", "左右 1.9/1.9 格，上下 1.1/1.1 格", 6, "31×30", "6.8"),
       ],
       characterId: "gen-switch1",
       startedAt: at(22),
       endedAt: at(15),
     },
-    // 前两次眼镜挡住眼睛，第 3 次换了主体还是戴眼镜、还画得太满
+    // 前两次眼镜挡住眼睛，第三次还是戴眼镜、还画得太满
     {
       id: "gen-fail01",
       seriesId: "animals-pixel",
@@ -532,12 +531,11 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       assistantId: "book",
       assistantName: "读书",
       status: "failed",
-      subject: OWL,
-      shortName: "眼镜鸮",
+      role: roleOf(faceOf("book"), "眼镜鸮", OWL),
       attempts: [
         { n: 1, image: img("translator-1-fail"), result: MOCK_GEN_ART.glassesParrot, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往上只能挪 0 格") },
         { n: 2, image: img("translator-1-fail"), result: MOCK_GEN_ART.glassesParrot, checks: eyeBlocked("往左只能挪 0 格，往右只能挪 0 格，往上只能挪 0 格") },
-        { n: 3, subjectSwitch: { shortName: "眼镜鸮", subject: OWL, previous: { shortName: "眼镜鹦鹉", subject: PARROT } }, image: img("reading-1-fail"), error: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满", checks: [{ key: "eyes", ok: false, text: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满" }] },
+        { n: 3, image: img("reading-1-fail"), error: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满", checks: [{ key: "eyes", ok: false, text: "规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满" }] },
       ],
       error: "3 次都没通过检查：规整后的网格 36×37 超过了 36×36：格子量错了，或者主体画得太满",
       startedAt: at(40),
@@ -551,7 +549,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   // 读书点了一次重画（正在检查），旅行重画三次没过（失败）——四个角色都是真图，名字、过程照当时的写。
   const ROBOTS: AvatarSeries = { ...MOCK_ROBOT_SERIES, characters: [] };
   const MONSTERS: AvatarSeries = { ...MOCK_MONSTER_SERIES, characters: [] };
-  const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", style: undefined, characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), generation: { ...ANIMALS_PIXEL_SERIES.generation!, refs: ["lion", "cat"] }, origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
+  const forest: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "forest-pack/forest", name: "森林小队", style: undefined, characters: ANIMALS_PIXEL_SERIES.characters.filter((c) => ["lion", "cat", "owl", "fox", "rabbit", "bear"].includes(c.id)), origin: { source: "plugin", pluginId: "forest-pack", pluginName: "森林头像包" } };
   // 评测时是四个临时建的助手（hob / fitness / reading / travel），演示数据里对应 Hob、健身、读书、旅行助手
   const OWNER: Record<string, string> = { hob: "hob", fitness: "leaf", reading: "book", travel: "travel" };
   const robotCharacters = MOCK_ROBOT_CHARACTERS.map((entry) => ({ ...entry, face: faceOf(OWNER[(entry as { owner?: string }).owner ?? ""] ?? (entry as { owner?: string }).owner ?? "") }));
@@ -605,17 +603,17 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const travelRobot = robotById("travel");
   const designRuns: AvatarGenRun[] = [
     // Hob：前两次网格超出 36×36，第三次才过
-    { id: hobRobot.id, seriesId: ROBOTS.id, face: hobRobot.face, assistantId: "hob", assistantName: "Hob", status: "done", subject: hobRobot.subject, shortName: hobRobot.character.name, attempts: [gridFail(1, hobRobot, "34×37"), gridFail(2, hobRobot, "38×41"), robotPassed(3, hobRobot)], characterId: hobRobot.id, auto: true, startedAt: at(26), endedAt: at(22) },
+    { id: hobRobot.id, seriesId: ROBOTS.id, face: hobRobot.face, assistantId: "hob", assistantName: "Hob", status: "done", role: roleOf(hobRobot.face, hobRobot.character.name, hobRobot.subject), attempts: [gridFail(1, hobRobot, "34×37"), gridFail(2, hobRobot, "38×41"), robotPassed(3, hobRobot)], characterId: hobRobot.id, auto: true, startedAt: at(26), endedAt: at(22) },
     // 健身：第一次头贴边，第二次通过
-    { id: fitnessRobot.id, seriesId: ROBOTS.id, face: fitnessRobot.face, assistantId: "leaf", assistantName: "健身", status: "done", subject: fitnessRobot.subject, shortName: fitnessRobot.character.name, attempts: [frameFail(1, fitnessRobot), robotPassed(2, fitnessRobot)], characterId: fitnessRobot.id, auto: true, startedAt: at(20), endedAt: at(16) },
+    { id: fitnessRobot.id, seriesId: ROBOTS.id, face: fitnessRobot.face, assistantId: "leaf", assistantName: "健身", status: "done", role: roleOf(fitnessRobot.face, fitnessRobot.character.name, fitnessRobot.subject), attempts: [frameFail(1, fitnessRobot), robotPassed(2, fitnessRobot)], characterId: fitnessRobot.id, auto: true, startedAt: at(20), endedAt: at(16) },
     // 读书：第一次网格超出，第二次通过（图已经生成）
-    { id: readingRobot.id, seriesId: ROBOTS.id, face: readingRobot.face, assistantId: "book", assistantName: "读书", status: "done", subject: readingRobot.subject, shortName: readingRobot.character.name, attempts: [gridFail(1, readingRobot, "37×39"), robotPassed(2, readingRobot)], characterId: readingRobot.id, auto: true, startedAt: at(14), endedAt: at(11) },
+    { id: readingRobot.id, seriesId: ROBOTS.id, face: readingRobot.face, assistantId: "book", assistantName: "读书", status: "done", role: roleOf(readingRobot.face, readingRobot.character.name, readingRobot.subject), attempts: [gridFail(1, readingRobot, "37×39"), robotPassed(2, readingRobot)], characterId: readingRobot.id, auto: true, startedAt: at(14), endedAt: at(11) },
     // 旅行：一次就过了
-    { id: travelRobot.id, seriesId: ROBOTS.id, face: travelRobot.face, assistantId: "travel", assistantName: "旅行助手", status: "done", subject: travelRobot.subject, shortName: travelRobot.character.name, attempts: [robotPassed(1, travelRobot)], characterId: travelRobot.id, auto: true, startedAt: at(9), endedAt: at(7) },
+    { id: travelRobot.id, seriesId: ROBOTS.id, face: travelRobot.face, assistantId: "travel", assistantName: "旅行助手", status: "done", role: roleOf(travelRobot.face, travelRobot.character.name, travelRobot.subject), attempts: [robotPassed(1, travelRobot)], characterId: travelRobot.id, auto: true, startedAt: at(9), endedAt: at(7) },
     // 读书点了一次重画：停在检查这一步（上一次的图还在）
-    { id: "gen-redraw1", seriesId: ROBOTS.id, face: readingRobot.face, assistantId: "book", assistantName: "读书", status: "running", step: "check", subject: readingRobot.subject, shortName: readingRobot.character.name, attempts: [{ n: 1, image: robotImage(readingRobot.id), result: robotResult(readingRobot) }], auto: true, startedAt: at(2) },
+    { id: "gen-redraw1", seriesId: ROBOTS.id, face: readingRobot.face, assistantId: "book", assistantName: "读书", status: "running", step: "check", role: roleOf(readingRobot.face, readingRobot.character.name, readingRobot.subject), attempts: [{ n: 1, image: robotImage(readingRobot.id), result: robotResult(readingRobot) }], auto: true, startedAt: at(2) },
     // 旅行重画了三次都没过（第一次网格超出，第三次头贴边）
-    { id: "gen-redraw2", seriesId: ROBOTS.id, face: travelRobot.face, assistantId: "travel", assistantName: "旅行助手", status: "failed", subject: travelRobot.subject, shortName: travelRobot.character.name, attempts: [gridFail(1, travelRobot, "34×37"), gridFail(2, travelRobot, "38×41"), frameFail(3, travelRobot)], error: "3 次都没通过检查：头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右", auto: true, startedAt: at(1), endedAt: at(0) },
+    { id: "gen-redraw2", seriesId: ROBOTS.id, face: travelRobot.face, assistantId: "travel", assistantName: "旅行助手", status: "failed", role: roleOf(travelRobot.face, travelRobot.character.name, travelRobot.subject), attempts: [gridFail(1, travelRobot, "34×37"), gridFail(2, travelRobot, "38×41"), frameFail(3, travelRobot)], error: "3 次都没通过检查：头贴到了图片边缘，可能被裁掉了：主体四周要留出空白的背景，头只占格子宽度的 85% 左右", auto: true, startedAt: at(1), endedAt: at(0) },
   ];
 
   // 298：用「沿用动物」做出来的两套（演示：图先用扁平插画那套的，不是真的水彩 / 水墨）。
@@ -629,11 +627,8 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     id: "user-wca012", name: "水彩动物（演示）", kind: "image", hob: ANIMALS_CAST.hob, supportsProps: false, cast: ANIMALS_CAST.id, origin: { source: "user" },
     design: { status: "ready", description: "水彩绘本的感觉，柔和一点，纸张纹理", refs: [], createdAt: at(60 * 24 * 3) },
     characters: ANIMALS_CAST.characters.map((c) => castCharacter(c.id, flat(c.id))),
-    generation: {
-      style: "水彩绘本风：柔和的水彩晕染、淡淡的铅笔轮廓、纸张纹理",
-      prompt: ANIMALS_FLAT_SERIES.generation!.prompt.replace("Style: flat illustration, consistent with the reference images.", "Style: soft watercolor washes, faint pencil outlines, paper texture, gentle warm light, consistent with the reference images."),
-      refs: [ANIMALS_CAST.hob, "cat", "fox"], background: "#ff00ff", subjectClass: "动物",
-    },
+    background: "#ff00ff",
+    castDesign: { world: "一群可爱的动物，每个助手是其中一种动物，按职责挑一种最贴切的。", style: "Soft watercolor washes, faint pencil outlines, paper texture, gentle warm light.", base: ANIMALS_CAST.hob, emblem: true },
   };
   const INK: AvatarSeries = {
     ...WATERCOLOR,
@@ -641,11 +636,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     name: "水墨动物",
     design: { status: "draft", description: "水墨淡彩，留白多一点，淡淡的", refs: [], createdAt: at(40) },
     characters: ["lion", "cat"].map((c) => castCharacter(c, flat(c))),
-    generation: {
-      style: "水墨淡彩：淡墨勾勒的轮廓、大面积留白、一点点淡彩",
-      prompt: ANIMALS_FLAT_SERIES.generation!.prompt.replace("Style: flat illustration, consistent with the reference images.", "Style: light ink outlines, lots of white space, a touch of pale color, consistent with the reference images."),
-      refs: ["lion"], background: "#ff00ff", subjectClass: "动物",
-    },
+    castDesign: { ...(WATERCOLOR.castDesign as AvatarCastDesign), style: "Light ink outlines, lots of white space, a touch of pale color." },
   };
   const castOfRun = (id: string) => ANIMALS_CAST.characters.find((c) => c.id === id)!;
   /** 角色表里这个角色对应哪个预设头像（顺序和职责位一致：主助手的狮子是 hob，猫是 page，狗是 calendar，狐狸是 rocket）。 */
@@ -653,7 +644,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const inkImage = (id: string) => ({ path: flat(id), width: 1024, height: 1024 });
   const inkChecks: AvatarGenCheck[] = [{ key: "frame", ok: true, text: "主体居中缩放进 256×256 的圆" }, { key: "format", ok: true, text: "通过系列格式校验" }];
   const inkRun = (characterId: string, status: "done" | "running" | "failed", attempts: AvatarGenAttempt[], extra: Partial<AvatarGenRun> = {}): AvatarGenRun => ({
-    id: `gen-ink${characterId}`, seriesId: INK.id, face: castFaceOfRun(characterId), assistantId: "", assistantName: castOfRun(characterId).name, subject: castOfRun(characterId).subject, shortName: castOfRun(characterId).name,
+    id: `gen-ink${characterId}`, seriesId: INK.id, face: castFaceOfRun(characterId), assistantId: "", assistantName: castOfRun(characterId).name, role: roleOf(castFaceOfRun(characterId), castOfRun(characterId).name, castOfRun(characterId).subject),
     status, attempts, auto: true, startedAt: at(0), ...extra,
   });
   const castRuns: AvatarGenRun[] = [
@@ -681,8 +672,6 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     assistantName: role.name,
     status,
     step: status === "running" ? "image" : undefined,
-    subject: role.subject,
-    shortName: role.name,
     role,
     attempts: [{ n: 1, image: { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntry(characterId)?.character.src ?? "/avatars/animals-flat/lion.webp" } }],
     ...(status === "done" ? { characterId } : {}),
@@ -698,7 +687,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     hob: castEntries[0]!.id,
     supportsProps: false,
     origin: { source: "user" },
-    generation: { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" },
+    background: "#ff00ff",
     characters: [],
     design: {
       status: "draft",
@@ -740,7 +729,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
       ...CAST_GENERATED,
     ],
     // 一个新建的助手正在自动生成（当前系列下，auto）
-    runs: [{ id: "gen-auto01", seriesId: current, face: faceOf("bird"), assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns, ...castRuns302],
+    runs: [{ id: "gen-auto01", seriesId: current, face: faceOf("bird"), assistantId: "bird", assistantName: "资讯", status: "running", step: "image", role: roleOf(faceOf("bird"), "灰雀", "A small gray songbird wearing tiny headphones"), attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns, ...castRuns302],
     series: seriesList,
     seriesErrors: [],
   };
@@ -3106,7 +3095,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     const animal = animals[db.avatars.generated.filter((entry) => entry.seriesId === series.id).length % animals.length]!;
     const character: ImageAvatarCharacter = { id, name: role.name, keywords: [], face, src: `/avatars/animals-flat/${animal}.webp` };
     db.avatars.generated = [...db.avatars.generated.filter((entry) => entry.seriesId !== series.id || entry.face !== face), { id, seriesId: series.id, face, createdAt: new Date().toISOString(), subject: role.subject, character }];
-    db.avatars.runs = [{ id, seriesId: series.id, face, assistantId: users[0]?.id ?? "", assistantName: users.map((entry) => entry.name).join("、") || role.name, status: "done", subject: role.subject, shortName: role.name, role, characterId: id, attempts: [{ n: 1 }], auto: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() }, ...db.avatars.runs];
+    db.avatars.runs = [{ id, seriesId: series.id, face, assistantId: users[0]?.id ?? "", assistantName: users.map((entry) => entry.name).join("、") || role.name, status: "done", role, characterId: id, attempts: [{ n: 1 }], auto: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() }, ...db.avatars.runs];
   };
   const mockPluginUpdates = (): PluginUpdate[] => {
     const out: PluginUpdate[] = [];
@@ -4230,7 +4219,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const users = db.assistants.filter((entry) => parseSprite(entry.sprite)?.face === face);
       if (!faceById(face)) throw new ApiError(404, "没有这个头像。");
       if (db.avatars.runs.some((run) => run.seriesId === seriesId && run.face === face && run.status === "running")) return [];
-      const run: AvatarGenRun = { id: uid("gen-"), seriesId, face, assistantId: users[0]?.id ?? "", assistantName: users.map((entry) => entry.name).join("、") || faceById(face)!.name, status: "running", step: "subject", attempts: [], startedAt: new Date().toISOString() };
+      const run: AvatarGenRun = { id: uid("gen-"), seriesId, face, assistantId: users[0]?.id ?? "", assistantName: users.map((entry) => entry.name).join("、") || faceById(face)!.name, status: "running", step: "image", role: { face, name: faceById(face)!.name, subject: "A single character avatar", action: "", emblem: false }, attempts: [], startedAt: new Date().toISOString() };
       return [run];
     });
     runs.forEach((run, index) => {
@@ -4239,7 +4228,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const art = Object.values(MOCK_GEN_ART)[index % 3]!;
       const image = { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 };
       const steps: Partial<AvatarGenRun>[] = [
-        { subject: "A muscular brown bull in a tiny whistle, pixel animal avatar", shortName: "壮牛", step: "image" },
         { attempts: [{ n: 1, image }], step: "normalize" },
         { attempts: [{ n: 1, image, result: art }], step: "check" },
       ];
@@ -4252,8 +4240,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       setTimeout(() => {
         const latest = db.avatars.runs.find((entry) => entry.id === run.id);
         if (!latest || latest.status !== "running") return;
-        const subject = latest.subject ?? "";
-        const character = { id: run.id, name: latest.shortName ?? subject, keywords: [], face: run.face, defaultColor: "blue" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg };
+        const subject = latest.role?.subject ?? "";
+        const name = latest.role?.name ?? subject;
+        const character = { id: run.id, name, keywords: [], face: run.face, defaultColor: "blue" as const, art: art.art, pal: art.pal, eyeBg: art.eyeBg };
         db.avatars.generated = [...db.avatars.generated.filter((entry) => entry.face !== run.face || entry.seriesId !== seriesId), { id: run.id, seriesId, face: run.face, createdAt: new Date().toISOString(), subject, character }];
         Object.assign(latest, { status: "done", step: undefined, characterId: run.id, endedAt: new Date().toISOString() });
         emit({ type: "avatar-gen", run: clone(latest), generated: clone(db.avatars.generated) });
@@ -5751,7 +5740,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         supportsProps: false,
         ...(style?.grid ? { size: 36, ink: "#3a1300", colorSlots: {} } : {}),
         origin: { source: "user" },
-        generation: { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" },
+        background: "#ff00ff",
         characters: [],
         design: {
           status: "draft",

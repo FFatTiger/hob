@@ -38,7 +38,7 @@ export interface ExportSources {
 export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources): { filename: string; zip: Buffer } {
   if (series.origin?.source !== "user") throw new Error(t("只能导出自己设计的系列。"));
   const innerId = series.id.replace(/^user-/, "");
-  const { origin: _origin, design: sourceDesign, characters: _characters, generation, ...definition } = series;
+  const { origin: _origin, design: sourceDesign, characters: _characters, ...definition } = series;
   // 导出的设计数据只带世界描述、画风、选角表和基准；选角表一行一个头像（face），不带本机助手 id
   const design = sourceDesign
     ? {
@@ -66,7 +66,6 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
         ? { ...character, src: `/avatars/${innerId}/${character.id}.webp`, keywords }
         : { ...character, keywords };
     }),
-    ...(generation ? { generation: { ...generation, refs: generation.refs.filter((ref) => series.characters.some((c) => c.id === ref)) } } : {}),
   };
   const pluginId = `avatar-series-${innerId}`;
   const manifest = {

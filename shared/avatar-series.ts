@@ -65,9 +65,10 @@ export interface AvatarSeriesDesign {
 }
 
 /**
- * 给新助手画头像用的设计（自带系列、插件装的系列）：这些系列是整套按常见职责画好的，没有逐助手的选角表，
- * 但里面留着设计时的几样输入：世界描述、画风、是不是同一个角色、基准。
- * 映射不上的助手要走新流程（先选角，再带着基准画）时照这一份；自己设计的系列用 design.roles，不走这里。
+ * 给头像画图要用的输入：自带、插件装的、自己设计的系列都放这一处。
+ * 世界描述、画风句、同一个角色的共同外观、基准、标志物开关、参考图。
+ * 有它才能给缺图 / 要重画生成一张（见 canGenerateAvatars）。
+ * 自己设计的系列在设计中还没有它：那时用 design 里的草稿（见 server/src/avatar-cast-plan.ts）。
  */
 export interface AvatarCastDesign {
   /** 世界描述：设计这套时用户说的那句话 */
@@ -76,10 +77,12 @@ export interface AvatarCastDesign {
   style: string;
   /** 同一个角色：所有助手都是它，外观就是这一句英文；没有就是一群不同的角色 */
   character?: string;
-  /** 基准角色 id（主助手那个角色）：给新助手出图时拿它的图当参考 */
+  /** 基准图 id（这套里的一个图 id）：出图时拿它的图当参考 */
   base: string;
-  /** 新助手带不带标志物 */
+  /** 新头像带不带标志物 */
   emblem: boolean;
+  /** 用户附的参考图（页面能读的路径） */
+  refs?: string[];
 }
 
 export const AVATAR_EXPRESSION_STATES = ["idle", "think", "work", "ask", "done", "stuck"] as const;
@@ -111,24 +114,6 @@ export interface PixelAvatarCharacter {
   expressions?: Partial<Record<AvatarExpressionState, PixelExpression>>;
 }
 
-/**
- * 生成模板：给映射不上的助手补一个角色时怎么出图（设置 → 外观 → 头像系列详情页）。
- * 模板里只写画风、构图和硬要求，不写具体画什么（动物还是别的东西由模型按助手职责定，填进 prompt 的 {subject}）。
- * 插件装来的系列也能带；没带就不能生成。火苗靠自画道具，不带。
- */
-export interface AvatarGenerationTemplate {
-  /** 画风的一句话描述，写主体那一步的提示词用它（「画风：…」） */
-  style: string;
-  /** 给图像模型的提示词正文（英文），{subject} 处填主体；构图、硬要求、背景、约束都写在里面 */
-  prompt: string;
-  /** 出图时带哪几个已有角色当风格参考（2 到 3 个角色 id） */
-  refs: string[];
-  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉 */
-  background: string;
-  /** 这套角色是哪一类主体（中文几个字，如「动物」「小怪兽」）：写主体时告诉挑角色的人 */
-  subjectClass?: string;
-}
-
 export interface PixelAvatarSeries {
   id: string;
   name: string;
@@ -147,10 +132,11 @@ export interface PixelAvatarSeries {
   frame?: "fit" | "grid";
   colorSlots: Record<string, ColorSlotRole>;
   characters: PixelAvatarCharacter[];
-  generation?: AvatarGenerationTemplate;
+  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉；没写按 #ff00ff */
+  background?: string;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
-  /** 自带 / 插件装的系列：给新助手画头像用的设计（世界描述、画风、同一个角色、基准、标志物开关） */
+  /** 给头像画图用的输入（世界描述、画风、同一个角色、基准、标志物开关、参考图）：有它才能生成 */
   castDesign?: AvatarCastDesign;
   /** 角色表 id（如 animals）：这套的角色来自哪张角色表，设置里按它归到形象「动物」；没写就是这套自己的角色（自己一个形象） */
   cast?: string;
@@ -197,7 +183,7 @@ export interface VectorAvatarSeries {
   propAnchor?: { x: number; y: number; scale?: number };
   colorSlots: Record<string, ColorSlotRole>;
   characters: VectorAvatarCharacter[];
-  generation?: AvatarGenerationTemplate;
+  background?: string;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
   castDesign?: AvatarCastDesign;
@@ -229,7 +215,8 @@ export interface ImageAvatarSeries {
   hob: string;
   supportsProps: boolean;
   characters: ImageAvatarCharacter[];
-  generation?: AvatarGenerationTemplate;
+  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉；没写按 #ff00ff */
+  background?: string;
   origin?: AvatarSeriesOrigin;
   design?: AvatarSeriesDesign;
   castDesign?: AvatarCastDesign;
@@ -250,7 +237,7 @@ export interface GeneratedAvatarCharacter {
   /** 这张图是哪个头像的（头像 id，见 shared/faces.ts） */
   face: string;
   createdAt: string;
-  /** 写主体那一步定下的外观描述（英文名词短语） */
+  /** 选角表里这一行的英文外观描述（动作里写着标志物） */
   subject: string;
   character: PixelAvatarCharacter | ImageAvatarCharacter;
 }
@@ -702,18 +689,8 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     errors.push("缺少有效的 hob 主助手角色指定（hob 必须在 characters 里）");
   }
 
-  if (raw.generation !== undefined) {
-    const template = raw.generation;
-    if (!isObject(template)) errors.push("generation 必须是对象");
-    else {
-      if (typeof template.style !== "string" || !template.style.trim()) errors.push("generation.style 不能为空");
-      if (template.subjectClass !== undefined && (typeof template.subjectClass !== "string" || !template.subjectClass.trim())) errors.push("generation.subjectClass 不能为空");
-      if (typeof template.prompt !== "string" || !template.prompt.includes("{subject}")) errors.push("generation.prompt 要是带 {subject} 占位的提示词");
-      if (!Array.isArray(template.refs) || template.refs.some((ref) => typeof ref !== "string" || !seenIds.has(ref))) {
-        errors.push("generation.refs 要是已有角色的 id 数组");
-      }
-      if (typeof template.background !== "string" || !HEX.test(template.background)) errors.push("generation.background 必须是 #rrggbb");
-    }
+  if (raw.background !== undefined && (typeof raw.background !== "string" || !HEX.test(raw.background))) {
+    errors.push("background 必须是 #rrggbb（出图时要求的纯色背景，规整时按它去掉）");
   }
 
   if (raw.castDesign !== undefined) {
@@ -730,6 +707,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
       const baseKnown = typeof design.base === "string" && (seenIds.has(design.base) || Boolean(castCharacters?.some((character) => character.id === design.base)));
       if (!baseKnown) errors.push("castDesign.base 要是这套里的一个角色 id（基准角色）");
       if (typeof design.emblem !== "boolean") errors.push("castDesign.emblem 必须是 true 或 false");
+      if (design.refs !== undefined && (!Array.isArray(design.refs) || design.refs.some((ref) => typeof ref !== "string"))) {
+        errors.push("castDesign.refs 要是图片路径的数组");
+      }
     }
   }
 
@@ -807,7 +787,7 @@ const ANIMALS_CAST_STYLE: Record<string, string> = {
  * 图在 web/public/avatars/<系列 id>/，随前端构建一起发出去（dist/web 在 package.json 的 files 里）。
  * 角色 id、名字、关键词都来自角色表（shared/avatar-cast.ts），这里只负责画风和图。
  */
-function imageSeries(id: string, name: string, nameEn: string, style: string, generation: AvatarGenerationTemplate): ImageAvatarSeries {
+function imageSeries(id: string, name: string, nameEn: string, style: string): ImageAvatarSeries {
   return {
     id,
     name,
@@ -819,35 +799,14 @@ function imageSeries(id: string, name: string, nameEn: string, style: string, ge
     cast: ANIMALS_CAST.id,
     characters: ANIMALS_CAST.characters.map((animal, index) => ({ id: animal.id, name: animal.name, nameEn: animal.nameEn, keywords: animal.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: animal.defaultColor, src: `/avatars/${id}/${animal.id}.webp` })),
     castDesign: animalsCastDesign(ANIMALS_CAST_STYLE[style] ?? ""),
-    generation,
+    // 生图的提示词里要的是纯品红背景（出图以后规整时按它去背景）
+    background: "#ff00ff",
   };
 }
 
 /** 扁平插画、黏土玩偶：同一个主题两种生图画风。 */
-export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration", "flat", {
-  style: "扁平插画：简洁的矢量风插画，大色块、干净的轮廓线、少量柔和渐变，可爱友好",
-  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a flat vector-style illustration of {subject}: head portrait only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, cute and friendly, bold simple shapes, clean outlines, soft shading, a small harmonious palette. Style: flat illustration, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame.",
-  refs: ["lion", "cat", "fox"],
-  background: "#ff00ff",
-});
-export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine", "clay", {
-  style: "黏土玩偶：像手工捏的黏土小像，圆润的造型、柔和的棚拍光、看得出黏土质感，可爱友好",
-  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a cute clay figurine of {subject} photographed as a product shot: head only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, soft studio lighting, visible clay texture, rounded shapes, friendly expression. Style: clay figurine, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow on the background, no frame.",
-  refs: ["lion", "cat", "fox"],
-  background: "#ff00ff",
-});
-
-/**
- * 生图像素系列的提示词：只画头、正面、2×2 纯色眼睛、眼睛落在一块纯色区域中间且四周留 3 格以上、
- * 鼻子在眼睛下方 3 行以上、深色描边、平涂、颜色上限、纯品红背景、不要文字边框阴影。
- * 模板里不写画什么动物，主体由写主体那一步填进 {subject}。参考 .scratch/v2/ref/avatar-gen/pixel16/gen.sh。
- */
-const PIXEL_HEAD_TEMPLATE: AvatarGenerationTemplate = {
-  style: "经典干净的像素画：一格深棕色描边、平涂、不用渐变和抖动、颜色很少，可爱友好",
-  prompt: "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a 32x32 pixel-art head portrait of {subject}, shown hugely upscaled with nearest-neighbor so every pixel is a crisp square block on an exact 32x32 grid. Composition: head only (no body, no shoulders), front-facing, centered, filling about 85% of the grid width; if the subject includes a small prop, keep it small and away from the face and eyes. Face layout (important, the eyes will be animated to glance around): a large, flat, single-color face area. Eyes: two simple solid dark-brown eyes, each exactly a 2x2 pixel block, no white highlight pixels. Each eye has at least 3 pixels of plain face color on its left, right and above, and the nose/muzzle starts at least 3 pixel rows below the bottom of the eyes. Eyes sit in the upper-middle of the face, 6 pixels apart. Small nose and simple mouth low on the face. Style: classic clean pixel art, one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame, perfectly square pixel grid.",
-  refs: ["lion", "cat", "fox"],
-  background: "#ff00ff",
-};
+export const ANIMALS_FLAT_SERIES = imageSeries("animals-flat", "扁平插画", "Flat illustration", "flat");
+export const ANIMALS_CLAY_SERIES = imageSeries("animals-clay", "黏土玩偶", "Clay figurine", "clay");
 
 /* ---------------- 像素动物：生图 → 规整网格 → 标眼睛，直接用火苗那套眼睛动画 ---------------- */
 
@@ -878,7 +837,8 @@ export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
     ...ANIMAL_PIXEL_ART[animal.id],
   })),
   castDesign: animalsCastDesign(ANIMALS_CAST_STYLE.pixel ?? ""),
-  generation: PIXEL_HEAD_TEMPLATE,
+  // 像素画风的生图提示词里要的是纯品红背景，规整时按它去背景
+  background: "#ff00ff",
 };
 
 /** 自带的系列：代码里写的四套，加上 scripts/import-builtin-series.mjs 收进来的（shared/avatar-builtin-extra.ts）。 */
@@ -915,11 +875,11 @@ export function avatarSeriesDirName(seriesId: string): string {
 }
 
 /**
- * 这套系列有没有给新助手画头像的设计：自己设计的看选角表（design.roles），自带 / 插件装的看 castDesign。
- * 有就走新流程（先给这个助手选角，再带着基准画），没有就走老的写主体。
+ * 这套能不能给缺图 / 要重画的头像生成一张：像素或图片系列，而且带着给头像画图的输入（castDesign）。
+ * 没有这份输入的系列（297 / 298 那时自己设计的老系列、老插件包）不能再生成：已经画好的图照常显示。
  */
-export function hasCastFlow(series: AvatarSeries): boolean {
-  return Boolean(series.design?.roles || series.castDesign);
+export function canGenerateAvatars(series: AvatarSeries): boolean {
+  return (series.kind === "pixel" || series.kind === "image") && Boolean(series.castDesign);
 }
 
 export function isAvatarSeriesId(id: unknown): id is string {

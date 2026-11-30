@@ -647,8 +647,6 @@ export interface AvatarGenCheck {
 export interface AvatarGenAttempt {
   /** 第几次生成，从 1 起；每次都是一次图像生成调用，失败也算 */
   n: number;
-  /** 这一次换了主体（前两次都是眼睛能动的地方不够）：换成的短名和英文描述，以及换之前那个 */
-  subjectSwitch?: { shortName: string; subject: string; previous: { shortName: string; subject: string } };
   /** 出图的原图（服务端提供的路径） */
   image?: { path: string; width: number; height: number };
   /** 规整后的结果：像素系列是网格数据（放大显示），图片系列是 256×256 圆形 webp 的路径 */
@@ -678,12 +676,8 @@ export interface AvatarGenRun {
   assistantName: string;
   status: "running" | "done" | "failed";
   /** 正在跑的那一步 */
-  step?: "subject" | "image" | "normalize" | "check";
-  /** 写主体那一步定下的外观描述（英文）；第 3 次换了主体就是最后用的那个 */
-  subject?: string;
-  /** 模型起的中文短名（没给就退回英文描述）：界面上显示它 */
-  shortName?: string;
-  /** 新流程（选角表）里这个头像的样子：有它就不再写主体，出图提示词按这一行拼 */
+  step?: "image" | "normalize" | "check";
+  /** 这次画的那个角色（长什么样、动作、带不带标志物）：选角表里的一行 */
   role?: AvatarRole;
   attempts: AvatarGenAttempt[];
   /** 成功后生成的那张图 */

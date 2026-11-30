@@ -21,7 +21,7 @@ import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, parseSprite } from "../../../shared/sprites.ts";
 import { PRESET_FACES, faceSprite } from "../../../shared/faces.ts";
 import { lookOf } from "../../../shared/look.ts";
-import { avatarName, characterForFace, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { avatarName, canGenerateAvatars, characterForFace, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -1567,7 +1567,7 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
   const all = [...PRESET_FACES, ...s.faces];
   const faces = [...all.filter((face) => characterForFace(series, face.id)), ...all.filter((face) => !characterForFace(series, face.id))];
   const usersOf = (faceId: string) => s.assistants.filter((a) => parseSprite(a.sprite)?.face === faceId).length;
-  const canGenerate = series.kind !== "vector" && Boolean(series.generation) && !series.supportsProps && s.settings.settings.image.source !== "off";
+  const canGenerate = canGenerateAvatars(series) && !series.supportsProps && s.settings.settings.image.source !== "off";
   const [newFace, setNewFace] = useState<{ faceId?: string; error: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const addFace = async () => {

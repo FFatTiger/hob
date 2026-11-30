@@ -33,23 +33,6 @@ const REFERENCE_LINE = "The reference image is the lead character of this set. K
 const REFERENCE_LINE_SAME = "The reference image is the lead character of this set. Keep exactly the same art style, line quality, eye design and proportions.";
 /** 变体世界的外观那一行。 */
 const SAME_CHARACTER_SUBJECT = "the same character as the reference image, same face and body shape";
-/** 自带系列的生成模板里，变体世界的外观那一行：参考图是那几个角色，可以有几张。 */
-const SAME_CHARACTER_SUBJECT_PLURAL = "the same character as the reference images, same face and body shape";
-
-/**
- * 自带系列的生成模板正文（scripts/import-builtin-series.mjs 收系列时写进 generation.prompt）：
- * 契约句 → 画风那一句 → 外观那一行，{subject} 留给「写主体」那一步填。像素画风换成像素模板的契约和收尾。
- * 同一个角色的变体（选角表里每行外观都一样）外观那一行写「同参考图里的那个角色」，
- * 映射不上的助手补出来仍是这个角色，不另长一个。
- */
-export function seriesTemplatePrompt(input: { style: string; pixel: boolean; sameCharacter: boolean }): string {
-  const lines: string[] = [];
-  lines.push(input.pixel ? PIXEL_CONTRACT : IMAGE_CONTRACT);
-  lines.push(input.pixel ? `Style: ${input.style} ${PIXEL_STYLE_TAIL}` : `Style: ${input.style}`);
-  lines.push(`Character: ${input.sameCharacter ? `${SAME_CHARACTER_SUBJECT_PLURAL}: {subject}` : "{subject}"}.`);
-  if (input.pixel) lines.push(PIXEL_TAIL);
-  return lines.join("\n");
-}
 
 /** 颜色的英文名：直接用 shared/sprites.ts 里的颜色 id（orange、green 等）。 */
 export function colorNameEn(color: ColorId): string {

@@ -36,39 +36,36 @@ function generated(over: Partial<GeneratedAvatarCharacter> = {}): GeneratedAvata
   };
 }
 
-describe("系列格式：生成模板", () => {
-  it("三套生图系列都带了模板，火苗不带；模板里的参考角色都在系列里，提示词带 {subject}", () => {
+describe("系列格式：画图要用的输入", () => {
+  it("自带的生图系列都带着给头像画图的输入（castDesign）和背景色，火苗不带；基准是这套里的一个图", () => {
     for (const series of allAvatarSeries()) {
       const result = validateAvatarSeries(series);
       expect(result.ok, result.ok ? "" : result.errors.join("\n")).toBe(true);
-      if (series.id === "flame") expect(series.generation).toBeUndefined();
-      else {
-        expect(series.generation?.refs.length).toBeGreaterThanOrEqual(2);
-        expect(series.generation?.refs.length).toBeLessThanOrEqual(3);
-        for (const ref of series.generation!.refs) expect(series.characters.some((c) => c.id === ref)).toBe(true);
-        expect(series.generation?.prompt).toContain("{subject}");
-        expect(series.generation?.background).toBe(series.id === "whale-girl" ? "#ffffff" : "#ff00ff");
-        // 模板里不出现具体动物的名字：主体由写主体那一步填进去
-        expect(series.generation!.prompt).not.toMatch(/\b(lion|cat|fox|dog|bear|panda|owl|rabbit|frog)\b/i);
+      if (series.id === "flame") {
+        expect(series.castDesign).toBeUndefined();
+        continue;
       }
-    }
-    // 像素系列的硬要求都在
-    const prompt = ANIMALS_PIXEL_SERIES.generation!.prompt;
-    for (const rule of ["head only", "front-facing", "2x2 pixel block", "at least 3 pixels", "at least 3 pixel rows below", "outline", "flat colors", "at most 7 colors", "#FF00FF", "no text, no border, no shadow, no frame"]) {
-      expect(prompt).toContain(rule);
+      expect(series.castDesign, series.id).toBeDefined();
+      expect(series.castDesign!.world.length).toBeGreaterThan(0);
+      expect(series.castDesign!.style.length).toBeGreaterThan(0);
+      expect(series.characters.some((character) => character.id === series.castDesign!.base), series.id).toBe(true);
+      expect(series.background, series.id).toBe(series.id === "whale-girl" ? "#ffffff" : "#ff00ff");
     }
   });
 
-  it("模板写坏了有逐条原因", () => {
-    const bad = { ...ANIMALS_FLAT_SERIES, generation: { style: "", prompt: "no placeholder", refs: ["dragon"], background: "magenta" } };
+  it("castDesign 和背景色写坏了有逐条原因", () => {
+    const bad = { ...ANIMALS_FLAT_SERIES, background: "magenta", castDesign: { world: " ", style: "", character: " ", base: "nobody", emblem: "yes", refs: [1] } };
     const result = validateAvatarSeries(bad);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errors).toEqual(expect.arrayContaining([
-      "generation.style 不能为空",
-      "generation.prompt 要是带 {subject} 占位的提示词",
-      "generation.refs 要是已有角色的 id 数组",
-      "generation.background 必须是 #rrggbb",
+      "background 必须是 #rrggbb（出图时要求的纯色背景，规整时按它去掉）",
+      "castDesign.world（世界描述）不能为空",
+      "castDesign.style（英文画风那一句）不能为空",
+      "castDesign.character 必须是一句非空的英文外观（同一个角色时写共用的那一句）",
+      "castDesign.base 要是这套里的一个角色 id（基准角色）",
+      "castDesign.emblem 必须是 true 或 false",
+      "castDesign.refs 要是图片路径的数组",
     ]));
   });
 });

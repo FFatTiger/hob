@@ -20,7 +20,7 @@ import {
 import type { ColorId } from "../../shared/sprites.ts";
 import { faceById } from "../../shared/faces.ts";
 import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
-import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
@@ -1105,8 +1105,8 @@ export function buildRouterTools(
         }
         if (params.generate !== undefined) {
           if (params.generate !== true) return fail(t("generate 填 true，收到「{value}」。", { value: String(params.generate) }));
-          if (!hasCastFlow(series) && !series.generation) {
-            return fail(drawsProps ? t("当前是火苗系列，用 sprite 换头像；generate 用于能画图的系列。") : t("这套系列不能画图：没有生成模板；用 sprite 或 character 换一个已有的头像。"));
+          if (!canGenerateAvatars(series)) {
+            return fail(drawsProps ? t("当前是火苗系列，用 sprite 换头像；generate 用于能画图的系列。") : t("这套系列不能画图：没有给头像画图的设计（世界描述、画风、基准）；用 sprite 或 character 换一个已有的头像。"));
           }
           if (!imageConfigured(runtime.settings.settings.image)) return fail(t("图像生成还没配置：去 设置 → 图像生成 配置以后再生成。"));
           // 新做一个自定义头像（空手），助手指向它，开始画它在当前这一套里的图；标志物照新建助手的做法在后台写
@@ -1117,7 +1117,7 @@ export function buildRouterTools(
           bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
           bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
           void runtime.assistantLook.writeInBackground(target.id);
-          const started = hasCastFlow(series) ? runtime.avatarDesign.generateForFace(seriesId, created.id) : runtime.avatarGen.start(seriesId, [created.id], { auto: true });
+          const started = runtime.avatarDesign.generateForFace(seriesId, created.id);
           await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: t("新做头像 · {color}", { color: COLORS[color].name }) }));
           if (started.error) return ok(t("已换成新头像；画图没开始：{reason}。可以在 设置 → 外观 → 头像系列 → {series} 里重试。", { reason: started.error, series: avatarName(series) }));
           return ok(t("已换成新头像，已开始画它在「{series}」里的图，画好会自动换上。", { series: avatarName(series) }));

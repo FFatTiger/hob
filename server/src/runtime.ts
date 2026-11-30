@@ -45,6 +45,7 @@ import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { FaceStore, migrateFaces } from "./faces.ts";
 import { migrateFacePictures } from "./avatar-faces-migrate.ts";
+import { migrateCastDesign } from "./avatar-cast-design-migrate.ts";
 import { AvatarGenManager } from "./avatar-gen.ts";
 import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
 import { AvatarSeriesDesigner } from "./avatar-design.ts";
@@ -224,6 +225,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   avatarSeries.ensureCurrent(settings);
   // 图按头像取：迁一次（旧图带 owner、每个形象各存一份选角），迁完助手只指向头像
   migrateFacePictures(options.home, store, faces, avatars, settings.settings.general.avatarSeries ?? "flame");
+  // 给头像画图的输入收到 castDesign、生成模板退役：迁一次自己设计的系列（插件里的文件是只读的，不动）
+  migrateCastDesign(options.home, avatars);
   avatarSeries.refresh();
   if (settings.settings.general.locale) runtime.initializeLocale(settings.settings.general.locale);
   runtime.jobs = new JobManagerImpl(runtime);

@@ -9,9 +9,9 @@ import {
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
   PIXEL_FRAME_FILL,
+  canGenerateAvatars,
   eyeReach,
   getAvatarSeries,
-  hasCastFlow,
   isAvatarSeriesId,
   renderAvatar,
   validateAvatarSeries,
@@ -119,14 +119,14 @@ describe("头像系列格式", () => {
     expect(whale.castDesign).toMatchObject({ base: "main", emblem: true, character: "chibi whale girl, deep-blue wavy hair, ahoge, whale-fin ears, white lace maid headband, navy dress, white apron with whale emblem" });
     expect(whale.castDesign!.world).toContain("同一个 Q 版二次元鲸鱼娘");
     expect(whale.castDesign!.style).toBe(avatarStyleById("anime")!.prompt);
-    expect(hasCastFlow(whale)).toBe(true);
+    expect(canGenerateAvatars(whale)).toBe(true);
     // 动物：一群不同的角色（没有那行共同外观），基准是狮子，带标志物，画风句就是这一套画风库里的那句
     for (const series of BUILTIN_AVATAR_SERIES.filter((entry) => entry.id.startsWith("animals"))) {
       expect(series.castDesign, series.id).toMatchObject({ base: "lion", emblem: true });
       expect(series.castDesign!.character, series.id).toBeUndefined();
       expect(series.castDesign!.world, series.id).toContain("每个助手是其中一种动物");
       expect(series.castDesign!.style, series.id).toBe(avatarStyleById(series.style)!.prompt);
-      expect(hasCastFlow(series), series.id).toBe(true);
+      expect(canGenerateAvatars(series), series.id).toBe(true);
     }
     // 旧的、手画的 animals 系列和试做的 pixel-lion 都已经去掉
     expect(isAvatarSeriesId("animals")).toBe(false);
@@ -203,16 +203,16 @@ describe("头像系列格式", () => {
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), ink: undefined, colorSlots: undefined }).ok).toBe(true);
   });
 
-  it("给新助手画头像用的设计（castDesign）：世界描述、画风、同一个角色、基准、标志物开关都有校验，有它才算走新流程", () => {
+  it("给头像画图的设计（castDesign）：世界描述、画风、同一个角色、基准、标志物开关都有校验，有它才能生成", () => {
     const design = { world: "同一个 Q 版鲸鱼娘，所有助手都是她", style: "Cute anime chibi sticker style.", character: "chibi whale girl, navy dress", base: "hub", emblem: true };
-    expect(hasCastFlow(IMAGE_SAMPLE)).toBe(false);
+    expect(canGenerateAvatars(IMAGE_SAMPLE)).toBe(false);
     expect(validateAvatarSeries({ ...clone(IMAGE_SAMPLE), castDesign: design }).ok).toBe(true);
+    expect(canGenerateAvatars({ ...clone(IMAGE_SAMPLE), castDesign: design })).toBe(true);
     // 一群不同的角色：不写 character；标志物可以关
     const varied = { ...clone(IMAGE_SAMPLE), castDesign: { world: "一群住在旧收音机里的小机器人", style: "Flat vector-style illustration.", base: "node", emblem: false } };
     expect(validateAvatarSeries(varied).ok).toBe(true);
-    // 自己设计的系列看选角表，不看 castDesign
-    const drafted = { ...clone(IMAGE_SAMPLE), design: { status: "ready" as const, description: "一支乐队", refs: [], roles: [{ assistantId: "a", name: "鼓手", subject: "a round drum robot", action: "hitting a big drum", emblem: true }], createdAt: "" } };
-    expect(hasCastFlow(drafted)).toBe(true);
+    // 矢量系列就算带了设计也没有生成流程
+    expect(canGenerateAvatars({ ...clone(IMAGE_SAMPLE), kind: "vector", castDesign: design } as unknown as AvatarSeries)).toBe(false);
 
     const bad = (mutate: (series: any) => void) => {
       const series = { ...clone(IMAGE_SAMPLE), castDesign: { ...design } } as any;

@@ -22,7 +22,6 @@ import { castById, DUTY_SLOTS } from "../shared/avatar-cast.ts";
 import { isSameCharacter } from "../shared/avatar-roles.ts";
 import { BUILTIN_AVATAR_SERIES, animalsCastDesign, validateAvatarSeries } from "../shared/avatar-series.ts";
 import { AVATAR_STYLES, avatarStyleById } from "../shared/avatar-styles.ts";
-import { seriesTemplatePrompt } from "../server/src/avatar-prompt.ts";
 import { decodeImage, encodeWebp } from "../server/src/avatar-normalize.ts";
 
 const BUILTIN_IDS = BUILTIN_AVATAR_SERIES.map((series) => series.id);
@@ -87,10 +86,10 @@ let castName;
 let characters;
 /** 角色 id → 画：像素的网格，或插画的图（生成角色里那张） */
 const drawing = new Map();
-let generation;
-/** 给新助手画头像用的设计（自带 / 插件装的系列走新流程时用）；沿用角色表那条路没有 */
 let castDesign;
 let newCast;
+/** 出图的提示词里要的纯色背景（规整时按它去背景）：照这套系列的生成模板里的那个，没有就按品红底 */
+const background = typeof raw.generation?.background === "string" ? raw.generation.background : "#ff00ff";
 
 if (cast) {
   // 沿用角色表（目前只有「动物」）：角色就是角色表里的 16 个，主助手的角色要和角色表一致
@@ -107,14 +106,6 @@ if (cast) {
   const library = avatarStyleById(styleArg) ?? avatarStyleById(raw.design?.style);
   const styleSentence = library?.prompt || raw.design?.styleText?.trim() || raw.castDesign?.style?.trim() || "";
   if (styleSentence) castDesign = animalsCastDesign(styleSentence);
-  generation = {
-    style: raw.generation?.style,
-    prompt: raw.generation?.prompt,
-    // 以后给映射不上的助手生成时要 2～3 张参考图：设计时只带了 Hob 一张，就按角色表顺序补齐
-    refs: [...new Set([...(raw.generation?.refs ?? []), ...characters.map((character) => character.id)])].filter((ref) => drawn.has(ref)).slice(0, 3),
-    background: raw.generation?.background,
-    subjectClass: cast.name,
-  };
 } else {
   // 按常见职责位设计的系列：一个职责位一个角色，名字和外观是设计时定的，关键词和默认颜色取职责位
   const roles = raw.design?.roles ?? [];
@@ -160,14 +151,6 @@ if (cast) {
     // 设计时把标志物全关了（选角表里每行都不带）就不带
     emblem: roles.some((role) => role.emblem !== false),
   };
-  generation = {
-    style: library?.name || raw.name,
-    prompt: seriesTemplatePrompt({ style: styleSentence, pixel: raw.kind === "pixel", sameCharacter }),
-    // 映射不上的助手生成时拿前 3 个角色当风格参考
-    refs: DUTY_SLOTS.slice(0, 3).map((slot) => slot.id),
-    background: raw.kind === "pixel" ? "#ff00ff" : "#ffffff",
-    subjectClass: raw.name,
-  };
 }
 
 const castConst = cast ? "ANIMALS_CAST" : `${upper}_CAST`;
@@ -212,7 +195,7 @@ const definition = {
   supportsProps: false,
   cast: castId,
   ...(styleArg ? { style: styleArg } : {}),
-  generation,
+  background,
   ...(castDesign ? { castDesign } : {}),
   ...(raw.kind === "pixel" ? { size: raw.size, ink: raw.ink, colorSlots: {} } : {}),
 };

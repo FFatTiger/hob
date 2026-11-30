@@ -9,7 +9,6 @@ import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, validateAv
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import type { Assistant } from "../../shared/types.ts";
-import { IMAGE_CONTRACT, PIXEL_CONTRACT } from "../src/avatar-prompt.ts";
 
 const script = join(import.meta.dirname, "..", "..", "scripts", "import-builtin-series.mjs");
 const repo = join(import.meta.dirname, "..", "..");
@@ -120,7 +119,7 @@ function dutySeriesDir(kind: "pixel" | "image", options: { missing?: string[]; v
     supportsProps: false,
     style,
     origin: { source: "user" },
-    generation: { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" },
+    background: "#ff00ff",
     ...(kind === "pixel" ? { size: ANIMALS_PIXEL_SERIES.size, ink: ANIMALS_PIXEL_SERIES.ink, colorSlots: {} } : {}),
     design: {
       status: "ready",
@@ -166,7 +165,7 @@ describe("scripts/import-builtin-series.mjs", () => {
     expect(extra).toContain("// @@series\n  {\n    \"id\": \"animals-wool\",\n    \"name\": \"羊毛毡动物\",\n    \"nameEn\": \"Wool felt\",");
     expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, ...ANIMALS_WOOL_PIXEL_ART[character.id] })),");
     const literal = itemFields(extra);
-    expect(literal).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", nameEn: "Wool felt", kind: "pixel", hob: "lion", supportsProps: false, cast: "animals", size: 36, ink: "#3a1300", colorSlots: {}, generation: { subjectClass: "动物", refs: ["lion", "cat", "fox"], background: "#ff00ff" } });
+    expect(literal).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", nameEn: "Wool felt", kind: "pixel", hob: "lion", supportsProps: false, cast: "animals", size: 36, ink: "#3a1300", colorSlots: {}, background: "#ff00ff", castDesign: { base: "lion", emblem: true } });
     // 把生成的两项拼起来（和 shared/avatar-series.ts 拼自带系列一样的办法）能过格式校验
     const composed = { ...literal, characters: ANIMALS_CAST.characters.map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn, keywords: c.keywords, defaultColor: c.defaultColor, ...(art.ANIMALS_WOOL_PIXEL_ART[c.id] as object) })) } as unknown as AvatarSeries;
     expect(validateAvatarSeries(composed).ok).toBe(true);
@@ -287,16 +286,12 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(extra).toContain('import { TIDE_SET_CAST } from "./avatar-cast.ts";');
       expect(extra).toContain("characters: TIDE_SET_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: `/avatars/tide-set/${character.id}.webp` })),");
       const literal = itemFields(extra);
-      expect(literal).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", kind: "image", hob: "main", supportsProps: false, cast: "tide-set", generation: { refs: ["main", "writing", "assistant"], background: "#ffffff", subjectClass: "小鲸鱼" } });
+      expect(literal).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", kind: "image", hob: "main", supportsProps: false, cast: "tide-set", background: "#ff00ff" });
       expect(literal).not.toHaveProperty("style");
       // 给新助手画头像的设计：世界描述、英文画风、基准、标志物开关；一群不同的角色没有共同外观
       expect(literal.castDesign).toMatchObject({ world: "同一个 Q 版鲸鱼娘，每个职责拿着自己的工具做搞怪动作", style: "Flat vector-style illustration with simple geometric forms, crisp color areas, clean outline, and minimal shading.", base: "main", emblem: true });
       expect(literal.castDesign).not.toHaveProperty("character");
-      const generation = literal.generation as { style: string; prompt: string };
-      expect(generation.style).toBe("扁平插画");
-      expect(generation.prompt).toContain(IMAGE_CONTRACT);
-      expect(generation.prompt).toContain("Style: Flat vector-style illustration with simple geometric forms");
-      expect(generation.prompt).toContain("Character: {subject}.");
+      expect(literal).not.toHaveProperty("generation");
 
       // 拼出来的系列能过格式校验；每张图记着它对应哪个头像
       const composed = { ...literal, characters: cast.characters.map((character, index) => ({ ...character, face: DUTY_SLOTS[index]!.face, src: `/avatars/tide-set/${character.id}.webp` })) } as unknown as AvatarSeries;
@@ -325,12 +320,8 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(extra).toContain('import { TIDE_SET_PIXEL_PIXEL_ART } from "./avatar-tide-set-pixel-pixel.ts";');
       expect(extra).toContain("...TIDE_SET_PIXEL_PIXEL_ART[character.id]");
       const literal = itemFields(extra);
-      expect(literal).toMatchObject({ id: "tide-set-pixel", kind: "pixel", hob: "main", cast: "tide-set-pixel", size: 36, ink: "#3a1300", colorSlots: {}, style: "pixel", generation: { background: "#ff00ff", refs: ["main", "writing", "assistant"] } });
+      expect(literal).toMatchObject({ id: "tide-set-pixel", kind: "pixel", hob: "main", cast: "tide-set-pixel", size: 36, ink: "#3a1300", colorSlots: {}, style: "pixel", background: "#ff00ff" });
       expect(literal.castDesign).toMatchObject({ style: "Pixel-art-adjacent digital mascot with a chunky silhouette, simple dark outline, limited palette, flat cel shading, and visible stepped edges.", base: "main", emblem: true });
-      const generation = literal.generation as { prompt: string };
-      expect(generation.prompt.startsWith(PIXEL_CONTRACT)).toBe(true);
-      expect(generation.prompt).toContain("solid flat pure magenta #FF00FF");
-      expect(generation.prompt).toContain("Character: {subject}.");
       const mod = (await import(pathToFileURL(join(root, "shared", "avatar-cast.ts")).href)) as { AVATAR_CASTS: AvatarCast[] };
       const cast = mod.AVATAR_CASTS.find((entry) => entry.id === "tide-set-pixel")!;
       const composed = {
@@ -340,13 +331,12 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(validateAvatarSeries(composed).ok).toBe(true);
     });
 
-    it("同一个角色的变体：生成模板的外观那一行写「同参考图里的角色」，映射不上的助手补出来仍是这个角色", () => {
+    it("同一个角色的变体：给新助手画头像的设计里带着那句共同的外观，映射不上的助手补出来仍是这个角色", () => {
       const root = fakeRepo();
       const result = run([dutySeriesDir("image", { variant: true }), "tide-set", "", "flat"], root);
       expect(result.stderr).toBe("");
       expect(result.code).toBe(0);
-      const generation = itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).generation as { prompt: string };
-      expect(generation.prompt).toContain("Character: the same character as the reference images, same face and body shape: {subject}.");
+      expect(itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8"))).not.toHaveProperty("generation");
       // 同一个角色的世界：给新助手画头像的设计里带着那句共同的外观
       const castDesign = itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).castDesign as { character?: string; base: string; emblem: boolean };
       expect(castDesign).toMatchObject({ character: "a chubby chibi whale girl with a round face and a bow", base: "main", emblem: true });

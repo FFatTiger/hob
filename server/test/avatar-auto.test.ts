@@ -126,7 +126,8 @@ describe("新建助手时头像有没有图", () => {
       writeFileSync(join(dir, "series.json"), JSON.stringify({
         id, name: "旧收音机", kind: "image", style: "flat", hob: "gen-auto001", supportsProps: false, origin: { source: "user" }, characters: [],
         design: { status: "ready", description: "一群住在旧收音机里的小机器人", refs: [], style: "flat", styleText: "Flat vector-style illustration.", roles: [{ face: "hob", name: "铁皮队长", subject: "a rounded tin robot captain", action: "standing straight", emblem: false }], base: "gen-auto001", createdAt: "" },
-        generation: { style: "扁平", prompt: "A flat illustration of {subject}.", refs: [], background: "#ff00ff" },
+        background: "#ff00ff",
+        castDesign: { world: "一群住在旧收音机里的小机器人", style: "Flat vector-style illustration.", base: "gen-auto001", emblem: true },
       }));
       hob.runtime.avatars.load();
       hob.runtime.avatarSeries.refresh();

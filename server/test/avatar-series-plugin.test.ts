@@ -25,7 +25,7 @@ function seedUserSeries(hob: TestHob, id = "user-exp001"): { poId: string } {
   const entry = (genId: string, face: string, subject: string, source: typeof lion): GeneratedAvatarCharacter => ({ id: genId, seriesId: id, face, createdAt: "2026-11-01T00:00:00.000Z", subject, character: { id: genId, name: source.name, keywords: [], face, defaultColor: source.defaultColor, art: source.art, pal: source.pal, eyeBg: source.eyeBg, ...(source.eyeColor ? { eyeColor: source.eyeColor } : {}) } });
   writeFileSync(join(dir, "gen-aaa001.json"), JSON.stringify(entry("gen-aaa001", "hob", "A round orange monster with a tiny crown", lion)));
   writeFileSync(join(dir, "gen-aaa002.json"), JSON.stringify(entry("gen-aaa002", "page", "A small gray monster holding a tiny wrench", cat)));
-  writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小怪兽", kind: "pixel", size: base.size, ink: base.ink, hob: "gen-aaa001", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, design: { status: "ready", description: "圆滚滚的小怪兽", refs: [], createdAt: "" }, generation: { style: "圆滚滚的像素小怪兽", prompt: base.generation!.prompt, refs: ["gen-aaa001", "gen-aaa002"], background: "#ff00ff", subjectClass: "小怪兽" } }));
+  writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小怪兽", kind: "pixel", size: base.size, ink: base.ink, hob: "gen-aaa001", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, background: "#ff00ff", design: { status: "ready", description: "圆滚滚的小怪兽", refs: [], createdAt: "" }, castDesign: { world: "圆滚滚的小怪兽，每个助手一个", style: "Pixel-art-adjacent digital mascot with a chunky silhouette.", base: "gen-aaa001", emblem: true } }));
   hob.runtime.avatars.load();
   hob.runtime.avatarSeries.refresh();
   return { poId: po.id };
@@ -80,14 +80,14 @@ describe("导出成插件、本地安装回来", () => {
       const manifest = JSON.parse(entries[0]!.data.toString()) as { name: string; extensions: Record<string, { avatarSeries: { path: string }[] }> };
       expect(manifest.name).toBe("avatar-series-exp001");
       expect(manifest.extensions["com.hob.plugins"].avatarSeries).toEqual([{ path: "avatars/exp001/series.json" }]);
-      const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; face: string; keywords: string[] }[]; generation: { refs: string[] }; origin?: unknown; design?: unknown };
+      const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; face: string; keywords: string[] }[]; castDesign: { base: string }; origin?: unknown; design?: unknown };
       expect(exported.id).toBe("exp001");
       expect(exported.origin).toBeUndefined();
       expect(exported.design).toMatchObject({ status: "ready", description: "圆滚滚的小怪兽" });
       expect(exported.hob).toBe("gen-aaa001");
       expect(exported.characters.map((c) => [c.id, c.face, c.keywords[0]])).toEqual([["gen-aaa001", "hob", "狮子"], ["gen-aaa002", "page", "猫"]]);
       expect(exported.characters[0]!.keywords).toContain("crown");
-      expect(exported.generation.refs).toEqual(["gen-aaa001", "gen-aaa002"]);
+      expect(exported.castDesign.base).toBe("gen-aaa001");
       expect(exportKeywords("工具海狸", "A small brown beaver with a tiny tool belt and wrench")).toEqual(["工具海狸", "brown", "beaver", "tool", "belt", "wrench"]);
 
       // 导出的能装回来：zip 根上就是插件目录
@@ -105,7 +105,7 @@ describe("导出成插件、本地安装回来", () => {
       expect(installed.hob).toBe("gen-aaa001");
       expect(installed.characters.map((c) => c.id)).toEqual(["gen-aaa001", "gen-aaa002"]);
       expect(installed.characters.map((c) => c.face)).toEqual(["hob", "page"]);
-      expect(installed.generation?.subjectClass).toBe("小怪兽");
+      expect(installed.castDesign?.base).toBe("gen-aaa001");
       expect(existsSync(join(hob.home, "plugins", "avatar-series-exp001", "avatars", "exp001", "series.json"))).toBe(true);
       const genView = (await (await app.request("/api/avatar-gen", { headers: { cookie } })).json()) as AvatarGenView;
       expect(genView.series.map((s) => s.id).sort()).toEqual(["avatar-series-exp001/exp001", "user-exp001"]);
@@ -141,7 +141,7 @@ describe("导出成插件、本地安装回来", () => {
       const webp = Buffer.from("RIFF-webp-bytes");
       writeFileSync(join(dir, "gen-bbb001.webp"), webp);
       writeFileSync(join(dir, "gen-bbb001.json"), JSON.stringify({ id: "gen-bbb001", seriesId: id, face: "hob", createdAt: "", subject: "A round orange monster with a tiny crown", character: { id: "gen-bbb001", name: "橙怪", keywords: [], face: "hob", src: `/api/avatars/${id}/gen-bbb001.webp` } }));
-      writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "插画小怪兽", kind: "image", hob: "gen-bbb001", supportsProps: false, characters: [], origin: { source: "user" }, design: { status: "ready", description: "", refs: [], createdAt: "" }, generation: { ...ANIMALS_FLAT_SERIES.generation!, refs: ["gen-bbb001"] } }));
+      writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "插画小怪兽", kind: "image", hob: "gen-bbb001", supportsProps: false, characters: [], origin: { source: "user" }, background: "#ff00ff", design: { status: "ready", description: "", refs: [], createdAt: "" }, castDesign: { world: "插画小怪兽", style: "Flat vector-style illustration with simple geometric forms.", base: "gen-bbb001", emblem: true } }));
       hob.runtime.avatars.load();
       hob.runtime.avatarSeries.refresh();
       const { zip } = exportSeriesPlugin(getAvatarSeries(id), { imageOf: (cid) => (cid === "gen-bbb001" ? webp : undefined), subjectOf: () => undefined });
@@ -209,7 +209,13 @@ describe("导出成插件、本地安装回来", () => {
           base: "gen-cast001",
           createdAt: "",
         },
-        generation: { style: "扁平", prompt: "A flat illustration of {subject}.", refs: [], background: "#ff00ff" },
+        background: "#ff00ff",
+        castDesign: {
+          world: "一群住在旧收音机里的小机器人",
+          style: "Flat vector-style illustration with simple geometric forms.",
+          base: "gen-cast001",
+          emblem: true,
+        },
       }));
       hob.runtime.avatars.load();
       hob.runtime.avatarSeries.refresh();

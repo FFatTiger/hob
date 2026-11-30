@@ -15,7 +15,7 @@ import {
   mergeGeneratedCharacters,
   type AvatarSeries,
   type AvatarSeriesDesign,
-  type AvatarGenerationTemplate,
+  type AvatarCastDesign,
 } from "../../shared/avatar-series.ts";
 import { castOf } from "../../shared/avatar-cast.ts";
 import { faceById } from "../../shared/faces.ts";
@@ -23,7 +23,7 @@ import { roleOf, isSameCharacter, type AvatarRole } from "../../shared/avatar-ro
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant, AvatarGenRun } from "../../shared/types.ts";
-import { castFlowOf, type SeriesCastFlow } from "./avatar-cast-plan.ts";
+import { castDesignOf, castStyleLabelOf } from "./avatar-cast-plan.ts";
 import { castPrompt, parseCastAnswer, type CastPromptRow } from "./avatar-cast-select.ts";
 import type { AvatarStore } from "./avatars.ts";
 import { lookupFile } from "./files.ts";
@@ -52,22 +52,14 @@ const CJK = /[\u3400-\u9fff]/;
 /** 查默认对话模型、判断主助手用的空助手。 */
 const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
 
-/**
- * 新流程的生成模板：提示词由代码拼，这里只留规整要用的背景色（和自带系列一致，去背景时按品红认）；
- * style / prompt 只为过系列格式校验和旧流程兼容，新流程的出图不会用到。
- */
-function castTemplate(): AvatarGenerationTemplate {
-  return { style: "按选角表拼的出图提示词", prompt: "A single character avatar of {subject}.", refs: [], background: "#ff00ff" };
-}
-
 /** 这套系列的画风（没选画风库时没有）。 */
 export function designStyle(design: Pick<AvatarSeriesDesign, "style">): AvatarStyle | undefined {
   return avatarStyleById(design.style);
 }
 
-/** 用这套的画风那一句英文：选了自己写的原话就是原话，选画风库的是库里的固定句（旧数据退回模板里的）。 */
+/** 用这套的画风那一句英文：选了自己写的原话就是原话，选画风库的是库里的固定句。 */
 export function designStyleSentence(series: AvatarSeries): string {
-  return castFlowOf(series)?.styleText ?? "";
+  return castDesignOf(series)?.style ?? "";
 }
 
 /** 一套自己设计的系列的初始定义（还没有角色和选角表）：像素画风用像素动物那套的网格和描边色，其余是生图。 */
@@ -82,7 +74,7 @@ export function newDesignedSeries(id: string, input: { name: string; style?: Ava
     ...(!input.style && input.styleText ? { styleText: input.styleText } : {}),
     ...(input.source ? { source: input.source } : {}),
   };
-  const common = { id, name: input.name, hob: "", supportsProps: false, origin: { source: "user" as const }, design, characters: [], generation: castTemplate(), ...(input.style ? { style: input.style.id } : {}) };
+  const common = { id, name: input.name, hob: "", supportsProps: false, origin: { source: "user" as const }, design, characters: [], background: "#ff00ff", ...(input.style ? { style: input.style.id } : {}) };
   if (input.style?.grid) {
     const base = ANIMALS_PIXEL_SERIES;
     return { ...common, kind: "pixel", size: base.size, ink: base.ink, colorSlots: {} } as unknown as AvatarSeries;
@@ -324,13 +316,13 @@ export class AvatarSeriesDesigner {
   }
 
   /** 选角的一次模型调用（不落盘）：给出这次要选的在用头像，返回选角表。 */
-  private async askRoles(id: string, entries: { face: string; assistants: Assistant[] }[], options: { face?: string; flow?: SeriesCastFlow } = {}): Promise<{ ok: true; roles: AvatarRole[]; styleEn?: string } | { ok: false; error: string }> {
+  private async askRoles(id: string, entries: { face: string; assistants: Assistant[] }[], options: { face?: string; design?: AvatarCastDesign } = {}): Promise<{ ok: true; roles: AvatarRole[]; styleEn?: string } | { ok: false; error: string }> {
     const current = this.read(id);
     if (!current) return { ok: false, error: t("这套系列不在了。") };
-    const flow = options.flow ?? castFlowOf(current);
-    if (!flow) return { ok: false, error: t("这套系列没有选角要用的设计。") };
+    const design = options.design ?? castDesignOf(current);
+    if (!design) return { ok: false, error: t("这套系列没有选角要用的设计。") };
     // 缺标志物的头像（自画道具、没有道具推得出来的）先让用它的一个助手写一个：选角时要照着它写动作。关着标志物就不必
-    if (flow.emblem) {
+    if (design.emblem) {
       for (const { face, assistants } of entries) {
         if (faceById(face)?.emblem) continue;
         const writer = assistants.find((assistant) => !assistant.primary);
@@ -339,17 +331,19 @@ export class AvatarSeriesDesigner {
     }
     // 写标志物之后头像和助手的定义可能换了，重新拼一遍
     const fresh = this.facesInUse().filter((entry) => entries.some((asked) => asked.face === entry.face));
-    const rows = this.castRows(fresh, flow.emblem);
+    const rows = this.castRows(fresh, design.emblem);
     // 给单个头像选角（缺图补画、重新生成）时，把已有的角色名告诉模型，让它选一个不一样的；同一个角色的世界不用避
-    const existing = flow.roles?.length ? flow.roles.map((role) => role.name) : current.characters.map((character) => avatarName(character));
-    const world = existing.length && options.face && !flow.character
-      ? `${flow.world}\n${t("这套里已有这些角色：{names}，给新头像选一个不一样的。", { names: existing.join("、") })}`
-      : flow.world;
-    const needStyle = !flow.styleLabel;
+    const known = current.design?.roles;
+    const existing = known?.length ? known.map((role) => role.name) : current.characters.map((character) => avatarName(character));
+    const world = existing.length && options.face && !design.character
+      ? `${design.world}\n${t("这套里已有这些角色：{names}，给新头像选一个不一样的。", { names: existing.join("、") })}`
+      : design.world;
+    const styleLabel = castStyleLabelOf(current);
+    const needStyle = !styleLabel;
     const prompt = castPrompt({
       world,
-      refs: flow.refs.length > 0,
-      ...(flow.styleLabel ? { style: flow.styleLabel } : {}),
+      refs: (design.refs ?? []).length > 0,
+      ...(styleLabel ? { style: styleLabel } : {}),
       rows,
     });
     const reply = await this.askCast(prompt, fresh.length + (needStyle ? 1 : 0));
@@ -360,7 +354,7 @@ export class AvatarSeriesDesigner {
     });
     if (!answer.ok) return { ok: false, error: answer.error };
     // 同一个角色的世界：外观就是那句共同的外观（不用模型写的那句），模型只负责名字和动作
-    const roles = answer.roles.map((role) => ({ ...role, ...(flow.character ? { subject: flow.character } : {}) }));
+    const roles = answer.roles.map((role) => ({ ...role, ...(design.character ? { subject: design.character } : {}) }));
     return { ok: true, roles, ...(answer.styleEn ? { styleEn: answer.styleEn } : {}) };
   }
 
@@ -530,16 +524,17 @@ export class AvatarSeriesDesigner {
    */
   generateForFace(seriesId: string, faceId: string, options: { regenerate?: boolean } = {}): { error?: string; status?: number } {
     const series = this.read(seriesId);
-    const flow = series ? castFlowOf(series) : undefined;
-    if (!series || !flow) return { error: t("这套系列没有给头像画图的设计，不能按新流程画。"), status: 400 };
-    if (!flow.base) return { error: t("这套系列还没定下基准。"), status: 400 };
+    const design = series ? castDesignOf(series) : undefined;
+    if (!series || !design) return { error: t("这套系列没有给头像画图的设计（世界描述、画风、基准），不能生成。"), status: 400 };
+    if (!design.base) return { error: t("这套系列还没定下基准。"), status: 400 };
     const face = faceById(faceId);
     if (!face) return { error: t("没有这个头像。"), status: 404 };
     const writer = this.facesInUse().find((entry) => entry.face === faceId)?.assistants.find((assistant) => !assistant.primary);
     const rewrite = options.regenerate === true && face.emblemBy === "model" && Boolean(writer);
     // 自己设计的系列存着选角表：这个头像已经有角色就直接用它画；老路画过的（有生成的图）也认，重新生成走新路。
     // 标志物要重写时不沿用存着的角色：动作得照新的标志物重新写。
-    const known = rewrite ? undefined : (flow.roles ? (this.roleOf(series, faceId) ?? this.roleFromCharacter(seriesId, faceId)) : undefined);
+    const roles = series.design?.roles;
+    const known = rewrite ? undefined : (roles ? (this.roleOf(series, faceId) ?? this.roleFromCharacter(seriesId, faceId)) : undefined);
     if (known) {
       const started = this.runtime.avatarGen.startRoles(seriesId, [faceId], { auto: true, roles: [known] });
       return started.error ? { error: started.error, status: started.status } : {};
@@ -547,7 +542,7 @@ export class AvatarSeriesDesigner {
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     if (this.casting.has(faceId)) return { error: t("正在给这个头像选角。"), status: 409 };
-    const writable = !flow.readOnly;
+    const writable = series.origin?.source === "user";
     // 失败了要说实话：自己设计的系列记在 design.error；自带 / 插件装的系列写不回去，就记成这个头像的一次失败生成（详情页能看到原因、点重试）
     const fail = (message: string) => {
       if (writable) this.failSeries(seriesId, message);
@@ -566,7 +561,7 @@ export class AvatarSeriesDesigner {
         } else {
           // 自带 / 插件装的系列：只给这个头像选一次角，不写回系列定义（重启以后再生成会重新选）
           const entry = this.facesInUse().find((item) => item.face === faceId) ?? { face: faceId, assistants: [] };
-          const answer = await this.askRoles(seriesId, [entry], { face: faceId, flow });
+          const answer = await this.askRoles(seriesId, [entry], { face: faceId, design });
           if (answer.ok) role = answer.roles[0];
           else fail(answer.error);
         }
@@ -618,7 +613,9 @@ export class AvatarSeriesDesigner {
   private markReady(id: string): void {
     const series = this.read(id);
     if (!series || !series.design) return;
-    this.write({ ...series, design: { ...series.design, status: "ready", step: undefined, casting: undefined, error: undefined } });
+    const design = series.design;
+    const castDesign = castDesignFromDesign(series, design);
+    this.write({ ...series, ...(castDesign ? { castDesign } : {}), design: { ...design, status: "ready", step: undefined, casting: undefined, error: undefined } });
   }
 
   /** 丢掉画好的图和基准：图（json 和图）、生成过程；series.json 和参考图留着。 */
@@ -669,4 +666,24 @@ function clampWords(text: string, max: number): string {
 /** 这套系列是不是同一个角色的变体（出图时外观那一行换成「同参考图里的角色」）。 */
 export function isVariantSeries(series: AvatarSeries): boolean {
   return isSameCharacter(series.design?.roles ?? []);
+}
+
+/**
+ * 设计做完了：把画图要用的输入从草稿（design）搬进 castDesign，此后只有这一处。
+ * 缺世界描述或画风那一句的（297 那种没有画风的老系列）搬不了，返回 undefined：那套系列就不能再生成。
+ */
+export function castDesignFromDesign(series: AvatarSeries, design: AvatarSeriesDesign): AvatarCastDesign | undefined {
+  const style = design.styleText || avatarStyleById(design.style)?.prompt || "";
+  const world = design.description.trim();
+  if (!style || !world) return undefined;
+  const base = design.base || series.hob;
+  if (!base) return undefined;
+  return {
+    world,
+    style,
+    ...(design.roles && isSameCharacter(design.roles) ? { character: design.roles[0]!.subject } : {}),
+    base,
+    emblem: true,
+    refs: design.refs ?? [],
+  };
 }

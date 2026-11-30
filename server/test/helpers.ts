@@ -152,7 +152,7 @@ export function text(value: string) {
 
 /**
  * 造一套老系列（297 / 298 做的、老插件包那种：没有 design 选角表，也没有 castDesign）：
- * 一切「生成」在它身上照旧走老路（写主体），用来测第 6 步删之前的回退。
+ * 这套系列不能再生成（没有世界描述、画风、基准），已经画好的图照常显示。
  */
 export function useLegacySeries(hob: TestHob, base: AvatarSeries, id = "user-legacy1"): string {
   const { characters, ...rest } = base;

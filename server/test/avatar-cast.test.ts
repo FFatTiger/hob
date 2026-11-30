@@ -60,12 +60,15 @@ describe("角色表「动物」", () => {
     expect(castOf({})).toBeUndefined();
   });
 
-  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast、style、给新助手画头像的 castDesign 和每张图的 face）", () => {
-    const strip = (series: AvatarSeries) => ({ ...series, cast: undefined, style: undefined, castDesign: undefined, characters: series.characters.map(({ face: _face, ...rest }) => rest) });
+  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast、style、给头像画图的 castDesign、背景色和每张图的 face）", () => {
+    const strip = (input: AvatarSeries | Record<string, unknown>) => {
+      const { cast: _cast, style: _style, castDesign: _castDesign, background: _background, generation: _generation, characters, ...rest } = input as Record<string, unknown>;
+      return { ...rest, characters: (characters as { face?: string }[]).map(({ face: _face, ...character }) => character) };
+    };
     const now: Record<string, AvatarSeries> = { flat: ANIMALS_FLAT_SERIES, clay: ANIMALS_CLAY_SERIES, pixel: ANIMALS_PIXEL_SERIES };
     for (const [key, series] of Object.entries(now)) {
       expect(series.cast, key).toBe("animals");
-      expect(strip(series), key).toEqual(before[key]);
+      expect(strip(series), key).toEqual(strip(before[key as keyof typeof before] as unknown as Record<string, unknown>));
       expect(validateAvatarSeries(series).ok, key).toBe(true);
       // 每个角色记着自己是哪个头像的，按职责位表对
       expect(series.characters.map((character) => character.face), key).toEqual(DUTY_SLOTS.map((slot) => slot.face));

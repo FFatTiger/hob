@@ -2,13 +2,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ANIMALS_PIXEL_SERIES, assistantColorOf, characterForFace, getAvatarSeries, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
+import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant, AvatarGenRun, HobEvent } from "../../shared/types.ts";
-import { AvatarGenManager, parseSubjectAnswer } from "../src/avatar-gen.ts";
+import { AvatarGenManager } from "../src/avatar-gen.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
-import { fakeImageServer, makeHob, text, useLegacySeries, waitFor, type TestHob } from "./helpers.ts";
+import { fakeImageServer, makeHob, useLegacySeries, waitFor, type TestHob } from "./helpers.ts";
 
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
   const response = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
@@ -35,6 +36,9 @@ async function setup(files: string[], options: { image?: "off" } = {}): Promise<
 
 const faceOf = (assistant: Pick<Assistant, "sprite">) => parseSprite(assistant.sprite)?.face!;
 
+/** 选角表里的一行：这张图长什么样、什么动作、带不带标志物。 */
+const roleOf = (face: string, over: Partial<AvatarRole> = {}): AvatarRole => ({ face, name: "蓝企鹅", subject: "a blue penguin holding a tiny wrench", action: "holding a tiny wrench", emblem: true, ...over });
+
 async function settled(hob: TestHob, runId: string): Promise<AvatarGenRun> {
   await waitFor(() => {
     const run = hob.runtime.avatarGen.run(runId);
@@ -44,37 +48,30 @@ async function settled(hob: TestHob, runId: string): Promise<AvatarGenRun> {
 }
 
 describe("头像生成流程", () => {
-  it("一次通过：写主体 → 出图（带参考图）→ 规整 → 检查全过，图按头像存；重画换掉旧的那张", async () => {
+  it("一次通过：选角表里的一行 → 出图（带基准图）→ 规整 → 检查全过，图按头像存；重画换掉旧的那张", async () => {
     const ctx = await setup(["pixel-pass.png", "pixel-pass.png"]);
     const { hob } = ctx;
     const face = faceOf(ctx.assistant);
-    let subjectContext: { messages: { content: unknown }[] } | undefined;
     try {
-      hob.faux.setResponses([(context) => { subjectContext = context as unknown as typeof subjectContext; return text("蓝企鹅\na blue penguin holding a tiny wrench"); }]);
-      const runs = hob.runtime.avatarGen.start("animals-pixel", [face]).runs;
+      const role = roleOf(face);
+      const runs = hob.runtime.avatarGen.startRoles("animals-pixel", [face], { roles: [role] }).runs;
       expect(runs).toHaveLength(1);
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("done");
       expect(run.face).toBe(face);
-      expect(run.subject).toBe("a blue penguin holding a tiny wrench");
-      expect(run.shortName).toBe("蓝企鹅");
+      expect(run.role).toEqual(role);
       // 图按头像存：同一个头像在这一套里只留一张，取图取它
-      expect(hob.runtime.avatars.character("animals-pixel", run.id)).toMatchObject({ face, subject: "a blue penguin holding a tiny wrench", character: { name: "蓝企鹅", face } });
+      expect(hob.runtime.avatars.character("animals-pixel", run.id)).toMatchObject({ face, subject: role.subject, character: { name: role.name, face } });
       expect(characterForFace(getAvatarSeries("animals-pixel"), face)?.id).toBe(run.id);
       expect(run.attempts).toHaveLength(1);
       expect(run.attempts[0]?.checks?.every((check) => check.ok)).toBe(true);
       expect(run.attempts[0]?.image?.path).toBe(`/api/avatars/animals-pixel/runs/${run.id}-1.png`);
       expect(run.characterId).toBe(run.id);
-      // 写主体的提示词：名字和职责用这个头像的助手（几个用顿号连起来）
-      const subjectPrompt = String(subjectContext?.messages.at(-1)?.content);
-      expect(subjectPrompt).toContain("你在为一套头像系列补一个角色。");
-      expect(subjectPrompt).toContain("系列：像素动物。画风：");
-      expect(subjectPrompt).toContain("这套里已有的角色：狮子，猫，");
-      expect(subjectPrompt).toContain(`要补的助手叫「${ctx.assistant.name}」，职责：${ctx.assistant.duty}。`);
-      expect(subjectPrompt).toContain("输出两行，只输出这两行：");
+      // 出图提示词按选角表那一行拼；参考图是基准（狮子）
       expect(ctx.server.requests).toHaveLength(1);
       expect(ctx.server.requests[0]?.refs).toBe(1);
-      expect(ctx.server.requests[0]?.prompt).toContain("a blue penguin holding a tiny wrench");
+      expect(ctx.server.requests[0]?.prompt).toContain(role.subject);
+      expect(ctx.server.requests[0]?.prompt).toContain("Action: holding a tiny wrench");
       expect(ctx.server.requests[0]?.prompt).toContain("#FF00FF");
       // 图存盘：json + 放大预览，页面能读
       expect(existsSync(join(hob.home, "avatars", "animals-pixel", `${run.id}.json`))).toBe(true);
@@ -88,13 +85,12 @@ describe("头像生成流程", () => {
       const bootstrap = (await (await ctx.get("/api/bootstrap")).json()) as { avatars: { runs: AvatarGenRun[] } };
       expect(bootstrap.avatars.runs.map((r) => r.id)).toEqual([run.id]);
       const steps = ctx.events.filter((e) => e.type === "avatar-gen" && e.run?.id === run.id).map((e) => (e as { run: AvatarGenRun }).run.step ?? (e as { run: AvatarGenRun }).run.status);
-      expect([...new Set(steps)].filter((step) => step !== "running")).toEqual(["subject", "image", "normalize", "check", "done"]);
+      expect([...new Set(steps)].filter((step) => step !== "running")).toEqual(["image", "normalize", "check", "done"]);
       expect(steps.at(-1)).toBe("done");
       expect(ctx.events.some((e) => e.type === "avatar-gen" && e.generated?.length === 1)).toBe(true);
 
       // 同一个头像再画一张：新的替换旧的，取图换到新的
-      hob.faux.setResponses([text("苍鹭\na gray heron with a tiny lantern")]);
-      const again = hob.runtime.avatarGen.start("animals-pixel", [face]).runs;
+      const again = hob.runtime.avatarGen.startRoles("animals-pixel", [face], { roles: [roleOf(face, { name: "苍鹭", subject: "a gray heron with a tiny lantern", action: "" })] }).runs;
       const second = await settled(ctx.hob, again[0]!.id);
       expect(second.status).toBe("done");
       expect(hob.runtime.avatars.list().filter((entry) => entry.seriesId === "animals-pixel").map((entry) => entry.id)).toEqual([second.id]);
@@ -109,8 +105,7 @@ describe("头像生成流程", () => {
     const ctx = await setup(["pixel-tight-face.png", "pixel-pass.png"]);
     const face = faceOf(ctx.assistant);
     try {
-      ctx.hob.faux.setResponses([text("a green frog with a tiny clipboard")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
+      const { runs } = ctx.hob.runtime.avatarGen.startRoles("animals-pixel", [face], { roles: [roleOf(face)] });
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("done");
       expect(run.attempts).toHaveLength(2);
@@ -127,28 +122,23 @@ describe("头像生成流程", () => {
     const ctx = await setup(["pixel-tight-face.png", "pixel-tight-face.png", "pixel-tight-face.png"]);
     const face = faceOf(ctx.assistant);
     try {
-      ctx.hob.faux.setResponses([text("a green frog with a tiny clipboard")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
+      const { runs } = ctx.hob.runtime.avatarGen.startRoles("animals-pixel", [face], { roles: [roleOf(face)] });
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("failed");
       expect(run.error).toContain("3 次都没通过检查");
       expect(run.attempts).toHaveLength(3);
       expect(ctx.hob.runtime.avatars.list().some((entry) => entry.face === face)).toBe(false);
-      // 失败也能重试：新的 run，还是画这个头像
-      const legacy = useLegacySeries(ctx.hob, ANIMALS_PIXEL_SERIES);
-      const failedLegacy = ctx.hob.runtime.avatarGen.start(legacy, [face]).runs;
-      const again = await settled(ctx.hob, failedLegacy[0]!.id);
-      const retried = ctx.hob.runtime.avatarGen.retry(again.id);
+      // 失败也能重试：重试是重画（重新选角、带着基准画），新的 run 稍后才出现
+      const retried = ctx.hob.runtime.avatarGen.retry(run.id);
       expect(retried.error).toBeUndefined();
-      expect(retried.run.id).not.toBe(again.id);
-      expect(retried.run.face).toBe(face);
+      expect(retried.run.id).toBe(run.id);
     } finally {
       await ctx.server.close();
       ctx.hob.close();
     }
   });
 
-  it("图像生成没配置：不让开始；模型没配也不让开始", async () => {
+  it("图像生成没配置：不让开始；没有给头像画图的设计的老系列：接口拒绝并说清原因", async () => {
     const ctx = await setup([], { image: "off" });
     const face = faceOf(ctx.assistant);
     try {
@@ -157,107 +147,29 @@ describe("头像生成流程", () => {
       expect(((await response.json()) as { error: string }).error).toContain("图像生成，还没配置");
       const flame = await ctx.post("/api/avatar-gen", { seriesId: "flame", faces: [face] });
       expect(flame.status).toBe(400);
-      expect(((await flame.json()) as { error: string }).error).toContain("不能生成头像");
-      // 模型没配（名单空了）：写主体做不了
-      const settings = ctx.hob.runtime.settings;
-      settings.setImage(settings.get().revision, { source: "openai", baseUrl: "http://127.0.0.1:1/v1", model: "m" });
-      settings.patch(settings.get().revision, { models: { roster: [] } });
+      expect(((await flame.json()) as { error: string }).error).toContain("没有给头像画图的设计");
+      // 297 / 298 那时自己设计的老系列：没有世界描述、画风、基准，补不了，不能再生成
       const legacy = useLegacySeries(ctx.hob, ANIMALS_PIXEL_SERIES);
-      const noModel = await ctx.post("/api/avatar-gen", { seriesId: legacy, faces: [face] });
-      expect(noModel.status).toBe(400);
-      expect(((await noModel.json()) as { error: string }).error).toContain("尚未配置模型");
+      const noDesign = await ctx.post("/api/avatar-gen", { seriesId: legacy, faces: [face] });
+      expect(noDesign.status).toBe(400);
+      expect(((await noDesign.json()) as { error: string }).error).toContain("没有给头像画图的设计");
     } finally {
       await ctx.server.close();
       ctx.hob.close();
     }
   });
 
-  it("写主体的模型返回空：当失败，原因说清没有英文描述，不编默认值冒充，也不出图", async () => {
-    const ctx = await setup(["pixel-pass.png"]);
-    const face = faceOf(ctx.assistant);
-    try {
-      ctx.hob.faux.setResponses([text("")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
-      const run = await settled(ctx.hob, runs[0]!.id);
-      expect(run.status).toBe("failed");
-      expect(run.error).toContain("没有给出英文描述");
-      expect(ctx.server.requests).toHaveLength(0);
-      expect(ctx.hob.runtime.avatars.list()).toEqual([]);
-    } finally {
-      await ctx.server.close();
-      ctx.hob.close();
-    }
-  });
-
-  it("写主体的输出带了多余内容：含中文的那行是短名，另一行是英文描述", async () => {
-    const ctx = await setup(["pixel-pass.png"]);
-    const face = faceOf(ctx.assistant);
-    try {
-      ctx.hob.faux.setResponses([text("蓝企鹅\n“a blue penguin holding a tiny wrench。”\n希望有帮助！")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
-      const run = await settled(ctx.hob, runs[0]!.id);
-      expect(run.status).toBe("done");
-      expect(run.shortName).toBe("蓝企鹅");
-      expect(run.subject).toBe("a blue penguin holding a tiny wrench");
-    } finally {
-      await ctx.server.close();
-      ctx.hob.close();
-    }
-  });
-
-  it("前两次都是眼睛动不起来：第 3 次出图前重新写主体，最终图用新主体", async () => {
-    const ctx = await setup(["pixel-visor.png", "pixel-visor.png", "pixel-pass.png"]);
-    const face = faceOf(ctx.assistant);
-    const prompts: string[] = [];
-    try {
-      ctx.hob.faux.setResponses([
-        text("绿蛙\na green frog with a tiny clipboard"),
-        (context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("蓝蛙\na blue frog with a big round face"); },
-      ]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
-      const run = await settled(ctx.hob, runs[0]!.id);
-      expect(run.status).toBe("done");
-      expect(run.subject).toBe("a blue frog with a big round face");
-      expect(run.attempts[2]?.subjectSwitch).toMatchObject({ shortName: "蓝蛙" });
-      expect(prompts[0]).toContain("上一个主体是「绿蛙」");
-    } finally {
-      await ctx.server.close();
-      ctx.hob.close();
-    }
-  });
-
-  it("其他原因不通过（规整不了）：三次都沿用原主体，不重新写", async () => {
+  it("规整不了：三次都画同一个角色，不换", async () => {
     const ctx = await setup(["pixel-not-pixel.png", "pixel-not-pixel.png", "pixel-not-pixel.png"]);
     const face = faceOf(ctx.assistant);
     try {
-      ctx.hob.faux.setResponses([text("a blurry blob without eyes")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [face]);
+      const role = roleOf(face, { subject: "a blurry blob without eyes" });
+      const { runs } = ctx.hob.runtime.avatarGen.startRoles("animals-pixel", [face], { roles: [role] });
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("failed");
       expect(run.attempts).toHaveLength(3);
-      expect(run.attempts.every((attempt) => !attempt.subjectSwitch)).toBe(true);
-    } finally {
-      await ctx.server.close();
-      ctx.hob.close();
-    }
-  });
-
-  it("助手用的是自画头像：写主体的提示词多一句「它原来的头像上画的是：…」", async () => {
-    const ctx = await setup(["pixel-pass.png"]);
-    const assistant = ctx.assistant;
-    let subjectPrompt = "";
-    try {
-      const face = ctx.hob.runtime.faces.create({
-        name: "雨伞",
-        flame: { art: ["................", ".....kkkk.......", "....kwwwwk......", "....kwwwwk......", ".....kkkk......."], pal: { w: "#ffffff" }, dx: 2 },
-        createdBy: assistant.id,
-      });
-      // 头像是自己做的：手上那件东西照像素说
-      subjectPrompt = "";
-      ctx.hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { subjectPrompt = String(context.messages.at(-1)?.content); return text("白伞\na white umbrella ghost"); }]);
-      const { runs } = ctx.hob.runtime.avatarGen.start(useLegacySeries(ctx.hob, ANIMALS_PIXEL_SERIES), [face.id]);
-      await settled(ctx.hob, runs[0]!.id);
-      expect(subjectPrompt).toContain("它原来的头像上画的是：");
+      expect(run.role).toEqual(role);
+      expect(ctx.server.requests.every((request) => request.prompt.includes(role.subject))).toBe(true);
     } finally {
       await ctx.server.close();
       ctx.hob.close();
@@ -268,13 +180,11 @@ describe("头像生成流程", () => {
     const ctx = await setup(["image-flat-raw.png"]);
     const face = faceOf(ctx.assistant);
     try {
-      ctx.hob.faux.setResponses([text("橙怪\na round orange monster with a tiny crown")]);
-      const legacy = useLegacySeries(ctx.hob, getAvatarSeries("animals-flat"));
-      const { runs } = ctx.hob.runtime.avatarGen.start(legacy, [face]);
+      const { runs } = ctx.hob.runtime.avatarGen.startRoles("animals-flat", [face], { roles: [roleOf(face, { name: "橙怪", subject: "a round orange monster with a tiny crown", action: "" })] });
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("done");
-      expect(existsSync(join(ctx.hob.home, "avatars", legacy.replace("/", "__"), `${run.id}.webp`))).toBe(true);
-      expect(ctx.hob.runtime.avatars.character(legacy, run.id)?.character).toMatchObject({ id: run.id, face, src: `/api/avatars/${legacy}/${run.id}.webp` });
+      expect(existsSync(join(ctx.hob.home, "avatars", "animals-flat", `${run.id}.webp`))).toBe(true);
+      expect(ctx.hob.runtime.avatars.character("animals-flat", run.id)?.character).toMatchObject({ id: run.id, face, src: `/api/avatars/animals-flat/${run.id}.webp` });
     } finally {
       await ctx.server.close();
       ctx.hob.close();
@@ -286,11 +196,11 @@ describe("头像生成流程", () => {
     const { hob } = ctx;
     try {
       const team = hob.runtime.store.assistants().filter((a) => !a.primary).slice(0, 3);
-      hob.faux.setResponses(team.map((a, i) => text(`animal number ${i} with a small badge for ${a.id}`)));
       const faces = team.map(faceOf);
-      const { runs } = hob.runtime.avatarGen.start("animals-pixel", faces);
+      const roles = faces.map((face, index) => roleOf(face, { name: `角色${index}`, subject: `animal number ${index} with a small badge`, action: "" }));
+      const { runs } = hob.runtime.avatarGen.startRoles("animals-pixel", faces, { roles });
       expect(runs).toHaveLength(3);
-      const again = hob.runtime.avatarGen.start("animals-pixel", [faces[0]!]);
+      const again = hob.runtime.avatarGen.startRoles("animals-pixel", [faces[0]!], { roles: [roles[0]!] });
       expect(again.runs).toHaveLength(0);
       for (const run of runs) await settled(ctx.hob, run.id);
       expect(runs.every((run) => hob.runtime.avatarGen.run(run.id)!.status === "done")).toBe(true);
@@ -313,22 +223,6 @@ describe("颜色", () => {
     expect(assistantColorOf("hob", "blue")).toBe("orange");
     expect(assistantColorOf("page:teal", "blue")).toBe("teal");
     expect(assistantColorOf("f-abc123", "blue")).toBe("orange");
-  });
-});
-
-describe("写主体回答的解析", () => {
-  it("含中文的那行是短名，另一行是英文描述；前后顺序、行首标签、引号和句号都不影响", () => {
-    expect(parseSubjectAnswer("蓝企鹅\nA blue penguin holding a tiny wrench")).toEqual({ ok: true, shortName: "蓝企鹅", subject: "A blue penguin holding a tiny wrench" });
-    expect(parseSubjectAnswer("A blue penguin.\n“蓝企鹅”")).toEqual({ ok: true, shortName: "蓝企鹅", subject: "A blue penguin" });
-    expect(parseSubjectAnswer("第一行：短名字太长了超过六个字的名字\n第二行：“A tiny fox.”\n\n希望有帮助！")).toEqual({ ok: true, shortName: "短名字太长了", subject: "A tiny fox" });
-  });
-  it("没有英文描述算失败并说清原因；只缺中文短名时短名退回英文描述；英文超长截到 25 个词", () => {
-    expect(parseSubjectAnswer("蓝企鹅")).toMatchObject({ ok: false });
-    expect(parseSubjectAnswer("")).toMatchObject({ ok: false });
-    expect(parseSubjectAnswer("   ")).toMatchObject({ ok: false });
-    expect(parseSubjectAnswer("a sleepy cat with a tiny pillow")).toEqual({ ok: true, shortName: "a sleepy cat with a tiny pillow", subject: "a sleepy cat with a tiny pillow" });
-    const long = parseSubjectAnswer(Array.from({ length: 40 }, (_, i) => `word${i}`).join(" "));
-    expect(long.ok && long.subject.split(" ").length).toBe(25);
   });
 });
 

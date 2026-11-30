@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ANIMALS_CAST, DUTY_SLOTS } from "../../../shared/avatar-cast.ts";
-import { ANIMALS_FLAT_SERIES, setExtraAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { setExtraAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
 import type { AvatarRole } from "../../../shared/avatar-roles.ts";
 
@@ -68,20 +68,20 @@ const castCharacter = (id: string) => {
   const c = ANIMALS_CAST.characters.find((entry) => entry.id === id)!;
   return { id: c.id, name: c.name, nameEn: c.nameEn, keywords: c.keywords, face: faceOf(id), src: castImage(id) };
 };
-const generation = { ...ANIMALS_FLAT_SERIES.generation!, style: "水墨淡彩：淡墨勾勒的轮廓、大面积留白、一点点淡彩", refs: ["lion"], subjectClass: "动物" };
 /** 用「沿用动物」做的一套：狮子（Hob）、猫（写作）画好，狗（产品负责人）没画好。 */
 const INK: AvatarSeries = {
   id: "user-ink034", name: "水墨动物", kind: "image", hob: "lion", supportsProps: false, cast: "animals", origin: { source: "user" },
   design: { status: "draft", description: "水墨淡彩", refs: [], createdAt: "2026-05-01T00:00:00.000Z", roles: undefined },
   characters: ["lion", "cat"].map(castCharacter),
-  generation,
+  background: "#ff00ff",
+  castDesign: { world: "一群可爱的动物", style: "Light ink outlines, lots of white space.", base: "lion", emblem: true },
 };
 /** 画完整套以后的详情页用的那套。 */
 const FULL: AvatarSeries = { ...INK, id: "user-full01", name: "水彩动物", characters: ANIMALS_CAST.characters.map((c) => castCharacter(c.id)), design: { status: "ready", description: "x", refs: [], createdAt: "" } };
 
 const castRun = (characterId: string, over: Partial<AvatarGenRun>): AvatarGenRun => ({
   id: `gen-${characterId}`, seriesId: INK.id, face: faceOf(characterId), assistantId: "", assistantName: characterId,
-  subject: ANIMALS_CAST.characters.find((c) => c.id === characterId)!.subject, shortName: "x",
+  role: { face: faceOf(characterId), name: "x", subject: ANIMALS_CAST.characters.find((c) => c.id === characterId)!.subject, action: "", emblem: false },
   status: "running", step: "image", attempts: [], startedAt: "2026-05-01T00:00:00.000Z", ...over,
 });
 const dogFailed = castRun("dog", { status: "failed", step: undefined, attempts: [1, 2, 3].map((n) => ({ n })), error: "3 次都没通过检查：主体太小", endedAt: "2026-05-01T00:03:00.000Z" });
@@ -133,13 +133,13 @@ describe("设计页：说一句话 → 选角 → 定基准 → 画其余的", (
     role("page", "纸卷打字机", "a cream typewriter robot with a paper roll on its back", "typing on tiny brass keys with a paper roll", true),
     role("calendar", "齿轮调度员", "a small brass dispatcher robot with a headset", "holding a tiny clipboard above its head", true),
   ];
-  const base = { id: "user-cast01", name: "旧收音机", kind: "image" as const, style: "flat", hob: "", supportsProps: false, origin: { source: "user" as const }, generation: { style: "", prompt: "", refs: [], background: "#ff00ff" }, characters: [] };
+  const base = { id: "user-cast01", name: "旧收音机", kind: "image" as const, style: "flat", hob: "", supportsProps: false, origin: { source: "user" as const }, background: "#ff00ff", characters: [] };
   const REVIEW: AvatarSeries = { ...base, design: { status: "draft", description: "一群住在旧收音机里的小机器人", refs: [], style: "flat", styleText: "Flat vector-style illustration.", roles, step: "cast", createdAt: "2026-05-01T00:00:00.000Z" } } as unknown as AvatarSeries;
   const BASE: AvatarSeries = { ...REVIEW, design: { ...REVIEW.design!, step: "base" } } as AvatarSeries;
   const imageCharacter = (face: string, name: string, animal: string) => ({ id: `gen-${animal}`, name, keywords: [], face, src: `/avatars/animals-flat/${animal}.webp` });
   const LINEUP: AvatarSeries = { ...REVIEW, hob: "gen-lion", characters: [imageCharacter("hob", "铁皮队长", "lion"), imageCharacter("page", "纸卷打字机", "dog"), imageCharacter("calendar", "齿轮调度员", "bear")] as AvatarSeries["characters"], design: { ...REVIEW.design!, base: "gen-lion", step: "drawing" } } as AvatarSeries;
   const castRun302 = (face: string, animal: string, over: Partial<AvatarGenRun> = {}): AvatarGenRun => ({
-    id: `gen-${animal}`, seriesId: REVIEW.id, face, assistantId: "", assistantName: face, status: "done", subject: "x", shortName: "x", role: roles.find((entry) => entry.face === face)!, characterId: `gen-${animal}`, attempts: [{ n: 1 }], auto: true, startedAt: "2026-05-01T00:00:00.000Z", endedAt: "2026-05-01T00:01:00.000Z", ...over,
+    id: `gen-${animal}`, seriesId: REVIEW.id, face, assistantId: "", assistantName: face, status: "done", role: roles.find((entry) => entry.face === face)!, characterId: `gen-${animal}`, attempts: [{ n: 1 }], auto: true, startedAt: "2026-05-01T00:00:00.000Z", endedAt: "2026-05-01T00:01:00.000Z", ...over,
   });
 
   it("表单里有一句话、参考图、画风（画风库 / 自己写 / 让模型定）、制作方式、世界的来源、系列名；没说一句话不能提交", () => {

@@ -1,78 +1,50 @@
-// 为缺图、要重画、新设计的头像生成图：写主体（对话模型）→ 出图（设置里的图像生成，带 2 到 3 张已有图当风格参考）→
+// 为缺图、要重画、新设计的头像生成图：选角表里定下长什么样（AvatarRole）→ 出图（设置里的图像生成，带基准图等参考）→
 // 规整（avatar-normalize.ts）→ 检查（avatar-check.ts）→ 不通过带着原因重画，最多 3 次。
 // 画的对象是头像（shared/faces.ts）：画好的图按头像存，一个头像在一套里最多一张；用这个头像的助手一起变。
-// 设计流程的选角表里已经定好长什么样的头像（run.role）不写主体：主体就是选角表里那一行，第 3 次也不换主体。
+// 只有这一条路：没有给头像画图的设计（castDesign）的系列不能生成。
 // 在服务端跑，和页面开没开无关；几个头像并发（最多 2 个），每一步的状态和产物通过 avatar-gen 事件推给页面。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assistantColorOf,
-  avatarName,
   avatarSeriesDirName,
   characterForFace,
   getAvatarSeries,
-  hasCastFlow,
   type AvatarSeries,
   type GeneratedAvatarCharacter,
   type ImageAvatarCharacter,
   type PixelAvatarCharacter,
   type PixelAvatarSeries,
 } from "../../shared/avatar-series.ts";
-import { faceById, type Face } from "../../shared/faces.ts";
+import { faceById } from "../../shared/faces.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { t } from "../../shared/i18n.ts";
 import { parseSprite } from "../../shared/sprites.ts";
-import type { Assistant, AvatarGenAttempt, AvatarGenRun, AvatarGenView, CustomProp } from "../../shared/types.ts";
-import { castFlowOf } from "./avatar-cast-plan.ts";
+import type { Assistant, AvatarGenAttempt, AvatarGenRun, AvatarGenView } from "../../shared/types.ts";
+import { castDesignOf } from "./avatar-cast-plan.ts";
 import { checkImageAvatar, checkPixelAvatar, failureReason } from "./avatar-check.ts";
 import { castImagePrompt } from "./avatar-prompt.ts";
 import { NormalizeError, decodeImage, encodeWebp, normalizeImage, normalizePixel, renderPixelArtPng, type Raster } from "./avatar-normalize.ts";
 import { cacheDir } from "./config.ts";
 import { generateImage, imageConfigured, type ImageContext } from "./image.ts";
 import { newId } from "./ids.ts";
-import { NoModelError, conversationPick } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { textOfContent } from "./transcript.ts";
 
 /** 同时生成几个（出图是等网络，不占内存，但别一次打太多请求）。 */
 export const MAX_CONCURRENT = 2;
 /** 不通过最多重画几次（含第一次）。 */
 export const MAX_ATTEMPTS = 3;
-/** 写主体那一句最多几个词。 */
-const SUBJECT_MAX_WORDS = 25;
-/** 中文短名最多几个字（提示词要求 2 到 6 个，模型写长了就截）。 */
-const SHORT_NAME_MAX = 6;
+/** 出图时要求的纯色背景（没写时按这个，规整时按它去背景）。 */
+const DEFAULT_BACKGROUND = "#ff00ff";
 
-/** 查默认对话模型用的空助手（不看助手自己的模型）。 */
-const BLANK_ASSISTANT: Assistant = { id: "", name: "", duty: "", sprite: "hob", primary: false, pinned: false, hidden: false, notify: true, createdAt: "" };
 
-/** 写主体用的提示词（票里给的原文，不改字；真实评测后用户同意改成两行输出的这一版）。 */
-export const SUBJECT_PROMPT = `你在为一套头像系列补一个角色。
-系列：{series}。画风：{style}。
-这套里已有的角色：{existing}。
-要补的助手叫「{name}」，职责：{duty}。{custom}
-选一个和这套系列同一类的主体（比如这是动物系列就选一种动物），不要和已有角色重复，最好让人一看就能联想到这个助手是做什么的；可以带一件和职责有关的小道具，道具要小，不能挡住脸和眼睛。
-头像的眼睛会上下左右看，所以眼睛四周要留一圈干净的单色脸：和职责有关的配饰放在头顶、耳朵或手里的道具上，眼睛附近不戴东西（比如眼镜、护目镜、帽檐），也不画条纹、斑块。
-输出两行，只输出这两行：
-第一行：这个角色的中文短名，2 到 6 个字。
-第二行：一句英文名词短语，描述这个角色的外观（是什么、主要颜色、道具），不超过 25 个词。`;
-
-/** 第 3 次重画前换主体时，接在写主体提示词后面的一段（票里给的原文，不改字）。 */
-export const SUBJECT_SWITCH_PROMPT = `上一个主体是「{previousName}」（{previousSubject}），画了两次，眼睛四周都不够空，眼睛动不起来。换一个主体，这次让眼睛四周留出更多干净的脸。`;
 
 export interface AvatarGenManagerOptions {
   /** 测试注入假的服务商接口（出图） */
   fetchImpl?: typeof fetch;
   /** 前端静态目录（dist/web）：图片系列已有角色的图在这里，出图时当风格参考 */
   webDir?: string;
-}
-
-/** 写主体 parsed：中文短名（没有就退回英文描述）和出图用的英文描述。 */
-export interface Subject {
-  ok: true;
-  shortName: string;
-  subject: string;
 }
 
 /** 开始生成时多带的选项。 */
@@ -83,67 +55,7 @@ export interface AvatarGenStartOptions {
   roles?: AvatarRole[];
 }
 
-const CJK = /[\u3400-\u9fff]/;
-const LINE_LABEL = /^(?:第[一二两]\行|中文短名|短名|名字|英文描述|英文短语|英文名|外观|描述)\s*[:：]\s*/;
 
-/**
- * 解析模型的回答：含中文的那一行是短名，另一行是英文描述（出图只用它）。
- * 带了多余内容就取对应的那一行；超长截断；空的当失败（不编一个默认值冒充）。
- * 没有英文描述算失败；只缺中文短名时短名退回用英文描述，不算失败。
- */
-export function parseSubjectAnswer(text: string): { ok: false; error: string } | ({ ok: true } & Subject) {
-  const lines = text.split(/\r?\n/).map((line) => line.replace(LINE_LABEL, "").replace(/^[\*\-•\d.、\s]+/, "").replace(/^["“”'「」]+|["“”'「」]+$/g, "").trim()).filter((line) => line && !/^[（(]?\s*[)）]$/.test(line));
-  const cleanEnglish = (line: string): string => {
-    const unquoted = line.replace(/[.。!！]+$/, "").trim();
-    const words = unquoted.split(/\s+/);
-    return words.length > SUBJECT_MAX_WORDS ? words.slice(0, SUBJECT_MAX_WORDS).join(" ") : unquoted;
-  };
-  let shortName = "";
-  let subject = "";
-  for (const line of lines) {
-    if (CJK.test(line)) {
-      if (!shortName) shortName = line.replace(/[。.!！，,、\s]+$/g, "").slice(0, SHORT_NAME_MAX);
-    } else if (!subject && /[a-z]/i.test(line)) {
-      subject = cleanEnglish(line);
-    }
-  }
-  if (!subject) return { ok: false, error: t("写主体失败：模型没有给出英文描述（回答：{answer}）", { answer: text.trim().slice(0, 120) || t("空") }) };
-  return { ok: true, shortName: shortName || subject, subject };
-}
-
-/** 颜色的名字，显示时再翻。 */
-const NAMED_COLORS: [() => string, [number, number, number]][] = [
-  [() => t("红"), [220, 40, 40]], [() => t("橙"), [240, 130, 30]], [() => t("黄"), [250, 210, 40]], [() => t("绿"), [60, 170, 70]], [() => t("青"), [40, 180, 180]],
-  [() => t("蓝"), [50, 110, 230]], [() => t("紫"), [150, 60, 210]], [() => t("粉"), [245, 130, 180]], [() => t("棕"), [130, 80, 40]], [() => t("灰"), [140, 140, 140]],
-  [() => t("黑"), [20, 20, 20]], [() => t("白"), [245, 245, 245]], [() => t("米白"), [240, 230, 200]],
-];
-
-/** 自画道具的说明：画里没存文字，只能照像素说：多大、什么颜色、画在火苗的哪儿。 */
-export function describeCustomProp(prop: CustomProp | undefined): string {
-  if (!prop) return "";
-  const rows = prop.art ?? [];
-  let x0 = 16, y0 = 16, x1 = -1, y1 = -1;
-  const counts = new Map<string, number>();
-  rows.forEach((row, y) => [...(row ?? "")].forEach((ch, x) => {
-    if (!ch || ch === ".") return;
-    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-    if (ch !== "k") counts.set(ch, (counts.get(ch) ?? 0) + 1);
-  }));
-  const names = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => {
-    const hex = prop.pal?.[key];
-    if (!hex) return key;
-    const rgb: [number, number, number] = [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
-    let best = NAMED_COLORS[0]!;
-    for (const entry of NAMED_COLORS) {
-      const d = (c: [number, number, number]) => Math.abs(c[0] - rgb[0]) + Math.abs(c[1] - rgb[1]) + Math.abs(c[2] - rgb[2]);
-      if (d(entry[1]) < d(best[1])) best = entry;
-    }
-    return best[0]();
-  });
-  const where = prop.dx === 2 ? t("头顶上") : t("身侧");
-  const size = x1 >= 0 ? t("大约 {w}×{h} 像素", { w: x1 - x0 + 1, h: y1 - y0 + 1 }) : "";
-  return t("一件 16×16 像素的自画小道具，{size}，颜色是{colors}，画在火苗的{where}", { size, colors: names.join("、") || t("深色"), where });
-}
 
 export class AvatarGenManager {
   private runs = new Map<string, AvatarGenRun>();
@@ -231,12 +143,12 @@ export class AvatarGenManager {
     };
   }
 
-  /** 能不能生成：系列在登记表里、是像素或图片系列且有模板、图像生成配了。 */
+  /** 能不能生成：系列在登记表里、带着给头像画图的输入（castDesign，还在设计的看 design 里的草稿）、是像素或图片系列、图像生成配了。 */
   private generatable(seriesId: string): { series?: AvatarSeries; error?: string; status?: number } {
     const series = getAvatarSeries(seriesId);
     if (series.id !== seriesId) return { error: t("头像系列不存在。"), status: 404 };
-    if (!series.generation || (series.kind !== "pixel" && series.kind !== "image")) {
-      return { error: t("这个系列不能生成头像：没有生成模板，或者不是像素 / 图片系列。"), status: 400 };
+    if (!castDesignOf(series) || (series.kind !== "pixel" && series.kind !== "image")) {
+      return { error: t("这个系列不能生成头像：没有给头像画图的设计（世界描述、画风、基准），或者不是像素 / 图片系列。"), status: 400 };
     }
     if (!imageConfigured(this.runtime.settings.settings.image)) {
       return { error: t("尚未配置图像生成：请在「设置 → 图像生成」中配置。"), status: 400 };
@@ -253,51 +165,14 @@ export class AvatarGenManager {
   }
 
   /**
-   * 开始生成（没有选角表的老系列）：一个头像一个 run，排进队列，最多 MAX_CONCURRENT 个同时跑。
-   * 新流程的设计（设计过、自带 / 插件系列带 castDesign）要先选角，走 AvatarSeriesDesigner.generateForFace。
-   */
-  start(seriesId: string, faces: string[], options: AvatarGenStartOptions = {}): { runs: AvatarGenRun[]; error?: string; status?: number } {
-    const checked = this.generatable(seriesId);
-    if (checked.error) return { runs: [], error: checked.error, status: checked.status };
-    // 写主体要用默认的对话模型：没配就别开
-    try {
-      conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT);
-    } catch (error) {
-      return { runs: [], error: error instanceof Error ? error.message : String(error), status: 400 };
-    }
-    const created: AvatarGenRun[] = [];
-    const now = new Date().toISOString();
-    for (const face of new Set(faces)) {
-      const target = faceById(face);
-      if (!target) return { runs: [], error: t("没有这个头像。"), status: 404 };
-      if (this.runningFor(seriesId, face)) continue;
-      const users = this.usersOf(face);
-      created.push(this.enqueue({
-        id: newId("gen-"),
-        seriesId,
-        assistantId: users[0]?.id ?? "",
-        assistantName: users.map((assistant) => assistant.name).join("、") || target.name,
-        face,
-        status: "running",
-        step: "subject",
-        attempts: [],
-        startedAt: now,
-        ...(options.auto ? { auto: true } : {}),
-      }));
-    }
-    this.pump();
-    return { runs: created };
-  }
-
-  /**
-   * 新流程（选角表）里画一个头像：长什么样是选角表里定好的，不调写主体的模型；出图提示词由代码拼
-   * （server/src/avatar-prompt.ts），非基准的带着基准图当参考。
+   * 画一个头像：长什么样是选角表里定好的（run.role），出图提示词由代码拼
+   * （server/src/avatar-prompt.ts），非基准的带着基准图当参考。一个头像一个 run，排进队列，最多 MAX_CONCURRENT 个同时跑。
    */
   startRoles(seriesId: string, faces: string[], options: AvatarGenStartOptions = {}): { runs: AvatarGenRun[]; error?: string; status?: number } {
     const checked = this.generatable(seriesId);
     if (checked.error) return { runs: [], error: checked.error, status: checked.status };
     const series = checked.series!;
-    const roles = options.roles ?? castFlowOf(series)?.roles ?? [];
+    const roles = options.roles ?? series.design?.roles ?? [];
     if (!roles.length) return { runs: [], error: t("这套系列还没有选角表。"), status: 400 };
     const created: AvatarGenRun[] = [];
     const now = new Date().toISOString();
@@ -316,8 +191,6 @@ export class AvatarGenManager {
         face,
         status: "running",
         step: "image",
-        subject: role.subject,
-        shortName: role.name,
         role,
         attempts: [],
         startedAt: now,
@@ -329,26 +202,16 @@ export class AvatarGenManager {
   }
 
   /**
-   * 失败后重试：同一个头像、同一个系列，新开一个 run（按选角表画的就还是画那个角色）。
-   * 有给头像画图的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：和详情页的「重新生成」一样重新选角、
-   * 带着基准画，模型写的标志物先重写；没有这份设计的老系列（297 / 298 做的、老插件包）照旧重写主体。
-   * 新流程要先选角，新的 run 稍后才出现（页面靠事件接）：这里回被重试的那一次。
+   * 失败后重试：同一个头像、同一个系列，新开一个 run（还是画那个角色）。
+   * 重试是「重画」，和详情页的「重画」一样：重新选角、带着基准画，模型写的标志物先重写（走 generateForFace，
+   * 新的 run 稍后才出现，页面靠事件接，这里回被重试的那一次）。没有选角记录的老 run 也是这一条。
    */
   retry(runId: string): { run: AvatarGenRun; error?: string; status?: number } {
     const previous = this.runs.get(runId);
     if (!previous?.face) return { run: previous as unknown as AvatarGenRun, error: t("生成记录不存在。"), status: 404 };
-    if (!previous.role && hasCastFlow(getAvatarSeries(previous.seriesId))) {
-      const result = this.runtime.avatarDesign.generateForFace(previous.seriesId, previous.face, { regenerate: true });
-      if (result.error) return { run: previous, error: result.error, status: result.status };
-      return { run: previous };
-    }
-    const started = previous.role
-      ? this.startRoles(previous.seriesId, [previous.face], { roles: [previous.role] })
-      : this.start(previous.seriesId, [previous.face]);
-    if (started.error || !started.runs.length) {
-      return { run: previous, error: started.error ?? t("这个头像已经在画了。"), status: started.status ?? 409 };
-    }
-    return { run: started.runs[0]! };
+    const result = this.runtime.avatarDesign.generateForFace(previous.seriesId, previous.face, { regenerate: true });
+    if (result.error) return { run: previous, error: result.error, status: result.status };
+    return { run: previous };
   }
 
   private emit(run: AvatarGenRun, generated?: GeneratedAvatarCharacter[]): void {
@@ -391,47 +254,26 @@ export class AvatarGenManager {
       this.update(run.id, { status: "failed", step: undefined, error: t("头像已经不在了。"), endedAt: new Date().toISOString() });
       return;
     }
-    // 1. 写主体。新流程的角色是选角表里定好的：不调写主体的模型
-    let subject: { ok: false; error: string } | Subject;
-    if (run.role) {
-      subject = { ok: true, shortName: run.role.name, subject: run.role.subject };
-    } else {
-      this.update(run.id, { step: "subject" });
-      subject = await this.writeSubject(series, face);
-      if (subject.ok) this.update(run.id, { subject: subject.subject, shortName: subject.shortName });
-      else {
-        this.update(run.id, { status: "failed", step: undefined, error: subject.error, endedAt: new Date().toISOString() });
-        return;
-      }
+    const role = run.role;
+    if (!role) {
+      this.update(run.id, { status: "failed", step: undefined, error: t("这个头像还没有选角，不知道长什么样。"), endedAt: new Date().toISOString() });
+      return;
     }
-    if (!subject.ok) return;
 
-    // 2. 出图 → 规整 → 检查，不通过带着原因重画，最多 MAX_ATTEMPTS 次。每次出图都是一次图像生成调用，都记在 attempts 里
+    // 出图 → 规整 → 检查，不通过带着原因重画，最多 MAX_ATTEMPTS 次。每次出图都是一次图像生成调用，都记在 attempts 里
     const attempts: AvatarGenAttempt[] = [];
     const setAttempts = (step: AvatarGenRun["step"], extra: Partial<AvatarGenRun> = {}) => this.update(run.id, { step, attempts: attempts.map((a) => ({ ...a })), ...extra });
     let reason = "";
     for (let n = 1; n <= MAX_ATTEMPTS; n++) {
       const attempt: AvatarGenAttempt = { n };
       attempts.push(attempt);
-      // 前两次都是眼睛能动的地方不够（主体本身把眼睛围住了，比如戴眼镜）：同一个主体画几次都过不了，第 3 次前先换一个主体。
-      // 其他原因（格子量错、贴边、找不到眼睛）照旧沿用原主体重画；新流程的角色是定的，不换主体，三次没过就失败
-      if (!run.role && n === MAX_ATTEMPTS && attempts.slice(0, -1).length === MAX_ATTEMPTS - 1 && attempts.slice(0, -1).every((a) => a.checks?.some((check) => check.key === "eyeReach" && !check.ok))) {
-        this.update(run.id, { step: "subject" });
-        const next = await this.writeSubject(series, face, subject);
-        if (next.ok) {
-          // 进度里看得出这一次换了主体；最终结果里的 subject / 短名是最后用的这个
-          attempt.subjectSwitch = { shortName: next.shortName, subject: next.subject, previous: { shortName: subject.shortName, subject: subject.subject } };
-          subject = next;
-          this.update(run.id, { subject: next.subject, shortName: next.shortName });
-        }
-      }
       let rawFile = "";
       let checks: NonNullable<AvatarGenAttempt["checks"]>;
       let character: GeneratedAvatarCharacter["character"] | undefined;
       let cropped: Raster | undefined;
       setAttempts("image");
       try {
-        const raw = await generateImage(this.imageContext(run.seriesId), { prompt: run.role ? this.rolePrompt(series, run, reason) : this.imagePrompt(series, subject.subject, reason), refs: await this.referenceImages(series, run) });
+        const raw = await generateImage(this.imageContext(run.seriesId), { prompt: this.rolePrompt(series, run, reason), refs: await this.referenceImages(series, run) });
         const kept = await this.keepRawImage(run.seriesId, run.id, n, raw);
         attempt.image = kept.image;
         rawFile = kept.file;
@@ -444,21 +286,21 @@ export class AvatarGenManager {
       setAttempts("normalize");
       try {
         const raster = await decodeImage(new Uint8Array(readFileSync(rawFile)));
-        const bg = hexToRgb(series.generation!.background);
+        const bg = hexToRgb(series.background ?? DEFAULT_BACKGROUND);
         if (series.kind === "pixel") {
           const { result, report } = normalizePixel(raster, series.size, bg);
           attempt.result = result;
           setAttempts("check");
           checks = checkPixelAvatar(series, result, report);
           if (checks.every((check) => check.ok)) {
-            character = { id: run.id, name: subject.shortName, keywords: [], face: run.face, defaultColor: assistantColorOf(this.usersOf(run.face!)[0]?.sprite ?? "hob"), art: result.art, pal: result.pal, ...(result.eyeBg ? { eyeBg: result.eyeBg } : {}), ...(result.eyeColor ? { eyeColor: result.eyeColor } : {}) };
+            character = { id: run.id, name: role.name, keywords: [], face: run.face, defaultColor: assistantColorOf(this.usersOf(run.face!)[0]?.sprite ?? "hob"), art: result.art, pal: result.pal, ...(result.eyeBg ? { eyeBg: result.eyeBg } : {}), ...(result.eyeColor ? { eyeColor: result.eyeColor } : {}) };
           }
         } else if (series.kind === "image") {
           const normalized = normalizeImage(raster, 256, bg);
           cropped = normalized.raster;
           attempt.result = { kind: "image", src: `/api/avatars/${avatarSeriesDirName(series.id)}/${run.id}.webp` };
           setAttempts("check");
-          const candidate: ImageAvatarCharacter = { id: run.id, name: subject.shortName, keywords: [], face: run.face, src: attempt.result.src };
+          const candidate: ImageAvatarCharacter = { id: run.id, name: role.name, keywords: [], face: run.face, src: attempt.result.src };
           checks = checkImageAvatar(series, candidate, normalized.report, 256);
           if (checks.every((check) => check.ok)) character = candidate;
         } else {
@@ -473,7 +315,7 @@ export class AvatarGenManager {
       attempt.checks = checks;
       setAttempts(undefined);
       if (character) {
-        await this.finish(run, series, subject, character, cropped);
+        await this.finish(run, series, role, character, cropped);
         return;
       }
       reason = failureReason(checks);
@@ -482,97 +324,41 @@ export class AvatarGenManager {
   }
 
   /**
-   * 写主体：用默认的对话模型调一次，照提示词原文；换了主体那一次在后面接一段说上一个主体为什么不行。
-   * 名字和职责用这个头像的助手的（几个用顿号连起来）；没人用时用头像自己的名字。
-   * 没配模型就抛错（原因原样给用户）；模型没给英文描述返回失败和原因。
-   */
-  private async writeSubject(series: AvatarSeries, face: Face, previous?: Subject): Promise<{ ok: false; error: string } | Subject> {
-    const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
-    const model = await this.runtime.pi.model(ref);
-    const piRuntime = await this.runtime.pi.runtime();
-    const existing = series.characters.map((character) => avatarName(character)).join("，");
-    const users = this.usersOf(face.id);
-    const name = users.map((assistant) => assistant.name).join("、") || face.name;
-    const duty = users.map((assistant) => assistant.duty).filter(Boolean).join("、");
-    const custom = typeof face.flame === "object" ? t("它原来的头像上画的是：{desc}。", { desc: describeCustomProp(face.flame as CustomProp) }) : "";
-    let prompt = SUBJECT_PROMPT
-      .replace("{series}", avatarName(series))
-      // 画风用模板里那句中文；自己设计的系列多带一句主体类别（写画风那一步定的），让挑角色的知道该往哪类里挑
-      .replace("{style}", series.generation?.subjectClass ? t("{style}（这套是{subjectClass}系列）", { style: series.generation.style, subjectClass: series.generation.subjectClass }) : series.generation?.style ?? "")
-      .replace("{existing}", existing)
-      .replace("{name}", name)
-      .replace("{duty}", duty)
-      .replace("{custom}", custom);
-    if (previous) prompt += `\n${SUBJECT_SWITCH_PROMPT.replace("{previousName}", previous.shortName).replace("{previousSubject}", previous.subject)}`;
-    const response = await piRuntime.completeSimple(
-      model,
-      { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
-      {
-        reasoning: "off",
-        maxTokens: 160,
-        signal: AbortSignal.timeout(45_000),
-        disableContinuation: true,
-      } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
-    );
-    if (response.stopReason === "error" || response.stopReason === "aborted") {
-      return { ok: false, error: t("写主体失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("45 秒内没有回答") : t("模型没有给出回答")) }) };
-    }
-    return parseSubjectAnswer(textOfContent(response.content));
-  }
-
-  /** 出图的提示词：模板正文填进主体；重画时把上一次不通过的原因附在后面。 */
-  imagePrompt(series: AvatarSeries, subject: string, reason: string): string {
-    const prompt = (series.generation?.prompt ?? "").replaceAll("{subject}", subject);
-    return reason ? `${prompt}\n\nThe previous attempt failed these checks; fix them in the new image:\n- ${reason}` : prompt;
-  }
-
-  /**
-   * 新流程的出图提示词：画风那一句、角色、代表色、动作、照着基准画，都按票里定的顺序拼（server/src/avatar-prompt.ts）。
+   * 出图的提示词：画风那一句、角色、代表色、动作、照着基准画，都按票里定的顺序拼（server/src/avatar-prompt.ts）。
    * 定基准那一步（还没有 base）不算非基准；同一角色的变体里外观那一行换成「同参考图里的角色」。
    */
   private rolePrompt(series: AvatarSeries, run: AvatarGenRun, reason: string): string {
-    const flow = castFlowOf(series);
+    const design = castDesignOf(series);
     return castImagePrompt({
-      style: flow?.styleText || series.generation?.style || "",
+      style: design?.style || "",
       role: run.role!,
       color: assistantColorOf(this.usersOf(run.face!)[0]?.sprite ?? "hob", "orange"),
-      base: !flow?.base,
-      sameCharacter: Boolean(flow?.character),
+      base: !design?.base,
+      sameCharacter: Boolean(design?.character),
       pixel: series.kind === "pixel",
       ...(reason ? { reason } : {}),
     });
   }
 
   /**
-   * 风格参考：新流程里是基准图 + 用户参考图（沿用另一套的角色时再加源系列里这个角色的图，最多共 3 张）；
-   * 老系列还是模板指定的已有角色加上用户参考图。
+   * 风格参考：基准图 + 用户参考图（沿用另一套的角色时再加源系列里这个角色的图，最多共 3 张）。
    * 像素系列把网格放大画成 png；图片系列用 webp：自带的在前端静态目录，生成出来的在 avatars/<系列 id>/ 下，插件装的在插件目录里。
    */
   private async referenceImages(series: AvatarSeries, run?: AvatarGenRun): Promise<string[]> {
     const out: string[] = [];
-    const flow = castFlowOf(series);
-    if (flow) {
-      if (flow.base) {
-        const base = await this.characterReferenceFile(series, flow.base);
-        if (base) out.push(base);
-      }
-      const source = run?.face ? await this.sourceReferenceFile(series, run.face) : undefined;
-      if (source) out.push(source);
-      for (const ref of flow.refs) {
-        const file = join(this.runtime.avatars.seriesDir(series.id), basename(ref));
-        if (AVATAR_FILE_NAME.test(basename(ref)) && existsSync(file)) out.push(file);
-      }
-      return out.slice(0, 3);
+    const design = castDesignOf(series);
+    if (!design) return out;
+    if (design.base) {
+      const base = await this.characterReferenceFile(series, design.base);
+      if (base) out.push(base);
     }
-    for (const id of (series.generation?.refs ?? []).slice(0, 3)) {
-      const file = await this.characterReferenceFile(series, id);
-      if (file) out.push(file);
-    }
-    for (const ref of series.design?.refs ?? []) {
+    const source = run?.face ? await this.sourceReferenceFile(series, run.face) : undefined;
+    if (source) out.push(source);
+    for (const ref of design.refs ?? []) {
       const file = join(this.runtime.avatars.seriesDir(series.id), basename(ref));
       if (AVATAR_FILE_NAME.test(basename(ref)) && existsSync(file)) out.push(file);
     }
-    return out;
+    return out.slice(0, 3);
   }
 
   /** 一个角色在本机当参考图的文件：像素系列现画一张放大的 png，图片系列找它的 webp。 */
@@ -635,15 +421,10 @@ export class AvatarGenManager {
   }
 
   /**
-   * 通过了：存成这个助手的角色（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。
-   * 生成成功就把这个助手的选角写成这个角色（不用用户再点「用这个」）；登记表里这套系列多了一个角色，刷新一下。
-   * 按角色表画的：角色不带 owner，id、名字、关键词照角色表，写进系列定义（series.json）而不是单独的角色文件。
-   */
-  /**
    * 通过了：存成这个头像在这一套里的图（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。
    * 同一个头像旧的生成图删掉（生成过程的记录留着）；登记表里这套系列多了一张图，刷新一下。
    */
-  private async finish(run: AvatarGenRun, series: AvatarSeries, subject: Subject, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
+  private async finish(run: AvatarGenRun, series: AvatarSeries, role: AvatarRole, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
     mkdirSync(this.runtime.avatars.seriesDir(series.id), { recursive: true });
     if (series.kind === "pixel") {
       const pixel = character as PixelAvatarCharacter;
@@ -651,7 +432,7 @@ export class AvatarGenManager {
     } else if (cropped) {
       writeFileSync(this.runtime.avatars.imageFile(series.id, run.id, "webp"), await encodeWebp(cropped));
     }
-    const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, face: run.face!, createdAt: new Date().toISOString(), subject: subject.subject, character };
+    const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, face: run.face!, createdAt: new Date().toISOString(), subject: role.subject, character };
     this.runtime.avatars.save(entry);
     if (series.origin) this.runtime.avatarSeries.refresh();
     this.update(run.id, { status: "done", step: undefined, characterId: entry.id, endedAt: new Date().toISOString() });

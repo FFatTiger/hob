@@ -42,7 +42,7 @@ import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
-import { avatarSeriesDirName, getAvatarSeries, hasCastFlow } from "../../shared/avatar-series.ts";
+import { avatarSeriesDirName, canGenerateAvatars, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -1170,20 +1170,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: t("参数无效：要指定系列和头像。") }, 400);
     }
     const faces = body.faces as string[];
-    // 系列有给头像画图的设计：和详情页一样先给每个头像选角，再带着基准画（新流程不马上有 run，页面靠事件接）；
-    // 没有这份设计的老系列（297 / 298 做的、老插件包）照旧写主体
-    if (hasCastFlow(getAvatarSeries(body.seriesId))) {
-      let failure: { error: string; status: number } | undefined;
-      for (const face of new Set(faces)) {
-        const started = runtime.avatarDesign.generateForFace(body.seriesId, face);
-        if (started.error && !failure) failure = { error: started.error, status: started.status ?? 400 };
-      }
-      if (failure) return c.json({ error: failure.error }, failure.status as 400);
-      return c.json({ runs: [] });
+    // 先给每个头像选角（提示词同选角，只有一行），再带着基准画；不马上有 run，页面靠事件接
+    let failure: { error: string; status: number } | undefined;
+    for (const face of new Set(faces)) {
+      const started = runtime.avatarDesign.generateForFace(body.seriesId, face);
+      if (started.error && !failure) failure = { error: started.error, status: started.status ?? 400 };
     }
-    const result = runtime.avatarGen.start(body.seriesId, faces);
-    if (result.error) return c.json({ error: result.error }, result.status as 400);
-    return c.json({ runs: result.runs });
+    if (failure) return c.json({ error: failure.error }, failure.status as 400);
+    return c.json({ runs: [] });
   });
   app.post("/api/avatar-gen/:id/retry", (c) => {
     const result = runtime.avatarGen.retry(c.req.param("id"));
@@ -1229,7 +1223,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!assistant) return c.json({ error: t("助手不存在。") }, 404);
     const seriesId = runtime.settings.settings.general.avatarSeries ?? "flame";
     const series = getAvatarSeries(seriesId);
-    if (!hasCastFlow(series) && (!series.generation || series.kind === "vector")) return c.json({ error: t("这套系列不能画图。") }, 400);
+    if (!canGenerateAvatars(series)) return c.json({ error: t("这套系列不能画图：没有给头像画图的设计（世界描述、画风、基准），或者不是像素 / 图片系列。") }, 400);
     if (!imageConfigured(runtime.settings.settings.image)) return c.json({ error: t("图像生成还没配置：去 设置 → 图像生成 配置以后再生成。") }, 400);
     const color = parseSprite(assistant.sprite)?.color ?? "orange";
     const created = runtime.faces.create({ name: `${assistant.name}的头像`, createdBy: assistant.id });
@@ -1238,7 +1232,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
     runtime.bus.emit({ type: "assistant", assistant: router.summary(next) });
     void runtime.assistantLook.writeInBackground(assistant.id);
-    const started: { error?: string } = hasCastFlow(series) ? runtime.avatarDesign.generateForFace(seriesId, created.id) : runtime.avatarGen.start(seriesId, [created.id], { auto: true });
+    const started = runtime.avatarDesign.generateForFace(seriesId, created.id);
     return c.json({ faces: runtime.faces.list(), assistant: router.summary(next), ...(started.error ? { error: started.error } : {}) });
   });
   // 自己做的头像：列在 bootstrap / 事件里；没人在用的可以删，还有助手在用的拒并说清原因。删头像时它在各系列里生成的图一起删。

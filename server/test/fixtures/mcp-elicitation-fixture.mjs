@@ -178,7 +178,7 @@ async function handle(message) {
       if (name === "chained_exec") {
         const first = await sendElicitation({
           mode: "form",
-          message: "第一步：确认目标节点 prod-01",
+          message: "第一步：确认目标节点 node-a",
           requestedSchema: { type: "object", properties: {} },
         }).promise;
         if (first.action !== "accept") {

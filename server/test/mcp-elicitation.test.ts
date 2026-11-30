@@ -44,7 +44,7 @@ describe("mcp elicitation parser and card builder", () => {
         required: ["title", "count"],
       },
     });
-    const formCard = buildElicitationCard(formParsed, "OpsKat");
+    const formCard = buildElicitationCard(formParsed, "OrbitKit");
     expect(validateCard(formCard, { mode: "plugin" }).ok).toBe(true);
     // 拒绝/取消按钮在 form 外面，不阻塞必填校验
     expect(formCard.body.elements.some((el) => el.tag === "form")).toBe(true);
@@ -56,14 +56,14 @@ describe("mcp elicitation parser and card builder", () => {
       elicitationId: "sso-1",
     });
     expect(urlParsed.mode).toBe("url");
-    const urlCard = buildElicitationCard(urlParsed, "OpsKat");
+    const urlCard = buildElicitationCard(urlParsed, "OrbitKit");
     expect(validateCard(urlCard, { mode: "plugin" }).ok).toBe(true);
     expect(urlCard.header?.subtitle).toBe("目标网站：sso.example.com");
     expect(urlCard.body.elements.filter((el) => el.tag === "button")).toHaveLength(4);
 
-    // 单个必填 oneOf 字段（如 opsctl mcp 审批）直接渲染成一键按钮，避免“选 chip + 点提交 + 两个拒绝”
+    // 单个必填 oneOf 字段（比如审批类工具的 允许一次 / 本会话允许 / 拒绝）直接渲染成一键按钮，避免“选 chip + 点提交 + 两个拒绝”
     const singleChoiceParsed = parseElicitationRequest({
-      message: "prod-web [ssh] rm -rf /tmp/foo",
+      message: "在 demo-host 上清理临时目录 /tmp/cache",
       requestedSchema: {
         type: "object",
         properties: {
@@ -80,7 +80,7 @@ describe("mcp elicitation parser and card builder", () => {
         required: ["decision"],
       },
     });
-    const singleCard = buildElicitationCard(singleChoiceParsed, "OpsKat");
+    const singleCard = buildElicitationCard(singleChoiceParsed, "OrbitKit");
     expect(validateCard(singleCard, { mode: "plugin" }).ok).toBe(true);
     expect(singleCard.body.elements.some((el) => el.tag === "form")).toBe(false);
     const singleButtons = singleCard.body.elements.filter((el) => el.tag === "button");
@@ -154,7 +154,7 @@ describe("mcp elicitation parser and card builder", () => {
         required: ["day", "at"],
       },
     });
-    const dateCard = buildElicitationCard(dateParsed, "OpsKat", (str) => str.replace("secret-abc", "[已隐藏]"));
+    const dateCard = buildElicitationCard(dateParsed, "OrbitKit", (str) => str.replace("secret-abc", "[已隐藏]"));
     expect(validateCard(dateCard, { mode: "plugin" }).ok).toBe(true);
     expect(JSON.stringify(dateCard)).not.toContain("secret-abc");
     expect(JSON.stringify(dateCard)).toContain("2026-11-27T19:00:00");
@@ -366,7 +366,7 @@ describe("mcp elicitation runtime flow", () => {
           return text("两步都确认完了");
         },
       ]);
-      const chainTurn = hob.runtime.router.send("hob", { text: "重启 prod-01" });
+      const chainTurn = hob.runtime.router.send("hob", { text: "重启 node-a" });
       await vi.waitFor(() => expect(hob.runtime.store.cards().some((c) => c.status === "open" && c.plugin?.elicitation)).toBe(true), { timeout: 5000 });
       const firstCard = hob.runtime.store.cards().find((c) => c.status === "open" && c.plugin?.elicitation)!;
       await answerCard(hob.runtime, firstCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" });

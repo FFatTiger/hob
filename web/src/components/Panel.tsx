@@ -20,7 +20,8 @@ import { PluginIcon } from "./Plugins.tsx";
 import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, customSprite, parseSprite, PROP_IDS, PROPS, spriteId } from "../../../shared/sprites.ts";
 import { lookOf } from "../../../shared/look.ts";
-import { avatarName, getAvatarSeries, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { avatarName, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { displayPicks } from "../../../shared/avatar-casting.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -1553,7 +1554,7 @@ export function SpritePicker({ aid, sprite, prop, series: seriesOverride, onDone
   const feedback = useAssistantSave(aid);
   const series = seriesOverride ?? getAvatarSeries(s.settings.settings.general.avatarSeries);
   const parsed = parseSprite(sprite) ?? { prop: "hob" as const, color: "slate" as const };
-  const current = resolveSeriesPicks(series, s.assistants)[aid];
+  const current = displayPicks(series, s.assistants)[aid];
   const pickable = series.characters.filter((character) => !("owner" in character) || character.owner === aid);
   const pick = (next: string) => {
     if (next !== sprite) void feedback.save({ sprite: next });

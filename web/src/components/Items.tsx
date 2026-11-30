@@ -16,7 +16,8 @@ import { spokenPreview, topicFace } from "../topics.ts";
 import { PhotoStack } from "./PhotoStack.tsx";
 import { ReplyInput } from "./ReplyInput.tsx";
 import { Avatar } from "../sprites.tsx";
-import { draftCharacter, getAvatarSeries } from "../../../shared/avatar-series.ts";
+import { getAvatarSeries } from "../../../shared/avatar-series.ts";
+import { draftCastingPick } from "../../../shared/avatar-casting.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { fileIcon } from "../file-icons.ts";
 import { flashItem, isFresh, useLeave } from "../motion.ts";
@@ -380,7 +381,7 @@ function DraftCard({ draft }: { draft: Draft }) {
   const made = created ? s.assistants.find((a) => a.id === draft.createdAssistantId) : undefined;
   const prop = made?.prop ?? draft.prop;
   // 还没建出来时也先按当前系列分一个角色，卡片上的头像和建成后的样子对得上
-  const character = made ? undefined : draftCharacter(getAvatarSeries(s.settings.settings.general.avatarSeries), s.assistants, {
+  const character = made ? undefined : draftCastingPick(getAvatarSeries(s.settings.settings.general.avatarSeries), s.assistants, {
     id: draft.id,
     name: draft.name,
     duty: draft.duty,

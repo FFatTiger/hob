@@ -13,6 +13,7 @@ import {
   type PixelAvatarSeries,
 } from "../../../shared/avatar-series.ts";
 import { castOf } from "../../../shared/avatar-cast.ts";
+import { displayPicks, pickedAssistantsOf } from "../../../shared/avatar-casting.ts";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
@@ -70,8 +71,8 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
     const run = latestRun(runs, series.id, assistant.id);
     // 按角色表来的系列：分到的角色还没画好，重画的是那个角色
     const castRun = mapping.pending ? latestCastRun(runs, series.id, mapping.characterId) : undefined;
-    // 没画好、映射不上：头像位置是占位（虚线圆加名字的第一个字）
-    const placeholder = Boolean(mapping.pending) || mapping.kind === "unmapped";
+    // 没画好：头像位置是占位（虚线圆加名字的第一个字）
+    const placeholder = Boolean(mapping.pending);
     return {
       key: `a:${assistant.id}`,
       name: assistant.name,
@@ -207,8 +208,8 @@ export function SeriesDetail({ id }: { id: string }) {
   }
   const active = s.settings.settings.general.avatarSeries;
   const assistants = [...s.assistants].sort((a, b) => Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden));
-  const mappings = seriesMappings(series, assistants);
-  const unmapped = mappings.filter((mapping) => mapping.kind === "unmapped");
+  const mappings = seriesMappings(series, assistants, { picks: displayPicks(series, assistants), picked: pickedAssistantsOf(series) });
+  const missing = mappings.filter((mapping) => mapping.pending);
   // 这套系列有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：生成走新流程，不走写主体
   const newFlow = hasCastFlow(series);
   const canGenerate = Boolean(series.generation) && series.kind !== "vector";
@@ -241,7 +242,7 @@ export function SeriesDetail({ id }: { id: string }) {
   const generateMissing = async () => {
     setBusy(true);
     setError(null);
-    for (const mapping of unmapped) {
+    for (const mapping of missing) {
       if (latestRun(s.avatarGen.runs, series.id, mapping.assistantId)?.status === "running") continue;
       const message = await generateOne(mapping.assistantId);
       if (message) { setError(message); break; }
@@ -285,11 +286,11 @@ export function SeriesDetail({ id }: { id: string }) {
         ) : (
           <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void use()}>{t("使用")}</button>
         )}
-        {canGenerate && unmapped.length && !imageOff ? (
-          <button type="button" className="hob-btn" disabled={busy} onClick={() => void generateMissing()}>{t("生成 {n} 个", { n: unmapped.length })}</button>
+        {canGenerate && missing.length && !imageOff ? (
+          <button type="button" className="hob-btn" disabled={busy} onClick={() => void generateMissing()}>{t("生成 {n} 个", { n: missing.length })}</button>
         ) : null}
       </div>
-      {canGenerate && unmapped.length && imageOff ? (
+      {canGenerate && missing.length && imageOff ? (
         <div className="note series-foot-note">{t("生成头像要用图像生成，还没配置。")}<button type="button" className="link" onClick={() => setSection("image")}>{t("去设置 → 图像生成")}</button></div>
       ) : null}
       {menu.menu ? createPortal(

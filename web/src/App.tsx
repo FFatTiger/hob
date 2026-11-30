@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getAvatarSeries, resolveSeriesPicks } from "../../shared/avatar-series.ts";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { getAvatarSeries } from "../../shared/avatar-series.ts";
+import { displayPicks } from "../../shared/avatar-casting.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
 import { Chat, ChatPage } from "./components/Chat.tsx";
@@ -57,7 +58,8 @@ function rawError(text: string): string {
 export function App() {
   const s = useApp();
   const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
-  const picks = useMemo(() => resolveSeriesPicks(series, s.assistants), [series, s.assistants]);
+  // 显示用的映射从存下来的选角结果读；火苗仍按道具现算，刚建好的形象还没收到结果时退回现算
+  const picks = displayPicks(series, s.assistants);
   return (
     <AvatarSeriesProvider series={series} picks={picks}>
       <AppShell />

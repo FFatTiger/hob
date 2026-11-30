@@ -1124,50 +1124,42 @@ export function draftCharacter(
 
 /* ---------------- 详情页：每个助手在这个系列里对上了没有 ---------------- */
 
-export type AvatarMappingKind = "auto" | "picked" | "generated" | "custom" | "unmapped";
+export type AvatarMappingKind = "auto" | "picked" | "generated" | "custom";
 
 export interface AvatarMapping {
   assistantId: string;
   characterId: string;
-  /**
-   * auto：按职责分配，没和别人重复；picked：你选的；generated：生成的（owner 是它自己）；
-   * custom：火苗系列里用自画道具；unmapped：映射不上（自画头像还没在这个系列里选过角色，或者预设角色不够分、和别的助手重复了）
-   */
+  /** auto：seed 出来的；picked：在这个形象里点过；generated：自己生成的；custom：火苗里用自画道具 */
   kind: AvatarMappingKind;
-  /** unmapped 的原因 */
-  reason?: "custom" | "duplicate";
-  /** 和哪些助手分到了同一个角色 */
-  sharedWith: string[];
   /** 按角色表来的系列：分到的角色还没画好（画好以前退回火苗，画好以后自动换上） */
   pending?: boolean;
 }
 
-/** 一组助手在一个系列里的映射：谁用哪个角色、怎么对上的。 */
+/**
+ * 一组助手在一个系列里的映射：谁用哪个角色、怎么对上的。
+ * picks 是存下来的选角结果（displayPicks）；没给时退回现算，给测试和还没收到选角结果的前端用。
+ * 两个助手选同一个角色是允许的，这里不再有「和谁重复」这种映射不上。
+ */
 export function seriesMappings(
   series: AvatarSeries,
   assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "prop" | "primary" | "createdAt" | "avatarPicks">[],
+  options: { picks?: Record<string, string>; picked?: ReadonlySet<string> } = {},
 ): AvatarMapping[] {
-  const picks = resolveSeriesPicks(series, assistants);
+  const picks = options.picks ?? resolveSeriesPicks(series, assistants);
+  const picked = options.picked ?? new Set<string>();
   const characters = new Map(series.characters.map((c) => [c.id, c as OwnedAvatarCharacter]));
-  const byCharacter = new Map<string, string[]>();
-  for (const [aid, cid] of Object.entries(picks)) byCharacter.set(cid, [...(byCharacter.get(cid) ?? []), aid]);
   return assistants.map((a) => {
     const characterId = picks[a.id] ?? series.hob;
-    const explicit = a.avatarPicks?.[series.id];
     const character = characters.get(characterId);
-    const sharedWith = (byCharacter.get(characterId) ?? []).filter((other) => other !== a.id);
     if (series.id === "flame") {
       const custom = parseSprite(a.sprite)?.prop === "custom";
-      return { assistantId: a.id, characterId, kind: custom ? "custom" : explicit ? "picked" : "auto", sharedWith };
+      return { assistantId: a.id, characterId, kind: custom ? "custom" : picked.has(a.id) ? "picked" : "auto" };
     }
     if (isPendingCastCharacter(series, characterId)) {
-      return { assistantId: a.id, characterId, kind: explicit ? "picked" : "auto", pending: true, sharedWith };
+      return { assistantId: a.id, characterId, kind: picked.has(a.id) ? "picked" : "auto", pending: true };
     }
-    if (character?.owner && character.owner === a.id) return { assistantId: a.id, characterId, kind: "generated", sharedWith };
-    if (explicit && character && !character.owner) return { assistantId: a.id, characterId, kind: "picked", sharedWith };
-    if (parseSprite(a.sprite)?.prop === "custom") return { assistantId: a.id, characterId, kind: "unmapped", reason: "custom", sharedWith };
-    if (sharedWith.length) return { assistantId: a.id, characterId, kind: "unmapped", reason: "duplicate", sharedWith };
-    return { assistantId: a.id, characterId, kind: "auto", sharedWith };
+    if (character?.owner && character.owner === a.id) return { assistantId: a.id, characterId, kind: "generated" };
+    return { assistantId: a.id, characterId, kind: picked.has(a.id) ? "picked" : "auto" };
   });
 }
 

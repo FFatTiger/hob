@@ -2,7 +2,8 @@
 import { useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarSeriesError } from "../../../shared/types.ts";
-import { avatarName, resolveSeriesPicks, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { avatarName, type AvatarSeries } from "../../../shared/avatar-series.ts";
+import { displayPicks } from "../../../shared/avatar-casting.ts";
 import { avatarStyleEntryName, groupAvatarSeries } from "../../../shared/avatar-styles.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
@@ -61,7 +62,7 @@ export function AvatarPicker({
   const shape = shapes.find((item) => item.key === picked) ?? active ?? shapes[0];
   /** 一个形象里摆出来的几个头像：主助手加两三个别的角色，同一个角色只摆一次 */
   const facesOf = (series: AvatarSeries) => {
-    const picks = resolveSeriesPicks(series, faces);
+    const picks = displayPicks(series, faces);
     return faces
       .filter((assistant, index) => faces.findIndex((other) => picks[other.id] === picks[assistant.id]) === index)
       .slice(0, 3)
@@ -70,7 +71,7 @@ export function AvatarPicker({
   /** 主助手在这一套里的角色：画风卡上摆它 */
   const primaryFaceOf = (series: AvatarSeries) => {
     const primary = faces.find((assistant) => assistant.primary) ?? faces[0];
-    return primary ? { assistant: primary, character: resolveSeriesPicks(series, faces)[primary.id] } : undefined;
+    return primary ? { assistant: primary, character: displayPicks(series, faces)[primary.id] } : undefined;
   };
   return (
     <>

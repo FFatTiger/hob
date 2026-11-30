@@ -458,6 +458,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这个助手的头像特征正在写。": "This assistant's avatar traits are already being written.",
   "头像特征无效。": "Invalid avatar traits.",
   "标志物要是文字。": "The emblem must be text.",
+  "标志物来源无效。": "Invalid emblem source.",
   // 按角色表画（avatar-gen.ts startCast、avatar-design.ts redrawCharacter）
   "这套系列没有角色表，不能按角色表画。": "This style has no character cast, so it cannot be drawn from one.",
   "只有自己设计的系列能按角色表画。": "Only styles you designed yourself can be drawn from a cast.",

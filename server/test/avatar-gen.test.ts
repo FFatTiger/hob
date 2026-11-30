@@ -1,14 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assistantColorOf, getAvatarSeries, seriesMappings, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_PIXEL_SERIES, assistantColorOf, getAvatarSeries, seriesMappings, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
 import type { Assistant, AvatarGenRun, HobEvent } from "../../shared/types.ts";
 import { customSprite } from "../../shared/sprites.ts";
 import { AvatarGenManager, parseSubjectAnswer } from "../src/avatar-gen.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
-import { fakeImageServer, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { fakeImageServer, makeHob, text, useLegacySeries, waitFor, type TestHob } from "./helpers.ts";
 
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
   const response = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
@@ -131,8 +131,10 @@ describe("头像生成流程", () => {
   it("三次都不过：标为失败、保留最后一次的图和原因，助手回到按职责分配，没有生成角色", async () => {
     const ctx = await setup(["pixel-not-pixel.png", "pixel-not-pixel.png", "pixel-not-pixel.png"]);
     try {
+      // 老路（写主体）的重试：用一套没有设计的老系列（动物那几套现在走新流程）
+      const legacy = useLegacySeries(ctx.hob, ANIMALS_PIXEL_SERIES);
       ctx.hob.faux.setResponses([text("a sleepy cat with a tiny pillow")]);
-      const { runs } = ctx.hob.runtime.avatarGen.start("animals-pixel", [ctx.assistant.id]);
+      const { runs } = ctx.hob.runtime.avatarGen.start(legacy, [ctx.assistant.id]);
       const run = await settled(ctx.hob, runs[0]!.id);
       expect(run.status).toBe("failed");
       expect(run.attempts).toHaveLength(3);

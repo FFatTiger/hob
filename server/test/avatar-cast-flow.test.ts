@@ -357,4 +357,48 @@ describe("POST /api/avatar-gen 和重试也走同一条路", () => {
       hob.close();
     }
   }, 60_000);
+
+  it("失败后重试：有设计的系列重新走选角、带着基准画；老系列照旧重新写主体", async () => {
+    const server = await fakeImageServer(["image-flat-raw.png", "pixel-pass.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      const { app, headers } = await cookies(hob);
+      const assistant = hob.runtime.store.assistants().find((entry) => !entry.primary && lookOf(entry).emblem)!;
+      // 一次选角就失败了的 run（只读系列会记成这个助手的一次失败生成）
+      const failed = hob.runtime.avatarGen.recordFailure("animals-flat", assistant.id, assistant.name, "选角失败：模型没有回答");
+      const prompts: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|抱碗獾|a gray badger with a round bowl|holding a huge round bowl"); }]);
+      const retried = await app.request(`/api/avatar-gen/${failed.id}/retry`, { method: "POST", headers, body: "{}" });
+      expect(retried.status).toBe(200);
+      // 新流程要先选角，新的 run 稍后才出现：这里回的是被重试的那一次
+      expect(((await retried.json()) as { run: AvatarGenRun }).run.id).toBe(failed.id);
+      // 选角完才开始出图：等一个新的 run 出来并画完
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((entry) => entry.seriesId === "animals-flat" && entry.assistantId === assistant.id && entry.id !== failed.id && entry.status === "done"), 30_000);
+      const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === "animals-flat" && entry.assistantId === assistant.id && entry.id !== failed.id)!;
+      expect(run.status).toBe("done");
+      expect(run.role).toMatchObject({ name: "抱碗獾" });
+      expect(prompts[0]).toContain("用户想要一套新的头像：");
+      // 动物这套是一群不同的角色：带基准的狮子当参考，外观用选角写的那句
+      expect(server.requests[0]!.refs).toBe(1);
+      expect(server.requests[0]!.prompt).toContain("Character: a gray badger with a round bowl.");
+      expect(server.requests[0]!.prompt).toContain("The reference image is the lead character of this set.");
+
+      // 老系列：重试照旧写主体，马上开一个新的 run
+      const legacy = useLegacySeries(hob, ANIMALS_PIXEL_SERIES);
+      const oldFailed = hob.runtime.avatarGen.recordFailure(legacy, assistant.id, assistant.name, "写主体失败");
+      const subjects: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { subjects.push(String(context.messages.at(-1)?.content)); return text("灰獭\na gray otter with a tiny basket"); }]);
+      const oldRetry = await app.request(`/api/avatar-gen/${oldFailed.id}/retry`, { method: "POST", headers, body: "{}" });
+      expect(oldRetry.status).toBe(200);
+      const again = (await oldRetry.json()) as { run: AvatarGenRun };
+      expect(again.run.id).not.toBe(oldFailed.id);
+      expect(again.run.status).toBe("running");
+      await settled(hob, legacy, assistant.id);
+      expect(subjects[0]).toContain("你在为一套头像系列补一个角色。");
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
 });

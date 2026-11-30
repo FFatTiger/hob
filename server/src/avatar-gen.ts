@@ -10,6 +10,7 @@ import {
   avatarName,
   avatarSeriesDirName,
   getAvatarSeries,
+  hasCastFlow,
   resolveSeriesPicks,
   type AvatarSeries,
   type GeneratedAvatarCharacter,
@@ -359,10 +360,20 @@ export class AvatarGenManager {
     return { runs: created };
   }
 
-  /** 失败后重试：同一个助手、同一个系列，新开一个 run（按角色表画的就还是画那个角色）。 */
+  /**
+   * 失败后重试：同一个助手、同一个系列，新开一个 run（按角色表画的就还是画那个角色）。
+   * 有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：和详情页的「重新生成」一样重新选角、
+   * 带着基准画，模型写的标志物先重写；没有这份设计的老系列（297 / 298 做的、老插件包）照旧重写主体。
+   * 新流程要先选角，新的 run 稍后才出现（页面靠事件接）：这里回被重试的那一次。
+   */
   retry(runId: string): { run: AvatarGenRun; error?: string; status?: number } {
     const previous = this.runs.get(runId);
     if (!previous) return { run: previous as unknown as AvatarGenRun, error: t("生成记录不存在。"), status: 404 };
+    if (!previous.role && !previous.castCharacter && hasCastFlow(getAvatarSeries(previous.seriesId))) {
+      const result = this.runtime.avatarDesign.generateForAssistant(previous.seriesId, previous.assistantId, { regenerate: true });
+      if (result.error) return { run: previous, error: result.error, status: result.status };
+      return { run: previous };
+    }
     const started = previous.role
       ? this.startRoles(previous.seriesId, [previous.assistantId], { roles: [previous.role] })
       : previous.castCharacter ? this.startCast(previous.seriesId, [previous.castCharacter]) : this.start(previous.seriesId, [previous.assistantId]);

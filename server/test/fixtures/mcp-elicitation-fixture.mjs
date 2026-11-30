@@ -62,6 +62,11 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { key: { type: "string" } } },
   },
   {
+    name: "instance",
+    description: "返回这个服务进程的 PID",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "hang",
     description: "收到调用后不回应",
     inputSchema: { type: "object", properties: {} },
@@ -118,6 +123,10 @@ async function handle(message) {
     try {
       if (name === "capabilities") {
         write({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(clientCapabilities) }] } });
+        return;
+      }
+      if (name === "instance") {
+        write({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: String(process.pid) }] } });
         return;
       }
       if (name === "hang") return;

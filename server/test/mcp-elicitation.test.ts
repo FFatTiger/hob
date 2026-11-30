@@ -1,17 +1,42 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { McpError } from "@earendil-works/pi-mcp";
 import type { CardRecord } from "../../shared/types.ts";
 import { answerApproval, answerCard, retirePluginCards } from "../src/actions.ts";
 import { validateCard } from "../src/cards.ts";
 import { buildElicitationCard, parseElicitationRequest, resolveElicitationAction } from "../src/mcp-elicitation.ts";
-import { pluginToolsForAssistant } from "../src/plugin-host.ts";
-import { call, makeHob, seedPluginSource, text, waitFor } from "./helpers.ts";
+import { PluginHost, pluginToolsForAssistant } from "../src/plugin-host.ts";
+import { call, makeHob, seedPluginSource, text, waitFor, type TestHob } from "./helpers.ts";
 
 const ELICITATION_FIXTURE = fileURLToPath(new URL("./fixtures/mcp-elicitation-fixture.mjs", import.meta.url));
+
+/** 还开着的确认卡 */
+const openElicitations = (hob: TestHob) => hob.runtime.store.cards().filter((card) => card.status === "open" && card.plugin?.elicitation);
+/** 进程还在不在：只看，不杀 */
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+const bareHosts: PluginHost[] = [];
+const bareHomes: string[] = [];
+afterEach(async () => {
+  await Promise.all(bareHosts.splice(0).map((host) => host.close()));
+  for (const home of bareHomes.splice(0)) rmSync(home, { recursive: true, force: true });
+});
+/** 一个只装了假 MCP 服务的 PluginHost，用来数连接、看进程 */
+function bareHost(spareIdleMs: number): PluginHost {
+  const home = mkdtempSync(join(tmpdir(), "hob-elicit-pool-"));
+  bareHomes.push(home);
+  seedPluginSource(home);
+  const host = new PluginHost(home, undefined, undefined, spareIdleMs);
+  bareHosts.push(host);
+  host.store.addCustom("sample", { command: process.execPath, args: [ELICITATION_FIXTURE] });
+  return host;
+}
 
 async function setupElicitationPlugin(hob: ReturnType<typeof makeHob>, service: Record<string, unknown> = {}) {
   seedPluginSource(hob.home);
@@ -523,26 +548,161 @@ describe("mcp elicitation runtime flow", () => {
     }
   });
 
-  it("同一条连接上同时有多个调用时拒绝确认请求，卡片不会发到错的对话", async () => {
+  it("两个对话同时要确认：两张卡各自进对的对话，各自答完各自拿到自己的结果", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const host = await setupElicitationPlugin(hob, { timeout: 1 });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const onElicitation = vi.fn(async () => "c-never");
-      // 一个调用挂着不回应，这时另一个调用要确认：分不清属于哪个，拒绝并说清原因
-      const hanging = host.call("github", "ops", "hang", {});
-      const confirmed = await host.call("github", "ops", "confirm_exec", { command: "ls" }, undefined, { onElicitation });
-      expect(onElicitation).not.toHaveBeenCalled();
-      expect(confirmed.isError).toBe(true);
-      expect((confirmed.content[0] as { text: string }).text).toContain("同时有多个调用");
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("同时有多个调用"));
-      // 挂着的那个调用随后按超时结束，连接照常可用
-      await expect(hanging).rejects.toThrow("timed out after 1000ms");
+      await setupElicitationPlugin(hob);
+      const group = hob.runtime.groups.create({ name: "机房巡检", purpose: "巡检机器", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([
+        call("github_confirm_exec", { command: "重启网关" }),
+        call("github_confirm_exec", { command: "清理缓存" }),
+        text("好，等你确认。"),
+        text("好，等你确认。"),
+      ]);
+      // 两个地方各开一轮，两边都卡在自己的确认卡上
+      const chatTurn = hob.runtime.router.send("hob", { text: "重启一下网关" });
+      await waitFor(() => openElicitations(hob).length === 1, 5000);
+      const groupTurn = hob.runtime.groups.send(group.id, { text: "清理一下缓存" });
+      await waitFor(() => openElicitations(hob).length === 2, 5000);
+
+      // 卡片跟着发起它的那次调用走：群里的卡带 groupId，主对话的卡不带，内容就是各自那次调用的参数
+      const groupCard = openElicitations(hob).find((card) => card.groupId === group.id)!;
+      const chatCard = openElicitations(hob).find((card) => !card.groupId)!;
+      expect(groupCard.card).toBeDefined();
+      expect(chatCard.card).toBeDefined();
+      expect(JSON.stringify(groupCard.card)).toContain("清理缓存");
+      expect(JSON.stringify(chatCard.card)).toContain("重启网关");
+
+      // 先答群里那张，再答主对话那张
+      expect((await answerCard(hob.runtime, groupCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      expect((await answerCard(hob.runtime, chatCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      await Promise.all([chatTurn, groupTurn]);
+      await hob.runtime.router.waitIdle("hob");
+
+      // 每个对话的会话文件里只有自己那次的确认结果
+      const chatLog = readFileSync(join(hob.home, "assistants/hob/router.jsonl"), "utf8");
+      const groupLog = readFileSync(join(hob.home, "groups", group.id, "members/hob.jsonl"), "utf8");
+      expect(chatLog).toContain("重启网关");
+      expect(chatLog).not.toContain("清理缓存");
+      expect(groupLog).toContain("清理缓存");
+      expect(groupLog).not.toContain("重启网关");
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("两个并发调用一个答、一个取消，各归各的", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob);
+      const settled: { cardId: string; unavailable?: string }[] = [];
+      host.settleCard = (cardId, settlement) => { settled.push({ cardId, unavailable: settlement.unavailable }); };
+      const shown: string[] = [];
+      const first = host.call("github", "ops", "confirm_exec", { command: "重启网关" }, undefined, {
+        onElicitation: async () => { shown.push("c-first"); return "c-first"; },
+      });
+      await waitFor(() => shown.length === 1);
+      const controller = new AbortController();
+      const second = host.call("github", "ops", "confirm_exec", { command: "清理缓存" }, controller.signal, {
+        onElicitation: async () => { shown.push("c-second"); return "c-second"; },
+      });
+      await waitFor(() => shown.length === 2);
+
+      // 第二个调用被调用方放弃：它那张卡作废，第一个调用不受影响
+      controller.abort();
+      await expect(second).rejects.toThrow();
+      await waitFor(() => settled.some((entry) => entry.cardId === "c-second" && entry.unavailable === "这次操作已取消"));
+      expect(settled.some((entry) => entry.cardId === "c-first")).toBe(false);
+      expect(host.answerElicitation("c-first", { action: { tag: "button", elicitation_action: "accept" } }).found).toBe(true);
+      const firstResult = await first;
+      expect(JSON.parse((firstResult.content[0] as { text: string }).text)).toEqual({ command: "重启网关", elicit: { action: "accept", content: {} } });
       expect(host.states("github")[0]).toMatchObject({ status: "connected" });
     } finally {
       await hob.runtime.plugins.close();
       hob.close();
     }
+  });
+
+  it("后台任务和对话同时要确认，各答各的", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await setupElicitationPlugin(hob);
+      vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
+      hob.faux.setResponses([
+        call("github_confirm_exec", { command: "重启网关" }),
+        call("github_confirm_exec", { command: "清理缓存" }),
+      ]);
+      const chatTurn = hob.runtime.router.send("hob", { text: "重启一下网关" });
+      await waitFor(() => openElicitations(hob).length === 1, 5000);
+      const job = await hob.runtime.jobs.start("hob", { title: "清理缓存", instruction: "调确认工具清理缓存" });
+      await waitFor(() => openElicitations(hob).length === 2, 5000);
+
+      const jobCard = openElicitations(hob).find((card) => JSON.stringify(card.card).includes("清理缓存"))!;
+      const chatCard = openElicitations(hob).find((card) => JSON.stringify(card.card).includes("重启网关"))!;
+
+      hob.faux.appendResponses([text("好，等你确认。")]);
+      hob.faux.appendResponses([call("report", { outcome: "done", result: "缓存清理完了" }), text("清理完了")]);
+      expect((await answerCard(hob.runtime, chatCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      expect((await answerCard(hob.runtime, jobCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      await chatTurn;
+      await hob.runtime.router.waitIdle("hob");
+      await hob.runtime.jobs.waitIdle(30_000);
+
+      // 任务那边只拿到自己那次的确认结果，照常收尾
+      expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "done", summary: "缓存清理完了" });
+      const steps = hob.runtime.jobs.transcript(job.id);
+      expect(steps.some((step) => step.output?.includes("清理缓存") && step.output?.includes("accept"))).toBe(true);
+      expect(steps.some((step) => step.output?.includes("重启网关"))).toBe(false);
+      expect(readFileSync(join(hob.home, "assistants/hob/router.jsonl"), "utf8")).toContain("重启网关");
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("停用插件时池里的连接都关掉，挂着的卡片作废", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob);
+      const instances = await Promise.all([
+        host.call("github", "ops", "instance", {}),
+        host.call("github", "ops", "instance", {}),
+      ]);
+      const pids = instances.map((result) => Number((result.content[0] as { text: string }).text));
+      // 并发时另开了一条连接，也就是另一个进程
+      expect(pids[0]).not.toBe(pids[1]);
+      expect(pids.every((pid) => alive(pid))).toBe(true);
+
+      hob.faux.setResponses([call("github_confirm_exec", { command: "重启网关" }), text("停下了")]);
+      const turn = hob.runtime.router.send("hob", { text: "重启一下网关" });
+      await waitFor(() => openElicitations(hob).length === 1, 5000);
+      const card = openElicitations(hob)[0]!;
+
+      await host.stopPlugin("github");
+      await turn;
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.card(card.id)).toMatchObject({ status: "done", feedback: { unavailable: "这项确认已失效，请让助手重新发起。" } });
+      await waitFor(() => pids.every((pid) => !alive(pid)), 2000);
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("多开的连接闲下来就关，主连接留着复用", async () => {
+    const host = bareHost(80);
+    await host.start();
+    const pidOf = async () => Number(((await host.call("sample", "sample", "instance", {})).content[0] as { text: string }).text);
+    const primary = await pidOf();
+    // 两次并发调用：第一次用主连接，第二次另开一条（另一个进程）
+    const [first, spare] = await Promise.all([pidOf(), pidOf()]);
+    expect(first).toBe(primary);
+    expect(spare).not.toBe(primary);
+    // 多开的连接闲置就关掉，主连接留着
+    await waitFor(() => !alive(spare), 3000);
+    expect(alive(primary)).toBe(true);
+    expect(await pidOf()).toBe(primary);
   });
 
   it("插件调用照服务配置的超时算，表单卡挂着时停表", async () => {

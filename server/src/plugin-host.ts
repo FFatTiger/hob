@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { readSecrets } from "./secrets.ts";
 import { pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, type PluginOAuthConfig } from "./plugin-oauth.ts";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
-import { JSON_RPC_ERROR_CODES, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
+import { JSON_RPC_ERROR_CODES, McpAbortError, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type McpServerConfigResult, type Tool } from "@earendil-works/pi-mcp";
 import type { Card, CardActionRequest, CardActionResult } from "../../shared/cards.ts";
 import type { PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
@@ -70,6 +70,10 @@ type Service = {
   /** 第一条连接：负责服务的连接状态、重试和闲置停止，插件页看到的工具列表也来自它 */
   primary?: Connection;
   stopped: boolean;
+  /** 服务声明了 singleConnection：只开主连接，同时来的调用排队 */
+  single: boolean;
+  /** 排队用：前一个调用结束时 resolve，下一个才能开始 */
+  queue: Promise<void>;
 };
 export const PLUGIN_IDLE_MS = 10 * 60 * 1000;
 /** 多开的连接闲着多久关掉：够覆盖同一轮里接连几次调用，又不让多出来的进程一直占着内存。 */
@@ -376,6 +380,9 @@ export class PluginHost {
     this.reloads.set(id, next);
     try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
   }
+  private createService(pluginId: string, name: string, state: PluginServiceState, raw?: unknown): Service {
+    return { pluginId, name, state, ...(raw === undefined ? {} : { raw }), conns: [], stopped: false, single: isObject(raw) && raw.singleConnection === true, queue: Promise.resolve() };
+  }
   private async reloadPlugin(id: string): Promise<void> {
     await this.stopPlugin(id);
     if (this.closed) return;
@@ -386,7 +393,7 @@ export class PluginHost {
     try { files = this.store.files(id); values = plugin.profiles ? {} : this.store.values(id); }
     catch (error) {
       const reason = this.redact(id, error instanceof Error ? error.message : String(error));
-      this.services.set(this.key(id, id), { pluginId: id, name: id, stopped: false, conns: [], state: { pluginId: id, name: id, status: "error", error: reason, tools: [] } });
+      this.services.set(this.key(id, id), this.createService(id, id, { pluginId: id, name: id, status: "error", error: reason, tools: [] }));
       return;
     }
     const { mcp, config } = files;
@@ -397,7 +404,7 @@ export class PluginHost {
       ? (profileValues!.length ? [] : plugin.profiles.length ? [...new Set(plugin.profiles.flatMap(profile => this.store.profileMissing(id, profile.id)))] : Object.entries(config).filter(([, field]) => field.required).map(([key]) => key))
       : validatePluginValues(config, values);
     if (missing.length) {
-      for (const [name, entry] of Object.entries(mcp.mcpServers)) this.services.set(this.key(id, name), { pluginId: id, name, stopped: false, conns: [], state: { pluginId: id, name, status: "pending_config", missing, tools: [], ...(isObject(entry) && typeof entry.url === "string" ? { oauth: { declared: isObject(entry.oauth), loggedIn: false } } : {}) } });
+      for (const [name, entry] of Object.entries(mcp.mcpServers)) this.services.set(this.key(id, name), this.createService(id, name, { pluginId: id, name, status: "pending_config", missing, tools: [], ...(isObject(entry) && typeof entry.url === "string" ? { oauth: { declared: isObject(entry.oauth), loggedIn: false } } : {}) }, entry));
       return;
     }
     try {
@@ -409,7 +416,7 @@ export class PluginHost {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      for (const name of Object.keys(mcp.mcpServers)) this.services.set(this.key(id, name), { pluginId: id, name, stopped: false, conns: [], state: { pluginId: id, name, status: "error", error: reason, tools: [] } });
+      for (const name of Object.keys(mcp.mcpServers)) this.services.set(this.key(id, name), this.createService(id, name, { pluginId: id, name, status: "error", error: reason, tools: [] }));
       return;
     }
     this.redactionValues.set(id, Object.entries(config).flatMap(([key, field]) => field.sensitive && typeof values[key] === "string" && values[key] ? [values[key] as string] : []).concat((profileValues ?? []).flatMap(profile => Object.entries(profile.config).filter(([key]) => config[key]?.sensitive && typeof profile.config[key] === "string" && profile.config[key]).map(([, value]) => value as string))));
@@ -417,7 +424,7 @@ export class PluginHost {
     if (!isObject(resolved.mcpServers)) throw new Error("mcpServers 必须是对象");
     await Promise.all(Object.entries(resolved.mcpServers).map(async ([name, raw]) => {
       if (isObject(raw) && raw.enabled === false) return;
-      const service: Service = { pluginId: id, name, raw, stopped: false, conns: [], state: { pluginId: id, name, status: "connecting", tools: [] } };
+      const service = this.createService(id, name, { pluginId: id, name, status: "connecting", tools: [] }, raw);
       this.services.set(this.key(id, name), service);
       await this.connect(this.addConn(service, false));
     }));
@@ -672,22 +679,55 @@ export class PluginHost {
     // 正在关（闲置停掉的主连接、多开的连接）的也算空闲：ensureConnected 会等它关完再把主连接拉起来
     const free = service.conns.find(conn => !conn.stopped && !conn.busy && !conn.connecting);
     if (free) return free;
-    if (!service.primary) throw new Error(service.state.error ?? `插件服务 ${service.pluginId}/${service.name} 未连接`);
+    const target = `插件服务 ${service.pluginId}/${service.name}`;
+    if (!service.primary) throw new Error(service.state.error ?? `${target} 未连接`);
+    // 声明只用一条连接的服务一个进程／会话也不能多开：调用已经在 takeTurn 里排过队，这里只可能是就绪的主连接
+    if (service.single) throw new Error(`${target} 已经在忙（这个服务只允许一条连接）`);
     return this.addConn(service, true);
   }
-  private async acquire(service: Service): Promise<Connection> {
+  /**
+   * 声明了只开一条连接的服务按先来后到排队：前一个调用结束时把位置让给下一个。
+   * 排队不算 MCP 超时（计时在拿到连接之后才开始），排队期间调用方放弃就退出队列、把位置让给后面的人。
+   */
+  private takeTurn(service: Service, signal?: AbortSignal): Promise<() => void> {
+    const previous = service.queue;
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => { release = resolve; });
+    service.queue = previous.then(() => mine);
+    return new Promise<() => void>((resolve, reject) => {
+      const onAbort = () => {
+        signal?.removeEventListener("abort", onAbort);
+        release();
+        reject(new McpAbortError());
+      };
+      if (signal?.aborted) { onAbort(); return; }
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void previous.then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(release);
+      });
+    });
+  }
+  private async acquire(service: Service, signal?: AbortSignal): Promise<{ connection: Connection; release: () => void }> {
     if (service.stopped || this.closed) throw new Error(`插件服务 ${service.pluginId}/${service.name} 未连接`);
-    const connection = this.pickConn(service);
-    connection.busy = true;
+    const release = service.single ? await this.takeTurn(service, signal) : () => {};
     try {
-      await this.ensureConnected(connection);
-      return connection;
-    } catch (error) {
-      connection.busy = false;
-      if (connection.spare) {
-        this.dropConn(service, connection);
-        void this.closeClient(connection);
+      if (service.stopped || this.closed) throw new Error(`插件服务 ${service.pluginId}/${service.name} 未连接`);
+      const connection = this.pickConn(service);
+      connection.busy = true;
+      try {
+        await this.ensureConnected(connection);
+        return { connection, release };
+      } catch (error) {
+        connection.busy = false;
+        if (connection.spare) {
+          this.dropConn(service, connection);
+          void this.closeClient(connection);
+        }
+        throw error;
       }
+    } catch (error) {
+      release();
       throw error;
     }
   }
@@ -768,7 +808,7 @@ export class PluginHost {
   private async handleElicitation(connection: Connection, params: unknown, requestSignal: AbortSignal): Promise<McpElicitationResult> {
     const parsed = parseElicitationRequest(params);
     // MCP 2025-11-25 的 elicitation/create 载荷不带父 tools/call 的 id，所以一条连接同一时刻只跑一次调用（见 pickConn/acquire），
-    // 这条连接上正在跑的那次就是发起它的调用。没有在跑的调用（插件空闲时乱发、或这次调用不出卡）就礼貌拒绕。
+    // 这条连接上正在跑的那次就是发起它的调用。没有在跑的调用（插件空闲时乱发、或这次调用不出卡）就礼貌拒绝。
     const active = connection.active && !connection.active.signal?.aborted ? connection.active : undefined;
     if (!active) return { action: "decline" };
     return this.presentElicitation(connection, parsed, active, requestSignal);
@@ -811,10 +851,11 @@ export class PluginHost {
   async call(id: string, service: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, options?: { onElicitation?: PluginElicitationHandler; onElicitationDone?: () => void }): Promise<CallToolResult> {
     const slot = this.services.get(this.key(id, service));
     if (!slot) throw new Error(`插件服务 ${id}/${service} 未连接`);
-    const connection = await this.acquire(slot);
+    const { connection, release } = await this.acquire(slot, signal);
     const client = connection.client;
     if (!client) {
       connection.busy = false;
+      release();
       throw new Error(slot.state.error ?? `插件服务 ${id}/${service} 未连接`);
     }
     const hadCredentials = connection.hadCredentials === true;
@@ -874,6 +915,8 @@ export class PluginHost {
       for (const resolve of connection.onIdle ?? []) resolve();
       connection.onIdle?.clear();
       this.armIdle(connection);
+      // 只开一条连接的服务：把位置让给排着的下一个调用
+      release();
     }
   }
   async stopPlugin(id: string): Promise<void> {

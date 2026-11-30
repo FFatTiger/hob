@@ -27,6 +27,7 @@ import type {
   ProviderSettings,
   ProviderView,
   ProvidersView,
+  ProactiveSettings,
   PushView,
   RosterEntry,
   Rule,
@@ -43,6 +44,7 @@ import {
   type SearchView,
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
+import { proactiveSettings } from "../../../shared/proactive.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -2318,6 +2320,56 @@ function WorkSection() {
   );
 }
 
+/** 设置 → 通知：主动联系（每天主动看一眼、安静时段）。 */
+function ProactiveGroup() {
+  const s = useApp();
+  const feedback = useSaveFeedback();
+  const proactive = proactiveSettings(s.settings.settings.general);
+  const save = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
+
+  return (
+    <Group>
+      <div className="lbl">{t("主动联系")}</div>
+      <div className="ctl">
+        <span style={{ fontSize: 14 }}>{t("主动联系我")}</span>
+        <span className="sp" />
+        <button
+          className={`tog${proactive.enabled ? "" : " off"}`}
+          title={proactive.enabled ? t("关闭主动联系") : t("开启主动联系")}
+          onClick={() => save({ ...proactive, enabled: !proactive.enabled })}
+        />
+      </div>
+
+      <div className="lbl sub">{t("每天主动看一眼")}</div>
+      {proactive.times.map((time, index) => (
+        <div className="ctl" key={`${index}-${proactive.times.length}`}>
+          <input
+            className="proactive-time"
+            type="time"
+            value={time}
+            onChange={(event) => {
+              const next = proactive.times.map((item, itemIndex) => (itemIndex === index ? event.target.value : item));
+              if (next.every((item) => item)) save({ ...proactive, times: next });
+            }}
+          />
+          {proactive.times.length > 1 ? <button className="hob-btn hob-btn-danger" onClick={() => save({ ...proactive, times: proactive.times.filter((_, itemIndex) => itemIndex !== index) })}>{t("删除")}</button> : null}
+        </div>
+      ))}
+      <div className="ctl">
+        <button className="hob-btn" onClick={() => save({ ...proactive, times: [...proactive.times, "12:00"] })}>{t("再加一个时间")}</button>
+      </div>
+
+      <div className="lbl sub">{t("安静时段")}</div>
+      <div className="ctl">
+        <input className="proactive-time" type="time" value={proactive.quietStart} onChange={(event) => event.target.value && save({ ...proactive, quietStart: event.target.value })} />
+        <span className="note">{t("到")}</span>
+        <input className="proactive-time" type="time" value={proactive.quietEnd} onChange={(event) => event.target.value && save({ ...proactive, quietEnd: event.target.value })} />
+      </div>
+      <SaveFeedback message={feedback.message} />
+    </Group>
+  );
+}
+
 /** 设置 → 通知：本机推送开关、已订阅设备、测试、iOS 说明。 */
 function PushSection() {
   const s = useApp();
@@ -2430,6 +2482,8 @@ function PushSection() {
         <div className="note">{t("页面在前台时不推送，页面不在前台或锁屏时才推送。各助手还需在助手设置中开启「需要我回答或做完时通知我」。")}</div>
         <div className="note">{t("在 iPhone 上需先将 Hob 添加到主屏幕，再从主屏幕打开才能接收推送。")}</div>
       </Group>
+
+      <ProactiveGroup />
 
       <Group>
         <div className="lbl">{t("已订阅的设备")}</div>

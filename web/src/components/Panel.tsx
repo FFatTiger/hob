@@ -93,6 +93,7 @@ import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon } from "./statu
 import { GroupCluster, membersOf } from "./Groups.tsx";
 import { PlaceJobs, TopicClose } from "./Topics.tsx";
 import { topicsOf } from "../topics.ts";
+import { isFollowUpRoutine } from "../../../shared/proactive.ts";
 
 // noVNC 要顶层 await，单独分包按需加载
 const DesktopMini = lazy(() => import("./DesktopView.tsx").then((m) => ({ default: m.DesktopMini })));
@@ -717,7 +718,7 @@ function routineDetail(r: Routine, s: ReturnType<typeof useApp>) {
   const topic = r.groupId ? s.groups.find((g) => g.id === r.groupId) : undefined;
   const assistantTopic = !r.groupId && r.topicId ? (s.assistantTopics ?? []).find((item) => item.id === r.topicId && item.assistantId === r.assistantId) : undefined;
   const topicName = topic?.parentId ? topic.name : assistantTopic?.name;
-  return <>{r.active ? <>{cronText(r.schedules[0] ?? "")}{r.check ? r.checks?.failing ? <> · <span className="rt-bad">{t("检查失败")}</span></> : ` · ${t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}` : r.runs[0] ? <> · {t("上次")} {r.runs[0].status === "handed" ? t("交给群主") : <StatusTag meta={JOB_STATUS[r.runs[0].status]} />} {fmtWhen(r.runs[0].at)}</> : null}</> : stoppedText(r) ?? t("已暂停")}{topicName ? ` · ${t("发到话题「{name}」", { name: topicName })}` : ""}</>;
+  return <>{isFollowUpRoutine(r) ? `${t("跟进")} · ` : ""}{r.active ? <>{cronText(r.schedules[0] ?? "")}{r.check ? r.checks?.failing ? <> · <span className="rt-bad">{t("检查失败")}</span></> : ` · ${t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}` : r.runs[0] ? <> · {t("上次")} {r.runs[0].status === "handed" ? t("交给群主") : <StatusTag meta={JOB_STATUS[r.runs[0].status]} />} {fmtWhen(r.runs[0].at)}</> : null}</> : stoppedText(r) ?? t("已暂停")}{topicName ? ` · ${t("发到话题「{name}」", { name: topicName })}` : ""}</>;
 }
 
 function RoutineList({ groupId, topicId }: { groupId?: string; topicId?: string }) {

@@ -2832,6 +2832,13 @@ html:lang(en) .screen .v {
 .ctl .sp {
   flex: 1;
 }
+.proactive-time {
+  background: var(--field);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 14px;
+  color: var(--text);
+}
 .hob-btn {
   height: 32px;
   padding: 0 13px;

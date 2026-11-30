@@ -72,7 +72,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "rules":
       return [t("全局规则"), t("添加规则"), "rules policy"].join(" ");
     case "push":
-      return [t("本机推送"), t("已订阅的设备"), t("推送服务联系邮箱（选填）"), "push notification"].join(" ");
+      return [t("本机推送"), t("已订阅的设备"), t("推送服务联系邮箱（选填）"), t("主动联系"), t("安静时段"), "push notification proactive quiet hours"].join(" ");
     case "providers":
       return [t("已配置的服务商"), t("添加服务商"), t("内置服务商"), t("兼容接口"), t("Claude 订阅（经本机 Claude Code）"), t("从本机导入"), "provider api key claude openai anthropic"].join(" ");
     case "models":

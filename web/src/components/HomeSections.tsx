@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
+import { isFollowUpRoutine } from "../../../shared/proactive.ts";
 import { homeGroups, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
@@ -431,6 +432,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
                 <div className="main">
                   <div className="l1">
                     <span className="nm">{r.name}</span>
+                    {isFollowUpRoutine(r) ? <span className="tag">{t("跟进")}</span> : null}
                     <span className="tm">{cronText(r.schedules[0] ?? "")}</span>
                   </div>
                   <div className="pv">

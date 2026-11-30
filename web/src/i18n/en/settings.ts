@@ -271,4 +271,12 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "当前是火苗系列，这一套里没有可挑的图；用 sprite 换头像。": "This is the Flame set, which has no images to pick; use sprite to change the avatar.",
   "当前头像系列「{series}」里没有这张图「{id}」。可选：{list}": "The current avatar set “{series}” has no image “{id}”. Available: {list}",
   "这张图「{id}」没记着是哪个头像的（缺 face），用不了；用 sprite 换成别的头像。": "Image “{id}” does not record which avatar it belongs to (missing face), so it cannot be used; use sprite to pick another avatar.",
+  "主动联系": "Proactive messages",
+  "主动联系我": "Contact me proactively",
+  "关闭主动联系": "Turn proactive messages off",
+  "开启主动联系": "Turn proactive messages on",
+  "每天主动看一眼": "Look in once a day at",
+  "再加一个时间": "Add another time",
+  "安静时段": "Quiet hours",
+  "到": "to",
 };

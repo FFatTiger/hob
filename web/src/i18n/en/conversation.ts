@@ -257,6 +257,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "定时执行": "Scheduled",
   "任务详情": "Job details",
   "上次": "Last",
+  "跟进": "Follow-up",
   "下一次": "Next",
   "这个群已不存在": "This group no longer exists",
   "基本信息": "Basic information",

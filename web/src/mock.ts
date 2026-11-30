@@ -143,7 +143,9 @@ const CAST_ROLES: AvatarRole[] = [
 
 export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
-  | "cast-new" | "cast-review" | "cast-base" | "cast-lineup";
+  // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
+  | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
+  | "proactive" | "proactive-mobile" | "proactive-routines";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -209,6 +211,9 @@ export const SCENE_UI: Record<
   "routine-once": { sel: "hob", panel: "routine:r-pay-rent", collapsed: false, dark: false, mobile: "chat" },
   "routine-once-dark": { sel: "hob", panel: "routine:r-watch-files", collapsed: false, dark: true, mobile: "chat" },
   "routine-once-list": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
+  "proactive": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "proactive-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "proactive-routines": { sel: "hob", panel: "routines", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds-answered": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-rounds-group": { sel: null, gsel: "g-home", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -1236,6 +1241,21 @@ cp now.txt "$seen"`,
     },
   ];
 
+  if (scene === "proactive-routines") {
+    routines.push({
+      id: "r-followup",
+      assistantId: "hob",
+      name: L("面签结果跟进", "Follow up on the interview"),
+      instruction: L("问一下周四下午面签办得怎么样。", "Ask how Thursday afternoon's interview went."),
+      instructionBy: "hob",
+      schedules: [point(-2, 19)],
+      once: true,
+      active: true,
+      createdAt: at(1, 10, 0),
+      runs: [],
+    });
+  }
+
   const asst = (id: string, time: string, text: string, routine?: { id: string; name: string; jobId?: string }): Item => ({
     kind: "assistant",
     id,
@@ -1259,6 +1279,12 @@ cp now.txt "$seen"`,
     { kind: "job", id: "i-round-2", at: minsAgo(25), jobId: "t-rounds", round: 1 },
     { kind: "job", id: "i-round-3", at: minsAgo(5), jobId: "t-rounds", round: 2 },
   ];
+  if (scene === "proactive" || scene === "proactive-mobile") {
+    hobItems.push(asst("i-h-proactive", minsAgo(2), L(
+      "有两件事值得你看一下：\n\n- 「课程报名」那个助手还在等你确认要不要占位，已经一天了\n- 「账单核对」的待办明天截止，三天没动\n\n要我接着跟进吗？",
+      "Two things worth a look:\n\n- The course enrollment assistant is still waiting for you to confirm a place, for a day now\n- The bill check to-do is due tomorrow and hasn't moved in three days\n\nShould I follow up?",
+    )));
+  }
   if (!s1) {
     hobItems.push(
       { kind: "user", id: "i-h7", at: at(0, 10, 16), text: "创建专属助手吧。最多 6 条即可，不要包含融资新闻。" },
@@ -2838,6 +2864,7 @@ cp now.txt "$seen"`,
         general: {
           theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
           timezone: "Asia/Tokyo",
+          proactive: { enabled: true, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" },
           avatarSeries,
           proxy: scene === "s1" || scene === "h-settings" ? "http://demo-user:demo-pass@proxy.example.test:8080" : "",
           noProxy: "localhost,127.0.0.1,::1",

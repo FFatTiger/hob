@@ -10,7 +10,7 @@ import type { Card, CardActionRequest, CardActionResult } from "../../shared/car
 import type { PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { cardTitle, validateCard } from "./cards.ts";
+import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { buildElicitationCard, extractUrlElicitationsFromError, parseElicitationRequest, resolveElicitationAction, type McpElicitationResult, type ParsedMcpElicitation } from "./mcp-elicitation.ts";
 import { pauseToolTimeoutForUser, pausableTimer } from "./tool-timeout.ts";
 import type { TSchema } from "typebox";
@@ -24,6 +24,8 @@ export interface CredentialProvider { pluginId: string; providerName: string; se
 export interface LoginToolProvider { pluginId: string; service: string; tool: string; role: PluginLoginRole }
 type ActiveCallContext = {
   onElicitation: PluginElicitationHandler;
+  /** 这张卡了结（答复、过期、取消）后叫一声：任务用它结束等待 */
+  onElicitationDone?: () => void;
   signal?: AbortSignal;
   /** 这次 tools/call 的超时：表单卡挂着时停表 */
   timer: ReturnType<typeof pausableTimer>;
@@ -34,8 +36,6 @@ type PendingElicitation = {
   elicitationId?: string;
   parsed: ParsedMcpElicitation;
   resolve: (result: McpElicitationResult) => void;
-  expire: (reason: string) => void;
-  complete?: (result: CardActionResult) => void;
 };
 type Connection = {
   state: PluginServiceState;
@@ -165,6 +165,8 @@ export class PluginHost {
   private closed = false;
   migrationErrors: string[] = [];
   onToolsChanged?: () => void;
+  /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
+  settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
   constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root: join(this.store.home, "plugins", id), plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
@@ -565,45 +567,45 @@ export class PluginHost {
     }
     const resumeTimeout = pauseToolTimeoutForUser(active.signal);
     active.timer.pause();
-    let handle: PluginElicitationCardHandle | undefined;
     try {
-      handle = await active.onElicitation({ pluginId, pluginName, service, card: validation.value.card });
-      if (requestSignal?.aborted || active.signal?.aborted) {
-        handle.expire(requestSignal?.aborted ? t("这项确认已取消") : t("这次操作已取消"));
-        return { action: "cancel" };
-      }
-      return await new Promise<McpElicitationResult>((resolve) => {
-        let settled = false;
-        const finish = (result: McpElicitationResult) => {
-          if (settled) return;
-          settled = true;
-          requestSignal?.removeEventListener("abort", onRequestAbort);
-          active.signal?.removeEventListener("abort", onCallAbort);
-          this.pendingElicitations.delete(handle!.cardId);
-          resolve(result);
-        };
-        const onRequestAbort = () => {
-          handle!.expire(t("这项确认已取消"));
-          finish({ action: "cancel" });
-        };
-        const onCallAbort = () => {
-          handle!.expire(t("这次操作已取消"));
-          finish({ action: "cancel" });
-        };
-        this.pendingElicitations.set(handle!.cardId, {
-          pluginId,
-          service,
-          ...(parsed.mode === "url" && parsed.elicitationId ? { elicitationId: parsed.elicitationId } : {}),
-          parsed,
-          resolve: finish,
-          expire: handle!.expire,
-          ...(handle!.complete ? { complete: handle!.complete } : {}),
+      const cardId = await active.onElicitation({ pluginId, pluginName, service, elicitation: true, card: validation.value.card });
+      try {
+        if (requestSignal?.aborted || active.signal?.aborted) {
+          this.settleCard?.(cardId, { unavailable: requestSignal?.aborted ? t("这项确认已取消") : t("这次操作已取消") });
+          return { action: "cancel" };
+        }
+        return await new Promise<McpElicitationResult>((resolve) => {
+          let settled = false;
+          const finish = (result: McpElicitationResult) => {
+            if (settled) return;
+            settled = true;
+            requestSignal?.removeEventListener("abort", onRequestAbort);
+            active.signal?.removeEventListener("abort", onCallAbort);
+            this.pendingElicitations.delete(cardId);
+            resolve(result);
+          };
+          const onRequestAbort = () => {
+            this.settleCard?.(cardId, { unavailable: t("这项确认已取消") });
+            finish({ action: "cancel" });
+          };
+          const onCallAbort = () => {
+            this.settleCard?.(cardId, { unavailable: t("这次操作已取消") });
+            finish({ action: "cancel" });
+          };
+          this.pendingElicitations.set(cardId, {
+            pluginId,
+            service,
+            ...(parsed.mode === "url" && parsed.elicitationId ? { elicitationId: parsed.elicitationId } : {}),
+            parsed,
+            resolve: finish,
+          });
+          requestSignal?.addEventListener("abort", onRequestAbort, { once: true });
+          active.signal?.addEventListener("abort", onCallAbort, { once: true });
         });
-        requestSignal?.addEventListener("abort", onRequestAbort, { once: true });
-        active.signal?.addEventListener("abort", onCallAbort, { once: true });
-      });
+      } finally {
+        active.onElicitationDone?.();
+      }
     } finally {
-      handle?.onDone?.();
       resumeTimeout();
       active.timer.resume();
     }
@@ -627,7 +629,7 @@ export class PluginHost {
     for (const [cardId, entry] of [...this.pendingElicitations]) {
       if (entry.pluginId !== pluginId || entry.service !== service || entry.elicitationId !== elicitationId) continue;
       this.pendingElicitations.delete(cardId);
-      entry.complete?.({ action: { tag: "button", elicitation_action: "accept" }, buttonText: t("已完成") });
+      this.settleCard?.(cardId, { result: { action: { tag: "button", elicitation_action: "accept" }, buttonText: t("已完成") } });
       entry.resolve({ action: "accept" });
     }
   }
@@ -644,7 +646,7 @@ export class PluginHost {
     for (const [cardId, entry] of [...this.pendingElicitations]) {
       if (entry.pluginId !== pluginId || entry.service !== service) continue;
       this.pendingElicitations.delete(cardId);
-      entry.expire(reason);
+      this.settleCard?.(cardId, { unavailable: reason });
       entry.resolve({ action: "cancel" });
     }
   }
@@ -652,11 +654,11 @@ export class PluginHost {
     for (const [cardId, entry] of [...this.pendingElicitations]) {
       if (entry.pluginId !== pluginId) continue;
       this.pendingElicitations.delete(cardId);
-      entry.expire(reason);
+      this.settleCard?.(cardId, { unavailable: reason });
       entry.resolve({ action: "cancel" });
     }
   }
-  async call(id: string, service: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, options?: { onElicitation?: PluginElicitationHandler }): Promise<CallToolResult> {
+  async call(id: string, service: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal, options?: { onElicitation?: PluginElicitationHandler; onElicitationDone?: () => void }): Promise<CallToolResult> {
     const connection = this.connections.get(this.key(id, service));
     if (!connection) throw new Error(`插件服务 ${id}/${service} 未连接`);
     await this.ensureConnected(connection);
@@ -670,7 +672,7 @@ export class PluginHost {
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
     const timeoutMs = client.options.requestTimeoutMs ?? 0;
     const timer = pausableTimer(timeoutMs, () => controller.abort("Request timed out"));
-    const callContext = options?.onElicitation ? { onElicitation: options.onElicitation, signal, timer } : undefined;
+    const callContext = options?.onElicitation ? { onElicitation: options.onElicitation, onElicitationDone: options.onElicitationDone, signal, timer } : undefined;
     if (callContext) (connection.callContexts ??= []).push(callContext);
     if (connection.idle) clearTimeout(connection.idle);
     connection.idle = undefined;
@@ -780,17 +782,13 @@ export function pluginToolDisplayNames(host: PluginHost): Record<string, string>
 
 export type PluginCardHandler = (card: { pluginId: string; pluginName: string; service: string; callbackTool?: string; card: Card }) => void | Promise<void>;
 export type PluginCardErrorHandler = (pluginId: string, message: string) => void | Promise<void>;
-export interface PluginElicitationCardHandle {
-  cardId: string;
-  expire: (reason: string) => void;
-  complete?: (result: CardActionResult) => void;
-  onDone?: () => void;
-}
-export type PluginElicitationHandler = (payload: { pluginId: string; pluginName: string; service: string; card: Card }) => Promise<PluginElicitationCardHandle>;
+/** 插件要用户确认时出一张卡，返回卡片 id；插件那边把它了结（答复、过期、取消）后再调 onElicitationDone。 */
+export type PluginElicitationHandler = (payload: { pluginId: string; pluginName: string; service: string; elicitation: true; card: Card }) => Promise<string>;
 export interface PluginToolOptions {
   onCard?: PluginCardHandler;
   onCardError?: PluginCardErrorHandler;
   onElicitation?: PluginElicitationHandler;
+  onElicitationDone?: () => void;
 }
 
 export type PluginAgentTool = Omit<ToolDefinition<any, any>, "execute"> & {
@@ -834,7 +832,7 @@ export function pluginToolsForAssistant(host: PluginHost, assistantId: string, r
           annotations: tool.annotations,
           execute: async (_callId, args, signal) => {
             if (!isObject(args)) throw new Error("插件工具参数必须是对象");
-            const response = await host.call(plugin.id, state.name, tool.name, args, signal, options.onElicitation ? { onElicitation: options.onElicitation } : undefined);
+            const response = await host.call(plugin.id, state.name, tool.name, args, signal, options.onElicitation ? { onElicitation: options.onElicitation, onElicitationDone: options.onElicitationDone } : undefined);
             if (response.isError) response.content = response.content.map(block => block.type === "text" ? { ...block, text: host.redact(plugin.id, block.text) } : block);
             const limited = await limitMcpContent(toLlmContent(response));
             const content = [...limited.content];

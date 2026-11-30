@@ -491,7 +491,7 @@ describe("mcp elicitation runtime flow", () => {
     try {
       const host = await setupElicitationPlugin(hob, { timeout: 1 });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const onElicitation = vi.fn(async () => ({ cardId: "c-never", expire: () => {}, complete: () => {} }));
+      const onElicitation = vi.fn(async () => "c-never");
       // 一个调用挂着不回应，这时另一个调用要确认：分不清属于哪个，拒绝并说清原因
       const hanging = host.call("github", "ops", "hang", {});
       const confirmed = await host.call("github", "ops", "confirm_exec", { command: "ls" }, undefined, { onElicitation });
@@ -521,7 +521,7 @@ describe("mcp elicitation runtime flow", () => {
       let presented!: () => void;
       const shown = new Promise<void>((resolve) => { presented = resolve; });
       const pending = host.call("github", "ops", "confirm_exec", { command: "ls" }, undefined, {
-        onElicitation: async () => { presented(); return { cardId: "c-timeout", expire: () => {}, complete: () => {} }; },
+        onElicitation: async () => { presented(); return "c-timeout"; },
       });
       await shown;
       await new Promise((resolve) => setTimeout(resolve, 1500));

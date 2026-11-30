@@ -27,7 +27,7 @@ import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, type DesktopToolSession } from "./desktop-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
-import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginElicitationHandler } from "./plugin-host.ts";
+import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
 import { engineDir } from "./config.ts";
 import { jobModel, assistantForPlace } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
@@ -532,18 +532,23 @@ export class JobManager {
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
     const existingNames = new Set([...workerTools(abilities), ...customTools.map(tool => tool.name), "tool_search"]);
-    const onElicitation: PluginElicitationHandler = async (payload) => {
-      const worker = this.workers.get(job.id);
-      if (worker) this.beginWait(worker);
-      try {
-        const handle = await this.runtime.router.addPluginElicitationCard(job.assistantId, placeOf(job), payload);
-        return { ...handle, onDone: () => { handle.onDone?.(); if (worker) this.endWait(worker); } };
-      } catch (error) {
+    // 插件要用户确认时：卡进这个任务的会话，任务标成在等；卡了结后接着跑
+    const elicitation: Required<Pick<PluginToolOptions, "onElicitation" | "onElicitationDone">> = {
+      onElicitation: async (payload) => {
+        const worker = this.workers.get(job.id);
+        if (worker) this.beginWait(worker);
+        try { return await this.runtime.router.addPluginCard(job.assistantId, placeOf(job), payload); }
+        catch (error) {
+          if (worker) this.endWait(worker);
+          throw error;
+        }
+      },
+      onElicitationDone: () => {
+        const worker = this.workers.get(job.id);
         if (worker) this.endWait(worker);
-        throw error;
-      }
+      },
     };
-    const pluginTools = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, existingNames, { onElicitation });
+    const pluginTools = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, existingNames, elicitation);
     customTools.push(...pluginTools);
     const toolSearch = pluginTools.some(tool => tool.exposure === "deferred");
     const group = job.groupId ? this.store.group(job.groupId) : undefined;
@@ -589,7 +594,7 @@ export class JobManager {
         const credential = this.runtime.scriptTools.issue({
           tools: async () => {
             const reserved = new Set(existingNames);
-            const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, { onElicitation });
+            const livePlugins = pluginToolsForAssistant(this.runtime.plugins, job.assistantId, reserved, elicitation);
             for (const tool of livePlugins) reserved.add(tool.name);
             const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, job.assistantId, reserved);
             return scriptToolList(customTools, !!(await boundKnowledge(this.runtime, job.assistantId)).length, livePlugins, commandTools);

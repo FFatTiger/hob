@@ -8,9 +8,14 @@ import type { Assistant } from "./types.ts";
 /** 标志物最多几个字（提示词里要求的上限；写长了截断，不算失败）。 */
 export const EMBLEM_MAX = 6;
 
+/** 标志物是从哪来的：模型写的、用户写的、从火苗道具推出来的（没存过）。 */
+export type EmblemSource = "model" | "user" | "prop";
+
 export interface AssistantLook {
   /** 标志物：单独写过的优先；没写时从火苗的内置道具推；自画道具和主助手没有 */
   emblem?: string;
+  /** 标志物是谁写的；没有标志物时没有这一项。老数据没记来源，当成用户写的 */
+  emblemSource?: EmblemSource;
   /** 代表色：就是 sprite 里的颜色，换头像系列不变 */
   color: ColorId;
 }
@@ -30,8 +35,11 @@ export function lookOf(assistant: LookSource): AssistantLook {
   // 认不出的 sprite 画成灰蓝的空手火苗（spriteArt），代表色跟着它
   const color = parseSprite(assistant.sprite)?.color ?? "slate";
   if (assistant.primary) return { color };
-  const emblem = clampLookText(assistant.look?.emblem, EMBLEM_MAX) ?? propEmblem(assistant.sprite);
-  return { ...(emblem ? { emblem } : {}), color };
+  // 老数据只存了标志物、没记来源：宁可当成用户写的，不自动重写
+  const own = clampLookText(assistant.look?.emblem, EMBLEM_MAX);
+  if (own) return { emblem: own, emblemSource: assistant.look?.emblemBy === "model" ? "model" : "user", color };
+  const fromProp = propEmblem(assistant.sprite);
+  return { ...(fromProp ? { emblem: fromProp, emblemSource: "prop" as const } : {}), color };
 }
 
 /** 用户或模型写的标志物：去首尾空白，超过 max 个字按码点截断（不劈开代理对）；空的就是没写。 */

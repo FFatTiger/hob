@@ -689,14 +689,21 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   let look: Assistant["look"] | undefined;
   if (body.look !== undefined) {
     if (!body.look || typeof body.look !== "object" || Array.isArray(body.look)) return { status: 400, body: { error: t("头像特征无效。") } };
-    const { emblem, error } = body.look as Record<string, unknown>;
+    const { emblem, error, emblemBy } = body.look as Record<string, unknown>;
     if ((emblem !== undefined && typeof emblem !== "string") || (error !== undefined && typeof error !== "string")) {
       return { status: 400, body: { error: t("标志物要是文字。") } };
+    }
+    if (emblemBy !== undefined && emblemBy !== "model" && emblemBy !== "user") {
+      return { status: 400, body: { error: t("标志物来源无效。") } };
     }
     const next: NonNullable<Assistant["look"]> = {};
     // 主助手是整套头像的基准，没有标志物
     const emblemText = assistant.primary ? undefined : clampLookText(emblem, EMBLEM_MAX);
-    if (emblemText) next.emblem = emblemText;
+    if (emblemText) {
+      next.emblem = emblemText;
+      // 网页上改的就是用户写的；让模型写的那条路自己带上 "model"
+      next.emblemBy = emblemBy === "model" ? "model" : "user";
+    }
     if (error) next.error = error;
     look = Object.keys(next).length ? next : undefined;
   }

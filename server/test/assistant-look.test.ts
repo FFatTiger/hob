@@ -16,9 +16,19 @@ function assistant(patch: Partial<Assistant>): Assistant {
 
 describe("lookOf：助手的形象定义", () => {
   it("单独写过的标志物优先，没写时从火苗的内置道具推，代表色来自 sprite", () => {
-    expect(lookOf(assistant({ sprite: "page" }))).toEqual({ emblem: "一页纸", color: "purple" });
-    expect(lookOf(assistant({ sprite: "page:green", look: { emblem: "小钢笔" } }))).toEqual({ emblem: "小钢笔", color: "green" });
-    expect(lookOf(assistant({ sprite: "server", look: { error: "上次没写出来" } }))).toEqual({ emblem: "小机箱", color: "slate" });
+    expect(lookOf(assistant({ sprite: "page" }))).toEqual({ emblem: "一页纸", emblemSource: "prop", color: "purple" });
+    expect(lookOf(assistant({ sprite: "page:green", look: { emblem: "小钢笔" } }))).toEqual({ emblem: "小钢笔", emblemSource: "user", color: "green" });
+    expect(lookOf(assistant({ sprite: "server", look: { error: "上次没写出来" } }))).toEqual({ emblem: "小机箱", emblemSource: "prop", color: "slate" });
+  });
+
+  it("记下标志物是谁写的：模型写的、用户写的、老数据（当成用户写的）、从道具推的", () => {
+    expect(lookOf(assistant({ sprite: "custom", look: { emblem: "小台灯", emblemBy: "model" } }))).toEqual({ emblem: "小台灯", emblemSource: "model", color: "orange" });
+    expect(lookOf(assistant({ sprite: "custom", look: { emblem: "小台灯", emblemBy: "user" } }))).toEqual({ emblem: "小台灯", emblemSource: "user", color: "orange" });
+    // 老数据只存了标志物、没记来源：当成用户写的，不自动重写
+    expect(lookOf(assistant({ sprite: "custom", look: { emblem: "小台灯" } }))).toEqual({ emblem: "小台灯", emblemSource: "user", color: "orange" });
+    expect(lookOf(assistant({ sprite: "page" }))).toEqual({ emblem: "一页纸", emblemSource: "prop", color: "purple" });
+    // 自画道具没有可推的，也就没有来源
+    expect(lookOf(assistant({ sprite: "custom" }))).toEqual({ color: "orange" });
   });
 
   it("自画道具、主助手没有标志物；主助手只有代表色", () => {
@@ -32,7 +42,7 @@ describe("lookOf：助手的形象定义", () => {
   });
 
   it("写过的内容去首尾空白、按字数截断；空字符串算没写", () => {
-    expect(lookOf(assistant({ sprite: "page", look: { emblem: "  小铲子  " } }))).toEqual({ emblem: "小铲子", color: "purple" });
+    expect(lookOf(assistant({ sprite: "page", look: { emblem: "  小铲子  " } }))).toEqual({ emblem: "小铲子", emblemSource: "user", color: "purple" });
     expect(lookOf(assistant({ sprite: "custom", look: { emblem: "一二三四五六七八九" } })).emblem).toBe("一二三四五六");
     expect(lookOf(assistant({ sprite: "custom", look: { emblem: "  " } }))).toEqual({ color: "orange" });
     expect(clampLookText(undefined, 6)).toBeUndefined();
@@ -140,9 +150,9 @@ describe("让模型选标志物", () => {
       const body = (await response.json()) as { assistant: Assistant; written: boolean; error?: string };
       expect(body.error).toBeUndefined();
       expect(body.written).toBe(true);
-      expect(body.assistant.look).toEqual({ emblem: "小铲子" });
-      expect(ctx.hob.runtime.store.assistant(ctx.assistant.id)!.look).toEqual({ emblem: "小铲子" });
-      expect(lookOf(body.assistant)).toEqual({ emblem: "小铲子", color: "orange" });
+      expect(body.assistant.look).toEqual({ emblem: "小铲子", emblemBy: "model" });
+      expect(ctx.hob.runtime.store.assistant(ctx.assistant.id)!.look).toEqual({ emblem: "小铲子", emblemBy: "model" });
+      expect(lookOf(body.assistant)).toEqual({ emblem: "小铲子", emblemSource: "model", color: "orange" });
       // 提示词：原文，名字和职责填进去，没有详细职责那一段留空
       expect(ctx.prompts).toHaveLength(1);
       expect(ctx.prompts[0]).toBe(lookPrompt(ctx.assistant));
@@ -178,7 +188,7 @@ describe("让模型选标志物", () => {
       ctx.answers.push(() => "小铲子");
       const rewritten = (await (await ctx.post(`/api/assistants/${ctx.assistant.id}/look`, { rewrite: true })).json()) as { assistant: Assistant; written: boolean };
       expect(rewritten.written).toBe(true);
-      expect(rewritten.assistant.look).toEqual({ emblem: "小铲子" });
+      expect(rewritten.assistant.look).toEqual({ emblem: "小铲子", emblemBy: "model" });
       expect(ctx.prompts).toHaveLength(1);
       expect(ctx.prompts[0]).toBe(lookPrompt(ctx.assistant));
     } finally {
@@ -212,7 +222,7 @@ describe("让模型选标志物", () => {
       const first = (await (await ctx.post(`/api/assistants/${ctx.assistant.id}/look`, { rewrite: true })).json()) as { assistant: Assistant; written: boolean; error?: string };
       expect(first.written).toBe(false);
       expect(first.error).toContain("没有给标志物");
-      expect(first.assistant.look).toEqual({ emblem: "原来写的", error: first.error });
+      expect(first.assistant.look).toEqual({ emblem: "原来写的", emblemBy: "user", error: first.error });
       // 模型请求出错
       ctx.answers.push(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider down" }));
       const second = (await (await ctx.post(`/api/assistants/${ctx.assistant.id}/look`, { rewrite: true })).json()) as { assistant: Assistant; error?: string };
@@ -223,7 +233,7 @@ describe("让模型选标志物", () => {
       ctx.answers.push(() => "小台灯");
       const third = (await (await ctx.post(`/api/assistants/${ctx.assistant.id}/look`, { rewrite: true })).json()) as { assistant: Assistant; error?: string };
       expect(third.error).toBeUndefined();
-      expect(third.assistant.look).toEqual({ emblem: "小台灯" });
+      expect(third.assistant.look).toEqual({ emblem: "小台灯", emblemBy: "model" });
       expect(ctx.hob.runtime.assistantLook.isWriting(ctx.assistant.id)).toBe(false);
     } finally {
       ctx.hob.close();
@@ -285,7 +295,7 @@ describe("新建助手以后后台选一次", () => {
       const id = (created.body as { assistant: { id: string } }).assistant.id;
       expect(ctx.hob.runtime.store.assistant(id)).toMatchObject({ name: "维修" });
       await waitFor(() => Boolean(ctx.hob.runtime.store.assistant(id)!.look?.emblem));
-      expect(ctx.hob.runtime.store.assistant(id)!.look).toEqual({ emblem: "小扳手" });
+      expect(ctx.hob.runtime.store.assistant(id)!.look).toEqual({ emblem: "小扳手", emblemBy: "model" });
       expect(ctx.prompts[0]).toContain("职责：维修的职责。详细职责：维修的详细职责\n");
       expect(ctx.events.some((e) => e.type === "assistant-look" && e.assistantId === id)).toBe(true);
     } finally {
@@ -334,21 +344,24 @@ describe("新建助手以后后台选一次", () => {
 });
 
 describe("网页改形象定义", () => {
-  it("PATCH 整份换：去空白、截断，空字符串算清掉，上一次写失败的原因跟着清掉；不合法的 400", async () => {
+  it("PATCH 整份换：去空白、截断，空字符串算清掉，上一次写失败的原因跟着清掉；改成用户写的；不合法的 400", async () => {
     const ctx = await setup();
     try {
       const id = ctx.assistant.id;
-      ctx.hob.runtime.store.saveAssistant({ ...ctx.assistant, look: { emblem: "旧的", error: "上次写失败" } });
+      // 模型写过的：用户一改就记成用户写的，重新生成时不会重写
+      ctx.hob.runtime.store.saveAssistant({ ...ctx.assistant, look: { emblem: "旧的", emblemBy: "model", error: "上次写失败" } });
       const saved = await ctx.patch(`/api/assistants/${id}`, { look: { emblem: "  小铲子 " } });
       expect(saved.status).toBe(200);
-      expect(((await saved.json()) as { assistant: Assistant }).assistant.look).toEqual({ emblem: "小铲子" });
+      expect(((await saved.json()) as { assistant: Assistant }).assistant.look).toEqual({ emblem: "小铲子", emblemBy: "user" });
       const truncated = await ctx.patch(`/api/assistants/${id}`, { look: { emblem: "一二三四五六七八" } });
-      expect(((await truncated.json()) as { assistant: Assistant }).assistant.look).toEqual({ emblem: "一二三四五六" });
+      expect(((await truncated.json()) as { assistant: Assistant }).assistant.look).toEqual({ emblem: "一二三四五六", emblemBy: "user" });
+      // 清掉标志物，来源也跟着没有
       const cleared = await ctx.patch(`/api/assistants/${id}`, { look: { emblem: "   " } });
       expect(cleared.status).toBe(200);
       expect(((await cleared.json()) as { assistant: Assistant }).assistant.look).toBeUndefined();
       expect((await ctx.patch(`/api/assistants/${id}`, { look: "小铲子" })).status).toBe(400);
       expect((await ctx.patch(`/api/assistants/${id}`, { look: { emblem: 1 } })).status).toBe(400);
+      expect((await ctx.patch(`/api/assistants/${id}`, { look: { emblem: "小铲子", emblemBy: "nobody" } })).status).toBe(400);
       // 主助手不存标志物
       const primary = await ctx.patch("/api/assistants/hob", { look: { emblem: "小铲子" } });
       expect(((await primary.json()) as { assistant: Assistant }).assistant.look).toBeUndefined();
@@ -360,7 +373,7 @@ describe("网页改形象定义", () => {
 
 describe("形象定义不进任何给模型的上下文", () => {
   const settings = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
-  const LOOK = { emblem: "独一无二的小扳手", error: "上次写失败的原因" };
+  const LOOK = { emblem: "独一无二的小扳手", emblemBy: "model" as const, error: "上次写失败的原因" };
 
   it("自己的提示词、主助手看到的名单、群里的成员说明、任务提示词：写了定义前后一字不差", () => {
     const ctx = makeHob();

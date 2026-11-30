@@ -601,8 +601,9 @@ export interface Assistant {
    * 形象定义：标志物（代表色就是 sprite 里的颜色，不另存，取定义用 shared/look.ts 的 lookOf）。
    * 只在画头像时用：不进系统提示词、助手名单、工具返回和任务说明，助手干活时看不到。
    * error 是上一次让模型选标志物失败的原因，设置页显示、能重试；写过内容就清掉。
+   * emblemBy 记标志物是谁写的（模型写的重新生成时会重写；老数据没有就当用户写的）。
    */
-  look?: { emblem?: string; error?: string };
+  look?: { emblem?: string; error?: string; emblemBy?: "model" | "user" };
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */

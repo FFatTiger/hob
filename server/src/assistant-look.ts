@@ -114,8 +114,11 @@ export class AssistantLookManager {
       // 写失败不动已有的内容，只记原因；写成功清掉上一次的原因
       const look: NonNullable<Assistant["look"]> = { ...(assistant.look ?? {}) };
       delete look.error;
-      if (answer.ok) look.emblem = answer.emblem;
-      else look.error = answer.error;
+      if (answer.ok) {
+        look.emblem = answer.emblem;
+        // 记下来是模型写的：没写偏的话用户不必管，写偏了在生成卡片上看得见、能改，重新生成时会重写
+        look.emblemBy = "model";
+      } else look.error = answer.error;
       const saved = await updateAssistant(this.runtime, assistantId, { look });
       if (saved.status !== 200) return { ok: false, status: saved.status, error: (saved.body as { error?: string }).error ?? t("保存失败。") };
       return { ok: true, written: answer.ok, assistant: (saved.body as { assistant: AssistantSummary }).assistant, ...(answer.ok ? {} : { error: answer.error }) };

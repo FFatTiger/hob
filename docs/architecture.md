@@ -467,11 +467,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 设计见 `.scratch/v2/design-avatar-identity.md` 的「助手定义」。每个助手一份头像特征，换什么头像都不变：**标志物**（一个小物件的中文名，2 到 6 个字）和**代表色**（就是 `sprite` 里的颜色，不另存）。以后画头像的代码只从 `lookOf(assistant)` 取：标志物单独写过的优先（`Assistant.look.emblem`），没写时从火苗的内置道具推（`PROPS[*].emblem`，每件道具配一个物件名），自画道具和主助手没有标志物（主助手是整套头像的基准）。
 
+- **谁写的**：`look.emblemBy` 记标志物是模型写的还是用户写的（让模型选的那几条路记 `model`，网页上改的记 `user`）；老数据没有这项，当成用户写的。从火苗道具推出来的不存，照旧由 `lookOf` 推。`lookOf` 返回的 `emblemSource` 是 `model` / `user` / `prop`，界面据此注「模型写的」「来自火苗的道具」；模型写的那张在头像详情页的生成卡片上显示、能当场改，点「重新生成」时先重写。
 - **不进任何给模型的上下文**：不进系统提示词、主助手看到的助手名单、群里的成员说明、任务说明；`show_assistant` 的返回不带；`create_assistant` / `update_assistant` 没有这项参数。能读到它的只有网页的接口和画头像的代码。测试（`server/test/assistant-look.test.ts`）把写了定义前后的提示词、名单、工具返回逐字对比锁住。
 - **让模型选标志物**：标志物缺的时候（自画道具、没有道具推得出来的）用全局的对话模型单独调一次（`reasoning: "off"`、45 秒超时，和写主体、写画风同样的取法），提示词是票里的原文（`LOOK_PROMPT`，真实评测后用户同意换成只写标志物的这一版）。解析取第一个非空行，去掉「标志物：」这类前缀、加粗符号和首尾的引号、标点（名字后面加括号说明的只取前面的名字）；超过 6 个字截断不算失败，空的算失败并把原因记在 `look.error`。
 - **什么时候选**：新建助手以后在后台选一次（`createFromDraft` → `assistantLook.writeInBackground`，标志物能从火苗的道具推出来就不调；不挡建助手；没配对话模型时不写、不报错；选失败不影响助手）；老助手不批量补，设置页上点「让模型写」；改了职责不自动重选。用户写过的标志物不会被覆盖，点「重新写」才换。主助手没有标志物，也就没有可写的。
-- **接口**：`PATCH /api/assistants/:id { look: { emblem? } }` 整份换（设置页编辑，空字符串算清掉，主助手不存标志物）；`POST /api/assistants/:id/look { rewrite? }` 让模型选，返回 `{ assistant, written, error? }`（选失败也是 200，原因在 `error` 里并记在 `look.error`；没配模型 400、正在写 409）。实时事件 `assistant-look { assistantId, writing }` 只说正在写与否，结果在 `assistant` 事件里。
-- **设置页**：助手设置的「头像特征」一块（`Panel.tsx` 的 `AssistantLook`）：标志物和代表色两行；代表色只显示，改颜色走上方的头像选择器；从火苗道具推出来的标志物旁注「来自火苗的道具」；主助手只显示代表色和「主助手没有标志物」，没有按钮。
+- **接口**：`PATCH /api/assistants/:id { look: { emblem? } }` 整份换（设置页编辑，空字符串算清掉，主助手不存标志物；没带 `emblemBy` 就是用户写的）；`POST /api/assistants/:id/look { rewrite? }` 让模型选，返回 `{ assistant, written, error? }`（选失败也是 200，原因在 `error` 里并记在 `look.error`；没配模型 400、正在写 409）。实时事件 `assistant-look { assistantId, writing }` 只说正在写与否，结果在 `assistant` 事件里。
+- **设置页**：助手设置的「头像特征」一块（`Panel.tsx` 的 `AssistantLook`）：标志物和代表色两行；代表色只显示，改颜色走上方的头像选择器；从火苗道具推出来的标志物旁注「来自火苗的道具」，模型写的旁注「模型写的」；主助手只显示代表色和「主助手没有标志物」，没有按钮。
 
 ### 为助手生成头像（`server/src/avatar-gen.ts`）
 

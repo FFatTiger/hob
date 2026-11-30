@@ -1,15 +1,16 @@
 // 角色表：一组角色，每个有 id、中英文名、职责关键词、默认颜色，加一句出图用的英文外观描述；还记着哪个角色是主助手的。
 // 一套头像系列 = 一张角色表 + 一种画风。自带的扁平、黏土、像素三套动物系列都是「动物」这张表拼出来的；
-// 设计新系列选「沿用动物」时按这张表把每个角色用新画风再画一遍，角色 id、名字、关键词不变，所以助手照旧按职责分到角色。
+// 设计新系列选「沿用动物」时按这张表把每个角色用新画风再画一遍，角色 id、名字和「对应哪个头像」都不变。
+// 角色只是画得对不对得上的记录：取图只看头像（每张图带 face，见 shared/avatar-series.ts 的 characterForFace）。
 import type { ColorId, PropId } from "./sprites.ts";
 
 export interface CastCharacter {
   id: string;
   name: string;
   nameEn: string;
-  /** 职责关键词：助手按职责自动分到角色（resolveSeriesPicks） */
+  /** 职责关键词：设计时给模型看这个角色是干什么的 */
   keywords: string[];
-  /** 自动分配撞车时用来错开、圆底的默认色 */
+  /** 圆底用的默认色 */
   defaultColor: ColorId;
   /** 出图用的主体：一句英文名词短语，写清是什么、主要颜色、一眼能认出的特征，不带道具 */
   subject: string;
@@ -64,33 +65,33 @@ export interface DutySlot {
   /** 职责关键词：和「动物」角色表里同一个位置的角色一样，助手按职责分到角色 */
   keywords: string[];
   defaultColor: ColorId;
-  /** 这个职责在火苗里的那件道具（PROPS 的 id）：设计时当这个助手的标志物；主助手没有 */
-  emblem?: PropId;
+  /** 这个职责对应的预设头像 id（火苗里那件道具的键）：设计时给这个头像画的图就记着它；主助手是 hob */
+  face: PropId;
 }
 
-/** 职责位的名字和标志物；关键词、默认颜色按同一个位置的「动物」角色取，不另写一份。 */
-const DUTY_SLOT_META: readonly { id: string; label: string; emblem?: PropId }[] = [
-  { id: "main", label: "主助手" },
-  { id: "writing", label: "写作", emblem: "page" },
-  { id: "assistant", label: "日程提醒", emblem: "calendar" },
-  { id: "planning", label: "策划", emblem: "rocket" },
-  { id: "research", label: "调研", emblem: "book" },
-  { id: "design", label: "设计", emblem: "palette" },
-  { id: "management", label: "项目管理", emblem: "kanban" },
-  { id: "server", label: "服务器", emblem: "server" },
-  { id: "code", label: "代码", emblem: "code" },
-  { id: "security", label: "安全", emblem: "shield" },
-  { id: "finance", label: "记账", emblem: "coin" },
-  { id: "test", label: "测试", emblem: "bug" },
-  { id: "health", label: "健康", emblem: "gym" },
-  { id: "home", label: "家庭", emblem: "house" },
-  { id: "data", label: "数据", emblem: "database" },
-  { id: "network", label: "网络", emblem: "wifi" },
+/** 职责位的名字和对应头像；关键词、默认颜色按同一个位置的「动物」角色取，不另写一份。 */
+const DUTY_SLOT_META: readonly { id: string; label: string; face: PropId }[] = [
+  { id: "main", label: "主助手", face: "hob" },
+  { id: "writing", label: "写作", face: "page" },
+  { id: "assistant", label: "日程提醒", face: "calendar" },
+  { id: "planning", label: "策划", face: "rocket" },
+  { id: "research", label: "调研", face: "book" },
+  { id: "design", label: "设计", face: "palette" },
+  { id: "management", label: "项目管理", face: "kanban" },
+  { id: "server", label: "服务器", face: "server" },
+  { id: "code", label: "代码", face: "code" },
+  { id: "security", label: "安全", face: "shield" },
+  { id: "finance", label: "记账", face: "coin" },
+  { id: "test", label: "测试", face: "bug" },
+  { id: "health", label: "健康", face: "gym" },
+  { id: "home", label: "家庭", face: "house" },
+  { id: "data", label: "数据", face: "database" },
+  { id: "network", label: "网络", face: "wifi" },
 ];
 
 /**
  * 常见职责表：16 个职责位，顺序和「动物」角色表一致（第一个是主助手）。
- * 自带系列可以是动物以外的任何世界，但角色照样按这 16 个职责分给用户自己的助手。
+ * 自带系列可以是动物以外的任何世界，但一个职责位画出来的图都记着同一个头像（它对应的预设头像）。
  */
 export const DUTY_SLOTS: readonly DutySlot[] = DUTY_SLOT_META.map((meta, index) => {
   const animal = ANIMALS_CAST.characters[index]!;
@@ -99,9 +100,20 @@ export const DUTY_SLOTS: readonly DutySlot[] = DUTY_SLOT_META.map((meta, index) 
     label: meta.label,
     keywords: [...animal.keywords],
     defaultColor: animal.defaultColor,
-    ...(meta.emblem ? { emblem: meta.emblem } : {}),
+    face: meta.face,
   };
 });
+
+/** 角色表里一个角色对应的预设头像：两张表按位置对齐（主助手都在第一个，自带的那几套都照这个做的）。 */
+export function castFaceOf(characterId: string): PropId | undefined {
+  const duty = DUTY_SLOT_META.find((meta) => meta.id === characterId);
+  if (duty) return duty.face;
+  for (const cast of AVATAR_CASTS) {
+    const index = cast.characters.findIndex((character) => character.id === characterId);
+    if (index >= 0) return DUTY_SLOT_META[index]?.face;
+  }
+  return undefined;
+}
 
 /**
  * 收进来的角色表（scripts/import-builtin-series.mjs 写）：每收一套新系列在这里多一个常量，并加进 AVATAR_CASTS。
@@ -149,19 +161,4 @@ export function castById(id: string | undefined): AvatarCast | undefined {
 /** 系列用的角色表（没写、或不认识就是没有）。 */
 export function castOf(series: { cast?: string }): AvatarCast | undefined {
   return castById(series.cast);
-}
-
-/** 按角色表来的系列里，这个角色还没画好：角色表里有它，系列里还没有。分到它的助手先退回火苗头像。 */
-export function isPendingCastCharacter(series: { cast?: string; characters: readonly { id: string }[] }, characterId: string | undefined): boolean {
-  if (!series.cast || !characterId) return false;
-  const cast = castById(series.cast);
-  return Boolean(cast?.characters.some((c) => c.id === characterId) && !series.characters.some((c) => c.id === characterId));
-}
-
-/** 系列按角色表来、还没画好的角色 id（按角色表顺序）。 */
-export function pendingCastCharacters(series: { cast?: string; hob: string; characters: readonly { id: string }[] }): string[] {
-  const cast = castOf(series);
-  if (!cast) return [];
-  const drawn = new Set(series.characters.map((c) => c.id));
-  return cast.characters.filter((c) => !drawn.has(c.id)).map((c) => c.id);
 }

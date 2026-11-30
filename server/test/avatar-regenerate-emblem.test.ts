@@ -38,16 +38,16 @@ function imageOn(hob: TestHob, baseUrl: string): void {
 const PROP = { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 as const };
 
 /** 拿一个普通助手改成一个自己做的头像（不从预设推标志物），标志物按参数写在头像上。 */
-function assistantWithLook(hob: TestHob, look: Pick<Face, "emblem" | "emblemBy"> | undefined, pick = 0): string {
+function assistantWithLook(hob: TestHob, look: Pick<Face, "emblem" | "emblemBy"> | undefined, pick = 0): { id: string; face: string } {
   const assistant = hob.runtime.store.assistants().filter((entry) => !entry.primary)[pick]!;
   const face = hob.runtime.faces.create({ name: look?.emblem ?? "自画", ...(look?.emblem ? { emblem: look.emblem } : {}), ...(look?.emblemBy ? { emblemBy: look.emblemBy } : {}), flame: PROP, createdBy: assistant.id });
   hob.runtime.store.saveAssistant({ ...assistant, sprite: `${face.id}:blue` });
-  return assistant.id;
+  return { id: assistant.id, face: face.id };
 }
 
-async function settled(hob: TestHob, seriesId: string, assistantId: string): Promise<AvatarGenRun> {
-  await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === seriesId && run.assistantId === assistantId), 20_000);
-  const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === seriesId && entry.assistantId === assistantId)!;
+async function settled(hob: TestHob, seriesId: string, face: string): Promise<AvatarGenRun> {
+  await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === seriesId && run.face === face), 20_000);
+  const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === seriesId && entry.face === face)!;
   await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status !== "running", 30_000);
   return hob.runtime.avatarGen.run(run.id)!;
 }
@@ -69,10 +69,10 @@ describe("重新生成时重写模型写的标志物", () => {
     try {
       imageOn(hob, server.base);
       setExtraAvatarSeries([builtinSeries()]);
-      const id = assistantWithLook(hob, { emblem: "旧旗子", emblemBy: "model" });
+      const { id, face } = assistantWithLook(hob, { emblem: "旧旗子", emblemBy: "model" });
       const prompts = recordPrompts(hob, ["新旗子", "1|举旗小幽灵|a small round ghost holding a flag|holding a huge flag"]);
-      expect(hob.runtime.avatarDesign.generateForAssistant("tide-set", id, { regenerate: true }).error).toBeUndefined();
-      const run = await settled(hob, "tide-set", id);
+      expect(hob.runtime.avatarDesign.generateForFace("tide-set", face, { regenerate: true }).error).toBeUndefined();
+      const run = await settled(hob, "tide-set", face);
       expect(run.status).toBe("done");
       expect(prompts).toHaveLength(2);
       // 第一句是写标志物的原文（名字、职责和设置页「重新写」一样），第二句才是选角
@@ -104,10 +104,10 @@ describe("重新生成时重写模型写的标志物", () => {
         { look: { emblem: "很旧的旗子" }, emblem: "很旧的旗子" },
       ];
       for (const [index, item] of cases.entries()) {
-        const id = assistantWithLook(hob, item.look, index);
+        const { id, face } = assistantWithLook(hob, item.look, index);
         const prompts = recordPrompts(hob, ["1|举旗小幽灵|a small round ghost holding a flag|holding a huge flag"]);
-        expect(hob.runtime.avatarDesign.generateForAssistant("tide-set", id, { regenerate: true }).error).toBeUndefined();
-        expect((await settled(hob, "tide-set", id)).status).toBe("done");
+        expect(hob.runtime.avatarDesign.generateForFace("tide-set", face, { regenerate: true }).error).toBeUndefined();
+        expect((await settled(hob, "tide-set", face)).status).toBe("done");
         // 没有写标志物那次调用
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toContain("用户想要一套新的头像：");
@@ -115,13 +115,13 @@ describe("重新生成时重写模型写的标志物", () => {
         expect(faceById(parseSprite(hob.runtime.store.assistant(id)!.sprite)!.face)!.emblem).toBe(item.emblem);
       }
       // 预设头像自带标志物的（一页纸）：也不重写，不换头像
-      const id = assistantWithLook(hob, undefined, 2);
+      const { id } = assistantWithLook(hob, undefined, 2);
       const assistant = hob.runtime.store.assistant(id)!;
       hob.runtime.store.saveAssistant({ ...assistant, sprite: "page" });
       expect(lookOf(hob.runtime.store.assistant(id)!)).toMatchObject({ emblem: "一页纸", emblemSource: "prop" });
       const prompts = recordPrompts(hob, ["1|举旗小幽灵|a small round ghost holding a flag|holding a huge flag"]);
-      expect(hob.runtime.avatarDesign.generateForAssistant("tide-set", id, { regenerate: true }).error).toBeUndefined();
-      expect((await settled(hob, "tide-set", id)).status).toBe("done");
+      expect(hob.runtime.avatarDesign.generateForFace("tide-set", "page", { regenerate: true }).error).toBeUndefined();
+      expect((await settled(hob, "tide-set", "page")).status).toBe("done");
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("一页纸");
       expect(hob.runtime.store.assistant(id)!.sprite).toBe("page");
@@ -138,13 +138,13 @@ describe("重新生成时重写模型写的标志物", () => {
     try {
       imageOn(hob, server.base);
       setExtraAvatarSeries([builtinSeries()]);
-      const id = assistantWithLook(hob, { emblem: "模型写的旗子", emblemBy: "model" });
+      const { face } = assistantWithLook(hob, { emblem: "模型写的旗子", emblemBy: "model" });
       const prompts = recordPrompts(hob, ["1|举旗小幽灵|a small round ghost holding a flag|holding a huge flag"]);
-      expect(hob.runtime.avatarDesign.generateForAssistant("tide-set", id).error).toBeUndefined();
-      expect((await settled(hob, "tide-set", id)).status).toBe("done");
+      expect(hob.runtime.avatarDesign.generateForFace("tide-set", face).error).toBeUndefined();
+      expect((await settled(hob, "tide-set", face)).status).toBe("done");
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("模型写的旗子");
-      expect(faceById(parseSprite(hob.runtime.store.assistant(id)!.sprite)!.face)!.emblem).toBe("模型写的旗子");
+      expect(faceById(face)!.emblem).toBe("模型写的旗子");
     } finally {
       setExtraAvatarSeries([]);
       await server.close();
@@ -157,7 +157,7 @@ describe("重新生成时重写模型写的标志物", () => {
     const hob = makeHob();
     try {
       imageOn(hob, server.base);
-      const id = assistantWithLook(hob, { emblem: "旧旗子", emblemBy: "model" });
+      const { face: regenFace } = assistantWithLook(hob, { emblem: "旧旗子", emblemBy: "model" });
       const series = newDesignedSeries("user-regen", {
         name: "灯塔小幽灵",
         style: avatarStyleById("flat")!,
@@ -167,15 +167,15 @@ describe("重新生成时重写模型写的标志物", () => {
       });
       series.design = {
         ...series.design!,
-        roles: [{ assistantId: id, name: "旧角色", subject: "an old tin ghost", action: "holding an old flag", emblem: true }],
+        roles: [{ face: regenFace, name: "旧角色", subject: "an old tin ghost", action: "holding an old flag", emblem: true }],
         base: "gen-base",
         step: "drawing",
       };
       hob.runtime.avatars.writeSeries(series);
       hob.runtime.avatarSeries.refresh();
       const prompts = recordPrompts(hob, ["新旗子", "1|举灯小幽灵|a small round ghost with a lantern|holding a huge lantern"]);
-      expect(hob.runtime.avatarDesign.generateForAssistant("user-regen", id, { regenerate: true }).error).toBeUndefined();
-      const run = await settled(hob, "user-regen", id);
+      expect(hob.runtime.avatarDesign.generateForFace("user-regen", regenFace, { regenerate: true }).error).toBeUndefined();
+      const run = await settled(hob, "user-regen", regenFace);
       expect(run.status).toBe("done");
       // 写标志物一次，选角一次；没有沿用存着的「旧角色」
       expect(prompts).toHaveLength(2);
@@ -183,7 +183,7 @@ describe("重新生成时重写模型写的标志物", () => {
       expect(prompts[1]).toContain("新旗子");
       expect(run.role).toMatchObject({ name: "举灯小幽灵", action: "holding a huge lantern" });
       const saved = hob.runtime.avatars.readSeries("user-regen")!;
-      expect(saved.design!.roles!.find((role) => role.assistantId === id)).toMatchObject({ name: "举灯小幽灵" });
+      expect(saved.design!.roles!.find((role) => role.face === regenFace)).toMatchObject({ name: "举灯小幽灵" });
     } finally {
       await server.close();
       hob.close();

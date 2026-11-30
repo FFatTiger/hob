@@ -21,8 +21,7 @@ import { fitThinking, rosterOptions } from "../model-list.ts";
 import { COLOR_IDS, COLORS, parseSprite } from "../../../shared/sprites.ts";
 import { PRESET_FACES, faceSprite } from "../../../shared/faces.ts";
 import { lookOf } from "../../../shared/look.ts";
-import { avatarName, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
-import { displayPicks } from "../../../shared/avatar-casting.ts";
+import { avatarName, characterForFace, getAvatarSeries, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { Avatar } from "../sprites.tsx";
 import { useLeave } from "../motion.ts";
 import { useDesktopScreens } from "../desktop-screens.ts";
@@ -72,6 +71,8 @@ import {
   openAssistantField,
   openAssistantPick,
   deleteAssistantFace,
+  createAssistantFace,
+  startAvatarGen,
   showNowWide,
   setNowWide,
   toggleNowWide,
@@ -1547,11 +1548,11 @@ function AssistantSkills({ aid }: { aid: string }) {
 }
 
 /**
- * 换头像：预设头像和自己做的头像摆成一个网格，当前在用的那个高亮；下面一排颜色。
+ * 换头像：所有头像（预设加自己做的）摆成一个网格，主一个网格，不分火苗和别的形象。
+ * 每格画这个头像在当前这一套里的图；没有图的画它火苗里的样子，淡一些。当前的高亮；下面一排颜色。
  * 自己做的头像、没有助手在用时可以删（接口也会拒还有人在用的）。
- * 有多个角色的形象摆角色。颜色一直是助手的颜色身份，换形象不变。
- * 系列详情页传 series 在那个系列里选（不一定是当前启用的）。
- * 生成的角色只给它的 owner 选：列表里只摆内置角色和这个助手自己生成的。
+ * 这一套能生成时，最后一格是「＋」：新做一个自定义头像、指过去、开始画（失败能重试）。火苗下没有「＋」。
+ * 不管当前是哪一套，换的都是助手指向的头像（所有形象一起变）。
  */
 export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { aid: string; sprite: string; series?: AvatarSeries; onDone: () => void }) {
   const s = useApp();
@@ -1559,16 +1560,27 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
   const series = seriesOverride ?? getAvatarSeries(s.settings.settings.general.avatarSeries);
   const parsed = parseSprite(sprite);
   const color = parsed?.color ?? "slate";
-  const current = displayPicks(series, s.assistants)[aid];
-  const pickable = series.characters.filter((character) => !("owner" in character) || character.owner === aid);
   const pick = (next: string) => {
     if (next !== sprite) void feedback.save({ sprite: next });
   };
-  const pickCharacter = (character: string) => {
-    if (character !== current) void feedback.save({ avatarPicks: { [series.id]: character } });
-  };
   const faces = [...PRESET_FACES, ...s.faces];
   const usersOf = (faceId: string) => s.assistants.filter((a) => parseSprite(a.sprite)?.face === faceId).length;
+  const canGenerate = series.kind !== "vector" && Boolean(series.generation) && !series.supportsProps && s.settings.settings.image.source !== "off";
+  const [newFace, setNewFace] = useState<{ faceId?: string; error: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const addFace = async () => {
+    setBusy(true);
+    const result = await createAssistantFace(aid);
+    setBusy(false);
+    setNewFace(result);
+  };
+  const retryNewFace = async () => {
+    if (!newFace?.faceId) return;
+    setBusy(true);
+    const error = await startAvatarGen(series.id, [newFace.faceId]);
+    setBusy(false);
+    setNewFace(error ? { faceId: newFace.faceId, error } : null);
+  };
   const removeFace = async (face: Face) => {
     if (!window.confirm(t("删除头像「{name}」？", { name: face.name }))) return;
     const error = await deleteAssistantFace(face.id);
@@ -1578,37 +1590,36 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
     <>
       <PanelSaveStatus message={feedback.message} />
       <div className="sprite-pick">
-        {pickable.length > 1
-          ? pickable.map((character) => (
-              <button
-                key={character.id}
-                className={character.id === current ? "on" : undefined}
-                title={avatarName(character)}
-                onClick={() => pickCharacter(character.id)}
-              >
-                <Avatar series={series} character={character.id} sprite={sprite} size={34} />
+        {faces.map((face) => (
+          <div className="sprite-face" key={face.id}>
+            <button
+              className={face.id === parsed?.face ? "on" : undefined}
+              title={face.name}
+              onClick={() => pick(faceSprite(face.id, color))}
+            >
+              <span className={characterForFace(series, face.id) ? undefined : "sprite-face-missing"}>
+                <Avatar series={series} sprite={faceSprite(face.id, color)} size={34} />
+              </span>
+            </button>
+            {!face.preset && !usersOf(face.id) ? (
+              <button className="sprite-face-del" title={t("删除头像")} aria-label={t("删除头像")} onClick={() => void removeFace(face)}>
+                <Icon name="close" size={10} />
               </button>
-            ))
-          : null}
-        {series.supportsProps
-          ? faces.map((face) => (
-              <div className="sprite-face" key={face.id}>
-                <button
-                  className={face.id === parsed?.face ? "on" : undefined}
-                  title={face.name}
-                  onClick={() => pick(faceSprite(face.id, color))}
-                >
-                  <Avatar series={series} sprite={faceSprite(face.id, color)} size={34} />
-                </button>
-                {!face.preset && !usersOf(face.id) ? (
-                  <button className="sprite-face-del" title={t("删除头像")} aria-label={t("删除头像")} onClick={() => void removeFace(face)}>
-                    <Icon name="close" size={10} />
-                  </button>
-                ) : null}
-              </div>
-            ))
-          : null}
+            ) : null}
+          </div>
+        ))}
+        {canGenerate ? (
+          <button type="button" className="sprite-face sprite-new" title={t("新做一个头像")} aria-label={t("新做一个头像")} disabled={busy} onClick={() => void addFace()}>
+            <span className="series-pending"><Icon name="plus" size={20} /></span>
+          </button>
+        ) : null}
       </div>
+      {newFace?.error ? (
+        <div className="gen-result">
+          <div className="gen-fail">{newFace.error}</div>
+          <div className="gen-actions"><button type="button" className="hob-btn hob-btn-primary" disabled={busy || !newFace.faceId} onClick={() => void retryNewFace()}>{t("重试")}</button></div>
+        </div>
+      ) : null}
       <div className="sprite-colors">
         {/* 生图系列不跟助手颜色变，这一排没有意义，就不摆出来 */}
         {series.kind !== "image"
@@ -1629,9 +1640,7 @@ export function SpritePicker({ aid, sprite, series: seriesOverride, onDone }: { 
       <div className="note sprite-note">
         {series.kind === "image"
           ? t("这个系列按图片显示，不跟助手颜色变，思考、执行时整张图轻轻动一下；换回火苗或像素系列时仍用这个助手的颜色。")
-          : series.supportsProps
-            ? t("头像是助手挑来用的样子，几个助手可以挑同一个；颜色一直跟着这个助手，换形象和画风在设置 → 外观里。")
-            : t("角色在当前这一套头像里选，颜色一直跟着这个助手；换形象和画风在设置 → 外观里。")}
+          : t("头像是助手挑来用的样子，几个助手可以挑同一个；颜色一直跟着这个助手，换形象和画风在设置 → 外观里。")}
       </div>
     </>
   );

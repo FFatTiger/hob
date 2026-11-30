@@ -6,6 +6,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
   DEFAULT_AVATAR_SERIES,
+  avatarName,
   isAvatarSeriesId,
   mergeGeneratedCharacters,
   registeredAvatarSeries,
@@ -17,7 +18,6 @@ import {
 import { t } from "../../shared/i18n.ts";
 import type { AvatarSeriesError, SettingsFile, SettingsPatch } from "../../shared/types.ts";
 import type { AvatarStore } from "./avatars.ts";
-import type { AvatarCastingStore } from "./avatar-casting.ts";
 import { seriesIdOfDir } from "./avatars.ts";
 import { systemDir } from "./config.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
@@ -44,6 +44,20 @@ function pluginSeriesSrc(pluginId: string, src: string): string {
   return `/api/plugins/${encodeURIComponent(pluginId)}/${src.replace(/^\/+/, "")}`;
 }
 
+/**
+ * 没带 face 的图（插件装的、导入的系列里老格式的）：登记时跳过那一张，把是哪张写进登记表的错误里。
+ * 火苗（supportsProps）只有一个本体，每个头像都用它，不需要 face。
+ */
+function withoutFaceless(series: AvatarSeries): { series: AvatarSeries; errors: string[] } {
+  if (series.supportsProps) return { series, errors: [] };
+  const dropped = series.characters.filter((character) => !character.face);
+  if (!dropped.length) return { series, errors: [] };
+  return {
+    series: { ...series, characters: series.characters.filter((character) => character.face) } as AvatarSeries,
+    errors: dropped.map((character) => t("图「{name}」（{id}）没记着对应哪个头像（缺 face），已跳过。", { name: avatarName(character), id: character.id })),
+  };
+}
+
 export class AvatarSeriesRegistry {
   private series: AvatarSeries[] = [];
   private errors: AvatarSeriesError[] = [];
@@ -53,7 +67,7 @@ export class AvatarSeriesRegistry {
   /** 登记表变了（刷新、退回火苗） */
   onChange?: () => void;
 
-  constructor(private readonly home: string, private readonly avatars: AvatarStore, private readonly casting?: AvatarCastingStore) {}
+  constructor(private readonly home: string, private readonly avatars: AvatarStore) {}
 
   list(): readonly AvatarSeries[] {
     return this.series;
@@ -99,7 +113,9 @@ export class AvatarSeriesRegistry {
         continue;
       }
       if (typeof raw.name === "string") this.names.set(id, raw.name);
-      series.push(merged);
+      const cleaned = withoutFaceless(merged);
+      if (cleaned.errors.length) errors.push({ id, source: "user", ...(typeof raw.name === "string" ? { name: raw.name } : {}), errors: cleaned.errors });
+      series.push(cleaned.series);
     }
     for (const pluginId of installedPluginIds(this.home)) {
       const pluginDir = join(this.home, "plugins", pluginId);
@@ -135,7 +151,9 @@ export class AvatarSeriesRegistry {
         const withSrc = result.series.kind === "image"
           ? { ...result.series, characters: (result.series as ImageAvatarSeries).characters.map((character) => ({ ...character, src: pluginSeriesSrc(pluginId, character.src) })) }
           : result.series;
-        series.push(mergeGeneratedCharacters({ ...withSrc, id, origin: { source: "plugin", pluginId, pluginName } }, this.avatars.list()));
+        const cleaned = withoutFaceless(mergeGeneratedCharacters({ ...withSrc, id, origin: { source: "plugin", pluginId, pluginName } }, this.avatars.list()));
+        if (cleaned.errors.length) errors.push({ id, source: "plugin", pluginId, ...(typeof raw.name === "string" ? { name: raw.name } : {}), errors: cleaned.errors });
+        series.push(cleaned.series);
       }
     }
     this.series = series;
@@ -145,14 +163,11 @@ export class AvatarSeriesRegistry {
     return { series: [...series], errors: [...errors] };
   }
 
-  /** 删掉一套自己设计的系列（整套目录）；当前在用的话退回火苗。选角结果没有别的系列共用时一起删，不留孤儿。 */
+  /** 删掉一套自己设计的系列（整套目录）；当前在用的话退回火苗。 */
   removeUser(id: string, settings?: AvatarSeriesRegistrySettings): void {
     if (!id.startsWith("user-")) throw new Error(t("只能删掉自己设计的系列。"));
-    const before = this.avatars.readSeries(id);
-    const castId = before?.cast ?? id;
     this.avatars.removeSeries(id);
     this.refresh();
-    this.casting?.removeCastIfUnused(castId, registeredAvatarSeries());
     if (settings) this.ensureCurrent(settings);
   }
 

@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { allFaces, faceById, faceSprite, PRESET_FACES, setCustomFaces } from "../../shared/faces.ts";
 import { lookOf } from "../../shared/look.ts";
 import { parseSprite, PROP_IDS, PROPS, spriteId, validateCustomProp } from "../../shared/sprites.ts";
-import { castCharacterScore } from "../../shared/avatar-series.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { updateAssistant } from "../src/actions.ts";
 import { FaceStore, migrateFaces } from "../src/faces.ts";
@@ -248,16 +247,7 @@ describe("标志物写在头像上", () => {
   });
 });
 
-describe("打分和颜色不再看道具", () => {
-  it("castCharacterScore 只看名字、职责和长描述：道具名（预设头像的名字）不参与", () => {
-    const char = { id: "cat", keywords: ["写作", "文档"], defaultColor: "purple" as const };
-    // page 的预设头像名字里有「写作/文档」，助手自己没提就不加分
-    expect(castCharacterScore(char, { name: "维修", duty: "修东西", sprite: "page" })).toBe(1);
-    expect(castCharacterScore(char, { name: "写作", duty: "周报", sprite: "server" })).toBe(10);
-    expect(castCharacterScore(char, { name: "写作", duty: "周报", sprite: "page" })).toBe(11);
-    expect(castCharacterScore(char, { name: "维修", duty: "修东西", dutyLong: "顺手写文档", sprite: "page" })).toBe(5);
-  });
-
+describe("头像和自画的那件东西", () => {
   it("校验自画的那件东西还是同一套规则（头像里的 flame 用它校验）", () => {
     expect(validateCustomProp(PAINT).ok).toBe(true);
     expect(spriteId("page", "purple")).toBe("page");

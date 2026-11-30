@@ -3,7 +3,6 @@ import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
-import type { CastingRegistry } from "./avatar-casting.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
 import type { Face } from "./faces.ts";
 export type { Face };
@@ -603,8 +602,6 @@ export interface Assistant {
   instructions?: string; // 用户写的说明
   /** 助手指向的头像（shared/faces.ts）：冒号前面是头像 id，后面是代表色。标志物跟着头像走，不另存 */
   sprite: SpriteId;
-  /** 按头像系列保存的角色 id（{ [seriesId]: characterId }）；火苗系列仍用 sprite */
-  avatarPicks?: Record<string, string>;
   /**
    * 上一次让模型选标志物失败的原因（标志物本身在头像上）；设置页显示、能重试；写过内容就清掉。
    * 只在画头像和设置页用：不进系统提示词、助手名单、工具返回和任务说明。
@@ -670,10 +667,13 @@ export interface PixelAvatarResult {
   ink: string;
 }
 
-/** 一个助手在一个系列里生成头像的整个过程；生成在服务端跑，和页面开没开无关。 */
+/** 一个头像在一个系列里生成图片的整个过程；生成在服务端跑，和页面开没开无关。 */
 export interface AvatarGenRun {
   id: string;
   seriesId: string;
+  /** 画的是哪个头像（头像 id）：一个头像在一个系列里最多一张图，重画就换掉 */
+  face: string;
+  /** 开始画时用这个头像的其中一个助手；没人用时为空 */
   assistantId: string;
   assistantName: string;
   status: "running" | "done" | "failed";
@@ -683,16 +683,14 @@ export interface AvatarGenRun {
   subject?: string;
   /** 模型起的中文短名（没给就退回英文描述）：界面上显示它 */
   shortName?: string;
-  /** 按角色表画的时候（设计新系列选了「沿用动物」、给没画好的角色重画）：画的是角色表里的哪个角色；这时没有助手，assistantId 为空 */
-  castCharacter?: string;
-  /** 新流程（选角表）里这个助手的角色：有它就不再写主体，出图提示词按这张角色拼 */
+  /** 新流程（选角表）里这个头像的样子：有它就不再写主体，出图提示词按这一行拼 */
   role?: AvatarRole;
   attempts: AvatarGenAttempt[];
-  /** 成功后生成的角色 */
+  /** 成功后生成的那张图 */
   characterId?: string;
   /** 最终失败的原因 */
   error?: string;
-  /** 生成好自动换上（新建助手自动配头像、设计新系列时的样图）：不用用户点「用这个」 */
+  /** 生成好自动换上（缺图自动补画、设计新系列时的样图） */
   auto?: boolean;
   startedAt: Iso;
   endedAt?: Iso;
@@ -711,8 +709,6 @@ export interface AvatarSeriesError {
 export interface AvatarGenView {
   generated: GeneratedAvatarCharacter[];
   runs: AvatarGenRun[];
-  /** 选角结果：形象 id → 助手 id → 演哪个角色（第一次用到一个形象时 seed，之后不再现算） */
-  casting?: CastingRegistry;
   /** 登记表里自己设计的、插件装的系列（自带的在前端代码里）；含还在设计中的 */
   series: AvatarSeries[];
   /** 没进登记表的系列和原因 */
@@ -1652,7 +1648,7 @@ export type HobEvent =
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
-  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string; casting?: CastingRegistry } // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份），选角结果变了（casting，换整份）
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
   | { type: "faces"; faces: Face[] }; // 自己做的头像增减（换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */

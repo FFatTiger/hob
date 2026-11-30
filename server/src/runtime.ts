@@ -44,7 +44,7 @@ import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { FaceStore, migrateFaces } from "./faces.ts";
-import { AvatarCastingStore, migrateAvatarPicks } from "./avatar-casting.ts";
+import { migrateFacePictures } from "./avatar-faces-migrate.ts";
 import { AvatarGenManager } from "./avatar-gen.ts";
 import { AvatarSeriesRegistry } from "./avatar-series-registry.ts";
 import { AvatarSeriesDesigner } from "./avatar-design.ts";
@@ -68,8 +68,6 @@ export interface HobRuntime {
   avatars: AvatarStore;
   /** 自己做的头像（avatars/faces/）：助手指向的就是其中一个 */
   faces: FaceStore;
-  /** 选角结果：一个形象里谁演谁（avatars/casts/<形象 id>/casting.json），存下来不再每次现算 */
-  casting: AvatarCastingStore;
   /** 头像系列登记表：自带的 + 自己设计的 + 插件装的 */
   avatarSeries: AvatarSeriesRegistry;
   /** 自己设计一整套系列：写画风 → 样图 → 给所有助手生成 */
@@ -140,20 +138,15 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   store.migrateAssistantDuties();
   migrateProductOwnerDuty(store);
   const bus = new BusImpl();
-  const avatars = new AvatarStore(options.home);
-  avatars.load();
   const faces = new FaceStore(options.home);
   faces.load();
   // 自画的道具、单独写的标志物从助手上搬到头像表（只跑一次，迁之前备份）
   migrateFaces(options.home, store, faces);
-  const casting = new AvatarCastingStore(options.home);
-  casting.load();
+  const avatars = new AvatarStore(options.home);
+  avatars.load();
   // 登记表要在读设置之前建好：设置里指着一套自己设计的或插件装的系列时才认得，不会被当成无效退回火苗
-  const avatarSeries = new AvatarSeriesRegistry(options.home, avatars, casting);
+  const avatarSeries = new AvatarSeriesRegistry(options.home, avatars);
   avatarSeries.refresh();
-  // 老的 avatarPicks 迁进选角结果（只跑一次，迁之前备份 avatars/）
-  migrateAvatarPicks(options.home, store.assistants(), registeredAvatarSeries(), casting);
-  casting.ensureAll(store.assistants());
   const settings = new SettingsStoreImpl(options.home, {
     ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),
   });
@@ -200,7 +193,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     bus,
     avatars,
     faces,
-    casting,
     avatarSeries,
     knowledge: new KnowledgeStore(options.home, bus, store, undefined, () => settings.settings.knowledge?.embedding ?? { source: "off" }),
     pi: options.pi,
@@ -225,15 +217,15 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   };
   // 单用户：服务端给用户看的文字（接口错误、对话里的提示行、推送）跟着设置里的界面语言
   setLocale(settings.settings.general.locale ?? "zh-CN");
-  // 当前用的系列被删了、插件卸载了：退回火苗，外观里说一句为什么；登记表变了顺手给新形象补一份选角
+  // 当前用的系列被删了、插件卸载了：退回火苗，外观里说一句为什么
   avatarSeries.onChange = () => {
-    casting.ensureAll(store.assistants());
-    bus.emit({ type: "avatar-gen", ...avatarSeries.view(), casting: casting.snapshot() });
+    bus.emit({ type: "avatar-gen", ...avatarSeries.view() });
   };
   avatarSeries.ensureCurrent(settings);
+  // 图按头像取：迁一次（旧图带 owner、每个形象各存一份选角），迁完助手只指向头像
+  migrateFacePictures(options.home, store, faces, avatars, settings.settings.general.avatarSeries ?? "flame");
+  avatarSeries.refresh();
   if (settings.settings.general.locale) runtime.initializeLocale(settings.settings.general.locale);
-  // 初始化默认团队之后可能多了助手：给它们补上选角行（老的行不动）
-  casting.ensureAll(store.assistants());
   runtime.jobs = new JobManagerImpl(runtime);
   runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
   runtime.avatarGen.recover();

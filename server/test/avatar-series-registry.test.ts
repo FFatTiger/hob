@@ -125,6 +125,24 @@ describe("头像系列登记表：自带的 + 自己设计的 + 插件装的", (
     }
   });
 
+  it("插件里的图没带 face：跳过那一张，登记表的错误里写明是哪张", () => {
+    const hob = makeHob();
+    try {
+      const base = smallPixelSeries("half", "半套");
+      const faceless = { ...base.characters.find((character) => character.id === "cat")!, face: undefined };
+      installSeriesPlugin(hob.home, "half-pack", { ...base, characters: [base.characters[0]!, faceless] });
+      hob.runtime.avatarSeries.refresh();
+      const series = hob.runtime.avatarSeries.list().find((entry) => entry.id === "half-pack/half");
+      // 系列本身还在，少了没带 face 的那一张
+      expect(series?.characters.map((character) => character.id)).toEqual(["lion"]);
+      const error = hob.runtime.avatarSeries.errorsList().find((entry) => entry.id === "half-pack/half");
+      expect(error?.errors.join("；")).toContain("猫");
+      expect(error?.errors.join("；")).toContain("缺 face");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("还在设计中的自己设计的系列一个角色都没有也登记（不然样图没地方生成）；有了角色就要过校验", () => {
     const hob = makeHob();
     try {

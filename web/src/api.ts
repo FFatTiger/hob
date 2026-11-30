@@ -87,7 +87,7 @@ export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; ki
 /** 自己设计一系列的表单：一句话、参考图、画风（画风库 id 或自己写的一句）、世界的来源（沿用哪一套的角色） */
 export type AvatarDesignInput = { description: string; name?: string; refs?: string[]; style?: string; styleText?: string; source?: string };
 /** 选角表里的一行（页面改完整张存） */
-export type AvatarDesignRole = { assistantId: string; name: string; subject: string; action: string; emblem: boolean };
+export type AvatarDesignRole = { face: string; name: string; subject: string; action: string; emblem: boolean };
 
 export class ApiError extends Error {
   status: number;
@@ -289,12 +289,11 @@ export interface HobApi {
   writeAssistantLook(assistantId: string, rewrite?: boolean): Promise<{ assistant: AssistantSummary; written: boolean; error?: string }>;
   /** 删掉一个自己做的头像：没人在用的才删得掉，失败时给原因 */
   deleteFace(faceId: string): Promise<{ ok: true; faces: Face[] }>;
-  /** 头像生成：为映射不上的助手开始 / 重试一个 run；「用这个」把生成的角色记成助手的选择 */
-  avatarGenStart(seriesId: string, assistantIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
-  /** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run */
-  avatarGenCast(seriesId: string, characterIds: string[]): Promise<{ runs: AvatarGenRun[] }>;
+  /** 挑头像的面板最后一格「＋」：新建一个自定义头像、指过去、开始画；画图没开始就带回原因 */
+  createAvatarFace(assistantId: string): Promise<{ faces: Face[]; assistant: AssistantSummary; error?: string }>;
+  /** 头像生成：给一个头像开始 / 重试一个 run */
+  avatarGenStart(seriesId: string, faces: string[]): Promise<{ runs: AvatarGenRun[] }>;
   avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
-  avatarGenAccept(runId: string): Promise<{ run: AvatarGenRun; assistant: AssistantSummary }>;
   /** 「退回火苗」的说明看过了 */
   avatarNoticeDismiss(): Promise<{ ok: true }>;
   avatarDesignStart(input: AvatarDesignInput): Promise<AvatarGenView>;
@@ -303,9 +302,9 @@ export interface HobApi {
   avatarDesignRecast(id: string): Promise<AvatarGenView>;
   avatarDesignBase(id: string): Promise<AvatarGenView>;
   avatarDesignConfirmBase(id: string): Promise<AvatarGenView>;
-  avatarDesignRedraw(id: string, target: { assistantId: string; role?: Partial<AvatarDesignRole> }): Promise<AvatarGenView>;
-  /** regenerate：详情页的「重新生成」「重试」，标志物是模型写的会先重写再选角、出图 */
-  avatarDesignGenerate(id: string, assistantId: string, regenerate?: boolean): Promise<AvatarGenView>;
+  avatarDesignRedraw(id: string, target: { face: string; role?: Partial<AvatarDesignRole> }): Promise<AvatarGenView>;
+  /** regenerate：详情页的「重画」「重试」，标志物是模型写的会先重写再选角、出图 */
+  avatarDesignGenerate(id: string, face: string, regenerate?: boolean): Promise<AvatarGenView>;
   avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
@@ -592,10 +591,9 @@ export const realApi: HobApi = {
   writeAssistantLook: (assistantId, rewrite) =>
     req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
   deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`/api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
-  avatarGenStart: (seriesId, assistantIds) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, assistantIds })),
-  avatarGenCast: (seriesId, castCharacters) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, castCharacters })),
+  createAvatarFace: (assistantId) => req<{ faces: Face[]; assistant: AssistantSummary; error?: string }>("/api/faces", json({ assistantId })),
+  avatarGenStart: (seriesId, faces) => req<{ runs: AvatarGenRun[] }>("/api/avatar-gen", json({ seriesId, faces })),
   avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
-  avatarGenAccept: (runId) => req<{ run: AvatarGenRun; assistant: AssistantSummary }>(`/api/avatar-gen/${encodeURIComponent(runId)}/accept`, json({})),
   avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
   /** 自己设计一整套系列：开始 / 存选角表 / 重新选角 / 定基准 / 重画 / 画其余的 / 启用；删掉整套。都返回整份头像视图。 */
   avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("/api/avatar-series/design", json(input)),
@@ -605,7 +603,7 @@ export const realApi: HobApi = {
   avatarDesignBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base`, json({})),
   avatarDesignConfirmBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base/confirm`, json({})),
   avatarDesignRedraw: (id, target) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
-  avatarDesignGenerate: (id, assistantId, regenerate) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ assistantId, ...(regenerate ? { regenerate: true } : {}) })),
+  avatarDesignGenerate: (id, face, regenerate) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ face, ...(regenerate ? { regenerate: true } : {}) })),
   avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
   avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
   deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),

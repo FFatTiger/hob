@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ANIMALS_CAST, DUTY_SLOTS, type AvatarCast } from "../../shared/avatar-cast.ts";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, resolveSeriesPicks, validateAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, validateAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import type { Assistant } from "../../shared/types.ts";
@@ -94,22 +94,22 @@ function dutySeriesDir(kind: "pixel" | "image", options: { missing?: string[]; v
   temps.push(dir);
   const roles: AvatarRole[] = [];
   DUTY_SLOTS.forEach((slot, index) => {
-    // 主助手是内置的，id 固定是 hob；其余职责位的助手 id 就是职责位 id
-    const owner = slot.id === "main" ? "hob" : slot.id;
+    // 主助手是内置的，脸固定是 hob；其余职责位的脸就是职责位对应的预设头像
+    const face = slot.face;
     const name = DUTY_ROLE_NAMES[index]!;
     const subject = options.variant
       ? "a chubby chibi whale girl with a round face and a bow"
       : `a chubby chibi whale girl number ${index + 1} with a round face`;
-    // 选角表在选角那一步就给全部 16 个助手写好了，没画好的只是没有角色文件
-    roles.push({ assistantId: owner, name, subject, action: `holding a small prop number ${index + 1}`, emblem: slot.id !== "main" });
+    // 选角表在选角那一步就给全部 16 个在用的头像写好了，没画好的只是没有图
+    roles.push({ face, name, subject, action: `holding a small prop number ${index + 1}`, emblem: slot.id !== "main" });
     if ((options.missing ?? []).includes(slot.id)) return;
     const id = `gen-d${String(index).padStart(3, "0")}`;
     const animal = ANIMALS_PIXEL_SERIES.characters[index]!;
     const character = kind === "pixel"
-      ? { ...animal, id, name, keywords: [], defaultColor: slot.defaultColor }
-      : { id, name, keywords: [], src: `/api/avatars/user-src001/${id}.webp` };
+      ? { ...animal, id, name, keywords: [], face, defaultColor: slot.defaultColor }
+      : { id, name, keywords: [], face, src: `/api/avatars/user-src001/${id}.webp` };
     if (kind === "image") copyFileSync(join(repo, "web", "public", "avatars", "animals-flat", `${animal.id}.webp`), join(dir, `${id}.webp`));
-    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, seriesId: "user-src001", owner, createdAt: new Date(Date.now() + index).toISOString(), subject, character }, null, 2));
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, seriesId: "user-src001", face, createdAt: new Date(Date.now() + index).toISOString(), subject, character }, null, 2));
   });
   const style = kind === "pixel" ? "pixel" : "flat";
   const series = {
@@ -164,7 +164,7 @@ describe("scripts/import-builtin-series.mjs", () => {
     expect(extra).toContain('import { ANIMALS_CAST } from "./avatar-cast.ts";');
     expect(extra).toContain('import { ANIMALS_WOOL_PIXEL_ART } from "./avatar-animals-wool-pixel.ts";');
     expect(extra).toContain("// @@series\n  {\n    \"id\": \"animals-wool\",\n    \"name\": \"羊毛毡动物\",\n    \"nameEn\": \"Wool felt\",");
-    expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, ...ANIMALS_WOOL_PIXEL_ART[character.id] })),");
+    expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, ...ANIMALS_WOOL_PIXEL_ART[character.id] })),");
     const literal = itemFields(extra);
     expect(literal).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", nameEn: "Wool felt", kind: "pixel", hob: "lion", supportsProps: false, cast: "animals", size: 36, ink: "#3a1300", colorSlots: {}, generation: { subjectClass: "动物", refs: ["lion", "cat", "fox"], background: "#ff00ff" } });
     // 把生成的两项拼起来（和 shared/avatar-series.ts 拼自带系列一样的办法）能过格式校验
@@ -198,7 +198,7 @@ describe("scripts/import-builtin-series.mjs", () => {
     const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
     expect(itemFields(extra)).toMatchObject({ id: "animals-paper", kind: "image", hob: "lion", cast: "animals", name: "水彩动物" });
     expect(itemFields(extra)).not.toHaveProperty("nameEn");
-    expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/animals-paper/${character.id}.webp` })),");
+    expect(extra).toContain("characters: ANIMALS_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: `/avatars/animals-paper/${character.id}.webp` })),");
     expect(extra).not.toContain("ANIMALS_WOOL");
     expect(extra).toContain('import { ANIMALS_CAST } from "./avatar-cast.ts";');
   });
@@ -285,7 +285,7 @@ describe("scripts/import-builtin-series.mjs", () => {
       // 系列定义：cast 指向新角色表，角色按角色表拼；生成模板是契约句 + 画风句 + 外观那一行
       const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
       expect(extra).toContain('import { TIDE_SET_CAST } from "./avatar-cast.ts";');
-      expect(extra).toContain("characters: TIDE_SET_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/tide-set/${character.id}.webp` })),");
+      expect(extra).toContain("characters: TIDE_SET_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: `/avatars/tide-set/${character.id}.webp` })),");
       const literal = itemFields(extra);
       expect(literal).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", kind: "image", hob: "main", supportsProps: false, cast: "tide-set", generation: { refs: ["main", "writing", "assistant"], background: "#ffffff", subjectClass: "小鲸鱼" } });
       expect(literal).not.toHaveProperty("style");
@@ -298,22 +298,11 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(generation.prompt).toContain("Style: Flat vector-style illustration with simple geometric forms");
       expect(generation.prompt).toContain("Character: {subject}.");
 
-      // 拼出来的系列能过格式校验；自带系列按职责把助手分到角色
-      const composed = { ...literal, characters: cast.characters.map((character) => ({ ...character, src: `/avatars/tide-set/${character.id}.webp` })) } as unknown as AvatarSeries;
+      // 拼出来的系列能过格式校验；每张图记着它对应哪个头像
+      const composed = { ...literal, characters: cast.characters.map((character, index) => ({ ...character, face: DUTY_SLOTS[index]!.face, src: `/avatars/tide-set/${character.id}.webp` })) } as unknown as AvatarSeries;
       expect(validateAvatarSeries(composed).ok).toBe(true);
-      const team = [
-        assistant({ id: "hob", name: "Hob", duty: "主助手", primary: true, sprite: "hob" }),
-        assistant({ id: "a1", name: "记账", duty: "记账 账单 预算", sprite: "custom:green", createdAt: "2026-01-02T00:00:00.000Z" }),
-        assistant({ id: "a2", name: "运维", duty: "服务器 运维 部署", sprite: "custom:slate", createdAt: "2026-01-03T00:00:00.000Z" }),
-        assistant({ id: "a3", name: "写手", duty: "写作 周报 文档", sprite: "custom:purple", createdAt: "2026-01-04T00:00:00.000Z" }),
-        assistant({ id: "a4", name: "测试", duty: "测试 回归 质量", sprite: "custom:green", createdAt: "2026-01-05T00:00:00.000Z" }),
-      ];
-      const picks = resolveSeriesPicks(composed, team);
-      expect(picks.hob).toBe("main");
-      expect(picks.a1).toBe("finance");
-      expect(picks.a2).toBe("server");
-      expect(picks.a3).toBe("writing");
-      expect(picks.a4).toBe("test");
+      expect(composed.characters.map((character) => character.face)).toEqual(DUTY_SLOTS.map((slot) => slot.face));
+      for (const slot of DUTY_SLOTS) expect(characterForFace(composed, slot.face)?.id).toBe(slot.id);
 
       // 再收一次同一个 id：拒绝（角色表、系列定义都不写）
       const again = run([dir, "tide-set"], root);

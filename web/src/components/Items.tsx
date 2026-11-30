@@ -16,8 +16,6 @@ import { spokenPreview, topicFace } from "../topics.ts";
 import { PhotoStack } from "./PhotoStack.tsx";
 import { ReplyInput } from "./ReplyInput.tsx";
 import { Avatar } from "../sprites.tsx";
-import { getAvatarSeries } from "../../../shared/avatar-series.ts";
-import { draftCastingPick } from "../../../shared/avatar-casting.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { fileIcon } from "../file-icons.ts";
 import { flashItem, isFresh, useLeave } from "../motion.ts";
@@ -379,22 +377,14 @@ function DraftCard({ draft }: { draft: Draft }) {
   const created = draft.status === "created" && draft.createdAssistantId;
   // 建好以后：头像跟着新助手走，细节收起来，留职责和「查看」
   const made = created ? s.assistants.find((a) => a.id === draft.createdAssistantId) : undefined;
-  // 还没建出来时也先按当前系列分一个角色，卡片上的头像和建成后的样子对得上
-  const character = made ? undefined : draftCastingPick(getAvatarSeries(s.settings.settings.general.avatarSeries), s.assistants, {
-    id: draft.id,
-    name: draft.name,
-    duty: draft.duty,
-    dutyLong: draft.dutyLong,
-    sprite: draft.sprite,
-    createdAt: draft.createdAt,
-  });
+  // 卡片上的头像按 draft.sprite 指向的头像在当前这一套里取图：和建成后的样子一致
   // 建出来的助手归档了：点过去也没这人了，就说明一下
   const archived = Boolean(created) && !made;
   const modeValue = created ? Boolean(made?.topics ?? draft.topics) : topics;
   return (
     <div className="draft">
         <div className="top">
-          <Avatar assistantId={made?.id} character={character} sprite={made?.sprite ?? draft.sprite} size={46} />
+          <Avatar assistantId={made?.id} sprite={made?.sprite ?? draft.sprite} size={46} />
           <div>
             <div className="dn">{draft.name}</div>
             <div className="ds">{draft.status === "created" ? t("新助手 · 已创建") : t("新助手 · 草稿")}</div>

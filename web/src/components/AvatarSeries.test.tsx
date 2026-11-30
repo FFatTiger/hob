@@ -96,12 +96,13 @@ describe("头像组件按系列画", () => {
   });
 
   it("生图系列直接画那张图，不跟助手颜色变，状态标记照常", () => {
+    // sprite 指向的头像 server（服务器）在动物这套里对应企鹅
     const html = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES}>
         <Avatar assistantId="a" sprite="server:teal" size={40} motion="think" mark="done" />
       </AvatarSeriesProvider>,
     );
-    expect(html).toContain('src="/avatars/animals-flat/panda.webp"');
+    expect(html).toContain('src="/avatars/animals-flat/penguin.webp"');
     expect(html).not.toContain("av-eyes");
     // 思考时整张图歪一下，状态标记不跟着动
     expect(html).toMatch(/class="av-img av-img-motion av-img-think"/);
@@ -111,13 +112,13 @@ describe("头像组件按系列画", () => {
 
   it("图片系列的简单动作：思考歪头、执行点头、首页偶尔歪一下，不动时没有动画类", () => {
     const work = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES}>
         <Avatar assistantId="a" sprite="hob" size={40} motion="work" />
       </AvatarSeriesProvider>,
     );
     expect(work).toMatch(/av-img-work/);
     const home = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "panda" }}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES}>
         <Avatar assistantId="a" sprite="hob" size={40} motion="home" />
       </AvatarSeriesProvider>,
     );
@@ -129,12 +130,12 @@ describe("头像组件按系列画", () => {
 
   it("换了系列，同一个助手的头像跟着变", () => {
     const flame = renderToStaticMarkup(
-      <AvatarSeriesProvider series={FLAME_SERIES} picks={{ a: "server" }}>
+      <AvatarSeriesProvider series={FLAME_SERIES}>
         <Avatar assistantId="a" sprite="server:teal" size={40} />
       </AvatarSeriesProvider>,
     );
     const image = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={{ a: "penguin" }}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES}>
         <Avatar assistantId="a" sprite="server:teal" size={40} />
       </AvatarSeriesProvider>,
     );
@@ -164,9 +165,8 @@ describe("头像组件按系列画", () => {
       unread: 0,
       busy: [],
     } as GroupSummary;
-    const picks = { hob: "lion", writer: "cat", ops: "penguin" };
     const html = renderToStaticMarkup(
-      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES} picks={picks}>
+      <AvatarSeriesProvider series={ANIMALS_FLAT_SERIES}>
         <GroupCluster g={group} assistants={[hob, writer, ops]} size={40} />
       </AvatarSeriesProvider>,
     );

@@ -2,9 +2,9 @@
 import { useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarSeriesError } from "../../../shared/types.ts";
-import { avatarName, type AvatarSeries } from "../../../shared/avatar-series.ts";
-import { displayPicks } from "../../../shared/avatar-casting.ts";
+import { avatarName, characterForFace, type AvatarSeries } from "../../../shared/avatar-series.ts";
 import { avatarStyleEntryName, groupAvatarSeries } from "../../../shared/avatar-styles.ts";
+import { parseSprite } from "../../../shared/sprites.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 
@@ -60,18 +60,24 @@ export function AvatarPicker({
   const active = shapes.find((shape) => shape.styles.some((entry) => entry.series.id === value));
   const [picked, setPicked] = useState<string | null>(null);
   const shape = shapes.find((item) => item.key === picked) ?? active ?? shapes[0];
-  /** 一个形象里摆出来的几个头像：主助手加两三个别的角色，同一个角色只摆一次 */
+  /** 一个形象里摆出来的几个头像：按助手指向的头像去这一套里取图，同一个头像只摆一次 */
   const facesOf = (series: AvatarSeries) => {
-    const picks = displayPicks(series, faces);
-    return faces
-      .filter((assistant, index) => faces.findIndex((other) => picks[other.id] === picks[assistant.id]) === index)
-      .slice(0, 3)
-      .map((assistant) => ({ assistant, character: picks[assistant.id] }));
+    const seen = new Set<string>();
+    const out: { assistant: AssistantSummary; character?: string }[] = [];
+    for (const assistant of faces) {
+      const face = parseSprite(assistant.sprite)?.face;
+      if (!face || seen.has(face)) continue;
+      seen.add(face);
+      out.push({ assistant, character: characterForFace(series, face)?.id });
+    }
+    return out.slice(0, 3);
   };
-  /** 主助手在这一套里的角色：画风卡上摆它 */
+  /** 主助手的头像在这一套里的图：画风卡上摆它 */
   const primaryFaceOf = (series: AvatarSeries) => {
     const primary = faces.find((assistant) => assistant.primary) ?? faces[0];
-    return primary ? { assistant: primary, character: displayPicks(series, faces)[primary.id] } : undefined;
+    if (!primary) return undefined;
+    const face = parseSprite(primary.sprite)?.face;
+    return { assistant: primary, character: face ? characterForFace(series, face)?.id : undefined };
   };
   return (
     <>

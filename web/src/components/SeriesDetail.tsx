@@ -1,60 +1,65 @@
-// 头像详情页（设置 → 外观 → 头像里点进来）：一屏只有系列名、全家福（每个助手一个头像加名字）和主按钮。
-// 过程藏在头像后面：正在生成的头像在呼吸，失败的头像角上有个红点；点开是一个小面板：大图，下面挑角色或者生成新的。
+// 头像详情页（设置 → 外观 → 头像里点进来）：一屏只有系列名、全家福（这一套里的每个头像）和主按钮。
+// 网格列的是头像，不是助手：有助手在用的排前面（主助手的第一），格下写用它的助手名；没人用的排后面，不写字。
+// 有助手在用、这一套里还没有图的：占位格，画它火苗里的样子，淡一些；这些算缺图，底部可以一次生成。
+// 过程藏在头像后面：正在生成的呼吸，失败的红点；点开是一个小面板：大图 128，下面一个按钮（重画 / 生成）。
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   BUILTIN_AVATAR_SERIES,
   avatarName,
+  characterForFace,
+  facesWithPictures,
   getAvatarSeries,
   hasCastFlow,
-  seriesMappings,
-  type AvatarMapping,
   type AvatarSeries,
   type PixelAvatarSeries,
 } from "../../../shared/avatar-series.ts";
-import { castOf } from "../../../shared/avatar-cast.ts";
-import { displayPicks, pickedAssistantsOf } from "../../../shared/avatar-casting.ts";
+import { allFaces, faceById, type Face } from "../../../shared/faces.ts";
 import { t } from "../../../shared/i18n.ts";
+import { parseSprite } from "../../../shared/sprites.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, patchAssistant, saveSettings, setSection, startAvatarGen, startAvatarGenCast, useApp } from "../store.ts";
+import { closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
 import { PageHead, SubBack } from "./SettingsParts.tsx";
-import { SpritePicker } from "./Panel.tsx";
 import { useMenu } from "./use-menu.ts";
 
-/** 一个助手在这个系列里最新的那次生成（按开始时间取最新，别依赖传入顺序）。 */
-export function latestRun(runs: AvatarGenRun[], seriesId: string, assistantId: string): AvatarGenRun | undefined {
+/** 一个头像在这套系列里最新的那次生成（按开始时间取最新，别依赖传入顺序）。 */
+export function latestRun(runs: AvatarGenRun[], seriesId: string, face: string): AvatarGenRun | undefined {
   return runs
-    .filter((run) => run.seriesId === seriesId && run.assistantId === assistantId)
+    .filter((run) => run.seriesId === seriesId && run.face === face)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
 }
 
-/** 角色表里这个角色在这个系列里最新的那次生成（按角色表画的 run 没有助手，按 castCharacter 找）。 */
-export function latestCastRun(runs: AvatarGenRun[], seriesId: string, characterId: string): AvatarGenRun | undefined {
-  return runs
-    .filter((run) => run.seriesId === seriesId && run.castCharacter === characterId)
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
-}
-
-/** 还没画好的角色：虚线圆里写名字的第一个字，代替头像。 */
+/** 还没画好的头像：虚线圆里写名字的第一个字，代替头像。 */
 export function PendingAvatar({ name, size, title }: { name: string; size: number; title?: string }) {
   return <span className="series-pending" style={{ width: size, height: size, fontSize: Math.round(size * 0.45) }} title={title ?? name} aria-label={name}>{[...name][0]}</span>;
 }
 
-/** 全家福里的一格：一个助手，或者一个还没画好、又没有助手分到的角色。 */
-interface Face {
-  key: string;
-  name: string;
-  /** 这个系列里已经画出来的角色；没有就是占位 */
-  characterId?: string;
-  /** 挑角色、生成新的都按这个助手来 */
-  assistant?: AssistantSummary;
-  /** 按角色表来的系列：重画的是角色本身，不是某个助手 */
-  redrawCharacter?: string;
+/** 缺图的头像：画它火苗里的样子，淡一些。 */
+export function FlamePlaceholder({ face, sprite, size }: { face: string; sprite: string; size: number }) {
+  const color = parseSprite(sprite)?.color ?? "slate";
+  return (
+    <span className="series-flame-placeholder">
+      <Avatar series={getAvatarSeries("flame")} sprite={`${face}:${color}`} size={size} />
+    </span>
+  );
+}
+
+/** 全家福里的一格：一个头像。 */
+interface SeriesFace {
+  face: string;
+  /** 用这个头像的助手名（几个用顿号连起来）；没人用就是空 */
+  users: string;
+  /** 用这个头像的助手里第一个的 sprite（取颜色、画火苗里的样子） */
+  sprite: string;
+  /** 这一套里已经有图 */
+  drawn: boolean;
   running: boolean;
   /** 失败的那次生成：头像角上一个红点，点开说一句原因 */
   failed?: AvatarGenRun;
+  /** 正在给这个头像选角（还没开始出图） */
+  casting: boolean;
 }
 
 /** 生成失败的一句话原因：run 自己记了原因就用它，没有就用最后那次没过的检查。 */
@@ -64,40 +69,57 @@ export function failReason(run: AvatarGenRun): string {
   return checks.filter((check) => !check.ok).map((check) => check.text).join("；") || t("生成失败");
 }
 
-/** 全家福的每一格：先按助手排，再补上角色表里还没画好、又没有助手分到的角色。 */
-export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[], mappings: AvatarMapping[], runs: AvatarGenRun[], casting: Record<string, boolean> = {}): Face[] {
-  const faces: Face[] = assistants.map((assistant) => {
-    const mapping = mappings.find((item) => item.assistantId === assistant.id)!;
-    const run = latestRun(runs, series.id, assistant.id);
-    // 按角色表来的系列：分到的角色还没画好，重画的是那个角色
-    const castRun = mapping.pending ? latestCastRun(runs, series.id, mapping.characterId) : undefined;
-    // 没画好：头像位置是占位（虚线圆加名字的第一个字）
-    const placeholder = Boolean(mapping.pending);
-    return {
-      key: `a:${assistant.id}`,
-      name: assistant.name,
-      assistant,
-      ...(placeholder ? {} : { characterId: mapping.characterId }),
-      ...(mapping.pending ? { redrawCharacter: mapping.characterId } : {}),
-      running: run?.status === "running" || castRun?.status === "running" || Boolean(casting[assistant.id] && !run),
-      failed: run?.status === "failed" ? run : castRun?.status === "failed" ? castRun : undefined,
-    };
-  });
-  const cast = castOf(series);
-  if (!cast) return faces;
-  // 角色表里还没画好、又没有助手分到的角色也摆进来：不然它没有地方可以重画
-  const taken = new Set(mappings.map((mapping) => mapping.characterId));
-  for (const character of cast.characters) {
-    if (taken.has(character.id) || series.characters.some((drawn) => drawn.id === character.id)) continue;
-    const castRun = latestCastRun(runs, series.id, character.id);
-    faces.push({ key: `c:${character.id}`, name: avatarName(character), redrawCharacter: character.id, running: castRun?.status === "running", failed: castRun?.status === "failed" ? castRun : undefined });
+/**
+ * 全家福的每一格：先排在用的头像（主助手的第一，其余按左栏顺序），再排没人用的头像。
+ * 在用的头像里，这一套没有图的算缺图（画火苗里的样子）。
+ */
+export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[], runs: AvatarGenRun[], casting: Record<string, boolean> = {}): SeriesFace[] {
+  const ordered = [...assistants].sort((a, b) => Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden));
+  const byFace = new Map<string, AssistantSummary[]>();
+  for (const assistant of ordered) {
+    const face = parseSprite(assistant.sprite)?.face;
+    if (!face) continue;
+    byFace.set(face, [...(byFace.get(face) ?? []), assistant]);
   }
-  return faces;
+  const drawn = facesWithPictures(series);
+  const out: SeriesFace[] = [];
+  for (const [face, users] of byFace) {
+    const run = latestRun(runs, series.id, face);
+    out.push({
+      face,
+      users: users.map((assistant) => assistant.name).join("、"),
+      sprite: users[0]!.sprite,
+      drawn: drawn.has(face),
+      running: run?.status === "running" || Boolean(casting[face]),
+      failed: run?.status === "failed" ? run : undefined,
+      casting: Boolean(casting[face]),
+    });
+  }
+  const used = new Set(byFace.keys());
+  for (const face of allFaces()) {
+    if (used.has(face.id)) continue;
+    const run = latestRun(runs, series.id, face.id);
+    out.push({
+      face: face.id,
+      users: "",
+      sprite: faceSpriteFor(face),
+      drawn: drawn.has(face.id),
+      running: run?.status === "running" || Boolean(casting[face.id]),
+      failed: run?.status === "failed" ? run : undefined,
+      casting: Boolean(casting[face.id]),
+    });
+  }
+  return out;
 }
 
-/** 点开一格后的小面板：大头像、失败时一句原因；助手的格子下面是「给它挑一个形象」的网格，最后一格生成新的。桌面是浮层，手机是底部抽屉。 */
-export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onClose }: {
-  face: Face;
+/** 没人用的头像：拿它的预设默认色画火苗里的样子。 */
+function faceSpriteFor(face: Face): string {
+  return face.preset && face.flame && typeof face.flame === "string" ? `${face.id}` : `${face.id}:orange`;
+}
+
+/** 点开一格后的小面板：大头像 128；有图的「重画」，缺图的「生成」；失败时说一句原因。桌面是浮层，手机是底部抽屉。 */
+export function SeriesFaceSheet({ entry, series, busy, canGenerate, onRedraw, onClose }: {
+  entry: SeriesFace;
   series: AvatarSeries;
   busy: boolean;
   /** 这一套能生成、图像生成也开着 */
@@ -105,80 +127,47 @@ export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onC
   onRedraw: () => void;
   onClose: () => void;
 }) {
+  const picture = characterForFace(series, entry.face);
   return (
     <div className="series-sheet" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="series-sheet-card" role="dialog" aria-modal="true" aria-label={face.name}>
-        <div className={`series-sheet-face${face.running ? " running" : ""}`}>
-          {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} size={128} /> : <PendingAvatar name={face.name} size={128} />}
-          {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
+      <div className="series-sheet-card" role="dialog" aria-modal="true" aria-label={faceNameOf(entry.face)}>
+        <div className={`series-sheet-face${entry.running ? " running" : ""}`}>
+          {picture ? <Avatar series={series} character={picture.id} sprite={entry.sprite} size={128} /> : <FlamePlaceholder face={entry.face} sprite={entry.sprite} size={128} />}
+          {entry.failed ? <span className="series-dot" aria-hidden="true" /> : null}
         </div>
-        <div className="series-sheet-name">{face.name}</div>
-        {face.failed ? <div className="series-sheet-reason">{failReason(face.failed)}</div> : null}
-        {!face.assistant ? (
-          // 角色表里没画好、又没有助手分到的角色：只能重画它本身
-          canGenerate ? <button type="button" className="hob-btn hob-btn-primary" disabled={busy || face.running} onClick={onRedraw}>{t("重画")}</button> : null
-        ) : series.supportsProps ? (
-          // 画助手本人的形象（火苗）：一个角色，能改的是标志物和颜色
-          <div className="series-sheet-picker">
-            <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} series={series} onDone={onClose} />
-          </div>
-        ) : (
-          <FaceChoices face={face} assistant={face.assistant} series={series} busy={busy} canGenerate={canGenerate} onGenerate={onRedraw} />
-        )}
+        {entry.failed ? <div className="series-sheet-reason">{failReason(entry.failed)}</div> : null}
+        {canGenerate ? (
+          entry.drawn ? (
+            <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("重画")}</button>
+          ) : (
+            <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("生成")}</button>
+          )
+        ) : null}
       </div>
     </div>
   );
 }
 
-/** 这个助手在这一套里能用的角色，每格头像加名字，现在用的打勾；最后一格「＋」给它生成一个新的（失败时就是重试）。 */
-function FaceChoices({ face, assistant, series, busy, canGenerate, onGenerate }: { face: Face; assistant: AssistantSummary; series: AvatarSeries; busy: boolean; canGenerate: boolean; onGenerate: () => void }) {
-  const [error, setError] = useState<string | null>(null);
-  // 别的助手自己生成的角色不给挑；共用的和它自己的都能挑
-  const pickable = series.characters.filter((character) => !("owner" in character) || character.owner === assistant.id);
-  const pick = async (characterId: string) => {
-    if (characterId === face.characterId) return;
-    setError(await patchAssistant(assistant.id, { avatarPicks: { [series.id]: characterId } }));
-  };
-  return (
-    <>
-      <div className="series-choices" role="group" aria-label={t("角色")}>
-        {pickable.map((character) => {
-          const on = character.id === face.characterId;
-          return (
-            <button key={character.id} type="button" className={`series-cell${on ? " on" : ""}`} aria-pressed={on} onClick={() => void pick(character.id)}>
-              <span className="series-cell-face"><Avatar series={series} character={character.id} sprite={assistant.sprite} size={64} /></span>
-              <span className="series-cell-name">{avatarName(character)}</span>
-            </button>
-          );
-        })}
-        {canGenerate ? (
-          <button type="button" className={`series-cell series-new${face.running ? " running" : ""}`} disabled={busy || face.running} onClick={onGenerate}>
-            <span className="series-cell-face"><span className="series-pending"><Icon name="plus" size={24} /></span></span>
-            <span className="series-cell-name">{face.failed ? t("重试") : t("生成新的")}</span>
-          </button>
-        ) : null}
-      </div>
-      {error ? <div className="badline" role="alert">{error}</div> : null}
-    </>
-  );
+function faceNameOf(face: string): string {
+  return faceById(face)?.name ?? face;
 }
 
 export function SeriesDetail({ id }: { id: string }) {
   const s = useApp();
-  /** 点开的那一格：助手是 a:<id>，还没画好的角色是 c:<id> */
+  /** 点开的那一格：头像 id */
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** 新流程里正在给哪些助手单独选角（还没开始出图） */
+  /** 正在给哪些头像选角（还没开始出图） */
   const [casting, setCasting] = useState<Record<string, boolean>>({});
   const menu = useMenu();
   useEffect(() => { setOpen(null); setError(null); setCasting({}); }, [id]);
-  // 新流程：这个助手的 run 出来了就不再算「正在选角」
+  // 新流程：这个头像的 run 出来了就不再算「正在选角」
   useEffect(() => {
     setCasting((current) => {
       const next = { ...current };
-      for (const assistantId of Object.keys(current)) {
-        if (s.avatarGen.runs.some((run) => run.seriesId === id && run.assistantId === assistantId)) delete next[assistantId];
+      for (const face of Object.keys(current)) {
+        if (s.avatarGen.runs.some((run) => run.seriesId === id && run.face === face)) delete next[face];
       }
       return next;
     });
@@ -208,44 +197,40 @@ export function SeriesDetail({ id }: { id: string }) {
     );
   }
   const active = s.settings.settings.general.avatarSeries;
-  const assistants = [...s.assistants].sort((a, b) => Number(b.primary) - Number(a.primary) || Number(a.hidden) - Number(b.hidden));
-  const mappings = seriesMappings(series, assistants, { picks: displayPicks(series, assistants), picked: pickedAssistantsOf(series) });
-  const missing = mappings.filter((mapping) => mapping.pending);
-  // 这套系列有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：生成走新流程，不走写主体
+  const faces = buildFaces(series, s.assistants, s.avatarGen.runs, casting);
+  const assistantCount = faces.filter((entry) => entry.users).length;
+  const missing = faces.filter((entry) => !entry.drawn && entry.users);
+  // 这套系列有给头像画图的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：生成走新流程，不走写主体
   const newFlow = hasCastFlow(series);
   const canGenerate = Boolean(series.generation) && series.kind !== "vector";
   const imageOff = s.settings.settings.image.source === "off";
   // 导出、删除只对自己设计的系列有
   const canManage = series.origin?.source === "user";
-  const faces = buildFaces(series, assistants, mappings, s.avatarGen.runs, casting);
 
-  // regenerate：这个助手画过一次以后再画，模型写的标志物先重写一遍
-  const generateOne = async (assistantId: string, regenerate = false) => {
-    // 新流程：给这个助手单独选角，再带着基准画一张（已经画过的重新生成也走这里）
-    if (newFlow) setCasting((current) => ({ ...current, [assistantId]: true }));
+  // regenerate：画过一次以后再画，模型写的标志物先重写一遍
+  const draw = async (face: string, regenerate = false) => {
+    // 新流程：给这个头像单独选角，再带着基准画一张（已经画过的重画也走这里）
+    if (newFlow) setCasting((current) => ({ ...current, [face]: true }));
     const message = newFlow
-      ? (await designAvatarSeries.generate(series.id, assistantId, regenerate)).error
-      : await startAvatarGen(series.id, [assistantId]);
-    if (message) setCasting((current) => ({ ...current, [assistantId]: false }));
+      ? (await designAvatarSeries.generate(series.id, face, regenerate)).error
+      : await startAvatarGen(series.id, [face]);
+    if (message) setCasting((current) => ({ ...current, [face]: false }));
     return message;
   };
-  // 面板里的那一个动作：没画好的角色重画角色，其余重新生成这个助手的头像
-  const redraw = async (face: Face) => {
+  const redraw = async (entry: SeriesFace) => {
     setBusy(true);
     setError(null);
-    // 助手的格子：给这个助手生成一个新的（画过的照样重写模型写的标志物）；没有助手分到的角色：重画它本身
-    const message = face.assistant
-      ? await generateOne(face.assistant.id, Boolean(latestRun(s.avatarGen.runs, series.id, face.assistant.id)))
-      : face.redrawCharacter ? await startAvatarGenCast(series.id, [face.redrawCharacter]) : t("生成失败");
+    const message = await draw(entry.face, entry.drawn);
     setBusy(false);
     if (message) setError(message);
+    else setOpen(null);
   };
   const generateMissing = async () => {
     setBusy(true);
     setError(null);
-    for (const mapping of missing) {
-      if (latestRun(s.avatarGen.runs, series.id, mapping.assistantId)?.status === "running") continue;
-      const message = await generateOne(mapping.assistantId);
+    for (const entry of missing) {
+      if (latestRun(s.avatarGen.runs, series.id, entry.face)?.status === "running") continue;
+      const message = await draw(entry.face);
       if (message) { setError(message); break; }
     }
     setBusy(false);
@@ -256,7 +241,7 @@ export function SeriesDetail({ id }: { id: string }) {
     setBusy(false);
     if (!ok) setError(s.notice ?? t("保存失败，请重试。"));
   };
-  const opened = faces.find((face) => face.key === open);
+  const opened = faces.find((entry) => entry.face === open);
 
   return (
     <>
@@ -270,16 +255,20 @@ export function SeriesDetail({ id }: { id: string }) {
         ) : null}
       />
       <div className="series-family" role="group" aria-label={t("全家福")}>
-        {faces.map((face) => (
-          <button key={face.key} type="button" className={`series-cell${face.running ? " running" : ""}`} onClick={() => setOpen(face.key)}>
-            <span className="series-cell-face">
-              {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} size={88} /> : <PendingAvatar name={face.name} size={88} />}
-              {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
-            </span>
-            <span className="series-cell-name">{face.name}</span>
-          </button>
-        ))}
+        {faces.map((entry) => {
+          const picture = characterForFace(series, entry.face);
+          return (
+            <button key={entry.face} type="button" className={`series-cell${entry.running ? " running" : ""}`} onClick={() => setOpen(entry.face)}>
+              <span className="series-cell-face">
+                {picture ? <Avatar series={series} character={picture.id} sprite={entry.sprite} size={88} /> : <FlamePlaceholder face={entry.face} sprite={entry.sprite} size={88} />}
+                {entry.failed ? <span className="series-dot" aria-hidden="true" /> : null}
+              </span>
+              {entry.users ? <span className="series-cell-name" title={entry.users}>{entry.users}</span> : null}
+            </button>
+          );
+        })}
       </div>
+      {assistantCount === 0 ? <div className="note">{t("这一套里还没有头像。")}</div> : null}
       {error ? <div className="badline" role="alert">{error}</div> : null}
       <div className="sfoot series-foot">
         {active === series.id ? (
@@ -302,7 +291,7 @@ export function SeriesDetail({ id }: { id: string }) {
       ) : null}
       {opened ? createPortal(
         <SeriesFaceSheet
-          face={opened}
+          entry={opened}
           series={series}
           busy={busy}
           canGenerate={canGenerate && !imageOff}
@@ -321,7 +310,7 @@ export function SeriesDetail({ id }: { id: string }) {
   }
 
   async function remove() {
-    if (!window.confirm(t("删掉这套系列？已生成的角色、参考图都会删掉，不能恢复。"))) return;
+    if (!window.confirm(t("删掉这套系列？已生成的图、参考图都会删掉，不能恢复。"))) return;
     const { error: message } = await designAvatarSeries.remove(series.id);
     if (message) setError(message);
     else closeSub();
@@ -363,7 +352,7 @@ function Step({ label, state, children }: { label: string; state: StepState; chi
   );
 }
 
-/** 规整后的像素结果（还不一定是角色）：套一个临时系列画出来，放大看。 */
+/** 规整后的像素结果（还不一定是这张图）：套一个临时系列画出来，放大看。 */
 function PixelPreview({ result, size }: { result: PixelAvatarResult; size: number }) {
   const character = { id: "candidate", name: "candidate", keywords: [], defaultColor: "slate" as const, art: result.art, pal: result.pal, eyeBg: result.eyeBg, eyeColor: result.eyeColor };
   const series: PixelAvatarSeries = { id: "candidate", name: "candidate", kind: "pixel", size: result.art.length, ink: result.ink, hob: "candidate", supportsProps: false, colorSlots: {}, characters: [character] };
@@ -388,28 +377,21 @@ function failureOf(attempt: AvatarGenAttempt): string {
   return (attempt.checks ?? []).filter((check) => !check.ok).map((check) => check.text).join("；");
 }
 
-/** 生成进度卡：一个助手一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和两个按钮，失败是原因和重试。 */
-export function GenCard({ run, series, sprite, newFlow, onRetry, onUsePreset }: {
+/** 生成进度卡：一个头像一次生成。每一步一行；重画追加一组「第 n 次：原因 …」。完成后是最终头像和重画，失败是原因和重试。 */
+export function GenCard({ run, series, sprite, newFlow, onRetry }: {
   run: AvatarGenRun;
   series: AvatarSeries;
   sprite: string;
-  onRetry: () => void;
   /** 这套系列走新流程：失败时「重试」也重新选角、带着基准画，不走老的写主体那一套 */
   newFlow?: boolean;
-  /** 失败时「改用预设角色」；设计新系列时没有预设，不传就不出这个按钮 */
-  onUsePreset?: () => void;
+  onRetry: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = run.status === "running" ? run.step : undefined;
-  const accept = async () => {
-    setBusy(true);
-    const message = await acceptAvatarGen(run.id);
-    setBusy(false);
-    if (message) setError(message);
-  };
+  const picture = characterForFace(series, run.face);
   const retry = async () => {
-    // 新流程的系列：失败也重新选角、带着基准画，和「生成」「重新生成」走同一条路
+    // 新流程的系列：失败也重新选角、带着基准画，和「生成」「重画」走同一条路
     if (newFlow) {
       onRetry();
       return;
@@ -437,7 +419,7 @@ export function GenCard({ run, series, sprite, newFlow, onRetry, onUsePreset }: 
         </span>
         {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
       </div>
-      <Step label={run.castCharacter || run.role ? t("角色") : newFlow ? t("选角") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : newFlow && !run.castCharacter && !run.role && run.status === "failed" ? "failed" : "done"}>
+      <Step label={run.role ? t("角色") : newFlow ? t("选角") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : newFlow && !run.role && run.status === "failed" ? "failed" : "done"}>
         {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (
@@ -453,15 +435,14 @@ export function GenCard({ run, series, sprite, newFlow, onRetry, onUsePreset }: 
           ))}
         </div>
       ))}
-      {run.status === "done" && run.characterId ? (
+      {run.status === "done" && picture ? (
         <div className="gen-result">
           <div className="gen-sizes">
-            {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={run.characterId} sprite={sprite} size={size} />)}
+            {[24, 40, 64].map((size) => <Avatar key={size} series={series} character={picture.id} sprite={sprite} size={size} />)}
           </div>
           <div className="gen-actions">
-            {run.auto || run.castCharacter ? null : <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void accept()}>{t("用这个")}</button>}
-            <span className="gen-auto" title={run.castCharacter ? t("按职责分给助手") : t("生成好自动换上")}>{run.castCharacter ? t("按职责分给助手") : run.auto ? t("已自动换上") : null}</span>
-            <button type="button" className="hob-btn" disabled={busy} onClick={onRetry}>{t("重新生成")}</button>
+            <span className="gen-auto">{run.auto ? t("已自动换上") : null}</span>
+            <button type="button" className="hob-btn" disabled={busy} onClick={onRetry}>{t("重画")}</button>
           </div>
         </div>
       ) : null}
@@ -470,7 +451,6 @@ export function GenCard({ run, series, sprite, newFlow, onRetry, onUsePreset }: 
           <div className="gen-fail">{run.error}</div>
           <div className="gen-actions">
             <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void retry()}>{t("重试")}</button>
-            {onUsePreset ? <button type="button" className="hob-btn" disabled={busy} onClick={onUsePreset}>{t("改用预设角色")}</button> : null}
           </div>
         </div>
       ) : null}

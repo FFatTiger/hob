@@ -5,6 +5,7 @@ import type { AvatarSeries } from "./avatar-series.ts";
 // @@imports
 import { WHALE_GIRL_CAST } from "./avatar-cast.ts";
 import { ANIMALS_CAST } from "./avatar-cast.ts";
+import { DUTY_SLOTS } from "./avatar-cast.ts";
 
 export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
   // @@series
@@ -35,7 +36,7 @@ export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
       "background": "#ffffff",
       "subjectClass": "小鲸鱼"
     },
-    characters: WHALE_GIRL_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/whale-girl/${character.id}.webp` })),
+    characters: WHALE_GIRL_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: `/avatars/whale-girl/${character.id}.webp` })),
   },
   {
     "id": "animals-anime",
@@ -63,6 +64,6 @@ export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
       "background": "#ff00ff",
       "subjectClass": "动物"
     },
-    characters: ANIMALS_CAST.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: `/avatars/animals-anime/${character.id}.webp` })),
+    characters: ANIMALS_CAST.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: `/avatars/animals-anime/${character.id}.webp` })),
   },
 ];

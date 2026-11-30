@@ -11,13 +11,12 @@ import {
   type ColorId,
   type PropOverlay,
 } from "./sprites.ts";
-import { faceById, faceOverlay, type Face } from "./faces.ts";
+import { faceById, faceOverlay, isFaceIdShape, type Face } from "./faces.ts";
 import { currentLocale } from "./i18n.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
-import { ANIMALS_CAST, castOf, isPendingCastCharacter } from "./avatar-cast.ts";
+import { ANIMALS_CAST, DUTY_SLOTS, castOf } from "./avatar-cast.ts";
 import { EXTRA_BUILTIN_SERIES } from "./avatar-builtin-extra.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
-import type { Assistant } from "./types.ts";
 
 /** 系列和角色的名字：数据里中文、英文各存一份，按界面语言取（没英文就用中文）。 */
 export function avatarName(entry: { name: string; nameEn?: string }): string {
@@ -100,6 +99,8 @@ export interface PixelAvatarCharacter {
   name: string;
   nameEn?: string;
   keywords: string[];
+  /** 这张图是哪个头像的（头像 id，见 shared/faces.ts） */
+  face?: string;
   defaultColor: ColorId;
   art: string[];
   pal: Record<string, string>;
@@ -177,6 +178,8 @@ export interface VectorAvatarCharacter {
   name: string;
   nameEn?: string;
   keywords: string[];
+  /** 这张图是哪个头像的（头像 id，见 shared/faces.ts） */
+  face?: string;
   defaultColor: ColorId;
   parts: VectorPathPart[];
   expressions?: Partial<Record<AvatarExpressionState, VectorExpression>>;
@@ -211,6 +214,8 @@ export interface ImageAvatarCharacter {
   name: string;
   nameEn?: string;
   keywords: string[];
+  /** 这张图是哪个头像的（头像 id，见 shared/faces.ts） */
+  face?: string;
   /** 图片路径，以 / 开头、相对于 web 根目录，如 /avatars/animals-flat/lion.webp */
   src: string;
   expressions?: Partial<Record<AvatarExpressionState, string>>;
@@ -236,27 +241,25 @@ export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | Ima
 export type AvatarSeries = PixelAvatarSeries | VectorAvatarSeries | ImageAvatarSeries;
 
 /**
- * 生成出来的角色：在角色数据上多几样。带 owner（助手 id），只给这个助手用，不进别的助手的自动分配。
+ * 生成出来的图：在角色数据上多几样。记着它是哪个头像的（face）：一个头像在一套（形象 × 画风）里最多一张，重画就换掉旧的。
  * 像素系列带 art / pal / eyeBg / eyeColor，图片系列带 src（服务端提供的图片路径）。
  */
 export interface GeneratedAvatarCharacter {
   id: string;
   seriesId: string;
-  owner: string;
+  /** 这张图是哪个头像的（头像 id，见 shared/faces.ts） */
+  face: string;
   createdAt: string;
   /** 写主体那一步定下的外观描述（英文名词短语） */
   subject: string;
   character: PixelAvatarCharacter | ImageAvatarCharacter;
 }
 
-/** 合并后的系列里，角色可能带 owner（生成的）；内置角色没有。 */
-export type OwnedAvatarCharacter = AvatarCharacter & { owner?: string };
-
 export type MergedAvatarSeries<T extends AvatarSeries = AvatarSeries> = T extends PixelAvatarSeries
-  ? Omit<PixelAvatarSeries, "characters"> & { characters: (PixelAvatarCharacter & { owner?: string })[] }
+  ? Omit<PixelAvatarSeries, "characters"> & { characters: PixelAvatarCharacter[] }
   : T extends VectorAvatarSeries
-    ? Omit<VectorAvatarSeries, "characters"> & { characters: (VectorAvatarCharacter & { owner?: string })[] }
-    : Omit<ImageAvatarSeries, "characters"> & { characters: (ImageAvatarCharacter & { owner?: string })[] };
+    ? Omit<VectorAvatarSeries, "characters"> & { characters: VectorAvatarCharacter[] }
+    : Omit<ImageAvatarSeries, "characters"> & { characters: ImageAvatarCharacter[] };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const SLUG = /^[a-z0-9-]+$/;
@@ -389,6 +392,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
       if (!isImageSrc(char.src)) {
         errors.push(`${prefix}.src 要是一个以 / 开头、以 .webp / .png / .jpg 结尾的图片路径，收到「${String(char.src)}」`);
       }
+      if (char.face !== undefined && (typeof char.face !== "string" || !isFaceIdShape(char.face))) {
+        errors.push(`${prefix}.face 要是头像 id（错的是「${String(char.face)}」）`);
+      }
       if (char.expressions !== undefined) {
         if (!isObject(char.expressions)) {
           errors.push(`${prefix}.expressions 必须是对象`);
@@ -427,6 +433,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
         ? (char.defaultColor as ColorId)
         : undefined;
       if (!defaultColor) errors.push(`${prefix}.defaultColor 无效`);
+      if (char.face !== undefined && (typeof char.face !== "string" || !isFaceIdShape(char.face))) {
+        errors.push(`${prefix}.face 要是头像 id（错的是「${String(char.face)}」）`);
+      }
 
       if (!isObject(char.pal)) {
         errors.push(`${prefix}.pal 必须是对象`);
@@ -630,6 +639,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
         ? (char.defaultColor as ColorId)
         : undefined;
       if (!defaultColor) errors.push(`${prefix}.defaultColor 无效`);
+      if (char.face !== undefined && (typeof char.face !== "string" || !isFaceIdShape(char.face))) {
+        errors.push(`${prefix}.face 要是头像 id（错的是「${String(char.face)}」）`);
+      }
 
       if (!Array.isArray(char.parts) || char.parts.length === 0) {
         errors.push(`${prefix}.parts 不能为空`);
@@ -805,7 +817,7 @@ function imageSeries(id: string, name: string, nameEn: string, style: string, ge
     hob: ANIMALS_CAST.hob,
     supportsProps: false,
     cast: ANIMALS_CAST.id,
-    characters: ANIMALS_CAST.characters.map((animal) => ({ id: animal.id, name: animal.name, nameEn: animal.nameEn, keywords: animal.keywords, defaultColor: animal.defaultColor, src: `/avatars/${id}/${animal.id}.webp` })),
+    characters: ANIMALS_CAST.characters.map((animal, index) => ({ id: animal.id, name: animal.name, nameEn: animal.nameEn, keywords: animal.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: animal.defaultColor, src: `/avatars/${id}/${animal.id}.webp` })),
     castDesign: animalsCastDesign(ANIMALS_CAST_STYLE[style] ?? ""),
     generation,
   };
@@ -856,11 +868,12 @@ export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
   supportsProps: false,
   colorSlots: {},
   cast: ANIMALS_CAST.id,
-  characters: ANIMALS_CAST.characters.map((animal) => ({
+  characters: ANIMALS_CAST.characters.map((animal, index) => ({
     id: animal.id,
     name: animal.name,
     nameEn: animal.nameEn,
     keywords: animal.keywords,
+    face: DUTY_SLOTS[index]!.face,
     defaultColor: animal.defaultColor,
     ...ANIMAL_PIXEL_ART[animal.id],
   })),
@@ -926,22 +939,22 @@ export function generatedAvatarCharacters(): readonly GeneratedAvatarCharacter[]
   return generatedCharacters;
 }
 
-/** 一个生成出来的角色换算成系列里的角色（带 owner）。id 和系列里已有的撞上就不要：内置的优先。 */
-function ownedCharacter(entry: GeneratedAvatarCharacter): OwnedAvatarCharacter | undefined {
+/** 一个生成出来的图换算成系列里的图（带 face）。id 和系列里已有的撞上就不要：内置的优先。 */
+function generatedCharacter(entry: GeneratedAvatarCharacter): AvatarCharacter | undefined {
   if (!entry.character || typeof entry.character.id !== "string") return undefined;
-  return { ...entry.character, owner: entry.owner } as OwnedAvatarCharacter;
+  return { ...entry.character, face: entry.face } as AvatarCharacter;
 }
 
-/** 把这个系列本机生成的角色接在内置角色后面。 */
+/** 把这个系列本机生成的图接在内置图后面（后面的优先，见 characterForFace）。 */
 export function mergeGeneratedCharacters<T extends AvatarSeries>(series: T, generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): T {
-  const own = generated.filter((entry) => entry.seriesId === series.id).map(ownedCharacter).filter((c): c is OwnedAvatarCharacter => Boolean(c));
+  const own = generated.filter((entry) => entry.seriesId === series.id).map(generatedCharacter).filter((c): c is AvatarCharacter => Boolean(c));
   if (!own.length) return series;
   const builtinIds = new Set(series.characters.map((c) => c.id));
   const extra = own.filter((c) => !builtinIds.has(c.id));
   return { ...series, characters: [...series.characters, ...extra] } as T;
 }
 
-/** 全部系列（内置 + 自己设计的 + 插件装的，各自并入本机生成的角色）。 */
+/** 全部系列（内置 + 自己设计的 + 插件装的，各自并入本机生成的图）。 */
 export function allAvatarSeries(generated: readonly GeneratedAvatarCharacter[] = generatedCharacters): AvatarSeries[] {
   return registeredAvatarSeries().map((series) => mergeGeneratedCharacters(series, generated));
 }
@@ -950,161 +963,31 @@ export function getAvatarSeries(id?: string): AvatarSeries {
   return allAvatarSeries().find((s) => s.id === id) ?? FLAME_SERIES;
 }
 
-/* ---------------- 自动分配：按职责关键词，撞了顺延 ---------------- */
-
-function hashId(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-/** 一个角色和这个助手的职责有多贴：名字、职责、长描述里的关键词加分，颜色相同再加一分。 */
-export function castCharacterScore(char: { id: string; keywords: readonly string[]; defaultColor?: ColorId }, assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite">): number {
-  const shortText = `${assistant.name} ${assistant.duty}`.toLowerCase();
-  const longText = `${assistant.dutyLong ?? ""} ${assistant.instructions ?? ""}`.toLowerCase();
-  let score = 0;
-  for (const rawKw of char.keywords) {
-    const kw = rawKw.trim().toLowerCase();
-    if (!kw) continue;
-    if (shortText.includes(kw)) score += 10;
-    else if (longText.includes(kw)) score += 4;
-  }
-  const color = parseSprite(assistant.sprite)?.color;
-  // 图片系列的角色没有默认颜色，只有像素/矢量角色（和角色表里的角色）才按颜色加一分
-  if (color && char.defaultColor === color) score += 1;
-  return score;
-}
+/* ---------------- 取图：一套形象里，一个头像对应哪张图 ---------------- */
 
 /**
- * 为一组助手在指定系列下分配角色 id（返回 { [assistantId]: characterId }）。
- * - 主助手默认 series.hob；其余按创建时间与 id 稳定排序，按职责关键词打分，撞了选下一个未用角色。
- * - 只有一个角色的形象（火苗）里每个人都分到它。
- * - 不再看 avatarPicks：手选和 seed 的结果都在选角结果里（shared/avatar-casting.ts），这里只给 seed / 还没收到选角结果的前端兜底。
+ * 一套形象里这个头像对应的图：生成的优先于自带的。
+ * 火苗（supportsProps：画的是助手本人）里每个头像都有图，就是火苗本体（手上那件东西另叠上去）。
+ * 没有就是没有：显示时退回这个头像在火苗里的样子。
  */
-export function resolveSeriesPicks(
-  series: AvatarSeries,
-  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  // 还没有角色的新系列（设计到一半）：谁都分不到；按角色表来的不算，角色表里就有
-  if (!series.characters.length && !castOf(series)) {
-    for (const a of assistants) out[a.id] = "";
-    return out;
+export function characterForFace(series: AvatarSeries, faceId: string | undefined): AvatarCharacter | undefined {
+  if (series.supportsProps) return series.characters[0];
+  if (!faceId) return undefined;
+  for (let index = series.characters.length - 1; index >= 0; index--) {
+    const character = series.characters[index]!;
+    if (character.face === faceId) return character;
   }
-
-  const cast = castOf(series);
-  const usedCount = new Map<string, number>();
-  const claim = (aid: string, cid: string) => {
-    out[aid] = cid;
-    usedCount.set(cid, (usedCount.get(cid) ?? 0) + 1);
-  };
-
-  const unassigned: typeof assistants[number][] = [];
-  for (const a of assistants) {
-    if (a.primary || a.id === "hob") claim(a.id, series.hob);
-    else unassigned.push(a);
-  }
-
-  // 稳定排序：同一组助手在任何排序/置顶操作后都拿到同一套分配
-  unassigned.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "") || a.id.localeCompare(b.id));
-
-  // 自动分配只从内置角色里挑，生成的角色不进池子；全是生成的角色（自己设计的系列）时退回到全部角色，宁可重复也不分不到
-  // 按角色表来的系列池子就是整张角色表（没画好的也算，见上）；否则只从内置角色里挑
-  let pool = cast
-    ? cast.characters.filter((c) => c.id !== series.hob)
-    : (series.characters.length > 1 ? series.characters.filter((c) => c.id !== series.hob) : [...series.characters]).filter((c) => !("owner" in c));
-  if (!pool.length) pool = [...(series.characters.length > 1 ? series.characters.filter((c) => c.id !== series.hob) : series.characters)];
-
-  for (const a of unassigned) {
-    const start = hashId(a.id) % pool.length;
-    const ranked = pool
-      .map((char, idx) => ({
-        char,
-        used: usedCount.get(char.id) ?? 0,
-        score: castCharacterScore(char, a),
-        order: (idx - start + pool.length) % pool.length,
-      }))
-      .sort((x, y) => y.score - x.score || x.order - y.order);
-    claim(a.id, ranked[0].char.id);
-  }
-
-  return out;
+  return undefined;
 }
 
-/**
- * 从池子里给一个助手挑一个角色：被占得少的优先，其次职责打分高的优先，最后按 id 的哈希错开起点。
- * seed 和「给新助手补一行」都用它，和 resolveSeriesPicks 的排序规则一致。
- */
-export function pickCastCharacter(
-  pool: readonly { id: string; keywords: readonly string[]; defaultColor?: ColorId }[],
-  assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "id">,
-): string | undefined {
-  if (!pool.length) return undefined;
-  const start = hashId(assistant.id) % pool.length;
-  const ranked = pool
-    .map((char, idx) => ({
-      id: char.id,
-      score: castCharacterScore(char, assistant),
-      order: (idx - start + pool.length) % pool.length,
-    }))
-    // 默认映射只看这个助手自己的职责，不躲别人：两个助手职责一样就是同一个角色
-    .sort((x, y) => y.score - x.score || x.order - y.order);
-  return ranked[0]?.id;
+/** 这一套里有图、而且认得出的那些头像 id。 */
+export function facesWithPictures(series: AvatarSeries): Set<string> {
+  return new Set(series.characters.flatMap((character) => (character.face ? [character.face] : [])));
 }
 
 /** 获取单个助手在指定系列下的颜色（保持助手的颜色身份不变）。 */
 export function assistantColorOf(sprite: string, fallback: ColorId = "slate"): ColorId {
   return parseSprite(sprite)?.color ?? fallback;
-}
-
-/** 一个还没建出来的助手（草稿）在当前系列下会分到哪个角色：按同一套规则、避开已有助手。 */
-export function draftCharacter(
-  series: AvatarSeries,
-  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
-  draft: Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "createdAt">,
-): string {
-  const seed = { ...draft, primary: false, avatarPicks: undefined };
-  return resolveSeriesPicks(series, [...assistants.filter((a) => a.id !== seed.id), seed])[seed.id] ?? series.hob;
-}
-
-/* ---------------- 详情页：每个助手在这个系列里对上了没有 ---------------- */
-
-export type AvatarMappingKind = "auto" | "picked" | "generated";
-
-export interface AvatarMapping {
-  assistantId: string;
-  characterId: string;
-  /** auto：seed 出来的；picked：在这个形象里点过；generated：自己生成的 */
-  kind: AvatarMappingKind;
-  /** 按角色表来的系列：分到的角色还没画好（画好以前退回火苗，画好以后自动换上） */
-  pending?: boolean;
-}
-
-/**
- * 一组助手在一个系列里的映射：谁用哪个角色、怎么对上的。
- * picks 是存下来的选角结果（displayPicks）；没给时退回现算，给测试和还没收到选角结果的前端用。
- * 两个助手选同一个角色是允许的，这里不再有「和谁重复」这种映射不上。
- */
-export function seriesMappings(
-  series: AvatarSeries,
-  assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
-  options: { picks?: Record<string, string>; picked?: ReadonlySet<string> } = {},
-): AvatarMapping[] {
-  const picks = options.picks ?? resolveSeriesPicks(series, assistants);
-  const picked = options.picked ?? new Set<string>();
-  const characters = new Map(series.characters.map((c) => [c.id, c as OwnedAvatarCharacter]));
-  return assistants.map((a) => {
-    const characterId = picks[a.id] ?? series.hob;
-    const character = characters.get(characterId);
-    if (isPendingCastCharacter(series, characterId)) {
-      return { assistantId: a.id, characterId, kind: picked.has(a.id) ? "picked" : "auto", pending: true };
-    }
-    if (character?.owner && character.owner === a.id) return { assistantId: a.id, characterId, kind: "generated" };
-    return { assistantId: a.id, characterId, kind: picked.has(a.id) ? "picked" : "auto" };
-  });
 }
 
 /* ---------------- 渲染数据构建（pixel / vector / 表情） ---------------- */
@@ -1511,16 +1394,10 @@ export function renderAvatar(options: {
   const parsed = parseSprite(sprite);
   const face = options.face ?? faceById(parsed?.face);
   const color: ColorId = parsed?.color ?? "slate";
-  // 按角色表来的系列里分到还没画好的角色：先退回火苗（这个助手自己的头像和颜色），画好以后自动换上
-  if (isPendingCastCharacter(series, characterId)) return renderAvatar({ series: FLAME_SERIES, sprite, ...(face ? { face } : {}), ...(expression ? { expression } : {}) });
-
-  const char = series.characters.find((c) => c.id === characterId)
-    ?? series.characters.find((c) => c.id === series.hob)
-    ?? series.characters[0];
-  // 没有角色的系列（设计到一半、角色还没出来）：画一个空的，不崩
-  if (!char) {
-    return { kind: "pixel", size: SPRITE_SIZE, rows: Array<string>(SPRITE_SIZE).fill(".".repeat(SPRITE_SIZE)), pal: { k: SPRITE_INK, e: SPRITE_INK }, bg: COLORS[color].bg, offset: [0, 0], eyeBg: "y", eyeStep: { l: 0, r: 0, u: 0, d: 0 }, hasCustomExpression: false };
-  }
+  // 显式指定了图就用那一张（进度卡、预览）；否则按 sprite 指向的头像在这一套里取图
+  const char = (characterId ? series.characters.find((c) => c.id === characterId) : undefined) ?? characterForFace(series, parsed?.face);
+  // 这个头像在这一套里没有图（别的形象、还没画好）：先显示它在火苗里的样子
+  if (!char) return renderAvatar({ series: FLAME_SERIES, sprite, ...(face ? { face } : {}), ...(expression ? { expression } : {}) });
 
   if (series.kind === "image") {
     const character = char as ImageAvatarCharacter;

@@ -1,5 +1,5 @@
-// 本机生成的头像角色和生成过程：存在 HOB_HOME/avatars/<系列 id>/。
-// 角色一个 json（带 owner 助手 id，只给它用）加同名图片；生成过程一个 run 一个 json，放在 runs/ 下。
+// 本机生成的头像图和生成过程：存在 HOB_HOME/avatars/<系列 id>/。
+// 一张图一个 json（带 face 头像 id：一个头像在一套里最多一张，重画就换掉）+ 同名图片；生成过程一个 run 一个 json，放在 runs/ 下。
 // 自己设计的系列（user-…）的 series.json、参考图（ref-<n>.<ext>）也在这个目录；插件系列的 id 里有「/」，目录名换成「__」。
 // 读出来登记进 shared/avatar-series 的表：前后端共用的 getAvatarSeries 会把这些角色合并进系列。
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -42,14 +42,21 @@ function readJson<T>(path: string): T | undefined {
   }
 }
 
-/** 一个角色坏掉只跳过它（记下），其余照常用；不让一个文件把整页弄坏。 */
+/** 一张图坏掉只跳过它（记下），其余照常用；不让一个文件把整页弄坏。 */
 function readCharacter(path: string): GeneratedAvatarCharacter | undefined {
   const raw = readJson<GeneratedAvatarCharacter>(path);
   if (!raw || typeof raw.id !== "string" || !CHARACTER_ID.test(raw.id)) return undefined;
-  if (typeof raw.seriesId !== "string" || typeof raw.owner !== "string" || !raw.owner || !raw.character) return undefined;
+  if (typeof raw.seriesId !== "string" || typeof raw.face !== "string" || !raw.face || !raw.character) return undefined;
   if (typeof raw.character.id !== "string" || typeof raw.character.name !== "string") return undefined;
   if (raw.character.id !== raw.id) raw.character = { ...raw.character, id: raw.id };
+  raw.character = { ...raw.character, face: raw.face };
   return raw;
+}
+
+/** 旧格式（图带 owner 助手 id、没有 face）：迁移要拿它换成按头像存，先留着不删。 */
+export function isLegacyCharacterFile(path: string): boolean {
+  const raw = readJson<Record<string, unknown>>(path);
+  return Boolean(raw && typeof raw.owner === "string" && raw.owner && typeof raw.face !== "string");
 }
 
 export class AvatarStore {
@@ -71,6 +78,7 @@ export class AvatarStore {
           const path = join(root, series.name, file);
           const entry = readCharacter(path);
           if (entry && avatarSeriesDirName(entry.seriesId) === series.name) out.push(entry);
+          else if (isLegacyCharacterFile(path)) continue;
           else if (existsSync(path)) renameSync(path, `${path}.bak`);
         }
       }
@@ -89,7 +97,18 @@ export class AvatarStore {
     return this.characters.find((entry) => entry.seriesId === seriesId && entry.id === id);
   }
 
+  /** 一套形象里这个头像对应的那张生成的图（没有就是自带的或没有）。 */
+  characterOfFace(seriesId: string, face: string): GeneratedAvatarCharacter | undefined {
+    return this.characters.find((entry) => entry.seriesId === seriesId && entry.face === face);
+  }
+
+  /**
+   * 存一张生成的图：一个头像在一套里最多一张，同一头像的旧图（json 和图片）删掉，生成过程的记录留着。
+   */
   save(entry: GeneratedAvatarCharacter): void {
+    for (const previous of this.characters.filter((item) => item.seriesId === entry.seriesId && item.face === entry.face && item.id !== entry.id)) {
+      this.remove(previous.seriesId, previous.id);
+    }
     writeJsonAtomic(this.characterFile(entry.seriesId, entry.id), entry);
     this.characters = this.characters.filter((item) => !(item.seriesId === entry.seriesId && item.id === entry.id)).concat(entry);
     setGeneratedAvatarCharacters(this.characters);
@@ -105,9 +124,9 @@ export class AvatarStore {
     setGeneratedAvatarCharacters(this.characters);
   }
 
-  /** 助手删除（归档）时把它生成的角色一起删，返回删掉的。 */
-  removeOwnedBy(assistantId: string): GeneratedAvatarCharacter[] {
-    const removed = this.characters.filter((entry) => entry.owner === assistantId);
+  /** 头像删了：它在各个系列里生成的图一起删，返回删掉的。 */
+  removeForFace(face: string): GeneratedAvatarCharacter[] {
+    const removed = this.characters.filter((entry) => entry.face === face);
     for (const entry of removed) this.remove(entry.seriesId, entry.id);
     return removed;
   }

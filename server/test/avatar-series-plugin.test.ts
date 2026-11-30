@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, getAvatarSeries, isAvatarSeriesId, type PixelAvatarSeries } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, getAvatarSeries, isAvatarSeriesId, type PixelAvatarSeries } from "../../shared/avatar-series.ts";
+import { parseSprite } from "../../shared/sprites.ts";
+import { lookOf } from "../../shared/look.ts";
 import type { AvatarGenView, GeneratedAvatarCharacter, PluginView } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { exportKeywords, exportSeriesPlugin, pluginRootOf } from "../src/avatar-series-plugin.ts";
@@ -20,9 +22,9 @@ function seedUserSeries(hob: TestHob, id = "user-exp001"): { poId: string } {
   const lion = base.characters.find((c) => c.id === "lion")!;
   const cat = base.characters.find((c) => c.id === "cat")!;
   const po = hob.runtime.store.assistants().find((a) => a.id === "po") ?? hob.runtime.store.assistants().find((a) => !a.primary)!;
-  const entry = (genId: string, owner: string, subject: string, source: typeof lion): GeneratedAvatarCharacter => ({ id: genId, seriesId: id, owner, createdAt: "2026-11-01T00:00:00.000Z", subject, character: { id: genId, name: source.name, keywords: [], defaultColor: source.defaultColor, art: source.art, pal: source.pal, eyeBg: source.eyeBg, ...(source.eyeColor ? { eyeColor: source.eyeColor } : {}) } });
+  const entry = (genId: string, face: string, subject: string, source: typeof lion): GeneratedAvatarCharacter => ({ id: genId, seriesId: id, face, createdAt: "2026-11-01T00:00:00.000Z", subject, character: { id: genId, name: source.name, keywords: [], face, defaultColor: source.defaultColor, art: source.art, pal: source.pal, eyeBg: source.eyeBg, ...(source.eyeColor ? { eyeColor: source.eyeColor } : {}) } });
   writeFileSync(join(dir, "gen-aaa001.json"), JSON.stringify(entry("gen-aaa001", "hob", "A round orange monster with a tiny crown", lion)));
-  writeFileSync(join(dir, "gen-aaa002.json"), JSON.stringify(entry("gen-aaa002", po.id, "A small gray monster holding a tiny wrench", cat)));
+  writeFileSync(join(dir, "gen-aaa002.json"), JSON.stringify(entry("gen-aaa002", "page", "A small gray monster holding a tiny wrench", cat)));
   writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小怪兽", kind: "pixel", size: base.size, ink: base.ink, hob: "gen-aaa001", supportsProps: false, colorSlots: {}, characters: [], origin: { source: "user" }, design: { status: "ready", description: "圆滚滚的小怪兽", refs: [], createdAt: "" }, generation: { style: "圆滚滚的像素小怪兽", prompt: base.generation!.prompt, refs: ["gen-aaa001", "gen-aaa002"], background: "#ff00ff", subjectClass: "小怪兽" } }));
   hob.runtime.avatars.load();
   hob.runtime.avatarSeries.refresh();
@@ -56,7 +58,7 @@ describe("zip 读写", () => {
 });
 
 describe("导出成插件、本地安装回来", () => {
-  it("像素系列：zip 里没有 owner、助手 id、本机路径；关键词用角色名和主体描述；装上以后进画廊、插件详情里列出来；卸载一起删", async () => {
+  it("像素系列：zip 里没有本机路径、没有助手 id；关键词用角色名和主体描述；装上以后进画廊、插件详情里列出来；卸载一起删", async () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     const cookie = await signIn(app);
@@ -70,7 +72,6 @@ describe("导出成插件、本地安装回来", () => {
       });
       expect(filename).toBe("avatar-series-exp001.zip");
       const text = zip.toString("latin1");
-      expect(text).not.toContain("owner");
       expect(text).not.toContain(`"${poId}"`);
       expect(text).not.toContain(hob.home);
       expect(text).not.toContain("user-exp001");
@@ -79,12 +80,12 @@ describe("导出成插件、本地安装回来", () => {
       const manifest = JSON.parse(entries[0]!.data.toString()) as { name: string; extensions: Record<string, { avatarSeries: { path: string }[] }> };
       expect(manifest.name).toBe("avatar-series-exp001");
       expect(manifest.extensions["com.hob.plugins"].avatarSeries).toEqual([{ path: "avatars/exp001/series.json" }]);
-      const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; owner?: string; keywords: string[] }[]; generation: { refs: string[] }; origin?: unknown; design?: unknown };
+      const exported = JSON.parse(entries[1]!.data.toString()) as { id: string; hob: string; characters: { id: string; face: string; keywords: string[] }[]; generation: { refs: string[] }; origin?: unknown; design?: unknown };
       expect(exported.id).toBe("exp001");
       expect(exported.origin).toBeUndefined();
       expect(exported.design).toMatchObject({ status: "ready", description: "圆滚滚的小怪兽" });
       expect(exported.hob).toBe("gen-aaa001");
-      expect(exported.characters.map((c) => [c.id, c.owner, c.keywords[0]])).toEqual([["gen-aaa001", undefined, "狮子"], ["gen-aaa002", undefined, "猫"]]);
+      expect(exported.characters.map((c) => [c.id, c.face, c.keywords[0]])).toEqual([["gen-aaa001", "hob", "狮子"], ["gen-aaa002", "page", "猫"]]);
       expect(exported.characters[0]!.keywords).toContain("crown");
       expect(exported.generation.refs).toEqual(["gen-aaa001", "gen-aaa002"]);
       expect(exportKeywords("工具海狸", "A small brown beaver with a tiny tool belt and wrench")).toEqual(["工具海狸", "brown", "beaver", "tool", "belt", "wrench"]);
@@ -100,10 +101,10 @@ describe("导出成插件、本地安装回来", () => {
       expect(isAvatarSeriesId("avatar-series-exp001/exp001")).toBe(true);
       const installed = getAvatarSeries("avatar-series-exp001/exp001");
       expect(installed.origin).toMatchObject({ source: "plugin", pluginId: "avatar-series-exp001", pluginName: "小怪兽" });
-      // 系列内容和导出前一致（角色、主角、模板），没有 owner 的进自动分配池
+      // 系列内容和导出前一致（图、主角、模板）；图还带着 face，装回来按头像取
       expect(installed.hob).toBe("gen-aaa001");
       expect(installed.characters.map((c) => c.id)).toEqual(["gen-aaa001", "gen-aaa002"]);
-      expect(installed.characters.every((c) => !("owner" in c))).toBe(true);
+      expect(installed.characters.map((c) => c.face)).toEqual(["hob", "page"]);
       expect(installed.generation?.subjectClass).toBe("小怪兽");
       expect(existsSync(join(hob.home, "plugins", "avatar-series-exp001", "avatars", "exp001", "series.json"))).toBe(true);
       const genView = (await (await app.request("/api/avatar-gen", { headers: { cookie } })).json()) as AvatarGenView;
@@ -139,7 +140,7 @@ describe("导出成插件、本地安装回来", () => {
       mkdirSync(dir, { recursive: true });
       const webp = Buffer.from("RIFF-webp-bytes");
       writeFileSync(join(dir, "gen-bbb001.webp"), webp);
-      writeFileSync(join(dir, "gen-bbb001.json"), JSON.stringify({ id: "gen-bbb001", seriesId: id, owner: "hob", createdAt: "", subject: "A round orange monster with a tiny crown", character: { id: "gen-bbb001", name: "橙怪", keywords: [], src: `/api/avatars/${id}/gen-bbb001.webp` } }));
+      writeFileSync(join(dir, "gen-bbb001.json"), JSON.stringify({ id: "gen-bbb001", seriesId: id, face: "hob", createdAt: "", subject: "A round orange monster with a tiny crown", character: { id: "gen-bbb001", name: "橙怪", keywords: [], face: "hob", src: `/api/avatars/${id}/gen-bbb001.webp` } }));
       writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "插画小怪兽", kind: "image", hob: "gen-bbb001", supportsProps: false, characters: [], origin: { source: "user" }, design: { status: "ready", description: "", refs: [], createdAt: "" }, generation: { ...ANIMALS_FLAT_SERIES.generation!, refs: ["gen-bbb001"] } }));
       hob.runtime.avatars.load();
       hob.runtime.avatarSeries.refresh();
@@ -185,7 +186,7 @@ describe("导出成插件、本地安装回来", () => {
       mkdirSync(dir, { recursive: true });
       const webp = Buffer.from("RIFF-webp-cast");
       writeFileSync(join(dir, "gen-cast001.webp"), webp);
-      writeFileSync(join(dir, "gen-cast001.json"), JSON.stringify({ id: "gen-cast001", seriesId: id, owner: "hob", createdAt: "", subject: "a rounded tin robot captain with one antenna", character: { id: "gen-cast001", name: "铁皮队长", keywords: [], src: `/api/avatars/${id}/gen-cast001.webp` } }));
+      writeFileSync(join(dir, "gen-cast001.json"), JSON.stringify({ id: "gen-cast001", seriesId: id, face: "hob", createdAt: "", subject: "a rounded tin robot captain with one antenna", character: { id: "gen-cast001", name: "铁皮队长", keywords: [], face: "hob", src: `/api/avatars/${id}/gen-cast001.webp` } }));
       writeFileSync(join(dir, "series.json"), JSON.stringify({
         id,
         name: "旧收音机",
@@ -202,8 +203,8 @@ describe("导出成插件、本地安装回来", () => {
           style: "flat",
           styleText: "Flat vector-style illustration with simple geometric forms.",
           roles: [
-            { assistantId: "hob", name: "铁皮队长", subject: "a rounded tin robot captain with one antenna", action: "standing straight", emblem: false },
-            { assistantId: "page", name: "纸卷打字机", subject: "a cream typewriter robot with a paper roll", action: "typing on brass keys", emblem: true },
+            { face: "hob", name: "铁皮队长", subject: "a rounded tin robot captain with one antenna", action: "standing straight", emblem: false },
+            { face: "page", name: "纸卷打字机", subject: "a cream typewriter robot with a paper roll", action: "typing on brass keys", emblem: true },
           ],
           base: "gen-cast001",
           createdAt: "",
@@ -215,9 +216,9 @@ describe("导出成插件、本地安装回来", () => {
       const series = getAvatarSeries(id);
       const { zip } = exportSeriesPlugin(series, { imageOf: (cid) => (cid === "gen-cast001" ? webp : undefined), subjectOf: () => undefined });
       const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
-      const exported = JSON.parse(entries.find((entry) => entry.name === "avatars/cast001/series.json")!.data.toString()) as { design: { description: string; style: string; styleText: string; base: string; roles: { assistantId: string; name: string }[] } };
+      const exported = JSON.parse(entries.find((entry) => entry.name === "avatars/cast001/series.json")!.data.toString()) as { design: { description: string; style: string; styleText: string; base: string; roles: { face: string; name: string }[] } };
       expect(exported.design).toMatchObject({ description: "一群住在旧收音机里的小机器人", style: "flat", styleText: "Flat vector-style illustration with simple geometric forms.", base: "gen-cast001" });
-      expect(exported.design.roles.map((role) => [role.name, role.assistantId])).toEqual([["铁皮队长", ""], ["纸卷打字机", ""]]);
+      expect(exported.design.roles.map((role) => [role.name, role.face])).toEqual([["铁皮队长", "hob"], ["纸卷打字机", "page"]]);
       // 装回来
       const form = new FormData();
       form.append("file", new Blob([zip]), "cast.zip");
@@ -229,17 +230,18 @@ describe("导出成插件、本地安装回来", () => {
       // 新助手：单独选角（提示词里带着已有角色的名字），再带着基准画一张
       const po = hob.runtime.store.assistants().find((assistant) => assistant.id === "po")!;
       await updateAssistant(hob.runtime, po.id, { look: { emblem: "小旗子" } });
+      const poFace = parseSprite(hob.runtime.store.assistant(po.id)!.sprite)?.face!;
       const asks: string[] = [];
       hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { asks.push(String(context.messages.at(-1)?.content)); return text("1|天线小哨兵|a small robot with a dish antenna|holding a tiny flag"); }]);
-      expect(hob.runtime.avatarDesign.generateForAssistant(installedId, po.id)).toEqual({});
+      expect(hob.runtime.avatarDesign.generateForFace(installedId, poFace)).toEqual({});
       await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === installedId), 20_000);
       expect(asks).toHaveLength(1);
       expect(asks[0]).toContain("这套里已有这些角色：铁皮队长、纸卷打字机");
       const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === installedId)!;
-      expect(run.role).toMatchObject({ assistantId: po.id, name: "天线小哨兵" });
+      expect(run.role).toMatchObject({ face: poFace, name: "天线小哨兵" });
       await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status === "done", 20_000);
       expect(imageServer.requests[0]!.refs).toBe(1); // 基准
-      expect(hob.runtime.casting.row(getAvatarSeries(installedId), po.id)).toMatchObject({ characterId: run.id });
+      expect(characterForFace(getAvatarSeries(installedId), poFace)?.id).toBe(run.id);
     } finally {
       await imageServer.close();
       hob.close();
@@ -259,7 +261,7 @@ describe("导出成插件、本地安装回来", () => {
       mkdirSync(dir, { recursive: true });
       const webp = Buffer.from("RIFF-webp-cast4");
       writeFileSync(join(dir, "gen-ccc001.webp"), webp);
-      writeFileSync(join(dir, "gen-ccc001.json"), JSON.stringify({ id: "gen-ccc001", seriesId: id, owner: "hob", createdAt: "", subject: "a small round white ghost with a wavy tail", character: { id: "gen-ccc001", name: "守灯小幽灵", keywords: [], src: `/api/avatars/${id}/gen-ccc001.webp` } }));
+      writeFileSync(join(dir, "gen-ccc001.json"), JSON.stringify({ id: "gen-ccc001", seriesId: id, face: "hob", createdAt: "", subject: "a small round white ghost with a wavy tail", character: { id: "gen-ccc001", name: "守灯小幽灵", keywords: [], face: "hob", src: `/api/avatars/${id}/gen-ccc001.webp` } }));
       const castDesign = { world: "同一个 Q 版小幽灵，所有助手都是它，外观一模一样。", style: "Flat vector-style illustration with simple geometric forms.", character: "a small round white ghost with a wavy tail", base: "gen-ccc001", emblem: true };
       writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小幽灵", kind: "image", style: "flat", hob: "gen-ccc001", supportsProps: false, origin: { source: "user" }, characters: [], castDesign, generation: { ...ANIMALS_FLAT_SERIES.generation!, refs: ["gen-ccc001"] } }));
       hob.runtime.avatars.load();
@@ -277,22 +279,24 @@ describe("导出成插件、本地安装回来", () => {
       // 新助手：走新流程（选角时带上世界描述），出图带着插件目录里的基准图
       const po = hob.runtime.store.assistants().find((assistant) => assistant.id === "po")!;
       await updateAssistant(hob.runtime, po.id, { look: { emblem: "小旗子" } });
+      const poFace = parseSprite(hob.runtime.store.assistant(po.id)!.sprite)?.face!;
+      const emblem = lookOf(hob.runtime.store.assistant(po.id)!).emblem!;
       const asks: string[] = [];
       hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { asks.push(String(context.messages.at(-1)?.content)); return text("1|望潮小幽灵|a small round ghost with a lantern|holding a huge paper lantern"); }]);
-      expect(hob.runtime.avatarDesign.generateForAssistant(installedId, po.id)).toEqual({});
+      expect(hob.runtime.avatarDesign.generateForFace(installedId, poFace)).toEqual({});
       await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === installedId), 20_000);
       expect(asks).toHaveLength(1);
       expect(asks[0]).toContain("用户想要一套新的头像：");
       expect(asks[0]).toContain(castDesign.world);
-      expect(asks[0]).toContain("小旗子");
+      expect(asks[0]).toContain(emblem);
       expect(asks.some((prompt) => prompt.includes("你在为一套头像系列补一个角色。"))).toBe(false);
       const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === installedId)!;
-      expect(run.role).toMatchObject({ name: "望潮小幽灵", subject: castDesign.character, emblem: true });
+      expect(run.role).toMatchObject({ face: poFace, name: "望潮小幽灵", subject: castDesign.character, emblem: true });
       await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status === "done", 20_000);
       expect(hob.runtime.avatarGen.run(run.id)!.status).toBe("done");
       expect(imageServer.requests[0]!.refs).toBe(1);
       expect(imageServer.requests[0]!.prompt).toContain("Character: the same character as the reference image, same face and body shape.");
-      expect(hob.runtime.casting.row(getAvatarSeries(installedId), po.id)).toMatchObject({ characterId: run.id });
+      expect(characterForFace(getAvatarSeries(installedId), poFace)?.id).toBe(run.id);
     } finally {
       await imageServer.close();
       hob.close();

@@ -1,7 +1,7 @@
-// 自己设计一整套头像：说一句话（可附参考图）→ 模型一次读完所有助手，给每个助手选一个角色和一个和标志物有关的动作 →
-// 用户看选角表、改任何一行 → 先画主助手，满意了这张当基准 → 其余每张带着基准画 → 全家福，不满意的单独重画 → 启用。
+// 自己设计一整套头像：说一句话（可附参考图）→ 模型一次读完所有在用的头像，给每个头像选一个角色和一个和标志物有关的动作 →
+// 用户看选角表、改任何一行 → 先画主助手的头像，满意了这张当基准 → 其余每张带着基准画 → 全家福，不满意的单独重画 → 启用。
 // 画风、契约、出图提示词都在代码里定死（shared/avatar-styles.ts、server/src/avatar-prompt.ts），不让模型每次现写。
-// 世界的来源可以是「按这句话新想」（调一次模型选角），也可以是「沿用当前这套的角色」（照源系列每个助手现在的角色，不调选角，只换画风）。
+// 世界的来源可以是「按这句话新想」（调一次模型选角），也可以是「沿用当前这套」（照源系列每个头像现在的图，不调选角，只换画风）。
 // 状态存在系列的 series.json 里（design 段），设计到一半退出下次接着做；每一步的变化通过登记表刷新推给页面。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -11,18 +11,18 @@ import {
   allAvatarSeries,
   avatarName,
   avatarSeriesDirName,
+  characterForFace,
   mergeGeneratedCharacters,
   type AvatarSeries,
   type AvatarSeriesDesign,
   type AvatarGenerationTemplate,
 } from "../../shared/avatar-series.ts";
-import { displayPicks } from "../../shared/avatar-casting.ts";
 import { castOf } from "../../shared/avatar-cast.ts";
-import { isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
-import { lookOf } from "../../shared/look.ts";
+import { faceById } from "../../shared/faces.ts";
+import { roleOf, isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
 import { t } from "../../shared/i18n.ts";
+import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant, AvatarGenRun } from "../../shared/types.ts";
-import { updateAssistant } from "./actions.ts";
 import { castFlowOf, type SeriesCastFlow } from "./avatar-cast-plan.ts";
 import { castPrompt, parseCastAnswer, type CastPromptRow } from "./avatar-cast-select.ts";
 import type { AvatarStore } from "./avatars.ts";
@@ -143,7 +143,7 @@ export function checkDesignInput(input: DesignInput, lookupSeries?: (id: string)
   if (sourceId) {
     const source = lookupSeries?.(sourceId);
     if (!source) return { ok: false, error: t("要沿用的那套头像不在了。") };
-    if (!source.characters.length) return { ok: false, error: t("要沿用的那套头像还没有画好的角色。") };
+    if (!source.characters.length) return { ok: false, error: t("要沿用的那套头像还没有图片。") };
   }
   return { ok: true, name, description, refs, ...(style ? { style } : {}), ...(!style && styleText ? { styleText } : {}), ...(sourceId ? { source: sourceId } : {}) };
 }
@@ -183,7 +183,7 @@ export class AvatarSeriesDesigner {
     }
   }
 
-  /** 要画的助手：主助手永远第 1 个，其余按左栏顺序（收起的在后）。 */
+  /** 要画的头像按哪些助手排：主助手永远最前，其余按左栏顺序（收起的在后）。 */
   private designAssistants(): Assistant[] {
     return [...this.runtime.store.assistants()].sort((a, b) =>
       Number(b.primary) - Number(a.primary)
@@ -193,13 +193,43 @@ export class AvatarSeriesDesigner {
     );
   }
 
-  private mainAssistantId(): string {
-    return this.runtime.store.assistants().find((assistant) => assistant.primary)?.id ?? "hob";
+  /** 在用的头像：有助手指向的；几个助手指向同一个就并成一行，助手的先后跟左栏一样。 */
+  private facesInUse(): { face: string; assistants: Assistant[] }[] {
+    const byFace = new Map<string, Assistant[]>();
+    for (const assistant of this.designAssistants()) {
+      const face = parseSprite(assistant.sprite)?.face;
+      if (!face) continue;
+      const list = byFace.get(face) ?? [];
+      list.push(this.runtime.store.assistant(assistant.id) ?? assistant);
+      byFace.set(face, list);
+    }
+    return [...byFace.entries()].map(([face, assistants]) => ({ face, assistants }));
+  }
+
+  /** 主助手的头像：基准画的就是它。 */
+  private mainFaceId(): string | undefined {
+    const main = this.runtime.store.assistant(this.runtime.store.assistants().find((assistant) => assistant.primary)?.id ?? "hob");
+    return main ? parseSprite(main.sprite)?.face : undefined;
+  }
+
+  /** 一个头像的显示名（没人用时头像自己的名字）。 */
+  private faceName(face: string): string {
+    return faceById(face)?.name ?? face;
+  }
+
+  /** 选角提示词里的一行：名字和职责用这个头像的助手的（几个用顿号连起来），没人用时用头像的 name。 */
+  private castRows(entries: { face: string; assistants: Assistant[] }[], emblem: boolean): CastPromptRow[] {
+    return entries.map(({ face, assistants }) => {
+      const name = assistants.map((assistant) => assistant.name).join("、") || this.faceName(face);
+      const duty = assistants.map((assistant) => assistant.duty).filter(Boolean).join("、");
+      const target = faceById(face)?.emblem;
+      return { name, duty, ...(emblem && target ? { emblem: target } : {}) };
+    });
   }
 
   /**
    * 开始设计：建系列目录和 series.json，参考图拷进来，然后选角（异步，结果推事件）。
-   * 沿用当前这套的角色时不调模型：角色照源系列里每个助手现在的角色。
+   * 沿用当前这套时不调模型：每个在用头像的外观照源系列里它现在那张图。
    */
   start(input: DesignInput): { series?: AvatarSeries; error?: string; status?: number } {
     const lookup = (seriesId: string) => allAvatarSeries().find((series) => series.id === seriesId) ?? this.read(seriesId);
@@ -209,14 +239,14 @@ export class AvatarSeriesDesigner {
     if (reason) return { error: reason, status: 400 };
     const id = newUserSeriesId();
     const series = newDesignedSeries(id, { ...checked, createdAt: new Date().toISOString() });
-    const assistants = this.designAssistants();
-    if (!assistants.length) return { error: t("还没有助手，先建一个再设计头像。"), status: 400 };
+    const faces = this.facesInUse();
+    if (!faces.length) return { error: t("还没有助手，先建一个再设计头像。"), status: 400 };
     const refs = this.copyRefs(id, checked.refs);
     if (refs.error) return { error: refs.error, status: 400 };
     series.design = { ...(series.design as AvatarSeriesDesign), refs: refs.paths };
     if (checked.source) {
-      const roles = this.sourceRoles(checked.source, assistants);
-      if (!roles.length) return { error: t("要沿用的那套头像还没有画好的角色。"), status: 400 };
+      const roles = this.sourceRoles(checked.source, faces);
+      if (!roles.length) return { error: t("要沿用的那套头像还没有图片。"), status: 400 };
       series.design = { ...series.design, roles };
     } else {
       series.design = { ...series.design, casting: true };
@@ -227,36 +257,34 @@ export class AvatarSeriesDesigner {
     return { series: this.read(id) };
   }
 
-  /** 把源系列里每个助手现在的角色抄过来：外观取角色表里的 subject，动作留空，不调选角模型。 */
-  private sourceRoles(sourceId: string, assistants: Assistant[]): AvatarRole[] {
+  /** 把源系列里每个在用头像的外观抄过来：外观取选角表 / 生成记录里的 subject，动作留空，不调选角模型。 */
+  private sourceRoles(sourceId: string, faces: { face: string; assistants: Assistant[] }[]): AvatarRole[] {
     const source = allAvatarSeries().find((series) => series.id === sourceId) ?? this.read(sourceId);
     if (!source) return [];
     const cast = castOf(source);
-    const picks = displayPicks(source, assistants);
     const roles: AvatarRole[] = [];
-    for (const assistant of assistants) {
-      const characterId = picks[assistant.id];
-      if (!characterId) continue;
-      const character = source.characters.find((entry) => entry.id === characterId);
-      const castCharacter = cast?.characters.find((entry) => entry.id === characterId);
-      const generated = this.avatars.list().find((entry) => entry.id === characterId);
-      const subject = castCharacter?.subject ?? generated?.subject ?? "the character from the reference image";
-      roles.push({ assistantId: assistant.id, name: character ? avatarName(character) : avatarName({ name: characterId }), subject, action: "", emblem: false });
+    for (const { face } of faces) {
+      const character = characterForFace(source, face);
+      if (!character) continue;
+      const generated = this.avatars.list().find((entry) => entry.seriesId === source.id && entry.face === face);
+      const castCharacter = cast?.characters.find((entry) => entry.id === character.id);
+      const subject = generated?.subject ?? castCharacter?.subject ?? "the character from the reference image";
+      roles.push({ face, name: avatarName(character), subject, action: "", emblem: false });
     }
     return roles;
   }
 
-  /** 选角表里的这一行（没改过就用现在存的）。 */
-  private roleOf(series: AvatarSeries, assistantId: string): AvatarRole | undefined {
-    return series.design?.roles?.find((role) => role.assistantId === assistantId);
+  /** 选角表里这个头像的那一行（没改过就用现在存的）。 */
+  private roleOf(series: AvatarSeries, face: string): AvatarRole | undefined {
+    return roleOf(series.design?.roles, face);
   }
 
-  /** 选角：缺标志物的助手先用 300 的写一次，然后一次模型调用读完所有助手。整个世界重新选。 */
+  /** 选角：缺标志物的头像先用 300 的写一次，然后一次模型调用读完所有在用的头像。整个世界重新选。 */
   recast(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在选角这一步。"), status: 400 };
     if (series.design.casting) return { error: t("正在选角。"), status: 409 };
-    if (series.design.source) return { error: t("这套沿用了另一套的角色，不能重新选角。"), status: 400 };
+    if (series.design.source) return { error: t("这套沿用了另一套的图，不能重新选角。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     this.write({ ...series, design: { ...series.design, casting: true, error: undefined } });
@@ -265,25 +293,23 @@ export class AvatarSeriesDesigner {
   }
 
   /**
-   * 调模型选角：沿用「重新想角色」和「新助手挑不到角色时」都走这里。
-   * 缺标志物的助手先调 300 写一个（写不出来就按「无」选）；解析失败把原因记在 design.error，页面可重试。
+   * 调模型选角：「重新想角色」和「缺图补画」都走这里。
+   * 缺标志物的头像先让用它的助手调 300 写一个（写不出来就按「无」选）；解析失败把原因记在 design.error，页面可重试。
    */
-  private async cast(id: string, options: { assistantId?: string } = {}): Promise<void> {
+  private async cast(id: string, options: { face?: string } = {}): Promise<void> {
     const started = this.read(id);
     if (!started || !started.design) return;
-    const assistants = options.assistantId
-      ? this.designAssistants().filter((assistant) => assistant.id === options.assistantId)
-      : this.designAssistants();
+    const entries = options.face ? this.facesInUse().filter((entry) => entry.face === options.face) : this.facesInUse();
     let failure: string | undefined;
     try {
-      const answer = await this.askRoles(id, assistants, options);
+      const answer = await this.askRoles(id, entries, options);
       if (!answer.ok) {
         failure = answer.error;
       } else {
         const latest = this.read(id);
         if (!latest || !latest.design) return;
-        const replaced = new Set(answer.roles.map((role) => role.assistantId));
-        const roles = [...(latest.design.roles ?? []).filter((role) => !replaced.has(role.assistantId)), ...answer.roles];
+        const replaced = new Set(answer.roles.map((role) => role.face));
+        const roles = [...(latest.design.roles ?? []).filter((role) => !replaced.has(role.face)), ...answer.roles];
         const style = designStyle(latest.design);
         const styleText = style ? style.prompt : latest.design.styleText || answer.styleEn || "";
         this.write({ ...latest, design: { ...latest.design, roles, ...(styleText ? { styleText } : {}), casting: false, error: undefined } });
@@ -297,29 +323,27 @@ export class AvatarSeriesDesigner {
     this.write({ ...latest, design: { ...latest.design, casting: false, error: failure } });
   }
 
-  /** 选角的一次模型调用（不落盘）：给出这次要选的助手，返回选角表。 */
-  private async askRoles(id: string, assistants: Assistant[], options: { assistantId?: string; flow?: SeriesCastFlow } = {}): Promise<{ ok: true; roles: AvatarRole[]; styleEn?: string } | { ok: false; error: string }> {
+  /** 选角的一次模型调用（不落盘）：给出这次要选的在用头像，返回选角表。 */
+  private async askRoles(id: string, entries: { face: string; assistants: Assistant[] }[], options: { face?: string; flow?: SeriesCastFlow } = {}): Promise<{ ok: true; roles: AvatarRole[]; styleEn?: string } | { ok: false; error: string }> {
     const current = this.read(id);
     if (!current) return { ok: false, error: t("这套系列不在了。") };
     const flow = options.flow ?? castFlowOf(current);
     if (!flow) return { ok: false, error: t("这套系列没有选角要用的设计。") };
-    // 缺标志物的助手（自画道具、没有道具推得出来的）先让模型写一个：选角时要照着它写动作。关着标志物就不必
+    // 缺标志物的头像（自画道具、没有道具推得出来的）先让用它的一个助手写一个：选角时要照着它写动作。关着标志物就不必
     if (flow.emblem) {
-      for (const assistant of assistants) {
-        if (assistant.primary || lookOf(assistant).emblem) continue;
-        await this.runtime.assistantLook.write(assistant.id);
+      for (const { face, assistants } of entries) {
+        if (faceById(face)?.emblem) continue;
+        const writer = assistants.find((assistant) => !assistant.primary);
+        if (writer) await this.runtime.assistantLook.write(writer.id);
       }
     }
-    // 写标志物之后助手的定义已经换了，重新读一遍再拼助手行
-    const fresh = assistants.map((assistant) => this.runtime.store.assistant(assistant.id) ?? assistant);
-    const rows: CastPromptRow[] = fresh.map((assistant) => {
-      const look = lookOf(assistant);
-      return { name: assistant.name, duty: assistant.duty, ...(flow.emblem && look.emblem ? { emblem: look.emblem } : {}) };
-    });
-    // 给单个助手选角（新助手、重新生成）时，把已有的角色名告诉模型，让它选一个不一样的；同一个角色的世界不用避
+    // 写标志物之后头像和助手的定义可能换了，重新拼一遍
+    const fresh = this.facesInUse().filter((entry) => entries.some((asked) => asked.face === entry.face));
+    const rows = this.castRows(fresh, flow.emblem);
+    // 给单个头像选角（缺图补画、重新生成）时，把已有的角色名告诉模型，让它选一个不一样的；同一个角色的世界不用避
     const existing = flow.roles?.length ? flow.roles.map((role) => role.name) : current.characters.map((character) => avatarName(character));
-    const world = existing.length && options.assistantId && !flow.character
-      ? `${flow.world}\n${t("这套里已有这些角色：{names}，给新助手选一个不一样的。", { names: existing.join("、") })}`
+    const world = existing.length && options.face && !flow.character
+      ? `${flow.world}\n${t("这套里已有这些角色：{names}，给新头像选一个不一样的。", { names: existing.join("、") })}`
       : flow.world;
     const needStyle = !flow.styleLabel;
     const prompt = castPrompt({
@@ -328,10 +352,10 @@ export class AvatarSeriesDesigner {
       ...(flow.styleLabel ? { style: flow.styleLabel } : {}),
       rows,
     });
-    const reply = await this.askCast(prompt, assistants.length + (needStyle ? 1 : 0));
+    const reply = await this.askCast(prompt, fresh.length + (needStyle ? 1 : 0));
     if (!reply.ok) return reply;
     const answer = parseCastAnswer(reply.text, {
-      assistants: fresh.map((assistant) => ({ id: assistant.id, name: assistant.name, hasEmblem: flow.emblem && Boolean(lookOf(assistant).emblem) })),
+      faces: fresh.map(({ face }, index) => ({ id: face, name: rows[index]?.name ?? this.faceName(face), hasEmblem: Boolean(rows[index]?.emblem) })),
       needStyle,
     });
     if (!answer.ok) return { ok: false, error: answer.error };
@@ -361,33 +385,33 @@ export class AvatarSeriesDesigner {
   }
 
   /**
-   * 保存用户改过的选角表：每行必须是这套里已有的助手，中文名、外观、动作按上限截断，空的算没填（页面上的校验）。
-   * 也可以只改一行（为单个助手重新选角之后保存用）。
+   * 保存用户改过的选角表：每行必须是这套里已经选过的头像，中文名、外观、动作按上限截断，空的算没填（页面上的校验）。
+   * 也可以只改一行（为单个头像重新选角之后保存用）。
    */
   saveRoles(id: string, input: unknown): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
     if (!Array.isArray(input)) return { error: t("选角表不对。"), status: 400 };
-    const known = new Set((series.design.roles ?? []).map((role) => role.assistantId));
+    const known = new Set((series.design.roles ?? []).map((role) => role.face));
     const roles: AvatarRole[] = [];
     for (const raw of input) {
       if (!raw || typeof raw !== "object") return { error: t("选角表不对。"), status: 400 };
       const row = raw as Record<string, unknown>;
-      const assistantId = typeof row.assistantId === "string" ? row.assistantId : "";
-      if (!known.has(assistantId)) return { error: t("选角表里有这套系列没有的助手。"), status: 400 };
+      const face = typeof row.face === "string" ? row.face : "";
+      if (!known.has(face)) return { error: t("选角表里有这套系列没有的头像。"), status: 400 };
       const name = clampChars(typeof row.name === "string" ? row.name : "", ROLE_NAME_MAX);
       const subject = clampWords(typeof row.subject === "string" ? row.subject : "", ROLE_TEXT_MAX_WORDS);
       const action = clampWords(typeof row.action === "string" ? row.action : "", ROLE_TEXT_MAX_WORDS);
       if (!name) return { error: t("每个角色都要有中文名。"), status: 400 };
       if (!subject) return { error: t("每个角色都要有英文外观描述。"), status: 400 };
-      roles.push({ assistantId, name, subject, action, emblem: row.emblem !== false });
+      roles.push({ face, name, subject, action, emblem: row.emblem !== false });
     }
-    if (roles.length !== known.size) return { error: t("选角表少了助手。"), status: 400 };
+    if (roles.length !== known.size) return { error: t("选角表少了头像。"), status: 400 };
     this.write({ ...series, design: { ...series.design!, roles, error: undefined } });
     return {};
   }
 
-  /** 开始画主助手（定基准）：走现在的出图 → 规整 → 检查 → 重画。 */
+  /** 开始画主助手的头像（定基准）：走现在的出图 → 规整 → 检查 → 重画。 */
   drawBase(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在定基准这一步。"), status: 400 };
@@ -395,14 +419,14 @@ export class AvatarSeriesDesigner {
     if (!series.design.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
-    const mainId = this.mainAssistantId();
-    if (!this.roleOf(series, mainId)) return { error: t("选角表里没有主助手。"), status: 400 };
+    const mainFace = this.mainFaceId();
+    if (!mainFace || !this.roleOf(series, mainFace)) return { error: t("选角表里没有主助手的头像。"), status: 400 };
     this.write({ ...series, design: { ...series.design, base: undefined, step: "base", error: undefined } });
-    const started = this.runtime.avatarGen.startRoles(id, [mainId], { auto: true });
+    const started = this.runtime.avatarGen.startRoles(id, [mainFace], { auto: true });
     return started.error ? { error: started.error, status: started.status } : {};
   }
 
-  /** 「重新想角色」：丢掉基准和画好的角色，回到选角（已改的选角表先由页面确认）。 */
+  /** 「重新想角色」：丢掉基准和画好的图，回到选角（已改的选角表先由页面确认）。 */
   recastReset(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
@@ -412,8 +436,7 @@ export class AvatarSeriesDesigner {
     if (!cleared?.design) return { error: t("这套系列不在了。"), status: 404 };
     this.write({ ...cleared, hob: "", design: { ...cleared.design, roles: undefined, base: undefined, casting: true, error: undefined } });
     if (cleared.design.source) {
-      const assistants = this.designAssistants();
-      const roles = this.sourceRoles(cleared.design.source, assistants);
+      const roles = this.sourceRoles(cleared.design.source, this.facesInUse());
       this.write({ ...cleared, design: { ...cleared.design, roles, casting: false } });
       return {};
     }
@@ -421,23 +444,23 @@ export class AvatarSeriesDesigner {
     return {};
   }
 
-  /** 用这张定调：主助手那张记为基准，进入画其余的（剩下没画的都排队）。 */
+  /** 用这张定调：主助手头像那张记为基准，进入画其余的（剩下没画的都排队）。 */
   confirmBase(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "base") return { error: t("这套系列不在定基准这一步。"), status: 400 };
-    const mainId = this.mainAssistantId();
-    const latest = this.runtime.avatarGen.latestRoleRun(id, mainId);
+    const mainFace = this.mainFaceId();
+    const latest = mainFace ? this.runtime.avatarGen.latestRoleRun(id, mainFace) : undefined;
     const drawn = latest?.status === "done" && latest.characterId
       ? series.characters.find((character) => character.id === latest.characterId)
       : undefined;
-    if (!drawn) return { error: t("主助手那张还没画好。"), status: 400 };
+    if (!drawn) return { error: t("主助手的头像还没画好。"), status: 400 };
     const design = series.design;
     this.write({ ...series, hob: drawn.id, design: { ...design, base: drawn.id, step: "drawing", error: undefined } });
     void this.queueRest(id);
     return {};
   }
 
-  /** 画其余的：还没画好的助手都排队（主助手那张已经在基准里了）。都跑完（有失败的也算）进画廊。 */
+  /** 画其余的：还没画好的头像都排队（主助手那张已经在基准里了）。都跑完（有失败的也算）进画廊。 */
   generateAll(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "drawing") return { error: t("这套系列不在画其余的这一步。"), status: 400 };
@@ -448,14 +471,13 @@ export class AvatarSeriesDesigner {
     return {};
   }
 
-  /** 排剩下没画好的助手（已有角色的跳过）。 */
+  /** 排剩下没画好的头像（已有图的跳过）。 */
   private async queueRest(id: string): Promise<void> {
     const series = this.read(id);
     if (!series || !series.design) return;
-    const drawn = new Set(series.characters.flatMap((character) => ("owner" in character && character.owner ? [character.owner] : [])));
-    const pending = this.designAssistants().filter((assistant) => !drawn.has(assistant.id) && this.roleOf(series, assistant.id));
+    const pending = (series.design.roles ?? []).map((role) => role.face).filter((face) => !characterForFace(series, face));
     if (!pending.length) return;
-    const started = this.runtime.avatarGen.startRoles(id, pending.map((assistant) => assistant.id), { auto: true });
+    const started = this.runtime.avatarGen.startRoles(id, pending, { auto: true });
     if (started.error) {
       const latest = this.read(id);
       if (latest?.design) this.write({ ...latest, design: { ...latest.design, error: started.error } });
@@ -463,30 +485,29 @@ export class AvatarSeriesDesigner {
   }
 
   /**
-   * 单独重画一个助手：可以顺带改它那一行的外观和动作。定基准这一步重画的是主助手；画其余的这一步可以重画任何一张。
-   * 新助手挑不到角色时也走这里（先给它选角，再画）。
+   * 单独重画一个头像：可以顺带改它那一行的外观和动作。定基准这一步重画的是主助手的头像；画其余的这一步可以重画任何一张。
+   * 缺图补画也走这里。
    */
-  redraw(id: string, target: { assistantId?: unknown; role?: unknown }): { error?: string; status?: number } {
+  redraw(id: string, target: { face?: unknown; role?: unknown }): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    const assistantId = typeof target.assistantId === "string" ? target.assistantId : "";
-    const assistant = this.runtime.store.assistant(assistantId);
-    if (!assistant) return { error: t("助手不存在。"), status: 404 };
+    const face = typeof target.face === "string" ? target.face : "";
+    if (!faceById(face)) return { error: t("没有这个头像。"), status: 404 };
     let updated = series;
     if (target.role) {
-      const saved = this.saveRoles(id, [{ ...(series.design.roles?.find((role) => role.assistantId === assistantId) ?? {}), ...(target.role as object), assistantId }]);
+      const saved = this.saveRoles(id, [{ ...(roleOf(series.design.roles, face) ?? {}), ...(target.role as object), face }]);
       if (saved.error) return saved;
       updated = this.read(id) ?? series;
     }
-    if (!this.roleOf(updated, assistantId)) return { error: t("选角表里没有这个助手。"), status: 400 };
+    if (!this.roleOf(updated, face)) return { error: t("选角表里没有这个头像。"), status: 400 };
     if (!updated.design?.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const step = updated.design.step;
-    if (step === "cast") return { error: t("先开始画主助手。"), status: 400 };
-    if (step === "base" && assistantId !== this.mainAssistantId()) return { error: t("先定下基准再画其余的。"), status: 400 };
+    if (step === "cast") return { error: t("先开始画主助手的头像。"), status: 400 };
+    if (step === "base" && face !== this.mainFaceId()) return { error: t("先定下基准再画其余的。"), status: 400 };
     if (step === "drawing" && !updated.design.base) return { error: t("先定下基准再画其余的。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
-    const started = this.runtime.avatarGen.startRoles(id, [assistantId], { auto: true });
+    const started = this.runtime.avatarGen.startRoles(id, [face], { auto: true });
     return started.error ? { error: started.error, status: started.status } : {};
   }
 
@@ -502,75 +523,76 @@ export class AvatarSeriesDesigner {
   }
 
   /**
-   * 新助手挑不到角色时（这套系列有给新助手画头像的设计）：先单独给它选角（后台），再带着基准画一张。
-   * regenerate（详情页的「重新生成」「失败后的重试」）：标志物是模型写的就先按现在的提示词重写一次（相当于设置页的「重新写」），
+   * 缺图补画（新建助手、换到一个缺图的头像、详情页点「生成」）：先给这个头像选角（后台），再带着基准画一张。
+   * regenerate（详情页的「重画」「失败后的重试」）：标志物是模型写的就先按现在的提示词重写一次（相当于设置页的「重新写」），
    * 再重新选角、出图（动作里写着标志物，换了标志物就要重新选角）；用户写的、从道具推的、老数据不管。
-   * 第一次「生成」、「为 n 个助手生成头像」不带 regenerate，不重写。
+   * 第一次「生成」、「生成 n 个」不带 regenerate，不重写。
    */
-  generateForAssistant(seriesId: string, assistantId: string, options: { regenerate?: boolean } = {}): { error?: string; status?: number } {
+  generateForFace(seriesId: string, faceId: string, options: { regenerate?: boolean } = {}): { error?: string; status?: number } {
     const series = this.read(seriesId);
     const flow = series ? castFlowOf(series) : undefined;
-    if (!series || !flow) return { error: t("这套系列没有给新助手画头像的设计，不能按新流程画。"), status: 400 };
+    if (!series || !flow) return { error: t("这套系列没有给头像画图的设计，不能按新流程画。"), status: 400 };
     if (!flow.base) return { error: t("这套系列还没定下基准。"), status: 400 };
-    const assistant = this.runtime.store.assistant(assistantId);
-    if (!assistant) return { error: t("助手不存在。"), status: 404 };
-    const rewrite = options.regenerate === true && lookOf(assistant).emblemSource === "model";
-    // 自己设计的系列存着选角表：这个助手已经有角色就直接用它画；老路画过的（有生成的角色）也认，重新生成走新路。
+    const face = faceById(faceId);
+    if (!face) return { error: t("没有这个头像。"), status: 404 };
+    const writer = this.facesInUse().find((entry) => entry.face === faceId)?.assistants.find((assistant) => !assistant.primary);
+    const rewrite = options.regenerate === true && face.emblemBy === "model" && Boolean(writer);
+    // 自己设计的系列存着选角表：这个头像已经有角色就直接用它画；老路画过的（有生成的图）也认，重新生成走新路。
     // 标志物要重写时不沿用存着的角色：动作得照新的标志物重新写。
-    const known = rewrite ? undefined : (flow.roles ? (this.roleOf(series, assistantId) ?? this.roleFromCharacter(seriesId, assistantId)) : undefined);
+    const known = rewrite ? undefined : (flow.roles ? (this.roleOf(series, faceId) ?? this.roleFromCharacter(seriesId, faceId)) : undefined);
     if (known) {
-      const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles: [known] });
+      const started = this.runtime.avatarGen.startRoles(seriesId, [faceId], { auto: true, roles: [known] });
       return started.error ? { error: started.error, status: started.status } : {};
     }
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
-    if (this.casting.has(assistantId)) return { error: t("正在给这个助手选角。"), status: 409 };
+    if (this.casting.has(faceId)) return { error: t("正在给这个头像选角。"), status: 409 };
     const writable = !flow.readOnly;
-    // 失败了要说实话：自己设计的系列记在 design.error；自带 / 插件装的系列写不回去，就记成这个助手的一次失败生成（详情页能看到原因、点重试）
+    // 失败了要说实话：自己设计的系列记在 design.error；自带 / 插件装的系列写不回去，就记成这个头像的一次失败生成（详情页能看到原因、点重试）
     const fail = (message: string) => {
       if (writable) this.failSeries(seriesId, message);
-      else this.runtime.avatarGen.recordFailure(seriesId, assistantId, assistant.name, message);
+      else this.runtime.avatarGen.recordFailure(seriesId, faceId, face.name, message);
     };
-    this.casting.add(assistantId);
+    this.casting.add(faceId);
     void (async () => {
       try {
         // 模型写的标志物写偏了：先重写一次，再选角；写失败只记原因，照旧用旧标志物画，不让整次生成断在这里
-        if (rewrite) await this.runtime.assistantLook.write(assistantId, { rewrite: true });
-        const current = this.runtime.store.assistant(assistantId) ?? assistant;
+        if (rewrite && writer) await this.runtime.assistantLook.write(writer.id, { rewrite: true });
         let role: AvatarRole | undefined;
         if (writable) {
-          await this.cast(seriesId, { assistantId });
+          await this.cast(seriesId, { face: faceId });
           const latest = this.read(seriesId);
-          role = latest ? this.roleOf(latest, assistantId) : undefined;
+          role = latest ? this.roleOf(latest, faceId) : undefined;
         } else {
-          // 自带 / 插件装的系列：只给这个助手选一次角，不写回系列定义（重启以后再生成会重新选）
-          const answer = await this.askRoles(seriesId, [current], { assistantId, flow });
+          // 自带 / 插件装的系列：只给这个头像选一次角，不写回系列定义（重启以后再生成会重新选）
+          const entry = this.facesInUse().find((item) => item.face === faceId) ?? { face: faceId, assistants: [] };
+          const answer = await this.askRoles(seriesId, [entry], { face: faceId, flow });
           if (answer.ok) role = answer.roles[0];
           else fail(answer.error);
         }
         if (!role) return;
-        const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles: [role] });
+        const started = this.runtime.avatarGen.startRoles(seriesId, [faceId], { auto: true, roles: [role] });
         if (started.error) fail(started.error);
       } catch (error) {
         fail(error instanceof Error ? error.message : String(error));
       } finally {
-        this.casting.delete(assistantId);
+        this.casting.delete(faceId);
       }
     })();
     return {};
   }
 
-  /** 这个助手在这套系列里已经画好的角色（插件装的系列、重启以后）：拿角色的名字和主体当这次的选角。 */
-  private roleFromCharacter(seriesId: string, assistantId: string): AvatarRole | undefined {
-    const generated = this.runtime.avatars.list().find((entry) => entry.seriesId === seriesId && entry.owner === assistantId);
-    return generated ? { assistantId, name: generated.character.name, subject: generated.subject, action: "", emblem: false } : undefined;
+  /** 这个头像在这套系列里已经画好的那张图（插件装的系列、重启以后）：拿图的名字和主体当这次的选角。 */
+  private roleFromCharacter(seriesId: string, faceId: string): AvatarRole | undefined {
+    const generated = this.runtime.avatars.list().find((entry) => entry.seriesId === seriesId && entry.face === faceId);
+    return generated ? { face: faceId, name: generated.character.name, subject: generated.subject, action: "", emblem: false } : undefined;
   }
 
-  /** 正在单独选角的助手（页面显示「正在选角」）。 */
+  /** 正在单独选角的头像（页面显示「正在选角」）。 */
   private casting = new Set<string>();
 
-  isCasting(assistantId: string): boolean {
-    return this.casting.has(assistantId);
+  isCasting(face: string): boolean {
+    return this.casting.has(face);
   }
 
   private failSeries(id: string, error: string): void {
@@ -597,20 +619,9 @@ export class AvatarSeriesDesigner {
     const series = this.read(id);
     if (!series || !series.design) return;
     this.write({ ...series, design: { ...series.design, status: "ready", step: undefined, casting: undefined, error: undefined } });
-    void this.acceptAll(series);
   }
 
-  /** 每个样图记成它的助手在这个系列里的选择（生成成功时已经记过，这里补齐重启前没记上的）。 */
-  private async acceptAll(series: AvatarSeries): Promise<void> {
-    for (const character of series.characters) {
-      const owner = (character as { owner?: string }).owner;
-      const assistant = owner ? this.runtime.store.assistant(owner) : undefined;
-      if (!assistant || this.runtime.casting.row(series, assistant.id)?.characterId === character.id) continue;
-      await updateAssistant(this.runtime, assistant.id, { avatarPicks: { [series.id]: character.id } });
-    }
-  }
-
-  /** 丢掉画好的角色和基准：角色（json 和图）、生成过程、每个助手在这个系列里的选择；series.json 和参考图留着。 */
+  /** 丢掉画好的图和基准：图（json 和图）、生成过程；series.json 和参考图留着。 */
   private dropSamples(series: AvatarSeries): void {
     const dir = this.avatars.seriesDir(series.id);
     if (existsSync(dir)) {
@@ -623,9 +634,6 @@ export class AvatarSeriesDesigner {
     }
     for (const entry of [...this.avatars.list()]) {
       if (entry.seriesId === series.id) this.avatars.remove(series.id, entry.id);
-    }
-    for (const assistant of this.runtime.store.assistants()) {
-      if (this.runtime.casting.row(series, assistant.id)) void updateAssistant(this.runtime, assistant.id, { avatarPicks: { [series.id]: null } });
     }
   }
 

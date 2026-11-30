@@ -166,19 +166,6 @@ export function facesDir(home: string): string {
   return join(avatarsDir(home), "faces");
 }
 
-/** 选角结果按形象存：avatars/casts/<形象 id>/casting.json。 */
-export function avatarCastsDir(home: string): string {
-  return join(avatarsDir(home), "casts");
-}
-
-export function avatarCastingDir(home: string, castId: string): string {
-  return join(avatarCastsDir(home), avatarSeriesDirName(castId));
-}
-
-export function avatarCastingFile(home: string, castId: string): string {
-  return join(avatarCastingDir(home, castId), "casting.json");
-}
-
 /** v1 → v2 迁移记下的「旧路径 → 新路径」；会话文件里的老路径靠它解析。 */
 export function movesFile(home: string): string {
   return join(systemDir(home), "moves.json");

@@ -1,7 +1,7 @@
 // 把一套设计完的头像系列收进仓库，成为自带系列（给总指挥用）。认两种系列：
 //   - 用「沿用动物」做的（series.json 里写着 cast: "animals"）：角色就是动物角色表里的 16 个。
-//   - 按常见职责位（shared/avatar-cast.ts 的 DUTY_SLOTS）设计的：画好的角色带 owner，owner 是职责位的 id
-//     （主助手那一个是内置的 hob）。收进来时按职责位拼一张新的角色表，写成 shared/avatar-cast.ts 里的常量。
+//   - 按常见职责位（shared/avatar-cast.ts 的 DUTY_SLOTS）设计的：画好的图带 face，face 是职责位对应的预设头像 id
+//     （主助手那一个是 hob）。收进来时按职责位拼一张新的角色表，写成 shared/avatar-cast.ts 里的常量。
 // 用法：
 //   node scripts/import-builtin-series.mjs <HOB_HOME>/avatars/<系列目录> <新的系列 id> [英文名] [画风 id]
 //   例：node scripts/import-builtin-series.mjs ~/.hob/avatars/user-abc123 animals-wool "Wool felt" clay
@@ -57,23 +57,23 @@ const raw = readJson(seriesFile);
 if (raw.kind !== "pixel" && raw.kind !== "image") fail(`类型「${raw.kind}」不是像素 / 插画系列。`);
 if (raw.design?.status !== "ready") console.warn(`注意：这套系列还在设计中（${raw.design?.status ?? "没有 design 段"}），但角色都画好了，照样收。`);
 
-// 自己设计的系列：画好的角色一个 `gen-*.json` 一个，带 owner（设计时那个助手的 id）和写主体那一步定的外观
+// 自己设计的系列：画好的图一个 `gen-*.json` 一个，带 face（设计时那个头像的 id）和写主体那一步定的外观
 const generated = (existsSync(dir) ? readdirSync(dir) : [])
   .filter((file) => /^gen-[a-z0-9]+\.json$/.test(file))
   .map((file) => readJson(join(dir, file)))
-  .filter((entry) => entry && typeof entry.id === "string" && typeof entry.owner === "string" && entry.character && typeof entry.character.name === "string");
+  .filter((entry) => entry && typeof entry.id === "string" && typeof entry.face === "string" && entry.character && typeof entry.character.name === "string");
 
 const cast = castById(raw.cast);
 const slotIds = new Set(DUTY_SLOTS.map((slot) => slot.id));
-// 按职责位设计：选角表和画好的角色都落在职责位的助手身上（主助手那一个是内置的 hob）
-const dutyOwners = new Set([...slotIds, PRIMARY_ASSISTANT_ID]);
-const roleOwners = (raw.design?.roles ?? []).map((role) => role.assistantId);
+// 按职责位设计：选角表和画好的图都按职责位对应的头像
+const dutyFaces = new Set(DUTY_SLOTS.map((slot) => slot.face));
+const roleFaces = (raw.design?.roles ?? []).map((role) => role.face);
 const dutyMode = !cast
-  && roleOwners.length > 1
-  && roleOwners.every((owner) => dutyOwners.has(owner))
-  && generated.every((entry) => dutyOwners.has(entry.owner));
+  && roleFaces.length > 1
+  && roleFaces.every((face) => dutyFaces.has(face))
+  && generated.every((entry) => dutyFaces.has(entry.face));
 if (!cast && !dutyMode) {
-  fail("这套系列没有写角色表（cast），角色也不是按常见职责位（选角表 16 行、owner 是 DUTY_SLOTS 的 id）设计的，收不进自带系列：要用「沿用动物」或按常见职责位设计。");
+  fail("这套系列没有写角色表（cast），图也不是按常见职责位（选角表 16 行、face 是职责位对应的头像）设计的，收不进自带系列：要用「沿用动物」或按常见职责位设计。");
 }
 
 const id = idArg;
@@ -101,7 +101,7 @@ if (cast) {
   castId = cast.id;
   castHob = cast.hob;
   castName = cast.name;
-  characters = cast.characters.map((character) => ({ ...character }));
+  characters = cast.characters.map((character, index) => ({ ...character, face: DUTY_SLOTS[index]?.face }));
   for (const character of characters) drawing.set(character.id, drawn.get(character.id));
   // 给新助手画头像的输入（映射不上的助手走新流程）：一群不同的动物，按职责挑一种；基准是主助手的狮子；带标志物
   const library = avatarStyleById(styleArg) ?? avatarStyleById(raw.design?.style);
@@ -121,8 +121,8 @@ if (cast) {
   const rows = [];
   const missing = [];
   for (const slot of DUTY_SLOTS) {
-    const entry = generated.find((candidate) => candidate.owner === slot.id || (slot.id === "main" && candidate.owner === PRIMARY_ASSISTANT_ID));
-    const role = entry ? roles.find((row) => row.assistantId === entry.owner) : undefined;
+    const entry = generated.find((candidate) => candidate.face === slot.face);
+    const role = entry ? roles.find((row) => row.face === entry.face) : undefined;
     const subject = typeof role?.subject === "string" ? role.subject.trim() : "";
     if (!entry || !subject) {
       missing.push(slot.label);
@@ -140,6 +140,7 @@ if (cast) {
     nameEn: entry.character.nameEn || slot.id,
     keywords: slot.keywords,
     defaultColor: slot.defaultColor,
+    face: slot.face,
     subject,
   }));
   for (const { slot, entry } of rows) drawing.set(slot.id, entry.character);
@@ -215,8 +216,8 @@ const definition = {
   ...(castDesign ? { castDesign } : {}),
   ...(raw.kind === "pixel" ? { size: raw.size, ink: raw.ink, colorSlots: {} } : {}),
 };
-/** 系列里的角色：角色表里那几项（不出外观描述）+ 这张画。 */
-const castCharacter = ({ id: characterId, name, nameEn, keywords, defaultColor }) => ({ id: characterId, name, nameEn, keywords, defaultColor });
+/** 系列里的图：角色表里那几项（不出外观描述）+ 它对应哪个头像 + 这张画。 */
+const castCharacter = ({ id: characterId, name, nameEn, keywords, defaultColor, face }) => ({ id: characterId, name, nameEn, keywords, defaultColor, face });
 const images = raw.kind === "pixel" ? [] : characters.map((character) => ({ id: character.id, src: drawing.get(character.id)?.src }));
 for (const image of images) {
   if (typeof image.src !== "string" || !image.src) fail(`角色「${image.id}」没有图片路径：这套系列不是生图做的，收不进来。什么都没写。`);
@@ -285,12 +286,13 @@ if (newCast) {
 const castImport = `import { ${castConst} } from "./avatar-cast.ts";`;
 const imports = [
   ...(extra.includes(castImport) ? [] : [castImport]),
+  ...(extra.includes('import { DUTY_SLOTS } from "./avatar-cast.ts";') ? [] : ['import { DUTY_SLOTS } from "./avatar-cast.ts";']),
   ...(raw.kind === "pixel" ? [`import { ${artConst} } from "./avatar-${id}-pixel.ts";`] : []),
 ].map((line) => `${line}\n`).join("");
 extra = extra.replace("// @@imports\n", `// @@imports\n${imports}`);
 const charactersExpr = raw.kind === "pixel"
-  ? `${castConst}.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, ...${artConst}[character.id] }))`
-  : `${castConst}.characters.map((character) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, defaultColor: character.defaultColor, src: \`/avatars/${id}/\${character.id}.webp\` }))`;
+  ? `${castConst}.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, ...${artConst}[character.id] }))`
+  : `${castConst}.characters.map((character, index) => ({ id: character.id, name: character.name, nameEn: character.nameEn, keywords: character.keywords, face: DUTY_SLOTS[index]!.face, defaultColor: character.defaultColor, src: \`/avatars/${id}/\${character.id}.webp\` }))`;
 // 数组里的一项：字段按 JSON 写（比数组项多缩进两格），characters 那一行换成按角色表拼的表达式
 const fields = JSON.stringify({ ...definition, characters: PLACEHOLDER }, null, 2)
   .replace(`"characters": "${PLACEHOLDER}"`, `characters: ${charactersExpr},`)

@@ -9,13 +9,11 @@ import {
   DEFAULT_AVATAR_SERIES,
   FLAME_SERIES,
   PIXEL_FRAME_FILL,
-  draftCharacter,
   eyeReach,
   getAvatarSeries,
   hasCastFlow,
   isAvatarSeriesId,
   renderAvatar,
-  resolveSeriesPicks,
   validateAvatarSeries,
   type AvatarSeries,
   type ImageAvatarSeries,
@@ -526,66 +524,14 @@ describe("按系列渲染", () => {
   });
 });
 
-describe("换系列时怎么分角色", () => {
-  const team = [
-    assistant({ id: "hob", name: "Hob", primary: true, duty: "主助手", sprite: "hob" }),
-    assistant({ id: "writer", name: "写作", duty: "周报和文章", sprite: "page", createdAt: "2026-01-02T00:00:00.000Z" }),
-    assistant({ id: "ops", name: "服务器", duty: "线上和机器", sprite: "server", createdAt: "2026-01-03T00:00:00.000Z" }),
-    assistant({ id: "coder", name: "开发", duty: "代码和部署", sprite: "code", createdAt: "2026-01-04T00:00:00.000Z" }),
-  ];
-
-  it("同一组助手每次分到的一样，换个顺序也不变", () => {
-    const first = resolveSeriesPicks(ANIMALS_FLAT_SERIES, team);
-    const again = resolveSeriesPicks(ANIMALS_FLAT_SERIES, [...team].reverse());
-    expect(again).toEqual(first);
-    expect(first.hob).toBe(ANIMALS_FLAT_SERIES.hob);
-    expect(Object.keys(first)).toHaveLength(team.length);
-    // 每个角色只分给一个助手
-    expect(new Set(Object.values(first)).size).toBe(team.length);
-  });
-
-  it("按职责关键词挑：写文章的分到猫，线上机器的分到企鹅", () => {
-    const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, team);
-    expect(picks.writer).toBe("cat");
-    expect(picks.ops).toBe("penguin");
-  });
-
-  it("默认映射只看自己的职责：两个助手职责一样，就是同一个角色", () => {
-    const twins = [
-      assistant({ id: "hob", name: "Hob", primary: true, sprite: "hob" }),
-      assistant({ id: "a", name: "写作一号", duty: "周报和文章", sprite: "page", createdAt: "2026-01-02T00:00:00.000Z" }),
-      assistant({ id: "b", name: "写作二号", duty: "周报和文章", sprite: "page", createdAt: "2026-01-03T00:00:00.000Z" }),
-    ];
-    const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, twins);
-    expect(picks.a).toBe("cat");
-    expect(picks.b).toBe("cat");
-  });
-
-  it("选角结果不再看 avatarPicks；火苗只有一个角色，大家都分到它", () => {
-    const picked = team.map((a) => (a.id === "ops" ? { ...a, avatarPicks: { "animals-flat": "whale" } } : a));
-    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, picked).ops).not.toBe("whale");
-    // 火苗只有一个角色：自画的、内置道具的、sprite 坏了的都是它
-    expect(resolveSeriesPicks(FLAME_SERIES, picked)).toEqual(Object.fromEntries(team.map((a) => [a.id, "flame"])));
-    expect(resolveSeriesPicks(FLAME_SERIES, [assistant({ id: "x", sprite: "custom" })]).x).toBe("flame");
-    // 迁完不写 avatarPicks；存着的旧值也不再影响分角色
-    const flamePicked = [assistant({ id: "y", sprite: "page", avatarPicks: { flame: "book" } })];
-    expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("flame");
-    // 手画的 animals 系列已经没有了：存着的选择不报错，重新自动分配
-    const old = [assistant({ id: "old", name: "写作", duty: "周报和文章", sprite: "page", avatarPicks: { animals: "frog" } })];
-    expect(() => resolveSeriesPicks(ANIMALS_FLAT_SERIES, old)).not.toThrow();
-    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, old).old).toBe("cat");
-  });
-
-  it("草稿也先按职责分一个角色，别人用着也照样分", () => {
-    const character = draftCharacter(ANIMALS_FLAT_SERIES, team, {
-      id: "d-1",
-      name: "写作二号",
-      duty: "周报和文章",
-      dutyLong: "",
-      sprite: "page",
-      createdAt: "2026-02-01T00:00:00.000Z",
-    });
-    expect(character).toBe("cat");
+describe("换头像", () => {
+  it("换的是助手指向的头像：颜色不变，换完这一套里取的是那个头像的图", () => {
+    const assistant = { id: "a", name: "写作", duty: "周报", sprite: "page:teal" };
+    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: assistant.sprite })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
+    // 换成 hob：所有形象都跟着变，这一套里是狮子
+    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: "hob:teal" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/lion.webp" });
+    // 换到这一套里没有图的一个头像（bird 不是职责位里的）：画火苗里的样子
+    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: "bird:teal" })).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: "bird:teal" }));
   });
 });
 
@@ -606,7 +552,7 @@ describe("设置里存头像系列", () => {
     }
   });
 
-  it("PATCH 助手时写选角结果；不认识的角色不收；火苗不选角色", async () => {
+  it("PATCH 助手的 sprite：只改指到的头像；不存在的头像不收", async () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     try {
@@ -622,21 +568,14 @@ describe("设置里存头像系列", () => {
           headers: { cookie, "content-type": "application/json" },
           body: JSON.stringify(body),
         });
-      expect((await patch({ avatarPicks: { "animals-flat": "whale" } })).status).toBe(200);
-      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale", picked: true });
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toBeUndefined();
-      // 火苗按道具显示，不选角色：这条不改选角
-      expect((await patch({ avatarPicks: { flame: "book" } })).status).toBe(200);
-      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale" });
-      // 不存在的角色不收
-      const bad = await patch({ avatarPicks: { "animals-flat": "dragon" } });
+      expect((await patch({ sprite: "page" })).status).toBe(200);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("page");
+      // 不存在的头像：拒，不改
+      const bad = await patch({ sprite: "f-nope0" });
       expect(bad.status).toBe(400);
-      expect(((await bad.json()) as { error: string }).error).toBe("头像角色不存在。");
-      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale" });
-      // 传 null 清掉这一行
-      expect((await patch({ avatarPicks: { "animals-flat": null } })).status).toBe(200);
-      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toBeUndefined();
-      // 换颜色照旧生效（生图系列下也有效，只是不显示）
+      expect(((await bad.json()) as { error: string }).error).toBe("头像无效。");
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("page");
+      // 换颜色照旧生效
       expect((await patch({ sprite: "hob:teal" })).status).toBe(200);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
     } finally {
@@ -644,7 +583,7 @@ describe("设置里存头像系列", () => {
     }
   });
 
-  it("生图系列下 set_avatar 改颜色生效，改道具看不到变化所以不改、返回里说清该用什么", async () => {
+  it("生图系列下 set_avatar 用 sprite 换头像：任何系列下都能换，换的是一个头像（所有形象跟着变）", async () => {
     const hob = makeHob();
     try {
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-flat" } });
@@ -658,19 +597,16 @@ describe("设置里存头像系列", () => {
       const colored = await run({ sprite: "hob", color: "teal" });
       expect(colored.isError).toBe(false);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
-      expect(colored.text).not.toContain("火苗系列");
 
-      // 改道具：当前系列画不出来，不改，返回里说清用 character 或 generate
-      const propped = await run({ sprite: "bird" });
-      expect(propped.isError).toBe(true);
-      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
-      expect(propped.text).toContain("当前头像系列是「扁平插画」");
-      expect(propped.text).toContain("character");
-
-      // 当前系列下画出来的还是分到的角色，不受道具影响
-      const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, hob.runtime.store.assistants());
-      const art = renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: picks.hob, sprite: "hob:teal" });
-      expect(art).toMatchObject({ kind: "image", src: "/avatars/animals-flat/lion.webp" });
+      // 换头像：任何系列下都能换，换的是 sprite 里的头像
+      const swapped = await run({ sprite: "page" });
+      expect(swapped.isError).toBe(false);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("page");
+      // 这一套里取到的就是那个头像的图
+      expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: hob.runtime.store.assistant("hob")!.sprite })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
+      // 换到一个这一套里没有图的头像：画火苗里的样子
+      expect((await run({ sprite: "bird" })).isError).toBe(false);
+      expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: hob.runtime.store.assistant("hob")!.sprite })).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: hob.runtime.store.assistant("hob")!.sprite }));
     } finally {
       hob.close();
     }

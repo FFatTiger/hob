@@ -15,24 +15,20 @@ import type { SpriteId } from "../../shared/types.ts";
 
 export interface AvatarSeriesContextValue {
   series: AvatarSeries;
-  picks: Record<string, string>;
 }
 
 export const AvatarSeriesContext = createContext<AvatarSeriesContextValue>({
   series: FLAME_SERIES,
-  picks: {},
 });
 
 export function AvatarSeriesProvider({
   series,
-  picks,
   children,
 }: {
   series: AvatarSeries;
-  picks: Record<string, string>;
   children: ReactNode;
 }) {
-  const value = useMemo(() => ({ series, picks }), [series, picks]);
+  const value = useMemo(() => ({ series }), [series]);
   return <AvatarSeriesContext.Provider value={value}>{children}</AvatarSeriesContext.Provider>;
 }
 
@@ -88,8 +84,8 @@ const PEEK_TURNS = 7;
 
 /**
  * 头像。默认是圆底（列表、卡片、头部都是它，形状一致）；free 是不带圆底的小人，只用在单独一个的地方（对话底部状态行、空对话、资料页、登录），不进列表。
- * motion：眼睛动起来，表示在忙。sprite 是 custom / custom:* 时传 prop（自画的画法）；没传或数据坏了画空手火苗。
- * 传入 assistantId 时会按当前启用的头像系列渲染对应角色；也可通过 series / character 显式指定（画廊预览与选择器用）。
+ * motion：眼睛动起来，表示在忙。按 sprite 指向的头像在当前系列里取图：没有就画它火苗里的样子。
+ * series / character 显式指定（画廊预览与选择器用）。
  */
 export function Avatar({
   assistantId,
@@ -128,7 +124,7 @@ export function Avatar({
   const activeSeries: AvatarSeries = typeof series === "string"
     ? getAvatarSeries(series)
     : series ?? ctx.series;
-  const resolvedCharacter = character ?? (assistantId ? ctx.picks[assistantId] : undefined);
+  const resolvedCharacter = character;
   const effectiveExpression: AvatarExpressionState | undefined = expression
     ?? (mark === "ask"
       ? "ask"

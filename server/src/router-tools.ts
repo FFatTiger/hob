@@ -21,7 +21,6 @@ import type { ColorId } from "../../shared/sprites.ts";
 import { faceById } from "../../shared/faces.ts";
 import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
-import { isSelfCast } from "../../shared/avatar-casting.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
@@ -32,6 +31,7 @@ import { isValidTopicId, placeFields, placeOf, samePlace } from "./place.ts";
 import { findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { generateImage, imageConfigured } from "./image.ts";
 import { updateAssistant } from "./actions.ts";
+import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
 import { overviewTool } from "./overview.ts";
 import { pageTool } from "./pages.ts";
@@ -220,13 +220,11 @@ function currentAvatarSeriesOf(runtime: HobRuntime): AvatarSeries {
   return getAvatarSeries(runtime.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES);
 }
 
-/** 系列的角色列表给工具说明用：每个「id 名字」，顿号隔开；只有一个角色的形象（火苗）没有可选的角色。给了 assistantId 就只列它能用的（生成的只给 owner）。 */
+/** 系列里的图给工具说明用：每个「id 名字」，顿号隔开；火苗画的是一张本体，没有可挑的图。 */
 function characterListOf(series: AvatarSeries, assistantId?: string): string {
-  if (isSelfCast(series)) return "（这套形象只有一个角色，没有可挑的，用 sprite 换道具和颜色）";
-  return series.characters
-    .filter((c) => !assistantId || !("owner" in c) || c.owner === assistantId)
-    .map((c) => `${c.id} ${avatarName(c)}`)
-    .join("、");
+  void assistantId;
+  if (series.supportsProps) return "（这套形象画的就是助手本人的火苗，没有可挑的图，用 sprite 换头像）";
+  return series.characters.map((c) => `${c.id} ${avatarName(c)}`).join("、");
 }
 
 export function buildRouterTools(
@@ -1096,12 +1094,10 @@ export function buildRouterTools(
         // 按调用那一刻的当前系列校验（会话中途可能换过系列）
         const seriesId = runtime.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES;
         const series = getAvatarSeries(seriesId);
-        // 这套画的是助手本人（火苗）：能改的是道具和颜色；有多个角色的形象才挑角色
         const drawsProps = series.supportsProps;
-        const singleCharacter = isSelfCast(series);
         const given = [params.sprite !== undefined && params.sprite !== "", params.character !== undefined && params.character !== "", params.generate !== undefined].filter(Boolean).length;
         if (given === 0) {
-          return fail(singleCharacter ? t("sprite、character、generate 一个都没填：当前是火苗系列，填 sprite（内置道具 id 或 custom）。") : t("sprite、character、generate 一个都没填：当前头像系列下用 character 选一个角色，或填 generate 生成一个。"));
+          return fail(drawsProps ? t("sprite、character、generate 一个都没填：填 sprite（内置头像 id 或 custom）。") : t("sprite、character、generate 一个都没填：用 sprite 换头像，用 character 选当前这一套里的一张图，或填 generate 新做一个头像。"));
         }
         if (given > 1) {
           const names = [params.sprite !== undefined && params.sprite !== "" ? "sprite" : "", params.character !== undefined && params.character !== "" ? "character" : "", params.generate !== undefined ? "generate" : ""].filter(Boolean);
@@ -1109,30 +1105,33 @@ export function buildRouterTools(
         }
         if (params.generate !== undefined) {
           if (params.generate !== true) return fail(t("generate 填 true，收到「{value}」。", { value: String(params.generate) }));
-          // 这套里没有给助手画新图的路：画助手本人的形象（火苗）说清改 sprite，其余说清先挑角色
           if (!hasCastFlow(series) && !series.generation) {
-            return fail(drawsProps ? t("当前是火苗系列，用 sprite 换道具和颜色；generate 用于别的系列。") : t("这套系列没有生成模板，不能生成；用 character 选一个角色。"));
+            return fail(drawsProps ? t("当前是火苗系列，用 sprite 换头像；generate 用于能画图的系列。") : t("这套系列不能画图：没有生成模板；用 sprite 或 character 换一个已有的头像。"));
           }
           if (!imageConfigured(runtime.settings.settings.image)) return fail(t("图像生成还没配置：去 设置 → 图像生成 配置以后再生成。"));
-          // 有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：和详情页一样先给这个助手选角，
-          // 再带着基准画；没有这份设计的老系列（297 / 298 做的、老插件包）照旧走写主体
-          if (hasCastFlow(series)) {
-            const started = runtime.avatarDesign.generateForAssistant(seriesId, target.id);
-            if (started.error) return fail(started.error);
-            return ok(t("已开始生成，生成好会自动换上；过程在 设置 → 外观 → 头像系列 → {series} 里能看到。", { series: avatarName(series) }));
-          }
-          const started = runtime.avatarGen.start(seriesId, [target.id], { auto: true });
-          if (started.error || !started.runs.length) return fail(started.error ?? t("这个助手已经在生成了。"));
-          return ok(t("已开始生成，生成好会自动换上；过程在 设置 → 外观 → 头像系列 → {series} 里能看到。", { series: avatarName(series) }));
+          // 新做一个自定义头像（空手），助手指向它，开始画它在当前这一套里的图；标志物照新建助手的做法在后台写
+          const color = (typeof params.color === "string" && Object.hasOwn(COLORS, params.color) ? params.color : parseSprite(target.sprite)?.color ?? "orange") as ColorId;
+          const created = runtime.faces.create({ name: `${target.name}的头像`, createdBy: target.id });
+          const next = { ...target, sprite: spriteForFace(created.id, color) };
+          store.saveAssistant(next);
+          bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
+          bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
+          void runtime.assistantLook.writeInBackground(target.id);
+          const started = hasCastFlow(series) ? runtime.avatarDesign.generateForFace(seriesId, created.id) : runtime.avatarGen.start(seriesId, [created.id], { auto: true });
+          await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: t("新做头像 · {color}", { color: COLORS[color].name }) }));
+          if (started.error) return ok(t("已换成新头像；画图没开始：{reason}。可以在 设置 → 外观 → 头像系列 → {series} 里重试。", { reason: started.error, series: avatarName(series) }));
+          return ok(t("已换成新头像，已开始画它在「{series}」里的图，画好会自动换上。", { series: avatarName(series) }));
         }
         if (params.character !== undefined) {
-          if (singleCharacter) return fail(t("当前是火苗系列，用 sprite 换道具和颜色；character 用于别的系列。"));
           const id = String(params.character);
-          // 生成的角色只给它的 owner 用：别的助手选它当不存在
-          const character = series.characters.find((c) => c.id === id && (!("owner" in c) || c.owner === target.id));
-          if (!character) return fail(t("当前头像系列「{series}」里没有这个助手能用的角色「{id}」。可选的角色 id：{list}", { series: avatarName(series), id, list: characterListOf(series, target.id) }));
-          const saved = await updateAssistant(runtime, target.id, { avatarPicks: { [seriesId]: id } });
-          if (saved.status !== 200) return fail((saved.body as { error?: string }).error ?? t("保存失败。"));
+          if (series.supportsProps) return fail(t("当前是火苗系列，这一套里没有可挑的图；用 sprite 换头像。"));
+          const character = series.characters.find((c) => c.id === id);
+          if (!character) return fail(t("当前头像系列「{series}」里没有这张图「{id}」。可选：{list}", { series: avatarName(series), id, list: characterListOf(series) }));
+          if (!character.face || !faceById(character.face)) return fail(t("这张图「{id}」没记着是哪个头像的（缺 face），用不了；用 sprite 换成别的头像。", { id }));
+          const nextColor = (parseSprite(target.sprite)?.color ?? "orange") as ColorId;
+          const next = { ...target, sprite: spriteForFace(character.face, nextColor) };
+          store.saveAssistant(next);
+          bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
           await note("info", t("已更换头像 · {assistant} · {description}", { assistant: target.name, description: `${avatarName(series)} · ${avatarName(character)}` }));
           return ok(t("已换成「{name}」。", { name: avatarName(character) }));
         }
@@ -1143,10 +1142,6 @@ export function buildRouterTools(
           );
         }
         const oldParsed = parseSprite(target.sprite);
-        // 这套不画道具（生图、矢量）：换头像、自画都看不到变化；只改颜色照常生效
-        if (!drawsProps && (parsed.face !== oldParsed?.face || params.prop_art !== undefined)) {
-          return fail(t("当前头像系列是「{series}」，sprite 的道具只在火苗系列里画出来，现在的头像不会变。换头像用 character 选一个角色（可选：{list}），或填 generate 生成一个。", { series: avatarName(series), list: characterListOf(series, target.id) }));
-        }
         const color = typeof params.color === "string" ? params.color : undefined;
         if (color !== undefined && !Object.hasOwn(COLORS, color)) {
           return fail(`color 要是 ${COLOR_IDS.join(" ")} 之一，收到「${color}」。`);
@@ -1186,6 +1181,8 @@ export function buildRouterTools(
         const next = { ...target, sprite };
         store.saveAssistant(next);
         bus.emit({ type: "assistant", assistant: runtime.router.summary(next) });
+        // 换到一个在这一套里还没有图的头像：开关开着、能生成就给它补画一张
+        void ensureFacePicture(runtime, next);
         const face = faceById(faceId);
         const desc =
           face && !face.preset

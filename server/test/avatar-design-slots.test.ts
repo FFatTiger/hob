@@ -74,8 +74,9 @@ describe("按常见职责位设计一套自带系列（假模型 + 假图像服�
         const parsed = parseSprite(assistant.sprite)!;
         expect(parsed.color, slot.id).toBe(slot.defaultColor);
         const face = faceById(parsed.face)!;
-        expect(face.preset, slot.id).toBe(false);
-        expect(lookOf(assistant).emblem, slot.id).toBe(slot.emblem ? PROPS[slot.emblem].emblem : undefined);
+        expect(face.preset, slot.id).toBe(true);
+        expect(face.id, slot.id).toBe(slot.face);
+        expect(lookOf(assistant).emblem, slot.id).toBe(PROPS[slot.face].emblem);
       });
 
       // 选角表就是模型给的那 16 行
@@ -100,14 +101,15 @@ describe("按常见职责位设计一套自带系列（假模型 + 假图像服�
       expect(series.design?.status).toBe("ready");
       expect(series.design?.style).toBe("flat");
       expect(ctx.hob.runtime.settings.settings.general.avatarSeries).toBe(result.seriesId);
-      const owners = series.characters.map((character) => (character as { owner?: string }).owner);
-      expect(owners).toHaveLength(DUTY_SLOTS.length);
-      expect(owners.sort()).toEqual([primary.id, ...DUTY_SLOTS.slice(1).map((slot) => slot.id)].sort());
-      expect((series.characters.find((character) => character.id === series.hob) as { owner?: string } | undefined)?.owner).toBe(primary.id);
+      // 每个职责位一张图，图带着职责位对应的头像
+      const faces = series.characters.map((character) => character.face);
+      expect(faces).toHaveLength(DUTY_SLOTS.length);
+      expect(faces.sort()).toEqual(DUTY_SLOTS.map((slot) => slot.face).sort());
+      expect(series.characters.find((character) => character.id === series.hob)?.face).toBe(DUTY_SLOTS[0]!.face);
 
       // 产出目录：整套系列（series.json + 每个角色的 gen-*.json 和图）和一份说明
       expect(existsSync(join(out, "files", "series.json"))).toBe(true);
-      const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8")) as { seriesId: string; roles: unknown[]; failures: unknown[]; characters: { owner: string }[] };
+      const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8")) as { seriesId: string; roles: unknown[]; failures: unknown[]; characters: { face: string }[] };
       expect(summary.seriesId).toBe(result.seriesId);
       expect(summary.roles).toHaveLength(DUTY_SLOTS.length);
       expect(summary.failures).toEqual([]);

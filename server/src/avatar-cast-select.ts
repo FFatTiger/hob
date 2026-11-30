@@ -19,7 +19,7 @@ export const CAST_PROMPT = `用户想要一套新的头像：{世界描述}
 {没选画风时：第一行：用英文写画风描述，给出图模型看，只写线条、配色、质感、光影，不超过 40 个词。}
 之后每个助手一行，按上面的顺序，格式是：序号|角色中文名（2 到 6 个字）|英文外观描述（一句名词短语，写是什么、主要特征，不带标志物，不超过 20 个词）|英文动作神态（一句，不超过 20 个词；有标志物的要在句子里写出这个标志物）`;
 
-/** 选角表里的一行助手（拼提示词用）。 */
+/** 选角表里的一行输入（拼提示词用）：一个在用头像（没人用时头像是头像自己的名字）。 */
 export interface CastPromptRow {
   name: string;
   duty: string;
@@ -76,8 +76,8 @@ function failure(detail: string, text: string): { ok: false; error: string } {
 }
 
 export interface CastAnswerInput {
-  /** 这次选角给哪些助手选（顺序就是输出的顺序） */
-  assistants: readonly { id: string; name: string; hasEmblem: boolean }[];
+  /** 这次选角给哪些头像选（顺序就是输出的顺序） */
+  faces: readonly { id: string; name: string; hasEmblem: boolean }[];
   /** 要不要模型顺带写一句英文画风（用户没选画风、也没自己写时） */
   needStyle: boolean;
 }
@@ -104,24 +104,24 @@ export function parseCastAnswer(text: string, input: CastAnswerInput): CastAnswe
       continue;
     }
     const position = roles.length + 1;
-    const expected = input.assistants[position - 1];
-    if (!expected) return failure(t("回答里多了一行，第 {n} 行找不到对应的助手", { n: position }), text);
+    const expected = input.faces[position - 1];
+    if (!expected) return failure(t("回答里多了一行，第 {n} 行找不到对应的头像", { n: position }), text);
     if (Number(index[1]) !== position) return failure(t("第 {n} 行的序号是 {index}，应该从 1 开始按顺序", { n: position, index: Number(index[1]) }), text);
-    if (parts.length !== 4) return failure(t("第 {n} 行（助手「{name}」）分了 {count} 段，应该是 4 段：序号|角色名|外观|动作", { n: position, name: expected.name, count: parts.length }), text);
+    if (parts.length !== 4) return failure(t("第 {n} 行（头像「{name}」）分了 {count} 段，应该是 4 段：序号|角色名|外观|动作", { n: position, name: expected.name, count: parts.length }), text);
     const [, name, subject, action] = parts as [string, string, string, string];
-    if (!CJK.test(name)) return failure(t("第 {n} 行（助手「{name}」）没有中文的角色名", { n: position, name: expected.name }), text);
-    if (!subject) return failure(t("第 {n} 行（助手「{name}」）没有英文外观描述", { n: position, name: expected.name }), text);
+    if (!CJK.test(name)) return failure(t("第 {n} 行（头像「{name}」）没有中文的角色名", { n: position, name: expected.name }), text);
+    if (!subject) return failure(t("第 {n} 行（头像「{name}」）没有英文外观描述", { n: position, name: expected.name }), text);
     roles.push({
-      assistantId: expected.id,
+      face: expected.id,
       name: [...name.replace(/[。.!！，,、\s]+$/g, "")].slice(0, ROLE_NAME_MAX).join(""),
       subject: clampWords(subject, ROLE_TEXT_MAX_WORDS),
       action: clampWords(action, ROLE_TEXT_MAX_WORDS),
       emblem: expected.hasEmblem,
     });
   }
-  if (roles.length < input.assistants.length) {
-    const missing = input.assistants[roles.length]!;
-    return failure(t("少了第 {n} 行，助手「{name}」还没有角色", { n: roles.length + 1, name: missing.name }), text);
+  if (roles.length < input.faces.length) {
+    const missing = input.faces[roles.length]!;
+    return failure(t("少了第 {n} 行，头像「{name}」还没有角色", { n: roles.length + 1, name: missing.name }), text);
   }
   if (input.needStyle && !styleEn) return failure(t("第一行没有英文的画风描述"), text);
   return { ok: true, roles, ...(styleEn ? { styleEn } : {}) };

@@ -35,7 +35,7 @@ describe("选角提示词", () => {
   });
 });
 
-const assistants = [
+const faces = [
   { id: "hob", name: "Hob", hasEmblem: false },
   { id: "page", name: "写作", hasEmblem: true },
   { id: "server", name: "服务器", hasEmblem: true },
@@ -45,15 +45,15 @@ describe("解析选角回答", () => {
   it("四段按 | 分开；序号对上；标志物按助手有没有；画风那一行第一行", () => {
     const answer = parseCastAnswer(
       "soft flat colors, thick outlines\n1|铁皮队长|a rounded tin robot captain|standing straight with its hands behind its back\n2|纸卷打字机|a cream typewriter robot|typing on tiny brass keys\n3|机柜看门人|a tall slate server-rack robot|dragging a wrench",
-      { assistants, needStyle: true },
+      { faces, needStyle: true },
     );
     expect(answer).toEqual({
       ok: true,
       styleEn: "soft flat colors, thick outlines",
       roles: [
-        { assistantId: "hob", name: "铁皮队长", subject: "a rounded tin robot captain", action: "standing straight with its hands behind its back", emblem: false },
-        { assistantId: "page", name: "纸卷打字机", subject: "a cream typewriter robot", action: "typing on tiny brass keys", emblem: true },
-        { assistantId: "server", name: "机柜看门人", subject: "a tall slate server-rack robot", action: "dragging a wrench", emblem: true },
+        { face: "hob", name: "铁皮队长", subject: "a rounded tin robot captain", action: "standing straight with its hands behind its back", emblem: false },
+        { face: "page", name: "纸卷打字机", subject: "a cream typewriter robot", action: "typing on tiny brass keys", emblem: true },
+        { face: "server", name: "机柜看门人", subject: "a tall slate server-rack robot", action: "dragging a wrench", emblem: true },
       ],
     });
   });
@@ -62,7 +62,7 @@ describe("解析选角回答", () => {
     const long = Array.from({ length: 30 }, (_, i) => `word${i}`).join(" ");
     const answer = parseCastAnswer(
       `第1行：1｜铁皮队长｜a rounded tin robot captain｜${long}\n2｜“纸卷打字机”｜“a cream typewriter robot”｜typing keys\n3｜机柜看门人｜a slate robot｜“dragging a wrench that is far too big for it”`,
-      { assistants, needStyle: false },
+      { faces, needStyle: false },
     );
     expect(answer.ok).toBe(true);
     if (!answer.ok) return;
@@ -73,30 +73,30 @@ describe("解析选角回答", () => {
   });
 
   it("缺行：说清少了第几行、哪个助手", () => {
-    const answer = parseCastAnswer("1|铁皮队长|a robot captain|standing\n2|纸卷打字机|a typewriter robot|typing", { assistants, needStyle: false });
+    const answer = parseCastAnswer("1|铁皮队长|a robot captain|standing\n2|纸卷打字机|a typewriter robot|typing", { faces, needStyle: false });
     expect(answer).toMatchObject({ ok: false, error: expect.stringContaining("少了第 3 行") });
     expect(answer).toMatchObject({ error: expect.stringContaining("服务器") });
   });
 
   it("段数不对、序号对不上、中文名或外观为空、要画风却没有：都说清哪一行缺什么", () => {
     const three = "1|铁皮队长|a robot captain|standing\n2|纸卷打字机|a typewriter robot\n3|机柜看门人|a slate robot|dragging";
-    expect(parseCastAnswer(three, { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("第 2 行") });
-    expect(parseCastAnswer(three, { assistants, needStyle: false })).toMatchObject({ error: expect.stringContaining("分了 3 段") });
+    expect(parseCastAnswer(three, { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("第 2 行") });
+    expect(parseCastAnswer(three, { faces, needStyle: false })).toMatchObject({ error: expect.stringContaining("分了 3 段") });
     const wrongIndex = "1|铁皮队长|a robot captain|standing\n3|纸卷打字机|a typewriter robot|typing\n3|机柜看门人|a slate robot|dragging";
-    expect(parseCastAnswer(wrongIndex, { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("第 2 行的序号是 3") });
+    expect(parseCastAnswer(wrongIndex, { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("第 2 行的序号是 3") });
     const noName = "1|铁皮队长|a robot captain|standing\n2||a typewriter robot|typing\n3|机柜看门人|a slate robot|dragging";
-    expect(parseCastAnswer(noName, { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("没有中文的角色名") });
+    expect(parseCastAnswer(noName, { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("没有中文的角色名") });
     const noSubject = "1|铁皮队长|a robot captain|standing\n2|纸卷打字机||typing\n3|机柜看门人|a slate robot|dragging";
-    expect(parseCastAnswer(noSubject, { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("没有英文外观描述") });
+    expect(parseCastAnswer(noSubject, { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("没有英文外观描述") });
     const noStyle = "1|铁皮队长|a robot captain|standing\n2|纸卷打字机|a typewriter robot|typing\n3|机柜看门人|a slate robot|dragging";
-    expect(parseCastAnswer(noStyle, { assistants, needStyle: true })).toMatchObject({ ok: false, error: expect.stringContaining("第一行没有英文的画风描述") });
-    expect(parseCastAnswer("   ", { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("回答是空的") });
+    expect(parseCastAnswer(noStyle, { faces, needStyle: true })).toMatchObject({ ok: false, error: expect.stringContaining("第一行没有英文的画风描述") });
+    expect(parseCastAnswer("   ", { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("回答是空的") });
   });
 
   it("动作可以留空（没有标志物的助手只有神态）；多一行找不到助手算失败", () => {
-    const answer = parseCastAnswer("1|铁皮队长|a robot captain|\n2|纸卷打字机|a typewriter robot|\n3|机柜看门人|a slate robot|", { assistants, needStyle: false });
+    const answer = parseCastAnswer("1|铁皮队长|a robot captain|\n2|纸卷打字机|a typewriter robot|\n3|机柜看门人|a slate robot|", { faces, needStyle: false });
     expect(answer.ok && answer.roles.map((role) => role.action)).toEqual(["", "", ""]);
     const extra = "1|铁皮队长|a robot captain|x\n2|纸卷打字机|a typewriter robot|x\n3|机柜看门人|a slate robot|x\n4|多余的|an extra robot|x";
-    expect(parseCastAnswer(extra, { assistants, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("多了一行") });
+    expect(parseCastAnswer(extra, { faces, needStyle: false })).toMatchObject({ ok: false, error: expect.stringContaining("多了一行") });
   });
 });

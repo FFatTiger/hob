@@ -1,5 +1,5 @@
 // 头像系列和插件包之间：自己设计的系列导出成 Agent Plugins 格式的 zip（plugin.json + avatars/<系列 id>/series.json + 图片），
-// 装了带 avatarSeries 的插件 zip 就本地解压安装（只解压、校验，不运行任何东西）。导出的角色不带 owner、助手 id 和本机路径。
+// 装了带 avatarSeries 的插件 zip 就本地解压安装（只解压、校验，不运行任何东西）。导出的角色不带助手 id 和本机路径。
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { buildZip, readZip, type ZipEntry } from "./zip.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
 import type { InstalledPlugin, PluginStore } from "./plugin-store.ts";
 import type { AvatarSeries, ImageAvatarCharacter } from "../../shared/avatar-series.ts";
+import { faceById } from "../../shared/faces.ts";
 import { t } from "../../shared/i18n.ts";
 
 /** 和插件源一样的上限：每文件 1 MB、整个包 20 MB。 */
@@ -31,13 +32,14 @@ export interface ExportSources {
  * 把一套自己设计的系列打成插件 zip。目录结构：
  *   plugin.json（extensions["com.hob.plugins"].avatarSeries 指向 avatars/<系列 id>/series.json）
  *   avatars/<系列 id>/series.json、<角色 id>.webp（图片系列才有图）
- * 角色不带 owner、不带助手 id 和本机路径；像素系列的画法在 series.json 里，不用带图。
+ * 角色不带助手 id 和本机路径；像素系列的画法在 series.json 里，不用带图。
+ * 自定义头像的图先不导出（哪些是自定义头像要等下一张票定归属）：只导预设头像对应的那几张。
  */
 export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources): { filename: string; zip: Buffer } {
   if (series.origin?.source !== "user") throw new Error(t("只能导出自己设计的系列。"));
   const innerId = series.id.replace(/^user-/, "");
   const { origin: _origin, design: sourceDesign, characters: _characters, generation, ...definition } = series;
-  // 导出的设计数据只带世界描述、画风、选角表和基准；不带本机助手 id（选角表里的 assistantId 清空，靠角色名对回来）
+  // 导出的设计数据只带世界描述、画风、选角表和基准；选角表一行一个头像（face），不带本机助手 id
   const design = sourceDesign
     ? {
         status: "ready",
@@ -45,22 +47,24 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
         refs: [],
         ...(sourceDesign.style ? { style: sourceDesign.style } : {}),
         ...(sourceDesign.styleText ? { styleText: sourceDesign.styleText } : {}),
-        ...(sourceDesign.roles?.length ? { roles: sourceDesign.roles.map(({ assistantId: _assistantId, ...role }) => ({ ...role, assistantId: "" })) } : {}),
+        ...(sourceDesign.roles?.length ? { roles: sourceDesign.roles.map((role) => ({ ...role })) } : {}),
         ...(sourceDesign.base ? { base: sourceDesign.base } : {}),
         createdAt: sourceDesign.createdAt,
       }
     : undefined;
+  // 自定义头像的图先不导出：只导预设头像的
+  const exportable = series.characters.filter((character) => faceById(character.face)?.preset);
   const exported: Record<string, unknown> = {
     ...definition,
     ...(design ? { design } : {}),
     id: innerId,
-    characters: series.characters.map((character) => {
-      const { owner: _owner, ...rest } = character as { owner?: string };
-      // 生成出来的角色（带 owner）拿短名和主体描述当关键词；按角色表来的角色本来就带着角色表的关键词，原样带走
-      const keywords = "owner" in character ? exportKeywords(character.name, sources.subjectOf(character.id) ?? "") : character.keywords;
+    characters: exportable.map((character) => {
+      // 生成出来的图拿短名和主体描述当关键词；按角色表来的角色本来就带着角色表的关键词，原样带走
+      const subject = sources.subjectOf(character.id);
+      const keywords = subject ? exportKeywords(character.name, subject) : character.keywords;
       return "src" in character
-        ? { ...rest, src: `/avatars/${innerId}/${character.id}.webp`, keywords }
-        : { ...rest, keywords };
+        ? { ...character, src: `/avatars/${innerId}/${character.id}.webp`, keywords }
+        : { ...character, keywords };
     }),
     ...(generation ? { generation: { ...generation, refs: generation.refs.filter((ref) => series.characters.some((c) => c.id === ref)) } } : {}),
   };
@@ -77,7 +81,7 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
     { name: `avatars/${innerId}/series.json`, data: Buffer.from(`${JSON.stringify(exported, null, 2)}\n`) },
   ];
   if (series.kind === "image") {
-    for (const character of series.characters as ImageAvatarCharacter[]) {
+    for (const character of exportable as ImageAvatarCharacter[]) {
       const image = sources.imageOf(character.id);
       if (image) entries.push({ name: `avatars/${innerId}/${character.id}.webp`, data: image });
     }

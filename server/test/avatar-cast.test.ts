@@ -1,15 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ANIMALS_CAST, castOf, DUTY_SLOTS, isPendingCastCharacter, pendingCastCharacters } from "../../shared/avatar-cast.ts";
+import { ANIMALS_CAST, castOf, DUTY_SLOTS } from "../../shared/avatar-cast.ts";
 import {
   ANIMALS_CLAY_SERIES,
   ANIMALS_FLAT_SERIES,
   ANIMALS_PIXEL_SERIES,
   FLAME_SERIES,
+  characterForFace,
   renderAvatar,
-  resolveSeriesPicks,
-  seriesMappings,
   validateAvatarSeries,
   type AvatarSeries,
   type ImageAvatarSeries,
@@ -61,14 +60,16 @@ describe("角色表「动物」", () => {
     expect(castOf({})).toBeUndefined();
   });
 
-  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast、style 和给新助手画头像的 castDesign）", () => {
+  it("三套自带动物系列由角色表拼出来，和改之前逐字段一致（只多了 cast、style、给新助手画头像的 castDesign 和每张图的 face）", () => {
+    const strip = (series: AvatarSeries) => ({ ...series, cast: undefined, style: undefined, castDesign: undefined, characters: series.characters.map(({ face: _face, ...rest }) => rest) });
     const now: Record<string, AvatarSeries> = { flat: ANIMALS_FLAT_SERIES, clay: ANIMALS_CLAY_SERIES, pixel: ANIMALS_PIXEL_SERIES };
     for (const [key, series] of Object.entries(now)) {
       expect(series.cast, key).toBe("animals");
-      expect({ ...series, cast: undefined, style: undefined, castDesign: undefined }, key).toEqual(before[key]);
+      expect(strip(series), key).toEqual(before[key]);
       expect(validateAvatarSeries(series).ok, key).toBe(true);
+      // 每个角色记着自己是哪个头像的，按职责位表对
+      expect(series.characters.map((character) => character.face), key).toEqual(DUTY_SLOTS.map((slot) => slot.face));
     }
-    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team)).toEqual(resolveSeriesPicks({ ...ANIMALS_FLAT_SERIES, cast: undefined }, team));
   });
 });
 
@@ -95,16 +96,14 @@ describe("常见职责表", () => {
     });
   });
 
-  it("每个职责有一位火苗里的道具当标志物，主助手没有", () => {
-    expect(DUTY_SLOTS[0]!.emblem).toBeUndefined();
-    for (const slot of DUTY_SLOTS.slice(1)) {
-      expect(slot.emblem, slot.id).toBeTruthy();
-      expect(Object.hasOwn(PROPS, slot.emblem!), `${slot.id} 的标志物 ${slot.emblem}`).toBe(true);
-      expect((PROPS[slot.emblem!] as { emblem?: string }).emblem, slot.id).toBeTruthy();
+  it("每个职责对应一个预设头像（主助手是 hob），那几个 id 就是火苗里那几件道具", () => {
+    expect(DUTY_SLOTS[0]!.face).toBe("hob");
+    for (const slot of DUTY_SLOTS) {
+      expect(Object.hasOwn(PROPS, slot.face), `${slot.id} 的头像 ${slot.face}`).toBe(true);
     }
-    expect(DUTY_SLOTS.slice(1).map((slot) => slot.emblem)).toEqual([
-      "page", "calendar", "rocket", "book", "palette", "kanban", "server", "code",
-      "shield", "coin", "bug", "gym", "house", "database", "wifi",
+    expect(DUTY_SLOTS.map((slot) => slot.face)).toEqual([
+      "hob", "page", "calendar", "rocket", "book", "palette", "kanban", "server",
+      "code", "shield", "coin", "bug", "gym", "house", "database", "wifi",
     ]);
   });
 });
@@ -128,40 +127,19 @@ describe("按角色表画的系列", () => {
     expect(validateAvatarSeries({ ...partial, cast: "" })).toMatchObject({ ok: false, errors: ["cast 必须是角色表 id"] });
   });
 
-  it("分角色看整张角色表：写文章的还是分到猫，没画好的企鹅照样分给运维（显示时退回火苗），画好以后自动换上", () => {
-    const picks = resolveSeriesPicks(partial, team);
-    expect(picks.hob).toBe("lion");
-    expect(picks.writer).toBe("cat");
-    expect(picks.ops).toBe("penguin");
-    expect(picks.coder).toBe(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team).coder);
-    // 系列里一个角色都没有也不是「谁都分不到」
-    const empty = { ...partial, characters: [] };
-    expect(resolveSeriesPicks(empty, team).ops).toBe("penguin");
-  });
+  it("取图按头像：这一套里没画好的头像，渲染退回火苗（助手自己的颜色）", () => {
+    expect(characterForFace(partial, "hob")?.id).toBe("lion");
+    expect(characterForFace(partial, "page")?.id).toBe("cat");
+    expect(characterForFace(partial, "server")).toBeUndefined();
+    expect(characterForFace(partial, undefined)).toBeUndefined();
+    expect(characterForFace(ANIMALS_FLAT_SERIES, "server")?.id).toBe("penguin");
+    // 火苗：每个头像都有图，就是火苗本体
+    expect(characterForFace(FLAME_SERIES, "server")?.id).toBe(FLAME_SERIES.characters[0]!.id);
 
-  it("没画好的角色：seriesMappings 标 pending，渲染退回火苗（助手自己的道具和颜色）；画好的照常", () => {
-    const mappings = seriesMappings(partial, team);
-    expect(mappings.find((m) => m.assistantId === "ops")).toMatchObject({ characterId: "penguin", pending: true, kind: "auto" });
-    expect(mappings.find((m) => m.assistantId === "writer")).toMatchObject({ characterId: "cat", kind: "auto" });
-    expect(mappings.find((m) => m.assistantId === "writer")?.pending).toBeUndefined();
-    expect(mappings.find((m) => m.assistantId === "hob")).toMatchObject({ characterId: "lion", kind: "auto" });
-
-    const rendered = renderAvatar({ series: partial, characterId: "penguin", sprite: spriteId("server", "green") });
+    const rendered = renderAvatar({ series: partial, sprite: spriteId("server", "green") });
     expect(rendered).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: spriteId("server", "green") }));
-    expect(renderAvatar({ series: partial, characterId: "cat", sprite: "page" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
-    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: "penguin", sprite: "page" })).toMatchObject({ kind: "image" });
-    expect(renderAvatar({ series: FLAME_SERIES, characterId: "page", sprite: "page" })).toMatchObject({ kind: "pixel", size: SPRITE_SIZE });
-  });
-
-  it("isPendingCastCharacter / pendingCastCharacters：只认角色表里、系列里还没有的", () => {
-    expect(isPendingCastCharacter(partial, "penguin")).toBe(true);
-    expect(isPendingCastCharacter(partial, "cat")).toBe(false);
-    expect(isPendingCastCharacter(partial, "gen-nope1")).toBe(false);
-    expect(isPendingCastCharacter(partial, undefined)).toBe(false);
-    expect(isPendingCastCharacter(ANIMALS_FLAT_SERIES, "penguin")).toBe(false);
-    expect(isPendingCastCharacter({ ...partial, cast: undefined }, "penguin")).toBe(false);
-    expect(pendingCastCharacters(partial)).toEqual(ANIMALS_CAST.characters.filter((c) => !["lion", "cat"].includes(c.id)).map((c) => c.id));
-    expect(pendingCastCharacters(ANIMALS_FLAT_SERIES)).toEqual([]);
-    expect(pendingCastCharacters({ ...partial, cast: undefined })).toEqual([]);
+    expect(renderAvatar({ series: partial, sprite: "page" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
+    expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: "server" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/penguin.webp" });
+    expect(renderAvatar({ series: FLAME_SERIES, sprite: "page" })).toMatchObject({ kind: "pixel", size: SPRITE_SIZE });
   });
 });

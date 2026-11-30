@@ -5,7 +5,7 @@ import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
 import { setCustomFaces } from "../../shared/faces.ts";
-import { setAvatarCasting } from "../../shared/avatar-casting.ts";
+import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
@@ -1657,13 +1657,11 @@ function applyEventState(ev: HobEvent) {
           // 登记表变了就整份换（自己设计的、插件装的系列）；没带就沿用
           series: ev.series ?? s.avatarGen.series,
           seriesErrors: ev.seriesErrors ?? s.avatarGen.seriesErrors,
-          ...(ev.casting ? { casting: ev.casting } : {}),
           notice: ev.notice !== undefined ? ev.notice : ev.series ? undefined : s.avatarGen.notice,
         },
       }));
       if (ev.generated) setGeneratedAvatarCharacters(ev.generated);
       if (ev.series) setExtraAvatarSeries(ev.series);
-      if (ev.casting) setAvatarCasting(ev.casting);
       break;
   }
 }
@@ -1674,12 +1672,11 @@ function applyFaces(faces: Face[]): Face[] {
   return faces;
 }
 
-/** 登记本机生成的角色（getAvatarSeries 会合并它们）、登记表里的系列和选角结果，run 按开始时间新的在前。 */
+/** 登记本机生成的图（getAvatarSeries 会合并它们）和登记表里的系列，run 按开始时间新的在前。 */
 function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
   setGeneratedAvatarCharacters(view.generated);
   setExtraAvatarSeries(view.series ?? []);
-  if (view.casting) setAvatarCasting(view.casting);
-  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.casting ? { casting: view.casting } : {}), ...(view.notice ? { notice: view.notice } : {}) };
+  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.notice ? { notice: view.notice } : {}) };
 }
 
 /** 画廊和详情页用的系列列表（并上了本机生成的角色）：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */
@@ -3107,8 +3104,8 @@ export async function patchAssistant(id: string, patch: Partial<Assistant> & { l
   const before = state.assistants.find((a) => a.id === id);
   const beforeProfile = state.profiles[id];
   if (!before) return t("助手不存在。");
-  // 选角结果存在服务端，标志物写在头像上：这两项不进助手档案的本地合并
-  const { avatarPicks: _avatarPicks, look: _look, ...mergedPatch } = patch;
+  // 标志物写在头像上：不进助手档案的本地合并
+  const { look: _look, ...mergedPatch } = patch;
   set((s) => ({
     assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...mergedPatch } : a)),
     profiles: s.profiles[id]
@@ -3161,20 +3158,21 @@ export async function deleteAssistantFace(faceId: string): Promise<string | null
   }
 }
 
-/** 头像生成：开始 / 重试 / 用这个。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */export async function startAvatarGen(seriesId: string, assistantIds: string[]): Promise<string | null> {
+/** 挑头像的面板最后一格「＋」：新建一个自定义头像、指过去、开始画。返回原因（画图没开始也算），成功返回 null。 */
+export async function createAssistantFace(assistantId: string): Promise<{ error: string | null; faceId?: string }> {
   try {
-    const { runs } = await api.avatarGenStart(seriesId, assistantIds);
-    if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));
-    return null;
+    const { faces, assistant, error } = await api.createAvatarFace(assistantId);
+    set((s) => ({ faces: applyFaces(faces), assistants: s.assistants.map((a) => (a.id === assistant.id ? assistant : a)) }));
+    return { error: error ?? null, faceId: parseSprite(assistant.sprite)?.face };
   } catch (e) {
-    return errText(e);
+    return { error: errText(e) };
   }
 }
 
-/** 按角色表画：给角色表里的角色（没画好的、重画的）各开一个 run。失败返回原因，成功返回 null。 */
-export async function startAvatarGenCast(seriesId: string, characterIds: string[]): Promise<string | null> {
+/** 头像生成：开始 / 重试。失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
+export async function startAvatarGen(seriesId: string, faces: string[]): Promise<string | null> {
   try {
-    const { runs } = await api.avatarGenCast(seriesId, characterIds);
+    const { runs } = await api.avatarGenStart(seriesId, faces);
     if (runs.length) set((s) => ({ avatarGen: { ...s.avatarGen, runs: [...runs, ...s.avatarGen.runs.filter((run) => !runs.some((r) => r.id === run.id))] } }));
     return null;
   } catch (e) {
@@ -3185,16 +3183,6 @@ export async function startAvatarGenCast(seriesId: string, characterIds: string[
 export async function retryAvatarGen(runId: string): Promise<string | null> {
   try {
     await api.avatarGenRetry(runId);
-    return null;
-  } catch (e) {
-    return errText(e);
-  }
-}
-
-export async function acceptAvatarGen(runId: string): Promise<string | null> {
-  try {
-    const { assistant } = await api.avatarGenAccept(runId);
-    set((s) => ({ assistants: s.assistants.map((a) => (a.id === assistant.id ? assistant : a)) }));
     return null;
   } catch (e) {
     return errText(e);
@@ -3219,8 +3207,8 @@ export const designAvatarSeries = {
   recast: (id: string) => avatarViewCall(() => api.avatarDesignRecast(id)),
   drawBase: (id: string) => avatarViewCall(() => api.avatarDesignBase(id)),
   confirmBase: (id: string) => avatarViewCall(() => api.avatarDesignConfirmBase(id)),
-  redraw: (id: string, target: { assistantId: string; role?: Partial<AvatarDesignRole> }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
-  generate: (id: string, assistantId: string, regenerate?: boolean) => avatarViewCall(() => api.avatarDesignGenerate(id, assistantId, regenerate)),
+  redraw: (id: string, target: { face: string; role?: Partial<AvatarDesignRole> }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
+  generate: (id: string, face: string, regenerate?: boolean) => avatarViewCall(() => api.avatarDesignGenerate(id, face, regenerate)),
   generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
   finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
   remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),

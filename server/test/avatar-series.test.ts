@@ -550,7 +550,7 @@ describe("换系列时怎么分角色", () => {
     expect(picks.ops).toBe("penguin");
   });
 
-  it("撞了换下一个最合适的，不重复分同一个角色", () => {
+  it("默认映射只看自己的职责：两个助手职责一样，就是同一个角色", () => {
     const twins = [
       assistant({ id: "hob", name: "Hob", primary: true, sprite: "hob" }),
       assistant({ id: "a", name: "写作一号", duty: "周报和文章", sprite: "page", createdAt: "2026-01-02T00:00:00.000Z" }),
@@ -558,8 +558,7 @@ describe("换系列时怎么分角色", () => {
     ];
     const picks = resolveSeriesPicks(ANIMALS_FLAT_SERIES, twins);
     expect(picks.a).toBe("cat");
-    expect(picks.b).not.toBe("cat");
-    expect(new Set([picks.a, picks.b]).size).toBe(2);
+    expect(picks.b).toBe("cat");
   });
 
   it("选角结果不再看 avatarPicks；火苗只有一个角色，大家都分到它", () => {
@@ -577,7 +576,7 @@ describe("换系列时怎么分角色", () => {
     expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, old).old).toBe("cat");
   });
 
-  it("草稿也先分一个角色，避开已经用掉的", () => {
+  it("草稿也先按职责分一个角色，别人用着也照样分", () => {
     const character = draftCharacter(ANIMALS_FLAT_SERIES, team, {
       id: "d-1",
       name: "写作二号",
@@ -586,8 +585,7 @@ describe("换系列时怎么分角色", () => {
       sprite: "page",
       createdAt: "2026-02-01T00:00:00.000Z",
     });
-    const taken = new Set(Object.values(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team)));
-    expect(taken.has(character)).toBe(false);
+    expect(character).toBe("cat");
   });
 });
 

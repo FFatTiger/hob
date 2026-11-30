@@ -1033,7 +1033,7 @@ export function resolveSeriesPicks(
         score: castCharacterScore(char, a),
         order: (idx - start + pool.length) % pool.length,
       }))
-      .sort((x, y) => x.used - y.used || y.score - x.score || x.order - y.order);
+      .sort((x, y) => y.score - x.score || x.order - y.order);
     claim(a.id, ranked[0].char.id);
   }
 
@@ -1047,18 +1047,17 @@ export function resolveSeriesPicks(
 export function pickCastCharacter(
   pool: readonly { id: string; keywords: readonly string[]; defaultColor?: ColorId }[],
   assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "id">,
-  used: ReadonlyMap<string, number>,
 ): string | undefined {
   if (!pool.length) return undefined;
   const start = hashId(assistant.id) % pool.length;
   const ranked = pool
     .map((char, idx) => ({
       id: char.id,
-      used: used.get(char.id) ?? 0,
       score: castCharacterScore(char, assistant),
       order: (idx - start + pool.length) % pool.length,
     }))
-    .sort((x, y) => x.used - y.used || y.score - x.score || x.order - y.order);
+    // 默认映射只看这个助手自己的职责，不躲别人：两个助手职责一样就是同一个角色
+    .sort((x, y) => y.score - x.score || x.order - y.order);
   return ranked[0]?.id;
 }
 

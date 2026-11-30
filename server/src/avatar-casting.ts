@@ -104,7 +104,8 @@ export class AvatarCastingStore {
   }
 
   /**
-   * 这个形象第一次被用到：seed 一份。已经有了就给新助手补上缺的行，老的行一概不动。
+   * 这个形象第一次被用到：seed 一份。已经有了就给新助手补上缺的行；用户点过、生成过的行不动，
+   * 按职责默认分的行照职责重算（默认映射只看助手自己，结果是稳定的）。
    * 只有一个角色的形象（火苗：每个助手画的都是他自己）没有可选的，不存。
    */
   ensureForSeries(series: AvatarSeries, assistants: readonly Assistant[]): boolean {
@@ -118,9 +119,11 @@ export class AvatarCastingStore {
     let rows = existing;
     let changed = false;
     for (const assistant of assistants) {
-      if (rows[assistant.id]) continue;
-      const row = nextCastingRow(series, assistant, rows);
-      if (!row) continue;
+      const current = rows[assistant.id];
+      // 用户点过、生成过的不动；按职责默认分的，照职责重算（以前的默认分配会躲开别人，现在不躲）
+      if (current?.picked) continue;
+      const row = nextCastingRow(series, assistant);
+      if (!row || row.characterId === current?.characterId) continue;
       rows = { ...rows, [assistant.id]: row };
       changed = true;
     }

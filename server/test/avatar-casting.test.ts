@@ -12,6 +12,29 @@ function extra(base: Assistant, id: string, name: string, day: number): Assistan
 }
 
 describe("选角结果存在形象上", () => {
+  it("按职责默认分的行照职责重算，不躲别人；用户点过的不动", () => {
+    const hob = makeHob();
+    try {
+      const { store, casting } = hob.runtime;
+      const base = store.assistants().find((entry) => !entry.primary)!;
+      store.saveAssistant({ ...extra(base, "w1", "周报和文章", 1) });
+      store.saveAssistant({ ...extra(base, "w2", "周报和文章", 2) });
+      casting.ensureAll(store.assistants());
+      const series = getAvatarSeries("animals-pixel");
+      expect(casting.row(series, "w1")?.characterId).toBe("cat");
+      expect(casting.row(series, "w2")?.characterId).toBe("cat");
+      // 以前躲开别人存下的默认行：再 ensure 时照职责改回来；用户点过的留着
+      const rows = casting.get("animals")!;
+      writeFileSync(join(hob.home, "avatars", "casts", "animals", "casting.json"), JSON.stringify({ version: 1, cast: "animals", rows: { ...rows, w2: { characterId: "dog" }, w1: { characterId: "owl", picked: true } } }));
+      casting.load();
+      casting.ensureAll(store.assistants());
+      expect(casting.row(series, "w2")?.characterId).toBe("cat");
+      expect(casting.row(series, "w1")).toMatchObject({ characterId: "owl", picked: true });
+    } finally {
+      hob.close();
+    }
+  });
+
   it("只有一个角色的形象（火苗）不存选角：没有 casting.json，每个助手都分到火苗", async () => {
     const hob = makeHob();
     try {

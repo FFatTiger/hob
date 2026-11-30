@@ -54,35 +54,30 @@ export function seedCastingRows(series: AvatarSeries, assistants: readonly Picki
   const rows: CastingRows = {};
   const pool = [...castPoolOf(series)];
   if (!pool.length) return rows;
-  const used = new Map<string, number>();
   const remaining: PickingAssistant[] = [];
   for (const assistant of assistants) {
     if (assistant.primary || assistant.id === "hob") {
       const hob = series.hob || pool[0]!.id;
       rows[assistant.id] = { characterId: hob };
-      used.set(hob, (used.get(hob) ?? 0) + 1);
     } else {
       remaining.push(assistant);
     }
   }
   remaining.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "") || a.id.localeCompare(b.id));
   for (const assistant of remaining) {
-    const id = pickCastCharacter(pool, assistant, used);
+    const id = pickCastCharacter(pool, assistant);
     if (!id) continue;
     rows[assistant.id] = { characterId: id };
-    used.set(id, (used.get(id) ?? 0) + 1);
   }
   return rows;
 }
 
-/** 给一个新助手补一行：从现有行算谁被占了，按同样的打分避开。 */
-export function nextCastingRow(series: AvatarSeries, assistant: PickingAssistant, rows: CastingRows): CastingRow | undefined {
+/** 给一个助手按职责算默认的那一行（只看它自己，不看别人分到了什么）。 */
+export function nextCastingRow(series: AvatarSeries, assistant: PickingAssistant, _rows?: CastingRows): CastingRow | undefined {
   const pool = [...castPoolOf(series)];
   if (!pool.length) return undefined;
   if (assistant.primary || assistant.id === "hob") return { characterId: series.hob || pool[0]!.id };
-  const used = new Map<string, number>();
-  for (const row of Object.values(rows)) used.set(row.characterId, (used.get(row.characterId) ?? 0) + 1);
-  const id = pickCastCharacter(pool, assistant, used);
+  const id = pickCastCharacter(pool, assistant);
   return id ? { characterId: id } : undefined;
 }
 

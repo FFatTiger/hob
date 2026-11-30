@@ -6,6 +6,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
   DEFAULT_AVATAR_SERIES,
+  isAvatarSeriesId,
   mergeGeneratedCharacters,
   registeredAvatarSeries,
   setExtraAvatarSeries,
@@ -161,7 +162,8 @@ export class AvatarSeriesRegistry {
    */
   ensureCurrent(settings: AvatarSeriesRegistrySettings): void {
     const current = settings.get().settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES;
-    if (current === DEFAULT_AVATAR_SERIES || this.series.some((series) => series.id === current)) return;
+    // 登记表里还有这一套（自带的、自己设计的、插件装的）就不用退
+    if (isAvatarSeriesId(current)) return;
     const name = this.names.get(current) ?? current;
     settings.patch(settings.get().revision, { general: { avatarSeries: DEFAULT_AVATAR_SERIES } });
     this.noticeValue = t("头像「{name}」已经不在了（这一套被删掉，或提供它的插件被卸载），已退回火苗。", { name });

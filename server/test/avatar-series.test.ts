@@ -23,7 +23,7 @@ import {
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
-import { COLOR_IDS, PROP_IDS, customSprite, spriteArt, spriteId } from "../../shared/sprites.ts";
+import { COLORS, COLOR_IDS, PROP_IDS, customSprite, spriteId } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -250,7 +250,7 @@ describe("头像系列格式", () => {
 
   it("四边都贴着时动不了，校验报出原因和方向", () => {
     const tight = {
-      ...clone(FLAME_SERIES.characters.find((c) => c.id === "hob")!),
+      ...clone(FLAME_SERIES.characters[0]!),
       id: "tight",
       name: "贴鼻子",
       eyeBg: "c",
@@ -274,7 +274,7 @@ describe("头像系列格式", () => {
         "................",
       ],
     };
-    const series = { ...clone(FLAME_SERIES), id: "tight-eyes", characters: [tight] };
+    const series = { ...clone(FLAME_SERIES), id: "tight-eyes", frame: "fit" as const, characters: [tight] };
     const reach = eyeReach(tight.art, "c", 1);
     expect(reach.l + reach.r + reach.u + reach.d).toBe(0);
     const result = validateAvatarSeries(series);
@@ -310,9 +310,9 @@ describe("头像系列格式", () => {
     };
 
     expect(bad((s) => { s.size = 12; })).toContain("行数必须等于 12");
-    expect(bad((s) => { s.characters[1].art[3] = "...................."; })).toContain("长度必须为 16");
-    expect(bad((s) => { s.characters[1].art = s.characters[1].art.map((row: string) => row.replace(/e/g, "f")); })).toContain("缺少足够的眼睛标记");
-    expect(bad((s) => { s.characters[1].art[2] = s.characters[1].art[2].replace(".", "z"); })).toContain("未在 pal 或 colorSlots 定义");
+    expect(bad((s) => { s.characters[0].art[3] = "...................."; })).toContain("长度必须为 16");
+    expect(bad((s) => { s.characters[0].art = s.characters[0].art.map((row: string) => row.replace(/e/g, "f")); })).toContain("缺少足够的眼睛标记");
+    expect(bad((s) => { s.characters[0].art[2] = s.characters[0].art[2].replace(".", "z"); })).toContain("未在 pal 或 colorSlots 定义");
     expect(bad((s) => { s.hob = "nobody"; })).toContain("hob");
     expect(bad((s) => { s.characters.push({ ...s.characters[0] }); })).toContain("角色 id 重复");
     expect(bad((s) => { s.characters[0].pal = Object.fromEntries(["a", "b", "c", "d", "f", "g", "h", "i", "j"].map((k) => [k, "#123456"])); })).toContain("颜色数过多");
@@ -323,9 +323,9 @@ describe("头像系列格式", () => {
     expect(bad((s) => { s.ink = "#fbfbfb"; })).toContain("在浅色背景上对比度不足");
     expect(
       bad((s) => {
-        s.characters[1].pal = { f: "#191a1c" };
-        s.characters[1].eyeBg = "f";
-        s.characters[1].art = s.characters[1].art.map((row: string) => row.replace(/[^k.e]/g, "f"));
+        s.characters[0].pal = { f: "#191a1c" };
+        s.characters[0].eyeBg = "f";
+        s.characters[0].art = s.characters[0].art.map((row: string) => row.replace(/[^k.e]/g, "f"));
       }),
     ).toContain("在深色背景上对比度不足");
   });
@@ -354,50 +354,41 @@ describe("头像系列格式", () => {
   });
 });
 
-describe("火苗系列和改之前一模一样", () => {
-  it("每件道具、每种颜色渲染出来的行、调色板、圆底、偏移都和 spriteArt 一致", () => {
-    for (const prop of PROP_IDS) {
-      for (const color of COLOR_IDS) {
-        const sprite = spriteId(prop, color);
-        const before = spriteArt(sprite);
-        const after = renderAvatar({ series: FLAME_SERIES, characterId: prop, sprite });
-        expect(after.kind).toBe("pixel");
-        if (after.kind !== "pixel") continue;
-        expect(after.rows, `${sprite} 的行`).toEqual(before.rows);
-        expect(after.pal, `${sprite} 的调色板`).toEqual(before.pal);
-        expect(after.bg, `${sprite} 的圆底`).toBe(before.bg);
-        expect(after.offset, `${sprite} 的偏移`).toEqual(before.offset);
-      }
-    }
+describe("火苗是一套形象：一个角色，道具和颜色叠上去", () => {
+  it("只有一个角色，标着会叠道具；画框就是 16 格，眼睛四个方向还是 1px", () => {
+    expect(FLAME_SERIES.characters.map((c) => c.id)).toEqual(["flame"]);
+    expect(FLAME_SERIES.supportsProps).toBe(true);
+    const art = renderAvatar({ series: FLAME_SERIES, characterId: "flame", sprite: "server:slate" });
+    expect(art.kind).toBe("pixel");
+    if (art.kind !== "pixel") return;
+    expect(art.size).toBe(16);
+    expect(art.eyeStep).toEqual({ l: 1, r: 1, u: 1, d: 1 });
+    // 每件道具两种颜色、自画道具、主助手的渲染数据逐字节锁在 avatar-flame-render.test.ts 的快照里
   });
 
-  it("自画道具、认不出的旧数据、没给角色时的兜底也和以前一样", () => {
+  it("认不出的旧 sprite 画成灰蓝的空手火苗；自画道具盖上去，颜色跟着助手走", () => {
+    const old = renderAvatar({ series: FLAME_SERIES, sprite: "img:img-old.png" });
+    expect(old).toMatchObject({ kind: "pixel", bg: COLORS.slate.bg });
+    if (old.kind === "pixel") expect(old.pal.o).toBe(COLORS.slate.o);
+
     const prop: CustomProp = {
       art: ["................", ".....kkkk.......", "....kwwwwk......", "....kwwwwk......", ".....kkkk......."],
       pal: { w: "#ffffff" },
       dx: 2,
     };
-    for (const sprite of ["custom", "custom:teal"]) {
-      const before = spriteArt(sprite, prop);
-      const after = renderAvatar({ series: FLAME_SERIES, characterId: "custom", sprite, prop });
-      expect(after.kind).toBe("pixel");
-      if (after.kind === "pixel") expect(after.rows).toEqual(before.rows);
-    }
-    // 认不出的 sprite（旧版生成头像）照旧画成灰蓝的空手火苗
-    const fallback = spriteArt("img:img-old.png");
-    const after = renderAvatar({ series: FLAME_SERIES, characterId: "hob", sprite: "img:img-old.png" });
-    expect(after.kind).toBe("pixel");
-    if (after.kind === "pixel") {
-      expect(after.rows).toEqual(fallback.rows);
-      expect(after.bg).toBe(fallback.bg);
-    }
-    // 直接画 sprite（不给角色）也走同一条路
-    expect(renderAvatar({ series: FLAME_SERIES, sprite: "server:red" })).toMatchObject({ kind: "pixel", rows: spriteArt("server:red").rows });
-    expect(renderAvatar({ series: FLAME_SERIES, sprite: customSprite("teal"), prop })).toMatchObject({ kind: "pixel", rows: spriteArt("custom:teal", prop).rows });
+    const art = renderAvatar({ series: FLAME_SERIES, sprite: "custom:teal", prop });
+    expect(art).toMatchObject({ kind: "pixel", bg: COLORS.teal.bg });
+    if (art.kind !== "pixel") return;
+    expect(Object.values(art.pal)).toContain("#ffffff");
+    expect(art.pal.o).toBe(COLORS.teal.o);
+    // 画坏了（颜色写成三位）就当没画过：空手火苗，不报错
+    const broken = renderAvatar({ series: FLAME_SERIES, sprite: "custom:teal", prop: { ...prop, pal: { w: "#fff" } } });
+    const emptyHanded = renderAvatar({ series: FLAME_SERIES, sprite: "hob:teal" });
+    expect(broken).toEqual(emptyHanded);
   });
 
   it("火苗的像素画有一份快照，改画法时看得出来", () => {
-    const art = renderAvatar({ series: FLAME_SERIES, characterId: "server", sprite: "server:slate" });
+    const art = renderAvatar({ series: FLAME_SERIES, characterId: "flame", sprite: "server:slate" });
     expect(art.kind).toBe("pixel");
     if (art.kind === "pixel") expect(art.rows).toMatchSnapshot();
   });
@@ -451,6 +442,9 @@ describe("像素系列按外框缩放进圆框", () => {
       name: "一块",
       nameEn: "Blob",
       size: 32,
+      // 按外框缩放的形象：不叠道具，眼睛步长按空地算（火苗那套的两样都不带过来）
+      frame: "fit",
+      supportsProps: false,
       characters: [{ id: "blob", name: "块", nameEn: "Blob", keywords: [], eyeBg: "k", pal: { k: "#222222" }, art: rows }],
       hob: "blob",
       colorSlots: {},
@@ -492,17 +486,16 @@ describe("按系列渲染", () => {
   });
 
   it("像素系列的按状态表情：换了眼睛，没给的状态退回原来的眼睛", () => {
+    // 表情里的坐标按这个角色自己的画算：火苗的眼睛在第 12、13 行（下标 11、12）
     const series: AvatarSeries = {
       ...clone(FLAME_SERIES),
       id: "pixel-sample",
-      characters: clone(FLAME_SERIES.characters).map((c) =>
-        c.id === "page"
-          ? { ...c, expressions: { done: { eyes: [{ x: 5, y: 6, ch: "k" }, { x: 10, y: 6, ch: "k" }] } } }
-          : c,
-      ),
+      frame: "fit",
+      supportsProps: false,
+      characters: [{ ...clone(FLAME_SERIES.characters[0]!), expressions: { done: { eyes: [{ x: 5, y: 11, ch: "k" }, { x: 8, y: 11, ch: "k" }] } } }],
     };
-    const normal = renderAvatar({ series, characterId: "page", sprite: "page" });
-    const done = renderAvatar({ series, characterId: "page", sprite: "page", expression: "done" });
+    const normal = renderAvatar({ series, characterId: "flame", sprite: "page" });
+    const done = renderAvatar({ series, characterId: "flame", sprite: "page", expression: "done" });
     expect(done.kind).toBe("pixel");
     if (done.kind !== "pixel" || normal.kind !== "pixel") return;
     expect(done.hasCustomExpression).toBe(true);
@@ -510,7 +503,7 @@ describe("按系列渲染", () => {
     // 闭眼：原来的四个眼睛像素没了，换成两个描边色的像素
     expect(done.rows.join("").split("e").length - 1).toBe(0);
     expect(done.rows.join("")).not.toBe(normal.rows.join(""));
-    const think = renderAvatar({ series, characterId: "page", sprite: "page", expression: "think" });
+    const think = renderAvatar({ series, characterId: "flame", sprite: "page", expression: "think" });
     if (think.kind === "pixel") expect(think.rows).toEqual(normal.rows);
   });
 
@@ -569,17 +562,15 @@ describe("换系列时怎么分角色", () => {
     expect(new Set([picks.a, picks.b]).size).toBe(2);
   });
 
-  it("选角结果不再看 avatarPicks；火苗系列按 sprite 里的道具", () => {
+  it("选角结果不再看 avatarPicks；火苗只有一个角色，大家都分到它", () => {
     const picked = team.map((a) => (a.id === "ops" ? { ...a, avatarPicks: { "animals-flat": "whale" } } : a));
     expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, picked).ops).not.toBe("whale");
-    // 火苗系列仍然按 sprite 里的道具
-    expect(resolveSeriesPicks(FLAME_SERIES, picked).ops).toBe("server");
-    // 自画的记成 custom
-    const custom = [assistant({ id: "x", sprite: "custom" })];
-    expect(resolveSeriesPicks(FLAME_SERIES, custom).x).toBe("custom");
+    // 火苗只有一个角色：自画的、内置道具的、sprite 坏了的都是它
+    expect(resolveSeriesPicks(FLAME_SERIES, picked)).toEqual(Object.fromEntries(team.map((a) => [a.id, "flame"])));
+    expect(resolveSeriesPicks(FLAME_SERIES, [assistant({ id: "x", sprite: "custom" })]).x).toBe("flame");
     // 迁完不写 avatarPicks；存着的旧值也不再影响分角色
     const flamePicked = [assistant({ id: "y", sprite: "page", avatarPicks: { flame: "book" } })];
-    expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("page");
+    expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("flame");
     // 手画的 animals 系列已经没有了：存着的选择不报错，重新自动分配
     const old = [assistant({ id: "old", name: "写作", duty: "周报和文章", sprite: "page", avatarPicks: { animals: "frog" } })];
     expect(() => resolveSeriesPicks(ANIMALS_FLAT_SERIES, old)).not.toThrow();

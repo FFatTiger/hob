@@ -25,7 +25,6 @@ export const FLAME = [
 export const SPRITE_SIZE = 16;
 export const SPRITE_INK = "#40261a";
 const SIZE = SPRITE_SIZE;
-const INK = SPRITE_INK;
 
 export const COLORS = {
   orange: { name: "橙", o: "#ff7a2e", y: "#ffcf4a", bg: "#ffe6d3" },
@@ -602,41 +601,32 @@ export function spriteId(prop: PropId, color: ColorId): string {
 }
 
 /**
- * 画出来的样子：16×16 的行、调色板、圆底颜色，以及让图案居中的偏移（按实际像素的包围盒）。
- * sprite 是 custom 时用传入的自画道具（数据坏了或没传就画空手火苗）；认不出的画成灰蓝色的空手火苗。都不报错。
+ * 一个助手在火苗这个形象里的标志物：要叠到画上的那一层。
+ * 道具的 dx 是整幅画往右挪几格（火苗在格子左边，道具画在头顶或手边），art 逐行盖上去，pal 是道具自己的颜色。
+ * sprite 是 custom 时用传入的自画道具（画坏了或没传就当空手）；认不出的 sprite（旧版生成头像）画空手火苗。都不报错。
  */
-export function spriteArt(
-  sprite: string,
-  custom?: CustomProp,
-): {
-  rows: string[];
+export interface PropOverlay {
+  dx: number;
+  art: string[];
   pal: Record<string, string>;
-  bg: string;
-  offset: [number, number];
-} {
+}
+
+export function propOverlayOf(sprite: string, custom?: CustomProp): PropOverlay {
   const parsed: ParsedSprite = parseSprite(sprite) ?? { prop: "hob", color: "slate" };
   const checked = parsed.prop === "custom" && custom ? validateCustomProp(custom) : undefined;
   const overlay: Pick<Prop, "dx" | "pal" | "art"> =
     parsed.prop === "custom" ? (checked?.ok ? checked.prop : PROPS.hob) : PROPS[parsed.prop];
-  const c = COLORS[parsed.color];
-  const rows = [...Array<string>(SIZE - FLAME.length).fill(""), ...FLAME].map((row, y) => {
-    const base = row ? `${".".repeat(overlay.dx)}${row}`.padEnd(SIZE, ".") : ".".repeat(SIZE);
+  return { dx: overlay.dx, art: overlay.art, pal: overlay.pal };
+}
+
+/** 把标志物叠到画上：整幅往右挪 dx 格（超出画框的裁掉），道具的像素盖上去（'.' 不动）。 */
+export function overlayPropArt(rows: readonly string[], overlay: PropOverlay): string[] {
+  return rows.map((row, y) => {
+    const width = row.length;
+    const base = `${".".repeat(overlay.dx)}${row}`.slice(0, width).padEnd(width, ".");
     const over = overlay.art[y] ?? "";
     return [...base].map((ch, x) => (over[x] && over[x] !== "." ? over[x] : ch)).join("");
   });
-  let [x0, y0, x1, y1] = [SIZE, SIZE, 0, 0];
-  rows.forEach((row, y) =>
-    [...row].forEach((ch, x) => {
-      if (ch === ".") return;
-      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x + 1), Math.max(y1, y + 1)];
-    }),
-  );
-  return {
-    rows,
-    pal: { k: INK, e: INK, o: c.o, y: c.y, ...overlay.pal },
-    bg: c.bg,
-    offset: [(x0 + x1 - SIZE) / 2, (y0 + y1 - SIZE) / 2],
-  };
 }
 
 /**

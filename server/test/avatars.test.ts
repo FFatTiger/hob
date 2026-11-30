@@ -7,17 +7,24 @@ import {
   parseSprite,
   PROP_IDS,
   PROPS,
-  spriteArt,
   spriteId,
   validateCustomProp,
 } from "../../shared/sprites.ts";
-import type { Assistant, Draft } from "../../shared/types.ts";
+import { FLAME_SERIES, renderAvatar, type RenderedPixelAvatar } from "../../shared/avatar-series.ts";
+import type { Assistant, CustomProp, Draft } from "../../shared/types.ts";
 import { createFromDraft } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { propArtSchema } from "../src/prop-art-schema.ts";
 import { call, makeHob, text } from "./helpers.ts";
+
+/** 一个助手在火苗里的样子：渲染数据（16 格，行、颜色、眼睛都在里面）。 */
+function flameArt(sprite: string, prop?: CustomProp): RenderedPixelAvatar {
+  const art = renderAvatar({ series: FLAME_SERIES, sprite, ...(prop ? { prop } : {}) });
+  if (art.kind !== "pixel") throw new Error("火苗应该画成像素");
+  return art;
+}
 
 describe("头像数据", () => {
   it("两个头像工具共用完整的自画道具参数定义", () => {
@@ -49,7 +56,7 @@ describe("头像数据", () => {
     const eyes = FLAME.join("").split("e").length - 1;
     for (const prop of PROP_IDS) {
       for (const color of COLOR_IDS) {
-        const art = spriteArt(spriteId(prop, color));
+        const art = flameArt(spriteId(prop, color));
         expect(art.rows).toHaveLength(16);
         for (const row of art.rows) {
           expect(row).toHaveLength(16);
@@ -59,7 +66,7 @@ describe("头像数据", () => {
       }
     }
     // 认不出的画成空手火苗，不报错
-    expect(spriteArt("img:img-abc123.png").rows.join("")).toBe(spriteArt("hob:slate").rows.join(""));
+    expect(flameArt("img:img-abc123.png").rows.join("")).toBe(flameArt("hob:slate").rows.join(""));
   });
 
   it("撞了头像换成这件道具还没人用的颜色，不给橙色；自画的图案各不相同，不算撞", () => {
@@ -128,14 +135,14 @@ describe("头像数据", () => {
       dx: 2,
     };
     for (const sprite of ["custom", "custom:teal"]) {
-      const art = spriteArt(sprite, prop);
+      const art = flameArt(sprite, prop);
       expect(art.rows).toHaveLength(16);
       for (const row of art.rows) expect(row).toHaveLength(16);
       expect(art.rows.join("").split("e").length - 1, "眼睛不变").toBe(eyes);
       expect(Object.values(art.pal)).toContain("#ffffff");
     }
-    expect(spriteArt("custom:teal").rows.join("")).toBe(spriteArt("hob:teal").rows.join(""));
-    expect(spriteArt("custom", { ...prop, pal: { w: "#fff" } }).rows.join("")).toBe(spriteArt("custom").rows.join(""));
+    expect(flameArt("custom:teal").rows.join("")).toBe(flameArt("hob:teal").rows.join(""));
+    expect(flameArt("custom", { ...prop, pal: { w: "#fff" } }).rows.join("")).toBe(flameArt("custom").rows.join(""));
   });
 
   it("主助手的提示词按道具表列出可选的头像", () => {

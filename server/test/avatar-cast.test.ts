@@ -14,7 +14,7 @@ import {
   type AvatarSeries,
   type ImageAvatarSeries,
 } from "../../shared/avatar-series.ts";
-import { PROPS, SPRITE_SIZE, spriteArt, spriteId } from "../../shared/sprites.ts";
+import { PROPS, SPRITE_SIZE, spriteId } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 
 /** 改成「角色表 + 画风」拼出来之前，三套自带动物系列的数据（2026-11-29 从代码里导出的）。 */
@@ -147,9 +147,7 @@ describe("按角色表画的系列", () => {
     expect(mappings.find((m) => m.assistantId === "hob")).toMatchObject({ characterId: "lion", kind: "auto" });
 
     const rendered = renderAvatar({ series: partial, characterId: "penguin", sprite: spriteId("server", "green") });
-    expect(rendered.kind).toBe("pixel");
-    const flame = spriteArt(spriteId("server", "green"));
-    expect(rendered).toMatchObject({ kind: "pixel", size: SPRITE_SIZE, rows: flame.rows, pal: flame.pal, bg: flame.bg });
+    expect(rendered).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: spriteId("server", "green") }));
     expect(renderAvatar({ series: partial, characterId: "cat", sprite: "page" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
     expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, characterId: "penguin", sprite: "page" })).toMatchObject({ kind: "image" });
     expect(renderAvatar({ series: FLAME_SERIES, characterId: "page", sprite: "page" })).toMatchObject({ kind: "pixel", size: SPRITE_SIZE });

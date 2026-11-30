@@ -2,7 +2,7 @@ import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
 import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
-import { castingRowForChoice } from "../../shared/avatar-casting.ts";
+import { castingRowForChoice, isSelfCast } from "../../shared/avatar-casting.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
@@ -770,7 +770,10 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
         return { status: 400, body: { error: "头像角色选择无效。" } };
       }
       if (isAvatarSeriesId(seriesId)) {
-        const character = getAvatarSeries(seriesId).characters.find((c) => c.id === charId);
+        const series = getAvatarSeries(seriesId);
+        // 只有一个角色的形象（火苗）：每个助手画的就是他自己，没有角色可选；这类写入不收，也不报错
+        if (isSelfCast(series)) continue;
+        const character = series.characters.find((c) => c.id === charId);
         // 生成的角色只给它的 owner 用：别的助手选它当不存在
         if (!character || ("owner" in character && character.owner !== id)) {
           return { status: 400, body: { error: "头像角色不存在。" } };
@@ -815,8 +818,7 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   for (const change of castingWrites) {
     if (!isAvatarSeriesId(change.seriesId)) continue;
     const series = getAvatarSeries(change.seriesId);
-    // 火苗按道具显示，不选角色
-    if (series.id === "flame") continue;
+    if (isSelfCast(series)) continue;
     runtime.casting.ensureForSeries(series, store.assistants());
     if (change.characterId === null) castingChanged = runtime.casting.removeRow(series, id) || castingChanged;
     else {

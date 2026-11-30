@@ -2,6 +2,7 @@
 // 再按这一行显示。角色还没画好、或者这个形象里还没有角色时，看设置里的开关和图像生成配置要不要自动画一张。
 import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { castOf, isPendingCastCharacter } from "../../shared/avatar-cast.ts";
+import { isSelfCast } from "../../shared/avatar-casting.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { imageConfigured } from "./image.ts";
@@ -10,7 +11,9 @@ import type { HobRuntime } from "./runtime.ts";
 export type AvatarAssignResult =
   | { kind: "assigned"; seriesId: string; characterId: string; characterName: string; /** 按角色表来的系列：分到的角色还没画好，先退回火苗 */ pending?: boolean }
   | { kind: "generating"; seriesId: string }
-  /** 没配：火苗系列不用配；或者这个形象里没有能用的角色、又不能生成，reason 说清去哪里开 / 配置 */
+  /** 这个形象里每个助手画的就是他自己（火苗）：没有角色可配，也不用配 */
+  | { kind: "own"; seriesId: string }
+  /** 没配：这个形象里没有能用的角色、又不能生成，reason 说清去哪里开 / 配置 */
   | { kind: "none"; seriesId: string; reason: string };
 
 /** 选角结果里的角色在当前这一套里有没有；生成的角色换到别的画风时用 fallback。 */
@@ -26,7 +29,8 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   const seriesId = settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES;
   const series = getAvatarSeries(seriesId);
   if (series.id !== seriesId) return { kind: "none", seriesId, reason: t("头像系列不存在") };
-  if (seriesId === DEFAULT_AVATAR_SERIES) return { kind: "none", seriesId, reason: "flame" };
+  // 只有一个角色的形象（火苗）：每个助手画的就是他自己（道具和颜色），没有角色可配
+  if (isSelfCast(series)) return { kind: "own", seriesId };
   // 新助手先补一行；老的行不动
   runtime.casting.ensureForSeries(series, runtime.store.assistants());
   const row = runtime.casting.row(series, assistant.id);
@@ -53,7 +57,7 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   return { kind: "generating", seriesId };
 }
 
-/** 给工具返回用的那一句事实（当前系列是火苗时不出）。 */
+/** 给工具返回用的那一句事实（画助手本人的形象不用出这一句）。 */
 export function avatarAssignLine(result: AvatarAssignResult): string {
   if (result.kind === "assigned") {
     return result.pending
@@ -61,6 +65,6 @@ export function avatarAssignLine(result: AvatarAssignResult): string {
       : t("头像：按职责配了「{name}」。", { name: result.characterName });
   }
   if (result.kind === "generating") return t("头像：这套系列里没有合适的角色，已开始生成。");
-  if (result.reason === "flame") return "";
+  if (result.kind === "own") return "";
   return t("头像：这套系列里没有合适的角色；{reason}。", { reason: result.reason });
 }

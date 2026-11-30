@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { dirname, join } from "node:path";
 import {
   castKeyOf,
+  isSelfCast,
   nextCastingRow,
   seedCastingRows,
   setAvatarCasting,
@@ -104,10 +105,10 @@ export class AvatarCastingStore {
 
   /**
    * 这个形象第一次被用到：seed 一份。已经有了就给新助手补上缺的行，老的行一概不动。
-   * 火苗按道具现算，不存。
+   * 只有一个角色的形象（火苗：每个助手画的都是他自己）没有可选的，不存。
    */
   ensureForSeries(series: AvatarSeries, assistants: readonly Assistant[]): boolean {
-    if (series.id === "flame") return false;
+    if (isSelfCast(series)) return false;
     const castId = castKeyOf(series);
     const existing = this.registry.get(castId);
     if (!existing) {
@@ -234,8 +235,8 @@ function backupAvatars(home: string): string | undefined {
 
 /**
  * 把助手的 avatarPicks 迁进选角结果。按形象合并：同一个形象几种画风都有手选时，
- * 按扁平 → 黏土 → 像素 → 手绘取第一个非空的。火苗按道具现算，丢掉；小鲸鱼这类同一角色的形象照样迁
- * （用户在里面手选的、给助手生成的那张都在这里，第 4 步改成每个助手自己的那张以前不能丢）；
+ * 按扁平 → 黏土 → 像素 → 手绘取第一个非空的。只有一个角色的形象（火苗）没有可选的，丢掉；
+ * 小鲸鱼这类同一角色的形象照样迁（用户在里面手选的、给助手生成的那张都在这里，第 4 步改成每个助手自己的那张以前不能丢）；
  * 指向已删系列的孤儿键丢掉。迁完写标记文件，第二次启动不再迁。
  */
 export function migrateAvatarPicks(
@@ -254,12 +255,10 @@ export function migrateAvatarPicks(
   let dropped = 0;
   for (const assistant of assistants) {
     for (const [seriesId, characterId] of Object.entries(assistant.avatarPicks ?? {})) {
-      // 火苗、小鲸鱼（同一角色的形象）不选角色；找不到的系列是孤儿键
-      if (seriesId === "flame") { dropped++; continue; }
+      // 只有一个角色的形象（火苗）不用选角；找不到的系列是孤儿键
       const found = byId.get(seriesId);
-      if (!found) { dropped++; continue; }
+      if (!found || isSelfCast(found)) { dropped++; continue; }
       const castId = castKeyOf(found);
-      if (castId === "flame") { dropped++; continue; }
       let perAssistant = candidates.get(castId);
       if (!perAssistant) { perAssistant = new Map(); candidates.set(castId, perAssistant); }
       const previous = perAssistant.get(assistant.id);

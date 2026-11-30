@@ -39,6 +39,14 @@ export function castPoolOf(series: AvatarSeries): readonly { id: string; keyword
   return series.characters.filter((character) => !("owner" in character));
 }
 
+/**
+ * 这个形象里每个助手画的就是他自己（火苗）：只有一个角色，又把助手的道具和颜色叠上去画。
+ * 这种情况下没有「谁演谁」可选：选角结果不用存，新建助手不用配，换角色也无从换。
+ */
+export function isSelfCast(series: AvatarSeries): boolean {
+  return series.supportsProps && castPoolOf(series).length <= 1;
+}
+
 type PickingAssistant = Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt">;
 
 /** 按今天 resolveSeriesPicks 的打分给一组助手分一次角色（不看旧的 avatarPicks）。 */
@@ -118,14 +126,13 @@ export function pickedAssistantsOf(series: { id: string; cast?: string }): Set<s
 
 /**
  * 渲染时用：一组助手在这个系列里各演哪个角色。
- * 火苗按道具现算（第 3 步之前）；其余形象读存下来的选角结果。
+ * 读存下来的选角结果；只有一个角色的形象（火苗）不存选角，现算出那一个。
  * 还没拿到某个形象的选角结果（刚建出来的系列、前端还没收到事件）时退回现算，页面上不会空一片。
  */
 export function displayPicks(
   series: AvatarSeries,
   assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
 ): Record<string, string> {
-  if (series.id === "flame") return resolveSeriesPicks(series, assistants);
   const rows = avatarCastingOf(castKeyOf(series));
   if (!rows) return resolveSeriesPicks(series, assistants);
   const valid = new Set(series.characters.map((character) => character.id));

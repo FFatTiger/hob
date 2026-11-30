@@ -153,9 +153,9 @@ describe("生成的角色只给 owner 用", () => {
       // 两个助手同一个角色（主人和写作都指 lion）允许，各按各的
       const mapped = seriesMappings(series, team, { picks: { ...picks, coach: "lion" }, picked: new Set() });
       expect(mapped.filter((m) => m.characterId === "lion").map((m) => m.assistantId)).toEqual(["hob", "coach"]);
-      expect(mapped.every((m) => ["auto", "picked", "generated", "custom"].includes(m.kind))).toBe(true);
-      // 火苗系列：自画道具是「自画」
-      expect(seriesMappings(FLAME_SERIES, team).find((m) => m.assistantId === "coach")).toMatchObject({ characterId: "custom", kind: "custom" });
+      expect(mapped.every((m) => ["auto", "picked", "generated"].includes(m.kind))).toBe(true);
+      // 火苗只有一个角色：自画道具也算它，不是映射不上
+      expect(seriesMappings(FLAME_SERIES, team).find((m) => m.assistantId === "coach")).toMatchObject({ characterId: "flame", kind: "auto" });
     } finally {
       setAvatarCasting({});
     }

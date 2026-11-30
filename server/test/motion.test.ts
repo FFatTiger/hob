@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PROP_IDS, spriteArt, spriteEyes } from "../../shared/sprites.ts";
+import { FLAME_SERIES, renderAvatar } from "../../shared/avatar-series.ts";
+import { PROP_IDS, spriteEyes } from "../../shared/sprites.ts";
 import type { CustomProp, HobEvent } from "../../shared/types.ts";
 import { activityLabel, thinkingLine } from "../src/router-activity.ts";
 import { fauxAssistantMessage, fauxText, fauxThinking } from "@earendil-works/pi-ai";
@@ -10,12 +11,13 @@ const custom: CustomProp = { dx: 2, pal: { p: "#ff00ff" }, art: ["....pppppp....
 describe("火苗动画", () => {
   it("每个头像都能把眼睛拆出来单独动，拆完拼回去和静态图一样", () => {
     for (const id of [...PROP_IDS, "custom", "unknown"]) {
-      const art = spriteArt(id, id === "custom" ? custom : undefined);
-      const { body, eyes } = spriteEyes(art);
+      const rendered = renderAvatar({ series: FLAME_SERIES, sprite: id, ...(id === "custom" ? { prop: custom } : {}) });
+      if (rendered.kind !== "pixel") throw new Error("火苗应该画成像素");
+      const { body, eyes } = spriteEyes({ rows: rendered.rows, eyeBg: rendered.eyeBg });
       expect(eyes).toHaveLength(4);
       expect(body.join("")).not.toContain("e");
       const back = body.map((row, y) => [...row].map((ch, x) => (eyes.some(([ex, ey]) => ex === x && ey === y) ? "e" : ch)).join(""));
-      expect(back).toEqual(art.rows);
+      expect(back).toEqual(rendered.rows);
     }
   });
 

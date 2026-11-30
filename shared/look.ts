@@ -32,7 +32,7 @@ export function propEmblem(sprite: string): string | undefined {
 
 /** 取这个助手的形象定义。主助手是整套头像的基准，没有标志物，只有代表色。 */
 export function lookOf(assistant: LookSource): AssistantLook {
-  // 认不出的 sprite 画成灰蓝的空手火苗（spriteArt），代表色跟着它
+  // 认不出的 sprite 画成灰蓝的空手火苗（renderAvatar），代表色跟着它
   const color = parseSprite(assistant.sprite)?.color ?? "slate";
   if (assistant.primary) return { color };
   // 老数据只存了标志物、没记来源：宁可当成用户写的，不自动重写

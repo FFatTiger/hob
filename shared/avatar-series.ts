@@ -3,14 +3,14 @@ import {
   COLOR_IDS,
   COLORS,
   FLAME,
-  PROP_IDS,
   PROPS,
   SPRITE_INK,
   SPRITE_SIZE,
+  overlayPropArt,
   parseSprite,
-  spriteArt,
+  propOverlayOf,
   type ColorId,
-  type PropId,
+  type PropOverlay,
 } from "./sprites.ts";
 import { currentLocale } from "./i18n.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
@@ -138,6 +138,12 @@ export interface PixelAvatarSeries {
   hob: string;
   supportsProps: boolean;
   propAnchor?: { dx: number; dy: number };
+  /**
+   * 画框怎么定。默认 fit：按角色画面的外框缩放到 PIXEL_FRAME_FILL，几个角色并排看起来一样大，眼睛的步长按外框换算。
+   * grid：网格本身就是画框（画的时候已经在格子里留好了边），不按外框缩放，眼睛每个关键帧系数走一格。
+   * 火苗用 grid：眼睛动画的关键帧就是照着它调的。
+   */
+  frame?: "fit" | "grid";
   colorSlots: Record<string, ColorSlotRole>;
   characters: PixelAvatarCharacter[];
   generation?: AvatarGenerationTemplate;
@@ -348,6 +354,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     errors.push("ink 必须是 #rrggbb 格式的颜色");
   }
   if (raw.supportsProps !== undefined && typeof raw.supportsProps !== "boolean") errors.push("supportsProps 必须是布尔值");
+  // 叠助手的标志物只有像素画法做到了（图片、矢量画不出来）；开在别的类型上界面会摆一排没用的道具
+  if (raw.supportsProps === true && raw.kind !== "pixel") errors.push("supportsProps 只用在像素系列上");
+  if (raw.kind === "pixel" && raw.frame !== undefined && raw.frame !== "fit" && raw.frame !== "grid") errors.push("frame 必须是 fit 或 grid");
   if (raw.cast !== undefined && (typeof raw.cast !== "string" || !raw.cast.trim())) errors.push("cast 必须是角色表 id");
   // 按角色表来的系列，主助手的角色可以是角色表里还没画好的（设计到一半、画失败待重画）：分到它的助手先退回火苗
   const castHob = typeof raw.cast === "string" ? castOf({ cast: raw.cast })?.hob : undefined;
@@ -489,9 +498,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
       if (eyeCount < 2) errors.push(`${prefix} 缺少足够的眼睛标记（至少 2 个 e 像素，收到 ${eyeCount}）`);
       if (solidCount < 16) errors.push(`${prefix} 有效像素太少（至少 16 个，收到 ${solidCount}）`);
 
-      // 眼睛四边都要留一格空地，动画才不会贴到鼻子、嘴和描边。
-      // 火苗是参照系列：关键帧就是照它调的，道具故意画到睑边，它的步长也固定不动，所以不查。
-      if (raw.id !== "flame" && eyeCount >= 2 && Number.isInteger(size)) {
+      // 眼睛四边要留一格空地：按外框缩放的形象，眼睛步长就是从这块空地算出来的，这块太小眼睛动画会贴到鼻子、嘴或描边。
+      // 网格固定步长的（frame: "grid"，如火苗）不看这个：它的步长是按关键帧定的，不跟着空地变。
+      if (raw.frame !== "grid" && eyeCount >= 2 && Number.isInteger(size)) {
         const artRows = (char.art as unknown[]).filter((row): row is string => typeof row === "string" && row.length === size);
         if (artRows.length === size) {
           const reach = eyeReach(artRows, eyeBackgroundOf(artRows, typeof char.eyeBg === "string" ? char.eyeBg : undefined), size / 16);
@@ -716,49 +725,28 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
   return { ok: true, series: raw as unknown as AvatarSeries };
 }
 
-/* ---------------- 默认系列：火苗（与原有像素图完全一致） ---------------- */
+/* ---------------- 默认形象：火苗（与原有像素图完全一致） ---------------- */
 
-const FLAME_PROP_KEYWORDS: Record<PropId, string[]> = {
-  hob: ["主助手", "统筹", "协调", "hob"],
-  page: ["写作", "文档", "文章", "周报", "文案"],
-  server: ["服务器", "运维", "主机", "linux", "部署"],
-  bird: ["资讯", "动态", "新闻", "rss", "订阅"],
-  house: ["家", "nas", "生活", "存储", "备份"],
-  coin: ["钱", "记账", "账单", "预算", "财务"],
-  book: ["学习", "读书", "论文", "知识", "笔记"],
-  leaf: ["健康", "植物", "运动", "饮食"],
-  wifi: ["网络", "路由器", "dns", "代理"],
-  calendar: ["日程", "提醒", "待办", "时间"],
-  chef: ["做饭", "饮食", "菜谱", "美食"],
-  chart: ["股票", "数据", "行情", "报表"],
-  bag: ["旅行", "出行", "旅游", "机票"],
-  paw: ["宠物", "猫", "狗"],
-  note: ["音乐", "播客", "音频"],
-  code: ["代码", "开发", "编程", "前端", "后端"],
-  gym: ["健身", "运动", "跑步"],
-  sticky: ["需求", "产品", "产品负责人", "规划"],
-  timer: ["迭代", "敏捷", "敏捷教练", "计时"],
-  bug: ["测试", "质量", "bug", "qa"],
-  magnifier: ["代码审查", "调研", "审查", "搜索"],
-  blocks: ["架构", "系统设计", "设计"],
-  rocket: ["发布", "部署", "上线", "ci"],
-  shield: ["安全", "权限", "审计", "密码"],
-  database: ["数据库", "数据", "sql"],
-  palette: ["界面", "视觉", "设计", "ui"],
-  siren: ["值班", "告警", "监控"],
-  kanban: ["项目管理", "看板", "项目"],
-  wrench: ["维护", "修复", "工具", "脚本"],
-  bolt: ["性能", "优化", "加速"],
+/** 火苗本身：12×12 的火苗画在 16×16 格子的底下四行留白处，道具和颜色在渲染时叠上去。 */
+const FLAME_ART = [
+  ...Array<string>(SPRITE_SIZE - FLAME.length).fill("".padEnd(SPRITE_SIZE, ".")),
+  ...FLAME.map((row) => row.padEnd(SPRITE_SIZE, ".")),
+];
+
+/**
+ * 火苗画的就是助手本人：一个火苗小人，拿着这个助手的标志物（sprite 里的道具，或自己画的那件 prop），颜色是助手的代表色。
+ * 所以这套只有一个角色（火苗自己），道具在渲染时叠上去（renderPixelCharacter 的 PropOverlay），不按职责分角色。
+ */
+const FLAME_CHARACTER: PixelAvatarCharacter = {
+  id: "flame",
+  name: "火苗",
+  nameEn: "Flame",
+  keywords: [],
+  defaultColor: "orange",
+  art: FLAME_ART,
+  pal: {},
+  eyeBg: "y",
 };
-
-function composeFlameArt(propId: PropId): string[] {
-  const prop = PROPS[propId];
-  return [...Array<string>(SPRITE_SIZE - FLAME.length).fill(""), ...FLAME].map((row, y) => {
-    const base = row ? `${".".repeat(prop.dx)}${row}`.padEnd(SPRITE_SIZE, ".") : ".".repeat(SPRITE_SIZE);
-    const over = prop.art[y] ?? "";
-    return [...base].map((ch, x) => (over[x] && over[x] !== "." ? over[x] : ch)).join("");
-  });
-}
 
 export const FLAME_SERIES: PixelAvatarSeries = {
   id: "flame",
@@ -768,19 +756,13 @@ export const FLAME_SERIES: PixelAvatarSeries = {
   style: "pixel",
   size: SPRITE_SIZE,
   ink: SPRITE_INK,
-  hob: "hob",
+  hob: FLAME_CHARACTER.id,
   supportsProps: true,
   propAnchor: { dx: 2, dy: 0 },
+  // 关键帧是照着这套的格子调的：画框就是 16 格，眼睛每个关键帧系数走一格
+  frame: "grid",
   colorSlots: { o: "primary", y: "secondary" },
-  characters: PROP_IDS.map((id) => ({
-    id,
-    name: PROPS[id].label,
-    keywords: FLAME_PROP_KEYWORDS[id],
-    defaultColor: PROPS[id].color,
-    art: composeFlameArt(id),
-    pal: { ...PROPS[id].pal },
-    eyeBg: "y",
-  })),
+  characters: [FLAME_CHARACTER],
 };
 
 /* ---------------- 生图做的动物系列：动物角色表 + 三种画风 ---------------- */
@@ -1004,8 +986,8 @@ export function castCharacterScore(char: { id: string; keywords: readonly string
 
 /**
  * 为一组助手在指定系列下分配角色 id（返回 { [assistantId]: characterId }）。
- * - 火苗系列直接由 assistant.sprite 决定。
- * - 其它系列：主助手默认 series.hob；其余按创建时间与 id 稳定排序，按职责关键词打分，撞了选下一个未用角色。
+ * - 主助手默认 series.hob；其余按创建时间与 id 稳定排序，按职责关键词打分，撞了选下一个未用角色。
+ * - 只有一个角色的形象（火苗）里每个人都分到它。
  * - 不再看 avatarPicks：手选和 seed 的结果都在选角结果里（shared/avatar-casting.ts），这里只给 seed / 还没收到选角结果的前端兜底。
  */
 export function resolveSeriesPicks(
@@ -1013,20 +995,9 @@ export function resolveSeriesPicks(
   assistants: readonly Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt" | "avatarPicks">[],
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  const validIds = new Set(series.characters.map((c) => c.id));
   // 还没有角色的新系列（设计到一半）：谁都分不到；按角色表来的不算，角色表里就有
-  if (series.id !== "flame" && !series.characters.length && !castOf(series)) {
+  if (!series.characters.length && !castOf(series)) {
     for (const a of assistants) out[a.id] = "";
-    return out;
-  }
-
-  if (series.id === "flame") {
-    for (const a of assistants) {
-      const parsed = parseSprite(a.sprite);
-      if (parsed?.prop === "custom") out[a.id] = "custom";
-      else if (parsed && validIds.has(parsed.prop)) out[a.id] = parsed.prop;
-      else out[a.id] = a.primary ? series.hob : "hob";
-    }
     return out;
   }
 
@@ -1108,12 +1079,12 @@ export function draftCharacter(
 
 /* ---------------- 详情页：每个助手在这个系列里对上了没有 ---------------- */
 
-export type AvatarMappingKind = "auto" | "picked" | "generated" | "custom";
+export type AvatarMappingKind = "auto" | "picked" | "generated";
 
 export interface AvatarMapping {
   assistantId: string;
   characterId: string;
-  /** auto：seed 出来的；picked：在这个形象里点过；generated：自己生成的；custom：火苗里用自画道具 */
+  /** auto：seed 出来的；picked：在这个形象里点过；generated：自己生成的 */
   kind: AvatarMappingKind;
   /** 按角色表来的系列：分到的角色还没画好（画好以前退回火苗，画好以后自动换上） */
   pending?: boolean;
@@ -1135,10 +1106,6 @@ export function seriesMappings(
   return assistants.map((a) => {
     const characterId = picks[a.id] ?? series.hob;
     const character = characters.get(characterId);
-    if (series.id === "flame") {
-      const custom = parseSprite(a.sprite)?.prop === "custom";
-      return { assistantId: a.id, characterId, kind: custom ? "custom" : picked.has(a.id) ? "picked" : "auto" };
-    }
     if (isPendingCastCharacter(series, characterId)) {
       return { assistantId: a.id, characterId, kind: picked.has(a.id) ? "picked" : "auto", pending: true };
     }
@@ -1194,7 +1161,7 @@ export const MIN_EYE_TRAVEL = 0.5;
  * 像素系列的画框：按角色外框（非透明像素的包围盒）最长边算，占画框这么大，居中。
  * 头像圆是画框的内切圆（`.av svg` 占圆的 78%），0.9 对应外框约占圆直径 70%：
  * 伸到外框角上的耳朵、角也不会出圆（实测最远的猫头鹰 0.674 × 0.70 = 0.47）。
- * 火苗系列不用这个（它本来就在 16 格里留了边，输出要保持原样）。
+ * 网格本身就是画框的形象（frame: "grid"，如火苗）不用这个：它本来就在 16 格里留了边，输出要保持原样。
  */
 export const PIXEL_FRAME_FILL = 0.85;
 
@@ -1389,6 +1356,7 @@ export function renderPixelCharacter(
   character: PixelAvatarCharacter,
   color: ColorId,
   expression?: AvatarExpressionState,
+  propOverlay?: PropOverlay,
 ): RenderedPixelAvatar {
   const c = COLORS[color];
   const pal: Record<string, string> = {
@@ -1438,6 +1406,12 @@ export function renderPixelCharacter(
     rows = grid.map((r) => r.join(""));
   }
 
+  // 画助手本人的形象（火苗）：他的标志物叠在画上（颜色是助手自己的，在 pal 里）
+  if (propOverlay) {
+    rows = overlayPropArt(rows, propOverlay);
+    Object.assign(pal, propOverlay.pal);
+  }
+
   let [x0, y0, x1, y1] = [series.size, series.size, 0, 0];
   rows.forEach((row, y) =>
     [...row].forEach((ch, x) => {
@@ -1451,9 +1425,12 @@ export function renderPixelCharacter(
   // 画框按这个角色画面的外框算：最长边占画框 PIXEL_FRAME_FILL，居中（短边方向留空）。
   // 圆底是画框的内切圆，0.9 对应外框最长边约占圆直径 70%，耳朵、角伸到外框角上也不出圆；
   // 每个角色按自己的外框缩放，并排看起来一样大。空图（理论上的）退回整个网格。
-  const frame = longest > 0 ? longest / PIXEL_FRAME_FILL : series.size;
+  // 网格本身就是画框的形象（火苗，frame: "grid"）：不缩放，画框就是整格，眼睛每个关键帧系数走一格。
+  const grid = series.frame === "grid";
+  const frame = grid ? series.size : longest > 0 ? longest / PIXEL_FRAME_FILL : series.size;
   const offset: [number, number] = longest > 0 ? [(x0 + x1 - frame) / 2, (y0 + y1 - frame) / 2] : [0, 0];
   const eyeBg = eyeBackgroundOf(rows, character.eyeBg);
+  const nominal = series.size / 16;
 
   return {
     kind: "pixel",
@@ -1463,7 +1440,9 @@ export function renderPixelCharacter(
     bg: c.bg,
     offset,
     eyeBg,
-    eyeStep: eyeStepOf(eyeReach(rows, eyeBg, series.size / 16)),
+    eyeStep: grid
+      ? { l: nominal, r: nominal, u: nominal, d: nominal }
+      : eyeStepOf(eyeReach(rows, eyeBg, nominal)),
     hasCustomExpression,
   };
 }
@@ -1524,7 +1503,8 @@ export function renderVectorCharacter(
 }
 
 /**
- * 统一渲染接口：把任意系列（含火苗 custom 道具、生图系列、矢量系列）转换成前后端通用的绘制数据。
+ * 统一渲染接口：把任意系列（含火苗、生图系列、矢量系列）转换成前后端通用的绘制数据。
+ * 画助手本人的形象（supportsProps，如火苗）：颜色用助手的，标志物（道具或自画的那件）叠在画上。
  */
 export function renderAvatar(options: {
   series: AvatarSeries;
@@ -1538,22 +1518,6 @@ export function renderAvatar(options: {
   const color: ColorId = parsed?.color ?? "slate";
   // 按角色表来的系列里分到还没画好的角色：先退回火苗（这个助手自己的道具和颜色），画好以后自动换上
   if (isPendingCastCharacter(series, characterId)) return renderAvatar({ series: FLAME_SERIES, sprite, prop, expression });
-
-  if (series.id === "flame" && series.kind === "pixel" && (!parsed || !characterId || characterId === parsed.prop || (characterId === "custom" && parsed.prop === "custom"))) {
-    const art = spriteArt(sprite, prop);
-    return {
-      kind: "pixel",
-      size: SPRITE_SIZE,
-      rows: art.rows,
-      pal: art.pal,
-      bg: art.bg,
-      offset: art.offset,
-      eyeBg: "y",
-      // 火苗是参照：关键帧就是照它的内焰调的，步长保持原样（size/16 = 1）
-      eyeStep: { l: SPRITE_SIZE / 16, r: SPRITE_SIZE / 16, u: SPRITE_SIZE / 16, d: SPRITE_SIZE / 16 },
-      hasCustomExpression: false,
-    };
-  }
 
   const char = series.characters.find((c) => c.id === characterId)
     ?? series.characters.find((c) => c.id === series.hob)
@@ -1574,10 +1538,17 @@ export function renderAvatar(options: {
     };
   }
 
-  const resolvedColor: ColorId = parsed?.color ?? (char as PixelAvatarCharacter | VectorAvatarCharacter).defaultColor;
+  // 画的是助手本人的形象（火苗）：颜色就是助手自己的；助手数据坏了（sprite 认不出）画灰蓝的，不用角色的默认色
+  const resolvedColor: ColorId = parsed?.color ?? (series.supportsProps ? "slate" : (char as PixelAvatarCharacter | VectorAvatarCharacter).defaultColor);
 
   if (series.kind === "pixel") {
-    return renderPixelCharacter(series, char as PixelAvatarCharacter, resolvedColor, expression);
+    return renderPixelCharacter(
+      series,
+      char as PixelAvatarCharacter,
+      resolvedColor,
+      expression,
+      series.supportsProps ? propOverlayOf(sprite, prop) : undefined,
+    );
   }
   return renderVectorCharacter(series, char as VectorAvatarCharacter, resolvedColor, expression);
 }

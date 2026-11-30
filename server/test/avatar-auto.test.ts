@@ -45,18 +45,19 @@ describe("新建助手自动配头像", () => {
     try {
       imageOn(hob, server.base);
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-pixel" } });
-      hob.faux.setResponses([text("书虫猫头鹰\na brown owl with a tiny book")]);
+      // 动物这几套也走新流程：先给这个助手写一个标志物（自画道具推不出来），再选角，然后带着基准的狮子画
+      hob.faux.setResponses([text("小书签"), text("1|书虫猫头鹰|a brown owl with a tiny book|holding a tiny book")]);
       const tool = buildAdminTools(hob.runtime, "hob", undefined, { primary: true }).find((item) => item.name === "create_assistant")!;
       const result = await run(tool, { ...NEW_ASSISTANT, sprite: "custom", prop_art: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 } });
       expect(result.ok).toBe(true);
       expect(result.text).toContain("头像：这套系列里没有合适的角色，已开始生成。");
-      const run_ = hob.runtime.avatarGen.view().runs[0]!;
+      const assistant = hob.runtime.store.assistants().find((a) => a.name === NEW_ASSISTANT.name)!;
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "animals-pixel" && run.assistantId === assistant.id), 20_000);
+      const run_ = hob.runtime.avatarGen.view().runs.find((run) => run.seriesId === "animals-pixel" && run.assistantId === assistant.id)!;
       expect(run_).toMatchObject({ seriesId: "animals-pixel", status: "running", auto: true });
       await waitFor(() => hob.runtime.avatarGen.run(run_.id)!.status !== "running", 20_000);
-      const assistant = hob.runtime.store.assistants().find((a) => a.name === NEW_ASSISTANT.name)!;
       expect(hob.runtime.avatarGen.run(run_.id)!.status).toBe("done");
       // 生成好自动换上
-      expect(assistant.avatarPicks).toEqual({ "animals-pixel": run_.id });
       expect(hob.runtime.store.assistant(assistant.id)!.avatarPicks).toEqual({ "animals-pixel": run_.id });
     } finally {
       await server.close();
@@ -114,7 +115,7 @@ describe("新建助手自动配头像", () => {
       const { newId } = await import("../src/ids.ts");
       const draft = { id: newId("d-"), assistantId: "hob", status: "pending", name: "界面建的", duty: "日程和提醒", sprite: "custom", prop: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 }, dutyLong: "管日程", routines: [], routinesText: "", askFirst: [], createdAt: new Date().toISOString() };
       hob.runtime.store.saveDraft(draft as never);
-      hob.faux.setResponses([text("蓝雀\na blue sparrow with a tiny calendar")]);
+      hob.faux.setResponses([text("小日历"), text("1|蓝雀|a blue sparrow with a tiny calendar|holding a tiny calendar")]);
       const created = await app.request(`/api/drafts/${draft.id}/create`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" });
       expect(created.status).toBe(200);
       const body = (await created.json()) as { assistant: AssistantSummary; avatar: { kind: string } };

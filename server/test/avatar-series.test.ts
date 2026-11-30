@@ -116,15 +116,19 @@ describe("头像系列格式", () => {
     }
     expect(DEFAULT_AVATAR_SERIES).toBe("flame");
     expect(isAvatarSeriesId("animals-flat")).toBe(true);
-    // 小鲸鱼带着给新助手画头像的设计；动物那几套没有，照旧写主体
+    // 小鲸鱼和四套动物都带着给新助手画头像的设计：生成走选角，不走写主体
     const whale = BUILTIN_AVATAR_SERIES.find((series) => series.id === "whale-girl")!;
     expect(whale.castDesign).toMatchObject({ base: "main", emblem: true, character: "chibi whale girl, deep-blue wavy hair, ahoge, whale-fin ears, white lace maid headband, navy dress, white apron with whale emblem" });
     expect(whale.castDesign!.world).toContain("同一个 Q 版二次元鲸鱼娘");
     expect(whale.castDesign!.style).toBe(avatarStyleById("anime")!.prompt);
     expect(hasCastFlow(whale)).toBe(true);
+    // 动物：一群不同的角色（没有那行共同外观），基准是狮子，带标志物，画风句就是这一套画风库里的那句
     for (const series of BUILTIN_AVATAR_SERIES.filter((entry) => entry.id.startsWith("animals"))) {
-      expect(series.castDesign, series.id).toBeUndefined();
-      expect(hasCastFlow(series), series.id).toBe(false);
+      expect(series.castDesign, series.id).toMatchObject({ base: "lion", emblem: true });
+      expect(series.castDesign!.character, series.id).toBeUndefined();
+      expect(series.castDesign!.world, series.id).toContain("每个助手是其中一种动物");
+      expect(series.castDesign!.style, series.id).toBe(avatarStyleById(series.style)!.prompt);
+      expect(hasCastFlow(series), series.id).toBe(true);
     }
     // 旧的、手画的 animals 系列和试做的 pixel-lion 都已经去掉
     expect(isAvatarSeriesId("animals")).toBe(false);

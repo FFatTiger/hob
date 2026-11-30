@@ -786,6 +786,29 @@ export const FLAME_SERIES: PixelAvatarSeries = {
 /* ---------------- 生图做的动物系列：动物角色表 + 三种画风 ---------------- */
 
 /**
+ * 动物这几套给新助手画头像的输入（castDesign）：一群不同的动物，每个助手按职责挑一种；基准是主助手的狮子；带标志物。
+ * 四套动物（扁平、黏土、像素、手绘动画）共用这句世界描述，只有画风那一句不同。
+ */
+export function animalsCastDesign(style: string): AvatarCastDesign {
+  return {
+    world: "一群可爱的动物，每个助手是其中一种动物，按职责挑一种最贴切的。",
+    style,
+    base: ANIMALS_CAST.hob,
+    emblem: true,
+  };
+}
+
+/**
+ * 画风库（shared/avatar-styles.ts）里这几种画风给模型的那一句。画风库反过来依赖本文件，这里照抄一份，
+ * 别处不要引用这张表；要改画风句改画风库，再同步这里和 avatar-builtin-extra.ts 里收进来的那几套。
+ */
+const ANIMALS_CAST_STYLE: Record<string, string> = {
+  flat: "Flat vector-style illustration with simple geometric forms, crisp color areas, clean outline, and minimal shading.",
+  clay: "Handmade clay mascot with rounded sculpted forms, soft material texture, simple features, and clean readable edges.",
+  pixel: "Pixel-art-adjacent digital mascot with a chunky silhouette, simple dark outline, limited palette, flat cel shading, and visible stepped edges.",
+};
+
+/**
  * 同一张「动物」角色表的 16 个动物，三种画风各一张 256×256 的圆形头像（webp，外面透明）。
  * 图在 web/public/avatars/<系列 id>/，随前端构建一起发出去（dist/web 在 package.json 的 files 里）。
  * 角色 id、名字、关键词都来自角色表（shared/avatar-cast.ts），这里只负责画风和图。
@@ -801,6 +824,7 @@ function imageSeries(id: string, name: string, nameEn: string, style: string, ge
     supportsProps: false,
     cast: ANIMALS_CAST.id,
     characters: ANIMALS_CAST.characters.map((animal) => ({ id: animal.id, name: animal.name, nameEn: animal.nameEn, keywords: animal.keywords, defaultColor: animal.defaultColor, src: `/avatars/${id}/${animal.id}.webp` })),
+    castDesign: animalsCastDesign(ANIMALS_CAST_STYLE[style] ?? ""),
     generation,
   };
 }
@@ -858,6 +882,7 @@ export const ANIMALS_PIXEL_SERIES: PixelAvatarSeries = {
     defaultColor: animal.defaultColor,
     ...ANIMAL_PIXEL_ART[animal.id],
   })),
+  castDesign: animalsCastDesign(ANIMALS_CAST_STYLE.pixel ?? ""),
   generation: PIXEL_HEAD_TEMPLATE,
 };
 

@@ -46,6 +46,12 @@ export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
     "supportsProps": false,
     "cast": "animals",
     "style": "painted",
+    "castDesign": {
+      "world": "一群可爱的动物，每个助手是其中一种动物，按职责挑一种最贴切的。",
+      "style": "Hand-painted animation film style: soft watercolor washes, gentle pencil outlines, warm natural palette, simple readable forms.",
+      "base": "lion",
+      "emblem": true
+    },
     "generation": {
       "style": "手绘动画电影风格：柔和的水彩晕染搭配干净的手绘线条，温暖自然光下色彩清新柔和，表情温和灵动",
       "prompt": "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: an illustration of {subject}: head portrait only (no body, no shoulders), front-facing, centered, filling about 80% of the frame, cute and friendly. Style: Soft watercolor washes with clean hand-drawn linework, fresh pastel palette, warm natural light, gentle painterly texture, expressive yet tender features, consistent with the reference images. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame.",

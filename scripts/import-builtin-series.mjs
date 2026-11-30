@@ -12,6 +12,7 @@
 //   - 插画系列：图片拷成 webp 放进 web/public/avatars/<系列 id>/<角色 id>.webp
 //   - 按职责位设计的系列：新角色表写进 shared/avatar-cast.ts，角色的关键词、默认颜色取职责位的
 //   - 按职责位设计的系列：设计数据里的世界描述、画风、同一个角色、基准、标志物开关写进 castDesign，
+//   - 沿用动物角色表的系列：也写一份 castDesign（一群不同的动物，按职责挑一种；基准是狮子）
 //     映射不上的助手走新流程（先选角，再带着基准画）
 //   - 系列定义（名字、类型、画风、生成模板、给新助手画头像的设计、角色表）加进 shared/avatar-builtin-extra.ts，BUILTIN_AVATAR_SERIES 会带上它
 // 角色（职责位）没画完就不收，报出是哪几个。写之前先过一遍系列格式校验；写完跑 npm run typecheck。
@@ -19,7 +20,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { basename, join, resolve } from "node:path";
 import { castById, DUTY_SLOTS } from "../shared/avatar-cast.ts";
 import { isSameCharacter } from "../shared/avatar-roles.ts";
-import { validateAvatarSeries } from "../shared/avatar-series.ts";
+import { animalsCastDesign, validateAvatarSeries } from "../shared/avatar-series.ts";
 import { AVATAR_STYLES, avatarStyleById } from "../shared/avatar-styles.ts";
 import { seriesTemplatePrompt } from "../server/src/avatar-prompt.ts";
 import { decodeImage, encodeWebp } from "../server/src/avatar-normalize.ts";
@@ -102,6 +103,10 @@ if (cast) {
   castName = cast.name;
   characters = cast.characters.map((character) => ({ ...character }));
   for (const character of characters) drawing.set(character.id, drawn.get(character.id));
+  // 给新助手画头像的输入（映射不上的助手走新流程）：一群不同的动物，按职责挑一种；基准是主助手的狮子；带标志物
+  const library = avatarStyleById(styleArg) ?? avatarStyleById(raw.design?.style);
+  const styleSentence = library?.prompt || raw.design?.styleText?.trim() || raw.castDesign?.style?.trim() || "";
+  if (styleSentence) castDesign = animalsCastDesign(styleSentence);
   generation = {
     style: raw.generation?.style,
     prompt: raw.generation?.prompt,

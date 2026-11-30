@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ANIMALS_CAST, DUTY_SLOTS, type AvatarCast } from "../../shared/avatar-cast.ts";
 import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, resolveSeriesPicks, validateAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { IMAGE_CONTRACT, PIXEL_CONTRACT } from "../src/avatar-prompt.ts";
@@ -215,8 +216,8 @@ describe("scripts/import-builtin-series.mjs", () => {
     const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
     expect(itemFields(extra)).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", cast: "animals" });
     expect(itemFields(extra)).not.toHaveProperty("style");
-    // 沿用角色表那条路不变：不带给新助手画头像的设计（那几套动物、火苗照旧走写主体）
-    expect(itemFields(extra)).not.toHaveProperty("castDesign");
+    // 沿用角色表那条路也给新助手画头像的设计：一群不同的动物，基准是狮子，带标志物；画风句用收进来这套的画风
+    expect(itemFields(extra)).toMatchObject({ castDesign: { base: "lion", emblem: true, style: avatarStyleById("pixel")!.prompt } });
     expect(extra.split("// @@series")[1]).toContain("\"id\": \"animals-paper\"");
     // 不认识的画风：说清可选哪几种，什么都没写
     const before = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");

@@ -481,6 +481,28 @@ describe("mcp elicitation runtime flow", () => {
     }
   });
 
+  it("同一条连接上同时有多个调用时拒绝确认请求，卡片不会发到错的对话", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob, { timeout: 1 });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const onElicitation = vi.fn(async () => ({ cardId: "c-never", expire: () => {}, complete: () => {} }));
+      // 一个调用挂着不回应，这时另一个调用要确认：分不清属于哪个，拒绝并说清原因
+      const hanging = host.call("github", "ops", "hang", {});
+      const confirmed = await host.call("github", "ops", "confirm_exec", { command: "ls" }, undefined, { onElicitation });
+      expect(onElicitation).not.toHaveBeenCalled();
+      expect(confirmed.isError).toBe(true);
+      expect((confirmed.content[0] as { text: string }).text).toContain("同时有多个调用");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("同时有多个调用"));
+      // 挂着的那个调用随后按超时结束，连接照常可用
+      await expect(hanging).rejects.toThrow("timed out after 1000ms");
+      expect(host.states("github")[0]).toMatchObject({ status: "connected" });
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
   it("插件调用照服务配置的超时算，表单卡挂着时停表", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

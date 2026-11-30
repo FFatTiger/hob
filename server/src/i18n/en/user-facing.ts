@@ -406,4 +406,5 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "这次操作已取消": "This action was cancelled.",
   "这项确认已失效，请让助手重新发起。": "This confirmation has expired. Ask the assistant to try again.",
   "服务已重启，这项确认已失效，请让助手重新发起。": "The service restarted, so this confirmation has expired. Ask the assistant to try again.",
+  "这条插件连接上同时有多个调用在进行，分不清这次确认该发给哪个对话，已拒绝。": "Several calls are in progress on this plugin connection, so Hob cannot tell which conversation this confirmation belongs to. It was declined.",
 };

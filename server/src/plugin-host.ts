@@ -610,9 +610,14 @@ export class PluginHost {
   }
   private async handleElicitation(connection: Connection, params: unknown, requestSignal: AbortSignal): Promise<McpElicitationResult> {
     const parsed = parseElicitationRequest(params);
-    // MCP 2025-11-25 的 elicitation/create 载荷不含父 tools/call 的 requestId；共享连接上归属到最近一个未中止的活跃调用上下文。
-    const contexts = connection.callContexts ?? [];
-    const active = [...contexts].reverse().find((ctx) => !ctx.signal?.aborted);
+    // MCP 2025-11-25 的 elicitation/create 载荷不含父 tools/call 的 requestId：这条连接上同时有几个调用在进行，就分不清该发给哪个对话，只能拒绝，不能猜。
+    if ((connection.activeCalls ?? 0) > 1) {
+      const reason = t("这条插件连接上同时有多个调用在进行，分不清这次确认该发给哪个对话，已拒绝。");
+      console.warn(`插件 ${connection.state.pluginId}/${connection.state.name} 的确认请求被拒绝：${reason}`);
+      throw new McpError(JSON_RPC_ERROR_CODES.internalError, reason);
+    }
+    // 只剩一个调用就是它；没有能出卡的调用上下文（脚本直调、回调卡）就礼貌拒绝
+    const active = [...(connection.callContexts ?? [])].reverse().find((ctx) => !ctx.signal?.aborted);
     if (!active) return { action: "decline" };
     return this.presentElicitation(connection, parsed, active, requestSignal);
   }

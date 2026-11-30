@@ -117,7 +117,8 @@ export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onC
         {!face.assistant ? (
           // 角色表里没画好、又没有助手分到的角色：只能重画它本身
           canGenerate ? <button type="button" className="hob-btn hob-btn-primary" disabled={busy || face.running} onClick={onRedraw}>{t("重画")}</button> : null
-        ) : series.id === "flame" ? (
+        ) : series.supportsProps ? (
+          // 画助手本人的形象（火苗）：一个角色，能改的是标志物和颜色
           <div className="series-sheet-picker">
             <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} prop={face.assistant.prop} series={series} onDone={onClose} />
           </div>

@@ -1545,8 +1545,10 @@ function AssistantSkills({ aid }: { aid: string }) {
 }
 
 /**
- * 换头像：按当前头像系列选角色和颜色。火苗系列下是道具（自画的排第一个）；其它系列下是角色。
- * 颜色一直是助手的颜色身份，换系列不变。系列详情页传 series 在那个系列里选（不一定是当前启用的）。
+ * 换头像：一个格一个能改的东西，再加一排颜色。
+ * 画助手本人的形象（火苗）里只有一个角色，没什么可挑的：能换的是标志物（内置道具或自画的那件），已经画过自画的排第一个。
+ * 有多个角色的形象摆角色。颜色一直是助手的颜色身份，换形象不变。
+ * 系列详情页传 series 在那个系列里选（不一定是当前启用的）。
  * 生成的角色只给它的 owner 选：列表里只摆内置角色和这个助手自己生成的。
  */
 export function SpritePicker({ aid, sprite, prop, series: seriesOverride, onDone }: { aid: string; sprite: string; prop?: CustomProp; series?: AvatarSeries; onDone: () => void }) {
@@ -1565,42 +1567,43 @@ export function SpritePicker({ aid, sprite, prop, series: seriesOverride, onDone
   return (
     <>
       <PanelSaveStatus message={feedback.message} />
-      {series.id === "flame" ? (
-        <div className="sprite-pick">
-          {prop ? (
-            <button
-              className={parsed.prop === "custom" ? "on" : undefined}
-              title={t("自画道具")}
-              onClick={() => pick(customSprite(parsed.color))}
-            >
-              <Avatar series={series} sprite={customSprite(parsed.color)} prop={prop} size={34} />
-            </button>
-          ) : null}
-          {PROP_IDS.map((p) => (
-            <button
-              key={p}
-              className={p === parsed.prop ? "on" : undefined}
-              title={PROPS[p].label}
-              onClick={() => pick(spriteId(p, parsed.color))}
-            >
-              <Avatar series={series} sprite={spriteId(p, parsed.color)} size={34} />
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className="sprite-pick">
-          {pickable.map((character) => (
-            <button
-              key={character.id}
-              className={character.id === current ? "on" : undefined}
-              title={avatarName(character)}
-              onClick={() => pickCharacter(character.id)}
-            >
-              <Avatar series={series} character={character.id} sprite={sprite} prop={prop} size={34} />
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="sprite-pick">
+        {pickable.length > 1
+          ? pickable.map((character) => (
+              <button
+                key={character.id}
+                className={character.id === current ? "on" : undefined}
+                title={avatarName(character)}
+                onClick={() => pickCharacter(character.id)}
+              >
+                <Avatar series={series} character={character.id} sprite={sprite} prop={prop} size={34} />
+              </button>
+            ))
+          : null}
+        {series.supportsProps ? (
+          <>
+            {prop ? (
+              <button
+                className={parsed.prop === "custom" ? "on" : undefined}
+                title={t("自画道具")}
+                onClick={() => pick(customSprite(parsed.color))}
+              >
+                <Avatar series={series} sprite={customSprite(parsed.color)} prop={prop} size={34} />
+              </button>
+            ) : null}
+            {PROP_IDS.map((p) => (
+              <button
+                key={p}
+                className={p === parsed.prop ? "on" : undefined}
+                title={PROPS[p].label}
+                onClick={() => pick(spriteId(p, parsed.color))}
+              >
+                <Avatar series={series} sprite={spriteId(p, parsed.color)} size={34} />
+              </button>
+            ))}
+          </>
+        ) : null}
+      </div>
       <div className="sprite-colors">
         {/* 生图系列不跟助手颜色变，这一排没有意义，就不摆出来 */}
         {series.kind !== "image"

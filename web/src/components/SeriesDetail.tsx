@@ -1,5 +1,5 @@
 // 头像详情页（设置 → 外观 → 头像里点进来）：一屏只有系列名、全家福（每个助手一个头像加名字）和主按钮。
-// 过程藏在头像后面：正在生成的头像在呼吸，失败的头像角上有个红点；点开是一个小面板，只有大图、换一个角色、重新生成。
+// 过程藏在头像后面：正在生成的头像在呼吸，失败的头像角上有个红点；点开是一个小面板：大图，下面挑角色或者生成新的。
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -17,7 +17,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, startAvatarGenCast, useApp } from "../store.ts";
+import { acceptAvatarGen, closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, patchAssistant, saveSettings, setSection, startAvatarGen, startAvatarGenCast, useApp } from "../store.ts";
 import { PageHead, SubBack } from "./SettingsParts.tsx";
 import { SpritePicker } from "./Panel.tsx";
 import { useMenu } from "./use-menu.ts";
@@ -47,7 +47,7 @@ interface Face {
   name: string;
   /** 这个系列里已经画出来的角色；没有就是占位 */
   characterId?: string;
-  /** 换一个角色、重新生成都按这个助手来 */
+  /** 挑角色、生成新的都按这个助手来 */
   assistant?: AssistantSummary;
   /** 按角色表来的系列：重画的是角色本身，不是某个助手 */
   redrawCharacter?: string;
@@ -94,15 +94,13 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
   return faces;
 }
 
-/** 点开一格后的小面板：这张大头像、一句失败原因、换一个角色、重新生成（失败时是重试）。桌面是浮层，手机是底部抽屉。 */
-export function SeriesFaceSheet({ face, series, picking, busy, canGenerate, imageOff, onTogglePicker, onRedraw, onClose }: {
+/** 点开一格后的小面板：大头像、失败时一句原因；助手的格子下面是「给它挑一个形象」的网格，最后一格生成新的。桌面是浮层，手机是底部抽屉。 */
+export function SeriesFaceSheet({ face, series, busy, canGenerate, onRedraw, onClose }: {
   face: Face;
   series: AvatarSeries;
-  picking: boolean;
   busy: boolean;
+  /** 这一套能生成、图像生成也开着 */
   canGenerate: boolean;
-  imageOff: boolean;
-  onTogglePicker: () => void;
   onRedraw: () => void;
   onClose: () => void;
 }) {
@@ -110,26 +108,56 @@ export function SeriesFaceSheet({ face, series, picking, busy, canGenerate, imag
     <div className="series-sheet" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="series-sheet-card" role="dialog" aria-modal="true" aria-label={face.name}>
         <div className={`series-sheet-face${face.running ? " running" : ""}`}>
-          {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={96} /> : <PendingAvatar name={face.name} size={96} />}
+          {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={128} /> : <PendingAvatar name={face.name} size={128} />}
           {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
         </div>
         <div className="series-sheet-name">{face.name}</div>
         {face.failed ? <div className="series-sheet-reason">{failReason(face.failed)}</div> : null}
-        <div className="series-sheet-acts">
-          {face.assistant ? <button type="button" className="hob-btn" aria-expanded={picking} onClick={onTogglePicker}>{t("换一个角色")}</button> : null}
-          {canGenerate && !imageOff ? (
-            <button type="button" className="hob-btn hob-btn-primary" disabled={busy || face.running} onClick={onRedraw}>
-              {face.failed ? t("重试") : face.assistant && !face.redrawCharacter ? t("重新生成") : t("重画")}
-            </button>
-          ) : null}
-        </div>
-        {picking && face.assistant ? (
+        {!face.assistant ? (
+          // 角色表里没画好、又没有助手分到的角色：只能重画它本身
+          canGenerate ? <button type="button" className="hob-btn hob-btn-primary" disabled={busy || face.running} onClick={onRedraw}>{t("重画")}</button> : null
+        ) : series.id === "flame" ? (
           <div className="series-sheet-picker">
-            <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} prop={face.assistant.prop} series={series} onDone={onTogglePicker} />
+            <SpritePicker aid={face.assistant.id} sprite={face.assistant.sprite} prop={face.assistant.prop} series={series} onDone={onClose} />
           </div>
-        ) : null}
+        ) : (
+          <FaceChoices face={face} assistant={face.assistant} series={series} busy={busy} canGenerate={canGenerate} onGenerate={onRedraw} />
+        )}
       </div>
     </div>
+  );
+}
+
+/** 这个助手在这一套里能用的角色，每格头像加名字，现在用的打勾；最后一格「＋」给它生成一个新的（失败时就是重试）。 */
+function FaceChoices({ face, assistant, series, busy, canGenerate, onGenerate }: { face: Face; assistant: AssistantSummary; series: AvatarSeries; busy: boolean; canGenerate: boolean; onGenerate: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  // 别的助手自己生成的角色不给挑；共用的和它自己的都能挑
+  const pickable = series.characters.filter((character) => !("owner" in character) || character.owner === assistant.id);
+  const pick = async (characterId: string) => {
+    if (characterId === face.characterId) return;
+    setError(await patchAssistant(assistant.id, { avatarPicks: { [series.id]: characterId } }));
+  };
+  return (
+    <>
+      <div className="series-choices" role="group" aria-label={t("角色")}>
+        {pickable.map((character) => {
+          const on = character.id === face.characterId;
+          return (
+            <button key={character.id} type="button" className={`series-cell${on ? " on" : ""}`} aria-pressed={on} onClick={() => void pick(character.id)}>
+              <span className="series-cell-face"><Avatar series={series} character={character.id} sprite={assistant.sprite} prop={assistant.prop} size={64} /></span>
+              <span className="series-cell-name">{avatarName(character)}</span>
+            </button>
+          );
+        })}
+        {canGenerate ? (
+          <button type="button" className={`series-cell series-new${face.running ? " running" : ""}`} disabled={busy || face.running} onClick={onGenerate}>
+            <span className="series-cell-face"><span className="series-pending"><Icon name="plus" size={24} /></span></span>
+            <span className="series-cell-name">{face.failed ? t("重试") : t("生成新的")}</span>
+          </button>
+        ) : null}
+      </div>
+      {error ? <div className="badline" role="alert">{error}</div> : null}
+    </>
   );
 }
 
@@ -137,14 +165,12 @@ export function SeriesDetail({ id }: { id: string }) {
   const s = useApp();
   /** 点开的那一格：助手是 a:<id>，还没画好的角色是 c:<id> */
   const [open, setOpen] = useState<string | null>(null);
-  /** 面板里展开了换角色的选择器 */
-  const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** 新流程里正在给哪些助手单独选角（还没开始出图） */
   const [casting, setCasting] = useState<Record<string, boolean>>({});
   const menu = useMenu();
-  useEffect(() => { setOpen(null); setPicking(false); setError(null); setCasting({}); }, [id]);
+  useEffect(() => { setOpen(null); setError(null); setCasting({}); }, [id]);
   // 新流程：这个助手的 run 出来了就不再算「正在选角」
   useEffect(() => {
     setCasting((current) => {
@@ -163,7 +189,6 @@ export function SeriesDetail({ id }: { id: string }) {
       event.preventDefault();
       event.stopImmediatePropagation();
       setOpen(null);
-      setPicking(false);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -206,9 +231,10 @@ export function SeriesDetail({ id }: { id: string }) {
   const redraw = async (face: Face) => {
     setBusy(true);
     setError(null);
-    const message = face.redrawCharacter
-      ? await startAvatarGenCast(series.id, [face.redrawCharacter])
-      : face.assistant ? await generateOne(face.assistant.id, Boolean(latestRun(s.avatarGen.runs, series.id, face.assistant.id))) : t("生成失败");
+    // 助手的格子：给这个助手生成一个新的（画过的照样重写模型写的标志物）；没有助手分到的角色：重画它本身
+    const message = face.assistant
+      ? await generateOne(face.assistant.id, Boolean(latestRun(s.avatarGen.runs, series.id, face.assistant.id)))
+      : face.redrawCharacter ? await startAvatarGenCast(series.id, [face.redrawCharacter]) : t("生成失败");
     setBusy(false);
     if (message) setError(message);
   };
@@ -243,9 +269,9 @@ export function SeriesDetail({ id }: { id: string }) {
       />
       <div className="series-family" role="group" aria-label={t("全家福")}>
         {faces.map((face) => (
-          <button key={face.key} type="button" className={`series-cell${face.running ? " running" : ""}`} onClick={() => { setOpen(face.key); setPicking(false); }}>
+          <button key={face.key} type="button" className={`series-cell${face.running ? " running" : ""}`} onClick={() => setOpen(face.key)}>
             <span className="series-cell-face">
-              {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={56} /> : <PendingAvatar name={face.name} size={56} />}
+              {face.characterId ? <Avatar series={series} character={face.characterId} sprite={face.assistant?.sprite ?? "hob"} prop={face.assistant?.prop} size={88} /> : <PendingAvatar name={face.name} size={88} />}
               {face.failed ? <span className="series-dot" aria-hidden="true" /> : null}
             </span>
             <span className="series-cell-name">{face.name}</span>
@@ -276,13 +302,10 @@ export function SeriesDetail({ id }: { id: string }) {
         <SeriesFaceSheet
           face={opened}
           series={series}
-          picking={picking}
           busy={busy}
-          canGenerate={canGenerate}
-          imageOff={imageOff}
-          onTogglePicker={() => setPicking((on) => !on)}
+          canGenerate={canGenerate && !imageOff}
           onRedraw={() => void redraw(opened)}
-          onClose={() => { setOpen(null); setPicking(false); }}
+          onClose={() => setOpen(null)}
         />, document.body,
       ) : null}
     </>

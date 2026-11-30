@@ -62,7 +62,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "{n} 种画风": { one: "{n} style", other: "{n} styles" }, "形象：{name}": "Cast: {name}",
   "设计一套新的": "Design a new one",
   "全家福": "All characters",
-  "换一个角色": "Choose a different character",
+  "生成新的": "Create new",
   "自画道具": "Hand-drawn prop",
   "生成": "Generate", "重新生成": "Regenerate", "正在使用": "In use", "使用": "Use",
   "生成 {n} 个": { one: "Generate {n}", other: "Generate {n}" },

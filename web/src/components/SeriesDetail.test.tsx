@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, seriesMappings, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
+import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, avatarName, getAvatarSeries, seriesMappings, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
 import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
 import { parseRoute, routeHash } from "../route.ts";
 
@@ -207,39 +207,47 @@ describe("全家福的每一格", () => {
 
 describe("点开一格的面板", () => {
   const series = ANIMAL_PIXEL_ART_SERIES;
-  const base = { series, picking: false, busy: false, canGenerate: true, imageOff: false, onTogglePicker: vi.fn(), onRedraw: vi.fn(), onClose: vi.fn() };
+  const base = { series, busy: false, canGenerate: true, onRedraw: vi.fn(), onClose: vi.fn() };
   const failedRun = run({ status: "failed", step: undefined, error: "3 次都没通过检查：主体太小", attempts: [{ n: 1, checks: [{ key: "frame", ok: false, text: "主体太小" }] }] });
 
-  it("失败：一句话原因和「重试」，没有过程明细", () => {
+  it("助手：下面是角色网格，每格有名字，现在用的那格选中；最后一格生成新的", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: false }} />);
+    expect(html).toContain('class="series-choices"');
+    expect(html).toMatch(/class="series-cell on" aria-pressed="true"/);
+    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+    for (const character of series.characters.filter((c) => !("owner" in c))) expect(html).toContain(`>${avatarName(character)}</span>`);
+    expect(html).toContain(">生成新的</span>");
+    expect(html).not.toContain("换一个角色");
+  });
+
+  it("失败：一句话原因，「＋」那格就是重试，没有过程明细", () => {
     const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:coach", name: "敏捷", assistant: team[4]!, redrawCharacter: "lion", running: false, failed: failedRun }} />);
     expect(html).toContain('role="dialog"');
     expect(html).toContain("3 次都没通过检查：主体太小");
-    expect(html).toContain(">换一个角色</button>");
-    expect(html).toContain(">重试</button>");
+    expect(html).toContain(">重试</span>");
     for (const step of ["写主体", "出图", "规整", "gen-checks", "gen-step"]) expect(html).not.toContain(step);
   });
 
-  it("没画好的助手：大头像位置是占位，重新生成按助手来", () => {
-    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:coach", name: "敏捷", assistant: team[4]!, running: false }} />);
-    expect(html).toContain('class="series-pending"');
-    expect(html).toContain(">重新生成</button>");
-    expect(html).not.toContain("series-dot");
-  });
-
-  it("正在生成：大头像在呼吸，「重新生成」不能点", () => {
+  it("正在生成：大头像和「＋」都在转，「＋」不能点", () => {
     const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: true }} />);
     expect(html).toContain("series-sheet-face running");
-    expect(html).toMatch(/<button[^>]*disabled="">重新生成<\/button>/);
+    expect(html).toMatch(/<button[^>]*class="series-cell series-new running"[^>]*disabled=""/);
   });
 
-  it("换一个角色：展开的是现有的选择器", () => {
-    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} picking face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: false }} />);
+  it("不能生成（系列不能生成或图像生成关着）：没有「＋」", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} canGenerate={false} face={{ key: "a:page", name: "写作", assistant: team[1]!, characterId: "cat", running: false }} />);
+    expect(html).not.toContain("series-new");
+    expect(html).toContain('class="series-choices"');
+  });
+
+  it("火苗：下面是现有的道具选择器", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet {...base} series={getAvatarSeries("flame")} canGenerate={false} face={{ key: "a:page", name: "写作", assistant: team[1]!, running: false }} />);
     expect(html).toContain('data-picker="page"');
   });
 
-  it("没画好的角色没有换角色，只有重画", () => {
+  it("没有助手分到、没画好的角色：只有重画", () => {
     const html = renderToStaticMarkup(<SeriesFaceSheet {...base} face={{ key: "c:fox", name: "狐狸", redrawCharacter: "fox", running: false }} />);
-    expect(html).not.toContain("换一个角色");
+    expect(html).not.toContain("series-choices");
     expect(html).toContain(">重画</button>");
   });
 });

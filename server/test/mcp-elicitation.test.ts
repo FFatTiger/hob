@@ -126,7 +126,7 @@ describe("mcp elicitation parser and card builder", () => {
     }
   });
 
-  it("rejects malformed elicitation params, invalid dates, and unsupported required fields with McpError", () => {
+  it("rejects malformed elicitation params and unsupported required fields with McpError, leaves format checks to the server", () => {
     expect(() => parseElicitationRequest(null)).toThrow(McpError);
     expect(() => parseElicitationRequest({ message: "   " })).toThrow(McpError);
     expect(() => parseElicitationRequest({ mode: "url", message: "open", url: "javascript:alert(1)" })).toThrow(McpError);
@@ -141,7 +141,7 @@ describe("mcp elicitation parser and card builder", () => {
       requestedSchema: { type: "object", properties: { items: { type: "array", items: { type: "string" } } }, required: ["items"] },
     })).toThrow(McpError);
 
-    // 空白枚举值会被过滤、date-time 默认值会被归一化、非法日期会被校验拒绝
+    // 空白枚举值会被过滤、date-time 默认值会被归一化
     const dateParsed = parseElicitationRequest({
       message: "执行命令含 secret-abc",
       requestedSchema: {
@@ -160,47 +160,44 @@ describe("mcp elicitation parser and card builder", () => {
     expect(JSON.stringify(dateCard)).toContain("2026-11-27T19:00:00");
     expect(JSON.stringify(dateCard)).not.toContain("2026-11-27T19:00:00Z");
 
-    const badDate = resolveElicitationAction(dateParsed, {
+    // 邮箱、网址、日期、正则这些格式由服务端校验 content，这里原样交过去
+    const anyFormat = resolveElicitationAction(dateParsed, {
       action: { tag: "button", elicitation_action: "accept" },
-      form_value: { day: "2026-02-30", at: "not-a-time" },
+      form_value: { day: "2026-02-30", at: "whenever" },
     });
-    expect(badDate.ok).toBe(false);
-    if (!badDate.ok) {
-      expect(badDate.errors.day).toContain("YYYY-MM-DD");
-      expect(badDate.errors.at).toBe("请输入有效日期时间");
-    }
+    expect(anyFormat).toEqual({
+      ok: true,
+      mcpResult: { action: "accept", content: { day: "2026-02-30", at: "whenever" } },
+      cardResult: { action: { tag: "button", elicitation_action: "accept" }, buttonText: "已提交", fields: { day: "2026-02-30", at: "whenever" } },
+    });
 
-    // pattern、exclusiveMinimum/Maximum 与 default 回退校验
+    // exclusiveMinimum/Maximum 与 default 回退校验
     const strictParsed = parseElicitationRequest({
       message: "严格参数",
       requestedSchema: {
         type: "object",
         properties: {
-          code: { type: "string", pattern: "^[A-Z]{3}-\\d{2}$" },
           ratio: { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 1 },
           region: { type: "string", default: "cn-east" },
         },
-        required: ["code", "ratio", "region"],
+        required: ["ratio", "region"],
       },
     });
     const strictBad = resolveElicitationAction(strictParsed, {
       action: { tag: "button", elicitation_action: "accept" },
-      form_value: { code: "bad", ratio: 0 },
+      form_value: { ratio: 0 },
     });
     expect(strictBad.ok).toBe(false);
-    if (!strictBad.ok) {
-      expect(strictBad.errors.code).toBe("格式不符合要求");
-      expect(strictBad.errors.ratio).toBe("必须大于 0");
-    }
+    if (!strictBad.ok) expect(strictBad.errors.ratio).toBe("必须大于 0");
     const strictGood = resolveElicitationAction(strictParsed, {
       action: { tag: "button", elicitation_action: "accept" },
-      form_value: { code: "OPS-42", ratio: 0.5 },
+      form_value: { ratio: 0.5 },
     });
     expect(strictGood.ok).toBe(true);
     if (strictGood.ok) {
       expect(strictGood.mcpResult).toEqual({
         action: "accept",
-        content: { code: "OPS-42", ratio: 0.5, region: "cn-east" },
+        content: { ratio: 0.5, region: "cn-east" },
       });
     }
   });

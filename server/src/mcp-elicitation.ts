@@ -25,10 +25,9 @@ export type ElicitationField =
     required: boolean;
     sensitive: boolean;
     kind: "string";
-    format?: "email" | "uri" | "date" | "date-time" | "password";
+    format?: "date" | "date-time" | "password";
     minLength?: number;
     maxLength?: number;
-    pattern?: string;
     default?: string;
   }
   | {
@@ -205,17 +204,8 @@ function parseField(name: string, schema: Record<string, unknown>, required: boo
   let minLength = nonNegInt(schema.minLength);
   let maxLength = nonNegInt(schema.maxLength);
   if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) { minLength = undefined; maxLength = undefined; }
-  const rawPattern = typeof schema.pattern === "string" && schema.pattern.length > 0 && schema.pattern.length <= 256 ? schema.pattern : undefined;
-  let pattern: string | undefined;
-  if (rawPattern) {
-    try {
-      new RegExp(rawPattern, "u");
-      pattern = rawPattern;
-    } catch { /* ignore invalid regex from server schema */ }
-  }
-  const format = schema.format === "email" || schema.format === "uri" || schema.format === "date" || schema.format === "date-time" || schema.format === "password"
-    ? schema.format
-    : undefined;
+  // 邮箱、网址、正则这些格式不在这里查：MCP 规定由服务端校验 content，查得不一样反而误事；这里只认决定画成什么控件、算不算敏感的 format
+  const format = schema.format === "date" || schema.format === "date-time" || schema.format === "password" ? schema.format : undefined;
   return {
     name,
     label,
@@ -226,7 +216,6 @@ function parseField(name: string, schema: Record<string, unknown>, required: boo
     ...(format ? { format } : {}),
     ...(minLength !== undefined ? { minLength } : {}),
     ...(maxLength !== undefined ? { maxLength } : {}),
-    ...(pattern ? { pattern } : {}),
     ...(typeof schema.default === "string" ? { default: schema.default } : {}),
   };
 }
@@ -297,11 +286,6 @@ function isValidIsoDate(value: string): boolean {
   const day = Number(match[3]);
   const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day;
-}
-
-function isValidIsoDateTime(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(value)) return false;
-  return !Number.isNaN(Date.parse(value));
 }
 
 /** 敏感字段在卡片结果里显示成这个：值本身只交给插件。 */
@@ -693,34 +677,6 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
     if (field.maxLength !== undefined && length > field.maxLength) {
       errors[field.name] = t("最多 {count} 个字", { count: field.maxLength });
       continue;
-    }
-    if (field.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text.trim())) {
-      errors[field.name] = t("请输入有效邮箱");
-      continue;
-    }
-    if (field.format === "uri") {
-      try {
-        new URL(text.trim());
-      } catch {
-        errors[field.name] = t("请输入有效网址");
-        continue;
-      }
-    }
-    if (field.format === "date" && !isValidIsoDate(text.trim())) {
-      errors[field.name] = t("请输入有效日期（YYYY-MM-DD）");
-      continue;
-    }
-    if (field.format === "date-time" && !isValidIsoDateTime(text.trim())) {
-      errors[field.name] = t("请输入有效日期时间");
-      continue;
-    }
-    if (field.pattern) {
-      try {
-        if (!new RegExp(field.pattern, "u").test(text)) {
-          errors[field.name] = t("格式不符合要求");
-          continue;
-        }
-      } catch { /* ignore invalid regex */ }
     }
     content[field.name] = text;
     displayFields[field.name] = field.sensitive ? MASKED : text;

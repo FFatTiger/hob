@@ -985,7 +985,8 @@ function propKeywordsForAssistant(sprite: string): string {
   return PROPS[parsed.prop].label;
 }
 
-function scoreCharacter(char: { id: string; keywords: string[]; defaultColor?: ColorId }, assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite">): number {
+/** 一个角色和这个助手的职责有多贴：名字、职责、道具名、长描述里的关键词加分，颜色相同再加一分。 */
+export function castCharacterScore(char: { id: string; keywords: readonly string[]; defaultColor?: ColorId }, assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite">): number {
   const shortText = `${assistant.name} ${assistant.duty} ${propKeywordsForAssistant(assistant.sprite)}`.toLowerCase();
   const longText = `${assistant.dutyLong ?? ""} ${assistant.instructions ?? ""}`.toLowerCase();
   let score = 0;
@@ -1074,7 +1075,7 @@ export function resolveSeriesPicks(
       .map((char, idx) => ({
         char,
         used: usedCount.get(char.id) ?? 0,
-        score: scoreCharacter(char, a),
+        score: castCharacterScore(char, a),
         order: (idx - start + pool.length) % pool.length,
       }))
       .sort((x, y) => x.used - y.used || y.score - x.score || x.order - y.order);
@@ -1082,6 +1083,28 @@ export function resolveSeriesPicks(
   }
 
   return out;
+}
+
+/**
+ * 从池子里给一个助手挑一个角色：被占得少的优先，其次职责打分高的优先，最后按 id 的哈希错开起点。
+ * seed 和「给新助手补一行」都用它，和 resolveSeriesPicks 的排序规则一致。
+ */
+export function pickCastCharacter(
+  pool: readonly { id: string; keywords: readonly string[]; defaultColor?: ColorId }[],
+  assistant: Pick<Assistant, "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "id">,
+  used: ReadonlyMap<string, number>,
+): string | undefined {
+  if (!pool.length) return undefined;
+  const start = hashId(assistant.id) % pool.length;
+  const ranked = pool
+    .map((char, idx) => ({
+      id: char.id,
+      used: used.get(char.id) ?? 0,
+      score: castCharacterScore(char, assistant),
+      order: (idx - start + pool.length) % pool.length,
+    }))
+    .sort((x, y) => x.used - y.used || y.score - x.score || x.order - y.order);
+  return ranked[0]?.id;
 }
 
 /** 获取单个助手在指定系列下的颜色（保持助手的颜色身份不变）。 */

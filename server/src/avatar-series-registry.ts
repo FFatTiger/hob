@@ -7,6 +7,7 @@ import { join, relative, resolve } from "node:path";
 import {
   DEFAULT_AVATAR_SERIES,
   mergeGeneratedCharacters,
+  registeredAvatarSeries,
   setExtraAvatarSeries,
   validateAvatarSeries,
   type AvatarSeries,
@@ -15,6 +16,7 @@ import {
 import { t } from "../../shared/i18n.ts";
 import type { AvatarSeriesError, SettingsFile, SettingsPatch } from "../../shared/types.ts";
 import type { AvatarStore } from "./avatars.ts";
+import type { AvatarCastingStore } from "./avatar-casting.ts";
 import { seriesIdOfDir } from "./avatars.ts";
 import { systemDir } from "./config.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
@@ -50,7 +52,7 @@ export class AvatarSeriesRegistry {
   /** 登记表变了（刷新、退回火苗） */
   onChange?: () => void;
 
-  constructor(private readonly home: string, private readonly avatars: AvatarStore) {}
+  constructor(private readonly home: string, private readonly avatars: AvatarStore, private readonly casting?: AvatarCastingStore) {}
 
   list(): readonly AvatarSeries[] {
     return this.series;
@@ -142,11 +144,14 @@ export class AvatarSeriesRegistry {
     return { series: [...series], errors: [...errors] };
   }
 
-  /** 删掉一套自己设计的系列（整套目录）；当前在用的话退回火苗。 */
+  /** 删掉一套自己设计的系列（整套目录）；当前在用的话退回火苗。选角结果没有别的系列共用时一起删，不留孤儿。 */
   removeUser(id: string, settings?: AvatarSeriesRegistrySettings): void {
     if (!id.startsWith("user-")) throw new Error(t("只能删掉自己设计的系列。"));
+    const before = this.avatars.readSeries(id);
+    const castId = before?.cast ?? id;
     this.avatars.removeSeries(id);
     this.refresh();
+    this.casting?.removeCastIfUnused(castId, registeredAvatarSeries());
     if (settings) this.ensureCurrent(settings);
   }
 

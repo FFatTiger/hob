@@ -178,7 +178,9 @@ export class AvatarGenManager {
 
   view(): AvatarGenView {
     const runs = [...this.runs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-    return { generated: [...this.runtime.avatars.list()], runs, ...this.runtime.avatarSeries.view() };
+    // 第一次打开时把登记过的形象都补一份选角（第一次用到的形象 seed，之后不再现算）
+    this.runtime.casting.ensureAll(this.runtime.store.assistants());
+    return { generated: [...this.runtime.avatars.list()], runs, ...this.runtime.avatarSeries.view(), casting: this.runtime.casting.snapshot() };
   }
 
   /** 还在跑的 run 数（设计流程用它判断排队的都跑完没有）。 */

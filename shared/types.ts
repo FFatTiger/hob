@@ -3,6 +3,7 @@ import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
+import type { CastingRegistry } from "./avatar-casting.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
 export type {
   Card,
@@ -705,6 +706,8 @@ export interface AvatarSeriesError {
 export interface AvatarGenView {
   generated: GeneratedAvatarCharacter[];
   runs: AvatarGenRun[];
+  /** 选角结果：形象 id → 助手 id → 演哪个角色（第一次用到一个形象时 seed，之后不再现算） */
+  casting?: CastingRegistry;
   /** 登记表里自己设计的、插件装的系列（自带的在前端代码里）；含还在设计中的 */
   series: AvatarSeries[];
   /** 没进登记表的系列和原因 */
@@ -1644,7 +1647,7 @@ export type HobEvent =
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
-  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string }; // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string; casting?: CastingRegistry }; // 头像生成的过程有变化（run），本机生成的角色增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份），选角结果变了（casting，换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

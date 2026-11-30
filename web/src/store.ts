@@ -4,6 +4,7 @@ import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
+import { setAvatarCasting } from "../../shared/avatar-casting.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
@@ -1646,20 +1647,23 @@ function applyEventState(ev: HobEvent) {
           // 登记表变了就整份换（自己设计的、插件装的系列）；没带就沿用
           series: ev.series ?? s.avatarGen.series,
           seriesErrors: ev.seriesErrors ?? s.avatarGen.seriesErrors,
+          ...(ev.casting ? { casting: ev.casting } : {}),
           notice: ev.notice !== undefined ? ev.notice : ev.series ? undefined : s.avatarGen.notice,
         },
       }));
       if (ev.generated) setGeneratedAvatarCharacters(ev.generated);
       if (ev.series) setExtraAvatarSeries(ev.series);
+      if (ev.casting) setAvatarCasting(ev.casting);
       break;
   }
 }
 
-/** 登记本机生成的角色（getAvatarSeries 会合并它们）和登记表里的系列，run 按开始时间新的在前。 */
+/** 登记本机生成的角色（getAvatarSeries 会合并它们）、登记表里的系列和选角结果，run 按开始时间新的在前。 */
 function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
   setGeneratedAvatarCharacters(view.generated);
   setExtraAvatarSeries(view.series ?? []);
-  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.notice ? { notice: view.notice } : {}) };
+  if (view.casting) setAvatarCasting(view.casting);
+  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.casting ? { casting: view.casting } : {}), ...(view.notice ? { notice: view.notice } : {}) };
 }
 
 /** 画廊和详情页用的系列列表（并上了本机生成的角色）：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */

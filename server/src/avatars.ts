@@ -63,7 +63,8 @@ export class AvatarStore {
     const out: GeneratedAvatarCharacter[] = [];
     if (existsSync(root)) {
       for (const series of readdirSync(root, { withFileTypes: true })) {
-        if (!series.isDirectory() || !SERIES_DIR.test(series.name)) continue;
+        // avatars/casts/ 是选角结果，不是系列目录
+        if (!series.isDirectory() || series.name === "casts" || !SERIES_DIR.test(series.name)) continue;
         for (const file of readdirSync(join(root, series.name))) {
           // series.json 是自己设计的系列的定义，不是角色
           if (!file.endsWith(".json") || file === "series.json") continue;

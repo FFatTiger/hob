@@ -1,4 +1,4 @@
-// 头像选择（设置 → 外观）：第一行形象，第二行这个形象已经有的画风。点画风才换过去，所有助手一起换。
+// 头像选择（设置 → 外观）：第一行形象，第二行这个形象已经有的画风。点画风就换过去，所有助手一起换；点已经在用的画风看详情。
 import { useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AvatarSeriesError } from "../../../shared/types.ts";
@@ -23,9 +23,15 @@ export function seriesOriginLabel(series: AvatarSeries): string | null {
   return null;
 }
 
+/** 点画风卡：还在设计的、已经在用的（再看一次就是进来）进去看详情，其余换过去。 */
+export function styleTap(entry: { draft: boolean; on: boolean }): "open" | "pick" {
+  return entry.draft || entry.on ? "open" : "pick";
+}
+
 /**
  * 头像选择：第一行是形象（这是什么世界、谁演谁），第二行是这个形象已经有的画风（怎么画）。
- * 点形象只是看看它有哪些画风，点画风才换过去（所有助手一起换）；还在设计的草稿点进去接着做。
+ * 点形象只是看看它有哪些画风，点画风就换过去（所有助手一起换）；点已经在用的那种画风进去看这套的全部角色。
+ * 形象最后一张卡是「＋」，设计一套新的。还在设计的草稿点进去接着做。
  * 没进登记表的系列（文件坏了、过不了校验）在下面说清哪里不对。
  */
 export function AvatarPicker({
@@ -44,7 +50,7 @@ export function AvatarPicker({
   onPick: (seriesId: string) => void;
   /** 进这一套的详情页；还在设计的进设计页 */
   onOpen: (seriesId: string) => void;
-  /** 传了就在下面多一个「设计一套新的」 */
+  /** 传了就在形象那行最后多一张「＋」卡 */
   onDesign?: () => void;
   errors?: AvatarSeriesError[];
 }) {
@@ -58,7 +64,7 @@ export function AvatarPicker({
     const picks = resolveSeriesPicks(series, faces);
     return faces
       .filter((assistant, index) => faces.findIndex((other) => picks[other.id] === picks[assistant.id]) === index)
-      .slice(0, 4)
+      .slice(0, 3)
       .map((assistant) => ({ assistant, character: picks[assistant.id] }));
   };
   /** 主助手在这一套里的角色：画风卡上摆它 */
@@ -66,8 +72,6 @@ export function AvatarPicker({
     const primary = faces.find((assistant) => assistant.primary) ?? faces[0];
     return primary ? { assistant: primary, character: resolveSeriesPicks(series, faces)[primary.id] } : undefined;
   };
-  // 「看这一套的全部角色」：当前用着的那一套在这个形象里就是它，否则看这个形象的第一种画风
-  const detail = shape ? (shape.styles.find((entry) => entry.series.id === value) ?? shape.styles[0])?.series : undefined;
   return (
     <>
       {shape ? (
@@ -86,7 +90,7 @@ export function AvatarPicker({
                   role="radio"
                   aria-checked={on}
                   aria-label={t("形象：{name}", { name: avatarName(item) })}
-                  className={`avatar-card${on ? " on" : ""}${draft ? " draft" : ""}`}
+                  className={`avatar-card${on ? " on" : ""}${draft ? " is-draft" : ""}`}
                   onClick={() => (draft ? onOpen(item.series.id) : setPicked(item.key))}
                 >
                   <span className="avatar-faces" aria-hidden="true">
@@ -102,6 +106,11 @@ export function AvatarPicker({
                 </button>
               );
             })}
+            {onDesign ? (
+              <button type="button" className="avatar-card avatar-new" aria-label={t("设计一套新的")} title={t("设计一套新的")} onClick={onDesign}>
+                <span className="avatar-new-plus" aria-hidden="true">＋</span>
+              </button>
+            ) : null}
             </div>
           </div>
           <div className="avatar-row-group">
@@ -117,8 +126,8 @@ export function AvatarPicker({
                   type="button"
                   role="radio"
                   aria-checked={on}
-                  className={`avatar-style${on ? " on" : ""}${draft ? " draft" : ""}`}
-                  onClick={() => (draft ? onOpen(entry.series.id) : onPick(entry.series.id))}
+                  className={`avatar-style${on ? " on" : ""}${draft ? " is-draft" : ""}`}
+                  onClick={() => (styleTap({ draft, on }) === "open" ? onOpen(entry.series.id) : onPick(entry.series.id))}
                 >
                   <span className="avatar-style-face">
                     {primary ? <Avatar series={entry.series} character={primary.character} sprite={primary.assistant.sprite} prop={primary.assistant.prop} size={40} /> : null}
@@ -126,7 +135,7 @@ export function AvatarPicker({
                   </span>
                   <span className="avatar-style-name">
                     {avatarStyleEntryName(entry)}
-                    {draft ? <span className="tag">{t("设计中")}</span> : null}
+                    {draft ? <span className="tag">{t("设计中")}</span> : on ? <Icon name="chev" size={12} className="avatar-style-chev" /> : null}
                   </span>
                 </button>
               );
@@ -135,10 +144,6 @@ export function AvatarPicker({
           </div>
         </div>
       ) : null}
-      <div className="avatar-links">
-        {detail ? <button type="button" className="link" onClick={() => onOpen(detail.id)}>{t("看这一套的全部角色")}</button> : null}
-        {onDesign ? <button type="button" className="link" onClick={onDesign}>{t("设计一套新的")}</button> : null}
-      </div>
       {errors.map((error) => (
         <div key={`${error.source}:${error.id}`} className="badline" role="alert">
           {t("头像「{name}」没有加载：{errors}", { name: error.name ?? error.id, errors: error.errors.join("；") })}

@@ -647,14 +647,13 @@ function AppearanceSection() {
             <button type="button" className="link" onClick={() => void dismissAvatarNotice()}>{t("知道了")}</button>
           </div>
         ) : null}
-        <div className="note">{t("形象决定每个助手是谁，画风决定怎么画，两样可以分开换。换了以后所有助手一起换，包括主助手。")}</div>
       </Group>
 
       <Group>
         <div className="lbl">{t("新助手挑不到角色时自动生成头像")}</div>
         <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("新助手挑不到角色时自动生成头像")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })} />
         <SaveFeedback message={feedback.message} />
-        <div className="note">{t("新建的助手在当前这一套里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前这一套里生成一个，要几分钟，生成好自动换上；过程在 设置 → 外观 的头像详情里能看到。关着的话详情页照旧标「映射不上」，可以手动生成。")}</div>
+        <div className="note">{t("新建的助手在当前这一套里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前这一套里生成一个，要几分钟，生成好自动换上；失败了会在头像上标一个红点，点开能看到原因。关着的话缺头像的助手先退回火苗头像，可以手动生成。")}</div>
       </Group>
     </>
   );

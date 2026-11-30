@@ -2884,7 +2884,7 @@ cp now.txt "$seen"`,
           conversation: { ref: "faux/fast", thinking: "low" },
           work: { ref: "faux/smart", thinking: "high" },
         },
-        image: (scene.startsWith("avatar-") || scene.startsWith("cast-")) && scene !== "avatar-nogen" ? { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" } : { source: "off" },
+        image: (scene.startsWith("avatar-") || scene.startsWith("cast-") || Boolean(seriesParam)) && scene !== "avatar-nogen" ? { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" } : { source: "off" },
         search: [
           { name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" },
           { name: "exa", enabled: true },

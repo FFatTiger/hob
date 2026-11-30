@@ -3007,6 +3007,27 @@ html:lang(en) .screen .v {
   position: relative;
   line-height: 0;
 }
+/* 这一套里没有这个头像的图：画它火苗里的样子，淡一些 */
+.sprite-face-missing {
+  display: inline-flex;
+  opacity: .45;
+}
+/* 最后一格：新做一个头像 */
+.sprite-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text3);
+}
+.sprite-new .series-pending {
+  width: 34px;
+  height: 34px;
+}
 .sprite-face-del {
   position: absolute;
   top: -3px;
@@ -5096,6 +5117,8 @@ button:not(:disabled):active {
 /* 失败：头像角上一个红点；原因在点开的面板里 */
 .series-dot { position: absolute; right: 2px; bottom: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--danger, #d93f2f); border: 2px solid var(--bg); }
 @keyframes series-breathe { 50% { opacity: .5; transform: scale(.94); } }
+/* 一套里没有这个头像的图：画它火苗里的样子，淡一些 */
+.series-flame-placeholder { display: inline-flex; opacity: .45; }
 /* 按角色表来的系列里还没画好的角色：虚线圆里写名字的第一个字 */
 .series-pending { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 50%; border: 1.5px dashed var(--line); color: var(--text3); background: var(--field); }
 .series-row { gap: 8px; }

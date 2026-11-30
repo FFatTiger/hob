@@ -42,27 +42,23 @@ describe("助手设置里的头像那一组", () => {
     await row("标志物").click();
     expect(await block().getByLabel("标志物").inputValue()).toBe("小望远镜");
     expect(await block().getByRole("button", { name: "重新写" }).count()).toBe(1);
-    // 写了标志物，不注「来自火苗的道具」
-    expect(await block().getByText("来自火苗的道具").count()).toBe(0);
     await page.keyboard.press("Escape");
     expect(await block().getByLabel("标志物").count()).toBe(0);
     expect(await value("标志物").innerText()).toBe("小望远镜");
   }, 30000);
 
-  it("从火苗道具推出来的标志物注一句，点了也能重新写；改完保存回这一行", async () => {
+  it("从火苗道具推出来的标志物也照常显示和改，页面上不标来源", async () => {
     // 服务器没写过：标志物从道具推出来（小机箱）
     await settings("server");
     await block().getByText("基本信息").waitFor();
     expect(await value("标志物").innerText()).toBe("小机箱");
-    expect(await block().getByText("来自火苗的道具").count()).toBe(1);
+    expect(await block().getByText("来自火苗的道具").count()).toBe(0);
     await row("标志物").click();
     const input = block().getByLabel("标志物");
     expect(await input.inputValue()).toBe("小机箱");
     await input.fill("小机柜");
     await input.blur();
     await expect.poll(() => value("标志物").innerText()).toBe("小机柜");
-    // 自己写过以后就不再是从道具推出来的
-    expect(await block().getByText("来自火苗的道具").count()).toBe(0);
   }, 30000);
 
   it("没写的：显示「还没写」；点开旁边是「让模型写」，写了以后这一行先显示正在写再填上", async () => {

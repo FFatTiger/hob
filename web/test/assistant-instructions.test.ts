@@ -28,7 +28,7 @@ describe("助手说明界面", () => {
     await block().getByText("基本信息").waitFor();
     // 没写过：行里是淡色的「未填写」
     expect(await row("补充提示词").locator(".v").innerText()).toBe("未填写");
-    expect(await row("补充提示词").locator(".v.empty").count()).toBe(1);
+    expect(await row("补充提示词").locator(".v.muted").count()).toBe(1);
 
     await row("补充提示词").click();
     const editor = page.locator(".panel-layer:not(.leaving) .sidebar-page-assistantField");

@@ -1269,7 +1269,6 @@ function AssistantLookRows({ aid }: { aid: string }) {
   const a = profile.assistant;
   const look = lookOf(a);
   const parsed = parseSprite(a.sprite);
-  const fromProp = Boolean(look.emblem) && !a.look?.emblem;
   // 存的是整份：改过内容就带上；不带 error，改过内容上一次写失败的原因就不用了
   const save = (emblem: string) => feedback.save({ look: { ...(emblem.trim() ? { emblem } : {}) } });
   const write = async (rewrite: boolean) => {
@@ -1294,7 +1293,6 @@ function AssistantLookRows({ aid }: { aid: string }) {
           label={t("标志物")}
           value={writing ? t("正在写…") : look.emblem ?? ""}
           placeholder={t("还没写")}
-          badge={fromProp ? t("来自火苗的道具") : undefined}
           disabled={writing}
           action={{
             label: writing ? t("正在写…") : look.emblem ? t("重新写") : t("让模型写"),
@@ -1464,12 +1462,10 @@ function AssistantModelRows({ aid }: { aid: string }) {
   const models = profile.assistant.models ?? {};
   const globals = s.settings.settings.models;
   const nameOf = (ref: string) => view?.models.find((model) => model.ref === ref)?.name ?? ref;
-  const brandOf = (ref: string) => <BrandIcon size={20} brand={brandForRef(ref, view?.models, s.settings.settings.providers)} />;
   const allowed = models.allowed ?? [];
   const roleRow = (label: string, key: "conversation" | "work") => (
     <AttrRow
       label={label}
-      leading={brandOf(models[key]?.ref ?? globals[key].ref)}
       value={models[key]?.ref ? nameOf(models[key]!.ref) : t("跟随全局（{name}）", { name: nameOf(globals[key].ref) })}
       onClick={() => openAssistantPick(key === "conversation" ? "conversationModel" : "workModel")}
     />
@@ -1849,7 +1845,12 @@ function AssistantSettings() {
             <AttrToggle label={t("放在顶部")} on={a.pinned} disabled={feedback.busy} onToggle={() => void feedback.save({ pinned: !a.pinned })} />
           )}
           {a.primary ? null : (
-            <AttrAction label={a.hidden ? t("放回列表") : t("收起这个助手")} onClick={() => void feedback.save({ hidden: !a.hidden })} />
+            <AttrToggle
+              label={t("收起这个助手")}
+              on={Boolean(a.hidden)}
+              disabled={feedback.busy}
+              onToggle={() => void feedback.save({ hidden: !a.hidden })}
+            />
           )}
         </div>
       </div>

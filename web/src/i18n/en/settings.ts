@@ -142,7 +142,6 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "重新写": "Rewrite",
   "正在写…": "Writing…",
   "还没写": "Not written yet",
-  "来自火苗的道具": "From the flame's prop",
   "主助手没有标志物": "The main assistant has no emblem",
   // 代表色的名字（shared/sprites.ts COLORS 的 name，显示时翻）
   "橙": "Orange", "红": "Red", "粉": "Pink", "紫": "Purple", "蓝": "Blue", "灰蓝": "Slate", "青": "Teal", "绿": "Green",

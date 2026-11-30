@@ -109,4 +109,31 @@ describe("助手设置的每一条都是同一种行", () => {
     expect(await heads.locator("button").count()).toBe(0);
     expect(await block().locator(".note").count()).toBe(0);
   }, 30000);
+
+  it("每一行一样高，开关贴在行尾和 › 对齐，分组标题上下的空隙一样", async () => {
+    await open("page");
+    await block().getByText("基本信息").waitFor();
+    const rows = await block().locator(".arow").evaluateAll((els) => els.map((el) => {
+      const box = el.getBoundingClientRect();
+      // 行尾的东西：› 、开关，或只读行里最后一个子元素
+      const end = el.querySelector(".go, .tog") ?? [...el.children].at(-1)!;
+      return { height: Math.round(box.height), right: Math.round(end.getBoundingClientRect().right) };
+    }));
+    expect(rows.length).toBeGreaterThan(10);
+    expect(new Set(rows.map((r) => r.height)).size).toBe(1);
+    // 开关和 › 站在同一条竖线上
+    expect(new Set(rows.map((r) => r.right)).size).toBe(1);
+
+    const gaps = await block().locator(".sech").evaluateAll((els) => els.map((el) => {
+      const group = el.parentElement!;
+      // 上一块：同一组里前面的卡片，没有就看上一组
+      const above = (el.previousElementSibling ?? group.previousElementSibling)!.getBoundingClientRect();
+      const heading = el.getBoundingClientRect();
+      const card = el.nextElementSibling!.getBoundingClientRect();
+      return { above: Math.round(heading.top - above.bottom), below: Math.round(card.top - heading.bottom) };
+    }));
+    expect(gaps.length).toBeGreaterThan(1);
+    expect(new Set(gaps.map((g) => g.above)).size).toBe(1);
+    expect(new Set(gaps.map((g) => g.below)).size).toBe(1);
+  }, 30000);
 });

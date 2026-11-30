@@ -3072,6 +3072,10 @@ html:lang(en) .screen .v {
 }
 /* 助手设置：基本信息、工作方式、显示与通知三组，组标题用 .sech */
 .pgroup + .pgroup {
+  margin-top: 0;
+}
+/* 每组的标题上面一样空、下面一样紧：组与组之间靠标题自己的上边距分开 */
+.pgroup > .sech {
   margin-top: 26px;
 }
 .pgroup > .sech + .lbl {
@@ -3112,9 +3116,10 @@ html:lang(en) .screen .v {
   height: 18px;
 }
 .arow .lead {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex: none;
+  vertical-align: middle;
+  margin-right: 6px;
 }
 .arow .v {
   flex: 1;
@@ -3125,8 +3130,12 @@ html:lang(en) .screen .v {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.arow .v.empty {
+.arow .v.muted {
   color: var(--text3);
+}
+/* 开关贴到行的最右，和别的行那个 › 站在同一条竖线上 */
+.arow .sp {
+  flex: 1;
 }
 .arow .go {
   flex: none;
@@ -3134,9 +3143,6 @@ html:lang(en) .screen .v {
 }
 .arow.ro {
   cursor: default;
-}
-.arow.action .k {
-  flex: 1;
 }
 .arow.action.danger {
   color: var(--danger, #d92d20);

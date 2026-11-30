@@ -15,28 +15,22 @@ export function AttrRow({
   value,
   placeholder = t("未填写"),
   leading,
-  badge,
   onClick,
   title,
 }: {
   label: string;
   value?: string;
   placeholder?: string;
-  /** 值前面的小东西（代表色的色点、模型的图标） */
+  /** 值前面的小东西（代表色的色点），跟着值一起靠右 */
   leading?: ReactNode;
-  /** 属性名后面的小注（标志物是从火苗道具推出来的） */
-  badge?: string;
   onClick?: () => void;
   title?: string;
 }) {
   const body = (
     <>
-      <span className="k">
-        {label}
-        {badge ? <span className="rule-badge">{badge}</span> : null}
-      </span>
-      {leading ? <span className="lead">{leading}</span> : null}
-      <span className={`v${value ? "" : " empty"}`} title={title ?? (value || undefined)}>
+      <span className="k">{label}</span>
+      <span className={`v${value ? "" : " muted"}`} title={title ?? (value || undefined)}>
+        {leading ? <span className="lead">{leading}</span> : null}
         {value || placeholder}
       </span>
       {onClick ? <Icon name="chev" size={14} className="go" /> : null}
@@ -88,11 +82,13 @@ export function AttrToggle({
   );
 }
 
-/** 做一件事的行（收起助手、归档）：整行可点，行尾没有 ›。 */
+/** 做一件事的行（归档）：整行可点，行尾和别的行一样带 ›。 */
 export function AttrAction({ label, onClick, danger }: { label: string; onClick: () => void; danger?: boolean }) {
   return (
     <button type="button" className={`arow action${danger ? " danger" : ""}`} onClick={onClick}>
       <span className="k">{label}</span>
+      <span className="sp" />
+      <Icon name="chev" size={14} className="go" />
     </button>
   );
 }
@@ -105,7 +101,6 @@ export function AttrText({
   label,
   value,
   placeholder = t("未填写"),
-  badge,
   action,
   disabled,
   onSave,
@@ -113,7 +108,6 @@ export function AttrText({
   label: string;
   value: string;
   placeholder?: string;
-  badge?: string;
   action?: { label: string; onClick: () => void; disabled?: boolean };
   /** 正在后台改（比如模型正在写）：这一行暂时点不开 */
   disabled?: boolean;
@@ -151,11 +145,8 @@ export function AttrText({
           setEditing(true);
         }}
       >
-        <span className="k">
-          {label}
-          {badge ? <span className="rule-badge">{badge}</span> : null}
-        </span>
-        <span className={`v${value ? "" : " empty"}`} title={value || undefined}>
+        <span className="k">{label}</span>
+        <span className={`v${value ? "" : " muted"}`} title={value || undefined}>
           {value || placeholder}
         </span>
         {disabled ? null : <Icon name="chev" size={14} className="go" />}

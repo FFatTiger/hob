@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { customSprite } from "../../shared/sprites.ts";
+import { getAvatarSeries } from "../../shared/avatar-series.ts";
+import { lookOf } from "../../shared/look.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
@@ -41,27 +43,83 @@ describe("set_avatar：三种用法", () => {
     }
   });
 
-  it("generate：排一次自动生成，返回里写明过程在哪看；生成好自动换上", async () => {
+  it("generate：动物这套也走新流程（先选角，再带着基准的狮子画），返回里写明过程在哪看；生成好自动换上", async () => {
     const server = await fakeImageServer(["pixel-pass.png"]);
     const hob = makeHob();
     try {
       use(hob, "animals-pixel");
       hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: server.base, model: "test-image" });
       writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
-      hob.faux.setResponses([text("蓝企鹅\na blue penguin holding a tiny wrench")]);
+      const prompts: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|贴纸企鹅|a small blue penguin|holding a huge sticky note"); }]);
       const po = nonPrimary(hob);
+      const emblem = lookOf(po).emblem!;
       const result = await run(hob, "hob", { generate: true, assistant: po.id });
       expect(result.isError).toBeUndefined();
       expect(result.text).toBe("已开始生成，生成好会自动换上；过程在 设置 → 外观 → 头像系列 → 像素动物 里能看到。");
-      const gen = hob.runtime.avatarGen.view().runs[0]!;
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "animals-pixel" && run.assistantId === po.id), 20_000);
+      const gen = hob.runtime.avatarGen.view().runs.find((run) => run.seriesId === "animals-pixel" && run.assistantId === po.id)!;
       expect(gen).toMatchObject({ seriesId: "animals-pixel", assistantId: po.id, auto: true });
+      // 调的是选角提示词（世界描述、这个助手的标志物），不是写主体的那一段
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("用户想要一套新的头像：");
+      expect(prompts[0]).toContain("每个助手是其中一种动物");
+      expect(prompts[0]).toContain(emblem);
+      expect(prompts[0]).not.toContain("你在为一套头像系列补一个角色。");
+      expect(gen.role).toMatchObject({ assistantId: po.id, name: "贴纸企鹅", subject: "a small blue penguin", action: "holding a huge sticky note" });
+      await waitFor(() => hob.runtime.avatarGen.run(gen.id)!.status !== "running", 20_000);
+      expect(hob.runtime.avatarGen.run(gen.id)!.status).toBe("done");
+      // 出图带着基准角色（狮子）那张当参考
+      expect(server.requests).toHaveLength(1);
+      expect(server.requests[0]!.refs).toBe(1);
+      expect(server.requests[0]!.prompt).toContain("Character: a small blue penguin.");
+      expect(server.requests[0]!.prompt).toContain("The reference image is the lead character of this set.");
+      // 生成好自动换上
       await waitFor(() => hob.runtime.store.assistant(po.id)!.avatarPicks?.["animals-pixel"], 20_000);
       expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ "animals-pixel": gen.id });
     } finally {
       await server.close();
       hob.close();
     }
-  });
+  }, 60_000);
+
+  it("generate：小鲸鱼（同一个角色）也走新流程：选角用系列里的世界描述，出图用共同外观和小处代表色，动作里有标志物", async () => {
+    const server = await fakeImageServer(["image-flat-raw.png"]);
+    const hob = makeHob();
+    try {
+      use(hob, "whale-girl");
+      hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: server.base, model: "test-image" });
+      writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+      const series = getAvatarSeries("whale-girl");
+      const prompts: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|举牌鲸娘|a totally different purple otter with a flat tail|holding a huge sticky note over her head"); }]);
+      const po = nonPrimary(hob);
+      const emblem = lookOf(po).emblem!;
+      const started = await run(hob, "hob", { generate: true, assistant: po.id });
+      expect(started.isError).toBeUndefined();
+      expect(started.text).toContain("已开始生成");
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "whale-girl" && run.assistantId === po.id), 20_000);
+      const gen = hob.runtime.avatarGen.view().runs.find((run) => run.seriesId === "whale-girl" && run.assistantId === po.id)!;
+      // 调的是选角提示词，不是写主体的那一段
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(series.castDesign!.world);
+      expect(prompts[0]).toContain(emblem);
+      expect(prompts[0]).not.toContain("你在为一套头像系列补一个角色。");
+      await waitFor(() => hob.runtime.avatarGen.run(gen.id)!.status !== "running", 20_000);
+      expect(hob.runtime.avatarGen.run(gen.id)!.status).toBe("done");
+      // 同一个角色：外观用系列里那句共同外观，不用模型写的那句；代表色只落小处；动作里有夸张的标志物
+      expect(server.requests[0]!.refs).toBe(1);
+      const prompt = server.requests[0]!.prompt;
+      expect(prompt).toContain("Character: the same character as the reference image, same face and body shape.");
+      expect(prompt).toContain("use it only for small accent details such as a bow, ribbon or trim");
+      expect(prompt).toContain("Action: holding a huge sticky note over her head.");
+      expect(prompt).toContain("Draw the held item oversized, about as big as the character");
+      expect(prompt).not.toContain("purple otter");
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
 
   it("火苗系列下换道具：和原来一样；填 character / generate 说清火苗用 sprite", async () => {
     const hob = makeHob();

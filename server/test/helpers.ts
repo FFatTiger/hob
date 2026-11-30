@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { AddressInfo } from "node:net";
+import type { AvatarSeries } from "../../shared/avatar-series.ts";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
@@ -147,6 +148,20 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
 
 export function text(value: string) {
   return fauxAssistantMessage(value);
+}
+
+/**
+ * 造一套老系列（297 / 298 做的、老插件包那种：没有 design 选角表，也没有 castDesign）：
+ * 一切「生成」在它身上照旧走老路（写主体），用来测第 6 步删之前的回退。
+ */
+export function useLegacySeries(hob: TestHob, base: AvatarSeries, id = "user-legacy1"): string {
+  const { characters, ...rest } = base;
+  const dir = join(hob.home, "avatars", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "series.json"), JSON.stringify({ ...rest, castDesign: undefined, id, name: "老系列", nameEn: "Legacy", origin: { source: "user" }, characters }));
+  hob.runtime.avatars.load();
+  hob.runtime.avatarSeries.refresh();
+  return id;
 }
 
 export function call(name: string, args: Record<string, unknown>) {

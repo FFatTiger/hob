@@ -21,7 +21,7 @@ import {
   validateCustomProp,
 } from "../../shared/sprites.ts";
 import type { ColorId } from "../../shared/sprites.ts";
-import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
+import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
@@ -1108,8 +1108,15 @@ export function buildRouterTools(
         if (params.generate !== undefined) {
           if (params.generate !== true) return fail(t("generate 填 true，收到「{value}」。", { value: String(params.generate) }));
           if (flame) return fail(t("当前是火苗系列，用 sprite 换道具和颜色；generate 用于别的系列。"));
-          if (!series.generation) return fail(t("这套系列没有生成模板，不能生成；用 character 选一个角色。"));
           if (!imageConfigured(runtime.settings.settings.image)) return fail(t("图像生成还没配置：去 设置 → 图像生成 配置以后再生成。"));
+          // 有给新助手画头像的设计（自己设计的选角表，或自带 / 插件系列的 castDesign）：和详情页一样先给这个助手选角，
+          // 再带着基准画；没有这份设计的老系列（297 / 298 做的、老插件包）照旧走写主体
+          if (hasCastFlow(series)) {
+            const started = runtime.avatarDesign.generateForAssistant(seriesId, target.id);
+            if (started.error) return fail(started.error);
+            return ok(t("已开始生成，生成好会自动换上；过程在 设置 → 外观 → 头像系列 → {series} 里能看到。", { series: avatarName(series) }));
+          }
+          if (!series.generation) return fail(t("这套系列没有生成模板，不能生成；用 character 选一个角色。"));
           const started = runtime.avatarGen.start(seriesId, [target.id], { auto: true });
           if (started.error || !started.runs.length) return fail(started.error ?? t("这个助手已经在生成了。"));
           return ok(t("已开始生成，生成好会自动换上；过程在 设置 → 外观 → 头像系列 → {series} 里能看到。", { series: avatarName(series) }));

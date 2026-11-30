@@ -11,7 +11,7 @@ import { cacheDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
-import { fakeImageServer, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
+import { fakeImageServer, makeHob, text, useLegacySeries, waitFor, type TestHob } from "./helpers.ts";
 
 const WORLD = "同一个 Q 版小幽灵，所有助手都是它，外观一模一样：圆圆的白色身子、一条波浪尾巴。每个助手只有三处不同：围巾用各自的代表色、手里拿着自己的工具、一个搞怪小动作。";
 const APPEARANCE = "a small round white ghost with a wavy tail and a little scarf";
@@ -249,25 +249,60 @@ describe("自带系列的助手生成走新流程", () => {
     }
   }, 60_000);
 
-  it("没有这份设计的系列（动物）：照旧写主体；按新流程调用会明确说这套没有设计", async () => {
+  it("动物这套也有设计：详情页生成先选角（世界描述里写明是一群不同的动物），出图带着基准的狮子", async () => {
     const server = await fakeImageServer(["pixel-pass.png"]);
     const hob = makeHob();
     try {
       imageOn(hob, server.base);
+      const assistant = hob.runtime.store.assistants().find((entry) => !entry.primary && lookOf(entry).emblem)!;
+      const emblem = lookOf(assistant).emblem!;
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const prompts: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|搬砖鹅|a gray goose with a flat beak|holding a huge building block"); }]);
+      const generated = await app.request("/api/avatar-series/design/animals-pixel/generate", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ assistantId: assistant.id }) });
+      expect(generated.status).toBe(200);
+      const run = await settled(hob, "animals-pixel", assistant.id);
+      expect(run.status).toBe("done");
+      expect(run.role).toMatchObject({ assistantId: assistant.id, name: "搬砖鹅", action: "holding a huge building block" });
+      // 选角提示词用系列里那句世界描述，不是写主体那一套
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("用户想要一套新的头像：");
+      expect(prompts[0]).toContain("每个助手是其中一种动物");
+      expect(prompts[0]).toContain(emblem);
+      expect(prompts.some((prompt) => prompt.includes("你在为一套头像系列补一个角色。"))).toBe(false);
+      // 出图带着基准角色（狮子）那张参考图
+      expect(server.requests).toHaveLength(1);
+      expect(server.requests[0]!.refs).toBe(1);
+      expect(existsSync(join(cacheDir(hob.home), "avatar-refs", "animals-pixel", "lion.png"))).toBe(true);
+      expect(server.requests[0]!.prompt).toContain("Character: a gray goose with a flat beak.");
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
+
+  it("没有这份设计的老系列：照旧写主体；按新流程调用会明确说这套没有设计", async () => {
+    const server = await fakeImageServer(["pixel-pass.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      const id = useLegacySeries(hob, ANIMALS_PIXEL_SERIES);
       const assistant = hob.runtime.store.assistants().find((entry) => !entry.primary)!;
       // 按新流程调：直接说清楚
-      const refused = hob.runtime.avatarDesign.generateForAssistant("animals-pixel", assistant.id);
+      const refused = hob.runtime.avatarDesign.generateForAssistant(id, assistant.id);
       expect(refused.status).toBe(400);
       expect(refused.error).toContain("没有给新助手画头像的设计");
       // 老路：写主体那一段提示词，和以前一样
       const prompts: string[] = [];
       hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("蓝企鹅\na blue penguin holding a tiny wrench"); }]);
-      const started = hob.runtime.avatarGen.start("animals-pixel", [assistant.id]);
+      const started = hob.runtime.avatarGen.start(id, [assistant.id]);
       expect(started.error).toBeUndefined();
-      await settled(hob, "animals-pixel", assistant.id);
+      await settled(hob, id, assistant.id);
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("你在为一套头像系列补一个角色。");
-      expect(prompts[0]).toContain("系列：像素动物。");
+      expect(prompts[0]).toContain("系列：老系列。");
       expect(server.requests[0]!.prompt).toContain("a blue penguin holding a tiny wrench");
     } finally {
       await server.close();

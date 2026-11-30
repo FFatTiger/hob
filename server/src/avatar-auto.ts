@@ -1,9 +1,8 @@
-// 新建的助手在当前头像系列里配头像：当前系列不是火苗时先按 296 的映射挑角色；挑不到（映射不上：原来是自画头像，
-// 或者预设角色不够分和别的助手重复）且设置里开关开着、系列有生成模板、图像生成配了，就自动排一次生成（生成好自动换上）。
-import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, resolveSeriesPicks, type AvatarSeries } from "../../shared/avatar-series.ts";
+// 新建的助手在当前头像系列里配头像：先给它在当前形象的选角结果里补一行（按职责打分，避开别人已经演的角色），
+// 再按这一行显示。角色还没画好、或者这个形象里还没有角色时，看设置里的开关和图像生成配置要不要自动画一张。
+import { DEFAULT_AVATAR_SERIES, avatarName, getAvatarSeries, hasCastFlow, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { castOf, isPendingCastCharacter } from "../../shared/avatar-cast.ts";
 import { t } from "../../shared/i18n.ts";
-import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { imageConfigured } from "./image.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -11,16 +10,15 @@ import type { HobRuntime } from "./runtime.ts";
 export type AvatarAssignResult =
   | { kind: "assigned"; seriesId: string; characterId: string; characterName: string; /** 按角色表来的系列：分到的角色还没画好，先退回火苗 */ pending?: boolean }
   | { kind: "generating"; seriesId: string }
-  /** 没配：火苗系列不用配；或者挑不到又不能生成，reason 说清去哪里开 / 配置 */
+  /** 没配：火苗系列不用配；或者这个形象里没有能用的角色、又不能生成，reason 说清去哪里开 / 配置 */
   | { kind: "none"; seriesId: string; reason: string };
 
-/** 映射不上的两种情形（和详情页一个规矩）：原来是自画头像，或者和别的助手分到了同一个角色。 */
-function unmappedReason(series: AvatarSeries, assistant: Assistant, others: Assistant[]): string | undefined {
-  if (series.id === "flame") return undefined;
-  if (parseSprite(assistant.sprite)?.prop === "custom") return t("原来是自画头像");
-  const picks = resolveSeriesPicks(series, [...others, assistant]);
-  const shared = others.filter((a) => picks[a.id] === picks[assistant.id]);
-  return shared.length ? t("和{name}分到了同一个角色", { name: shared.map((a) => a.name).join("、") }) : undefined;
+/** 选角结果里的角色在当前这一套里有没有；生成的角色换到别的画风时用 fallback。 */
+function usableCharacterId(series: AvatarSeries, characterId: string | undefined, fallback: string | undefined): string | undefined {
+  const known = (id: string | undefined) => Boolean(id && (series.characters.some((character) => character.id === id) || castOf(series)?.characters.some((character) => character.id === id)));
+  if (known(characterId)) return characterId;
+  if (known(fallback)) return fallback;
+  return undefined;
 }
 
 export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assistant): AvatarAssignResult {
@@ -29,11 +27,11 @@ export function assignAvatarForNewAssistant(runtime: HobRuntime, assistant: Assi
   const series = getAvatarSeries(seriesId);
   if (series.id !== seriesId) return { kind: "none", seriesId, reason: t("头像系列不存在") };
   if (seriesId === DEFAULT_AVATAR_SERIES) return { kind: "none", seriesId, reason: "flame" };
-  const others = runtime.store.assistants().filter((a) => a.id !== assistant.id);
-  const why = unmappedReason(series, assistant, others);
-  if (!why) {
-    const picks = resolveSeriesPicks(series, [...others, assistant]);
-    const characterId = picks[assistant.id] ?? series.hob;
+  // 新助手先补一行；老的行不动
+  runtime.casting.ensureForSeries(series, runtime.store.assistants());
+  const row = runtime.casting.row(series, assistant.id);
+  const characterId = usableCharacterId(series, row?.characterId, row?.fallback);
+  if (characterId) {
     const character = series.characters.find((c) => c.id === characterId) ?? castOf(series)?.characters.find((c) => c.id === characterId);
     const pending = isPendingCastCharacter(series, characterId);
     return { kind: "assigned", seriesId, characterId, characterName: character ? avatarName(character) : series.name, ...(pending ? { pending: true } : {}) };

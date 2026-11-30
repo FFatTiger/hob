@@ -147,6 +147,17 @@ export class AvatarCastingStore {
     this.write(castId, rows);
   }
 
+  /** 清掉一个助手在一个形象里的选角（重新想角色时用）。 */
+  removeRow(series: AvatarSeries, assistantId: string): boolean {
+    const castId = castKeyOf(series);
+    const rows = this.registry.get(castId);
+    if (!rows?.[assistantId]) return false;
+    const next = { ...rows };
+    delete next[assistantId];
+    this.write(castId, next);
+    return true;
+  }
+
   /** 助手归档：每个形象里它那一行都删掉。 */
   removeAssistant(assistantId: string): boolean {
     let changed = false;

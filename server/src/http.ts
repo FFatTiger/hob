@@ -41,7 +41,8 @@ import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
 import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
-import { avatarSeriesDirName, getAvatarSeries, hasCastFlow } from "../../shared/avatar-series.ts";
+import { avatarSeriesDirName, getAvatarSeries, hasCastFlow, registeredAvatarSeries } from "../../shared/avatar-series.ts";
+import { castKeyOf } from "../../shared/avatar-casting.ts";
 import { thumbnail } from "./thumbs.ts";
 import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
@@ -627,11 +628,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const id = c.req.param("id");
       // 它声明的头像系列名下生成的角色（avatars/<插件 id>__<系列 id>/）跟插件一起删
       const seriesIds = pluginSeriesIds(options.home, id);
+      // 插件声明过的系列带着哪些形象：卸载后没有别的系列在用，就把本机的选角结果一起删掉
+      const removedCasts = new Set(runtime.avatarSeries.list().filter((series) => seriesIds.includes(series.id)).map((series) => castKeyOf(series)));
       await runtime.plugins.stopPlugin(id);
       await runtime.providerPlugins.onPluginRemoved(id);
       runtime.plugins.store.remove(id);
       for (const seriesId of seriesIds) runtime.avatars.removeSeries(seriesId);
       refreshAvatarSeries();
+      for (const castId of removedCasts) runtime.casting.removeCastIfUnused(castId, registeredAvatarSeries());
       router.releaseSessions();
       return c.json({ ok: true });
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }

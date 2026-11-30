@@ -1,7 +1,8 @@
 import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
-import { getAvatarSeries, isAvatarSeriesId, resolveSeriesPicks } from "../../shared/avatar-series.ts";
+import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
+import { castingRowForChoice } from "../../shared/avatar-casting.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
@@ -752,16 +753,17 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     // custom 要有画法数据才收（画法在 prop 字段上，这里不改它）；否则渲染成空手火苗，不如拒绝
     if (!parsed || (parsed.prop === "custom" && !assistant.prop)) return { status: 400, body: { error: "头像无效。" } };
   }
-  let nextAvatarPicks = assistant.avatarPicks;
+  // 换角色写进选角结果（按形象存），不再往助手档案里写 avatarPicks。
+  // 先把整份补丁校验完再落盘：有一条不合法就一个都不改。
+  const castingWrites: { seriesId: string; characterId: string | null }[] = [];
   if (body.avatarPicks !== undefined) {
     if (!body.avatarPicks || typeof body.avatarPicks !== "object" || Array.isArray(body.avatarPicks)) {
       return { status: 400, body: { error: "头像系列选择无效。" } };
     }
-    const merged: Record<string, string> = { ...(assistant.avatarPicks ?? {}) };
     for (const [seriesId, charId] of Object.entries(body.avatarPicks as Record<string, unknown>)) {
       if (!seriesId.trim()) return { status: 400, body: { error: "头像系列选择无效。" } };
       if (charId === null) {
-        delete merged[seriesId];
+        castingWrites.push({ seriesId, characterId: null });
         continue;
       }
       if (typeof charId !== "string" || !charId.trim()) {
@@ -774,9 +776,8 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
           return { status: 400, body: { error: "头像角色不存在。" } };
         }
       }
-      merged[seriesId] = charId;
+      castingWrites.push({ seriesId, characterId: charId });
     }
-    nextAvatarPicks = Object.keys(merged).length ? merged : undefined;
   }
   let models;
   let abilities;
@@ -810,26 +811,22 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
     ...(look ? { look } : {}),
   };
   if (look === undefined && body.look !== undefined) delete next.look;
-  if (body.avatarPicks !== undefined) {
-    if (nextAvatarPicks) next.avatarPicks = nextAvatarPicks;
-    else delete next.avatarPicks;
-  }
-  // 别的助手按职责自动分到的角色没存下来，每次现算、尽量不重复：这个助手选了别人正在用的角色，那个助手就会被挤到别的角色。
-  // 选之前先把其余助手眼下看到的角色固定成它们自己的选择，谁都不跟着变（宁可两个助手同一个角色）。
-  if (body.avatarPicks !== undefined) {
-    for (const seriesId of Object.keys(body.avatarPicks as Record<string, unknown>)) {
-      if (seriesId === "flame" || !isAvatarSeriesId(seriesId) || assistant.avatarPicks?.[seriesId] === next.avatarPicks?.[seriesId]) continue;
-      const shown = resolveSeriesPicks(getAvatarSeries(seriesId), store.assistants());
-      for (const other of store.assistants()) {
-        if (other.id === id || other.avatarPicks?.[seriesId] || !shown[other.id]) continue;
-        const pinned: Assistant = { ...other, avatarPicks: { ...(other.avatarPicks ?? {}), [seriesId]: shown[other.id]! } };
-        store.saveAssistant(pinned);
-        bus.emit({ type: "assistant", assistant: router.summary(pinned) });
-      }
+  let castingChanged = false;
+  for (const change of castingWrites) {
+    if (!isAvatarSeriesId(change.seriesId)) continue;
+    const series = getAvatarSeries(change.seriesId);
+    // 火苗按道具显示，不选角色
+    if (series.id === "flame") continue;
+    runtime.casting.ensureForSeries(series, store.assistants());
+    if (change.characterId === null) castingChanged = runtime.casting.removeRow(series, id) || castingChanged;
+    else {
+      runtime.casting.setRow(series, id, castingRowForChoice(change.characterId, runtime.casting.row(series, id)));
+      castingChanged = true;
     }
   }
   // topics 只允许通过 /topic-mode 单向开启，PATCH 忽略该字段以保留原值
   store.saveAssistant(next);
+  if (castingChanged) bus.emit({ type: "avatar-gen", casting: runtime.casting.snapshot() });
   // 工具说明和注册取决于模型及助手能力，变化后重开会话
   if (models || abilities) router.releaseSessions();
   const summary = router.summary(next);
@@ -1005,8 +1002,12 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
   }
 
   router.forget(id);
-  // 它生成的头像角色跟着它走：别的助手用不上，留着也没人认得
-  if (runtime.avatars.removeOwnedBy(id).length) bus.emit({ type: "avatar-gen", generated: [...runtime.avatars.list()] });
+  // 它生成的头像角色跟着它走：别的助手用不上，留着也没人认得；选角结果里它那一行也删掉
+  const removedAvatars = runtime.avatars.removeOwnedBy(id);
+  const removedCasting = runtime.casting.removeAssistant(id);
+  if (removedAvatars.length || removedCasting) {
+    bus.emit({ type: "avatar-gen", ...(removedAvatars.length ? { generated: [...runtime.avatars.list()] } : {}), ...(removedCasting ? { casting: runtime.casting.snapshot() } : {}) });
+  }
   // 助手走了：从它所在的群里移出，群主换人；群里没人了就一起归档
   await runtime.groups.assistantArchived(id);
   const routines = store.routines().filter((routine) => routine.assistantId === id);

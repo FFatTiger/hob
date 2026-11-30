@@ -12,11 +12,11 @@ import {
   avatarName,
   avatarSeriesDirName,
   mergeGeneratedCharacters,
-  resolveSeriesPicks,
   type AvatarSeries,
   type AvatarSeriesDesign,
   type AvatarGenerationTemplate,
 } from "../../shared/avatar-series.ts";
+import { displayPicks } from "../../shared/avatar-casting.ts";
 import { castOf } from "../../shared/avatar-cast.ts";
 import { isSameCharacter, type AvatarRole } from "../../shared/avatar-roles.ts";
 import { lookOf } from "../../shared/look.ts";
@@ -232,7 +232,7 @@ export class AvatarSeriesDesigner {
     const source = allAvatarSeries().find((series) => series.id === sourceId) ?? this.read(sourceId);
     if (!source) return [];
     const cast = castOf(source);
-    const picks = resolveSeriesPicks(source, assistants);
+    const picks = displayPicks(source, assistants);
     const roles: AvatarRole[] = [];
     for (const assistant of assistants) {
       const characterId = picks[assistant.id];
@@ -600,12 +600,12 @@ export class AvatarSeriesDesigner {
     void this.acceptAll(series);
   }
 
-  /** 每个样图记成它的助手在这个系列里的选择（run 标了 auto 的完成时已经记过，这里补齐重启前没记上的）。 */
+  /** 每个样图记成它的助手在这个系列里的选择（生成成功时已经记过，这里补齐重启前没记上的）。 */
   private async acceptAll(series: AvatarSeries): Promise<void> {
     for (const character of series.characters) {
       const owner = (character as { owner?: string }).owner;
       const assistant = owner ? this.runtime.store.assistant(owner) : undefined;
-      if (!assistant || assistant.avatarPicks?.[series.id] === character.id) continue;
+      if (!assistant || this.runtime.casting.row(series, assistant.id)?.characterId === character.id) continue;
       await updateAssistant(this.runtime, assistant.id, { avatarPicks: { [series.id]: character.id } });
     }
   }
@@ -625,7 +625,7 @@ export class AvatarSeriesDesigner {
       if (entry.seriesId === series.id) this.avatars.remove(series.id, entry.id);
     }
     for (const assistant of this.runtime.store.assistants()) {
-      if (assistant.avatarPicks?.[series.id]) void updateAssistant(this.runtime, assistant.id, { avatarPicks: { [series.id]: null } });
+      if (this.runtime.casting.row(series, assistant.id)) void updateAssistant(this.runtime, assistant.id, { avatarPicks: { [series.id]: null } });
     }
   }
 

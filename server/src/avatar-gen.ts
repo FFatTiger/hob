@@ -19,6 +19,7 @@ import {
   type PixelAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { castOf, type CastCharacter } from "../../shared/avatar-cast.ts";
+import { castingRowForGenerated } from "../../shared/avatar-casting.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { lookOf } from "../../shared/look.ts";
 import { t } from "../../shared/i18n.ts";
@@ -687,7 +688,7 @@ export class AvatarGenManager {
 
   /**
    * 通过了：存成这个助手的角色（像素系列另存一张放大 12 倍的预览，图片系列存 256×256 的 webp），run 记为完成。
-   * 标了 auto 的（新建助手自动配、设计新系列的样图）顺手记成这个助手的选择，不用用户点「用这个」；登记表里这套系列多了一个角色，刷新一下。
+   * 生成成功就把这个助手的选角写成这个角色（不用用户再点「用这个」）；登记表里这套系列多了一个角色，刷新一下。
    * 按角色表画的：角色不带 owner，id、名字、关键词照角色表，写进系列定义（series.json）而不是单独的角色文件。
    */
   private async finish(run: AvatarGenRun, series: AvatarSeries, subject: Subject, character: GeneratedAvatarCharacter["character"], cropped: Raster | undefined): Promise<void> {
@@ -705,12 +706,11 @@ export class AvatarGenManager {
     }
     const entry: GeneratedAvatarCharacter = { id: run.id, seriesId: series.id, owner: run.assistantId, createdAt: new Date().toISOString(), subject: subject.subject, character };
     this.runtime.avatars.save(entry);
+    // 生成好就把它记成这个助手的选角：换到别的画风找不到这张时，退回原来的角色
+    this.runtime.casting.setRow(series, run.assistantId, castingRowForGenerated(entry.id, this.runtime.casting.row(series, run.assistantId), (id) => id.startsWith("gen-")));
     if (series.origin) this.runtime.avatarSeries.refresh();
     this.update(run.id, { status: "done", step: undefined, characterId: entry.id, endedAt: new Date().toISOString() });
-    this.runtime.bus.emit({ type: "avatar-gen", generated: [...this.runtime.avatars.list()] });
-    if (run.auto && this.runtime.store.assistant(run.assistantId)) {
-      await updateAssistant(this.runtime, run.assistantId, { avatarPicks: { [run.seriesId]: run.id } });
-    }
+    this.runtime.bus.emit({ type: "avatar-gen", generated: [...this.runtime.avatars.list()], casting: this.runtime.casting.snapshot() });
   }
 
   /** 按角色表画好的角色进系列定义：有同一个 id 的旧角色（重画前的那张）就换掉，顺序照角色表。只写定义，不碰旁边的生成角色文件。 */

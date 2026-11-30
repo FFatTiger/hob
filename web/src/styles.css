@@ -5104,6 +5104,9 @@ button:not(:disabled):active {
 .series-cell-face { position: relative; display: grid; place-items: center; width: 88px; height: 88px; }
 .series-cell-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--text2); }
 /* 面板里挑角色的网格：现在用的那一格一圈主色；最后一格「＋」生成新的 */
+.series-choices-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; padding-top: 14px; border-top: 1px solid var(--line); }
+.series-choices-wrap .seg { align-self: center; }
+.series-choices-wrap .series-choices { padding-top: 0; border-top: 0; }
 .series-choices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 8px; width: 100%; padding-top: 14px; border-top: 1px solid var(--line); }
 .series-choices .series-cell-face { width: 64px; height: 64px; border-radius: 50%; outline: 2px solid transparent; outline-offset: 3px; }
 .series-choices .series-cell-name { max-width: 84px; font-size: 12.5px; }

@@ -99,6 +99,7 @@ const run = (over: Partial<AvatarGenRun>): AvatarGenRun => ({
 const entryOf = (face: string, over: Partial<ReturnType<typeof buildFaces>[number]> = {}) => ({
   face,
   users: "",
+  assistants: [] as { id: string; name: string; sprite: string }[],
   sprite: face,
   drawn: false,
   running: false,
@@ -151,26 +152,47 @@ describe("头像详情页：网格列的是头像", () => {
 describe("点开一格", () => {
   const series = ANIMALS_PIXEL_SERIES;
   it("有图的：一个大图和一个「重画」", () => {
-    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("hob", { drawn: true, users: "Hob", sprite: "hob" })} series={series} busy={false} canGenerate onRedraw={() => {}} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("hob", { drawn: true, users: "Hob", sprite: "hob" })} series={series} busy={false} canGenerate choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
     expect(html).toContain('role="dialog"');
     expect(html).toContain(">重画</button>");
     expect(html).not.toContain(">生成</button>");
   });
 
   it("缺图的：一个「生成」", () => {
-    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("leaf", { users: "敏捷", sprite: "leaf" })} series={series} busy={false} canGenerate onRedraw={() => {}} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("leaf", { users: "敏捷", sprite: "leaf" })} series={series} busy={false} canGenerate choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
     expect(html).toContain(">生成</button>");
     expect(html).toContain("series-flame-placeholder");
   });
 
   it("不能生成（矢量的、火苗的）：没有按钮", () => {
-    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("hob", { drawn: true, users: "Hob" })} series={series} busy={false} canGenerate={false} onRedraw={() => {}} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("hob", { drawn: true, users: "Hob" })} series={series} busy={false} canGenerate={false} choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
     expect(html).not.toContain("<button");
+  });
+
+  it("有助手在用：摆出这一套里有图的头像，当前的高亮，点了换这个助手", () => {
+    const picked: [string, string][] = [];
+    const entry = entryOf("page", { drawn: true, users: "写作", assistants: [{ id: "writer", name: "写作", sprite: "page" }], sprite: "page" });
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entry} series={series} busy={false} canGenerate choices={["hob", "page", "server"]} onRedraw={() => {}} onPick={(id, face) => picked.push([id, face])} onClose={() => {}} />);
+    expect(html).toContain("series-choices");
+    expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+    expect(html).not.toContain('class="seg"');
+  });
+
+  it("几个助手共用：先选是谁", () => {
+    const entry = entryOf("page", { drawn: true, users: "写作、文案", assistants: [{ id: "writer", name: "写作", sprite: "page" }, { id: "copy", name: "文案", sprite: "page:blue" }], sprite: "page" });
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entry} series={series} busy={false} canGenerate choices={["page", "server"]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
+    expect(html).toContain('class="seg"');
+    expect(html).toContain(">文案</button>");
+  });
+
+  it("没人用的：不摆可换的头像", () => {
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("server", { drawn: true })} series={series} busy={false} canGenerate choices={["page", "server"]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
+    expect(html).not.toContain("series-choices");
   });
 
   it("失败：说一句原因，头上一个红点；没有过程明细", () => {
     const failedRun = run({ status: "failed", step: undefined, error: "3 次都没通过检查：主体太小" });
-    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("f-test01", { drawn: true, users: "写作二号", running: false, failed: failedRun })} series={series} busy={false} canGenerate onRedraw={() => {}} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("f-test01", { drawn: true, users: "写作二号", running: false, failed: failedRun })} series={series} busy={false} canGenerate choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
     expect(html).toContain("series-dot");
     expect(html).toContain("3 次都没通过检查：主体太小");
     for (const step of ["写主体", "出图", "规整", "gen-checks", "gen-step"]) expect(html).not.toContain(step);

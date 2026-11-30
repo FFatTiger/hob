@@ -81,7 +81,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "你填的": "What you asked for", "删掉这套": "Delete this style",
   "画风": "Style",
   "角色": "Characters",
-  "排队中": "Queued", "重画": "Redraw",
+  "排队中": "Queued", "重画": "Redraw", "换一个头像": "Switch avatar",
   "已画好": "Drawn",
   // 详情页：按角色表来的系列
   // 插件里的头像系列、本地安装、导出

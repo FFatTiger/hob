@@ -2,7 +2,7 @@
 // 网格列的是头像，不是助手：有助手在用的排前面（主助手的第一），格下写用它的助手名；没人用的排后面，不写字。
 // 有助手在用、这一套里还没有图的：占位格，画它火苗里的样子，淡一些；这些算缺图，底部可以一次生成。
 // 过程藏在头像后面：正在生成的呼吸，失败的红点；点开是一个小面板：大图 128，下面一个按钮（重画 / 生成）。
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   BUILTIN_AVATAR_SERIES,
@@ -17,10 +17,11 @@ import {
 import { allFaces, faceById, type Face } from "../../../shared/faces.ts";
 import { t } from "../../../shared/i18n.ts";
 import { parseSprite } from "../../../shared/sprites.ts";
+import { faceSprite } from "../../../shared/faces.ts";
 import type { AssistantSummary, AvatarGenAttempt, AvatarGenCheck, AvatarGenRun, PixelAvatarResult } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { closeSub, designAvatarSeries, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
+import { closeSub, designAvatarSeries, patchAssistant, exportAvatarSeries, retryAvatarGen, saveSettings, setSection, startAvatarGen, useApp } from "../store.ts";
 import { PageHead, SubBack } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
 
@@ -51,6 +52,8 @@ interface SeriesFace {
   face: string;
   /** 用这个头像的助手名（几个用顿号连起来）；没人用就是空 */
   users: string;
+  /** 用这个头像的助手 */
+  assistants: { id: string; name: string; sprite: string }[];
   /** 用这个头像的助手里第一个的 sprite（取颜色、画火苗里的样子） */
   sprite: string;
   /** 这一套里已经有图 */
@@ -88,6 +91,7 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
     out.push({
       face,
       users: users.map((assistant) => assistant.name).join("、"),
+      assistants: users.map((assistant) => ({ id: assistant.id, name: assistant.name, sprite: assistant.sprite })),
       sprite: users[0]!.sprite,
       drawn: drawn.has(face),
       running: run?.status === "running" || Boolean(casting[face]),
@@ -104,6 +108,7 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
     out.push({
       face: face.id,
       users: "",
+      assistants: [],
       sprite: faceSpriteFor(face),
       drawn: drawn.has(face.id),
       running: run?.status === "running" || Boolean(casting[face.id]),
@@ -119,17 +124,25 @@ function faceSpriteFor(face: Face): string {
   return face.preset && face.flame && typeof face.flame === "string" ? `${face.id}` : `${face.id}:orange`;
 }
 
-/** 点开一格后的小面板：大头像 128；有图的「重画」，缺图的「生成」；失败时说一句原因。桌面是浮层，手机是底部抽屉。 */
-export function SeriesFaceSheet({ entry, series, busy, canGenerate, onRedraw, onClose }: {
+/**
+ * 点开一格后的小面板：大头像 128；有图的「重画」，缺图的「生成」；失败时说一句原因。桌面是浮层，手机是底部抽屉。
+ * 有助手在用的格子，下面再摆这一套里有图的头像，点一个就把助手换过去（几个助手共用时先选是谁）。
+ */
+export function SeriesFaceSheet({ entry, series, choices, busy, canGenerate, onRedraw, onPick, onClose }: {
   entry: SeriesFace;
   series: AvatarSeries;
+  /** 这一套里有图的头像 */
+  choices: string[];
   busy: boolean;
   /** 这一套能生成、图像生成也开着 */
   canGenerate: boolean;
   onRedraw: () => void;
+  onPick: (assistantId: string, face: string) => void;
   onClose: () => void;
 }) {
   const picture = characterForFace(series, entry.face);
+  const [who, setWho] = useState(entry.assistants[0]?.id);
+  const target = entry.assistants.find((assistant) => assistant.id === who) ?? entry.assistants[0];
   return (
     <div className="series-sheet" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="series-sheet-card" role="dialog" aria-modal="true" aria-label={faceNameOf(entry.face)}>
@@ -144,6 +157,26 @@ export function SeriesFaceSheet({ entry, series, busy, canGenerate, onRedraw, on
           ) : (
             <button type="button" className="hob-btn hob-btn-primary" disabled={busy || entry.running} onClick={onRedraw}>{t("生成")}</button>
           )
+        ) : null}
+        {target && choices.length ? (
+          <div className="series-choices-wrap">
+            {entry.assistants.length > 1 ? (
+              <div className="seg" style={{ "--seg-count": entry.assistants.length, "--seg-index": entry.assistants.indexOf(target) } as CSSProperties}>
+                {entry.assistants.map((assistant) => (
+                  <button key={assistant.id} type="button" className={assistant.id === target.id ? "on" : undefined} onClick={() => setWho(assistant.id)}>{assistant.name}</button>
+                ))}
+              </div>
+            ) : null}
+            <div className="series-choices" role="group" aria-label={t("换一个头像")}>
+              {choices.map((face) => (
+                <button key={face} type="button" className={`series-cell${face === entry.face ? " on" : ""}`} aria-pressed={face === entry.face} title={faceNameOf(face)} disabled={busy} onClick={() => onPick(target.id, face)}>
+                  <span className="series-cell-face">
+                    <Avatar series={series} sprite={faceSprite(face, parseSprite(target.sprite)?.color ?? "slate")} size={64} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         ) : null}
       </div>
     </div>
@@ -244,6 +277,16 @@ export function SeriesDetail({ id }: { id: string }) {
     if (!ok) setError(s.notice ?? t("保存失败，请重试。"));
   };
   const opened = faces.find((entry) => entry.face === open);
+  // 换头像：改助手指向的头像，颜色不变；换完面板跟着关掉（这一格可能已经没人用了）
+  const pick = async (assistantId: string, face: string) => {
+    const assistant = s.assistants.find((item) => item.id === assistantId);
+    if (!assistant || parseSprite(assistant.sprite)?.face === face) return;
+    setBusy(true);
+    const message = await patchAssistant(assistantId, { sprite: faceSprite(face, parseSprite(assistant.sprite)?.color ?? "slate") });
+    setBusy(false);
+    if (message) setError(message);
+    else setOpen(null);
+  };
 
   return (
     <>
@@ -296,8 +339,10 @@ export function SeriesDetail({ id }: { id: string }) {
           entry={opened}
           series={series}
           busy={busy}
+          choices={faces.filter((entry) => entry.drawn).map((entry) => entry.face)}
           canGenerate={canGenerate && !imageOff}
           onRedraw={() => void redraw(opened)}
+          onPick={(assistantId, face) => void pick(assistantId, face)}
           onClose={() => setOpen(null)}
         />, document.body,
       ) : null}

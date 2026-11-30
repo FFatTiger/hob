@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { settlePluginCard } from "./actions.ts";
 import { PluginHost } from "./plugin-host.ts";
 import { ProviderPluginManager, type ProviderPluginManagerOptions } from "./provider-plugins.ts";
 import { ScriptToolCredentials } from "./script-tools.ts";
@@ -174,6 +175,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
   plugins.onToolsChanged = () => runtime.router.releaseSessions();
+  plugins.settleCard = (cardId, settlement) => settlePluginCard(runtime, cardId, settlement);
   runtime.groups = new GroupManagerImpl(runtime);
   runtime.assistantTopics = new AssistantTopicManagerImpl(runtime);
   runtime.initializeLocale = (locale) => {

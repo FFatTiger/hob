@@ -10,7 +10,7 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, validateCard } from "./cards.ts";
+import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { candidateId, fillCandidate, fillLoginPage, hideSecrets, rememberAutoLogin } from "./login.ts";
 import { parseUrl } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -223,13 +223,33 @@ function pluginCard(value: unknown): { card?: CardRecord["card"]; unsupported?: 
   return { card, unsupported: validation.value.unsupportedCount };
 }
 
-/** 插件更新后，它更新前出的、还没处理的卡作废：卡片内容是出卡时旧版定下的，字段和回调可能已经变了。 */
-export function retirePluginCards(runtime: HobRuntime, pluginId: string): void {
+/** 把一张还开着的插件卡结算掉：锁成 done，写上结果或作废原因，推给界面。已经不是 open 的（用户刚答过）不动。 */
+export function settlePluginCard(runtime: HobRuntime, cardId: string, settlement: PluginCardSettlement): CardRecord | undefined {
+  const current = runtime.store.card(cardId);
+  if (!current || current.status !== "open") return undefined;
+  let next: CardRecord = { ...current, status: "done", updatedAt: new Date().toISOString() };
+  if ("result" in settlement) {
+    delete next.feedback;
+    next.result = settlement.result;
+  } else {
+    next.feedback = { unavailable: settlement.unavailable };
+  }
+  runtime.store.saveCard(next);
+  runtime.bus.emit({ type: "card", card: next });
+  return next;
+}
+
+/**
+ * 插件更新后，它更新前出的、还没处理的卡作废：卡片内容是出卡时旧版定下的，字段和回调可能已经变了。
+ * 给了 reason（进程重启）时只作废表单卡：挂着的请求没了；回调卡不靠进程里的状态，照常能点。
+ */
+export function retirePluginCards(runtime: HobRuntime, pluginId: string, reason?: string): void {
   for (const card of runtime.store.cards()) {
     if (card.status !== "open" || card.processing || card.owner.type !== "plugin" || card.owner.pluginId !== pluginId) continue;
-    const next: CardRecord = { ...card, status: "done", feedback: { unavailable: t("{plugin} 更新了，这张卡是更新前出的，已作废。还需要的话，请助手重新发起。", { plugin: card.plugin?.pluginName ?? pluginId }) }, updatedAt: new Date().toISOString() };
-    runtime.store.saveCard(next);
-    runtime.bus.emit({ type: "card", card: next });
+    if (reason && !card.plugin?.elicitation) continue;
+    settlePluginCard(runtime, card.id, {
+      unavailable: reason ?? t("{plugin} 更新了，这张卡是更新前出的，已作废。还需要的话，请助手重新发起。", { plugin: card.plugin?.pluginName ?? pluginId }),
+    });
   }
 }
 
@@ -237,7 +257,22 @@ const pluginCardCalls = new WeakMap<HobRuntime, Set<string>>();
 
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
   const plugin = record.plugin;
-  if (!plugin || record.owner.type !== "plugin" || !plugin.callbackTool) return { status: 400, body: { error: "插件卡片没有可用的回调工具" } };
+  if (!plugin || record.owner.type !== "plugin") return { status: 400, body: { error: "插件卡片没有可用的回调工具" } };
+  if (plugin.elicitation) {
+    const outcome = runtime.plugins.answerElicitation(record.id, input);
+    if (!outcome.found) {
+      const error = t("这项确认已失效，请让助手重新发起。");
+      return { status: 409, body: { error, card: settlePluginCard(runtime, record.id, { unavailable: error }) } };
+    }
+    if (!outcome.ok) {
+      const next: CardRecord = { ...record, feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
+      runtime.store.saveCard(next);
+      runtime.bus.emit({ type: "card", card: next });
+      return { status: 200, body: { card: next } };
+    }
+    return { status: 200, body: { card: settlePluginCard(runtime, record.id, { result: outcome.cardResult }) } };
+  }
+  if (!plugin.callbackTool) return { status: 400, body: { error: "插件卡片没有可用的回调工具" } };
   const pluginId = record.owner.type === "plugin" ? record.owner.pluginId : "";
   const installed = runtime.plugins.store.list().find((item) => item.id === pluginId);
   const service = runtime.plugins.states(pluginId).find((item) => item.name === plugin.service);

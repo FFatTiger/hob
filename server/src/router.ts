@@ -915,8 +915,9 @@ export class RouterManager {
     const customTools = buildRouterTools(this.runtime, assistant.id, place, sessionCwd, ownWorkDir);
     const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), "tool_search"]);
     const pluginTools = pluginToolsForAssistant(this.runtime.plugins, assistant.id, existingNames, {
-      onCard: (payload) => this.addPluginCard(assistant.id, place, payload),
+      onCard: async (payload) => { await this.addPluginCard(assistant.id, place, payload); },
       onCardError: (pluginId, message) => this.addPluginCardError(assistant.id, place, message),
+      onElicitation: (payload) => this.addPluginCard(assistant.id, place, payload),
     });
     const availableToolNames = [...new Set([...directToolNames, ...customTools.map((tool) => tool.name)])];
     const isGroupOwner = this.isGroupOwner(place.groupId, assistant.id);
@@ -981,7 +982,9 @@ export class RouterManager {
         const credential = this.runtime.scriptTools.issue({
           tools: async () => {
             const reserved = new Set(existingNames);
-            const livePlugins = pluginToolsForAssistant(this.runtime.plugins, assistant.id, reserved);
+            const livePlugins = pluginToolsForAssistant(this.runtime.plugins, assistant.id, reserved, {
+              onElicitation: (payload) => this.addPluginCard(assistant.id, place, payload),
+            });
             for (const tool of livePlugins) reserved.add(tool.name);
             const commandTools = pluginCommandToolsForAssistant(this.runtime.plugins, assistant.id, reserved);
             return scriptToolList(tools, !!(await boundKnowledge(this.runtime, assistant.id)).length, livePlugins, commandTools);
@@ -1699,17 +1702,19 @@ export class RouterManager {
     this.bus.emit({ type: "card", card: record });
   }
 
-  private async addPluginCard(assistantId: string, place: Place | undefined, payload: { pluginId: string; pluginName: string; service: string; callbackTool?: string; card: CardRecord["card"] }): Promise<void> {
+  /** 插件出的卡（回调卡、MCP 表单卡）放进对话，返回卡片 id；之后用 actions 的 settlePluginCard 结算。 */
+  async addPluginCard(assistantId: string, place: Place | undefined, payload: { pluginId: string; pluginName: string; service: string; callbackTool?: string; elicitation?: true; card: CardRecord["card"] }): Promise<string> {
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "plugin", pluginId: payload.pluginId, assistantId },
-      plugin: { service: payload.service, ...(payload.callbackTool ? { callbackTool: payload.callbackTool } : {}), pluginName: payload.pluginName },
+      plugin: { service: payload.service, ...(payload.callbackTool ? { callbackTool: payload.callbackTool } : {}), pluginName: payload.pluginName, ...(payload.elicitation ? { elicitation: true } : {}) },
       ...placeFields(place),
       card: payload.card,
       status: "open",
       createdAt: new Date().toISOString(),
     };
     await this.addCard(assistantId, record, place);
+    return record.id;
   }
 
   private async addPluginCardError(assistantId: string, place: Place | undefined, message: string): Promise<void> {

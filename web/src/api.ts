@@ -300,7 +300,8 @@ export interface HobApi {
   avatarDesignBase(id: string): Promise<AvatarGenView>;
   avatarDesignConfirmBase(id: string): Promise<AvatarGenView>;
   avatarDesignRedraw(id: string, target: { assistantId: string; role?: Partial<AvatarDesignRole> }): Promise<AvatarGenView>;
-  avatarDesignGenerate(id: string, assistantId: string): Promise<AvatarGenView>;
+  /** regenerate：详情页的「重新生成」「重试」，标志物是模型写的会先重写再选角、出图 */
+  avatarDesignGenerate(id: string, assistantId: string, regenerate?: boolean): Promise<AvatarGenView>;
   avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
   avatarDesignFinish(id: string): Promise<AvatarGenView>;
   deleteAvatarSeries(id: string): Promise<AvatarGenView>;
@@ -599,7 +600,7 @@ export const realApi: HobApi = {
   avatarDesignBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base`, json({})),
   avatarDesignConfirmBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base/confirm`, json({})),
   avatarDesignRedraw: (id, target) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
-  avatarDesignGenerate: (id, assistantId) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ assistantId })),
+  avatarDesignGenerate: (id, assistantId, regenerate) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ assistantId, ...(regenerate ? { regenerate: true } : {}) })),
   avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
   avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
   deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),

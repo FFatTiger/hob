@@ -103,14 +103,14 @@ export function SeriesDetail({ id }: { id: string }) {
   const newFlow = hasCastFlow(series);
   const canGenerate = Boolean(series.generation) && series.kind !== "vector";
   const imageOff = s.settings.settings.image.source === "off";
-  const generate = async (assistantIds: string[]) => {
+  const generate = async (assistantIds: string[], options: { regenerate?: boolean } = {}) => {
     setBusy(true);
     setError(null);
     for (const assistantId of assistantIds) {
       // 新流程：给这个助手单独选角，再带着基准画一张（已经画过的重新生成也走这里）
       if (newFlow) setCasting((current) => ({ ...current, [assistantId]: true }));
       const message = newFlow
-        ? (await designAvatarSeries.generate(series.id, assistantId)).error
+        ? (await designAvatarSeries.generate(series.id, assistantId, options.regenerate === true)).error
         : await startAvatarGen(series.id, [assistantId]);
       if (message) {
         setError(message);
@@ -221,7 +221,7 @@ export function SeriesDetail({ id }: { id: string }) {
                     <button type="button" className="hob-btn" disabled={busy} onClick={() => redrawPending([mapping.characterId])}>{t("重画")}</button>
                   ) : null}
                   {mapping.kind === "unmapped" && canGenerate && !running && !castingNow && !imageOff ? (
-                    <button type="button" className="hob-btn" disabled={busy || imageOff} onClick={() => void generate([assistant.id])}>
+                    <button type="button" className="hob-btn" disabled={busy || imageOff} onClick={() => void generate([assistant.id], { regenerate: run ? true : false })}>
                       {run ? t("重新生成") : t("生成")}
                     </button>
                   ) : null}
@@ -231,7 +231,7 @@ export function SeriesDetail({ id }: { id: string }) {
                     <SpritePicker aid={assistant.id} sprite={assistant.sprite} prop={assistant.prop} series={series} onDone={() => setPicking(null)} />
                   </div>
                 ) : null}
-                {run ? <GenCard run={run} series={series} sprite={assistant.sprite} prop={assistant.prop} newFlow={newFlow} onUsePreset={() => setPicking(assistant.id)} onRetry={() => void generate([assistant.id])} /> : null}
+                {run ? <GenCard run={run} series={series} sprite={assistant.sprite} prop={assistant.prop} newFlow={newFlow} onUsePreset={() => setPicking(assistant.id)} onRetry={() => void generate([assistant.id], { regenerate: true })} /> : null}
               </div>
             );
           })}

@@ -501,16 +501,23 @@ export class AvatarSeriesDesigner {
     return {};
   }
 
-  /** 新助手挑不到角色时（这套系列有给新助手画头像的设计）：先单独给它选角（后台），再带着基准画一张。自带 / 插件装的系列不写它的定义，选角结果只给这一次出图用。 */
-  generateForAssistant(seriesId: string, assistantId: string): { error?: string; status?: number } {
+  /**
+   * 新助手挑不到角色时（这套系列有给新助手画头像的设计）：先单独给它选角（后台），再带着基准画一张。
+   * regenerate（详情页的「重新生成」「失败后的重试」）：标志物是模型写的就先按现在的提示词重写一次（相当于设置页的「重新写」），
+   * 再重新选角、出图（动作里写着标志物，换了标志物就要重新选角）；用户写的、从道具推的、老数据不管。
+   * 第一次「生成」、「为 n 个助手生成头像」不带 regenerate，不重写。
+   */
+  generateForAssistant(seriesId: string, assistantId: string, options: { regenerate?: boolean } = {}): { error?: string; status?: number } {
     const series = this.read(seriesId);
     const flow = series ? castFlowOf(series) : undefined;
     if (!series || !flow) return { error: t("这套系列没有给新助手画头像的设计，不能按新流程画。"), status: 400 };
     if (!flow.base) return { error: t("这套系列还没定下基准。"), status: 400 };
     const assistant = this.runtime.store.assistant(assistantId);
     if (!assistant) return { error: t("助手不存在。"), status: 404 };
-    // 自己设计的系列存着选角表：这个助手已经有角色就直接用它画；老路画过的（有生成的角色）也认，重新生成走新路
-    const known = (flow.roles ? (this.roleOf(series, assistantId) ?? this.roleFromCharacter(seriesId, assistantId)) : undefined);
+    const rewrite = options.regenerate === true && lookOf(assistant).emblemSource === "model";
+    // 自己设计的系列存着选角表：这个助手已经有角色就直接用它画；老路画过的（有生成的角色）也认，重新生成走新路。
+    // 标志物要重写时不沿用存着的角色：动作得照新的标志物重新写。
+    const known = rewrite ? undefined : (flow.roles ? (this.roleOf(series, assistantId) ?? this.roleFromCharacter(seriesId, assistantId)) : undefined);
     if (known) {
       const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles: [known] });
       return started.error ? { error: started.error, status: started.status } : {};
@@ -527,6 +534,9 @@ export class AvatarSeriesDesigner {
     this.casting.add(assistantId);
     void (async () => {
       try {
+        // 模型写的标志物写偏了：先重写一次，再选角；写失败只记原因，照旧用旧标志物画，不让整次生成断在这里
+        if (rewrite) await this.runtime.assistantLook.write(assistantId, { rewrite: true });
+        const current = this.runtime.store.assistant(assistantId) ?? assistant;
         let role: AvatarRole | undefined;
         if (writable) {
           await this.cast(seriesId, { assistantId });
@@ -534,7 +544,7 @@ export class AvatarSeriesDesigner {
           role = latest ? this.roleOf(latest, assistantId) : undefined;
         } else {
           // 自带 / 插件装的系列：只给这个助手选一次角，不写回系列定义（重启以后再生成会重新选）
-          const answer = await this.askRoles(seriesId, [assistant], { assistantId, flow });
+          const answer = await this.askRoles(seriesId, [current], { assistantId, flow });
           if (answer.ok) role = answer.roles[0];
           else fail(answer.error);
         }

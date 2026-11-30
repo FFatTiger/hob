@@ -1246,9 +1246,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return designResult(c, runtime.avatarDesign.redraw(c.req.param("id"), body));
   });
   app.post("/api/avatar-series/design/:id/generate", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { assistantId?: unknown; regenerate?: unknown };
     if (typeof body.assistantId !== "string") return c.json({ error: t("助手不存在。") }, 400);
-    return designResult(c, runtime.avatarDesign.generateForAssistant(c.req.param("id"), body.assistantId));
+    return designResult(c, runtime.avatarDesign.generateForAssistant(c.req.param("id"), body.assistantId, { regenerate: body.regenerate === true }));
   });
   app.post("/api/avatar-series/design/:id/generate-all", (c) => designResult(c, runtime.avatarDesign.generateAll(c.req.param("id"))));
   app.post("/api/avatar-series/design/:id/finish", (c) => designResult(c, runtime.avatarDesign.finish(c.req.param("id"))));

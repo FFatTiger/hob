@@ -3191,7 +3191,7 @@ export const designAvatarSeries = {
   drawBase: (id: string) => avatarViewCall(() => api.avatarDesignBase(id)),
   confirmBase: (id: string) => avatarViewCall(() => api.avatarDesignConfirmBase(id)),
   redraw: (id: string, target: { assistantId: string; role?: Partial<AvatarDesignRole> }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
-  generate: (id: string, assistantId: string) => avatarViewCall(() => api.avatarDesignGenerate(id, assistantId)),
+  generate: (id: string, assistantId: string, regenerate?: boolean) => avatarViewCall(() => api.avatarDesignGenerate(id, assistantId, regenerate)),
   generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
   finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
   remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),

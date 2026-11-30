@@ -484,7 +484,7 @@ export class PluginHost {
       connection.idle.unref();
       return;
     }
-    // 主连接：stdio 服务闲置一会见关掉本地进程，工具列表留着
+    // 主连接：stdio 服务闲置一会儿关掉本地进程，工具列表留着
     if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || service.state.status !== "connected") return;
     connection.idle = setTimeout(() => void this.stopIdle(connection), this.idleMs);
     connection.idle.unref();

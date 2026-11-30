@@ -174,6 +174,44 @@ describe("自带系列的助手生成走新流程", () => {
     }
   }, 60_000);
 
+  it("小鲸鱼（自带、同一个角色）：给自画道具的助手生成时用设计里的世界描述选角，出图拿前端静态目录里基准角色那张当参考", async () => {
+    const server = await fakeImageServer(["image-flat-raw.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      const series = getAvatarSeries("whale-girl");
+      expect(series.castDesign).toMatchObject({ base: "main", emblem: true });
+      const assistantId = customAssistant(hob);
+      const prompts: string[] = [];
+      hob.faux.setResponses([
+        (context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("小旗子"); },
+        (context: { messages: { content: unknown }[] }) => { prompts.push(String(context.messages.at(-1)?.content)); return text("1|举旗鲸娘|a totally different purple otter with a flat tail|holding a huge flag over her head"); },
+      ]);
+      expect(hob.runtime.avatarDesign.generateForAssistant("whale-girl", assistantId).error).toBeUndefined();
+      const run = await settled(hob, "whale-girl", assistantId);
+      expect(run.status).toBe("done");
+      expect(run.role).toMatchObject({ subject: series.castDesign!.character, emblem: true });
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain(series.castDesign!.world);
+      expect(prompts[1]).toContain("小旗子");
+      expect(prompts[1]).toContain("画风：二次元 Q 版");
+      expect(prompts.some((prompt) => prompt.includes("你在为一套头像系列补一个角色。"))).toBe(false);
+      // 参考图是基准角色那张（web/public/avatars/whale-girl/main.webp）
+      expect(server.requests[0]!.refs).toBe(1);
+      const prompt = server.requests[0]!.prompt;
+      expect(prompt).toContain(`Style: ${series.castDesign!.style}`);
+      expect(prompt).toContain("Character: the same character as the reference image, same face and body shape.");
+      expect(prompt).toContain("use it only for small accent details such as a bow, ribbon or trim");
+      expect(prompt).toContain("Action: holding a huge flag over her head.");
+      expect(prompt).toContain("Draw the held item oversized, about as big as the character");
+      expect(prompt).not.toContain("purple otter");
+      expect(prompt).not.toContain("#FF00FF");
+    } finally {
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
+
   it("没有这份设计的系列（动物）：照旧写主体；按新流程调用会明确说这套没有设计", async () => {
     const server = await fakeImageServer(["pixel-pass.png"]);
     const hob = makeHob();

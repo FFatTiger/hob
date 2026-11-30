@@ -17,6 +17,13 @@ export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
     "supportsProps": false,
     "cast": "whale-girl",
     "style": "anime",
+    "castDesign": {
+      "world": "同一个 Q 版二次元鲸鱼娘，所有助手都是她，外观一模一样：头大身小的两头身，深蓝色长波浪发（发梢渐变亮蓝），头顶一根呆毛，深蓝色带白边的鲸鱼鳍耳朵，白色蕾丝女仆发带，一侧别一个蝴蝶结，蓝色大眼睛，表情平静，深蓝色连衣裙配白色荷叶边围裙（围裙上有小鲸鱼图案），身后一条蓝色鲸鱼尾巴。每个助手只有三处不同：蝴蝶结用各自的代表色、手里拿着自己的工具、一个简单的搞怪小动作。画面干净：配色克制，衣服不换色，不要闪光、汗滴、速度线、漂浮的小图标这类多余装饰。",
+      "style": "Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.",
+      "character": "chibi whale girl, deep-blue wavy hair, ahoge, whale-fin ears, white lace maid headband, navy dress, white apron with whale emblem",
+      "base": "main",
+      "emblem": true
+    },
     "generation": {
       "style": "二次元 Q 版",
       "prompt": "A single character avatar for a small round profile picture: upper body, the face large and centered, the whole pose inside the frame, a clear and distinctive silhouette that stays readable at very small size. Plain flat white background. No text, no logo, no border, no frame, no scenery.\nStyle: Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.\nCharacter: the same character as the reference images, same face and body shape: {subject}.",

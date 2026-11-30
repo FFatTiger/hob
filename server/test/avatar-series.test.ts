@@ -22,6 +22,7 @@ import {
   type PixelAvatarSeries,
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
+import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import { COLOR_IDS, PROP_IDS, customSprite, spriteArt, spriteId } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
@@ -115,6 +116,16 @@ describe("头像系列格式", () => {
     }
     expect(DEFAULT_AVATAR_SERIES).toBe("flame");
     expect(isAvatarSeriesId("animals-flat")).toBe(true);
+    // 小鲸鱼带着给新助手画头像的设计；动物那几套没有，照旧写主体
+    const whale = BUILTIN_AVATAR_SERIES.find((series) => series.id === "whale-girl")!;
+    expect(whale.castDesign).toMatchObject({ base: "main", emblem: true, character: "chibi whale girl, deep-blue wavy hair, ahoge, whale-fin ears, white lace maid headband, navy dress, white apron with whale emblem" });
+    expect(whale.castDesign!.world).toContain("同一个 Q 版二次元鲸鱼娘");
+    expect(whale.castDesign!.style).toBe(avatarStyleById("anime")!.prompt);
+    expect(hasCastFlow(whale)).toBe(true);
+    for (const series of BUILTIN_AVATAR_SERIES.filter((entry) => entry.id.startsWith("animals"))) {
+      expect(series.castDesign, series.id).toBeUndefined();
+      expect(hasCastFlow(series), series.id).toBe(false);
+    }
     // 旧的、手画的 animals 系列和试做的 pixel-lion 都已经去掉
     expect(isAvatarSeriesId("animals")).toBe(false);
     expect(isAvatarSeriesId("pixel-lion")).toBe(false);

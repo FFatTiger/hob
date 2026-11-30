@@ -234,7 +234,8 @@ function backupAvatars(home: string): string | undefined {
 
 /**
  * 把助手的 avatarPicks 迁进选角结果。按形象合并：同一个形象几种画风都有手选时，
- * 按扁平 → 黏土 → 像素 → 手绘取第一个非空的。火苗和小鲸鱼这种同一角色的形象丢掉（它们不选角色）；
+ * 按扁平 → 黏土 → 像素 → 手绘取第一个非空的。火苗按道具现算，丢掉；小鲸鱼这类同一角色的形象照样迁
+ * （用户在里面手选的、给助手生成的那张都在这里，第 4 步改成每个助手自己的那张以前不能丢）；
  * 指向已删系列的孤儿键丢掉。迁完写标记文件，第二次启动不再迁。
  */
 export function migrateAvatarPicks(
@@ -258,7 +259,7 @@ export function migrateAvatarPicks(
       const found = byId.get(seriesId);
       if (!found) { dropped++; continue; }
       const castId = castKeyOf(found);
-      if (castId === "flame" || castId === "whale-girl") { dropped++; continue; }
+      if (castId === "flame") { dropped++; continue; }
       let perAssistant = candidates.get(castId);
       if (!perAssistant) { perAssistant = new Map(); candidates.set(castId, perAssistant); }
       const previous = perAssistant.get(assistant.id);

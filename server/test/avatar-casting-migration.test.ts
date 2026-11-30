@@ -28,7 +28,7 @@ describe("把 avatarPicks 迁进选角结果", () => {
       const base = store.assistants().find((assistant) => !assistant.primary)!;
       store.saveAssistant({ ...extra(base, "extra-0", { "animals-clay": "cat", "animals-flat": "dog", "user-deleted": "fox" }, 1) });
       store.saveAssistant({ ...extra(base, "extra-1", { "animals-pixel": "fox", "user-mig001": "cat" }, 2) });
-      store.saveAssistant({ ...extra(base, "extra-2", { "animals-anime": "owl", "whale-girl": "test" }, 3) });
+      store.saveAssistant({ ...extra(base, "extra-2", { "animals-anime": "owl", "whale-girl": "writing" }, 3) });
 
       // 清掉启动时 seed 的那一份和迁移标记，按旧数据的现场重来
       rmSync(join(hob.home, "avatars", "casts"), { recursive: true, force: true });
@@ -37,8 +37,8 @@ describe("把 avatarPicks 迁进选角结果", () => {
       casting.load();
       const result = migrateAvatarPicks(hob.home, store.assistants(), registeredAvatarSeries(), casting);
       expect(result.status).toBe("migrated");
-      expect(result.moved).toBe(4);
-      expect(result.dropped).toBe(2);
+      expect(result.moved).toBe(5);
+      expect(result.dropped).toBe(1);
       expect(result.backupDir).toBeTruthy();
       const backups = readdirSync(hob.home).filter((name) => name.startsWith("backup-v1-casting-"));
       expect(backups).toHaveLength(1);
@@ -49,8 +49,8 @@ describe("把 avatarPicks 迁进选角结果", () => {
       expect(animals["extra-1"]).toMatchObject({ characterId: "fox", picked: true });
       expect(animals["extra-2"]).toMatchObject({ characterId: "owl", picked: true });
       expect(casting.get("user-mig001")!["extra-1"]).toMatchObject({ characterId: "cat", picked: true });
-      // 同一角色的形象不选角色；孤儿键不建形象
-      expect(casting.get("whale-girl")).toBeUndefined();
+      // 同一角色的形象照样迁（第 4 步以前手选和生成的那张都靠它）；孤儿键不建形象
+      expect(casting.get("whale-girl")!["extra-2"]).toMatchObject({ characterId: "writing", picked: true });
       expect(casting.get("user-deleted")).toBeUndefined();
       expect(casting.get("flame")).toBeUndefined();
 

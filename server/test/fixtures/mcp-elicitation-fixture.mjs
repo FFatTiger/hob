@@ -61,6 +61,11 @@ const TOOLS = [
     description: "首次返回 -32042 URLElicitationRequiredError，重试后成功",
     inputSchema: { type: "object", properties: { key: { type: "string" } } },
   },
+  {
+    name: "hang",
+    description: "收到调用后不回应",
+    inputSchema: { type: "object", properties: {} },
+  },
 ];
 
 const retriedKeys = new Set();
@@ -115,6 +120,7 @@ async function handle(message) {
         write({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(clientCapabilities) }] } });
         return;
       }
+      if (name === "hang") return;
       if (name === "confirm_exec") {
         const { promise } = sendElicitation({
           mode: "form",

@@ -13,14 +13,14 @@ import { call, makeHob, seedPluginSource, text, waitFor } from "./helpers.ts";
 
 const ELICITATION_FIXTURE = fileURLToPath(new URL("./fixtures/mcp-elicitation-fixture.mjs", import.meta.url));
 
-async function setupElicitationPlugin(hob: ReturnType<typeof makeHob>) {
+async function setupElicitationPlugin(hob: ReturnType<typeof makeHob>, service: Record<string, unknown> = {}) {
   seedPluginSource(hob.home);
   const host = hob.runtime.plugins;
   host.store.install("github");
   host.store.saveConfig("github", { GITHUB_PERSONAL_ACCESS_TOKEN: "fixture-token" });
   writeFileSync(
     join(hob.home, "plugins/github/mcp.json"),
-    JSON.stringify({ mcpServers: { ops: { command: process.execPath, args: [ELICITATION_FIXTURE] } } }),
+    JSON.stringify({ mcpServers: { ops: { command: process.execPath, args: [ELICITATION_FIXTURE], ...service } } }),
   );
   await host.start();
   return host;
@@ -475,6 +475,32 @@ describe("mcp elicitation runtime flow", () => {
       expect((await answerCard(hob.runtime, card.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
       await hob.runtime.jobs.waitIdle(30_000);
       expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "done", summary: "磁盘检查完成" });
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("插件调用照服务配置的超时算，表单卡挂着时停表", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob, { timeout: 1 });
+      // 不回应的调用按 MCP 超时结束：带不带 signal、能不能出卡都一样（脚本工具没有 signal，也照样有时限）
+      const onElicitation = vi.fn();
+      await expect(host.call("github", "ops", "hang", {}, undefined, { onElicitation })).rejects.toThrow("timed out after 1000ms");
+      await expect(host.call("github", "ops", "hang", {}, new AbortController().signal)).rejects.toThrow("timed out after 1000ms");
+      expect(onElicitation).not.toHaveBeenCalled();
+      // 表单卡开了超过 1 秒再答：停表期间不算插件响应慢
+      let presented!: () => void;
+      const shown = new Promise<void>((resolve) => { presented = resolve; });
+      const pending = host.call("github", "ops", "confirm_exec", { command: "ls" }, undefined, {
+        onElicitation: async () => { presented(); return { cardId: "c-timeout", expire: () => {}, complete: () => {} }; },
+      });
+      await shown;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(host.answerElicitation("c-timeout", { action: { tag: "button", elicitation_action: "decline" } }).found).toBe(true);
+      const result = await pending;
+      expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual({ command: "ls", elicit: { action: "decline" } });
     } finally {
       await hob.runtime.plugins.close();
       hob.close();

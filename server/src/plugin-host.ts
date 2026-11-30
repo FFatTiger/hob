@@ -5,14 +5,14 @@ import { fileURLToPath } from "node:url";
 import { readSecrets } from "./secrets.ts";
 import { pluginOAuthLoggedIn, pluginOAuthNeedsRelogin, pluginOAuthProvider, type PluginOAuthConfig } from "./plugin-oauth.ts";
 import { McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
-import { JSON_RPC_ERROR_CODES, McpAuthRequiredError, McpClient, McpError, McpHttpError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type Tool } from "@earendil-works/pi-mcp";
+import { JSON_RPC_ERROR_CODES, McpAuthRequiredError, McpClient, McpError, McpHttpError, McpTimeoutError, StdioTransport, StreamableHttpTransport, limitMcpContent, normalizeMcpInputSchema, toLlmContent, validateMcpServerConfig, type CallToolResult, type Tool } from "@earendil-works/pi-mcp";
 import type { Card, CardActionRequest, CardActionResult } from "../../shared/cards.ts";
 import type { PluginCredentialRole, PluginLoginRole, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginToolLoginView } from "../../shared/types.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { cardTitle, validateCard } from "./cards.ts";
 import { buildElicitationCard, extractUrlElicitationsFromError, parseElicitationRequest, resolveElicitationAction, type McpElicitationResult, type ParsedMcpElicitation } from "./mcp-elicitation.ts";
-import { pauseToolTimeoutForUser } from "./tool-timeout.ts";
+import { pauseToolTimeoutForUser, pausableTimer } from "./tool-timeout.ts";
 import type { TSchema } from "typebox";
 import { resolvePluginMcp, validatePluginValues } from "./plugin-config.ts";
 import { PluginStore } from "./plugin-store.ts";
@@ -25,6 +25,8 @@ export interface LoginToolProvider { pluginId: string; service: string; tool: st
 type ActiveCallContext = {
   onElicitation: PluginElicitationHandler;
   signal?: AbortSignal;
+  /** 这次 tools/call 的超时：表单卡挂着时停表 */
+  timer: ReturnType<typeof pausableTimer>;
 };
 type PendingElicitation = {
   pluginId: string;
@@ -562,6 +564,7 @@ export class PluginHost {
       throw new McpError(JSON_RPC_ERROR_CODES.invalidParams, `Elicitation card invalid: ${validation.error.error}`);
     }
     const resumeTimeout = pauseToolTimeoutForUser(active.signal);
+    active.timer.pause();
     let handle: PluginElicitationCardHandle | undefined;
     try {
       handle = await active.onElicitation({ pluginId, pluginName, service, card: validation.value.card });
@@ -602,6 +605,7 @@ export class PluginHost {
     } finally {
       handle?.onDone?.();
       resumeTimeout();
+      active.timer.resume();
     }
   }
   private async handleElicitation(connection: Connection, params: unknown, requestSignal: AbortSignal): Promise<McpElicitationResult> {
@@ -655,17 +659,23 @@ export class PluginHost {
     if (!client) throw new Error(connection.state.error ?? `插件服务 ${id}/${service} 未连接`);
     const hadCredentials = connection.hadCredentials === true;
     connection.activeCalls = (connection.activeCalls ?? 0) + 1;
-    const callContext = options?.onElicitation ? { onElicitation: options.onElicitation, signal } : undefined;
+    // 超时照服务配置的秒数算，但表单卡挂着时停表：用户填表的时间不算插件响应慢。McpClient 自己的计时停不掉，这里自己计、把它的关掉。
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
+    const timeoutMs = client.options.requestTimeoutMs ?? 0;
+    const timer = pausableTimer(timeoutMs, () => controller.abort("Request timed out"));
+    const callContext = options?.onElicitation ? { onElicitation: options.onElicitation, signal, timer } : undefined;
     if (callContext) (connection.callContexts ??= []).push(callContext);
     if (connection.idle) clearTimeout(connection.idle);
     connection.idle = undefined;
-    const callOptions = signal || options?.onElicitation ? { ...(signal ? { signal } : {}), timeoutMs: 0 } : {};
     const MAX_URL_ELICITATION_RETRIES = 3;
     try {
       for (let attempt = 0; ; attempt++) {
         try {
-          return await client.callTool(tool, args, callOptions);
+          return await client.callTool(tool, args, { signal: controller.signal, timeoutMs: 0 });
         } catch (error) {
+          if (timer.expired) throw new McpTimeoutError(timeoutMs);
           const urlElicitations = callContext && attempt < MAX_URL_ELICITATION_RETRIES
             ? extractUrlElicitationsFromError(error)
             : [];
@@ -695,6 +705,8 @@ export class PluginHost {
       if (connection.state.status !== "connected") this.onToolsChanged?.();
       throw new Error(message, { cause: error });
     } finally {
+      timer.stop();
+      signal?.removeEventListener("abort", abort);
       if (callContext && connection.callContexts) {
         const index = connection.callContexts.indexOf(callContext);
         if (index >= 0) connection.callContexts.splice(index, 1);

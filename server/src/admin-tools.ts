@@ -419,6 +419,8 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
         // 自画的那件做成一个自定义头像（新助手指向它）；内置头像照旧，可以和已有助手同一个头像、同一个颜色
         const face = checked?.ok ? runtime.faces.create({ flame: checked.prop, name: `${String(params.name)}的头像`, createdBy: assistantId }) : undefined;
+        // 新头像要让页面知道：草稿卡上的画像按 sprite 里的头像 id 查
+        if (face) runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
         const sprite = face ? `${face.id}:${given?.color ?? "orange"}` : given ? String(params.sprite) : "page";
         const draft: Draft = {
           id: newId("d-"),

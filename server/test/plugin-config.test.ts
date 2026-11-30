@@ -31,6 +31,13 @@ describe("plugin configuration", () => {
     expect(() => pluginConfig({}, { mcpServers: { service: { headers: { X: "${A} ${user_config.A}" } } } })).toThrow(/service.headers.X.*A/);
   });
 
+  it("accepts a service declaring singleConnection and rejects a non-boolean one", () => {
+    const entry = { command: "node", args: ["server.js"], singleConnection: true };
+    expect(() => pluginConfig({}, { mcpServers: { local: entry } })).not.toThrow();
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, singleConnection: false } } })).not.toThrow();
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, singleConnection: "yes" } } })).toThrow(/mcpServers\.local\.singleConnection 必须是布尔值/);
+  });
+
   it("expands multiple arguments and leaves unset optional references empty", () => {
     const mcp = { mcpServers: { local: { command: "node", args: ["${user_config.LIST}", "--tag=${user_config.LIST}"], env: { OPT: "${user_config.OPTIONAL}" } } } };
     const config = pluginConfig({ userConfig: { LIST: { type: "string", multiple: true }, OPTIONAL: { type: "string" } } }, mcp);

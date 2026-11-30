@@ -69,6 +69,23 @@ describe("mcp.json 读写", () => {
     expect(entry.exposure).toBe("direct");
   });
 
+  it("条目可以声明只用一条连接：编辑时保留，类型不对时视图说明原因", async () => {
+    const home = tempHome();
+    const path = join(home, "system", "engine", "mcp.json");
+    writeConfig(home, { mcpServers: { fx: { ...FIXTURE_SERVER, singleConnection: true } } });
+    expect(mcpView(home).servers[0]).toMatchObject({ name: "fx", valid: true });
+    // 在设置里改其他字段不会把这个字段弄丢
+    await saveMcpServer(home, "fx", { kind: "stdio", command: process.execPath });
+    expect(readConfig(home).mcpServers.fx.singleConnection).toBe(true);
+    // 类型不对：视图标出原因
+    const doc = readConfig(home);
+    doc.mcpServers.fx.singleConnection = "yes";
+    writeFileSync(path, JSON.stringify(doc));
+    const view = mcpView(home).servers[0];
+    expect(view.valid).toBe(false);
+    expect(view.invalidReason).toContain("singleConnection");
+  });
+
   it("并发写不同服务不会丢失修改", async () => {
     const home = tempHome();
     await Promise.all(Array.from({ length: 12 }, (_, i) =>

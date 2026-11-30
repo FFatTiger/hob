@@ -705,6 +705,135 @@ describe("mcp elicitation runtime flow", () => {
     expect(await pidOf()).toBe(primary);
   });
 
+  it("声明只用一条连接的服务不多开：并发调用排队，只有一个进程，各自拿到自己的确认结果", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob, { singleConnection: true });
+      const pidOf = async () => (await host.call("github", "ops", "instance", {})).content[0] as { text: string };
+      // 并发两次调用还是同一个进程
+      const [pidA, pidB] = await Promise.all([pidOf(), pidOf()]);
+      expect(pidA.text).toBe(pidB.text);
+
+      const shown: string[] = [];
+      const first = host.call("github", "ops", "confirm_exec", { command: "重启网关" }, undefined, {
+        onElicitation: async () => { shown.push("c-first"); return "c-first"; },
+      });
+      await waitFor(() => shown.length === 1);
+      const second = host.call("github", "ops", "confirm_exec", { command: "清理缓存" }, undefined, {
+        onElicitation: async () => { shown.push("c-second"); return "c-second"; },
+      });
+      // 第二个还在排队：插件那边只收到第一个调用，只弹一张卡
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(shown).toEqual(["c-first"]);
+
+      expect(host.answerElicitation("c-first", { action: { tag: "button", elicitation_action: "accept" } }).found).toBe(true);
+      const firstResult = await first;
+      await waitFor(() => shown.length === 2);
+      expect(host.answerElicitation("c-second", { action: { tag: "button", elicitation_action: "accept" } }).found).toBe(true);
+      const secondResult = await second;
+      expect(JSON.parse((firstResult.content[0] as { text: string }).text)).toEqual({ command: "重启网关", elicit: { action: "accept", content: {} } });
+      expect(JSON.parse((secondResult.content[0] as { text: string }).text)).toEqual({ command: "清理缓存", elicit: { action: "accept", content: {} } });
+      // 一直只有一个进程
+      expect((await pidOf()).text).toBe(pidA.text);
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("只用一条连接的服务：两个对话同时要确认时排队，卡片一张一张出、各自进对的对话", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await setupElicitationPlugin(hob, { singleConnection: true });
+      const group = hob.runtime.groups.create({ name: "机房巡检", purpose: "巡检机器", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([
+        call("github_confirm_exec", { command: "重启网关" }),
+        call("github_confirm_exec", { command: "清理缓存" }),
+        text("好，等你确认。"),
+        text("好，等你确认。"),
+      ]);
+      const chatTurn = hob.runtime.router.send("hob", { text: "重启一下网关" });
+      await waitFor(() => openElicitations(hob).length === 1, 5000);
+      const chatCard = openElicitations(hob)[0]!;
+      const groupTurn = hob.runtime.groups.send(group.id, { text: "清理一下缓存" });
+      // 群里那次排在看后面：还只有主对话一张卡
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(openElicitations(hob)).toHaveLength(1);
+      expect(!chatCard.groupId).toBe(true);
+      expect(JSON.stringify(chatCard.card)).toContain("重启网关");
+
+      // 答了第一张，第二张才出现，而且进群里
+      expect((await answerCard(hob.runtime, chatCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      await waitFor(() => {
+        const open = openElicitations(hob);
+        return open.length === 1 && JSON.stringify(open[0]!.card).includes("清理缓存");
+      });
+      const groupCard = openElicitations(hob)[0]!;
+      expect(groupCard.groupId).toBe(group.id);
+      expect((await answerCard(hob.runtime, groupCard.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      await Promise.all([chatTurn, groupTurn]);
+      await hob.runtime.router.waitIdle("hob");
+
+      const chatLog = readFileSync(join(hob.home, "assistants/hob/router.jsonl"), "utf8");
+      const groupLog = readFileSync(join(hob.home, "groups", group.id, "members/hob.jsonl"), "utf8");
+      expect(chatLog).toContain("重启网关");
+      expect(chatLog).not.toContain("清理缓存");
+      expect(groupLog).toContain("清理缓存");
+      expect(groupLog).not.toContain("重启网关");
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("只用一条连接的服务：排队时取消的调用不进插件，也不影响前一个", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob, { singleConnection: true });
+      const shown: string[] = [];
+      const first = host.call("github", "ops", "confirm_exec", { command: "重启网关" }, undefined, {
+        onElicitation: async () => { shown.push("c-first"); return "c-first"; },
+      });
+      await waitFor(() => shown.length === 1);
+      const controller = new AbortController();
+      const queued = host.call("github", "ops", "confirm_exec", { command: "清理缓存" }, controller.signal, {
+        onElicitation: async () => { shown.push("c-second"); return "c-second"; },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      controller.abort();
+      await expect(queued).rejects.toThrow();
+      // 第二张卡从来没有出现，第一个调用照常答完
+      expect(shown).toEqual(["c-first"]);
+      expect(host.answerElicitation("c-first", { action: { tag: "button", elicitation_action: "accept" } }).found).toBe(true);
+      const firstResult = await first;
+      expect(JSON.parse((firstResult.content[0] as { text: string }).text)).toEqual({ command: "重启网关", elicit: { action: "accept", content: {} } });
+      // 队列没被卡住，后面的调用照常进行
+      expect(((await host.call("github", "ops", "instance", {})).content[0] as { text: string }).text).toMatch(/^\d+$/);
+      expect(host.states("github")[0]).toMatchObject({ status: "connected" });
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("只用一条连接的服务：排队等的时间不算进 MCP 超时", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const host = await setupElicitationPlugin(hob, { singleConnection: true, timeout: 1 });
+      const started = Date.now();
+      const hanging = host.call("github", "ops", "hang", {});
+      const queued = host.call("github", "ops", "instance", {});
+      await expect(hanging).rejects.toThrow("timed out after 1000ms");
+      // 排了 1 秒多才轮到它，自己的 1 秒超时才开始算
+      const result = await queued;
+      expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+      expect(Number((result.content[0] as { text: string }).text)).toBeGreaterThan(0);
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
   it("插件调用照服务配置的超时算，表单卡挂着时停表", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

@@ -420,7 +420,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "sprite、character、generate 只能填一个，收到 {n} 个：{given}。": "Pass only one of sprite, character, generate; received {n}: {given}.",
   "generate 填 true，收到「{value}」。": "generate must be true; received “{value}”.",
   "图像生成还没配置：去 设置 → 图像生成 配置以后再生成。": "Image generation is not configured; set it up in Settings → Image generation before generating.",
-  "已换成「{name}」。": "Changed to “{name}”.",
+  "已换成「{name}」这个头像。": "Changed to the “{name}” avatar.",
   "这个系列不能生成头像：没有给头像画图的设计（世界描述、画风、基准），或者不是像素 / 图片系列。": "This set cannot generate avatars: it has no drawing design (world, style, base) or is not a pixel or image set.",
   "这个系列不能生成头像：矢量系列没有生成流程。": "This style cannot generate avatars: vector styles have no generation pipeline.",
   "这个头像还没有构思，不知道长什么样。": "This avatar has no concept yet, so there is nothing to draw.",

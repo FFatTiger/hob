@@ -5778,7 +5778,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     avatarDesignBase: async (id) => {
       const series = db.avatars.series.find((entry) => entry.id === id);
-      if (!series?.design?.roles?.length) throw new ApiError(400, "先看选角表再开始画。");
+      if (!series?.design?.roles?.length) throw new ApiError(400, "先看构思表再开始画。");
       series.design = { ...series.design, step: "base", error: undefined };
       const main = db.assistants.find((assistant) => assistant.primary);
       const mainFace = parseSprite(main?.sprite ?? "")?.face ?? "hob";
@@ -5806,9 +5806,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     avatarDesignGenerate: async (id, face) => {
       const series = db.avatars.series.find((entry) => entry.id === id);
-      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有选角表。");
+      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有构思表。");
       if (!series.design.roles.some((role) => role.face === face)) {
-        const role = CAST_ROLES.find((entry) => entry.face === face) ?? { face, name: "新角色", subject: "a small invented mascot", action: "", emblem: false };
+        const role = CAST_ROLES.find((entry) => entry.face === face) ?? { face, name: "新头像", subject: "a small invented mascot", action: "", emblem: false };
         series.design = { ...series.design, roles: [...series.design.roles, role] };
       }
       mockCastDraw(series, face);
@@ -5816,7 +5816,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     avatarDesignGenerateAll: async (id) => {
       const series = db.avatars.series.find((entry) => entry.id === id);
-      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有选角表。");
+      if (!series?.design?.roles) throw new ApiError(400, "这套系列还没有构思表。");
       for (const role of series.design.roles) if (!db.avatars.generated.some((entry) => entry.seriesId === id && entry.face === role.face)) mockCastDraw(series, role.face);
       return clone(db.avatars);
     },

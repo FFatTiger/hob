@@ -9,8 +9,10 @@ import {
   overlayPropArt,
   parseSprite,
   type ColorId,
+  type PropId,
   type PropOverlay,
 } from "./sprites.ts";
+import type { CustomProp } from "./types.ts";
 import { faceById, faceOverlay, isFaceIdShape, type Face } from "./faces.ts";
 import { currentLocale } from "./i18n.ts";
 import { ANIMAL_PIXEL_ART } from "./avatar-animals-pixel.ts";
@@ -85,6 +87,33 @@ export interface AvatarCastDesign {
   refs?: string[];
 }
 
+/**
+ * 导出包里带的头像定义：这套里有图的自定义头像（名字、标志物、火苗里手上那件）。
+ * 装包时在本机建成一样的自定义头像，图上的 face 改指本机那个；不带 createdBy、不带 emblemBy。
+ */
+export interface AvatarSeriesFace {
+  id: string;
+  name: string;
+  emblem?: string;
+  flame?: PropId | CustomProp;
+}
+
+/** 一套系列里所有种类共有的东西。 */
+interface AvatarSeriesBase {
+  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉；没写按 #ff00ff */
+  background?: string;
+  origin?: AvatarSeriesOrigin;
+  design?: AvatarSeriesDesign;
+  /** 给头像画图用的输入（世界描述、画风、同一个角色、基准、标志物开关、参考图）：有它才能生成 */
+  castDesign?: AvatarCastDesign;
+  /** 角色表 id（如 animals）：这套的角色来自哪张角色表，设置里按它归到形象「动物」；没写就是这套自己的角色（自己一个形象） */
+  cast?: string;
+  /** 画风 id（shared/avatar-styles.ts 的画风库）：和 cast 一起决定这套归到哪个形象的哪种画风；没写时画风一栏用这套自己的名字 */
+  style?: string;
+  /** 导出包里带的头像定义（只有导出、装包时用；装进来以后图上的 face 已经换成本机头像 id） */
+  faces?: AvatarSeriesFace[];
+}
+
 export const AVATAR_EXPRESSION_STATES = ["idle", "think", "work", "ask", "done", "stuck"] as const;
 export type AvatarExpressionState = (typeof AVATAR_EXPRESSION_STATES)[number];
 
@@ -114,7 +143,7 @@ export interface PixelAvatarCharacter {
   expressions?: Partial<Record<AvatarExpressionState, PixelExpression>>;
 }
 
-export interface PixelAvatarSeries {
+export interface PixelAvatarSeries extends AvatarSeriesBase {
   id: string;
   name: string;
   nameEn?: string;
@@ -131,16 +160,6 @@ export interface PixelAvatarSeries {
   frame?: "fit" | "grid";
   colorSlots: Record<string, ColorSlotRole>;
   characters: PixelAvatarCharacter[];
-  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉；没写按 #ff00ff */
-  background?: string;
-  origin?: AvatarSeriesOrigin;
-  design?: AvatarSeriesDesign;
-  /** 给头像画图用的输入（世界描述、画风、同一个角色、基准、标志物开关、参考图）：有它才能生成 */
-  castDesign?: AvatarCastDesign;
-  /** 角色表 id（如 animals）：这套的角色来自哪张角色表，设置里按它归到形象「动物」；没写就是这套自己的角色（自己一个形象） */
-  cast?: string;
-  /** 画风 id（shared/avatar-styles.ts 的画风库）：和 cast 一起决定这套归到哪个形象的哪种画风；没写时画风一栏用这套自己的名字 */
-  style?: string;
 }
 
 export interface VectorPathPart {
@@ -170,7 +189,7 @@ export interface VectorAvatarCharacter {
   expressions?: Partial<Record<AvatarExpressionState, VectorExpression>>;
 }
 
-export interface VectorAvatarSeries {
+export interface VectorAvatarSeries extends AvatarSeriesBase {
   id: string;
   name: string;
   nameEn?: string;
@@ -181,12 +200,6 @@ export interface VectorAvatarSeries {
   supportsProps: boolean;
   colorSlots: Record<string, ColorSlotRole>;
   characters: VectorAvatarCharacter[];
-  background?: string;
-  origin?: AvatarSeriesOrigin;
-  design?: AvatarSeriesDesign;
-  castDesign?: AvatarCastDesign;
-  cast?: string;
-  style?: string;
 }
 
 /**
@@ -205,7 +218,7 @@ export interface ImageAvatarCharacter {
   expressions?: Partial<Record<AvatarExpressionState, string>>;
 }
 
-export interface ImageAvatarSeries {
+export interface ImageAvatarSeries extends AvatarSeriesBase {
   id: string;
   name: string;
   nameEn?: string;
@@ -213,13 +226,6 @@ export interface ImageAvatarSeries {
   hob: string;
   supportsProps: boolean;
   characters: ImageAvatarCharacter[];
-  /** 出图时要求的纯色背景（#rrggbb），规整时按它去掉；没写按 #ff00ff */
-  background?: string;
-  origin?: AvatarSeriesOrigin;
-  design?: AvatarSeriesDesign;
-  castDesign?: AvatarCastDesign;
-  cast?: string;
-  style?: string;
 }
 
 export type AvatarCharacter = PixelAvatarCharacter | VectorAvatarCharacter | ImageAvatarCharacter;

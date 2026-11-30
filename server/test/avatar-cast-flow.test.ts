@@ -195,7 +195,7 @@ describe("自带系列缺图时走新流程", () => {
       const view = (await (await app.request("/api/avatar-gen", { headers: { cookie } })).json()) as { runs: AvatarGenRun[] };
       const failed = view.runs.find((run) => run.seriesId === "tide-set" && run.face === face)!;
       expect(failed).toMatchObject({ status: "failed", face });
-      expect(failed.error).toContain("构思失败");
+      expect(failed.error).toContain("选角失败");
       expect(failed.role).toBeUndefined();
       expect(failed.attempts).toEqual([]);
       expect(existsSync(join(hob.home, "avatars", "tide-set", "series.json"))).toBe(false);

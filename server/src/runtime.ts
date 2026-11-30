@@ -146,7 +146,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   const avatars = new AvatarStore(options.home);
   avatars.load();
   // 登记表要在读设置之前建好：设置里指着一套自己设计的或插件装的系列时才认得，不会被当成无效退回火苗
-  const avatarSeries = new AvatarSeriesRegistry(options.home, avatars);
+  const avatarSeries = new AvatarSeriesRegistry(options.home, avatars, faces);
   avatarSeries.refresh();
   const settings = new SettingsStoreImpl(options.home, {
     ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),

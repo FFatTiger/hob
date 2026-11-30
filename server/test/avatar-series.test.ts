@@ -598,10 +598,10 @@ describe("设置里存头像系列", () => {
       expect(colored.isError).toBe(false);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");
 
-      // 换头像：任何系列下都能换，换的是 sprite 里的头像
+      // 换头像：任何系列下都能换，换的是 sprite 里的头像；颜色跟着助手（还是 teal）
       const swapped = await run({ sprite: "page" });
       expect(swapped.isError).toBe(false);
-      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("page");
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("page:teal");
       // 这一套里取到的就是那个头像的图
       expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: hob.runtime.store.assistant("hob")!.sprite })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
       // 换到一个这一套里没有图的头像：画火苗里的样子

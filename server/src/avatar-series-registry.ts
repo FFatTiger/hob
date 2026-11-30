@@ -19,6 +19,7 @@ import { t } from "../../shared/i18n.ts";
 import type { AvatarSeriesError, SettingsFile, SettingsPatch } from "../../shared/types.ts";
 import type { AvatarStore } from "./avatars.ts";
 import { seriesIdOfDir } from "./avatars.ts";
+import { declaredFaces, importPluginFaces, type FaceStore } from "./faces.ts";
 import { systemDir } from "./config.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
 
@@ -58,6 +59,17 @@ function withoutFaceless(series: AvatarSeries): { series: AvatarSeries; errors: 
   };
 }
 
+/** 插件包里的头像 id 换成本机的头像 id：图上的 face 和构思表里的 face 跟着改。 */
+function remapFaces(series: AvatarSeries, ids: ReadonlyMap<string, string>): AvatarSeries {
+  const faceOf = (id: string | undefined) => (id && ids.get(id)) || id;
+  const characters = series.characters.map((character) => (character.face ? { ...character, face: faceOf(character.face) } : character));
+  const roles = series.design?.roles;
+  const design = roles?.length
+    ? { ...series.design!, roles: roles.map((role) => ({ ...role, face: faceOf(role.face) ?? role.face })) }
+    : series.design;
+  return { ...series, characters, ...(design ? { design } : {}) } as AvatarSeries;
+}
+
 export class AvatarSeriesRegistry {
   private series: AvatarSeries[] = [];
   private errors: AvatarSeriesError[] = [];
@@ -67,7 +79,7 @@ export class AvatarSeriesRegistry {
   /** 登记表变了（刷新、退回火苗） */
   onChange?: () => void;
 
-  constructor(private readonly home: string, private readonly avatars: AvatarStore) {}
+  constructor(private readonly home: string, private readonly avatars: AvatarStore, private readonly faces: FaceStore) {}
 
   list(): readonly AvatarSeries[] {
     return this.series;
@@ -151,7 +163,12 @@ export class AvatarSeriesRegistry {
         const withSrc = result.series.kind === "image"
           ? { ...result.series, characters: (result.series as ImageAvatarSeries).characters.map((character) => ({ ...character, src: pluginSeriesSrc(pluginId, character.src) })) }
           : result.series;
-        const cleaned = withoutFaceless(mergeGeneratedCharacters({ ...withSrc, id, origin: { source: "plugin", pluginId, pluginName } }, this.avatars.list()));
+        // 包里带的头像定义：本来一样就直接用，没有的就建成自定义头像；图上的 face 跟着换成本机 id
+        const declared = declaredFaces((raw as Record<string, unknown>).faces);
+        const imported = declared.length ? importPluginFaces(this.faces, pluginId, declared) : undefined;
+        if (imported?.errors.length) errors.push({ id: `${pluginId}/${path}`, source: "plugin", pluginId, errors: imported.errors });
+        const remapped = imported ? remapFaces(withSrc as AvatarSeries, imported.ids) : withSrc;
+        const cleaned = withoutFaceless(mergeGeneratedCharacters({ ...(remapped as AvatarSeries), id, origin: { source: "plugin", pluginId, pluginName } }, this.avatars.list()));
         if (cleaned.errors.length) errors.push({ id, source: "plugin", pluginId, ...(typeof raw.name === "string" ? { name: raw.name } : {}), errors: cleaned.errors });
         series.push(cleaned.series);
       }

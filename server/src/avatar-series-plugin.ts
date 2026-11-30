@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildZip, readZip, type ZipEntry } from "./zip.ts";
 import { avatarSeriesDeclarations } from "./plugin-config.ts";
 import type { InstalledPlugin, PluginStore } from "./plugin-store.ts";
-import type { AvatarSeries, ImageAvatarCharacter } from "../../shared/avatar-series.ts";
+import type { AvatarSeries, AvatarSeriesFace, ImageAvatarCharacter } from "../../shared/avatar-series.ts";
 import { faceById } from "../../shared/faces.ts";
 import { t } from "../../shared/i18n.ts";
 
@@ -33,7 +33,7 @@ export interface ExportSources {
  *   plugin.json（extensions["com.hob.plugins"].avatarSeries 指向 avatars/<系列 id>/series.json）
  *   avatars/<系列 id>/series.json、<角色 id>.webp（图片系列才有图）
  * 角色不带助手 id 和本机路径；像素系列的画法在 series.json 里，不用带图。
- * 自定义头像的图先不导出（哪些是自定义头像要等下一张票定归属）：只导预设头像对应的那几张。
+ * 有图的自定义头像把定义（名字、标志物、火苗里手上那件）一起带上，不带 createdBy、emblemBy。
  */
 export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources): { filename: string; zip: Buffer } {
   if (series.origin?.source !== "user") throw new Error(t("只能导出自己设计的系列。"));
@@ -52,11 +52,19 @@ export function exportSeriesPlugin(series: AvatarSeries, sources: ExportSources)
         createdAt: sourceDesign.createdAt,
       }
     : undefined;
-  // 自定义头像的图先不导出：只导预设头像的
-  const exportable = series.characters.filter((character) => faceById(character.face)?.preset);
+  // 有头像对应的图都带走：预设头像本来就有一张；自定义头像把定义一起带上，装包时在本机建成一样的头像
+  const exportable = series.characters.filter((character) => Boolean(character.face && faceById(character.face)));
+  const faces: AvatarSeriesFace[] = [];
+  for (const character of exportable) {
+    const face = faceById(character.face);
+    if (!face || face.preset || faces.some((item) => item.id === face.id)) continue;
+    // 不带 createdBy、不带 emblemBy：到了别人的机器上不是哪个助手画的
+    faces.push({ id: face.id, name: face.name, ...(face.emblem ? { emblem: face.emblem } : {}), ...(face.flame ? { flame: face.flame } : {}) });
+  }
   const exported: Record<string, unknown> = {
     ...definition,
     ...(design ? { design } : {}),
+    ...(faces.length ? { faces } : {}),
     id: innerId,
     characters: exportable.map((character) => {
       // 生成出来的图拿短名和主体描述当关键词；按角色表来的角色本来就带着角色表的关键词，原样带走

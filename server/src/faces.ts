@@ -13,7 +13,8 @@ import {
   type Face,
 } from "../../shared/faces.ts";
 import { clampLookText, EMBLEM_MAX } from "../../shared/look.ts";
-import { parseSprite, PROPS, validateCustomProp, type ColorId, type PropId } from "../../shared/sprites.ts";
+import { FACE_ID, parseSprite, PROPS, validateCustomProp, type ColorId, type PropId } from "../../shared/sprites.ts";
+import type { AvatarSeriesFace } from "../../shared/avatar-series.ts";
 import type { Assistant, CustomProp, Draft } from "../../shared/types.ts";
 import { avatarsDir, facesDir, systemDir } from "./config.ts";
 import type { Store } from "./store.ts";
@@ -53,6 +54,10 @@ function readFace(path: string): Face | undefined {
     if (checked.ok) face.flame = checked.prop;
   }
   if (typeof value.createdBy === "string" && value.createdBy) face.createdBy = value.createdBy;
+  const imported = value.importedFrom as { pluginId?: unknown; faceId?: unknown } | undefined;
+  if (imported && typeof imported === "object" && typeof imported.pluginId === "string" && imported.pluginId && typeof imported.faceId === "string" && imported.faceId) {
+    face.importedFrom = { pluginId: imported.pluginId, faceId: imported.faceId };
+  }
   return face;
 }
 
@@ -71,6 +76,9 @@ export interface FaceInput {
   emblemBy?: "model" | "user";
   flame?: PropId | CustomProp;
   createdBy?: string;
+  /** 从插件包装进来的：包里的头像 id；本机空着就用它 */
+  id?: string;
+  importedFrom?: { pluginId: string; faceId: string };
 }
 
 export class FaceStore {
@@ -119,16 +127,18 @@ export class FaceStore {
     setCustomFaces(this.faces);
   }
 
-  /** 新做一个头像：名字、标志物、手上那件东西，id 现生成（避开已经有的）。 */
+  /** 新做一个头像：名字、标志物、手上那件东西；给了 id 且本机没有就用它，否则现生成一个。 */
   create(input: FaceInput): Face {
+    const wanted = input.id && FACE_ID.test(input.id) && !allFaces().some((item) => item.id === input.id) ? input.id : undefined;
     const face: Face = {
-      id: newFaceId(allFaces().map((item) => item.id)),
+      id: wanted ?? newFaceId(allFaces().map((item) => item.id)),
       name: clampLookText(input.name, 20) ?? (input.name.trim() || "头像"),
       preset: false,
       ...(input.emblem ? { emblem: input.emblem } : {}),
       ...(input.emblemBy ? { emblemBy: input.emblemBy } : {}),
       ...(input.flame ? { flame: input.flame } : {}),
       ...(input.createdBy ? { createdBy: input.createdBy } : {}),
+      ...(input.importedFrom ? { importedFrom: input.importedFrom } : {}),
     };
     this.save(face);
     return face;
@@ -243,4 +253,67 @@ export function migrateFaces(home: string, store: Store, faces: FaceStore): Face
 /** 给新助手用：助手动过的最近一个自定义头像（「换回以前画的那件」）。 */
 export function lastFaceOf(createdBy: string, faces: readonly Face[] = customFaces()): Face | undefined {
   return [...faces].reverse().find((face) => face.createdBy === createdBy);
+}
+
+/** 两件「火苗里手上那件东西」是不是同一件（内置画法的键，或者一份自画的画法）。 */
+function sameFlame(a: Face["flame"], b: Face["flame"]): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  if (a.dx !== b.dx || a.art.length !== b.art.length) return false;
+  if (a.art.some((row, index) => row !== b.art[index])) return false;
+  const keys = Object.keys(a.pal);
+  return keys.length === Object.keys(b.pal).length && keys.every((key) => a.pal[key] === b.pal[key]);
+}
+
+function sameFace(face: Face, input: { name: string; emblem?: string; flame?: Face["flame"] }): boolean {
+  return face.name === input.name && face.emblem === input.emblem && sameFlame(face.flame, input.flame);
+}
+
+export interface ImportedFaces {
+  /** 包里那个头像 id → 本机的自定义头像 id */
+  ids: Map<string, string>;
+  /** 包里有、但不成一条头像定义的项（记在登记表的错误里） */
+  errors: string[];
+}
+
+/**
+ * 插件包里的头像定义在本机建成自定义头像，返回包里 id → 本机 id 的对应。
+ * 装过这个包的（记着 importedFrom）就用原来那个，即便用户改过名字、标志物；本机已经有一模一样的（名字、标志物、火苗里那件都相同）也直接用它，不重复建。
+ * id 本机空着就用包里的，撞了就现生成一个。不删旧的：插件卸了、更新了，头像可能还有助手在用。
+ */
+export function importPluginFaces(faces: FaceStore, pluginId: string, declared: readonly AvatarSeriesFace[]): ImportedFaces {
+  const ids = new Map<string, string>();
+  const errors: string[] = [];
+  for (const raw of declared) {
+    const id = typeof raw?.id === "string" ? raw.id : "";
+    const name = clampLookText(raw?.name, 20);
+    if (!id || !name) {
+      errors.push(`包里的头像定义少了 id 或名字（${id || "?"}），已跳过`);
+      continue;
+    }
+    const emblem = clampLookText(raw.emblem, EMBLEM_MAX);
+    let flame: PropId | CustomProp | undefined;
+    if (typeof raw.flame === "string" && Object.hasOwn(PROPS, raw.flame)) flame = raw.flame as PropId;
+    else if (raw.flame && typeof raw.flame === "object") {
+      const checked = validateCustomProp(raw.flame);
+      if (checked.ok) flame = checked.prop;
+      else errors.push(`包里头像「${name}」画的那件东西不对（${checked.error}），当成空手`);
+    }
+    const known = customFaces().find((face) => face.importedFrom?.pluginId === pluginId && face.importedFrom.faceId === id);
+    const identical = known ?? customFaces().find((face) => sameFace(face, { name, emblem, flame }));
+    if (identical) {
+      if (!identical.importedFrom) faces.save({ ...identical, importedFrom: { pluginId, faceId: id } });
+      ids.set(id, identical.id);
+      continue;
+    }
+    const created = faces.create({ id, name, ...(emblem ? { emblem } : {}), ...(flame ? { flame } : {}), importedFrom: { pluginId, faceId: id } });
+    ids.set(id, created.id);
+  }
+  return { ids, errors };
+}
+
+/** 包里声明的头像定义：不是数组或项不是对象就当没带。 */
+export function declaredFaces(raw: unknown): AvatarSeriesFace[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is AvatarSeriesFace => Boolean(item) && typeof item === "object" && !Array.isArray(item));
 }

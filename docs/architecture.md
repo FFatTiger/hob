@@ -80,7 +80,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   knowledge/                 知识库（几个助手共用）：entries.json、collections.json、blobs/、pages/、text/、index/
   avatars/<系列 id>/          这一套里生成出来的图：<图 id>.json（带 face）+ .webp / .png；runs/ 下是生成过程 <run id>.json 和每次出图的原图
   avatars/casts/              314–317 的选角结果；318 启动迁移时读过一次，迁完删掉
-  avatars/faces/<头像 id>.json  自己做的头像：名字、标志物、火苗里手上那件东西、哪个助手画的（shared/faces.ts）
+  avatars/faces/<头像 id>.json  自己做的头像：名字、标志物、火苗里手上那件东西、哪个助手画的（shared/faces.ts）；从插件包装进来的还记着哪个插件、包里哪个头像（importedFrom）
   plugins/<id>/              已安装插件：plugin.json、mcp.json、图标和可选 skills/
   skills/                    全局技能（来源标签 hob）
   assistants/<id>/
@@ -536,9 +536,10 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ### 系列导出成插件、本地安装（`server/src/avatar-series-plugin.ts`、`server/src/zip.ts`）
 
-- 自己设计的系列详情页有「导出成插件」（`GET /api/avatar-series/<id>/export`）：下载一个 Agent Plugins 格式的 zip——`plugin.json`（name 是 `avatar-series-<系列随机串>`、displayName 是系列名、`extensions["com.hob.plugins"].avatarSeries` 指向 `avatars/<系列 id>/series.json`）+ `series.json` + 图片系列的图。导出的图带着 `face`，不带助手 id 和本机路径；`keywords` 用角色名（中文短名）和主体描述里有内容的词；`origin`、`design` 不导出；选角表按一行一个脸原样带走。**自定义头像的图先不导出**（哪些是自定义头像要等下一张票定），只导预设头像对应的那几张。
+- 自己设计的系列详情页有「导出成插件」（`GET /api/avatar-series/<id>/export`）：下载一个 Agent Plugins 格式的 zip——`plugin.json`（name 是 `avatar-series-<系列随机串>`、displayName 是系列名、`extensions["com.hob.plugins"].avatarSeries` 指向 `avatars/<系列 id>/series.json`）+ `series.json` + 图片系列的图。导出的图带着 `face`，不带助手 id 和本机路径；`keywords` 用角色名（中文短名）和主体描述里有内容的词；`origin`、`design` 不导出；构思表按一行一个脸原样带走。有图的自定义头像也导出：它的图进 zip，`series.json` 顶层的 `faces` 里放它的定义（`id`、`name`、`emblem`、`flame` 火苗里手上那件），不带 `createdBy`、不带 `emblemBy`；没有 `face` 或认不出头像的图不导（对应不上是哪个头像）。
 - 本地安装：插件页的「本地安装插件」（`POST /api/plugins/upload`，multipart 的 `file`）上传 zip，`readZip` 解开（只认 Store / Deflate；越界路径、符号链接、加密、重复文件、校验不对都拒绝；每文件 1 MB、总共 20 MB），plugin.json 在根上或唯一的一级目录里都认，写进临时目录后走 `PluginStore.installLocal`：清单要能读、`name` 是合法插件 id，同 id 已装的要先卸载；来源记成 `local`（界面上叫「本地安装」），不从插件源更新。全程只解压和校验，不运行插件里的任何东西。
 - 插件详情列出它声明的系列（`PluginView.avatarSeries`）：合格的点进系列的详情页，不合格的写清哪里不对。卸载插件时它声明的系列名下生成的角色目录（`avatars/<插件 id>__<系列 id>/`）一起删。zip 读写是自己写的最小实现（标准库 zlib），没有加依赖。
+- 包装进来时，`series.json` 里 `faces` 列的自定义头像在本机建成自定义头像（`importPluginFaces`，`server/src/faces.ts`）：本机已经有一模一样的（名字、标志物、`flame` 都相同）就直接用它，不重复建；装过这个包的（头像上记着 `importedFrom: { pluginId, faceId }`）就用原来那个，用户改过名字、标志物也认得；包里那个 id 本机空着就用它，被别的头像占了就现生成一个。图上的 `face` 和构思表里的 `face` 跟着换成本机 id。插件卸载、更新时它建的自定义头像不删（可能还有助手在用），图跟着插件走；头像上的 `importedFrom` 只给这件事用，不进界面、不进给模型的上下文。
 
 ### 新助手自动配头像（`server/src/avatar-auto.ts`）
 

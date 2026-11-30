@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
 import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, characterForFace, getAvatarSeries, isAvatarSeriesId, type PixelAvatarSeries } from "../../shared/avatar-series.ts";
+import { customFaces, faceById } from "../../shared/faces.ts";
+import type { CustomProp } from "../../shared/types.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import { lookOf } from "../../shared/look.ts";
 import type { AvatarGenView, GeneratedAvatarCharacter, PluginView } from "../../shared/types.ts";
@@ -305,6 +307,139 @@ describe("导出成插件、本地安装回来", () => {
       expect(characterForFace(getAvatarSeries(installedId), poFace)?.id).toBe(run.id);
     } finally {
       await imageServer.close();
+      hob.close();
+    }
+  });
+});
+
+const CUSTOM_ART: CustomProp = {
+  art: ["....kkkk........", "...khhhhk.......", "....kkkk........"],
+  pal: { h: "#ffc21a" },
+  dx: 2,
+};
+
+/** 一套自己设计的像素系列：主助手那张是预设头像 hob，第二张是自定义头像（名字、标志物、火苗里那件）。 */
+function seedUserSeriesWithCustomFace(hob: TestHob, id = "user-cus001"): { faceId: string } {
+  const dir = join(hob.home, "avatars", id);
+  mkdirSync(dir, { recursive: true });
+  const base = ANIMALS_PIXEL_SERIES as PixelAvatarSeries;
+  const lion = base.characters.find((c) => c.id === "lion")!;
+  const cat = base.characters.find((c) => c.id === "cat")!;
+  const face = hob.runtime.faces.create({ name: "翻跟斗的火苗", emblem: "小旗子", flame: CUSTOM_ART });
+  const entry = (genId: string, faceId: string, source: typeof lion): GeneratedAvatarCharacter => ({ id: genId, seriesId: id, face: faceId, createdAt: "2026-11-01T00:00:00.000Z", subject: "", character: { id: genId, name: source.name, keywords: [], face: faceId, defaultColor: source.defaultColor, art: source.art, pal: source.pal, eyeBg: source.eyeBg } });
+  writeFileSync(join(dir, "gen-cus001.json"), JSON.stringify(entry("gen-cus001", "hob", lion)));
+  writeFileSync(join(dir, "gen-cus002.json"), JSON.stringify(entry("gen-cus002", face.id, cat)));
+  writeFileSync(join(dir, "series.json"), JSON.stringify({
+    id,
+    name: "翻跟斗小队",
+    kind: "pixel",
+    size: base.size,
+    ink: base.ink,
+    hob: "gen-cus001",
+    supportsProps: false,
+    colorSlots: {},
+    characters: [],
+    origin: { source: "user" },
+    background: "#ff00ff",
+    design: {
+      status: "ready",
+      description: "一队翻跟斗的小火苗",
+      refs: [],
+      roles: [
+        { face: "hob", name: "带头的火苗", subject: "a round orange flame", action: "standing", emblem: false },
+        { face: face.id, name: "翻跟斗的那位", subject: "a round orange flame with a tiny flag", action: "doing a handstand", emblem: true },
+      ],
+      createdAt: "",
+    },
+    castDesign: { world: "一队翻跟斗的小火苗", style: "Pixel-art-adjacent digital mascot with a chunky silhouette.", base: "gen-cus001", emblem: true },
+  }));
+  hob.runtime.avatars.load();
+  hob.runtime.avatarSeries.refresh();
+  return { faceId: face.id };
+}
+
+describe("导出带上自定义头像", () => {
+  it("导出包里有自定义头像的定义和它的图；装回来建成一样的头像、图改指本机那个；卸了不删头像，重装不重复建", async () => {
+    const hob = makeHob();
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const { faceId } = seedUserSeriesWithCustomFace(hob);
+      const series = getAvatarSeries("user-cus001");
+      expect(series.characters.map((c) => c.face)).toEqual(["hob", faceId]);
+      const { zip } = exportSeriesPlugin(series, { imageOf: () => undefined, subjectOf: () => undefined });
+      const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
+      const exported = JSON.parse(entries.find((entry) => entry.name === "avatars/cus001/series.json")!.data.toString()) as { faces: { id: string; name: string; emblem?: string; flame?: CustomProp }[]; characters: { face: string }[]; design: { roles: { face: string }[] } };
+      // 有图的自定义头像的定义带上了；不带 createdBy、emblemBy
+      expect(exported.faces).toEqual([{ id: faceId, name: "翻跟斗的火苗", emblem: "小旗子", flame: CUSTOM_ART }]);
+      expect(zip.toString("latin1")).not.toContain("emblemBy");
+      expect(zip.toString("latin1")).not.toContain("createdBy");
+      // 自定义头像的图也跟着走
+      expect(exported.characters.map((character) => character.face)).toEqual(["hob", faceId]);
+      expect(exported.design.roles.map((role) => role.face)).toEqual(["hob", faceId]);
+
+      const upload = async () => {
+        const form = new FormData();
+        form.append("file", new Blob([zip]), "cus.zip");
+        return app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form });
+      };
+      expect((await upload()).status).toBe(200);
+      const installedId = "avatar-series-cus001/cus001";
+      const installed = getAvatarSeries(installedId);
+      // 本机空着就用包里的 id：建成一样的自定义头像
+      expect(faceById(faceId)).toMatchObject({ id: faceId, name: "翻跟斗的火苗", emblem: "小旗子", preset: false });
+      expect(faceById(faceId)?.flame).toEqual(CUSTOM_ART);
+      expect(installed.characters.map((c) => c.face)).toEqual(["hob", faceId]);
+      expect(installed.design?.roles?.map((role) => role.face)).toEqual(["hob", faceId]);
+      expect(characterForFace(installed, faceId)?.id).toBe("gen-cus002");
+      expect(customFaces()).toHaveLength(1);
+
+      // 更新、卸载都不删自建的头像；重装不重复建
+      expect((await app.request("/api/plugins/avatar-series-cus001", { method: "DELETE", headers: { cookie } })).status).toBe(200);
+      expect(faceById(faceId)).toMatchObject({ name: "翻跟斗的火苗" });
+      expect(customFaces()).toHaveLength(1);
+      expect((await upload()).status).toBe(200);
+      expect(customFaces()).toHaveLength(1);
+      expect(getAvatarSeries(installedId).characters.map((c) => c.face)).toEqual(["hob", faceId]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("本机已经有一模一样的就用它；包里的 id 撞上别的头像就换一个新的", async () => {
+    const hob = makeHob();
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const { faceId } = seedUserSeriesWithCustomFace(hob);
+      const { zip } = exportSeriesPlugin(getAvatarSeries("user-cus001"), { imageOf: () => undefined, subjectOf: () => undefined });
+      // 把刚建的那个删掉，换成没有 importedFrom 的同样的头像（另一条路建的、内容一模一样），再加一个占着包里 id 的别的头像
+      hob.runtime.faces.remove(faceId);
+      const same = hob.runtime.faces.create({ name: "翻跟斗的火苗", emblem: "小旗子", flame: CUSTOM_ART });
+      expect(same.id).not.toBe(faceId);
+      const upload = async () => {
+        const form = new FormData();
+        form.append("file", new Blob([zip]), "cus.zip");
+        return app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form });
+      };
+      // 先放一个内容一样、id 不同的：装的时候直接用这个，不新建
+      expect((await upload()).status).toBe(200);
+      expect(customFaces()).toHaveLength(1);
+      expect(getAvatarSeries("avatar-series-cus001/cus001").characters.map((c) => c.face)).toEqual(["hob", same.id]);
+      expect(faceById(same.id)?.importedFrom).toMatchObject({ pluginId: "avatar-series-cus001", faceId });
+      expect((await app.request("/api/plugins/avatar-series-cus001", { method: "DELETE", headers: { cookie } })).status).toBe(200);
+
+      // 换一个场景：包里那个 id 已被别的头像占了
+      hob.runtime.faces.save({ ...hob.runtime.faces.face(same.id)!, id: faceId, name: "占位的另一个头像", importedFrom: undefined } as never);
+      expect((await upload()).status).toBe(200);
+      const installed = getAvatarSeries("avatar-series-cus001/cus001");
+      const mapped = installed.characters[1]!.face!;
+      expect(mapped).not.toBe(faceId);
+      expect(faceById(mapped)).toMatchObject({ name: "翻跟斗的火苗", emblem: "小旗子" });
+      expect(faceById(mapped)?.flame).toEqual(CUSTOM_ART);
+      expect(faceById(faceId)).toMatchObject({ name: "占位的另一个头像" });
+      expect(installed.design?.roles?.[1]?.face).toBe(mapped);
+    } finally {
       hob.close();
     }
   });

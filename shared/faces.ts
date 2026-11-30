@@ -19,6 +19,8 @@ export interface Face {
   flame?: PropId | CustomProp;
   /** 自定义的：哪个助手画的（只给「换回」用） */
   createdBy?: string;
+  /** 从插件包装进来的：哪个插件、包里那个头像的 id（更新、重装时认出是同一个，不重复建） */
+  importedFrom?: { pluginId: string; faceId: string };
 }
 
 /** 预设头像：火苗自带的那三十个，主助手的 hob 是其中第一个。 */

@@ -94,7 +94,7 @@ export function buildFaces(series: AvatarSeries, assistants: AssistantSummary[],
   return faces;
 }
 
-/** 点开一格后的小面板：这张大头像、一句失败原因、换一个角色、重新生成。桌面是浮层，手机是底部抽屉。 */
+/** 点开一格后的小面板：这张大头像、一句失败原因、换一个角色、重新生成（失败时是重试）。桌面是浮层，手机是底部抽屉。 */
 export function SeriesFaceSheet({ face, series, picking, busy, canGenerate, imageOff, onTogglePicker, onRedraw, onClose }: {
   face: Face;
   series: AvatarSeries;

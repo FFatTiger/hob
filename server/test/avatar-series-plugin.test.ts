@@ -245,4 +245,57 @@ describe("导出成插件、本地安装回来", () => {
       hob.close();
     }
   });
+
+  it("自带 / 插件系列的设计也跟包走：导出带 castDesign，装回来给新助手生成仍走新流程（基准图取插件目录里那张）", async () => {
+    const imageServer = await fakeImageServer(["image-flat-raw.png"]);
+    const hob = makeHob();
+    hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: imageServer.base, model: "test-image" });
+    writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await signIn(app);
+    try {
+      const id = "user-cast004";
+      const dir = join(hob.home, "avatars", id);
+      mkdirSync(dir, { recursive: true });
+      const webp = Buffer.from("RIFF-webp-cast4");
+      writeFileSync(join(dir, "gen-ccc001.webp"), webp);
+      writeFileSync(join(dir, "gen-ccc001.json"), JSON.stringify({ id: "gen-ccc001", seriesId: id, owner: "hob", createdAt: "", subject: "a small round white ghost with a wavy tail", character: { id: "gen-ccc001", name: "守灯小幽灵", keywords: [], src: `/api/avatars/${id}/gen-ccc001.webp` } }));
+      const castDesign = { world: "同一个 Q 版小幽灵，所有助手都是它，外观一模一样。", style: "Flat vector-style illustration with simple geometric forms.", character: "a small round white ghost with a wavy tail", base: "gen-ccc001", emblem: true };
+      writeFileSync(join(dir, "series.json"), JSON.stringify({ id, name: "小幽灵", kind: "image", style: "flat", hob: "gen-ccc001", supportsProps: false, origin: { source: "user" }, characters: [], castDesign, generation: { ...ANIMALS_FLAT_SERIES.generation!, refs: ["gen-ccc001"] } }));
+      hob.runtime.avatars.load();
+      hob.runtime.avatarSeries.refresh();
+      const { zip } = exportSeriesPlugin(getAvatarSeries(id), { imageOf: (cid) => (cid === "gen-ccc001" ? webp : undefined), subjectOf: () => undefined });
+      const entries = readZip(zip, { maxFileBytes: 1 << 20, maxTotalBytes: 20 << 20 });
+      const exported = JSON.parse(entries.find((entry) => entry.name === "avatars/cast004/series.json")!.data.toString()) as { castDesign?: unknown };
+      expect(exported.castDesign).toEqual(castDesign);
+      // 装回来：设计还在
+      const form = new FormData();
+      form.append("file", new Blob([zip]), "cast4.zip");
+      expect((await app.request("/api/plugins/upload", { method: "POST", headers: { cookie }, body: form })).status).toBe(200);
+      const installedId = "avatar-series-cast004/cast004";
+      expect(getAvatarSeries(installedId).castDesign).toEqual(castDesign);
+      // 新助手：走新流程（选角时带上世界描述），出图带着插件目录里的基准图
+      const po = hob.runtime.store.assistants().find((assistant) => assistant.id === "po")!;
+      await updateAssistant(hob.runtime, po.id, { look: { emblem: "小旗子" } });
+      const asks: string[] = [];
+      hob.faux.setResponses([(context: { messages: { content: unknown }[] }) => { asks.push(String(context.messages.at(-1)?.content)); return text("1|望潮小幽灵|a small round ghost with a lantern|holding a huge paper lantern"); }]);
+      expect(hob.runtime.avatarDesign.generateForAssistant(installedId, po.id)).toEqual({});
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === installedId), 20_000);
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).toContain("用户想要一套新的头像：");
+      expect(asks[0]).toContain(castDesign.world);
+      expect(asks[0]).toContain("小旗子");
+      expect(asks.some((prompt) => prompt.includes("你在为一套头像系列补一个角色。"))).toBe(false);
+      const run = hob.runtime.avatarGen.view().runs.find((entry) => entry.seriesId === installedId)!;
+      expect(run.role).toMatchObject({ name: "望潮小幽灵", subject: castDesign.character, emblem: true });
+      await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status === "done", 20_000);
+      expect(hob.runtime.avatarGen.run(run.id)!.status).toBe("done");
+      expect(imageServer.requests[0]!.refs).toBe(1);
+      expect(imageServer.requests[0]!.prompt).toContain("Character: the same character as the reference image, same face and body shape.");
+      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ [installedId]: run.id });
+    } finally {
+      await imageServer.close();
+      hob.close();
+    }
+  });
 });

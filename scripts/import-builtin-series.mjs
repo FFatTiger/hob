@@ -11,7 +11,9 @@
 //   - 像素系列：角色网格写进 shared/avatar-<系列 id>-pixel.ts（和 avatar-animals-pixel.ts 一样的格式）
 //   - 插画系列：图片拷成 webp 放进 web/public/avatars/<系列 id>/<角色 id>.webp
 //   - 按职责位设计的系列：新角色表写进 shared/avatar-cast.ts，角色的关键词、默认颜色取职责位的
-//   - 系列定义（名字、类型、画风、生成模板、角色表）加进 shared/avatar-builtin-extra.ts，BUILTIN_AVATAR_SERIES 会带上它
+//   - 按职责位设计的系列：设计数据里的世界描述、画风、同一个角色、基准、标志物开关写进 castDesign，
+//     映射不上的助手走新流程（先选角，再带着基准画）
+//   - 系列定义（名字、类型、画风、生成模板、给新助手画头像的设计、角色表）加进 shared/avatar-builtin-extra.ts，BUILTIN_AVATAR_SERIES 会带上它
 // 角色（职责位）没画完就不收，报出是哪几个。写之前先过一遍系列格式校验；写完跑 npm run typecheck。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -85,6 +87,8 @@ let characters;
 /** 角色 id → 画：像素的网格，或插画的图（生成角色里那张） */
 const drawing = new Map();
 let generation;
+/** 给新助手画头像用的设计（自带 / 插件装的系列走新流程时用）；沿用角色表那条路没有 */
+let castDesign;
 let newCast;
 
 if (cast) {
@@ -138,9 +142,21 @@ if (cast) {
   const library = avatarStyleById(styleArg) ?? avatarStyleById(raw.design?.style);
   const styleSentence = library?.prompt || raw.design?.styleText?.trim() || "";
   if (!styleSentence) fail("这套系列没有画风（设计数据里没有 style / styleText），收不进来：跑的时候给一个画风 id。");
+  // 给新助手画头像用的设计（映射不上的助手走新流程）：世界描述、英文画风、是不是同一个角色、基准、标志物开关
+  const world = typeof raw.design?.description === "string" ? raw.design.description.trim() : "";
+  if (!world) fail("这套系列的设计数据里没有世界描述（design.description），收不进来：它决定映射不上的助手画成什么。");
+  const sameCharacter = isSameCharacter(roles);
+  castDesign = {
+    world,
+    style: styleSentence,
+    ...(sameCharacter ? { character: roles[0].subject.trim() } : {}),
+    base: "main",
+    // 设计时把标志物全关了（选角表里每行都不带）就不带
+    emblem: roles.some((role) => role.emblem !== false),
+  };
   generation = {
     style: library?.name || raw.name,
-    prompt: seriesTemplatePrompt({ style: styleSentence, pixel: raw.kind === "pixel", sameCharacter: isSameCharacter(roles) }),
+    prompt: seriesTemplatePrompt({ style: styleSentence, pixel: raw.kind === "pixel", sameCharacter }),
     // 映射不上的助手生成时拿前 3 个角色当风格参考
     refs: DUTY_SLOTS.slice(0, 3).map((slot) => slot.id),
     background: raw.kind === "pixel" ? "#ff00ff" : "#ffffff",
@@ -191,6 +207,7 @@ const definition = {
   cast: castId,
   ...(styleArg ? { style: styleArg } : {}),
   generation,
+  ...(castDesign ? { castDesign } : {}),
   ...(raw.kind === "pixel" ? { size: raw.size, ink: raw.ink, colorSlots: {} } : {}),
 };
 /** 系列里的角色：角色表里那几项（不出外观描述）+ 这张画。 */

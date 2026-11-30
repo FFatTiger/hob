@@ -215,6 +215,8 @@ describe("scripts/import-builtin-series.mjs", () => {
     const extra = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
     expect(itemFields(extra)).toMatchObject({ id: "animals-wool", name: "羊毛毡动物", cast: "animals" });
     expect(itemFields(extra)).not.toHaveProperty("style");
+    // 沿用角色表那条路不变：不带给新助手画头像的设计（那几套动物、火苗照旧走写主体）
+    expect(itemFields(extra)).not.toHaveProperty("castDesign");
     expect(extra.split("// @@series")[1]).toContain("\"id\": \"animals-paper\"");
     // 不认识的画风：说清可选哪几种，什么都没写
     const before = readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8");
@@ -286,6 +288,9 @@ describe("scripts/import-builtin-series.mjs", () => {
       const literal = itemFields(extra);
       expect(literal).toMatchObject({ id: "tide-set", name: "小鲸鱼", nameEn: "Tide set", kind: "image", hob: "main", supportsProps: false, cast: "tide-set", generation: { refs: ["main", "writing", "assistant"], background: "#ffffff", subjectClass: "小鲸鱼" } });
       expect(literal).not.toHaveProperty("style");
+      // 给新助手画头像的设计：世界描述、英文画风、基准、标志物开关；一群不同的角色没有共同外观
+      expect(literal.castDesign).toMatchObject({ world: "同一个 Q 版鲸鱼娘，每个职责拿着自己的工具做搞怪动作", style: "Flat vector-style illustration with simple geometric forms, crisp color areas, clean outline, and minimal shading.", base: "main", emblem: true });
+      expect(literal.castDesign).not.toHaveProperty("character");
       const generation = literal.generation as { style: string; prompt: string };
       expect(generation.style).toBe("扁平插画");
       expect(generation.prompt).toContain(IMAGE_CONTRACT);
@@ -331,6 +336,7 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(extra).toContain("...TIDE_SET_PIXEL_PIXEL_ART[character.id]");
       const literal = itemFields(extra);
       expect(literal).toMatchObject({ id: "tide-set-pixel", kind: "pixel", hob: "main", cast: "tide-set-pixel", size: 36, ink: "#3a1300", colorSlots: {}, style: "pixel", generation: { background: "#ff00ff", refs: ["main", "writing", "assistant"] } });
+      expect(literal.castDesign).toMatchObject({ style: "Pixel-art-adjacent digital mascot with a chunky silhouette, simple dark outline, limited palette, flat cel shading, and visible stepped edges.", base: "main", emblem: true });
       const generation = literal.generation as { prompt: string };
       expect(generation.prompt.startsWith(PIXEL_CONTRACT)).toBe(true);
       expect(generation.prompt).toContain("solid flat pure magenta #FF00FF");
@@ -351,6 +357,9 @@ describe("scripts/import-builtin-series.mjs", () => {
       expect(result.code).toBe(0);
       const generation = itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).generation as { prompt: string };
       expect(generation.prompt).toContain("Character: the same character as the reference images, same face and body shape: {subject}.");
+      // 同一个角色的世界：给新助手画头像的设计里带着那句共同的外观
+      const castDesign = itemFields(readFileSync(join(root, "shared", "avatar-builtin-extra.ts"), "utf8")).castDesign as { character?: string; base: string; emblem: boolean };
+      expect(castDesign).toMatchObject({ character: "a chubby chibi whale girl with a round face and a bow", base: "main", emblem: true });
     });
 
     it("有职责位没画完的不收：报出是哪几个，角色表和系列定义都不写", () => {

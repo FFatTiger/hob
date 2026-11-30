@@ -19,7 +19,7 @@ export const EXTRA_BUILTIN_SERIES: readonly AvatarSeries[] = [
     "style": "anime",
     "generation": {
       "style": "二次元 Q 版",
-      "prompt": "A single character avatar for a small round profile picture: upper body, the face large and centered, the whole pose inside the frame, a clear and distinctive silhouette that stays readable at very small size. Plain flat white background. No text, no logo, no border, no frame, no scenery.\nStyle: Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.\nCharacter: {subject}.",
+      "prompt": "A single character avatar for a small round profile picture: upper body, the face large and centered, the whole pose inside the frame, a clear and distinctive silhouette that stays readable at very small size. Plain flat white background. No text, no logo, no border, no frame, no scenery.\nStyle: Cute anime chibi sticker style: bold clean shapes, crisp dark-blue outline, flat cel shading with soft gradients, big glossy eyes.\nCharacter: the same character as the reference images, same face and body shape: {subject}.",
       "refs": [
         "main",
         "writing",

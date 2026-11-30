@@ -50,9 +50,6 @@
 .sidebar-group-label { padding: 10px var(--sidebar-inset) 2px; color: var(--text2); font-size: 12px; }
 .sidebar-list .wl { padding: 8px var(--sidebar-inset); }
 .sidebar-card-group { padding: 10px var(--sidebar-inset); margin-bottom: 12px; }
-.sidebar-plugin-row { min-height: 44px; gap: 10px; }
-.sidebar-plugin-row .plugin-icon { width: 28px; height: 28px; border-radius: 8px; font-size: 14px; }
-.sidebar-plugin-row .plugin-icon img { width: 18px; height: 18px; }
 .sidebar-card-group > .lbl:first-child { margin-top: 0; }
 .sidebar-card-group .field { background: var(--bg); }
 .card-rows { padding: 0; overflow: hidden; }
@@ -2996,7 +2993,6 @@ html:lang(en) .screen .v {
 .bigav .av {
   cursor: pointer;
 }
-.avatar-hint { color: var(--text3); font-size: 12px; text-align: center; margin: 8px 0 12px; }
 /* 一行六个，最后一行不满也居中 */
 .sprite-pick {
   display: flex;
@@ -3080,6 +3076,169 @@ html:lang(en) .screen .v {
 }
 .pgroup > .sech + .lbl {
   margin-top: 10px;
+}
+/* 助手设置里的每个属性都是一行：左边名字，右边当前值（单行，过长省略），行尾一个淡淡的 ›。
+   点整行进入修改；只读的行没有 ›。卡片本身不留内边距，行自己按 --sidebar-inset 缩进，
+   分隔线沿用 .card-rows 的那条。 */
+.arow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--sidebar-inset);
+  font-size: 14px;
+  color: var(--text);
+  text-align: left;
+}
+.arow .k {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.arow .k > .i {
+  color: var(--text2);
+}
+/* 插件那一行的图标跟文字一样高，不要撑着整行变高 */
+.arow .k .plugin-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: transparent;
+}
+.arow .k .plugin-icon img {
+  width: 18px;
+  height: 18px;
+}
+.arow .lead {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.arow .v {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.arow .v.empty {
+  color: var(--text3);
+}
+.arow .go {
+  flex: none;
+  color: var(--text3);
+}
+.arow.ro {
+  cursor: default;
+}
+.arow.action .k {
+  flex: 1;
+}
+.arow.action.danger {
+  color: var(--danger, #d92d20);
+}
+@media (hover: hover) {
+  button.arow:hover,
+  button.pickrow:hover {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+  }
+}
+/* 行内编辑：值那一格换成输入框，旁边可以跟一个小按钮（标志物的「让模型写」） */
+.arow.editing .ve {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  text-align: right;
+}
+.arow .act {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--accent);
+  white-space: nowrap;
+  padding: 4px 0 4px 2px;
+}
+.arow .act:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* 头像下面那一行名字 */
+.as-name {
+  margin: 6px 0 14px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 长文本的编辑页：整页一块输入框 */
+.pbody.sidebar-page-assistantField {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+.as-edit {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.as-edit-text {
+  flex: 1;
+  min-height: calc(100dvh - 150px);
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.7;
+  resize: none;
+}
+/* 选项列表的一行（模型、代表色、可分派的模型） */
+.pickrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--sidebar-inset);
+  font-size: 14px;
+  color: var(--text);
+  text-align: left;
+}
+.pickrow .lead {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.pickrow .nm {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pickrow .yes {
+  flex: none;
+  color: var(--accent);
+}
+.as-err {
+  padding: 6px var(--sidebar-inset) 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--danger, #d92d20);
+}
+/* 保存提示浮在右上角，不要跟着行分隔线画一条 */
+.card-rows > .savetoast::before {
+  content: none;
 }
 .empty {
   font-size: 13px;
@@ -8744,7 +8903,7 @@ button.screen,
 .hc-loading { display: flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--text2); font-size: 13px; }
 @media (max-width: 767px) { .hc { width: 100%; flex-basis: 100%; } .hc-columns { flex-direction: row; } }
 
-/* 助手草稿卡对话方式切换、助手设置对话方式与转多话题确认框 */
+/* 助手草稿卡对话方式切换、转多话题确认框 */
 .draft-mode-seg {
   padding: 2px;
   border-radius: 8px;
@@ -8762,29 +8921,12 @@ button.screen,
   border-radius: 6px;
   font-size: 12.5px;
 }
-.asst-mode-row {
-  gap: 10px;
-}
-.asst-mode-val {
-  font-size: 14px;
-  color: var(--text);
-}
-/* 助手设置里的形象定义：代表色的色块，标志物旁边的「来自火苗的道具」，写失败的原因 */
+/* 助手设置里的形象定义：代表色的色块 */
 .look-swatch {
   width: 18px;
   height: 18px;
   border-radius: 50%;
   flex: none;
-}
-.look-badge {
-  margin-left: 8px;
-  vertical-align: 1px;
-}
-.look-error {
-  margin-top: 8px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--danger, #d92d20);
 }
 .topic-mode-dialog .gcreate-card {
   width: min(390px, calc(100vw - 32px));

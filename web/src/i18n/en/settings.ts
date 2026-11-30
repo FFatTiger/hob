@@ -131,24 +131,19 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "跟随群（{path}）": "Follows group ({path})",
   "跟随群": "Group",
   "本话题": "This topic",
-  "创建时已绑定，不可修改。": "Bound at creation and cannot be changed.",
   "创建时已绑定，群内及所有话题共用此目录，不可修改。": "Bound at creation. Shared by the group and all its topics, and cannot be changed.",
   "搜索设置…": "Search settings…",
   "清除搜索": "Clear search",
   "没有匹配的设置": "No matching settings",
-  // 助手设置里的头像特征（Panel.tsx AssistantLook）
-  "头像特征": "Avatar traits",
+  // 助手设置里的头像那一组（Panel.tsx AssistantLookRows）
   "标志物": "Emblem",
   "代表色": "Color",
   "让模型写": "Write with the model",
   "重新写": "Rewrite",
   "正在写…": "Writing…",
-  "正在让模型写…": "The model is writing…",
   "还没写": "Not written yet",
   "来自火苗的道具": "From the flame's prop",
   "主助手没有标志物": "The main assistant has no emblem",
-  "它是整套头像的基准。": "It is the baseline for the whole avatar set.",
-  "只在画头像时用，助手工作时看不到。": "Only used when drawing avatars. Assistants do not see it while working.",
   // 代表色的名字（shared/sprites.ts COLORS 的 name，显示时翻）
   "橙": "Orange", "红": "Red", "粉": "Pink", "紫": "Purple", "蓝": "Blue", "灰蓝": "Slate", "青": "Teal", "绿": "Green",
   // 新的头像设计流程（302）：说一句话 → 选角 → 定基准 → 画其余的

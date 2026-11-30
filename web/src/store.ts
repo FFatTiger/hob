@@ -84,8 +84,8 @@ import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
 import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
-import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type PanelPage } from "./panel-stack.ts";
-export type { FilePreviewState, PanelPage } from "./panel-stack.ts";
+import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
+export type { AssistantField, AssistantPick, FilePreviewState, PanelPage } from "./panel-stack.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type PanelState =
@@ -3596,6 +3596,15 @@ export function openGroupSettings(id: string) {
 
 export function openAssistantPanel() {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistant" }) }));
+}
+
+/** 助手设置里点开某个属性：长文本推入编辑页，选择推入选项列表。 */
+export function openAssistantField(field: AssistantField) {
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistantField", field }) }));
+}
+
+export function openAssistantPick(field: AssistantPick) {
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistantPick", field }) }));
 }
 
 export function openSidebarPage(kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels", groupId?: string, topicId?: string) {

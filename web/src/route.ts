@@ -18,11 +18,16 @@ function decode(arg: string | undefined): string | null {
 function parsePanel(kind: string | undefined, arg: string | null): PanelPage | undefined {
   if (kind === "job" || kind === "routine" || kind === "groupSettings" || kind === "member") return arg ? { kind, id: arg } : undefined;
   if (kind === "file") return arg ? { kind, path: arg, full: false } : undefined;
+  if (kind === "assistantField") return arg === "dutyLong" || arg === "instructions" ? { kind, field: arg } : undefined;
+  if (kind === "assistantPick") {
+    return arg === "conversationModel" || arg === "workModel" || arg === "allowed" || arg === "color" ? { kind, field: arg } : undefined;
+  }
   if (kind === "routines" || kind === "skills" || kind === "knowledge" || kind === "rules" || kind === "topicRules" || kind === "topicModels" || kind === "assistant" || kind === "jobs" || kind === "newRoutine") return { kind };
 }
 
 function panelHash(page: PanelPage): string {
   if (page.kind === "job" || page.kind === "routine" || page.kind === "groupSettings" || page.kind === "member") return `/${page.kind}/${encodeURIComponent(page.id)}`;
+  if (page.kind === "assistantField" || page.kind === "assistantPick") return `/${page.kind}/${page.field}`;
   if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
 }

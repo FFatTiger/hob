@@ -21,6 +21,7 @@ import type { ProviderService } from "./providers.ts";
 import type { RouterManager } from "./router.ts";
 import type { JobManager } from "./jobs.ts";
 import type { RoutineScheduler } from "./routines.ts";
+import type { ProactiveService } from "./proactive.ts";
 import type { LegacyModels } from "./settings.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
@@ -35,6 +36,7 @@ import { PushService as PushServiceImpl } from "./push.ts";
 import { ProviderService as ProviderServiceImpl } from "./providers.ts";
 import { RouterManager as RouterManagerImpl } from "./router.ts";
 import { RoutineScheduler as RoutineSchedulerImpl } from "./routines.ts";
+import { ProactiveService as ProactiveServiceImpl } from "./proactive.ts";
 import { SettingsStore as SettingsStoreImpl } from "./settings.ts";
 import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
@@ -100,6 +102,8 @@ export interface HobRuntime {
   jobs: JobManager;
   delegations: DelegationManager;
   routines: RoutineScheduler;
+  /** 每天主动看一眼、安静时段的推迟 */
+  proactive: ProactiveService;
   /** Web Push：VAPID 密钥和订阅在 HOB_HOME/push.json，可见性只在内存里 */
   push: PushService;
   /** 消耗：从会话文件统计用量，单价从 models.dev 拉 */
@@ -237,6 +241,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.avatarDesign.recover();
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
+  runtime.proactive = new ProactiveServiceImpl(runtime);
   runtime.push = new PushServiceImpl({
     home: options.home,
     email: () => runtime.settings.settings.push.email,

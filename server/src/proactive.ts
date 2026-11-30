@@ -1,0 +1,518 @@
+// 主动联系：每天由主助手主动看一眼各处的状态，安静时段把到点的投递推到结束以后再送。
+// 事实从现有的待办、审批、任务、定时、检查记录和对话里收集；清单是空的不调用模型。
+// 推迟每次记在 HOB_HOME/system/proactive.json，重启后照原样补送。
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { Cron } from "croner";
+import type { Assistant, Group, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
+import { agoText } from "./time.ts";
+import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
+import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath, systemDir } from "./config.ts";
+import { readTodoBook } from "./todos.ts";
+import type { HobRuntime } from "./runtime.ts";
+import { newId } from "./ids.ts";
+
+/** 推迟送的一条：routine 是助手自己设的跟进，proactive 是每天主动看一眼。 */
+interface DeferredDelivery {
+  id: string;
+  kind: "routine" | "proactive";
+  routineId?: string;
+  dueAt: string;
+  createdAt: string;
+}
+
+interface ProactiveState {
+  lastLookAt?: string;
+  /** 这次主动看过、已经列给模型的条目：键 → 列出的本地日期（YYYY-MM-DD） */
+  seen: Record<string, string>;
+  deferred: DeferredDelivery[];
+}
+
+type FactGroup = "todos" | "waiting" | "blocked" | "scheduled" | "checks" | "asked";
+
+const FACT_HEADINGS: Record<FactGroup, string> = {
+  todos: "没做完的待办：",
+  waiting: "在等用户回答或确认：",
+  blocked: "受阻或失败、用户还没看到：",
+  scheduled: "今天和明天要到点的定时和跟进：",
+  checks: "上次主动看之后，定时检查命中过：",
+  asked: "问过用户、超过半天没回：",
+};
+
+const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked"];
+
+interface ProactiveFact {
+  key: string;
+  group: FactGroup;
+  text: string;
+}
+
+/** 一条对话（助手主对话/单聊、助手话题、群的综合、群话题）在这份事实清单里的位置。 */
+interface ConversationRef {
+  key: string;
+  assistantId: string;
+  place?: Place;
+  label: string;
+  items: Item[];
+  readAt?: string;
+  todoPath: string;
+}
+
+/** 半天没回：助手问了用户，用户一直没答，才列出来。 */
+const NO_REPLY_MS = 12 * 60 * 60 * 1000;
+/** 受阻/失败的任务只看最近这些天，老任务不再每天翻出来。 */
+const UNSEEN_JOB_DAYS = 7;
+/** 一条问话摘到这么长。 */
+const EXCERPT_MAX = 70;
+
+function localDate(timezone: string, at: Date): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+function localClock(timezone: string, at: Date): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(at);
+}
+
+/** 时区偏移：某一刻，这个时区的墙上时间比 UTC 早多少毫秒。 */
+function offsetMs(timezone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(at);
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const wall = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return wall - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+/** 时区里的某一天某个钟点对应的时间；迭代两次，跨夏令时也落对。 */
+function zonedDate(timezone: string, date: string, clock: string): Date {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = clock.split(":").map(Number);
+  const guess = Date.UTC(year!, month! - 1, day!, hour!, minute!);
+  let at = new Date(guess);
+  for (let index = 0; index < 2; index += 1) at = new Date(guess - offsetMs(timezone, at));
+  return at;
+}
+
+function minutesOf(clock: string): number {
+  const [hour, minute] = clock.split(":").map(Number);
+  return (hour ?? 0) * 60 + (minute ?? 0);
+}
+
+/** 具体时间点的定时（2026-11-08T09:00）在时区里的日期和钟点。 */
+function timePoint(schedule: string): { date: string; clock: string } | undefined {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(schedule.trim());
+  if (!match) return undefined;
+  return { date: match[1]!, clock: `${match[2]}:${match[3]}` };
+}
+
+function excerpt(text: string): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > EXCERPT_MAX ? `${clean.slice(0, EXCERPT_MAX)}…` : clean;
+}
+
+/**
+ * 主动联系的调度、事实清单和安静时段的推迟。
+ * 定时器全部由这里自己停（stop），设置变了调 reload。
+ */
+export class ProactiveService {
+  private daily: Cron[] = [];
+  private timers: NodeJS.Timeout[] = [];
+
+  constructor(private readonly runtime: HobRuntime) {}
+
+  private get timezone(): string {
+    return this.runtime.settings.settings.general.timezone;
+  }
+
+  private settings(): ProactiveSettings {
+    return proactiveSettings(this.runtime.settings.settings.general);
+  }
+
+  private get file(): string {
+    return join(systemDir(this.runtime.home), "proactive.json");
+  }
+
+  state(): ProactiveState {
+    try {
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<ProactiveState>;
+      return {
+        ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
+        seen: raw.seen && typeof raw.seen === "object" && !Array.isArray(raw.seen) ? raw.seen as Record<string, string> : {},
+        deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && typeof (entry as DeferredDelivery).kind === "string" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
+      };
+    } catch (error) {
+      // 文件坏了：当作还没看过，不拦住别的功能
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取主动联系状态失败：", error);
+      return { seen: {}, deferred: [] };
+    }
+  }
+
+  private save(state: ProactiveState): void {
+    const path = this.file;
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+    renameSync(tmp, path);
+  }
+
+  start(): void {
+    this.reload();
+    void this.releaseDeferred().catch((error) => console.error("补送推迟的投递失败：", error));
+  }
+
+  stop(): void {
+    for (const cron of this.daily) cron.stop();
+    this.daily = [];
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers = [];
+  }
+
+  /** 设置里的时间或开关变了：按现在的设置重新排每天那几次。 */
+  reload(): void {
+    for (const cron of this.daily) cron.stop();
+    this.daily = [];
+    const settings = this.settings();
+    if (!settings.enabled) return;
+    for (const time of settings.times) {
+      const [hour, minute] = time.split(":").map(Number);
+      const cron = new Cron(`${minute} ${hour} * * *`, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("主动看一眼失败：", error)));
+      this.daily.push(cron);
+    }
+  }
+
+  /** 现在是不是在安静时段里：开始早于结束时是同一天，否则跨午夜。 */
+  isQuiet(at: Date = new Date(), settings = this.settings()): boolean {
+    const start = minutesOf(settings.quietStart);
+    const end = minutesOf(settings.quietEnd);
+    if (start === end) return false;
+    const now = minutesOf(localClock(this.timezone, at));
+    return start < end ? now >= start && now < end : now >= start || now < end;
+  }
+
+  /** 安静时段结束的那一刻；不在安静时段里就是 undefined。 */
+  quietEndAfter(at: Date, settings = this.settings()): Date | undefined {
+    if (!this.isQuiet(at, settings)) return undefined;
+    const start = minutesOf(settings.quietStart);
+    const end = minutesOf(settings.quietEnd);
+    const clock = localClock(this.timezone, at);
+    const now = minutesOf(clock);
+    const today = localDate(this.timezone, at);
+    const crossesMidnight = start >= end;
+    let date = today;
+    if (crossesMidnight && now >= start) {
+      date = localDate(this.timezone, new Date(at.getTime() + 24 * 60 * 60 * 1000));
+    }
+    return zonedDate(this.timezone, date, settings.quietEnd);
+  }
+
+  /** 助手自己设的跟进到点，碰在安静时段里：往后推到结束再送。 */
+  shouldDeferRoutine(routine: Routine, at: Date = new Date()): boolean {
+    if (!isFollowUpRoutine(routine)) return false;
+    if (!routine.active) return false;
+    return this.isQuiet(at);
+  }
+
+  deferRoutine(routine: Routine, at: Date = new Date()): boolean {
+    return this.defer("routine", routine.id, at);
+  }
+
+  private defer(kind: DeferredDelivery["kind"], routineId: string | undefined, at: Date): boolean {
+    const due = this.quietEndAfter(at);
+    if (!due || due.getTime() <= at.getTime()) return false;
+    const state = this.state();
+    const existing = state.deferred.find((entry) => entry.kind === kind && entry.routineId === routineId);
+    if (existing) {
+      // 已经排着同一条：只确保定时器在
+      this.schedule(existing);
+      return true;
+    }
+    const record: DeferredDelivery = {
+      id: newId("df-"),
+      kind,
+      ...(routineId ? { routineId } : {}),
+      dueAt: due.toISOString(),
+      createdAt: at.toISOString(),
+    };
+    this.save({ ...state, deferred: [...state.deferred, record] });
+    this.schedule(record);
+    return true;
+  }
+
+  private schedule(record: DeferredDelivery): void {
+    const delay = Date.parse(record.dueAt) - Date.now();
+    if (!Number.isFinite(delay)) return;
+    const timer = setTimeout(() => void this.releaseDeferred().catch((error) => console.error("补送推迟的投递失败：", error)), Math.max(0, Math.min(delay, 2 ** 31 - 1)));
+    timer.unref?.();
+    this.timers.push(timer);
+  }
+
+  private take(id: string): DeferredDelivery | undefined {
+    const state = this.state();
+    const record = state.deferred.find((entry) => entry.id === id);
+    if (!record) return undefined;
+    this.save({ ...state, deferred: state.deferred.filter((entry) => entry.id !== id) });
+    return record;
+  }
+
+  /** 到点的推迟项照顺序送出去；还没到点的重新排上定时器。重启后也走这里补送。 */
+  async releaseDeferred(now: Date = new Date()): Promise<void> {
+    for (const record of this.state().deferred) {
+      const due = Date.parse(record.dueAt);
+      if (Number.isFinite(due) && due > now.getTime()) {
+        this.schedule(record);
+        continue;
+      }
+      if (!this.take(record.id)) continue;
+      await this.deliver(record);
+    }
+  }
+
+  private async deliver(record: DeferredDelivery): Promise<void> {
+    if (record.kind === "proactive") {
+      await this.look();
+      return;
+    }
+    if (!record.routineId) return;
+    const routine = this.runtime.store.routine(record.routineId);
+    if (!routine || !routine.active) return;
+    if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) return;
+    if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) return;
+    await this.runtime.routines.fire(routine.id);
+  }
+
+  /** 每天的那一次：先收集事实，清单里没有新东西就结束，不调用模型。 */
+  async look(now: Date = new Date()): Promise<void> {
+    const settings = this.settings();
+    if (!settings.enabled) return;
+    if (this.isQuiet(now, settings)) {
+      this.defer("proactive", undefined, now);
+      return;
+    }
+    const state = this.state();
+    const facts = this.collectFacts(now, state.lastLookAt);
+    const today = localDate(this.timezone, now);
+    // 只留今天的去重记录：昨天列过的今天重新算
+    const seen: Record<string, string> = {};
+    for (const [key, date] of Object.entries(state.seen)) if (date === today) seen[key] = date;
+    const fresh = facts.filter((fact) => seen[fact.key] !== today);
+    for (const fact of fresh) seen[fact.key] = today;
+    this.save({ ...state, lastLookAt: now.toISOString(), seen });
+    if (!fresh.length) return;
+    const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
+    if (!primary) return;
+    await this.runtime.router.event(primary.id, this.factsText(fresh), { proactive: true });
+  }
+
+  private factsText(facts: ProactiveFact[]): string {
+    const lines = ["每天主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
+    for (const group of FACT_ORDER) {
+      const groupFacts = facts.filter((fact) => fact.group === group);
+      if (!groupFacts.length) continue;
+      lines.push("", FACT_HEADINGS[group], ...groupFacts.map((fact) => fact.text));
+    }
+    return lines.join("\n");
+  }
+
+  /** 所有助手、群、话题各一份对话：事实清单在这上面找。 */
+  private conversations(): ConversationRef[] {
+    const store = this.runtime.store;
+    const out: ConversationRef[] = [];
+    for (const assistant of store.assistants()) {
+      const main: Place | undefined = undefined;
+      out.push({
+        key: `assistant:${assistant.id}`,
+        assistantId: assistant.id,
+        label: this.assistantLabel(assistant),
+        items: this.runtime.router.allItems(assistant.id),
+        readAt: store.state(assistant.id).readAt,
+        todoPath: assistantTodosPath(this.runtime.home, assistant.id),
+      });
+      if (!assistant.topics) continue;
+      for (const topic of store.assistantTopics(assistant.id)) {
+        if (topic.closedAt) continue;
+        const place: Place = { topicId: topic.id };
+        out.push({
+          key: `topic:${assistant.id}:${topic.id}`,
+          assistantId: assistant.id,
+          place,
+          label: this.assistantLabel(assistant, topic.id),
+          items: this.runtime.router.allItems(assistant.id, place),
+          readAt: store.assistantTopicState(assistant.id, topic.id).readAt,
+          todoPath: assistantTopicTodosPath(this.runtime.home, assistant.id, topic.id),
+        });
+      }
+    }
+    for (const group of store.groups()) {
+      if (group.parentId || group.closedAt) continue;
+      out.push({
+        key: `group:${group.id}`,
+        assistantId: group.ownerId,
+        label: this.groupLabel(group),
+        items: store.groupItems(group.id),
+        readAt: store.groupState(group.id).readAt,
+        todoPath: groupTodosPath(this.runtime.home, group.id),
+      });
+      for (const topic of store.groups()) {
+        if (topic.parentId !== group.id || topic.closedAt) continue;
+        out.push({
+          key: `group:${topic.id}`,
+          assistantId: group.ownerId,
+          label: this.groupLabel(topic),
+          items: store.groupItems(topic.id),
+          readAt: store.groupState(topic.id).readAt,
+          todoPath: groupTodosPath(this.runtime.home, topic.id),
+        });
+      }
+    }
+    return out;
+  }
+
+  private assistantLabel(assistant: Assistant, topicId?: string): string {
+    if (topicId) {
+      const topic = this.runtime.store.assistantTopic(assistant.id, topicId);
+      const name = `话题「${topic?.name ?? topicId}」`;
+      return assistant.primary ? `你的${name}` : `${assistant.name} 的${name}`;
+    }
+    const main = assistant.topics ? "主对话" : "单聊";
+    return assistant.primary ? `你的${main}` : `${assistant.name} 的${main}`;
+  }
+
+  private groupLabel(group: Group): string {
+    const parent = group.parentId ? this.runtime.store.group(group.parentId) : undefined;
+    return parent ? `群「${parent.name}」的话题「${group.name}」` : `群「${group.name}」`;
+  }
+
+  private routineLabel(routine: Routine): string {
+    return this.labelFor(routine.assistantId, routine.groupId ? { groupId: routine.groupId } : routine.topicId ? { topicId: routine.topicId } : undefined);
+  }
+
+  private labelFor(assistantId: string, place: Place | undefined): string {
+    if (place?.groupId) {
+      const group = this.runtime.store.group(place.groupId);
+      return group ? this.groupLabel(group) : place.groupId;
+    }
+    const assistant = this.runtime.store.assistant(assistantId);
+    if (!assistant) return assistantId;
+    return this.assistantLabel(assistant, place?.topicId);
+  }
+
+  /** 事实清单：每条都带所在的对话，方便模型说清是哪个助手、哪个话题。 */
+  collectFacts(now: Date = new Date(), lastLookAt?: string): ProactiveFact[] {
+    const facts: ProactiveFact[] = [];
+    const conversations = this.conversations();
+
+    for (const conversation of conversations) {
+      const where = conversation.label;
+      // 没做完的待办，以及多久没动
+      let book: { items: { text: string; status: "todo" | "doing" | "done" }[]; updatedAt?: string };
+      try {
+        book = readTodoBook(conversation.todoPath);
+      } catch (error) {
+        console.error(`读取待办失败：${conversation.todoPath}`, error);
+        book = { items: [] };
+      }
+      for (const item of book.items) {
+        if (item.status === "done") continue;
+        const age = book.updatedAt ? agoText(this.timezone, new Date(book.updatedAt), now) : "有一阵";
+        const state = item.status === "doing" ? "做到一半" : "还没开始";
+        const place = conversation.place;
+        const key = `todo:${conversation.assistantId}:${place?.groupId ?? place?.topicId ?? "main"}:${item.text}`;
+        facts.push({ key, group: "todos", text: `- ${where}：${item.text}（${state}），${age}没动` });
+      }
+
+      // 助手问过用户、超过半天没回
+      const last = [...conversation.items].reverse().find((item) => item.kind === "user" || item.kind === "assistant");
+      if (last?.kind === "assistant" && /[?？]/.test(last.text)) {
+        const age = now.getTime() - Date.parse(last.at);
+        if (Number.isFinite(age) && age >= NO_REPLY_MS) {
+          facts.push({
+            key: `asked:${last.id}`,
+            group: "asked",
+            text: `- ${where}：助手问「${excerpt(last.text)}」，${agoText(this.timezone, new Date(last.at), now)}，还没回`,
+          });
+        }
+      }
+    }
+
+    // 在等用户回答、确认或审批的卡片和任务，以及等了多久
+    for (const approval of this.runtime.store.approvals()) {
+      if (approval.status !== "pending") continue;
+      facts.push({
+        key: `approval:${approval.id}`,
+        group: "waiting",
+        text: `- ${this.labelFor(approval.assistantId, { ...(approval.groupId ? { groupId: approval.groupId } : {}), ...(approval.topicId ? { topicId: approval.topicId } : {}) })}：等你答复「${approval.title}」（${agoText(this.timezone, new Date(approval.createdAt), now)}）`,
+      });
+    }
+    for (const job of this.runtime.store.jobs()) {
+      if (job.status !== "waiting") continue;
+      const at = job.rounds?.at(-1)?.startedAt ?? job.startedAt ?? job.createdAt;
+      facts.push({
+        key: `job-wait:${job.id}`,
+        group: "waiting",
+        text: `- ${this.labelFor(job.assistantId, this.jobPlace(job))}：任务「${job.title}」在等你回复（${agoText(this.timezone, new Date(at), now)}）`,
+      });
+    }
+
+    // 受阻或失败、用户还没看到的任务
+    const readAt = new Map(conversations.map((conversation) => [conversation.key, conversation.readAt]));
+    for (const job of this.runtime.store.jobs()) {
+      if (job.status !== "stuck" && job.status !== "failed") continue;
+      if (!job.endedAt) continue;
+      if (now.getTime() - Date.parse(job.endedAt) > UNSEEN_JOB_DAYS * 24 * 60 * 60 * 1000) continue;
+      const place = this.jobPlace(job);
+      const seenAt = readAt.get(this.placeKey(job.assistantId, place));
+      if (seenAt && job.endedAt <= seenAt) continue;
+      const status = job.status === "failed" ? "失败" : "受阻";
+      facts.push({
+        key: `job-bad:${job.id}`,
+        group: "blocked",
+        text: `- ${this.labelFor(job.assistantId, place)}：任务「${job.title}」${status}${job.statusReason ? `——${excerpt(job.statusReason)}` : ""}（${agoText(this.timezone, new Date(job.endedAt), now)}），用户还没看到`,
+      });
+    }
+
+    // 今天和明天要跑的单次定时和跟进
+    const today = localDate(this.timezone, now);
+    const tomorrow = localDate(this.timezone, new Date(now.getTime() + 24 * 60 * 60 * 1000));
+    for (const routine of this.runtime.store.routines()) {
+      if (!routine.active || !routine.once) continue;
+      for (const schedule of routine.schedules) {
+        const point = timePoint(schedule);
+        if (!point || (point.date !== today && point.date !== tomorrow)) continue;
+        const day = point.date === today ? "今天" : "明天";
+        const kind = isFollowUpRoutine(routine) ? "跟进" : "定时";
+        facts.push({
+          key: `due:${routine.id}:${schedule}`,
+          group: "scheduled",
+          text: `- ${day} ${point.clock} ${this.routineLabel(routine)}：${routine.name}（${kind}）`,
+        });
+      }
+    }
+
+    // 上次主动看之后，定时检查命中过的
+    const since = lastLookAt ? Date.parse(lastLookAt) : now.getTime();
+    for (const routine of this.runtime.store.routines()) {
+      for (const entry of routine.checks?.history ?? []) {
+        if (entry.outcome !== "hit") continue;
+        if (!(Date.parse(entry.at) > since)) continue;
+        facts.push({
+          key: `check:${routine.id}:${entry.at}`,
+          group: "checks",
+          text: `- ${this.routineLabel(routine)}：定时「${routine.name}」检查到新内容（${agoText(this.timezone, new Date(entry.at), now)}）`,
+        });
+      }
+    }
+
+    return facts;
+  }
+
+  private jobPlace(job: Job): Place | undefined {
+    if (job.groupId) return { groupId: job.groupId };
+    if (job.topicId) return { topicId: job.topicId };
+    return undefined;
+  }
+
+  /** 任务所在的对话，和 conversations() 里的 key 对应。 */
+  private placeKey(assistantId: string, place: Place | undefined): string {
+    if (place?.groupId) return `group:${place.groupId}`;
+    if (place?.topicId) return `topic:${assistantId}:${place.topicId}`;
+    return `assistant:${assistantId}`;
+  }
+}

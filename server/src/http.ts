@@ -244,6 +244,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (patch.models || patch.general?.showPage !== undefined) router.releaseSessions();
     runtime.jobs.pump();
     runtime.routines.reload();
+    runtime.proactive.reload();
     return c.json(next);
   });
 

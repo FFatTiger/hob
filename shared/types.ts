@@ -1327,6 +1327,17 @@ export type LoreTestResult =
 
 export type Theme = "system" | "light" | "dark";
 
+/**
+ * 主动联系：每天由主助手主动看一眼的时间、安静时段和总开关。
+ * 时间都是设置时区里的钟点（"HH:MM"）；安静时段跨午夜时从开始到第二天结束。
+ */
+export interface ProactiveSettings {
+  enabled: boolean; // 每天主动看一眼的开关
+  times: string[]; // 每天几点主动看一眼，可以多个；空数组 = 不主动看
+  quietStart: string; // 安静时段开始
+  quietEnd: string; // 安静时段结束
+}
+
 /** 设置 → 通用。 */
 export interface GeneralSettings {
   /** 是否允许助手生成展示页面；旧设置缺省为开启。 */
@@ -1345,6 +1356,8 @@ export interface GeneralSettings {
   /** 逗号分隔的 NO_PROXY 主机列表。 */
   noProxy: string;
   aboutYou: { name: string; language: string; notes: string }; // 空字符串 = 没填，提示词里就不出这一节
+  /** 主动联系；旧设置没有这个字段时按默认值（开、每天 09:00、安静时段 22:00–08:00） */
+  proactive?: ProactiveSettings;
 }
 
 /** 设置 → 工作。 */

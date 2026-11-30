@@ -84,6 +84,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   releaseIdleTodosAtStartup(runtime);
   void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
   runtime.routines.start();
+  runtime.proactive.start();
   runtime.jobs.startWatchdog();
   runtime.desktopEvents.restart();
   // 消耗统计第一次要扫一遍会话文件（几百 MB）：先异步跑起来，服务不等它
@@ -107,6 +108,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       runtime.routines.stop();
+      runtime.proactive.stop();
       runtime.scriptTools.close();
       runtime.jobs.disposeAll();
       runtime.router.recordShutdownTurns();

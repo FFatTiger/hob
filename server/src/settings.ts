@@ -29,6 +29,8 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
+import { DEFAULT_PROACTIVE, isClockTime, proactiveSettings } from "../../shared/proactive.ts";
+import type { ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -92,7 +94,7 @@ export function systemTimezone(): string {
 
 export function defaultSettings(timezone = systemTimezone(), models: ModelSettings = seedModels()): Settings {
   return {
-    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" } },
+    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE, times: [...DEFAULT_PROACTIVE.times] } },
     providers: [],
     models,
     image: { source: "off" },
@@ -221,6 +223,20 @@ function normalizePrices(raw: unknown): Record<string, TokenPrice> {
   return prices;
 }
 
+/** 主动联系：格式不对的项退回已有的值（手改坏文件不影响启动），时间点去重排序。 */
+function normalizeProactive(raw: unknown, base: ProactiveSettings): ProactiveSettings {
+  const input = (raw ?? {}) as Partial<ProactiveSettings>;
+  const times = Array.isArray(input.times)
+    ? [...new Set(input.times.filter(isClockTime))].sort()
+    : [...base.times];
+  return {
+    enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
+    times,
+    quietStart: isClockTime(input.quietStart) ? input.quietStart : base.quietStart,
+    quietEnd: isClockTime(input.quietEnd) ? input.quietEnd : base.quietEnd,
+  };
+}
+
 /** 把读到的（或补丁里的）内容规整成合法设置：不合法的项退回默认值，时区不合法直接报错。 */
 function normalize(raw: unknown, base: Settings): Settings {
   const input = (raw ?? {}) as Partial<Settings>;
@@ -247,6 +263,7 @@ function normalize(raw: unknown, base: Settings): Settings {
         language: text(about.language, base.general.aboutYou.language),
         notes: text(about.notes, base.general.aboutYou.notes),
       },
+      proactive: normalizeProactive(general.proactive, proactiveSettings(base.general)),
     },
     models: normalizeModels(input.models, base.models),
     providers: normalizeProviders(input.providers ?? base.providers),
@@ -398,6 +415,21 @@ export class SettingsStore {
     if (general.proxy !== undefined) checkProxy(general.proxy);
     if (general.avatarSeries !== undefined && !isAvatarSeriesId(general.avatarSeries)) {
       throw new Error("头像系列无效。");
+    }
+    if (general.proactive !== undefined) {
+      const proactive = general.proactive as unknown as Record<string, unknown>;
+      if (proactive.enabled !== undefined && typeof proactive.enabled !== "boolean") {
+        throw new Error("主动联系开关无效。");
+      }
+      if (proactive.times !== undefined && (!Array.isArray(proactive.times) || !proactive.times.every(isClockTime))) {
+        throw new Error("主动联系的时间要写成 HH:MM，例如 09:00。");
+      }
+      if (proactive.quietStart !== undefined && !isClockTime(proactive.quietStart)) {
+        throw new Error("安静时段的开始时间要写成 HH:MM，例如 22:00。");
+      }
+      if (proactive.quietEnd !== undefined && !isClockTime(proactive.quietEnd)) {
+        throw new Error("安静时段的结束时间要写成 HH:MM，例如 08:00。");
+      }
     }
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {
       throw new Error("任务思考档选择方式无效：可选值为 auto 或 fixed。");

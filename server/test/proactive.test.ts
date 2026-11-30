@@ -1,0 +1,265 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Approval, Job, ProactiveSettings } from "../../shared/types.ts";
+import { assistantTodosPath, groupTodosPath } from "../src/config.ts";
+import { writeTodos } from "../src/todos.ts";
+import { defaultSettings, SettingsStore } from "../src/settings.ts";
+import { ProactiveService } from "../src/proactive.ts";
+import { isFollowUpRoutine } from "../../shared/proactive.ts";
+import { makeHob, text, type TestHob } from "./helpers.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function setNow(iso: string): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(iso));
+}
+
+afterEach(() => vi.useRealTimers());
+
+function approval(overrides: Partial<Approval> = {}): Approval {
+  return {
+    id: "q-1",
+    assistantId: "hob",
+    title: "确认报名材料",
+    options: [{ key: "A", label: "确认" }],
+    status: "pending",
+    source: "router",
+    createdAt: "2026-11-26T08:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function job(overrides: Partial<Job> = {}): Job {
+  return {
+    id: "t-1",
+    assistantId: "hob",
+    title: "整理报价",
+    instruction: "整理报价",
+    status: "failed",
+    statusReason: "缺少材料",
+    createdAt: "2026-11-27T00:00:00.000Z",
+    endedAt: "2026-11-27T01:00:00.000Z",
+    stats: { reads: 0, commands: 0, edits: 0 },
+    activity: [],
+    ...overrides,
+  };
+}
+
+function quiet(hob: TestHob): ProactiveSettings {
+  return hob.runtime.settings.settings.general.proactive!;
+}
+
+describe("主动联系设置", () => {
+  it("新设置有一组默认值：开、每天 09:00、安静时段 22:00–08:00", () => {
+    const settings = defaultSettings("Asia/Shanghai");
+    expect(settings.general.proactive).toEqual({ enabled: true, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" });
+  });
+
+  it("保存后读回来，旧设置缺这一节时补默认值", () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-proactive-settings-"));
+    try {
+      const store = new SettingsStore(home);
+      const saved = store.patch(store.get().revision, { general: { proactive: { enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" } } })!;
+      expect(saved.settings.general.proactive).toEqual({ enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" });
+      const reread = new SettingsStore(home);
+      expect(reread.settings.general.proactive).toEqual({ enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("时间写得不对直接报错", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const revision = hob.runtime.settings.get().revision;
+      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, times: ["25:00"], quietStart: "22:00", quietEnd: "08:00" } } })).toThrow(/HH:MM/);
+      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, times: ["09:00"], quietStart: "晚上", quietEnd: "08:00" } } })).toThrow(/安静时段的开始时间/);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("跟进只认助手自己设的单次定时", () => {
+    expect(isFollowUpRoutine({ once: true, instructionBy: "hob" })).toBe(true);
+    expect(isFollowUpRoutine({ once: true, instructionBy: "user" })).toBe(false);
+    expect(isFollowUpRoutine({ once: false, instructionBy: "hob" })).toBe(false);
+    expect(isFollowUpRoutine({ instructionBy: "hob" })).toBe(false);
+  });
+});
+
+describe("主动看一眼：事实清单", () => {
+  it("待办、等你确认、受阻任务、今明两天的定时和追问、检查命中都收得到，并带所在对话", async () => {
+    setNow("2026-11-27T01:30:00Z"); // 上海 09:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date();
+      const store = hob.runtime.store;
+      const base = store.assistant("hob")!;
+      store.saveAssistant({ ...base, id: "tutor", name: "课程助手", duty: "课程报名", primary: false });
+      const group = hob.runtime.groups.create({ name: "家里维修", purpose: "维修协调", ownerId: "hob", members: ["hob"] });
+
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      writeTodos(groupTodosPath(hob.home, group.id), [{ text: "等师傅回电", status: "doing" }]);
+      store.saveApproval(approval({ groupId: group.id, title: "确认是否更换整机", createdAt: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString() }));
+      store.saveJob(job({ endedAt: new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString() }));
+      store.saveJob(job({ id: "t-wait", title: "核对材料", status: "waiting", endedAt: undefined, startedAt: new Date(now.getTime() - 3 * 60 * 60 * 1000).toISOString() }));
+
+      const followUp = hob.runtime.routines.create({ assistantId: "hob", name: "周四面签", instruction: "问一句结果", schedules: ["2026-11-27T18:00"], once: true, instructionBy: "hob" });
+      hob.runtime.routines.create({ assistantId: "hob", name: "月底对账", instruction: "核对账单", schedules: ["2026-11-28T09:00"], once: true, instructionBy: "user" });
+      const watched = hob.runtime.routines.create({ assistantId: "hob", name: "价格监测", instruction: "看价格", schedules: ["0 9 * * *"] });
+      store.saveRoutine({ ...watched, checks: { total: 1, hits: 1, history: [{ at: new Date(now.getTime() - 30 * 60 * 1000).toISOString(), outcome: "hit", tools: [] }] } });
+
+      const facts = new ProactiveService(hob.runtime).collectFacts(now, new Date(now.getTime() - 60 * 60 * 1000).toISOString());
+      const all = facts.map((fact) => fact.text).join("\n");
+      expect(all).toContain("你的单聊：确认报名材料（还没开始）");
+      expect(all).toContain("群「家里维修」：等师傅回电（做到一半）");
+      expect(all).toContain("群「家里维修」：等你答复「确认是否更换整机」");
+      expect(all).toContain("任务「核对材料」在等你回复");
+      expect(all).toContain("任务「整理报价」失败——缺少材料");
+      expect(all).toContain("今天 18:00 你的单聊：周四面签（跟进）");
+      expect(all).toContain("明天 09:00 你的单聊：月底对账（定时）");
+      expect(all).toContain("定时「价格监测」检查到新内容");
+      expect(followUp.id).toBeTruthy();
+      expect(facts.length).toBeGreaterThanOrEqual(8);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("助手问过用户、超过半天没回才列出来", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date();
+      hob.faux.setResponses([text("需要我先帮你占位吗？")]);
+      await hob.runtime.router.send("hob", { text: "帮我看看课程报名" });
+      await hob.runtime.router.waitIdle("hob");
+      const fresh = new ProactiveService(hob.runtime).collectFacts(now);
+      expect(fresh.map((fact) => fact.text).join("\n")).not.toContain("还没回");
+
+      const later = new Date(now.getTime() + 13 * 60 * 60 * 1000);
+      const facts = new ProactiveService(hob.runtime).collectFacts(later);
+      expect(facts.map((fact) => fact.text).join("\n")).toContain("需要我先帮你占位吗？");
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("主动看一眼：什么时候不打扰", () => {
+  it("清单是空的就不调用模型，也不写对话", async () => {
+    setNow("2026-11-27T01:30:00Z"); // 上海 09:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      const before = hob.runtime.router.items("hob").items.length;
+      await hob.runtime.proactive.look();
+      expect(event).not.toHaveBeenCalled();
+      expect(hob.runtime.router.items("hob").items.length).toBe(before);
+      expect(hob.runtime.proactive.state().lastLookAt).toBeTruthy();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("有事实就作为事件送进主助手；同一天同一件事第二次不再列", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(event.mock.calls[0]![0]).toBe("hob");
+      expect(event.mock.calls[0]![1]).toContain("每天主动看一眼");
+      expect(event.mock.calls[0]![1]).toContain("确认报名材料");
+
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+
+      // 第二天重新列
+      setNow("2026-11-28T01:30:00Z");
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("关掉开关就不跑", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const revision = hob.runtime.settings.get().revision;
+      hob.runtime.settings.patch(revision, { general: { proactive: { enabled: false, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" } } });
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event).not.toHaveBeenCalled();
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("安静时段推迟", () => {
+  it("助手自己设的跟进在安静时段到点：先记下，结束时再送，重启后照样补送", async () => {
+    setNow("2026-11-27T14:30:00Z"); // 上海 22:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      const routine = hob.runtime.routines.create({ assistantId: "hob", name: "周四面签", instruction: "问一句结果", schedules: ["0 9 * * *"], once: true, instructionBy: "hob" });
+      await hob.runtime.routines.fire(routine.id);
+      expect(event).not.toHaveBeenCalled();
+      expect(hob.runtime.store.routine(routine.id)).toMatchObject({ active: true });
+      const deferred = hob.runtime.proactive.state().deferred;
+      expect(deferred).toHaveLength(1);
+      expect(deferred[0]).toMatchObject({ kind: "routine", routineId: routine.id, dueAt: "2026-11-28T00:00:00.000Z" });
+
+      // 重启：新的服务从文件里读出来，安静时段结束后补送
+      const restarted = new ProactiveService(hob.runtime);
+      setNow("2026-11-28T00:00:01Z"); // 上海 08:00:01
+      await restarted.releaseDeferred();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.store.routine(routine.id)).toMatchObject({ active: false, stopReason: "hit" });
+      expect(hob.runtime.proactive.state().deferred).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("用户自己设的定时不推迟", async () => {
+    setNow("2026-11-27T14:30:00Z"); // 上海 22:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      const routine = hob.runtime.routines.create({ assistantId: "hob", name: "交房租", instruction: "提醒我交房租", schedules: ["0 9 * * *"], once: true, instructionBy: "user" });
+      await hob.runtime.routines.fire(routine.id);
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.proactive.state().deferred).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("安静时段里到点的主动看一眼推到结束，结束以后补送", async () => {
+    setNow("2026-11-27T14:30:00Z"); // 上海 22:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event).not.toHaveBeenCalled();
+      expect(hob.runtime.proactive.state().deferred).toMatchObject([{ kind: "proactive", dueAt: "2026-11-28T00:00:00.000Z" }]);
+
+      setNow("2026-11-28T00:00:01Z");
+      await hob.runtime.proactive.releaseDeferred();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(event.mock.calls[0]![1]).toContain("确认报名材料");
+      expect(hob.runtime.proactive.state().deferred).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+});

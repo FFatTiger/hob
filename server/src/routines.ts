@@ -267,6 +267,11 @@ export class RoutineScheduler {
     if (!routine || !routine.active) return;
     if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) return;
     if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) return;
+    // 助手自己设的跟进碰在安静时段里：推到结束再送，这一次不算跑过
+    if (this.runtime.proactive.shouldDeferRoutine(routine)) {
+      this.runtime.proactive.deferRoutine(routine);
+      return;
+    }
     let outcome: RoutineTick["outcome"] | undefined;
     try {
       outcome = (await this.tick(routine)).outcome;

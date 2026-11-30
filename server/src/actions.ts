@@ -1,7 +1,7 @@
 import { t } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, askFirstRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { distinctSprite, parseSprite } from "../../shared/sprites.ts";
-import { getAvatarSeries, isAvatarSeriesId } from "../../shared/avatar-series.ts";
+import { getAvatarSeries, isAvatarSeriesId, resolveSeriesPicks } from "../../shared/avatar-series.ts";
 import { assignAvatarForNewAssistant } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
 import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
@@ -778,6 +778,20 @@ export async function updateAssistant(runtime: HobRuntime, id: string, body: Ass
   if (body.avatarPicks !== undefined) {
     if (nextAvatarPicks) next.avatarPicks = nextAvatarPicks;
     else delete next.avatarPicks;
+  }
+  // 别的助手按职责自动分到的角色没存下来，每次现算、尽量不重复：这个助手选了别人正在用的角色，那个助手就会被挤到别的角色。
+  // 选之前先把其余助手眼下看到的角色固定成它们自己的选择，谁都不跟着变（宁可两个助手同一个角色）。
+  if (body.avatarPicks !== undefined) {
+    for (const seriesId of Object.keys(body.avatarPicks as Record<string, unknown>)) {
+      if (seriesId === "flame" || !isAvatarSeriesId(seriesId) || assistant.avatarPicks?.[seriesId] === next.avatarPicks?.[seriesId]) continue;
+      const shown = resolveSeriesPicks(getAvatarSeries(seriesId), store.assistants());
+      for (const other of store.assistants()) {
+        if (other.id === id || other.avatarPicks?.[seriesId] || !shown[other.id]) continue;
+        const pinned: Assistant = { ...other, avatarPicks: { ...(other.avatarPicks ?? {}), [seriesId]: shown[other.id]! } };
+        store.saveAssistant(pinned);
+        bus.emit({ type: "assistant", assistant: router.summary(pinned) });
+      }
+    }
   }
   // topics 只允许通过 /topic-mode 单向开启，PATCH 忽略该字段以保留原值
   store.saveAssistant(next);

@@ -138,11 +138,11 @@ interface WorkerState {
   lastActivityAt: number;
   pausedMs: number;
   pausedAt?: number;
+  /** 在等用户的事有几件（提问、插件的确认卡）：大于 0 算暂停，不看门狗 */
+  waits: number;
   nextReminder: number;
   finishTimer?: NodeJS.Timeout;
   ask?: (label: string) => void;
-  /** 正在等待用户操作 MCP Elicitation 卡片的数量 */
-  waitingElicitations?: number;
   /** 用户叫停了：收尾期间这个 worker 的 report/追问都不再算数 */
   stopped?: boolean;
   /** 正在跑的工具步骤，按 toolCallId 存：输出更新、跑完都按同一个步骤 id 替换 */
@@ -534,47 +534,12 @@ export class JobManager {
     const existingNames = new Set([...workerTools(abilities), ...customTools.map(tool => tool.name), "tool_search"]);
     const onElicitation: PluginElicitationHandler = async (payload) => {
       const worker = this.workers.get(job.id);
-      if (worker) {
-        worker.waitingElicitations = (worker.waitingElicitations ?? 0) + 1;
-        if (worker.pausedAt === undefined) worker.pausedAt = Date.now();
-        const latest = this.store.job(job.id);
-        if (latest?.status === "running" && !worker.stopped) {
-          const waiting: Job = { ...latest, status: "waiting" };
-          this.store.saveJob(waiting);
-          worker.job = waiting;
-          this.bus.emit({ type: "job", job: waiting });
-        }
-      }
-      const releaseWait = () => {
-        const current = this.workers.get(job.id);
-        if (!current) return;
-        current.waitingElicitations = Math.max(0, (current.waitingElicitations ?? 1) - 1);
-        if (!current.waitingElicitations && !current.ask) {
-          if (current.pausedAt !== undefined) {
-            current.pausedMs += Date.now() - current.pausedAt;
-            current.pausedAt = undefined;
-          }
-          const latest = this.store.job(job.id);
-          if (latest?.status === "waiting" && !current.stopped) {
-            const resumed: Job = { ...latest, status: "running" };
-            this.store.saveJob(resumed);
-            current.job = resumed;
-            this.bus.emit({ type: "job", job: resumed });
-          }
-        }
-        current.lastActivityAt = Date.now();
-      };
+      if (worker) this.beginWait(worker);
       try {
         const handle = await this.runtime.router.addPluginElicitationCard(job.assistantId, placeOf(job), payload);
-        return {
-          ...handle,
-          onDone: () => {
-            handle.onDone?.();
-            releaseWait();
-          },
-        };
+        return { ...handle, onDone: () => { handle.onDone?.(); if (worker) this.endWait(worker); } };
       } catch (error) {
-        releaseWait();
+        if (worker) this.endWait(worker);
         throw error;
       }
     };
@@ -667,6 +632,7 @@ export class JobManager {
       askedFollowUp: false,
       lastActivityAt: Date.now(),
       pausedMs: 0,
+      waits: 0,
       nextReminder: 1,
       steps: new Map(),
       readPaths: new Map(),
@@ -1273,11 +1239,7 @@ export class JobManager {
       worker.ask = resolveAnswer;
     });
     const delegationId = !job.routineId && job.delegationId && this.runtime.delegations.resume(job.delegationId) ? job.delegationId : undefined;
-    const waiting: Job = { ...job, status: "waiting" };
-    this.store.saveJob(waiting);
-    worker.job = waiting;
-    worker.pausedAt = Date.now();
-    this.bus.emit({ type: "job", job: waiting });
+    this.beginWait(worker);
     const cancel = () => {
       if (worker.ask !== resolveAnswer) return;
       worker.ask = undefined;
@@ -1288,15 +1250,7 @@ export class JobManager {
         this.bus.emit({ type: "approval", approval: expired });
       }
       this.deliveredQuestions.delete(approval.id);
-      const current = this.store.job(jobId);
-      if (current?.status === "waiting") {
-        worker.job = { ...current, status: "running" };
-        this.store.saveJob(worker.job);
-        this.bus.emit({ type: "job", job: worker.job });
-      }
-      if (worker.pausedAt !== undefined) worker.pausedMs += Date.now() - worker.pausedAt;
-      worker.pausedAt = undefined;
-      worker.lastActivityAt = Date.now();
+      this.endWait(worker);
       resolveAnswer("（提问已中止）");
     };
     if (signal?.aborted) { cancel(); return answer; }
@@ -1364,23 +1318,41 @@ export class JobManager {
     await this.finish(jobId, "stuck", undefined, `提问没有得到答复：${approval.title}${detail ? `（${detail}）` : ""}`);
   }
 
+  /** 工人开始等用户（提问、插件的确认卡）：几件等待叠在一起，只从第一件起算暂停；任务标成待确认。 */
+  private beginWait(worker: WorkerState): void {
+    if (worker.waits++ === 0) worker.pausedAt = Date.now();
+    const current = this.store.job(worker.job.id);
+    if (current?.status === "running" && !worker.stopped) {
+      const waiting: Job = { ...current, status: "waiting" };
+      this.store.saveJob(waiting);
+      worker.job = waiting;
+      this.bus.emit({ type: "job", job: waiting });
+    }
+  }
+
+  /** 一件等待结束：还有别的等着就继续等；都没了才回到 running，等待的时间记进 pausedMs，不算任务耗时。 */
+  private endWait(worker: WorkerState): void {
+    if (worker.waits > 0 && --worker.waits === 0 && worker.pausedAt !== undefined) {
+      worker.pausedMs += Date.now() - worker.pausedAt;
+      worker.pausedAt = undefined;
+    }
+    worker.lastActivityAt = Date.now();
+    const current = this.store.job(worker.job.id);
+    if (!worker.waits && !worker.stopped && current?.status === "waiting") {
+      const resumed: Job = { ...current, status: "running" };
+      this.store.saveJob(resumed);
+      worker.job = resumed;
+      this.bus.emit({ type: "job", job: resumed });
+    }
+  }
+
   /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）。 */
   resolveAsk(approval: Approval, answer: string): void {
     const worker = approval.jobId ? this.workers.get(approval.jobId) : undefined;
-    const job = approval.jobId ? this.store.job(approval.jobId) : undefined;
-    if (job && job.status === "waiting" && !worker?.waitingElicitations) {
-      const next: Job = { ...job, status: "running" };
-      this.store.saveJob(next);
-      this.bus.emit({ type: "job", job: next });
-      if (worker) worker.job = next;
-    }
-    worker?.ask?.(answer);
-    if (worker) {
-      worker.ask = undefined;
-      if (worker.pausedAt !== undefined) worker.pausedMs += Date.now() - worker.pausedAt;
-      worker.pausedAt = undefined;
-      worker.lastActivityAt = Date.now();
-    }
+    if (!worker?.ask) return;
+    worker.ask(answer);
+    worker.ask = undefined;
+    this.endWait(worker);
   }
 
   startWatchdog(): void {
@@ -1429,8 +1401,8 @@ export class JobManager {
           }
         }
       }
-      // 在等用户答提问或确认卡片不算没响应：等多久都是用户的事
-      if (!worker.ask && !worker.waitingElicitations && !worker.session?.isStreaming && now - worker.lastActivityAt > idleMs) {
+      // 在等用户（提问卡、插件的确认卡）不算没响应：等多久都是用户的事
+      if (!worker.waits && !worker.session?.isStreaming && now - worker.lastActivityAt > idleMs) {
         void this.finish(jobId, "stuck", undefined, `${Math.round(idleMs / 60_000)} 分钟无响应`);
       }
     }

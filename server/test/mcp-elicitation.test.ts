@@ -2,13 +2,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { McpError } from "@earendil-works/pi-mcp";
 import type { CardRecord } from "../../shared/types.ts";
-import { answerCard, recoverElicitationCards } from "../src/actions.ts";
+import { answerApproval, answerCard, recoverElicitationCards } from "../src/actions.ts";
 import { validateCard } from "../src/cards.ts";
 import { buildElicitationCard, parseElicitationRequest, resolveElicitationAction } from "../src/mcp-elicitation.ts";
 import { pluginToolsForAssistant } from "../src/plugin-host.ts";
-import { call, makeHob, seedPluginSource, text } from "./helpers.ts";
+import { call, makeHob, seedPluginSource, text, waitFor } from "./helpers.ts";
 
 const ELICITATION_FIXTURE = fileURLToPath(new URL("./fixtures/mcp-elicitation-fixture.mjs", import.meta.url));
 
@@ -429,6 +430,51 @@ describe("mcp elicitation runtime flow", () => {
       await hob.runtime.jobs.waitIdle(30_000);
       expect(hob.runtime.store.job(job.id)?.status).toBe("done");
       expect(hob.runtime.store.job(job.id)?.summary).toContain("磁盘检查完成");
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+    }
+  });
+
+  it("任务里提问和表单卡交错：等待叠在一起只算一次暂停，提问答复或中止时表单卡还开着就继续等", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await setupElicitationPlugin(hob);
+      vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
+      // 同一批里两个工具并行：插件工具出表单卡，ask_user 提问
+      hob.faux.setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall("github_confirm_exec", { command: "df -h" }), fauxToolCall("ask_user", { title: "要不要顺便清理日志", options: [{ label: "清理" }, { label: "不用" }] })],
+          { stopReason: "toolUse" },
+        ),
+        call("report", { outcome: "done", result: "磁盘检查完成" }),
+        text("磁盘检查好了。"),
+      ]);
+      const job = await hob.runtime.jobs.start("hob", { title: "检查磁盘", instruction: "调用确认工具检查磁盘" });
+      await waitFor(() =>
+        hob.runtime.store.cards().some((c) => c.status === "open" && c.plugin?.elicitation)
+        && hob.runtime.store.approvals().some((a) => a.jobId === job.id && a.status === "pending"));
+      const card = hob.runtime.store.cards().find((c) => c.status === "open" && c.plugin?.elicitation)!;
+      const approval = hob.runtime.store.approvals().find((a) => a.jobId === job.id && a.status === "pending")!;
+      expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+
+      // 答了提问：表单卡还开着，任务继续等，等用户的时钟不停
+      expect((await answerApproval(hob.runtime, approval.id, { key: "A" })).status).toBe(200);
+      expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+
+      // 再提一次问然后中止（调用方不等了）：表单卡还开着，照样不算恢复运行，也不算超时或无响应
+      const controller = new AbortController();
+      const second = hob.runtime.jobs.askQuestion(job.id, { title: "要不要重启", options: [{ key: "A", label: "要" }, { key: "B", label: "不要" }] }, controller.signal);
+      controller.abort();
+      await second;
+      expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+      hob.runtime.jobs.checkStalls(Date.now() + 24 * 3600_000);
+      expect(hob.runtime.store.job(job.id)?.status).toBe("waiting");
+
+      // 答了表单卡：没有别的等待了，任务接着做完
+      expect((await answerCard(hob.runtime, card.id, { action: { tag: "button", elicitation_action: "accept" }, button_text: "允许" })).status).toBe(200);
+      await hob.runtime.jobs.waitIdle(30_000);
+      expect(hob.runtime.store.job(job.id)).toMatchObject({ status: "done", summary: "磁盘检查完成" });
     } finally {
       await hob.runtime.plugins.close();
       hob.close();

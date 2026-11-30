@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, eyeReach } from "../../shared/avatar-series.ts";
@@ -8,6 +8,8 @@ import { checkImageAvatar, checkPixelAvatar, failureReason } from "../src/avatar
 
 const fixtures = join(import.meta.dirname, "fixtures", "avatar-gen");
 const reference = join(import.meta.dirname, "..", "..", ".scratch", "v2", "ref", "avatar-gen", "pixel16");
+/** 原型结果只在开发仓库里（.scratch 不随公开仓库发出），没有就跳过对照。 */
+const hasReference = existsSync(join(reference, "lion.json"));
 
 async function fixture(name: string) {
   return decodeImage(new Uint8Array(readFileSync(join(fixtures, `${name}.png`))));
@@ -38,7 +40,7 @@ describe("像素系列规整（移植 convert.py）", () => {
     expect(transparent.report.touchesEdge).toBe(false);
   });
 
-  it("像素狮子：网格、眼睛、眼睛底色和原型结果一致，四个方向都能动", async () => {
+  it.skipIf(!hasReference)("像素狮子：网格、眼睛、眼睛底色和原型结果一致，四个方向都能动", async () => {
     const expected = JSON.parse(readFileSync(join(reference, "lion.json"), "utf8")) as { art: string[]; eyeBg: string; eyeColor: string | null; pal: Record<string, string>; ink: string; eyes: number; grid: number[] };
     const { result, report } = normalizePixel(await fixture("pixel-pass"), 36, [255, 0, 255]);
     expect(result.art).toEqual(expected.art);
@@ -53,7 +55,7 @@ describe("像素系列规整（移植 convert.py）", () => {
     expect([reach.l, reach.r, reach.u, reach.d].every((v) => v >= 0.5)).toBe(true);
   });
 
-  it("像素熊猫：浅色眼睛落在深色眼罩上，眼罩换成单独的色键，眼睛颜色记下", async () => {
+  it.skipIf(!hasReference)("像素熊猫：浅色眼睛落在深色眼罩上，眼罩换成单独的色键，眼睛颜色记下", async () => {
     const expected = JSON.parse(readFileSync(join(reference, "panda.json"), "utf8")) as { art: string[]; eyeBg: string; eyeColor: string; pal: Record<string, string> };
     const { result, report } = normalizePixel(await fixture("pixel-panda"), 36, [255, 0, 255]);
     // 眼睛、眼罩的形状和原型一致；缩小过的样图在眼罩边界上有个别格子出入（1296 格里十来格）

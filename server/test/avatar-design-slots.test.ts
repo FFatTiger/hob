@@ -8,11 +8,14 @@ import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import { lookOf } from "../../shared/look.ts";
 import { parseSprite, PROPS } from "../../shared/sprites.ts";
 import { faceById } from "../../shared/faces.ts";
-import { designDutySeries } from "../../.scratch/v2/eval/avatar-builtin/design-slots.mjs";
 import { IMAGE_CONTRACT } from "../src/avatar-prompt.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { fakeImageServer, makeHob, text, type TestHob } from "./helpers.ts";
+
+/** 设计脚本只在开发仓库里（.scratch 不随公开仓库发出），没有就跳过。 */
+const script = join(import.meta.dirname, "..", "..", ".scratch", "v2", "eval", "avatar-builtin", "design-slots.mjs");
+const { designDutySeries } = existsSync(script) ? await import(script) : { designDutySeries: undefined };
 
 /** 选角表里的角色名：一行一个，顺序和 designAssistants（主助手在前，其余按创建时间）一致。 */
 const ROLE_NAMES = ["鲸鱼娘", "纸页鲸", "闹钟鲸", "火箭鲸", "书页鲸", "调色鲸", "看板鲸", "机柜鲸", "终端鲸", "盾牌鲸", "钱袋鲸", "小虫鲸", "哑铃鲸", "小屋鲸", "圆柱鲸", "信号鲸"];
@@ -55,7 +58,7 @@ function close(ctx: { server: { close: () => Promise<void> }; hob: TestHob }): v
   void ctx.server.close();
 }
 
-describe("按常见职责位设计一套自带系列（假模型 + 假图像服务）", () => {
+describe.skipIf(!designDutySeries)("按常见职责位设计一套自带系列（假模型 + 假图像服务）", () => {
   it("16 个职责位各建一个助手 → 选角 → 基准 → 画其余的 → 收工，产出目录里有整套系列", async () => {
     const ctx = await setup(Array.from({ length: DUTY_SLOTS.length + 4 }, () => "image-flat-raw.png"));
     const out = outDir();

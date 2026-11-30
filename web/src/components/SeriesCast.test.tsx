@@ -125,7 +125,7 @@ describe("详情页：按头像取图", () => {
   });
 });
 
-describe("设计页：说一句话 → 选角 → 定基准 → 画其余的", () => {
+describe("设计页：说一句话 → 构思 → 定基准 → 画其余的", () => {
   const role = (face: string, name: string, subject: string, action: string, emblem: boolean): AvatarRole => ({ face, name, subject, action, emblem });
   const roles = [
     role("hob", "铁皮队长", "a rounded tin robot captain with one antenna", "standing straight with both hands behind its back", false),
@@ -153,26 +153,26 @@ describe("设计页：说一句话 → 选角 → 定基准 → 画其余的", (
     expect(plain).toContain("生图");
     expect(plain).toContain("世界的来源");
     expect(plain).toContain("按这句话新想");
-    expect(plain).toContain("沿用当前这套");
+    expect(plain).toContain("只换画风");
     expect(plain).toContain("系列名");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>开始设计<\/button>/);
   });
 
-  it("看选角：一行一个在用的头像，行上写用它的助手名（几个用顿号连起来）；两次助手用同一个头像只有一行", () => {
-    // 产品负责人和写作改用同一个头像 page：选角表应该只有两行（hob、page）
+  it("看构思：一行一个在用的头像，行上写用它的助手名（几个用顿号连起来）；两次助手用同一个头像只有一行", () => {
+    // 产品负责人和写作改用同一个头像 page：构思表应该只有两行（hob、page）
     const shared = [team[0]!, { ...team[1]!, sprite: "page" }, { ...team[2]!, sprite: "page", name: "产品负责人" }];
     const sharedRoles = [roles[0]!, { ...roles[1]!, face: "page" }];
     const REVIEW_SHARED: AvatarSeries = { ...REVIEW, design: { ...REVIEW.design!, roles: sharedRoles } } as AvatarSeries;
     setup({ assistants: shared, avatarGen: { generated: [], runs: [], series: [REVIEW_SHARED], seriesErrors: [] } });
     const html = renderToStaticMarkup(<SeriesDesign id={REVIEW_SHARED.id} />);
     const plain = text(html);
-    expect(designStage(REVIEW_SHARED)).toBe("选角");
-    expect(plain).toContain("看选角");
+    expect(designStage(REVIEW_SHARED)).toBe("构思");
+    expect(plain).toContain("看构思");
     expect(plain).toContain("写作、产品负责人");
     expect(plain).toContain("铁皮队长");
-    // 选角表只有两行，两个开关（只有主助手那个没有标志物）
+    // 构思表只有两行，两个开关（只有主助手那个没有标志物）
     expect((html.match(/class="cast-row"/g) ?? []).length).toBe(2);
-    expect(plain).toContain("重新想角色");
+    expect(plain).toContain("重新想");
     expect(plain).toContain("开始画");
   });
 

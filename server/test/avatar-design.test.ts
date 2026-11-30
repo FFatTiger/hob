@@ -251,7 +251,7 @@ describe("设计一套新头像：选角 → 定基准 → 画其余的", () => 
       await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design?.error), 20_000);
       const failed = (await ctx.seriesOf(created.id))!;
       expect(failed.design!.roles).toBeUndefined();
-      expect(failed.design!.error).toContain("选角失败");
+      expect(failed.design!.error).toContain("构思失败");
       // 重试（不丢已改的选角表：这时还没有表）
       const list = designAssistants(hob);
       hob.faux.setResponses([text(castReply(list.length))]);

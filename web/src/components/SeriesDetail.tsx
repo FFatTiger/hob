@@ -456,7 +456,7 @@ export function GenCard({ run, series, sprite, onRetry }: {
         </span>
         {run.role ? <span className="gen-subject" title={run.role.subject}>{run.role.name}</span> : null}
       </div>
-      <Step label={t("角色")} state={run.role ? "done" : run.status === "failed" ? "failed" : "done"}>
+      <Step label={t("构思")} state={run.role ? "done" : run.status === "failed" ? "failed" : "done"}>
         {run.role ? <span className="gen-text" title={run.role.subject}>{run.role.name}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (

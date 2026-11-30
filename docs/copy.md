@@ -99,9 +99,14 @@
 | 职责简介 / 详细职责 | role / responsibilities |
 | 补充提示词（助手） | Additional prompt |
 | 头像系列 | Avatar style |
-| 头像 / 形象 / 画风 / 原画风 | Avatars / Cast / Style / Original style |
+| 头像 | Avatar |
+| 预设头像 | Preset avatar |
+| 自定义头像 | Custom avatar |
+| 形象 | Look |
+| 画风 | Style |
+| 原画风 | Original style |
 | 现在的头像 / 原来的头像（详情页左边的那个） | Current avatar / Original avatar |
-| 选角 / 选角表 / 角色 | cast / cast table / role |
+| 构思 / 构思表 | concept / concept table |
 | 基准 / 全家福 | lead / lineup |
 | 头像特征 / 标志物 / 代表色（助手设置里只在画头像时用的一项） | Avatar traits / Emblem / Color |
 | 界面样式 / 圆角 / 平铺 | Layout style / Rounded / Flat |

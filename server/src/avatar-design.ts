@@ -267,9 +267,9 @@ export class AvatarSeriesDesigner {
   /** 选角：缺标志物的头像先用 300 的写一次，然后一次模型调用读完所有在用的头像。整个世界重新选。 */
   recast(id: string): { error?: string; status?: number } {
     const series = this.read(id);
-    if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在选角这一步。"), status: 400 };
-    if (series.design.casting) return { error: t("正在选角。"), status: 409 };
-    if (series.design.source) return { error: t("这套沿用了另一套的图，不能重新选角。"), status: 400 };
+    if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在构思这一步。"), status: 400 };
+    if (series.design.casting) return { error: t("正在构思。"), status: 409 };
+    if (series.design.source) return { error: t("这套沿用了另一套的图，不能重新想。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     this.write({ ...series, design: { ...series.design, casting: true, error: undefined } });
@@ -313,7 +313,7 @@ export class AvatarSeriesDesigner {
     const current = this.read(id);
     if (!current) return { ok: false, error: t("这套系列不在了。") };
     const design = options.design ?? castDesignOf(current);
-    if (!design) return { ok: false, error: t("这套系列没有选角要用的设计。") };
+    if (!design) return { ok: false, error: t("这套系列没有构思要用的设计。") };
     // 缺标志物的头像（自画道具、没有道具推得出来的）先让用它的一个助手写一个：选角时要照着它写动作。关着标志物就不必
     if (design.emblem) {
       for (const { face, assistants } of entries) {
@@ -363,11 +363,11 @@ export class AvatarSeriesDesigner {
         { reasoning: "off", maxTokens: Math.min(4000, 200 + lines * 120), signal: AbortSignal.timeout(CAST_TIMEOUT_MS), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
       );
       if (response.stopReason === "error" || response.stopReason === "aborted") {
-        return { ok: false, error: t("选角失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("90 秒内没有回答") : t("模型没有给出回答")) }) };
+        return { ok: false, error: t("构思失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("90 秒内没有回答") : t("模型没有给出回答")) }) };
       }
       return { ok: true, text: textOfContent(response.content) };
     } catch (error) {
-      return { ok: false, error: t("选角失败：{reason}", { reason: error instanceof Error ? error.message : String(error) }) };
+      return { ok: false, error: t("构思失败：{reason}", { reason: error instanceof Error ? error.message : String(error) }) };
     }
   }
 
@@ -378,22 +378,22 @@ export class AvatarSeriesDesigner {
   saveRoles(id: string, input: unknown): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (!Array.isArray(input)) return { error: t("选角表不对。"), status: 400 };
+    if (!Array.isArray(input)) return { error: t("构思表不对。"), status: 400 };
     const known = new Set((series.design.roles ?? []).map((role) => role.face));
     const roles: AvatarRole[] = [];
     for (const raw of input) {
-      if (!raw || typeof raw !== "object") return { error: t("选角表不对。"), status: 400 };
+      if (!raw || typeof raw !== "object") return { error: t("构思表不对。"), status: 400 };
       const row = raw as Record<string, unknown>;
       const face = typeof row.face === "string" ? row.face : "";
-      if (!known.has(face)) return { error: t("选角表里有这套系列没有的头像。"), status: 400 };
+      if (!known.has(face)) return { error: t("构思表里有这套系列没有的头像。"), status: 400 };
       const name = clampChars(typeof row.name === "string" ? row.name : "", ROLE_NAME_MAX);
       const subject = clampWords(typeof row.subject === "string" ? row.subject : "", ROLE_TEXT_MAX_WORDS);
       const action = clampWords(typeof row.action === "string" ? row.action : "", ROLE_TEXT_MAX_WORDS);
-      if (!name) return { error: t("每个角色都要有中文名。"), status: 400 };
-      if (!subject) return { error: t("每个角色都要有英文外观描述。"), status: 400 };
+      if (!name) return { error: t("每个头像都要有中文名。"), status: 400 };
+      if (!subject) return { error: t("每个头像都要有英文外观描述。"), status: 400 };
       roles.push({ face, name, subject, action, emblem: row.emblem !== false });
     }
-    if (roles.length !== known.size) return { error: t("选角表少了头像。"), status: 400 };
+    if (roles.length !== known.size) return { error: t("构思表少了头像。"), status: 400 };
     this.write({ ...series, design: { ...series.design!, roles, error: undefined } });
     return {};
   }
@@ -402,12 +402,12 @@ export class AvatarSeriesDesigner {
   drawBase(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft" || series.design.step !== "cast") return { error: t("这套系列不在定基准这一步。"), status: 400 };
-    if (!series.design.roles?.length) return { error: t("先看选角表再开始画。"), status: 400 };
+    if (!series.design.roles?.length) return { error: t("先看构思表再开始画。"), status: 400 };
     if (!series.design.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
     const mainFace = this.mainFaceId();
-    if (!mainFace || !this.roleOf(series, mainFace)) return { error: t("选角表里没有主助手的头像。"), status: 400 };
+    if (!mainFace || !this.roleOf(series, mainFace)) return { error: t("构思表里没有主助手的头像。"), status: 400 };
     this.write({ ...series, design: { ...series.design, base: undefined, step: "base", error: undefined } });
     const started = this.runtime.avatarGen.startRoles(id, [mainFace], { auto: true });
     return started.error ? { error: started.error, status: started.status } : {};
@@ -417,7 +417,7 @@ export class AvatarSeriesDesigner {
   recastReset(id: string): { error?: string; status?: number } {
     const series = this.read(id);
     if (!series || series.design?.status !== "draft") return { error: t("这套系列不在设计中。"), status: 400 };
-    if (series.design.step !== "cast") return { error: t("只有看选角这一步能重新想角色。"), status: 400 };
+    if (series.design.step !== "cast") return { error: t("只有看构思这一步能重新想。"), status: 400 };
     this.dropSamples(series);
     const cleared = this.read(id);
     if (!cleared?.design) return { error: t("这套系列不在了。"), status: 404 };
@@ -486,7 +486,7 @@ export class AvatarSeriesDesigner {
       if (saved.error) return saved;
       updated = this.read(id) ?? series;
     }
-    if (!this.roleOf(updated, face)) return { error: t("选角表里没有这个头像。"), status: 400 };
+    if (!this.roleOf(updated, face)) return { error: t("构思表里没有这个头像。"), status: 400 };
     if (!updated.design?.styleText) return { error: t("还缺一句画风描述。"), status: 400 };
     const step = updated.design.step;
     if (step === "cast") return { error: t("先开始画主助手的头像。"), status: 400 };
@@ -534,7 +534,7 @@ export class AvatarSeriesDesigner {
     }
     const reason = this.cannotGenerateReason();
     if (reason) return { error: reason, status: 400 };
-    if (this.casting.has(faceId)) return { error: t("正在给这个头像选角。"), status: 409 };
+    if (this.casting.has(faceId)) return { error: t("正在给这个头像构思。"), status: 409 };
     const writable = series.origin?.source === "user";
     // 失败了要说实话：自己设计的系列记在 design.error；自带 / 插件装的系列写不回去，就记成这个头像的一次失败生成（详情页能看到原因、点重试）
     const fail = (message: string) => {
@@ -588,7 +588,7 @@ export class AvatarSeriesDesigner {
   recover(): void {
     for (const series of this.runtime.avatarSeries.list()) {
       if (series.design?.status !== "draft") continue;
-      if (series.design.casting) this.write({ ...series, design: { ...series.design, casting: false, error: t("Hob 重启，选角中断了") } });
+      if (series.design.casting) this.write({ ...series, design: { ...series.design, casting: false, error: t("Hob 重启，构思中断了") } });
     }
   }
 

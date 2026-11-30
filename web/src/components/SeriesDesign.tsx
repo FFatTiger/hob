@@ -23,9 +23,9 @@ export function designStage(series: AvatarSeries): string {
   if (!design) return "";
   if (design.step === "drawing") return t("画其余的");
   if (design.step === "base") return t("定基准");
-  if (design.casting) return t("正在选角");
+  if (design.casting) return t("正在构思");
   if (!design.roles?.length && !design.error) return t("旧的设计流程");
-  return t("选角");
+  return t("构思");
 }
 
 function Step({ line, children }: { line: string; children?: ReactNode }) {
@@ -34,7 +34,7 @@ function Step({ line, children }: { line: string; children?: ReactNode }) {
 
 /** 进度四步：准备、选角、定基准、画其余的。当前这一步高亮。 */
 function StageLine({ current }: { current: "prepare" | "cast" | "base" | "drawing" }) {
-  const steps: [typeof current, string][] = [["prepare", t("准备")], ["cast", t("选角")], ["base", t("定基准")], ["drawing", t("画其余的")]];
+  const steps: [typeof current, string][] = [["prepare", t("准备")], ["cast", t("构思")], ["base", t("定基准")], ["drawing", t("画其余的")]];
   return (
     <div className="cast-stages" aria-label={t("进度")}>
       {steps.map(([key, label]) => <span key={key} className={key === current ? "on" : undefined}>{label}</span>)}
@@ -152,7 +152,7 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel, currentSe
       {mode === "custom" ? (
         <div className="field"><textarea rows={2} value={styleText} maxLength={400} placeholder={t("一句英文画风描述，比如：Soft pastel gouache, thick outlines")} onChange={(e) => setStyleText(e.target.value)} disabled={busy} /></div>
       ) : null}
-      <div className="note">{mode === "library" ? t("画风用画风库里的固定句子，不再让模型每次现写。") : mode === "custom" ? t("你自己写的这句直接给出图模型，不再润色。") : t("没选画风时，选角那一次模型调用顺带写一句英文画风。")}</div>
+      <div className="note">{mode === "library" ? t("画风用画风库里的固定句子，不再让模型每次现写。") : mode === "custom" ? t("你自己写的这句直接给出图模型，不再润色。") : t("没选画风时，构思那一次模型调用顺带写一句英文画风。")}</div>
 
       <div className="lbl">{t("制作方式")}</div>
       <div className="cast-line"><span className="cast-value">{t("生图")}</span></div>
@@ -160,12 +160,12 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel, currentSe
 
       <div className="lbl">{t("世界的来源")}</div>
       <Seg
-        items={[{ key: "new", label: t("按这句话新想") }, { key: "reuse", label: t("沿用当前这套的角色") }]}
+        items={[{ key: "new", label: t("按这句话新想") }, { key: "reuse", label: t("只换画风") }]}
         value={source ? "reuse" : "new"}
         onChange={(key) => setSource(key === "reuse" && currentSeries ? currentSeries.id : undefined)}
         disabled={busy || !canReuse}
       />
-      <div className="note">{source ? t("角色照「{name}」里每个助手现在的角色，只换画风；出图时还附上那张图当参考，认得出是同一只。", { name: avatarName(currentSeries!) }) : canReuse ? t("按这句话给每个助手新想一个角色。") : t("当前这套头像没有现成的角色可以沿用，只能新想。")}</div>
+      {source ? null : <div className="note">{canReuse ? t("按这句话给每个在用的头像想一个样子。") : t("当前这套头像没有现成的图可以沿用，只能新想。")}</div>}
 
       <div className="lbl">{t("系列名")}</div>
       <div className="field"><input value={name} maxLength={30} placeholder={t("不填就用一句话的前几个字")} onChange={(e) => setName(e.target.value)} disabled={busy} /></div>
@@ -261,7 +261,7 @@ export function SeriesDesign({ id }: { id: string }) {
     return (
       <>
         <SubBack label={t("外观")} />
-        <PageHead title={t("设计一套新头像")} desc={t("说一句话，选个画风；模型给每个助手选一个角色，先画主助手，满意了这张当基准，其余的带着基准画。")} />
+        <PageHead title={t("设计一套新头像")} desc={t("说一句话，选个画风；模型给每个在用的头像想一个样子，先画主助手，满意了这张当基准，其余的带着基准画。")} />
         <StageLine current="prepare" />
         {draft && draft.id !== series?.id ? (
           <Group>
@@ -317,7 +317,7 @@ export function SeriesDesign({ id }: { id: string }) {
   };
   const recast = async () => {
     if (doneCount || rows.some((role) => role.subject !== roles.find((entry) => entry.face === role.face)?.subject || role.action !== roles.find((entry) => entry.face === role.face)?.action)) {
-      if (!window.confirm(t("重新想角色会覆盖你改过的选角，已经画好的图也会丢掉。继续？"))) return;
+      if (!window.confirm(t("重新想会覆盖你改过的内容，已经画好的图也会丢掉。继续？"))) return;
     }
     await run(() => designAvatarSeries.recast(series.id));
   };
@@ -337,7 +337,7 @@ export function SeriesDesign({ id }: { id: string }) {
           <dt>{t("画风")}</dt>
           <dd>{design.style ? avatarName(avatarStyleById(design.style) ?? { name: design.style }) : t("按描述定")}{design.styleText ? <span className="series-style-en"> · {design.styleText}</span> : null}</dd>
           <dt>{t("世界的来源")}</dt>
-          <dd>{design.source ? t("沿用「{name}」的角色", { name: avatarName(getAvatarSeries(design.source)) }) : t("按这句话新想")}</dd>
+          <dd>{design.source ? t("只换「{name}」的画风", { name: avatarName(getAvatarSeries(design.source)) }) : t("按这句话新想")}</dd>
         </dl>
         {design.refs.length ? <div className="series-refs">{design.refs.map((path) => <img key={path} className="series-ref-img" src={fileUrl(path, { thumb: true })} alt={t("参考图")} />)}</div> : null}
         <div className="sfoot">
@@ -351,20 +351,20 @@ export function SeriesDesign({ id }: { id: string }) {
           {!design.step && !design.casting && !design.error ? (
             <>
               <div className="lbl">{t("旧的设计流程")}</div>
-              <div className="note">{t("这套是旧的设计流程做的系列，没有选角表。已经画好的角色照样能用；剩下的可以在这套的详情页里单个重画。")}</div>
+              <div className="note">{t("这套是旧的设计流程做的系列，没有构思表。已经画好的图照样能用；剩下的可以在这套的详情页里单个重画。")}</div>
               {series.hob ? <div className="sfoot"><span className="sp" /><button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run(() => designAvatarSeries.finish(series.id))}>{t("收进画廊")}</button></div> : null}
             </>
           ) : (
             <>
-              <div className="lbl">{t("选角")}</div>
-              {design.casting ? <Step line={t("模型正在读所有在用的头像，给每个头像选一个角色…")}><Icon name="spin" size={14} className="spin" /></Step> : null}
+              <div className="lbl">{t("构思")}</div>
+              {design.casting ? <Step line={t("模型正在给每个在用的头像想一个样子…")}><Icon name="spin" size={14} className="spin" /></Step> : null}
               {!design.casting && design.error ? (
                 <div className="gen-result">
                   <div className="gen-fail">{design.error}</div>
                   <div className="gen-actions"><button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run(() => designAvatarSeries.cast(series.id))}>{t("重试")}</button></div>
                 </div>
               ) : null}
-              {!design.casting && !design.error ? <div className="note">{t("等模型给每个头像选角。")}</div> : null}
+              {!design.casting && !design.error ? <div className="note">{t("等模型构思。")}</div> : null}
             </>
           )}
         </Group>
@@ -373,8 +373,8 @@ export function SeriesDesign({ id }: { id: string }) {
       {roles.length && design.step === "cast" ? (
         <>
           <Group>
-            <div className="lbl">{t("看选角")}</div>
-            <div className="note">{t("每个在用的头像在「{world}」里是一个角色。外观和动作可以直接改；有标志物的头像默认带着它，可以整套关掉。", { world: design.description.length > 40 ? `${design.description.slice(0, 40)}…` : design.description })}</div>
+            <div className="lbl">{t("看构思")}</div>
+            <div className="note">{t("每个在用的头像在「{world}」里的样子。外观和动作可以直接改；有标志物的头像默认带着它，可以整套关掉。", { world: design.description.length > 40 ? `${design.description.slice(0, 40)}…` : design.description })}</div>
             {emblemRows.length ? (
               <div className="cast-all-emblem">
                 <span>{allEmblem ? t("都带标志物") : t("都不带标志物")}</span>
@@ -394,7 +394,7 @@ export function SeriesDesign({ id }: { id: string }) {
               ))}
             </div>
             <div className="sfoot">
-              <button type="button" className="hob-btn" disabled={busy} onClick={() => void recast()}>{t("重新想角色")}</button>
+              <button type="button" className="hob-btn" disabled={busy} onClick={() => void recast()}>{t("重新想")}</button>
               <span className="sp" />
               <button type="button" className="hob-btn hob-btn-primary" disabled={busy || imageOff} onClick={() => void saveAndDraw()}>{t("开始画")}</button>
             </div>

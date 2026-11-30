@@ -171,14 +171,14 @@ export class AvatarGenManager {
     if (checked.error) return { runs: [], error: checked.error, status: checked.status };
     const series = checked.series!;
     const roles = options.roles ?? series.design?.roles ?? [];
-    if (!roles.length) return { runs: [], error: t("这套系列还没有选角表。"), status: 400 };
+    if (!roles.length) return { runs: [], error: t("这套系列还没有构思表。"), status: 400 };
     const created: AvatarGenRun[] = [];
     const now = new Date().toISOString();
     for (const face of new Set(faces)) {
       const target = faceById(face);
       if (!target) return { runs: [], error: t("没有这个头像。"), status: 404 };
       const role = roles.find((entry) => entry.face === face);
-      if (!role) return { runs: [], error: t("选角表里没有「{name}」这个头像。", { name: target.name }), status: 400 };
+      if (!role) return { runs: [], error: t("构思表里没有「{name}」这个头像。", { name: target.name }), status: 400 };
       if (this.runningFor(seriesId, face)) continue;
       const users = this.usersOf(face);
       created.push(this.enqueue({
@@ -252,7 +252,7 @@ export class AvatarGenManager {
     }
     const role = run.role;
     if (!role) {
-      this.update(run.id, { status: "failed", step: undefined, error: t("这个头像还没有选角，不知道长什么样。"), endedAt: new Date().toISOString() });
+      this.update(run.id, { status: "failed", step: undefined, error: t("这个头像还没有构思，不知道长什么样。"), endedAt: new Date().toISOString() });
       return;
     }
 

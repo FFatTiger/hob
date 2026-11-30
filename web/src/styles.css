@@ -3180,20 +3180,21 @@ html:lang(en) .screen .v {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 长文本的编辑页：整页一块输入框 */
+/* 长文本的编辑页：整页一块输入框，高度就是右栏剩下的那一整块 */
 .pbody.sidebar-page-assistantField {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
+  min-height: 0;
 }
 .as-edit {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
 }
 .as-edit-text {
-  flex: 1;
-  min-height: calc(100dvh - 150px);
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 14px 16px;
   border-radius: 10px;
   background: var(--field);

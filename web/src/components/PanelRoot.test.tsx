@@ -116,16 +116,16 @@ it("助手右栏和编辑页仅在非主助手绑定工作目录时只读展示"
   expect(renderToStaticMarkup(<Panel page={null} />)).not.toContain("工作目录");
   expect(renderToStaticMarkup(<Panel page={{ kind: "assistant" }} />)).not.toContain("工作目录");
 
-  // 普通助手绑定 cwd 后只读展示
+  // 普通助手绑定 cwd 后只读展示：和别的属性同一种行，行尾没有 ›，页面上不留说明文字
   data.profiles.dev.assistant.cwd = "/workspace/hob-web";
   const nowHtml = renderToStaticMarkup(<Panel page={null} />);
   expect(nowHtml).toContain("工作目录");
   expect(nowHtml).toContain("/workspace/hob-web");
   const settingsHtml = renderToStaticMarkup(<Panel page={{ kind: "assistant" }} />);
   expect(settingsHtml).toContain("工作目录");
-  expect(settingsHtml).toContain('class="field ro"');
-  expect(settingsHtml).toContain("/workspace/hob-web");
-  expect(settingsHtml).toContain("创建时已绑定，不可修改。");
+  expect(settingsHtml).toContain('/workspace/hob-web');
+  expect(settingsHtml).toContain('class="arow ro"');
+  expect(settingsHtml).not.toContain("创建时已绑定，不可修改。");
 });
 
 it("群与话题右栏及群编辑页按来源只读展示工作目录，未绑定不渲染", () => {

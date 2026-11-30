@@ -729,7 +729,7 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
 
 /** 火苗本身：12×12 的火苗画在 16×16 格子的底下四行留白处，道具和颜色在渲染时叠上去。 */
 const FLAME_ART = [
-  ...Array<string>(SPRITE_SIZE - FLAME.length).fill("".padEnd(SPRITE_SIZE, ".")),
+  ...Array<string>(SPRITE_SIZE - FLAME.length).fill(".".repeat(SPRITE_SIZE)),
   ...FLAME.map((row) => row.padEnd(SPRITE_SIZE, ".")),
 ];
 

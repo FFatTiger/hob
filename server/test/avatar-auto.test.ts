@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantSummary } from "../../shared/types.ts";
+import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { buildAdminTools } from "../src/admin-tools.ts";
 import { createApp } from "../src/http.ts";
@@ -39,52 +39,19 @@ describe("新建助手自动配头像", () => {
     }
   });
 
-  it("挑不到（原来是自画头像）：开关开着、图像生成配了 → 自动排一次生成，生成好自动换上", async () => {
-    const server = await fakeImageServer(["pixel-pass.png"]);
+  it("自画头像的新助手也按职责分到一行：不生成，工具返回里说配了哪个角色", async () => {
     const hob = makeHob();
     try {
-      imageOn(hob, server.base);
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-pixel" } });
-      // 动物这几套也走新流程：先给这个助手写一个标志物（自画道具推不出来），再选角，然后带着基准的狮子画
-      hob.faux.setResponses([text("小书签"), text("1|书虫猫头鹰|a brown owl with a tiny book|holding a tiny book")]);
       const tool = buildAdminTools(hob.runtime, "hob", undefined, { primary: true }).find((item) => item.name === "create_assistant")!;
       const result = await run(tool, { ...NEW_ASSISTANT, sprite: "custom", prop_art: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 } });
       expect(result.ok).toBe(true);
-      expect(result.text).toContain("头像：这套系列里没有合适的角色，已开始生成。");
+      expect(result.text).toMatch(/头像：按职责配了「.+」。，?$/);
+      expect(hob.runtime.avatarGen.view().runs).toEqual([]);
       const assistant = hob.runtime.store.assistants().find((a) => a.name === NEW_ASSISTANT.name)!;
-      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "animals-pixel" && run.assistantId === assistant.id), 20_000);
-      const run_ = hob.runtime.avatarGen.view().runs.find((run) => run.seriesId === "animals-pixel" && run.assistantId === assistant.id)!;
-      expect(run_).toMatchObject({ seriesId: "animals-pixel", status: "running", auto: true });
-      await waitFor(() => hob.runtime.avatarGen.run(run_.id)!.status !== "running", 20_000);
-      expect(hob.runtime.avatarGen.run(run_.id)!.status).toBe("done");
-      // 生成好自动换上
-      expect(hob.runtime.store.assistant(assistant.id)!.avatarPicks).toEqual({ "animals-pixel": run_.id });
+      // 选角结果里给它补了一行，不是映射不上
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), assistant.id)?.characterId).toBeTruthy();
     } finally {
-      await server.close();
-      hob.close();
-    }
-  });
-
-  it("开关关着：不生成，原因说清去哪里开；图像生成没配：不生成，原因说清去哪里配置", async () => {
-    const server = await fakeImageServer([]);
-    const hob = makeHob();
-    try {
-      imageOn(hob, server.base);
-      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-pixel", avatarAutoGenerate: false } });
-      const tool = buildAdminTools(hob.runtime, "hob", undefined, { primary: true }).find((item) => item.name === "create_assistant")!;
-      const off = await run(tool, { ...NEW_ASSISTANT, name: "关着的", sprite: "custom", prop_art: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 } });
-      expect(off.text).toContain("头像：这套系列里没有合适的角色；设置里关着「新助手挑不到角色时自动生成头像」。");
-      expect(hob.runtime.avatarGen.view().runs).toEqual([]);
-      // 开关打开但图像生成没配
-      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarAutoGenerate: true, avatarSeries: "animals-pixel" } });
-      hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "off" });
-      const noImage = await run(tool, { ...NEW_ASSISTANT, name: "没配图", sprite: "custom", prop_art: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 } });
-      expect(noImage.text).toContain("头像：这套系列里没有合适的角色；图像生成还没配置，去 设置 → 图像生成 配置。");
-      expect(hob.runtime.avatarGen.view().runs).toEqual([]);
-      // 详情页照旧标「映射不上」：助手没有选择
-      expect(hob.runtime.store.assistants().find((a) => a.name === "没配图")!.avatarPicks).toBeUndefined();
-    } finally {
-      await server.close();
       hob.close();
     }
   });
@@ -102,12 +69,10 @@ describe("新建助手自动配头像", () => {
     }
   });
 
-  it("界面上点草稿卡的「创建」也走同一处：接口返回里带头像那一句，映射不上时开始生成", async () => {
-    const server = await fakeImageServer(["pixel-pass.png"]);
+  it("界面上点草稿卡的「创建」也走同一处：接口返回里带头像那一句，按职责补一行", async () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     try {
-      imageOn(hob, server.base);
       hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { avatarSeries: "animals-pixel" } });
       const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
       const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -115,15 +80,13 @@ describe("新建助手自动配头像", () => {
       const { newId } = await import("../src/ids.ts");
       const draft = { id: newId("d-"), assistantId: "hob", status: "pending", name: "界面建的", duty: "日程和提醒", sprite: "custom", prop: { art: ["................", "......kkkk......", "......khhk......", "......khhk......", "......kkkk......"], pal: { h: "#ffc21a" }, dx: 2 }, dutyLong: "管日程", routines: [], routinesText: "", askFirst: [], createdAt: new Date().toISOString() };
       hob.runtime.store.saveDraft(draft as never);
-      hob.faux.setResponses([text("小日历"), text("1|蓝雀|a blue sparrow with a tiny calendar|holding a tiny calendar")]);
       const created = await app.request(`/api/drafts/${draft.id}/create`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" });
       expect(created.status).toBe(200);
       const body = (await created.json()) as { assistant: AssistantSummary; avatar: { kind: string } };
-      expect(body.avatar.kind).toBe("generating");
-      await waitFor(() => hob.runtime.store.assistant(body.assistant.id)!.avatarPicks?.["animals-pixel"], 20_000);
-      expect(existsSync(join(hob.home, "avatars", "animals-pixel", `${hob.runtime.store.assistant(body.assistant.id)!.avatarPicks!["animals-pixel"]}.json`))).toBe(true);
+      expect(body.avatar.kind).toBe("assigned");
+      expect(hob.runtime.avatarGen.view().runs).toEqual([]);
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), body.assistant.id)?.characterId).toBeTruthy();
     } finally {
-      await server.close();
       hob.close();
     }
   });
@@ -162,7 +125,7 @@ describe("新建助手自动配头像", () => {
       await waitFor(() => hob.runtime.avatarGen.run(run_.id)!.status === "done", 20_000);
       expect(hob.runtime.avatarGen.run(run_.id)!.status).toBe("done");
       expect(server.requests[0]!.refs).toBe(1); // 带着基准画
-      expect(hob.runtime.store.assistant(assistant.id)!.avatarPicks).toEqual({ [id]: run_.id });
+      expect(hob.runtime.casting.row(getAvatarSeries(id), assistant.id)).toMatchObject({ characterId: run_.id });
     } finally {
       await server.close();
       hob.close();

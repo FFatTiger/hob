@@ -32,12 +32,11 @@ export function castKeyOf(series: { id: string; cast?: string }): string {
   return series.cast ?? series.id;
 }
 
-/** 一个形象的角色池：按角色表来的用整张表（没画好的也占位），否则用这一套自己的角色（生成的角色不进池子）。 */
+/** 一个形象的角色池：按角色表来的用整张表（没画好的也占位），否则用这一套自己的公共角色；生成的角色不进池子。 */
 export function castPoolOf(series: AvatarSeries): readonly { id: string; keywords: readonly string[]; defaultColor?: ColorId }[] {
   const cast = castOf(series);
   if (cast) return cast.characters;
-  const own = series.characters.filter((character) => !("owner" in character));
-  return own.length ? own : series.characters;
+  return series.characters.filter((character) => !("owner" in character));
 }
 
 type PickingAssistant = Pick<Assistant, "id" | "name" | "duty" | "dutyLong" | "instructions" | "sprite" | "primary" | "createdAt">;

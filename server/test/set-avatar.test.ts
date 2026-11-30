@@ -23,7 +23,7 @@ function use(hob: TestHob, seriesId: string): void {
 const nonPrimary = (hob: TestHob): Assistant => hob.runtime.store.assistants().find((a) => !a.primary)!;
 
 describe("set_avatar：三种用法", () => {
-  it("动物像素系列下选角色：记进 avatarPicks，返回「已换成「猫头鹰」。」；工具说明里列着当前系列的角色", async () => {
+  it("动物像素系列下选角色：写进选角结果，返回「已换成「猫头鹰」。」；工具说明里列着当前系列的角色", async () => {
     const hob = makeHob();
     try {
       use(hob, "animals-pixel");
@@ -36,7 +36,8 @@ describe("set_avatar：三种用法", () => {
       const result = await run(hob, "hob", { character: "owl", assistant: po.id });
       expect(result.isError).toBeUndefined();
       expect(result.text).toBe("已换成「猫头鹰」。");
-      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ "animals-pixel": "owl" });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), po.id)).toMatchObject({ characterId: "owl", picked: true });
+      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toBeUndefined();
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "note" && item.text?.includes("已更换头像") && item.text.includes("猫头鹰"))).toBe(true);
     } finally {
       hob.close();
@@ -75,8 +76,7 @@ describe("set_avatar：三种用法", () => {
       expect(server.requests[0]!.prompt).toContain("Character: a small blue penguin.");
       expect(server.requests[0]!.prompt).toContain("The reference image is the lead character of this set.");
       // 生成好自动换上
-      await waitFor(() => hob.runtime.store.assistant(po.id)!.avatarPicks?.["animals-pixel"], 20_000);
-      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ "animals-pixel": gen.id });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), po.id)).toMatchObject({ characterId: gen.id });
     } finally {
       await server.close();
       hob.close();
@@ -199,7 +199,7 @@ describe("set_avatar：填错了", () => {
       const fresh = (await builtUnderFlame.execute("call", { character: "owl" })) as { content: { text: string }[]; isError?: boolean };
       expect(fresh.isError).toBeUndefined();
       expect(fresh.content[0]!.text).toBe("已换成「猫头鹰」。");
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-pixel": "owl" });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), "hob")).toMatchObject({ characterId: "owl" });
     } finally {
       hob.close();
     }

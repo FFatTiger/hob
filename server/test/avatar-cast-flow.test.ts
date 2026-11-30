@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ANIMALS_PIXEL_SERIES, getAvatarSeries, seriesMappings, setExtraAvatarSeries, type PixelAvatarSeries } from "../../shared/avatar-series.ts";
+import { displayPicks, pickedAssistantsOf } from "../../shared/avatar-casting.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import { lookOf } from "../../shared/look.ts";
 import type { AvatarGenRun, Assistant } from "../../shared/types.ts";
@@ -99,7 +100,8 @@ describe("自带系列的助手生成走新流程", () => {
       expect(prompt).toContain("Action: holding a huge lantern.");
       expect(prompt).toContain("Draw the held item oversized, about as big as the character, so it stays clear at a tiny size.");
       // 生成好自动换上：详情页这一行显示「生成的」
-      const mapping = seriesMappings(getAvatarSeries("tide-set"), hob.runtime.store.assistants()).find((entry) => entry.assistantId === assistantId);
+      const assistants = hob.runtime.store.assistants();
+      const mapping = seriesMappings(getAvatarSeries("tide-set"), assistants, { picks: displayPicks(getAvatarSeries("tide-set"), assistants), picked: pickedAssistantsOf(getAvatarSeries("tide-set")) }).find((entry) => entry.assistantId === assistantId);
       expect(mapping).toMatchObject({ characterId: run.id, kind: "generated" });
     } finally {
       setExtraAvatarSeries([]);

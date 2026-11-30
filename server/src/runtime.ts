@@ -224,6 +224,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   };
   avatarSeries.ensureCurrent(settings);
   if (settings.settings.general.locale) runtime.initializeLocale(settings.settings.general.locale);
+  // 初始化默认团队之后可能多了助手：给它们补上选角行（老的行不动）
+  casting.ensureAll(store.assistants());
   runtime.jobs = new JobManagerImpl(runtime);
   runtime.avatarGen = new AvatarGenManager(runtime, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
   runtime.avatarGen.recover();

@@ -239,7 +239,7 @@ describe("导出成插件、本地安装回来", () => {
       expect(run.role).toMatchObject({ assistantId: po.id, name: "天线小哨兵" });
       await waitFor(() => hob.runtime.avatarGen.run(run.id)!.status === "done", 20_000);
       expect(imageServer.requests[0]!.refs).toBe(1); // 基准
-      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ [installedId]: run.id });
+      expect(hob.runtime.casting.row(getAvatarSeries(installedId), po.id)).toMatchObject({ characterId: run.id });
     } finally {
       await imageServer.close();
       hob.close();
@@ -292,7 +292,7 @@ describe("导出成插件、本地安装回来", () => {
       expect(hob.runtime.avatarGen.run(run.id)!.status).toBe("done");
       expect(imageServer.requests[0]!.refs).toBe(1);
       expect(imageServer.requests[0]!.prompt).toContain("Character: the same character as the reference image, same face and body shape.");
-      expect(hob.runtime.store.assistant(po.id)!.avatarPicks).toEqual({ [installedId]: run.id });
+      expect(hob.runtime.casting.row(getAvatarSeries(installedId), po.id)).toMatchObject({ characterId: run.id });
     } finally {
       await imageServer.close();
       hob.close();

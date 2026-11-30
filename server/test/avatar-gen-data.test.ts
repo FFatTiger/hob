@@ -16,6 +16,7 @@ import {
   type GeneratedAvatarCharacter,
 } from "../../shared/avatar-series.ts";
 import type { Assistant } from "../../shared/types.ts";
+import { displayPicks, pickedAssistantsOf, setAvatarCasting } from "../../shared/avatar-casting.ts";
 import { createApp } from "../src/http.ts";
 import { archiveAssistant } from "../src/actions.ts";
 import { AvatarStore } from "../src/avatars.ts";
@@ -124,28 +125,41 @@ describe("生成的角色只给 owner 用", () => {
     expect(resolveSeriesPicks(series, []).writer).toBeUndefined();
   });
 
-  it("详情页的映射：按职责、你选的、生成的、映射不上（自画头像、和别的助手重复）", () => {
+  it("详情页的映射：按职责、你选的、生成的；两个助手同一个角色不算映射不上", () => {
     const series = mergeGeneratedCharacters(ANIMALS_PIXEL_SERIES, [generated()]);
     const team = [
       assistant({ id: "hob", name: "Hob", primary: true, sprite: "hob" }),
-      custom({ id: "writer", name: "写作", duty: "周报和文章", avatarPicks: { "animals-pixel": "gen-abc123" } }),
-      assistant({ id: "ops", name: "服务器", duty: "线上和机器", sprite: "server", avatarPicks: { "animals-pixel": "whale" } }),
+      custom({ id: "writer", name: "写作", duty: "周报和文章" }),
+      assistant({ id: "ops", name: "服务器", duty: "线上和机器", sprite: "server" }),
       assistant({ id: "coder", name: "开发", duty: "代码和部署", sprite: "code" }),
       custom({ id: "coach", name: "敏捷", duty: "迭代" }),
     ];
-    const kinds = Object.fromEntries(seriesMappings(series, team).map((m) => [m.assistantId, m]));
-    expect(kinds.writer).toMatchObject({ characterId: "gen-abc123", kind: "generated", sharedWith: [] });
-    expect(kinds.ops).toMatchObject({ characterId: "whale", kind: "picked" });
-    expect(kinds.coder?.kind).toBe("auto");
-    expect(kinds.coach).toMatchObject({ kind: "unmapped", reason: "custom" });
-    // 预设角色不够分：16 只分给 20 个助手时，后面的重复，算映射不上
-    const many = Array.from({ length: 20 }, (_, i) => assistant({ id: `a${i}`, name: `助手${i}`, createdAt: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00.000Z` }));
-    const mappings = seriesMappings(series, many);
-    const duplicated = mappings.filter((m) => m.kind === "unmapped");
-    expect(duplicated.length).toBeGreaterThan(0);
-    expect(duplicated.every((m) => m.reason === "duplicate" && m.sharedWith.length > 0)).toBe(true);
-    // 火苗系列：自画道具是「自画」，不算映射不上
-    expect(seriesMappings(FLAME_SERIES, team).find((m) => m.assistantId === "coach")).toMatchObject({ characterId: "custom", kind: "custom" });
+    setAvatarCasting({
+      animals: {
+        hob: { characterId: "lion" },
+        writer: { characterId: "gen-abc123", picked: true },
+        ops: { characterId: "whale", picked: true },
+        coder: { characterId: "penguin" },
+        coach: { characterId: "rabbit" },
+      },
+    });
+    try {
+      const picks = displayPicks(series, team);
+      const kinds = Object.fromEntries(seriesMappings(series, team, { picks, picked: pickedAssistantsOf(series) }).map((m) => [m.assistantId, m]));
+      expect(kinds.writer).toMatchObject({ characterId: "gen-abc123", kind: "generated" });
+      expect(kinds.ops).toMatchObject({ characterId: "whale", kind: "picked" });
+      expect(kinds.coder?.kind).toBe("auto");
+      // 自画头像也分到了角色，不再算映射不上
+      expect(kinds.coach).toMatchObject({ characterId: "rabbit", kind: "auto" });
+      // 两个助手同一个角色（主人和写作都指 lion）允许，各按各的
+      const mapped = seriesMappings(series, team, { picks: { ...picks, coach: "lion" }, picked: new Set() });
+      expect(mapped.filter((m) => m.characterId === "lion").map((m) => m.assistantId)).toEqual(["hob", "coach"]);
+      expect(mapped.every((m) => ["auto", "picked", "generated", "custom"].includes(m.kind))).toBe(true);
+      // 火苗系列：自画道具是「自画」
+      expect(seriesMappings(FLAME_SERIES, team).find((m) => m.assistantId === "coach")).toMatchObject({ characterId: "custom", kind: "custom" });
+    } finally {
+      setAvatarCasting({});
+    }
   });
 });
 
@@ -172,10 +186,13 @@ describe("生成的角色存在 HOB_HOME", () => {
       expect(writer).toBeDefined();
       store.save(generated({ id: "gen-own001", owner: writer.id, character: { ...generated().character, id: "gen-own001" } }));
       expect((await patch(writer.id, { "animals-pixel": "gen-own001" })).status).toBe(200);
-      expect(hob.runtime.store.assistant(writer.id)!.avatarPicks).toEqual({ "animals-pixel": "gen-own001" });
-      // 换系列再换回来：选择还在
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), writer.id)).toMatchObject({ characterId: "gen-own001", picked: true });
+      // 换画风：还是同一个形象，选角被换成那一套里的猫
       expect((await patch(writer.id, { "animals-flat": "cat" })).status).toBe(200);
-      expect(hob.runtime.store.assistant(writer.id)!.avatarPicks).toEqual({ "animals-pixel": "gen-own001", "animals-flat": "cat" });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), writer.id)).toMatchObject({ characterId: "cat" });
+      // 换回生成的那张
+      expect((await patch(writer.id, { "animals-pixel": "gen-own001" })).status).toBe(200);
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), writer.id)).toMatchObject({ characterId: "gen-own001" });
       // 别的助手（hob）选它：不认
       const bad = await patch("hob", { "animals-pixel": "gen-own001" });
       expect(bad.status).toBe(400);

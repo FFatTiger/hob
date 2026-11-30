@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ANIMALS_PIXEL_SERIES, assistantColorOf, getAvatarSeries, seriesMappings, type GeneratedAvatarCharacter } from "../../shared/avatar-series.ts";
+import { displayPicks, pickedAssistantsOf } from "../../shared/avatar-casting.ts";
 import type { Assistant, AvatarGenRun, HobEvent } from "../../shared/types.ts";
 import { customSprite } from "../../shared/sprites.ts";
 import { AvatarGenManager, parseSubjectAnswer } from "../src/avatar-gen.ts";
@@ -98,8 +99,9 @@ describe("头像生成流程", () => {
       // 用这个：记成这个助手在这个系列里的选择，映射变成「生成的」
       const accepted = await ctx.post(`/api/avatar-gen/${run.id}/accept`);
       expect(accepted.status).toBe(200);
-      expect(hob.runtime.store.assistant(ctx.assistant.id)!.avatarPicks).toEqual({ "animals-pixel": run.id });
-      const mapping = seriesMappings(getAvatarSeries("animals-pixel"), hob.runtime.store.assistants()).find((m) => m.assistantId === ctx.assistant.id);
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-pixel"), ctx.assistant.id)).toMatchObject({ characterId: run.id, picked: true });
+      const assistants = hob.runtime.store.assistants();
+      const mapping = seriesMappings(getAvatarSeries("animals-pixel"), assistants, { picks: displayPicks(getAvatarSeries("animals-pixel"), assistants), picked: pickedAssistantsOf(getAvatarSeries("animals-pixel")) }).find((m) => m.assistantId === ctx.assistant.id);
       expect(mapping).toMatchObject({ characterId: run.id, kind: "generated" });
       expect(ctx.events.some((e) => e.type === "assistant")).toBe(true);
     } finally {
@@ -143,7 +145,7 @@ describe("头像生成流程", () => {
       expect(run.error).toContain("找不到一对方眼睛");
       expect(run.characterId).toBeUndefined();
       expect(ctx.hob.runtime.avatars.list()).toEqual([]);
-      expect(ctx.hob.runtime.store.assistant(ctx.assistant.id)!.avatarPicks ?? {}).toEqual({});
+      expect(ctx.hob.runtime.casting.row(getAvatarSeries(legacy), ctx.assistant.id)?.characterId ?? "").not.toMatch(/^gen-/);
       // 重试：新开一个 run
       const retried = ctx.hob.runtime.avatarGen.retry(run.id);
       expect(retried.error).toBeUndefined();

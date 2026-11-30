@@ -617,7 +617,7 @@ describe("设置里存头像系列", () => {
     }
   });
 
-  it("PATCH 助手时按系列存角色，换回来还在；不认识的角色不收", async () => {
+  it("PATCH 助手时写选角结果；不认识的角色不收；火苗不选角色", async () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     try {
@@ -634,18 +634,19 @@ describe("设置里存头像系列", () => {
           body: JSON.stringify(body),
         });
       expect((await patch({ avatarPicks: { "animals-flat": "whale" } })).status).toBe(200);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale" });
-      // 再换火苗系列的角色：两个系列各记各的
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale", picked: true });
+      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toBeUndefined();
+      // 火苗按道具显示，不选角色：这条不改选角
       expect((await patch({ avatarPicks: { flame: "book" } })).status).toBe(200);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale", flame: "book" });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale" });
       // 不存在的角色不收
       const bad = await patch({ avatarPicks: { "animals-flat": "dragon" } });
       expect(bad.status).toBe(400);
       expect(((await bad.json()) as { error: string }).error).toBe("头像角色不存在。");
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ "animals-flat": "whale", flame: "book" });
-      // 传 null 清掉一个系列
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toMatchObject({ characterId: "whale" });
+      // 传 null 清掉这一行
       expect((await patch({ avatarPicks: { "animals-flat": null } })).status).toBe(200);
-      expect(hob.runtime.store.assistant("hob")!.avatarPicks).toEqual({ flame: "book" });
+      expect(hob.runtime.casting.row(getAvatarSeries("animals-flat"), "hob")).toBeUndefined();
       // 换颜色照旧生效（生图系列下也有效，只是不显示）
       expect((await patch({ sprite: "hob:teal" })).status).toBe(200);
       expect(hob.runtime.store.assistant("hob")!.sprite).toBe("hob:teal");

@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ANIMALS_PIXEL_SERIES as ANIMAL_PIXEL_ART_SERIES, avatarName, getAvatarSeries, seriesMappings, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
+import { setAvatarCasting } from "../../../shared/avatar-casting.ts";
+import { displayPicks, pickedAssistantsOf } from "../../../shared/avatar-casting.ts";
 import type { AssistantSummary, AvatarGenRun } from "../../../shared/types.ts";
 import { parseRoute, routeHash } from "../route.ts";
 
@@ -66,6 +68,7 @@ const team: AssistantSummary[] = [
 function setup(over: Partial<Record<string, unknown>> = {}) {
   setGeneratedAvatarCharacters([generated]);
   setExtraAvatarSeries([]);
+  setAvatarCasting({ animals: { hob: { characterId: "lion" }, page: { characterId: "cat" }, ops: { characterId: "whale", picked: true }, writer: { characterId: "gen-abc123", picked: true }, coach: { characterId: "rabbit" } } });
   state.data = {
     assistants: team,
     avatarGen: { generated: [generated], runs: [], series: [], seriesErrors: [] },
@@ -114,7 +117,7 @@ describe("头像详情页：一屏只有系列名、全家福和主按钮", () =
     expect(cellOf(html, "写作二号")).toContain("gen-abc123");
   });
 
-  it("正在生成的头像在呼吸（转圈），失败的头像角上一个红点，映射不上的位置是占位", () => {
+  it("正在生成的头像在呼吸（转圈），失败的头像角上一个红点，自画头像也有角色", () => {
     setup({
       avatarGen: {
         generated: [generated],
@@ -130,10 +133,9 @@ describe("头像详情页：一屏只有系列名、全家福和主按钮", () =
     expect(cellOf(html, "写作")).toContain("series-cell running");
     expect(cellOf(html, "服务器")).toContain('class="series-dot"');
     expect(cellOf(html, "写作")).not.toContain("series-dot");
-    // 自画头像的助手映射不上：占位（虚线圆加名字的第一个字）和「生成 1 个」
-    expect(cellOf(html, "敏捷")).toContain('class="series-pending"');
-    expect(cellOf(html, "敏捷")).toContain(">敏</span>");
-    expect(html).toContain("生成 1 个");
+    // 自画头像的助手也分到了角色，不再占位，也不再有「生成 n 个」
+    expect(cellOf(html, "敏捷")).toContain('data-char="rabbit"');
+    expect(html).not.toContain("生成 1 个");
     // 过程一条都不显示
     for (const step of ["写主体", "出图", "规整", "gen-card", "正在生成 · 第"]) expect(html).not.toContain(step);
   });
@@ -147,12 +149,10 @@ describe("头像详情页：一屏只有系列名、全家福和主按钮", () =
     expect(html).not.toContain(">使用</button>");
   });
 
-  it("图像生成没配置：不摆「生成 n 个」，说一句为什么和去哪里配置", () => {
+  it("图像生成没配置：没有缺图时不摆「生成 n 个」", () => {
     setup({ settings: { revision: 1, settings: { general: { avatarSeries: "flame" }, image: { source: "off" } } } });
     const html = renderToStaticMarkup(<SeriesDetail id="animals-pixel" />);
     expect(html).not.toContain("生成 1 个");
-    expect(html).toContain("生成头像要用图像生成，还没配置。");
-    expect(html).toContain("去设置 → 图像生成");
   });
 
   it("火苗系列：每个助手都是画出来的，没有占位也没有生成", () => {
@@ -179,7 +179,8 @@ describe("头像详情页：一屏只有系列名、全家福和主按钮", () =
 });
 
 describe("全家福的每一格", () => {
-  const mappings = () => seriesMappings(ANIMAL_PIXEL_ART_SERIES, team);
+  const mappingsOf = (series = ANIMAL_PIXEL_ART_SERIES) => seriesMappings(series, team, { picks: displayPicks(series, team), picked: pickedAssistantsOf(series) });
+  const mappings = () => mappingsOf();
 
   it("按角色表来的系列：分到没画好的角色是占位，重画按角色；没有助手分到的没画好角色也摆进来", () => {
     const ink = {
@@ -189,7 +190,7 @@ describe("全家福的每一格", () => {
       cast: "animals",
       characters: ANIMAL_PIXEL_ART_SERIES.characters.filter((character) => ["lion", "cat"].includes(character.id)),
     };
-    const faces = buildFaces(ink, team, seriesMappings(ink, team), []);
+    const faces = buildFaces(ink, team, mappingsOf(ink), []);
     const coach = faces.find((face) => face.name === "敏捷")!;
     expect(coach.characterId).toBeUndefined();
     expect(coach.redrawCharacter).toBeDefined();

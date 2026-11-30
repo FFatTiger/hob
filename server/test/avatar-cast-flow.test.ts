@@ -8,6 +8,7 @@ import { avatarStyleById } from "../../shared/avatar-styles.ts";
 import { lookOf } from "../../shared/look.ts";
 import type { AvatarGenRun, Assistant } from "../../shared/types.ts";
 import { cacheDir } from "../src/config.ts";
+import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { fakeImageServer, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
@@ -167,6 +168,42 @@ describe("自带系列的助手生成走新流程", () => {
       expect(server.requests[0]!.prompt).toContain("The reference image is the lead character of this set.");
       // 老的那张还在，没被删掉
       expect(hob.runtime.avatars.character("tide-set", "gen-old001")).toBeTruthy();
+    } finally {
+      setExtraAvatarSeries([]);
+      await server.close();
+      hob.close();
+    }
+  }, 60_000);
+
+  it("只读系列选角失败：记成这个助手的一次失败生成（接口里能拿到原因），不吞掉，重试照常能画", async () => {
+    const server = await fakeImageServer(["pixel-pass.png"]);
+    const hob = makeHob();
+    try {
+      imageOn(hob, server.base);
+      setExtraAvatarSeries([builtinSeries({ character: APPEARANCE })]);
+      const assistant = hob.runtime.store.assistants().find((entry) => !entry.primary && lookOf(entry).emblem)!;
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const generate = () => app.request("/api/avatar-series/design/tide-set/generate", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ assistantId: assistant.id }) });
+      // 模型答不上来：选角失败。只读的系列写不回 series.json，就记成这个助手的一次失败生成
+      hob.faux.setResponses([text("我不知道。")]);
+      expect((await generate()).status).toBe(200);
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "tide-set" && run.assistantId === assistant.id && run.status === "failed"), 20_000);
+      const view = (await (await app.request("/api/avatar-gen", { headers: { cookie } })).json()) as { runs: AvatarGenRun[] };
+      const failed = view.runs.find((run) => run.seriesId === "tide-set" && run.assistantId === assistant.id)!;
+      expect(failed).toMatchObject({ status: "failed", assistantId: assistant.id });
+      expect(failed.error).toContain("选角失败");
+      expect(failed.role).toBeUndefined();
+      expect(failed.attempts).toEqual([]);
+      // 只读：系列定义没有被改
+      expect(existsSync(join(hob.home, "avatars", "tide-set", "series.json"))).toBe(false);
+      // 再点一次（页面上失败卡片的「重试」走同一条路）：重新选角，带着基准画出来
+      hob.faux.setResponses([text("1|守灯小幽灵|a small round ghost with a lantern|holding a huge lantern")]);
+      expect((await generate()).status).toBe(200);
+      await waitFor(() => hob.runtime.avatarGen.view().runs.some((run) => run.seriesId === "tide-set" && run.assistantId === assistant.id && run.status === "done"), 30_000);
+      expect(server.requests).toHaveLength(1);
+      expect(server.requests[0]!.refs).toBe(1);
     } finally {
       setExtraAvatarSeries([]);
       await server.close();

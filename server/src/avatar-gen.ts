@@ -199,6 +199,18 @@ export class AvatarGenManager {
     return this.runsOf(seriesId).find((run) => run.assistantId === assistantId && run.role);
   }
 
+  /**
+   * 选角这一步就失败了（只读的自带 / 插件系列写不回系列定义）：记成这个助手在这套里的一次失败生成，
+   * 详情页那一行能看到原因、点「重试」；失败了要说实话，不能只把「正在选角」收掉。
+   */
+  recordFailure(seriesId: string, assistantId: string, assistantName: string, error: string): AvatarGenRun {
+    const now = new Date().toISOString();
+    const run: AvatarGenRun = { id: newId("gen-"), seriesId, assistantId, assistantName, status: "failed", attempts: [], startedAt: now, endedAt: now, error };
+    this.runs.set(run.id, run);
+    this.emit(run);
+    return run;
+  }
+
   /** 这个助手在这个系列里正在跑的生成。 */
   runningFor(seriesId: string, assistantId: string): AvatarGenRun | undefined {
     return [...this.runs.values()].find((run) => run.seriesId === seriesId && run.assistantId === assistantId && run.status === "running");

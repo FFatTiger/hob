@@ -519,6 +519,11 @@ export class AvatarSeriesDesigner {
     if (reason) return { error: reason, status: 400 };
     if (this.casting.has(assistantId)) return { error: t("正在给这个助手选角。"), status: 409 };
     const writable = !flow.readOnly;
+    // 失败了要说实话：自己设计的系列记在 design.error；自带 / 插件装的系列写不回去，就记成这个助手的一次失败生成（详情页能看到原因、点重试）
+    const fail = (message: string) => {
+      if (writable) this.failSeries(seriesId, message);
+      else this.runtime.avatarGen.recordFailure(seriesId, assistantId, assistant.name, message);
+    };
     this.casting.add(assistantId);
     void (async () => {
       try {
@@ -531,13 +536,13 @@ export class AvatarSeriesDesigner {
           // 自带 / 插件装的系列：只给这个助手选一次角，不写回系列定义（重启以后再生成会重新选）
           const answer = await this.askRoles(seriesId, [assistant], { assistantId, flow });
           if (answer.ok) role = answer.roles[0];
-          else this.failSeries(seriesId, answer.error);
+          else fail(answer.error);
         }
         if (!role) return;
         const started = this.runtime.avatarGen.startRoles(seriesId, [assistantId], { auto: true, roles: [role] });
-        if (started.error) this.failSeries(seriesId, started.error);
+        if (started.error) fail(started.error);
       } catch (error) {
-        this.failSeries(seriesId, error instanceof Error ? error.message : String(error));
+        fail(error instanceof Error ? error.message : String(error));
       } finally {
         this.casting.delete(assistantId);
       }

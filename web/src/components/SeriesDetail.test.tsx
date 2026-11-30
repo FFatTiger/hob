@@ -246,6 +246,16 @@ describe("进度卡", () => {
     expect(html).toContain("改用预设角色");
     expect(html).not.toContain("用这个");
   });
+
+  it("新流程里选角就失败：第一步写「选角」并打叉，下面是原因和重试", () => {
+    const html = renderToStaticMarkup(<GenCard {...base} newFlow run={run({ status: "failed", step: undefined, error: "选角失败：少了第 1 行，助手「敏捷」还没有角色", attempts: [] })} />);
+    expect(html).toContain("生成失败 · 共 0 次出图");
+    expect(html).toContain(">选角<");
+    expect(html).toContain("gen-step failed");
+    expect(html).not.toContain("写主体");
+    expect(html).toContain("选角失败：少了第 1 行");
+    expect(html.match(/>重试<\/button>/g)).toHaveLength(1);
+  });
 });
 
 describe("地址", () => {

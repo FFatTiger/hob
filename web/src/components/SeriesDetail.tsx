@@ -394,7 +394,7 @@ export function GenCard({ run, series, sprite, prop, newFlow, onRetry, onUsePres
         </span>
         {run.shortName ? <span className="gen-subject" title={run.subject}>{run.shortName}</span> : null}
       </div>
-      <Step label={run.castCharacter || run.role ? t("角色") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : "done"}>
+      <Step label={run.castCharacter || run.role ? t("角色") : newFlow ? t("选角") : stepLabel("subject")} state={run.subject ? "done" : current === "subject" ? "active" : newFlow && !run.castCharacter && !run.role && run.status === "failed" ? "failed" : "done"}>
         {run.subject ? <span className="gen-text" title={run.subject}>{run.shortName}</span> : null}
       </Step>
       {run.attempts.map((attempt, index) => (

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ANIMALS_PIXEL_SERIES, characterForFace, getAvatarSeries, setExtraAvatarSeries, setGeneratedAvatarCharacters, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
+import { ANIMALS_PIXEL_SERIES, characterForFace, getAvatarSeries, setExtraAvatarSeries, setGeneratedAvatarCharacters, type AvatarSeries, type GeneratedAvatarCharacter } from "../../../shared/avatar-series.ts";
 import { DUTY_SLOTS } from "../../../shared/avatar-cast.ts";
 import { setCustomFaces } from "../../../shared/faces.ts";
 import type { AssistantSummary, AvatarGenRun, Face } from "../../../shared/types.ts";
@@ -145,6 +145,19 @@ describe("头像详情页：网格列的是头像", () => {
     // 没有人用的头像没有名字
     const unused = buildFaces(getAvatarSeries("animals-pixel"), team, []).find((entry) => !entry.users)!;
     expect(unused.users).toBe("");
+  });
+  it("没有画图输入的老系列：图照常显示，底部没有「生成 n 个」，面板里也没有生成 / 重画", () => {
+    setup();
+    const legacy: AvatarSeries = { ...ANIMALS_PIXEL_SERIES, id: "user-legacy9", name: "老系列", origin: { source: "user" }, castDesign: undefined };
+    setExtraAvatarSeries([legacy]);
+    state.data = { ...(state.data as Record<string, unknown>), avatarGen: { generated: [generated], runs: [], series: [legacy], seriesErrors: [] } };
+    const html = renderToStaticMarkup(<SeriesDetail id="user-legacy9" />);
+    expect(html).toContain("老系列");
+    expect(html).toContain("使用");
+    expect(html).not.toContain("生成 1 个");
+    // 点开一格：没有按钮
+    const sheet = renderToStaticMarkup(<SeriesFaceSheet entry={entryOf("leaf", { users: "敏捷", sprite: "leaf" })} series={legacy} busy={false} canGenerate={false} choices={[]} onRedraw={() => {}} onPick={() => {}} onClose={() => {}} />);
+    expect(sheet).not.toContain("<button");
   });
 });
 

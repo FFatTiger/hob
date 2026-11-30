@@ -653,7 +653,7 @@ function AppearanceSection() {
         <div className="lbl">{t("新助手挑不到角色时自动生成头像")}</div>
         <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("新助手挑不到角色时自动生成头像")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })} />
         <SaveFeedback message={feedback.message} />
-        <div className="note">{t("新建的助手在当前这一套里挑不到角色时（原来是自画头像，或者角色不够分），自动在当前这一套里生成一个，要几分钟，生成好自动换上；失败了会在头像上标一个红点，点开能看到原因。关着的话缺头像的助手先退回火苗头像，可以手动生成。")}</div>
+        <div className="note">{t("新建的助手在当前这一套里还没有能用的角色时，自动生成一个，要几分钟，生成好自动换上；失败了会在头像上标一个红点，点开能看到原因。关着的话缺头像的助手先退回火苗头像，可以手动生成。")}</div>
       </Group>
     </>
   );

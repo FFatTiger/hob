@@ -68,18 +68,6 @@ describe("角色表「动物」", () => {
       expect({ ...series, cast: undefined, style: undefined, castDesign: undefined }, key).toEqual(before[key]);
       expect(validateAvatarSeries(series).ok, key).toBe(true);
     }
-    // 角色的 id、名字、关键词和角色表一致：用户已有的 avatarPicks（按角色 id 存）不会失效
-    for (const character of ANIMALS_CAST.characters) {
-      for (const series of [ANIMALS_FLAT_SERIES, ANIMALS_CLAY_SERIES, ANIMALS_PIXEL_SERIES]) {
-        const found = series.characters.find((c) => c.id === character.id)!;
-        expect(found.name).toBe(character.name);
-        expect(found.nameEn).toBe(character.nameEn);
-        expect(found.keywords).toEqual(character.keywords);
-      }
-    }
-    const picked = team.map((a) => (a.id === "writer" ? { ...a, avatarPicks: { "animals-pixel": "owl", "animals-clay": "whale" } } : a));
-    expect(resolveSeriesPicks(ANIMALS_PIXEL_SERIES, picked).writer).toBe("owl");
-    expect(resolveSeriesPicks(ANIMALS_CLAY_SERIES, picked).writer).toBe("whale");
     expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, team)).toEqual(resolveSeriesPicks({ ...ANIMALS_FLAT_SERIES, cast: undefined }, team));
   });
 });
@@ -149,9 +137,6 @@ describe("按角色表画的系列", () => {
     // 系列里一个角色都没有也不是「谁都分不到」
     const empty = { ...partial, characters: [] };
     expect(resolveSeriesPicks(empty, team).ops).toBe("penguin");
-    // 选了还没画好的角色也算选过，不当没选过重新分
-    const chosePending = team.map((a) => (a.id === "writer" ? { ...a, avatarPicks: { "user-partial": "owl" } } : a));
-    expect(resolveSeriesPicks(partial, chosePending).writer).toBe("owl");
   });
 
   it("没画好的角色：seriesMappings 标 pending，渲染退回火苗（助手自己的道具和颜色）；画好的照常", () => {

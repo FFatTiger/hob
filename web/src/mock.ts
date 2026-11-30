@@ -80,7 +80,8 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_FLAT_SERIES, ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, getAvatarSeries, isAvatarSeriesId, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { avatarCasting, castKeyOf, seedCastingRows, setAvatarCasting, type CastingRegistry } from "../../shared/avatar-casting.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
@@ -413,7 +414,7 @@ function hobTaskActivity(L: Say): Job["activity"] {
  * 原图是真实评测出的图（web/public/mock/avatar-gen/，透明背景），主体和短名照那时的写；
  * 规整后的网格在 mock-avatar-gen-art.ts（用同一套规整脚本从这些图算出来的）。
  */
-function mockAvatarGen(current: string, scene: SceneId): AvatarGenView {
+function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSummary[]): AvatarGenView {
   const img = (file: string) => ({ path: `/mock/avatar-gen/${file}.png`, width: 1024, height: 1024 });
   const passChecks = (eyeRows: string, reach: string, colors: number, box: string, ratio: string): AvatarGenCheck[] => [
     { key: "eyes", ok: true, text: `找到一对 2×2 眼睛（第 ${eyeRows} 行，深色眼睛）` },
@@ -685,6 +686,25 @@ function mockAvatarGen(current: string, scene: SceneId): AvatarGenView {
       ? [castRunFor(CAST_ROLES[0]!, castEntries[0]!.id, "done", 6)]
       : [];
   const CAST_GENERATED: GeneratedAvatarCharacter[] = CAST_CHARACTERS;
+  const seriesList = [
+    ...(scene === "cast-new" ? [] : [INK]),
+    WATERCOLOR, MONSTERS, forest,
+    ...(scene === "cast-new" ? [] : [ROBOTS]),
+    ...CAST_SERIES,
+  ];
+  // 演示数据里的旧 avatarPicks 当作已经迁进选角结果；同一个形象只算一次
+  const casting: CastingRegistry = {};
+  for (const item of seriesList) {
+    const castId = castKeyOf(item);
+    if (casting[castId]) continue;
+    const rows = seedCastingRows(item, assistants);
+    for (const assistant of assistants) {
+      const picked = assistant.avatarPicks?.[item.id];
+      if (picked) rows[assistant.id] = { characterId: picked, picked: true };
+    }
+    casting[castId] = rows;
+  }
+  setAvatarCasting(casting);
   return {
     generated: [
       { id: "gen-done01", seriesId: "animals-pixel", owner: "leaf", createdAt: at(6), subject: BULL, character: character("gen-done01", "壮牛", MOCK_GEN_ART.bull, "green") },
@@ -695,13 +715,9 @@ function mockAvatarGen(current: string, scene: SceneId): AvatarGenView {
     ],
     // 一个新建的助手正在自动生成（当前系列下，auto）
     runs: [{ id: "gen-auto01", seriesId: current, assistantId: "bird", assistantName: "资讯", status: "running", step: "image", subject: "A small gray songbird wearing tiny headphones", shortName: "灰雀", attempts: [{ n: 1 }], auto: true, startedAt: at(1) }, ...castRuns, ...runs, ...designRuns, ...castRuns302],
-    series: [
-      ...(scene === "cast-new" ? [] : [INK]),
-      WATERCOLOR, MONSTERS, forest,
-      ...(scene === "cast-new" ? [] : [ROBOTS]),
-      ...CAST_SERIES,
-    ],
+    series: seriesList,
     seriesErrors: [],
+    casting,
   };
 }
 
@@ -2550,7 +2566,7 @@ cp now.txt "$seen"`,
     delegations,
     approvals,
     drafts: { "d-bird": draft },
-    avatars: mockAvatarGen(avatarSeries, scene),
+    avatars: mockAvatarGen(avatarSeries, scene, assistants),
     routines: scene.startsWith("readme-") ? routines.filter((r) => r.id === "r-weekly-draft" || r.id === "r-daily") : routines,
     assistantSkills: { bird: [
       { name: "daily-brief", title: "每日行业简报", description: "整理值得关注的行业动态。", path: "/mock/assistants/bird/skills/daily-brief/SKILL.md", version: 2, createdAt: at(7, 9), updatedAt: at(1, 9), uses: 3, lastUsedAt: at(0, 9), enabled: true },
@@ -4125,6 +4141,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const { avatarPicks, ...rest } = patch;
       Object.assign(a, rest);
       a.avatarPicks = { ...(a.avatarPicks ?? {}), ...avatarPicks };
+      // 演示模式也按新模型走：换角色写进选角结果
+      const casting = { ...avatarCasting() };
+      for (const [seriesId, characterId] of Object.entries(avatarPicks)) {
+        if (!characterId || !isAvatarSeriesId(seriesId)) continue;
+        const key = castKeyOf(getAvatarSeries(seriesId));
+        casting[key] = { ...(casting[key] ?? {}), [id]: { characterId, picked: true } };
+      }
+      setAvatarCasting(casting);
     } else {
       Object.assign(a, patch);
     }

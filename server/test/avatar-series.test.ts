@@ -569,17 +569,17 @@ describe("换系列时怎么分角色", () => {
     expect(new Set([picks.a, picks.b]).size).toBe(2);
   });
 
-  it("选过的角色优先，换回原来的系列也还在；旧的 animals 选择当没选过", () => {
+  it("选角结果不再看 avatarPicks；火苗系列按 sprite 里的道具", () => {
     const picked = team.map((a) => (a.id === "ops" ? { ...a, avatarPicks: { "animals-flat": "whale" } } : a));
-    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, picked).ops).toBe("whale");
+    expect(resolveSeriesPicks(ANIMALS_FLAT_SERIES, picked).ops).not.toBe("whale");
     // 火苗系列仍然按 sprite 里的道具
     expect(resolveSeriesPicks(FLAME_SERIES, picked).ops).toBe("server");
     // 自画的记成 custom
     const custom = [assistant({ id: "x", sprite: "custom" })];
     expect(resolveSeriesPicks(FLAME_SERIES, custom).x).toBe("custom");
-    // 火苗系列选过道具时也优先
+    // 迁完不写 avatarPicks；存着的旧值也不再影响分角色
     const flamePicked = [assistant({ id: "y", sprite: "page", avatarPicks: { flame: "book" } })];
-    expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("book");
+    expect(resolveSeriesPicks(FLAME_SERIES, flamePicked).y).toBe("page");
     // 手画的 animals 系列已经没有了：存着的选择不报错，重新自动分配
     const old = [assistant({ id: "old", name: "写作", duty: "周报和文章", sprite: "page", avatarPicks: { animals: "frog" } })];
     expect(() => resolveSeriesPicks(ANIMALS_FLAT_SERIES, old)).not.toThrow();

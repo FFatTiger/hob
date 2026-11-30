@@ -1005,10 +1005,8 @@ export function castCharacterScore(char: { id: string; keywords: readonly string
 /**
  * 为一组助手在指定系列下分配角色 id（返回 { [assistantId]: characterId }）。
  * - 火苗系列直接由 assistant.sprite 决定。
- * - 其它系列：优先用已保存的 avatarPicks[series.id]；主助手默认 series.hob；
- *   其余未选过的按创建时间与 id 稳定排序，按职责关键词打分，撞了选下一个未用角色。
- * - 按角色表来的系列（cast）：分角色时看整张角色表，还没画好的角色也占着位，这样画好以后助手自动换上它；
- *   分到没画好的角色的助手显示时退回火苗（见 renderAvatar、seriesMappings 的 pending）。
+ * - 其它系列：主助手默认 series.hob；其余按创建时间与 id 稳定排序，按职责关键词打分，撞了选下一个未用角色。
+ * - 不再看 avatarPicks：手选和 seed 的结果都在选角结果里（shared/avatar-casting.ts），这里只给 seed / 还没收到选角结果的前端兜底。
  */
 export function resolveSeriesPicks(
   series: AvatarSeries,
@@ -1024,11 +1022,6 @@ export function resolveSeriesPicks(
 
   if (series.id === "flame") {
     for (const a of assistants) {
-      const explicit = a.avatarPicks?.flame;
-      if (explicit && validIds.has(explicit)) {
-        out[a.id] = explicit;
-        continue;
-      }
       const parsed = parseSprite(a.sprite);
       if (parsed?.prop === "custom") out[a.id] = "custom";
       else if (parsed && validIds.has(parsed.prop)) out[a.id] = parsed.prop;
@@ -1046,17 +1039,8 @@ export function resolveSeriesPicks(
 
   const unassigned: typeof assistants[number][] = [];
   for (const a of assistants) {
-    const picked = a.avatarPicks?.[series.id];
-    const pickedChar = picked ? series.characters.find((c) => c.id === picked) : undefined;
-    // 生成的角色只给 owner 用：别的助手存着指向它的选择，当没选过。角色表里还没画好的角色也可以是选的（画好以前先退回火苗）
-    const pickedPending = Boolean(picked && cast?.characters.some((c) => c.id === picked));
-    if (picked && (pickedPending || (pickedChar && (!("owner" in pickedChar) || pickedChar.owner === a.id)))) {
-      claim(a.id, picked);
-    } else if (a.primary || a.id === "hob") {
-      claim(a.id, series.hob);
-    } else {
-      unassigned.push(a);
-    }
+    if (a.primary || a.id === "hob") claim(a.id, series.hob);
+    else unassigned.push(a);
   }
 
   // 稳定排序：同一组助手在任何排序/置顶操作后都拿到同一套分配

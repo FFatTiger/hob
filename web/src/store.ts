@@ -3091,9 +3091,8 @@ export async function patchAssistant(id: string, patch: Partial<Assistant>) {
   const before = state.assistants.find((a) => a.id === id);
   const beforeProfile = state.profiles[id];
   if (!before) return t("助手不存在。");
-  const mergedPatch: Partial<Assistant> = patch.avatarPicks
-    ? { ...patch, avatarPicks: { ...(before.avatarPicks ?? {}), ...patch.avatarPicks } }
-    : patch;
+  // 选角结果存在服务端（选角结果），助手档案里不再写 avatarPicks；本地不合并这个旧字段
+  const { avatarPicks: _avatarPicks, ...mergedPatch } = patch;
   set((s) => ({
     assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...mergedPatch } : a)),
     profiles: s.profiles[id]

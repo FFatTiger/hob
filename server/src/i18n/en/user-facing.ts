@@ -415,8 +415,6 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "没有收到文件：要上传一个插件 zip。": "No file received: upload a plugin zip.",
   "插件包超过 20 MB。": "The plugin package exceeds 20 MB.",
   // 新助手自动配头像（avatar-auto.ts）
-  "原来是自画头像": "it had a hand-drawn avatar",
-  "和{name}分到了同一个角色": "it shares a character with {name}",
   "设置里关着「新助手挑不到角色时自动生成头像」": "“Generate an avatar when a new assistant cannot be placed” is off in Settings",
   "这套系列没有生成模板": "this style has no generation template",
   "图像生成还没配置，去 设置 → 图像生成 配置": "image generation is not configured; set it up in Settings → Image generation",

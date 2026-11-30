@@ -111,7 +111,7 @@ describe("生成的角色只给 owner 用", () => {
     setGeneratedAvatarCharacters([]);
   });
 
-  it("自动分配不进生成的角色；别的助手指向它的选择当没选过；owner 自己的算选过", () => {
+  it("自动分配不进生成的角色；旧的 avatarPicks 不再参与分配", () => {
     const team = [
       assistant({ id: "hob", name: "Hob", primary: true, sprite: "hob" }),
       custom({ id: "writer", name: "写作", duty: "周报和文章", avatarPicks: { "animals-pixel": "gen-abc123" } }),
@@ -119,8 +119,7 @@ describe("生成的角色只给 owner 用", () => {
     ];
     const series = mergeGeneratedCharacters(ANIMALS_PIXEL_SERIES, [generated()]);
     const picks = resolveSeriesPicks(series, team);
-    expect(picks.writer).toBe("gen-abc123");
-    // ops 想选 writer 生成的角色：不认，回到按职责分配
+    expect(picks.writer).not.toBe("gen-abc123");
     expect(picks.ops).toBe("penguin");
     expect(resolveSeriesPicks(series, []).writer).toBeUndefined();
   });

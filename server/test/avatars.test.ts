@@ -1,23 +1,36 @@
 import { describe, expect, it } from "vitest";
 import {
   COLOR_IDS,
-  customSprite,
-  distinctSprite,
   FLAME,
   parseSprite,
   PROP_IDS,
   PROPS,
-  spriteArt,
   spriteId,
   validateCustomProp,
 } from "../../shared/sprites.ts";
-import type { Assistant, Draft } from "../../shared/types.ts";
+import { FLAME_SERIES, renderAvatar, type RenderedPixelAvatar } from "../../shared/avatar-series.ts";
+import { faceById, setCustomFaces } from "../../shared/faces.ts";
+import type { Assistant, Draft, Face } from "../../shared/types.ts";
 import { createFromDraft } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { propArtSchema } from "../src/prop-art-schema.ts";
 import { call, makeHob, text } from "./helpers.ts";
+
+/** 一个助手在火苗里的样子：渲染数据（16 格，行、颜色、眼睛都在里面）。 */
+function flameArt(sprite: string): RenderedPixelAvatar {
+  const art = renderAvatar({ series: FLAME_SERIES, sprite });
+  if (art.kind !== "pixel") throw new Error("火苗应该画成像素");
+  return art;
+}
+
+/** 一份自画的手上东西（几个白块），画在火苗头顶。 */
+const PAINT = {
+  art: ["................", ".....kkkk.......", "....kwwwwk......", "....kwwwwk......", ".....kkkk......."],
+  pal: { w: "#ffffff" },
+  dx: 2 as const,
+};
 
 describe("头像数据", () => {
   it("两个头像工具共用完整的自画道具参数定义", () => {
@@ -29,18 +42,18 @@ describe("头像数据", () => {
       }
     } finally { hob.close(); }
   });
-  it("道具 id 和「道具:颜色」都认；自画的记成 custom / custom:颜色；其它一律不认", () => {
-    expect(parseSprite("server")).toEqual({ prop: "server", color: "slate" });
-    expect(parseSprite("hob")).toEqual({ prop: "hob", color: "orange" });
-    expect(parseSprite("wifi:green")).toEqual({ prop: "wifi", color: "green" });
-    expect(parseSprite("custom")).toEqual({ prop: "custom", color: "orange" });
-    expect(parseSprite("custom:teal")).toEqual({ prop: "custom", color: "teal" });
+  it("头像 id 和「头像 id:颜色」都认；旧数据里的 custom 仍拆得出来；其它一律不认", () => {
+    expect(parseSprite("server")).toEqual({ face: "server", color: "slate" });
+    expect(parseSprite("hob")).toEqual({ face: "hob", color: "orange" });
+    expect(parseSprite("wifi:green")).toEqual({ face: "wifi", color: "green" });
+    expect(parseSprite("f-abc123")).toEqual({ face: "f-abc123", color: "orange" });
+    expect(parseSprite("f-abc123:teal")).toEqual({ face: "f-abc123", color: "teal" });
+    expect(parseSprite("custom")).toEqual({ face: "custom", color: "orange" });
+    expect(parseSprite("custom:teal")).toEqual({ face: "custom", color: "teal" });
     expect(parseSprite("custom:bogus")).toBeUndefined();
-    expect(customSprite("orange")).toBe("custom");
-    expect(customSprite("teal")).toBe("custom:teal");
     expect(spriteId("wifi", PROPS.wifi.color)).toBe("wifi");
     expect(spriteId("wifi", "green")).toBe("wifi:green");
-    for (const bad of ["img:img-abc123.png", "nope", "wifi:nocolor", "wifi:green:x", "", "constructor", "toString:green", "__proto__"]) {
+    for (const bad of ["img:img-abc123.png", "nope", "wifi:nocolor", "wifi:green:x", "", "constructor", "toString:green", "__proto__", "f-ABC123", "f-abc12"]) {
       expect(parseSprite(bad)).toBeUndefined();
     }
   });
@@ -49,7 +62,7 @@ describe("头像数据", () => {
     const eyes = FLAME.join("").split("e").length - 1;
     for (const prop of PROP_IDS) {
       for (const color of COLOR_IDS) {
-        const art = spriteArt(spriteId(prop, color));
+        const art = flameArt(spriteId(prop, color));
         expect(art.rows).toHaveLength(16);
         for (const row of art.rows) {
           expect(row).toHaveLength(16);
@@ -59,18 +72,35 @@ describe("头像数据", () => {
       }
     }
     // 认不出的画成空手火苗，不报错
-    expect(spriteArt("img:img-abc123.png").rows.join("")).toBe(spriteArt("hob:slate").rows.join(""));
+    expect(flameArt("img:img-abc123.png").rows.join("")).toBe(flameArt("hob:slate").rows.join(""));
   });
 
-  it("撞了头像换成这件道具还没人用的颜色，不给橙色；自画的图案各不相同，不算撞", () => {
-    expect(distinctSprite("server", ["hob", "bird"])).toBe("server");
-    expect(distinctSprite("server", ["server"])).toBe("server:red");
-    // 写法不同也算撞：server 就是 server:slate
-    expect(distinctSprite("server:slate", ["server", "server:red"])).toBe("server:pink");
-    expect(distinctSprite("hob", ["hob"])).toBe("hob:red");
-    expect(distinctSprite("nope", ["nope"])).toBe("nope");
-    expect(distinctSprite("custom", ["custom", "custom:green"])).toBe("custom");
-    expect(distinctSprite("custom:green", ["custom"])).toBe("custom:green");
+  it("同一个头像、同一个颜色可以重复：新建助手不再躲开别人的颜色", async () => {
+    const hob = makeHob();
+    try {
+      const store = hob.runtime.store;
+      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "ops", name: "运维", primary: false, sprite: "server" });
+      const draft: Draft = {
+        id: "d-1",
+        assistantId: "hob",
+        status: "pending",
+        name: "机房",
+        sprite: "server",
+        duty: "机房的事",
+        dutyLong: "负责机房的事。",
+        routines: [],
+        routinesText: "",
+        askFirst: [],
+        carry: { conversations: 0 },
+        createdAt: new Date().toISOString(),
+      };
+      store.saveDraft(draft);
+      const result = await createFromDraft(hob.runtime, draft.id);
+      expect(result.status).toBe(200);
+      expect((result.body as { assistant: Assistant }).assistant.sprite).toBe("server");
+    } finally {
+      hob.close();
+    }
   });
 
   it("自画道具校验：合法通过，每条违规都拒并给出能照着改的原因", () => {
@@ -120,22 +150,24 @@ describe("头像数据", () => {
     }
   });
 
-  it("自画道具渲染：盖在火苗上、眼睛还在；数据坏了画空手火苗，不报错", () => {
+  it("自画头像渲染：盖在火苗上、眼睛还在；画坏了画空手火苗，不报错", () => {
     const eyes = FLAME.join("").split("e").length - 1;
-    const prop = {
-      art: ["................", ".....kkkk.......", "....kwwwwk......", "....kwwwwk......", ".....kkkk......."],
-      pal: { w: "#ffffff" },
-      dx: 2,
-    };
-    for (const sprite of ["custom", "custom:teal"]) {
-      const art = spriteArt(sprite, prop);
-      expect(art.rows).toHaveLength(16);
-      for (const row of art.rows) expect(row).toHaveLength(16);
-      expect(art.rows.join("").split("e").length - 1, "眼睛不变").toBe(eyes);
-      expect(Object.values(art.pal)).toContain("#ffffff");
+    const face: Face = { id: "f-paint1", name: "白块", preset: false, flame: PAINT };
+    setCustomFaces([face]);
+    try {
+      for (const sprite of ["f-paint1", "f-paint1:teal"]) {
+        const art = flameArt(sprite);
+        expect(art.rows).toHaveLength(16);
+        for (const row of art.rows) expect(row).toHaveLength(16);
+        expect(art.rows.join("").split("e").length - 1, "眼睛不变").toBe(eyes);
+        expect(Object.values(art.pal)).toContain("#ffffff");
+      }
+      // 画法坏了：空手火苗，不报错
+      setCustomFaces([{ id: "f-paint1", name: "白块", preset: false, flame: { ...PAINT, pal: { w: "#fff" } } }]);
+      expect(flameArt("f-paint1").rows.join("")).toBe(flameArt("hob").rows.join(""));
+    } finally {
+      setCustomFaces([]);
     }
-    expect(spriteArt("custom:teal").rows.join("")).toBe(spriteArt("hob:teal").rows.join(""));
-    expect(spriteArt("custom", { ...prop, pal: { w: "#fff" } }).rows.join("")).toBe(spriteArt("custom").rows.join(""));
   });
 
   it("主助手的提示词按道具表列出可选的头像", () => {
@@ -175,14 +207,14 @@ describe("换头像", () => {
     return { hob, app, cookie, patch, sprite: () => hob.runtime.store.assistant("hob")!.sprite };
   }
 
-  it("PATCH 只收道具表里的头像；旧数据里认不出的值原样带回来不报错", async () => {
+  it("PATCH 只收认得出的头像；旧数据里认不出的值原样带回来不报错", async () => {
     const t = await setup();
     try {
       expect((await t.patch({ sprite: "wifi:green" })).status).toBe(200);
       expect(t.sprite()).toBe("wifi:green");
       expect((await t.patch({ sprite: "bird" })).status).toBe(200);
       expect(t.sprite()).toBe("bird");
-      for (const bad of ["img:img-abc123.png", "nope", "bird:nocolor"]) {
+      for (const bad of ["img:img-abc123.png", "nope", "bird:nocolor", "f-abc123"]) {
         const res = await t.patch({ sprite: bad });
         expect(res.status).toBe(400);
         expect(((await res.json()) as { error: string }).error).toBe("头像无效。");
@@ -199,81 +231,44 @@ describe("换头像", () => {
     }
   });
 
-  it("PATCH 认 custom：有画法数据才收；换回内置道具后画法保留，能换回来", async () => {
+  it("PATCH 认自己做的头像：换成它、换颜色都行", async () => {
     const t = await setup();
     try {
-      // 没有画法数据时不收 custom
-      expect((await t.patch({ sprite: "custom" })).status).toBe(400);
-      const prop = {
-        art: ["................", ".....kkkk.......", "....kwwwwk......", "....kwwwwk......", ".....kkkk......."],
-        pal: { w: "#ffffff" },
-        dx: 2 as const,
-      };
-      const hob = t.hob.runtime.store.assistant("hob")!;
-      t.hob.runtime.store.saveAssistant({ ...hob, sprite: "custom", prop });
-      expect((await t.patch({ sprite: "custom:teal" })).status).toBe(200);
-      expect(t.sprite()).toBe("custom:teal");
-      expect((await t.patch({ sprite: "bird" })).status).toBe(200);
-      expect(t.hob.runtime.store.assistant("hob")).toMatchObject({ sprite: "bird", prop });
-      expect((await t.patch({ sprite: "custom" })).status).toBe(200);
-      expect(t.sprite()).toBe("custom");
+      const face = t.hob.runtime.faces.create({ flame: PAINT, name: "白块", createdBy: "hob" });
+      expect((await t.patch({ sprite: `${face.id}:teal` })).status).toBe(200);
+      expect(t.sprite()).toBe(`${face.id}:teal`);
+      expect(faceById(face.id)?.flame).toEqual(PAINT);
     } finally {
       t.hob.close();
     }
   });
 
-  it("自画道具跟着草稿建进新助手；两个自画的不算撞", async () => {
+  it("自己做的头像跟着草稿建进新助手；两个助手用同一个头像、同一个颜色不算撞", async () => {
     const hob = makeHob();
     try {
       const store = hob.runtime.store;
-      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "net", name: "网络", primary: false, sprite: "custom" });
-      const draft: Draft = {
-        id: "d-2",
-        assistantId: "hob",
-        status: "pending",
-        name: "代理",
-        sprite: "custom",
-        prop: { art: ["................", "..kkkk..........", ".kwwwwk.........", "..kkkk.........."], pal: { w: "#ffffff" }, dx: 0 },
-        duty: "代理转发",
-        dutyLong: "负责代理和转发。",
-        routines: [],
-        routinesText: "",
-        askFirst: [],
-        carry: { conversations: 0 },
-        createdAt: new Date().toISOString(),
-      };
-      store.saveDraft(draft);
-      const result = await createFromDraft(hob.runtime, draft.id);
-      expect(result.status).toBe(200);
-      expect((result.body as { assistant: Assistant }).assistant).toMatchObject({ sprite: "custom", prop: draft.prop });
-    } finally {
-      hob.close();
-    }
-  });
-
-  it("新建助手和已有助手撞了头像，自动换个颜色", async () => {
-    const hob = makeHob();
-    try {
-      const store = hob.runtime.store;
-      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "ops", name: "运维", primary: false, sprite: "server" });
-      const draft: Draft = {
-        id: "d-1",
-        assistantId: "hob",
-        status: "pending",
-        name: "机房",
-        sprite: "server",
-        duty: "机房的事",
-        dutyLong: "负责机房的事。",
-        routines: [],
-        routinesText: "",
-        askFirst: [],
-        carry: { conversations: 0 },
-        createdAt: new Date().toISOString(),
-      };
-      store.saveDraft(draft);
-      const result = await createFromDraft(hob.runtime, draft.id);
-      expect(result.status).toBe(200);
-      expect((result.body as { assistant: Assistant }).assistant.sprite).toBe("server:red");
+      const face = hob.runtime.faces.create({ flame: PAINT, name: "白块", createdBy: "hob" });
+      store.saveAssistant({ ...(store.assistant("hob") as Assistant), id: "net", name: "网络", primary: false, sprite: `${face.id}:blue` });
+      for (const name of ["代理", "转发"]) {
+        const draft: Draft = {
+          id: `d-${name}`,
+          assistantId: "hob",
+          status: "pending",
+          name,
+          sprite: `${face.id}:blue`,
+          duty: "代理转发",
+          dutyLong: "负责代理和转发。",
+          routines: [],
+          routinesText: "",
+          askFirst: [],
+          carry: { conversations: 0 },
+          createdAt: new Date().toISOString(),
+        };
+        store.saveDraft(draft);
+        const result = await createFromDraft(hob.runtime, draft.id);
+        expect(result.status).toBe(200);
+        expect((result.body as { assistant: Assistant }).assistant.sprite).toBe(`${face.id}:blue`);
+      }
     } finally {
       hob.close();
     }
@@ -324,30 +319,38 @@ describe("set_avatar 工具", () => {
       expect(sprites).toContain("wifi:green");
       const bad = await run(hob, "hob", "set_avatar", { sprite: "nope" });
       expect(bad.isError).toBe(true);
-      expect(bad.text).toContain("sprite 要是内置道具 id");
+      expect(bad.text).toContain("sprite 要是预设头像 id");
     } finally {
       hob.close();
     }
   });
 
-  it("自画道具：画一件存进 prop；画错的被拒；换走后能换回来、能改颜色", async () => {
+  it("自画头像：新建一个、助手指过去；画错的被拒；换走后能换回来、能改颜色", async () => {
     const hob = makeHob();
     try {
       const bad = await run(hob, "hob", "set_avatar", { sprite: "custom", prop_art: { ...GOOD, pal: { h: "yellow" } } });
       expect(bad.isError).toBe(true);
       expect(bad.text).toContain("#rrggbb");
-      expect(hob.runtime.store.assistant("hob")!.prop).toBeUndefined();
+      expect(hob.runtime.faces.list()).toHaveLength(0);
 
       const ok = await run(hob, "hob", "set_avatar", { sprite: "custom", prop_art: GOOD });
       expect(ok.isError).toBe(false);
-      expect(hob.runtime.store.assistant("hob")).toMatchObject({ sprite: "custom", prop: GOOD });
+      const created = hob.runtime.faces.list().find((face) => face.createdBy === "hob")!;
+      expect(created.flame).toEqual(GOOD);
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe(`${created.id}:orange`);
 
+      // 换走以后头像还在，换回来还是它；换头像不改颜色（代表色跟着助手，还是 started 的橙）
       await run(hob, "hob", "set_avatar", { sprite: "bird" });
-      expect(hob.runtime.store.assistant("hob")).toMatchObject({ sprite: "bird", prop: GOOD });
-
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("bird:orange");
       const back = await run(hob, "hob", "set_avatar", { sprite: "custom", color: "teal" });
       expect(back.isError).toBe(false);
-      expect(hob.runtime.store.assistant("hob")!.sprite).toBe("custom:teal");
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe(`${created.id}:teal`);
+      // 只有自己在用：再画一次是原地改这个头像，不新建
+      const redraw = await run(hob, "hob", "set_avatar", { sprite: "custom", prop_art: { ...GOOD, dx: 0 } });
+      expect(redraw.isError).toBe(false);
+      expect(hob.runtime.faces.list()).toHaveLength(1);
+      expect(hob.runtime.faces.face(created.id)?.flame).toEqual({ ...GOOD, dx: 0 });
+      expect(hob.runtime.store.assistant("hob")!.sprite).toBe(`${created.id}:teal`);
     } finally {
       hob.close();
     }
@@ -359,7 +362,7 @@ describe("set_avatar 工具", () => {
       addOps(hob);
       const byHob = await run(hob, "hob", "set_avatar", { sprite: "bird", assistant: "ops" });
       expect(byHob.isError).toBe(false);
-      expect(hob.runtime.store.assistant("ops")!.sprite).toBe("bird");
+      expect(hob.runtime.store.assistant("ops")!.sprite).toBe("bird:slate");
       // 提示行出在主助手的对话里，写明换的是谁
       expect(
         hob.runtime.router.items("hob").items.some((item) => item.kind === "note" && item.text.includes("已更换头像 · 运维")),
@@ -368,8 +371,7 @@ describe("set_avatar 工具", () => {
       const byOps = await run(hob, "ops", "set_avatar", { sprite: "coin", assistant: "hob" });
       expect(byOps.isError).toBe(true);
       expect(byOps.text).toContain("只有主助手");
-      expect(hob.runtime.store.assistant("hob")!.sprite).not.toBe("coin");
-    } finally {
+      expect(hob.runtime.store.assistant("hob")!.sprite).not.toBe("coin");    } finally {
       hob.close();
     }
   });
@@ -384,9 +386,11 @@ describe("set_avatar 工具", () => {
       await hob.runtime.router.send("hob", { text: "代理和转发的事多，分个助手吧" });
       await hob.runtime.router.waitIdle("hob");
       const draft = hob.runtime.store.drafts()[0];
-      expect(draft).toMatchObject({ sprite: "custom", prop: GOOD, status: "created" });
-      expect(hob.runtime.store.assistant(draft.createdAssistantId!)?.sprite).toBe("custom");
-      expect(hob.runtime.store.assistant(draft.createdAssistantId!)?.prop).toEqual(GOOD);
+      expect(draft.status).toBe("created");
+      expect(draft.sprite).toMatch(/^f-[a-z0-9]{6}:orange$/);
+      const face = hob.runtime.faces.list().find((item) => draft.sprite.startsWith(item.id))!;
+      expect(face.flame).toEqual(GOOD);
+      expect(hob.runtime.store.assistant(draft.createdAssistantId!)?.sprite).toBe(draft.sprite);
 
       hob.faux.appendResponses([
         call("create_assistant", { name: "错了", duty: "试试", dutyLong: "试试。", sprite: "custom", prop_art: { ...GOOD, pal: { h: "yellow" } } }),

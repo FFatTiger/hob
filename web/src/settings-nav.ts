@@ -1,0 +1,137 @@
+// 设置页的导航项、快速筛选和 Escape 的逐级返回。页面和测试共用这里。
+import { t } from "../../shared/i18n.ts";
+import type { IconName } from "./icons.tsx";
+import type { SettingsSection } from "./route.ts";
+
+export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
+  { id: "basics", items: ["general", "appearance", "rules", "push"] },
+  { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
+  { id: "workspace", items: ["skills", "desktop", "work"] },
+  { id: "usage", items: ["usage", "about"] },
+];
+
+export function sectionGroupLabel(id: (typeof SECTION_GROUPS)[number]["id"]): string {
+  switch (id) {
+    case "basics": return t("基础");
+    case "capabilities": return t("模型与能力");
+    case "workspace": return t("工作空间");
+    case "usage": return t("用量与关于");
+  }
+}
+
+export function sectionLabel(id: SettingsSection): string {
+  switch (id) {
+    case "general": return t("通用设置");
+    case "appearance": return t("外观");
+    case "rules": return t("规则");
+    case "providers": return t("服务商");
+    case "models": return t("模型");
+    case "memory": return t("记忆");
+    case "image": return t("图像生成");
+    case "knowledge": return t("知识库");
+    case "search": return t("联网搜索");
+    case "skills": return t("技能");
+    case "desktop": return t("云桌面");
+    case "work": return t("任务");
+    case "usage": return t("消耗");
+    case "push": return t("通知");
+    case "about": return t("关于");
+  }
+}
+
+export function sectionIcon(id: SettingsSection): IconName {
+  switch (id) {
+    case "general": return "gear";
+    case "appearance": return "smile";
+    case "rules": return "rule";
+    case "push": return "bell";
+    case "providers": return "server";
+    case "models": return "layers";
+    case "memory": return "mem";
+    case "image": return "image";
+    case "knowledge": return "archive";
+    case "search": return "globe";
+    case "skills": return "book";
+    case "desktop": return "monitor";
+    case "work": return "tasks";
+    case "usage": return "chart";
+    case "about": return "info";
+  }
+}
+
+/**
+ * 分区里各项的标题：筛选时一起匹配。用 t() 取当前语言，中英文界面各搜各的；
+ * 再带上常用的英文词，中文界面里搜 English 也能找到（和 PR 的做法一致）。
+ */
+function sectionKeywords(id: SettingsSection): string {
+  switch (id) {
+    case "general":
+      return [t("时区"), t("网络代理"), t("不走代理的地址"), t("展示页面"), t("个人信息"), t("称呼"), t("语言"), t("其他"), t("登录密码"), "timezone proxy password"].join(" ");
+    case "appearance":
+      return [t("主题"), t("配色"), t("界面样式"), t("圆角"), t("平铺"), t("界面语言"), t("头像"), t("形象"), t("画风"), t("原画风"), "theme palette color layout rounded flat language avatar cast style"].join(" ");
+    case "rules":
+      return [t("全局规则"), t("添加规则"), "rules policy"].join(" ");
+    case "push":
+      return [t("本机推送"), t("已订阅的设备"), t("推送服务联系邮箱（选填）"), "push notification"].join(" ");
+    case "providers":
+      return [t("已配置的服务商"), t("添加服务商"), t("内置服务商"), t("兼容接口"), t("Claude 订阅（经本机 Claude Code）"), t("从本机导入"), "provider api key claude openai anthropic"].join(" ");
+    case "models":
+      return [t("默认模型"), t("任务的思考档"), t("可用模型"), t("添加模型"), t("用途说明"), t("思考强度"), t("对话模型"), t("默认任务模型"), "model roster thinking"].join(" ");
+    case "memory":
+      return [t("本地记忆"), t("提供者"), t("部署方式"), t("服务地址"), t("Token"), t("本机配置"), "memory lore"].join(" ");
+    case "image":
+      return [t("图像生成"), t("生成方式"), t("服务地址"), t("模型名称"), t("默认尺寸"), "image openai"].join(" ");
+    case "knowledge":
+      return [t("知识库"), t("向量模型"), t("服务地址"), t("模型名称"), "knowledge embedding vector"].join(" ");
+    case "search":
+      return [t("联网搜索"), t("已启用"), t("其他服务商"), t("选择服务商"), t("服务商来源"), t("模型名称"), t("服务地址"), "search web searxng exa tavily brave"].join(" ");
+    case "skills":
+      return [t("技能"), t("Hob 的技能"), t("Lore 技能"), t("本机技能"), t("导入技能"), "skills claude codex"].join(" ");
+    case "desktop":
+      return [t("云桌面"), t("启用"), t("连接"), t("地址"), t("令牌"), t("打开桌面"), "desktop vnc browser"].join(" ");
+    case "work":
+      return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
+    case "usage":
+      return [t("消耗"), t("请求"), t("输入 token"), t("输出 token"), t("花费"), t("单价"), t("缓存命中"), "usage token cost"].join(" ");
+    case "about":
+      return [t("关于"), t("Hob 版本"), t("数据目录"), t("有新版本 {version}"), "GitHub about version"].join(" ");
+  }
+}
+
+export type SettingsNavItem = { id: SettingsSection; label: string; icon: IconName; keywords: string };
+export type SettingsNavGroup = { id: string; label: string; items: SettingsNavItem[] };
+
+export function sectionGroups(): SettingsNavGroup[] {
+  return SECTION_GROUPS.map((group) => ({
+    id: group.id,
+    label: sectionGroupLabel(group.id),
+    items: group.items.map((id) => ({ id, label: sectionLabel(id), icon: sectionIcon(id), keywords: sectionKeywords(id) })),
+  }));
+}
+
+/** 分区名或分区里任一标题命中就留下这一项；组名命中时整组都留下。 */
+export function filterSettings(groups: SettingsNavGroup[], query: string): SettingsNavGroup[] {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return groups;
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => `${group.label} ${item.label} ${item.keywords}`.toLocaleLowerCase().includes(needle)),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
+/** 筛选后要跳到的分区：第一个匹配项；没有匹配时 null。 */
+export function firstMatchingSetting(groups: SettingsNavGroup[], query: string): SettingsSection | null {
+  return filterSettings(groups, query)[0]?.items[0]?.id ?? null;
+}
+
+export type SettingsEscapeAction = "clear-search" | "close-sub" | "back-to-list" | "close-settings";
+
+/** Escape 逐级返回：先清空搜索，再退出子页，手机回到列表，最后离开设置。 */
+export function settingsEscapeAction(state: { query: string; hasSub: boolean; narrow: boolean; section: SettingsSection | null }): SettingsEscapeAction {
+  if (state.query) return "clear-search";
+  if (state.hasSub) return "close-sub";
+  if (state.narrow && state.section) return "back-to-list";
+  return "close-settings";
+}

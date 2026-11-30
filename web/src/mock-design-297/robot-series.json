@@ -1,0 +1,29 @@
+{
+  "id": "user-3266hg",
+  "name": "圆脸机器人",
+  "hob": "gen-w17r1o",
+  "supportsProps": false,
+  "origin": {
+    "source": "user"
+  },
+  "design": {
+    "status": "draft",
+    "description": "圆滚滚的圆脸机器人，金属质感，糖果色的按键，眼睛是大大的圆灯",
+    "refs": [],
+    "createdAt": "2026-11-29T09:42:18.898Z"
+  },
+  "kind": "pixel",
+  "size": 36,
+  "ink": "#3a1300",
+  "colorSlots": {},
+  "generation": {
+    "style": "圆脸像素机器人，金属质感配糖果色按键，大圆灯眼睛，统一像素画风",
+    "prompt": "Use case: chat app avatar, one of a matching set of avatars in the same style. Primary request: a 32x32 pixel-art head portrait of {subject}, shown hugely upscaled with nearest-neighbor so every pixel is a crisp square block on an exact 32x32 grid. Composition: head only (no body, no shoulders), front-facing, centered, filling about 85% of the grid width; if the subject includes a small prop, keep it small and away from the face and eyes. Face layout (important, the eyes will be animated to glance around): a large, flat, single-color face area. Eyes: two simple solid dark-brown eyes, each exactly a 2x2 pixel block, no white highlight pixels. Each eye has at least 3 pixels of plain face color on its left, right and above, and the nose/muzzle starts at least 3 pixel rows below the bottom of the eyes. Eyes sit in the upper-middle of the face, 6 pixels apart. Small nose and simple mouth low on the face. Style: pixel art, rounded metal robot faces, candy-colored buttons, large circular glowing eyes, soft metallic shading, clean outlines, pastel palette, subtle highlights. Keep a one-pixel very dark brown outline around the whole silhouette, flat colors, no gradients, no dithering, no anti-aliasing, at most 7 colors total. Cute, friendly, simple. Background: solid flat pure magenta #FF00FF filling everything outside the character. Constraints: no text, no border, no shadow, no frame, perfectly square pixel grid.",
+    "refs": [
+      "gen-w17r1o"
+    ],
+    "background": "#ff00ff",
+    "subjectClass": "机器人"
+  },
+  "characters": []
+}

@@ -2662,6 +2662,8 @@ export class RouterManager {
       approvals: this.store.approvals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
+      avatars: this.runtime.avatarGen.view(),
+      faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),
       pluginUpdates,
     };

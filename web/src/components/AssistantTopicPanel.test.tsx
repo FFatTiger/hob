@@ -358,14 +358,15 @@ describe("助手话题右栏、助手设置与草稿卡", () => {
     expect(singleHtml).not.toContain("跟随助手");
   });
 
-  it("助手设置页：单会话显示改成多话题按钮，多话题显示开启日期，主助手不显示", () => {
+  it("助手设置页：单会话一行点开是改成多话题的确认框，多话题只显示开启日期，主助手不显示", () => {
     state.sel = "house";
     state.tsel = null;
     state.panelStack = [{ kind: "assistant" }];
     const singleSettings = renderToStaticMarkup(<Panel />);
     expect(singleSettings).toContain("对话方式");
     expect(singleSettings).toContain("单会话");
-    expect(singleSettings).toContain("改成多话题");
+    // 入口就是这一行，确认框在点开以后的那一层
+    expect(singleSettings).not.toContain("改成多话题");
 
     state.sel = "planner";
     const multiSettings = renderToStaticMarkup(<Panel />);

@@ -3,6 +3,10 @@ import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
+import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
+import { setCustomFaces } from "../../shared/faces.ts";
+import { parseSprite } from "../../shared/sprites.ts";
+import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type {
@@ -15,6 +19,10 @@ import type {
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
+  AvatarGenRun,
+  AvatarGenView,
+  Face,
+  LookPatch,
   Bootstrap,
   ClaudeCodeSettings,
   Delegation,
@@ -67,7 +75,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -78,9 +86,10 @@ import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
+import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
-import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type PanelPage } from "./panel-stack.ts";
-export type { FilePreviewState, PanelPage } from "./panel-stack.ts";
+import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
+export type { AssistantField, AssistantPick, FilePreviewState, PanelPage } from "./panel-stack.ts";
 
 export type Theme = "system" | "light" | "dark";
 export type PanelState =
@@ -109,7 +118,10 @@ export type SettingsSub =
   | { kind: "importProviders"; title: string }
   | { kind: "skill"; key: string; title: string }
   | { kind: "importSkills"; title: string }
-  | { kind: "searchProvider"; name: SearchProviderName; title: string };
+  | { kind: "searchProvider"; name: SearchProviderName; title: string }
+  | { kind: "avatarSeries"; id: string; title: string }
+  /** 设计一套新系列（#/settings/appearance/series/new） */
+  | { kind: "avatarSeriesDesign"; id: string; title: string };
 
 const EMPTY_SETTINGS: Settings = {
   general: { theme: "system", timezone: "UTC", proxy: "", noProxy: "localhost,127.0.0.1,::1", aboutYou: { name: "", language: "", notes: "" } },
@@ -183,6 +195,10 @@ export interface State {
   pluginProviderTick: number;
   pluginSignIn: Record<string, PluginSignInSessionView>;
   pluginUpdates: PluginUpdate[];
+  /** 本机生成的头像角色和生成过程（设置 → 外观 → 头像系列详情页）；角色同时登记进 shared 的表，getAvatarSeries 会合并它们 */
+  avatarGen: AvatarGenView;
+  /** 自己做的头像（预设的在前端代码里）：火苗下挑头像用，同时登记进 shared/faces 的表 */
+  faces: Face[];
   knowledge: { category: string; q: string; kind: KnowledgeGroup | ""; assistantId: string; entries: (KnowledgeEntry & { snippet?: string })[]; collections: KnowledgeCollection[]; collectionsLoaded: boolean; hasMore: boolean; loading: boolean; error: string | null };
   section: SettingsSection | null; // 设置页当前分栏；null = 手机上的列表（桌面当通用看）
   sub: SettingsSub | null; // 分栏里再进一层（模型详情、添加模型）；null = 分栏本身
@@ -213,6 +229,7 @@ export interface State {
   nowWide: boolean; // 右栏「正在做」展开成宽栏
   theme: Theme;
   palette: Palette;
+  layout: Layout;
   query: string;
   homeFilter: "all" | "assistants" | "jobs" | "routines";
   homeOrder: "recent" | "custom";
@@ -339,6 +356,20 @@ const themeFromUrl = params.get("dark") === "1";
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
 const bootRoute = parseRoute(location.hash);
 
+/** 地址里的系列 id：自带的、user-…、<插件 id>/<系列 id>（编码后的 / 也认）。 */
+const SERIES_ID_IN_URL = /^[A-Za-z0-9_-]+(?:(?:\/|%2[fF])[a-z0-9-]+)?$/;
+
+/**
+ * 地址里带着头像系列详情（#/settings/appearance/series/<id>）时对应的子页：new 是设计一套新系列；
+ * 其他 id 先照着建（登记表要等 bootstrap 才到，这时候还不知道它认不认得），页面渲染时再按登记表里的数据画。
+ */
+export function settingsSubOf(seriesId: string | null | undefined): SettingsSub | null {
+  if (!seriesId) return null;
+  if (seriesId === "new") return { kind: "avatarSeriesDesign", id: "new", title: t("设计一套新头像") };
+  if (!SERIES_ID_IN_URL.test(seriesId)) return null;
+  return { kind: "avatarSeries", id: seriesId, title: avatarName(getAvatarSeries(seriesId)) };
+}
+
 function initial(): State {
   const ui = SCENE_UI[MOCK ? scene : "s1"];
   const state: State = {
@@ -372,6 +403,8 @@ function initial(): State {
     pluginProviderTick: 0,
     pluginSignIn: {},
     pluginUpdates: [],
+    avatarGen: { generated: [], runs: [], series: [], seriesErrors: [] },
+    faces: [],
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
     section: null,
     sub: null,
@@ -401,6 +434,7 @@ function initial(): State {
     nowWide: false,
     theme: storedTheme() ?? "system",
     palette: readStoredPalette() ?? "default",
+    layout: readStoredLayout() ?? "rounded",
     query: "",
     homeFilter: storedHomeFilter(),
     homeOrder: storedHomeOrder(),
@@ -456,6 +490,7 @@ function initial(): State {
   if (bootRoute.settings) {
     state.page = "settings";
     state.section = bootRoute.section;
+    state.sub = settingsSubOf(bootRoute.avatarSeries);
   }
   const pParam = params.get("panel");
   if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
@@ -1138,6 +1173,14 @@ darkQuery.addEventListener("change", () => {
   applyLook(state.theme, state.palette);
 });
 
+/** 换界面样式只改这台浏览器：圆角画布和平铺的样式都在样式表里，挂属性就换过来了。 */
+export function setLayout(layout: Layout) {
+  if (layout === state.layout) return;
+  applyLayout(layout);
+  set({ layout });
+  storeLayout(layout);
+}
+
 /* ---------------- 启动与事件 ---------------- */
 
 let started = false;
@@ -1270,6 +1313,10 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
+      avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
+      faces: applyFaces(boot.faces ?? []),
+      // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
+      ...(state.sub?.kind === "avatarSeries" ? { sub: { ...state.sub, title: avatarName(getAvatarSeries(state.sub.id)) } } : {}),
       ...(boot.settings.settings.general.locale ? { locale: boot.settings.settings.general.locale } : {}),
       theme: boot.settings.settings.general.theme,
     });
@@ -1599,7 +1646,42 @@ function applyEventState(ev: HobEvent) {
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });
       break;
+    case "faces":
+      set({ faces: applyFaces(ev.faces) });
+      break;
+    case "avatar-gen":
+      set((s) => ({
+        avatarGen: {
+          generated: ev.generated ?? s.avatarGen.generated,
+          runs: ev.run ? [ev.run, ...s.avatarGen.runs.filter((run) => run.id !== ev.run!.id)] : s.avatarGen.runs,
+          // 登记表变了就整份换（自己设计的、插件装的系列）；没带就沿用
+          series: ev.series ?? s.avatarGen.series,
+          seriesErrors: ev.seriesErrors ?? s.avatarGen.seriesErrors,
+          notice: ev.notice !== undefined ? ev.notice : ev.series ? undefined : s.avatarGen.notice,
+        },
+      }));
+      if (ev.generated) setGeneratedAvatarCharacters(ev.generated);
+      if (ev.series) setExtraAvatarSeries(ev.series);
+      break;
   }
+}
+
+/** 登记自己做的头像（AllFaces / faceById 会用到，渲染头像时按 sprite 里的 id 查）。 */
+function applyFaces(faces: Face[]): Face[] {
+  setCustomFaces(faces);
+  return faces;
+}
+
+/** 登记本机生成的图（getAvatarSeries 会合并它们）和登记表里的系列，run 按开始时间新的在前。 */
+function applyAvatarGenView(view: AvatarGenView): AvatarGenView {
+  setGeneratedAvatarCharacters(view.generated);
+  setExtraAvatarSeries(view.series ?? []);
+  return { generated: view.generated, runs: [...view.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt)), series: view.series ?? [], seriesErrors: view.seriesErrors ?? [], ...(view.notice ? { notice: view.notice } : {}) };
+}
+
+/** 画廊和详情页用的系列列表（并上了本机生成的角色）：自带的在前，后面是自己设计的、插件装的（含还在设计中的）。 */
+export function avatarSeriesList(): AvatarSeries[] {
+  return allAvatarSeries();
 }
 
 function endedStatus(status: JobStatus): boolean {
@@ -2037,7 +2119,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: null, sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -3018,16 +3100,18 @@ export async function runRoutine(id: string) {
 
 /* ---------------- 助手档案 ---------------- */
 
-export async function patchAssistant(id: string, patch: Partial<Assistant>) {
+export async function patchAssistant(id: string, patch: Partial<Assistant> & { look?: LookPatch }) {
   const before = state.assistants.find((a) => a.id === id);
   const beforeProfile = state.profiles[id];
   if (!before) return t("助手不存在。");
+  // 标志物写在头像上：不进助手档案的本地合并
+  const { look: _look, ...mergedPatch } = patch;
   set((s) => ({
-    assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+    assistants: s.assistants.map((a) => (a.id === id ? { ...a, ...mergedPatch } : a)),
     profiles: s.profiles[id]
       ? {
           ...s.profiles,
-          [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...patch } },
+          [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...mergedPatch } },
         }
       : s.profiles,
   }));
@@ -3046,6 +3130,107 @@ export async function patchAssistant(id: string, patch: Partial<Assistant>) {
       notice: message,
     }));
     return message;
+  }
+}
+
+/** 让模型写形象定义：写完的结果（含写失败时记在 look.error 的原因）并进助手；请求本身失败返回原因。 */
+export async function writeAssistantLook(id: string, rewrite = false): Promise<string | null> {
+  try {
+    const { assistant } = await api.writeAssistantLook(id, rewrite);
+    set((s) => ({
+      assistants: upsert(s.assistants, assistant),
+      profiles: s.profiles[id] ? { ...s.profiles, [id]: { ...s.profiles[id], assistant: { ...s.profiles[id].assistant, ...assistant } } } : s.profiles,
+    }));
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 删掉一个自己做的头像：还有助手在用时返回接口给的原因。 */
+export async function deleteAssistantFace(faceId: string): Promise<string | null> {
+  try {
+    const { faces } = await api.deleteFace(faceId);
+    set({ faces: applyFaces(faces) });
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 挑头像的面板最后一格「＋」：新建一个自定义头像、指过去、开始画。返回原因（画图没开始也算），成功返回 null。 */
+export async function createAssistantFace(assistantId: string): Promise<{ error: string | null; faceId?: string }> {
+  try {
+    const { faces, assistant, error } = await api.createAvatarFace(assistantId);
+    set((s) => ({ faces: applyFaces(faces), assistants: s.assistants.map((a) => (a.id === assistant.id ? assistant : a)) }));
+    return { error: error ?? null, faceId: parseSprite(assistant.sprite)?.face };
+  } catch (e) {
+    return { error: errText(e) };
+  }
+}
+
+/** 头像生成的重试：失败返回原因（接口原话），成功返回 null；进度靠 avatar-gen 事件推进。 */
+export async function retryAvatarGen(runId: string): Promise<string | null> {
+  try {
+    await api.avatarGenRetry(runId);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 设计一套系列、删掉一套系列：接口都返回整份头像视图（登记表和 run 一起换）。失败给原因。 */
+async function avatarViewCall(call: () => Promise<AvatarGenView>): Promise<{ error: string | null; view?: AvatarGenView }> {
+  try {
+    const view = await call();
+    set({ avatarGen: applyAvatarGenView(view) });
+    return { error: null, view };
+  } catch (e) {
+    return { error: errText(e) };
+  }
+}
+
+export const designAvatarSeries = {
+  start: (input: AvatarDesignInput) => avatarViewCall(() => api.avatarDesignStart(input)),
+  saveRoles: (id: string, roles: AvatarDesignRole[]) => avatarViewCall(() => api.avatarDesignRoles(id, roles)),
+  cast: (id: string) => avatarViewCall(() => api.avatarDesignCast(id)),
+  recast: (id: string) => avatarViewCall(() => api.avatarDesignRecast(id)),
+  drawBase: (id: string) => avatarViewCall(() => api.avatarDesignBase(id)),
+  confirmBase: (id: string) => avatarViewCall(() => api.avatarDesignConfirmBase(id)),
+  redraw: (id: string, target: { face: string; role?: Partial<AvatarDesignRole> }) => avatarViewCall(() => api.avatarDesignRedraw(id, target)),
+  generate: (id: string, face: string, regenerate?: boolean) => avatarViewCall(() => api.avatarDesignGenerate(id, face, regenerate)),
+  generateAll: (id: string) => avatarViewCall(() => api.avatarDesignGenerateAll(id)),
+  finish: (id: string) => avatarViewCall(() => api.avatarDesignFinish(id)),
+  remove: (id: string) => avatarViewCall(() => api.deleteAvatarSeries(id)),
+  /** 参考图走现有上传（放在主助手名下），返回服务端的路径 */
+  uploadRef: (file: File) => api.upload(file, { assistantId: "hob" }),
+};
+
+/** 自己设计的系列导出成插件 zip，浏览器直接下载。失败返回原因。 */
+export async function exportAvatarSeries(id: string): Promise<string | null> {
+  try {
+    const { filename, blob } = await api.exportAvatarSeries(id);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** 本地安装一个插件 zip；成功返回插件 id，失败返回原因。 */
+export async function uploadPluginZip(file: File): Promise<{ id?: string; error?: string }> {
+  try {
+    const view = await api.installPluginZip(file);
+    return { id: view.plugin.id };
+  } catch (e) {
+    return { error: errText(e) };
   }
 }
 
@@ -3420,6 +3605,15 @@ export function openAssistantPanel() {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistant" }) }));
 }
 
+/** 助手设置里点开某个属性：长文本推入编辑页，选择推入选项列表。 */
+export function openAssistantField(field: AssistantField) {
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistantField", field }) }));
+}
+
+export function openAssistantPick(field: AssistantPick) {
+  set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistantPick", field }) }));
+}
+
 export function openSidebarPage(kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels", groupId?: string, topicId?: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind, groupId, ...(topicId ? { topicId } : {}) }) }));
 }
@@ -3625,8 +3819,23 @@ export function openSub(sub: SettingsSub) {
   set({ sub });
 }
 
+/** 从画廊进某个系列的详情页：外观分栏下的子页，地址也跟着变（前进后退能回来）。 */
+export function openAvatarSeries(id: string) {
+  const sub = settingsSubOf(id);
+  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [] });
+}
+
 export function closeSub() {
   set({ sub: null });
+}
+
+/** 「退回火苗」的那句说明看过了：本地先清，服务端也记一下（刷新后不再出）。 */
+export function dismissAvatarNotice() {
+  set((s) => {
+    const { notice: _notice, ...rest } = s.avatarGen;
+    return { avatarGen: rest };
+  });
+  return api.avatarNoticeDismiss().catch(() => undefined);
 }
 
 export function toggleNowWide() {

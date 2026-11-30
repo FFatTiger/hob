@@ -1,0 +1,53 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { setLocale } from "../../shared/i18n.ts";
+import "../src/i18n/en/index.ts";
+import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../src/settings-nav.ts";
+
+afterEach(() => setLocale("zh-CN"));
+
+describe("设置搜索", () => {
+  it("按分区名匹配", () => {
+    const groups = filterSettings(sectionGroups(), "通知");
+    expect(groups.flatMap((group) => group.items.map((item) => item.id))).toEqual(["push"]);
+  });
+
+  it("按分区里各项的标题匹配", () => {
+    expect(firstMatchingSetting(sectionGroups(), "向量模型")).toBe("knowledge");
+    expect(firstMatchingSetting(sectionGroups(), "最大并行任务数")).toBe("work");
+    expect(firstMatchingSetting(sectionGroups(), "推送服务联系邮箱")).toBe("push");
+    expect(firstMatchingSetting(sectionGroups(), "头像")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "形象")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "画风")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "配色")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "界面样式")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "圆角")).toBe("appearance");
+    expect(firstMatchingSetting(sectionGroups(), "平铺")).toBe("appearance");
+  });
+
+  it("多个匹配时给出第一个匹配的分区", () => {
+    const groups = filterSettings(sectionGroups(), "思考");
+    expect(groups.flatMap((group) => group.items.map((item) => item.id))).toContain("models");
+    expect(firstMatchingSetting(sectionGroups(), "思考")).toBe("models");
+  });
+
+  it("没有匹配时为空", () => {
+    expect(filterSettings(sectionGroups(), "完全不存在的设置")).toEqual([]);
+    expect(firstMatchingSetting(sectionGroups(), "完全不存在的设置")).toBeNull();
+  });
+
+  it("按当前界面语言匹配中英文", () => {
+    setLocale("en");
+    const groups = sectionGroups();
+    expect(filterSettings(groups, "embedding").flatMap((group) => group.items.map((item) => item.id))).toEqual(["knowledge"]);
+    expect(firstMatchingSetting(groups, "stall timeout")).toBe("work");
+    expect(firstMatchingSetting(groups, "通知")).toBeNull();
+    expect(firstMatchingSetting(groups, "layout style")).toBe("appearance");
+  });
+
+  it("Escape 先清空搜索，再退出子页，再回到列表，最后离开设置", () => {
+    expect(settingsEscapeAction({ query: "模型", hasSub: true, narrow: true, section: "models" })).toBe("clear-search");
+    expect(settingsEscapeAction({ query: "", hasSub: true, narrow: true, section: "models" })).toBe("close-sub");
+    expect(settingsEscapeAction({ query: "", hasSub: false, narrow: true, section: "models" })).toBe("back-to-list");
+    expect(settingsEscapeAction({ query: "", hasSub: false, narrow: false, section: "models" })).toBe("close-settings");
+  });
+});

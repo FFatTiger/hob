@@ -28,7 +28,7 @@ function StarRow({ star }: { star: StarredMessage }) {
     ?? s.assistants.find((a) => a.id === star.conversation.id)?.name
     ?? star.conversation.id;
   return <div className="star-row">
-    <div className="star-meta">{assistant ? <Avatar sprite={assistant.sprite} prop={assistant.prop} size={28} /> : <Icon name="user" size={22} />}<strong>{name}</strong><span>{fmtWhen(star.at)}</span></div>
+    <div className="star-meta">{assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={28} /> : <Icon name="user" size={22} />}<strong>{name}</strong><span>{fmtWhen(star.at)}</span></div>
     <div className={`star-body md${open ? " open" : ""}`} ref={body}><Markdown text={star.text} /></div>
     {long ? <Disclosure label={t("展开")} open={open} onToggle={() => setOpen(!open)} /> : null}
     <div className="star-actions">

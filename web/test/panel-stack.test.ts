@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gonePages, layerList, popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, panelAssistant, type PanelPage } from "../src/panel-stack.ts";
+import { parseRoute, routeHash } from "../src/route.ts";
 
 describe("右栏页面栈", () => {
   it("退回时退掉的页盖在最上面滑出去，换掉栈顶时旧页垫在新页下面", () => {
@@ -36,6 +37,21 @@ describe("右栏页面栈", () => {
   it("只移除消失的实时预览", () => {
     const stack: PanelPage[] = [{ kind: "file", path: "", full: false, liveId: "gone" }, { kind: "file", path: "", full: false, liveId: "here" }];
     expect(removeMissingLivePages(stack, { here: {} })).toEqual([stack[1]]);
+  });
+
+  it("助手设置推入的那一层按属性区分：换一个属性换页，同一个属性退回那一层", () => {
+    const stack: PanelPage[] = [{ kind: "assistant" }, { kind: "assistantField", field: "dutyLong" }];
+    expect(pushPage(stack, { kind: "assistantField", field: "dutyLong" })).toEqual(stack);
+    expect(pushPage(stack, { kind: "assistantField", field: "instructions" })).toEqual([...stack, { kind: "assistantField", field: "instructions" }]);
+    expect(pushPage(stack, { kind: "assistantPick", field: "color" })).toEqual([...stack, { kind: "assistantPick", field: "color" }]);
+    expect(pushPage(stack, { kind: "assistantPick", field: "color" })).toHaveLength(3);
+  });
+
+  it("助手设置推入的那一层进地址：刷新后还能回到改的那一项", () => {
+    expect(parseRoute("#/chat/page/assistantField/dutyLong").panel).toEqual({ kind: "assistantField", field: "dutyLong" });
+    expect(parseRoute("#/chat/page/assistantPick/allowed").panel).toEqual({ kind: "assistantPick", field: "allowed" });
+    expect(parseRoute("#/chat/page/assistantPick/nonsense").panel).toBeUndefined();
+    expect(routeHash({ page: "main", sel: "page", mobile: "chat", panelStack: [{ kind: "assistantPick", field: "color" }] }, false)).toBe("#/chat/page/assistantPick/color");
   });
 });
 

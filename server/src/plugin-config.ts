@@ -104,6 +104,29 @@ export function binDeclaration(manifest: unknown): string | undefined {
   return value;
 }
 
+/**
+ * 读取 plugin.json 的 extensions["com.hob.plugins"].avatarSeries：一个数组，每项 { path }，path 是插件内 series.json 的相对路径。
+ * 系列插件只带数据（系列描述 + 图片），Hob 只读、只过格式检查，不运行插件里的任何代码。
+ */
+export function avatarSeriesDeclarations(manifest: unknown): string[] {
+  if (!isRecord(manifest)) return [];
+  const extensions = manifest.extensions;
+  const hob = isRecord(extensions) ? extensions["com.hob.plugins"] : undefined;
+  if (!isRecord(hob) || hob.avatarSeries === undefined) return [];
+  if (!Array.isArray(hob.avatarSeries)) throw new Error("extensions.com.hob.plugins.avatarSeries 必须是数组");
+  const out: string[] = [];
+  for (const item of hob.avatarSeries) {
+    const raw = isRecord(item) ? item.path : item;
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (!value || value.includes("\\") || isAbsolute(value) || value.split("/").some((part) => !part || part === "." || part === "..") || /[?#\x00-\x1f]/.test(value)) {
+      throw new Error("extensions.com.hob.plugins.avatarSeries 的 path 必须是插件内的相对路径");
+    }
+    if (!value.toLowerCase().endsWith(".json")) throw new Error(`extensions.com.hob.plugins.avatarSeries 的 path 要指向 series.json：${value}`);
+    if (!out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
 export function profileDeclaration(manifest: unknown): PluginProfilesDeclaration | null {
   if (!isRecord(manifest)) return null;
   const extensions = manifest.extensions;

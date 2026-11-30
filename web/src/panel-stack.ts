@@ -10,10 +10,16 @@ export interface FilePreviewState {
   page?: number;
 }
 
+/** 助手设置里能推入一层改的：长文本编辑页，和几种选项列表。 */
+export type AssistantField = "dutyLong" | "instructions";
+export type AssistantPick = "conversationModel" | "workModel" | "allowed" | "color";
+
 export type PanelPage =
   | { kind: "routine"; id: string }
   | { kind: "newRoutine"; groupId?: string; topicId?: string }
   | { kind: "assistant" }
+  | { kind: "assistantField"; field: AssistantField }
+  | { kind: "assistantPick"; field: AssistantPick }
   | { kind: "groupSettings"; id: string }
   /** 群信息里点了某个成员：右栏换成这个助手的信息页，群聊留在中间 */
   | { kind: "member"; id: string }
@@ -27,6 +33,8 @@ function samePage(a: PanelPage, b: PanelPage): boolean {
   if (a.kind === "routine" && b.kind === "routine") return a.id === b.id;
   if (a.kind === "job" && b.kind === "job") return a.id === b.id;
   if (a.kind === "member" && b.kind === "member") return a.id === b.id;
+  if (a.kind === "assistantField" && b.kind === "assistantField") return a.field === b.field;
+  if (a.kind === "assistantPick" && b.kind === "assistantPick") return a.field === b.field;
   if (a.kind === "file" && b.kind === "file") return a.liveId || b.liveId ? a.liveId === b.liveId : a.path === b.path;
   return true;
 }

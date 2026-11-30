@@ -1,7 +1,10 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ThinkingLevelMap } from "@earendil-works/pi-ai";
+import type { AddressInfo } from "node:net";
+import type { AvatarSeries } from "../../shared/avatar-series.ts";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
@@ -35,6 +38,8 @@ export interface MakeHobOptions {
   models?: { id: string; input?: ("text" | "image")[]; reasoning?: boolean; thinkingLevelMap?: ThinkingLevelMap }[];
   /** 测试是否显式开启推荐提问；默认关闭以隔离旧测试的模型响应队列 */
   followUpSuggestions?: boolean;
+  /** 测试要不要开「新建助手后在后台写形象定义」；默认关（那一次会抢假模型排好的回答） */
+  assistantLook?: boolean;
   /** 不去写 settings.json（测迁移用） */
   keepSettings?: boolean;
   /** 记忆提供者：写进 settings.json 的 memory 键（不写就按有没有配好 Lore 推） */
@@ -126,6 +131,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });
+  runtime.assistantLook.autoWrite = options.assistantLook === true;
   return {
     runtime,
     home,
@@ -144,6 +150,20 @@ export function text(value: string) {
   return fauxAssistantMessage(value);
 }
 
+/**
+ * 造一套老系列（297 / 298 做的、老插件包那种：没有 design 选角表，也没有 castDesign）：
+ * 这套系列不能再生成（没有世界描述、画风、基准），已经画好的图照常显示。
+ */
+export function useLegacySeries(hob: TestHob, base: AvatarSeries, id = "user-legacy1"): string {
+  const { characters, ...rest } = base;
+  const dir = join(hob.home, "avatars", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "series.json"), JSON.stringify({ ...rest, castDesign: undefined, id, name: "老系列", nameEn: "Legacy", origin: { source: "user" }, characters }));
+  hob.runtime.avatars.load();
+  hob.runtime.avatarSeries.refresh();
+  return id;
+}
+
 export function call(name: string, args: Record<string, unknown>) {
   // 老用例写的 instruction 就是现在的交接说明 note（工具现在拒绝没声明的参数）
   const { instruction, ...rest } = args;
@@ -158,4 +178,44 @@ export async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Pro
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   throw new Error("等到超时");
+}
+
+/**
+ * 假的 OpenAI 兼容图像接口：按请求顺序返回 server/test/fixtures/avatar-gen/ 里的图（files 用完回 500），
+ * 记下每次的提示词和参考图数量，数最大并发。files 也可以给一个函数：按提示词和第几次请求决定返回哪张（并发的几次顺序不定，按内容挑才稳）。
+ */
+export function fakeImageServer(files: string[] | ((prompt: string, index: number) => string | undefined)) {
+  const fixtures = join(import.meta.dirname, "fixtures", "avatar-gen");
+  const requests: { prompt: string; refs: number; at: number }[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const body = Buffer.concat(chunks).toString("utf8");
+      const prompt = /name="prompt"\r\n\r\n([\s\S]*?)\r\n--/.exec(body)?.[1] ?? (JSON.parse(body).prompt as string);
+      const refs = (body.match(/name="image(?:\[\])?"/g) ?? []).length;
+      requests.push({ prompt, refs, at: Date.now() });
+      const file = typeof files === "function" ? files(prompt, requests.length - 1) : files[requests.length - 1];
+      setTimeout(() => {
+        inFlight--;
+        if (!file) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "no more fixtures" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ b64_json: readFileSync(join(fixtures, file)).toString("base64") }] }));
+      }, 30);
+    });
+  });
+  return new Promise<{ base: string; requests: typeof requests; maxInFlight: () => number; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ base: `http://127.0.0.1:${port}`, requests, maxInFlight: () => maxInFlight, close: () => new Promise<void>((done) => server.close(() => done())) });
+    });
+  });
 }

@@ -2,6 +2,10 @@
 import type { SearchSettings } from "./search.ts";
 import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
+import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
+import type { AvatarRole } from "./avatar-roles.ts";
+import type { Face } from "./faces.ts";
+export type { Face };
 export type {
   Card,
   CardActionRequest,
@@ -324,7 +328,10 @@ export interface PluginView {
   providers?: PluginProviderView[];
   /** 共享 Bun 宿主状态（有 providers 贡献时存在） */
   providerHost?: ProviderHostStatusView;
+  /** 插件声明的头像系列：每个一份，合格时 errors 为空 */
+  avatarSeries?: PluginAvatarSeriesView[];
 }
+export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
 export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean }
 export interface PluginCatalogView { plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[]; sources?: PluginSourceView[] }
@@ -571,8 +578,14 @@ export interface LoreImportView {
   tokenPresent: boolean;
 }
 
-/** 头像：「道具」或「道具:颜色」，如 "server"、"wifi:green"；自画的记成 "custom" 或 "custom:颜色"（shared/sprites.ts） */
+/** 头像：「头像 id」或「头像 id:颜色」，如 "server"、"wifi:green"、"f-ab12cd:teal"（头像见 shared/faces.ts，旧数据里的 custom 会迁移掉） */
 export type SpriteId = string;
+
+/** 写标志物的那一段（PATCH /api/assistants/:id 的 look）：写在助手指向的头像上，不在助手上另存。 */
+export interface LookPatch {
+  emblem?: string;
+  emblemBy?: "model" | "user";
+}
 
 /** AI 画的自定义道具：画法格式和 PROPS 里的一项相同，从第 0 行起逐行盖在火苗上，`.` 不动，其它字符查 pal。 */
 export interface CustomProp {
@@ -587,9 +600,13 @@ export interface Assistant {
   duty: string; // 一句话职责，左栏大头像下的小字，如 "周报和文章"；主助手为 "主助手"
   dutyLong?: string; // 详细职责
   instructions?: string; // 用户写的说明
+  /** 助手指向的头像（shared/faces.ts）：冒号前面是头像 id，后面是代表色。标志物跟着头像走，不另存 */
   sprite: SpriteId;
-  /** sprite 是 custom / custom:* 时的画法；换成内置道具后保留，随时能换回来 */
-  prop?: CustomProp;
+  /**
+   * 上一次让模型选标志物失败的原因（标志物本身在头像上）；设置页显示、能重试；写过内容就清掉。
+   * 只在画头像和设置页用：不进系统提示词、助手名单、工具返回和任务说明。
+   */
+  faceError?: string;
   primary: boolean; // 只有 hob 为 true
   pinned: boolean; // 左栏顶部大头像
   /** 置顶区里的位置：小的在前，拖动头像换位置时改它；没排过的排在排过的后面，再按创建时间 */
@@ -614,6 +631,84 @@ export interface Assistant {
   topics?: { enabledAt: Iso };
   createdAt: Iso;
   splitFrom?: { from: string; at: Iso; readonly conversations?: number }; // conversations 仅供读取旧数据
+}
+
+/* ---------------- 头像生成（设置 → 外观 → 头像系列详情页） ---------------- */
+
+/** 生成流程里的一项检查：通过与否，原因要能直接拿去改提示词重画。 */
+export interface AvatarGenCheck {
+  /** eyes：找到一对眼睛；eyeReach：四个方向能动；colors：颜色数；frame：头在圆框里；contrast：浅色深色底上都看得清；format：整体过系列格式校验 */
+  key: "eyes" | "eyeReach" | "colors" | "frame" | "contrast" | "format";
+  ok: boolean;
+  text: string;
+}
+
+/** 一次出图（含它的规整和检查）。不通过就带着原因重画，一个 run 里最多三次。 */
+export interface AvatarGenAttempt {
+  /** 第几次生成，从 1 起；每次都是一次图像生成调用，失败也算 */
+  n: number;
+  /** 出图的原图（服务端提供的路径） */
+  image?: { path: string; width: number; height: number };
+  /** 规整后的结果：像素系列是网格数据（放大显示），图片系列是 256×256 圆形 webp 的路径 */
+  result?: PixelAvatarResult | { kind: "image"; src: string };
+  checks?: AvatarGenCheck[];
+  /** 出图或规整这一步失败的原因 */
+  error?: string;
+}
+
+export interface PixelAvatarResult {
+  kind: "pixel";
+  art: string[];
+  pal: Record<string, string>;
+  eyeBg?: string;
+  eyeColor?: string;
+  ink: string;
+}
+
+/** 一个头像在一个系列里生成图片的整个过程；生成在服务端跑，和页面开没开无关。 */
+export interface AvatarGenRun {
+  id: string;
+  seriesId: string;
+  /** 画的是哪个头像（头像 id）：一个头像在一个系列里最多一张图，重画就换掉 */
+  face: string;
+  /** 开始画时用这个头像的其中一个助手；没人用时为空 */
+  assistantId: string;
+  assistantName: string;
+  status: "running" | "done" | "failed";
+  /** 正在跑的那一步 */
+  step?: "image" | "normalize" | "check";
+  /** 这次画的那个角色（长什么样、动作、带不带标志物）：选角表里的一行 */
+  role?: AvatarRole;
+  attempts: AvatarGenAttempt[];
+  /** 成功后生成的那张图 */
+  characterId?: string;
+  /** 最终失败的原因 */
+  error?: string;
+  /** 生成好自动换上（缺图自动补画、设计新系列时的样图） */
+  auto?: boolean;
+  startedAt: Iso;
+  endedAt?: Iso;
+}
+
+/** 一套系列没进登记表的原因：文件坏了、过不了格式校验。在插件详情或系列列表里说清哪里不对。 */
+export interface AvatarSeriesError {
+  id: string;
+  source: "user" | "plugin";
+  pluginId?: string;
+  /** 文件里写的名字（有就带） */
+  name?: string;
+  errors: string[];
+}
+
+export interface AvatarGenView {
+  generated: GeneratedAvatarCharacter[];
+  runs: AvatarGenRun[];
+  /** 登记表里自己设计的、插件装的系列（自带的在前端代码里）；含还在设计中的 */
+  series: AvatarSeries[];
+  /** 没进登记表的系列和原因 */
+  seriesErrors: AvatarSeriesError[];
+  /** 当前用的系列被删掉或插件被卸载、退回火苗时的一句说明（看过就没了） */
+  notice?: string;
 }
 
 export type RouterActivity = { state: "thinking" | "tool"; label: string };
@@ -1109,8 +1204,6 @@ export interface Draft {
   status: "pending" | "created" | "dismissed";
   name: string;
   sprite: SpriteId;
-  /** sprite 是 custom 时的画法（create_assistant / set_avatar 的 prop_art） */
-  prop?: CustomProp;
   duty: string; // 一句话职责
   dutyLong: string; // 草稿卡 "职责" 行
   instructions?: string; // 用户写的说明
@@ -1240,6 +1333,10 @@ export interface GeneralSettings {
   showPage?: boolean;
   /** 头像带不带彩色圆底；旧设置缺省为带。 */
   avatarBackground?: boolean;
+  /** 当前启用的头像系列 id；缺省为 "flame"（火苗系列）。 */
+  avatarSeries?: string;
+  /** 新建的助手在当前系列里挑不到角色时自动生成头像；旧设置没有这个字段按开。 */
+  avatarAutoGenerate?: boolean;
   theme: Theme;
   locale?: Locale;
   timezone: string; // IANA 时区名，默认系统时区
@@ -1505,6 +1602,10 @@ export interface Bootstrap {
   delegations?: Delegation[];
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
+  /** 本机生成出来的头像角色和最近的生成过程（详情页刷新后能接着看） */
+  avatars?: AvatarGenView;
+  /** 自己做的头像（预设头像在前端代码里）：火苗下挑头像用 */
+  faces?: Face[];
 }
 
 export type HobEvent =
@@ -1515,6 +1616,7 @@ export type HobEvent =
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }
+  | { type: "assistant-look"; assistantId: string; writing: boolean } // 正在用模型写这个助手的形象定义（新建助手后的后台写、设置页上的「让模型写」）；写完写失败都再发一条 writing: false，结果在 assistant 事件里
   | { type: "assistant_topic"; topic: AssistantTopicSummary } // 助手话题新建或变化
   | { type: "group"; group: GroupSummary } // 新建或变化
   | { type: "group_removed"; id: string }
@@ -1539,7 +1641,9 @@ export type HobEvent =
   | { type: "update"; update: UpdateCheck } // 版本检查结果变化
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
-  | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView }; // 供应商插件宿主、账号、登录或模型有变化
+  | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
+  | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
+  | { type: "faces"; faces: Face[] }; // 自己做的头像增减（换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

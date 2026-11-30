@@ -2,14 +2,15 @@ import { validateMcpEntry, mcpConfigPath } from "./mcp.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PluginSources, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
-import { binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
+import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { systemDir } from "./config.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
+import { t } from "../../shared/i18n.ts";
 
 export interface PluginProfile {
   id: string;
@@ -45,6 +46,13 @@ const secretPrefix = (id: string) => `plugin:${id}:config:`;
 const profileSecretPrefix = (id: string, profileId: string) => `plugin:${id}:profile:${profileId}:config:`;
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const object = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value);
+/** 只带数据的插件（声明了头像系列、或只带模型供应商）可以没有 mcp.json，当成没有服务。 */
+const mcpOrEmpty = (dir: string, manifest: unknown): Obj => {
+  const mcpPath = join(dir, "mcp.json");
+  if (existsSync(mcpPath)) return readJson(mcpPath) as Obj;
+  if (providerDeclarations(manifest).length > 0 || avatarSeriesDeclarations(manifest).length > 0) return { mcpServers: {} };
+  throw new Error(`插件 ${basename(dir)} 缺少 mcp.json`);
+};
 
 /** Plugin files and user state are independent: updating files preserves settings. */
 export class PluginStore {
@@ -100,8 +108,7 @@ export class PluginStore {
     const manifest = readJson(join(dir, "plugin.json"));
     if (!object(manifest)) throw new Error(`插件 ${id} 清单无效`);
     const providers = providerDeclarations(manifest);
-    const mcpPath = join(dir, "mcp.json");
-    const mcp = existsSync(mcpPath) ? readJson(mcpPath) : providers.length > 0 ? { mcpServers: {} } : undefined;
+    const mcp = mcpOrEmpty(dir, manifest);
     if (!object(mcp)) throw new Error(`插件 ${id} 清单无效`);
     return { manifest, mcp, config: pluginConfig(manifest, mcp) };
   }
@@ -184,9 +191,7 @@ export class PluginStore {
     if (entry.error) throw new Error(entry.error);
     const source = preparedSource ?? entry.path;
     const manifest = readJson(join(source, "plugin.json"));
-    const providers = providerDeclarations(manifest);
-    const mcpPath = join(source, "mcp.json");
-    const mcp = existsSync(mcpPath) ? readJson(mcpPath) : providers.length > 0 ? { mcpServers: {} } : (() => { throw new Error(`插件 ${id} 缺少 mcp.json`); })();
+    const mcp = mcpOrEmpty(source, manifest);
     const definitions = pluginConfig(manifest, mcp);
     if (old && !update && old.source !== wanted) {
       const installedManifest = this.files(id).manifest;
@@ -321,6 +326,48 @@ export class PluginStore {
     const temp = `${dir}.${randomUUID()}.tmp`;
     try {
       cpSync(sourceDir, temp, { recursive: true, errorOnExist: true });
+      this.ensureBinExecutable(temp, manifest);
+      renameSync(temp, dir);
+      try {
+        this.write({ plugins: [...doc.plugins, next] });
+      } catch (error) {
+        rmSync(dir, { recursive: true, force: true });
+        throw error;
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+    return next;
+  }
+  /**
+   * 本地安装：上传的插件 zip 解开以后的目录。清单要能读（name 是插件 id，没有 mcp.json 的只带数据 / 只带模型的插件也行），
+   * 同 id 的已经装了就先卸载。来源记成 local，不从插件源更新。
+   */
+  installLocal(source: string, manifest: unknown): InstalledPlugin {
+    if (!object(manifest)) throw new Error("插件清单无效");
+    const id = typeof manifest.name === "string" ? manifest.name.trim() : "";
+    if (!validId.test(id)) throw new Error(t("插件清单缺少有效的 name（插件 id）"));
+    const version = typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
+    const mcp = mcpOrEmpty(source, manifest);
+    pluginConfig(manifest, mcp);
+    const doc = this.read();
+    if (doc.plugins.some((p) => p.id === id)) throw new Error(t("插件 {id} 已安装，先卸载再装", { id }));
+    const declaration = profileDeclaration(manifest);
+    const next: InstalledPlugin = {
+      id,
+      version,
+      source: "local",
+      sourceName: t("本地安装"),
+      enabled: true,
+      tools: {},
+      approvedCapabilities: pluginCapabilities(manifest, mcp),
+      ...(declaration ? { profiles: [] } : { config: {} }),
+    };
+    const dir = this.dir(id);
+    mkdirSync(join(this.home, "plugins"), { recursive: true });
+    const temp = `${dir}.${randomUUID()}.tmp`;
+    try {
+      cpSync(source, temp, { recursive: true, errorOnExist: true });
       this.ensureBinExecutable(temp, manifest);
       renameSync(temp, dir);
       try {

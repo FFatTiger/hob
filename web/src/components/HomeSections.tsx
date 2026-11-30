@@ -138,7 +138,7 @@ export function Pin({
       }}
     >
       {drag ? <Icon name="grip" size={14} className="grip" /> : null}
-      <Avatar sprite={a.sprite} prop={a.prop} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
+      <Avatar assistantId={a.id} sprite={a.sprite} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
       <div className="nm">{a.name}</div>
       <div className="sub">{a.duty}</div>
     </button>
@@ -188,7 +188,7 @@ export function AssistantRow({
         else void openAssistant(a.id);
       }}
     >
-      <Avatar sprite={a.sprite} prop={a.prop} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
+      <Avatar assistantId={a.id} sprite={a.sprite} size={size} motion={busy && !sel ? "peek" : undefined} slot={slot} mark={mark} />
       <div className="main">
         <div className="l1">
           <span className="nm">{a.name}</span>
@@ -199,7 +199,7 @@ export function AssistantRow({
       {allowPin && !a.pinned ? <Icon name="grip" size={14} className="grip" /> : null}
       {toPin.ghost ? createPortal(
         <div className={`pin-ghost${toPin.ghost.over ? " over" : ""}`} style={{ left: toPin.ghost.x, top: toPin.ghost.y }}>
-          <Avatar sprite={a.sprite} prop={a.prop} size={40} />
+          <Avatar assistantId={a.id} sprite={a.sprite} size={40} />
           <span>{toPin.ghost.over ? t("松手置顶") : a.name}</span>
         </div>,
         document.body,
@@ -320,7 +320,7 @@ function Section({ title, more, children }: { title: string; more?: ReactNode; c
 function Face({ owner, size, moving }: { owner: AssistantSummary | undefined; size: number; moving?: boolean }) {
   const { slot } = useHomeBusy(owner);
   if (!owner) return <span style={{ width: size, flex: "none" }} />;
-  return <Avatar sprite={owner.sprite} prop={owner.prop} size={size} motion={moving ? "peek" : undefined} slot={slot} />;
+  return <Avatar assistantId={owner.id} sprite={owner.sprite} size={size} motion={moving ? "peek" : undefined} slot={slot} />;
 }
 
 /** 空的那一组显示提示。 */

@@ -1,7 +1,8 @@
-// 助手头像：都是 Hob 的像素小火苗，换一种颜色、带一件和职责有关的道具。
-// sprite 记成「道具」或「道具:颜色」，如 "server"、"wifi:green"；只写道具时用这件道具的默认颜色。
-// 库里没有合适的道具时，AI 可以自己画一件：sprite 记成 "custom" 或 "custom:颜色"，画法存在 Assistant.prop，格式和 PROPS 里的一项相同。
-// 旧数据里的 page、server、bird 这些 id 就是道具 id，不用迁移。
+// 火苗的像素画法：一个火苗本体（FLAME），加上手上可以拿的那几件东西（PROPS）。
+// PROPS 只是「火苗里手上那件东西怎么画」，不是头像的身份：头像在 shared/faces.ts，预设头像从 PROPS 生成。
+// sprite 记成「头像 id」或「头像 id:颜色」，如 "server"、"wifi:green"、"f-ab12cd:teal"；
+// 只写头像 id 时用这个预设头像的默认颜色（自定义头像没有默认色，就是橙色）。
+// 旧数据里还没迁的 "custom" / "custom:颜色" 仍然拆得出来（头像 id 是 custom），迁移时换成一个自定义头像。
 
 import type { CustomProp } from "./types.ts";
 
@@ -21,8 +22,9 @@ export const FLAME = [
   "..kkkkkkkk..",
 ];
 
-const SIZE = 16;
-const INK = "#40261a";
+export const SPRITE_SIZE = 16;
+export const SPRITE_INK = "#40261a";
+const SIZE = SPRITE_SIZE;
 
 export const COLORS = {
   orange: { name: "橙", o: "#ff7a2e", y: "#ffcf4a", bg: "#ffe6d3" },
@@ -37,8 +39,10 @@ export const COLORS = {
 export type ColorId = keyof typeof COLORS;
 
 interface Prop {
-  /** 适合的职责，建助手时给模型挑头像用 */
+  /** 这件东西的画法对应的预设头像名（shared/faces.ts 拿它当 name） */
   label: string;
+  /** 预设头像自带的标志物（2 到 6 个字），画图时当参考；主助手没有 */
+  emblem?: string;
   color: ColorId;
   /** 火苗在 16×16 里的横向位置：头顶的道具居中（2），手边的靠左（0、1），道具放右边不挡右眼 */
   dx: number;
@@ -53,6 +57,7 @@ export const PROPS = {
   hob: { label: "主助手", color: "orange", dx: 2, pal: {}, art: [] },
   page: {
     label: "写作/文档",
+    emblem: "一页纸",
     color: "purple",
     dx: 1,
     pal: { p: "#ff9db0", g: "#b9c0c8", h: "#ffc21a", b: "#f2c58f" },
@@ -71,6 +76,7 @@ export const PROPS = {
   },
   server: {
     label: "服务器/运维",
+    emblem: "小机箱",
     color: "slate",
     dx: 2,
     pal: { h: "#ffc21a", w: "#fff1b8" },
@@ -84,6 +90,7 @@ export const PROPS = {
   },
   bird: {
     label: "资讯/动态",
+    emblem: "小飞鸟",
     color: "blue",
     dx: 0,
     pal: { l: "#dff3ff", w: "#ffffff" },
@@ -101,6 +108,7 @@ export const PROPS = {
   },
   house: {
     label: "家/NAS/生活",
+    emblem: "小房子",
     color: "teal",
     dx: 0,
     pal: { r: "#ff8b6a", w: "#fff7ea", d: "#9b6b52" },
@@ -116,6 +124,7 @@ export const PROPS = {
   },
   coin: {
     label: "钱/记账",
+    emblem: "小金币",
     color: "green",
     dx: 0,
     pal: { h: "#ffc21a", w: "#fff1b8", d: "#d18f00" },
@@ -131,6 +140,7 @@ export const PROPS = {
   },
   book: {
     label: "学习/读书",
+    emblem: "小书",
     color: "red",
     dx: 2,
     pal: { d: "#3a3f58", t: "#ffc21a" },
@@ -147,6 +157,7 @@ export const PROPS = {
   },
   leaf: {
     label: "健康/植物",
+    emblem: "小嫩芽",
     color: "pink",
     dx: 2,
     pal: { g: "#5ccf6b", s: "#3a9a4f" },
@@ -159,6 +170,7 @@ export const PROPS = {
   },
   wifi: {
     label: "网络/路由器",
+    emblem: "信号弧",
     color: "teal",
     dx: 2,
     pal: {},
@@ -166,6 +178,7 @@ export const PROPS = {
   },
   calendar: {
     label: "日程/提醒",
+    emblem: "小日历",
     color: "purple",
     dx: 0,
     pal: { r: "#ff4d4d", w: "#ffffff" },
@@ -182,6 +195,7 @@ export const PROPS = {
   },
   chef: {
     label: "做饭/饮食",
+    emblem: "厨师帽",
     color: "red",
     dx: 2,
     pal: { w: "#ffffff", g: "#d9dde2" },
@@ -197,6 +211,7 @@ export const PROPS = {
   },
   chart: {
     label: "股票/数据",
+    emblem: "走势图",
     color: "slate",
     dx: 0,
     pal: { w: "#ffffff", g: "#f04848" },
@@ -212,6 +227,7 @@ export const PROPS = {
   },
   bag: {
     label: "旅行/出行",
+    emblem: "小行李箱",
     color: "blue",
     dx: 0,
     pal: { b: "#e8833a", s: "#ffd59a" },
@@ -227,6 +243,7 @@ export const PROPS = {
   },
   paw: {
     label: "宠物",
+    emblem: "小爪印",
     color: "purple",
     dx: 0,
     pal: { c: "#ffb36b", p: "#ff8fa6" },
@@ -241,6 +258,7 @@ export const PROPS = {
   },
   note: {
     label: "音乐",
+    emblem: "小音符",
     color: "pink",
     dx: 1,
     pal: {},
@@ -256,6 +274,7 @@ export const PROPS = {
   },
   code: {
     label: "代码/开发",
+    emblem: "小终端",
     color: "green",
     dx: 0,
     pal: { d: "#2b3240", g: "#6ef0a0" },
@@ -270,6 +289,7 @@ export const PROPS = {
   },
   gym: {
     label: "健身/运动",
+    emblem: "小杠铃",
     color: "blue",
     dx: 2,
     pal: { r: "#ff3b5c" },
@@ -278,6 +298,7 @@ export const PROPS = {
   // 软件工程和敏捷开发里的角色
   sticky: {
     label: "需求/产品负责人",
+    emblem: "便利贴",
     color: "purple",
     dx: 0,
     pal: { n: "#ffe066", d: "#c9a227" },
@@ -293,6 +314,7 @@ export const PROPS = {
   },
   timer: {
     label: "迭代/敏捷教练",
+    emblem: "小秒表",
     color: "teal",
     dx: 0,
     pal: { w: "#ffffff", r: "#ff5a3c" },
@@ -309,6 +331,7 @@ export const PROPS = {
   },
   bug: {
     label: "测试/质量",
+    emblem: "小虫子",
     color: "green",
     dx: 0,
     pal: { r: "#ff4d4d" },
@@ -325,6 +348,7 @@ export const PROPS = {
   },
   magnifier: {
     label: "代码审查/调研",
+    emblem: "放大镜",
     color: "blue",
     dx: 0,
     pal: { l: "#cfe8ff", w: "#ffffff", h: "#8a5a3c" },
@@ -340,6 +364,7 @@ export const PROPS = {
   },
   blocks: {
     label: "架构/系统设计",
+    emblem: "积木",
     color: "slate",
     dx: 0,
     pal: { a: "#ff8b6a", b: "#4ea3ff", c: "#ffc21a" },
@@ -355,6 +380,7 @@ export const PROPS = {
   },
   rocket: {
     label: "发布/部署",
+    emblem: "小火箭",
     color: "purple",
     dx: 0,
     pal: { w: "#e8edf3", r: "#ff5a3c", b: "#4ea3ff", f: "#ffb020" },
@@ -373,6 +399,7 @@ export const PROPS = {
   },
   shield: {
     label: "安全/权限",
+    emblem: "小盾牌",
     color: "blue",
     dx: 0,
     pal: { s: "#5b8def", w: "#ffffff" },
@@ -388,6 +415,7 @@ export const PROPS = {
   },
   database: {
     label: "数据库/数据",
+    emblem: "小圆柱",
     color: "teal",
     dx: 0,
     pal: { d: "#5fa8ff", t: "#cfe6ff" },
@@ -403,6 +431,7 @@ export const PROPS = {
   },
   palette: {
     label: "界面/视觉设计",
+    emblem: "调色盘",
     color: "pink",
     dx: 0,
     pal: { p: "#f2c58f", a: "#ff4d4d", b: "#4ea3ff", c: "#5ccf6b" },
@@ -417,6 +446,7 @@ export const PROPS = {
   },
   siren: {
     label: "值班/告警",
+    emblem: "小警灯",
     color: "red",
     dx: 2,
     pal: { r: "#ff3b3b", w: "#ffd0d0" },
@@ -429,6 +459,7 @@ export const PROPS = {
   },
   kanban: {
     label: "项目管理/看板",
+    emblem: "小看板",
     color: "green",
     dx: 0,
     pal: { w: "#ffffff", a: "#ff8b6a", b: "#ffc21a", c: "#5ccf6b" },
@@ -443,6 +474,7 @@ export const PROPS = {
   },
   wrench: {
     label: "维护/修复",
+    emblem: "扳手",
     color: "slate",
     dx: 0,
     pal: { g: "#b9c0c8" },
@@ -459,6 +491,7 @@ export const PROPS = {
   },
   bolt: {
     label: "性能/优化",
+    emblem: "闪电",
     color: "purple",
     dx: 0,
     pal: { b: "#ffc21a" },
@@ -479,25 +512,29 @@ export type PropId = keyof typeof PROPS;
 export const PROP_IDS = Object.keys(PROPS) as PropId[];
 export const COLOR_IDS = Object.keys(COLORS) as ColorId[];
 
-export type ParsedSprite = { prop: PropId; color: ColorId } | { prop: "custom"; color: ColorId };
+/** 自定义头像的 id 形状（见 shared/faces.ts）：f- 加 6 位小写字母数字。 */
+export const FACE_ID = /^f-[a-z0-9]{6}$/;
 
-/** 拆成道具和颜色；自画的记成 custom / custom:颜色（默认橙色）；不认识的（含旧的生成头像 img:…）返回 undefined。 */
+/** sprite 拆出来的两样：头像 id（预设的键、f-…，旧数据里的 custom）和代表色。 */
+export type ParsedSprite = { face: string; color: ColorId };
+
+/**
+ * 拆成头像和颜色。认的是预设头像的键、f-… 形状的自定义头像，和旧数据里的 custom / custom:颜色（默认橙色）；
+ * 其余（含旧的生成头像 img:…）返回 undefined，渲染时画成灰蓝的空手火苗。
+ */
 export function parseSprite(sprite: string): ParsedSprite | undefined {
-  if (sprite === "custom") return { prop: "custom", color: "orange" };
+  if (sprite === "custom") return { face: "custom", color: "orange" };
   if (sprite.startsWith("custom:")) {
     const color = sprite.slice("custom:".length);
-    return Object.hasOwn(COLORS, color) ? { prop: "custom", color: color as ColorId } : undefined;
+    return Object.hasOwn(COLORS, color) ? { face: "custom", color: color as ColorId } : undefined;
   }
-  const [prop, color, ...rest] = sprite.split(":");
-  if (rest.length || !Object.hasOwn(PROPS, prop)) return undefined;
-  const p = prop as PropId;
-  if (color === undefined) return { prop: p, color: PROPS[p].color };
-  return Object.hasOwn(COLORS, color) ? { prop: p, color: color as ColorId } : undefined;
-}
-
-/** 自画道具的 sprite：默认颜色（橙）就只写 custom。 */
-export function customSprite(color: ColorId): string {
-  return color === "orange" ? "custom" : `custom:${color}`;
+  const [face, color, ...rest] = sprite.split(":");
+  if (rest.length || (!Object.hasOwn(PROPS, face) && !FACE_ID.test(face))) return undefined;
+  if (color === undefined) {
+    const preset = Object.hasOwn(PROPS, face) ? PROPS[face as PropId] : undefined;
+    return { face, color: preset?.color ?? "orange" };
+  }
+  return Object.hasOwn(COLORS, color) ? { face, color: color as ColorId } : undefined;
 }
 
 const HEX = /^#[0-9a-f]{6}$/;
@@ -562,76 +599,53 @@ export function validateCustomProp(input: unknown): { ok: true; prop: CustomProp
   return { ok: true, prop: { art: art as string[], pal: pal as Record<string, string>, dx } };
 }
 
-/** 组回 sprite：颜色就是默认的就只写道具。 */
-export function spriteId(prop: PropId, color: ColorId): string {
-  return color === PROPS[prop].color ? prop : `${prop}:${color}`;
+/** 组回 sprite：颜色就是这位预设头像的默认色就只写头像 id。 */
+export function spriteId(face: PropId, color: ColorId): string {
+  return color === PROPS[face].color ? face : `${face}:${color}`;
 }
 
 /**
- * 画出来的样子：16×16 的行、调色板、圆底颜色，以及让图案居中的偏移（按实际像素的包围盒）。
- * sprite 是 custom 时用传入的自画道具（数据坏了或没传就画空手火苗）；认不出的画成灰蓝色的空手火苗。都不报错。
+ * 一个头像在火苗里手上叠的那一层（由 shared/faces.ts 的 faceOverlay 取）。
+ * dx 是整幅画往右挪几格（火苗在格子左边，东西画在头顶或手边），art 逐行盖上去，pal 是它自己的颜色。
  */
-export function spriteArt(
-  sprite: string,
-  custom?: CustomProp,
-): {
-  rows: string[];
+export interface PropOverlay {
+  dx: number;
+  art: string[];
   pal: Record<string, string>;
-  bg: string;
-  offset: [number, number];
-} {
-  const parsed: ParsedSprite = parseSprite(sprite) ?? { prop: "hob", color: "slate" };
-  const checked = parsed.prop === "custom" && custom ? validateCustomProp(custom) : undefined;
-  const overlay: Pick<Prop, "dx" | "pal" | "art"> =
-    parsed.prop === "custom" ? (checked?.ok ? checked.prop : PROPS.hob) : PROPS[parsed.prop];
-  const c = COLORS[parsed.color];
-  const rows = [...Array<string>(SIZE - FLAME.length).fill(""), ...FLAME].map((row, y) => {
-    const base = row ? `${".".repeat(overlay.dx)}${row}`.padEnd(SIZE, ".") : ".".repeat(SIZE);
+}
+
+/** 把标志物叠到画上：整幅往右挪 dx 格（超出画框的裁掉），道具的像素盖上去（'.' 不动）。 */
+export function overlayPropArt(rows: readonly string[], overlay: PropOverlay): string[] {
+  return rows.map((row, y) => {
+    const width = row.length;
+    const base = `${".".repeat(overlay.dx)}${row}`.slice(0, width).padEnd(width, ".");
     const over = overlay.art[y] ?? "";
     return [...base].map((ch, x) => (over[x] && over[x] !== "." ? over[x] : ch)).join("");
   });
-  let [x0, y0, x1, y1] = [SIZE, SIZE, 0, 0];
-  rows.forEach((row, y) =>
-    [...row].forEach((ch, x) => {
-      if (ch === ".") return;
-      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x + 1), Math.max(y1, y + 1)];
-    }),
-  );
-  return {
-    rows,
-    pal: { k: INK, e: INK, o: c.o, y: c.y, ...overlay.pal },
-    bg: c.bg,
-    offset: [(x0 + x1 - SIZE) / 2, (y0 + y1 - SIZE) / 2],
-  };
 }
 
 /**
  * 动画用：把眼睛从画里拿出来单独动（看方向、眨眼），身体只整体浮动，不换帧。
  * 眼睛就是画里的 e 像素：道具不能用 e（validateCustomProp 拦着，内置道具也没用），也盖不住眼睛，所以任何头像都拆得出来。
- * body 是挖掉眼睛、补上内焰色的画；eyes 是眼睛像素的 [x, y]。
+ * body 是挖掉眼睛、补上底色（指定 eyeBg 或取相邻面色，火苗为 y）的画；eyes 是眼睛像素的 [x, y]。
  */
-export function spriteEyes(art: { rows: string[] }): { body: string[]; eyes: [number, number][] } {
+export function spriteEyes(art: { rows: string[]; eyeBg?: string }): { body: string[]; eyes: [number, number][] } {
   const eyes: [number, number][] = [];
-  const body = art.rows.map((row, y) =>
+  const rows = art.rows;
+  const eyeFill = (y: number, x: number): string => {
+    if (art.eyeBg) return art.eyeBg;
+    for (const [dy, dx] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const ch = rows[y + dy]?.[x + dx];
+      if (ch && ch !== "." && ch !== "k" && ch !== "e") return ch;
+    }
+    return "y";
+  };
+  const body = rows.map((row, y) =>
     [...row].map((ch, x) => {
       if (ch !== "e") return ch;
       eyes.push([x, y]);
-      return "y";
+      return eyeFill(y, x);
     }).join(""),
   );
   return { body, eyes };
-}
-
-/** 新建助手时：已有助手用着同一个头像就换成这件道具还没人用的颜色（橙色留给 Hob）；自画的图案各不相同，不算撞。 */
-export function distinctSprite(sprite: string, taken: string[]): string {
-  const want = parseSprite(sprite);
-  if (!want || want.prop === "custom") return sprite;
-  const key = (s: string) => {
-    const p = parseSprite(s);
-    return p ? `${p.prop}:${p.color}` : s;
-  };
-  const used = new Set(taken.map(key));
-  if (!used.has(`${want.prop}:${want.color}`)) return sprite;
-  const free = COLOR_IDS.find((c) => c !== "orange" && !used.has(`${want.prop}:${c}`));
-  return free ? spriteId(want.prop, free) : sprite;
 }

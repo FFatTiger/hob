@@ -131,7 +131,7 @@ export function TopicRow<T extends TopicRowData>({
   const avatar = face !== undefined
     ? face
     : faceAssistant
-      ? <Avatar sprite={faceAssistant.sprite} prop={faceAssistant.prop} size={36} />
+      ? <Avatar assistantId={faceAssistant.id} sprite={faceAssistant.sprite} size={36} />
       : <span className="topic-hash" aria-hidden="true"><Icon name="hash" size={18} /></span>;
   const stamp = todoStamp(g);
   const pinned = Boolean(pinnable && !g.closedAt && g.pinnedAt);
@@ -364,7 +364,7 @@ function AssistantTopicRows({ a, mobile = false }: { a: AssistantSummary; mobile
     <>
       <GeneralRow
         title={t("主对话")}
-        icon={<Avatar sprite={a.sprite} prop={a.prop} size={36} />}
+        icon={<Avatar assistantId={a.id} sprite={a.sprite} size={36} />}
         time={fmtList(a.last?.at)}
         preview={a.last ? plainText(a.last.text) : a.duty}
         unread={a.unread}
@@ -403,7 +403,7 @@ export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
         <button className="hob-icon-btn" title={t("返回首页")} onClick={goHome}>
           <Icon name="left" size={20} />
         </button>
-        <Avatar sprite={a.sprite} prop={a.prop} size={30} />
+        <Avatar assistantId={a.id} sprite={a.sprite} size={30} />
         <span className="gside-id">
           <strong>{a.name}</strong>
           <small>{a.duty}</small>
@@ -446,7 +446,7 @@ export function MobileAssistantTopics({ assistantId }: { assistantId?: string })
         <button className="hob-icon-btn" title={t("返回")} onClick={leaveTopicList}>
           <Icon name="left" size={22} />
         </button>
-        <Avatar sprite={a.sprite} prop={a.prop} size={30} />
+        <Avatar assistantId={a.id} sprite={a.sprite} size={30} />
         <span className="gside-id">
           <strong>{a.name}</strong>
           <small>{a.duty}</small>
@@ -483,7 +483,7 @@ export function PlaceJobs({ ids, where = true }: { ids: string[]; where?: boolea
         const parts = [a?.name ?? job.assistantId, where ? (place?.parentId ? t("「{name}」", { name: place.name }) : t("综合")) : "", `${JOB_STATUS[job.status].text} ${fmtElapsed(job.startedAt ?? job.createdAt)}`].filter(Boolean);
         return (
           <button key={job.id} className="gm-row" onClick={() => openJob(job.id)}>
-            {a ? <Avatar sprite={a.sprite} prop={a.prop} size={30} /> : null}
+            {a ? <Avatar assistantId={a.id} sprite={a.sprite} size={30} /> : null}
             <span>
               <strong>{job.title}</strong>
               <small>{parts.join(" · ")}</small>

@@ -43,6 +43,8 @@ import {
   type SearchView,
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
+import type { Layout } from "../layout.ts";
+import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -105,19 +107,26 @@ import {
   saveSettings,
   sendTestPush,
   setLocale,
+  setLayout,
   setPalette,
   setSection,
   openSub,
+  openAvatarSeries,
   closeSub,
+  avatarSeriesList,
+  dismissAvatarNotice,
   testImage,
   testMemoryLore,
   testProviderConnection,
   useApp,
-  type SettingsSection,
   type Theme,
 } from "../store.ts";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { AvatarPicker } from "./AvatarPicker.tsx";
+import { SeriesDetail } from "./SeriesDetail.tsx";
+import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
+import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
 
 /** 保存行的提示：成功和失败跟按钮同一行，各页一个样子。 */
 /** 保存行。lead 放在最左边（测试连接这类），和保存按钮同一行。 */
@@ -176,68 +185,6 @@ function AutoField({ value, placeholder, multiline, onSave }: { value: string; p
   return <div className="field">{multiline ? <textarea {...props} rows={3} /> : <input {...props} />}</div>;
 }
 
-const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
-  { id: "basics", items: ["general", "rules", "push"] },
-  { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
-  { id: "workspace", items: ["skills", "desktop", "work"] },
-  { id: "usage", items: ["usage", "about"] },
-];
-
-function sectionGroupLabel(id: (typeof SECTION_GROUPS)[number]["id"]): string {
-  switch (id) {
-    case "basics": return t("基础");
-    case "capabilities": return t("模型与能力");
-    case "workspace": return t("工作空间");
-    case "usage": return t("用量与关于");
-  }
-}
-
-function sectionLabel(id: SettingsSection): string {
-  switch (id) {
-    case "general": return t("通用设置");
-    case "rules": return t("规则");
-    case "providers": return t("服务商");
-    case "models": return t("模型");
-    case "memory": return t("记忆");
-    case "image": return t("图像生成");
-    case "knowledge": return t("知识库");
-    case "search": return t("联网搜索");
-    case "skills": return t("技能");
-    case "desktop": return t("云桌面");
-    case "work": return t("任务");
-    case "usage": return t("消耗");
-    case "push": return t("通知");
-    case "about": return t("关于");
-  }
-}
-
-function sectionIcon(id: SettingsSection): IconName {
-  switch (id) {
-    case "general": return "gear";
-    case "rules": return "rule";
-    case "push": return "bell";
-    case "providers": return "server";
-    case "models": return "layers";
-    case "memory": return "mem";
-    case "image": return "image";
-    case "knowledge": return "archive";
-    case "search": return "globe";
-    case "skills": return "book";
-    case "desktop": return "monitor";
-    case "work": return "tasks";
-    case "usage": return "chart";
-    case "about": return "info";
-  }
-}
-
-function sectionGroups(): { id: string; label: string; items: { id: SettingsSection; label: string; icon: IconName }[] }[] {
-  return SECTION_GROUPS.map((group) => ({
-    id: group.id,
-    label: sectionGroupLabel(group.id),
-    items: group.items.map((id) => ({ id, label: sectionLabel(id), icon: sectionIcon(id) })),
-  }));
-}
-
 function themeItems(): { key: Theme; label: string }[] {
   return [
     { key: "system", label: t("跟随系统") },
@@ -257,6 +204,14 @@ function paletteItems(): { key: Palette; label: string }[] {
     { key: "forest", label: t("森林") },
     { key: "dusk", label: t("暮紫") },
     { key: "rose", label: t("玫瑰") },
+  ];
+}
+
+/** 界面样式：只换桌面上的布局，和配色一样只存在这台设备的浏览器里。 */
+function layoutItems(): { key: Layout; label: string }[] {
+  return [
+    { key: "rounded", label: t("圆角") },
+    { key: "flat", label: t("平铺") },
   ];
 }
 
@@ -280,8 +235,10 @@ function maskProxy(value: string): string {
 
 export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: boolean }) {
   const s = useApp();
+  const [navQuery, setNavQuery] = useState("");
   const groups = sectionGroups();
   const sections = groups.flatMap((group) => group.items);
+  const visibleGroups = filterSettings(groups, navQuery);
   const current = s.section ?? (narrow ? null : "general");
   const updateVersion = availableVersion(s.update);
   // 换分栏、进出子页都从顶上看起
@@ -289,6 +246,65 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
   useEffect(() => {
     main.current?.scrollTo(0, 0);
   }, [current, s.sub]);
+  // 筛选后右侧跟着到第一个匹配的分区；当前分区本身匹配就不动。手机列表只筛选，不跳进分区。
+  useEffect(() => {
+    if (!navQuery.trim() || narrow) return;
+    const all = sectionGroups();
+    const visible = filterSettings(all, navQuery);
+    if (current && visible.some((group) => group.items.some((item) => item.id === current))) return;
+    const first = firstMatchingSetting(all, navQuery);
+    if (first && first !== current) setSection(first);
+  }, [navQuery, narrow, current]);
+
+  // Escape 逐级返回：搜索框里先清空；再退出子页；手机回到列表；最后离开设置。
+  const escapeStep = () => {
+    const action = settingsEscapeAction({ query: navQuery, hasSub: Boolean(s.sub), narrow, section: current });
+    if (action === "clear-search") setNavQuery("");
+    else if (action === "close-sub") closeSub();
+    else if (action === "back-to-list") setSection(null);
+    else closeSettings();
+  };
+  useEffect(() => {
+    if (s.page !== "settings" || s.panelStack?.length) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches("input, textarea, select, [contenteditable=true]") || target?.closest("[role=dialog], .amenu")) return;
+      escapeStep();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [s.page, s.panelStack?.length, s.sub, s.section, narrow, navQuery, current]);
+
+  const searchBox = (
+    <div className="setnav-search">
+      <Icon name="search" size={14} className="setnav-search-ic" />
+      <input
+        value={navQuery}
+        placeholder={t("搜索设置…")}
+        aria-label={t("搜索设置…")}
+        onChange={(e) => setNavQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            if (navQuery) setNavQuery("");
+            else escapeStep();
+          }
+        }}
+      />
+      {navQuery ? (
+        <button
+          type="button"
+          className="setnav-search-clear"
+          title={t("清除搜索")}
+          aria-label={t("清除搜索")}
+          onClick={() => setNavQuery("")}
+        >
+          <Icon name="close" size={12} />
+        </button>
+      ) : null}
+    </div>
+  );
 
   if (narrow && current === null) {
     return (
@@ -300,7 +316,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <span className="t">{t("设置")}</span>
         </div>
         <div className="setbody">
-          {groups.map((group) => (
+          <div className="set-msearch">{searchBox}</div>
+          {visibleGroups.length ? visibleGroups.map((group) => (
             <section className="set-mgroup" key={group.id}>
               <div className="set-mgroup-title">{group.label}</div>
               <div className="set-mgroup-card">
@@ -316,7 +333,7 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                 ))}
               </div>
             </section>
-          ))}
+          )) : <div className="setnav-empty">{t("没有匹配的设置")}</div>}
         </div>
       </div>
     );
@@ -334,8 +351,9 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
       ) : (
         <nav className="setnav" aria-label={t("设置")}>
           <SetNavHead title={t("设置")} onBack={closeSettings} />
+          <div className="setnav-search-wrap">{searchBox}</div>
           <div className="setnav-scroll">
-            {groups.map((group) => (
+            {visibleGroups.length ? visibleGroups.map((group) => (
               <div className="setnav-group" key={group.id}>
                 <div className="setnav-group-title">{group.label}</div>
                 <div className="setnav-group-list">
@@ -356,13 +374,15 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
                   ))}
                 </div>
               </div>
-            ))}
+            )) : <div className="setnav-empty">{t("没有匹配的设置")}</div>}
           </div>
         </nav>
       )}
       <div className="setmain" ref={main}>
         {current === "rules" ? (
           <RulesSection />
+        ) : current === "appearance" ? (
+          <AppearanceSection />
         ) : current === "providers" ? (
           <ProvidersSection />
         ) : current === "models" ? (
@@ -561,9 +581,86 @@ function DesktopSection() {
   );
 }
 
-function GeneralSection() {
+function AppearanceSection() {
   const s = useApp();
   const themes = themeItems();
+  const feedback = useSaveFeedback();
+  if (s.sub?.kind === "avatarSeriesDesign") return <SeriesDesign id="new" />;
+  if (s.sub?.kind === "avatarSeries") {
+    // 自己设计的还在设计中：进去接着做；别的是详情页（不认识的 id 也走详情页，那里会说找不到）
+    const sub = s.sub;
+    const target = s.avatarGen.series.find((item) => item.id === sub.id);
+    return target?.design?.status === "draft" ? <SeriesDesign id={target.id} /> : <SeriesDetail id={sub.id} />;
+  }
+  // 选中的那一张：点画风卡才换过去；已经是这一套就什么都不存
+  const pickSeries = (id: string) => {
+    if (id === s.settings.settings.general.avatarSeries) return;
+    void feedback.save({ general: { avatarSeries: id } });
+  };
+  return (
+    <>
+      <PageHead title={t("外观")} desc={t("主题、配色、界面样式、界面语言和头像。")} />
+      <Group>
+        <div className="lbl">{t("主题")}</div>
+        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
+        <SaveFeedback message={feedback.message} />
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("配色")}</div>
+        <PalettePicker
+          items={paletteItems()}
+          value={s.palette}
+          dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
+          onChange={setPalette}
+        />
+        <div className="note">{t("深色和浅色各有一套颜色，配色不影响深浅；选了只存在这台设备的浏览器里，不跟着账号同步。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("界面样式")}</div>
+        <Seg items={layoutItems()} value={s.layout} onChange={setLayout} />
+        <div className="note">{t("只影响电脑上的布局，手机不变；和配色一样只存在这台设备的浏览器里。")}</div>
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("界面语言")}</div>
+        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
+        <SaveFeedback message={feedback.message} />
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("头像")}</div>
+        <AvatarPicker
+          items={avatarSeriesList()}
+          value={s.settings.settings.general.avatarSeries ?? DEFAULT_AVATAR_SERIES}
+          assistants={s.assistants}
+          onPick={pickSeries}
+          onOpen={openAvatarSeries}
+          onDesign={() => openAvatarSeries("new")}
+          errors={s.avatarGen.seriesErrors}
+        />
+        <SaveFeedback message={feedback.message} />
+        {s.avatarGen.notice ? (
+          <div className="note series-notice" role="status">
+            <span>{s.avatarGen.notice}</span>
+            <button type="button" className="link" onClick={() => void dismissAvatarNotice()}>{t("知道了")}</button>
+          </div>
+        ) : null}
+      </Group>
+
+      <Group>
+        <div className="lbl">{t("缺头像时自动生成")}</div>
+        <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("缺头像时自动生成")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })} />
+        <SaveFeedback message={feedback.message} />
+        <div className="note">{t("助手挑的头像在当前这一套里还没有图时，自动画一张，要几分钟，画好自动换上；失败了会在头像上标一个红点，点开能看到原因。关着的话先显示火苗里的样子，可以手动生成。")}</div>
+      </Group>
+    </>
+  );
+}
+
+function GeneralSection() {
+  const s = useApp();
   const about = s.settings.settings.general.aboutYou;
   const feedback = useSaveFeedback();
   const timezoneFeedback = useSaveFeedback();
@@ -588,29 +685,7 @@ function GeneralSection() {
 
   return (
     <>
-      <PageHead title={t("通用设置")} desc={t("主题、时区、网络代理、个人信息、登录密码。")} />
-      <Group>
-        <div className="lbl">{t("主题")}</div>
-        <Seg items={themes} value={s.theme} disabled={feedback.busy} onChange={(theme) => void feedback.save({ general: { theme } })} />
-        <SaveFeedback message={feedback.message} />
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("配色")}</div>
-        <PalettePicker
-          items={paletteItems()}
-          value={s.palette}
-          dark={s.theme === "dark" || (s.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches)}
-          onChange={setPalette}
-        />
-        <div className="note">{t("深色和浅色各有一套颜色，配色不影响深浅；选了只存在这台设备的浏览器里，不跟着账号同步。")}</div>
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("界面语言")}</div>
-        <Seg items={[{ key: "zh-CN", label: t("中文") }, { key: "en", label: "English" }]} value={s.locale} disabled={feedback.busy} onChange={(locale) => setLocale(locale)} />
-        <SaveFeedback message={feedback.message} />
-      </Group>
+      <PageHead title={t("通用设置")} desc={t("时区、网络代理、个人信息、登录密码。")} />
 
       <Group>
         <div className="lbl">{t("时区")}</div>
@@ -1898,16 +1973,6 @@ function useModelSettings() {
 
 function roleLabel(key: "conversation" | "work" | "suggest"): string {
   return key === "conversation" ? t("对话") : key === "work" ? t("任务执行") : t("推荐提问");
-}
-
-function SubBack({ label }: { label?: string }) {
-  const title = label ?? t("模型");
-  return (
-    <button className="subback" onClick={closeSub}>
-      <Icon name="left" size={15} />
-      {title}
-    </button>
-  );
 }
 
 function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNames?: Record<string, string> }) {

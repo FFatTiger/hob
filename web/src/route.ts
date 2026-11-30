@@ -1,10 +1,10 @@
 // 地址里的 hash 和页面的对应：#/chat/<助手 id>[/<右栏的页>]、#/group/<群 id>[/<右栏的页>]、#/settings[/<分栏>]。首页没有 hash。
 import type { PanelPage } from "./panel-stack.ts";
 
-export const SETTINGS_SECTIONS = ["general", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "work", "usage", "push", "about"] as const;
+export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "work", "usage", "push", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[] };
+type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null };
 
 function decode(arg: string | undefined): string | null {
   try {
@@ -18,17 +18,22 @@ function decode(arg: string | undefined): string | null {
 function parsePanel(kind: string | undefined, arg: string | null): PanelPage | undefined {
   if (kind === "job" || kind === "routine" || kind === "groupSettings" || kind === "member") return arg ? { kind, id: arg } : undefined;
   if (kind === "file") return arg ? { kind, path: arg, full: false } : undefined;
+  if (kind === "assistantField") return arg === "dutyLong" || arg === "instructions" ? { kind, field: arg } : undefined;
+  if (kind === "assistantPick") {
+    return arg === "conversationModel" || arg === "workModel" || arg === "allowed" || arg === "color" ? { kind, field: arg } : undefined;
+  }
   if (kind === "routines" || kind === "skills" || kind === "knowledge" || kind === "rules" || kind === "topicRules" || kind === "topicModels" || kind === "assistant" || kind === "jobs" || kind === "newRoutine") return { kind };
 }
 
 function panelHash(page: PanelPage): string {
   if (page.kind === "job" || page.kind === "routine" || page.kind === "groupSettings" || page.kind === "member") return `/${page.kind}/${encodeURIComponent(page.id)}`;
+  if (page.kind === "assistantField" || page.kind === "assistantPick") return `/${page.kind}/${page.field}`;
   if (page.kind === "file") return page.liveId || !page.path ? "" : `/file/${encodeURIComponent(page.path)}`;
   return `/${page.kind}`;
 }
 
-/** 地址里的 hash：刷新时据此回到原来那页。 */
-export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage } {
+/** 地址里的 hash：刷新时据此回到原来那页。设置里的子页只有头像系列详情和设计页进了地址（#/settings/appearance/series/<系列 id 或 new>），前进后退才能回到它。 */
+export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
   const [kind, arg, panel, panelArg, subPanel, subPanelArg] = hash.replace(/^#\/?/, "").split("/");
   const value = decode(arg);
   if (kind === "plugins") {
@@ -53,6 +58,10 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
   if (kind === "settings") {
     if (value === "mcp") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: "installed" };
     const section = SETTINGS_SECTIONS.find((s) => s === value) ?? null;
+    if (section === "appearance" && panel === "series") {
+      const avatarSeries = decode(panelArg);
+      return { sel: null, settings: true, section, avatarSeries: avatarSeries || null };
+    }
     const settingsPanel = section ? parsePanel(panel, decode(panelArg)) : undefined;
     return settingsPanel ? { sel: null, settings: true, section, panel: settingsPanel } : { sel: null, settings: true, section };
   }
@@ -71,6 +80,7 @@ export function routeHash(s: RouteState, narrow: boolean): string {
   if (s.page === "knowledge") return "#/knowledge";
   if (s.page === "settings") {
     const base = s.section ? `#/settings/${s.section}` : "#/settings";
+    if ((s.sub?.kind === "avatarSeries" || s.sub?.kind === "avatarSeriesDesign") && s.sub.id) return `${base}/series/${encodeURIComponent(s.sub.id)}`;
     return !narrow && topHash ? `#/settings/${s.section ?? "general"}${topHash}` : base;
   }
   const conv = s.gsel ?? s.sel;

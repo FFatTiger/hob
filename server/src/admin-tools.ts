@@ -6,16 +6,15 @@ import { Type } from "typebox";
 import { propArtSchema } from "./prop-art-schema.ts";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
-  PROP_IDS,
-  PROPS,
-  distinctSprite,
   parseSprite,
   validateCustomProp,
 } from "../../shared/sprites.ts";
+import { customFaceList, presetFaceList } from "../../shared/faces.ts";
 import { THINKING_TEXT } from "../../shared/thinking.ts";
 import type { Assistant, Draft, Group, GroupItem, Place } from "../../shared/types.ts";
 import type { AssistantPatch } from "./actions.ts";
 import { createFromDraft, updateAssistant } from "./actions.ts";
+import { avatarAssignLine, type AvatarAssignResult } from "./avatar-auto.ts";
 import { listAssistantSkills } from "./assistant-skills.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { newId } from "./ids.ts";
@@ -387,7 +386,7 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         cwd: Type.Optional(Type.String({ description: "可选，助手的工作目录（绝对路径，如 /workspace/app），在和它单聊时生效；在群里用群和话题的目录。创建后不可修改；不填则使用系统默认目录。" })),
         topics: Type.Optional(Type.Boolean({ description: "可选，是否开启多话题模式，默认单会话；主助手不支持多话题，仅普通助手可用；开启后不能改回单会话。" })),
         sprite: Type.String({
-          description: `内置道具：${PROP_IDS.filter((id) => id !== "hob").map((id) => `${id} ${PROPS[id].label}`).join("，")}；或 custom（同时填 prop_art，自己画一件）`,
+          description: `头像：预设的有 ${presetFaceList()}；自定义的有 ${customFaceList()}；几个助手可以用同一个。填 custom 并同时给 prop_art 是自画一个。`,
         }),
         prop_art: propArtSchema,
         routines: Type.Optional(
@@ -402,11 +401,11 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
         const checked = params.prop_art !== undefined ? validateCustomProp(params.prop_art) : undefined;
         if (checked && !checked.ok) return fail(`prop_art 画得不对：${checked.error}；照着原因改好，再调用一次。`);
         const given = parseSprite(String(params.sprite ?? ""));
-        if (given?.prop === "hob") return fail("hob 火苗是主助手专用的。");
-        if (checked?.ok && given && given.prop !== "custom") {
-          return fail("sprite 填了内置道具就不要传 prop_art；要自画一件就把 sprite 填 custom。");
+        if (given?.face === "hob") return fail("hob 火苗是主助手专用的。");
+        if (checked?.ok && given && given.face !== "custom") {
+          return fail("sprite 填了已有的头像就不要传 prop_art；要自画一件就把 sprite 填 custom。");
         }
-        if (given?.prop === "custom" && !checked?.ok) {
+        if (given?.face === "custom" && !checked?.ok) {
           return fail("sprite 是 custom 时要同时给 prop_art（art、pal、dx）画一件。");
         }
         let cwd: string | undefined;
@@ -417,17 +416,17 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           return fail(error instanceof Error ? error.message : String(error));
         }
         const routinesInput: { name: string; instruction: string; schedule: string }[] = params.routines ?? [];
-        const taken = store.assistants().map((item) => item.sprite);
-        // 自画的存画法（sprite 记成 custom）；内置道具的照旧，和已有助手撞了就换个颜色
-        const sprite = checked?.ok ? distinctSprite("custom", taken) : given ? distinctSprite(String(params.sprite), taken) : "page";
-        const prop = checked?.ok ? checked.prop : undefined;
+        // 自画的那件做成一个自定义头像（新助手指向它）；内置头像照旧，可以和已有助手同一个头像、同一个颜色
+        const face = checked?.ok ? runtime.faces.create({ flame: checked.prop, name: `${String(params.name)}的头像`, createdBy: assistantId }) : undefined;
+        // 新头像要让页面知道：草稿卡上的画像按 sprite 里的头像 id 查
+        if (face) runtime.bus.emit({ type: "faces", faces: [...runtime.faces.list()] });
+        const sprite = face ? `${face.id}:${given?.color ?? "orange"}` : given ? String(params.sprite) : "page";
         const draft: Draft = {
           id: newId("d-"),
           assistantId,
           status: "pending",
           name: String(params.name),
           sprite,
-          ...(prop ? { prop } : {}),
           duty: clampDuty(String(params.duty ?? "")),
           dutyLong: String(params.dutyLong),
           ...(typeof params.instructions === "string" && params.instructions.trim() ? { instructions: params.instructions.trim() } : {}),
@@ -448,9 +447,10 @@ export function buildAdminTools(runtime: HobRuntime, assistantId: string, place?
           const reason = (created.body as { error?: string }).error ?? "原因不明";
           return fail(`创建失败：${reason}。草稿卡还在，可以在卡上点「创建」。`);
         }
-        const { assistant, routineReport } = created.body as { assistant: { id: string; name: string }; routineReport: string[] };
+        const { assistant, routineReport, avatar } = created.body as { assistant: { id: string; name: string }; routineReport: string[]; avatar: AvatarAssignResult };
         if (groupId) await announce({ conversation: t("已创建助手「{name}」", { name: assistant.name }) });
-        return ok([t("已创建助手「{name}」（{id}）。", { name: assistant.name, id: assistant.id }), ...routineReport].join("\n"));
+        const avatarLine = avatarAssignLine(avatar);
+        return ok([t("已创建助手「{name}」（{id}）。", { name: assistant.name, id: assistant.id }), ...routineReport, ...(avatarLine ? [avatarLine] : [])].join("\n"));
       },
     },
     {

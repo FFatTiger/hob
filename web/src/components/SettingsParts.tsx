@@ -4,6 +4,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { UpdateCheck } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { PALETTE_SWATCHES, type Palette } from "../palette.ts";
+import { closeSub } from "../store.ts";
 
 /** 有新版本时返回最新版本号，其余情况（最新、失败、未查）返回 null。 */
 export function availableVersion(update: UpdateCheck | null | undefined): string | null {
@@ -16,11 +17,14 @@ export function UpdateDot({ version, label }: { version?: string; label?: string
   return <span className="update-dot" title={text} role="img" aria-label={text} />;
 }
 
-export function PageHead({ title, desc }: { title: string; desc: ReactNode }) {
+export function PageHead({ title, desc, actions }: { title: string; desc?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="setintro">
-      <div className="h">{title}</div>
-      <div className="d">{desc}</div>
+      <div className="setintro-row">
+        <div className="h">{title}</div>
+        {actions}
+      </div>
+      {desc ? <div className="d">{desc}</div> : null}
     </div>
   );
 }
@@ -111,6 +115,17 @@ export function LinkRow({ icon, label, value, href }: { icon?: IconName; label: 
         <Icon name="out" size={13} />
       </span>
     </a>
+  );
+}
+
+/** 分栏里子页顶上的返回：桌面显示，手机由标题栏的返回按钮负责（.setpage.narrow 里隐藏）。 */
+export function SubBack({ label }: { label?: string }) {
+  const title = label ?? t("模型");
+  return (
+    <button className="subback" onClick={closeSub}>
+      <Icon name="left" size={15} />
+      {title}
+    </button>
   );
 }
 

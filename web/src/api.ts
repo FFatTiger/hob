@@ -8,6 +8,8 @@ import type {
   AnswerApprovalBody,
   Assistant,
   AssistantSummary,
+  AvatarGenRun,
+  AvatarGenView,
   AssistantTopicSummary,
   Bootstrap,
   ClaudeCodeSettings,
@@ -24,6 +26,8 @@ import type {
   EmbeddingSettingsSaved,
   EmbeddingTestResult,
   ExportedMarkdown,
+  Face,
+  LookPatch,
   Group,
   GroupItemsPage,
   GroupProfile,
@@ -80,6 +84,10 @@ import type { SearchSettings, SearchView } from "../../shared/search.ts";
 import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
+/** 自己设计一系列的表单：一句话、参考图、画风（画风库 id 或自己写的一句）、世界的来源（沿用哪一套的角色） */
+export type AvatarDesignInput = { description: string; name?: string; refs?: string[]; style?: string; styleText?: string; source?: string };
+/** 选角表里的一行（页面改完整张存） */
+export type AvatarDesignRole = { face: string; name: string; subject: string; action: string; emblem: boolean };
 
 export class ApiError extends Error {
   status: number;
@@ -276,7 +284,31 @@ export interface HobApi {
   ): Promise<{ ok: true; rule: Rule }>;
   deleteAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
   resetAssistantTopicRule(assistantId: string, topicId: string, ruleId: string): Promise<void>;
-  patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string } }): Promise<{ rule?: Rule } | void>;
+  patchAssistant(assistantId: string, patch: Partial<Assistant> & { rule?: { id?: string; text: string }; look?: LookPatch }): Promise<{ rule?: Rule } | void>;
+  /** 让模型写标志物：只填空着的项；rewrite 整份重写。写失败时 error 是原因（也记在 assistant.faceError） */
+  writeAssistantLook(assistantId: string, rewrite?: boolean): Promise<{ assistant: AssistantSummary; written: boolean; error?: string }>;
+  /** 删掉一个自己做的头像：没人在用的才删得掉，失败时给原因 */
+  deleteFace(faceId: string): Promise<{ ok: true; faces: Face[] }>;
+  /** 挑头像的面板最后一格「＋」：新建一个自定义头像、指过去、开始画；画图没开始就带回原因 */
+  createAvatarFace(assistantId: string): Promise<{ faces: Face[]; assistant: AssistantSummary; error?: string }>;
+  /** 头像生成：重试一个 run */
+  avatarGenRetry(runId: string): Promise<{ run: AvatarGenRun }>;
+  /** 「退回火苗」的说明看过了 */
+  avatarNoticeDismiss(): Promise<{ ok: true }>;
+  avatarDesignStart(input: AvatarDesignInput): Promise<AvatarGenView>;
+  avatarDesignRoles(id: string, roles: AvatarDesignRole[]): Promise<AvatarGenView>;
+  avatarDesignCast(id: string): Promise<AvatarGenView>;
+  avatarDesignRecast(id: string): Promise<AvatarGenView>;
+  avatarDesignBase(id: string): Promise<AvatarGenView>;
+  avatarDesignConfirmBase(id: string): Promise<AvatarGenView>;
+  avatarDesignRedraw(id: string, target: { face: string; role?: Partial<AvatarDesignRole> }): Promise<AvatarGenView>;
+  /** regenerate：详情页的「重画」「重试」，标志物是模型写的会先重写再选角、出图 */
+  avatarDesignGenerate(id: string, face: string, regenerate?: boolean): Promise<AvatarGenView>;
+  avatarDesignGenerateAll(id: string): Promise<AvatarGenView>;
+  avatarDesignFinish(id: string): Promise<AvatarGenView>;
+  deleteAvatarSeries(id: string): Promise<AvatarGenView>;
+  exportAvatarSeries(id: string): Promise<{ filename: string; blob: Blob }>;
+  installPluginZip(file: File): Promise<PluginView>;
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
@@ -555,6 +587,40 @@ export const realApi: HobApi = {
     }),
   archiveAssistant: (assistantId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/archive`, { method: "POST" }),
+  writeAssistantLook: (assistantId, rewrite) =>
+    req<{ assistant: AssistantSummary; written: boolean; error?: string }>(`/api/assistants/${encodeURIComponent(assistantId)}/look`, json({ rewrite })),
+  deleteFace: (faceId) => req<{ ok: true; faces: Face[] }>(`/api/faces/${encodeURIComponent(faceId)}`, { method: "DELETE" }),
+  createAvatarFace: (assistantId) => req<{ faces: Face[]; assistant: AssistantSummary; error?: string }>("/api/faces", json({ assistantId })),
+  avatarGenRetry: (runId) => req<{ run: AvatarGenRun }>(`/api/avatar-gen/${encodeURIComponent(runId)}/retry`, json({})),
+  avatarNoticeDismiss: () => req<{ ok: true }>("/api/avatar-series/notice", json({})),
+  /** 自己设计一整套系列：开始 / 存选角表 / 重新选角 / 定基准 / 重画 / 画其余的 / 启用；删掉整套。都返回整份头像视图。 */
+  avatarDesignStart: (input: AvatarDesignInput) => req<AvatarGenView>("/api/avatar-series/design", json(input)),
+  avatarDesignRoles: (id, roles) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/roles`, json({ roles })),
+  avatarDesignCast: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/cast`, json({})),
+  avatarDesignRecast: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/recast`, json({})),
+  avatarDesignBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base`, json({})),
+  avatarDesignConfirmBase: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/base/confirm`, json({})),
+  avatarDesignRedraw: (id, target) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/redraw`, json(target)),
+  avatarDesignGenerate: (id, face, regenerate) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate`, json({ face, ...(regenerate ? { regenerate: true } : {}) })),
+  avatarDesignGenerateAll: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/generate-all`, json({})),
+  avatarDesignFinish: (id) => req<AvatarGenView>(`/api/avatar-series/design/${encodeURIComponent(id)}/finish`, json({})),
+  deleteAvatarSeries: (id) => req<AvatarGenView>(`/api/avatar-series/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** 自己设计的系列导出成插件 zip */
+  exportAvatarSeries: async (id) => {
+    const response = await fetch(`/api/avatar-series/${encodeURIComponent(id)}/export`, { credentials: "same-origin" });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? t("导出失败"));
+    }
+    const filename = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "avatar-series.zip";
+    return { filename: decodeURIComponent(filename), blob: await response.blob() };
+  },
+  /** 本地安装一个插件 zip（比如别人导出的头像系列） */
+  installPluginZip: (file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return req<PluginView>("/api/plugins/upload", { method: "POST", body: form });
+  },
   deleteRule: (assistantId, ruleId) =>
     req<void>(`/api/assistants/${encodeURIComponent(assistantId)}/rules/${encodeURIComponent(ruleId)}`, {
       method: "DELETE",

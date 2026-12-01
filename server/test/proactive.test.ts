@@ -306,6 +306,18 @@ describe("忙时跳过和每天上限", () => {
     }
   });
 
+  it("助手转进群里的交接不算用户自己在说话", () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const group = hob.runtime.groups.create({ name: "论文投稿", purpose: "排版和投稿跟进", ownerId: "hob", members: ["hob"] });
+      hob.runtime.groups.handOver(group.id, "排版确认", "hob", { text: "先核对作者顺序，再交排版稿。", files: [] });
+      expect(hob.runtime.proactive.isBusy()).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("回了 NO_REPLY 的一轮不占上限", async () => {
     setNow("2026-11-27T01:30:00Z");
     const hob = makeHob({}, { memory: "off" });

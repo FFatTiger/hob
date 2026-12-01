@@ -363,16 +363,18 @@ export class ProactiveService {
     return Boolean(outcome.text || outcome.dispatched);
   }
 
-  /** 用户最近 15 分钟里在任何一个对话（单聊、话题、群）中发过消息。 */
+  /** 用户最近 15 分钟里在任何一个对话（单聊、话题、群）中发过消息；助手转进会话的交接不算。 */
   isBusy(now: Date = new Date()): boolean {
     const since = now.getTime() - BUSY_WINDOW_MS;
     for (const conversation of this.conversations()) {
       for (let index = conversation.items.length - 1; index >= 0; index -= 1) {
         const item = conversation.items[index]!;
         if (item.kind !== "user") continue;
+        // 助手转交、委派进来的同样是用户条目，但说话的不是用户
+        if (item.from) continue;
+        if (item.forwardedFrom && "assistantId" in item.forwardedFrom) continue;
         const at = Date.parse(item.at);
-        if (Number.isFinite(at) && at > since) return true;
-        break;
+        return Number.isFinite(at) && at > since;
       }
     }
     return false;

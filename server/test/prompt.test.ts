@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSystemPrompt, buildWorkerPrompt, GROUP_OWNER_LINE } from "../src/prompt.ts";
+import { buildSystemPrompt, buildWorkerPrompt, GROUP_OWNER_LINE, MAIN_CHAT_TONE_LINE } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { saveSkillTool } from "../src/save-skill.ts";
 import { nowText, checkTimezone, monthDayText, monthDayTimeText } from "../src/time.ts";
@@ -125,6 +125,39 @@ describe("现在时间", () => {
       if (previous === undefined) delete process.env.TZ;
       else process.env.TZ = previous;
     }
+  });
+});
+
+describe("主助手日常聊天的语气", () => {
+  it("只在主助手的主对话和话题里，群和别的助手里都没有", () => {
+    const primary = { id: "hob", name: "Hob", primary: true, duty: "主助手" };
+    const other = { id: "ops", name: "运维", primary: false, duty: "机器" };
+    const group = { id: "g-1", name: "团队", purpose: "协作", ownerId: "hob", members: ["hob", "ops"], createdAt: "2026-01-01" };
+    const topic = { id: "tp-1", assistantId: "hob", name: "装机", createdAt: "2026-01-01" };
+    const store = {
+      home: "/tmp/hob",
+      assistant: (id: string) => id === "hob" ? primary : other,
+      assistants: () => [primary, other],
+      groups: () => [group],
+      group: () => group,
+      globalRules: () => [],
+      rules: () => [],
+      groupRules: () => [],
+      topicRules: () => [],
+      routines: () => [],
+      assistantTopic: () => topic,
+      workDir: () => "/own",
+    } as never;
+    const settings = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
+    const main = buildSystemPrompt(store, "hob", settings);
+    expect(main).toContain(MAIN_CHAT_TONE_LINE);
+    // 接在主助手的身份后面，在回复写法和工具之前
+    expect(main.indexOf(MAIN_CHAT_TONE_LINE)).toBeGreaterThan(main.indexOf("你是「Hob」，用户的主助手。"));
+    expect(main.indexOf(MAIN_CHAT_TONE_LINE)).toBeLessThan(main.indexOf("你的回复显示在聊天气泡里"));
+    expect(buildSystemPrompt(store, "hob", { ...settings, topicId: "tp-1" })).toContain(MAIN_CHAT_TONE_LINE);
+    expect(buildSystemPrompt(store, "hob", { ...settings, group })).not.toContain(MAIN_CHAT_TONE_LINE);
+    expect(buildSystemPrompt(store, "ops", settings)).not.toContain(MAIN_CHAT_TONE_LINE);
+    expect(buildSystemPrompt(store, "ops", { ...settings, group })).not.toContain(MAIN_CHAT_TONE_LINE);
   });
 });
 

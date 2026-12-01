@@ -7,7 +7,7 @@ import { ProactiveService, intervalCron } from "../src/proactive.ts";
 import type { TurnOutcome } from "../src/router.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,12 @@ function setNow(iso: string): void {
 }
 
 afterEach(() => vi.useRealTimers());
+
+/** 待办文件的时间是文件系统的 mtime，假时钟管不到：写完再按假时间戳一下，多久没动才算得对。 */
+function writeTodosAt(path: string, items: Parameters<typeof writeTodos>[1], at: Date): void {
+  writeTodos(path, items);
+  utimesSync(path, at, at);
+}
 
 function approval(overrides: Partial<Approval> = {}): Approval {
   return {
@@ -107,8 +113,8 @@ describe("主动看一眼：事实清单", () => {
       store.saveAssistant({ ...base, id: "tutor", name: "课程助手", duty: "课程报名", primary: false });
       const group = hob.runtime.groups.create({ name: "家里维修", purpose: "维修协调", ownerId: "hob", members: ["hob"] });
 
-      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
-      writeTodos(groupTodosPath(hob.home, group.id), [{ text: "等师傅回电", status: "doing" }]);
+      writeTodosAt(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }], now);
+      writeTodosAt(groupTodosPath(hob.home, group.id), [{ text: "等师傅回电", status: "doing" }], now);
       store.saveApproval(approval({ groupId: group.id, title: "确认是否更换整机", createdAt: new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString() }));
       store.saveJob(job({ endedAt: new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString() }));
       store.saveJob(job({ id: "t-wait", title: "核对材料", status: "waiting", endedAt: undefined, startedAt: new Date(now.getTime() - 3 * 60 * 60 * 1000).toISOString() }));
@@ -119,15 +125,15 @@ describe("主动看一眼：事实清单", () => {
       store.saveRoutine({ ...watched, checks: { total: 1, hits: 1, history: [{ at: new Date(now.getTime() - 30 * 60 * 1000).toISOString(), outcome: "hit", tools: [] }] } });
 
       const facts = new ProactiveService(hob.runtime).collectFacts(now, new Date(now.getTime() - 60 * 60 * 1000).toISOString());
-      const all = facts.map((fact) => fact.text).join("\n");
-      expect(all).toContain("你的单聊：确认报名材料（还没开始）");
-      expect(all).toContain("群「家里维修」：等师傅回电（做到一半）");
-      expect(all).toContain("群「家里维修」：等你答复「确认是否更换整机」");
-      expect(all).toContain("任务「核对材料」在等你回复");
-      expect(all).toContain("任务「整理报价」失败——缺少材料");
-      expect(all).toContain("今天 18:00 你的单聊：周四面签（跟进）");
-      expect(all).toContain("明天 09:00 你的单聊：月底对账（定时）");
-      expect(all).toContain("定时「价格监测」检查到新内容");
+      const all = facts.map((fact) => `${fact.text}（${fact.label}）`).join("\n");
+      expect(all).toContain("你的单聊：确认报名材料（还没开始，半天以内没动）");
+      expect(all).toContain("群「家里维修」：等师傅回电（做到一半，半天以内没动）");
+      expect(all).toContain("群「家里维修」：等你答复「确认是否更换整机」（等你确认，已等一天）");
+      expect(all).toContain("任务「核对材料」在等你回复（在等你回复，等了不到半天）");
+      expect(all).toContain("任务「整理报价」（失败——缺少材料，用户还没看到）");
+      expect(all).toContain("你的单聊：周四面签（跟进）（今天 18:00 到点）");
+      expect(all).toContain("你的单聊：月底对账（定时）（明天 09:00 到点）");
+      expect(all).toContain("定时「价格监测」检查到新内容（30 分钟前命中）");
       expect(followUp.id).toBeTruthy();
       expect(facts.length).toBeGreaterThanOrEqual(8);
     } finally {
@@ -171,25 +177,56 @@ describe("主动看一眼：什么时候不打扰", () => {
     }
   });
 
-  it("有事实就作为事件送进主助手；同一天同一件事第二次不再列", async () => {
+  it("有事实就作为事件送进主助手；没变的不再列，变了才再列并写明上次的样子", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeTodosAt(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }], new Date());
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(event.mock.calls[0]![0]).toBe("hob");
+      expect(event.mock.calls[0]![1]).toContain("每天主动看一眼");
+      expect(event.mock.calls[0]![1]).toContain("确认报名材料（还没开始，半天以内没动）");
+
+      // 同一件事、等待时长 5 小时变 6 小时：同一档，不算变
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+      setNow("2026-11-27T07:30:00Z");
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+
+      // 跨过一天：变了，带上上次的样子
+      setNow("2026-11-28T07:30:00Z");
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(event.mock.calls[1]![1]).toContain("上次提到时：还没开始，半天以内没动");
+      expect(event.mock.calls[1]![1]).toContain("现在：还没开始，一天没动");
+
+      // 状态变了：再列，照样写明上次的样子
+      writeTodosAt(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "doing" }], new Date());
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(3);
+      expect(event.mock.calls[2]![1]).toContain("上次提到时：还没开始，一天没动");
+      expect(event.mock.calls[2]![1]).toContain("现在：做到一半，半天以内没动");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("条目不在时把记录删掉", async () => {
     setNow("2026-11-27T01:30:00Z");
     const hob = makeHob({}, { memory: "off" });
     try {
       writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
       const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
       await hob.runtime.proactive.look();
-      expect(event).toHaveBeenCalledTimes(1);
-      expect(event.mock.calls[0]![0]).toBe("hob");
-      expect(event.mock.calls[0]![1]).toContain("每天主动看一眼");
-      expect(event.mock.calls[0]![1]).toContain("确认报名材料");
+      expect(Object.keys(hob.runtime.proactive.state().items)).toHaveLength(1);
 
+      writeTodos(assistantTodosPath(hob.home, "hob"), []);
       await hob.runtime.proactive.look();
       expect(event).toHaveBeenCalledTimes(1);
-
-      // 第二天重新列
-      setNow("2026-11-28T01:30:00Z");
-      await hob.runtime.proactive.look();
-      expect(event).toHaveBeenCalledTimes(2);
+      expect(hob.runtime.proactive.state().items).toEqual({});
     } finally {
       hob.close();
     }
@@ -238,7 +275,7 @@ describe("忙时跳过和每天上限", () => {
 
       await hob.runtime.proactive.look();
       expect(event).not.toHaveBeenCalled();
-      expect(hob.runtime.proactive.state().seen).toEqual({});
+      expect(hob.runtime.proactive.state().items).toEqual({});
 
       setNow("2026-11-27T01:46:00Z"); // 过了 15 分钟
       await hob.runtime.proactive.look();
@@ -301,7 +338,7 @@ describe("忙时跳过和每天上限", () => {
       await hob.runtime.proactive.look();
       expect(event).toHaveBeenCalledTimes(2);
       // 跳过的一轮连收集都没做：新条目没记成说过
-      expect(Object.keys(hob.runtime.proactive.state().seen).some((key) => key.endsWith("预约体检"))).toBe(false);
+      expect(Object.keys(hob.runtime.proactive.state().items).some((key) => key.endsWith("预约体检"))).toBe(false);
 
       setNow("2026-11-28T01:30:00Z");
       await hob.runtime.proactive.look();
@@ -329,8 +366,82 @@ describe("忙时跳过和每天上限", () => {
   });
 });
 
-describe("主动看的间隔调度", () => {
-  it("间隔换成整点对齐的 cron", () => {
+describe("说过的，变了才再列", () => {
+  it("等确认的卡片从半天跨到一天：再列，带上上次的样子", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date();
+      hob.runtime.store.saveApproval(approval({ createdAt: new Date(now.getTime() - 13 * 60 * 60 * 1000).toISOString() }));
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(event.mock.calls[0]![1]).toContain("（等你确认，已等半天）");
+
+      setNow("2026-11-27T13:00:00Z"); // 又过了 12 小时：跨过一天
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(event.mock.calls[1]![1]).toContain("上次提到时：等你确认，已等半天");
+      expect(event.mock.calls[1]![1]).toContain("现在：等你确认，已等一天");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("任务从受阻变成失败：再列，写明上次是受阻", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date();
+      const endedAt = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+      hob.runtime.store.saveJob(job({ status: "stuck", statusReason: undefined, endedAt }));
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event.mock.calls[0]![1]).toContain("（受阻，用户还没看到）");
+
+      hob.runtime.store.saveJob(job({ status: "failed", statusReason: "接口一直报错", endedAt }));
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(event.mock.calls[1]![1]).toContain("上次提到时：受阻，用户还没看到");
+      expect(event.mock.calls[1]![1]).toContain("现在：失败——接口一直报错，用户还没看到");
+    } finally {
+      hob.close();
+    }
+  });
+  it("定时的日期从明天变成今天：再列，带上上次的样子", async () => {
+    setNow("2026-11-27T01:30:00Z"); // 上海 09:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.runtime.routines.create({ assistantId: "hob", name: "提交保修单", instruction: "记得交", schedules: ["2026-11-28T18:00"], once: true, instructionBy: "user" });
+      const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+      await hob.runtime.proactive.look();
+      expect(event.mock.calls[0]![1]).toContain("（明天 18:00 到点）");
+
+      setNow("2026-11-28T01:30:00Z"); // 到了那一天
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(event.mock.calls[1]![1]).toContain("上次提到时：明天 18:00 到点");
+      expect(event.mock.calls[1]![1]).toContain("现在：今天 18:00 到点");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("旧文件里只有按天记的 seen：当作还没列过", () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeFileSync(join(hob.home, "system", "proactive.json"), JSON.stringify({ lastLookAt: "2026-11-27T01:00:00.000Z", seen: { "todo:hob:main:确认报名材料": "2026-11-27" }, deferred: [] }));
+      const state = hob.runtime.proactive.state();
+      expect(state.items).toEqual({});
+      expect(state.lastLookAt).toBe("2026-11-27T01:00:00.000Z");
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("主动看的间隔调度", () => {  it("间隔换成整点对齐的 cron", () => {
     expect(intervalCron(30)).toBe("*/30 * * * *");
     expect(intervalCron(60)).toBe("0 */1 * * *");
     expect(intervalCron(120)).toBe("0 */2 * * *");

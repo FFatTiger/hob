@@ -22,10 +22,17 @@ interface DeferredDelivery {
   createdAt: string;
 }
 
+/** 列过的一条：上次送给模型时它是什么样子（指纹），以及那时写给它的一句状态。 */
+interface ListedFact {
+  fingerprint: string;
+  label: string;
+  at: string;
+}
+
 interface ProactiveState {
   lastLookAt?: string;
-  /** 这次主动看过、已经列给模型的条目：键 → 列出的本地日期（YYYY-MM-DD） */
-  seen: Record<string, string>;
+  /** 列过的条目：键 → 上次列出时的样子。变了的才再列，不在了就删掉。 */
+  items: Record<string, ListedFact>;
   /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
   spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
@@ -47,7 +54,12 @@ const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "ch
 interface ProactiveFact {
   key: string;
   group: FactGroup;
+  /** 清单里的主体那一句 */
   text: string;
+  /** 现在的样子：没变就不列，变了拿它和上次的样子对照 */
+  label: string;
+  /** 只把会变的那些算进去：状态、跨过的时间档、截止的时间档 */
+  fingerprint: string;
 }
 
 /** 一条对话（助手主对话/单聊、助手话题、群的综合、群话题）在这份事实清单里的位置。 */
@@ -69,6 +81,25 @@ const UNSEEN_JOB_DAYS = 7;
 const EXCERPT_MAX = 70;
 /** 用户最近这么久内在任何对话里说过话，就当他在忙：这一轮先不打扰，下一轮再说。 */
 const BUSY_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * 等多久、多久没动只分这几档：半天、一天、三天、一周。
+ * 5 小时变成 6 小时还在同一档，不算变，不重新列。
+ */
+function durationBucket(ms: number): { key: string; waited: string; idle: string } {
+  const hours = Math.max(0, ms) / 3_600_000;
+  if (hours < 12) return { key: "underHalfDay", waited: "等了不到半天", idle: "半天以内没动" };
+  if (hours < 24) return { key: "halfDay", waited: "已等半天", idle: "半天没动" };
+  if (hours < 72) return { key: "day", waited: "已等一天", idle: "一天没动" };
+  if (hours < 168) return { key: "threeDays", waited: "已等三天", idle: "三天没动" };
+  return { key: "week", waited: "已等一周", idle: "一周没动" };
+}
+
+/** 旧文件里没有 items（或格式不对）：当作还没列过，旧版的 seen 按天记录直接丢掉。 */
+function isListedItems(raw: unknown): raw is Record<string, ListedFact> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  return Object.values(raw as Record<string, unknown>).every((entry) => Boolean(entry) && typeof entry === "object" && typeof (entry as ListedFact).fingerprint === "string" && typeof (entry as ListedFact).label === "string");
+}
 
 function localDate(timezone: string, at: Date): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
@@ -122,7 +153,8 @@ export function intervalCron(intervalMinutes: number): string {
 /**
  * 主动联系的调度、事实清单和安静时段的推迟。
  * 定时器全部由这里自己停（stop），设置变了调 reload。
- */export class ProactiveService {
+ */
+export class ProactiveService {
   private daily: Cron[] = [];
   private timers: NodeJS.Timeout[] = [];
 
@@ -142,17 +174,17 @@ export function intervalCron(intervalMinutes: number): string {
 
   state(): ProactiveState {
     try {
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<ProactiveState>;
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<ProactiveState> & { seen?: unknown };
       return {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
-        seen: raw.seen && typeof raw.seen === "object" && !Array.isArray(raw.seen) ? raw.seen as Record<string, string> : {},
+        items: isListedItems(raw.items) ? raw.items : {},
         ...(raw.spoken && typeof raw.spoken === "object" && typeof raw.spoken.date === "string" && typeof raw.spoken.count === "number" ? { spoken: raw.spoken } : {}),
         deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && (entry as DeferredDelivery).kind === "routine" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
       };
     } catch (error) {
       // 文件坏了：当作还没看过，不拦住别的功能
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取主动联系状态失败：", error);
-      return { seen: {}, deferred: [] };
+      return { items: {}, deferred: [] };
     }
   }
 
@@ -301,17 +333,20 @@ export function intervalCron(intervalMinutes: number): string {
     // 今天已经说够了：剩下的轮次不收集、不调用模型
     if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit) return;
     const facts = this.collectFacts(now, state.lastLookAt);
-    // 只留今天的去重记录：昨天列过的今天重新算
-    const seen: Record<string, string> = {};
-    for (const [key, date] of Object.entries(state.seen)) if (date === today) seen[key] = date;
-    const fresh = facts.filter((fact) => seen[fact.key] !== today);
-    for (const fact of fresh) seen[fact.key] = today;
-    this.save({ ...state, lastLookAt: now.toISOString(), seen });
+    // 指纹没变的不列；变了才再列，并带上上次列出时的样子
+    const fresh = facts.filter((fact) => state.items[fact.key]?.fingerprint !== fact.fingerprint);
+    // 不在了的条目（待办做完、卡片答了、任务结束且用户看过了）记录删掉；没变的那条留着上次的样子
+    const items: Record<string, ListedFact> = {};
+    for (const fact of facts) {
+      const previous = state.items[fact.key];
+      items[fact.key] = previous && previous.fingerprint === fact.fingerprint ? previous : { fingerprint: fact.fingerprint, label: fact.label, at: now.toISOString() };
+    }
+    this.save({ ...state, lastLookAt: now.toISOString(), items });
     if (!fresh.length) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
     // 回了 NO_REPLY 的一轮不算：只有真的说出了话才占今天的上限
-    await this.runtime.router.event(primary.id, this.factsText(fresh), { proactive: true }, undefined, (outcome) => { if (this.spoke(outcome)) this.recordSpoken(now); });
+    await this.runtime.router.event(primary.id, this.factsText(fresh, state.items), { proactive: true }, undefined, (outcome) => { if (this.spoke(outcome)) this.recordSpoken(now); });
   }
 
   /** 记一次真的发出了话的主动看一眼；按设置时区的日历日，跨天重新算。 */
@@ -343,12 +378,17 @@ export function intervalCron(intervalMinutes: number): string {
     return false;
   }
 
-  private factsText(facts: ProactiveFact[]): string {
+  private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>): string {
     const lines = ["每天主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
+    const line = (fact: ProactiveFact) => {
+      const previous = listed[fact.key];
+      if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.text}（上次提到时：${previous.label}；现在：${fact.label}）`;
+      return `${fact.text}（${fact.label}）`;
+    };
     for (const group of FACT_ORDER) {
       const groupFacts = facts.filter((fact) => fact.group === group);
       if (!groupFacts.length) continue;
-      lines.push("", FACT_HEADINGS[group], ...groupFacts.map((fact) => fact.text));
+      lines.push("", FACT_HEADINGS[group], ...groupFacts.map(line));
     }
     return lines.join("\n");
   }
@@ -453,11 +493,11 @@ export function intervalCron(intervalMinutes: number): string {
       }
       for (const item of book.items) {
         if (item.status === "done") continue;
-        const age = book.updatedAt ? agoText(this.timezone, new Date(book.updatedAt), now) : "有一阵";
+        const bucket = book.updatedAt ? durationBucket(now.getTime() - Date.parse(book.updatedAt)) : { key: "unknown", idle: "有一阵没动" };
         const state = item.status === "doing" ? "做到一半" : "还没开始";
         const place = conversation.place;
         const key = `todo:${conversation.assistantId}:${place?.groupId ?? place?.topicId ?? "main"}:${item.text}`;
-        facts.push({ key, group: "todos", text: `- ${where}：${item.text}（${state}），${age}没动` });
+        facts.push({ key, group: "todos", text: `- ${where}：${item.text}`, label: `${state}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
       }
 
       // 助手问过用户、超过半天没回
@@ -465,10 +505,13 @@ export function intervalCron(intervalMinutes: number): string {
       if (last?.kind === "assistant" && /[?？]/.test(last.text)) {
         const age = now.getTime() - Date.parse(last.at);
         if (Number.isFinite(age) && age >= NO_REPLY_MS) {
+          const bucket = durationBucket(age);
           facts.push({
             key: `asked:${last.id}`,
             group: "asked",
-            text: `- ${where}：助手问「${excerpt(last.text)}」，${agoText(this.timezone, new Date(last.at), now)}，还没回`,
+            text: `- ${where}：助手问「${excerpt(last.text)}」，还没回`,
+            label: `问过还没回，${bucket.waited}`,
+            fingerprint: `asked|${bucket.key}`,
           });
         }
       }
@@ -477,19 +520,25 @@ export function intervalCron(intervalMinutes: number): string {
     // 在等用户回答、确认或审批的卡片和任务，以及等了多久
     for (const approval of this.runtime.store.approvals()) {
       if (approval.status !== "pending") continue;
+      const bucket = durationBucket(now.getTime() - Date.parse(approval.createdAt));
       facts.push({
         key: `approval:${approval.id}`,
         group: "waiting",
-        text: `- ${this.labelFor(approval.assistantId, { ...(approval.groupId ? { groupId: approval.groupId } : {}), ...(approval.topicId ? { topicId: approval.topicId } : {}) })}：等你答复「${approval.title}」（${agoText(this.timezone, new Date(approval.createdAt), now)}）`,
+        text: `- ${this.labelFor(approval.assistantId, { ...(approval.groupId ? { groupId: approval.groupId } : {}), ...(approval.topicId ? { topicId: approval.topicId } : {}) })}：等你答复「${approval.title}」`,
+        label: `等你确认，${bucket.waited}`,
+        fingerprint: `waiting|${bucket.key}`,
       });
     }
     for (const job of this.runtime.store.jobs()) {
       if (job.status !== "waiting") continue;
       const at = job.rounds?.at(-1)?.startedAt ?? job.startedAt ?? job.createdAt;
+      const bucket = durationBucket(now.getTime() - Date.parse(at));
       facts.push({
         key: `job-wait:${job.id}`,
         group: "waiting",
-        text: `- ${this.labelFor(job.assistantId, this.jobPlace(job))}：任务「${job.title}」在等你回复（${agoText(this.timezone, new Date(at), now)}）`,
+        text: `- ${this.labelFor(job.assistantId, this.jobPlace(job))}：任务「${job.title}」在等你回复`,
+        label: `在等你回复，${bucket.waited}`,
+        fingerprint: `waiting|${bucket.key}`,
       });
     }
 
@@ -506,7 +555,9 @@ export function intervalCron(intervalMinutes: number): string {
       facts.push({
         key: `job-bad:${job.id}`,
         group: "blocked",
-        text: `- ${this.labelFor(job.assistantId, place)}：任务「${job.title}」${status}${job.statusReason ? `——${excerpt(job.statusReason)}` : ""}（${agoText(this.timezone, new Date(job.endedAt), now)}），用户还没看到`,
+        text: `- ${this.labelFor(job.assistantId, place)}：任务「${job.title}」`,
+        label: `${status}${job.statusReason ? `——${excerpt(job.statusReason)}` : ""}，用户还没看到`,
+        fingerprint: `${job.status}|${job.statusReason ?? ""}`,
       });
     }
 
@@ -523,7 +574,9 @@ export function intervalCron(intervalMinutes: number): string {
         facts.push({
           key: `due:${routine.id}:${schedule}`,
           group: "scheduled",
-          text: `- ${day} ${point.clock} ${this.routineLabel(routine)}：${routine.name}（${kind}）`,
+          text: `- ${this.routineLabel(routine)}：${routine.name}（${kind}）`,
+          label: `${day} ${point.clock} 到点`,
+          fingerprint: `${day}@${point.clock}`,
         });
       }
     }
@@ -537,7 +590,9 @@ export function intervalCron(intervalMinutes: number): string {
         facts.push({
           key: `check:${routine.id}:${entry.at}`,
           group: "checks",
-          text: `- ${this.routineLabel(routine)}：定时「${routine.name}」检查到新内容（${agoText(this.timezone, new Date(entry.at), now)}）`,
+          text: `- ${this.routineLabel(routine)}：定时「${routine.name}」检查到新内容`,
+          label: `${agoText(this.timezone, new Date(entry.at), now)}命中`,
+          fingerprint: entry.at,
         });
       }
     }

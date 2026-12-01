@@ -4,6 +4,7 @@ import { assistantTodosPath, groupTodosPath } from "../src/config.ts";
 import { writeTodos } from "../src/todos.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { ProactiveService, intervalCron } from "../src/proactive.ts";
+import type { TurnOutcome } from "../src/router.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -204,6 +205,124 @@ describe("主动看一眼：什么时候不打扰", () => {
       const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
       await hob.runtime.proactive.look();
       expect(event).not.toHaveBeenCalled();
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("忙时跳过和每天上限", () => {
+  function outcome(overrides: Partial<TurnOutcome> = {}): TurnOutcome {
+    return { text: "说一句", workDone: true, dispatched: false, silent: false, userInitiated: false, bypassBusy: false, delegation: false, ...overrides };
+  }
+
+  /** 不真的开模型，直接把这一轮的结果告诉主动看一眼。 */
+  function spyEvent(hob: TestHob, result: TurnOutcome | undefined) {
+    return vi.spyOn(hob.runtime.router, "event").mockImplementation(async (_assistantId, _text, _details, _place, onOutcome) => {
+      if (result) onOutcome?.(result);
+      return true;
+    });
+  }
+
+  it("用户最近 15 分钟里说过话：这一轮跳过，条目也不记成说过，下一轮照样列出", async () => {
+    setNow("2026-11-27T01:30:00Z"); // 上海 09:30
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      hob.faux.setResponses([text("在的")]);
+      await hob.runtime.router.send("hob", { text: "帮我看一眼" });
+      await hob.runtime.router.waitIdle("hob");
+      // 一轮结束后待办会被释放，所以发完消息再写入事实
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      const event = spyEvent(hob, outcome());
+
+      await hob.runtime.proactive.look();
+      expect(event).not.toHaveBeenCalled();
+      expect(hob.runtime.proactive.state().seen).toEqual({});
+
+      setNow("2026-11-27T01:46:00Z"); // 过了 15 分钟
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(event.mock.calls[0]![1]).toContain("确认报名材料");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("真的说出了话才算一次，NO_REPLY 不算（走真实事件那一轮）", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      hob.faux.setResponses([text("报名材料还在等你确认。")]);
+      await hob.runtime.proactive.look();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.proactive.state().spoken).toEqual({ date: "2026-11-27", count: 1 });
+
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }, { text: "整理发票", status: "todo" }]);
+      hob.faux.setResponses([text("NO_REPLY")]);
+      await hob.runtime.proactive.look();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.proactive.state().spoken).toEqual({ date: "2026-11-27", count: 1 });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("回了 NO_REPLY 的一轮不占上限", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const event = spyEvent(hob, outcome({ text: undefined, silent: true }));
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      await hob.runtime.proactive.look();
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }, { text: "整理发票", status: "todo" }]);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(hob.runtime.proactive.state().spoken).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("到了每天上限：当天剩下的轮次不调用模型；第二天重新算", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off", settings: { general: { proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 2, quietStart: "22:00", quietEnd: "08:00" } } } });
+    try {
+      const event = spyEvent(hob, outcome());
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
+      await hob.runtime.proactive.look();
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }, { text: "整理发票", status: "todo" }]);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      expect(hob.runtime.proactive.state().spoken).toEqual({ date: "2026-11-27", count: 2 });
+
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }, { text: "整理发票", status: "todo" }, { text: "预约体检", status: "todo" }]);
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(2);
+      // 跳过的一轮连收集都没做：新条目没记成说过
+      expect(Object.keys(hob.runtime.proactive.state().seen).some((key) => key.endsWith("预约体检"))).toBe(false);
+
+      setNow("2026-11-28T01:30:00Z");
+      await hob.runtime.proactive.look();
+      expect(event).toHaveBeenCalledTimes(3);
+      expect(hob.runtime.proactive.state().spoken).toEqual({ date: "2026-11-28", count: 1 });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("每天上限写 0 就是不限", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off", settings: { general: { proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 0, quietStart: "22:00", quietEnd: "08:00" } } } });
+    try {
+      const event = spyEvent(hob, outcome());
+      for (const count of [1, 2, 3]) {
+        writeTodos(assistantTodosPath(hob.home, "hob"), Array.from({ length: count }, (_, index) => ({ text: `待办${index + 1}`, status: "todo" as const })));
+        await hob.runtime.proactive.look();
+      }
+      expect(event).toHaveBeenCalledTimes(3);
+      expect(hob.runtime.proactive.state().spoken).toEqual({ date: "2026-11-27", count: 3 });
     } finally {
       hob.close();
     }

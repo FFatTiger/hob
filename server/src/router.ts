@@ -158,6 +158,8 @@ interface PendingEvent {
   details?: EventDetails;
   knowledgeQuery?: string;
   jobId?: string;
+  /** 这一轮收尾时把结果交回去；不放进 details，details 要随会话条目落盘 */
+  onOutcome?: (outcome: TurnOutcome) => void;
   waiters: ((success: boolean) => void)[];
 }
 
@@ -254,6 +256,8 @@ interface RouterState {
   /** 本轮是否可跳过“仍有其他在跑任务/转交”抑制（用户主动、失败/受阻任务回流、定时汇报） */
   turnBypassBusy: boolean;
   turnDelegation: boolean;
+  /** 这一轮收尾时把结果交回去的回调（主动看一眼计数用） */
+  turnOnOutcome?: (outcome: TurnOutcome) => void;
   releaseAfterTurn?: boolean;
   /** 还在跑的记忆写入工具：参数只在 tool_execution_start 里有，按 toolCallId 存着给 note 用 */
   currentDelegationId?: string;
@@ -1144,7 +1148,10 @@ export class RouterManager {
     // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示（原因是工具报错的原文）
     if (event.type === "agent_end") void this.flushTurnFailures(state).catch((error) => console.error("写失败提示失败：", error));
     // 用户中途插话：从这条起是回用户的话（和刷新后推导的分界一致）
-    if (event.type === "message_start" && event.message.role === "user") state.eventTurn = undefined;
+    if (event.type === "message_start" && event.message.role === "user") {
+      state.eventTurn = undefined;
+      state.turnOnOutcome = undefined;
+    }
     if (event.type === "message_start" && event.message.role === "custom" && event.message.customType === EVENT_TYPE) {
       if (!state.place.groupId) state.eventTurn = true;
       const details = event.message.details as EventDetails | undefined;
@@ -1790,7 +1797,7 @@ export class RouterManager {
     return item;
   }
 
-  async event(assistantId: string, text: string, details?: EventDetails, place?: Place): Promise<boolean> {
+  async event(assistantId: string, text: string, details?: EventDetails, place?: Place, onOutcome?: (outcome: TurnOutcome) => void): Promise<boolean> {
     const group = this.groupFor(assistantId, place);
     if (group) {
       // 进它的群会话，并且让 GroupManager 开一轮：它说的话才写得到时间线上；事件正文在真正开轮时再按任务状态取。
@@ -1806,7 +1813,7 @@ export class RouterManager {
     const fallback = place?.groupId ? undefined : place;
     try {
       await this.ensure(assistantId, fallback);
-      void this.pushEvent(assistantId, text, details, undefined, fallback).catch(() => undefined);
+      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch(() => undefined);
       return true;
     } catch {
       return false;
@@ -1843,6 +1850,7 @@ export class RouterManager {
     details: EventDetails | undefined,
     knowledgeQuery?: string,
     place?: Place,
+    onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
     const state = await this.ensure(assistantId, place);
     return await new Promise<boolean>((resolve) => {
@@ -1852,9 +1860,10 @@ export class RouterManager {
         existing.text = text;
         existing.details = details;
         existing.knowledgeQuery = knowledgeQuery;
+        existing.onOutcome = onOutcome;
         existing.waiters.push(resolve);
       } else {
-        (state.pendingEvents ??= []).push({ text, details, knowledgeQuery, ...(jobId ? { jobId } : {}), waiters: [resolve] });
+        (state.pendingEvents ??= []).push({ text, details, knowledgeQuery, ...(jobId ? { jobId } : {}), ...(onOutcome ? { onOutcome } : {}), waiters: [resolve] });
         state.running += 1;
       }
       this.drainEvents(state);
@@ -1870,7 +1879,7 @@ export class RouterManager {
           continue;
         }
         const pending = state.pendingEvents.shift()!;
-        const success = await this.pushEventNow(state, pending.text, pending.details, pending.knowledgeQuery).catch((error) => {
+        const success = await this.pushEventNow(state, pending.text, pending.details, pending.knowledgeQuery, pending.onOutcome).catch((error) => {
           console.error("事件投递失败：", error);
           return false;
         });
@@ -1890,6 +1899,7 @@ export class RouterManager {
     text: string,
     details: EventDetails | undefined,
     knowledgeQuery?: string,
+    onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
     const assistantId = state.assistantId;
     const session = state.session;
@@ -1901,6 +1911,7 @@ export class RouterManager {
     try {
       this.touch(state);
       state.turnWorkDone ||= details?.workDone !== false;
+      state.turnOnOutcome = onOutcome;
       state.turnUserInitiated ||= Boolean(details?.userInitiated);
       state.turnBypassBusy ||= Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
       state.turnDelegation ||= Boolean(details?.delegationId);
@@ -2072,6 +2083,7 @@ export class RouterManager {
         );
       }
     }
+    state.turnOnOutcome?.(outcome);
     void this.runtime.jobs.finishUnansweredQuestions(state.assistantId, state.place).catch((error) => console.error("收尾任务提问失败：", error));
     if (!state.place.groupId && !error && !busy && !state.stalled && !silent && state.turnLastText && !this.hasIdleWork(state)) {
       void this.generateSuggestionsFor(state.assistantId, state.place);
@@ -2081,6 +2093,7 @@ export class RouterManager {
     state.turnUserInitiated = false;
     state.turnBypassBusy = false;
     state.turnDelegation = false;
+    state.turnOnOutcome = undefined;
     state.turnFailure = undefined;
     state.turnSilent = undefined;
     state.turnReacted = undefined;

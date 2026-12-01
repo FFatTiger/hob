@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import type { Assistant, Group, Item, Job, Place, Routine, ProactiveSettings } from "../../shared/types.ts";
+import type { TurnOutcome } from "./router.ts";
 import { agoText } from "./time.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { assistantTodosPath, assistantTopicTodosPath, groupTodosPath, systemDir } from "./config.ts";
@@ -25,6 +26,8 @@ interface ProactiveState {
   lastLookAt?: string;
   /** 这次主动看过、已经列给模型的条目：键 → 列出的本地日期（YYYY-MM-DD） */
   seen: Record<string, string>;
+  /** 今天主动看一眼真的说出了话的次数；按设置时区的日历日，跨天重新算 */
+  spoken?: { date: string; count: number };
   deferred: DeferredDelivery[];
 }
 
@@ -64,6 +67,8 @@ const NO_REPLY_MS = 12 * 60 * 60 * 1000;
 const UNSEEN_JOB_DAYS = 7;
 /** 一条问话摘到这么长。 */
 const EXCERPT_MAX = 70;
+/** 用户最近这么久内在任何对话里说过话，就当他在忙：这一轮先不打扰，下一轮再说。 */
+const BUSY_WINDOW_MS = 15 * 60 * 1000;
 
 function localDate(timezone: string, at: Date): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
@@ -141,6 +146,7 @@ export function intervalCron(intervalMinutes: number): string {
       return {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
         seen: raw.seen && typeof raw.seen === "object" && !Array.isArray(raw.seen) ? raw.seen as Record<string, string> : {},
+        ...(raw.spoken && typeof raw.spoken === "object" && typeof raw.spoken.date === "string" && typeof raw.spoken.count === "number" ? { spoken: raw.spoken } : {}),
         deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && (entry as DeferredDelivery).kind === "routine" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
       };
     } catch (error) {
@@ -287,9 +293,14 @@ export function intervalCron(intervalMinutes: number): string {
     if (!settings.enabled) return;
     // 安静时段内的轮次直接跳过：不推迟、不补送，结束后的第一轮自然会把攒下的事列出来
     if (this.isQuiet(now, settings)) return;
+    // 用户正在别的对话里说话：这一轮按住，清单里的条目也不记成说过
+    if (this.isBusy(now)) return;
     const state = this.state();
-    const facts = this.collectFacts(now, state.lastLookAt);
     const today = localDate(this.timezone, now);
+    const spokenToday = state.spoken?.date === today ? state.spoken.count : 0;
+    // 今天已经说够了：剩下的轮次不收集、不调用模型
+    if (settings.dailyLimit > 0 && spokenToday >= settings.dailyLimit) return;
+    const facts = this.collectFacts(now, state.lastLookAt);
     // 只留今天的去重记录：昨天列过的今天重新算
     const seen: Record<string, string> = {};
     for (const [key, date] of Object.entries(state.seen)) if (date === today) seen[key] = date;
@@ -299,7 +310,37 @@ export function intervalCron(intervalMinutes: number): string {
     if (!fresh.length) return;
     const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
     if (!primary) return;
-    await this.runtime.router.event(primary.id, this.factsText(fresh), { proactive: true });
+    // 回了 NO_REPLY 的一轮不算：只有真的说出了话才占今天的上限
+    await this.runtime.router.event(primary.id, this.factsText(fresh), { proactive: true }, undefined, (outcome) => { if (this.spoke(outcome)) this.recordSpoken(now); });
+  }
+
+  /** 记一次真的发出了话的主动看一眼；按设置时区的日历日，跨天重新算。 */
+  private recordSpoken(now: Date): void {
+    const state = this.state();
+    const today = localDate(this.timezone, now);
+    const count = state.spoken?.date === today ? state.spoken.count : 0;
+    this.save({ ...state, spoken: { date: today, count: count + 1 } });
+  }
+
+  /** 这一轮真的发出了东西（文字、卡片或交出去的事），而不是回了 NO_REPLY 或报错。 */
+  private spoke(outcome: TurnOutcome): boolean {
+    if (outcome.error || outcome.silent) return false;
+    return Boolean(outcome.text || outcome.dispatched);
+  }
+
+  /** 用户最近 15 分钟里在任何一个对话（单聊、话题、群）中发过消息。 */
+  isBusy(now: Date = new Date()): boolean {
+    const since = now.getTime() - BUSY_WINDOW_MS;
+    for (const conversation of this.conversations()) {
+      for (let index = conversation.items.length - 1; index >= 0; index -= 1) {
+        const item = conversation.items[index]!;
+        if (item.kind !== "user") continue;
+        const at = Date.parse(item.at);
+        if (Number.isFinite(at) && at > since) return true;
+        break;
+      }
+    }
+    return false;
   }
 
   private factsText(facts: ProactiveFact[]): string {

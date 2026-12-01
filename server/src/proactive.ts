@@ -379,7 +379,7 @@ export class ProactiveService {
   }
 
   private factsText(facts: ProactiveFact[], listed: Record<string, ListedFact>): string {
-    const lines = ["每天主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
+    const lines = ["主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
       if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.text}（上次提到时：${previous.label}；现在：${fact.label}）`;

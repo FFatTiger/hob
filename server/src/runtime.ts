@@ -102,7 +102,7 @@ export interface HobRuntime {
   jobs: JobManager;
   delegations: DelegationManager;
   routines: RoutineScheduler;
-  /** 每天主动看一眼、安静时段的推迟 */
+  /** 主动看一眼（按间隔、忙时和每天上限）、安静时段的推迟 */
   proactive: ProactiveService;
   /** Web Push：VAPID 密钥和订阅在 HOB_HOME/push.json，可见性只在内存里 */
   push: PushService;

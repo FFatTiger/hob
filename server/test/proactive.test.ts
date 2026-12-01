@@ -186,7 +186,7 @@ describe("主动看一眼：什么时候不打扰", () => {
       await hob.runtime.proactive.look();
       expect(event).toHaveBeenCalledTimes(1);
       expect(event.mock.calls[0]![0]).toBe("hob");
-      expect(event.mock.calls[0]![1]).toContain("每天主动看一眼");
+      expect(event.mock.calls[0]![1]).toContain("主动看一眼：");
       expect(event.mock.calls[0]![1]).toContain("确认报名材料（还没开始，半天以内没动）");
 
       // 同一件事、等待时长 5 小时变 6 小时：同一档，不算变

@@ -2320,7 +2320,7 @@ function WorkSection() {
   );
 }
 
-/** 设置 → 通知：主动联系（每天主动看一眼、安静时段）。 */
+/** 设置 → 通知：主动联系（多久看一次、每天上限、安静时段）。 */
 function ProactiveGroup() {
   const s = useApp();
   const feedback = useSaveFeedback();

@@ -130,7 +130,7 @@ export interface EventDetails {
   userInitiated?: boolean;
   /** 本轮是否需要越过“仍有在跑任务/转交”抑制（如任务失败/受阻、转交中断） */
   urgent?: boolean;
-  /** 每天主动看一眼的事实清单 */
+  /** 主动看一眼的事实清单 */
   proactive?: true;
 }
 

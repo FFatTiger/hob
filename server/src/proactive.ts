@@ -108,6 +108,12 @@ function excerpt(text: string): string {
   return clean.length > EXCERPT_MAX ? `${clean.slice(0, EXCERPT_MAX)}…` : clean;
 }
 
+/** 间隔换成 cron：整点对齐，30 分钟是每个整点和半点，2 / 4 小时是从 0 点起每隔几个小时。 */
+export function intervalCron(intervalMinutes: number): string {
+  if (intervalMinutes < 60) return `*/${intervalMinutes} * * * *`;
+  return `0 */${Math.max(1, Math.round(intervalMinutes / 60))} * * *`;
+}
+
 /**
  * 主动联系的调度、事实清单和安静时段的推迟。
  * 定时器全部由这里自己停（stop），设置变了调 reload。
@@ -165,17 +171,14 @@ export class ProactiveService {
     this.timers = [];
   }
 
-  /** 设置里的时间或开关变了：按现在的设置重新排每天那几次。 */
+  /** 设置里的间隔或开关变了：按现在的设置重新排。 */
   reload(): void {
     for (const cron of this.daily) cron.stop();
     this.daily = [];
     const settings = this.settings();
     if (!settings.enabled) return;
-    for (const time of settings.times) {
-      const [hour, minute] = time.split(":").map(Number);
-      const cron = new Cron(`${minute} ${hour} * * *`, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("主动看一眼失败：", error)));
-      this.daily.push(cron);
-    }
+    const cron = new Cron(intervalCron(settings.intervalMinutes), { timezone: this.timezone }, () => void this.look().catch((error) => console.error("主动看一眼失败：", error)));
+    this.daily.push(cron);
   }
 
   /** 现在是不是在安静时段里：开始早于结束时是同一天，否则跨午夜。 */

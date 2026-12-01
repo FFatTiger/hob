@@ -4,7 +4,7 @@ import { assistantTodosPath, groupTodosPath } from "../src/config.ts";
 import { writeTodos } from "../src/todos.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { ProactiveService } from "../src/proactive.ts";
-import { isFollowUpRoutine } from "../../shared/proactive.ts";
+import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,30 +51,37 @@ function quiet(hob: TestHob): ProactiveSettings {
 }
 
 describe("主动联系设置", () => {
-  it("新设置有一组默认值：开、每天 09:00、安静时段 22:00–08:00", () => {
+  it("新设置有一组默认值：开、每小时看一次、每天最多 3 次、安静时段 22:00–08:00", () => {
     const settings = defaultSettings("Asia/Shanghai");
-    expect(settings.general.proactive).toEqual({ enabled: true, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" });
+    expect(settings.general.proactive).toEqual({ enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" });
   });
 
   it("保存后读回来，旧设置缺这一节时补默认值", () => {
     const home = mkdtempSync(join(tmpdir(), "hob-proactive-settings-"));
     try {
       const store = new SettingsStore(home);
-      const saved = store.patch(store.get().revision, { general: { proactive: { enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" } } })!;
-      expect(saved.settings.general.proactive).toEqual({ enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" });
+      const saved = store.patch(store.get().revision, { general: { proactive: { enabled: false, intervalMinutes: 120, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30" } } })!;
+      expect(saved.settings.general.proactive).toEqual({ enabled: false, intervalMinutes: 120, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30" });
       const reread = new SettingsStore(home);
-      expect(reread.settings.general.proactive).toEqual({ enabled: false, times: ["08:30", "18:00"], quietStart: "23:00", quietEnd: "07:30" });
+      expect(reread.settings.general.proactive).toEqual({ enabled: false, intervalMinutes: 120, dailyLimit: 5, quietStart: "23:00", quietEnd: "07:30" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("时间写得不对直接报错", () => {
+  it("旧设置里的 times 读的时候丢掉，用默认间隔", () => {
+    const legacy = { enabled: true, times: ["09:00", "15:00"], quietStart: "22:00", quietEnd: "08:00" };
+    const settings = proactiveSettings({ proactive: legacy as unknown as ProactiveSettings });
+    expect(settings).toEqual({ enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" });
+  });
+
+  it("间隔和每天上限只认可选值，写错直接报错", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const revision = hob.runtime.settings.get().revision;
-      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, times: ["25:00"], quietStart: "22:00", quietEnd: "08:00" } } })).toThrow(/HH:MM/);
-      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, times: ["09:00"], quietStart: "晚上", quietEnd: "08:00" } } })).toThrow(/安静时段的开始时间/);
+      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, intervalMinutes: 45, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" } } })).toThrow(/30、60、120、240/);
+      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 4, quietStart: "22:00", quietEnd: "08:00" } } })).toThrow(/每天最多主动联系/);
+      expect(() => hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "晚上", quietEnd: "08:00" } } })).toThrow(/安静时段的开始时间/);
     } finally {
       hob.close();
     }
@@ -192,7 +199,7 @@ describe("主动看一眼：什么时候不打扰", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const revision = hob.runtime.settings.get().revision;
-      hob.runtime.settings.patch(revision, { general: { proactive: { enabled: false, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" } } });
+      hob.runtime.settings.patch(revision, { general: { proactive: { enabled: false, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" } } });
       writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "确认报名材料", status: "todo" }]);
       const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
       await hob.runtime.proactive.look();

@@ -2864,7 +2864,7 @@ cp now.txt "$seen"`,
         general: {
           theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
           timezone: "Asia/Tokyo",
-          proactive: { enabled: true, times: ["09:00"], quietStart: "22:00", quietEnd: "08:00" },
+          proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" },
           avatarSeries,
           proxy: scene === "s1" || scene === "h-settings" ? "http://demo-user:demo-pass@proxy.example.test:8080" : "",
           noProxy: "localhost,127.0.0.1,::1",

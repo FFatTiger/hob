@@ -2,20 +2,28 @@
 // 前后端共用：设置页写值、服务端判断要不要推迟、定时列表标「跟进」。
 import type { GeneralSettings, ProactiveSettings } from "./types.ts";
 
+/** 多久看一眼，可选值（分钟）。 */
+export const PROACTIVE_INTERVALS = [30, 60, 120, 240];
+
+/** 每天最多主动找用户几次：0 表示不限。 */
+export const PROACTIVE_DAILY_LIMITS = [1, 2, 3, 5, 0];
+
 export const DEFAULT_PROACTIVE: ProactiveSettings = {
   enabled: true,
-  times: ["09:00"],
+  intervalMinutes: 60,
+  dailyLimit: 3,
   quietStart: "22:00",
   quietEnd: "08:00",
 };
 
-/** 旧设置没有 proactive 时补上默认值；有的话只补缺的项。 */
+/** 旧设置没有 proactive 时补上默认值；有的话只补缺的项，认不出的值退回默认。 */
 export function proactiveSettings(general: Pick<GeneralSettings, "proactive">): ProactiveSettings {
-  const saved = general.proactive;
-  if (!saved) return { ...DEFAULT_PROACTIVE, times: [...DEFAULT_PROACTIVE.times] };
+  const saved = general.proactive as Partial<ProactiveSettings> | undefined;
+  if (!saved) return { ...DEFAULT_PROACTIVE };
   return {
     enabled: typeof saved.enabled === "boolean" ? saved.enabled : DEFAULT_PROACTIVE.enabled,
-    times: Array.isArray(saved.times) ? saved.times : [...DEFAULT_PROACTIVE.times],
+    intervalMinutes: isProactiveInterval(saved.intervalMinutes) ? saved.intervalMinutes : DEFAULT_PROACTIVE.intervalMinutes,
+    dailyLimit: isProactiveDailyLimit(saved.dailyLimit) ? saved.dailyLimit : DEFAULT_PROACTIVE.dailyLimit,
     quietStart: saved.quietStart || DEFAULT_PROACTIVE.quietStart,
     quietEnd: saved.quietEnd || DEFAULT_PROACTIVE.quietEnd,
   };
@@ -26,10 +34,14 @@ export function isClockTime(value: unknown): value is string {
   return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
-/** 钟点换成分钟数，方便比较先后。 */
-export function clockMinutes(value: string): number {
-  const [hour, minute] = value.split(":").map(Number);
-  return (hour ?? 0) * 60 + (minute ?? 0);
+/** 调度用的间隔只认这四个值。 */
+export function isProactiveInterval(value: unknown): value is number {
+  return typeof value === "number" && PROACTIVE_INTERVALS.includes(value);
+}
+
+/** 每天上限只认这几个值，0 是不限。 */
+export function isProactiveDailyLimit(value: unknown): value is number {
+  return typeof value === "number" && PROACTIVE_DAILY_LIMITS.includes(value);
 }
 
 /**

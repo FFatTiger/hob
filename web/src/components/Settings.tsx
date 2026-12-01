@@ -2340,23 +2340,35 @@ function ProactiveGroup() {
         />
       </div>
 
-      <div className="lbl sub">{t("每天主动看一眼")}</div>
-      {proactive.times.map((time, index) => (
-        <div className="ctl" key={`${index}-${proactive.times.length}`}>
-          <input
-            className="proactive-time"
-            type="time"
-            value={time}
-            onChange={(event) => {
-              const next = proactive.times.map((item, itemIndex) => (itemIndex === index ? event.target.value : item));
-              if (next.every((item) => item)) save({ ...proactive, times: next });
-            }}
-          />
-          {proactive.times.length > 1 ? <button className="hob-btn hob-btn-danger" onClick={() => save({ ...proactive, times: proactive.times.filter((_, itemIndex) => itemIndex !== index) })}>{t("删除")}</button> : null}
-        </div>
-      ))}
+      <div className="lbl sub">{t("多久看一次")}</div>
       <div className="ctl">
-        <button className="hob-btn" onClick={() => save({ ...proactive, times: [...proactive.times, "12:00"] })}>{t("再加一个时间")}</button>
+        <Select
+          value={String(proactive.intervalMinutes)}
+          disabled={feedback.busy}
+          onChange={(value) => save({ ...proactive, intervalMinutes: Number(value) })}
+          options={[
+            { value: "30", label: t("30 分钟") },
+            { value: "60", label: t("1 小时") },
+            { value: "120", label: t("2 小时") },
+            { value: "240", label: t("4 小时") },
+          ]}
+        />
+      </div>
+
+      <div className="lbl sub">{t("每天最多找我几次")}</div>
+      <div className="ctl">
+        <Select
+          value={String(proactive.dailyLimit)}
+          disabled={feedback.busy}
+          onChange={(value) => save({ ...proactive, dailyLimit: Number(value) })}
+          options={[
+            { value: "1", label: "1" },
+            { value: "2", label: "2" },
+            { value: "3", label: "3" },
+            { value: "5", label: "5" },
+            { value: "0", label: t("不限") },
+          ]}
+        />
       </div>
 
       <div className="lbl sub">{t("安静时段")}</div>

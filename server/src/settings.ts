@@ -29,7 +29,7 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
-import { DEFAULT_PROACTIVE, isClockTime, proactiveSettings } from "../../shared/proactive.ts";
+import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import type { ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
@@ -94,7 +94,7 @@ export function systemTimezone(): string {
 
 export function defaultSettings(timezone = systemTimezone(), models: ModelSettings = seedModels()): Settings {
   return {
-    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE, times: [...DEFAULT_PROACTIVE.times] } },
+    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE } },
     providers: [],
     models,
     image: { source: "off" },
@@ -223,15 +223,13 @@ function normalizePrices(raw: unknown): Record<string, TokenPrice> {
   return prices;
 }
 
-/** 主动联系：格式不对的项退回已有的值（手改坏文件不影响启动），时间点去重排序。 */
+/** 主动联系：格式不对的项退回已有的值（手改坏文件不影响启动）；旧设置里的 times 丢掉，用默认间隔。 */
 function normalizeProactive(raw: unknown, base: ProactiveSettings): ProactiveSettings {
   const input = (raw ?? {}) as Partial<ProactiveSettings>;
-  const times = Array.isArray(input.times)
-    ? [...new Set(input.times.filter(isClockTime))].sort()
-    : [...base.times];
   return {
     enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
-    times,
+    intervalMinutes: isProactiveInterval(input.intervalMinutes) ? input.intervalMinutes : base.intervalMinutes,
+    dailyLimit: isProactiveDailyLimit(input.dailyLimit) ? input.dailyLimit : base.dailyLimit,
     quietStart: isClockTime(input.quietStart) ? input.quietStart : base.quietStart,
     quietEnd: isClockTime(input.quietEnd) ? input.quietEnd : base.quietEnd,
   };
@@ -421,8 +419,11 @@ export class SettingsStore {
       if (proactive.enabled !== undefined && typeof proactive.enabled !== "boolean") {
         throw new Error("主动联系开关无效。");
       }
-      if (proactive.times !== undefined && (!Array.isArray(proactive.times) || !proactive.times.every(isClockTime))) {
-        throw new Error("主动联系的时间要写成 HH:MM，例如 09:00。");
+      if (proactive.intervalMinutes !== undefined && !isProactiveInterval(proactive.intervalMinutes)) {
+        throw new Error("主动联系的间隔只能是 30、60、120、240 分钟。");
+      }
+      if (proactive.dailyLimit !== undefined && !isProactiveDailyLimit(proactive.dailyLimit)) {
+        throw new Error("每天最多主动联系的次数只能是 1、2、3、5 或 0（不限）。");
       }
       if (proactive.quietStart !== undefined && !isClockTime(proactive.quietStart)) {
         throw new Error("安静时段的开始时间要写成 HH:MM，例如 22:00。");

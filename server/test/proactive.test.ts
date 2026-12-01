@@ -3,7 +3,7 @@ import type { Approval, Job, ProactiveSettings } from "../../shared/types.ts";
 import { assistantTodosPath, groupTodosPath } from "../src/config.ts";
 import { writeTodos } from "../src/todos.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
-import { ProactiveService } from "../src/proactive.ts";
+import { ProactiveService, intervalCron } from "../src/proactive.ts";
 import { isFollowUpRoutine, proactiveSettings } from "../../shared/proactive.ts";
 import { makeHob, text, type TestHob } from "./helpers.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -210,6 +210,44 @@ describe("主动看一眼：什么时候不打扰", () => {
   });
 });
 
+describe("主动看的间隔调度", () => {
+  it("间隔换成整点对齐的 cron", () => {
+    expect(intervalCron(30)).toBe("*/30 * * * *");
+    expect(intervalCron(60)).toBe("0 */1 * * *");
+    expect(intervalCron(120)).toBe("0 */2 * * *");
+    expect(intervalCron(240)).toBe("0 */4 * * *");
+  });
+
+  it("按间隔排在整点或半点，换间隔后重新排", () => {
+    setNow("2026-11-27T01:10:00Z"); // 上海 09:10
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.runtime.proactive.reload();
+      expect(hob.runtime.proactive.nextLookAt()?.toISOString()).toBe("2026-11-27T02:00:00.000Z"); // 上海 10:00
+
+      const revision = hob.runtime.settings.get().revision;
+      hob.runtime.settings.patch(revision, { general: { proactive: { enabled: true, intervalMinutes: 30, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" } } });
+      hob.runtime.proactive.reload();
+      expect(hob.runtime.proactive.nextLookAt()?.toISOString()).toBe("2026-11-27T01:30:00.000Z"); // 上海 09:30
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("关掉开关就没有排好的轮次", () => {
+    setNow("2026-11-27T01:10:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const revision = hob.runtime.settings.get().revision;
+      hob.runtime.settings.patch(revision, { general: { proactive: { enabled: false, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" } } });
+      hob.runtime.proactive.reload();
+      expect(hob.runtime.proactive.nextLookAt()).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+});
+
 describe("安静时段推迟", () => {
   it("助手自己设的跟进在安静时段到点：先记下，结束时再送，重启后照样补送", async () => {
     setNow("2026-11-27T14:30:00Z"); // 上海 22:30
@@ -250,7 +288,7 @@ describe("安静时段推迟", () => {
     }
   });
 
-  it("安静时段里到点的主动看一眼推到结束，结束以后补送", async () => {
+  it("安静时段里的轮次直接跳过，不推迟也不补送；结束后的第一轮再列", async () => {
     setNow("2026-11-27T14:30:00Z"); // 上海 22:30
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -258,13 +296,13 @@ describe("安静时段推迟", () => {
       const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
       await hob.runtime.proactive.look();
       expect(event).not.toHaveBeenCalled();
-      expect(hob.runtime.proactive.state().deferred).toMatchObject([{ kind: "proactive", dueAt: "2026-11-28T00:00:00.000Z" }]);
+      expect(hob.runtime.proactive.state().deferred).toEqual([]);
 
-      setNow("2026-11-28T00:00:01Z");
-      await hob.runtime.proactive.releaseDeferred();
+      // 安静时段结束后的第一轮自然把事列出来
+      setNow("2026-11-28T00:00:01Z"); // 上海 08:00:01
+      await hob.runtime.proactive.look();
       expect(event).toHaveBeenCalledTimes(1);
       expect(event.mock.calls[0]![1]).toContain("确认报名材料");
-      expect(hob.runtime.proactive.state().deferred).toEqual([]);
     } finally {
       hob.close();
     }

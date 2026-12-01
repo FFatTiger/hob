@@ -1,6 +1,6 @@
-// 主动联系：每天由主助手主动看一眼各处的状态，安静时段把到点的投递推到结束以后再送。
+// 主动联系：隔一段时间由主助手主动看一眼各处的状态；安静时段内的轮次直接跳过。
 // 事实从现有的待办、审批、任务、定时、检查记录和对话里收集；清单是空的不调用模型。
-// 推迟每次记在 HOB_HOME/system/proactive.json，重启后照原样补送。
+// 助手自己设的跟进碰到安静时段要往后推，推迟记在 HOB_HOME/system/proactive.json，重启后照原样补送。
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
@@ -12,10 +12,10 @@ import { readTodoBook } from "./todos.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { newId } from "./ids.ts";
 
-/** 推迟送的一条：routine 是助手自己设的跟进，proactive 是每天主动看一眼。 */
+/** 推迟送的一条：助手自己设的跟进，碰在安静时段里就推到结束再送。 */
 interface DeferredDelivery {
   id: string;
-  kind: "routine" | "proactive";
+  kind: "routine";
   routineId?: string;
   dueAt: string;
   createdAt: string;
@@ -117,8 +117,7 @@ export function intervalCron(intervalMinutes: number): string {
 /**
  * 主动联系的调度、事实清单和安静时段的推迟。
  * 定时器全部由这里自己停（stop），设置变了调 reload。
- */
-export class ProactiveService {
+ */export class ProactiveService {
   private daily: Cron[] = [];
   private timers: NodeJS.Timeout[] = [];
 
@@ -142,7 +141,7 @@ export class ProactiveService {
       return {
         ...(typeof raw.lastLookAt === "string" ? { lastLookAt: raw.lastLookAt } : {}),
         seen: raw.seen && typeof raw.seen === "object" && !Array.isArray(raw.seen) ? raw.seen as Record<string, string> : {},
-        deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && typeof (entry as DeferredDelivery).kind === "string" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
+        deferred: Array.isArray(raw.deferred) ? raw.deferred.filter((entry): entry is DeferredDelivery => Boolean(entry) && typeof entry === "object" && typeof (entry as DeferredDelivery).id === "string" && (entry as DeferredDelivery).kind === "routine" && typeof (entry as DeferredDelivery).dueAt === "string") : [],
       };
     } catch (error) {
       // 文件坏了：当作还没看过，不拦住别的功能
@@ -181,6 +180,11 @@ export class ProactiveService {
     this.daily.push(cron);
   }
 
+  /** 下一次主动看一眼的时间：调度是否按间隔排好可以在这里看。 */
+  nextLookAt(): Date | undefined {
+    return this.daily[0]?.nextRun() ?? undefined;
+  }
+
   /** 现在是不是在安静时段里：开始早于结束时是同一天，否则跨午夜。 */
   isQuiet(at: Date = new Date(), settings = this.settings()): boolean {
     const start = minutesOf(settings.quietStart);
@@ -214,14 +218,14 @@ export class ProactiveService {
   }
 
   deferRoutine(routine: Routine, at: Date = new Date()): boolean {
-    return this.defer("routine", routine.id, at);
+    return this.defer(routine.id, at);
   }
 
-  private defer(kind: DeferredDelivery["kind"], routineId: string | undefined, at: Date): boolean {
+  private defer(routineId: string, at: Date): boolean {
     const due = this.quietEndAfter(at);
     if (!due || due.getTime() <= at.getTime()) return false;
     const state = this.state();
-    const existing = state.deferred.find((entry) => entry.kind === kind && entry.routineId === routineId);
+    const existing = state.deferred.find((entry) => entry.kind === "routine" && entry.routineId === routineId);
     if (existing) {
       // 已经排着同一条：只确保定时器在
       this.schedule(existing);
@@ -229,8 +233,8 @@ export class ProactiveService {
     }
     const record: DeferredDelivery = {
       id: newId("df-"),
-      kind,
-      ...(routineId ? { routineId } : {}),
+      kind: "routine",
+      routineId,
       dueAt: due.toISOString(),
       createdAt: at.toISOString(),
     };
@@ -269,10 +273,6 @@ export class ProactiveService {
   }
 
   private async deliver(record: DeferredDelivery): Promise<void> {
-    if (record.kind === "proactive") {
-      await this.look();
-      return;
-    }
     if (!record.routineId) return;
     const routine = this.runtime.store.routine(record.routineId);
     if (!routine || !routine.active) return;
@@ -281,14 +281,12 @@ export class ProactiveService {
     await this.runtime.routines.fire(routine.id);
   }
 
-  /** 每天的那一次：先收集事实，清单里没有新东西就结束，不调用模型。 */
+  /** 到点看一眼：先收集事实，清单里没有新东西就结束，不调用模型。 */
   async look(now: Date = new Date()): Promise<void> {
     const settings = this.settings();
     if (!settings.enabled) return;
-    if (this.isQuiet(now, settings)) {
-      this.defer("proactive", undefined, now);
-      return;
-    }
+    // 安静时段内的轮次直接跳过：不推迟、不补送，结束后的第一轮自然会把攒下的事列出来
+    if (this.isQuiet(now, settings)) return;
     const state = this.state();
     const facts = this.collectFacts(now, state.lastLookAt);
     const today = localDate(this.timezone, now);

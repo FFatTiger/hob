@@ -9408,12 +9408,12 @@ button.screen,
 .apps-main { flex: 1; min-width: 0; overflow-y: auto; padding: 30px 24px 48px; }
 .apps-main > * { max-width: 760px; }
 .apps-page.narrow .apps-main { padding: 12px 12px 40px; }
-.apps-list { display: flex; flex-direction: column; gap: 2px; }
+.apps-list { display: flex; flex-direction: column; gap: 10px; }
 .apps-empty { color: var(--text3); margin-top: 30px; }
 
-.app-row { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 14px 16px; border-radius: 14px; text-align: left; }
+.app-row { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 16px 18px; border-radius: 16px; background: var(--field); text-align: left; }
 @media (hover: hover) { .app-row:hover { background: var(--sel); } }
-.app-tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--field); color: var(--text2); }
+.app-tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--bg); color: var(--text2); }
 .app-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .app-row-top { display: flex; align-items: center; gap: 10px; }
 .app-row-name { font-size: 15px; font-weight: 600; color: var(--text); }
@@ -9423,7 +9423,7 @@ button.screen,
 .app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
 .app-row-since { flex: none; padding-top: 2px; color: var(--text3); font-size: 12px; }
 .app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
-.app-public { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--field); color: var(--text2); font-size: 11px; }
+.app-public { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--text2); font-size: 11px; }
 
 .app-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .app-status i { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); opacity: .6; }

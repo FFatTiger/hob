@@ -11,6 +11,7 @@ import {
   MOCK, closeApp, controlApp, deleteApp, goHome, openApp, setAppPublic, setAppsFilter, setNotice, showAppInChat, useApp,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
+import { DetailRow } from "./DetailRow.tsx";
 import { SetNavHead } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
 
@@ -220,5 +221,58 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         document.body,
       ) : null}
     </main>
+  );
+}
+
+/** 对话里的应用卡：助手启动一个应用时发的那张。内容按 appId 从应用列表实时取，状态变了卡片跟着变。 */
+export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolean; itemId: string }) {
+  const s = useApp();
+  const app = s.apps.find((entry) => entry.id === appId);
+  if (!app) {
+    return (
+      <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
+        <div className="b topiccard gone">{t("应用已删除")}</div>
+      </div>
+    );
+  }
+  const html = MOCK ? mockAppHtml(app.id) : undefined;
+  const open = () => openApp(app.id);
+  return (
+    <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
+      <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
+        {app.web && app.status === "running" ? (
+          <div className="appcard-shot" aria-hidden="true">
+            <iframe tabIndex={-1} sandbox="" title="" {...(html ? { srcDoc: html } : { src: `/apps/${app.id}/` })} />
+          </div>
+        ) : null}
+        <div className="appcard-main">
+          <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
+          <span className="appcard-text">
+            <span className="appcard-name">{app.name}</span>
+            <span className={`appcard-sub${app.web ? " app-addr" : ""}`}>{app.web ? appAddress(app.id) : app.last?.text ?? app.summary}</span>
+          </span>
+          <Status status={app.status} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 助手资料栏里「应用」那一栏：这个助手负责的应用，点开进应用页。 */
+export function AssistantApps({ assistantId }: { assistantId: string }) {
+  const s = useApp();
+  const apps = sortApps(s.apps.filter((app) => app.assistantId === assistantId));
+  return (
+    <>
+      {apps.map((app) => (
+        <DetailRow
+          key={app.id}
+          leading={<Icon name={app.web ? "globe" : "term"} size={18} />}
+          title={app.name}
+          detail={<><Status status={app.status} />{app.web ? <span className="app-addr"> · {appAddress(app.id)}</span> : null}</>}
+          onClick={() => openApp(app.id)}
+        />
+      ))}
+    </>
   );
 }

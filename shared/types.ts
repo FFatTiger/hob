@@ -1234,6 +1234,7 @@ export type Item = (
   | { kind: "file"; id: string; at: Iso; path: string; name: string; meta?: string } // meta 如 "3200 字 · 4 张图"
   | { kind: "topic"; id: string; at: Iso; topicId: string } // 综合时间线里的话题卡：开了话题、立事项开的话题
   | { kind: "card"; id: string; at: Iso; cardId: string } // 通用卡片，卡片正文由服务端按引用提供
+  | { kind: "app"; id: string; at: Iso; appId: string } // 助手启动的应用，卡片内容按 appId 从应用列表实时取
 ) & {
   /** 这条开启新的一组，前端在它上面拉开间距：事件触发的新一轮回复，或任务直接发进对话的图片、提问卡 */
   lead?: true;
@@ -1263,7 +1264,7 @@ export type AppStatus = "running" | "stopped" | "failed";
 /**
  * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
  * 带网页的（web 有值）从 Hob 自己的域名 /apps/<id>/ 打开；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
- * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条消息。
+ * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条卡片；last 是最近一行输出。
  */
 export interface AppSummary {
   id: string;
@@ -1274,6 +1275,7 @@ export interface AppSummary {
   since: Iso;
   web?: { public: boolean };
   itemId?: string;
+  last?: AppLogLine;
 }
 
 /** 应用输出的一行（GET /api/apps/:id/log），err 是标准错误。 */

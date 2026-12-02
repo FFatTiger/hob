@@ -113,6 +113,8 @@ function groupBody(item: GroupItem): string {
       return "（调用了 open_topic）";
     case "card":
       return "（调用了 send_card）";
+    case "app":
+      return "（启动了一个应用）";
     case "todos":
       return "";
   }

@@ -20,7 +20,7 @@ vi.mock("../store.ts", () => ({
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./SettingsParts.tsx", () => ({ SetNavHead: ({ title }: { title: string }) => <div>{title}</div> }));
 
-import { Apps } from "./Apps.tsx";
+import { AppCard, AssistantApps, Apps } from "./Apps.tsx";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const apps: AppSummary[] = [
@@ -65,5 +65,18 @@ describe("应用", () => {
     expect(html).not.toContain("谁能打开");
     expect(html).toContain("出错");
     expect(html).toContain("还没有输出。");
+  });
+
+  it("对话里的卡片：带网页的有预览和地址，后台的写最近一行输出，删掉的说已删除", () => {
+    state.apps = [...apps, { ...apps[2]!, id: "w2", last: { at: ago(1), text: "相机 ¥5,299，没变" } }];
+    expect(renderToStaticMarkup(<AppCard appId="daka" fresh={false} itemId="i1" />)).toContain("appcard-shot");
+    expect(renderToStaticMarkup(<AppCard appId="w2" fresh={false} itemId="i2" />)).toContain("相机 ¥5,299，没变");
+    expect(renderToStaticMarkup(<AppCard appId="gone" fresh={false} itemId="i3" />)).toContain("应用已删除");
+  });
+
+  it("助手资料栏里列出这个助手负责的应用", () => {
+    const html = renderToStaticMarkup(<AssistantApps assistantId="hob" />);
+    expect(html).toContain("每日打卡");
+    expect(html).toContain("降价提醒");
   });
 });

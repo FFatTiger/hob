@@ -9,6 +9,7 @@ import { isRoutineDueNote } from "../../../shared/routine-note.ts";
 import { visibleLiveCards } from "../page-live.ts";
 import { Markdown } from "./Markdown.tsx";
 import { splitTables } from "../markdown.ts";
+import { AppCard } from "./Apps.tsx";
 import { MediaCard } from "./MediaCard.tsx";
 import { ImageGenCard } from "./ImageGen.tsx";
 import { Brief } from "./Brief.tsx";
@@ -1000,6 +1001,8 @@ function ItemView({
   if (item.kind === "topic") return item.topicId.startsWith("tp-") ? <AssistantTopicCard topicId={item.topicId} fresh={fresh} itemId={item.id} /> : <TopicCard topicId={item.topicId} fresh={fresh} itemId={item.id} />;
 
   if (item.kind === "image") return <ImageGenCard {...item} fresh={fresh} itemId={item.id} />;
+
+  if (item.kind === "app") return <AppCard appId={item.appId} fresh={fresh} itemId={item.id} />;
 
   if (item.kind !== "file") return null;
   // 老数据里可能有一条没存 path 的文件条目：只显示名字，不进预览，避免 path.lastIndexOf 抛异常把整页带白。

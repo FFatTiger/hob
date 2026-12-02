@@ -3,6 +3,7 @@ export const feedEn: Record<string, string | { one: string; other: string }> = {
   "应用": "Apps",
   "动态": "Feed",
   "还没有应用。": "No apps yet.",
+  "应用已删除": "App deleted",
   "公开": "Public",
   "运行中": "Running",
   "已停止": "Stopped",

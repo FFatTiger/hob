@@ -22,8 +22,14 @@ export function useMenu(align: "left" | "right" = "right") {
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.stopPropagation(); setMenu(null); }
     };
-    // 菜单自己能滚（知识库多时），只有外面滚动才关
-    const scroll = (e: Event) => { if (!box.current?.contains(e.target as Node)) setMenu(null); };
+    // 菜单自己能滚（知识库多时）；外面滚动时，只有按钮跟着动了才关。
+    // 回复边出边自动滚到底，滚的是对话列表，输入框上的按钮不动，菜单照常开着
+    const at = menu.anchor.getBoundingClientRect();
+    const scroll = (e: Event) => {
+      if (box.current?.contains(e.target as Node)) return;
+      const now = menu.anchor.getBoundingClientRect();
+      if (now.top !== at.top || now.left !== at.left) setMenu(null);
+    };
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("keydown", escape, true);
     document.addEventListener("scroll", scroll, true);

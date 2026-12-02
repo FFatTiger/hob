@@ -1,3 +1,5 @@
+import { AppHost } from "./apps.ts";
+import { appScriptTools } from "./apps-tools.ts";
 import { homedir } from "node:os";
 import { settlePluginCard } from "./actions.ts";
 import { PluginHost } from "./plugin-host.ts";
@@ -110,6 +112,8 @@ export interface HobRuntime {
   usage: UsageService;
   /** 版本检查：查 npm 上 hob-bot 最新版本，结果只放内存，定时由 main.ts 启动 */
   update: UpdateChecker;
+  /** 应用：进程、记录和对外地址（见 apps.ts） */
+  apps: AppHost;
   /** 插件更新检查：定时拉插件源并比对已安装插件版本，定时由 main.ts 启动 */
   pluginUpdates: PluginUpdateChecker;
 }
@@ -211,6 +215,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.desktopControl = new DesktopControl(runtime);
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
+  runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));
   plugins.onToolsChanged = () => runtime.router.releaseSessions();
   plugins.settleCard = (cardId, settlement) => settlePluginCard(runtime, cardId, settlement);
   runtime.groups = new GroupManagerImpl(runtime);

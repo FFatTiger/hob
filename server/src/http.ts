@@ -107,6 +107,17 @@ export function validCookie(config: HobRuntime["config"], value: string | undefi
   }
 }
 
+/**
+ * 请求的 Origin 不是 Hob 自己的（Host，或反代带的 X-Forwarded-Host）就是跨源。没有 Origin 的（非浏览器请求）不管。
+ * 浏览器里的应用页面、别的网站发来的改动请求和 WebSocket 握手都会被它挡住；GET 读不到响应，不用管。
+ */
+export function crossOrigin(origin: string | undefined, hosts: (string | undefined)[]): boolean {
+  if (!origin) return false;
+  let host: string;
+  try { host = new URL(origin).host; } catch { return true; }
+  return !hosts.some((value) => value?.split(",")[0]?.trim() === host);
+}
+
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
   app.use("*", async (c, next) => {
@@ -122,6 +133,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   const workDirs = () => [...new Set([...store.jobs().flatMap((job) => (job.cwd ? [job.cwd] : [])), ...allowedWorkspaceDirs(store)])];
 
   app.use("/api/*", async (c, next) => {
+    if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method) && crossOrigin(c.req.header("origin"), [c.req.header("x-forwarded-host"), c.req.header("host")])) {
+      return c.json({ error: "这个请求来自别的网站，Hob 不接受" }, 403);
+    }
     if (c.req.path === "/api/login") return next();
     if (!validCookie(config, getCookie(c, COOKIE))) return c.json({ error: "未登录" }, 401);
     return next();
@@ -2468,6 +2482,50 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "无法读取工作目录" }, 400);
     }
+  });
+
+  app.get("/api/apps", (c) => c.json({ apps: runtime.apps.list().map((rec) => runtime.apps.summary(rec)) }));
+
+  const appOrNotFound = (c: { req: { param: (name: string) => string } }) => {
+    const rec = runtime.apps.get(c.req.param("id"));
+    return rec ?? null;
+  };
+  app.get("/api/apps/:id/log", (c) => {
+    const rec = appOrNotFound(c);
+    return rec ? c.json({ lines: runtime.apps.logs(rec.id) }) : c.json({ error: "应用不存在" }, 404);
+  });
+  app.post("/api/apps/:id/start", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    if (!rec.running) await runtime.apps.run(rec);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
+  app.post("/api/apps/:id/stop", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    runtime.apps.stop(rec);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
+  app.post("/api/apps/:id/restart", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    runtime.apps.stop(rec);
+    await runtime.apps.run(rec);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
+  app.put("/api/apps/:id/public", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { public?: unknown };
+    if (typeof body.public !== "boolean") return c.json({ error: "public 要填 true 或 false" }, 400);
+    runtime.apps.setPublic(rec, body.public);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
+  app.delete("/api/apps/:id", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    runtime.apps.remove(rec);
+    return c.json({ ok: true });
   });
 
   app.get("/api/events", (c) => {

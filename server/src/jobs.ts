@@ -23,6 +23,7 @@ import type {
 import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
+import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, type DesktopToolSession } from "./desktop-tools.ts";
 import { imageConfigured } from "./image.ts";
@@ -515,6 +516,7 @@ export class JobManager {
     ];
     if (knowledge.length) customTools.push(searchKnowledgeTool(this.runtime, job.assistantId));
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
+    if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
     const desktop = await availableDesktopTools(
       this.runtime,

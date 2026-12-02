@@ -588,6 +588,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
   const approval = store.approval(approvalId);
   if (!approval) return { status: 404, body: { error: "审批不存在" } };
   if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
+  if (approval.app) return runtime.apps.answerPublic(approval, input.key);
   if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
   if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
   if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);
@@ -978,6 +979,8 @@ export async function archiveAssistant(runtime: HobRuntime, id: string): Promise
     .jobs()
     .filter((job) => job.assistantId === id && (job.status === "running" || job.status === "queued" || job.status === "waiting"));
   if (live.length) return { status: 409, body: { error: "请等任务结束后再归档" } };
+  // 应用是这个助手替用户挂着的进程：助手归档了就停掉，记录跟着档案走
+  runtime.apps.stopAssistant(id);
 
   // 这个助手挂着没答的审批：助手没了，卡片一并结束
   for (const approval of store.approvals()) {

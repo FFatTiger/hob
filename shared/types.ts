@@ -1194,6 +1194,7 @@ export interface Approval {
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
   login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval }; // login 工具的交接信息：自己登录卡、批准卡、录入卡，或新密码批准卡
+  app?: { id: string }; // 公开应用的确认卡：选 A 才把这个应用改成公开
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1272,6 +1273,10 @@ export interface AppSummary {
   web?: { public: boolean };
   itemId?: string;
   last?: AppLogLine;
+  /** 对外地址（带网页的）；算不出来时没有，原因写在 unavailable 里 */
+  url?: string;
+  /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面等，界面和 start_app 的返回都照这句说 */
+  unavailable?: string;
 }
 
 /** 应用输出的一行（GET /api/apps/:id/log），err 是标准错误。 */
@@ -1673,6 +1678,7 @@ export type HobEvent =
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
   | { type: "approval"; approval: Approval }
+  | { type: "app"; app: AppSummary }
   | { type: "card"; card: CardRecord }
   | { type: "draft"; draft: Draft }
   | { type: "routine"; routine: Routine }

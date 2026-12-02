@@ -126,6 +126,17 @@ export function assistantTopicPromptLine(topicName: string): string {
   ].join("\n\n");
 }
 
+/** 应用：一直在跑的程序（给开着执行命令的助手；「你手里有什么」里页面那句后面）。 */
+export const APPS_PROMPT_LINES = [
+  "你可以给用户做应用：一个由 Hob 一直替他跑着的程序。带网页的，用户从一个固定地址打开，手机上可以加到主屏幕，用起来和一个装好的应用一样；不带网页的，在后台一直跑。",
+  "应用和别的交付方式不同在于它一直在。适合做成应用的，是用户要反复回来用、要在上面记东西或者操作的，或者要一直开着才能做成的事。只看一次的内容，回复、发文件或者做成页面就够了；隔一段时间查看一次、中间不用开着的，用定时任务，它到点才运行，不一直占着机器。拿不准时选轻的那种：应用一直开着就一直占资源，用户也得记得它在那儿。",
+  "做应用像给用户交付一个小产品：做好先自己打开试一遍，能用了再告诉用户怎么用。数据存在应用目录里，重启不会丢。改了代码用 start_app 重启。应用出错停下时你会收到消息：是程序的问题就修好再启动；修不好，或者要用户拿主意，告诉用户。",
+  "应用默认只有登录 Hob 的用户能打开。用户要让别人也能打开，用 start_app 的 public 请他确认：公开以后，任何拿到地址的人都能打开，所以里面不能有用户不想给外人看的东西。不再用的应用，问过用户再删。",
+];
+
+/** 任务里的精简版：做应用的活派给任务时，任务知道做好后怎么交回来。 */
+export const APPS_WORKER_LINE = "要做成应用的，做好后用 start_app 启动，自己打开试一遍，在 report 里写上应用的名字和地址。";
+
 /** 待办怎么用：所有会话通用，放在「你手里有什么」那一节末尾。 */
 export const TODOS_LINE = "一件事要分好几步、要过一阵才完成，用 update_todos 列一份待办，开始一项、完成一项就更新：用户不用来问，在界面上就看得到做到哪儿了。同一条消息里同时交代几件互不依赖、要分别交给后台任务的事，也把每个后台任务列成一项，等各自结果回来再更新；只交给一个后台任务、任务回来就直接交付的事，通常不用单独列待办，除非任务结果回来后还要继续分几步。只是各自一两步就能直接答完、没有后台任务的零散小事，不用列。一两步就完成的事，不用列。每轮开头会带上手上这份待办；新的事和它无关、它又不再做了，传空列表清掉，或者直接换成新的一份。待办记的是你自己这一路要做的步骤。交给后台任务的一步，就是你这份里的一项，任务结束、你查看过结果再勾掉。";
 
@@ -305,6 +316,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     : "网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
+  if (settings.abilities?.exec !== false) lines.push(...APPS_PROMPT_LINES);
   if (settings.showPageEnabled) lines.push("多步骤流程、复杂结构、大型数据或长篇完整材料，写成文件用 send_file 交付或做成页面（show_page）更好读，气泡里说清结论；几句话能讲清的直接回复。页面发出去，这一轮就结束了，要说的话放在做页面之前，一句点题就够。");
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，方便用户核对，库里没有就直说没有。`);
   if (settings.skills?.some((skill) => skill.enabled !== false)) lines.push("能用的技能在「技能」一节的清单里，需要时直接读它的 SKILL.md。");
@@ -385,7 +397,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     "", `完成后调用 report。结果交给「${name}」，由它决定怎么告诉用户，所以 result 要写完整：结论、数据、链接和文件路径都写进去，要给用户看的文件放进 files。之后「${name}」或用户可能还会接着补充、纠正、追问，都会发到这个会话里，接着完成再 report。`,
     "", `「${name}」会把你的结果当作事实转告用户，所以交上去的应该是真做出来、有工具输出作证的东西。写了存根、计划或一条命令，还不算完成，实际运行通过、拿到要的东西再交。工具、安装或网络出错导致受阻，就直说，换一条路试；实在走不通，或者未完成，就用 stuck 报告做到哪、受阻原因、缺什么。编出来的数据、文件内容或接口返回会让用户做错决定，如实报告受阻比交一个编出来的结果有用得多。`,
     "", `拿不准的小事，按合理的假设做下去，把假设写进 result，「${name}」看了会判断。规则要求先确认的事，以及删除数据、对外发送、付钱这类撤不回的事，使用 ask_user 询问「${name}」，它会自己答，或者去问用户。`];
-  if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
+  if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE, APPS_WORKER_LINE);
   if (settings.taskSkills) {
     lines.push(`技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「${name}」会安排把技能改对。`);
   }

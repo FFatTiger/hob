@@ -88,6 +88,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     cookieSecret: "cookie-secret",
     host: "127.0.0.1",
     port: 30148,
+    apps: { sameOrigin: false },
     ...overrides,
   };
   // 测试固定用一个非系统时区（Asia/Shanghai），这样时区相关的断言不依赖机器；
@@ -141,6 +142,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.desktopControl.dispose();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
+      void runtime.apps.close();
       rmSync(home, { recursive: true, force: true });
     },
   };

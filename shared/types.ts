@@ -1283,7 +1283,7 @@ export interface PageSummary {
 }
 
 /** 动态的反馈：有用 / 不感兴趣（少推这类）；null 表示没表示过。 */
-export type FeedReaction = "useful" | "less";
+export type FeedReaction = "less";
 
 /** 动态里的一个链接块：网站名 + 标题。 */
 export interface FeedLink {

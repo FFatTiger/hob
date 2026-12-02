@@ -22,7 +22,6 @@ const state = vi.hoisted(() => ({
   feed: [],
   feedUnread: 0,
   feedError: null,
-  feedFilter: null,
   stars: [],
   panelStack: [],
   sheet: false,

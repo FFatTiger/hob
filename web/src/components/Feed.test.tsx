@@ -6,13 +6,11 @@ const state = vi.hoisted(() => ({
   assistants: [] as AssistantSummary[],
   feed: [] as FeedItem[],
   feedError: null as string | null,
-  feedFilter: null as string | null,
   feedUnread: 0,
   stars: [] as StarredMessage[],
 }));
 const actions = vi.hoisted(() => ({
   markFeedSeen: vi.fn(),
-  setFeedFilter: vi.fn(),
   setFeedReaction: vi.fn(),
   setHomeFilter: vi.fn(),
   chatAboutFeed: vi.fn(),
@@ -39,34 +37,25 @@ const items = [
   { id: "feed-fee", assistantId: "coin", at: new Date(Date.now() - 3 * 60 * 60_000).toISOString(), text: "货币基金的申购费率这周降了。" },
 ] as FeedItem[];
 
-const renderStream = () => renderToStaticMarkup(<FeedStream filters />);
+const renderStream = () => renderToStaticMarkup(<FeedStream />);
 
 beforeEach(() => {
   state.assistants = assistants;
   state.feed = items;
   state.feedError = null;
-  state.feedFilter = null;
   state.feedUnread = 1;
   state.stars = [];
   for (const spy of Object.values(actions)) spy.mockClear();
 });
 
 describe("动态列表", () => {
-  it("顶上「全部」加每个发过动态的助手，条目有头像、名字和正文", () => {
+  it("每条有助手名字、正文和链接，按钮是聊聊、收藏、不感兴趣", () => {
     const html = renderStream();
-    expect(html).toContain("全部");
     expect(html).toContain("旅行助手");
-    expect(html).toContain("记账");
     expect(html).toContain("周末两天都是晴，山里早上有雾。");
     expect(html).toContain("周末晴，山区早晨有雾");
     expect(html).toContain("本地气象");
-  });
-
-  it("按助手筛的时候只留这个助手的动态", () => {
-    state.feedFilter = "coin";
-    const html = renderStream();
-    expect(html).toContain("货币基金的申购费率这周降了。");
-    expect(html).not.toContain("周末两天都是晴，山里早上有雾。");
+    for (const label of ["聊聊", "收藏", "不感兴趣"]) expect(html).toContain(label);
   });
 
   it("没看过的名字后面有小圆点，看过的不带", () => {
@@ -90,8 +79,10 @@ describe("动态列表", () => {
     expect(html).not.toContain("不感兴趣");
   });
 
-  it("「有用」按下去以后标成已选", () => {
-    const html = renderToStaticMarkup(<FeedRow item={{ ...items[1]!, reaction: "useful" }} />);
+  it("收藏过的显示「已收藏」", () => {
+    state.stars = [{ conversation: { kind: "feed", id: "feed-fee" }, itemId: "feed-fee", speaker: "coin", at: items[1]!.at, starredAt: items[1]!.at, text: "" }] as StarredMessage[];
+    const html = renderToStaticMarkup(<FeedRow item={items[1]!} />);
+    expect(html).toContain("已收藏");
     expect(html).toContain('aria-pressed="true"');
   });
 

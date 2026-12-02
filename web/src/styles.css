@@ -9544,148 +9544,109 @@ button.screen,
 }
 .page-menu button.danger { color: var(--danger); }
 
-/* 动态：接在桌面首页输入框下面，宽度和上面那条居中的竖线一致；手机上在首页列表里 */
+/* 动态：接在桌面首页输入框下面，宽度和上面那条居中的竖线一致；手机上在首页列表里。
+   排版照时间线：左边头像，右边名字、时间、正文、附带的图和链接；条与条之间只靠留白，没有底色块。 */
 .home.with-feed { display: block; overflow-y: auto; }
-.home.with-feed .home-col {
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 28px 32px 56px;
-}
-.home.with-feed .home-in {
-  width: auto;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-/* 非平铺布局原本给首页底部留了 12vh 的空，接上动态以后这一段不要 */
+.home.with-feed .home-col { width: 100%; max-width: 620px; margin: 0 auto; padding: 56px 28px 72px; }
+.home.with-feed .home-in { width: auto; max-width: none; margin: 0; padding: 0; }
 html:not([data-layout="flat"]) .app > .home.with-feed .home-in { padding-bottom: 0; }
-.home-feed {
-  margin-top: 30px;
-  text-align: left;
-}
-.home-feed .feed-filters {
-  padding: 0;
-  margin: 0 0 10px -8px;
-}
-.feed-filters { padding: 4px 0 12px; }
-.feed-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 14px;
-  background: var(--field);
-}
-.feed-item {
-  padding: 14px 16px;
-  border-radius: 12px;
-}
-@media (hover: hover) {
-  .feed-item:hover { background: var(--sel); }
-}
-.feed-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text3);
-  font-size: 12px;
-}
-.feed-name { color: var(--text2); }
-.feed-time { white-space: nowrap; }
-.feed-new {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin: 0 1px 0 -3px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.feed-text {
-  margin-top: 8px;
-  color: var(--text);
-  font-size: 14.5px;
-  line-height: 1.72;
-  white-space: pre-wrap;
-}
-.feed-link { margin-top: 10px; text-decoration: none; }
+.home.with-feed .home-in h1 { margin-top: 14px; font-size: 24px; }
+.home.with-feed .home-ask { margin-top: 24px; }
+.home-feed { margin-top: 44px; text-align: left; }
+.home-feed-t { margin: 0 0 6px; color: var(--text3); font-size: 12px; font-weight: 400; }
+
+.feed-list { display: flex; flex-direction: column; }
+.feed-item { display: flex; gap: 12px; padding: 14px 0 16px; }
+.feed-av { flex: none; width: 36px; height: 36px; }
+.feed-body { flex: 1; min-width: 0; }
+.feed-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; line-height: 20px; }
+.feed-name { color: var(--text); font-weight: 600; white-space: nowrap; }
+.feed-time { color: var(--text3); font-size: 12px; white-space: nowrap; }
+.feed-new { flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.feed-text { margin-top: 3px; color: var(--text); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .feed-image {
   display: block;
   width: 100%;
-  max-width: 360px;
+  max-width: 420px;
+  max-height: 280px;
   margin-top: 10px;
   border-radius: 14px;
+  object-fit: cover;
+  background: var(--field);
 }
-.feed-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin: 8px 0 0 -8px;
-}
-.feed-actions .hob-icon-btn { color: var(--text3); }
-.feed-actions .hob-icon-btn.on { color: var(--accent); }
-@media (hover: hover) {
-  .feed-actions .hob-icon-btn:hover { color: var(--text); }
-}
-.feed-less {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text3);
-  font-size: 13px;
-}
-.feed-undo {
-  color: var(--text2);
-  font-size: 13px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.feed-empty { color: var(--text3); margin-top: 26px; }
-.home-feed .feed-empty { margin-top: 8px; }
-
-/* 手机首页「全部」里的那一节：最新两三条，紧凑的样子 */
-.feed-mini-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 2px 4px 4px;
-}
-.feed-mini {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 9px 8px;
-  border-radius: 12px;
-  text-align: left;
-}
-@media (hover: hover) {
-  .feed-mini:hover { background: var(--sel); }
-}
-.feed-mini-main {
+.feed-link {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 0;
-  flex: 1;
+  margin-top: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--field);
+  color: var(--text);
+  text-decoration: none;
 }
-.feed-mini-head {
-  display: flex;
+@media (hover: hover) {
+  .feed-link:hover { background: var(--sel); }
+}
+.feed-link-t { font-size: 14px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-link-s { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; }
+.feed-actions { display: flex; gap: 2px; margin: 6px 0 0 -9px; }
+.feed-act {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
   color: var(--text3);
-  font-size: 12px;
+  font-size: 12.5px;
 }
+.feed-act.on { color: var(--accent); }
+@media (hover: hover) {
+  .feed-act:hover { background: var(--field); color: var(--text); }
+  .feed-act.on:hover { color: var(--accent); }
+  /* 桌面上按钮平时收起来，鼠标放到这条上才在名字那一行的右边出现，不占位置；手机上一直在正文下面 */
+  .feed-item { position: relative; }
+  .feed-item .feed-actions {
+    position: absolute;
+    top: 10px;
+    right: 0;
+    margin: 0;
+    padding-left: 12px;
+    background: var(--bg);
+    opacity: 0;
+    transition: opacity var(--t-fast) var(--ease-out);
+  }
+  .feed-item:hover .feed-actions, .feed-item:focus-within .feed-actions { opacity: 1; }
+}
+.feed-less { align-items: center; gap: 8px; padding: 12px 0 12px 48px; color: var(--text3); font-size: 13px; }
+.feed-undo { color: var(--text2); font-size: 13px; }
+@media (hover: hover) {
+  .feed-undo:hover { color: var(--text); }
+}
+.feed-empty { color: var(--text3); font-size: 14px; padding: 16px 0; }
+
+/* 手机：「动态」那一档整列是时间线，左右照列表的边距 */
+.feed-tab { padding: 0 20px; }
+
+/* 手机首页「全部」里的那一节：最新三条，一行头像、两行正文，带图的在右边放一张小图 */
+.feed-mini-list { display: flex; flex-direction: column; padding: 0 6px 4px; }
+.feed-mini { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 12px; border-radius: 14px; text-align: left; }
+@media (hover: hover) {
+  .feed-mini:hover { background: var(--sel); }
+}
+.feed-mini-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.feed-mini-head { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 13px; }
 .feed-mini-text {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  color: var(--text);
-  font-size: 13.5px;
+  color: var(--text2);
+  font-size: 14px;
   line-height: 1.55;
 }
+.feed-mini-img { flex: none; width: 52px; height: 52px; border-radius: 10px; object-fit: cover; }
 .home-filter { position: relative; }
 .home-filter-new {
   position: absolute;

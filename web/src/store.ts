@@ -180,7 +180,6 @@ export interface State {
   /** 动态：助手找来的东西，用户自己来看 */
   feed: FeedItem[];
   feedError: string | null;
-  feedFilter: string | null; // 按哪个助手筛；null 是全部
   feedUnread: number; // 没看过的条数，侧栏入口的小圆点用
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
@@ -418,7 +417,6 @@ function initial(): State {
     pageUpdating: false,
     feed: [],
     feedError: null,
-    feedFilter: null,
     feedUnread: 0,
     page: "main",
     pluginId: null,
@@ -3840,8 +3838,6 @@ export async function loadFeed() {
   try { const { items } = await api.feed(); set({ feed: items, feedError: null }); }
   catch (error) { set({ feedError: errText(error) }); }
 }
-
-export function setFeedFilter(assistantId: string | null) { set({ feedFilter: assistantId }); }
 
 /** 一条动态划进画面就算看过：本地的小圆点马上消失，接口那一步失败就下次再看。 */
 export async function markFeedSeen(id: string) {

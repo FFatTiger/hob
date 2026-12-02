@@ -63,7 +63,7 @@ export function Home() {
           </div>
         </div>
         {/* 票 326：动态接在输入框下面，宽度和上面这条竖线一致；真实模式还没有服务端，先不出现 */}
-        {MOCK ? <div className="home-feed"><FeedStream filters /></div> : null}
+        {MOCK ? <section className="home-feed"><h2 className="home-feed-t">{t("动态")}</h2><FeedStream /></section> : null}
       </div>
     </main>
   );

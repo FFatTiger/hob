@@ -357,7 +357,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
     <>
       {!g.searching ? <HomeFilters filter={filter} feed={feed} /> : null}
 
-      {filter === "feed" ? <FeedStream /> : null}
+      {filter === "feed" ? <div className="feed-tab"><FeedStream /></div> : null}
 
       {filter !== "feed" ? <>
       {(filter === "all" || filter === "assistants") && g.attention.length ? (

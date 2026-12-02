@@ -169,10 +169,16 @@ function serveStatic(rec: AppRecord, rest: string): Response {
   return new Response(readFileSync(file), { headers: { "content-type": getMimeType(file) ?? "application/octet-stream", "cache-control": "no-cache" } });
 }
 
+/** Hob 自己的 cookie：登录态（hob）和私有应用在应用源上的登录态（hob-app-<id>），都不许带到应用程序那里。 */
+function isHobCookie(pair: string): boolean {
+  const name = pair.trimStart().split("=", 1)[0]!.toLowerCase();
+  return name === COOKIE || name.startsWith(`${COOKIE}-app-`);
+}
+
 /** 转发给应用进程：删掉 Hob 的 cookie（请求和 Set-Cookie 两个方向），请求不要压缩以免改写响应。 */
 async function proxy(runtime: HobRuntime, rec: AppRecord, rest: string, request: Request, url: URL): Promise<Response> {
   const headers = new Headers(request.headers);
-  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter((part) => part && !part.startsWith(`${COOKIE}=`));
+  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter((part) => part && !isHobCookie(part));
   if (cookies.length) headers.set("cookie", cookies.join("; "));
   else headers.delete("cookie");
   headers.delete("accept-encoding");
@@ -192,7 +198,7 @@ async function proxy(runtime: HobRuntime, rec: AppRecord, rest: string, request:
     });
     const out = new Headers(upstream.headers);
     out.delete("set-cookie");
-    for (const cookie of upstream.headers.getSetCookie()) if (!cookie.trimStart().toLowerCase().startsWith(`${COOKIE}=`)) out.append("set-cookie", cookie);
+    for (const cookie of upstream.headers.getSetCookie()) if (!isHobCookie(cookie)) out.append("set-cookie", cookie);
     out.delete("transfer-encoding");
     out.delete("connection");
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });

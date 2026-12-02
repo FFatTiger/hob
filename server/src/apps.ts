@@ -257,8 +257,10 @@ export class AppHost {
     this.runtime.bus.emit({ type: "app", app: { ...this.summary(rec), status: "stopped" } });
   }
 
+  /** 改谁能打开。就地改：调用方手里的记录和保存的是同一个对象，返回给界面的才是新状态。 */
   setPublic(rec: AppRecord, open: boolean): void {
-    this.save({ ...rec, public: open });
+    rec.public = open;
+    this.save(rec);
   }
 
   logs(id: string): AppLogLine[] {

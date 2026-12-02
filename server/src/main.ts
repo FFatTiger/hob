@@ -112,7 +112,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const server = serve({ fetch: async (request) => (await appsResponse(runtime, request, "hob")) ?? app.fetch(request), port, hostname: config.host });
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const actualPort = (server.address() as AddressInfo).port;
+  const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
   const detachWebSockets = attachWebSockets(server, runtime);
   // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
   let appsServer: ReturnType<typeof serve> | undefined;

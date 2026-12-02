@@ -1,6 +1,6 @@
 // 应用：路由（三种地址方式）、登录握手、cookie 删改、Origin 检查、进程守护、工具返回、通知限流、公开确认。
 // 不碰真实模型；应用进程是几行 node 脚本，端口都在 127.0.0.1。
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { WebSocket } from "ws";
 import { appsResponse } from "../src/apps-serve.ts";
 import { appScriptTools, appTools } from "../src/apps-tools.ts";
 import { deriveAppId, type AppRecord } from "../src/apps.ts";
+import { assistantAppsPath } from "../src/config.ts";
 import { answerApproval } from "../src/actions.ts";
 import { createApp, crossOrigin } from "../src/http.ts";
 import { attachWebSockets } from "../src/main.ts";
@@ -58,13 +59,13 @@ async function staticSite(id: string, opts: { public?: boolean } = {}): Promise<
   return rec;
 }
 
-/** 一个会回显请求 cookie 的程序：回的 JSON 里有它收到的 cookie 和路径，并设置了 hob 和 sess 两个 cookie。 */
+/** 一个会回显请求 cookie 的程序：回的 JSON 里有它收到的 cookie 和路径，并设置了 Hob 的两个 cookie 名和 sess 一个 cookie。 */
 function echoProgram(id: string): string {
   const dir = join(work, id);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "server.js"), [
     "require('http').createServer((q, r) => {",
-    "  r.setHeader('set-cookie', ['hob=evil; Path=/', 'sess=1; Path=/']);",
+    "  r.setHeader('set-cookie', ['hob=evil; Path=/', 'Hob-App-x=evil; Path=/', 'sess=1; Path=/']);",
     "  r.setHeader('content-type', 'application/json');",
     "  r.end(JSON.stringify({ cookie: q.headers.cookie ?? null, url: q.url }));",
     "}).listen(Number(process.env.PORT), '127.0.0.1');",
@@ -214,16 +215,16 @@ describe("登录握手和 cookie", () => {
     expect(stranger!.headers.get("access-control-allow-origin")).toBeNull();
   });
 
-  it("转发给程序时删掉 Hob 的 cookie，程序设的 hob 同名 Set-Cookie 也删掉，别的 cookie 照过", async () => {
+  it("转发给程序时删掉 Hob 的 cookie（hob 和 hob-app-*，请求和 Set-Cookie 两个方向），别的 cookie 照过", async () => {
     echoProgram("echo");
     const result = await run("start_app", { name: "echo", summary: "回显", dir: join(work, "echo"), command: `${process.execPath} server.js`, web: true });
     expect(result.isError).toBeFalsy();
     hob.runtime.apps.setPublic(hob.runtime.apps.get("echo")!, true);
-    const response = await serve(get(`${APPS}/echo/x?y=1`, { cookie: "hob=secret; other=1" }));
+    const response = await serve(get(`${APPS}/echo/x?y=1`, { cookie: "hob=secret; hob-app-echo=mine; other=1" }));
     expect(response!.status).toBe(200);
     expect(await response!.json()).toEqual({ cookie: "other=1", url: "/x?y=1" });
     const setCookies = response!.headers.getSetCookie();
-    expect(setCookies.some((cookie) => cookie.startsWith("hob="))).toBe(false);
+    expect(setCookies.some((cookie) => /^hob(-app-)?/i.test(cookie))).toBe(false);
     expect(setCookies).toContain("sess=1; Path=/");
   });
 });
@@ -412,5 +413,13 @@ describe("工具的可见性和 id", () => {
     expect(deriveAppId("a".repeat(80))).toHaveLength(63);
     await staticSite("site");
     expect(hob.runtime.apps.uniqueId("site")).toBe("site-2");
+  });
+
+  it("改谁能打开：改的是记录本身，界面拿到的 summary 和写回文件的一致", async () => {
+    const rec = await staticSite("pub");
+    hob.runtime.apps.setPublic(rec, true);
+    expect(hob.runtime.apps.summary(rec).web).toEqual({ public: true });
+    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    expect(stored.find((entry) => entry.id === "pub")?.public).toBe(true);
   });
 });

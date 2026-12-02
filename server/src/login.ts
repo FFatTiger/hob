@@ -252,6 +252,9 @@ export async function prepareLogin(runtime: HobRuntime, assistantId: string, sit
   const siteHost = displayHostOf(info.url) ?? info.host;
   const candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
   const matched = matchingCandidates(candidates, info.url);
+  const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
+  // 没有账号密码框的页面（起始页、别的网站的普通页面）骗不走密码，只是还没打开登录页，不按仿冒处理
+  if (candidates.length && !matched.length && !hasFields) return { kind: "message", text: `当前页面（${info.url}）不是 ${site} 的登录页，上面也没有账号密码框。先打开 ${site} 的登录页再调 login。` };
   if (candidates.length && !matched.length) {
     const savedHosts = [...new Set(candidates.flatMap((candidate) => candidate.uris.map((entry) => displayHostOf(credentialUriText(entry)) ?? credentialUriText(entry)).filter(Boolean)))];
     return {
@@ -260,7 +263,6 @@ export async function prepareLogin(runtime: HobRuntime, assistantId: string, sit
       approval: { host: siteHost, pageUrl: info.url, currentHost: siteHost, candidates, state: "mismatch" },
     };
   }
-  const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
   if (matched.length) {
     // 出卡之前就看清页面上有没有能填的框：只有搜索框之类的页面不该让用户白批一次
     if (!hasFields) return noFieldsAgain(runtime, assistantId, siteHost) ? { kind: "self", title: selfTitle(site) } : { kind: "message", text: noFieldsText(info) };

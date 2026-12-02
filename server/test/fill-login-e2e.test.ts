@@ -277,6 +277,14 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
+  it("当前页面是别的网站、没有登录框（比如起始页）：不当仿冒，让助手先打开登录页，不出卡", async () => {
+    await goto("http://chat.example.org/login");
+    const before = approvals().length;
+    const result = await login({ site: "forum.example.net" });
+    expect(result.text).toBe("当前页面（http://chat.example.org/login）不是 forum.example.net 的登录页，上面也没有账号密码框。先打开 forum.example.net 的登录页再调 login。");
+    expect(approvals()).toHaveLength(before);
+  });
+
   it("批准期间页面跳走：不填，告诉助手没填上", async () => {
     await goto("http://forum.example.net/login");
     await login({ site: "forum.example.net" });

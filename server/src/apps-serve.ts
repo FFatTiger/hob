@@ -3,7 +3,7 @@ import { join, resolve, sep } from "node:path";
 import { getMimeType } from "hono/utils/mime";
 import { t } from "../../shared/i18n.ts";
 import { APP_ID_RE, type AppRecord } from "./apps.ts";
-import { validCookie } from "./http.ts";
+import { COOKIE, validCookie } from "./http.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 /**
@@ -101,13 +101,14 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
     return new Response(JSON.stringify({ hob: true, app: id }), { headers });
   }
   if (rest === "/.hob/auth" && mode === "origin") return finishAuth(runtime, rec, request, url);
-  const allowed = rec.public || (mode === "same" ? validCookie(runtime.config, cookieValue(request, "hob")) : apps.validAppCookie(id, cookieValue(request, appCookieName(id))));
+  const allowed = rec.public || (mode === "same" ? validCookie(runtime.config, cookieValue(request, COOKIE)) : apps.validAppCookie(id, cookieValue(request, appCookieName(id))));
   if (!allowed) {
     if (mode === "same") return redirectTo("/");
     const base = apps.hobOrigin ? apps.hobBase() : undefined;
     if (!base) return text(401, t("先打开 Hob 登录，再打开这个应用。"));
     return redirectTo(`${base}/apps-auth?app=${encodeURIComponent(id)}&next=${encodeURIComponent(publicUrl(request).href)}`);
   }
+  if (!rec.running) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
   if (!rec.command) return serveStatic(rec, rest);
   if (!apps.alive(id)) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
   return proxy(runtime, rec, rest, request, url);
@@ -125,7 +126,8 @@ function finishAuth(runtime: HobRuntime, rec: AppRecord, request: Request, url: 
   }
   const own = publicUrl(request);
   const next = url.searchParams.get("next") ?? "";
-  let target = `${own.origin}/`;
+  // next 不合法就回这个应用的首页（路径方式是 /<id>/，子域名方式是 /）
+  let target = `${own.origin}${url.pathname.replace(/\/\.hob\/auth$/, "")}`;
   try { if (new URL(next).origin === own.origin) target = next; } catch { /* 不合法就回应用首页 */ }
   const secure = own.protocol === "https:" ? "; Secure" : "";
   return new Response(null, {
@@ -137,9 +139,9 @@ function finishAuth(runtime: HobRuntime, rec: AppRecord, request: Request, url: 
   });
 }
 
-/** 登录握手的第一步（Hob 端）：Hob 已登录，发一次性令牌（60 秒、绑定应用）跳到应用源；没登录先去登录页。 */
+/** 登录握手的第一步（Hob 端）：Hob 已登录，发一次性令牌（60 秒、绑定应用）跳到应用源；没登录先去 Hob 的登录页，登录后回到这里。 */
 function authStart(runtime: HobRuntime, request: Request, url: URL): Response {
-  if (!validCookie(runtime.config, cookieValue(request, "hob"))) return redirectTo("/");
+  if (!validCookie(runtime.config, cookieValue(request, COOKIE))) return redirectTo(`/?next=${encodeURIComponent(url.href)}`);
   const rec = runtime.apps.get(url.searchParams.get("app") ?? "");
   if (!rec?.web) return text(404, t("没有这个应用。"));
   const address = runtime.apps.address(rec).url;
@@ -170,7 +172,7 @@ function serveStatic(rec: AppRecord, rest: string): Response {
 /** 转发给应用进程：删掉 Hob 的 cookie（请求和 Set-Cookie 两个方向），请求不要压缩以免改写响应。 */
 async function proxy(runtime: HobRuntime, rec: AppRecord, rest: string, request: Request, url: URL): Promise<Response> {
   const headers = new Headers(request.headers);
-  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter((part) => part && !part.startsWith("hob="));
+  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter((part) => part && !part.startsWith(`${COOKIE}=`));
   if (cookies.length) headers.set("cookie", cookies.join("; "));
   else headers.delete("cookie");
   headers.delete("accept-encoding");
@@ -190,7 +192,7 @@ async function proxy(runtime: HobRuntime, rec: AppRecord, rest: string, request:
     });
     const out = new Headers(upstream.headers);
     out.delete("set-cookie");
-    for (const cookie of upstream.headers.getSetCookie()) if (!/^hob=/i.test(cookie.trimStart())) out.append("set-cookie", cookie);
+    for (const cookie of upstream.headers.getSetCookie()) if (!cookie.trimStart().toLowerCase().startsWith(`${COOKIE}=`)) out.append("set-cookie", cookie);
     out.delete("transfer-encoding");
     out.delete("connection");
     return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });

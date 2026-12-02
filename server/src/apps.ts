@@ -137,10 +137,12 @@ export class AppHost {
     }
   }
 
-  /** 应用端口：false 表示不开。 */
+  /** 应用端口：false 表示不开。同源方式下应用走 Hob 自己的地址，不写就不开；Hob 端口为 0（临时端口）时应用也用临时端口。 */
   get appsPort(): number | false {
-    const port = this.runtime.config.apps.port;
-    return port === undefined ? this.hobPort + 1 : port;
+    const apps = this.runtime.config.apps;
+    if (apps.port !== undefined) return apps.port;
+    if (apps.sameOrigin) return false;
+    return this.hobPort ? this.hobPort + 1 : 0;
   }
 
   get(id: string): AppRecord | undefined { return this.records.get(id); }
@@ -213,8 +215,9 @@ export class AppHost {
     return this.origin ? `${this.origin.proto}://${this.origin.host}` : `http://127.0.0.1:${this.hobPort}`;
   }
 
+  /** 记下用户这次打开 Hob 用的协议和主机名：有反代带的 X-Forwarded-Host / X-Forwarded-Proto 就用它们。 */
   recordOrigin(request: Request): void {
-    const host = request.headers.get("host");
+    const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host");
     if (!host) return;
     const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
     this.origin = { proto: forwarded || new URL(request.url).protocol.slice(0, -1), host, viaProxy: forwarded === "https" };

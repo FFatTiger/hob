@@ -74,7 +74,7 @@ import {
   safeExportFilename,
 } from "../../shared/export-markdown.ts";
 
-const COOKIE = "hob";
+export const COOKIE = "hob";
 const THIRTY_DAYS = 30 * 24 * 3600;
 const JOB_STATUSES: JobStatus[] = ["queued", "running", "waiting", "done", "stuck", "failed", "stopped"];
 /** 头像图片的路径：目录名是系列 id 里的「/」换成「__」（插件 id 允许大写、下划线），文件名只认安全字符，不许带路径。 */

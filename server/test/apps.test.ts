@@ -133,6 +133,20 @@ describe("应用的地址方式（路由）", () => {
     expect(address.url).toBeUndefined();
     expect(address.unavailable).toContain("apps.url");
   });
+
+  it("应用端口：默认 Hob 端口 + 1；同源时不写就不开；端口关了又没配地址就说打不开", async () => {
+    expect(hob.runtime.apps.appsPort).toBe(31878);
+    hob.runtime.config.apps.sameOrigin = true;
+    expect(hob.runtime.apps.appsPort).toBe(false);
+    await staticSite("same");
+    expect(hob.runtime.apps.address(hob.runtime.apps.get("same")!)).toEqual({ url: `${HOB}/apps/same/` });
+    hob.runtime.config.apps.sameOrigin = false;
+    hob.runtime.config.apps.port = false;
+    expect(hob.runtime.apps.address(hob.runtime.apps.get("same")!).unavailable).toContain("false");
+    // 反代带的主机名优先：应用地址按用户实际打开 Hob 用的主机名算
+    hob.runtime.apps.recordOrigin(new Request("http://127.0.0.1:30148/", { headers: { host: "127.0.0.1:30148", "x-forwarded-host": "hob.lan:30148" } }));
+    expect(hob.runtime.apps.hobBase()).toBe("http://hob.lan:30148");
+  });
 });
 
 describe("登录握手和 cookie", () => {
@@ -172,13 +186,22 @@ describe("登录握手和 cookie", () => {
     expect((await serve(get(`${APPS}/other/.hob/auth?t=${tokenB}&next=${encodeURIComponent(`${APPS}/other/`)}`)))!.status).toBe(403);
   });
 
-  it("没登录 Hob 不发令牌；next 不在应用地址上也拒绝", async () => {
+  it("没登录 Hob 不发令牌，跳到 Hob 的登录页并带上回来用的 next；next 不在应用地址上也拒绝", async () => {
     await staticSite("site");
-    const noLogin = await serve(get(`${HOB}/apps-auth?app=site&next=${encodeURIComponent(`${APPS}/site/`)}`), "hob");
-    expect(noLogin!.headers.get("location")).toBe("/");
+    const handshake = `${HOB}/apps-auth?app=site&next=${encodeURIComponent(`${APPS}/site/`)}`;
+    const noLogin = await serve(get(handshake), "hob");
+    expect(noLogin!.headers.get("location")).toBe(`/?next=${encodeURIComponent(handshake)}`);
     const cookie = await hobCookie();
     const evil = await serve(get(`${HOB}/apps-auth?app=site&next=${encodeURIComponent("https://evil.example/")}`, { cookie }), "hob");
     expect(evil!.status).toBe(400);
+  });
+
+  it("停下的应用（静态网页也一样）地址打不开，说清状态", async () => {
+    await staticSite("site", { public: true });
+    hob.runtime.apps.stop(hob.runtime.apps.get("site")!);
+    const down = await serve(get(`${APPS}/site/`));
+    expect(down!.status).toBe(503);
+    expect(await down!.text()).toContain("已停止");
   });
 
   it("ping：不要登录，允许 Hob 的源跨源读", async () => {

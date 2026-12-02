@@ -316,8 +316,8 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     : "网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
-  if (settings.abilities?.exec !== false) lines.push(...APPS_PROMPT_LINES);
   if (settings.showPageEnabled) lines.push("多步骤流程、复杂结构、大型数据或长篇完整材料，写成文件用 send_file 交付或做成页面（show_page）更好读，气泡里说清结论；几句话能讲清的直接回复。页面发出去，这一轮就结束了，要说的话放在做页面之前，一句点题就够。");
+  if (settings.abilities?.exec !== false) lines.push(...APPS_PROMPT_LINES);
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，方便用户核对，库里没有就直说没有。`);
   if (settings.skills?.some((skill) => skill.enabled !== false)) lines.push("能用的技能在「技能」一节的清单里，需要时直接读它的 SKILL.md。");
   const disabled = [settings.memory === "off" && "记忆", !settings.searchEnabled && "联网搜索", !settings.imageEnabled && "图像生成", !settings.desktopEnabled && "云桌面"].filter(Boolean);

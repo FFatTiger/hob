@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -70,10 +71,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // config.json 里的旧模型字段在 loadConfig 里被清掉，所以先读出来搬进设置
   const legacyModels = readLegacyModels(home);
   const config = loadConfig(home, env);
-  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
   const port = options.port ?? Number(env.HOB_PORT ?? config.port);
-  const appsPort = config.apps.port === undefined ? port + 1 : config.apps.port;
-  if (appsPort !== false && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
   const runtime = createRuntime({
     home,
     config,
@@ -108,7 +106,13 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
   runtime.apps.hobPort = port;
+  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
+  const appsPort = runtime.apps.appsPort;
+  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
   const server = serve({ fetch: async (request) => (await appsResponse(runtime, request, "hob")) ?? app.fetch(request), port, hostname: config.host });
+  // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
+  if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  const actualPort = (server.address() as AddressInfo).port;
   const detachWebSockets = attachWebSockets(server, runtime);
   // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
   let appsServer: ReturnType<typeof serve> | undefined;
@@ -125,7 +129,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
 
   return {
     runtime,
-    port,
+    port: actualPort,
     close: async () => {
       detachWebSockets();
       runtime.update.stop();

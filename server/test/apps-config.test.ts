@@ -1,10 +1,15 @@
-// 应用的启动配置：解析、环境变量覆盖、写错就报哪一项，以及写回 config.json 不抹掉 apps。
+// 应用的启动配置：解析、环境变量覆盖、写错就报哪一项，写回 config.json 不抹掉 apps，以及启动时应用端口被占用 / 和 Hob 相同的处理。
 import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashPassword } from "../src/password.ts";
 import { loadConfig, parseAppsConfig, setPassword } from "../src/config.ts";
+import { applyEngineEnv } from "../src/boot.ts";
+import { startHob } from "../src/main.ts";
+import { waitFor } from "./helpers.ts";
 
 let home: string | undefined;
 afterEach(() => { if (home) rmSync(home, { recursive: true, force: true }); home = undefined; });
@@ -48,4 +53,37 @@ describe("应用的启动配置", () => {
     const written = JSON.parse(readFileSync(join(home, "system", "config.json"), "utf8")) as { apps: unknown };
     expect(written.apps).toEqual({ port: 31000, url: "https://{app}-apps.example.com", sameOrigin: false });
   });
+
+  it("启动时应用端口被占用：Hob 照常起来，应用标成不可用；和 Hob 端口相同就不启动", async () => {
+    home = mkdtempSync(join(tmpdir(), "hob-apps-start-"));
+    const savedMemory = process.env.PI_MEMORY_DIR;
+    applyEngineEnv(process.env, home);
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", () => resolve()));
+    const busy = (blocker.address() as AddressInfo).port;
+    const writeConfig = (apps: unknown) => {
+      mkdirSync(join(home!, "system"), { recursive: true });
+      writeFileSync(join(home!, "system", "config.json"), JSON.stringify({ passwordHash: hashPassword("test"), cookieSecret: "s", apps }));
+    };
+    try {
+      writeConfig({ port: busy });
+      const server = await startHob({ home, port: 0 });
+      try {
+        await waitFor(() => Boolean(server.runtime.apps.listenError), 5_000);
+        expect(server.runtime.apps.listenError).toContain(`应用端口 ${busy} 被占用`);
+        // Hob 自己照常能答
+        expect((await fetch(`http://127.0.0.1:${server.port}/api/me`)).status).toBe(401);
+        const rec = { id: "busy", name: "占用", summary: "", assistantId: "hob", dir: home, web: true, public: true, running: true, status: "running" as const, since: new Date().toISOString(), createdAt: new Date().toISOString() };
+        expect(server.runtime.apps.address(rec)).toEqual({ unavailable: expect.stringContaining("被占用") });
+      } finally {
+        await server.close();
+      }
+      writeConfig({ port: 31877 });
+      await expect(startHob({ home, port: 31877 })).rejects.toThrow("应用端口和 Hob 端口都是 31877");
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      if (savedMemory === undefined) delete process.env.PI_MEMORY_DIR;
+      else process.env.PI_MEMORY_DIR = savedMemory;
+    }
+  }, 30_000);
 });

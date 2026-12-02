@@ -180,13 +180,13 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片）、`stop_app`、`show_app`、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`public: true` 不直接公开，发一张选择卡（`Approval.app`），用户选「公开」才改。
 - **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
-  - 默认独立端口：Hob 端口 + 1，`http://<打开 Hob 的主机名>:<端口>/<id>/`；
+  - 默认独立端口：Hob 端口 + 1（`sameOrigin` 时应用走 Hob 自己的地址，`port` 不写就不开），`http://<打开 Hob 的主机名>:<端口>/<id>/`；
   - `apps.url` 固定地址：应用在它下面按 `/<id>/` 分；带 `{app}` 的（如 `https://{app}-apps.example.com`）每个应用一个子域名，id 从主机名第一段按模板前后缀取出；
   - `sameOrigin: true`：应用放在 Hob 的 `/apps/<id>/` 下（不隔离，设置页要写明）。
   - 启动时检查：`apps.url` 不是 http(s)、`{app}` 不在主机名第一段、应用端口和 Hob 端口相同，都不启动并报出原因；应用端口被占用时 Hob 照常启动，应用标成不可用（`AppSummary.unavailable`）。
   - 反代后面（请求带 `X-Forwarded-Proto: https`）又没配 `apps.url` 时不猜地址，地址处和 `start_app` 的返回都说明怎么配。
 - **请求分流**（`appsResponse`，两个端口共用）：Host 对得上 `apps.url` 的归应用；应用端口上其余请求按 `/<id>/`；Hob 端口上只有 sameOrigin 的 `/apps/<id>/` 和 `/apps-auth` 归应用，其余是 Hob 的。应用的主机名上不提供 Hob 的页面和接口。
-- **隔离（代码挡住的）**：转发前删掉请求里的 `hob` cookie，程序设的 `hob` Set-Cookie 也删掉；私有应用的登录走一次跳转握手：`/apps-auth`（Hob 已登录，发 60 秒、只能用一次、绑定应用的令牌，跳到应用源的 `/.hob/auth`）→ 应用源换成自己的 `hob-app-<id>` cookie（签名、带过期）→ 跳回原页面。`/.hob/ping` 不要登录，允许 Hob 的源跨源读。
+- **隔离（代码挡住的）**：转发前删掉请求里的 `hob` cookie，程序设的 `hob` Set-Cookie 也删掉；私有应用的登录走一次跳转握手：应用源上没登录的跳到 Hob 的 `/apps-auth?app=…&next=…`，Hob 已登录就发 60 秒、只能用一次、绑定应用的令牌，跳到应用源的 `/.hob/auth`，换成自己的 `hob-app-<id>` cookie（签名、带过期）再跳回原页面；没登录 Hob 的先去 `/?next=…` 登录，登录页登录后回到握手。`/.hob/ping` 不要登录，允许 Hob 的源跨源读。
 - **Origin 检查**：Hob 的改动类 `/api` 请求和 WebSocket 握手，Origin 的主机不是 Hob 自己的（Host，或反代带的 `X-Forwarded-Host`）就 403；GET 不管。Vite 开发代理同样转发 `X-Forwarded-Host`。
 - **界面**：`GET /api/apps`、`/api/apps/:id/log`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/public`，`DELETE /api/apps/:id`；状态变化推 `app` 事件。
 
@@ -247,6 +247,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `send_file(path)` | 把文件作为文件卡片发到对话；相对路径以当前工作目录为准。页面只读得到 Hob 自己的目录和任务工作目录，范围外的文件先复制到 `assistants/<id>/files/sent/` 再发；密钥类文件照样拒绝 |
 | `generate_image(prompt, size?, refs?)` | 配置图像生成且助手能力开启时可直接生图，结果自动显示在对话 |
 | `show_page(title, summary, html)` | 助手写正文 HTML 片段，Hob 套上自带样式（亮暗跟随）和离线 CSP 存为单页，发页面卡后结束本轮；对话生成时通过实时事件展示草稿（助手话题带 `topicId`）；群会话不注册；通用设置可关闭 |
+| `start_app(name, summary, dir, command?, web?, public?, app?)` / `stop_app(app)` / `show_app(app?)` / `delete_app(app)` | 应用：一直替用户跑着的程序（见下文「应用」）。助手和任务开着执行命令时都有；归属记助手和 `Place`，任务里启动的归任务所在的会话。`app` 填已有应用的 id 就是按新参数重启；第一次启动由代码在对话里落一张 `app` 卡片，重启不再发；`public: true` 只发确认卡（`Approval.app`），用户选「公开」才改 |
 | `search_history(query, ...)` | 检索单聊/主对话、群/群话题和助手话题（`ConversationRef` 为 `topic`）的历史消息 |
 | `web_search(query, depth?, max?)` / `web_fetch(url, raw?)` | 已启用联网搜索时可直接搜索或读取网页，搜索服务商按设置的优先级使用 |
 

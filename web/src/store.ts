@@ -50,6 +50,10 @@ import type {
   MemoryProvider,
   ModelPick,
   PageLive,
+  PageSchedule,
+  PageSummary,
+  FeedItem,
+  FeedReaction,
   PluginInstallProgress,
   PluginSignInSessionView,
   PluginUpdate,
@@ -167,6 +171,17 @@ export interface ScrollTarget {
 export interface State {
   stars: StarredMessage[];
   starsError: string | null;
+  /** 页面：助手做出来的网页，定时更新的排在前面 */
+  pages: PageSummary[];
+  pagesError: string | null;
+  pagesFilter: string | null; // 按哪个助手筛；null 是全部
+  openPageId: string | null; // 打开着的页面；null 是列表
+  pageUpdating: boolean; // 点了「更新」正在等它重做
+  /** 动态：助手找来的东西，用户自己来看 */
+  feed: FeedItem[];
+  feedError: string | null;
+  feedFilter: string | null; // 按哪个助手筛；null 是全部
+  feedUnread: number; // 没看过的条数，侧栏入口的小圆点用
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
   notice: string | null; // 一次性的操作失败提示
@@ -188,7 +203,7 @@ export interface State {
   settings: SettingsFile;
   locale: Locale;
   globalRules: { rules: Rule[] | null; error: string | null; busy: boolean };
-  page: "main" | "settings" | "knowledge" | "plugins" | "stars";
+  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "pages";
   pluginId: string | null;
   pluginPage: PluginPage;
   pluginInstall: Record<string, PluginInstallProgress>;
@@ -231,7 +246,7 @@ export interface State {
   palette: Palette;
   layout: Layout;
   query: string;
-  homeFilter: "all" | "assistants" | "jobs" | "routines";
+  homeFilter: "all" | "assistants" | "jobs" | "routines" | "feed";
   homeOrder: "recent" | "custom";
   composerDrafts: Map<string, ComposerDraft>; // 和发件箱共用会话键，只在当前页面保留
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
@@ -300,9 +315,9 @@ function parsePanel(raw: string): PanelState {
   return { kind: "now" };
 }
 
-function storedHomeFilter(): "all" | "assistants" | "jobs" | "routines" {
+function storedHomeFilter(): "all" | "assistants" | "jobs" | "routines" | "feed" {
   const value = localStorage.getItem(HOME_FILTER_KEY);
-  return value === "assistants" || value === "jobs" || value === "routines" ? value : "all";
+  return value === "assistants" || value === "jobs" || value === "routines" || value === "feed" ? value : "all";
 }
 
 function storedHomeOrder(): "recent" | "custom" {
@@ -396,6 +411,15 @@ function initial(): State {
     globalRules: { rules: null, error: null, busy: false },
     stars: [],
     starsError: null,
+    pages: [],
+    pagesError: null,
+    pagesFilter: null,
+    openPageId: null,
+    pageUpdating: false,
+    feed: [],
+    feedError: null,
+    feedFilter: null,
+    feedUnread: 0,
     page: "main",
     pluginId: null,
     pluginPage: "installed",
@@ -487,6 +511,10 @@ function initial(): State {
   }
   if (bootRoute.stars) state.page = "stars";
   if (bootRoute.knowledge) state.page = "knowledge";
+  if (bootRoute.pages) {
+    state.page = "pages";
+    state.openPageId = bootRoute.pageId ?? null;
+  }
   if (bootRoute.settings) {
     state.page = "settings";
     state.section = bootRoute.section;
@@ -1313,6 +1341,7 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
+      feedUnread: boot.feedUnread ?? 0,
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
@@ -1353,6 +1382,8 @@ async function loadBootstrap(reconnect = false) {
       watchVisibility();
     }
     void loadStars();
+    // 票 326：页面卡片上要带更新频率，首页和手机的动态也要有内容；演示的时候启动就把它们拉下来
+    if (MOCK) { void loadPages(); void loadFeed(); }
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
@@ -1378,6 +1409,7 @@ async function loadBootstrap(reconnect = false) {
       }
     }
     if (state.page === "knowledge") void loadKnowledge();
+    if (state.page === "pages") void loadPages();
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
@@ -2076,7 +2108,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左栏二级页的返回、设置和知识库的返回、左栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openPageId: null, pageUpdating: false });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2115,6 +2147,12 @@ export function applyRoute(hash: string) {
   if (route.knowledge) {
     set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openKnowledge();
+    return;
+  }
+  if (route.pages) {
+    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    if (route.pageId) openPage(route.pageId);
+    else openPages();
     return;
   }
   if (route.settings) {
@@ -3742,6 +3780,93 @@ export async function toggleStar(conversation: ConversationRef, itemId: string) 
 export function searchHistory(query: string) { return api.searchHistory(query); }
 
 export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null }); void loadStars(); }
+
+/* ---------------- 页面和动态 ---------------- */
+
+export async function loadPages() {
+  try { const { pages } = await api.pages(); set({ pages, pagesError: null }); }
+  catch (error) { set({ pagesError: errText(error) }); }
+}
+
+/** 页面列表：定时更新的排在前面，其余按更新时间。 */
+export function openPages() {
+  set({ page: "pages", openPageId: null, pagesFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  void loadPages();
+}
+
+export function openPage(id: string) {
+  set({ page: "pages", openPageId: id, panelStack: [], sheet: false, scrollTarget: null });
+  if (!state.pages.length) void loadPages();
+}
+
+/** 从打开的页面回到列表。 */
+export function closePage() { set({ openPageId: null, pageUpdating: false }); }
+
+export function setPagesFilter(assistantId: string | null) { set({ pagesFilter: assistantId }); }
+
+/** 「更新」：先显示正在更新，做完换成新的时间；失败要说原因，不装作更新了。 */
+export async function refreshPage(id: string) {
+  if (state.pageUpdating) return;
+  set({ pageUpdating: true });
+  try {
+    const { page } = await api.refreshPage(id);
+    set((s) => ({ pages: s.pages.map((entry) => (entry.id === page.id ? page : entry)), pageUpdating: false }));
+  } catch (error) {
+    set({ pageUpdating: false, notice: t("更新失败：{error}", { error: errText(error) }) });
+  }
+}
+
+export async function setPageSchedule(id: string, schedule: PageSchedule | null) {
+  try {
+    const { page } = await api.setPageSchedule(id, schedule);
+    set((s) => ({ pages: s.pages.map((entry) => (entry.id === page.id ? page : entry)) }));
+  } catch (error) { set({ notice: t("没能改更新频率：{error}", { error: errText(error) }) }); }
+}
+
+export async function deletePage(id: string) {
+  try {
+    await api.deletePage(id);
+    set((s) => ({ pages: s.pages.filter((entry) => entry.id !== id), openPageId: s.openPageId === id ? null : s.openPageId }));
+  } catch (error) { set({ notice: t("没能删除页面：{error}", { error: errText(error) }) }); }
+}
+
+/** 「在对话里查看」：回到发出这个页面的那条消息。 */
+export async function showPageInChat(page: PageSummary) {
+  set({ page: "main", openPageId: null });
+  await jumpToHistory({ kind: "assistant", id: page.assistantId }, page.itemId);
+}
+
+export async function loadFeed() {
+  try { const { items } = await api.feed(); set({ feed: items, feedError: null }); }
+  catch (error) { set({ feedError: errText(error) }); }
+}
+
+export function setFeedFilter(assistantId: string | null) { set({ feedFilter: assistantId }); }
+
+/** 一条动态划进画面就算看过：本地的小圆点马上消失，接口那一步失败就下次再看。 */
+export async function markFeedSeen(id: string) {
+  const item = state.feed.find((entry) => entry.id === id);
+  if (!item?.unread) return;
+  set((s) => ({
+    feed: s.feed.map((entry) => (entry.id === id ? { ...entry, unread: false } : entry)),
+    feedUnread: Math.max(0, s.feedUnread - 1),
+  }));
+  try { await api.readFeed([id]); } catch { /* 标不上就下次再说 */ }
+}
+
+export async function setFeedReaction(id: string, reaction: FeedReaction | null) {
+  try {
+    const { item } = await api.setFeedReaction(id, reaction);
+    set((s) => ({ feed: s.feed.map((entry) => (entry.id === item.id ? item : entry)) }));
+  } catch (error) { set({ notice: t("没能记下这条动态的反馈：{error}", { error: errText(error) }) }); }
+}
+
+/** 「聊聊」：打开发这条动态的助手的对话，把这条动态作为引用放进输入框。 */
+export async function chatAboutFeed(item: FeedItem) {
+  set({ page: "main", openPageId: null, panelStack: [], sheet: false, scrollTarget: null });
+  await select(item.assistantId);
+  setQuote({ itemId: item.id, text: item.text });
+}
 
 export async function jumpToHistory(conversation: ConversationRef, itemId: string) {
   const topic = conversation.kind === "topic"

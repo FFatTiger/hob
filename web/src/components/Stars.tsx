@@ -26,6 +26,7 @@ function StarRow({ star }: { star: StarredMessage }) {
   const name = group?.name
     ?? (topic ? (topicOwner ? `${topicOwner.name} · ${topic.name}` : topic.name) : undefined)
     ?? s.assistants.find((a) => a.id === star.conversation.id)?.name
+    ?? (star.conversation.kind === "feed" ? s.assistants.find((a) => a.id === star.speaker)?.name : undefined)
     ?? star.conversation.id;
   return <div className="star-row">
     <div className="star-meta">{assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={28} /> : <Icon name="user" size={22} />}<strong>{name}</strong><span>{fmtWhen(star.at)}</span></div>
@@ -33,7 +34,8 @@ function StarRow({ star }: { star: StarredMessage }) {
     {long ? <Disclosure label={t("展开")} open={open} onToggle={() => setOpen(!open)} /> : null}
     <div className="star-actions">
       <button className="hob-icon-btn" title={t("复制")} aria-label={t("复制")} onClick={() => void copyText(star.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); })}><Icon name="copy" /></button>
-      <button className="hob-icon-btn" title={t("跳到原文")} aria-label={t("跳到原文")} onClick={() => void jumpToHistory(star.conversation, star.itemId)}><Icon name="out" /></button>
+      {/* 动态不是对话里的消息，没有原文可跳 */}
+      {star.conversation.kind === "feed" ? null : <button className="hob-icon-btn" title={t("跳到原文")} aria-label={t("跳到原文")} onClick={() => void jumpToHistory(star.conversation, star.itemId)}><Icon name="out" /></button>}
       <button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={(event) => menu.toggle("star", event.currentTarget)}><Icon name="more" /></button>
       {menu.menu ? createPortal(<div className="amenu" ref={menu.box}><button onClick={() => { menu.close(); void toggleStar(star.conversation, star.itemId); }}>{t("取消收藏")}</button></div>, document.body) : null}
     </div>
@@ -53,6 +55,7 @@ export function Stars({ narrow }: { narrow: boolean }) {
   const conversationKey = (star: StarredMessage) => `${star.conversation.kind}:${star.conversation.id}`;
   const nameOf = (star: StarredMessage) => {
     if (star.conversation.kind === "group") return s.groups.find((g) => g.id === star.conversation.id)?.name ?? star.conversation.id;
+    if (star.conversation.kind === "feed") return s.assistants.find((a) => a.id === star.speaker)?.name ?? star.speaker;
     if (star.conversation.kind === "topic") {
       const topic = s.assistantTopics.find((item) => item.id === star.conversation.id);
       if (topic) {

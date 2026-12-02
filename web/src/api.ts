@@ -148,7 +148,8 @@ export interface HobApi {
   deletePage(id: string): Promise<{ ok: true }>;
   /** 动态：助手找来的东西，用户自己来看。服务端接口随生成那一轮一起做，见票 326 */
   feed(): Promise<{ items: FeedItem[] }>;
-  readFeed(): Promise<{ ok: true }>;
+  /** 哪些动态看过了：ids 省略时全标已读；现在按条划进画面时带一条 */
+  readFeed(ids?: string[]): Promise<{ ok: true }>;
   setFeedReaction(id: string, reaction: FeedReaction | null): Promise<{ item: FeedItem }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -418,7 +419,7 @@ export const realApi: HobApi = {
   setPageSchedule: (id, schedule) => req<{ page: PageSummary }>(`/api/pages/${encodeURIComponent(id)}/schedule`, json({ schedule }, "PUT")),
   deletePage: (id) => req<{ ok: true }>(`/api/pages/${encodeURIComponent(id)}`, { method: "DELETE" }),
   feed: () => req<{ items: FeedItem[] }>("/api/feed"),
-  readFeed: () => req<{ ok: true }>("/api/feed/read", { method: "POST" }),
+  readFeed: (ids) => req<{ ok: true }>("/api/feed/read", json({ ids }, "POST")),
   setFeedReaction: (id, reaction) => req<{ item: FeedItem }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction }, "PUT")),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),

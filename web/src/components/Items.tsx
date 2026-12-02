@@ -51,8 +51,10 @@ import {
   toggleStar,
   stopJob,
   useApp,
+  type State,
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
+import { scheduleUpdateText } from "../page-time.ts";
 import { jobReason, jobRoundView } from "../steps.ts";
 import { actionsFor, menuPosition, moveSwipe, swipeReply, type SwipeState } from "../message-menu.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
@@ -667,6 +669,13 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   );
 }
 
+/** 定时更新的页面在对话里的卡片：灰字里补上「每天 08:00 更新」（页面列表拿到的频率）。 */
+function pageCardMeta(s: State, path: string, meta: string | undefined): string | undefined {
+  const schedule = s.pages.find((page) => page.path === path)?.schedule;
+  const text = [meta, schedule ? scheduleUpdateText(schedule) : ""].filter(Boolean).join(" · ");
+  return text || undefined;
+}
+
 function FileCard({ name, path, meta, fresh, itemId }: { name: string; path: string; meta?: string; fresh: boolean; itemId: string }) {
   return (
     <button className={`att filecard${fresh ? " enter" : ""}`} data-item-id={itemId} onClick={() => openFilePreview(path, name)}>
@@ -1022,7 +1031,7 @@ function ItemView({
   return isImagePath(item.path) ? (
     <ImageCard path={item.path} name={item.name} fresh={fresh} itemId={item.id} />
   ) : (
-    <MediaCard path={item.path} name={item.name} itemId={item.id} fallback={<FileCard path={item.path} name={item.name} meta={item.meta} fresh={fresh} itemId={item.id} />} />
+    <MediaCard path={item.path} name={item.name} itemId={item.id} fallback={<FileCard path={item.path} name={item.name} meta={pageCardMeta(s, item.path, item.meta)} fresh={fresh} itemId={item.id} />} />
   );
 }
 

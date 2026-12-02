@@ -18,6 +18,7 @@ import { useAssistantMenu } from "./AssistantMenu.tsx";
 import { useRowToPin, type PinDragTarget } from "./PinDrag.ts";
 import { JOB_STATUS, StatusTag, jobStatusMeta } from "./status-meta.tsx";
 import { Empty } from "./Empty.tsx";
+import { FeedSection, FeedStream } from "./Feed.tsx";
 import { activityParts } from "./Panel.tsx";
 import { GroupRow } from "./Groups.tsx";
 
@@ -273,12 +274,14 @@ function JobRow({
   );
 }
 
-function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
+function HomeFilters({ filter, feed }: { filter: State["homeFilter"]; feed: boolean }) {
+  const unread = useAppSelect((s: State) => ({ feedUnread: s.feedUnread }), shallow).feedUnread;
   const options: { value: State["homeFilter"]; label: string }[] = [
     { value: "all", label: t("全部") },
     { value: "assistants", label: t("助手") },
     { value: "jobs", label: t("任务") },
     { value: "routines", label: t("定时任务") },
+    ...(feed ? [{ value: "feed" as const, label: t("动态") }] : []),
   ];
   return (
     <div className="home-filters" role="tablist" aria-label={t("首页筛选")}>
@@ -291,6 +294,7 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
           onClick={() => setHomeFilter(option.value)}
         >
           {option.label}
+          {option.value === "feed" && unread ? <span className="home-filter-new" role="img" aria-label={t("{n} 条没看过的动态", { n: unread })} /> : null}
         </button>
       ))}
     </div>
@@ -338,26 +342,31 @@ function Slot({ title, text }: { title: string; text: string }) {
  * 行高（size）按各边的列表来：手机 36，桌面左栏 42。
  * markSel 只在桌面用：高亮当前打开的助手。
  */
-export const HomeSections = memo(function HomeSections({ size = 42, markSel = false }: { size?: number; markSel?: boolean }) {
+export const HomeSections = memo(function HomeSections({ size = 42, markSel = false, feed = false }: { size?: number; markSel?: boolean; feed?: boolean }) {
   const s = useAppSelect(markSel ? pickHomeMarked : pickHome, shallow);
   const [folded, setFolded] = useState(true);
   // 固定顺序下点「编辑」才出拖动把手：平时手指在列表上是滚动
   const [editing, setEditing] = useState(false);
   const g = homeGroups(s);
-  const filter = g.searching ? "all" : s.homeFilter ?? "all";
+  const filter = g.searching ? "all" : s.homeFilter === "feed" && !feed ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";
   const owner = (id: string) => s.assistants.find((a) => a.id === id);
   const showHidden = !folded || g.searching;
 
   return (
     <>
-      {!g.searching ? <HomeFilters filter={filter} /> : null}
+      {!g.searching ? <HomeFilters filter={filter} feed={feed} /> : null}
 
+      {filter === "feed" ? <FeedStream /> : null}
+
+      {filter !== "feed" ? <>
       {(filter === "all" || filter === "assistants") && g.attention.length ? (
         <Section title={t("等你处理")}>
           <ConversationRows rows={g.attention} size={size} assistantId={markSel ? s.sel ?? undefined : undefined} groupId={markSel ? s.gsel ?? undefined : undefined} reorder={false} allowPin={false} />
         </Section>
       ) : null}
+
+      {feed && filter === "all" ? <FeedSection /> : null}
 
       {(filter === "all" || filter === "assistants") && (g.rows.length || g.hidden.length) ? (
         <Section
@@ -454,6 +463,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
                 <Slot title={t("定时任务")} text={t("定时任务会显示在这里")} />
               </>
       ) : null}
+      </> : null}
     </>
   );
 });

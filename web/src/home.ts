@@ -16,7 +16,7 @@ export const RECENT_MS = 24 * 3600 * 1000;
  * 「对话」里的一行：助手或群。两种东西混在一起按最近消息排，
  * 位置（order）和置顶用同一套规则，群的位置记在本地（见 store 的 GroupPrefs）。
  */
-export type HomeFilter = "all" | "assistants" | "jobs" | "routines";
+export type HomeFilter = "all" | "assistants" | "jobs" | "routines" | "feed";
 export type HomeOrder = "recent" | "custom";
 
 /** 首页的一行：助手或群。 */

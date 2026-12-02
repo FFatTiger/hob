@@ -9398,3 +9398,301 @@ button.screen,
 }
 
 
+
+/* ==========================================================================
+   页面和动态（票 326）
+   页面：列表照收藏页，左栏是「全部」和有页面的助手；打开一页时整块显示页面内容。
+   动态：接在桌面首页输入框下面、放在手机首页的列表里，不单独开一页。
+   ========================================================================== */
+.pages-page .sethead { display: flex; }
+.pages-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 30px 24px 48px;
+}
+.pages-main > * { max-width: 760px; }
+.pages-page.narrow .pages-main { padding: 16px 16px 40px; }
+.pages-list {
+  border-radius: 14px;
+  background: var(--field);
+}
+.page-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 15px 18px;
+  border-radius: 14px;
+  text-align: left;
+}
+@media (hover: hover) {
+  .page-row:hover { background: var(--sel); }
+}
+.page-row-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.page-row-title {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page-row-schedule {
+  flex: none;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text2);
+  font-size: 11.5px;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+.page-row-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text2);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.page-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--text3);
+  font-size: 12px;
+}
+.page-row-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page-row-sep { flex: none; }
+.pages-empty { color: var(--text3); margin-top: 30px; }
+
+/* 打开的一页：顶上一行是返回、标题、助手、更新时间、更新和更多，下面整块是页面本身 */
+.page-open {
+  flex-direction: column;
+}
+.page-open-head { flex: none; }
+.page-open-head .t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page-open-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--text3);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.page-open-refresh {
+  height: 30px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+.page-frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+}
+.page-menu { min-width: 208px; }
+.page-menu button {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.page-menu-check {
+  display: inline-flex;
+  justify-content: center;
+  width: 18px;
+  flex: none;
+  color: var(--text);
+}
+.page-menu .page-menu-time {
+  padding: 4px 10px 8px;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text2);
+}
+.page-menu-time input[type="time"] {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+}
+.page-menu button.danger { color: var(--danger); }
+
+/* 动态：接在桌面首页输入框下面，宽度和上面那条居中的竖线一致；手机上在首页列表里 */
+.home.with-feed { display: block; overflow-y: auto; }
+.home.with-feed .home-col {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 28px 32px 56px;
+}
+.home.with-feed .home-in {
+  width: auto;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+/* 非平铺布局原本给首页底部留了 12vh 的空，接上动态以后这一段不要 */
+html:not([data-layout="flat"]) .app > .home.with-feed .home-in { padding-bottom: 0; }
+.home-feed {
+  margin-top: 30px;
+  text-align: left;
+}
+.home-feed .feed-filters {
+  padding: 0;
+  margin: 0 0 10px -8px;
+}
+.feed-filters { padding: 4px 0 12px; }
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--field);
+}
+.feed-item {
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+@media (hover: hover) {
+  .feed-item:hover { background: var(--sel); }
+}
+.feed-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text3);
+  font-size: 12px;
+}
+.feed-name { color: var(--text2); }
+.feed-time { white-space: nowrap; }
+.feed-new {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 1px 0 -3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.feed-text {
+  margin-top: 8px;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+}
+.feed-link { margin-top: 10px; text-decoration: none; }
+.feed-image {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  margin-top: 10px;
+  border-radius: 14px;
+}
+.feed-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 8px 0 0 -8px;
+}
+.feed-actions .hob-icon-btn { color: var(--text3); }
+.feed-actions .hob-icon-btn.on { color: var(--accent); }
+@media (hover: hover) {
+  .feed-actions .hob-icon-btn:hover { color: var(--text); }
+}
+.feed-less {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text3);
+  font-size: 13px;
+}
+.feed-undo {
+  color: var(--text2);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.feed-empty { color: var(--text3); margin-top: 26px; }
+.home-feed .feed-empty { margin-top: 8px; }
+
+/* 手机首页「全部」里的那一节：最新两三条，紧凑的样子 */
+.feed-mini-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 4px 4px;
+}
+.feed-mini {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 8px;
+  border-radius: 12px;
+  text-align: left;
+}
+@media (hover: hover) {
+  .feed-mini:hover { background: var(--sel); }
+}
+.feed-mini-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.feed-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text3);
+  font-size: 12px;
+}
+.feed-mini-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.home-filter { position: relative; }
+.home-filter-new {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}

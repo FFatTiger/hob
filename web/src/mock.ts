@@ -4337,8 +4337,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true };
     },
     feed: async () => ({ items: clone(feedItems) }),
-    readFeed: async () => {
-      feedItems = feedItems.map((item) => (item.unread ? { ...item, unread: false } : item));
+    readFeed: async (ids) => {
+      feedItems = feedItems.map((item) => (item.unread && (!ids || ids.includes(item.id)) ? { ...item, unread: false } : item));
       return { ok: true };
     },
     setFeedReaction: async (id, reaction) => {

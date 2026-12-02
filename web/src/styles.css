@@ -9481,7 +9481,12 @@ button.screen,
 .app-frame-broken .hob-btn { background: var(--bg); }
 
 /* 设置 → 应用：现在的方式、探测结果、四种方式的配置样例和反代样例 */
-.app-addr-long { min-width: 0; overflow-wrap: anywhere; text-align: right; line-height: 1.5; }
+.app-addr-long { min-width: 0; text-align: right; line-height: 1.5; }
+/* 手机上地址一长就没地方放：标签和地址上下排，左对齐，顺着 / 换行 */
+@media (max-width: 620px) {
+  .mline:has(.app-addr-long) { flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px 0; }
+  .mline:has(.app-addr-long) .app-addr-long { text-align: left; }
+}
 .app-why { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--field); color: var(--text2); font-size: 13px; line-height: 1.65; }
 .app-reasons { margin: 0; padding: 10px 14px 10px 30px; border-radius: 10px; background: var(--field); color: var(--text2); font-size: 13px; line-height: 1.7; }
 .app-current { margin-left: 8px; padding: 1px 7px; border-radius: 99px; background: var(--field); color: var(--text2); font-size: 11px; font-weight: 400; }

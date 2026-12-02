@@ -9400,9 +9400,8 @@ button.screen,
 
 
 /* ==========================================================================
-   应用和动态（票 326）
+   应用（票 326）
    应用：列表照收藏页，左栏是「全部」和有应用的助手；打开一个时上面几条事实，下面网页和输出。
-   动态：接在桌面首页输入框下面、放在手机首页的列表里，不单独开一页。
    ========================================================================== */
 .apps-page .sethead { display: flex; }
 .apps-main { flex: 1; min-width: 0; overflow-y: auto; padding: 30px 24px 48px; }
@@ -9473,117 +9472,3 @@ button.screen,
 .app-log-line { display: flex; gap: 14px; white-space: pre; }
 .app-log-line time { flex: none; color: var(--text3); }
 .app-log-line.bad span { color: var(--danger); }
-
-/* 动态：接在桌面首页输入框下面，宽度和上面那条居中的竖线一致；手机上在首页列表里。
-   排版照时间线：左边头像，右边名字、时间、正文、附带的图和链接；条与条之间只靠留白，没有底色块。 */
-.home.with-feed { display: block; overflow-y: auto; }
-.home.with-feed .home-col { width: 100%; max-width: 620px; margin: 0 auto; padding: 56px 28px 72px; }
-.home.with-feed .home-in { width: auto; max-width: none; margin: 0; padding: 0; }
-html:not([data-layout="flat"]) .app > .home.with-feed .home-in { padding-bottom: 0; }
-.home.with-feed .home-in h1 { margin-top: 14px; font-size: 24px; }
-.home.with-feed .home-ask { margin-top: 24px; }
-.home-feed { margin-top: 44px; text-align: left; }
-.home-feed-t { margin: 0 0 6px; color: var(--text3); font-size: 12px; font-weight: 400; }
-
-.feed-list { display: flex; flex-direction: column; }
-.feed-item { display: flex; gap: 12px; padding: 14px 0 16px; }
-.feed-av { flex: none; width: 36px; height: 36px; }
-.feed-body { flex: 1; min-width: 0; }
-.feed-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; line-height: 20px; }
-.feed-name { color: var(--text); font-weight: 600; white-space: nowrap; }
-.feed-time { color: var(--text3); font-size: 12px; white-space: nowrap; }
-.feed-new { flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.feed-text { margin-top: 3px; color: var(--text); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.feed-image {
-  display: block;
-  width: 100%;
-  max-width: 420px;
-  max-height: 280px;
-  margin-top: 10px;
-  border-radius: 14px;
-  object-fit: cover;
-  background: var(--field);
-}
-.feed-link {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 10px;
-  padding: 11px 14px;
-  border-radius: 12px;
-  background: var(--field);
-  color: var(--text);
-  text-decoration: none;
-}
-@media (hover: hover) {
-  .feed-link:hover { background: var(--sel); }
-}
-.feed-link-t { font-size: 14px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.feed-link-s { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; }
-.feed-actions { display: flex; gap: 2px; margin: 6px 0 0 -9px; }
-.feed-act {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  color: var(--text3);
-  font-size: 12.5px;
-}
-.feed-act.on { color: var(--accent); }
-@media (hover: hover) {
-  .feed-act:hover { background: var(--field); color: var(--text); }
-  .feed-act.on:hover { color: var(--accent); }
-  /* 桌面上按钮平时收起来，鼠标放到这条上才在名字那一行的右边出现，不占位置；手机上一直在正文下面 */
-  .feed-item { position: relative; }
-  .feed-item .feed-actions {
-    position: absolute;
-    top: 10px;
-    right: 0;
-    margin: 0;
-    padding-left: 12px;
-    background: var(--bg);
-    opacity: 0;
-    transition: opacity var(--t-fast) var(--ease-out);
-  }
-  .feed-item:hover .feed-actions, .feed-item:focus-within .feed-actions { opacity: 1; }
-}
-.feed-less { align-items: center; gap: 8px; padding: 12px 0 12px 48px; color: var(--text3); font-size: 13px; }
-.feed-undo { color: var(--text2); font-size: 13px; }
-@media (hover: hover) {
-  .feed-undo:hover { color: var(--text); }
-}
-.feed-empty { color: var(--text3); font-size: 14px; padding: 16px 0; }
-
-/* 手机：「动态」那一档整列是时间线，左右照列表的边距 */
-.feed-tab { padding: 0 20px; }
-
-/* 手机首页「全部」里的那一节：最新三条，一行头像、两行正文，带图的在右边放一张小图 */
-.feed-mini-list { display: flex; flex-direction: column; padding: 0 6px 4px; }
-.feed-mini { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 12px; border-radius: 14px; text-align: left; }
-@media (hover: hover) {
-  .feed-mini:hover { background: var(--sel); }
-}
-.feed-mini-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.feed-mini-head { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 13px; }
-.feed-mini-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  color: var(--text2);
-  font-size: 14px;
-  line-height: 1.55;
-}
-.feed-mini-img { flex: none; width: 52px; height: 52px; border-radius: 10px; object-fit: cover; }
-.home-filter { position: relative; }
-.home-filter-new {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}

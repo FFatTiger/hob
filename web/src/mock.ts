@@ -90,7 +90,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
-import { demoAppLog, demoApps, demoFeed, demoFeedStar } from "./mock-apps.ts";
+import { demoAppLog, demoApps } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.23.0" };
 
@@ -2866,7 +2866,6 @@ cp now.txt "$seen"`,
           theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
           timezone: "Asia/Tokyo",
           proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" },
-          feed: { enabled: true, dailyLimit: 5 },
           avatarSeries,
           proxy: scene === "s1" || scene === "h-settings" ? "http://demo-user:demo-pass@proxy.example.test:8080" : "",
           noProxy: "localhost,127.0.0.1,::1",
@@ -3115,7 +3114,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo).at(-1);
-  let feedItems = demoFeed(at, minsAgo);
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   if (scene === "plugin-demo") {
@@ -4255,14 +4253,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       { kind: "assistant", id: "star-demo-code", at: minsAgo(20), text: "可以用这条命令查看温室记录：\n\n```sh\ngarden report --weekly\n```" },
     ];
   }
-  let stars: import("../../shared/types.ts").StarredMessage[] = [
-    ...(starsDemo ? ["star-demo-answer", "star-demo-code"].map((id, i) => {
-      const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
-      return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
-    }) : []),
-    // 票 326：演示里有一条已经收藏过的动态，收藏页按发它的助手归类
-    demoFeedStar(at, minsAgo),
-  ];
+  let stars: import("../../shared/types.ts").StarredMessage[] = starsDemo ? ["star-demo-answer", "star-demo-code"].map((id, i) => {
+    const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
+    return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
+  }) : [];
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -4304,23 +4298,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   return {
     stars: async () => ({ stars: clone(stars) }),
     addStar: async ({ conversation, itemId }) => {
-      const feedItem = conversation.kind === "feed" ? feedItems.find((entry) => entry.id === itemId) : undefined;
-      let speaker: string;
-      let text: string;
-      let at: string;
-      if (feedItem) {
-        speaker = feedItem.assistantId;
-        text = feedItem.text;
-        at = feedItem.at;
-      } else {
-        const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
-        if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
-        const row = item as { at: string; text: string; speaker?: string };
-        speaker = row.speaker ?? (item.kind === "user" ? "user" : conversation.id);
-        text = row.text;
-        at = row.at;
-      }
-      const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker, at, starredAt: new Date().toISOString(), text };
+      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
+      if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
+      const starItem = item as { id: string; at: string; text: string; speaker?: string };
+      const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : conversation.id);
+      const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker, at: starItem.at, starredAt: new Date().toISOString(), text: starItem.text };
       stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
       emit({ type: "stars" });
       return { star: clone(star) };
@@ -4345,19 +4327,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const index = appList.findIndex((entry) => entry.id === id);
       if (index >= 0) appList.splice(index, 1);
       return { ok: true };
-    },
-    feed: async () => ({ items: clone(feedItems) }),
-    readFeed: async (ids) => {
-      feedItems = feedItems.map((item) => (item.unread && (!ids || ids.includes(item.id)) ? { ...item, unread: false } : item));
-      return { ok: true };
-    },
-    setFeedReaction: async (id, reaction) => {
-      const index = feedItems.findIndex((entry) => entry.id === id);
-      if (index < 0) throw new ApiError(404, "没有这条动态");
-      const item = { ...feedItems[index]!, ...(reaction ? { reaction } : {}) };
-      if (!reaction) delete item.reaction;
-      feedItems[index] = item;
-      return { item: clone(item) };
     },
     searchHistory: async (query) => {
       const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -4431,7 +4400,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     logout: async () => {},
     bootstrap: async () => ({
       assistants: clone(db.assistants),
-      feedUnread: feedItems.filter((item) => item.unread).length,
       assistantTopics: clone(db.assistantTopics),
       jobs: clone(Object.values(db.jobs)),
       delegations: clone(Object.values(db.delegations)),

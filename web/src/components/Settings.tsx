@@ -45,7 +45,6 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
-import { FEED_DAILY_LIMITS, feedSettings } from "../../../shared/feed.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -2383,40 +2382,6 @@ function ProactiveGroup() {
   );
 }
 
-/** 设置 → 通知：动态的开关和每天最多几条。 */
-function FeedGroup() {
-  const s = useApp();
-  const feedback = useSaveFeedback();
-  const feed = feedSettings(s.settings.settings.general);
-  const save = (next: { enabled: boolean; dailyLimit: number }) => void feedback.save({ general: { feed: next } });
-
-  return (
-    <Group>
-      <div className="lbl">{t("动态")}</div>
-      <div className="ctl">
-        <span style={{ fontSize: 14 }}>{t("接收动态")}</span>
-        <span className="sp" />
-        <button
-          className={`tog${feed.enabled ? "" : " off"}`}
-          title={feed.enabled ? t("关闭动态") : t("开启动态")}
-          onClick={() => save({ ...feed, enabled: !feed.enabled })}
-        />
-      </div>
-
-      <div className="lbl sub">{t("每天最多几条")}</div>
-      <div className="ctl">
-        <Select
-          value={String(feed.dailyLimit)}
-          disabled={feedback.busy}
-          onChange={(value) => save({ ...feed, dailyLimit: Number(value) })}
-          options={FEED_DAILY_LIMITS.map((value) => ({ value: String(value), label: String(value) }))}
-        />
-      </div>
-      <SaveFeedback message={feedback.message} />
-    </Group>
-  );
-}
-
 /** 设置 → 通知：本机推送开关、已订阅设备、测试、iOS 说明。 */
 function PushSection() {
   const s = useApp();
@@ -2531,8 +2496,6 @@ function PushSection() {
       </Group>
 
       <ProactiveGroup />
-
-      <FeedGroup />
 
       <Group>
         <div className="lbl">{t("已订阅的设备")}</div>

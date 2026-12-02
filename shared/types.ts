@@ -1252,11 +1252,7 @@ export interface PageLive {
   error?: string;
 }
 
-/**
- * 会话引用。kind 是 "feed" 时 id 是一条动态（用户收藏动态用），speaker 是发这条动态的助手。
- * 动态不是对话里的消息，跳到原文那类操作对它不适用。
- */
-export type ConversationRef = { kind: "assistant" | "group" | "topic" | "feed"; id: string };
+export type ConversationRef = { kind: "assistant" | "group" | "topic"; id: string };
 
 /** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
 export type AppStatus = "running" | "stopped" | "failed";
@@ -1283,31 +1279,6 @@ export interface AppLogLine {
   at: Iso;
   text: string;
   err?: true;
-}
-
-/** 动态的反馈：不感兴趣（少推这类）；没有这个字段就是没表示过。 */
-export type FeedReaction = "less";
-
-/** 动态里的一个链接块：网站名 + 标题。 */
-export interface FeedLink {
-  site: string;
-  title: string;
-  url: string;
-}
-
-/**
- * 一条动态（GET /api/feed）：助手按用户聊过的事自己找来的东西，用户想看时才来看，不推送。
- * image 是图片地址；unread 表示用户还没看过。
- */
-export interface FeedItem {
-  id: string;
-  assistantId: string;
-  at: Iso;
-  text: string;
-  link?: FeedLink;
-  image?: string;
-  reaction?: FeedReaction;
-  unread?: boolean;
 }
 
 /** 收藏保存消息快照，原消息消失后仍可查看。 */
@@ -1416,17 +1387,6 @@ export interface GeneralSettings {
   aboutYou: { name: string; language: string; notes: string }; // 空字符串 = 没填，提示词里就不出这一节
   /** 主动联系；旧设置没有这个字段时按默认值（开、每小时一次、每天最多 3 次、安静时段 22:00–08:00） */
   proactive?: ProactiveSettings;
-  /** 动态；旧设置没有这个字段时按默认值（开、每天最多 5 条） */
-  feed?: FeedSettings;
-}
-
-/**
- * 动态：助手找来的东西不推送，用户自己来看。
- * dailyLimit 是每天最多发几条（3、5、10）。
- */
-export interface FeedSettings {
-  enabled: boolean;
-  dailyLimit: number;
 }
 
 /** 设置 → 工作。 */
@@ -1676,8 +1636,6 @@ export interface JobFilesView {
 
 export interface Bootstrap {
   assistants: AssistantSummary[];
-  /** 动态里没看过的条数；有就看侧栏「动态」右边的小圆点 */
-  feedUnread?: number;
   assistantTopics: AssistantTopicSummary[];
   jobs: Job[]; // 在跑的 + 最近 24 小时结束的
   routines: Routine[];

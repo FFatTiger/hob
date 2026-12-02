@@ -29,8 +29,6 @@ import type {
   EmbeddingTestResult,
   ExportedMarkdown,
   Face,
-  FeedItem,
-  FeedReaction,
   LookPatch,
   Group,
   GroupItemsPage,
@@ -147,11 +145,6 @@ export interface HobApi {
   /** 带网页的应用：public 为 true 时不用登录也能打开 */
   setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
-  /** 动态：助手找来的东西，用户自己来看。服务端接口随生成那一轮一起做，见票 326 */
-  feed(): Promise<{ items: FeedItem[] }>;
-  /** 哪些动态看过了：ids 省略时全标已读；现在按条划进画面时带一条 */
-  readFeed(ids?: string[]): Promise<{ ok: true }>;
-  setFeedReaction(id: string, reaction: FeedReaction | null): Promise<{ item: FeedItem }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
   knowledgeEntry(id: string, chunk?: number): Promise<KnowledgeEntryView>;
@@ -420,9 +413,6 @@ export const realApi: HobApi = {
   controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  feed: () => req<{ items: FeedItem[] }>("/api/feed"),
-  readFeed: (ids) => req<{ ok: true }>("/api/feed/read", json({ ids }, "POST")),
-  setFeedReaction: (id, reaction) => req<{ item: FeedItem }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction }, "PUT")),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
   putThinking: (body) => req<ModelThinkingSaved>("/api/models/thinking", json(body, "PUT")),

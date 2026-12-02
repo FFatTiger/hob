@@ -77,7 +77,7 @@ export const MobileList = memo(function MobileList() {
         ))}
       </div>
       <div className="mlist">
-        <HomeSections size={36} feed={MOCK} />
+        <HomeSections size={36} />
       </div>
     </>
   );

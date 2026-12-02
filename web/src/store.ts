@@ -52,8 +52,6 @@ import type {
   MemoryProvider,
   ModelPick,
   PageLive,
-  FeedItem,
-  FeedReaction,
   PluginInstallProgress,
   PluginSignInSessionView,
   PluginUpdate,
@@ -177,10 +175,6 @@ export interface State {
   appsFilter: string | null; // 按哪个助手筛；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
-  /** 动态：助手找来的东西，用户自己来看 */
-  feed: FeedItem[];
-  feedError: string | null;
-  feedUnread: number; // 没看过的条数，侧栏入口的小圆点用
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
   notice: string | null; // 一次性的操作失败提示
@@ -245,7 +239,7 @@ export interface State {
   palette: Palette;
   layout: Layout;
   query: string;
-  homeFilter: "all" | "assistants" | "jobs" | "routines" | "feed";
+  homeFilter: "all" | "assistants" | "jobs" | "routines";
   homeOrder: "recent" | "custom";
   composerDrafts: Map<string, ComposerDraft>; // 和发件箱共用会话键，只在当前页面保留
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
@@ -314,9 +308,9 @@ function parsePanel(raw: string): PanelState {
   return { kind: "now" };
 }
 
-function storedHomeFilter(): "all" | "assistants" | "jobs" | "routines" | "feed" {
+function storedHomeFilter(): "all" | "assistants" | "jobs" | "routines" {
   const value = localStorage.getItem(HOME_FILTER_KEY);
-  return value === "assistants" || value === "jobs" || value === "routines" || value === "feed" ? value : "all";
+  return value === "assistants" || value === "jobs" || value === "routines" ? value : "all";
 }
 
 function storedHomeOrder(): "recent" | "custom" {
@@ -415,9 +409,6 @@ function initial(): State {
     appsFilter: null,
     openAppId: null,
     appLog: null,
-    feed: [],
-    feedError: null,
-    feedUnread: 0,
     page: "main",
     pluginId: null,
     pluginPage: "installed",
@@ -1339,7 +1330,6 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
-      feedUnread: boot.feedUnread ?? 0,
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
@@ -1380,8 +1370,8 @@ async function loadBootstrap(reconnect = false) {
       watchVisibility();
     }
     void loadStars();
-    // 票 326：页面卡片上要带更新频率，首页和手机的动态也要有内容；演示的时候启动就把它们拉下来
-    if (MOCK) { void loadApps(); void loadFeed(); }
+    // 演示的时候启动就把应用拉下来，侧栏和首页才有内容
+    if (MOCK) void loadApps();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
@@ -3779,7 +3769,7 @@ export function searchHistory(query: string) { return api.searchHistory(query); 
 
 export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null }); void loadStars(); }
 
-/* ---------------- 应用和动态 ---------------- */
+/* ---------------- 应用 ---------------- */
 
 export async function loadApps() {
   try { const { apps } = await api.apps(); set({ apps, appsError: null }); }
@@ -3833,36 +3823,6 @@ export async function showAppInChat(app: AppSummary) {
   set({ page: "main", openAppId: null, appLog: null });
   if (app.itemId) await jumpToHistory({ kind: "assistant", id: app.assistantId }, app.itemId);
   else openAssistant(app.assistantId);
-}
-
-export async function loadFeed() {
-  try { const { items } = await api.feed(); set({ feed: items, feedError: null }); }
-  catch (error) { set({ feedError: errText(error) }); }
-}
-
-/** 一条动态划进画面就算看过：本地的小圆点马上消失，接口那一步失败就下次再看。 */
-export async function markFeedSeen(id: string) {
-  const item = state.feed.find((entry) => entry.id === id);
-  if (!item?.unread) return;
-  set((s) => ({
-    feed: s.feed.map((entry) => (entry.id === id ? { ...entry, unread: false } : entry)),
-    feedUnread: Math.max(0, s.feedUnread - 1),
-  }));
-  try { await api.readFeed([id]); } catch { /* 标不上就下次再说 */ }
-}
-
-export async function setFeedReaction(id: string, reaction: FeedReaction | null) {
-  try {
-    const { item } = await api.setFeedReaction(id, reaction);
-    set((s) => ({ feed: s.feed.map((entry) => (entry.id === item.id ? item : entry)) }));
-  } catch (error) { set({ notice: t("没能记下这条动态的反馈：{error}", { error: errText(error) }) }); }
-}
-
-/** 「聊聊」：打开发这条动态的助手的对话，把这条动态作为引用放进输入框。 */
-export async function chatAboutFeed(item: FeedItem) {
-  set({ page: "main", openAppId: null, appLog: null, panelStack: [], sheet: false, scrollTarget: null });
-  await select(item.assistantId);
-  setQuote({ itemId: item.id, text: item.text });
 }
 
 export async function jumpToHistory(conversation: ConversationRef, itemId: string) {

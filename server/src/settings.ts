@@ -30,8 +30,7 @@ import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
-import { DEFAULT_FEED, feedSettings, isFeedDailyLimit } from "../../shared/feed.ts";
-import type { FeedSettings, ProactiveSettings } from "../../shared/types.ts";
+import type { ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -95,7 +94,7 @@ export function systemTimezone(): string {
 
 export function defaultSettings(timezone = systemTimezone(), models: ModelSettings = seedModels()): Settings {
   return {
-    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE }, feed: { ...DEFAULT_FEED } },
+    general: { theme: "system", timezone, showPage: true, avatarBackground: true, avatarSeries: DEFAULT_AVATAR_SERIES, proxy: "", noProxy: DEFAULT_NO_PROXY, aboutYou: { name: "", language: "", notes: "" }, proactive: { ...DEFAULT_PROACTIVE } },
     providers: [],
     models,
     image: { source: "off" },
@@ -236,14 +235,6 @@ function normalizeProactive(raw: unknown, base: ProactiveSettings): ProactiveSet
   };
 }
 
-function normalizeFeed(raw: unknown, base: FeedSettings): FeedSettings {
-  const input = (raw ?? {}) as Partial<FeedSettings>;
-  return {
-    enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
-    dailyLimit: isFeedDailyLimit(input.dailyLimit) ? input.dailyLimit : base.dailyLimit,
-  };
-}
-
 /** 把读到的（或补丁里的）内容规整成合法设置：不合法的项退回默认值，时区不合法直接报错。 */
 function normalize(raw: unknown, base: Settings): Settings {
   const input = (raw ?? {}) as Partial<Settings>;
@@ -271,7 +262,6 @@ function normalize(raw: unknown, base: Settings): Settings {
         notes: text(about.notes, base.general.aboutYou.notes),
       },
       proactive: normalizeProactive(general.proactive, proactiveSettings(base.general)),
-      feed: normalizeFeed(general.feed, feedSettings(base.general)),
     },
     models: normalizeModels(input.models, base.models),
     providers: normalizeProviders(input.providers ?? base.providers),
@@ -440,15 +430,6 @@ export class SettingsStore {
       }
       if (proactive.quietEnd !== undefined && !isClockTime(proactive.quietEnd)) {
         throw new Error("安静时段的结束时间要写成 HH:MM，例如 08:00。");
-      }
-    }
-    if (general.feed !== undefined) {
-      const feed = general.feed as unknown as Record<string, unknown>;
-      if (feed.enabled !== undefined && typeof feed.enabled !== "boolean") {
-        throw new Error("动态开关无效。");
-      }
-      if (feed.dailyLimit !== undefined && !isFeedDailyLimit(feed.dailyLimit)) {
-        throw new Error("动态每天最多几条只能是 3、5、10。");
       }
     }
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {

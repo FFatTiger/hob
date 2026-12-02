@@ -1,7 +1,6 @@
-// 应用和动态（票 326）：应用列表、打开的应用、动态和它的设置。
-export const feedEn: Record<string, string | { one: string; other: string }> = {
+// 应用（票 326）：应用列表和打开的应用。
+export const appsEn: Record<string, string | { one: string; other: string }> = {
   "应用": "Apps",
-  "动态": "Feed",
   "还没有应用。": "No apps yet.",
   "应用已删除": "App deleted",
   "公开": "Public",
@@ -28,17 +27,4 @@ export const feedEn: Record<string, string | { one: string; other: string }> = {
   "操作失败：{error}": "That didn't work: {error}",
   "没能改谁能打开：{error}": "Couldn't change who can open it: {error}",
   "没能删除应用：{error}": "Couldn't delete the app: {error}",
-  "不感兴趣": "Not interested",
-  "已减少这类推荐": "Fewer posts like this",
-  "撤销": "Undo",
-  "没看过": "New",
-  "聊聊": "Discuss",
-  "已收藏": "Saved",
-  "还没有动态。": "The feed is empty.",
-  "没能记下这条动态的反馈：{error}": "Couldn't save your feedback: {error}",
-  "接收动态": "Send me a feed",
-  "关闭动态": "Turn the feed off",
-  "开启动态": "Turn the feed on",
-  "每天最多几条": "At most per day",
-  "{n} 条没看过的动态": { one: "{n} new post", other: "{n} new posts" },
 };

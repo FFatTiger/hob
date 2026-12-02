@@ -1,5 +1,5 @@
-// 演示数据：应用和动态（票 326）。只在 ?mock=1 里用。
-import type { AppLogLine, AppSummary, FeedItem } from "../../shared/types.ts";
+// 演示数据：应用（票 326）。只在 ?mock=1 里用。
+import type { AppLogLine, AppSummary } from "../../shared/types.ts";
 
 type When = (daysAgo: number, h: number, m?: number) => string;
 type Ago = (minutes: number) => string;
@@ -104,7 +104,7 @@ export function demoAppLog(id: string, at: When, ago: Ago): AppLogLine[] {
     "news-digest": [
       { at: ago(160), text: "检查 6 个网站，新文章 4 篇" },
       { at: ago(100), text: "检查 6 个网站，新文章 1 篇" },
-      { at: ago(41), text: "feeds.example.test: 连接超时（30 秒）", err: true },
+      { at: ago(41), text: "news.example.test: 连接超时（30 秒）", err: true },
       { at: ago(40), text: "重试 3 次都没连上，退出", err: true },
     ],
     "photo-dedupe": [
@@ -114,64 +114,4 @@ export function demoAppLog(id: string, at: When, ago: Ago): AppLogLine[] {
     ],
   };
   return lines[id] ?? [];
-}
-
-/** 九条演示动态：有链接、有图、有一条已经「不感兴趣」、有一条收藏过；时间分布在今天、昨天、三天前。 */
-export function demoFeed(at: When, ago: Ago): FeedItem[] {
-  return [
-    {
-      id: "feed-hike", assistantId: "travel", at: ago(95), unread: true,
-      text: "周末两天都是晴，山里白天 18 度，早上有雾。带了外套就不用赶早出发，十点上路正好。",
-      link: { site: "本地气象", title: "周六周日晴，山区早晨有雾", url: "https://weather.example.test/weekend" },
-    },
-    {
-      id: "feed-scheduler", assistantId: "server", at: ago(3 * 60), unread: true,
-      text: "那个调度项目发了 3.0，调度器换成新的，配置文件要改两处。我们的部署脚本里正好有这两项，改完不用动别的。",
-      link: { site: "开源项目主页", title: "3.0 发布说明：新的调度器和迁移步骤", url: "https://projects.example.test/scheduler/releases/3.0" },
-    },
-    {
-      id: "feed-fish", assistantId: "house", at: ago(4 * 60 + 20), unread: true,
-      text: "这道菜可以先把辣椒炒香再下鱼，蒸的时候盘底垫两根筷子，水汽从边上走，鱼肉不散。",
-      image: "/mock/photo.jpg",
-    },
-    {
-      id: "feed-trees", assistantId: "book", at: at(1, 20, 10),
-      text: "一本按街道分章的树谱，图是手绘的。你上次说想认路边那几棵树，这本从最常见的六种讲起。",
-      link: { site: "书店新书单", title: "《街边的树》：按街道分章的树谱", url: "https://books.example.test/new/street-trees" },
-    },
-    {
-      id: "feed-fee", assistantId: "coin", at: at(1, 14, 30),
-      text: "货币基金的申购费率这周降到 0.1%，你定投的那两只都在名单里。按现在的额度，一年省下的钱够吃两顿饭。",
-      link: { site: "基金公告", title: "申购费率调整公告", url: "https://funds.example.test/notice/fee" },
-    },
-    {
-      id: "feed-forms", assistantId: "page", at: at(1, 11, 5),
-      text: "投稿系统把作者信息拆成两页了，原来的模板提交会卡在第三步。要投的那篇正好用旧模板，先改一下再交。",
-      link: { site: "投稿系统", title: "作者信息填写的改动", url: "https://submit.example.test/changes/authors" },
-    },
-    {
-      id: "feed-retrieval", assistantId: "bird", at: at(3, 18, 40),
-      text: "一篇讲长文本检索的论文，结论是分块方式比换更大的模型影响更明显。附录里给了三种分块的对照，数字挺干净。",
-      link: { site: "论文预印本", title: "分块方式对长文本检索的影响", url: "https://papers.example.test/abs/2403.00001" },
-    },
-    {
-      id: "feed-visa", assistantId: "travel", at: at(3, 15, 20),
-      text: "短期签证的预约时间从 14 天改成 7 天，材料清单多了一项行程说明。计划里的那一趟按新清单准备就行。",
-      link: { site: "签证中心公告", title: "预约与材料清单更新", url: "https://visa.example.test/notice/2024" },
-    },
-    {
-      id: "feed-phone", assistantId: "hob", at: at(3, 9, 15),
-      reaction: "less",
-      text: "这款手机出了新配色，还有一个联名款，预售在月底。",
-    },
-  ];
-}
-
-/**
- * 演示里那条收藏过的动态：收藏走现有的收藏，会话是动态本身（kind: "feed"），
- * 收藏页按发这条动态的助手归类。
- */
-export function demoFeedStar(at: When, ago: Ago) {
-  const item = demoFeed(at, ago).find((entry) => entry.id === "feed-trees")!;
-  return { conversation: { kind: "feed" as const, id: item.id }, itemId: item.id, speaker: item.assistantId, at: item.at, starredAt: ago(30), text: item.text };
 }

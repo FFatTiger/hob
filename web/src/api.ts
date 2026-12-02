@@ -7,6 +7,8 @@ import type {
   AboutInfo,
   AnswerApprovalBody,
   Assistant,
+  AppLogLine,
+  AppSummary,
   AssistantSummary,
   AvatarGenRun,
   AvatarGenView,
@@ -55,8 +57,6 @@ import type {
   ModelThinkingPatch,
   PluginModelOverridePatch,
   ModelThinkingSaved,
-  PageSchedule,
-  PageSummary,
   PluginAuthPromptView,
   PluginCliStatusView,
   PluginProviderModelView,
@@ -139,13 +139,14 @@ export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
-  /** 页面：助手做出来的网页，定时更新的排在前面。服务端接口随存储一起做，见票 326 */
-  pages(): Promise<{ pages: PageSummary[] }>;
-  /** 让助手现在重做一次这一页（定时更新之外的「更新」） */
-  refreshPage(id: string): Promise<{ page: PageSummary }>;
-  /** 改这一页的更新频率；null 是不自动更新 */
-  setPageSchedule(id: string, schedule: PageSchedule | null): Promise<{ page: PageSummary }>;
-  deletePage(id: string): Promise<{ ok: true }>;
+  /** 应用：助手替用户挂着的后台进程，带网页的从 /apps/<id>/ 打开。服务端接口见票 326 */
+  apps(): Promise<{ apps: AppSummary[] }>;
+  /** 这个应用最近的输出 */
+  appLog(id: string): Promise<{ lines: AppLogLine[] }>;
+  controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
+  /** 带网页的应用：public 为 true 时不用登录也能打开 */
+  setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
+  deleteApp(id: string): Promise<{ ok: true }>;
   /** 动态：助手找来的东西，用户自己来看。服务端接口随生成那一轮一起做，见票 326 */
   feed(): Promise<{ items: FeedItem[] }>;
   /** 哪些动态看过了：ids 省略时全标已读；现在按条划进画面时带一条 */
@@ -414,10 +415,11 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
-  pages: () => req<{ pages: PageSummary[] }>("/api/pages"),
-  refreshPage: (id) => req<{ page: PageSummary }>(`/api/pages/${encodeURIComponent(id)}/refresh`, { method: "POST" }),
-  setPageSchedule: (id, schedule) => req<{ page: PageSummary }>(`/api/pages/${encodeURIComponent(id)}/schedule`, json({ schedule }, "PUT")),
-  deletePage: (id) => req<{ ok: true }>(`/api/pages/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
+  appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
+  controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
+  deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   feed: () => req<{ items: FeedItem[] }>("/api/feed"),
   readFeed: (ids) => req<{ ok: true }>("/api/feed/read", json({ ids }, "POST")),
   setFeedReaction: (id, reaction) => req<{ item: FeedItem }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction }, "PUT")),

@@ -6,9 +6,9 @@ import "./i18n/en/index.ts";
 afterEach(() => setLocale("zh-CN"));
 
 /** 新界面上的字都要在 web/src/i18n/en 里有英文；t() 找不到词条时原样返回中文。 */
-const files = ["./components/Feed.tsx", "./components/Pages.tsx", "./components/HomeSections.tsx", "./components/Home.tsx", "./page-time.ts"];
+const files = ["./components/Feed.tsx", "./components/Apps.tsx", "./components/HomeSections.tsx", "./components/Home.tsx"];
 
-describe("页面和动态的中英文词条", () => {
+describe("应用和动态的中英文词条", () => {
   it("新组件里每一句 t() 都有英文", () => {
     setLocale("en");
     for (const file of files) {
@@ -20,9 +20,9 @@ describe("页面和动态的中英文词条", () => {
     }
   });
 
-  it("设置 → 通知里的「动态」那一组也有英文", () => {
+  it("设置 → 通知里的「动态」那一组、应用操作失败的提示也有英文", () => {
     setLocale("en");
-    for (const key of ["动态", "接收动态", "关闭动态", "开启动态", "每天最多几条"]) {
+    for (const key of ["没能取到输出：{error}", "操作失败：{error}", "没能改谁能打开：{error}", "没能删除应用：{error}", "动态", "接收动态", "关闭动态", "开启动态", "每天最多几条"]) {
       expect(t(key), key).not.toBe(key);
     }
   });

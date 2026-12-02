@@ -9400,149 +9400,67 @@ button.screen,
 
 
 /* ==========================================================================
-   页面和动态（票 326）
-   页面：列表照收藏页，左栏是「全部」和有页面的助手；打开一页时整块显示页面内容。
+   应用和动态（票 326）
+   应用：列表照收藏页，左栏是「全部」和有应用的助手；打开一个时上面几条事实，下面网页和输出。
    动态：接在桌面首页输入框下面、放在手机首页的列表里，不单独开一页。
    ========================================================================== */
-.pages-page .sethead { display: flex; }
-.pages-main {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 30px 24px 48px;
-}
-.pages-main > * { max-width: 760px; }
-.pages-page.narrow .pages-main { padding: 16px 16px 40px; }
-.pages-list {
-  border-radius: 14px;
-  background: var(--field);
-}
-.page-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  width: 100%;
-  padding: 15px 18px;
-  border-radius: 14px;
-  text-align: left;
-}
-@media (hover: hover) {
-  .page-row:hover { background: var(--sel); }
-}
-.page-row-top {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.page-row-title {
-  min-width: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.page-row-schedule {
-  flex: none;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text2);
-  font-size: 11.5px;
-  line-height: 1.8;
-  white-space: nowrap;
-}
-.page-row-summary {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  color: var(--text2);
-  font-size: 13.5px;
-  line-height: 1.6;
-}
-.page-row-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  margin-top: 2px;
-  color: var(--text3);
-  font-size: 12px;
-}
-.page-row-meta > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.page-row-sep { flex: none; }
-.pages-empty { color: var(--text3); margin-top: 30px; }
+.apps-page .sethead { display: flex; }
+.apps-main { flex: 1; min-width: 0; overflow-y: auto; padding: 30px 24px 48px; }
+.apps-main > * { max-width: 760px; }
+.apps-page.narrow .apps-main { padding: 12px 12px 40px; }
+.apps-list { display: flex; flex-direction: column; gap: 2px; }
+.apps-empty { color: var(--text3); margin-top: 30px; }
 
-/* 打开的一页：顶上一行是返回、标题、助手、更新时间、更新和更多，下面整块是页面本身 */
-.page-open {
-  flex-direction: column;
-}
-.page-open-head { flex: none; }
-.page-open-head .t {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.page-open-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  padding-left: 10px;
-  color: var(--text3);
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-.page-open-refresh {
-  height: 30px;
-  padding: 0 14px;
-  font-size: 13px;
-}
-.page-frame {
-  display: block;
-  flex: 1;
-  width: 100%;
-  border: 0;
-  background: var(--bg);
-}
-.page-menu { min-width: 208px; }
-.page-menu button {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.page-menu-check {
-  display: inline-flex;
-  justify-content: center;
-  width: 18px;
-  flex: none;
-  color: var(--text);
-}
-.page-menu .page-menu-time {
-  padding: 4px 10px 8px;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text2);
-}
-.page-menu-time input[type="time"] {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--field);
-  color: var(--text);
-  font: inherit;
-}
-.page-menu button.danger { color: var(--danger); }
+.app-row { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 14px 16px; border-radius: 14px; text-align: left; }
+@media (hover: hover) { .app-row:hover { background: var(--sel); } }
+.app-tile { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--field); color: var(--text2); }
+.app-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.app-row-top { display: flex; align-items: center; gap: 10px; }
+.app-row-name { font-size: 15px; font-weight: 600; color: var(--text); }
+.app-row-sub { color: var(--text2); font-size: 13px; line-height: 1.55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-row-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--text3); font-size: 12px; min-width: 0; }
+.app-row-meta > span { white-space: nowrap; }
+.app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
+.app-row-since { flex: none; padding-top: 2px; color: var(--text3); font-size: 12px; }
+.app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+.app-public { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--field); color: var(--text2); font-size: 11px; }
+
+.app-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.app-status i { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); opacity: .6; }
+.app-status.running i { background: var(--ok); opacity: 1; }
+.app-status.failed { color: var(--danger); }
+.app-status.failed i { background: var(--danger); opacity: 1; }
+
+/* 打开的应用：顶上一行名字、状态和操作，下面一栏居中 */
+.app-open { flex-direction: column; }
+.app-open-head { display: flex; flex: none; gap: 10px; }
+.app-open-head .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-open-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.app-open-go { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.app-body { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 56px; }
+.app-body > * { max-width: 880px; margin-left: auto; margin-right: auto; }
+.app-open.narrow .app-body { padding: 8px 12px 40px; }
+.app-facts { display: flex; flex-direction: column; padding: 6px 16px; border-radius: 14px; background: var(--field); }
+.app-fact { display: flex; align-items: center; gap: 12px; min-height: 46px; }
+.app-fact .k { flex: none; width: 72px; color: var(--text3); font-size: 13px; }
+.app-fact .v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+.app-fact .v.app-addr { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.app-fact-sep { color: var(--text3); }
+.app-seg { width: 168px; }
+.app-body.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; padding: 20px 24px 24px; }
+.app-body.split > * { max-width: none; margin: 0; }
+.app-body.split .app-frame { position: sticky; top: 0; height: calc(100vh - 130px); }
+.app-body.split .app-log-line { white-space: pre-wrap; }
+.app-body:not(.split) .app-frame { margin-top: 14px; }
+.app-frame { height: 560px; border-radius: 14px; overflow: hidden; background: var(--field); }
+.app-open.narrow .app-frame { height: 480px; }
+.app-frame iframe { display: block; width: 100%; height: 100%; border: 0; }
+.app-frame-off { display: grid; place-items: center; height: 100%; margin: 0; color: var(--text3); font-size: 13px; }
+.app-log-t { margin-top: 26px; margin-bottom: 8px; color: var(--text3); font-size: 12px; }
+.app-log { padding: 12px 16px; border-radius: 14px; background: var(--field); font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.85; overflow-x: auto; }
+.app-log-line { display: flex; gap: 14px; white-space: pre; }
+.app-log-line time { flex: none; color: var(--text3); }
+.app-log-line.bad span { color: var(--danger); }
 
 /* 动态：接在桌面首页输入框下面，宽度和上面那条居中的竖线一致；手机上在首页列表里。
    排版照时间线：左边头像，右边名字、时间、正文、附带的图和链接；条与条之间只靠留白，没有底色块。 */

@@ -90,7 +90,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
-import { demoFeed, demoFeedStar, demoPages, mockPageFileHtml } from "./mock-pages.ts";
+import { demoAppLog, demoApps, demoFeed, demoFeedStar } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.23.0" };
 
@@ -3096,16 +3096,9 @@ const mockUploads = new Map<string, string>();
 
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
-  // 票 326：演示的页面和动态，页面在各自的对话里也有一张卡片，「在对话里查看」才跳得过去
-  const pageList = demoPages(at, minsAgo);
+  // 票 326：演示的应用和动态
+  const appList = demoApps(at, minsAgo);
   let feedItems = demoFeed(at, minsAgo);
-  for (const page of pageList) {
-    const list = db.items[page.assistantId];
-    if (!list) continue;
-    const card: Item = { kind: "file", id: page.itemId, at: page.updatedAt, path: page.path, name: page.title, meta: page.summary };
-    const index = list.findIndex((entry) => entry.at > card.at);
-    db.items[page.assistantId] = index < 0 ? [...list, card] : [...list.slice(0, index), card, ...list.slice(index)];
-  }
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   if (scene === "plugin-demo") {
@@ -4316,24 +4309,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { star: clone(star) };
     },
     deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
-    pages: async () => ({ pages: clone(pageList) }),
-    refreshPage: async (id) => {
-      const page = pageList.find((entry) => entry.id === id);
-      if (!page) throw new ApiError(404, "没有这个页面");
-      // 演示：过两秒才换成新的时间，看得出「正在更新」这一步
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      page.updatedAt = new Date().toISOString();
-      return { page: clone(page) };
+    apps: async () => ({ apps: clone(appList) }),
+    appLog: async (id) => ({ lines: demoAppLog(id, at, minsAgo) }),
+    controlApp: async (id, action) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      app.status = action === "stop" ? "stopped" : "running";
+      app.since = new Date().toISOString();
+      return { app: clone(app) };
     },
-    setPageSchedule: async (id, schedule) => {
-      const page = pageList.find((entry) => entry.id === id);
-      if (!page) throw new ApiError(404, "没有这个页面");
-      page.schedule = schedule ?? undefined;
-      return { page: clone(page) };
+    setAppPublic: async (id, open) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app?.web) throw new ApiError(404, "没有这个应用");
+      app.web = { public: open };
+      return { app: clone(app) };
     },
-    deletePage: async (id) => {
-      const index = pageList.findIndex((entry) => entry.id === id);
-      if (index >= 0) pageList.splice(index, 1);
+    deleteApp: async (id) => {
+      const index = appList.findIndex((entry) => entry.id === id);
+      if (index >= 0) appList.splice(index, 1);
       return { ok: true };
     },
     feed: async () => ({ items: clone(feedItems) }),
@@ -6144,7 +6137,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? "/mock/readme-page.html" : mockUploads.get(path) ?? (mockPageFileHtml(path) ? `data:text/html;charset=utf-8,${encodeURIComponent(mockPageFileHtml(path)!)}` : path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? path : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? "/mock/readme-page.html" : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? path : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");
@@ -6158,7 +6151,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         modifiedAt: new Date().toISOString(),
         mime: kind === "image" ? `image/${ext === ".jpg" ? "jpeg" : ext.slice(1)}` : "text/plain; charset=utf-8",
         kind,
-        ...(path === "/mock/readme-page.html" || mockPageFileHtml(path) ? { page: true } : {}),
+        ...(path === "/mock/readme-page.html" ? { page: true } : {}),
         text: kind !== "image",
       };
     },

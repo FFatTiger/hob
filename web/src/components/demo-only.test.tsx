@@ -36,7 +36,7 @@ vi.mock("../store.ts", () => ({
   shallow: () => false,
   goHome: noop,
   openKnowledge: noop,
-  openPages: noop,
+  openApps: noop,
   openPlugins: noop,
   openSettings: noop,
   openStars: noop,
@@ -56,13 +56,13 @@ vi.mock("./SettingsParts.tsx", () => ({ UpdateDot: () => null, availableVersion:
 import { Home } from "./Home.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 
-describe("真实模式下还没有页面和动态", () => {
-  it("左栏底部没有「页面」这一行，还有收藏、插件、知识库和设置", () => {
+describe("真实模式下还没有应用和动态", () => {
+  it("左栏底部没有「应用」这一行，还有收藏、插件、知识库和设置", () => {
     const html = renderToStaticMarkup(<Sidebar />);
     expect(html).toContain("收藏");
     expect(html).toContain("知识库");
     expect(html).toContain("设置");
-    expect(html).not.toContain("页面");
+    expect(html).not.toContain("应用");
   });
 
   it("首页只有问候、概况和输入框，下面不接动态流", () => {

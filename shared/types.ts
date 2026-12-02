@@ -1257,32 +1257,33 @@ export interface PageLive {
  */
 export type ConversationRef = { kind: "assistant" | "group" | "topic" | "feed"; id: string };
 
-/**
- * 页面的更新频率。hourly / daily 有 at（"HH:MM"）；weekly 还有 weekday（0 = 周日）。
- * 页面没有 schedule 就是只做了一次、不自动更新。
- */
-export interface PageSchedule {
-  every: "hourly" | "daily" | "weekly";
-  at?: string;
-  weekday?: number;
-}
+/** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
+export type AppStatus = "running" | "stopped" | "failed";
 
 /**
- * 一个助手做出来的页面（GET /api/pages）。
- * path 是页面 HTML 文件，打开时整块放进 iframe 显示；itemId 是发在对话里的那张卡片。
+ * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
+ * 带网页的（web 有值）从 Hob 自己的域名 /apps/<id>/ 打开；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
+ * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条消息。
  */
-export interface PageSummary {
+export interface AppSummary {
   id: string;
-  title: string;
+  name: string;
   summary: string;
   assistantId: string;
-  updatedAt: Iso;
-  path: string;
-  itemId: string;
-  schedule?: PageSchedule;
+  status: AppStatus;
+  since: Iso;
+  web?: { public: boolean };
+  itemId?: string;
 }
 
-/** 动态的反馈：有用 / 不感兴趣（少推这类）；null 表示没表示过。 */
+/** 应用输出的一行（GET /api/apps/:id/log），err 是标准错误。 */
+export interface AppLogLine {
+  at: Iso;
+  text: string;
+  err?: true;
+}
+
+/** 动态的反馈：不感兴趣（少推这类）；没有这个字段就是没表示过。 */
 export type FeedReaction = "less";
 
 /** 动态里的一个链接块：网站名 + 标题。 */

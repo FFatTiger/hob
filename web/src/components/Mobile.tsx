@@ -3,7 +3,7 @@ import { memo } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
-import { MOCK, openKnowledge, openPages, openPlugins, openSettings, openStars, shallow, useAppSelect, type PanelPage, type State } from "../store.ts";
+import { MOCK, openKnowledge, openApps, openPlugins, openSettings, openStars, shallow, useAppSelect, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -56,8 +56,8 @@ export const MobileList = memo(function MobileList() {
           <Icon name="archive" size={19} />
         </button>
         {MOCK ? (
-          <button className="hob-icon-btn" title={t("页面")} onClick={openPages}>
-            <Icon name="globe" size={19} />
+          <button className="hob-icon-btn" title={t("应用")} onClick={openApps}>
+            <Icon name="layers" size={19} />
           </button>
         ) : null}
         <button className="hob-icon-btn" title={t("搜索对话和消息")} aria-label={t("搜索对话和消息")} onClick={triggerCommandPalette}>

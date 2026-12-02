@@ -91,6 +91,15 @@ describe("应用的地址方式（路由）", () => {
     expect(await page!.text()).toBe("<h1>hi</h1>");
   });
 
+  it("没登录的请求改不了记下的 Hob 地址：伪造的 Host / X-Forwarded-Host 不会把登录跳转引到别的网站", async () => {
+    await staticSite("site");
+    await serve(get(`${HOB}/`, { host: "evil.example", "x-forwarded-host": "evil.example" }), "hob");
+    const denied = await serve(get(`${APPS}/site/`));
+    expect(denied!.headers.get("location")).toMatch(new RegExp(`^${HOB}/apps-auth`));
+    await serve(get(`${HOB}/`, { host: "hob.lan:31877", cookie: await hobCookie() }), "hob");
+    expect(hob.runtime.apps.hobBase()).toBe("http://hob.lan:31877");
+  });
+
   it("Hob 端口上的应用路径不归应用管：不是 sameOrigin 时 /apps/<id>/ 还是 Hob 的（undefined）", async () => {
     await staticSite("site", { public: true });
     expect(await serve(get(`${HOB}/apps/site/`), "hob")).toBeUndefined();

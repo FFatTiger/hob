@@ -32,7 +32,8 @@ export async function appsResponse(runtime: HobRuntime, request: Request, listen
       if (m) return serveApp(runtime, m[1]!, m[2] ?? "/", request, "same");
     }
     if (url.pathname === "/apps-auth") return authStart(runtime, request, url);
-    apps.recordOrigin(request);
+    // 只认登录了的请求：没登录的人能随便填 Host / X-Forwarded-Host，记下来就能把应用的登录跳转和令牌引到别的网站
+    if (validCookie(runtime.config, cookieValue(request, COOKIE))) apps.recordOrigin(request);
   }
   return undefined;
 }

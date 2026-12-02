@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
@@ -10,7 +10,7 @@ import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
 import { scriptToolList, type ScriptTool } from "./script-tools.ts";
-import { validateWorkspaceCwd } from "./workspace.ts";
+import { expandHome, isInside, validateWorkspaceCwd } from "./workspace.ts";
 import type { AppRecord } from "./apps.ts";
 import type { Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -39,6 +39,16 @@ const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失�
  * 应用的四个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
  * 任务里启动的，place 是任务所在的会话。cwd 是这个会话的工作目录，相对的 dir 按它算。
  */
+/**
+ * 应用目录：会话工作目录下面的都可以。助手没绑定工作目录时，它的工作目录（assistants/<id>/work）本来就在数据目录里，
+ * 应用放在那下面是正常用法；别处的照工作目录的规矩查（不能是数据目录或它的上级）。
+ */
+function appDir(raw: string, home: string, cwd: string): string {
+  const target = resolve(cwd, expandHome(raw.trim()));
+  if (raw.trim() && existsSync(target) && statSync(target).isDirectory() && isInside(realpathSync(cwd), realpathSync(target))) return target;
+  return validateWorkspaceCwd(raw, home, { allowRelative: true, base: cwd });
+}
+
 export function appTools(runtime: HobRuntime, assistantId: string, place: Place | undefined, cwd: string): ToolDefinition<any, any>[] {
   const { store, router, apps } = runtime;
   const canManage = (rec: AppRecord) => rec.assistantId === assistantId || !!store.assistant(assistantId)?.primary;
@@ -79,7 +89,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (!web && !command) throw new Error("没有网页也没有命令，应用没有东西可以跑。要么填 command，要么 web 填 true。");
         const existing = params.app !== undefined && params.app !== "" ? owned(params.app) : undefined;
         let dir: string;
-        try { dir = validateWorkspaceCwd(String(params.dir ?? ""), runtime.home, { allowRelative: true, base: cwd }); }
+        try { dir = appDir(String(params.dir ?? ""), runtime.home, cwd); }
         catch (error) { throw new Error(`应用目录不对：${errorText(error)}`); }
         if (web && !command && !existsSync(join(dir, "index.html"))) throw new Error(`静态网页的目录里没有 index.html：${dir}。首页要叫 index.html；需要后端的，填 command。`);
 

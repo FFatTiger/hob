@@ -394,6 +394,18 @@ describe("start_app 的返回", () => {
     expect(textOf(result)).toContain("command");
   });
 
+  it("目录：没绑定工作目录的助手（工作目录在数据目录里）用相对路径能建；数据目录别处还是拒绝", async () => {
+    const own = join(hob.home, "assistants", "hob", "work");
+    mkdirSync(join(own, "ledger"), { recursive: true });
+    writeFileSync(join(own, "ledger", "index.html"), "<h1>账</h1>");
+    const ok = await run("start_app", { name: "ledger", summary: "记账", dir: "ledger", web: true }, own);
+    expect(ok.isError).toBeFalsy();
+    expect(hob.runtime.apps.get("ledger")!.dir).toBe(join(own, "ledger"));
+    const outside = await run("start_app", { name: "data", summary: "数据目录", dir: "..", web: true }, own);
+    expect(outside.isError).toBe(true);
+    expect(textOf(outside)).toContain("应用目录不对");
+  });
+
   it("公开：不直接公开，发确认卡；用户选公开才改，选先不公开就保持私有", async () => {
     const saved: Approval[] = [];
     const real = hob.runtime.store.saveApproval.bind(hob.runtime.store);

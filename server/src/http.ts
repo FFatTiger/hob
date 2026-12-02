@@ -2485,6 +2485,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.get("/api/apps", (c) => c.json({ apps: runtime.apps.list().map((rec) => runtime.apps.summary(rec)) }));
+  // 应用从哪个地址提供：只显示，改在启动配置 config.json 的 apps 段里改，改完重启 Hob
+  app.get("/api/apps/settings", (c) => c.json(runtime.apps.settings()));
 
   const appOrNotFound = (c: { req: { param: (name: string) => string } }) => {
     const rec = runtime.apps.get(c.req.param("id"));

@@ -144,8 +144,7 @@ describe("应用的地址方式（路由）", () => {
     expect(address.unavailable).toContain("apps.url");
   });
 
-  it("应用端口：默认 Hob 端口 + 1；同源时不写就不开；端口关了又没配地址就说打不开", async () => {
-    expect(hob.runtime.apps.appsPort).toBe(31878);
+  it("应用端口：默认 Hob 端口 + 1；同源时不写就不开；端口关了又没配地址就说打不开", async () => {    expect(hob.runtime.apps.appsPort).toBe(31878);
     hob.runtime.config.apps.sameOrigin = true;
     expect(hob.runtime.apps.appsPort).toBe(false);
     await staticSite("same");
@@ -156,6 +155,33 @@ describe("应用的地址方式（路由）", () => {
     // 反代带的主机名优先：应用地址按用户实际打开 Hob 用的主机名算
     hob.runtime.apps.recordOrigin(new Request("http://127.0.0.1:30148/", { headers: { host: "127.0.0.1:30148", "x-forwarded-host": "hob.lan:30148" } }));
     expect(hob.runtime.apps.hobBase()).toBe("http://hob.lan:30148");
+  });
+
+  it("设置 → 应用：报出现在的方式、端口和地址，探测地址指到/.hob/ping", async () => {
+    // 还没有带网页的应用：没有地址，也没有探测地址
+    expect(hob.runtime.apps.settings()).toEqual({ mode: "port", port: 31878 });
+    await staticSite("site");
+    expect(hob.runtime.apps.settings()).toEqual({ mode: "port", port: 31878, url: `${APPS}/site/`, probe: `${APPS}/site/.hob/ping` });
+
+    hob.runtime.config.apps.url = "https://{app}.apps.example.com";
+    expect(hob.runtime.apps.settings()).toMatchObject({ mode: "subdomain", template: "https://{app}.apps.example.com", url: "https://site.apps.example.com/", probe: "https://site.apps.example.com/.hob/ping" });
+
+    hob.runtime.config.apps.url = "https://apps.example.com";
+    expect(hob.runtime.apps.settings()).toMatchObject({ mode: "domain", url: "https://apps.example.com/site/" });
+
+    // 同源：应用放在 Hob 自己的地址下，不开应用端口
+    hob.runtime.config.apps.url = undefined;
+    hob.runtime.config.apps.sameOrigin = true;
+    expect(hob.runtime.apps.settings()).toEqual({ mode: "same", url: `${HOB}/apps/site/`, probe: `${HOB}/apps/site/.hob/ping` });
+
+    // 地址算不出来时照实说，并带上端口没开的原因
+    hob.runtime.config.apps.sameOrigin = false;
+    hob.runtime.config.apps.port = false;
+    hob.runtime.apps.listenError = "应用端口 31878 被占用";
+    const closed = hob.runtime.apps.settings();
+    expect(closed).toMatchObject({ mode: "port", portError: "应用端口 31878 被占用" });
+    expect(closed.url).toBeUndefined();
+    expect(closed.unavailable).toContain("31878 被占用");
   });
 });
 

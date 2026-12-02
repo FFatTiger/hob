@@ -6,7 +6,7 @@ import type { SettingsSection } from "./route.ts";
 export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
   { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
-  { id: "workspace", items: ["skills", "desktop", "work"] },
+  { id: "workspace", items: ["skills", "desktop", "apps", "work"] },
   { id: "usage", items: ["usage", "about"] },
 ];
 
@@ -32,6 +32,7 @@ export function sectionLabel(id: SettingsSection): string {
     case "search": return t("联网搜索");
     case "skills": return t("技能");
     case "desktop": return t("云桌面");
+    case "apps": return t("应用");
     case "work": return t("任务");
     case "usage": return t("消耗");
     case "push": return t("通知");
@@ -53,6 +54,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "search": return "globe";
     case "skills": return "book";
     case "desktop": return "monitor";
+    case "apps": return "panel";
     case "work": return "tasks";
     case "usage": return "chart";
     case "about": return "info";
@@ -89,6 +91,8 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("技能"), t("Hob 的技能"), t("Lore 技能"), t("本机技能"), t("导入技能"), "skills claude codex"].join(" ");
     case "desktop":
       return [t("云桌面"), t("启用"), t("连接"), t("地址"), t("令牌"), t("打开桌面"), "desktop vnc browser"].join(" ");
+    case "apps":
+      return [t("应用"), t("应用端口"), t("对外地址"), t("独立端口"), t("另一个域名"), t("子域名"), t("同源"), t("反向代理"), t("能不能连上"), "apps port domain subdomain reverse proxy"].join(" ");
     case "work":
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
     case "usage":

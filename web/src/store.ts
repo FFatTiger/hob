@@ -12,6 +12,7 @@ import { conversationTarget } from "../../shared/push-target.ts";
 import type {
   AppLogLine,
   AppSummary,
+  AppsSettings,
   PluginModelOverridePatch,
   StarredMessage,
   ConversationRef,
@@ -175,6 +176,11 @@ export interface State {
   appsFilter: string | null; // 按哪个助手筛；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
+  /** 设置 → 应用：现在的方式、端口和地址（只读） */
+  appsSettings: AppsSettings | null;
+  appsSettingsError: string | null;
+  /** 最近一次去应用地址探测的结果；没探过是 null。探不通时应用的「打开」换成「地址打不开」 */
+  appsProbe: AppsProbe | null;
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
   notice: string | null; // 一次性的操作失败提示
@@ -409,6 +415,9 @@ function initial(): State {
     appsFilter: null,
     openAppId: null,
     appLog: null,
+    appsSettings: null,
+    appsSettingsError: null,
+    appsProbe: null,
     page: "main",
     pluginId: null,
     pluginPage: "installed",
@@ -1577,6 +1586,16 @@ function applyEventState(ev: HobEvent) {
       break;
     case "routine":
       set((s) => ({ routines: upsert(s.routines, ev.routine) }));
+      break;
+    case "app":
+      // 地址、状态、谁能打开都会变；新启动的应用也靠这条进列表
+      set((s) => ({ apps: upsert(s.apps, ev.app) }));
+      break;
+    case "app_removed":
+      set((s) => ({
+        apps: s.apps.filter((app) => app.id !== ev.id),
+        openAppId: s.openAppId === ev.id ? null : s.openAppId,
+      }));
       break;
     case "routine_removed":
       set((s) => ({
@@ -3778,9 +3797,44 @@ export function openStars() { set({ page: "stars", panelStack: [], sheet: false,
 
 /* ---------------- 应用 ---------------- */
 
+/** 最近一次探测：ok 是应用地址能不能连上，error 是探不通的原因（照实写，不猜）。 */
+export type AppsProbe = { ok: boolean; at: string; error?: string };
+
 export async function loadApps() {
   try { const { apps } = await api.apps(); set({ apps, appsError: null }); }
   catch (error) { set({ appsError: errText(error) }); }
+}
+
+/** 设置 → 应用：现在的方式、端口、对外地址。改在启动配置里改，这里只读。 */
+export async function loadAppsSettings() {
+  try { const settings = await api.appsSettings(); set({ appsSettings: settings, appsSettingsError: null }); }
+  catch (error) { set({ appsSettingsError: errText(error) }); }
+}
+
+const PROBE_TIMEOUT_MS = 6_000;
+
+/**
+ * 去应用地址的 /.hob/ping 探一下：探得通说明浏览器到得了应用（端口映射、反代、证书都对）。
+ * 结果放进 store，应用的「打开」按钮据此换成「地址打不开」。
+ */
+export async function probeApps() {
+  await loadAppsSettings();
+  const info = state.appsSettings;
+  if (!info?.probe) { set({ appsProbe: null }); return; }
+  if (MOCK) {
+    // 演示里 ?mock=1&appsProbe=bad 看探不通的样子
+    set({ appsProbe: params.get("appsProbe") === "bad"
+      ? { ok: false, at: new Date().toISOString(), error: t("连接超时（6 秒）") }
+      : { ok: true, at: new Date().toISOString() } });
+    return;
+  }
+  try {
+    const response = await fetch(info.probe, { mode: "cors", cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const body = (await response.json().catch(() => null)) as { hob?: unknown } | null;
+    set({ appsProbe: response.ok && body?.hob === true ? { ok: true, at: new Date().toISOString() } : { ok: false, at: new Date().toISOString(), error: t("地址回了 {status}，不是 Hob 的应用地址。", { status: response.status }) } });
+  } catch (error) {
+    set({ appsProbe: { ok: false, at: new Date().toISOString(), error: errText(error) } });
+  }
 }
 
 export function openApps() {
@@ -3893,6 +3947,11 @@ export async function jumpToItem(assistantId: string, itemId: string) {
 
 export function openSettings() {
   set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null });
+}
+
+/** 从别的页跳到设置里的某一页（比如应用地址打不开时去设置 → 应用）。 */
+export function openSettingsSection(section: SettingsSection) {
+  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null });
 }
 
 export function closeSettings() {

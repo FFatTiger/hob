@@ -124,6 +124,7 @@ import {
   type Theme,
 } from "../store.ts";
 import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { AppsSettingsSection } from "./AppsSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
@@ -401,6 +402,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <SkillsSection />
         ) : current === "desktop" ? (
           <DesktopSection />
+        ) : current === "apps" ? (
+          <AppsSettingsSection />
         ) : current === "work" ? (
           <WorkSection />
         ) : current === "usage" ? (

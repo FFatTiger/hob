@@ -6,6 +6,15 @@ type Ago = (minutes: number) => string;
 
 /** 演示用的 Hob 域名：地址栏里显示它，不显示开发服务器的 localhost。 */
 export const MOCK_HOST = "hob.example.com";
+/** 演示用的应用端口：默认方式和 Hob 端口错开一个（见 docs/architecture.md「应用从哪个地址提供」）。 */
+export const MOCK_APPS_PORT = 30149;
+/** 演示应用地址的前缀：http://hob.example.com:30149 */
+export const MOCK_APPS_BASE = `http://${MOCK_HOST}:${MOCK_APPS_PORT}`;
+
+/** 子域名方式的演示地址：https://daka.apps.example.com/ */
+export function mockSubdomainUrl(id: string): string {
+  return `https://${id}.apps.example.com/`;
+}
 
 const BASE = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#1d1d1f;--mute:#8a8a8e;--soft:#f2f2f4;--on:#1d1d1f;--on-fg:#fff}
@@ -66,10 +75,12 @@ export function mockAppHtml(id: string): string | undefined {
 /** 六个演示应用：三个带网页（一个公开），三个只在后台跑（运行中、已停止、出错各一个）。 */
 export function demoApps(at: When, ago: Ago): AppSummary[] {
   return [
-    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), web: { public: false } },
-    { id: "price-watch", name: "降价提醒", summary: "盯着三样东西的价格，低过心里价就告诉你。", assistantId: "coin", status: "running", since: at(5, 10, 5) },
-    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), web: { public: true } },
-    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), web: { public: false } },
+    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), web: { public: false }, url: `${MOCK_APPS_BASE}/daka/` },
+    { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5) },
+    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), web: { public: true }, url: `${MOCK_APPS_BASE}/trip/` },
+    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), web: { public: false }, url: `${MOCK_APPS_BASE}/ledger/` },
+    // 地址打不开的例子：部署时应用端口没开放，列表和卡片上都不放一个点了打不开的链接
+    { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), web: { public: false }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
     { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40) },
     { id: "photo-dedupe", name: "照片去重", summary: "把相册里重复的照片挪进一个文件夹，等你过目再删。", assistantId: "house", status: "stopped", since: at(1, 2, 18) },
   ];
@@ -79,27 +90,31 @@ export function demoApps(at: When, ago: Ago): AppSummary[] {
 export function demoAppLog(id: string, at: When, ago: Ago): AppLogLine[] {
   const lines: Record<string, AppLogLine[]> = {
     daka: [
-      { at: at(3, 21, 40), text: "listening on /apps/daka" },
+      { at: at(3, 21, 40), text: "listening on 127.0.0.1:30149" },
       { at: at(0, 7, 12), text: "check-in: 跑步 3 公里" },
       { at: at(0, 8, 3), text: "check-in: 读书 30 分钟" },
       { at: ago(26), text: "GET / 200" },
     ],
-    "price-watch": [
-      { at: ago(95), text: "相机 ¥5,299，心里价 ¥4,800，没到" },
-      { at: ago(95), text: "耳机 ¥899，心里价 ¥799，没到" },
-      { at: ago(65), text: "相机 ¥5,299，没变" },
-      { at: ago(35), text: "耳机 ¥769，低过心里价，已经告诉你" },
-      { at: ago(5), text: "相机 ¥5,299，没变" },
+    orders: [
+      { at: ago(140), text: "webhook 接上了，在 127.0.0.1:30149/orders 等推送" },
+      { at: ago(96), text: "订单 #2141 ¥128，记下了" },
+      { at: ago(52), text: "订单 #2142 ¥86，记下了" },
+      { at: ago(18), text: "订单 #2143 ¥760，超过 500，已经提醒你" },
+      { at: ago(5), text: "订单 #2144 ¥42，记下了" },
     ],
     trip: [
-      { at: at(1, 18, 12), text: "listening on /apps/trip" },
+      { at: at(1, 18, 12), text: "listening on 127.0.0.1:30149" },
       { at: ago(180), text: "GET / 200" },
       { at: ago(42), text: "GET / 200" },
     ],
     ledger: [
-      { at: at(12, 9, 30), text: "listening on /apps/ledger" },
+      { at: at(12, 9, 30), text: "listening on 127.0.0.1:30149" },
       { at: ago(300), text: "add: 买菜 126" },
       { at: ago(90), text: "add: 加油 300" },
+    ],
+    stock: [
+      { at: at(6, 14, 30), text: "listening on 127.0.0.1:30149" },
+      { at: ago(240), text: "scan: 饮料柜 24 件" },
     ],
     "news-digest": [
       { at: ago(160), text: "检查 6 个网站，新文章 4 篇" },

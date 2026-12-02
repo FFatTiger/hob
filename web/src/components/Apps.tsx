@@ -1,24 +1,37 @@
-// 应用：助手替用户挂着的后台进程。带网页的从 Hob 自己的域名 /apps/<id>/ 打开，其余只在后台跑，看状态和输出。
+// 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AppStatus, AppSummary } from "../../../shared/types.ts";
+import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, openApp, setAppPublic, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, openApp, openSettingsSection, probeApps, setAppPublic, setAppsFilter, setNotice, showAppInChat, useApp,
+  type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { DetailRow } from "./DetailRow.tsx";
 import { SetNavHead } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
 
-/** 应用的网址，不带协议：hob.example.com/apps/daka */
-export function appAddress(id: string): string {
-  const host = MOCK ? MOCK_HOST : typeof location === "undefined" ? "" : location.host;
-  return `${host}/apps/${id}`;
+/** Hob 自己的源：判断应用能不能嵌在这里时用。 */
+function hobOrigin(): string {
+  if (MOCK) return `http://${MOCK_HOST}`;
+  return typeof location === "undefined" ? "" : location.origin;
+}
+
+/** 地址打不开：服务端算不出地址，或者去探过、探不通。这时不放一个点了打不开的链接，也不嵌 iframe。 */
+function broken(app: AppSummary, probe: AppsProbe | null): boolean {
+  if (!app.web) return false;
+  return Boolean(app.unavailable) || !app.url || probe?.ok === false;
+}
+
+/** 地址打不开的原因：优先照服务端给的 unavailable，其次是探测时的报错。 */
+function brokenWhy(app: AppSummary, probe: AppsProbe | null): string {
+  return app.unavailable ?? probe?.error ?? t("连不上应用地址。");
 }
 
 /** 跑了多久：「12 分钟」「5 小时」「3 天」。 */
@@ -52,6 +65,8 @@ function sortApps(apps: AppSummary[]): AppSummary[] {
 
 export function Apps({ narrow }: { narrow: boolean }) {
   const s = useApp();
+  // 列表打开时先探一下应用地址：探不通就把「打开」换成「地址打不开」
+  useEffect(() => { void probeApps(); }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -105,6 +120,8 @@ export function Apps({ narrow }: { narrow: boolean }) {
 function AppRow({ app }: { app: AppSummary }) {
   const s = useApp();
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
+  const address = appAddress(app);
+  const off = broken(app, s.appsProbe);
   return (
     <button className="app-row" onClick={() => openApp(app.id)}>
       <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
@@ -117,7 +134,7 @@ function AppRow({ app }: { app: AppSummary }) {
         <span className="app-row-meta">
           {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
           <span>{assistant?.name ?? app.assistantId}</span>
-          {app.web ? <><span aria-hidden="true">·</span><span className="app-addr">{appAddress(app.id)}</span>{app.web.public ? <span className="app-public">{t("公开")}</span> : null}</> : null}
+          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}{app.web.public ? <span className="app-public">{t("公开")}</span> : null}</> : null}
         </span>
       </span>
       <span className="app-row-since">{app.status === "running" ? upFor(app.since) : ""}</span>
@@ -130,10 +147,11 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const s = useApp();
   const menu = useMenu();
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
-  const address = appAddress(app.id);
+  const address = appAddress(app);
+  const off = broken(app, s.appsProbe);
   const html = MOCK ? mockAppHtml(app.id) : undefined;
   const running = app.status === "running";
-  const copy = () => void copyText(`https://${address}`).then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
+  const copy = () => void copyText(app.url ?? "").then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
   const split = Boolean(app.web) && !narrow;
   const facts = (
     <div className="app-facts">
@@ -141,8 +159,14 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         <>
           <div className="app-fact">
             <span className="k">{t("地址")}</span>
-            <span className="v app-addr">{address}</span>
-            <button className="hob-icon-btn" title={t("复制地址")} aria-label={t("复制地址")} onClick={copy}><Icon name="copy" size={15} /></button>
+            {off ? (
+              <span className="v app-broken">{t("地址打不开")}</span>
+            ) : (
+              <>
+                <span className="v app-addr">{address}</span>
+                <button className="hob-icon-btn" title={t("复制地址")} aria-label={t("复制地址")} onClick={copy}><Icon name="copy" size={15} /></button>
+              </>
+            )}
           </div>
           <div className="app-fact">
             <span className="k">{t("谁能打开")}</span>
@@ -168,9 +192,20 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   );
   const frame = app.web ? (
     <div className="app-frame">
-      {running ? (
-        <iframe sandbox="allow-scripts allow-forms" title={app.name} {...(html ? { srcDoc: html } : { src: `/apps/${app.id}/` })} />
-      ) : <p className="app-frame-off">{t("应用没在运行")}</p>}
+      {off ? (
+        <div className="app-frame-off app-frame-broken">
+          <p className="app-frame-why">{brokenWhy(app, s.appsProbe)}</p>
+          <button className="hob-btn" onClick={() => openSettingsSection("apps")}>{t("去设置里看怎么配")}</button>
+        </div>
+      ) : !running ? <p className="app-frame-off">{t("应用没在运行")}</p>
+      : !html && !canEmbed(app, hobOrigin()) ? (
+        <div className="app-frame-off app-frame-broken">
+          <p className="app-frame-why">{t("应用和 Hob 不在同一个站点，嵌在这里浏览器会拦掉登录状态。")}</p>
+          <a className="hob-btn" href={app.url} target="_blank" rel="noreferrer">{t("在新窗口打开")}</a>
+        </div>
+      ) : (
+        <iframe sandbox="allow-scripts allow-forms allow-same-origin" title={app.name} {...(html ? { srcDoc: html } : { src: app.url })} />
+      )}
     </div>
   ) : null;
   const output = (
@@ -194,8 +229,12 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         <span className="t">{app.name}</span>
         {narrow ? null : <Status status={app.status} />}
         <span className="app-open-actions">
-          {app.web && running ? (
-            <a className="hob-btn app-open-go" href={`/apps/${app.id}/`} target="_blank" rel="noreferrer">
+          {app.web && off ? (
+            <button className="hob-btn app-open-go" title={brokenWhy(app, s.appsProbe)} onClick={() => openSettingsSection("apps")}>
+              <Icon name="info" size={15} />{narrow ? null : <span>{t("地址打不开")}</span>}
+            </button>
+          ) : app.web && running ? (
+            <a className="hob-btn app-open-go" href={app.url} target="_blank" rel="noreferrer">
               <Icon name="out" size={15} />{narrow ? null : <span>{t("打开")}</span>}
             </a>
           ) : null}
@@ -236,20 +275,23 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
     );
   }
   const html = MOCK ? mockAppHtml(app.id) : undefined;
+  const off = broken(app, s.appsProbe);
+  const address = appAddress(app);
+  const shot = Boolean(app.web) && app.status === "running" && !off && (Boolean(html) || canEmbed(app, hobOrigin()));
   const open = () => openApp(app.id);
   return (
     <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
       <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
-        {app.web && app.status === "running" ? (
+        {shot ? (
           <div className="appcard-shot" aria-hidden="true">
-            <iframe tabIndex={-1} sandbox="" title="" {...(html ? { srcDoc: html } : { src: `/apps/${app.id}/` })} />
+            <iframe tabIndex={-1} sandbox={html ? "" : "allow-scripts allow-forms allow-same-origin"} title="" {...(html ? { srcDoc: html } : { src: app.url })} />
           </div>
         ) : null}
         <div className="appcard-main">
           <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
           <span className="appcard-text">
             <span className="appcard-name">{app.name}</span>
-            <span className={`appcard-sub${app.web ? " app-addr" : ""}`}>{app.web ? appAddress(app.id) : app.last?.text ?? app.summary}</span>
+            <span className={`appcard-sub${app.web && !off ? " app-addr" : ""}${off ? " app-broken" : ""}`}>{app.web ? (off ? t("地址打不开") : address) : app.last?.text ?? app.summary}</span>
           </span>
           <Status status={app.status} />
         </div>
@@ -269,7 +311,7 @@ export function AssistantApps({ assistantId }: { assistantId: string }) {
           key={app.id}
           leading={<Icon name={app.web ? "globe" : "term"} size={18} />}
           title={app.name}
-          detail={<><Status status={app.status} />{app.web ? <span className="app-addr"> · {appAddress(app.id)}</span> : null}</>}
+          detail={<><Status status={app.status} />{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
           onClick={() => openApp(app.id)}
         />
       ))}

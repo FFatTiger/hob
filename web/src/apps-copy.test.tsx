@@ -6,7 +6,7 @@ import "./i18n/en/index.ts";
 afterEach(() => setLocale("zh-CN"));
 
 /** 新界面上的字都要在 web/src/i18n/en 里有英文；t() 找不到词条时原样返回中文。 */
-const files = ["./components/Apps.tsx"];
+const files = ["./components/Apps.tsx", "./components/AppsSettings.tsx"];
 
 describe("应用的中英文词条", () => {
   it("新组件里每一句 t() 都有英文", () => {

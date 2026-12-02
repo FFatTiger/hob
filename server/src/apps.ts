@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
-import type { AppLogLine, AppStatus, AppSummary, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppLogLine, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
 import { assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -215,6 +215,24 @@ export class AppHost {
     return this.origin ? `${this.origin.proto}://${this.origin.host}` : `http://127.0.0.1:${this.hobPort}`;
   }
 
+  /** 设置 → 应用 要显示的东西：现在的方式、端口、对外地址、探测地址。只读，改在启动配置里改。 */
+  settings(): AppsSettings {
+    const apps = this.runtime.config.apps;
+    const mode: AppsMode = apps.sameOrigin ? "same" : !apps.url ? "port" : apps.url.includes("{app}") ? "subdomain" : "domain";
+    const port = this.appsPort;
+    const first = this.list().find((rec) => rec.web);
+    const address = first ? this.address(first) : undefined;
+    return {
+      mode,
+      ...(port === false ? {} : { port }),
+      ...(apps.url ? { template: apps.url } : {}),
+      ...(address?.url ? { url: address.url } : {}),
+      ...(address?.url ? { probe: new URL(".hob/ping", address.url).href } : {}),
+      ...(address?.unavailable ? { unavailable: address.unavailable } : {}),
+      ...(this.listenError ? { portError: this.listenError } : {}),
+    };
+  }
+
   /** 记下用户这次打开 Hob 用的协议和主机名：有反代带的 X-Forwarded-Host / X-Forwarded-Proto 就用它们。 */
   recordOrigin(request: Request): void {
     const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host");
@@ -254,7 +272,7 @@ export class AppHost {
     this.procs.delete(rec.id);
     this.records.delete(rec.id);
     this.persist(rec.assistantId);
-    this.runtime.bus.emit({ type: "app", app: { ...this.summary(rec), status: "stopped" } });
+    this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
 
   /** 改谁能打开。就地改：调用方手里的记录和保存的是同一个对象，返回给界面的才是新状态。 */

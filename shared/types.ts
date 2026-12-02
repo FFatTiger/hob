@@ -1260,7 +1260,7 @@ export type AppStatus = "running" | "stopped" | "failed";
 
 /**
  * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
- * 带网页的（web 有值）从 Hob 自己的域名 /apps/<id>/ 打开；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
+ * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
  * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条卡片；last 是最近一行输出。
  */
 export interface AppSummary {
@@ -1277,6 +1277,29 @@ export interface AppSummary {
   url?: string;
   /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面等，界面和 start_app 的返回都照这句说 */
   unavailable?: string;
+}
+
+/** 应用从哪个地址提供：独立端口、另一个域名、子域名（每个应用一个）、同源（不隔离）。 */
+export type AppsMode = "port" | "domain" | "subdomain" | "same";
+
+/**
+ * 应用地址的设置（GET /api/apps/settings）：只读，改的话在启动配置 config.json 的 apps 段里改，改完重启 Hob。
+ * url 和 probe 取第一个带网页的应用的地址；一个都没有时不给，页面上说明有了应用才能检测。
+ */
+export interface AppsSettings {
+  mode: AppsMode;
+  /** 应用端口；这个方式下不开端口时没有 */
+  port?: number;
+  /** 启动配置里填的应用地址模板（apps.url），带 {app} 时每个应用一个子域名；不填时按打开 Hob 的地址算 */
+  template?: string;
+  /** 现在用的对外地址：第一个带网页的应用的地址 */
+  url?: string;
+  /** 探测地址：<应用地址>/.hob/ping（打开设置页时浏览器探一下它） */
+  probe?: string;
+  /** 地址算不出来的原因 */
+  unavailable?: string;
+  /** 应用端口没能打开的原因（被占用等） */
+  portError?: string;
 }
 
 /** 应用输出的一行（GET /api/apps/:id/log），err 是标准错误。 */
@@ -1678,7 +1701,8 @@ export type HobEvent =
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
   | { type: "approval"; approval: Approval }
-  | { type: "app"; app: AppSummary }
+  | { type: "app"; app: AppSummary } // 新建或变化（地址、状态、谁能打开）
+  | { type: "app_removed"; id: string }
   | { type: "card"; card: CardRecord }
   | { type: "draft"; draft: Draft }
   | { type: "routine"; routine: Routine }

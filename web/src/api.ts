@@ -187,6 +187,7 @@ export interface HobApi {
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
+  openDesktopBrowser(assistantId: string): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;
   pluginCatalog(): Promise<PluginCatalogView>;
   installPlugin(id: string, source?: string): Promise<PluginView>;
@@ -420,6 +421,7 @@ export const realApi: HobApi = {
   desktopScreens: () => req<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
+  openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
   installPlugin: (id, source) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/install`, json({ source })),

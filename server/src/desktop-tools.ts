@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { chromium, type Page } from "playwright-core";
 import type { DesktopScreenUser, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
@@ -51,16 +52,17 @@ export interface DesktopToolUser {
   place?: Place;
 }
 
+/**
+ * 每块屏幕现在给谁用：正连着浏览器的助手会话和任务，加上还挂着的登录卡（助手在等用户到这块屏幕上登录，
+ * 右栏要把它当成这个会话正在用的屏幕，而不是「空闲」）。
+ */
 export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopScreenUser[]> {
-  const sessions = jobConnections.get(runtime);
-  if (!sessions?.size) return {};
   const users: Record<string, DesktopScreenUser[]> = {};
-  for (const [screen, entries] of sessions) {
-    const list: DesktopScreenUser[] = [];
-    for (const entry of entries.values()) {
-      list.push(entry.user);
-    }
-    if (list.length) users[screen] = list;
+  const add = (screen: string, user: DesktopScreenUser) => { (users[screen] ??= []).push(user); };
+  for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
+  for (const approval of runtime.store.approvals()) {
+    if (approval.status !== "pending" || !approval.login) continue;
+    add(desktopProfile(approval.assistantId), { assistantId: approval.assistantId, ...(approval.jobId ? { jobId: approval.jobId } : {}), place: placeOf(approval) });
   }
   return users;
 }
@@ -344,7 +346,8 @@ export class DesktopToolSession {
     try {
       this.check();
       const pages = browser.contexts().flatMap((context) => context.pages());
-      const page = await currentPage(pages);
+      // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
+      const page = await currentPage(pages) ?? await browser.contexts()[0]?.newPage();
       if (!page) throw new Error("云桌面里没有打开的页面。");
       return await run(page);
     } finally {

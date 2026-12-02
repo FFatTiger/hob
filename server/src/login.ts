@@ -2,7 +2,7 @@ import type { Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginAutoEntry, LoginEntryApproval } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
+import { DesktopToolSession, openDesktopBrowser, rememberFilledSecret } from "./desktop-tools.ts";
 import { readLoginAuto, saveLoginAuto } from "./login-auto.ts";
 import {
   URI_MATCH_BASE_DOMAIN,
@@ -34,7 +34,7 @@ export type LoginPreparation =
   | { kind: "mismatch"; text: string; approval: FillLoginApproval }
   | { kind: "approval"; approval: FillLoginApproval; title: string; detail: string }
   | { kind: "entry"; approval: LoginEntryApproval; title: string; detail: string }
-  | { kind: "self"; title: string };
+  | { kind: "self"; title: string; note?: string };
 
 export type LoginCredentials = { username: string; password: string };
 export type FillLoginResult = { kind: "filled" | "username"; host: string; scope: string; username: string; text: string };
@@ -209,8 +209,43 @@ function entryProviders(runtime: HobRuntime, assistantId: string): LoginEntryApp
     .flatMap(({ pluginId, providerName }) => seen.has(pluginId) ? [] : (seen.add(pluginId), [{ provider: pluginId, providerName }]));
 }
 
+/** 两个主机是不是同一个网站：一个是另一个的子域名，或者最后两段相同（accounts.example.com 和 docs.example.com）。 */
+function sameSite(a: string, b: string): boolean {
+  // ponytail: 只比最后两段，co.uk 这类公共后缀下的不同网站会被当成同一个（只是少开一个标签页），要准再接公共后缀表
+  return hostsMatch(a, b) || hostsMatch(b, a) || a.split(".").slice(-2).join(".") === b.split(".").slice(-2).join(".");
+}
+
+/**
+ * 自己登录卡出卡前，把要登录的网站在助手的浏览器里打开并提到最前，用户点「去登录」看到的就是这个页面。
+ * 当前页面已经在这个网站上（助手先打开了登录页）就不动；空白页直接用，否则开一个新标签页，不冲掉助手正在看的页面。
+ * 打不开时返回原因，卡照出，原因交给模型转告用户。
+ */
+async function openSiteForLogin(runtime: HobRuntime, assistantId: string, site: string): Promise<string | undefined> {
+  const target = parseUrl(site);
+  const host = target && /^https?:$/.test(target.protocol) && target.hostname.includes(".") ? target.hostname.toLowerCase() : undefined;
+  const session = new DesktopToolSession(runtime, assistantId);
+  try {
+    await session.withCurrentPage(async (page) => {
+      if (!host) return;
+      const current = parseUrl(page.url());
+      const web = current !== undefined && /^https?:$/.test(current.protocol);
+      if (web && sameSite(current.hostname.toLowerCase(), host)) return;
+      const tab = web ? await page.context().newPage() : page;
+      await tab.goto(target!.href, { waitUntil: "commit", timeout: 20_000 });
+      await tab.bringToFront();
+    });
+    await openDesktopBrowser(runtime, assistantId);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  } finally { await session.dispose(); }
+}
+
 export async function prepareLogin(runtime: HobRuntime, assistantId: string, site: string, account?: string, self = false): Promise<LoginPreparation> {
-  if (self || !runtime.plugins.hasCredentialProvider(assistantId)) return { kind: "self", title: selfTitle(site) };
+  if (self || !runtime.plugins.hasCredentialProvider(assistantId)) {
+    const failed = await openSiteForLogin(runtime, assistantId, site);
+    return { kind: "self", title: selfTitle(site), note: failed ? `但没能在云桌面里打开它：${failed}。把这个情况告诉用户` : "页面已在云桌面的浏览器里打开" };
+  }
   const info = await inspect(runtime, assistantId);
   // 验证码这类只能用户本人填的页面：存没存账号都请用户自己登录
   if (info.otpIndex !== undefined) return { kind: "self", title: selfTitle(site) };
@@ -278,7 +313,7 @@ export function loginCard(prepared: Exclude<LoginPreparation, { kind: "message" 
     detail: reason,
     options: [{ key: "A", label: "已登录" }],
     login: { site, reason },
-    endTurn: `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`,
+    endTurn: `已请用户在云桌面里自己登录 ${site}${prepared.note ? `（${prepared.note}）` : ""}，这一轮先到这里；用户登录完会告诉你。`,
   };
 }
 

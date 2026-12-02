@@ -253,6 +253,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "接管会打断「{where}」的操作": "Taking over will interrupt {where}",
   "接管": "Take over",
   "云桌面状态读取失败：{error}": "Couldn't read cloud desktop status: {error}",
+  "没能打开云桌面里的浏览器：{error}": "Couldn't open the browser on the cloud desktop: {error}",
   "打开任务详情": "Open job details",
   "定时执行": "Scheduled",
   "任务详情": "Job details",

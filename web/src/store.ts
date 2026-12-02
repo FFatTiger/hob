@@ -2771,8 +2771,27 @@ export async function saveLoginEntry(approvalId: string, input: { username: stri
   }
 }
 
+/**
+ * 登录卡的「去登录」：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
+ * 同时把这个助手的浏览器拉起来、提到最前（浏览器可能已被空闲回收），用户一进去看到的就是要登录的页面。
+ */
 export function openLoginDesktop(approvalId: string, assistantId: string) {
+  if (!isNarrow()) { closePanelPages(); showNowWide(); }
   set({ desktopLogin: { approvalId, assistantId } });
+  api.openDesktopBrowser(assistantId).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
+}
+
+/** 登录视图里点「完成」：用户登完了，卡答「已登录」。 */
+export function finishLoginDesktop() {
+  const login = state.desktopLogin;
+  closeLoginDesktop();
+  if (login && state.approvals[login.approvalId]?.status === "pending") void answer(login.approvalId, { key: "A" });
+}
+
+/** 电脑上点过「去登录」、卡还挂着、右栏展开着：右栏放这块屏幕的登录视图。 */
+export function panelLogin(s: Pick<State, "desktopLogin" | "approvals" | "nowWide" | "collapsed">): { approvalId: string; assistantId: string } | null {
+  const login = s.desktopLogin;
+  return login && s.nowWide && !s.collapsed && s.approvals[login.approvalId]?.status === "pending" ? login : null;
 }
 
 export function closeLoginDesktop() {

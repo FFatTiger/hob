@@ -4546,6 +4546,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
       return { ok: true, health: clone(DESKTOP_HEALTH) };
     },
+    openDesktopBrowser: async () => ({ ok: true as const }),
     plugins: async () => clone({ plugins: pluginViews, migrationErrors: [], providerHost: mockHost }),
     pluginCatalog: async () => clone({ sources: pluginSources, plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })) }),
     refreshPluginSources: async () => ({ ok: true }),

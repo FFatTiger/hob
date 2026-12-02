@@ -572,11 +572,11 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 - **正则（`4`）**：把保存的网址作为正则表达式去匹配页面完整网址；正则语法无效时仅视为该条不匹配，不报错也不中断登录。
 - **从不（`5`）**：该条网址不参与匹配。
 
-登录只有一个工具 `login(site, reason, account?, self?)`，单聊、群和任务里都有；该出哪张卡由 Hob 看过页面和密码管理器以后决定（这两件事只有 Hob 知道），助手只管「登录这个网站」。没有云桌面或助手没有凭据提供者时，`login` 直接出一张自己登录卡（标题「需要登录：网站」、助手写的 reason、「去登录」打开云桌面、用户点「完成」后回助手 `用户已在「{site}」完成登录。`），没有 `account` 参数。
+登录只有一个工具 `login(site, reason, account?, self?)`，单聊、群和任务里都有；该出哪张卡由 Hob 看过页面和密码管理器以后决定（这两件事只有 Hob 知道），助手只管「登录这个网站」。没有云桌面或助手没有凭据提供者时，`login` 直接出一张自己登录卡（标题「需要登录：网站」、助手写的 reason、「去登录」打开云桌面并启动、聚焦这个助手的浏览器（`POST /api/desktop/browser`）、用户点「完成」后回助手；右上角关闭只是关掉，卡还挂着，不算登完、不回助手 `用户已在「{site}」完成登录。`），没有 `account` 参数。
 
 有凭据提供者时，`login` 先读取当前显示的云桌面页面（`login.ts` 的 `prepareLogin`，获取页面完整网址、主机名和端口），再按顺序决定：
 
-0. `self` 是 true（用户说要自己登录）→ 不读页面、不找候选，直接出自己登录卡。
+0. `self` 是 true（用户说要自己登录）→ 不读页面、不找候选，直接出自己登录卡。没有凭据提供者时也走这条。出卡前 Hob 把 `site`（是网址时）在助手的浏览器里打开并提到最前：当前页面已经在这个网站上（同一主机、子域名或最后两段相同）就不动，空白页直接用，否则开新标签页，不冲掉助手正在看的页面；打不开时卡照出，原因写进回模型的那句。
 1. 页面上有验证码框（`autocomplete="one-time-code"`，或页面上没有密码框且某个输入框的 name/id 含 otp、totp、2fa、mfa、verification、code）→ 自己登录卡，reason 显示在卡上。
 2. 从助手启用的凭据提供者里按网站名称、保存的网址（用统一匹配函数，全设为「从不」的条目不参与匹配）和可选用户名找候选，主机名/端口完全一致的排在前面。有候选但当前页面对不上 → 不填，出「没有填写密码」卡（当前页面、保存的网址、「可能是仿冒的页面」），不去密码库取密码。
 3. 候选和网址对得上：页面上没有可见的用户名框也没有密码框 → 回「没有账号密码框」那句（见下）；设了这个网站以后都允许、或 10 分钟内批准过 → 直接填，不出卡；其余 → 批准卡。
@@ -603,9 +603,9 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 登录态是跨屏幕共享的。desktopd 在 `/data/shared-login/cookies.json` 保存公共 cookie 快照，在 `/data/shared-login/state.json` 记每个 profile 是否完成首次迁移；每个 profile 启动时通过 CDP 合并旧 profile 的 cookie 并导入公共快照。每个带调试口的浏览器每 5 秒检查 cookie 变化，只把新增、变更和退出登录的 cookie 合进公共快照，再推给其他开着的浏览器；推送后刷新同一网站的页面，同一浏览器同一网站 60 秒最多刷新 3 次，浏览器正被任务或助手使用时延后到空闲再刷。localStorage、IndexedDB 和已保存密码不复制；依赖这些状态的网站由用户在桌面上完成登录。多个助手仍可同时操作各自屏幕，同一网站是否因新登录使旧会话失效由网站决定。
 
-接管状态按屏幕隔离。Hob 监听 desktopd 的 `/api/events`，断线时清空快照并退避重连，屏幕变化经 Hob 实时事件推送；服务端在 `DesktopToolSession` 占用或释放屏幕时按 `Place` 追踪屏幕使用者 `DesktopScreenUser { assistantId, jobId?, place }`（`desktopScreenUsers`），随 `GET /api/desktop/screens`（返回 `screens`、`profiles`、`users`）及 `desktop-screens` 实时事件推送；`POST /api/desktop/screens/:id/start` 只允许已存在助手的屏幕。VNC 经登录保护的 `/api/desktop/vnc?screen=…&client=…` 代理，上游握手设 5 秒总时限（含慢速滴流响应）并在浏览器侧断连/异常时清理上游，避免浏览器同源 WebSocket 握手排队堵住实时连接；只看时过滤键鼠输入。Hob 每次请求把设置里的 IANA 时区通过请求头传给 desktopd，之后新起的屏幕和浏览器用这个时区，语言照 `DESKTOP_LANG`。
+接管状态按屏幕隔离。Hob 监听 desktopd 的 `/api/events`，断线时清空快照并退避重连，屏幕变化经 Hob 实时事件推送；服务端在 `DesktopToolSession` 占用或释放屏幕时按 `Place` 追踪屏幕使用者 `DesktopScreenUser { assistantId, jobId?, place }`（`desktopScreenUsers`），还挂着的登录卡也算它所在会话的使用者（助手在等用户到这块屏幕上登录），登录卡出现或答完时重新推送，随 `GET /api/desktop/screens`（返回 `screens`、`profiles`、`users`）及 `desktop-screens` 实时事件推送；`POST /api/desktop/screens/:id/start` 只允许已存在助手的屏幕。VNC 经登录保护的 `/api/desktop/vnc?screen=…&client=…` 代理，上游握手设 5 秒总时限（含慢速滴流响应）并在浏览器侧断连/异常时清理上游，避免浏览器同源 WebSocket 握手排队堵住实时连接；只看时过滤键鼠输入。Hob 每次请求把设置里的 IANA 时区通过请求头传给 desktopd，之后新起的屏幕和浏览器用这个时区，语言照 `DESKTOP_LANG`。
 
-右栏由 `panelDesk`（`web/src/panel-stack.ts`）按当前会话（`Place`）决定云桌面呈现状态（`active` / `elsewhere` / `idle` / `off`）与自动展开列表（`activeWatch`）：仅当屏幕正在运行且当前使用者匹配本会话（`active`）时才内嵌小屏并自动展开（群综合汇总本群及全部话题，多话题助手主对话汇总主对话及全部助手话题，群话题与助手话题仅匹配自身 `Place`）；屏幕被其他会话占用时（`elsewhere`）不自动展开，由 `desktopUserWhere` 显示「「…」正在用」；已接入但没人用（`idle`）显示空闲；未接入（`off`）不显示。普通接管和登录卡接管都只改变输入互斥状态，浏览器和原有页面继续运行，用户直接在助手的浏览器里登录；用户点“好了”或交还时，Hob 同步一次 cookie 并推给其他开着的浏览器。浏览器启动参数关闭自动化标记、统一系统信息和 WebGL 信息，并禁止 WebRTC 使用非代理 UDP；不改 `navigator`、不伪造指纹。
+右栏由 `panelDesk`（`web/src/panel-stack.ts`）按当前会话（`Place`）决定云桌面呈现状态（`active` / `elsewhere` / `idle` / `off`）与自动展开列表（`activeWatch`）：仅当屏幕正在运行且当前使用者匹配本会话（`active`）时才内嵌小屏并自动展开（群综合汇总本群及全部话题，多话题助手主对话汇总主对话及全部助手话题，群话题与助手话题仅匹配自身 `Place`）；屏幕被其他会话占用时（`elsewhere`）不自动展开，由 `desktopUserWhere` 显示「「…」正在用」；已接入但没人用（`idle`）显示空闲；未接入（`off`）不显示。登录卡的「去登录」在电脑上把右栏展开成这个助手的屏幕、就地接管（`panelLogin`，`DesktopView` 的 `embedded`），左边对话不动；手机上仍是全屏。普通接管和登录卡接管都只改变输入互斥状态，浏览器和原有页面继续运行，用户直接在助手的浏览器里登录；用户点“好了”或交还时，Hob 同步一次 cookie 并推给其他开着的浏览器。浏览器启动参数关闭自动化标记、统一系统信息和 WebGL 信息，并禁止 WebRTC 使用非代理 UDP；不改 `navigator`、不伪造指纹。
 
 网页截图由 `playwright-cli screenshot` 保存为文件，助手用 `read` 查看、用 `send_file` 发送，任务通过 `report.files` 交回。任务的整屏 `desktop_screenshot` 仍保存到任务工作目录的 `screenshots/`，最多保留最近 20 张；旧助手截图随数据迁移保留。官方 CLI 的 `kill-all` 会按进程名终止其他会话的守护进程，Hob 启动器拒绝该命令并提示使用 `close` / `close-all`。
 

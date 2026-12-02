@@ -285,7 +285,7 @@ export class AppHost {
     for (const rec of this.records.values()) {
       if (!rec.running || !rec.command) continue;
       try { await this.spawn(rec); }
-      catch (error) { this.failed(rec, error instanceof Error ? error.message : String(error)); }
+      catch (error) { this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`); }
     }
   }
 
@@ -357,7 +357,9 @@ export class AppHost {
     const now = Date.now();
     proc.exits = [...proc.exits.filter((at) => now - at < this.timing.restartWindowMs), now];
     if (proc.exits.length >= this.timing.maxExits) {
-      this.failed(rec, `退出码 ${code ?? "未知"}`, code);
+      // -1 是 spawn 本身出错（没有 exit 事件），不是进程退出
+      const last = code !== null && code >= 0 ? `退出码 ${code}` : (signal ?? "没能启动");
+      this.failed(rec, "退出了，10 分钟内重启 3 次都没起来", `最后一次${last}，最后 20 行输出：\n${proc.lines.slice(-20).map((line) => line.text).join("\n") || "（没有输出）"}`);
       return;
     }
     proc.restarts++;
@@ -365,21 +367,19 @@ export class AppHost {
       proc.timer = undefined;
       const current = this.records.get(id);
       if (!current?.running || proc.child) return;
-      this.spawn(current).catch((error: unknown) => this.failed(current, error instanceof Error ? error.message : String(error)));
+      this.spawn(current).catch((error: unknown) => this.failed(current, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`));
     }, this.timing.restartDelaysMs[Math.min(proc.exits.length, this.timing.restartDelaysMs.length) - 1]!);
   }
 
-  /** 停在出错：记录改成出错，并把这件事送给应用所在的会话。 */
-  private failed(rec: AppRecord, reason: string, code?: number | null): void {
-    const proc = this.proc(rec.id);
+  /** 停在出错：记录改成出错，并把这件事（headline 说发生了什么，detail 说最后一次的情况）送给应用所在的会话。 */
+  private failed(rec: AppRecord, headline: string, detail: string): void {
     this.kill(rec.id);
     const current = this.records.get(rec.id) ?? rec;
     current.running = false;
     current.status = "failed";
     current.since = new Date().toISOString();
     this.save(current);
-    const tail = proc.lines.slice(-20).map((line) => line.text).join("\n");
-    const text = `应用「${rec.name}」（${rec.id}）退出了，10 分钟内重启 3 次都没起来，现在停着。最后一次${code === undefined ? "" : `退出码 ${code ?? "未知"}，`}最后 20 行输出：\n${tail || `（没有输出；${reason}）`}`;
+    const text = `应用「${rec.name}」（${rec.id}）${headline}，现在停着。${detail}`;
     this.runtime.router.event(rec.assistantId, text, undefined, rec.place).catch((error: unknown) => console.error("应用出错事件没送到：", error));
   }
 

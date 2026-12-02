@@ -281,8 +281,23 @@ describe("进程守护", () => {
     expect(hob.runtime.apps.get("flaky")!.running).toBe(false);
     const sent = event.mock.calls.find((call) => String(call[1]).includes("退出了"));
     expect(sent?.[0]).toBe("hob");
-    expect(String(sent?.[1])).toContain("10 分钟内重启 3 次都没起来");
-    expect(String(sent?.[1])).toContain("boom");
+    expect(String(sent?.[1])).toMatch(/^应用「flaky」（flaky）退出了，10 分钟内重启 3 次都没起来，现在停着。最后一次退出码 1，最后 20 行输出：\n[\s\S]*boom/);
+  });
+
+  it("Hob 重启后目录没了的应用：按同样的退避重试，最后停在出错，事件里带 spawn 的原因", async () => {
+    hob.runtime.apps.timing.restartDelaysMs = [5, 10, 20];
+    const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    const dir = join(work, "gone");
+    mkdirSync(dir);
+    await run("start_app", { name: "gone", summary: "目录会没", dir, command: `${process.execPath} -e "setInterval(() => {}, 1000)"` });
+    await hob.runtime.apps.close();
+    rmSync(dir, { recursive: true, force: true });
+    await hob.runtime.apps.resume();
+    await waitFor(() => hob.runtime.apps.get("gone")?.status === "failed", 5_000);
+    expect(hob.runtime.apps.get("gone")!.running).toBe(false);
+    const sent = event.mock.calls.find((call) => String(call[1]).includes("gone"));
+    expect(String(sent?.[1])).toContain("最后一次没能启动");
+    expect(String(sent?.[1])).toMatch(/ENOENT/);
   });
 
   it("输出只留最近 500 行", async () => {

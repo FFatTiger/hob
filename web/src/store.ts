@@ -1285,11 +1285,11 @@ export async function login(password: string) {
   set({ loggingIn: false, phase: "loading" });
   await loadBootstrap();
   // 从别的地址跳来登录的（比如打开私有应用时的登录握手，/?next=/apps-auth?…）：登录后回到那里，只认同一个源
-  const next = new URLSearchParams(window.location.search).get("next");
+  const next = new URLSearchParams(window.location?.search ?? "").get("next");
   if (!next) return;
   try {
     const target = new URL(next);
-    if (target.origin === window.location.origin) window.location.replace(target.href);
+    if (target.origin === window.location?.origin) window.location.replace(target.href);
   } catch { /* 不合法的 next 就留在首页 */ }
 }
 

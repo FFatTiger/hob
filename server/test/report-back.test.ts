@@ -368,7 +368,7 @@ describe("report_back tool", () => {
       approvalIds: [],
     });
     const activeRes = await tool.execute("e3", { text: "先报个进度" }, undefined, undefined, undefined as never);
-    expect((activeRes as { isError?: boolean }).isError).toBe(true);
+    expect((activeRes as { isError?: boolean }).isError).toBeFalsy();
     expect(resultText(activeRes)).toBe("你在办「生活管家」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。");
 
     // 上一层助手已归档不在了

@@ -1856,7 +1856,7 @@ export function buildRouterTools(
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
         if (!latest) return fail("这里没有别的助手转来的事，没有可以交回的地方：结果直接告诉用户。");
         if (latest.status === "running" || latest.status === "waiting") {
-          return fail(`你在办「${missingAssistantName(latest.from)}」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。`);
+          return ok(`你在办「${missingAssistantName(latest.from)}」转来的事，这一轮说完，结果会自动回到它那里，不用另外交回。`);
         }
         const target = store.assistant(latest.from);
         if (!target) return fail(`「${missingAssistantName(latest.from)}」已经不在了，交不回去：结果直接告诉用户。`);

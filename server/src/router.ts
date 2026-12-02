@@ -282,7 +282,7 @@ interface RouterState {
   /** 工具调用的对象（toolCallId → 「工具 + 对象」），有副作用的才记 */
   callSubjects?: Map<string, string>;
   /** 这一轮有副作用、还没办成的调用：对象 → 提示行要写的名字和原因 */
-  turnCalls?: Map<string, { label: string; error: string }>;
+  turnCalls?: Map<string, string>;
 }
 
 function readEntries(file: string): SessionEntry[] {
@@ -550,12 +550,6 @@ function callSubject(name: string, args: unknown): string | undefined {
   const fields = (args ?? {}) as Record<string, unknown>;
   const object = name === "message_assistant" ? fields.assistantId : name === "message_group" ? fields.groupId : undefined;
   return `${name}:${object === undefined ? "" : String(object)}`;
-}
-
-/** 工具报错的原文：去掉统一加的那个开头，界面上看的就是工具自己说的话。 */
-function failureText(result: unknown): string {
-  const text = messageText((result as { content?: unknown } | undefined)?.content ?? []);
-  return text.replace(/^调用失败：/, "");
 }
 
 /**
@@ -1145,7 +1139,7 @@ export class RouterManager {
     if (event.type === "compaction_start" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在整理前面的对话…") });
     if (event.type === "compaction_end" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted"].includes(event.message.stopReason))) this.setActivity(state, null);
-    // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示（原因是工具报错的原文）
+    // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示
     if (event.type === "agent_end") void this.flushTurnFailures(state).catch((error) => console.error("写失败提示失败：", error));
     // 用户中途插话：从这条起是回用户的话（和刷新后推导的分界一致）
     if (event.type === "message_start" && event.message.role === "user") {
@@ -1191,7 +1185,7 @@ export class RouterManager {
       if (subject) {
         state.callSubjects!.delete(event.toolCallId);
         const label = state.toolLabels!.get(event.toolName)!;
-        if (event.isError) (state.turnCalls ??= new Map()).set(subject, { label, error: failureText(event.result) });
+        if (event.isError) (state.turnCalls ??= new Map()).set(subject, label);
         else state.turnCalls?.delete(subject);
       }
       if (event.toolName === "show_page") {
@@ -1298,14 +1292,14 @@ export class RouterManager {
   }
 
   /**
-   * 这一轮里有副作用、又没办成的调用：一个工具一行（同一个对象失败多次也只留一行），
-   * 原因是工具报错的原文，点开就能看。
+   * 这一轮里有副作用、又没办成的调用：一个工具一行（同一个对象失败多次也只留一行）。
+   * 工具报错的原文是写给模型的（怎么改、下一步做什么），不给用户看；原因由助手在回复里说。
    */
   private async flushTurnFailures(state: RouterState): Promise<void> {
     const calls = state.turnCalls;
     state.turnCalls = undefined;
     if (!calls?.size) return;
-    for (const { label, error } of calls.values()) await this.note(state, "info", t("「{tool}」执行失败", { tool: label }), error);
+    for (const label of calls.values()) await this.note(state, "info", t("「{tool}」执行失败", { tool: label }));
   }
 
   private emitSettledAssistant(assistantId: string, text: string, expectedId?: string, place?: Place): void {

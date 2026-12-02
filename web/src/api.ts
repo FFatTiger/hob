@@ -27,6 +27,8 @@ import type {
   EmbeddingTestResult,
   ExportedMarkdown,
   Face,
+  FeedItem,
+  FeedReaction,
   LookPatch,
   Group,
   GroupItemsPage,
@@ -53,6 +55,8 @@ import type {
   ModelThinkingPatch,
   PluginModelOverridePatch,
   ModelThinkingSaved,
+  PageSchedule,
+  PageSummary,
   PluginAuthPromptView,
   PluginCliStatusView,
   PluginProviderModelView,
@@ -135,6 +139,17 @@ export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
+  /** 页面：助手做出来的网页，定时更新的排在前面。服务端接口随存储一起做，见票 326 */
+  pages(): Promise<{ pages: PageSummary[] }>;
+  /** 让助手现在重做一次这一页（定时更新之外的「更新」） */
+  refreshPage(id: string): Promise<{ page: PageSummary }>;
+  /** 改这一页的更新频率；null 是不自动更新 */
+  setPageSchedule(id: string, schedule: PageSchedule | null): Promise<{ page: PageSummary }>;
+  deletePage(id: string): Promise<{ ok: true }>;
+  /** 动态：助手找来的东西，用户自己来看。服务端接口随生成那一轮一起做，见票 326 */
+  feed(): Promise<{ items: FeedItem[] }>;
+  readFeed(): Promise<{ ok: true }>;
+  setFeedReaction(id: string, reaction: FeedReaction | null): Promise<{ item: FeedItem }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
   knowledgeEntry(id: string, chunk?: number): Promise<KnowledgeEntryView>;
@@ -187,7 +202,6 @@ export interface HobApi {
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
-  openDesktopBrowser(assistantId: string): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;
   pluginCatalog(): Promise<PluginCatalogView>;
   installPlugin(id: string, source?: string): Promise<PluginView>;
@@ -399,6 +413,13 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
+  pages: () => req<{ pages: PageSummary[] }>("/api/pages"),
+  refreshPage: (id) => req<{ page: PageSummary }>(`/api/pages/${encodeURIComponent(id)}/refresh`, { method: "POST" }),
+  setPageSchedule: (id, schedule) => req<{ page: PageSummary }>(`/api/pages/${encodeURIComponent(id)}/schedule`, json({ schedule }, "PUT")),
+  deletePage: (id) => req<{ ok: true }>(`/api/pages/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  feed: () => req<{ items: FeedItem[] }>("/api/feed"),
+  readFeed: () => req<{ ok: true }>("/api/feed/read", { method: "POST" }),
+  setFeedReaction: (id, reaction) => req<{ item: FeedItem }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction }, "PUT")),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
   putThinking: (body) => req<ModelThinkingSaved>("/api/models/thinking", json(body, "PUT")),
@@ -421,7 +442,6 @@ export const realApi: HobApi = {
   desktopScreens: () => req<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
-  openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
   installPlugin: (id, source) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/install`, json({ source })),

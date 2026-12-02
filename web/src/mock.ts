@@ -90,6 +90,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
+import { demoFeed, demoFeedStar, demoPages, mockPageFileHtml } from "./mock-pages.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.23.0" };
 
@@ -386,7 +387,7 @@ export function desktopMockScene(): DesktopScene {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.22.1",
+  version: "1.22.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
 };
@@ -2865,6 +2866,7 @@ cp now.txt "$seen"`,
           theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
           timezone: "Asia/Tokyo",
           proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" },
+          feed: { enabled: true, dailyLimit: 5 },
           avatarSeries,
           proxy: scene === "s1" || scene === "h-settings" ? "http://demo-user:demo-pass@proxy.example.test:8080" : "",
           noProxy: "localhost,127.0.0.1,::1",
@@ -3094,6 +3096,16 @@ const mockUploads = new Map<string, string>();
 
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
+  // 票 326：演示的页面和动态，页面在各自的对话里也有一张卡片，「在对话里查看」才跳得过去
+  const pageList = demoPages(at, minsAgo);
+  let feedItems = demoFeed(at, minsAgo);
+  for (const page of pageList) {
+    const list = db.items[page.assistantId];
+    if (!list) continue;
+    const card: Item = { kind: "file", id: page.itemId, at: page.updatedAt, path: page.path, name: page.title, meta: page.summary };
+    const index = list.findIndex((entry) => entry.at > card.at);
+    db.items[page.assistantId] = index < 0 ? [...list, card] : [...list.slice(0, index), card, ...list.slice(index)];
+  }
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   if (scene === "plugin-demo") {
@@ -4233,10 +4245,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       { kind: "assistant", id: "star-demo-code", at: minsAgo(20), text: "可以用这条命令查看温室记录：\n\n```sh\ngarden report --weekly\n```" },
     ];
   }
-  let stars: import("../../shared/types.ts").StarredMessage[] = starsDemo ? ["star-demo-answer", "star-demo-code"].map((id, i) => {
-    const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
-    return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
-  }) : [];
+  let stars: import("../../shared/types.ts").StarredMessage[] = [
+    ...(starsDemo ? ["star-demo-answer", "star-demo-code"].map((id, i) => {
+      const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
+      return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
+    }) : []),
+    // 票 326：演示里有一条已经收藏过的动态，收藏页按发它的助手归类
+    demoFeedStar(at, minsAgo),
+  ];
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -4278,16 +4294,61 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   return {
     stars: async () => ({ stars: clone(stars) }),
     addStar: async ({ conversation, itemId }) => {
-      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
-      if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
-      const starItem = item as { id: string; at: string; text: string; speaker?: string };
-      const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : conversation.id);
-      const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker, at: starItem.at, starredAt: new Date().toISOString(), text: starItem.text };
+      const feedItem = conversation.kind === "feed" ? feedItems.find((entry) => entry.id === itemId) : undefined;
+      let speaker: string;
+      let text: string;
+      let at: string;
+      if (feedItem) {
+        speaker = feedItem.assistantId;
+        text = feedItem.text;
+        at = feedItem.at;
+      } else {
+        const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
+        if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
+        const row = item as { at: string; text: string; speaker?: string };
+        speaker = row.speaker ?? (item.kind === "user" ? "user" : conversation.id);
+        text = row.text;
+        at = row.at;
+      }
+      const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker, at, starredAt: new Date().toISOString(), text };
       stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
       emit({ type: "stars" });
       return { star: clone(star) };
     },
     deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    pages: async () => ({ pages: clone(pageList) }),
+    refreshPage: async (id) => {
+      const page = pageList.find((entry) => entry.id === id);
+      if (!page) throw new ApiError(404, "没有这个页面");
+      // 演示：过两秒才换成新的时间，看得出「正在更新」这一步
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      page.updatedAt = new Date().toISOString();
+      return { page: clone(page) };
+    },
+    setPageSchedule: async (id, schedule) => {
+      const page = pageList.find((entry) => entry.id === id);
+      if (!page) throw new ApiError(404, "没有这个页面");
+      page.schedule = schedule ?? undefined;
+      return { page: clone(page) };
+    },
+    deletePage: async (id) => {
+      const index = pageList.findIndex((entry) => entry.id === id);
+      if (index >= 0) pageList.splice(index, 1);
+      return { ok: true };
+    },
+    feed: async () => ({ items: clone(feedItems) }),
+    readFeed: async () => {
+      feedItems = feedItems.map((item) => (item.unread ? { ...item, unread: false } : item));
+      return { ok: true };
+    },
+    setFeedReaction: async (id, reaction) => {
+      const index = feedItems.findIndex((entry) => entry.id === id);
+      if (index < 0) throw new ApiError(404, "没有这条动态");
+      const item = { ...feedItems[index]!, ...(reaction ? { reaction } : {}) };
+      if (!reaction) delete item.reaction;
+      feedItems[index] = item;
+      return { item: clone(item) };
+    },
     searchHistory: async (query) => {
       const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
       const snippetOf = (text: string) => {
@@ -4360,6 +4421,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     logout: async () => {},
     bootstrap: async () => ({
       assistants: clone(db.assistants),
+      feedUnread: feedItems.filter((item) => item.unread).length,
       assistantTopics: clone(db.assistantTopics),
       jobs: clone(Object.values(db.jobs)),
       delegations: clone(Object.values(db.delegations)),
@@ -4546,7 +4608,6 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
       return { ok: true, health: clone(DESKTOP_HEALTH) };
     },
-    openDesktopBrowser: async () => ({ ok: true as const }),
     plugins: async () => clone({ plugins: pluginViews, migrationErrors: [], providerHost: mockHost }),
     pluginCatalog: async () => clone({ sources: pluginSources, plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })) }),
     refreshPluginSources: async () => ({ ok: true }),
@@ -6083,7 +6144,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return path;
     },
     fileUrl: (path, opts) =>
-      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? "/mock/readme-page.html" : mockUploads.get(path) ?? (path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? path : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
+      path === "/mock/readme-page.html" || (scene === "readme-knowledge" && path === "/mock/knowledge/团队资料整理方案.html") ? "/mock/readme-page.html" : mockUploads.get(path) ?? (mockPageFileHtml(path) ? `data:text/html;charset=utf-8,${encodeURIComponent(mockPageFileHtml(path)!)}` : path === "/srv/example/reports/stats.csv" ? `data:text/plain;charset=utf-8,${encodeURIComponent('项目,大小\n旧日志,2.1GB\n服务,正常')}` : path === "/srv/example/reports/log-cleanup-1031.md" ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 清理报告\n\n已清理旧日志，服务运行正常。')}` : path.startsWith("/mock/assistants/") ? `data:text/plain;charset=utf-8,${encodeURIComponent('# 每日行业简报\n\n整理值得关注的行业动态。')}` : path.startsWith("blob:") ? path : path.startsWith("/mock/knowledge/") ? (path.endsWith(".png") ? `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#d5e3d4"/><circle cx="430" cy="110" r="55" fill="#f5d599"/><path d="M0 380L190 150 340 330 430 220 600 400" fill="#83a392"/></svg>')}` : path.endsWith(".html") ? `data:text/html;charset=utf-8,${encodeURIComponent('<h1>产品设计页面</h1><p>这是模拟模式中的项目资料。</p>')}` : `data:text/plain;charset=utf-8,${encodeURIComponent('模拟模式中的项目资料。')}`) : path.startsWith("/mock/") ? path : `data:text/plain;charset=utf-8,${encodeURIComponent(`mock 模式没有真实文件。\n\n${path}`)}`),
     fileMeta: async (path) => {
       const name = path.split("/").pop() ?? path;
       const dot = name.lastIndexOf(".");
@@ -6097,7 +6158,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         modifiedAt: new Date().toISOString(),
         mime: kind === "image" ? `image/${ext === ".jpg" ? "jpeg" : ext.slice(1)}` : "text/plain; charset=utf-8",
         kind,
-        ...(path === "/mock/readme-page.html" ? { page: true } : {}),
+        ...(path === "/mock/readme-page.html" || mockPageFileHtml(path) ? { page: true } : {}),
         text: kind !== "image",
       };
     },

@@ -300,9 +300,9 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
   lines.push("你能用的工具之外，Hob 还有插件市场，装上插件就能连 GitHub、邮箱这类外部服务。用户问你能不能连某个服务，或者要做一件你手上的工具做不到的事，先用 search_plugins 查一下再回答：有合适的插件，告诉用户它叫什么、怎么装；市场里也没有，再说做不到。");
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），用 ask_user 一次问完：要选的给选项，要填的出填空题，用户在一张卡上答完一起交回，比一问一答省事。能自己查到、按常理就能定的，自己定了再告诉用户。send_card 用来做文字做不了的交互（让用户选、填、确认、点按钮），也用来替代 Markdown 做简单的展示排版（一张表、几个并排的数字、一个短清单），让气泡里保持好读。发了卡片就是这次的回复，外面不重复卡片里有的内容，没有别的话就直接结束这一轮。做完事的汇报、结论、分析和解释通常在气泡里几句话回复；需要交付完整材料时，写成文件用 send_file 发送${settings.showPageEnabled ? "或做成页面（show_page）" : ""}，气泡里说清结论。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
-  if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled
+  if (settings.desktopEnabled) lines.push(settings.credentialsEnabled
     ? "需要登录的网站：打开登录页后调 login，登录的每一步都交给它。密码管理器里存了账号的，Hob 核对网址、请用户批准后直接填进页面；没存的，Hob 请用户在卡片上填一次、存好再填。扫码、第三方账号、短信或邮箱验证码这类只能用户本人完成的，也调 login：Hob 会出一张卡，用户点卡上的按钮打开云桌面登完，再点「已登录」，你就会收到消息接着做；只在聊天里请用户去登，用户登完还得回来再告诉你一次。你看不到密码；填好后你点登录按钮。注册新账号或修改密码时用 fill_new_password。用户说要自己登录的，也调 login，self 填 true：Hob 直接出那张卡，不替他填。用户要交给你密码时，请他在 login 的卡片上填，或者在云桌面里自己填，密码就不会经过聊天。"
-    : "需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
+    : "网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
   if (settings.showPageEnabled) lines.push("多步骤流程、复杂结构、大型数据或长篇完整材料，写成文件用 send_file 交付或做成页面（show_page）更好读，气泡里说清结论；几句话能讲清的直接回复。页面发出去，这一轮就结束了，要说的话放在做页面之前，一句点题就够。");

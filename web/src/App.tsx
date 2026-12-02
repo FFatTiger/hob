@@ -22,7 +22,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, answer, clearNotice, closeLoginDesktop, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -113,11 +113,15 @@ function AppShell() {
     if (s.approvals[login.approvalId]?.status !== "pending") closeLoginDesktop();
   }, [s.desktopLogin, s.approvals]);
 
+  const finishLogin = () => {
+    const login = s.desktopLogin;
+    closeLoginDesktop();
+    if (login && s.approvals[login.approvalId]?.status === "pending") void answer(login.approvalId, { key: "A" });
+  };
   const loginApproval = s.desktopLogin ? s.approvals[s.desktopLogin.approvalId] : undefined;
   const loginProfile = s.desktopLogin ? desktop.profiles[s.desktopLogin.assistantId] ?? s.desktopLogin.assistantId : undefined;
-  // 电脑上登录视图在右栏展开里（Panel），这里只管手机的全屏
-  const loginOverlay = narrow && s.desktopLogin && loginApproval?.status === "pending" && loginProfile ? (
-    <Suspense fallback={null}><LoginDesktop initialScreen={loginProfile} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
+  const loginOverlay = s.desktopLogin && loginApproval?.status === "pending" && loginProfile ? (
+    <Suspense fallback={null}><LoginDesktop initialScreen={loginProfile} takeOver login onClose={finishLogin} /></Suspense>
   ) : null;
 
 
@@ -321,7 +325,7 @@ function AppShell() {
   // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
   const home = !s.sel && !s.gsel;
   const sideHidden = s.sideCollapsed && !home;
-  const desktopFocus = Boolean(panelLogin(s)) || s.nowWide && (!s.gsel || !top || top.kind === "member") && panelDesk(
+  const desktopFocus = s.nowWide && (!s.gsel || !top || top.kind === "member") && panelDesk(
     s.panelStack,
     s.sel,
     s.gsel,

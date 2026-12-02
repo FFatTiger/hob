@@ -99,9 +99,6 @@ vi.mock("../store.ts", () => ({
   showNowWide: vi.fn(),
   setNowWide: vi.fn(),
   toggleNowWide: vi.fn(),
-  panelLogin: () => null,
-  finishLoginDesktop: vi.fn(),
-  closeLoginDesktop: vi.fn(),
   closeTopic: vi.fn(async () => null),
   reopenTopic: vi.fn(async () => null),
 }));

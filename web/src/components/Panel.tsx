@@ -75,9 +75,6 @@ import {
   designAvatarSeries,
   showNowWide,
   setNowWide,
-  panelLogin,
-  finishLoginDesktop,
-  closeLoginDesktop,
   toggleNowWide,
   useApp,
   subscribeEvents,
@@ -146,7 +143,7 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const [rootScrolled, setRootScrolled] = useState(false);
   const selectedAssistant = s.profiles[panelAssistant(s.panelStack, s.sel)]?.assistant ?? s.assistants.find((a) => a.id === (panelAssistant(s.panelStack, s.sel)));
   const desktop = useDesktopScreens();
-  const focus = !mobile && kind === "now" && (Boolean(panelLogin(s)) || s.nowWide) && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).running;
+  const focus = !mobile && kind === "now" && s.nowWide && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).running;
   useEffect(() => setRootScrolled(false), [s.sel, s.gsel, s.tsel]);
   const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : panel.kind === "assistantField" ? assistantFieldTitle(panel.field) : panel.kind === "assistantPick" ? assistantPickTitle(panel.field) : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
@@ -589,12 +586,6 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
 
   // 群信息页：只放屏幕在跑的那个成员的小屏，身份和任务由群信息自己讲；非本会话占用时通过 children 放进信息卡
   if (deskOnly) return <>{desk ? <div className="group-card sidebar-card">{deskBlock}</div> : deskBlock}{children?.(desktopRow)}</>;
-
-  // 登录卡点了「去登录」：右栏展开成这个助手的屏幕，就地接管，「完成」就是登完
-  const login = mobile ? null : panelLogin(s);
-  if (focus && login) return <div className="focus-desktop focus-login">
-    <Suspense fallback={null}><DesktopScreen key={login.approvalId} embedded initialScreen={desktop.profiles[login.assistantId] ?? login.assistantId} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
-  </div>;
 
   if (focus && desk) return <div className="focus-desktop">
     <div className="focus-head"><strong>{assistant?.name}</strong><span className="focus-live">{t("实时")}</span><span className="sp" />

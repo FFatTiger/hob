@@ -10,10 +10,7 @@ export class DesktopEvents {
   private generation = 0;
   private delay = 1000;
   screens: DesktopScreen[] = [];
-  constructor(private runtime: HobRuntime) {
-    // 登录卡出现或答完，屏幕的使用者跟着变
-    runtime.bus.subscribe((event) => { if (event.type === "approval" && event.approval.login) this.emit(); });
-  }
+  constructor(private runtime: HobRuntime) {}
 
   restart() {
     this.stop();

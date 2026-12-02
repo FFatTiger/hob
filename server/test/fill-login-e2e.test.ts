@@ -13,7 +13,7 @@ import { mkdirSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type { Approval, HobEvent } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
-import { DesktopToolSession, desktopScreenUsers } from "../src/desktop-tools.ts";
+import { DesktopToolSession } from "../src/desktop-tools.ts";
 import { readLoginAuto } from "../src/login-auto.ts";
 import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
@@ -25,7 +25,6 @@ const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "bo
 const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257" };
 const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
 const SELF = (site: string) => `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`;
-const OPENED = (site: string) => `已请用户在云桌面里自己登录 ${site}（页面已在云桌面的浏览器里打开），这一轮先到这里；用户登录完会告诉你。`;
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -111,11 +110,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
       ],
     }, null, 2)}\n`);
     chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} 127.0.0.1:${sitesPort}`).join(", ")}`, "about:blank"], { stdio: "ignore", detached: true });
-    // waitFor 只认同步的判断（异步函数返回的 Promise 恒为真），等 Chrome 的调试口要自己轮询
-    for (const started = Date.now(); !(await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then((response) => response.ok, () => false));) {
-      if (Date.now() - started > 15_000) throw new Error("Chrome 调试口 15 秒没起来");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    await waitFor(async () => { try { return (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).ok; } catch { return false; } }, 15_000);
     const token = "fake-desktop-token";
     desktopd = await startFakeDesktopd({ port: desktopPort, cdp: `http://127.0.0.1:${cdpPort}`, token });
     process.env.HOB_DESKTOP_URL = desktopd.url;
@@ -275,14 +270,6 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expectNoSecrets();
-  });
-
-  it("当前页面是别的网站、没有登录框（比如起始页）：不当仿冒，让助手先打开登录页，不出卡", async () => {
-    await goto("http://chat.example.org/login");
-    const before = approvals().length;
-    const result = await login({ site: "forum.example.net" });
-    expect(result.text).toBe("当前页面（http://chat.example.org/login）不是 forum.example.net 的登录页，上面也没有账号密码框。先打开 forum.example.net 的登录页再调 login。");
-    expect(approvals()).toHaveLength(before);
   });
 
   it("批准期间页面跳走：不填，告诉助手没填上", async () => {
@@ -450,32 +437,13 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await goto("http://forum.example.net/login");
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
     const result = await login({ site: "forum.example.net", self: true }, "用户要自己登录论坛");
-    expect(result.text).toBe(OPENED("forum.example.net"));
-    // 已经在这个网站上：不另开标签页、不跳走
-    expect(page.context().pages()).toHaveLength(1);
-    expect(page.url()).toBe("http://forum.example.net/login");
+    expect(result.text).toBe(SELF("forum.example.net"));
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：forum.example.net", options: [{ key: "A", label: "已登录" }], login: { site: "forum.example.net" } });
     expect(pending().at(-1)?.login?.fillLogin).toBeUndefined();
     const { event } = await approve({ key: "A" });
     expect(event).toBe("用户已在「forum.example.net」完成登录。");
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     expect((await inputs()).every((input) => input.value === "")).toBe(true);
-  });
-
-  it("self 登录一个别的网站：Hob 开新标签页打开它，助手原来的页面留着；用户点「去登录」看到的就是它", async () => {
-    await goto("http://forum.example.net/about?search=1");
-    const result = await login({ site: "http://wiki.example.org/login", self: true }, "用户要自己登录维基");
-    expect(result.text).toBe(OPENED("http://wiki.example.org/login"));
-    const pages = page.context().pages();
-    expect(pages.map((item) => item.url())).toEqual(["http://forum.example.net/about?search=1", "http://wiki.example.org/login"]);
-    // 登录卡挂着：右栏把这块屏幕算作这个会话在用；答完就不算了
-    expect(desktopScreenUsers(hob.runtime)).toEqual({ hob: [{ assistantId: "hob", place: {} }] });
-    const pushed = events.filter((event) => event.type === "desktop-screens").at(-1);
-    expect(pushed).toMatchObject({ users: { hob: [{ assistantId: "hob", place: {} }] } });
-    await approve({ key: "A" });
-    expect(desktopScreenUsers(hob.runtime)).toEqual({});
-    // 端到端的浏览器只留一个标签页（见 architecture「当前页面」一节）
-    await pages[1]!.close();
   });
 
   it("只有第三方登录按钮的页面：第一次回「没有登录框」，第二次出自己登录卡；不去点第三方按钮", async () => {

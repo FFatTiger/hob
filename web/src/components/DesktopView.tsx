@@ -72,11 +72,7 @@ export function DesktopMini({ screen }: { screen: string }) {
   );
 }
 
-/**
- * onDone：登录卡打开时传，接管中的主按钮变成「完成」（用户登完）；右上角关闭只是关掉，不算登完。
- * embedded：放进右栏展开里，不盖满整页。
- */
-export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", onDone, usedBy, embedded = false }: { onClose: () => void; takeOver?: boolean; initialScreen?: string; onDone?: () => void; usedBy?: string; embedded?: boolean }) {
+export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", login = false, usedBy }: { onClose: () => void; takeOver?: boolean; initialScreen?: string; login?: boolean; usedBy?: string }) {
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -359,8 +355,8 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const takenByOther = control.taken && !control.mine;
   const canToggle = control.mine || (MOCK ? !takenByOther : phase === "ready" && !takenByOther);
 
-  const view = (
-    <div className={`desktop-overlay${embedded ? " embedded" : ""}`} role={embedded ? "region" : "dialog"} aria-label={t("云桌面")}>
+  return createPortal(
+    <div className="desktop-overlay" role="dialog" aria-label={t("云桌面")}>
       <div className="desktop-bar">
         <span className="desktop-title">{t("云桌面")}</span>
         <span className={`desktop-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
@@ -384,9 +380,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
           className="hob-btn hob-btn-primary"
           disabled={!canToggle}
           title={takenByOther ? t("其他人正在接管") : !control.mine && usedBy ? t("接管会打断「{where}」的操作", { where: usedBy }) : undefined}
-          onClick={() => onDone && control.mine ? onDone() : void toggle()}
+          onClick={() => login && control.mine ? onClose() : void toggle()}
         >
-          {onDone && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
+          {login && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
         </button>
         <button className="hob-icon-btn" title={t("关闭")} aria-label={t("关闭云桌面")} onClick={onClose}>
           <Icon name="close" size={18} />
@@ -463,7 +459,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         </div>
       </div>
       {tip ? <div className="desktop-tip">{t("双指缩放，单指拖动画面")}</div> : null}
-    </div>
+    </div>,
+    document.body,
   );
-  return embedded ? view : createPortal(view, document.body);
 }

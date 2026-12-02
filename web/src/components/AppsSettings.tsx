@@ -2,7 +2,7 @@
 // 打开这一页先探一下应用地址（<应用地址>/.hob/ping），探不通就写出可能的原因和改法。
 import { useEffect } from "react";
 import { t } from "../../../shared/i18n.ts";
-import type { AppsMode } from "../../../shared/types.ts";
+import type { AppsMode, AppsSettings } from "../../../shared/types.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { probeApps, setNotice, useApp } from "../store.ts";
@@ -84,14 +84,20 @@ function Code({ title, code }: { title: string; code: string }) {
   );
 }
 
-/** 探不通时列出的可能原因：从最常见的一种往下写，每条带上怎么改。 */
-const CAUSES = [
-  () => t("应用端口没有映射到外面：compose 里只映射了 30148，再加上一行 127.0.0.1:30149:30149。"),
-  () => t("防火墙或安全组没放行这个端口。"),
-  () => t("反向代理没配这个域名或路径：照下面「反向代理」一段加上。"),
-  () => t("证书不对或者过期了，浏览器把 https 地址拦下了。"),
-  () => t("Hob 在 https 反代后面，启动配置里又没填 apps.url：这时算不出地址，填上 apps.url。"),
-];
+/** 探不通时列出的可能原因：只列这种方式下说得通的，端口用实际的，每条带上怎么改。 */
+function causes(info: AppsSettings): string[] {
+  const list: string[] = [];
+  if (info.mode === "port" && info.port) {
+    list.push(t("应用端口没有映射到外面：用 Docker 的，在 compose 里加上一行 127.0.0.1:{port}:{port}。", { port: info.port }));
+    list.push(t("防火墙或安全组没放行 {port} 端口。", { port: info.port }));
+  }
+  if (info.mode === "domain" || info.mode === "subdomain") {
+    list.push(t("DNS 没有指到 Hob，或者还没生效。"));
+    list.push(t("反向代理没配这个域名，或者没保留 Host：照下面「反向代理」一段加上。"));
+  }
+  if (info.url?.startsWith("https:")) list.push(t("证书不对或者过期了，浏览器把 https 地址拦下了。"));
+  return list;
+}
 
 export function AppsSettingsSection() {
   const s = useApp();
@@ -123,7 +129,6 @@ export function AppsSettingsSection() {
         </div>
         {info?.unavailable ? <div className="app-why">{info.unavailable}</div> : null}
         {info?.portError ? <div className="app-why">{t("应用端口没能打开：{error}", { error: info.portError })}</div> : null}
-        <div className="note">{t("在 config.json 里改，改完重启 Hob。")}</div>
       </Group>
 
       <Group>
@@ -150,7 +155,7 @@ export function AppsSettingsSection() {
             {probe && !probe.ok ? (
               <>
                 <div className="note">{t("浏览器到不了应用地址：{error}", { error: probe.error ?? t("未知原因") })}</div>
-                <ul className="app-reasons">{CAUSES.map((cause, index) => <li key={index}>{cause()}</li>)}</ul>
+                <ul className="app-reasons">{causes(info).map((cause) => <li key={cause}>{cause}</li>)}</ul>
               </>
             ) : null}
             <div className="note">{t("这里只看浏览器能不能连上应用的地址；应用本身在不在运行，看应用页。")}</div>

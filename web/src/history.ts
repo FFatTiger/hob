@@ -74,13 +74,25 @@ export function startHistory(narrow: () => boolean = isNarrow) {
   let popping = false;
   let lastDesktopUrl = location.pathname + location.search + location.hash;
   let desktopPrimed = false;
-  const url = () => location.pathname + location.search + routeHash(getState(), narrow());
-  history.replaceState({ hobDepth: 0 }, "", url());
+  // ?a= 只在打开时读一次（通知点进来的地址），之后地址里的对话由 hash 表示；留着它，退回首页那条的地址还会再进对话
+  const search = () => {
+    const params = new URLSearchParams(location.search);
+    params.delete("a");
+    const rest = params.toString();
+    return rest ? `?${rest}` : "";
+  };
+  const url = () => location.pathname + search() + routeHash(getState(), narrow());
+  // 手机上一打开就在对话里（从通知点进来）：第一条历史记成首页，等首帧画完再压对话这一条。
+  // iPhone 侧滑会跳过脚本在没有点按时压的历史，只有第一条一定回得去，所以它得是首页；
+  // 侧滑时 WebKit 也可能按这条的地址重新加载，地址是首页才回到首页
+  let booting = narrow() && layers(getState(), true).length > 0;
+  history.replaceState({ hobDepth: 0 }, "", booting ? location.pathname + search() : url());
   lastDesktopUrl = url();
+  if (booting) requestAnimationFrame(() => requestAnimationFrame(() => { booting = false; sync(); }));
 
   const sync = () => {
     // 退历史（history.go）是异步的，等它落地再改地址，免得改到正要离开的那条
-    if (popping || skipPops > 0) return;
+    if (popping || skipPops > 0 || booting) return;
     if (!narrow()) {
       const next = url();
       const ready = getState().phase === "ready";

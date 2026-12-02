@@ -107,6 +107,9 @@ self.addEventListener("push", (event) => {
     icon: "/icons/icon-192.png",
     badge: "/icons/favicon-32.png",
     data: { url: target },
+    // Safari（iOS 18.4+）认这个字段：点通知时由它自己在应用窗口里打开这个地址，不走 notificationclick。
+    // 走 clients.openWindow 的话，iPhone 会在一个空白窗口上叠一个新窗口，侧滑退到头就露出空白页
+    navigate: new URL(target, self.location.origin).href,
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });

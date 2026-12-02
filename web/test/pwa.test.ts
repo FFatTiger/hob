@@ -61,7 +61,7 @@ describe("sw.js 通知行为", () => {
 
     expect(shown).toHaveLength(2);
     expect(shown[0]?.options).not.toHaveProperty("tag");
-    expect(shown[0]?.options).toMatchObject({ body: "第一条", data: { url: "/#/group/g1" } });
+    expect(shown[0]?.options).toMatchObject({ body: "第一条", data: { url: "/#/group/g1" }, navigate: "https://hob.example/#/group/g1" });
     expect(shown[1]?.options).not.toHaveProperty("tag");
     expect(shown[1]?.options).not.toHaveProperty("renotify");
     expect(shown[1]?.options).toMatchObject({ body: "第二条", data: { url: "/#/group/g1" } });

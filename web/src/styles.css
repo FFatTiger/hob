@@ -9455,7 +9455,7 @@ button.screen,
 .app-fact { display: flex; align-items: center; gap: 12px; min-height: 46px; }
 .app-fact .k { flex: none; width: 72px; color: var(--text3); font-size: 13px; }
 .app-fact .v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
-.app-fact .v.app-addr { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.app-fact .v.app-addr { display: block; min-width: 0; overflow-wrap: anywhere; white-space: normal; line-height: 1.45; font-size: 13px; }
 .app-fact-sep { color: var(--text3); }
 .app-seg { width: 168px; }
 .app-body.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; padding: 20px 24px 24px; }
@@ -9476,7 +9476,9 @@ button.screen,
 /* 地址打不开（票 328）：列表、卡片和打开的应用上都不放一个点了打不开的链接 */
 .app-broken { color: var(--danger); }
 .app-frame-broken { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
-.app-frame-why { margin: 0; max-width: 460px; color: var(--text2); font-size: 13px; line-height: 1.65; }
+.app-frame-why { margin: 0; max-width: 560px; color: var(--text2); font-size: 13px; line-height: 1.65; text-wrap: pretty; }
+.app-broken-t { color: var(--text); font-size: 15px; font-weight: 600; }
+.app-frame-broken .hob-btn { background: var(--bg); }
 
 /* 设置 → 应用：现在的方式、探测结果、四种方式的配置样例和反代样例 */
 .app-addr-long { min-width: 0; overflow-wrap: anywhere; text-align: right; line-height: 1.5; }
@@ -9490,7 +9492,7 @@ button.screen,
 .app-probe.ok i { background: var(--ok); opacity: 1; }
 .app-probe.bad { color: var(--danger); }
 .app-probe.bad i { background: var(--danger); opacity: 1; }
-.app-config { padding: 4px 0 2px; }
+.app-config { max-width: 720px; padding: 4px 0 2px; background: color-mix(in srgb, var(--text) 5%, transparent); }
 .app-config-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px 0 14px; color: var(--text3); font-size: 11px; }
 .app-config-head span { flex: 1; min-width: 0; }
 .app-config pre { margin: 0; padding: 4px 14px 12px; overflow-x: auto; color: var(--text2); font-size: 12px; line-height: 1.6; }

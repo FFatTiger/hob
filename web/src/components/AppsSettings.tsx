@@ -48,23 +48,23 @@ const CONFIG: Record<AppsMode, string> = {
 }`,
 };
 
-const CADDY = `apps.example.com {
+const caddyConfig = () => `apps.example.com {
 	reverse_proxy 127.0.0.1:30148
 }
 
-# 子域名方式：泛域名，证书要用 DNS 验证签
+# ${t("子域名方式：泛域名，证书要用 DNS 验证签")}
 *.apps.example.com {
 	reverse_proxy 127.0.0.1:30148
 }`;
 
-const NGINX = `server {
+const nginxConfig = () => `server {
     listen 443 ssl;
     server_name apps.example.com;
-    # 子域名方式写 *.apps.example.com，证书要含泛域名
+    # ${t("子域名方式写 *.apps.example.com，证书要含泛域名")}
 
     location / {
         proxy_pass http://127.0.0.1:30148;
-        # Hob 靠 Host 分应用，这一行不能少
+        # ${t("Hob 靠 Host 分应用，这一行不能少")}
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
@@ -139,7 +139,7 @@ export function AppsSettingsSection() {
                   <span className={`app-probe ${probe ? (probe.ok ? "ok" : "bad") : ""}`}>
                     <i aria-hidden="true" />{probe === null ? t("正在检测…") : probe.ok ? t("能连上") : t("连不上")}
                   </span>
-                  <button className="hob-btn" disabled={false} onClick={() => void probeApps()}>{t("重新检测")}</button>
+                  <button className="hob-btn" onClick={() => void probeApps()}>{t("重新检测")}</button>
                 </span>
               </div>
               <div className="mline">
@@ -183,8 +183,8 @@ export function AppsSettingsSection() {
       <Group>
         <div className="lbl">{t("反向代理")}</div>
         <div className="note">{t("另一个域名和子域名方式要反向代理到 Hob 的端口，并保留 Host：Hob 靠 Host 分应用。Caddy 默认保留。")}</div>
-        <Code title="Caddyfile" code={CADDY} />
-        <Code title="nginx" code={NGINX} />
+        <Code title="Caddyfile" code={caddyConfig()} />
+        <Code title="nginx" code={nginxConfig()} />
       </Group>
     </>
   );

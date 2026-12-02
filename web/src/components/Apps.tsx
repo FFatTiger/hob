@@ -194,12 +194,14 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     <div className="app-frame">
       {off ? (
         <div className="app-frame-off app-frame-broken">
+          <div className="app-broken-t">{t("地址打不开")}</div>
           <p className="app-frame-why">{brokenWhy(app, s.appsProbe)}</p>
           <button className="hob-btn" onClick={() => openSettingsSection("apps")}>{t("去设置里看怎么配")}</button>
         </div>
       ) : !running ? <p className="app-frame-off">{t("应用没在运行")}</p>
       : !html && !canEmbed(app, hobOrigin()) ? (
         <div className="app-frame-off app-frame-broken">
+          <div className="app-broken-t">{t("没法嵌在这里打开")}</div>
           <p className="app-frame-why">{t("应用和 Hob 不在同一个站点，嵌在这里浏览器会拦掉登录状态。")}</p>
           <a className="hob-btn" href={app.url} target="_blank" rel="noreferrer">{t("在新窗口打开")}</a>
         </div>

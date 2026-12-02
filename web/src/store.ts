@@ -3833,7 +3833,9 @@ export async function probeApps() {
     const body = (await response.json().catch(() => null)) as { hob?: unknown } | null;
     set({ appsProbe: response.ok && body?.hob === true ? { ok: true, at: new Date().toISOString() } : { ok: false, at: new Date().toISOString(), error: t("地址回了 {status}，不是 Hob 的应用地址。", { status: response.status }) } });
   } catch (error) {
-    set({ appsProbe: { ok: false, at: new Date().toISOString(), error: errText(error) } });
+    // 浏览器只给一句 Failed to fetch：网络不通、连接被拒、跨源被拦都是这句，原因留给设置页上的那几条
+    const timeout = error instanceof DOMException && error.name === "TimeoutError";
+    set({ appsProbe: { ok: false, at: new Date().toISOString(), error: timeout ? t("6 秒内没有回应。") : t("请求没有成功。") } });
   }
 }
 

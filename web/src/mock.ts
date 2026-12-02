@@ -3107,10 +3107,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
   // 票 326：演示的应用和动态
   const appList = demoApps(at, minsAgo);
-  // 打卡页和订单在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
+  // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
   const appTalk: [string, string, string, string][] = [
     ["hob", "daka", "帮我做个打卡页，跑步、读书、早睡三件，每天点一下就行。", "做好了。手机上打开以后加到主屏幕，用起来和一个应用一样。"],
     ["coin", "orders", "网店每来一单都推给我，超过五百的马上告诉我。", "接上了：一直在后台收订单，收到就记下来，超过 500 的马上提醒你。"],
+    ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加
   for (const [aid, appId, ask, reply] of scene.startsWith("readme") ? [] : appTalk) {

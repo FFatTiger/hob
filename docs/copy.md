@@ -64,6 +64,7 @@
 | 跑 / 读 / 写 / 改 / 搜 / 找 / 看（任务过程里的动作） | 运行 / 读取 / 写入 / 修改 / 搜索 / 查找 / 列出 |
 | 事项 / 待办清单 / 拆出来的子任务 / 完成标准 / 检查结果 | 待办（一个会话一份，每项只有做什么和做到哪儿：未开始 / 进行中 / 已完成） |
 | 头像系列（界面上的） | 头像（一套头像是形象 × 画风，分两行选） |
+| 挂着的小程序 / 后台程序 | 应用（助手替你一直挂着的程序，带不带网页都叫应用） |
 
 表里没有的词，按同样的标准选：正式软件产品的设置页、提示里会怎么写，就怎么写。
 
@@ -90,6 +91,7 @@
 | 只读 / 会改动 / 回调地址 | read-only / makes changes / callback URL |
 | 助手 / 主助手 | assistant / main assistant |
 | 任务 / 任务卡 / 任务记录 | job / job card / job history |
+| 应用 / 应用地址 / 应用端口 | app / app address / app port |
 | 转交 / 转交卡 | delegation / delegation card |
 | 定时任务 / 立即运行 / 检查脚本 | schedule / Run now / check script |
 | 规则 / 全局规则 | rule / global rules |

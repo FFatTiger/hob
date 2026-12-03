@@ -54,7 +54,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "search": return "globe";
     case "skills": return "book";
     case "desktop": return "monitor";
-    case "apps": return "panel";
+    case "apps": return "apps";
     case "work": return "tasks";
     case "usage": return "chart";
     case "about": return "info";

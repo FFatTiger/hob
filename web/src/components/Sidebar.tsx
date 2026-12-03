@@ -75,7 +75,7 @@ export function Sidebar() {
           <span className="sp">{t("知识库")}</span>
         </button>
         <button className="frow" onClick={openApps}>
-          <Icon name="layers" size={18} />
+          <Icon name="apps" size={18} />
           <span className="sp">{t("应用")}</span>
         </button>
         <button className="frow" onClick={openSettings}>

@@ -184,7 +184,7 @@ export function HomeFeed({ onPick }: { onPick: (text: string) => void }) {
           </div>
           {hiddenAsks > 0 ? (
             <button className="hmore" onClick={() => setExpanded(!expanded)}>
-              {expanded ? t("收起") : t("还有 {n} 条", { n: hiddenAsks })}
+              {expanded ? t("收起") : <>{t("还有 {n} 条", { n: hiddenAsks })}<Icon name="down" size={12} /></>}
             </button>
           ) : null}
         </Section>

@@ -8791,7 +8791,7 @@ button.hcard { cursor: pointer; transition: background var(--t-fast) var(--ease-
 @media (hover: hover) {
   .hlink:hover { color: var(--text); }
 }
-.hmore { align-self: flex-start; padding: 2px 10px; color: var(--text3); font-size: 12.5px; }
+.hmore { align-self: flex-start; display: inline-flex; align-items: center; gap: 3px; padding: 2px 10px 2px 0; color: var(--text3); font-size: 12.5px; }
 @media (hover: hover) {
   .hmore:hover { color: var(--text2); }
 }

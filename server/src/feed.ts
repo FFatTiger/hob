@@ -11,6 +11,7 @@ import type { Assistant, FeedLink, FeedPost, FeedSettings, Item } from "../../sh
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir, memoryDir, systemDir } from "./config.ts";
 import { assistantForPlace, jobModel } from "./models.ts";
+import { intervalCron } from "./proactive.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { searchTools } from "./search.ts";
 import { newId } from "./ids.ts";
@@ -316,7 +317,7 @@ export class FeedService {
     if (!settings.enabled) return;
     const proactive = this.runtime.settings.settings.general.proactive;
     const minutes = proactive?.intervalMinutes && proactive.intervalMinutes >= 30 ? proactive.intervalMinutes : 60;
-    this.cron = new Cron(`*/${minutes} * * * *`, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态这一轮失败：", error)));
+    this.cron = new Cron(intervalCron(minutes), { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态这一轮失败：", error)));
   }
 
   nextRunAt(): Date | undefined {
@@ -522,7 +523,7 @@ export class FeedService {
         thinking: picked.model.thinking,
         memory: this.runtime.settings.memory().provider as "off" | "local" | "lore",
         systemPrompt: () => this.systemPrompt(assistant),
-        tools: [...tools.map((tool) => tool.name)],
+        tools: [...tools.map((tool) => tool.name), "post_feed"],
         customTools: [...tools, this.postFeedTool(assistant.id)],
       });
       try {

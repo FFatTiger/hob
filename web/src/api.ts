@@ -8,6 +8,7 @@ import type {
   AnswerApprovalBody,
   Assistant,
   AppLogLine,
+  AppStats,
   AppSummary,
   AppAccess,
   AppsSettings,
@@ -145,6 +146,8 @@ export interface HobApi {
   appsSettings(): Promise<AppsSettings>;
   /** 这个应用最近的输出 */
   appLog(id: string): Promise<{ lines: AppLogLine[] }>;
+  /** 这个应用的访问和运行数据：今天、7 天、30 天，最近一次访问，14 天曲线，7 天重启次数 */
+  appStats(id: string): Promise<AppStats>;
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
   /** 带网页的应用谁能打开：private 只有登录的用户，key 有访问密钥的人，public 任何拿到地址的人 */
   setAppAccess(id: string, access: AppAccess): Promise<{ app: AppSummary }>;
@@ -421,6 +424,7 @@ export const realApi: HobApi = {
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
+  appStats: (id) => req<AppStats>(`/api/apps/${encodeURIComponent(id)}/stats`),
   controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppAccess: (id, access) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
   appKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key`),

@@ -12,6 +12,7 @@ import { conversationTarget } from "../../shared/push-target.ts";
 import type {
   AppAccess,
   AppLogLine,
+  AppStats,
   AppSummary,
   AppsSettings,
   PluginModelOverridePatch,
@@ -178,6 +179,8 @@ export interface State {
   openAppId: string | null; // 打开着的应用；null 是列表
   appReturn: PanelPage[] | null; // 从对话里点进应用时记下右栏，返回时回到对话；null 是从列表进的
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
+  /** 打开着的应用的访问和运行数据；null 是还没取到 */
+  appStats: AppStats | null;
   appKey: AppKeyInfo | null; // 打开着的应用的访问密钥和带密钥的链接（只有「有密钥的人」档位才取）；null 是还没取到
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
@@ -419,6 +422,7 @@ function initial(): State {
     openAppId: null,
     appReturn: null,
     appLog: null,
+    appStats: null,
     appKey: null,
     appsSettings: null,
     appsSettingsError: null,
@@ -1418,7 +1422,7 @@ async function loadBootstrap(reconnect = false) {
       }
     }
     if (state.page === "knowledge") void loadKnowledge();
-    if (state.page === "apps") { void loadApps(); if (state.openAppId) void loadAppLog(state.openAppId); }
+    if (state.page === "apps") { void loadApps(); if (state.openAppId) { void loadAppLog(state.openAppId); void loadAppStats(state.openAppId); } }
     // 刷新前开着的任务页：内容要自己拉
     const top = state.panelStack.at(-1);
     if (top?.kind === "job") void loadTranscript(top.id);
@@ -2127,7 +2131,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左栏二级页的返回、设置和知识库的返回、左栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openAppId: null, appLog: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openAppId: null, appLog: null, appStats: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -3866,23 +3870,24 @@ export async function probeApps() {
 }
 
 export function openApps() {
-  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appKey: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
   void loadApps();
 }
 
 /** fromChat：从对话里的应用卡或右栏点进来的，返回时回到对话。 */
 export function openApp(id: string, fromChat = false) {
   const appReturn = fromChat && state.page === "main" ? state.panelStack : null;
-  set({ page: "apps", openAppId: id, appReturn, appLog: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: id, appReturn, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
+  void loadAppStats(id);
 }
 
 /** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），否则回到列表。 */
 export function closeApp() {
   const back = state.appReturn;
-  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null, appKey: null });
-  else set({ openAppId: null, appLog: null, appKey: null });
+  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null });
+  else set({ openAppId: null, appLog: null, appStats: null, appKey: null });
 }
 
 export function setAppsFilter(assistantId: string | null) { set({ appsFilter: assistantId }); }
@@ -3894,10 +3899,18 @@ export async function loadAppLog(id: string) {
   } catch (error) { set({ notice: t("没能取到输出：{error}", { error: errText(error) }) }); }
 }
 
+/** 打开的应用的访问数据：今天、7 天、30 天，最近一次访问，14 天曲线。 */
+export async function loadAppStats(id: string) {
+  try {
+    const stats = await api.appStats(id);
+    if (state.openAppId === id) set({ appStats: stats });
+  } catch (error) { set({ notice: t("没能取到访问数据：{error}", { error: errText(error) }) }); }
+}
+
 function putApp(app: AppSummary) { set((s) => ({ apps: s.apps.map((entry) => (entry.id === app.id ? app : entry)) })); }
 
 export async function controlApp(id: string, action: "start" | "stop" | "restart") {
-  try { putApp((await api.controlApp(id, action)).app); void loadAppLog(id); }
+  try { putApp((await api.controlApp(id, action)).app); void loadAppLog(id); void loadAppStats(id); }
   catch (error) { set({ notice: t("操作失败：{error}", { error: errText(error) }) }); }
 }
 
@@ -3928,13 +3941,13 @@ export async function setAppAutostart(id: string, on: boolean) {
 export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);
-    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id), openAppId: s.openAppId === id ? null : s.openAppId }));
+    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id), openAppId: s.openAppId === id ? null : s.openAppId, appStats: s.openAppId === id ? null : s.appStats }));
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */
 export async function showAppInChat(app: AppSummary) {
-  set({ page: "main", openAppId: null, appLog: null });
+  set({ page: "main", openAppId: null, appLog: null, appStats: null, appKey: null });
   const where: ConversationRef = app.place?.groupId
     ? { kind: "group", id: app.place.groupId }
     : app.place?.topicId ? { kind: "topic", id: app.place.topicId } : { kind: "assistant", id: app.assistantId };

@@ -103,6 +103,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
     apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图）；进程输出只在内存里
+    app-stats/<应用 id>.json  这个应用的访问和重启数据 AppDayStats[]（按天分桶，留 30 天；每分钟写一次）
     routines.json            这个助手的定时定义 Routine[]（topicId 指定到主对话或某个助手话题）
     routines/<rid>/          定时检查脚本的工作目录
     jobs/<jobId>/            这个助手的任务
@@ -180,6 +181,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **自动启动**（`AppRecord.autostart`，默认 `true`，旧记录没写时当作 `true`）：Hob 启动时只拉起 `running && autostart` 的应用；`autostart` 为假的记成「已停止」（`running` 置假并写盘），不算出错、不发事件，要用时在应用页点「启动」。用户在应用页切「Hob 启动时自动运行」（`PUT /api/apps/:id/autostart`），助手在 `start_app` 里填 `autostart`（不填时新建的用默认值，已有的保持原样）。出错后的自动重启（退避那一套）和它无关。
 - **记录**：`assistants/<id>/apps.json`，只存元数据和意图。应用 id 全局唯一，小写字母、数字和连字符，≤63 字符，由名字推出，推不出来随机一个。老记录的 `public: true` 读进来记成 `access: "public"`，其余 `"private"`，下次保存就是新格式。
 - **谁能打开**（`AppRecord.access`，`AppSummary.web.access` 同步）：三档。`private` 只有登录 Hob 的用户能打开；`key` 有访问密钥的人能打开；`public` 任何拿到地址的人都能打开。访问密钥（`AppRecord.key`，`randomBytes(24)` 的 base64url）在换成 `key` 时生成，换回别的档位留着，再换回来发出去的链接照样能用；「换一个密钥」让旧链接和已进来的访客全部失效。密钥不进 `AppSummary`、事件、工具返回和日志（模型的上下文会发给模型服务商），只有登录的用户从 `GET /api/apps/:id/key` 拿。
+- **访问数据**（`app-stats.ts`）：转发给应用的请求记一次请求数，应用回 5xx 或者连不上记一次出错。打开页面的请求（GET，且带 `Sec-Fetch-Dest: document`；没有这个头时看 `Accept` 里有没有 `text/html`）记一次访问；页面里的接口、图片、脚本只算请求。访客按浏览器算：第一次来时 Hob 种一个 `hob-app-vid`（随机值，一年有效，Path 和 `hob-app-<id>` 一样，转发时和 `hob-app-*` 一起在两个方向剥掉），只存它的哈希，不存 IP 和 User-Agent；登录了 Hob 的用户也算一个访客。按设置时区分天存在 `assistants/<id>/app-stats/<应用 id>.json`：每天一个桶（`visits`、`requests`、`errors`、`restarts`、访客哈希（每天最多 5000 个，满了只加次数）和这一天最后一次访问的时间），留 30 天，更早的丢掉；内存里攒着每分钟写一次，Hob 正常退出时再写一次，删除应用时文件一起删。重启次数也记在这里，按天。
+  - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。
+  - `AppSummary.visitsToday` 只在今天有访问时带，列表每行写「今天 N 次访问」；`show_app` 的返回里有一行数据（访问、人数、今天、请求、出错、最近一次访问、7 天重启）。运行了多久用 `since` 算，不另算在线占比。
 - **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片）、`stop_app`、`show_app`、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
 - **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
@@ -195,12 +199,13 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - **填密钥**：没有有效 cookie 也没登录 Hob 的人，Hob 直接回一页填密钥的网页（`GET /.hob/key`，照登录页的样子，不引外部资源，不跳 Hob 的登录页）：应用名、一个输入框一个按钮，表单 POST 到 `<应用地址>/.hob/key`，对了种 cookie、跳回原来的页面（`next` 只认应用自己源上的地址），错了回到这一页写「密钥不对」。比较用 `timingSafeEqual`；同一个 IP 对同一个应用 10 分钟内错 10 次就回 429（过了反代按 `X-Forwarded-For` 分桶）。登录了 Hob 的用户照握手进来，不用填密钥：应用源先跳 Hob 的 `/apps-auth`，没登录的人由它跳回应用的 `/.hob/key`（Hob 的地址还不知道时应用源直接跳过去）。
   - `/.hob/key` 不转给应用；不是 `key` 档位的应用没有这一页。
 - **Origin 检查**：Hob 的改动类 `/api` 请求和 WebSocket 握手，Origin 的主机不是 Hob 自己的（Host，或反代带的 `X-Forwarded-Host`）就 403；GET 不管。Vite 开发代理同样转发 `X-Forwarded-Host`。
-- **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/access`（body `{ access }`，用户在界面上自己改，不用确认卡），`GET /api/apps/:id/key`（`{ key, url }`，url 是带密钥的完整链接，只有登录的用户能调），`POST /api/apps/:id/key/reset`，`PUT /api/apps/:id/autostart`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
+- **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`、`/api/apps/:id/stats`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/access`（body `{ access }`，用户在界面上自己改，不用确认卡），`GET /api/apps/:id/key`（`{ key, url }`，url 是带密钥的完整链接，只有登录的用户能调），`POST /api/apps/:id/key/reset`，`PUT /api/apps/:id/autostart`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
   - 打开的应用里「谁能打开」是三段（只有我 / 有密钥的人 / 任何人）；选「有密钥的人」时下面多一组：复制带密钥的链接（复制后提示已复制）、密钥本身（等宽字、默认打码、点眼睛显示）、换一个密钥（先确认发出去的链接都会失效）。应用列表和对话里的应用卡上，「公开」和「凭密钥」都有标记。
   - 应用列表（`#/apps`）、打开的应用、对话里的 `app` 卡片和助手资料欄的「应用」都用 `AppSummary.url` 显示和打开，不再写死 `/apps/<id>/`。
   - 地址打不开（`unavailable`，或者打开列表／设置页时探 `/.hob/ping` 探不通）时不放一个点了打不开的链接，也不嵌 iframe：按钮换成「地址打不开」，点了去设置 → 应用。
   - 嵌着打开时 iframe 带 `allow-scripts allow-forms allow-same-origin`：私有应用要用自己的 cookie 和 localStorage。应用地址和 Hob 不在同一个站点（主机名最后两段不同）时不嵌，改成新窗口打开，跳站的 iframe 里的 cookie 会被浏览器当第三方 cookie 拦掉。
   - 设置 → 应用只显示，不能改：现在的方式、应用端口、对外地址、探测结果和探不通时的可能原因，四种方式各一段 `config.json`，Caddy 和 nginx 各一段反代样例；同源方式一直显示那句提醒。
+  - 打开的应用在地址和输出之间有一组「数据」（浅灰圆角底色，小标题灰字）：今天 / 7 天 / 30 天三列写访问次数和人数，下面一行小字写最近一次访问、请求数和出错数（出错为 0 时不写）、这次运行了多久、7 天重启次数，再下面是一条手写的 14 天访问柱状图（CSS，不加图表库）。没有数据时不画柱子，写「还没有人访问过」；没有网页的应用只显示运行数据。
 
 ## 归档助手
 

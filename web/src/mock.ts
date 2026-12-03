@@ -91,7 +91,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
-import { demoAppLog, demoApps, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
+import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.23.0" };
 
@@ -4325,6 +4325,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     // 演示里换方式看设置页：?mock=1&appsMode=subdomain（port / domain / subdomain / same）
     appsSettings: async () => mockAppsSettings(),
     appLog: async (id) => ({ lines: demoAppLog(id, at, minsAgo) }),
+    appStats: async (id) => clone(demoAppStats(id, minsAgo)),
     controlApp: async (id, action) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");

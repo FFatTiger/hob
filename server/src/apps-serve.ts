@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { getMimeType } from "hono/utils/mime";
 import { currentLocale, t } from "../../shared/i18n.ts";
+import { newVisitorId, VISITOR_COOKIE, VISITOR_TTL_SECONDS } from "./app-stats.ts";
 import { APP_ID_RE, type AppRecord } from "./apps.ts";
 import { COOKIE, validCookie } from "./http.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -159,9 +160,32 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
     return redirectTo(`${base}/apps-auth?app=${encodeURIComponent(id)}&next=${encodeURIComponent(publicUrl(request, url).href)}`);
   }
   if (!rec.running) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
-  if (!rec.command) return serveStatic(rec, rest);
-  if (!apps.alive(id)) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
-  return proxy(runtime, rec, rest, request, url);
+  // 打开页面才算访问：接口、图片、脚本的请求只记进请求数（见 docs/architecture.md「应用」）
+  const page = rec.web && isPageRequest(request);
+  const seen = page ? cookieValue(request, VISITOR_COOKIE) : undefined;
+  const visitor = page ? seen ?? newVisitorId() : undefined;
+  let response: Response;
+  if (!rec.command) response = serveStatic(rec, rest);
+  else if (!apps.alive(id)) return text(503, t("应用没在运行（{status}）。在 Hob 里看它的输出，或用 show_app 看原因。", { status: statusText(rec) }));
+  else response = await proxy(runtime, rec, rest, request, url);
+  apps.recordRequest(rec, { page, status: response.status, ...(visitor ? { visitor } : {}) });
+  // 第一次来的浏览器种一个访客 cookie；应用看不到它（转发时和 hob-app-* 一起剥掉）
+  return visitor && !seen ? withVisitorCookie(response, visitor, publicUrl(request).protocol === "https:") : response;
+}
+
+/** 打开页面的请求：GET，而且浏览器要的是网页（Sec-Fetch-Dest: document）；没带这个头时看 Accept 里有没有 text/html。 */
+function isPageRequest(request: Request): boolean {
+  if (request.method !== "GET") return false;
+  const dest = request.headers.get("sec-fetch-dest");
+  if (dest) return dest === "document";
+  return (request.headers.get("accept") ?? "").includes("text/html");
+}
+
+/** 给响应加一个访客 cookie：Path 和应用自己的 cookie 一样，一年有效。 */
+function withVisitorCookie(response: Response, visitor: string, secure: boolean): Response {
+  const headers = new Headers(response.headers);
+  headers.append("set-cookie", `${VISITOR_COOKIE}=${visitor}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${VISITOR_TTL_SECONDS}${secure ? "; Secure" : ""}`);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 function statusText(rec: AppRecord): string {
@@ -305,7 +329,7 @@ function serveStatic(rec: AppRecord, rest: string): Response {
   return new Response(readFileSync(file), { headers: { "content-type": getMimeType(file) ?? "application/octet-stream", "cache-control": "no-cache" } });
 }
 
-/** Hob 自己的 cookie：登录态（hob）、私有应用在应用源上的登录态（hob-app-<id>）和访问密钥的 cookie（hob-app-key-<id>），都不许带到应用程序那里。 */
+/** Hob 自己的 cookie：登录态（hob）、私有应用在应用源上的登录态（hob-app-<id>）、访问密钥的 cookie（hob-app-key-<id>）和访客 id（hob-app-vid），都不许带到应用程序那里。 */
 function isHobCookie(pair: string): boolean {
   const name = pair.trimStart().split("=", 1)[0]!.toLowerCase();
   return name === COOKIE || name.startsWith(`${COOKIE}-app-`);

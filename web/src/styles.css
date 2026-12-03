@@ -9464,6 +9464,25 @@ button.screen,
 .app-fact .v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
 .app-fact .v.app-addr { display: block; min-width: 0; overflow-wrap: anywhere; white-space: normal; line-height: 1.45; font-size: 13px; }
 .app-fact-sep { color: var(--text3); }
+/* 打开的应用的「数据」（票 332）：今天 / 7 天 / 30 天三列访问、一行运行数据、最近 14 天的柱子 */
+.app-stats-t { margin-top: 26px; margin-bottom: 8px; color: var(--text3); font-size: 12px; }
+.app-stats { padding: 16px; border-radius: 14px; background: var(--field); }
+.app-stats-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.app-stat { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.app-stat .k { color: var(--text3); font-size: 12px; }
+.app-stat .v { color: var(--text); font-size: 17px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.app-stat .s { color: var(--text3); font-size: 12px; }
+.app-stats-note { margin-top: 12px; color: var(--text3); font-size: 12px; line-height: 1.65; }
+.app-stats-part { white-space: nowrap; }
+.app-stats > .app-stats-note:first-child { margin-top: 0; }
+.app-stats-chart { margin-top: 14px; }
+.app-stats-chart-t { margin-bottom: 7px; color: var(--text3); font-size: 12px; }
+.app-stats-bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; max-width: 460px; }
+.app-stats-bar { flex: 1; min-width: 0; min-height: 2px; border-radius: 3px; background: var(--text); opacity: 0.62; }
+/* 没有访问的那天只留一点底：类名不能叫 empty，全局的 .empty 是空状态（有内边距，柱子会被撑满整格） */
+.app-stats-bar.zero { opacity: 0.1; }
+.app-stats-empty { margin-top: 12px; color: var(--text3); font-size: 12px; }
+.app-visits { color: var(--text3); }
 /* 自动运行（票 333）：开关照设置页的 .tog，标签占满左边，开关靠右 */
 .app-fact-tog .k { flex: 1; width: auto; }
 .app-seg { width: 246px; }
@@ -9476,6 +9495,7 @@ button.screen,
 .app-key-code > span.show { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.5; }
 .app-key-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .app-key-actions .hob-btn { height: 30px; font-size: 12.5px; }
+.app-seg { width: 246px; }
 .app-body.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; padding: 20px 24px 24px; }
 .app-body.split > * { max-width: none; margin: 0; }
 .app-body.split .app-frame { position: sticky; top: 0; height: calc(100vh - 130px); }

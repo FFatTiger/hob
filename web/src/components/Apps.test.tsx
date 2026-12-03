@@ -148,7 +148,7 @@ describe("应用", () => {
     expect(html).toContain("访问密钥");
     expect(html).toContain("复制带密钥的链接");
     expect(html).toContain("换一个密钥");
-    expect(html).toContain("•".repeat(32));
+    expect(html).toContain("•".repeat(20));
     expect(html).not.toContain("k2Jf9QxLmZ8wY3vR7tN1bC4dE6gH0pSa");
   });
 

@@ -294,7 +294,7 @@ function AppKey({ app }: { app: AppSummary }) {
       <span className="k">{t("访问密钥")}</span>
       <div className="v app-key">
         <span className="app-key-code">
-          <span>{show ? (info?.key || "…") : "•".repeat(info?.key.length || 16)}</span>
+          <span className={show ? "show" : ""}>{show ? (info?.key || "…") : "•".repeat(20)}</span>
           <button className="hob-icon-btn" title={show ? t("隐藏密钥") : t("显示密钥")} aria-label={show ? t("隐藏密钥") : t("显示密钥")} onClick={() => setShow(!show)}>
             <Icon name={show ? "eyeoff" : "eye"} size={15} />
           </button>

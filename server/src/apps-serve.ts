@@ -224,8 +224,8 @@ function keyPage(rec: AppRecord, action: string, next: string, error: string | u
 <meta name="robots" content="noindex">
 <title>${esc(rec.name)}</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--card:#fff;--side:#f6f6f4;--line:#ececea;--text:#18181a;--text2:#6d6d72;--text3:#a4a4a9;--field:#efefec;--sel:#eaeae6;--on:#18181a;--on-text:#fff;--danger:#d92d20}
-@media (prefers-color-scheme:dark){:root{--bg:#151516;--card:#2c2c30;--side:#1b1b1d;--line:#262629;--text:#ececed;--text2:#a1a1a7;--text3:#6b6b71;--field:#232326;--sel:#2a2a2d;--on:#f1f1ef;--on-text:#151516;--danger:#ff6b5e}}
+:root{color-scheme:light dark;--bg:#fff;--card:#fff;--side:#f6f6f4;--line:#ececea;--text:#18181a;--text2:#6d6d72;--text3:#a4a4a9;--field:#efefec;--sel:#eaeae6;--on:#18181a;--on-text:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#151516;--card:#2c2c30;--side:#1b1b1d;--line:#262629;--text:#ececed;--text2:#a1a1a7;--text3:#6b6b71;--field:#232326;--sel:#2a2a2d;--on:#f1f1ef;--on-text:#151516}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--side);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif}
 .card{width:340px;max-width:calc(100vw - 32px);background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px 22px 20px;display:flex;flex-direction:column;align-items:center;text-align:center}
@@ -238,7 +238,7 @@ form{width:100%;margin-top:18px}
 .field input::placeholder{color:var(--text3)}
 .btn{width:100%;height:38px;border:0;border-radius:11px;background:var(--on);color:var(--on-text);font-size:13px;font-weight:500;cursor:pointer}
 .btn:active{opacity:.85}
-.err{width:100%;margin:10px 0 0;color:var(--danger);font-size:12.5px;text-align:left}
+.err{width:100%;margin:10px 0 0;padding:10px 12px;border-radius:10px;background:rgba(255,106,43,.1);color:#ff6a2b;font-size:13px;line-height:1.5;text-align:left}
 .shake{animation:shake .24s}
 @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
 </style>

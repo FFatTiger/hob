@@ -8,6 +8,7 @@ import type {
   AnswerApprovalBody,
   Assistant,
   AppLogLine,
+  AppStats,
   AppSummary,
   AppsSettings,
   AssistantSummary,
@@ -144,6 +145,8 @@ export interface HobApi {
   appsSettings(): Promise<AppsSettings>;
   /** 这个应用最近的输出 */
   appLog(id: string): Promise<{ lines: AppLogLine[] }>;
+  /** 这个应用的访问和运行数据：今天、7 天、30 天，最近一次访问，14 天曲线，7 天重启次数 */
+  appStats(id: string): Promise<AppStats>;
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
   /** 带网页的应用：public 为 true 时不用登录也能打开 */
   setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
@@ -415,6 +418,7 @@ export const realApi: HobApi = {
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
+  appStats: (id) => req<AppStats>(`/api/apps/${encodeURIComponent(id)}/stats`),
   controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),

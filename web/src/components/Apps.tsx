@@ -1,8 +1,8 @@
 // 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { t } from "../../../shared/i18n.ts";
-import type { AppStatus, AppSummary } from "../../../shared/types.ts";
+import { t, currentLocale } from "../../../shared/i18n.ts";
+import type { AppStats, AppStatus, AppSummary } from "../../../shared/types.ts";
 import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
@@ -40,6 +40,12 @@ function upFor(since: string, now = Date.now()): string {
   if (mins < 60) return t("{n} 分钟", { n: mins });
   if (mins < 24 * 60) return t("{n} 小时", { n: Math.floor(mins / 60) });
   return t("{n} 天", { n: Math.floor(mins / 1440) });
+}
+
+/** 柱子上的日期：「11月20日」「Nov 20」。 */
+function dayText(date: string): string {
+  const locale = currentLocale() === "en" ? "en-US" : "zh-CN";
+  return new Intl.DateTimeFormat(locale, { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${date}T00:00:00Z`));
 }
 
 const STATUS: Record<AppStatus, () => string> = {
@@ -134,7 +140,7 @@ function AppRow({ app }: { app: AppSummary }) {
         <span className="app-row-meta">
           {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
           <span>{assistant?.name ?? app.assistantId}</span>
-          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}{app.web.public ? <span className="app-public">{t("公开")}</span> : null}</> : null}
+          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}{app.visitsToday ? <><span aria-hidden="true">·</span><span className="app-visits">{t("今天 {n} 次访问", { n: app.visitsToday })}</span></> : null}{app.web.public ? <span className="app-public">{t("公开")}</span> : null}</> : null}
         </span>
       </span>
       <span className="app-row-since">{app.status === "running" ? upFor(app.since) : ""}</span>
@@ -142,7 +148,67 @@ function AppRow({ app }: { app: AppSummary }) {
   );
 }
 
-/** 打开的应用：顶上一行是名字、状态和操作；下面是几条事实、网页本身（带网页的）和最近的输出。 */
+/**
+ * 打开的应用的「数据」：带网页的有今天 / 7 天 / 30 天的访问和人数、最近 14 天的柱状图；
+ * 只有后台跑的应用没有访问，只写运行数据（这次运行了多久、7 天重启几次）。
+ */
+function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
+  if (!stats) return null;
+  const web = Boolean(app.web);
+  const running = app.status === "running";
+  const recent = stats.days.reduce((sum, day) => sum + day.visits, 0);
+  const max = Math.max(1, ...stats.days.map((day) => day.visits));
+  const note = [
+    web && stats.lastVisitAt ? t("最近一次访问 {when}", { when: fmtWhen(stats.lastVisitAt) }) : null,
+    web && stats.month.requests
+      ? stats.month.errors
+        ? t("30 天里请求 {n} 次，出错 {e} 次", { n: stats.month.requests, e: stats.month.errors })
+        : t("30 天里请求 {n} 次", { n: stats.month.requests })
+      : null,
+    running ? t("这次运行了 {time}", { time: upFor(app.since) }) : null,
+    t("7 天里重启过 {n} 次", { n: stats.restartsWeek }),
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <>
+      <div className="app-stats-t">{t("数据")}</div>
+      <div className="app-stats">
+        {web ? (
+          <div className="app-stats-cols">
+            {([
+              { key: "today", label: t("今天"), range: stats.today },
+              { key: "week", label: t("7 天"), range: stats.week },
+              { key: "month", label: t("30 天"), range: stats.month },
+            ]).map(({ key, label, range }) => (
+              <div key={key} className="app-stat">
+                <span className="k">{label}</span>
+                <span className="v">{t("{n} 次访问", { n: range.visits })}</span>
+                <span className="s">{t("{n} 个人", { n: range.visitors })}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="app-stats-note">{note.map((part, index) => <span key={index}>{index ? " · " : null}<span className="app-stats-part">{part}</span></span>)}</div>
+        {web ? (recent ? (
+          <div className="app-stats-chart">
+            <div className="app-stats-chart-t">{t("最近 14 天")}</div>
+            <div className="app-stats-bars" role="img" aria-label={t("最近 14 天每天访问 {n} 次", { n: recent })}>
+              {stats.days.map((day) => (
+                <span
+                  key={day.date}
+                  className={`app-stats-bar${day.visits ? "" : " empty"}`}
+                  style={{ height: `${Math.max(4, Math.round((day.visits / max) * 100))}%` }}
+                  title={`${dayText(day.date)} · ${t("{n} 次访问", { n: day.visits })}`}
+                />
+              ))}
+            </div>
+          </div>
+        ) : <div className="app-stats-empty">{stats.month.visits ? t("最近 14 天没有人访问") : t("还没有人访问过")}</div>) : null}
+      </div>
+    </>
+  );
+}
+
+/** 打开的应用：顶上一行是名字、状态和操作；下面是几条事实、数据、网页本身（带网页的）和最近的输出。 */
 function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const s = useApp();
   const menu = useMenu();
@@ -249,9 +315,9 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </span>
       </div>
       {split ? (
-        <div className="app-body split">{frame}<div className="app-side">{facts}{output}</div></div>
+        <div className="app-body split">{frame}<div className="app-side">{facts}<AppData app={app} stats={s.appStats} />{output}</div></div>
       ) : (
-        <div className="app-body">{facts}{frame}{output}</div>
+        <div className="app-body">{facts}<AppData app={app} stats={s.appStats} />{frame}{output}</div>
       )}
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box}>

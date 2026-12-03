@@ -1,5 +1,5 @@
 // 演示数据：应用（票 326）。只在 ?mock=1 里用。
-import type { AppLogLine, AppSummary } from "../../shared/types.ts";
+import type { AppLogLine, AppStats, AppSummary } from "../../shared/types.ts";
 
 type When = (daysAgo: number, h: number, m?: number) => string;
 type Ago = (minutes: number) => string;
@@ -75,10 +75,10 @@ export function mockAppHtml(id: string): string | undefined {
 /** 六个演示应用：三个带网页（一个公开），三个只在后台跑（运行中、已停止、出错各一个）。 */
 export function demoApps(at: When, ago: Ago): AppSummary[] {
   return [
-    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), web: { public: false }, url: `${MOCK_APPS_BASE}/daka/` },
+    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), web: { public: false }, url: `${MOCK_APPS_BASE}/daka/`, visitsToday: 4 },
     { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5) },
-    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), web: { public: true }, url: `${MOCK_APPS_BASE}/trip/` },
-    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), web: { public: false }, url: `${MOCK_APPS_BASE}/ledger/` },
+    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), web: { public: true }, url: `${MOCK_APPS_BASE}/trip/`, visitsToday: 2 },
+    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), web: { public: false }, url: `${MOCK_APPS_BASE}/ledger/`, visitsToday: 1 },
     // 地址打不开的例子：部署时应用端口没开放，列表和卡片上都不放一个点了打不开的链接
     { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), web: { public: false }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
     { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40) },
@@ -129,4 +129,80 @@ export function demoAppLog(id: string, at: When, ago: Ago): AppLogLine[] {
     ],
   };
   return lines[id] ?? [];
+}
+
+/** 最近 14 天的日期（最后一个是今天），演示数据的柱子用。 */
+function mockDays(visits: number[], now = new Date()): { date: string; visits: number }[] {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return visits.map((count, index) => {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (visits.length - 1 - index));
+    return { date: `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, visits: count };
+  });
+}
+
+/** 演示的访问数据：days 是最近 14 天每天的访问次数（最后一个是今天），今天和 7 天的合计从它算。 */
+function mockStats(parts: {
+  days: number[];
+  monthVisits: number;
+  visitors: [today: number, week: number, month: number];
+  requests: [today: number, week: number, month: number];
+  errors?: [week: number, month: number];
+  restartsWeek?: number;
+  lastVisitAt?: string;
+}): AppStats {
+  const today = parts.days.at(-1) ?? 0;
+  const week = parts.days.slice(-7).reduce((sum, count) => sum + count, 0);
+  const [todayPeople, weekPeople, monthPeople] = parts.visitors;
+  const [todayRequests, weekRequests, monthRequests] = parts.requests;
+  const [weekErrors = 0, monthErrors = 0] = parts.errors ?? [];
+  return {
+    today: { visits: today, visitors: todayPeople, requests: todayRequests, errors: 0 },
+    week: { visits: week, visitors: weekPeople, requests: weekRequests, errors: weekErrors },
+    month: { visits: parts.monthVisits, visitors: monthPeople, requests: monthRequests, errors: monthErrors },
+    ...(parts.lastVisitAt ? { lastVisitAt: parts.lastVisitAt } : {}),
+    days: mockDays(parts.days),
+    restartsWeek: parts.restartsWeek ?? 0,
+  };
+}
+
+const NO_VISITS = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/** 每个演示应用的访问和运行数据。打卡、出行计划、账本有人用；库存盘点刚做好还没人打开。 */
+export function demoAppStats(id: string, ago: Ago): AppStats {
+  switch (id) {
+    case "daka":
+      return mockStats({
+        days: [3, 2, 4, 0, 5, 1, 3, 3, 4, 3, 5, 2, 2, 4],
+        monthVisits: 88,
+        visitors: [2, 5, 12],
+        requests: [38, 214, 412],
+        errors: [0, 2],
+        restartsWeek: 1,
+        lastVisitAt: ago(26),
+      });
+    case "trip":
+      return mockStats({
+        days: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 2],
+        monthVisits: 6,
+        visitors: [2, 4, 4],
+        requests: [12, 24, 24],
+        lastVisitAt: ago(42),
+      });
+    case "ledger":
+      return mockStats({
+        days: [1, 0, 2, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1],
+        monthVisits: 31,
+        visitors: [1, 2, 2],
+        requests: [9, 44, 140],
+        errors: [1, 1],
+        restartsWeek: 0,
+        lastVisitAt: ago(90),
+      });
+    case "stock":
+      return mockStats({ days: NO_VISITS, monthVisits: 0, visitors: [0, 0, 0], requests: [0, 0, 0], restartsWeek: 1 });
+    case "news-digest":
+      return mockStats({ days: NO_VISITS, monthVisits: 0, visitors: [0, 0, 0], requests: [0, 0, 0], restartsWeek: 3 });
+    default:
+      return mockStats({ days: NO_VISITS, monthVisits: 0, visitors: [0, 0, 0], requests: [0, 0, 0] });
+  }
 }

@@ -39,10 +39,11 @@ function stillSelf(runtime: HobRuntime, approvalId: string): Approval | undefine
   return approval && approval.status === "pending" && isSelfLoginCard(approval) ? approval : undefined;
 }
 
-/** 抓到以后把这一块放到卡上：只有主机名、用户名、能存的提供者和已有条目，没有密码。 */
+/** 抓到以后把这一块放到卡上：只有主机名、用户名、能存的提供者和已有条目，没有密码。卡刚被答复或收起时不写回。 */
 function publishCapture(runtime: HobRuntime, approval: Approval, capture: LoginCapture): void {
-  if (!approval.login) return;
-  const next: Approval = { ...approval, login: { ...approval.login, capture } };
+  const current = runtime.store.approval(approval.id);
+  if (!current || current.status !== "pending" || !current.login) return;
+  const next: Approval = { ...current, login: { ...current.login, capture } };
   runtime.store.saveApproval(next);
   if (next.groupId) runtime.groups.publish(next.groupId);
   runtime.bus.emit({ type: "approval", approval: next });

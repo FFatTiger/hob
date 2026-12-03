@@ -9,6 +9,7 @@ import { setLocale, type Locale } from "../../shared/i18n.ts";
 import "./i18n/en/index.ts";
 import type { Bus } from "./bus.ts";
 import { DesktopService } from "./desktop.ts";
+import { createMemoryManager, type MemoryManager } from "./memory/registry.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { DesktopControl } from "./desktop-control.ts";
 import { DesktopEvents } from "./desktop-events.ts";
@@ -16,7 +17,6 @@ import { DelegationManager } from "./delegations.ts";
 import type { GroupManager } from "./groups.ts";
 import type { AssistantTopicManager } from "./assistant-topics.ts";
 import type { HobConfig } from "./config.ts";
-import { memoryDir } from "./config.ts";
 import { ModelCatalog } from "./models.ts";
 import type { PiHost } from "./pi.ts";
 import type { ProviderService } from "./providers.ts";
@@ -87,6 +87,8 @@ export interface HobRuntime {
   providerPlugins: ProviderPluginManager;
   /** 界面可改的设置（settings.json），每次现读所以改完立即生效 */
   settings: SettingsStore;
+  /** 统一记忆管理器（off / local / kioku / lore 及可扩展适配器的注册与会话生命周期） */
+  memory: MemoryManager;
   desktop: DesktopService;
   desktopControl: DesktopControl;
   desktopEvents: DesktopEvents;
@@ -130,15 +132,30 @@ export interface CreateRuntimeOptions {
   pushSender?: PushSender;
   /** 测试注入假的服务商接口（拉模型列表用）和价格表接口（价格用） */
   fetchImpl?: typeof fetch;
+  /** 可注入隔离的环境变量（供记忆部署态/导入隔离测试） */
+  env?: NodeJS.ProcessEnv;
+  /** 可注入自定义记忆管理器实例 */
+  memory?: MemoryManager;
   /** 测试用：覆盖供应商插件的 Bun 下载地址、闲置超时等 */
   providerPlugins?: Pick<ProviderPluginManagerOptions, "bunOptions" | "hostIdleMs" | "hostScriptPath">;
 }
 
 /** 建出全部服务（不包含 HTTP 和定时器启动），测试和 startHob 共用。 */
 export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
-  // 本地记忆插件在模块加载时就把记忆目录定下来：直接覆盖（启动入口已经指过一次，测试单独建运行时也要对）
-  process.env.PI_MEMORY_DIR = memoryDir(options.home);
-  const store = new StoreImpl(options.home);
+  let settings: SettingsStoreImpl | undefined;
+  const memory: MemoryManager = options.memory ?? createMemoryManager({
+    home: options.home,
+    getProvider: () => (settings ? settings.memory().provider : memory.resolveProvider(undefined, options.home)),
+    getLocale: () => settings?.settings.general.locale ?? "zh-CN",
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.env ? { env: options.env } : {}),
+  });
+  // 记忆提供者环境变量统一对齐到 options.home（启动入口已经指过一次，测试单独建运行时也要对）
+  memory.applyBootEnv(options.home, options.env ?? process.env);
+  // 统一实例注入：PiHost / Store / SettingsStore / PluginHost 共用同一份 runtime.memory
+  options.pi.home = options.home;
+  options.pi.memory = memory;
+  const store = new StoreImpl(options.home, memory);
   store.init();
   store.validate();
   store.ensurePrimary();
@@ -156,8 +173,10 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   // 登记表要在读设置之前建好：设置里指着一套自己设计的或插件装的系列时才认得，不会被当成无效退回火苗
   const avatarSeries = new AvatarSeriesRegistry(options.home, avatars, faces);
   avatarSeries.refresh();
-  const settings = new SettingsStoreImpl(options.home, {
+  settings = new SettingsStoreImpl(options.home, {
     ...(options.legacyModels ? { legacyModels: options.legacyModels } : {}),
+    memory,
+    ...(options.env ? { env: options.env } : {}),
   });
   applyNetworkProxy(settings.settings.general.proxy, settings.settings.general.noProxy);
   // 思考档只看 Hob 自己的设置（默认规则 + 每个模型的自定义档位），不看引擎注册表里自带的映射
@@ -175,6 +194,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     const { proxy, noProxy } = settings.settings.general;
     return { proxy, noProxy };
   });
+  plugins.memory = memory;
   try { plugins.migrationErrors = plugins.store.migrateLegacy(); plugins.store.migrateEmailService(); plugins.migrationErrors.push(...plugins.store.migrateProfiles()); }
   catch (error) { plugins.migrationErrors = [error instanceof Error ? error.message : String(error)]; }
   // models.dev 的价格和模型上限：消耗页算钱，供应商插件没给上下文/输出上限时也从这里补
@@ -208,7 +228,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     plugins,
     providerPlugins,
     settings,
-    desktop: new DesktopService(options.home, settings),
+    memory,
+    desktop: new DesktopService(options.home, settings, options.env),
     providers,
     models,
   } as HobRuntime;

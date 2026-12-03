@@ -67,7 +67,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   prepareHome(home);
   ensurePlaywrightCli(engineDir(home));
   const env = process.env;
-  const pi = options.pi ?? new PiHost({ engineDir: engineDir(home) });
+  const pi = options.pi ?? new PiHost({ home, engineDir: engineDir(home) });
   // config.json 里的旧模型字段在 loadConfig 里被清掉，所以先读出来搬进设置
   const legacyModels = readLegacyModels(home);
   const config = loadConfig(home, env);
@@ -143,6 +143,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime.jobs.disposeAll();
       runtime.router.recordShutdownTurns();
       runtime.router.disposeAll();
+      await runtime.memory.close();
       await runtime.providerPlugins.close();
       await runtime.plugins.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

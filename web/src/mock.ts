@@ -33,6 +33,11 @@ import type {
   JobsPage,
   JobStep,
   FileMeta,
+  KiokuDevicePollResult,
+  KiokuDeviceStartResult,
+  KiokuImportView,
+  KiokuTestResult,
+  LocalMemoryMigrateResult,
   LoreTestResult,
   MemoryConfig,
   MemoryProvider,
@@ -3094,6 +3099,75 @@ function mockThinking(
 /** 演示模式里的「本机配置」：来源目录和能导入的项。 */
 const MOCK_IMPORT_SOURCE = "/Users/me/.pi/agent";
 const MOCK_LORE_SOURCE = "/Users/me/.lore";
+const MOCK_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function mockIpv4ToInt(octets: readonly number[]): number {
+  return ((octets[0]! << 24) | (octets[1]! << 16) | (octets[2]! << 8) | octets[3]!) >>> 0;
+}
+
+const MOCK_PRIVATE_IPV4_RANGES: readonly (readonly [number, number])[] = [
+  [mockIpv4ToInt([127, 0, 0, 0]), 8],
+  [mockIpv4ToInt([10, 0, 0, 0]), 8],
+  [mockIpv4ToInt([172, 16, 0, 0]), 12],
+  [mockIpv4ToInt([192, 168, 0, 0]), 16],
+  [mockIpv4ToInt([169, 254, 0, 0]), 16],
+  [mockIpv4ToInt([100, 64, 0, 0]), 10],
+];
+
+function isMockPlainHttpAllowedHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (MOCK_LOOPBACK_HOSTS.has(lower)) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    if (octets.every((octet) => octet <= 255)) {
+      const value = mockIpv4ToInt(octets);
+      if (MOCK_PRIVATE_IPV4_RANGES.some(([base, bits]) => value >>> (32 - bits) === base >>> (32 - bits))) return true;
+    }
+  }
+  if (lower.startsWith("[") && lower.endsWith("]")) {
+    const addr = lower.slice(1, -1);
+    if (/^f[cd][0-9a-f]{2}:/.test(addr) || /^fe[89ab][0-9a-f]:/.test(addr)) return true;
+  }
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.(local|ts\.net)$/.test(lower);
+}
+
+function validateMockKiokuUrl(raw: string):
+  | { ok: true; baseUrl: string }
+  | { ok: false; reason: "invalid_url" | "insecure_http"; message: string } {
+  if (/\p{Cc}/u.test(raw)) {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址不能包含空白或控制字符" };
+  }
+  const baseUrl = raw.trim().replace(/\/+$/, "");
+  if (!baseUrl) {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址不能为空" };
+  }
+  if (/[\s\p{Cc}]/u.test(baseUrl)) {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址不能包含空白或控制字符" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址不是合法的 URL" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址必须是 http(s)" };
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return { ok: false, reason: "invalid_url", message: "Kioku 服务地址不能包含用户名、密码、查询参数或片段" };
+  }
+  if (parsed.protocol === "http:" && !isMockPlainHttpAllowedHost(parsed.hostname)) {
+    return { ok: false, reason: "insecure_http", message: "公网地址必须使用 https，明文 http 仅允许本机或局域网地址。" };
+  }
+  return { ok: true, baseUrl };
+}
+
+const MOCK_KIOKU_SOURCE = "/Users/me/.config/kioku";
+const MOCK_KIOKU_PROFILES: KiokuImportView["items"] = [
+  { profile: "default", baseUrl: "http://127.0.0.1:18920", keyPresent: true },
+  { profile: "cloud", baseUrl: "https://kioku.example.com", keyPresent: true },
+];
 const MOCK_PROVIDER_IMPORTS: ProviderImportItem[] = [
   { id: "anthropic", kind: "builtin", models: 12, key: "literal", exists: true, selectable: true },
   {
@@ -4228,7 +4302,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     providerExplicit: false,
     lorePlugin: "1.12.5",
     lore: { configured: false, baseUrl: null, source: "none", tokenConfigured: false },
+    kioku: { configured: false, baseUrl: null, source: "none", deployed: false, keyConfigured: false },
+    localMemory: { hasEntries: true, entryCount: 3, migratedCount: 0, remainingCount: 3 },
   };
+  let kiokuDeviceSeq = 0;
+  const kiokuDeviceFlows = new Map<string, { baseUrl: string; polls: number; cancelled: boolean; expiresAtMs: number }>();
   /** 模拟模式里已经订阅的设备：看图用的假设备。 */
   const devices: PushView["devices"] = [
     { endpoint: "https://push.example/mock-iphone", label: "iPhone", createdAt: new Date(Date.now() - 3 * 86400_000).toISOString() },
@@ -4709,6 +4787,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const skill = (id: string, source: "hob" | "common" | "lore", description: string, content: string, overridden = false, extra: { title?: string; version?: number; updatedAt?: string; rollbackable?: boolean } = {}) =>
         ({ id, name: id, description, source, content, enabled: !off.includes(`${source}:${id}`), overridden, ...extra });
       const at = new Date(Date.now() - 86400_000 * 2).toISOString();
+      const loreActive = memory.provider === "lore";
       return { skills: [
         skill("weekly-report", "hob", "按固定结构整理本周进展、风险和下周计划，生成可直接发出的周报。", "# 周报\n\n1. 汇总本周做完的事\n2. 列出风险和需要的支持\n3. 写下周计划", false, { title: "每周周报", version: 3, updatedAt: at, rollbackable: true }),
         skill("research", "hob", "查阅可靠来源，交叉核对后整理结论，并为每条结论注明出处。", "# 研究\n\n查阅可靠来源，整理结论并注明出处。", false, { title: "资料研究", version: 1, updatedAt: at, rollbackable: false }),
@@ -4716,9 +4795,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         skill("browser", "common", "在浏览器中打开页面、操作并截图，验证改动是否生效。", "# 浏览器\n\n通过浏览器检查和验证页面。"),
         skill("pdf", "common", "读取、拆分、合并 PDF，提取其中的表格和文字。", "# PDF\n\n处理 PDF 文件。"),
         skill("research", "common", "通用的资料检索流程。", "# research", true),
-        skill("meeting-notes", "lore", "把会议记录整理成带待办的纪要。", "# 纪要\n\n1. 分段\n2. 列出待办"),
-        skill("release-notes", "lore", "把一批变更整理成可直接发出的发布说明。", "# 发布说明\n\n按模块分组，标注影响面。"),
-      ], loreActive: true, loreUrl: "https://lore.example.com" };
+        ...(loreActive ? [
+          skill("meeting-notes", "lore", "把会议记录整理成带待办的纪要。", "# 纪要\n\n1. 分段\n2. 列出待办"),
+          skill("release-notes", "lore", "把一批变更整理成可直接发出的发布说明。", "# 发布说明\n\n按模块分组，标注影响面。"),
+        ] : []),
+      ], loreActive, loreUrl: loreActive ? (memory.lore.baseUrl ?? "https://lore.example.com") : memory.lore.baseUrl };
     },
     skillsImport: async () => ({ found: true, skipped: [], skills: [{ id: "review", name: "review", description: "检查代码和资料。", exists: false }, { id: "research", name: "research", description: "整理研究结果。", exists: true }] }),
     importSkills: async (_source, ids) => ({ imported: ids, skipped: [], errors: [] }),
@@ -5018,6 +5099,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (provider === "lore" && !memory.lore.configured) {
         throw new ApiError(400, "Lore 尚未配置：请先填写服务地址和 Token 并测试连接");
       }
+      if (provider === "kioku" && !memory.kioku.configured) {
+        throw new ApiError(400, "Kioku 尚未配置完成：请先通过浏览器授权登录，或填写服务地址与 API Key。");
+      }
       memory.provider = provider;
       memory.providerExplicit = true;
       db.settings.revision += 1;
@@ -5059,6 +5143,166 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         tokenConfigured: true,
       };
       return clone({ ...memory, revision: db.settings.revision });
+    },
+    putKioku: async (body) => {
+      if (memory.kioku.deployed) throw new ApiError(400, "Kioku 由部署配置，不能在此修改。");
+      const checked = validateMockKiokuUrl(body.baseUrl);
+      if (!checked.ok) throw new ApiError(400, checked.message);
+      const baseUrl = checked.baseUrl;
+      const sameBase = memory.kioku.baseUrl === baseUrl;
+      const providedKey = body.apiKey?.trim() ?? "";
+      const keyConfigured = providedKey !== "" ? true : (sameBase ? memory.kioku.keyConfigured : false);
+      const canWrite = providedKey === "readonly" ? false : (sameBase && providedKey === "" ? (memory.kioku.canWrite ?? true) : true);
+      memory.kioku = {
+        configured: keyConfigured,
+        baseUrl,
+        source: "config",
+        deployed: false,
+        keyConfigured,
+        ...(keyConfigured ? {
+          keyName: "Hob",
+          keyPrefix: "kk_mock",
+          canWrite,
+          canResolveCredentials: false,
+          allowedRealms: null,
+          focusRealms: null,
+          envs: ["prod"],
+          serverVersion: "3.0.0",
+          pendingDreamCount: 2,
+        } : {}),
+      };
+      return clone({ ...memory, revision: db.settings.revision });
+    },
+    kiokuTest: async (body): Promise<KiokuTestResult> => {
+      const checked = validateMockKiokuUrl(body.baseUrl ?? memory.kioku.baseUrl ?? "");
+      if (!checked.ok) return { ok: false, reason: checked.reason };
+      const baseUrl = checked.baseUrl;
+      const explicitKey = body.apiKey?.trim() ?? "";
+      const effectiveKey = body.baseUrl !== undefined && baseUrl !== memory.kioku.baseUrl
+        ? explicitKey
+        : (explicitKey || (memory.kioku.keyConfigured ? "saved" : ""));
+      if (!effectiveKey) return { ok: false, reason: "missing_key" };
+      const canWrite = explicitKey ? explicitKey !== "readonly" : (memory.kioku.canWrite ?? true);
+      return {
+        ok: true,
+        baseUrl,
+        serverVersion: "3.0.0",
+        keyName: "Hob",
+        keyPrefix: "kk_mock",
+        canWrite,
+        canResolveCredentials: false,
+        allowedRealms: null,
+        focusRealms: null,
+        envs: ["prod"],
+        pendingDreamCount: 2,
+      };
+    },
+    startKiokuDeviceAuth: async (body): Promise<KiokuDeviceStartResult> => {
+      if (memory.kioku.deployed) throw new ApiError(400, "Kioku 由部署配置，不能在此修改。");
+      const checked = validateMockKiokuUrl(body.baseUrl);
+      if (!checked.ok) throw new ApiError(400, checked.message);
+      const baseUrl = checked.baseUrl;
+      const id = `kd-mock-${++kiokuDeviceSeq}`;
+      const expiresAtMs = Date.now() + 10 * 60_000;
+      kiokuDeviceFlows.set(id, { baseUrl, polls: 0, cancelled: false, expiresAtMs });
+      return {
+        id,
+        baseUrl,
+        userCode: "HOB2-K9MX",
+        verificationUrl: `${baseUrl}/device`,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        interval: 1,
+      };
+    },
+    pollKiokuDeviceAuth: async (id): Promise<KiokuDevicePollResult> => {
+      const flow = kiokuDeviceFlows.get(id);
+      if (!flow) throw new ApiError(404, "授权流程不存在或已失效。");
+      if (flow.cancelled) return { status: "cancelled" };
+      if (Date.now() >= flow.expiresAtMs) {
+        kiokuDeviceFlows.delete(id);
+        return { status: "expired" };
+      }
+      flow.polls += 1;
+      if (flow.polls < 2) return { status: "pending" };
+      kiokuDeviceFlows.delete(id);
+      memory.kioku = {
+        configured: true,
+        baseUrl: flow.baseUrl,
+        source: "config",
+        deployed: false,
+        keyConfigured: true,
+        keyName: "Hob",
+        keyPrefix: "kk_mock",
+        canWrite: true,
+        canResolveCredentials: false,
+        allowedRealms: null,
+        focusRealms: null,
+        envs: ["prod"],
+        serverVersion: "3.0.0",
+        pendingDreamCount: 2,
+      };
+      if (!memory.providerExplicit) memory.provider = "kioku";
+      return { status: "approved", memory: clone({ ...memory, revision: db.settings.revision }) };
+    },
+    cancelKiokuDeviceAuth: async (id) => {
+      const flow = kiokuDeviceFlows.get(id);
+      if (flow) flow.cancelled = true;
+      kiokuDeviceFlows.delete(id);
+      return { ok: true };
+    },
+    kiokuImport: async (): Promise<KiokuImportView> => ({
+      source: MOCK_KIOKU_SOURCE,
+      found: true,
+      items: clone(MOCK_KIOKU_PROFILES),
+    }),
+    importKioku: async (profile?: string) => {
+      if (memory.kioku.deployed) throw new ApiError(400, "Kioku 由部署配置，不能在此修改。");
+      const picked = profile
+        ? MOCK_KIOKU_PROFILES.find((item) => item.profile === profile)
+        : MOCK_KIOKU_PROFILES[0];
+      if (!picked || !picked.keyPresent) throw new ApiError(400, "未找到可导入的配置。");
+      memory.kioku = {
+        configured: true,
+        baseUrl: picked.baseUrl,
+        source: "config",
+        deployed: false,
+        keyConfigured: true,
+        keyName: picked.profile,
+        keyPrefix: "kk_mock",
+        canWrite: true,
+        canResolveCredentials: false,
+        allowedRealms: null,
+        focusRealms: null,
+        envs: ["prod"],
+        serverVersion: "3.0.0",
+        pendingDreamCount: 2,
+      };
+      return clone({ ...memory, revision: db.settings.revision });
+    },
+    migrateLocalMemoryToKioku: async (): Promise<LocalMemoryMigrateResult> => {
+      if (!memory.kioku.configured) {
+        throw new ApiError(400, "Kioku 尚未配置完成：请先通过浏览器授权登录，或填写服务地址与 API Key。");
+      }
+      if (memory.kioku.canWrite === false) {
+        throw new ApiError(400, "当前 Kioku API Key 没有写入权限，无法导入本地记忆。");
+      }
+      const total = memory.localMemory.entryCount;
+      const skipped = memory.localMemory.migratedCount;
+      const imported = memory.localMemory.remainingCount;
+      memory.localMemory = {
+        hasEntries: total > 0,
+        entryCount: total,
+        migratedCount: total,
+        remainingCount: 0,
+      };
+      return {
+        total,
+        imported,
+        skipped,
+        failed: 0,
+        errors: [],
+        localMemory: clone(memory.localMemory),
+      };
     },
     items: async (assistantId, before, limit = 50) => {
       const all = db.items[assistantId] ?? [];

@@ -47,11 +47,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | 变量 | 启动时怎么处理 | 为什么 |
 |---|---|---|
 | `PI_CODING_AGENT_DIR` | 强制改成 `HOB_HOME/system/engine` | 引擎的 bin（rg / fd）、凭据、资源都在这里；否则会往用户自己的目录里下载和写文件 |
-| `PI_MEMORY_DIR` | 强制改成 `HOB_HOME/system/memory` | 本地记忆插件在模块加载时就读它；`createRuntime` 也会再指一次 |
-| `LORE_HOME` | 强制改成 `HOB_HOME/system/lore` | Lore 插件读写自己的连接配置 |
+| `PI_MEMORY_DIR` | 强制改成 `HOB_HOME/system/memory` | 本地记忆适配器由 `memoryRegistry.applyBootEnv` 写入；插件在模块加载时就读它 |
+| `LORE_HOME` | 强制改成 `HOB_HOME/system/lore` | Lore 适配器读写自己的连接配置 |
 | `LORE_BASE_URL`、`LORE_API_TOKEN`、`API_TOKEN`、`LORE_CLIENT_TYPE`、`LORE_SKILLS_ENABLED` | 删掉 | 从 shell 继承的可能是用户别的客户端；Hob 只用自己的配置，也免得任务里的 bash 读到用户的 Token |
+| `KIOKU_SERVER_URL`、`KIOKU_API_KEY`、`KIOKU_API_KEY_FILE`、`KIOKU_CONFIG_DIR` | 删掉（保留 `HOB_KIOKU_*` 供 Hob 部署态使用；任务/浏览器的子进程 shell 再经 `memoryRegistry.scrubShellEnv` 清洗 `HOB_KIOKU_*`） | 防止继承用户本机 Kioku 客户端凭据，同时避免子进程命令读到 Hob 部署密钥 |
 | `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`、`GEMINI_API_KEY`、`GOOGLE_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`、`XAI_API_KEY`、`GROQ_API_KEY`、`MISTRAL_API_KEY`、`CLAUDECODE`、`CLAUDE_CODE_*` | 删掉（`CLAUDE_CODE_` 按前缀删） | 从启动终端继承的是用户别的客户端的模型凭据，任务里跑的命令能直接读到；Hob 的服务商 Key 只来自自己的 `secrets.json`，删掉后模型列表、服务商、任务都照常 |
-| `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_LORE_HOME` | 记下原值（原 `PI_CODING_AGENT_DIR` / `LORE_HOME`，没设就是 `~/.pi/agent` 和 `~/.lore`；用户自己设了这两个就尊重） | 「从本机导入」要读的目录，只记路径、不记密钥 |
+| `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_KIOKU_CONFIG_DIR`、`HOB_LOCAL_LORE_HOME` | 记下原值（原 `PI_CODING_AGENT_DIR` / `KIOKU_CONFIG_DIR` / `LORE_HOME`，没设就是 `~/.pi/agent`、`~/.config/kioku` 和 `~/.lore`；用户自己设了就尊重） | 「从本机导入」要读的目录，只记路径、不记密钥 |
 
 结果：任务里跑 pi 命令用的是 Hob 的引擎目录，子进程继承的是 Hob 的变量，没有任何外部客户端的凭据。
 - 数据目录 `HOB_HOME`（默认 `~/.hob`），按归属放：系统的东西在 `system/`，能重建的在 `cache/`，助手自己的东西在 `assistants/<id>/`。全部是 JSON / JSONL 文件，原子写（写临时文件再 rename）：
@@ -69,6 +70,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     seeded.json              首次启动建过的内置内容（devTeam: true = 敏捷团队已建）
     engine/                  引擎目录：auth.json、models.json、bin（rg / fd）、资源；旧 mcp.json 迁移后保留为 mcp.json.bak
     plugins.json             已装插件、来源、开关、助手范围、工具开关和非敏感配置
+    kioku/                   Kioku 连接（config.json，格式 { base_url, api_key, server_profile? }，0700/0600 原子写）与 migrated-local.json（本地记忆迁入幂等记录）
     lore/                    Lore 连接（config.json，格式 { base_url, api_token }，0600、原子写）
     memory/                  本地记忆（捆绑的本地记忆插件）
     moves.json               v1 → v2 迁移记下的「旧路径 → 新路径」；会话里的老路径按最长前缀解析
@@ -377,20 +379,30 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **安静时段**：只推迟助手自己设的跟进：到点时若在安静时段内，记一条推迟记录，到安静时段结束再送；同一条已经排着就不重复记。推迟记录持久化在 `system/proactive.json`，启动时补送还没到的和已经到点的。主动看一眼在安静时段内直接跳过；用户自己在界面上设的定时、任务结果和对话里的回复不推迟。
 - **助手自己设的跟进**：用现有单次定时，`instructionBy` 是助手 id、`once: true`；不新增对象。定时列表、对话时间线照旧显示，列表里多一个「跟进」标记。什么时候设由系统提示词讲，代码只按 `instructionBy` 和 `once` 认定。
 
-## 记忆（长期记忆）
+## 记忆（长期记忆，`server/src/memory/`）
 
 记忆是所有助手共用的一份（关于用户的事实、偏好、约定），不属于某个助手；助手的职责写在职责和详细职责里，做事方式放在规则或技能里。
 
-- 设置 → 记忆三选一：**本地记忆**（捆绑 `pi-memory` 0.4.2）/ **Lore**（捆绑 Lore 的 pi 插件正式版）/ **关闭**。两个插件随 Hob 固定版本，绝不安装任何东西，**绝不同时加载**（加载时断言）。
-  - `pi-memory` 在 package.json 钉死版本。
-  - Lore 插件只发在 GitHub Release（`lore-pi.zip`），不在 npm 上。`vendor/lore-pi-extension/` 里放的是某个正式版的原样内容，按路径加载，不手改。换版本用 `npm run update-lore -- <版本号>`（`scripts/update-lore.mjs` 下载那一版的 `lore-pi.zip` 换进来），测试通过后随 Hob 一起发布。当前版本在设置 → 记忆里显示（`GET /api/memory` 的 `lorePlugin`）。
-- 加载方式：Router 和 Worker 会话各开一份 pi 会话时，`PiHost` 用 `DefaultResourceLoader` 只挂当前提供者的那一个插件入口（`noExtensions: true`，用户自己装的扩展一份都不加载），工具放行按插件工具名（`memory_*` / `scratchpad` / `lore_*`）。本地记忆强制 `PI_MEMORY_EXIT_SUMMARY=0`，`memory_search` 在注册前过滤掉（没带 qmd，只会报错）。本地记忆目录是 `HOB_HOME/system/memory`（插件在模块加载时就读 `PI_MEMORY_DIR`，所以 `createRuntime` 在打开任何会话之前把它指好）。
-- 缺省解析：从没选过时，看 Hob 自己的 `HOB_HOME/system/lore/config.json`（启动时 `LORE_HOME` 指到这里，插件读的也是它）——地址和 Token 都有 → Lore，否则本地记忆；选过就按选过的。存在 `settings.json` 的顶层 `memory.provider`。
-- Lore 连接只读写 `HOB_HOME/system/lore/config.json`（0600、原子写、保留不认识的键），不读环境变量、不碰其他 Lore 客户端的配置；函数显式收 `home`。Token 只写不读，接口只报 `tokenConfigured`；换地址不换 Token 时旧 Token 清掉。明文 http 只允许本机 / 局域网 / Tailscale / IPv6 ULA 与 link-local / `.local`，公网必须 https。
-- 选 Lore 但连接没配好 → 接口 400（fail-closed），**绝不静默回退到本地记忆**。连不上也不回退，测试连接把原因（地址无效 / 公网用了 http / 缺 Token / Token 被拒 / 连不上）原样显示。
-- 切换生效：新会话立即生效；空闲的 Router 立刻释放，在回复的等这一轮跑完再释放，下一轮按新提供者重新打开。
-- 提示词里的「记忆」一节按当前提供者逐轮生成（本地记忆讲 `memory_read`/`memory_write`，Lore 讲在 Lore 里查/记），关闭时不出这一节。
-- 写成功：对话里不出提示行。记下了什么只给模型；对话里只放用户要看的东西（老数据里的「记忆已更新」行前端滤掉，见 `Items.tsx` 的 `visibleItems`）。
+- **适配器架构（`MemoryProviderAdapter` + `MemoryRegistry` / `MemoryManager`）**：
+  - 后端在 `server/src/memory/` 定义统一适配器接口（`types.ts`）、共享远程安全原语（`http-utils.ts`：公网禁明文 HTTP、禁 3xx 重定向跟随、防符号链接 0700/0600 原子写）、进程级注册表 `MemoryRegistry` 与运行时管理器 `MemoryManager`（`registry.ts`，挂载在 `runtime.memory`）。
+  - 内置 4 个适配器（`server/src/memory/providers/{off,local,kioku,lore}.ts`）：**本地记忆**（`pi-memory` 0.4.2）、**Kioku**（原生 HTTP/MCP 集成，零外部依赖）、**Lore**（捆绑 Lore 的 pi 插件正式版）、**关闭**。核心引擎（`boot.ts`、`pi.ts`、`prompt.ts`、`router.ts`、`groups.ts`、`jobs.ts`、`router-activity.ts`、`transcript.ts`、`skills.ts`、`http.ts`）零提供者字面量硬编码，全部经 `MemoryRegistry` / `MemoryManager` 调度：环境隔离、扩展加载、工具放行与分类（`JobStep.toolCategory: "memory"`）、提示词段落、会话生命周期钩子（`onSessionOpen` / `getCustomTools` / `onBeforeTurn` / `onTurnEnd` / `onSessionCompacted` / `close`）及自注册 HTTP 路由均由适配器自描述。
+  - 前端在 `web/src/components/memory/registry.ts` 维护对称的 `MEMORY_PROVIDER_PANELS` 注册表（`local` / `kioku` / `lore` / `off`，支持可选 `renderStatusExtra` 状态行扩展钩子），`Settings.tsx` 的 `MemorySection` 仅为 provider 无关薄外壳、`SkillsSection` 仅消费 `/api/skills` 返回的 `loreActive`/`loreError`；新增提供者时后端新增适配器、前端新增 Panel 并在注册表登记 1 行即可。
+- **插件隔离与加载**：
+  - `pi-memory` 在 `package.json` 钉死版本；Lore 插件放在 `vendor/lore-pi-extension/`（用 `npm run update-lore -- <版本号>` 升级）。本地记忆与 Lore 扩展**绝不同时加载**（加载时断言）；Kioku 不加载外部扩展，而是由 `KiokuMemoryAdapter.getCustomTools` 注入无状态 `kioku_*` 工具（直连 `POST /v1/mcp`，支持 JSON / SSE 载荷）。
+  - `PiHost` 通过 `DefaultResourceLoader` 只挂当前适配器的扩展入口（`noExtensions: true`）；本地记忆强制 `PI_MEMORY_EXIT_SUMMARY=0` 并过滤 `memory_search`，数据落在 `HOB_HOME/system/memory`。
+- **缺省解析与 fail-closed**：
+  - 用户未显式选择提供者（`providerExplicit === false`）时按优先级自动解析：部署环境变量接管的 Kioku > 已配置的 Lore > 已配置的 Kioku > 本地记忆（避免隐式 Lore 老用户在试用配置 Kioku 时被静默切走）；选过就按 `settings.json` 顶层的 `memory.provider`。
+  - 选 Kioku 或 Lore 但连接未配好 → 接口 400（fail-closed），**绝不静默回退到本地记忆**；连不上也不回退，测试连接原样返回原因。
+- **Kioku 特性**：
+  - **配置来源与安全**：支持部署环境变量接管（同时设置 `HOB_KIOKU_URL` 与 `HOB_KIOKU_API_KEY` 或 `HOB_KIOKU_API_KEY_FILE`，此时前端设置卡呈只读态且写接口拒绝覆盖）与 UI 配置（`HOB_HOME/system/kioku/config.json`，0700/0600 原子写、禁符号链接、API Key 只写不读回，换地址清空旧 Key）。
+  - **浏览器设备码授权**：Hob 服务端代理 `/v1/device/authorize` 与 `/v1/device/token`，`deviceCode` 与签发的明文 API Key 全程停留在服务端落盘并刷新 `/v1/whoami`，永不发给浏览器；前端复用共享组件 `DeviceCodeLoginCard`（`web/src/components/DeviceCodeCard.tsx`）。
+  - **提示词缓存友好生命周期**：`onSessionOpen` 拉取 `/v1/boot` 后严格拆分稳态 `stablePrompt`（仅 `entries` + `omittedItems`，无动态时间戳）进系统提示词、近期 `episodes` 仅作为非 Worker 会话首轮 `initialContext` 注入；`onBeforeTurn` 调 `prompt.submit` 召回（短超时、失败静默降级、跳过无信号寒暄）；`onTurnEnd` 按 `sessionId` 串行上报，写操作或会话压缩后自动失效 Boot 缓存；按 `/v1/whoami` 返回的 `canWrite` / `canResolveCredentials` 裁剪工具与引导。
+  - **本地记忆迁入**：仅读取 `HOB_HOME/system/memory/MEMORY.md`，经 `kioku_create` 幂等迁入 Kioku，已迁条目哈希记录在 `system/kioku/migrated-local.json`，原本地目录永久只读保留，随时可切回。
+- **Lore 连接与远程技能**：
+  - 只读写 `HOB_HOME/system/lore/config.json`（0600、原子写、保留不认识的键），Token 只写不读；Lore 适配器声明 `skillsCapability`，仅当其激活时 `/api/skills` 才发现并展示 Lore 远程技能。
+- **切换生效与界面展示**：
+  - 新会话立即生效；空闲 Router 立刻释放，回复中的等本轮结束后释放，下一轮按新提供者重开。
+  - 提示词里的「记忆」段落按当前适配器逐轮生成，关闭时不出；写记忆成功不在对话时间线产生噪音行；任务步骤图标直接消费后端 `JobStep.toolCategory === "memory"`，无前端正则硬编码。
 
 ## 技能
 
@@ -494,13 +506,14 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ## 从本机导入（可选）
 
-用户主动点才导入；只读来源文件，绝不写回、不改它们的权限和时间戳。任何接口都不返回 Key / Token 明文。来源目录是启动时记下的 `HOB_LOCAL_PI_DIR` / `HOB_LOCAL_LORE_HOME`。
+用户主动点才导入；只读来源文件，绝不写回、不改它们的权限和时间戳。任何接口都不返回 Key / Token 明文。来源目录是启动时记下的 `HOB_LOCAL_PI_DIR` / `HOB_LOCAL_KIOKU_CONFIG_DIR` / `HOB_LOCAL_LORE_HOME`。
 
 - **服务商**（`server/src/imports.ts`）：读 `HOB_LOCAL_PI_DIR/models.json` 和 `auth.json`。
   - `models.json` 的 `providers.<id>` → 兼容接口：回显示名用 id；模型里 `id / name / input / reasoning / contextWindow / maxTokens` 映射成设置的字段，`thinkingLevelMap` 进 Hob 的自定义思考档（`settings.models.thinking[<ref>]`），其它字段（`compat`、`cost`、模型级 `api`…）原样进模型的 `extra`；服务商级的 `compat`、`headers`、`authHeader` 等进 `CustomProviderSettings.extra`，注册进引擎时原样透传（模型级同名字段优先，和引擎的规则一致）。界面不编辑 extra。
   - Key：字面值直接用；值是环境变量引用（`$NAME` / `${NAME}`）时取变量值，变量不存在就不带 Key；`!` 开头的是命令，**不执行**，导入时不带 Key。
   - `auth.json` 里 `type: "api_key"` 的条目 → 内置服务商（引擎认识这个 id 才列出）；`oauth` 的列出来但不可选。
   - 同一 id 只列一次（models.json 先）；导入同 id 覆盖，Key 写进 `secrets.json` 的 `provider:<id>`，然后套进引擎。
+- **Kioku 配置**：读 `HOB_LOCAL_KIOKU_CONFIG_DIR`（默认 `~/.config/kioku`）中的 profile 配置（接口仅列 profile 名、地址与 `keyPresent`，不带明文 Key），导入所选 profile 写入 `HOB_HOME/system/kioku/config.json`，来源文件不动。
 - **Lore 连接**：读 `HOB_LOCAL_LORE_HOME/config.json` 的 `base_url` / `api_token`，写进 `HOB_HOME/system/lore/config.json`（和保存 Lore 连接同一条路径），来源文件不动。
 
 ## 图像生成
@@ -712,7 +725,9 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - 助手话题会话与配置：`GET /api/assistants/:id/topics/:tid/items?before&limit`、`POST /api/assistants/:id/topics/:tid/messages {text, quote?, files?}`（已关闭回 400）、`POST /api/assistants/:id/topics/:tid/read`、`POST /api/assistants/:id/topics/:tid/stop`、`GET /api/assistants/:id/topics/:tid/config`（`TopicConfigView`）、`PATCH /api/assistants/:id/topics/:tid/config {models?}`（更新模型覆盖，`null` 恢复跟随）、`POST /api/assistants/:id/topics/:tid/rules`、`PUT /api/assistants/:id/topics/:tid/rules/:rid`、`DELETE /api/assistants/:id/topics/:tid/rules/:rid`、`POST /api/assistants/:id/topics/:tid/rules/:rid/reset`
   - `GET /api/groups`（群和话题，话题带 `parentId`、`overrides`、`pinnedAt` 和 `todos`）、`GET /api/groups/:id/profile`（`GroupProfile`：合成规则、`hiddenRules`、`replyMode` 来源、群/话题默认模型与各成员模型）、`POST /api/groups {name, purpose, ownerId, members, cwd?}`、`PATCH /api/groups/:id`（群忽略旧 `workflow` 字段；群话题支持改名、`pinned`、`replyMode`、`models` 和 `{ rule }` 写入话题覆盖层）、`PATCH /api/groups/:id/members/:assistantId/models {work}`（仅接受 `work`，`null` 恢复跟随，传 `conversation` 回 400）、`DELETE /api/groups/:id/rules/:rid`、`POST /api/groups/:id/rules/:rid/reset`（群话题单条规则恢复跟随）、`POST /api/groups/:id/archive`（群按组归，话题用关闭）、`POST /api/groups/:gid/topics {title, cwd?}`（开话题）、`POST /api/groups/:tid/close {note?}`、`POST /api/groups/:tid/reopen`
   - `GET /api/groups/:id/items?before&limit` → 群条目 + 引用到的 approvals/jobs；`POST /api/groups/:id/messages`、`POST /api/groups/:id/read`、`POST /api/groups/:id/stop`（停群里正在说话的成员，不停任务）
-  - `GET /api/memory`、`PUT /api/memory {revision, provider}`、`PUT /api/memory/lore {baseUrl, token?}`、`POST /api/memory/lore-test`（记忆提供者与 Lore 连接，见上文“记忆”）、`GET /api/memory/lore/import`（本机的 Lore 连接，不带 Token）、`POST /api/memory/lore/import`（导进 Hob 自己的配置）
+  - `GET /api/memory`、`PUT /api/memory {revision, provider}`（记忆提供者四选一与状态总览）；提供者路由由各自适配器经 `runtime.memory.registerRoutes` 自注册：
+    - Kioku：`PUT /api/memory/kioku {baseUrl, apiKey?}`、`POST /api/memory/kioku-test`、`POST /api/memory/kioku/device/start`、`GET /api/memory/kioku/device/:id`、`POST /api/memory/kioku/device/:id/cancel`、`GET /api/memory/kioku/import`、`POST /api/memory/kioku/import {profile?}`、`POST /api/memory/kioku/migrate-local`
+    - Lore：`PUT /api/memory/lore {baseUrl, token?}`、`POST /api/memory/lore-test`、`GET /api/memory/lore/import`、`POST /api/memory/lore/import`
   - `GET /api/image`（Key 配没配）、`PUT /api/image {revision, image, apiKey?}`（Key 只写不读，留空 = 沿用）、`POST /api/image/test {image?, apiKey?}`（试一张，失败也是 200，原因在 `error` 里）
   - `GET /api/push`（publicKey + 已订阅设备）、`POST /api/push/subscribe {subscription, label}`、`DELETE /api/push/subscribe {endpoint}`、`POST /api/push/test {endpoint?}`（推送，见下文“PWA 与推送”）
   - `POST /api/visibility {clientId, visible, target?}`（页面是否在前台及当前查看的会话 `"assistant:<id>"` / `"group:<id>"` / `"topic:<tid>"` / `null`，只存内存；实时连接断开即视为不可见）

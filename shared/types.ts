@@ -578,6 +578,20 @@ export interface LoreImportView {
   tokenPresent: boolean;
 }
 
+/** 本机 ~/.config/kioku 中的单个配置文件条目（永不带明文 API Key）。 */
+export interface KiokuImportItem {
+  profile: string;
+  baseUrl: string;
+  keyPresent: boolean;
+}
+
+/** GET /api/memory/kioku/import：本机的 Kioku 配置探测结果（不带明文 Key）。 */
+export interface KiokuImportView {
+  source: string;
+  found: boolean;
+  items: KiokuImportItem[];
+}
+
 /** 头像：「头像 id」或「头像 id:颜色」，如 "server"、"wifi:green"、"f-ab12cd:teal"（头像见 shared/faces.ts，旧数据里的 custom 会迁移掉） */
 export type SpriteId = string;
 
@@ -993,6 +1007,8 @@ export interface JobStep {
   text?: string;
   /** tool：工具名（bash / read / edit / write / grep / find / ls / report / ask_user） */
   name?: string;
+  /** tool：语义分类（由后端记忆注册表等填充，避免前端硬编码工具名前缀正则） */
+  toolCategory?: "memory";
   /** tool：一行中文，如 跑 `npm test` / 改 server/src/jobs.ts */
   title?: string;
   /** tool：参数（bash 的 command、read 的 path 和行范围、edit 的 path 和 edits） */
@@ -1410,7 +1426,7 @@ export interface Profile {
   worklog: WorklogEntry[]; // 最近 30 条，新的在前
 }
 
-export type MemoryProvider = "local" | "lore" | "off";
+export type MemoryProvider = "local" | "kioku" | "lore" | "off";
 
 /** Lore 连接信息（永远不带 Token，只有 "配没配"）。 */
 export interface LoreConnectionInfo {
@@ -1420,19 +1436,106 @@ export interface LoreConnectionInfo {
   tokenConfigured: boolean;
 }
 
-/** GET /api/memory：记忆提供者 + Lore 连接状态。 */
+/** Kioku 连接信息（永远不带明文 API Key，只含状态与非敏感元数据）。 */
+export interface KiokuConnectionInfo {
+  configured: boolean; // 地址和有效 API Key 都有
+  baseUrl: string | null;
+  source: "env" | "config" | "none"; // 部署环境变量 / system/kioku/config.json / 未配置
+  deployed: boolean; // 是否由部署环境变量接管（HOB_KIOKU_URL + HOB_KIOKU_API_KEY/_FILE）
+  keyConfigured: boolean;
+  keyName?: string;
+  keyPrefix?: string;
+  canWrite?: boolean;
+  canResolveCredentials?: boolean;
+  allowedRealms?: string[] | null;
+  focusRealms?: string[] | null;
+  envs?: string[];
+  serverVersion?: string;
+  pendingDreamCount?: number;
+}
+
+/** 本地 pi-memory 的 MEMORY.md 摘要（供切换到 Kioku 后提示一键迁入）。 */
+export interface LocalMemorySummary {
+  hasEntries: boolean;
+  entryCount: number;
+  migratedCount: number;
+  remainingCount: number;
+}
+
+/** GET /api/memory：记忆提供者 + Lore / Kioku 连接状态 + 本地记忆摘要。 */
 export interface MemoryConfig {
   revision: number;
   provider: MemoryProvider;
-  providerExplicit: boolean; // 用户在设置里明确选过（没选过就是按有没有配好 Lore 推出的）
+  providerExplicit: boolean; // 用户在设置里明确选过（没选过就是按部署/配置自动推出的）
   lore: LoreConnectionInfo;
   lorePlugin: string; // Hob 自带的 Lore 插件版本（Lore 正式版的版本号）
+  kioku: KiokuConnectionInfo;
+  localMemory: LocalMemorySummary;
 }
 
 /** POST /api/memory/lore-test：测试失败也是 200，原因在这里。 */
 export type LoreTestResult =
   | { ok: true; baseUrl: string }
   | { ok: false; reason: "invalid_url" | "insecure_http" | "missing_token" | "unauthorized" | "unreachable" };
+
+/** POST /api/memory/kioku-test：测试失败也是 200，原因在这里。 */
+export type KiokuTestResult =
+  | {
+      ok: true;
+      baseUrl: string;
+      serverVersion?: string;
+      keyName?: string;
+      keyPrefix?: string;
+      canWrite: boolean;
+      canResolveCredentials: boolean;
+      allowedRealms: string[] | null;
+      focusRealms: string[] | null;
+      envs: string[];
+      pendingDreamCount?: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | "invalid_url"
+        | "insecure_http"
+        | "missing_key"
+        | "invalid_key"
+        | "unauthorized"
+        | "database_unavailable"
+        | "incompatible_api"
+        | "redirect"
+        | "unreachable";
+      detail?: string;
+    };
+
+/** POST /api/memory/kioku/device/start：浏览器设备授权发起结果（不含 deviceCode）。 */
+export interface KiokuDeviceStartResult {
+  id: string;
+  baseUrl: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresAt: Iso;
+  interval: number;
+}
+
+/** GET /api/memory/kioku/device/:id：设备授权轮询结果（批准后 Key 仅由服务端落盘，永不发给浏览器）。 */
+export type KiokuDevicePollResult =
+  | { status: "pending" }
+  | { status: "approved"; memory: MemoryConfig }
+  | { status: "denied" }
+  | { status: "expired" }
+  | { status: "cancelled" }
+  | { status: "failed"; error: string };
+
+/** POST /api/memory/kioku/migrate-local：将本地 MEMORY.md 幂等迁入 Kioku 的结果。 */
+export interface LocalMemoryMigrateResult {
+  total: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+  localMemory: LocalMemorySummary;
+}
 
 export type Theme = "system" | "light" | "dark";
 

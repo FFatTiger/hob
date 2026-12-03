@@ -4,7 +4,7 @@ import type { PluginView } from '../../../shared/types.ts';
 vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) }));
 vi.mock('./Plugins.tsx', () => ({}));
 import { configGroups, FileField, MoreSettings, ToolPluginLoginRow } from './PluginDetail.tsx';
-import { DeviceCodeLoginCard } from './PluginProviders.tsx';
+import { DeviceCodeLoginCard } from './DeviceCodeCard.tsx';
 import { pluginOverallStatus } from './plugin-meta.ts';
 
 describe('optional plugin settings', () => {
@@ -118,6 +118,20 @@ describe('tool plugin login UI', () => {
     expect(failed).toContain('authorization_declined: user cancelled');
     expect(failed).not.toContain('登录失败：');
     expect(failed).toContain('重新发起');
+    expect(failed).not.toContain('打开网页');
+
+    const unsafe = renderToStaticMarkup(
+      <DeviceCodeLoginCard
+        userCode="F7K2-9QMX"
+        url="javascript:alert(1)"
+        status="waiting"
+        verbatimError
+        onRestart={noop}
+        onCancel={noop}
+      />,
+    );
+    expect(unsafe).not.toContain('打开网页');
+    expect(unsafe).not.toContain('javascript:');
   });
 
   it('reports 未登录 badge in plugins list when tool plugin login is signed out', () => {

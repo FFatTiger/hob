@@ -1,0 +1,95 @@
+import { useEffect, useRef, useState } from "react";
+import { t } from "../../../../shared/i18n.ts";
+import type { LocalMemoryMigrateResult, LocalMemorySummary } from "../../../../shared/types.ts";
+import { migrateLocalMemoryToKioku } from "../../store.ts";
+import { Group } from "../SettingsParts.tsx";
+
+export interface LocalMigrateCardProps {
+  localMemory: LocalMemorySummary;
+  canWrite?: boolean;
+  busy?: boolean;
+  setBusy?: (busy: boolean) => void;
+  result: LocalMemoryMigrateResult | null;
+  onMigrated: (result: LocalMemoryMigrateResult) => void;
+  onClearResult?: () => void;
+}
+
+export function LocalMigrateCard({
+  localMemory,
+  canWrite,
+  busy = false,
+  setBusy,
+  result,
+  onMigrated,
+  onClearResult,
+}: LocalMigrateCardProps) {
+  const [migrating, setMigrating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const readOnly = canWrite === false;
+  const disabled = migrating || busy || readOnly || localMemory.remainingCount <= 0;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runMigrate = async () => {
+    if (disabled) return;
+    setMigrating(true);
+    setBusy?.(true);
+    setError(null);
+    onClearResult?.();
+    const outcome = await migrateLocalMemoryToKioku();
+    setBusy?.(false);
+    if (!mountedRef.current) return;
+    setMigrating(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return;
+    }
+    onMigrated(outcome.result);
+  };
+
+  return (
+    <Group>
+      <div className="lbl">{t("导入本地记忆")}</div>
+      <div className="formcard">
+        <div className="sline">
+          {localMemory.remainingCount > 0
+            ? t("本地 MEMORY.md 共 {n} 条记忆，尚有 {remaining} 条未导入到 Kioku。", {
+                n: localMemory.entryCount,
+                remaining: localMemory.remainingCount,
+              })
+            : t("本地 MEMORY.md 共 {n} 条记忆，已全部导入到 Kioku。", {
+                n: localMemory.entryCount,
+              })}
+        </div>
+        <div className="note">{t("原本地 MEMORY.md 会永久只读保留，随时可切回本地记忆。")}</div>
+        <div className="ctl">
+          <button type="button" className="hob-btn" disabled={disabled} onClick={() => void runMigrate()}>
+            {migrating ? t("正在导入…") : t("一键导入到 Kioku")}
+          </button>
+          {result ? (
+            <span className={result.failed > 0 ? "badline" : "okline"} role="status">
+              {t("已导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条。", {
+                imported: result.imported,
+                skipped: result.skipped,
+                failed: result.failed,
+              })}
+            </span>
+          ) : null}
+        </div>
+        {readOnly ? (
+          <div className="note">{t("当前 Kioku API Key 为只读权限，无法写入，不能导入本地记忆。")}</div>
+        ) : null}
+        {error ? <div className="badline" role="alert">{error}</div> : null}
+        {result && result.errors.length > 0 ? (
+          <div className="note">{result.errors.slice(0, 3).join(t("；"))}</div>
+        ) : null}
+      </div>
+    </Group>
+  );
+}

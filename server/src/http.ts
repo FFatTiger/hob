@@ -44,7 +44,6 @@ import type { DesignInput } from "./avatar-design.ts";
 import { exportSeriesPlugin, installPluginZip } from "./avatar-series-plugin.ts";
 import { avatarSeriesDirName, canGenerateAvatars, getAvatarSeries } from "../../shared/avatar-series.ts";
 import { thumbnail } from "./thumbs.ts";
-import { localLoreHome, readLocalLore, readLocalLoreConnection } from "./imports.ts";
 import { pluginToolName } from "./plugin-host.ts";
 import { completePluginOAuth, disconnectPluginOAuth, pendingPluginOAuthId, startPluginOAuth } from "./plugin-oauth.ts";
 import type { PluginPatch } from "../../shared/types.ts";
@@ -53,7 +52,6 @@ import { parseSprite } from "../../shared/sprites.ts";
 import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick, checkModelsPatch } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
-import { saveLoreConnection, testLoreConnection } from "./memory.ts";
 import { verifyPassword } from "./password.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
@@ -332,10 +330,19 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.get("/api/skills", async (c) => {
     const memory = runtime.settings.memory();
+    const skillsCap = runtime.memory.activeSkillsCapability(memory.provider);
     let loreError: string | undefined;
-    try { if (memory.provider === "lore" && !runtime.pi.loreSkillPaths.length) await runtime.pi.discoverLoreSkills(); }
-    catch (error) { loreError = error instanceof Error ? error.message : String(error); }
-    return c.json({ skills: skillViews(options.home, runtime.settings.settings.skills?.disabled ?? [], memory.provider === "lore" ? runtime.pi.loreSkillPaths : [], runtime.userHome), loreActive: memory.provider === "lore", loreUrl: memory.lore.baseUrl, loreError });
+    if (skillsCap && !skillsCap.getCachedPaths(runtime.pi).length) {
+      try { await runtime.pi.discoverExternalSkills(memory.provider); }
+      catch (error) { loreError = error instanceof Error ? error.message : String(error); }
+    }
+    const externalPaths = skillsCap ? skillsCap.getCachedPaths(runtime.pi) : [];
+    return c.json({
+      skills: skillViews(options.home, runtime.settings.settings.skills?.disabled ?? [], externalPaths, runtime.userHome, skillsCap?.sourceTag ?? "lore"),
+      loreActive: Boolean(skillsCap),
+      loreUrl: skillsCap ? skillsCap.consoleUrl(options.home) : memory.lore.baseUrl,
+      loreError,
+    });
   });
   app.get("/api/skills/import/:source", (c) => {
     try { return c.json(listImportSkills(options.home, c.req.param("source") as SkillImportSource, runtime.userHome)); }
@@ -1024,7 +1031,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
   });
 
-  // 设置 → 记忆：提供者 + Lore 连接（Token 只写不读）
+  // 设置 → 记忆：提供者选择 + 各记忆适配器自注册路由（Token / API Key 只写不读）
   app.get("/api/memory", (c) => c.json(runtime.settings.memory()));
 
   app.put("/api/memory", async (c) => {
@@ -1034,13 +1041,21 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       next = runtime.settings.setMemoryProvider(body.revision, body.provider);
     } catch (error) {
-      // 选 Lore 但没配好：fail-closed，绝不静默回退到本地记忆
+      // 选未配好的外部提供者：fail-closed，绝不静默回退到本地记忆
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
+    runtime.memory.onConfigChanged();
     // 新会话立即用新提供者：空闲的 Router 释放，在回复的等这一轮跑完再释放
     router.releaseSessions();
     return c.json(next);
+  });
+
+  runtime.memory.registerRoutes(app, {
+    home: options.home,
+    pi: runtime.pi,
+    getMemoryConfig: () => runtime.settings.memory(),
+    releaseSessions: () => router.releaseSessions(),
   });
 
   app.get("/api/search", (c) => {
@@ -1320,44 +1335,6 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } catch (error) {
       return c.json({ error: pluginError(error) }, 400);
     }
-  });
-
-  app.put("/api/memory/lore", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; token?: unknown };
-    try {
-      saveLoreConnection(options.home, body);
-      await testLoreConnection(options.home, {});
-      runtime.pi.loreSkillPaths = [];
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-    router.releaseSessions();
-    return c.json(runtime.settings.memory());
-  });
-
-  app.post("/api/memory/lore-test", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; token?: unknown };
-    return c.json(await testLoreConnection(options.home, body));
-  });
-
-  // 从本机已有的 Lore 配置导入（只读来源文件，Token 不回显）
-  app.get("/api/memory/lore/import", (c) => c.json(readLocalLore(localLoreHome())));
-
-  app.post("/api/memory/lore/import", async (c) => {
-    const local = readLocalLoreConnection(localLoreHome());
-    if (!local.view.found || !local.view.baseUrl) return c.json({ error: "未找到可导入的配置。" }, 400);
-    try {
-      saveLoreConnection(options.home, {
-        baseUrl: local.view.baseUrl,
-        ...(local.token ? { token: local.token } : {}),
-      });
-      await testLoreConnection(options.home, {});
-      runtime.pi.loreSkillPaths = [];
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-    router.releaseSessions();
-    return c.json(runtime.settings.memory());
   });
 
   // 设置 → 通知：推送公开密钥 + 已订阅设备（VAPID 密钥和订阅在 HOB_HOME/push.json）

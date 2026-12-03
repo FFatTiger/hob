@@ -67,6 +67,12 @@ const TOOL_ICON: Record<string, IconName> = {
   ask_user: "info",
 };
 
+/** 按后端语义分类和内置工具名决定步骤图标，不再硬编码记忆工具名前缀正则。 */
+export function toolStepIcon(step: Pick<JobStep, "name" | "toolCategory">): IconName {
+  if (step.toolCategory === "memory") return "mem";
+  return TOOL_ICON[step.name ?? ""] ?? "more";
+}
+
 /** 是不是还在跑（详情里的“补充/停止”只在这时给）。 */
 function active(job: Job): boolean {
   return job.status === "running" || job.status === "queued" || job.status === "waiting";
@@ -372,7 +378,7 @@ function Step({ step, cwd }: { step: StepRow; cwd?: string }) {
         {step.running ? (
           <Icon name="spin" size={14} className="spin" />
         ) : (
-          <Icon name={TOOL_ICON[step.name ?? ""] ?? (/^(lore|memory)_/.test(step.name ?? "") ? "mem" : "more")} size={14} />
+          <Icon name={toolStepIcon(step)} size={14} />
         )}
       </span>
       <span className="tt">

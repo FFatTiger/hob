@@ -15,6 +15,7 @@ import { newId } from "./ids.ts";
 import { isValidTopicId, placeOf } from "./place.ts";
 import { assistantDir, engineDir, groupDir } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 /** 检查脚本最多跑这么久。 */
 const CHECK_TIMEOUT_MS = 60_000;
@@ -386,7 +387,20 @@ export class RoutineScheduler {
     });
     const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(routine.assistantId)];
     return new Promise((resolve) => {
-      exec(script, { cwd: dir, shell: "/bin/bash", env: this.runtime.scriptTools.environment(proxyEnvironment(process.env, this.runtime.settings.settings.general), credential.token, binDirs), timeout: this.checkTimeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      exec(
+        script,
+        {
+          cwd: dir,
+          shell: "/bin/bash",
+          env: this.runtime.scriptTools.environment(
+            proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), this.runtime.settings.settings.general),
+            credential.token,
+            binDirs,
+          ),
+          timeout: this.checkTimeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+        },
+        (error, stdout, stderr) => {
         credential.revoke();
         if (error) {
           const reason = error.killed

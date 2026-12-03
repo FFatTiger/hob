@@ -51,7 +51,7 @@ import { isStreamingTail } from "../merge.ts";
 import { afterScroll, centerScrollTop, expectAfterResize, STICK_GAP } from "../stick.ts";
 import { GroupItemList, ItemList } from "./Items.tsx";
 import { GroupCluster, membersOf } from "./Groups.tsx";
-import { ClosedTopic, TopicClose } from "./Topics.tsx";
+import { ClosedTopic } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
 import { DelayedText } from "./Empty.tsx";
 import { ComposerPlus } from "./ComposerPlus.tsx";
@@ -632,14 +632,11 @@ export function Chat() {
       <div className="chead">
         {s.sideCollapsed ? <button className="hob-icon-btn side-expand" title={t("展开左栏")} aria-label={t("展开左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
         <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} />
-        {(topic && !topic.closedAt) || s.collapsed ? (
+        {s.collapsed ? (
           <div className="chead-right">
-            {topic && !topic.closedAt ? <TopicClose topic={topic} variant="header" /> : null}
-            {s.collapsed ? (
-              <button className="chead-btn right" title={t("展开右栏")} onClick={expandPanel}>
-                <Icon name="panel" size={18} />
-              </button>
-            ) : null}
+            <button className="chead-btn right" title={t("展开右栏")} onClick={expandPanel}>
+              <Icon name="panel" size={18} />
+            </button>
           </div>
         ) : null}
       </div>
@@ -892,7 +889,6 @@ export function ChatPage() {
         </button>
         <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} mobile />
         <div className="chead-right">
-          {topic && !topic.closedAt ? <TopicClose topic={topic} variant="header" mobile /> : null}
           <button className="chead-btn right" title={g ? t("群信息") : t("助手信息")} onClick={openSheet}>
             <Icon name="more" size={20} />
           </button>

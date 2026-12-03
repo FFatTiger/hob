@@ -8439,58 +8439,6 @@ button.screen,
   line-height: 18px;
   text-align: center;
 }
-.topic-close-header {
-  position: relative;
-}
-.topic-close-pill {
-  height: 36px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: color-mix(in srgb, var(--field) 82%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
-  box-shadow: 0 0 0 0.5px var(--line), 0 6px 22px var(--composer-shadow);
-  color: var(--text2);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-@container (max-width: 440px) {
-  .topic-close-pill {
-    width: 38px;
-    height: 38px;
-    padding: 0;
-    justify-content: center;
-  }
-  .topic-close-pill > span {
-    display: none;
-  }
-}
-@media (hover: hover) {
-  .topic-close-pill:hover {
-    color: var(--text);
-  }
-}
-.topic-close-pop {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(300px, calc(100vw - 24px));
-  z-index: 20;
-  box-shadow: var(--shadow-lg, 0 14px 36px rgba(0, 0, 0, 0.16));
-  border-radius: 14px;
-}
-.topic-close-pop .mergeconfirm {
-  margin: 0;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card, var(--field));
-}
 .topic-close-note {
   display: block;
   width: 100%;

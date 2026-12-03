@@ -539,13 +539,9 @@ function isAssistantTopicTarget(topic: { id: string; assistantId?: string; membe
 export function TopicClose({
   topic,
   initialConfirming = false,
-  variant = "panel",
-  mobile = false,
 }: {
   topic: GroupSummary | AssistantTopicSummary;
   initialConfirming?: boolean;
-  variant?: "panel" | "header";
-  mobile?: boolean;
 }) {
   const s = useApp();
   const [confirming, setConfirming] = useState(initialConfirming);
@@ -587,25 +583,6 @@ export function TopicClose({
       </div>
     </div>
   );
-
-  if (variant === "header") {
-    if (topic.closedAt) return null;
-    return (
-      <div className="topic-close-header">
-        {mobile ? (
-          <button className="chead-btn" title={t("关闭这个话题")} aria-label={t("关闭这个话题")} onClick={() => setConfirming((v) => !v)}>
-            <Icon name="archive" size={18} />
-          </button>
-        ) : (
-          <button className="topic-close-pill" title={t("关闭这个话题")} aria-label={t("关闭这个话题")} onClick={() => setConfirming((v) => !v)}>
-            <Icon name="archive" size={15} />
-            <span>{t("关闭这个话题")}</span>
-          </button>
-        )}
-        {confirming ? <div className="topic-close-pop">{confirmCard}</div> : null}
-      </div>
-    );
-  }
 
   return (
     <>

@@ -3005,8 +3005,29 @@ export function openAssistant(id: string) {
     .filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId && item.source !== "job")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   // 点助手进的是它的对话：有等用户回答的问题卡就停在卡上。任务在等（多半是等助手回复）不算，任务从「任务」那一行进
-  if (approval) void jumpToApproval(approval.id);
+  if (approval) return void jumpToApproval(approval.id);
+  const topic = activeTopic(id);
+  if (topic) void openAssistantTopic(id, topic);
   else void select(id);
+}
+
+/**
+ * 多话题助手：点它时该进哪个话题。等你回答的、正在进行的、有新回复的在哪个话题就进哪个；
+ * 主对话自己在回复，或者哪儿都没事，就进主对话（返回 null）。
+ */
+function activeTopic(id: string): string | null {
+  if (!state.assistants.find((a) => a.id === id)?.topics) return null;
+  const topics = state.assistantTopics.filter((topic) => topic.assistantId === id);
+  const known = (tid?: string | null) => (tid && topics.some((topic) => topic.id === tid) ? tid : null);
+  const waiting = Object.values(state.approvals).filter((item) => item.status === "pending" && item.assistantId === id && !item.groupId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const item of waiting) if (known(item.topicId)) return item.topicId!;
+  if (state.assistants.find((a) => a.id === id)?.busy) return null;
+  const busy = topics.find((topic) => topic.busy);
+  if (busy) return busy.id;
+  const job = Object.values(state.jobs).filter((job) => job.assistantId === id && !job.groupId && known(job.topicId) && (job.status === "running" || job.status === "queued" || job.status === "waiting")).sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt))[0];
+  if (job) return job.topicId!;
+  const unread = topics.filter((topic) => topic.unread > 0).sort((a, b) => (b.last?.at ?? "").localeCompare(a.last?.at ?? ""))[0];
+  return unread?.id ?? null;
 }
 
 export function openGroup(id: string) {

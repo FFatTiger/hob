@@ -326,7 +326,7 @@ describe("助手话题对话页、主对话话题卡与新话题空白页", () =
     expect(singleHtml).not.toContain("主对话");
   });
 
-  it("话题对话页显示就地改名按钮、关闭按钮与「从主对话转来」，关闭后显示 ClosedTopic", () => {
+  it("话题对话页显示就地改名按钮与「从主对话转来」，顶栏不放关闭按钮（在右栏），关闭后显示 ClosedTopic", () => {
     state.tsel = "tp-1";
     state.items["planner@tp-1"] = [
       { kind: "user", id: "u-1", at: at(9, 12), text: "请帮我比较搬家报价", forwardedFrom: { assistantId: "planner", itemId: "pm-1" } },
@@ -334,7 +334,7 @@ describe("助手话题对话页、主对话话题卡与新话题空白页", () =
     ];
     const openHtml = renderToStaticMarkup(<Chat />);
     expect(openHtml).toContain('title="点击修改话题名"');
-    expect(openHtml).toContain("关闭这个话题");
+    expect(openHtml).not.toContain("关闭这个话题");
     expect(openHtml).toContain("从主对话转来");
     expect(openHtml).toContain("日程统筹在主对话创建了话题");
 

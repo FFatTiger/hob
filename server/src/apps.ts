@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
-import type { AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppAccess, AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
 import { AppStatsStore } from "./app-stats.ts";
 import { assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
@@ -25,6 +25,9 @@ const DEDUPE_MS = 10 * 60_000;
 const HOURLY_CAP = 20;
 const TOKEN_TTL_MS = 60_000;
 const COOKIE_TTL_MS = 30 * 24 * 3600_000;
+/** 填错访问密钥的限速：同一个 IP 对同一个应用，10 分钟内错 10 次就回 429。 */
+export const KEY_WRONG_WINDOW_MS = 10 * 60_000;
+export const KEY_WRONG_MAX = 10;
 
 /** 应用的元数据和运行意图，存在 assistants/<id>/apps.json。运行时的进程和输出只在内存里。 */
 export interface AppRecord {
@@ -38,13 +41,18 @@ export interface AppRecord {
   dir: string;
   command?: string;
   web: boolean;
-  public: boolean;
+  /** 谁能打开（带网页时才有意义） */
+  access: AppAccess;
+  /** 访问密钥（随机 24 字节的 base64url）：access 为 key 时用，换回别的档位时留着。不进 AppSummary、事件、工具返回和日志。 */
+  key?: string;
   /** 用户或助手想让它跑着：Hob 重启后据此拉起，出错停下后为假 */
   running: boolean;
   status: AppStatus;
   since: Iso;
   /** 对话里启动它的那张卡片：第一次启动时落一张，之后不重复 */
   itemId?: string;
+  /** Hob 重启后要不要自动拉起来。旧记录没写时读成 true；为假的在 Hob 重启后是「已停止」 */
+  autostart: boolean;
   createdAt: Iso;
 }
 
@@ -98,10 +106,22 @@ function pipeLines(stream: Readable | null, onLine: (line: string) => void): voi
   stream.on("end", () => { if (rest) onLine(rest); rest = ""; });
 }
 
+/** 读 apps.json。老记录的 public 布尔值换成 access：true 记成 "public"，其余 "private"；下次保存就是新格式。 */
 function readRecords(file: string): AppRecord[] {
   if (!existsSync(file)) return [];
-  try { return JSON.parse(readFileSync(file, "utf8")) as AppRecord[]; }
-  catch (error) { console.error(`应用记录读不出来，跳过：${file}`, error); return []; }
+  try {
+    const list = JSON.parse(readFileSync(file, "utf8")) as (Partial<AppRecord> & { public?: boolean })[];
+    return list.map(({ public: open, ...rec }) => ({
+      ...rec,
+      access: rec.access === "key" || rec.access === "public" || rec.access === "private" ? rec.access : open ? "public" : "private",
+      // 旧记录没有 autostart：那时候所有在跑的应用都随 Hob 启动，照旧
+      autostart: typeof rec.autostart === "boolean" ? rec.autostart : true,
+    } as AppRecord));
+  } catch (error) { console.error(`应用记录读不出来，跳过：${file}`, error); return []; }
+}
+
+export function newAppKey(): string {
+  return randomBytes(24).toString("base64url");
 }
 
 /** 从 name 推出一个 id：只留小写字母和数字，其余换成连字符；推不出来（比如全是中文）就随机一个。 */
@@ -120,6 +140,8 @@ export class AppHost {
   private readonly tokens = new Map<string, { appId: string; expires: number }>();
   private readonly sent = new Map<string, Map<string, number>>();
   private readonly hourly = new Map<string, { hour: number; count: number; noticed: boolean }>();
+  /** 填错访问密钥的时间：「应用 id:IP」→ 最近 10 分钟内的时间 */
+  private readonly wrongKeys = new Map<string, number[]>();
   private origin?: HobOrigin;
   /** 应用端口没能打开（被占用等）：原因写进地址和工具返回 */
   listenError?: string;
@@ -190,7 +212,9 @@ export class AppHost {
       assistantId: rec.assistantId,
       status: rec.status,
       since: rec.since,
-      ...(rec.web ? { web: { public: rec.public } } : {}),
+      ...(rec.place?.groupId || rec.place?.topicId ? { place: rec.place } : {}),
+      autostart: rec.autostart,
+      ...(rec.web ? { web: { access: rec.access } } : {}),
       ...(rec.itemId ? { itemId: rec.itemId } : {}),
       ...(last ? { last } : {}),
       ...(address.url ? { url: address.url } : {}),
@@ -291,10 +315,86 @@ export class AppHost {
     this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
 
-  /** 改谁能打开。就地改：调用方手里的记录和保存的是同一个对象，返回给界面的才是新状态。 */
-  setPublic(rec: AppRecord, open: boolean): void {
-    rec.public = open;
+  /** 改谁能打开。换成 key 时还没有密钥就生成一个；换回别的档位密钥留着，再换回来发出去的链接照样能用。就地改：调用方手里的记录和保存的是同一个对象。 */
+  setAccess(rec: AppRecord, access: AppAccess): void {
+    rec.access = access;
+    if (access === "key" && !rec.key) rec.key = newAppKey();
     this.save(rec);
+  }
+
+  /** 改要不要随 Hob 启动。只影响下次 Hob 启动时拉不拉它，现在在跑的照常跑。 */
+  setAutostart(rec: AppRecord, on: boolean): void {
+    rec.autostart = on;
+    this.save(rec);
+  }
+
+  /**
+   * 群归档了（连它的话题一起）：在里面建的应用归回建它的那个助手的主对话，照常运行；
+   * 之后的卡片和出错事件都去主对话。
+   */
+  leaveGroup(groupIds: string[]): void {
+    const gone = new Set(groupIds);
+    for (const rec of this.records.values()) {
+      if (!rec.place?.groupId || !gone.has(rec.place.groupId)) continue;
+      delete rec.place;
+      this.save(rec);
+    }
+  }
+
+  /** 访问密钥：key 档位下没有就生成一个；别的档位下有就给，没有就是空串（换到 key 时再生成）。只给登录的用户（GET /api/apps/:id/key）。 */
+  keyOf(rec: AppRecord): string {
+    if (!rec.key && rec.access === "key") { rec.key = newAppKey(); this.save(rec); }
+    return rec.key ?? "";
+  }
+
+  /** 换一个访问密钥：旧链接和凭旧密钥进来的访客（cookie 里的 HMAC 对不上）全部失效。 */
+  resetKey(rec: AppRecord): string {
+    rec.key = newAppKey();
+    this.save(rec);
+    return rec.key;
+  }
+
+  /** 带密钥的链接：应用地址后面跟上 hob_key（地址里原来就有查询参数时跟在后面）；地址算不出来或没有密钥时没有。 */
+  keyUrl(rec: AppRecord): string | undefined {
+    const url = this.address(rec).url;
+    if (!url || !rec.key) return undefined;
+    return `${url}${url.includes("?") ? "&" : "?"}hob_key=${encodeURIComponent(rec.key)}`;
+  }
+
+  /** 访问密钥 cookie 的值：HMAC(cookieSecret, 应用 id + 密钥)，不带时间（有效期靠 cookie 的 Max-Age）；换了密钥就对不上。 */
+  keyCookieValue(appId: string, key: string): string {
+    return this.keySign(appId, key);
+  }
+
+  validKeyCookie(appId: string, key: string | undefined, value: string | undefined): boolean {
+    if (!key || !value) return false;
+    const given = Buffer.from(value, "utf8");
+    const expected = Buffer.from(this.keySign(appId, key), "utf8");
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  }
+
+  private keySign(appId: string, key: string): string {
+    return createHmac("sha256", this.runtime.config.cookieSecret).update(`app-key:${appId}:${key}`).digest("hex");
+  }
+
+  /** 同一个 IP 对同一个应用填错访问密钥的次数（10 分钟内）。 */
+  private recentWrongKeys(appId: string, ip: string): number[] {
+    const now = Date.now();
+    const list = (this.wrongKeys.get(`${appId}:${ip}`) ?? []).filter((at) => now - at < KEY_WRONG_WINDOW_MS);
+    if (list.length) this.wrongKeys.set(`${appId}:${ip}`, list);
+    else this.wrongKeys.delete(`${appId}:${ip}`);
+    return list;
+  }
+
+  /** 错的次数到了上限：再填先回 429，不比较。 */
+  keyLocked(appId: string, ip: string): boolean {
+    return this.recentWrongKeys(appId, ip).length >= KEY_WRONG_MAX;
+  }
+
+  noteWrongKey(appId: string, ip: string): void {
+    const list = this.recentWrongKeys(appId, ip);
+    list.push(Date.now());
+    this.wrongKeys.set(`${appId}:${ip}`, list);
   }
 
   logs(id: string): AppLogLine[] {
@@ -315,10 +415,18 @@ export class AppHost {
     return Boolean(this.procs.get(id)?.child);
   }
 
-  /** 启动 Hob 时把记着「运行中」的应用拉起来；起不来的按出错处理。 */
+  /**
+   * 启动 Hob 时把记着「运行中」的应用拉起来；起不来的按出错处理。
+   * 不随 Hob 启动的（autostart 为假）记成「已停止」：不当成出错，也不发事件，用户要用时手动启动。
+   */
   async resume(): Promise<void> {
     for (const rec of this.records.values()) {
-      if (!rec.running || !rec.command) continue;
+      if (!rec.running) continue;
+      if (!rec.autostart) {
+        this.stop(rec);
+        continue;
+      }
+      if (!rec.command) continue;
       try { await this.spawn(rec); }
       catch (error) { this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`); }
     }
@@ -517,8 +625,8 @@ export class AppHost {
     return createHmac("sha256", this.runtime.config.cookieSecret).update(`app:${appId}:${expires}`).digest("hex");
   }
 
-  /** 公开确认卡的答复：A 公开，B 先不公开；答完卡片关掉，应用的公开状态照答案改。 */
-  answerPublic(approval: Approval, key: ApprovalOption["key"] | undefined): { status: number; body: Record<string, unknown> } {
+  /** 谁能打开的确认卡的答复：A 照卡上写的改（没写 access 是公开），B 先不改；答完卡片关掉。 */
+  answerAccess(approval: Approval, key: ApprovalOption["key"] | undefined): { status: number; body: Record<string, unknown> } {
     if (key !== "A" && key !== "B") return { status: 400, body: { error: "没有这个选项" } };
     const id = approval.app!.id;
     const rec = this.records.get(id);
@@ -527,7 +635,7 @@ export class AppHost {
     this.runtime.bus.emit({ type: "approval", approval: answered });
     if (key === "A") {
       if (!rec) return { status: 404, body: { error: "应用已删除" } };
-      this.setPublic(rec, true);
+      this.setAccess(rec, approval.app!.access ?? "public");
     }
     return { status: 200, body: { ok: true } };
   }

@@ -683,7 +683,9 @@ export function validateAvatarSeries(raw: unknown): { ok: true; series: AvatarSe
     }
   }
 
-  if (typeof raw.hob !== "string" || !(seenIds.has(raw.hob) || raw.hob === castHob)) {
+  // 自己设计、还没定基准的草稿：主助手的图还没选，hob 先空着（定了基准才写上）
+  const draftWithoutHob = raw.hob === "" && isObject(raw.design) && raw.design.status === "draft";
+  if (!draftWithoutHob && (typeof raw.hob !== "string" || !(seenIds.has(raw.hob) || raw.hob === castHob))) {
     errors.push("缺少有效的 hob 主助手角色指定（hob 必须在 characters 里）");
   }
 

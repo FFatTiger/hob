@@ -151,6 +151,11 @@ describe("头像系列登记表：自带的 + 自己设计的 + 插件装的", (
       hob.runtime.avatarSeries.refresh();
       expect(isAvatarSeriesId("user-draft1")).toBe(true);
       expect(getAvatarSeries("user-draft1").characters).toEqual([]);
+      // 定基准时第一张图画出来了，主助手的图还没定（hob 空着）：照样登记，系列不能消失
+      writeUserSeries(hob.home, base.id, { ...base, hob: "", origin: { source: "user" }, design: { status: "draft", step: "base", description: "x", refs: [], createdAt: new Date().toISOString() } });
+      hob.runtime.avatarSeries.refresh();
+      expect(isAvatarSeriesId("user-draft1")).toBe(true);
+      expect(hob.runtime.avatarSeries.errorsList()).toEqual([]);
       // 设计完了（ready）但没有角色：不合格，不进列表
       writeUserSeries(hob.home, base.id, { ...base, hob: "", characters: [], origin: { source: "user" }, design: { status: "ready", description: "x", refs: [], createdAt: new Date().toISOString() } });
       hob.runtime.avatarSeries.refresh();

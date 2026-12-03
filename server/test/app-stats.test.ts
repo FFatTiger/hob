@@ -50,7 +50,7 @@ async function staticSite(id: string, files: Record<string, string> = { "index.h
   const result = await run("start_app", { name: id, summary: "静态网页", dir, web: true });
   expect(result.isError).toBeFalsy();
   const rec = hob.runtime.apps.get(id)!;
-  hob.runtime.apps.setPublic(rec, true);
+  hob.runtime.apps.setAccess(rec, "public");
   return rec;
 }
 
@@ -108,11 +108,27 @@ describe("访问次数和请求数", () => {
     const result = await run("start_app", { name: "broken", summary: "会 500", dir: join(work, "broken"), command: `${process.execPath} server.js`, web: true });
     expect(result.isError).toBeFalsy();
     const rec = hob.runtime.apps.get("broken")!;
-    hob.runtime.apps.setPublic(rec, true);
+    hob.runtime.apps.setAccess(rec, "public");
     expect((await page(`${APPS}/broken/`))!.status).toBe(200);
     expect((await serve(get(`${APPS}/broken/boom`)))!.status).toBe(500);
     const stats = hob.runtime.apps.statsOf(rec);
     expect(stats.today).toEqual({ visits: 1, visitors: 1, requests: 2, errors: 1 });
+  });
+
+  it("Hob 自己回的页面不算：填密钥页、hob_key 跳转、探测、没登录时的跳转", async () => {
+    const rec = await staticSite("site");
+    hob.runtime.apps.setAccess(rec, "key");
+    // 填密钥的页由 Hob 自己回，不转给应用
+    expect((await page(`${APPS}/site/.hob/key`))!.status).toBe(401);
+    // 带密钥的链接：Hob 先 302 去掉 hob_key，也不转给应用
+    const link = (await page(`${APPS}/site/?hob_key=${rec.key}`))!;
+    expect(link.status).toBe(302);
+    expect(link.headers.get("location")).toBe(`${APPS}/site/`);
+    // 没登录、没密钥的人被跳去填密钥页
+    expect((await page(`${APPS}/site/`))!.status).toBe(302);
+    // 探测地址
+    expect((await serve(get(`${APPS}/site/.hob/ping`)))!.status).toBe(200);
+    expect(hob.runtime.apps.statsOf(rec).today).toEqual({ visits: 0, visitors: 0, requests: 0, errors: 0 });
   });
 });
 
@@ -140,7 +156,7 @@ describe("访客 cookie", () => {
     echoProgram("echo");
     const result = await run("start_app", { name: "echo", summary: "回显", dir: join(work, "echo"), command: `${process.execPath} server.js`, web: true });
     expect(result.isError).toBeFalsy();
-    hob.runtime.apps.setPublic(hob.runtime.apps.get("echo")!, true);
+    hob.runtime.apps.setAccess(hob.runtime.apps.get("echo")!, "public");
     const response = (await page(`${APPS}/echo/`, { cookie: `${VISITOR_COOKIE}=mine; other=1` }))!;
     expect(await response.json()).toEqual({ cookie: "other=1" });
     const cookies = response.headers.getSetCookie();
@@ -151,7 +167,7 @@ describe("访客 cookie", () => {
   it("登录了 Hob 的用户也算一个访客", async () => {
     hob.runtime.config.apps.sameOrigin = true;
     const rec = await staticSite("site");
-    hob.runtime.apps.setPublic(rec, true);
+    hob.runtime.apps.setAccess(rec, "public");
     const response = (await appsResponse(hob.runtime, get(`${HOB}/apps/site/`, { "sec-fetch-dest": "document", accept: "text/html", cookie: "hob=logged-in" }), "hob"))!;
     expect(response.status).toBe(200);
     expect(hob.runtime.apps.statsOf(rec).today).toMatchObject({ visits: 1, visitors: 1 });

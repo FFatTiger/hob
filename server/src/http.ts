@@ -2520,13 +2520,33 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     await runtime.apps.run(rec);
     return c.json({ app: runtime.apps.summary(rec) });
   });
-  app.put("/api/apps/:id/public", async (c) => {
+  app.put("/api/apps/:id/access", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
-    const body = (await c.req.json().catch(() => ({}))) as { public?: unknown };
-    if (typeof body.public !== "boolean") return c.json({ error: "public 要填 true 或 false" }, 400);
-    runtime.apps.setPublic(rec, body.public);
+    const body = (await c.req.json().catch(() => ({}))) as { access?: unknown };
+    if (body.access !== "private" && body.access !== "key" && body.access !== "public") return c.json({ error: "access 要填 private、key 或 public" }, 400);
+    runtime.apps.setAccess(rec, body.access);
     return c.json({ app: runtime.apps.summary(rec) });
+  });
+  app.put("/api/apps/:id/autostart", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { autostart?: unknown };
+    if (typeof body.autostart !== "boolean") return c.json({ error: "autostart 要填 true 或 false" }, 400);
+    runtime.apps.setAutostart(rec, body.autostart);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
+  // 访问密钥和带密钥的链接：只给登录的用户（上面 /api/* 已挡），不进 AppSummary、事件和工具返回
+  app.get("/api/apps/:id/key", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    return c.json({ key: runtime.apps.keyOf(rec), url: runtime.apps.keyUrl(rec) });
+  });
+  app.post("/api/apps/:id/key/reset", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    runtime.apps.resetKey(rec);
+    return c.json({ key: rec.key!, url: runtime.apps.keyUrl(rec) });
   });
   app.delete("/api/apps/:id", (c) => {
     const rec = appOrNotFound(c);

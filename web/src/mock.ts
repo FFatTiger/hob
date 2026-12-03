@@ -3105,8 +3105,10 @@ function mockAppsSettings(): AppsSettings {
 
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
-  // 票 326：演示的应用和动态
-  const appList = demoApps(at, minsAgo);
+  // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
+  const appList = demoApps(at, minsAgo, scene);
+  // 演示用的访问密钥（不是真密钥，只在 ?mock=1 里出现）
+  const demoKeys = new Map<string, string>();
   // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
   const appTalk: [string, string, string, string][] = [
     ["hob", "daka", "帮我做个打卡页，跑步、读书、早睡三件，每天点一下就行。", "做好了。手机上打开以后加到主屏幕，用起来和一个应用一样。"],
@@ -4332,12 +4334,33 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
-    setAppPublic: async (id, open) => {
+    setAppAccess: async (id, access) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app?.web) throw new ApiError(404, "没有这个应用");
-      app.web = { public: open };
+      app.web = { access };
+      if (access === "key") demoKeys.set(id, demoKeys.get(id) ?? `demo_${id}_key_${Math.random().toString(36).slice(2, 14)}`);
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
+    },
+    setAppAutostart: async (id, on) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      app.autostart = on;
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    appKey: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app?.web) throw new ApiError(404, "没有这个应用");
+      const key = demoKeys.get(id) ?? `demo_${id}_key_${Math.random().toString(36).slice(2, 14)}`;
+      demoKeys.set(id, key);
+      return { key, url: `${app.url}?hob_key=${key}` };
+    },
+    resetAppKey: async (id) => {
+      const key = `demo_${id}_key_${Math.random().toString(36).slice(2, 14)}`;
+      demoKeys.set(id, key);
+      const app = appList.find((entry) => entry.id === id);
+      return { key, url: app?.url ? `${app.url}?hob_key=${key}` : undefined };
     },
     deleteApp: async (id) => {
       const index = appList.findIndex((entry) => entry.id === id);

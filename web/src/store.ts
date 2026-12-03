@@ -10,6 +10,7 @@ import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, s
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
 import type {
+  AppAccess,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -174,12 +175,13 @@ export interface State {
   /** 页面：助手做出来的网页，定时更新的排在前面 */
   apps: AppSummary[];
   appsError: string | null;
-  appsFilter: string | null; // 按哪个助手筛；null 是全部
+  appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
   appReturn: PanelPage[] | null; // 从对话里点进应用时记下右栏，返回时回到对话；null 是从列表进的
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 打开着的应用的访问和运行数据；null 是还没取到 */
   appStats: AppStats | null;
+  appKey: AppKeyInfo | null; // 打开着的应用的访问密钥和带密钥的链接（只有「有密钥的人」档位才取）；null 是还没取到
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
   appsSettingsError: string | null;
@@ -421,6 +423,7 @@ function initial(): State {
     appReturn: null,
     appLog: null,
     appStats: null,
+    appKey: null,
     appsSettings: null,
     appsSettingsError: null,
     appsProbe: null,
@@ -3824,6 +3827,8 @@ export function openStars() { set({ page: "stars", panelStack: [], sheet: false,
 
 /** 最近一次探测：ok 是应用地址能不能连上，error 是探不通的原因（照实写，不猜）。 */
 export type AppsProbe = { ok: boolean; at: string; error?: string };
+/** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
+export type AppKeyInfo = { id: string; key: string; url?: string };
 
 export async function loadApps() {
   try { const { apps } = await api.apps(); set({ apps, appsError: null }); }
@@ -3865,14 +3870,14 @@ export async function probeApps() {
 }
 
 export function openApps() {
-  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appStats: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
   void loadApps();
 }
 
 /** fromChat：从对话里的应用卡或右栏点进来的，返回时回到对话。 */
 export function openApp(id: string, fromChat = false) {
   const appReturn = fromChat && state.page === "main" ? state.panelStack : null;
-  set({ page: "apps", openAppId: id, appReturn, appLog: null, appStats: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: id, appReturn, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
   void loadAppStats(id);
@@ -3881,8 +3886,8 @@ export function openApp(id: string, fromChat = false) {
 /** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），否则回到列表。 */
 export function closeApp() {
   const back = state.appReturn;
-  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null, appStats: null });
-  else set({ openAppId: null, appLog: null, appStats: null });
+  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null });
+  else set({ openAppId: null, appLog: null, appStats: null, appKey: null });
 }
 
 export function setAppsFilter(assistantId: string | null) { set({ appsFilter: assistantId }); }
@@ -3909,9 +3914,28 @@ export async function controlApp(id: string, action: "start" | "stop" | "restart
   catch (error) { set({ notice: t("操作失败：{error}", { error: errText(error) }) }); }
 }
 
-export async function setAppPublic(id: string, open: boolean) {
-  try { putApp((await api.setAppPublic(id, open)).app); }
-  catch (error) { set({ notice: t("没能改谁能打开：{error}", { error: errText(error) }) }); }
+export async function setAppAccess(id: string, access: AppAccess) {
+  try {
+    putApp((await api.setAppAccess(id, access)).app);
+    if (access === "key") void loadAppKey(id);
+    else set({ appKey: null });
+  } catch (error) { set({ notice: t("没能改谁能打开：{error}", { error: errText(error) }) }); }
+}
+
+export async function loadAppKey(id: string) {
+  try { const info = await api.appKey(id); if (state.openAppId === id) set({ appKey: { id, ...info } }); }
+  catch (error) { set({ notice: t("没能取到访问密钥：{error}", { error: errText(error) }) }); }
+}
+
+/** 换一个访问密钥：旧链接和凭旧密钥进来的人全部失效，调用前先问过用户。 */
+export async function resetAppKey(id: string) {
+  try { const info = await api.resetAppKey(id); if (state.openAppId === id) set({ appKey: { id, ...info } }); }
+  catch (error) { set({ notice: t("没能换访问密钥：{error}", { error: errText(error) }) }); }
+}
+
+export async function setAppAutostart(id: string, on: boolean) {
+  try { putApp((await api.setAppAutostart(id, on)).app); }
+  catch (error) { set({ notice: t("没能改自动运行：{error}", { error: errText(error) }) }); }
 }
 
 export async function deleteApp(id: string) {
@@ -3921,10 +3945,13 @@ export async function deleteApp(id: string) {
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
-/** 「在对话里查看」：回到启动这个应用的那条消息；没有那条就打开负责的助手。 */
+/** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */
 export async function showAppInChat(app: AppSummary) {
-  set({ page: "main", openAppId: null, appLog: null, appStats: null });
-  if (app.itemId) await jumpToHistory({ kind: "assistant", id: app.assistantId }, app.itemId);
+  set({ page: "main", openAppId: null, appLog: null, appStats: null, appKey: null });
+  const where: ConversationRef = app.place?.groupId
+    ? { kind: "group", id: app.place.groupId }
+    : app.place?.topicId ? { kind: "topic", id: app.place.topicId } : { kind: "assistant", id: app.assistantId };
+  if (app.itemId) await jumpToHistory(where, app.itemId);
   else openAssistant(app.assistantId);
 }
 

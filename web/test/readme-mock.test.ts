@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import { createMock } from "../src/mock.ts";
 
@@ -66,6 +66,23 @@ describe("README 演示场景", () => {
       }
     }
     setLocale("zh");
+  });
+
+  it("演示里答完提问卡，助手接着回一句", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [locale, reply] of [["zh", /灰度/], ["en", /canary/]] as const) {
+        setLocale(locale);
+        const api = createMock("readme-interactive-cards");
+        await api.answerApproval("readme-ask-release", { answers: [{ key: "A" }, { text: "v2.1 homepage refresh" }, { text: "2026-11-25" }] });
+        await vi.advanceTimersByTimeAsync(700);
+        const conversation = await api.items("hob");
+        expect(conversation.approvals).toContainEqual(expect.objectContaining({ id: "readme-ask-release", status: "answered" }));
+        expect(conversation.items.at(-1)).toMatchObject({ kind: "assistant", text: expect.stringMatching(reply) });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("插件市场场景包含工具插件与供应商插件并支持双语", async () => {

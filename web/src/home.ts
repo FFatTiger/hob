@@ -293,8 +293,6 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
 
 /* ---------------- 电脑首页：输入框下面那几块 ---------------- */
 
-/** 等你确认最多放几张，多了折起。 */
-export const ASKS_SHOWN = 3;
 /** 今天做完的任务最多列几条。 */
 export const DONE_TODAY = 5;
 /** 什么都没有时给几条可以照着说的话。 */

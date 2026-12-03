@@ -588,7 +588,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
   const approval = store.approval(approvalId);
   if (!approval) return { status: 404, body: { error: "审批不存在" } };
   if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
-  if (approval.app) return runtime.apps.answerPublic(approval, input.key);
+  if (approval.app) return runtime.apps.answerAccess(approval, input.key);
   if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
   if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
   if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);

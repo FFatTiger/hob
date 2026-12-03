@@ -1,4 +1,4 @@
-// 应用：路由（三种地址方式）、登录握手、cookie 删改、Origin 检查、进程守护、工具返回、通知限流、公开确认。
+// 应用：路由（三种地址方式）、登录握手、cookie 删改、访问密钥（带密钥的链接、填密钥、换密钥、限速）、Origin 检查、进程守护、工具返回、通知限流、谁能打开的确认。
 // 不碰真实模型；应用进程是几行 node 脚本，端口都在 127.0.0.1。
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -8,13 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { appsResponse } from "../src/apps-serve.ts";
 import { appScriptTools, appTools } from "../src/apps-tools.ts";
-import { deriveAppId, AppHost, type AppRecord } from "../src/apps.ts";
+import { AppHost, deriveAppId, type AppRecord } from "../src/apps.ts";
 import { assistantAppsPath } from "../src/config.ts";
 import { answerApproval } from "../src/actions.ts";
 import { createApp, crossOrigin } from "../src/http.ts";
 import { attachWebSockets } from "../src/main.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import type { Approval } from "../../shared/types.ts";
+import type { AppAccess, Approval } from "../../shared/types.ts";
 import { makeHob, waitFor, type TestHob } from "./helpers.ts";
 
 const HOB = "http://127.0.0.1:31877";
@@ -38,7 +38,11 @@ afterEach(async () => {
 });
 
 const get = (url: string, headers: Record<string, string> = {}) => new Request(url, { headers });
-const serve = (request: Request, listener: "hob" | "apps" = "apps") => appsResponse(hob.runtime, request, listener);
+const serve = (request: Request, listener: "hob" | "apps" = "apps") => appsResponse(hob.runtime, request, listener, "10.0.0.1");
+/** 填密钥的表单 */
+const postKey = (action: string, fields: Record<string, string>, headers: Record<string, string> = {}) => new Request(`${APPS}${action}`, {
+  method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields).toString(),
+});
 
 type ToolResult = { content: { type: string; text: string }[]; isError?: boolean };
 async function run(name: string, args: Record<string, unknown>, cwd = work, place?: { groupId?: string; topicId?: string }): Promise<ToolResult> {
@@ -48,14 +52,14 @@ async function run(name: string, args: Record<string, unknown>, cwd = work, plac
 const textOf = (result: ToolResult) => result.content.map((part) => part.text).join("\n");
 
 /** 一个静态网页应用（dir 里有 index.html），id 就是名字。 */
-async function staticSite(id: string, opts: { public?: boolean } = {}): Promise<AppRecord> {
+async function staticSite(id: string, opts: { access?: AppAccess } = {}): Promise<AppRecord> {
   const dir = join(work, id);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "index.html"), "<h1>hi</h1>");
   const result = await run("start_app", { name: id, summary: "静态网页", dir, web: true });
   expect(result.isError).toBeFalsy();
   const rec = hob.runtime.apps.get(id)!;
-  if (opts.public) hob.runtime.apps.setPublic(rec, true);
+  if (opts.access) hob.runtime.apps.setAccess(rec, opts.access);
   return rec;
 }
 
@@ -85,7 +89,7 @@ describe("应用的地址方式（路由）", () => {
     const denied = await serve(get(`${APPS}/site/`));
     expect(denied!.status).toBe(302);
     expect(denied!.headers.get("location")).toBe(`${HOB}/apps-auth?app=site&next=${encodeURIComponent(`${APPS}/site/`)}`);
-    hob.runtime.apps.setPublic(hob.runtime.apps.get("site")!, true);
+    hob.runtime.apps.setAccess(hob.runtime.apps.get("site")!, "public");
     const page = await serve(get(`${APPS}/site/`));
     expect(page!.status).toBe(200);
     expect(await page!.text()).toBe("<h1>hi</h1>");
@@ -101,13 +105,13 @@ describe("应用的地址方式（路由）", () => {
   });
 
   it("Hob 端口上的应用路径不归应用管：不是 sameOrigin 时 /apps/<id>/ 还是 Hob 的（undefined）", async () => {
-    await staticSite("site", { public: true });
+    await staticSite("site", { access: "public" });
     expect(await serve(get(`${HOB}/apps/site/`), "hob")).toBeUndefined();
   });
 
   it("{app} 子域名：主机名第一段取出 id，带连字符也对（my-app-apps.example.com → my-app）", async () => {
     hob.runtime.config.apps.url = "https://{app}-apps.example.com";
-    await staticSite("my-app", { public: true });
+    await staticSite("my-app", { access: "public" });
     const page = await serve(get("https://my-app-apps.example.com/"), "hob");
     expect(page!.status).toBe(200);
     expect(await page!.text()).toBe("<h1>hi</h1>");
@@ -119,7 +123,7 @@ describe("应用的地址方式（路由）", () => {
 
   it("固定域名：应用在 /<id>/ 下；Hob 的主机名不走应用", async () => {
     hob.runtime.config.apps.url = "https://apps.example.com";
-    await staticSite("site", { public: true });
+    await staticSite("site", { access: "public" });
     expect((await serve(get("https://apps.example.com/site/"), "hob"))!.status).toBe(200);
     expect(await serve(get("https://hob.example.com/site/"), "hob")).toBeUndefined();
   });
@@ -233,7 +237,7 @@ describe("登录握手和 cookie", () => {
   });
 
   it("停下的应用（静态网页也一样）地址打不开，说清状态", async () => {
-    await staticSite("site", { public: true });
+    await staticSite("site", { access: "public" });
     hob.runtime.apps.stop(hob.runtime.apps.get("site")!);
     const down = await serve(get(`${APPS}/site/`));
     expect(down!.status).toBe(503);
@@ -254,7 +258,7 @@ describe("登录握手和 cookie", () => {
     echoProgram("echo");
     const result = await run("start_app", { name: "echo", summary: "回显", dir: join(work, "echo"), command: `${process.execPath} server.js`, web: true });
     expect(result.isError).toBeFalsy();
-    hob.runtime.apps.setPublic(hob.runtime.apps.get("echo")!, true);
+    hob.runtime.apps.setAccess(hob.runtime.apps.get("echo")!, "public");
     const response = await serve(get(`${APPS}/echo/x?y=1`, { cookie: "hob=secret; hob-app-echo=mine; other=1" }));
     expect(response!.status).toBe(200);
     expect(await response!.json()).toEqual({ cookie: "other=1", url: "/x?y=1" });
@@ -533,22 +537,43 @@ describe("start_app 的返回", () => {
     expect(textOf(outside)).toContain("应用目录不对");
   });
 
-  it("公开：不直接公开，发确认卡；用户选公开才改，选先不公开就保持私有", async () => {
+  it("换成公开或凭密钥：不直接改，发确认卡；用户选了才改，选先不就保持原样；换回只有我不用确认", async () => {
     const saved: Approval[] = [];
     const real = hob.runtime.store.saveApproval.bind(hob.runtime.store);
     vi.spyOn(hob.runtime.store, "saveApproval").mockImplementation((approval) => { saved.push(approval); real(approval); });
     await staticSite("pub1");
-    const asked = await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, public: true, app: "pub1" });
-    expect(textOf(asked)).toContain("已请用户确认公开，确认之前只有登录的用户能打开。");
-    expect(hob.runtime.apps.get("pub1")!.public).toBe(false);
+    const asked = await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, access: "public", app: "pub1" });
+    expect(textOf(asked)).toContain("已请用户确认（任何拿到地址的人都能打开，不用登录），确认之前只有登录 Hob 的用户能打开。");
+    expect(hob.runtime.apps.get("pub1")!.access).toBe("private");
     const card = saved.at(-1)!;
-    expect(card.app).toEqual({ id: "pub1" });
+    expect(card.app).toEqual({ id: "pub1", access: "public" });
+    expect(card.title).toContain("公开应用「pub1」吗？");
     expect((await answerApproval(hob.runtime, card.id, { key: "B" })).status).toBe(200);
-    expect(hob.runtime.apps.get("pub1")!.public).toBe(false);
-    await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, public: true, app: "pub1" });
+    expect(hob.runtime.apps.get("pub1")!.access).toBe("private");
+    await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, access: "public", app: "pub1" });
     const yes = saved.at(-1)!;
     expect((await answerApproval(hob.runtime, yes.id, { key: "A" })).status).toBe(200);
-    expect(hob.runtime.apps.get("pub1")!.public).toBe(true);
+    expect(hob.runtime.apps.get("pub1")!.access).toBe("public");
+    // 换成凭密钥同样走确认卡；确认后生成密钥，返回里说链接在应用页复制，不给密钥
+    const keyed = await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, access: "key", app: "pub1" });
+    expect(textOf(keyed)).toContain("已请用户确认（有访问密钥的人能打开），确认之前任何拿到地址的人都能打开，不用登录。");
+    const keyCard = saved.at(-1)!;
+    expect(keyCard.app).toEqual({ id: "pub1", access: "key" });
+    expect(keyCard.title).toContain("让有访问密钥的人打开「pub1」吗？");
+    expect((await answerApproval(hob.runtime, keyCard.id, { key: "A" })).status).toBe(200);
+    expect(hob.runtime.apps.get("pub1")!.access).toBe("key");
+    expect(hob.runtime.apps.get("pub1")!.key).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    // 已经是凭密钥再启动：不重复确认，返回写谁能打开和去哪里复制链接
+    const again = await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, access: "key", app: "pub1" });
+    expect(textOf(again)).toContain("有访问密钥的人能打开。");
+    expect(textOf(again)).toContain("带密钥的链接在 Hob 的应用页复制，发给要用的人。");
+    expect(textOf(again)).not.toContain(hob.runtime.apps.get("pub1")!.key!);
+    // 换回只有我：不用确认，直接改；密钥留着
+    const back = await run("start_app", { name: "pub1", summary: "公开", dir: join(work, "pub1"), web: true, access: "private", app: "pub1" });
+    expect(saved.filter((approval) => approval.app?.id === "pub1" && approval.status === "pending")).toHaveLength(3);
+    expect(hob.runtime.apps.get("pub1")!.access).toBe("private");
+    expect(hob.runtime.apps.get("pub1")!.key).toBeTruthy();
+    expect(textOf(back)).toContain("只有登录 Hob 的用户能打开。");
   });
 
   it("地址算不出来（反代后面没配 apps.url）：返回里照实说，不给猜的地址", async () => {
@@ -557,6 +582,196 @@ describe("start_app 的返回", () => {
     const result = await run("start_app", { name: "behind", summary: "x", dir: join(work, "behind"), web: true, app: "behind" });
     expect(textOf(result)).toContain("用户那边的地址还没配好");
     expect(textOf(result)).toContain("apps.url");
+  });
+});
+
+describe("访问密钥", () => {
+  const keyOf = (id: string) => hob.runtime.apps.get(id)!.key!;
+  const keyCookie = (response: Response) => response.headers.get("set-cookie")!.split(";")[0]!;
+
+  it("带密钥的链接：对得上就种这个应用自己的 cookie，302 回不带 hob_key 的地址；原来就有的查询参数留着", async () => {
+    await staticSite("site", { access: "key" });
+    const key = keyOf("site");
+    expect(key).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(hob.runtime.apps.keyUrl(hob.runtime.apps.get("site")!)).toBe(`${APPS}/site/?hob_key=${key}`);
+    const hit = await serve(get(`${APPS}/site/?x=1&hob_key=${key}`));
+    expect(hit!.status).toBe(302);
+    expect(hit!.headers.get("location")).toBe(`${APPS}/site/?x=1`);
+    const cookie = hit!.headers.get("set-cookie")!;
+    expect(cookie.startsWith("hob-app-key-site=")).toBe(true);
+    expect(cookie).toContain("Path=/site/; HttpOnly; SameSite=Lax; Max-Age=2592000");
+    expect(cookie).not.toContain("Secure");
+    const page = await serve(get(`${APPS}/site/`, { cookie: keyCookie(hit!) }));
+    expect(page!.status).toBe(200);
+    expect(await page!.text()).toBe("<h1>hi</h1>");
+    // https 时带 Secure
+    const secure = await serve(get(`${APPS}/site/?hob_key=${key}`, { "x-forwarded-proto": "https" }));
+    expect(secure!.headers.get("set-cookie")).toContain("; Secure");
+  });
+
+  it("cookie 的 Path 按方式取：子域名是 /，同源是 /apps/<id>/", async () => {
+    hob.runtime.config.apps.url = "https://{app}-apps.example.com";
+    await staticSite("sub", { access: "key" });
+    const sub = await serve(get(`https://sub-apps.example.com/?hob_key=${keyOf("sub")}`), "hob");
+    expect(sub!.headers.get("set-cookie")).toContain("Path=/; HttpOnly");
+    hob.runtime.config.apps.url = undefined;
+    hob.runtime.config.apps.sameOrigin = true;
+    await staticSite("same", { access: "key" });
+    const same = await serve(get(`${HOB}/apps/same/?hob_key=${keyOf("same")}`), "hob");
+    expect(same!.headers.get("set-cookie")).toContain("Path=/apps/same/; HttpOnly");
+    expect((await serve(get(`${HOB}/apps/same/`, { cookie: keyCookie(same!) }), "hob"))!.status).toBe(200);
+  });
+
+  it("没登录也没 cookie：不跳 Hob 的登录页，而是填密钥的页（经握手跳回来）；页上有应用名、输入框和按钮，表单 POST 到 .hob/key", async () => {
+    await staticSite("site", { access: "key" });
+    const denied = await serve(get(`${APPS}/site/page?x=1`));
+    expect(denied!.status).toBe(302);
+ expect(denied!.headers.get("location")).toBe(`${HOB}/apps-auth?app=site&next=${encodeURIComponent(`${APPS}/site/page?x=1`)}`);
+    const back = await serve(get(denied!.headers.get("location")!), "hob");
+    expect(back!.status).toBe(302);
+    expect(back!.headers.get("location")).toBe(`${APPS}/site/.hob/key?next=${encodeURIComponent(`${APPS}/site/page?x=1`)}`);
+    const page = await serve(get(back!.headers.get("location")!));
+    expect(page!.status).toBe(401);
+    expect(page!.headers.get("content-type")).toContain("text/html");
+    const html = await page!.text();
+    expect(html).toContain("<title>site</title>");
+    expect(html).toContain("有访问密钥的人才能打开这个应用。");
+    expect(html).toContain(`action="/site/.hob/key"`);
+    expect(html).toContain("name=\"key\"");
+    expect(html).toContain(`value="${APPS}/site/page?x=1"`);
+    expect(html).not.toContain("密钥不对");
+    expect(html).not.toContain("<script");
+    // Hob 的地址还不知道时（没人打开过 Hob）：直接去填密钥的页
+    hob.runtime.apps["origin"] = undefined;
+    const direct = await serve(get(`${APPS}/site/`));
+    expect(direct!.headers.get("location")).toBe(`${APPS}/site/.hob/key?next=${encodeURIComponent(`${APPS}/site/`)}`);
+  });
+
+  it("填密钥：错了回到这一页写「密钥不对」，同一个 IP 10 分钟内错 10 次回 429；对了种 cookie 跳回原来的页面", async () => {
+    await staticSite("site", { access: "key" });
+    const key = keyOf("site");
+    const wrong = await serve(postKey("/site/.hob/key", { key: "nope", next: `${APPS}/site/page` }));
+    expect(wrong!.status).toBe(401);
+    expect(await wrong!.text()).toContain("密钥不对");
+    // 大小写、长度不同都算错，不会报错
+    expect((await serve(postKey("/site/.hob/key", { key: key.toUpperCase(), next: "" })))!.status).toBe(401);
+    expect((await serve(postKey("/site/.hob/key", { key: key.slice(1), next: "" })))!.status).toBe(401);
+    for (let i = 0; i < 6; i++) expect((await serve(postKey("/site/.hob/key", { key: `w${i}`, next: "" })))!.status).toBe(401);
+    // 第 10 次错之前还是正常的：对的密钥种 cookie 跳回原来的页面；next 不在应用的源上就回应用首页
+    const ok = await serve(postKey("/site/.hob/key", { key, next: `${APPS}/site/page?x=1#f` }));
+    expect(ok!.status).toBe(302);
+    expect(ok!.headers.get("location")).toBe(`${APPS}/site/page?x=1#f`);
+    expect(ok!.headers.get("set-cookie")!.startsWith("hob-app-key-site=")).toBe(true);
+    const evil = await serve(postKey("/site/.hob/key", { key, next: "https://evil.example/" }));
+    expect(evil!.headers.get("location")).toBe(`${APPS}/site/`);
+    // 错满 10 次（最后一次还是比较了才记上）就锁了：对的密钥也回 429，GET 也回 429；别的 IP 不受影响
+    expect((await serve(postKey("/site/.hob/key", { key: "tenth", next: "" })))!.status).toBe(401);
+    expect((await serve(postKey("/site/.hob/key", { key: "eleventh", next: "" })))!.status).toBe(429);
+    const locked = await serve(postKey("/site/.hob/key", { key, next: `${APPS}/site/` }));
+    expect(locked!.status).toBe(429);
+    expect(await locked!.text()).toContain("试的次数太多");
+    expect((await serve(get(`${APPS}/site/.hob/key`)))!.status).toBe(429);
+    expect((await appsResponse(hob.runtime, postKey("/site/.hob/key", { key, next: `${APPS}/site/` }), "apps", "10.0.0.2"))!.status).toBe(302);
+    // 过了反代按 X-Forwarded-For 分桶
+    expect((await appsResponse(hob.runtime, postKey("/site/.hob/key", { key, next: `${APPS}/site/` }, { "x-forwarded-for": "203.0.113.5, 127.0.0.1" }), "apps", "10.0.0.1"))!.status).toBe(302);
+  });
+
+  it("换一个密钥：旧 cookie 和旧链接都失效，新链接能用；换回别的档位密钥留着，再换回来还是它", async () => {
+    const rec = await staticSite("site", { access: "key" });
+    const old = keyOf("site");
+    const hit = await serve(get(`${APPS}/site/?hob_key=${old}`));
+    const cookie = keyCookie(hit!);
+    expect((await serve(get(`${APPS}/site/`, { cookie })))!.status).toBe(200);
+    hob.runtime.apps.resetKey(rec);
+    const fresh = keyOf("site");
+    expect(fresh).not.toBe(old);
+    expect(fresh).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    // 旧 cookie、旧链接都进不去了
+    expect((await serve(get(`${APPS}/site/`, { cookie })))!.status).toBe(302);
+    const stale = await serve(get(`${APPS}/site/?hob_key=${old}`));
+    expect(stale!.status).toBe(302);
+    expect(stale!.headers.get("location")).toBe(`${APPS}/site/`);
+    expect(stale!.headers.get("set-cookie")).toBeNull();
+    const again = await serve(get(`${APPS}/site/?hob_key=${fresh}`));
+    expect((await serve(get(`${APPS}/site/`, { cookie: keyCookie(again!) })))!.status).toBe(200);
+    // 换回只有我再换回来：密钥不变，发出去的链接照样能用
+    hob.runtime.apps.setAccess(rec, "private");
+    expect(rec.key).toBe(fresh);
+    hob.runtime.apps.setAccess(rec, "key");
+    expect(keyOf("site")).toBe(fresh);
+  });
+
+  it("登录了 Hob 的用户照握手进来，不用填密钥", async () => {
+    await staticSite("site", { access: "key" });
+    const cookie = await hobCookie();
+    const start = await serve(get(`${HOB}/apps-auth?app=site&next=${encodeURIComponent(`${APPS}/site/`)}`, { cookie }), "hob");
+    expect(start!.status).toBe(302);
+    expect(start!.headers.get("location")).toContain("/site/.hob/auth?t=");
+    const finish = await serve(get(start!.headers.get("location")!));
+    expect((await serve(get(`${APPS}/site/`, { cookie: finish!.headers.get("set-cookie")!.split(";")[0]! })))!.status).toBe(200);
+  });
+
+  it("应用程序收不到 hob_key 参数和 hob-app-key-* cookie（请求和 Set-Cookie 两个方向）；/.hob/key 不转给应用", async () => {
+    echoProgram("echo");
+    const result = await run("start_app", { name: "echo", summary: "回显", dir: join(work, "echo"), command: `${process.execPath} server.js`, web: true });
+    expect(result.isError).toBeFalsy();
+    const rec = hob.runtime.apps.get("echo")!;
+    hob.runtime.apps.setAccess(rec, "key");
+    const key = keyOf("echo");
+    // 带 hob_key 的请求先被 302 掉，不带 cookie 也一样：应用程序永远看不到这个参数
+    const stripped = await serve(get(`${APPS}/echo/x?hob_key=${key}&y=1`, { cookie: `hob-app-key-echo=${hob.runtime.apps.keyCookieValue("echo", key)}` }));
+    expect(stripped!.status).toBe(302);
+    expect(stripped!.headers.get("location")).toBe(`${APPS}/echo/x?y=1`);
+    const response = await serve(get(stripped!.headers.get("location")!, { cookie: `hob-app-key-echo=${hob.runtime.apps.keyCookieValue("echo", key)}; hob-app-echo=1; other=1` }));
+    expect(response!.status).toBe(200);
+    expect(await response!.json()).toEqual({ cookie: "other=1", url: "/x?y=1" });
+    expect(response!.headers.getSetCookie().some((value) => /hob-app/i.test(value))).toBe(false);
+    expect((await serve(get(`${APPS}/echo/.hob/key`)))!.status).toBe(401);
+    expect((await serve(get(`${APPS}/echo/.hob/auth?t=x`)))!.status).toBe(403);
+    // 私有和公开的应用：/.hob/key 没有这一页，也不转给应用
+    hob.runtime.apps.setAccess(rec, "public");
+    expect((await serve(get(`${APPS}/echo/.hob/key`)))!.status).toBe(404);
+  });
+
+  it("密钥不进 AppSummary、事件和工具返回：GET /api/apps、show_app、start_app 里都没有它", async () => {
+    const rec = await staticSite("site", { access: "key" });
+    const key = keyOf("site");
+    expect(JSON.stringify(hob.runtime.apps.summary(rec))).not.toContain(key);
+    const listed = await run("show_app", {});
+    expect(textOf(listed)).toContain("谁能打开：有访问密钥的人");
+    expect(textOf(listed)).not.toContain(key);
+    const shown = await run("show_app", { app: "site" });
+    expect(textOf(shown)).toContain("谁能打开：有访问密钥的人");
+    expect(textOf(shown)).not.toContain(key);
+    const started = await run("start_app", { name: "site", summary: "静态网页", dir: join(work, "site"), web: true, app: "site" });
+    expect(textOf(started)).not.toContain(key);
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await hobCookie();
+    const list = await app.request(`${HOB}/api/apps`, { headers: { cookie } });
+    expect(await list.text()).not.toContain(key);
+  });
+
+  it("接口：PUT /api/apps/:id/access 换到 key 时生成密钥；GET /api/apps/:id/key 给密钥和带密钥的链接；POST key/reset 换一个；没登录的拿不到", async () => {
+    const rec = await staticSite("site");
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = { cookie: await hobCookie(), host: "127.0.0.1:31877", "content-type": "application/json" };
+    const put = async (body: unknown) => app.request(`${HOB}/api/apps/site/access`, { method: "PUT", headers, body: JSON.stringify(body) });
+    expect((await put({ access: "bogus" })).status).toBe(400);
+    expect((await put({ access: "key" })).status).toBe(200);
+    expect(rec.access).toBe("key");
+    expect(rec.key).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    const got = await app.request(`${HOB}/api/apps/site/key`, { headers });
+    expect(await got.json()).toEqual({ key: rec.key, url: `${APPS}/site/?hob_key=${rec.key}` });
+    expect((await app.request(`${HOB}/api/apps/site/key`)).status).toBe(401);
+    expect((await app.request(`${HOB}/api/apps/site/key/reset`, { method: "POST" })).status).toBe(401);
+    const old = rec.key!;
+    const reset = await app.request(`${HOB}/api/apps/site/key/reset`, { method: "POST", headers });
+    expect(reset.status).toBe(200);
+    expect(rec.key).not.toBe(old);
+    expect(await reset.json()).toEqual({ key: rec.key, url: `${APPS}/site/?hob_key=${rec.key}` });
+    expect((await put({ access: "private" })).status).toBe(200);
+    expect(rec.access).toBe("private");
+    expect(rec.key).not.toBe(old);
   });
 });
 
@@ -606,9 +821,27 @@ describe("工具的可见性和 id", () => {
 
   it("改谁能打开：改的是记录本身，界面拿到的 summary 和写回文件的一致", async () => {
     const rec = await staticSite("pub");
-    hob.runtime.apps.setPublic(rec, true);
-    expect(hob.runtime.apps.summary(rec).web).toEqual({ public: true });
+    hob.runtime.apps.setAccess(rec, "public");
+    expect(hob.runtime.apps.summary(rec).web).toEqual({ access: "public" });
     const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
-    expect(stored.find((entry) => entry.id === "pub")?.public).toBe(true);
+    expect(stored.find((entry) => entry.id === "pub")?.access).toBe("public");
+    expect(stored.find((entry) => entry.id === "pub")).not.toHaveProperty("public");
+  });
+
+  it("老数据的 public 布尔值读进来换成 access：true 是 public，其余 private；下次保存就是新格式", async () => {
+    await staticSite("old");
+    const file = assistantAppsPath(hob.home, "hob");
+    const now = new Date().toISOString();
+    const base = { name: "x", summary: "", assistantId: "hob", dir: work, web: true, running: false, status: "stopped", since: now, createdAt: now };
+    writeFileSync(file, JSON.stringify([{ ...base, id: "was-public", public: true }, { ...base, id: "was-private", public: false }, { ...base, id: "no-field" }]));
+    const host = new AppHost(hob.runtime, async () => []);
+    expect(host.get("was-public")?.access).toBe("public");
+    expect(host.get("was-private")?.access).toBe("private");
+    expect(host.get("no-field")?.access).toBe("private");
+    expect(host.get("was-public")).not.toHaveProperty("public");
+    host.setAccess(host.get("was-private")!, "private");
+    const stored = JSON.parse(readFileSync(file, "utf8")) as AppRecord[];
+    expect(stored.map((entry) => entry.access)).toEqual(["public", "private", "private"]);
+    expect(JSON.stringify(stored)).not.toContain('"public":');
   });
 });

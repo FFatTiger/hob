@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AppSummary } from "../../shared/types.ts";
 import { appAddress, canEmbed, sameSite } from "../src/app-url.ts";
 
-const app = (url?: string): AppSummary => ({ id: "daka", name: "打卡", summary: "", assistantId: "hob", status: "running", since: "2026-01-01T00:00:00.000Z", web: { public: false }, ...(url ? { url } : {}) });
+const app = (url?: string): AppSummary => ({ id: "daka", name: "打卡", summary: "", assistantId: "hob", status: "running", since: "2026-01-01T00:00:00.000Z", web: { access: "private" }, ...(url ? { url } : {}) });
 
 describe("应用地址", () => {
   it("去掉协议和结尾的斜杠，算不出来时没有", () => {

@@ -1194,7 +1194,7 @@ export interface Approval {
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
   login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval }; // login 工具的交接信息：自己登录卡、批准卡、录入卡，或新密码批准卡
-  app?: { id: string }; // 公开应用的确认卡：选 A 才把这个应用改成公开
+  app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1258,9 +1258,13 @@ export type ConversationRef = { kind: "assistant" | "group" | "topic"; id: strin
 /** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
 export type AppStatus = "running" | "stopped" | "failed";
 
+/** 谁能打开一个带网页的应用：private 只有登录 Hob 的用户；key 有访问密钥的人（填密钥，或者点带密钥的链接）；public 任何拿到地址的人。 */
+export type AppAccess = "private" | "key" | "public";
+
 /**
  * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
- * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
+ * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.access 说谁能打开。
+ * 访问密钥不在这里（模型的上下文会发给模型服务商）：只有登录的用户从 GET /api/apps/:id/key 拿。
  * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条卡片；last 是最近一行输出。
  * place 是创建它的会话（没有就是助手的主对话）：右栏的「应用」页签按它分，卡片和出错事件也回到那里。
  * autostart：Hob 重启后要不要自动把它拉起来；为假的应用重启后是「已停止」，要用的时候手动启动。
@@ -1272,7 +1276,7 @@ export interface AppSummary {
   assistantId: string;
   status: AppStatus;
   since: Iso;
-  web?: { public: boolean };
+  web?: { access: AppAccess };
   place?: Place;
   autostart: boolean;
   itemId?: string;

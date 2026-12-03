@@ -56,7 +56,7 @@ export const MobileList = memo(function MobileList() {
           <Icon name="archive" size={19} />
         </button>
         <button className="hob-icon-btn" title={t("应用")} onClick={openApps}>
-          <Icon name="layers" size={19} />
+          <Icon name="apps" size={19} />
         </button>
         <button className="hob-icon-btn" title={t("搜索对话和消息")} aria-label={t("搜索对话和消息")} onClick={triggerCommandPalette}>
           <Icon name="search" size={19} />

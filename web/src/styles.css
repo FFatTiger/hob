@@ -5103,7 +5103,7 @@ button:not(:disabled):active {
 .cast-role { font-size: 12.5px; color: var(--text3); }
 .cast-head .tog { margin-left: auto; }
 .cast-all-emblem { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); }
-.cast-stages { display: flex; align-items: center; gap: 6px; margin: 0 0 18px; font-size: 12.5px; color: var(--text3); }
+.cast-stages { display: flex; align-items: center; gap: 6px; margin: 0 auto 18px; font-size: 12.5px; color: var(--text3); }
 .cast-stages span { padding: 3px 10px; border-radius: 999px; background: var(--field); }
 .cast-stages span.on { color: var(--text); background: var(--seg-thumb); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
 .cast-lineup { display: flex; flex-wrap: wrap; gap: 14px 16px; }
@@ -9466,7 +9466,16 @@ button.screen,
 .app-fact-sep { color: var(--text3); }
 /* 自动运行（票 333）：开关照设置页的 .tog，标签占满左边，开关靠右 */
 .app-fact-tog .k { flex: 1; width: auto; }
-.app-seg { width: 168px; }
+.app-seg { width: 246px; }
+/* 「有密钥的人」下面的一组：密钥（等宽、打码、眼睛）一行，两个按钮一行 */
+.app-key-row { align-items: flex-start; }
+.app-key-row .k { padding-top: 9px; }
+.app-fact .v.app-key { flex-direction: column; align-items: stretch; gap: 8px; padding: 4px 0 6px; }
+.app-key-code { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; }
+.app-key-code > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; letter-spacing: .04em; color: var(--text2); }
+.app-key-code > span.show { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.5; }
+.app-key-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.app-key-actions .hob-btn { height: 30px; font-size: 12.5px; }
 .app-body.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; padding: 20px 24px 24px; }
 .app-body.split > * { max-width: none; margin: 0; }
 .app-body.split .app-frame { position: sticky; top: 0; height: calc(100vh - 130px); }

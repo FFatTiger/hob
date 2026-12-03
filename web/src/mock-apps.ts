@@ -72,22 +72,22 @@ export function mockAppHtml(id: string): string | undefined {
   return PREVIEWS[id]?.();
 }
 
-/** 六个演示应用：三个带网页（一个公开），三个只在后台跑（运行中、已停止、出错各一个）。
+/** 演示应用：带网页的（一个公开、一个凭访问密钥），和只在后台跑的（运行中、已停止、出错各一个）。
  * 多话题场景另加一个在话题里建的（票 333：右栏按会话分）；「照片去重」是偶尔用一次的，不随 Hob 启动。 */
 export function demoApps(at: When, ago: Ago, scene = ""): AppSummary[] {
   return [
-    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { public: false }, url: `${MOCK_APPS_BASE}/daka/` },
+    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/daka/` },
     { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5), autostart: true },
-    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), autostart: true, web: { public: true }, url: `${MOCK_APPS_BASE}/trip/` },
-    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), autostart: true, web: { public: false }, url: `${MOCK_APPS_BASE}/ledger/` },
+    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), autostart: true, web: { access: "public" }, url: `${MOCK_APPS_BASE}/trip/` },
+    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), autostart: true, web: { access: "key" }, url: `${MOCK_APPS_BASE}/ledger/` },
     // 地址打不开的例子：部署时应用端口没开放，列表和卡片上都不放一个点了打不开的链接
-    { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), autostart: true, web: { public: false }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
+    { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), autostart: true, web: { access: "private" }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
     // 群里建的：归那个群，右栏在群（和它的话题）里，每行带助手名
-    { id: "nas-panel", name: "状态板", summary: "存储、备份和下载任务一眼看完，有异常的标红。", assistantId: "house", status: "running", since: at(2, 9, 0), autostart: true, place: { groupId: "g-home" }, web: { public: false }, url: `${MOCK_APPS_BASE}/nas-panel/` },
+    { id: "nas-panel", name: "状态板", summary: "存储、备份和下载任务一眼看完，有异常的标红。", assistantId: "house", status: "running", since: at(2, 9, 0), autostart: true, place: { groupId: "g-home" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/nas-panel/` },
     { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40), autostart: true },
     { id: "photo-dedupe", name: "照片去重", summary: "把相册里重复的照片挪进一个文件夹，等你过目再删。", assistantId: "house", status: "stopped", since: at(1, 2, 18), autostart: false },
     // 话题里建的：只在多话题场景里有，那边才有这个话题
-    ...(scene.startsWith("assistant-topics") ? [{ id: "packlist", name: "打包清单", summary: "按房间列要装箱的东西，装好一箱点一下。", assistantId: "planner", status: "running", since: at(0, 9, 20), autostart: true, place: { topicId: "tp-move" }, web: { public: false }, url: `${MOCK_APPS_BASE}/packlist/` } as AppSummary] : []),
+    ...(scene.startsWith("assistant-topics") ? [{ id: "packlist", name: "打包清单", summary: "按房间列要装箱的东西，装好一箱点一下。", assistantId: "planner", status: "running", since: at(0, 9, 20), autostart: true, place: { topicId: "tp-move" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/packlist/` } as AppSummary] : []),
   ];
 }
 

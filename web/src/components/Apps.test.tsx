@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   appsFilter: null as string | null,
   openAppId: null as string | null,
   appLog: null as AppLogLine[] | null,
+  appKey: null as { id: string; key: string; url?: string } | null,
   appsProbe: null as { ok: boolean; at: string; error?: string } | null,
 }));
 
@@ -19,7 +20,7 @@ vi.mock("../store.ts", () => ({
   useApp: () => state,
   closeApp: vi.fn(), controlApp: vi.fn(), deleteApp: vi.fn(), goHome: vi.fn(), openApp: vi.fn(),
   openSettingsSection: vi.fn(), probeApps: vi.fn(),
-  setAppPublic: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(),
+  setAppAccess: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(), loadAppKey: vi.fn(), resetAppKey: vi.fn(),
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./SettingsParts.tsx", () => ({ SetNavHead: ({ title }: { title: string }) => <div>{title}</div> }));
@@ -28,10 +29,10 @@ import { AppCard, appsInPlace, AssistantApps, Apps } from "./Apps.tsx";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const apps: AppSummary[] = [
-  { id: "notes", name: "共享笔记", summary: "几个人一起记的笔记。", assistantId: "hob", status: "stopped", since: ago(600), autostart: true, web: { public: false }, url: "https://notes.apps.example.com/" },
-  { id: "daka", name: "每日打卡", summary: "点一下记今天。", assistantId: "hob", status: "running", since: ago(3 * 1440), autostart: true, web: { public: true }, url: "https://apps.example.com/daka/" },
+  { id: "notes", name: "共享笔记", summary: "几个人一起记的笔记。", assistantId: "hob", status: "stopped", since: ago(600), autostart: true, web: { access: "key" }, url: "https://notes.apps.example.com/" },
+  { id: "daka", name: "每日打卡", summary: "点一下记今天。", assistantId: "hob", status: "running", since: ago(3 * 1440), autostart: true, web: { access: "public" }, url: "https://apps.example.com/daka/" },
   { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单。", assistantId: "hob", status: "failed", since: ago(40), autostart: true },
-  { id: "stock", name: "库存盘点", summary: "扫一件记一件。", assistantId: "hob", status: "running", since: ago(3 * 1440), autostart: true, web: { public: false }, unavailable: "应用端口 30149 没对外开放。" },
+  { id: "stock", name: "库存盘点", summary: "扫一件记一件。", assistantId: "hob", status: "running", since: ago(3 * 1440), autostart: true, web: { access: "private" }, unavailable: "应用端口 30149 没对外开放。" },
 ];
 const groups: GroupSummary[] = [
   { id: "g-home", name: "家里机器", purpose: "", ownerId: "hob", members: ["hob", "house"], createdAt: "2026-01-01", unread: 0, busy: [] },
@@ -39,7 +40,7 @@ const groups: GroupSummary[] = [
 ];
 const placed: AppSummary[] = [
   ...apps,
-  { id: "nas-panel", name: "状态板", summary: "", assistantId: "house", status: "running", since: ago(50), autostart: true, place: { groupId: "g-home" }, web: { public: false }, url: "https://apps.example.com/nas-panel/" },
+  { id: "nas-panel", name: "状态板", summary: "", assistantId: "house", status: "running", since: ago(50), autostart: true, place: { groupId: "g-home" }, web: { access: "private" }, url: "https://apps.example.com/nas-panel/" },
   { id: "backup", name: "备份进度", summary: "", assistantId: "hob", status: "running", since: ago(30), autostart: true, place: { groupId: "g-nas" } },
   { id: "packlist", name: "打包清单", summary: "", assistantId: "hob", status: "stopped", since: ago(20), autostart: false, place: { topicId: "tp-move" } },
 ];
@@ -54,6 +55,7 @@ beforeEach(() => {
   state.appsError = null;
   state.openAppId = null;
   state.appLog = null;
+  state.appKey = null;
   state.appsProbe = null;
   state.appsFilter = null;
 });
@@ -61,12 +63,13 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("应用", () => {
-  it("列表里运行中的排前面，带网页的写地址，公开的有标记", () => {
+  it("列表里运行中的排前面，带网页的写地址，公开的和凭密钥的有标记", () => {
     const html = renderToStaticMarkup(<Apps narrow={false} />);
     expect(html.indexOf("每日打卡")).toBeLessThan(html.indexOf("小店订单"));
     expect(html.indexOf("小店订单")).toBeLessThan(html.indexOf("共享笔记"));
     expect(html).toContain("apps.example.com/daka");
     expect(html).toContain("公开");
+    expect(html).toContain("凭密钥");
     expect(html).not.toContain("/apps/orders");
   });
 
@@ -107,7 +110,7 @@ describe("应用", () => {
   });
 
   it("应用和 Hob 不在同一个站点时不嵌，改成新窗口打开", () => {
-    state.apps = [...apps, { id: "far", name: "别处的应用", summary: "", assistantId: "hob", status: "running", since: ago(10), autostart: true, web: { public: true }, url: "https://far.other.net/" }];
+    state.apps = [...apps, { id: "far", name: "别处的应用", summary: "", assistantId: "hob", status: "running", since: ago(10), autostart: true, web: { access: "public" }, url: "https://far.other.net/" }];
     state.openAppId = "far";
     state.appLog = [];
     const html = renderToStaticMarkup(<Apps narrow={false} />);
@@ -184,5 +187,36 @@ describe("应用", () => {
     const html = renderToStaticMarkup(<AssistantApps apps={appsInPlace(apps, { assistantId: "hob" })} />);
     expect(html).toContain("每日打卡");
     expect(html).toContain("小店订单");
+  });
+
+  it("谁能打开是三段：只有我、有密钥的人、任何人；公开的那个选在第三段，没有密钥那组", () => {
+    state.openAppId = "daka";
+    state.appLog = [];
+    const html = renderToStaticMarkup(<Apps narrow={false} />);
+    expect(html).toContain("只有我");
+    expect(html).toContain("凭密钥");
+    expect(html).toContain("任何人");
+    expect(html).toMatch(/--seg-count:3/);
+    expect(html).toMatch(/--seg-index:2/);
+    expect(html).not.toContain("复制带密钥的链接");
+  });
+
+  it("有密钥的人：下面多一组，密钥默认打码、不写出密钥本身，有复制链接和换密钥两个按钮", () => {
+    state.openAppId = "notes";
+    state.appLog = [];
+    state.appKey = { id: "notes", key: "k2Jf9QxLmZ8wY3vR7tN1bC4dE6gH0pSa", url: "https://notes.apps.example.com/?hob_key=k2Jf9QxLmZ8wY3vR7tN1bC4dE6gH0pSa" };
+    const html = renderToStaticMarkup(<Apps narrow={false} />);
+    expect(html).toMatch(/--seg-index:1/);
+    expect(html).toContain("访问密钥");
+    expect(html).toContain("复制带密钥的链接");
+    expect(html).toContain("换一个密钥");
+    expect(html).toContain("•".repeat(20));
+    expect(html).not.toContain("k2Jf9QxLmZ8wY3vR7tN1bC4dE6gH0pSa");
+  });
+
+  it("对话里的卡片也标出公开和凭密钥", () => {
+    expect(renderToStaticMarkup(<AppCard appId="daka" fresh={false} itemId="i1" />)).toContain("公开");
+    expect(renderToStaticMarkup(<AppCard appId="notes" fresh={false} itemId="i2" />)).toContain("凭密钥");
+    expect(renderToStaticMarkup(<AppCard appId="stock" fresh={false} itemId="i3" />)).not.toContain("凭密钥");
   });
 });

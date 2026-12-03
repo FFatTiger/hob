@@ -109,7 +109,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
   const appsPort = runtime.apps.appsPort;
   if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
-  const server = serve({ fetch: async (request) => (await appsResponse(runtime, request, "hob")) ?? app.fetch(request), port, hostname: config.host });
+  const server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
@@ -117,7 +117,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
   let appsServer: ReturnType<typeof serve> | undefined;
   if (appsPort !== false) {
-    appsServer = serve({ fetch: async (request) => (await appsResponse(runtime, request, "apps")) ?? new Response("Not found", { status: 404 }), port: appsPort, hostname: config.host });
+    appsServer = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "apps", env.incoming.socket.remoteAddress)) ?? new Response("Not found", { status: 404 }), port: appsPort, hostname: config.host });
     appsServer.on("error", (error: NodeJS.ErrnoException) => {
       runtime.apps.listenError = error.code === "EADDRINUSE"
         ? `应用端口 ${appsPort} 被占用，应用打不开。改 apps.port（或 HOB_APPS_PORT）换一个端口，再重启 Hob。`

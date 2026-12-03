@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
-import type { Approval } from "../../shared/types.ts";
+import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
@@ -22,8 +22,9 @@ function autostartText(rec: AppRecord): string {
   return rec.autostart ? "是，Hob 重启后会自动拉起来" : "否，Hob 重启后是已停止，要用时手动启动";
 }
 
+/** 随不随 Hob 启动，工具返回里单独的一句。 */
 function autostartLine(rec: AppRecord): string {
-  return rec.autostart ? "，随 Hob 启动自动运行" : "，不随 Hob 启动（Hob 重启后要手动启动）";
+  return rec.autostart ? "随 Hob 启动自动运行。" : "不随 Hob 启动（Hob 重启后要手动启动）。";
 }
 
 function ok(text: string, details?: unknown) {
@@ -38,7 +39,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。改了代码或参数，传 app 填它的 id 重启。public 为 true 时会请用户确认公开。`;
+const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
+
+const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（默认），key 有访问密钥的人，public 任何拿到地址的人。换成 key 或 public 会请用户确认";
+/** 工具返回里「谁能打开」的说法。 */
+const WHO_CAN_OPEN: Record<AppAccess, string> = { private: "只有登录 Hob 的用户能打开", key: "有访问密钥的人能打开", public: "任何拿到地址的人都能打开，不用登录" };
 
 const STOP_DESCRIPTION = "停掉一个应用，它不再运行，目录和设置都留着，之后可以用 start_app 再启动。";
 const SHOW_DESCRIPTION = "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。";
@@ -72,7 +77,8 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     const address = apps.address(rec);
     return address.url ?? (rec.web ? `（${address.unavailable}）` : "（后台应用，没有网页）");
   };
-  const whoCanOpen = (rec: AppRecord) => rec.public ? "任何拿到地址的人" : "只有登录 Hob 的用户";
+  const whoCanOpen = (rec: AppRecord) => ({ private: "只有登录 Hob 的用户", key: "有访问密钥的人", public: "任何拿到地址的人" })[rec.access];
+  const isAccess = (value: unknown): value is AppAccess => value === "private" || value === "key" || value === "public";
 
   const startApp = {
     name: "start_app",
@@ -84,7 +90,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
       dir: Type.String({ description: "应用目录。相对路径按当前工作目录算" }),
       command: Type.Optional(Type.String({ description: "在 dir 里启动它的命令；只有静态网页时不填" })),
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
-      public: Type.Optional(Type.Boolean({ description: "要公开时填 true（会请用户确认）；填 false 改回不公开" })),
+      access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
       autostart: Type.Optional(Type.Boolean({ description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
       app: Type.Optional(Type.String({ description: "已有应用的 id：按新参数重启它" })),
     }),
@@ -107,20 +113,24 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         const autostart = typeof params.autostart === "boolean" ? params.autostart : undefined;
         const rec: AppRecord = existing
           ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
-          : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, public: false, running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
+          : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
         if (existing) apps.stop(existing);
         // 第一次启动落一张卡片到对话里；重启不再发
         if (!rec.itemId) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
-        let pending = false;
-        if (params.public === false) rec.public = false;
-        else if (params.public === true && !rec.public) {
-          pending = true;
-          await askPublic(runtime, rec, assistantId, place);
+        // 换回只有登录的用户不用确认；换成 key 或 public 只发确认卡，用户选了才改（卡片答完之前照旧）
+        let pending: AppAccess | undefined;
+        const access = params.access;
+        if (isAccess(access)) {
+          if (access === "private") rec.access = "private";
+          else if (access !== rec.access) {
+            pending = access;
+            await askAccess(runtime, rec, assistantId, place, access);
+          }
         }
         apps.save(rec);
         const child = await apps.run(rec);
         const address = apps.address(rec);
-        const who = rec.public ? "任何拿到地址的人都能打开，不用登录。" : pending ? "已请用户确认公开，确认之前只有登录的用户能打开。" : "只有登录 Hob 的用户能打开。";
+        const who = pending ? `已请用户确认（${WHO_CAN_OPEN[pending]}），确认之前${WHO_CAN_OPEN[rec.access]}` : WHO_CAN_OPEN[rec.access];
         if (child && rec.web) {
           const up = await apps.waitReady(rec.id, child);
           if (!up) {
@@ -131,7 +141,8 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
             return fail(`启动后 15 秒内 127.0.0.1:${apps.port(rec.id)} 没有响应，进程还在跑。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。用 show_app 看输出，改好后用 start_app 带 app 重启。`);
           }
         }
-        const lines = [`已启动「${rec.name}」（${rec.id}），${rec.web ? `地址 ${addressLine(rec)}，${who}` : "在后台一直跑，没有网页。"}${autostartLine(rec)}`];
+        const lines = [`已启动「${rec.name}」（${rec.id}），${rec.web ? `地址 ${addressLine(rec)}，${who}。` : "在后台一直跑，没有网页。"}${autostartLine(rec)}`];
+        if (rec.access === "key") lines.push("带密钥的链接在 Hob 的应用页复制，发给要用的人。");
         if (address.unavailable) lines.push(`用户那边的地址还没配好：${address.unavailable}`);
         if (child && rec.web) lines.push(`本机试用：curl http://127.0.0.1:${apps.port(rec.id)}/（直连程序，不用登录）。`);
         lines.push("对话里已经发了这个应用的卡片。");
@@ -166,7 +177,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (params.app === undefined || params.app === "") {
           const all = apps.list().filter((rec) => canManage(rec));
           if (!all.length) return ok("还没有应用。");
-          return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)}${autostartLine(rec)}`).join("\n"));
+          return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}`).join("\n"));
         }
         const rec = owned(params.app);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
@@ -201,21 +212,24 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
   return [startApp, stopApp, showApp, deleteApp].map((tool) => tool as unknown as ToolDefinition<any, any>);
 }
 
-/** 公开应用要用户确认：一张选择卡，选「公开」才改；卡片答完之前应用仍是私有的。 */
-async function askPublic(runtime: HobRuntime, rec: AppRecord, assistantId: string, place: Place | undefined): Promise<void> {
+/** 换成 key 或 public 要用户确认：一张选择卡，选 A 才改；卡片答完之前应用照旧。 */
+async function askAccess(runtime: HobRuntime, rec: AppRecord, assistantId: string, place: Place | undefined, access: AppAccess): Promise<void> {
+  const open = access === "public";
   const approval: Approval = {
     id: newId("q-"),
     assistantId,
-    title: t("公开应用「{name}」吗？", { name: rec.name }),
-    detail: t("公开以后，拿到地址的人都能打开，不用登录，所以应用里不要有你不想给别人看的东西。你选之前它还是只有登录的用户能打开。"),
+    title: open ? t("公开应用「{name}」吗？", { name: rec.name }) : t("让有访问密钥的人打开「{name}」吗？", { name: rec.name }),
+    detail: open
+      ? t("公开以后，拿到地址的人都能打开，不用登录，所以应用里不要有你不想给别人看的东西。你选之前它还是只有登录的用户能打开。")
+      : t("有访问密钥的人不用登录 Hob 就能打开。Hob 会生成一个访问密钥，你把带密钥的链接发给要用的人，没有密钥的人打不开；所以应用里不要有你不想给他们看的东西。你选之前它还是只有登录的用户能打开。"),
     options: [
-      { key: "A", label: t("公开") },
-      { key: "B", label: t("先不公开") },
+      { key: "A", label: open ? t("公开") : t("生成访问密钥") },
+      { key: "B", label: open ? t("先不公开") : t("先不用") },
     ],
     source: "router",
     status: "pending",
     createdAt: new Date().toISOString(),
-    app: { id: rec.id },
+    app: { id: rec.id, access },
     ...(place?.groupId ? { groupId: place.groupId } : {}),
     ...(place?.topicId ? { topicId: place.topicId } : {}),
   };

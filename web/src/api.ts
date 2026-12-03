@@ -9,6 +9,7 @@ import type {
   Assistant,
   AppLogLine,
   AppSummary,
+  AppAccess,
   AppsSettings,
   AssistantSummary,
   AvatarGenRun,
@@ -145,8 +146,11 @@ export interface HobApi {
   /** 这个应用最近的输出 */
   appLog(id: string): Promise<{ lines: AppLogLine[] }>;
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
-  /** 带网页的应用：public 为 true 时不用登录也能打开 */
-  setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
+  /** 带网页的应用谁能打开：private 只有登录的用户，key 有访问密钥的人，public 任何拿到地址的人 */
+  setAppAccess(id: string, access: AppAccess): Promise<{ app: AppSummary }>;
+  /** 访问密钥和带密钥的链接（只给登录的用户） */
+  appKey(id: string): Promise<{ key: string; url?: string }>;
+  resetAppKey(id: string): Promise<{ key: string; url?: string }>;
   /** Hob 重启后要不要自动把它拉起来 */
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
@@ -418,7 +422,9 @@ export const realApi: HobApi = {
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
   controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
-  setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
+  setAppAccess: (id, access) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
+  appKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key`),
+  resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
   setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),

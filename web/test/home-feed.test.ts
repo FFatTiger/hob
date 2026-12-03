@@ -114,6 +114,22 @@ describe("首页四块的取数", () => {
   it("应用只要在跑的，停下的和出错的都不上首页", () => {
     const result = feed({ apps: [app("work"), app("off", "stopped"), app("broken", "failed")] });
     expect(result.apps.map((item) => item.id)).toEqual(["work"]);
+    expect(result.asks).toEqual([]);
+    expect(result.live).toEqual([]);
+    expect(result.done).toEqual([]);
+    expect(result.routines).toEqual([]);
+    expect(result.empty).toBe(false);
+  });
+
+  it("只有一块有内容时就只出那一块", () => {
+    const onlyAsk = feed({ approvals: [approval("a")] });
+    expect([onlyAsk.asks.length, onlyAsk.live.length, onlyAsk.done.length, onlyAsk.routines.length, onlyAsk.apps.length]).toEqual([1, 0, 0, 0, 0]);
+    const onlyLive = feed({ jobs: [job("live", "running", { startedAt: iso(1) })] });
+    expect([onlyLive.asks.length, onlyLive.live.length, onlyLive.done.length, onlyLive.routines.length, onlyLive.apps.length]).toEqual([0, 1, 0, 0, 0]);
+    const onlyDone = feed({ jobs: [job("done", "done", { endedAt: iso(1) })] });
+    expect([onlyDone.asks.length, onlyDone.live.length, onlyDone.done.length, onlyDone.routines.length, onlyDone.apps.length]).toEqual([0, 0, 1, 0, 0]);
+    const onlyRoutine = feed({ routines: [routine("r", "0 20 * * *")] });
+    expect([onlyRoutine.asks.length, onlyRoutine.live.length, onlyRoutine.done.length, onlyRoutine.routines.length, onlyRoutine.apps.length]).toEqual([0, 0, 0, 1, 0]);
   });
 
   it("四块都没内容才算空", () => {

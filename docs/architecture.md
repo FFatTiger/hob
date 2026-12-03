@@ -103,6 +103,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
     apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、是否公开、运行意图）；进程输出只在内存里
+    app-stats/<应用 id>.json  这个应用的访问和重启数据 AppDayStats[]（按天分桶，留 30 天；每分钟写一次）
     routines.json            这个助手的定时定义 Routine[]（topicId 指定到主对话或某个助手话题）
     routines/<rid>/          定时检查脚本的工作目录
     jobs/<jobId>/            这个助手的任务
@@ -177,6 +178,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境里有 `PORT`（Hob 分配的空闲端口，程序监听 `127.0.0.1:$PORT`），以及和定时检查脚本一样的工具桥（`HOB_TOOLS_URL` 加一个只属于这次运行的令牌）。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
 - **守护**：进程退出就重启，2 秒、10 秒、60 秒退避（每次退出后等的时间）；10 分钟内第 4 次退出就停在「出错」，并以 `[hob-event]` 送到应用所在的会话（带最后 20 行输出）。`AppRecord.running` 记着用户想要它跑，Hob 启动时据此拉起；关机杀掉子进程但不改这个意图。
 - **记录**：`assistants/<id>/apps.json`，只存元数据和意图。应用 id 全局唯一，小写字母、数字和连字符，≤63 字符，由名字推出，推不出来随机一个。
+- **访问数据**（`app-stats.ts`）：转发给应用的请求记一次请求数，应用回 5xx 或者连不上记一次出错。打开页面的请求（GET，且带 `Sec-Fetch-Dest: document`；没有这个头时看 `Accept` 里有没有 `text/html`）记一次访问；页面里的接口、图片、脚本只算请求。访客按浏览器算：第一次来时 Hob 种一个 `hob-app-vid`（随机值，一年有效，Path 和 `hob-app-<id>` 一样，转发时和 `hob-app-*` 一起在两个方向剥掉），只存它的哈希，不存 IP 和 User-Agent；登录了 Hob 的用户也算一个访客。按设置时区分天存在 `assistants/<id>/app-stats/<应用 id>.json`：每天一个桶（`visits`、`requests`、`errors`、`restarts`、访客哈希（每天最多 5000 个，满了只加次数）和这一天最后一次访问的时间），留 30 天，更早的丢掉；内存里攒着每分钟写一次，Hob 正常退出时再写一次，删除应用时文件一起删。重启次数也记在这里，按天。
+  - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。
+  - `AppSummary.visitsToday` 只在今天有访问时带，列表每行写「今天 N 次访问」；`show_app` 的返回里有一行数据（访问、人数、今天、请求、出错、最近一次访问、7 天重启）。运行了多久用 `since` 算，不另算在线占比。
 - **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片）、`stop_app`、`show_app`、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`public: true` 不直接公开，发一张选择卡（`Approval.app`），用户选「公开」才改。
 - **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
@@ -188,11 +192,12 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **请求分流**（`appsResponse`，两个端口共用）：Host 对得上 `apps.url` 的归应用；应用端口上其余请求按 `/<id>/`；Hob 端口上只有 sameOrigin 的 `/apps/<id>/` 和 `/apps-auth` 归应用，其余是 Hob 的。应用的主机名上不提供 Hob 的页面和接口。
 - **隔离（代码挡住的）**：转发前删掉请求里 Hob 的 cookie（`hob` 和 `hob-app-<id>`），程序设的这两类 Set-Cookie 也删掉；私有应用的登录走一次跳转握手：应用源上没登录的跳到 Hob 的 `/apps-auth?app=…&next=…`，Hob 已登录就发 60 秒、只能用一次、绑定应用的令牌，跳到应用源的 `/.hob/auth`，换成自己的 `hob-app-<id>` cookie（签名、带过期）再跳回原页面；没登录 Hob 的先去 `/?next=…` 登录，登录页登录后回到握手。`/.hob/ping` 不要登录，允许 Hob 的源跨源读。
 - **Origin 检查**：Hob 的改动类 `/api` 请求和 WebSocket 握手，Origin 的主机不是 Hob 自己的（Host，或反代带的 `X-Forwarded-Host`）就 403；GET 不管。Vite 开发代理同样转发 `X-Forwarded-Host`。
-- **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/public`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
+- **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`、`/api/apps/:id/stats`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/public`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
   - 应用列表（`#/apps`）、打开的应用、对话里的 `app` 卡片和助手资料欄的「应用」都用 `AppSummary.url` 显示和打开，不再写死 `/apps/<id>/`。
   - 地址打不开（`unavailable`，或者打开列表／设置页时探 `/.hob/ping` 探不通）时不放一个点了打不开的链接，也不嵌 iframe：按钮换成「地址打不开」，点了去设置 → 应用。
   - 嵌着打开时 iframe 带 `allow-scripts allow-forms allow-same-origin`：私有应用要用自己的 cookie 和 localStorage。应用地址和 Hob 不在同一个站点（主机名最后两段不同）时不嵌，改成新窗口打开，跳站的 iframe 里的 cookie 会被浏览器当第三方 cookie 拦掉。
   - 设置 → 应用只显示，不能改：现在的方式、应用端口、对外地址、探测结果和探不通时的可能原因，四种方式各一段 `config.json`，Caddy 和 nginx 各一段反代样例；同源方式一直显示那句提醒。
+  - 打开的应用在地址和输出之间有一组「数据」（浅灰圆角底色，小标题灰字）：今天 / 7 天 / 30 天三列写访问次数和人数，下面一行小字写最近一次访问、请求数和出错数（出错为 0 时不写）、这次运行了多久、7 天重启次数，再下面是一条手写的 14 天访问柱状图（CSS，不加图表库）。没有数据时不画柱子，写「还没有人访问过」；没有网页的应用只显示运行数据。
 
 ## 归档助手
 

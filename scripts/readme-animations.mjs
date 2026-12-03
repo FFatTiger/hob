@@ -68,11 +68,14 @@ const SCENES = {
   desktop: {
     scene: "readme-desktop",
     query: "&desktop=ready",
-    viewport: { width: 1200, height: 900 },
-    // 右栏：小屏时 362 宽，接管后原地展开到 484（100vw − 296 − 420）。按展开后的宽度抓；
-    // 展开前多出来的左边一条是对话列，prepare 用一块白底盖住（见 desktopPrepare）
-    clip: { x: 718, y: 0, width: 482, height: 640 },
-    alt: { zh: "右栏里助手的浏览器在动，点「接管」右栏原地展开，在页面上点一下、输入几个字，再点「交还」", en: "The assistant's browser moves in the side panel; Take over expands the panel in place, the user clicks and types on the page, then hands it back" },
+    // 1440 宽时对话列 784、右栏 360；接管后右栏原地展开到 720（100vw − 296 − 420），对话列让到 424。
+    // 抓展开后的「对话列右半边 + 整个右栏」：从 720 − 212 = 508 抓到 1440，932 × 900，和 assistant.webp 一样方
+    // （抓整个 900 高：屏幕在右栏里垂直居中，截半截会看成贴在底下）
+    viewport: { width: 1440, height: 900 },
+    clip: { x: 508, y: 0, width: 932, height: 900 },
+    // 抓 1 倍（932 缩到 880，和以前 964 缩到 880 一样清）：图省了四倍，截图不拖慢录制的节奏
+    scale: 1,
+    alt: { zh: "右栏里助手的浏览器在动，点「接管」右栏原地展开、吃掉对话列的一半，在页面上点一下、输入几个字，再点「交还」", en: "The assistant's browser moves in the side panel; Take over expands the panel in place over half the chat, the user clicks and types on the page, then hands it back" },
     ready: async (page) => { await page.locator(".now-screen .desktop-shot").waitFor(); },
     prepare: desktopPrepare,
     play: desktop,
@@ -242,13 +245,16 @@ async function desktopPrepare({ page, lang, browser }) {
   deskState.shop = shop;
   deskState.show = (shot) => page.evaluate((src) => { for (const img of document.querySelectorAll(".desktop-shot")) img.src = src; }, shop.shots[shot]);
   await deskState.show(0);
-  await page.evaluate(() => {
-    const panel = document.querySelector(".panelwrap").getBoundingClientRect();
-    const cover = document.createElement("div");
-    cover.id = "anim-cover";
-    cover.style.cssText = `position:fixed;left:0;top:0;width:${Math.round(panel.left)}px;height:100vh;background:#fff;z-index:2147482900;pointer-events:none`;
-    document.body.append(cover);
-  });
+  // 展开那一下要现加载云桌面那一块代码，第一次会空一拍（面板里什么都没有），
+  // 先演一遍再交还，录的时候就不会闪空白
+  await page.locator(".now-acts .now-btn.txt").click();
+  await page.locator(".desktop-overlay .desktop-frame").waitFor();
+  await page.locator(".desktop-bar .hob-icon-btn").click();
+  // 关掉以后右栏还停在大屏上，收回去才和开录时一样
+  await page.locator(".focus-head .hob-icon-btn").first().click();
+  await page.locator(".now-acts .now-btn.txt").waitFor();
+  await page.waitForTimeout(400);
+  await deskState.show(0);
 }
 
 async function desktop({ page, lang }) {
@@ -261,14 +267,16 @@ async function desktop({ page, lang }) {
   await wait(550);
   await show(3);
   await wait(400);
-  // 盖住的那一条到点下去才揭开：展开一开始就看得到旁边的对话被让开
+  // 先让指针从对话那边游过去，再点「接管」：展开时看得出来对话被让开
   const at = await centre(page.locator(".now-acts .now-btn.txt"));
-  await glide(page, at, { x: at.x - 160, y: at.y + 300 }, 500);
+  await glide(page, at, { x: at.x - 330, y: at.y + 300 }, 500);
   await wait(120);
-  await page.evaluate(() => document.getElementById("anim-cover")?.remove());
   await page.mouse.down();
   await page.mouse.up();
   await wait(700);
+  await show(3);
+  await wait(250);
+  // 刚挂上去的图换掉以后，面板的灰底上会留一层上一屏的残影（headless 连续截图时的合成残留），只影响背景、不影响屏幕
   await show(3);
   // 展开后的画面：搜索框在 1280×800 的页面里的位置，按画面实际宽度换算成页面坐标
   const frame = page.locator(".desktop-overlay .desktop-frame");
@@ -279,12 +287,14 @@ async function desktop({ page, lang }) {
   }, deskState.shop.field);
   await wait(500);
   await click(null, { x: field.x, y: field.y });
+  // 开始输入就把占位文字隐掉（真页面上也会这样），字从左边的放大镜后面开始
+  await show("typed");
   await frame.evaluate((element, box) => {
     const rect = element.getBoundingClientRect();
     const scale = rect.width / 1280;
     const text = document.createElement("div");
     text.id = "anim-typed";
-    text.style.cssText = `position:absolute;left:${(box.x + 12) * scale}px;top:${box.y * scale}px;height:${box.height * scale}px;line-height:${box.height * scale}px;font-family:-apple-system,'PingFang SC','Noto Sans SC',sans-serif;font-size:${13.5 * scale}px;color:#1f1f1f;white-space:pre;z-index:3;pointer-events:none`;
+    text.style.cssText = `position:absolute;left:${box.labelX * scale}px;top:${box.y * scale}px;height:${box.height * scale}px;line-height:${box.height * scale}px;font-family:-apple-system,'PingFang SC','Noto Sans SC',sans-serif;font-size:${13.5 * scale}px;color:#1f1f1f;white-space:pre;z-index:3;pointer-events:none`;
     element.append(text);
   }, deskState.shop.field);
   for (const character of label(lang, "周三", "wednes")) {
@@ -323,19 +333,28 @@ table{width:100%;border-collapse:collapse}th{text-align:left;color:#70757a;font-
 </style>
 <div class="tabs"><div class="tab">🏪 <b>${L("小店后台", "Shop admin")}</b><span>✕</span></div><div class="plus">+</div></div>
 <div class="bar"><div class="nav"><span>←</span><span>→</span><span>⟳</span></div><div class="url">🔒 ${L("shop.example.com/admin", "shop.example.com/admin")}</div><div class="dots">⋮</div></div>
-<main><div class="top"><div><h1>${L("小店后台", "Shop admin")}</h1><div class="sub">${L("昨天 · 11 月 23 日 · 全部渠道", "Yesterday · Nov 23 · all channels")}</div></div><div id="q">🔍 ${L("搜索订单号、商品", "Search orders, products")}</div></div>
+<main><div class="top"><div><h1>${L("小店后台", "Shop admin")}</h1><div class="sub">${L("昨天 · 11 月 23 日 · 全部渠道", "Yesterday · Nov 23 · all channels")}</div></div><div id="q"><span>🔍</span><span id="q-text">${L("搜索订单号、商品", "Search orders, products")}</span></div></div>
 <div class="cards"><div class="card"><small>${L("订单", "Orders")}</small><b>12</b></div><div class="card"><small>${L("销售额", "Sales")}</small><b>¥3,433</b></div><div class="card"><small>${L("退款", "Refunds")}</small><b>0</b></div><div class="card"><small>${L("待发货", "To ship")}</small><b>3</b></div></div>
 <table><tr><th>#</th><th>${L("商品", "Product")}</th><th>${L("时间", "Time")}</th><th>${L("数量", "Qty")}</th><th>${L("金额", "Amount")}</th><th>${L("状态", "Status")}</th></tr>${orders.map(row).join("")}</table></main>`;
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1.5 });
   await page.setContent(html);
   await page.evaluate(() => document.fonts.ready);
-  const field = await page.evaluate(() => { const { x, y, width, height } = document.getElementById("q").getBoundingClientRect(); return { x, y, width, height }; });
-  const shots = [];
+  // 搜索框整个框（点它用）和框里占位文字的位置（打的字就要从这里开头）
+  const field = await page.evaluate(() => {
+    const { x, y, width, height } = document.getElementById("q").getBoundingClientRect();
+    const text = document.getElementById("q-text").getBoundingClientRect();
+    return { x, y, width, height, labelX: text.x };
+  });
+  const shots = {};
   for (const top of [0, 120, 240, 360]) {
     await page.evaluate((value) => window.scrollTo(0, value), top);
     await page.waitForTimeout(80);
-    shots.push(`data:image/png;base64,${(await page.screenshot({ type: "png" })).toString("base64")}`);
+    shots[top / 120] = `data:image/png;base64,${(await page.screenshot({ type: "png" })).toString("base64")}`;
   }
+  // 开始输入以后占位文字没了（真页面上也是），同一个滚动位置再截一张，打的字才不压在占位文字上
+  await page.evaluate(() => { document.getElementById("q-text").textContent = ""; });
+  await page.waitForTimeout(80);
+  shots.typed = `data:image/png;base64,${(await page.screenshot({ type: "png" })).toString("base64")}`;
   await page.close();
   return { shots, field };
 }

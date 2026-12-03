@@ -537,8 +537,3 @@ export class FeedService {
     }
   }
 }
-
-/** 动态这一轮给模型的用户原话（评测导出用）：同一份事实，不在服务里跑。 */
-export function feedFactsForTest(service: FeedService, assistant: Assistant, now: Date): string {
-  return service.factsText(assistant, now);
-}

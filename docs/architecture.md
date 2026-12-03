@@ -192,7 +192,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - `sameOrigin: true`：应用放在 Hob 的 `/apps/<id>/` 下（不隔离，设置页要写明）。
   - 启动时检查：`apps.url` 不是 http(s)、`{app}` 不在主机名第一段、应用端口和 Hob 端口相同，都不启动并报出原因；应用端口被占用时 Hob 照常启动，应用标成不可用（`AppSummary.unavailable`）。
   - 反代后面（请求带 `X-Forwarded-Proto: https`）又没配 `apps.url` 时不猜地址，地址处和 `start_app` 的返回都说明怎么配。
-- **请求分流**（`appsResponse`，两个端口共用）：Host 对得上 `apps.url` 的归应用；应用端口上其余请求按 `/<id>/`；Hob 端口上只有 sameOrigin 的 `/apps/<id>/` 和 `/apps-auth` 归应用，其余是 Hob 的。应用的主机名上不提供 Hob 的页面和接口。
+- **请求分流**（`appsResponse`，两个端口共用）：Host 对得上 `apps.url` 的归应用；应用端口上其余请求按 `/<id>/`；Hob 端口上只有 sameOrigin 的 `/apps/<id>/` 和 `/apps-auth` 归应用，其余是 Hob 的。应用的主机名上不提供 Hob 的页面和接口。应用页面里写了从根算起的地址（`fetch("/api/data")`）时，请求会跑出 `/<id>/`：这类请求按 Referer 认出是哪个应用的页面，307 带回它的前缀下（方法和请求体不变，登录在那里照常检查）。子域名方式没有前缀，不受影响；同源方式下根路径是 Hob 自己的，带不回去。
 - **隔离（代码挡住的）**：转发前删掉请求里 Hob 的 cookie（`hob`、`hob-app-<id>` 和访问密钥的 `hob-app-key-<id>`），程序设的这几类 Set-Cookie 也删掉；私有应用的登录走一次跳转握手：应用源上没登录的跳到 Hob 的 `/apps-auth?app=…&next=…`，Hob 已登录就发 60 秒、只能用一次、绑定应用的令牌，跳到应用源的 `/.hob/auth`，换成自己的 `hob-app-<id>` cookie（签名、带过期）再跳回原页面；没登录 Hob 的先去 `/?next=…` 登录，登录页登录后回到握手。`/.hob/ping` 不要登录，允许 Hob 的源跨源读。
 - **访问密钥**（`key` 档位的应用，在 `allowed` 那一档之外多一条路）：
   - **带密钥的链接**：地址带上 `?hob_key=<密钥>`（原来就有查询参数时跟在后面）。对得上就种一个这个应用自己的 cookie（`hob-app-key-<id>`，值是 HMAC(cookieSecret, 应用 id + 密钥)，HttpOnly、SameSite=Lax，https 时带 Secure，30 天；Path 按方式取：独立端口和另一个域名 `/<id>/`，子域名 `/`，同源 `/apps/<id>/`），再 302 回同一个地址并去掉 `hob_key`。换了密钥 HMAC 就对不上，旧 cookie 自然失效。对不上、或者应用不是 `key` 档位，也先去掉 `hob_key` 再走：应用程序收不到这个参数。

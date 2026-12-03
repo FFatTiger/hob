@@ -121,6 +121,18 @@ describe("应用的地址方式（路由）", () => {
     expect(await serve(get("https://hob.example.com/"), "hob")).toBeUndefined();
   });
 
+  it("页面里写了从根算起的地址（/api/data）：按 Referer 307 带回这个应用的前缀下，方法不变；没有 Referer 照旧 404", async () => {
+    await staticSite("site", { access: "public" });
+    const moved = await serve(new Request(`${APPS}/api/data?x=1`, { method: "POST", headers: { referer: `${APPS}/site/index.html` }, body: "{}" }));
+    expect(moved!.status).toBe(307);
+    expect(moved!.headers.get("location")).toBe("/site/api/data?x=1");
+    expect((await serve(get(`${APPS}/logo.png`, { referer: `${APPS}/site/` })))!.headers.get("location")).toBe("/site/logo.png");
+    // 应用自己的路径不受影响；Referer 不是应用页面、或者没有 Referer 的照旧
+    expect((await serve(get(`${APPS}/site/`, { referer: `${APPS}/site/` })))!.status).toBe(200);
+    expect((await serve(get(`${APPS}/api/data`, { referer: `${APPS}/nope/` })))!.status).toBe(404);
+    expect((await serve(get(`${APPS}/api/data`)))!.status).toBe(404);
+  });
+
   it("固定域名：应用在 /<id>/ 下；Hob 的主机名不走应用", async () => {
     hob.runtime.config.apps.url = "https://apps.example.com";
     await staticSite("site", { access: "public" });

@@ -24,6 +24,11 @@ export async function appsResponse(runtime: HobRuntime, request: Request, listen
   if (byHost?.id) return serveApp(runtime, byHost.id, url.pathname, request, "origin", false, ip);
   if (byHost || listener === "apps") {
     const route = pathRoute(url.pathname);
+    if (route && apps.get(route.id)) return serveApp(runtime, route.id, route.rest, request, "origin", route.redirect, ip);
+    // 应用页面里写了从根算起的地址（fetch("/api/data")、<img src="/x.png">），请求跑出了 /<id>/：
+    // 按 Referer 认出是哪个应用的页面发的，307 带回它的前缀下（方法和请求体不变，登录照常在那里检查）
+    const from = refererApp(runtime, request);
+    if (from) return new Response(null, { status: 307, headers: { location: `/${from}${url.pathname}${url.search}`, "cache-control": "no-store" } });
     if (route) return serveApp(runtime, route.id, route.rest, request, "origin", route.redirect, ip);
     if (byHost) return text(404, t("这个地址没有页面。"));
     return text(404, t("应用端口只提供应用，地址形如 /<应用 id>/。"));
@@ -61,6 +66,14 @@ function matchHost(template: string, hostHeader: string): { id?: string } | unde
 function splitHost(header: string): [string, string | undefined] {
   const m = /^(.*?)(?::(\d+))?$/.exec(header.toLowerCase());
   return [m?.[1] ?? header.toLowerCase(), m?.[2]];
+}
+
+/** Referer 是某个应用的页面（/<id>/...）时返回这个应用的 id。 */
+function refererApp(runtime: HobRuntime, request: Request): string | undefined {
+  const referer = request.headers.get("referer");
+  if (!referer || !URL.canParse(referer)) return undefined;
+  const route = pathRoute(new URL(referer).pathname);
+  return route && runtime.apps.get(route.id) ? route.id : undefined;
 }
 
 /** /<id>、/<id>/...：返回应用 id 和应用内的路径；只写 /<id> 的重定向到带斜杠的地址。 */

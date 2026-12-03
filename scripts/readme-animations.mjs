@@ -69,12 +69,12 @@ const SCENES = {
     scene: "readme-desktop",
     query: "&desktop=ready",
     // 1440 宽时对话列 784、右栏 360；接管后右栏原地展开到 720（100vw − 296 − 420），对话列让到 424。
-    // 抓展开后的「对话列右半边 + 整个右栏」：从 720 − 212 = 508 抓到 1440，932 × 900，和 assistant.webp 一样方
+    // 抓展开后的「整个对话列 + 整个右栏」：从左栏右边 296 抓到 1440，对话里的字不被切断
     // （抓整个 900 高：屏幕在右栏里垂直居中，截半截会看成贴在底下）
     viewport: { width: 1440, height: 900 },
-    clip: { x: 508, y: 0, width: 932, height: 900 },
-    // 抓 1 倍（932 缩到 880，和以前 964 缩到 880 一样清）：图省了四倍，截图不拖慢录制的节奏
-    scale: 1,
+    clip: { x: 296, y: 0, width: 1144, height: 900 },
+    // 抓 2 倍再缩到 880：1 倍缩下去对话里的字发糊
+    scale: 2,
     alt: { zh: "右栏里助手的浏览器在动，点「接管」右栏原地展开、吃掉对话列的一半，在页面上点一下、输入几个字，再点「交还」", en: "The assistant's browser moves in the side panel; Take over expands the panel in place over half the chat, the user clicks and types on the page, then hands it back" },
     ready: async (page) => { await page.locator(".now-screen .desktop-shot").waitFor(); },
     prepare: desktopPrepare,

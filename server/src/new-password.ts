@@ -1,6 +1,6 @@
 import type { FillLoginCandidate, FillNewPasswordApproval, PasswordCharacter } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { credentialCandidates, inspectCurrentPage, pageInfo, type PageInfo } from "./login.ts";
+import { credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type PageInfo } from "./login.ts";
 import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
 import { displayHostOf, parseUrl, portOfUrl, urisMatchUrl } from "./uri-match.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -215,12 +215,12 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
         const targets = passwordTargets(current, approval.mode);
         if (!targets.length) throw new Error(`当前页面（${current.url}）上没有找到密码框，已保存新密码但没有填写。`);
         const usernameField = current.usernameIndex === undefined ? undefined : current.inputs.find((input) => input.index === current.usernameIndex);
-        if (current.usernameIndex !== undefined && !usernameField?.value.trim()) await page.locator("input").nth(current.usernameIndex).fill(approval.username);
+        if (current.usernameIndex !== undefined && !usernameField?.value.trim()) await fillInputAt(page, current, current.usernameIndex, approval.username);
         if (approval.mode === "change" && current.inputs.filter((input) => input.type === "password").length >= 3) {
           const old = current.inputs.filter((input) => input.type === "password")[0]!;
-          await page.locator("input").nth(old.index).fill(oldPassword);
+          await fillInputAt(page, current, old.index, oldPassword);
         }
-        for (const index of targets) await page.locator("input").nth(index).fill(password);
+        for (const index of targets) await fillInputAt(page, current, index, password);
         // 页面上现在有这些密码：助手的浏览器命令（快照、读值）输出里要把它们抹掉
         rememberFilledSecret(runtime, assistantId, password, oldPassword);
       });

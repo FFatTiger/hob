@@ -21,8 +21,8 @@ import { startFakeDesktopd } from "./fixtures/fake-desktopd.mjs";
 import { startFakeSites } from "./fixtures/fake-sites.mjs";
 
 const chromePath = process.env.HOB_TEST_CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((path) => existsSync(path));
-const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org"];
-const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257" };
+const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org"];
+const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257" };
 const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
 const SELF = (site: string) => `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`;
 const OPENED = (site: string) => `已请用户在云桌面里自己登录 ${site}（页面已在云桌面的浏览器里打开），这一轮先到这里；用户登录完会告诉你。`;
@@ -65,6 +65,20 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   const pending = () => approvals().filter((approval) => approval.status === "pending");
   const goto = async (url: string) => { await page.goto(url); await page.waitForLoadState("domcontentloaded"); };
   const inputs = () => page.locator("input:not([type=hidden])").evaluateAll((elements) => elements.map((element) => { const input = element as HTMLInputElement; return { type: input.type, name: input.name, autocomplete: input.autocomplete, value: input.value }; }));
+  const frameOfHost = (host: string) => page.frames().find((frame) => { try { return new URL(frame.url()).hostname === host; } catch { return false; } });
+  const frameInputs = async (host: string) => {
+    const frame = frameOfHost(host);
+    if (!frame) throw new Error(`页面上没有 ${host} 的 iframe`);
+    return frame.locator("input:not([type=hidden])").evaluateAll((elements) => elements.map((element) => { const input = element as HTMLInputElement; return { type: input.type, name: input.name, value: input.value }; }));
+  };
+  const submitFrame = async (host: string) => {
+    const frame = frameOfHost(host);
+    if (!frame) throw new Error(`页面上没有 ${host} 的 iframe`);
+    await frame.locator('button[type="submit"]').first().click();
+    await frame.waitForLoadState("domcontentloaded");
+    await page.waitForTimeout(200);
+    return frame.locator("body").innerText();
+  };
   const submit = async () => { await page.locator('button[type="submit"], button:not([type])').first().click(); await page.waitForLoadState("domcontentloaded"); await page.waitForTimeout(200); return { url: page.url(), text: await page.locator("body").innerText() }; };
   const eventText = (messages: unknown[]): string => {
     const last = (messages as Array<{ role?: string; content?: unknown }>).filter((message) => message.role === "user").at(-1);
@@ -100,7 +114,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     logPath = join(tmp, "fixture-calls.log");
     failPath = join(tmp, "fail-at.txt");
     const [sitesPort, cdpPort, desktopPort] = await Promise.all([freePort(), freePort(), freePort()]);
-    sites = await startFakeSites({ port: sitesPort, expected: { forum: { username: "lin@example.com", password: PASSWORDS.forum }, community: { username: "reader@example.net", password: PASSWORDS.community }, books: { username: "lin@example.com", password: PASSWORDS.book } } });
+    sites = await startFakeSites({ port: sitesPort, expected: { forum: { username: "lin@example.com", password: PASSWORDS.forum }, community: { username: "reader@example.net", password: PASSWORDS.community }, books: { username: "lin@example.com", password: PASSWORDS.book }, accounts: { username: "lin@example.com", password: PASSWORDS.accounts } } });
     writeFileSync(vaultPath, `${JSON.stringify({
       folders: [{ id: "folder-forum", name: "论坛账号" }],
       items: [
@@ -108,6 +122,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
         { id: "login-forum-alt", type: 1, name: "Example 论坛（小号）", folderId: "folder-forum", login: { username: "lin.alt@example.com", password: PASSWORDS.alt, uris: [{ uri: "https://forum.example.net/" }] } },
         { id: "login-community", type: 1, name: "Example 社区", folderId: "folder-forum", login: { username: "reader@example.net", password: PASSWORDS.community, uris: [{ uri: "https://example.net/" }] } },
         { id: "login-book", type: 1, name: "二手书市", login: { username: "lin@example.com", password: PASSWORDS.book, uris: [{ uri: "https://books.example.com/" }] } },
+        { id: "login-accounts", type: 1, name: "Example 统一登录", login: { username: "lin@example.com", password: PASSWORDS.accounts, uris: [{ uri: "https://accounts.example.org/" }] } },
       ],
     }, null, 2)}\n`);
     chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} 127.0.0.1:${sitesPort}`).join(", ")}`, "about:blank"], { stdio: "ignore", detached: true });
@@ -295,6 +310,56 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(event).toContain("用户允许了在 forum.example.net 登录，但没有填上：当前页面是 forum-example.net.verify-login.io，和保存的网址对不上，可能是仿冒的页面。");
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
+    expectNoSecrets();
+  });
+
+  it("登录框在别的网站的跨域 iframe 里：存的是 iframe 的网站 → 批准卡按 iframe 的网址核对，填进 iframe", async () => {
+    await goto("http://portal.example.net/");
+    // 最外层页面上没有账号密码框，但 iframe（accounts.example.org）里有：要认出来
+    const result = await login({ site: "accounts.example.org" }, "登录 Example 门户");
+    expect(result.text).toBe("已请用户批准在 accounts.example.org 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+    const [approval] = pending();
+    expect(approval).toMatchObject({ title: "在 accounts.example.org 登录", login: { fillLogin: { host: "accounts.example.org", pageUrl: "http://accounts.example.org/login", candidates: [{ provider: "vault", id: "login-accounts", username: "lin@example.com" }] } } });
+    expect(JSON.stringify(approval)).not.toContain(PASSWORDS.accounts);
+    expect(await inputs()).toEqual([]);
+    expect((await frameInputs("accounts.example.org")).every((input) => input.value === "")).toBe(true);
+
+    const { approval: answered, event } = await approve({ key: "B", candidateId: "vault:login-accounts" });
+    expect(answered).toMatchObject({ status: "answered", login: { fillLogin: { state: "filled", result: "已登录 · 这次允许" } } });
+    expect(event).toContain("用户允许了在 accounts.example.org 登录，Hob 已填好 lin@example.com 的账号和密码，接下来点登录按钮。");
+    expect(await frameInputs("accounts.example.org")).toMatchObject([{ name: "account", value: "lin@example.com" }, { name: "password", value: PASSWORDS.accounts }]);
+    expect((await submitFrame("accounts.example.org"))).toContain("登录成功");
+    expect(sites.received.at(-1)).toMatchObject({ site: "accounts.example.org", kind: "login", usernameOk: true, passwordOk: true });
+    expectNoSecrets();
+  });
+
+  it("跨域 iframe 里的登录框没存过：录入卡，存进去的网址是 iframe 那个网站", async () => {
+    await goto("http://portal.example.net/?site=sso");
+    const result = await login({ site: "sso.example.org" }, "登录 Example 门户");
+    expect(result.text).toBe("密码管理器里没有 sso.example.org 的账号，已请用户在卡片上填写，这一轮先到这里；用户填好后 Hob 会存进密码管理器、填进页面并告诉你。");
+    const [approval] = pending();
+    expect(approval).toMatchObject({ title: "在 sso.example.org 登录", login: { entry: { host: "sso.example.org", pageUrl: "http://sso.example.org/login", providers: [{ provider: "vault" }] } } });
+    secrets.push(PASSWORDS.sso);
+    const { approval: answered, event } = await approve({ key: "B", username: "portal@example.org", password: PASSWORDS.sso });
+    expect(answered).toMatchObject({ login: { entry: { state: "filled", result: "已填好", username: "portal@example.org" } } });
+    expect(event).toBe("用户在卡片上填了 sso.example.org 的账号，Hob 已存进测试密码库，并填好 portal@example.org 的账号和密码，接下来点登录按钮。");
+    const [item] = itemByName("sso.example.org");
+    expect(item.login).toMatchObject({ username: "portal@example.org", password: PASSWORDS.sso, uris: [{ uri: "https://sso.example.org" }] });
+    expect(await frameInputs("sso.example.org")).toMatchObject([{ name: "user", value: "portal@example.org" }, { name: "password", value: PASSWORDS.sso }]);
+    expect((await submitFrame("sso.example.org"))).toContain("登录成功");
+    expect(sites.received.at(-1)).toMatchObject({ site: "sso.example.org", usernameOk: true, passwordOk: true });
+    expectNoSecrets();
+  });
+
+  it("外层是存过的网站、iframe 里是别的主机的登录框：不填，出「没有填写密码」卡", async () => {
+    await goto("http://forum.example.net/embed");
+    const result = await login({ site: "forum.example.net" }, "看看论坛私信");
+    expect(result.text).toBe("没有填写：当前页面是 wiki.example.org，和密码管理器里保存的网址（forum.example.net、example.net）对不上，可能是仿冒的页面。把情况告诉用户。");
+    expect(pending()).toHaveLength(0);
+    const card = approvals().filter((approval) => approval.login?.fillLogin?.state === "mismatch").at(-1);
+    expect(card).toMatchObject({ title: "没有填写密码", status: "answered", login: { fillLogin: { host: "wiki.example.org", currentHost: "wiki.example.org", pageUrl: "http://wiki.example.org/login" } } });
+    expect(await frameInputs("wiki.example.org")).toMatchObject([{ value: "" }, { value: "" }]);
+    expect(sites.received.filter((entry) => entry.site === "wiki.example.org")).toHaveLength(0);
     expectNoSecrets();
   });
 

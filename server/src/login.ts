@@ -1,4 +1,4 @@
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginAutoEntry, LoginEntryApproval } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -39,8 +39,12 @@ export type LoginPreparation =
 export type LoginCredentials = { username: string; password: string };
 export type FillLoginResult = { kind: "filled" | "username"; host: string; scope: string; username: string; text: string };
 
+/**
+ * 当前页面的登录框。跨域的进程外 iframe 也要看：url / host / port 都是装着登录框的那个 frame 的（密码只会进这个 frame），
+ * pageUrl 是最外层页面；frameUrl + frameOrdinal 用来在填写时找回同一个 frame，inputs 的下标也按那个 frame 算。
+ */
+export type PageInfo = { url: string; pageUrl: string; host: string; port: string; frameUrl: string; frameOrdinal: number; inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number };
 export type InputInfo = { index: number; type: string; autocomplete: string; name: string; id: string; value: string; beforePassword: boolean };
-export type PageInfo = { url: string; host: string; port: string; inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number };
 
 const RECENT_MS = 10 * 60 * 1000;
 /** 10 分钟内批准过（或两步登录填过用户名）的提供者条目 + 匹配作用域 → 到期时间 */
@@ -80,19 +84,36 @@ function noFieldsAgain(runtime: HobRuntime, assistantId: string, siteHost: strin
   return until >= Date.now();
 }
 
-export async function pageInfo(page: Page): Promise<PageInfo> {
-  const url = page.url();
-  const parsed = parseUrl(url);
-  const host = parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") || undefined : undefined;
-  if (!parsed || !host) throw new Error(`当前页面（${url}）没有网站地址。先打开登录页再调 login。`);
-  const port = portOfUrl(parsed);
-  // index 是在页面全部 input 里的位置（含隐藏的），填写时用 locator("input").nth(index) 按它找回同一个框
-  const inputs = await page.locator("input").evaluateAll((elements) => elements.flatMap((element, index) => {
-    const input = element as HTMLInputElement;
-    const style = window.getComputedStyle(input);
-    if (input.type === "hidden" || input.disabled || style.display === "none" || style.visibility === "hidden" || input.getClientRects().length === 0) return [];
-    return [{ type: input.type.toLowerCase(), autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: input.type.toLowerCase() === "password" ? "" : input.value, index }];
-  }));
+/** 页面的 frame，最外层在前；frameOrdinal 就是在这个顺序里的位置（同一个网址出现几次也能对回去）。 */
+function orderedFrames(page: Page): Frame[] {
+  const main = page.mainFrame();
+  return [main, ...page.frames().filter((frame) => frame !== main)];
+}
+
+/** 按 PageInfo 记下的 frameUrl + frameOrdinal 找回同一个 frame；找不到就退回最外层。 */
+export function frameOf(page: Page, info: Pick<PageInfo, "frameUrl" | "frameOrdinal">): Frame {
+  const frames = orderedFrames(page);
+  const same = frames.filter((frame) => frame.url() === info.frameUrl);
+  return same[info.frameOrdinal] ?? frames[0]!;
+}
+
+/** 在一个 frame 里按 PageInfo 的下标填一个框。 */
+export async function fillInputAt(page: Page, info: Pick<PageInfo, "frameUrl" | "frameOrdinal">, index: number, value: string): Promise<void> {
+  await frameOf(page, info).locator("input").nth(index).fill(value);
+}
+
+/** 一个 frame 里的可见输入框和账号、密码、验证码框的下标。 */
+async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number }> {
+  let inputs: Array<Omit<InputInfo, "beforePassword">>;
+  try {
+    // index 是在这个 frame 全部 input 里的位置（含隐藏的），填写时用 locator("input").nth(index) 按它找回同一个框
+    inputs = await frame.locator("input").evaluateAll((elements) => elements.flatMap((element, index) => {
+      const input = element as HTMLInputElement;
+      const style = window.getComputedStyle(input);
+      if (input.type === "hidden" || input.disabled || style.display === "none" || style.visibility === "hidden" || input.getClientRects().length === 0) return [];
+      return [{ type: input.type.toLowerCase(), autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: input.type.toLowerCase() === "password" ? "" : input.value, index }];
+    }));
+  } catch { return { inputs: [] }; } // frame 在扫描时跳走（或已卸载）就当没有
   const password = inputs.find((input) => input.type === "password" && input.autocomplete === "current-password") ?? inputs.find((input) => input.type === "password");
   const passwordIndex = password?.index;
   const usernameCandidates = inputs.filter((input) => input.type === "email" || input.autocomplete === "username" || /user|email|login|account/i.test(`${input.name} ${input.id} ${input.type}`));
@@ -101,7 +122,28 @@ export async function pageInfo(page: Page): Promise<PageInfo> {
   // 验证码框：浏览器标了 one-time-code，或者 name/id 叫 otp、totp、2fa、mfa、verification、code（页面上没有密码框时才算）
   const otp = inputs.find((input) => input.autocomplete === "one-time-code")
     ?? (password === undefined ? inputs.find((input) => /otp|totp|2fa|mfa|verification|code/.test(`${input.name} ${input.id}`)) : undefined);
-  return { url, host, port, inputs: inputs.map((input) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })), ...(username ? { usernameIndex: username.index } : {}), ...(password ? { passwordIndex } : {}), ...(otp ? { otpIndex: otp.index } : {}) };
+  return { inputs: inputs.map((input) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })), ...(username ? { usernameIndex: username.index } : {}), ...(password ? { passwordIndex } : {}), ...(otp ? { otpIndex: otp.index } : {}) };
+}
+
+/**
+ * 看页面所有 frame（含跨域的进程外 iframe）：最外层有账号或密码框就用最外层，没有就用第一个有可见密码框的 frame，
+ * 再没有就用第一个有可见用户名框的 frame。网址核对用这个 frame 的网址。
+ */
+export async function pageInfo(page: Page): Promise<PageInfo> {
+  const frames = orderedFrames(page);
+  const scans = await Promise.all(frames.map(async (frame) => ({ frame, ...(await scanFrame(frame)) })));
+  const main = scans[0]!;
+  const chosen = (main.usernameIndex !== undefined || main.passwordIndex !== undefined) ? main
+    : scans.find((scan) => scan.passwordIndex !== undefined)
+    ?? scans.find((scan) => scan.usernameIndex !== undefined)
+    ?? main;
+  const url = chosen.frame.url() || page.url();
+  const parsed = parseUrl(url);
+  const host = parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") || undefined : undefined;
+  if (!parsed || !host) throw new Error(`当前页面（${url}）没有网站地址。先打开登录页再调 login。`);
+  const port = portOfUrl(parsed);
+  const ordinal = frames.filter((frame) => frame.url() === chosen.frame.url()).indexOf(chosen.frame);
+  return { url, pageUrl: page.url(), host, port, frameUrl: chosen.frame.url(), frameOrdinal: Math.max(ordinal, 0), inputs: chosen.inputs, ...(chosen.usernameIndex === undefined ? {} : { usernameIndex: chosen.usernameIndex }), ...(chosen.passwordIndex === undefined ? {} : { passwordIndex: chosen.passwordIndex }), ...(chosen.otpIndex === undefined ? {} : { otpIndex: chosen.otpIndex }) };
 }
 
 export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string): Promise<PageInfo> {
@@ -250,7 +292,9 @@ export async function prepareLogin(runtime: HobRuntime, assistantId: string, sit
   // 验证码这类只能用户本人填的页面：存没存账号都请用户自己登录
   if (info.otpIndex !== undefined) return { kind: "self", title: selfTitle(site) };
   const siteHost = displayHostOf(info.url) ?? info.host;
-  const candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
+  let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
+  // 登录框在别的网站的 iframe 里（统一登录这类）：用户说的网站名对不上 frame 的网址时，按 frame 的网址再找一次
+  if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
   const matched = matchingCandidates(candidates, info.url);
   const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
   // 没有账号密码框的页面（起始页、别的网站的普通页面）骗不走密码，只是还没打开登录页，不按仿冒处理
@@ -319,11 +363,6 @@ export function loginCard(prepared: Exclude<LoginPreparation, { kind: "message" 
   };
 }
 
-async function visibleInputIndices(page: Page): Promise<{ inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number }> {
-  const info = await pageInfo(page);
-  return { inputs: info.inputs, ...(info.usernameIndex === undefined ? {} : { usernameIndex: info.usernameIndex }), ...(info.passwordIndex === undefined ? {} : { passwordIndex: info.passwordIndex }) };
-}
-
 /** 错误原因里不能带出密码：取到的密码和页面上的值都可能出现在浏览器的报错里。 */
 export function hideSecrets(error: unknown, secrets: string[]): string {
   return secrets.filter(Boolean).reduce((text, secret) => text.split(secret).join("[已隐藏]"), error instanceof Error ? error.message : String(error));
@@ -348,18 +387,18 @@ export async function fillLoginPage(runtime: HobRuntime, assistantId: string, ca
       if (!samePage || !matched) {
         throw new Error(`当前页面是 ${currentSite}，和保存的网址对不上，可能是仿冒的页面。`);
       }
-      const fields = await visibleInputIndices(page);
+      const fields = current;
       if (fields.usernameIndex === undefined && fields.passwordIndex === undefined) throw new Error(`当前页面（${current.url}）上没有找到登录框。先打开登录表单再调 login。`);
       const secret = await credentials();
       const username = secret.username;
       password = secret.password;
       if (!password && fields.passwordIndex !== undefined) throw new Error("密码管理器没有存密码。");
-      if (fields.usernameIndex !== undefined) await page.locator("input").nth(fields.usernameIndex).fill(username);
+      if (fields.usernameIndex !== undefined) await fillInputAt(page, current, fields.usernameIndex, username);
       if (fields.passwordIndex === undefined) {
         markRecent(runtime, candidate, matched.scope);
         return { kind: "username", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好用户名 ${username}，点下一步后再调一次 login 填密码。` };
       }
-      await page.locator("input").nth(fields.passwordIndex).fill(password);
+      await fillInputAt(page, current, fields.passwordIndex, password);
       rememberFilledSecret(runtime, assistantId, password);
       return { kind: "filled", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好 ${username} 的账号和密码，接下来点登录按钮。` };
     });

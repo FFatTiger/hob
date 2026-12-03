@@ -262,7 +262,7 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
               {stats.days.map((day) => (
                 <span
                   key={day.date}
-                  className={`app-stats-bar${day.visits ? "" : " empty"}`}
+                  className={`app-stats-bar${day.visits ? "" : " zero"}`}
                   style={{ height: `${Math.max(4, Math.round((day.visits / max) * 100))}%` }}
                   title={`${dayText(day.date)} · ${t("{n} 次访问", { n: day.visits })}`}
                 />

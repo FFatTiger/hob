@@ -9479,7 +9479,8 @@ button.screen,
 .app-stats-chart-t { margin-bottom: 7px; color: var(--text3); font-size: 12px; }
 .app-stats-bars { display: flex; align-items: flex-end; gap: 4px; height: 44px; max-width: 460px; }
 .app-stats-bar { flex: 1; min-width: 0; min-height: 2px; border-radius: 3px; background: var(--text); opacity: 0.62; }
-.app-stats-bar.empty { opacity: 0.1; }
+/* 没有访问的那天只留一点底：类名不能叫 empty，全局的 .empty 是空状态（有内边距，柱子会被撑满整格） */
+.app-stats-bar.zero { opacity: 0.1; }
 .app-stats-empty { margin-top: 12px; color: var(--text3); font-size: 12px; }
 .app-visits { color: var(--text3); }
 /* 自动运行（票 333）：开关照设置页的 .tog，标签占满左边，开关靠右 */

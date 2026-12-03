@@ -1266,6 +1266,8 @@ export type AppAccess = "private" | "key" | "public";
  * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.access 说谁能打开。
  * 访问密钥不在这里（模型的上下文会发给模型服务商）：只有登录的用户从 GET /api/apps/:id/key 拿。
  * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条卡片；last 是最近一行输出。
+ * place 是创建它的会话（没有就是助手的主对话）：右栏的「应用」页签按它分，卡片和出错事件也回到那里。
+ * autostart：Hob 重启后要不要自动把它拉起来；为假的应用重启后是「已停止」，要用的时候手动启动。
  */
 export interface AppSummary {
   id: string;
@@ -1275,6 +1277,8 @@ export interface AppSummary {
   status: AppStatus;
   since: Iso;
   web?: { access: AppAccess };
+  place?: Place;
+  autostart: boolean;
   itemId?: string;
   last?: AppLogLine;
   /** 对外地址（带网页的）；算不出来时没有，原因写在 unavailable 里 */

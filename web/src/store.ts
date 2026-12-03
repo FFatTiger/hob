@@ -174,7 +174,7 @@ export interface State {
   /** 页面：助手做出来的网页，定时更新的排在前面 */
   apps: AppSummary[];
   appsError: string | null;
-  appsFilter: string | null; // 按哪个助手筛；null 是全部
+  appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
   appReturn: PanelPage[] | null; // 从对话里点进应用时记下右栏，返回时回到对话；null 是从列表进的
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
@@ -3920,6 +3920,11 @@ export async function resetAppKey(id: string) {
   catch (error) { set({ notice: t("没能换访问密钥：{error}", { error: errText(error) }) }); }
 }
 
+export async function setAppAutostart(id: string, on: boolean) {
+  try { putApp((await api.setAppAutostart(id, on)).app); }
+  catch (error) { set({ notice: t("没能改自动运行：{error}", { error: errText(error) }) }); }
+}
+
 export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);
@@ -3927,10 +3932,13 @@ export async function deleteApp(id: string) {
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
-/** 「在对话里查看」：回到启动这个应用的那条消息；没有那条就打开负责的助手。 */
+/** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */
 export async function showAppInChat(app: AppSummary) {
   set({ page: "main", openAppId: null, appLog: null });
-  if (app.itemId) await jumpToHistory({ kind: "assistant", id: app.assistantId }, app.itemId);
+  const where: ConversationRef = app.place?.groupId
+    ? { kind: "group", id: app.place.groupId }
+    : app.place?.topicId ? { kind: "topic", id: app.place.topicId } : { kind: "assistant", id: app.assistantId };
+  if (app.itemId) await jumpToHistory(where, app.itemId);
   else openAssistant(app.assistantId);
 }
 

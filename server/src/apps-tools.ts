@@ -17,6 +17,16 @@ import type { HobRuntime } from "./runtime.ts";
 
 const STATUS_TEXT = { running: "运行中", stopped: "已停止", failed: "出错停下" } as const;
 
+/** 随不随 Hob 启动，工具返回里的一句。 */
+function autostartText(rec: AppRecord): string {
+  return rec.autostart ? "是，Hob 重启后会自动拉起来" : "否，Hob 重启后是已停止，要用时手动启动";
+}
+
+/** 随不随 Hob 启动，工具返回里单独的一句。 */
+function autostartLine(rec: AppRecord): string {
+  return rec.autostart ? "随 Hob 启动自动运行。" : "不随 Hob 启动（Hob 重启后要手动启动）。";
+}
+
 function ok(text: string, details?: unknown) {
   return { content: [{ type: "text" as const, text }], details };
 }
@@ -81,6 +91,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
       command: Type.Optional(Type.String({ description: "在 dir 里启动它的命令；只有静态网页时不填" })),
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
       access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
+      autostart: Type.Optional(Type.Boolean({ description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
       app: Type.Optional(Type.String({ description: "已有应用的 id：按新参数重启它" })),
     }),
     execute: async (_id: string, params: any) => {
@@ -99,9 +110,10 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (web && !command && !existsSync(join(dir, "index.html"))) throw new Error(`静态网页的目录里没有 index.html：${dir}。首页要叫 index.html；需要后端的，填 command。`);
 
         const now = new Date().toISOString();
+        const autostart = typeof params.autostart === "boolean" ? params.autostart : undefined;
         const rec: AppRecord = existing
-          ? { ...existing, name, summary, dir, command, web }
-          : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, createdAt: now };
+          ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
+          : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
         if (existing) apps.stop(existing);
         // 第一次启动落一张卡片到对话里；重启不再发
         if (!rec.itemId) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
@@ -129,7 +141,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
             return fail(`启动后 15 秒内 127.0.0.1:${apps.port(rec.id)} 没有响应，进程还在跑。最后 20 行输出：\n${tail || "（没有输出）"}\n程序要监听环境变量 PORT 给的端口。用 show_app 看输出，改好后用 start_app 带 app 重启。`);
           }
         }
-        const lines = [`已启动「${rec.name}」（${rec.id}），${rec.web ? `地址 ${addressLine(rec)}，${who}。` : "在后台一直跑，没有网页。"}`];
+        const lines = [`已启动「${rec.name}」（${rec.id}），${rec.web ? `地址 ${addressLine(rec)}，${who}。` : "在后台一直跑，没有网页。"}${autostartLine(rec)}`];
         if (rec.access === "key") lines.push("带密钥的链接在 Hob 的应用页复制，发给要用的人。");
         if (address.unavailable) lines.push(`用户那边的地址还没配好：${address.unavailable}`);
         if (child && rec.web) lines.push(`本机试用：curl http://127.0.0.1:${apps.port(rec.id)}/（直连程序，不用登录）。`);
@@ -165,7 +177,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (params.app === undefined || params.app === "") {
           const all = apps.list().filter((rec) => canManage(rec));
           if (!all.length) return ok("还没有应用。");
-          return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)}`).join("\n"));
+          return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}`).join("\n"));
         }
         const rec = owned(params.app);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
@@ -176,6 +188,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           `目录：${rec.dir}`,
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,
+          `随 Hob 启动：${autostartText(rec)}`,
           `最近输出：\n${out || "（没有输出）"}`,
         ].join("\n"));
       } catch (error) { return fail(errorText(error)); }

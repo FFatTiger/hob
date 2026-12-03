@@ -7,7 +7,7 @@ import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
 import { jobStatusIcon } from "./status-meta.tsx";
 import { DetailRow } from "./DetailRow.tsx";
-import { AssistantApps } from "./Apps.tsx";
+import { appsInPlace, AssistantApps } from "./Apps.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
 import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
@@ -55,8 +55,9 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   useEffect(() => { if (!groupId && !topicId && !s.knowledge.collectionsLoaded) { setCollectionsLoading(true); setCollectionsError(""); void loadSidebarCollections().catch((e: unknown) => setCollectionsError(e instanceof Error ? e.message : String(e))).finally(() => setCollectionsLoading(false)); } }, [groupId, topicId, s.knowledge.collectionsLoaded]);
   useEffect(() => { if (tab === "files") void loadSidebarFiles(aid, false, topicId); }, [aid, topicId, tab]);
   const page = tab === "jobs" ? jobsPage : tab === "files" ? filesPage : undefined;
-  // 助手自己负责的应用：有才多一栏
-  const hasApps = !groupId && !topicId && Boolean(s.apps?.some((app) => app.assistantId === aid));
+  // 这个会话里的应用（按创建它的会话分）：有才多一栏
+  const appsHere = appsInPlace(s.apps ?? [], { assistantId: aid, groupId, topicId }, s.groups ?? []);
+  const hasApps = appsHere.length > 0;
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -107,7 +108,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
     {part !== "info" ? <>
     <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
     <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list">
-      {tab === "apps" ? <AssistantApps assistantId={aid} /> : tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openFilePreview(entry.path, entry.name)} />)}</div> : null)}
+      {tab === "apps" ? <AssistantApps apps={appsHere} showAssistant={Boolean(groupId)} /> : tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openFilePreview(entry.path, entry.name)} />)}</div> : null)}
       {tab !== "apps" && page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? <Empty>{tab === "jobs" ? t("分派的任务会显示在这里") : t("还没有产出文件")}</Empty> : null}
       {page?.error ? <div className="badline">{t("加载失败：{error}", { error: page.error })} <button onClick={() => void (tab === "jobs" ? loadSidebarJobs(aid, page.failedMore, topicId) : loadSidebarFiles(aid, page.failedMore, topicId))}>{t("重试")}</button></div> : null}
       {tab !== "apps" && ((!page?.loaded && !page?.error) || page?.loadingMore) ? <LoadingRow /> : null}

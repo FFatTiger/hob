@@ -3105,8 +3105,8 @@ function mockAppsSettings(): AppsSettings {
 
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
-  // 票 326：演示的应用和动态
-  const appList = demoApps(at, minsAgo);
+  // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
+  const appList = demoApps(at, minsAgo, scene);
   // 演示用的访问密钥（不是真密钥，只在 ?mock=1 里出现）
   const demoKeys = new Map<string, string>();
   // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
@@ -4338,6 +4338,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!app?.web) throw new ApiError(404, "没有这个应用");
       app.web = { access };
       if (access === "key") demoKeys.set(id, demoKeys.get(id) ?? `demo_${id}_key_${Math.random().toString(36).slice(2, 14)}`);
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    setAppAutostart: async (id, on) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      app.autostart = on;
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },

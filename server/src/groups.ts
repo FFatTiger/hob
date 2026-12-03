@@ -680,6 +680,8 @@ export class GroupManager {
       const target = routine.groupId ? this.store.group(routine.groupId) : undefined;
       if (target && (target.parentId ?? target.id) === gid && routine.active) this.runtime.routines.update(routine.id, { active: false });
     }
+    // 在这个群和它的话题里建的应用归回各助手的主对话，照常运行
+    this.runtime.apps.leaveGroup([gid, ...topics.map((topic) => topic.id)]);
     this.store.archiveGroup(gid, `${gid}-${new Date().toISOString().replace(/[:.]/g, "-")}`, topics.map((topic) => topic.id));
     this.runtime.routines.reload();
     for (const id of [gid, ...topics.map((topic) => topic.id)]) {

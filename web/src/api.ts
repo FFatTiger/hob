@@ -151,6 +151,8 @@ export interface HobApi {
   /** 访问密钥和带密钥的链接（只给登录的用户） */
   appKey(id: string): Promise<{ key: string; url?: string }>;
   resetAppKey(id: string): Promise<{ key: string; url?: string }>;
+  /** Hob 重启后要不要自动把它拉起来 */
+  setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -423,6 +425,7 @@ export const realApi: HobApi = {
   setAppAccess: (id, access) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/access`, json({ access }, "PUT")),
   appKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key`),
   resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
+  setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),

@@ -1,15 +1,16 @@
 // 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
-import { useEffect, useState } from "react";
+// 每个应用归创建它的会话（place）：右栏的「应用」页签按它分；应用页（全部应用）每行写它在哪，可按助手或群筛。
+import { Fragment, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
-import type { AppAccess, AppStatus, AppSummary } from "../../../shared/types.ts";
+import type { AppAccess, AppStatus, AppSummary, GroupSummary } from "../../../shared/types.ts";
 import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppsFilter, setNotice, showAppInChat, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -74,6 +75,52 @@ function sortApps(apps: AppSummary[]): AppSummary[] {
   return [...apps].sort((a, b) => RANK[a.status] - RANK[b.status] || a.since.localeCompare(b.since));
 }
 
+type Place = { assistantId: string; groupId?: string; topicId?: string };
+
+/**
+ * 一个会话右栏「应用」页签列的应用，按创建它的会话分：
+ * 主对话只列 place 为空的；助手话题列这个话题里的；群列这个群里的，不管是群里哪个助手建的（综合连它的话题一起，话题只列自己）。
+ */
+export function appsInPlace(apps: AppSummary[], place: Place, groups: { id: string; parentId?: string }[] = []): AppSummary[] {
+  if (place.groupId) {
+    const ids = [place.groupId, ...groups.filter((g) => g.parentId === place.groupId).map((g) => g.id)];
+    return sortApps(apps.filter((app) => app.place?.groupId && ids.includes(app.place.groupId)));
+  }
+  if (place.topicId) return sortApps(apps.filter((app) => app.assistantId === place.assistantId && app.place?.topicId === place.topicId));
+  return sortApps(apps.filter((app) => app.assistantId === place.assistantId && !app.place?.groupId && !app.place?.topicId));
+}
+
+/** 应用页左栏的筛选：选了助手，列它的全部应用（含话题和群里的）；选了群，列群里和它话题里的。 */
+function inFilter(app: AppSummary, filter: string, groups: GroupSummary[]): boolean {
+  if (app.assistantId === filter) return true;
+  const gid = app.place?.groupId;
+  return Boolean(gid) && (gid === filter || groups.some((g) => g.id === gid && g.parentId === filter));
+}
+
+/** 应用在哪：助手名之后接群名（群话题再加话题名）、助手话题的话题名；名字找不到时退回 id。 */
+function whereParts(app: AppSummary, groups: GroupSummary[], topics: { id: string; name: string }[]): string[] {
+  const parts: string[] = [];
+  const spot = app.place?.groupId ? groups.find((g) => g.id === app.place!.groupId) : undefined;
+  if (app.place?.groupId && !spot) parts.push(app.place.groupId);
+  if (spot?.parentId) parts.push(groups.find((g) => g.id === spot.parentId)?.name ?? spot.parentId, spot.name);
+  else if (spot) parts.push(spot.name);
+  if (app.place?.topicId) parts.push(topics.find((topic) => topic.id === app.place!.topicId)?.name ?? app.place.topicId);
+  return parts;
+}
+
+/** 应用在哪那一行：头像和助手名，后面用 · 接群名、话题名。 */
+function AppWhere({ app }: { app: AppSummary }) {
+  const s = useApp();
+  const assistant = s.assistants.find((a) => a.id === app.assistantId);
+  return (
+    <>
+      {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
+      <span>{assistant?.name ?? app.assistantId}</span>
+      {whereParts(app, s.groups, s.assistantTopics).map((part) => <Fragment key={part}><span aria-hidden="true">·</span><span>{part}</span></Fragment>)}
+    </>
+  );
+}
+
 export function Apps({ narrow }: { narrow: boolean }) {
   const s = useApp();
   // 列表打开时先探一下应用地址：探不通就把「打开」换成「地址打不开」
@@ -91,9 +138,11 @@ export function Apps({ narrow }: { narrow: boolean }) {
   const open = s.apps.find((app) => app.id === s.openAppId);
   if (open) return <OpenedApp app={open} narrow={narrow} />;
 
-  const apps = sortApps(s.apps.filter((app) => !s.appsFilter || app.assistantId === s.appsFilter));
+  const apps = sortApps(s.apps.filter((app) => !s.appsFilter || inFilter(app, s.appsFilter, s.groups)));
   const assistants = s.assistants.filter((a) => s.apps.some((app) => app.assistantId === a.id));
-  const countOf = (id: string) => s.apps.filter((app) => app.assistantId === id).length;
+  // 群只列群本身（话题的应用算在群里），和右栏一致
+  const groups = s.groups.filter((g) => !g.parentId && s.apps.some((app) => app.place?.groupId && inFilter(app, g.id, s.groups)));
+  const countOf = (id: string) => s.apps.filter((app) => inFilter(app, id, s.groups)).length;
   return (
     <main className={`setpage apps-page${narrow ? " narrow" : ""}`}>
       {narrow ? (
@@ -116,6 +165,14 @@ export function Apps({ narrow }: { narrow: boolean }) {
                 <span className="knowledge-count">{countOf(a.id)}</span>
               </button>
             ))}
+            {groups.length ? <div className="knowledge-label">{t("群")}</div> : null}
+            {groups.map((g) => (
+              <button key={g.id} className={`navrow${s.appsFilter === g.id ? " sel" : ""}`} onClick={() => setAppsFilter(g.id)}>
+                <Icon name="hash" size={15} className="navrow-ic" />
+                <span>{g.name}</span>
+                <span className="knowledge-count">{countOf(g.id)}</span>
+              </button>
+            ))}
           </div>
         </nav>
       )}
@@ -130,7 +187,6 @@ export function Apps({ narrow }: { narrow: boolean }) {
 
 function AppRow({ app }: { app: AppSummary }) {
   const s = useApp();
-  const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
   return (
@@ -140,11 +196,11 @@ function AppRow({ app }: { app: AppSummary }) {
         <span className="app-row-top">
           <span className="app-row-name">{app.name}</span>
           <Status status={app.status} />
+          {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
         </span>
         <span className="app-row-sub">{app.summary}</span>
         <span className="app-row-meta">
-          {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
-          <span>{assistant?.name ?? app.assistantId}</span>
+          <AppWhere app={app} />
           {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}<AccessBadge access={app.web.access} /></> : null}
         </span>
       </span>
@@ -200,6 +256,10 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
       <div className="app-fact">
         <span className="k">{t("状态")}</span>
         <span className="v">{narrow ? <><Status status={app.status} /><span className="app-fact-sep">·</span></> : null}{statusLine(app)}</span>
+      </div>
+      <div className="app-fact app-fact-tog">
+        <span className="k">{t("Hob 启动时自动运行")}</span>
+        <button type="button" className={`tog${app.autostart ? "" : " off"}`} role="switch" aria-checked={app.autostart} aria-label={t("Hob 启动时自动运行")} title={app.autostart ? t("Hob 重启后会自动把它拉起来") : t("Hob 重启后是已停止，要用时在这里启动")} onClick={() => void setAppAutostart(app.id, !app.autostart)} />
       </div>
     </div>
   );
@@ -346,10 +406,9 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
   );
 }
 
-/** 助手资料栏里「应用」那一栏：这个助手负责的应用，点开进应用页。 */
-export function AssistantApps({ assistantId }: { assistantId: string }) {
+/** 右栏「应用」页签：这个会话里的应用（按 appsInPlace 分好的），点开进应用页。群里的每行带上建它的助手名。 */
+export function AssistantApps({ apps, showAssistant = false }: { apps: AppSummary[]; showAssistant?: boolean }) {
   const s = useApp();
-  const apps = sortApps(s.apps.filter((app) => app.assistantId === assistantId));
   return (
     <>
       {apps.map((app) => (
@@ -357,7 +416,7 @@ export function AssistantApps({ assistantId }: { assistantId: string }) {
           key={app.id}
           leading={<Icon name={app.web ? "globe" : "term"} size={18} />}
           title={app.name}
-          detail={<><Status status={app.status} />{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
+          detail={<>{showAssistant ? <>{s.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId} · </> : null}<Status status={app.status} />{app.autostart ? null : <> · {t("手动启动")}</>}{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
           onClick={() => openApp(app.id, true)}
         />
       ))}

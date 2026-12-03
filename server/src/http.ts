@@ -2523,6 +2523,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.apps.setAccess(rec, body.access);
     return c.json({ app: runtime.apps.summary(rec) });
   });
+  app.put("/api/apps/:id/autostart", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { autostart?: unknown };
+    if (typeof body.autostart !== "boolean") return c.json({ error: "autostart 要填 true 或 false" }, 400);
+    runtime.apps.setAutostart(rec, body.autostart);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
   // 访问密钥和带密钥的链接：只给登录的用户（上面 /api/* 已挡），不进 AppSummary、事件和工具返回
   app.get("/api/apps/:id/key", (c) => {
     const rec = appOrNotFound(c);

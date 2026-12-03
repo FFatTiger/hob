@@ -50,6 +50,8 @@ export interface AppRecord {
   since: Iso;
   /** 对话里启动它的那张卡片：第一次启动时落一张，之后不重复 */
   itemId?: string;
+  /** Hob 重启后要不要自动拉起来。旧记录没写时读成 true；为假的在 Hob 重启后是「已停止」 */
+  autostart: boolean;
   createdAt: Iso;
 }
 
@@ -112,6 +114,8 @@ function readRecords(file: string): AppRecord[] {
     return list.map(({ public: open, ...rec }) => ({
       ...rec,
       access: rec.access === "key" || rec.access === "public" || rec.access === "private" ? rec.access : open ? "public" : "private",
+      // 旧记录没有 autostart：那时候所有在跑的应用都随 Hob 启动，照旧
+      autostart: typeof rec.autostart === "boolean" ? rec.autostart : true,
     } as AppRecord));
   } catch (error) { console.error(`应用记录读不出来，跳过：${file}`, error); return []; }
 }
@@ -204,6 +208,8 @@ export class AppHost {
       assistantId: rec.assistantId,
       status: rec.status,
       since: rec.since,
+      ...(rec.place?.groupId || rec.place?.topicId ? { place: rec.place } : {}),
+      autostart: rec.autostart,
       ...(rec.web ? { web: { access: rec.access } } : {}),
       ...(rec.itemId ? { itemId: rec.itemId } : {}),
       ...(last ? { last } : {}),
@@ -300,6 +306,25 @@ export class AppHost {
     this.save(rec);
   }
 
+  /** 改要不要随 Hob 启动。只影响下次 Hob 启动时拉不拉它，现在在跑的照常跑。 */
+  setAutostart(rec: AppRecord, on: boolean): void {
+    rec.autostart = on;
+    this.save(rec);
+  }
+
+  /**
+   * 群归档了（连它的话题一起）：在里面建的应用归回建它的那个助手的主对话，照常运行；
+   * 之后的卡片和出错事件都去主对话。
+   */
+  leaveGroup(groupIds: string[]): void {
+    const gone = new Set(groupIds);
+    for (const rec of this.records.values()) {
+      if (!rec.place?.groupId || !gone.has(rec.place.groupId)) continue;
+      delete rec.place;
+      this.save(rec);
+    }
+  }
+
   /** 访问密钥：key 档位下没有就生成一个；别的档位下有就给，没有就是空串（换到 key 时再生成）。只给登录的用户（GET /api/apps/:id/key）。 */
   keyOf(rec: AppRecord): string {
     if (!rec.key && rec.access === "key") { rec.key = newAppKey(); this.save(rec); }
@@ -373,10 +398,18 @@ export class AppHost {
     return Boolean(this.procs.get(id)?.child);
   }
 
-  /** 启动 Hob 时把记着「运行中」的应用拉起来；起不来的按出错处理。 */
+  /**
+   * 启动 Hob 时把记着「运行中」的应用拉起来；起不来的按出错处理。
+   * 不随 Hob 启动的（autostart 为假）记成「已停止」：不当成出错，也不发事件，用户要用时手动启动。
+   */
   async resume(): Promise<void> {
     for (const rec of this.records.values()) {
-      if (!rec.running || !rec.command) continue;
+      if (!rec.running) continue;
+      if (!rec.autostart) {
+        this.stop(rec);
+        continue;
+      }
+      if (!rec.command) continue;
       try { await this.spawn(rec); }
       catch (error) { this.failed(rec, "没能启动", `原因：${error instanceof Error ? error.message : String(error)}`); }
     }

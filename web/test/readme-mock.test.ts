@@ -39,7 +39,46 @@ describe("README 演示场景", () => {
     const page = entries.find((entry) => entry.kind === "html")!;
     expect(api.fileUrl(page.path)).toBe("/mock/readme-page.html");
     const desktop = await createMock("readme-desktop").items("hob");
-    expect(desktop.items).toContainEqual(expect.objectContaining({ kind: "file", path: "/mock/desktop.jpg" }));
+    expect(desktop.items).toContainEqual(expect.objectContaining({ kind: "job", jobId: "readme-desk-job" }));
+    expect(desktop.jobs).toContainEqual(expect.objectContaining({ id: "readme-desk-job", status: "running" }));
+    const appsApi = createMock("readme-apps");
+    const apps = await appsApi.items("hob");
+    expect(apps.items.at(-1)).toMatchObject({ kind: "app", appId: "daka" });
+    expect((await appsApi.apps()).apps).toContainEqual(expect.objectContaining({ id: "daka", name: "每日打卡", status: "running" }));
+  });
+
+  it("主助手场景：发一句后回一句并出任务卡，右栏过程一行行出来，做完结果回到对话", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [locale, reply, result] of [["zh", /任务/, /核完了/], ["en", /job/, /Done\./]] as const) {
+        setLocale(locale);
+        const api = createMock("readme-assistant");
+        expect((await api.items("hob")).items).toEqual([]);
+        await api.sendMessage("hob", { text: "核对报销单" });
+        await vi.advanceTimersByTimeAsync(700);
+        let conversation = await api.items("hob");
+        expect(conversation.items.map((item) => item.kind)).toEqual(["user", "assistant", "job"]);
+        expect(conversation.jobs).toContainEqual(expect.objectContaining({ id: "readme-play-job", status: "running", activity: [] }));
+        await vi.advanceTimersByTimeAsync(600);
+        conversation = await api.items("hob");
+        expect(conversation.jobs.find((job) => job.id === "readme-play-job")?.activity).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(520 * 5);
+        conversation = await api.items("hob");
+        expect(conversation.jobs.find((job) => job.id === "readme-play-job")?.activity).toHaveLength(6);
+        await vi.advanceTimersByTimeAsync(600);
+        conversation = await api.items("hob");
+        expect(conversation.jobs).toContainEqual(expect.objectContaining({ id: "readme-play-job", status: "done" }));
+        await vi.advanceTimersByTimeAsync(600);
+        conversation = await api.items("hob");
+        expect(conversation.jobs).toContainEqual(expect.objectContaining({ id: "readme-play-job", status: "done" }));
+        expect(conversation.items.at(-2)).toMatchObject({ kind: "assistant", text: expect.stringMatching(result) });
+        expect(conversation.items.at(-1)).toMatchObject({ kind: "file", name: locale === "en" ? "expense-summary.md" : "报销汇总.md" });
+        expect(conversation.items[1]).toMatchObject({ kind: "assistant", text: expect.stringMatching(reply) });
+      }
+    } finally {
+      vi.useRealTimers();
+      setLocale("zh");
+    }
   });
 
   it("写作的周报任务与对话、确认卡一致", async () => {

@@ -1,5 +1,9 @@
 // 演示数据：应用（票 326）。只在 ?mock=1 里用。
+import { currentLocale } from "../../shared/i18n.ts";
 import type { AppLogLine, AppStats, AppSummary } from "../../shared/types.ts";
+
+/** 演示数据按界面语言出两份（打卡页有英文版，README 英文版截它）。 */
+type Say = (zh: string, en: string) => string;
 
 type When = (daysAgo: number, h: number, m?: number) => string;
 type Ago = (minutes: number) => string;
@@ -23,21 +27,21 @@ const BASE = `<meta name="viewport" content="width=device-width,initial-scale=1"
 main{max-width:440px;margin:0 auto;padding:28px 20px 40px}h1{font-size:22px;margin:0}small,.mute{color:var(--mute);font-size:13px}
 </style>`;
 
-/** 打卡页：三件每天做的事，点一下记今天，下面是这个月的格子。 */
-function dakaHtml(): string {
+/** 打卡页：三件每天做的事，点一下记今天，下面是这个月的格子。界面是英文时页面也用英文（README 英文版截它）。 */
+function dakaHtml(L: Say): string {
   const days = Array.from({ length: 30 }, (_, i) => i < 27 && ![4, 11, 12, 19].includes(i));
   const cells = days.map((on, i) => `<i class="${on ? "on" : ""}${i === 26 ? " today" : ""}"></i>`).join("");
-  const habit = (name: string, streak: number, done: boolean) => `<button class="h${done ? " done" : ""}"><span><b>${name}</b><small>连续 ${streak} 天</small></span><em>${done ? "✓" : ""}</em></button>`;
+  const habit = (name: string, streak: number, done: boolean) => `<button class="h${done ? " done" : ""}"><span><b>${name}</b><small>${L(`连续 ${streak} 天`, `${streak}-day streak`)}</small></span><em>${done ? "✓" : ""}</em></button>`;
   return `${BASE}<style>
 .top{display:flex;align-items:baseline;justify-content:space-between}.big{font-size:44px;font-weight:700;margin:22px 0 2px;letter-spacing:-1px}
 .list{display:grid;gap:10px;margin:26px 0}.h{display:flex;align-items:center;justify-content:space-between;width:100%;padding:14px 16px;border:0;border-radius:14px;background:var(--soft);color:inherit;font:inherit;text-align:left}
 .h span{display:grid}.h em{width:28px;height:28px;border-radius:50%;background:var(--bg);display:grid;place-items:center;font-style:normal;font-weight:700}
 .h.done em{background:var(--on);color:var(--on-fg)}.grid{display:grid;grid-template-columns:repeat(10,1fr);gap:6px;margin-top:10px}
 .grid i{aspect-ratio:1;border-radius:6px;background:var(--soft)}.grid i.on{background:var(--on);opacity:.85}.grid i.today{outline:2px solid var(--on);outline-offset:2px}
-</style><main><div class="top"><h1>每日打卡</h1><small>11 月</small></div>
-<div class="big">23 天</div><div class="mute">这个月打了卡的日子</div>
-<div class="list">${habit("跑步 3 公里", 6, true)}${habit("读书 30 分钟", 15, true)}${habit("十一点前睡", 2, false)}</div>
-<small>这个月</small><div class="grid">${cells}</div></main>`;
+</style><main><div class="top"><h1>${L("每日打卡", "Daily check-in")}</h1><small>${L("11 月", "November")}</small></div>
+<div class="big">${L("23 天", "23 days")}</div><div class="mute">${L("这个月打了卡的日子", "days checked in this month")}</div>
+<div class="list">${habit(L("跑步 3 公里", "Run 3 km"), 6, true)}${habit(L("读书 30 分钟", "Read 30 min"), 15, true)}${habit(L("十一点前睡", "Sleep by 11"), 2, false)}</div>
+<small>${L("这个月", "This month")}</small><div class="grid">${cells}</div></main>`;
 }
 
 /** 家庭账本：这个月花了多少、按类分，记一笔的输入框。 */
@@ -65,18 +69,19 @@ ${day("周六", ["早上骑车绕湾，租车点九点开门", "下午退潮，�
 ${day("周日", ["睡到自然醒，十二点前退房", "16:05 的车回，提前半小时到站"])}</main>`;
 }
 
-const PREVIEWS: Record<string, () => string> = { daka: dakaHtml, ledger: ledgerHtml, trip: tripHtml };
+const PREVIEWS: Record<string, (L: Say) => string> = { daka: dakaHtml, ledger: ledgerHtml, trip: tripHtml };
 
 /** 带网页的演示应用打开时显示的整页 HTML。 */
 export function mockAppHtml(id: string): string | undefined {
-  return PREVIEWS[id]?.();
+  const en = currentLocale() === "en";
+  return PREVIEWS[id]?.((zh, english) => (en ? english : zh));
 }
 
 /** 演示应用：带网页的（一个公开、一个凭访问密钥），和只在后台跑的（运行中、已停止、出错各一个）。
  * 多话题场景另加一个在话题里建的（票 333：右栏按会话分）；「照片去重」是偶尔用一次的，不随 Hob 启动。 */
-export function demoApps(at: When, ago: Ago, scene = ""): AppSummary[] {
+export function demoApps(at: When, ago: Ago, scene = "", L: Say = (zh) => zh): AppSummary[] {
   return [
-    { id: "daka", name: "每日打卡", summary: "三件每天做的事，点一下记今天，月底看格子。", assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/daka/`, visitsToday: 4 },
+    { id: "daka", name: L("每日打卡", "Daily check-in"), summary: L("三件每天做的事，点一下记今天，月底看格子。", "Three things a day: tap to mark today, see the month as a grid."), assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/daka/`, visitsToday: 4 },
     { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5), autostart: true },
     { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), autostart: true, web: { access: "public" }, url: `${MOCK_APPS_BASE}/trip/`, visitsToday: 2 },
     { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), autostart: true, web: { access: "key" }, url: `${MOCK_APPS_BASE}/ledger/`, visitsToday: 1 },
@@ -92,12 +97,12 @@ export function demoApps(at: When, ago: Ago, scene = ""): AppSummary[] {
 }
 
 /** 每个演示应用最近的输出。 */
-export function demoAppLog(id: string, at: When, ago: Ago): AppLogLine[] {
+export function demoAppLog(id: string, at: When, ago: Ago, L: Say = (zh) => zh): AppLogLine[] {
   const lines: Record<string, AppLogLine[]> = {
     daka: [
       { at: at(3, 21, 40), text: "listening on 127.0.0.1:30149" },
-      { at: at(0, 7, 12), text: "check-in: 跑步 3 公里" },
-      { at: at(0, 8, 3), text: "check-in: 读书 30 分钟" },
+      { at: at(0, 7, 12), text: L("check-in: 跑步 3 公里", "check-in: Run 3 km") },
+      { at: at(0, 8, 3), text: L("check-in: 读书 30 分钟", "check-in: Read 30 min") },
       { at: ago(26), text: "GET / 200" },
     ],
     orders: [

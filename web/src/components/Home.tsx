@@ -1,12 +1,13 @@
-// 桌面首页：没打开对话时中间这一块。一条竖线居中：主助手、问候、一句概况、跟主助手说话的输入框。
-// 等你确认、进行中、对话、最近任务、定时任务照旧在左栏，这里不重复列。
-import { useState } from "react";
+// 桌面首页：没打开对话时中间这一块。上面是主助手、问候、一句概况、跟主助手说话的输入框，
+// 下面接着输入框排正在发生的事（等你确认、正在做、今天、应用）；左栏已经列过的助手、任务、定时不在这里重复。
+import { useRef, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { homeGroups } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { select, send, useApp } from "../store.ts";
 import { sendName } from "./Chat.tsx";
+import { HomeFeed } from "./HomeFeed.tsx";
 
 function greeting(hour = new Date().getHours()): string {
   if (hour < 6) return t("夜深了");
@@ -19,6 +20,7 @@ function greeting(hour = new Date().getHours()): string {
 export function Home() {
   const s = useApp();
   const [text, setDraft] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const g = homeGroups(s);
   const waiting = g.asks.length;
@@ -31,6 +33,11 @@ export function Home() {
     setDraft("");
     void send(body);
   };
+  // 底下给的例子只填进输入框，不替用户发出去
+  const pick = (example: string) => {
+    setDraft(example);
+    input.current?.focus();
+  };
 
   return (
     <main className="home">
@@ -41,6 +48,7 @@ export function Home() {
         <div className="comp home-ask">
           <div className="comp-main">
             <textarea
+              ref={input}
               className="ta"
               rows={1}
               value={text}
@@ -58,6 +66,7 @@ export function Home() {
             </button>
           </div>
         </div>
+        <HomeFeed onPick={pick} />
       </div>
     </main>
   );

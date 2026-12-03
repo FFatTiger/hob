@@ -1,7 +1,8 @@
 // 首页各组的数据筛选：手机首页（Mobile）和桌面左栏（Sidebar）共用一份规则，渲染在
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
 import { t } from "../../shared/i18n.ts";
-import type { Approval, AssistantSummary, AssistantTopicSummary, Delegation, GroupSummary, Job, Routine } from "../../shared/types.ts";
+import { plainText } from "../../shared/plain-text.ts";
+import type { AppSummary, Approval, AssistantSummary, AssistantTopicSummary, Delegation, GroupSummary, Job, Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
@@ -288,4 +289,132 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
           : Boolean(filteredAttention.length || filteredRows.length || filteredHidden.length || tasks.length || filteredRoutines.length);
   const empty = !categoryHasContent;
   return { searching, pins, attention: filteredAttention, rows: filteredRows, hidden: filteredHidden, asks, live: filteredLive, recent: filteredRecent, tasks, routines: filteredRoutines, empty };
+}
+
+/* ---------------- 电脑首页：输入框下面那几块 ---------------- */
+
+/** 等你确认最多放几张，多了折起。 */
+export const ASKS_SHOWN = 3;
+/** 今天做完的任务最多列几条。 */
+export const DONE_TODAY = 5;
+/** 什么都没有时给几条可以照着说的话。 */
+export const SUGGESTIONS = 3;
+
+/** 一条今天还会跑的定时：到点和那条定时。 */
+export interface HomeUpcoming {
+  routine: Routine;
+  /** 今天下一次到点的时间戳 */
+  at: number;
+}
+
+export interface HomeFeedSource extends HomeSource {
+  apps?: AppSummary[];
+}
+
+export interface HomeFeed {
+  /** 要用户回答的问题（和左栏「等你处理」同一个口径），新的在前 */
+  asks: Approval[];
+  /** 在跑的任务（执行中、排队、等助手回复） */
+  live: Job[];
+  /** 今天做完的任务，按结束时间倒序 */
+  done: Job[];
+  /** 今天还会跑的定时，按到点时间排 */
+  routines: HomeUpcoming[];
+  /** 在跑的应用 */
+  apps: AppSummary[];
+  /** 一块内容都没有 */
+  empty: boolean;
+}
+
+/** 群或群话题在哪：「群名」「群名 · 话题名」；找不到就不写。 */
+export function placeText(groups: GroupSummary[], gid: string | undefined): string {
+  const place = gid ? groups.find((g) => g.id === gid) : undefined;
+  if (!place) return "";
+  const parent = place.parentId ? groups.find((g) => g.id === place.parentId) : undefined;
+  return parent ? `${parent.name} · ${place.name}` : place.name;
+}
+
+const TIME_POINT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/;
+const EVERY_MINUTES = /^\*\/(\d+) \* \* \* \*$/;
+
+/** 今天几点几分（本地时间）；已经过了就是 null。 */
+function laterToday(now: Date, hour: number, minute: number): number | null {
+  const at = new Date(now);
+  at.setHours(hour, minute, 0, 0);
+  return at.getTime() > now.getTime() ? at.getTime() : null;
+}
+
+/**
+ * 这条定时今天下一次什么时候跑（本地时间，时间戳）；今天不会跑就是 null。
+ * 只算能算出钟点的：每天 / 每周 / 每月、每 N 分钟、具体时间点；别的 cron 不猜。
+ */
+export function nextToday(schedule: string, now = new Date()): number | null {
+  const cron = schedule.trim();
+  const point = TIME_POINT.exec(cron);
+  if (point) {
+    const [, year, month, day, hour, minute] = point;
+    const at = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), 0, 0);
+    return at.getTime() > now.getTime() && at.toDateString() === now.toDateString() ? at.getTime() : null;
+  }
+  const every = EVERY_MINUTES.exec(cron);
+  if (every) {
+    const step = Number(every[1]);
+    if (!step) return null;
+    const next = new Date(now);
+    next.setSeconds(0, 0);
+    next.setMinutes(next.getMinutes() + (step - (next.getMinutes() % step)) % step || step);
+    return next.toDateString() === now.toDateString() ? next.getTime() : null;
+  }
+  const s = parseCron(cron);
+  if (s.kind === "daily") return laterToday(now, s.hour, s.minute);
+  if (s.kind === "weekly") return now.getDay() === s.weekday ? laterToday(now, s.hour, s.minute) : null;
+  if (s.kind === "monthly") return now.getDate() === s.day ? laterToday(now, s.hour, s.minute) : null;
+  return null;
+}
+
+/** 今天那块：做完的任务和还会跑的定时，加上等你确认、正在做、在跑的应用。 */
+export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
+  const jobs = Object.values(s.jobs ?? {});
+  const asks = Object.values(s.approvals ?? {})
+    .filter((a) => a.status === "pending" && a.source !== "job")
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const live = jobs.filter(isLive).sort(byStarted);
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const done = jobs
+    .filter((j) => j.status === "done" && j.endedAt && new Date(j.endedAt).getTime() >= midnight.getTime())
+    .sort(byEnded)
+    .slice(0, DONE_TODAY);
+  const today = new Date(now);
+  const routines = (s.routines ?? [])
+    .filter((r) => r.active)
+    .flatMap((routine): HomeUpcoming[] => {
+      const times = routine.schedules.map((schedule) => nextToday(schedule, today)).filter((at): at is number => at !== null);
+      return times.length ? [{ routine, at: Math.min(...times) }] : [];
+    })
+    .sort((a, b) => a.at - b.at);
+  const apps = (s.apps ?? []).filter((app) => app.status === "running");
+  const empty = !asks.length && !live.length && !done.length && !routines.length && !apps.length;
+  return { asks, live, done, routines, apps, empty };
+}
+
+/** 结果的第一句：任务没交文件时，首页只写这一句。 */
+export function firstLine(text: string | undefined, max = 86): string {
+  const clean = plainText(text ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const end = clean.search(/[。！？!?；;]/);
+  const sentence = end >= 0 ? clean.slice(0, end + 1) : clean;
+  return sentence.length > max ? `${sentence.slice(0, max)}…` : sentence;
+}
+
+/**
+ * 什么都没有时给几条可以照着说的话：先挑两件现有助手管的事（收起的、主助手不算），
+ * 其余用主助手那句通用的；点一下填进输入框，不直接发出去。
+ */
+export function homeSuggestions(assistants: AssistantSummary[], generic: string[]): string[] {
+  const duty = assistants
+    .filter((a) => !a.primary && !a.hidden)
+    .slice(0, 2)
+    .map((a) => t("让{name}帮我看看{duty}的事", { name: a.name, duty: a.duty }));
+  return [...duty, ...generic].slice(0, SUGGESTIONS);
 }

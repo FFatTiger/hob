@@ -8756,13 +8756,90 @@ button.screen,
   transform: translateX(100%);
 }
 
-/* 桌面首页：没打开对话时中间这一块。一条竖线居中，重心在输入框，整体略偏上 */
+/* 桌面首页：没打开对话时中间这一块。上面是问候和输入框，下面接着排正在发生的事，内容多了整页往下滚 */
 .side-home.on { color: var(--text); background: var(--sel); }
-.home { flex: 1; min-width: 0; overflow-y: auto; display: flex; background: var(--bg); }
-.home-in { width: 100%; max-width: 640px; margin: auto; padding: 48px 32px 20vh; display: flex; flex-direction: column; align-items: center; text-align: center; }
-.home-in h1 { margin-top: 18px; font-size: 28px; font-weight: 600; line-height: 1.3; }
-.home-sum { margin-top: 6px; font-size: 14px; color: var(--text2); }
-.home-ask { width: 100%; margin-top: 32px; padding-left: 18px; text-align: left; }
+.home { flex: 1; min-width: 0; overflow-y: auto; display: flex; align-items: flex-start; background: var(--bg); }
+.home-in { width: 100%; max-width: 640px; margin: 0 auto; padding: 40px 32px 12vh; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.home-in h1 { margin-top: 12px; font-size: 26px; font-weight: 600; line-height: 1.3; }
+.home-sum { margin-top: 5px; font-size: 13.5px; color: var(--text2); }
+.home-ask { width: 100%; margin-top: 24px; padding-left: 18px; text-align: left; }
+
+/* 输入框下面：等你确认、正在做、今天、应用。没有边框，靠浅灰圆角底色分组，小标题小号灰字，不和左栏抢 */
+.hfeed { width: 100%; margin-top: 26px; display: flex; flex-direction: column; gap: 18px; text-align: left; }
+.hsec { display: flex; flex-direction: column; gap: 7px; }
+.hsec-t { font-size: 12px; line-height: 1.4; color: var(--text3); padding: 0 2px; }
+.hsec-body { display: flex; flex-direction: column; gap: 5px; }
+.hcard { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; padding: 9px 12px; border-radius: 14px; background: var(--field); color: var(--text); text-align: left; }
+button.hcard { cursor: pointer; transition: background var(--t-fast) var(--ease-out); }
+@media (hover: hover) {
+  button.hcard:hover { background: color-mix(in srgb, var(--text) 5%, var(--field)); }
+}
+.hcard-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--text2); }
+.hname { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; }
+.hdot { flex: none; color: var(--text3); }
+.hwhere { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+.htime { flex: none; margin-left: auto; padding-left: 8px; font-size: 12px; color: var(--text3); }
+
+/* 等你确认：每条一张小卡，选择题直接点 */
+.hask-t { font-size: 14px; font-weight: 500; line-height: 1.5; }
+.hask-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 1px; }
+.hopt { flex: 0 1 auto; max-width: 100%; padding: 6px 12px; border-radius: 999px; background: var(--card); color: var(--text); font-size: 13px; line-height: 1.35; text-align: left; }
+@media (hover: hover) {
+  .hopt:hover { background: var(--bg); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent) inset; }
+}
+.hlink { align-self: flex-start; display: inline-flex; align-items: center; gap: 1px; padding: 2px 0; color: var(--text2); font-size: 13px; }
+@media (hover: hover) {
+  .hlink:hover { color: var(--text); }
+}
+.hmore { align-self: flex-start; padding: 2px 10px; color: var(--text3); font-size: 12.5px; }
+@media (hover: hover) {
+  .hmore:hover { color: var(--text2); }
+}
+
+/* 正在做：多到 5 个以上排两列，再长也一眼看完 */
+.hgrid.two { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+.hlive-t { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; font-weight: 500; line-height: 1.35; }
+.hlive-t > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbadge { flex: none; padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text2); font-size: 11.5px; font-weight: 400; }
+.hlive-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); font-size: 12px; line-height: 1.4; }
+.hlive-act.fade { animation: hact-in 600ms var(--ease-out); }
+.hverb { margin-right: 5px; color: var(--text3); }
+@keyframes hact-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
+/* 今天：做完的任务（交出来的文件点开预览），下面是还会跑的定时 */
+.hdone-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
+@media (hover: hover) {
+  .hdone-t:hover { color: var(--accent); }
+}
+.hdone-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.hfile { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 8px; border-radius: 8px; background: var(--card); color: var(--text2); font-size: 12.5px; }
+.hfile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hfile.rest { color: var(--text3); }
+@media (hover: hover) {
+  .hfile:hover { color: var(--text); }
+}
+.hdone-sum { color: var(--text2); font-size: 12.5px; line-height: 1.45; }
+.hupcoming { display: flex; flex-direction: column; gap: 5px; padding: 9px 12px; border-radius: 14px; background: var(--field); }
+.hroutine { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; }
+.hroutine > svg { flex: none; align-self: center; color: var(--text3); }
+.hroutine-time { flex: none; color: var(--text2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hroutine-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 应用：在跑的一行横排小卡 */
+.happs { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.happs .hcard { width: auto; flex: 0 1 auto; }
+.happ { flex-direction: row; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 999px; font-size: 13px; }
+.happ > svg { flex: none; color: var(--text2); }
+.happ-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.happ-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); opacity: .6; }
+.happ-dot.running { background: var(--ok); opacity: 1; }
+.happ-dot.failed { background: var(--danger); opacity: 1; }
+.happ-visits { flex: none; color: var(--text3); font-size: 12px; }
+
+/* 什么都没有时：三条可以照着说的话，点了填进输入框 */
+.hsug { align-items: flex-start; color: var(--text2); font-size: 13.5px; line-height: 1.45; }
 /* 输入框加号的菜单：和输入框同一种磨砂底，大圆角；每行左边一个圆形图标底，模型一行右边写当前模型，点进去是模型列表 */
 .plus-menu { position: fixed; z-index: 50; width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: 10px; border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 0 0 0.5px var(--line), 0 16px 48px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-in); }
 .plus-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 12px 6px 6px; border-radius: 18px; background: transparent; color: var(--text); font-size: 15px; text-align: left; }

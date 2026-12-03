@@ -8880,9 +8880,25 @@ button.screen,
 .hf-name { font-size: 13.5px; font-weight: 500; }
 .hf-time { color: var(--text3); font-size: 12px; }
 .hf-new { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.hf-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
+.hf-actions button { padding: 2px 7px; border-radius: 8px; color: var(--text3); font-size: 12.5px; white-space: nowrap; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.hf-actions button.on { color: var(--accent); }
+@media (hover: hover) {
+  .hf:hover .hf-actions, .hf:focus-within .hf-actions { opacity: 1; }
+  .hf-actions button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+}
+@media (hover: none) {
+  .hf-actions { opacity: 1; }
+}
+.hf-less { align-items: center; gap: 6px; min-height: 24px; color: var(--text3); font-size: 13px; }
+.hf-less-text { color: var(--text3); }
+.hf-less-dot { color: var(--text3); }
+.hf-undo { padding: 2px 4px; color: var(--text2); font-size: 13px; }
+.hf-undo:hover { color: var(--text); }
 .hf-text { margin-top: 3px; font-size: 14.5px; line-height: 1.7; }
 .hf-img { display: block; width: 100%; max-height: 240px; margin-top: 12px; border-radius: 16px; object-fit: cover; }
 .hf-link { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--bg); color: var(--text); text-decoration: none; transition: background var(--t-fast) var(--ease-out); }
+.hf-link-img { display: block; width: 100%; max-height: 180px; margin-bottom: 4px; border-radius: 10px; object-fit: cover; }
 .hf-link-t { font-size: 13.5px; font-weight: 500; line-height: 1.45; }
 .hf-link-s { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; }
 @media (hover: hover) {

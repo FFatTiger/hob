@@ -1,14 +1,14 @@
 // 电脑首页输入框下面的模块。左边宽的一栏默认放等你确认、进行中、动态，右边窄的一栏放今天、推荐、应用。
 // 点「编辑首页」以后可以拖着换位置（两栏之间也能拖）、收起不要的、把收起的加回来；排布存在这台浏览器里。
 // 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的，动态还只有演示数据。
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type RefObject } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { ActivityLine, AppSummary, Approval, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 import { addModule, hiddenModules, homeFeed, homeSuggestions, moveModule, placeText, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeSuggestion, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, loadHomeLayout, openApp, openApps, openJob, openRoutine, saveHomeLayout, useApp } from "../store.ts";
+import { answer, chatFeed, jumpToApproval, loadHomeLayout, openApp, openApps, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
 import { clock, fmtElapsed, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
 import { examples } from "./Chat.tsx";
@@ -207,39 +207,73 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
   );
 }
 
-/** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。 */
+/** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
+ * 鼠标放到名字那一行右边出「聊聊」「收藏」「不感兴趣」；不感兴趣收成一行，可以撤销；划进画面一半算看过。 */
 const FEED_SHOWN = 3;
-function Feed({ posts }: { posts: FeedPost[] }) {
+function FeedRow({ post }: { post: FeedPost }) {
   const s = useApp();
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!post.unread) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting && entry.intersectionRatio >= 0.5) {
+        observer.disconnect();
+        void seenFeed(post.id);
+      }
+    }, { threshold: 0.5 });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [post.id, post.unread]);
+
+  if (post.reaction === "less") {
+    return (
+      <div className="hf hf-less" ref={ref as RefObject<HTMLDivElement>}>
+        <span className="hf-less-text">{t("已减少这类推荐")}</span>
+        <span className="hf-less-dot">·</span>
+        <button className="hf-undo" onClick={() => void reactFeed(post.id, null)}>{t("撤销")}</button>
+      </div>
+    );
+  }
+
+  const owner = s.assistants.find((a) => a.id === post.assistantId);
+  return (
+    <article className="hf" ref={ref as RefObject<HTMLElement>}>
+      <Avatar assistantId={post.assistantId} sprite={owner?.sprite ?? "hob"} size={32} />
+      <div className="hf-body">
+        <div className="hf-meta">
+          <span className="hf-name">{owner?.name ?? post.assistantId}</span>
+          <span className="hf-time">{fmtWhen(post.at)}</span>
+          {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+          <span className="hf-actions">
+            <button onClick={() => void chatFeed(post)}>{t("聊聊")}</button>
+            <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{post.starred ? t("已收藏") : t("收藏")}</button>
+            <button onClick={() => void reactFeed(post.id, "less")}>{t("不感兴趣")}</button>
+          </span>
+        </div>
+        <p className="hf-text">{post.text}</p>
+        {post.image ? <img className="hf-img" src={post.image} alt="" loading="lazy" /> : null}
+        {post.link ? (
+          <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
+            {post.link.image ? <img className="hf-link-img" src={post.link.image} alt="" loading="lazy" /> : null}
+            <span className="hf-link-t">{post.link.title}</span>
+            <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
+          </a>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+export function Feed({ posts }: { posts: FeedPost[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? posts : posts.slice(0, FEED_SHOWN);
   const fresh = posts.filter((post) => post.unread).length;
   return (
     <Card id="feed" aside={fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}>
       <div className="hf-list">
-        {shown.map((post) => {
-          const owner = s.assistants.find((a) => a.id === post.assistantId);
-          return (
-            <article key={post.id} className="hf">
-              <Avatar assistantId={post.assistantId} sprite={owner?.sprite ?? "hob"} size={32} />
-              <div className="hf-body">
-                <div className="hf-meta">
-                  <span className="hf-name">{owner?.name ?? post.assistantId}</span>
-                  <span className="hf-time">{fmtWhen(post.at)}</span>
-                  {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
-                </div>
-                <p className="hf-text">{post.text}</p>
-                {post.image ? <img className="hf-img" src={post.image} alt="" loading="lazy" /> : null}
-                {post.link ? (
-                  <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
-                    <span className="hf-link-t">{post.link.title}</span>
-                    <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
-                  </a>
-                ) : null}
-              </div>
-            </article>
-          );
-        })}
+        {shown.map((post) => <FeedRow key={post.id} post={post} />)}
       </div>
       {shown.length < posts.length ? <button className="hm-more" onClick={() => setAll(true)}>{t("查看全部 {n} 条", { n: posts.length })}</button> : null}
     </Card>

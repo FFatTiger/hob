@@ -9428,7 +9428,8 @@ button.screen,
 .app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
 .app-row-since { flex: none; padding-top: 2px; color: var(--text3); font-size: 12px; }
 .app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
-.app-public { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--text2); font-size: 11px; }
+.app-public, .app-manual { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--text2); font-size: 11px; }
+.app-manual { color: var(--text3); }
 
 .app-status { display: inline-flex; align-items: center; gap: 5px; color: var(--text3); font-size: 12px; font-weight: 400; white-space: nowrap; }
 .app-status i { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); opacity: .6; }
@@ -9463,6 +9464,8 @@ button.screen,
 .app-fact .v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
 .app-fact .v.app-addr { display: block; min-width: 0; overflow-wrap: anywhere; white-space: normal; line-height: 1.45; font-size: 13px; }
 .app-fact-sep { color: var(--text3); }
+/* 自动运行（票 333）：开关照设置页的 .tog，标签占满左边，开关靠右 */
+.app-fact-tog .k { flex: 1; width: auto; }
 .app-seg { width: 168px; }
 .app-body.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; padding: 20px 24px 24px; }
 .app-body.split > * { max-width: none; margin: 0; }

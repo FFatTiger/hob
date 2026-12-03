@@ -3105,8 +3105,8 @@ function mockAppsSettings(): AppsSettings {
 
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
-  // 票 326：演示的应用和动态
-  const appList = demoApps(at, minsAgo);
+  // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
+  const appList = demoApps(at, minsAgo, scene);
   // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
   const appTalk: [string, string, string, string][] = [
     ["hob", "daka", "帮我做个打卡页，跑步、读书、早睡三件，每天点一下就行。", "做好了。手机上打开以后加到主屏幕，用起来和一个应用一样。"],
@@ -4335,6 +4335,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const app = appList.find((entry) => entry.id === id);
       if (!app?.web) throw new ApiError(404, "没有这个应用");
       app.web = { public: open };
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    setAppAutostart: async (id, on) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      app.autostart = on;
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },

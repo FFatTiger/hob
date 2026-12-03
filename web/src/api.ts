@@ -147,6 +147,8 @@ export interface HobApi {
   controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
   /** 带网页的应用：public 为 true 时不用登录也能打开 */
   setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
+  /** Hob 重启后要不要自动把它拉起来 */
+  setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -417,6 +419,7 @@ export const realApi: HobApi = {
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
   controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
+  setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),

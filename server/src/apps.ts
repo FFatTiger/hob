@@ -5,7 +5,8 @@ import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
-import type { AppLogLine, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import { AppStatsStore } from "./app-stats.ts";
 import { assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -53,7 +54,6 @@ interface Proc {
   lines: AppLogLine[];
   /** 最近 10 分钟内的退出时间 */
   exits: number[];
-  restarts: number;
   timer?: NodeJS.Timeout;
   revoke?: () => void;
 }
@@ -125,6 +125,8 @@ export class AppHost {
   listenError?: string;
   /** Hob 端口；apps.port 不写时应用端口 = 它 + 1。startHob 启动时设置。 */
   hobPort: number;
+  /** 访问和重启的按天数据（assistants/<id>/app-stats/），每分钟写一次 */
+  readonly appStats: AppStatsStore;
   readonly timing = { ...APP_TIMING, restartDelaysMs: [...APP_TIMING.restartDelaysMs] };
 
   constructor(
@@ -132,6 +134,7 @@ export class AppHost {
     private readonly toolsFor: (app: AppRecord) => Promise<ScriptTool[]>,
   ) {
     this.hobPort = runtime.config.port;
+    this.appStats = new AppStatsStore(runtime.home, () => runtime.settings.settings.general.timezone);
     for (const assistant of runtime.store.assistants()) {
       for (const rec of readRecords(assistantAppsPath(runtime.home, assistant.id))) this.records.set(rec.id, rec);
     }
@@ -179,6 +182,7 @@ export class AppHost {
   summary(rec: AppRecord): AppSummary {
     const last = this.procs.get(rec.id)?.lines.at(-1);
     const address = this.address(rec);
+    const visitsToday = rec.web ? this.appStats.visitsToday(rec) : 0;
     return {
       id: rec.id,
       name: rec.name,
@@ -191,7 +195,18 @@ export class AppHost {
       ...(last ? { last } : {}),
       ...(address.url ? { url: address.url } : {}),
       ...(address.unavailable ? { unavailable: address.unavailable } : {}),
+      ...(visitsToday ? { visitsToday } : {}),
     };
+  }
+
+  /** 打开一个应用时的数据：今天、7 天、30 天的访问，最近一次访问，14 天曲线，7 天重启次数。 */
+  statsOf(rec: AppRecord): AppStats {
+    return this.appStats.view(rec);
+  }
+
+  /** 转发一个请求给应用之后记一次（见 apps-serve 的 serveApp）。 */
+  recordRequest(rec: AppRecord, hit: { page: boolean; visitor?: string; status: number }): void {
+    this.appStats.hit(rec, hit);
   }
 
   /** 应用的对外地址（见 docs/architecture.md「应用从哪个地址提供」）。不能算出来时说明原因，不猜。 */
@@ -266,11 +281,12 @@ export class AppHost {
     for (const rec of this.list(assistantId)) if (rec.running) this.stop(rec);
   }
 
-  /** 删掉记录（目录里的文件留着）。 */
+  /** 删掉记录（目录里的文件留着，访问数据一起删掉）。 */
   remove(rec: AppRecord): void {
     this.kill(rec.id);
     this.procs.delete(rec.id);
     this.records.delete(rec.id);
+    this.appStats.remove(rec);
     this.persist(rec.assistantId);
     this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
@@ -286,7 +302,8 @@ export class AppHost {
   }
 
   restarts(id: string): number {
-    return this.procs.get(id)?.restarts ?? 0;
+    const rec = this.records.get(id);
+    return rec ? this.appStats.restartsOf(rec) : 0;
   }
 
   port(id: string): number | undefined {
@@ -351,7 +368,7 @@ export class AppHost {
   private proc(id: string): Proc {
     let proc = this.procs.get(id);
     if (!proc) {
-      proc = { lines: [], exits: [], restarts: 0 };
+      proc = { lines: [], exits: [] };
       this.procs.set(id, proc);
     }
     return proc;
@@ -380,7 +397,7 @@ export class AppHost {
       this.failed(rec, "退出了，10 分钟内重启 3 次都没起来", `最后一次${last}，最后 20 行输出：\n${proc.lines.slice(-20).map((line) => line.text).join("\n") || "（没有输出）"}`);
       return;
     }
-    proc.restarts++;
+    this.appStats.restart(rec);
     proc.timer = setTimeout(() => {
       proc.timer = undefined;
       const current = this.records.get(id);
@@ -416,7 +433,7 @@ export class AppHost {
     timer.unref();
   }
 
-  /** Hob 关机：杀掉所有应用进程，但记录里的「运行中」留着，下次启动再拉起。 */
+  /** Hob 关机：杀掉所有应用进程，但记录里的「运行中」留着，下次启动再拉起；访问数据最后写一次。 */
   async close(): Promise<void> {
     const waits: Promise<void>[] = [];
     for (const proc of this.procs.values()) {
@@ -432,6 +449,7 @@ export class AppHost {
       }));
     }
     await Promise.all(waits);
+    this.appStats.close();
   }
 
   /** 应用对外发的话：同一句 10 分钟内只送一次，每小时最多 20 条。 */

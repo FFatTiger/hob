@@ -10,9 +10,10 @@ import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
 import { scriptToolList, type ScriptTool } from "./script-tools.ts";
+import { agoText } from "./time.ts";
 import { expandHome, isInside, validateWorkspaceCwd } from "./workspace.ts";
 import type { AppRecord } from "./apps.ts";
-import type { Place } from "../../shared/types.ts";
+import type { AppStats, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 const STATUS_TEXT = { running: "运行中", stopped: "已停止", failed: "出错停下" } as const;
@@ -158,11 +159,13 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)}`).join("\n"));
         }
         const rec = owned(params.app);
+        const stats = apps.statsOf(rec);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
         return ok([
           `${rec.name}（${rec.id}）：${rec.summary}`,
-          `状态：${STATUS_TEXT[rec.status]}，${runningFor}，重启过 ${apps.restarts(rec.id)} 次`,
+          `状态：${STATUS_TEXT[rec.status]}，${runningFor}`,
+          `数据：${statsText(rec, stats, runtime.settings.settings.general.timezone)}`,
           `目录：${rec.dir}`,
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,
@@ -189,8 +192,24 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
   return [startApp, stopApp, showApp, deleteApp].map((tool) => tool as unknown as ToolDefinition<any, any>);
 }
 
-/** 公开应用要用户确认：一张选择卡，选「公开」才改；卡片答完之前应用仍是私有的。 */
-async function askPublic(runtime: HobRuntime, rec: AppRecord, assistantId: string, place: Place | undefined): Promise<void> {
+/**
+ * show_app 的一行数据（给模型看）：访问、请求、出错、最近一次访问、7 天重启。只写事实，不加评价。
+ * 后台应用没有网页，也就没有访问和请求。
+ */
+function statsText(rec: AppRecord, stats: AppStats, timezone: string): string {
+  const parts: string[] = [];
+  if (rec.web) {
+    parts.push(stats.week.visits
+      ? `最近 7 天 ${stats.week.visits} 次访问、${stats.week.visitors} 个人，今天 ${stats.today.visits} 次`
+      : "还没有人访问");
+    if (stats.lastVisitAt) parts.push(`最近一次访问 ${agoText(timezone, new Date(stats.lastVisitAt))}`);
+    if (stats.month.requests) parts.push(stats.month.errors ? `30 天里请求 ${stats.month.requests} 次，出错 ${stats.month.errors} 次` : `30 天里请求 ${stats.month.requests} 次`);
+  }
+  parts.push(`7 天里重启过 ${stats.restartsWeek} 次`);
+  return parts.join("；");
+}
+
+/** 公开应用要用户确认：一张选择卡，选「公开」才改；卡片答完之前应用仍是私有的。 */async function askPublic(runtime: HobRuntime, rec: AppRecord, assistantId: string, place: Place | undefined): Promise<void> {
   const approval: Approval = {
     id: newId("q-"),
     assistantId,

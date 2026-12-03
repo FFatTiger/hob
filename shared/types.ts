@@ -1277,6 +1277,51 @@ export interface AppSummary {
   url?: string;
   /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面等，界面和 start_app 的返回都照这句说 */
   unavailable?: string;
+  /** 今天打开了几次页面（带网页的应用才有）；没有访问时不带，免得每次推送都带一堆 0 */
+  visitsToday?: number;
+}
+
+/**
+ * 应用某一天的访问数据：assistants/<助手 id>/app-stats/<应用 id>.json 里的一条。
+ * 只记次数和访客 id 的哈希，不记 IP 和 User-Agent；访客 id 的哈希每天最多 5000 个。
+ */
+export interface AppDayStats {
+  /** 设置时区下的日期 YYYY-MM-DD */
+  date: string;
+  /** 打开页面的次数：GET 且浏览器要的是网页（见 docs/architecture.md「应用」） */
+  visits: number;
+  /** 转给应用的请求数（页面、接口、图片、脚本都算） */
+  requests: number;
+  /** 应用回了 5xx 或者连不上的次数 */
+  errors: number;
+  /** 这一天重启了几次 */
+  restarts: number;
+  /** 访客 id 的哈希（跨天去重用） */
+  visitors: string[];
+  /** 这一天最后一次访问的时间 */
+  lastVisitAt?: Iso;
+}
+
+/** 一段时间里应用的访问合计；visitors 是这段时间里按访客 id 去重后的人数。 */
+export interface AppStatsRange {
+  visits: number;
+  visitors: number;
+  requests: number;
+  errors: number;
+}
+
+/** 打开一个应用时的数据（GET /api/apps/:id/stats）。 */
+export interface AppStats {
+  /** 今天、最近 7 天、最近 30 天（都含今天） */
+  today: AppStatsRange;
+  week: AppStatsRange;
+  month: AppStatsRange;
+  /** 最近一次访问的时间；还没有人访问过就没有 */
+  lastVisitAt?: Iso;
+  /** 最近 14 天每天的访问次数，从早到晚（最后一个是今天） */
+  days: { date: string; visits: number }[];
+  /** 最近 7 天重启过几次 */
+  restartsWeek: number;
 }
 
 /** 应用从哪个地址提供：独立端口、另一个域名、子域名（每个应用一个）、同源（不隔离）。 */

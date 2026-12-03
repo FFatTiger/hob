@@ -2496,6 +2496,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const rec = appOrNotFound(c);
     return rec ? c.json({ lines: runtime.apps.logs(rec.id) }) : c.json({ error: "应用不存在" }, 404);
   });
+  // 打开一个应用时的数据：今天、7 天、30 天的访问，最近一次访问，14 天曲线，7 天重启次数
+  app.get("/api/apps/:id/stats", (c) => {
+    const rec = appOrNotFound(c);
+    return rec ? c.json(runtime.apps.statsOf(rec)) : c.json({ error: "应用不存在" }, 404);
+  });
   app.post("/api/apps/:id/start", async (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);

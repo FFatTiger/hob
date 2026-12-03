@@ -6127,6 +6127,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         }
       }
     },
+    answerLoginCapture: async (approvalId, answer) => {
+      const ap = db.approvals[approvalId];
+      const capture = ap?.login?.capture;
+      if (!ap || ap.status !== "pending" || !capture) return {};
+      if (answer.action === "dismiss") capture.state = "dismissed";
+      else {
+        capture.state = "saved";
+        capture.provider = answer.provider;
+        capture.providerName = capture.providers.find((item) => item.provider === answer.provider)?.providerName;
+        capture.result = L(`已存进${capture.providerName ?? ""}`, `Saved to ${capture.providerName ?? ""}`);
+      }
+      emit({ type: "approval", approval: clone(ap) });
+      return { approval: clone(ap) };
+    },
     retryDelegation: async (id) => {
       const original = db.delegations[id];
       if (!original || original.status !== "interrupted") throw new ApiError(400, "只有已中断的委派可以重新转交");

@@ -2825,9 +2825,21 @@ export async function switchLoginSelf(approvalId: string) {
 }
 
 /** 录入卡「保存并登录」：密码只在这次请求里经过；没存上时服务端回原因，卡不动，表单保持可填 */
-export async function saveLoginEntry(approvalId: string, input: { username: string; password: string; provider: string }) {
+export async function saveLoginEntry(approvalId: string, input: { username: string; password: string; provider: string; notes?: string }) {
   try {
     await api.answerApproval(approvalId, { key: "B", ...input });
+    return true;
+  } catch (e) {
+    set({ notice: errText(e) });
+    return false;
+  }
+}
+
+/** 自己登录卡上抓到登录以后那块：存进密码管理器或不用。密码不在请求里（服务端内存里那份），结果写回卡上，不回助手。 */
+export async function saveLoginCapture(approvalId: string, input: import("../../shared/types.ts").LoginCaptureAnswer) {
+  try {
+    const result = await api.answerLoginCapture(approvalId, input);
+    if (result.approval) applyEvent({ type: "approval", approval: result.approval });
     return true;
   } catch (e) {
     set({ notice: errText(e) });

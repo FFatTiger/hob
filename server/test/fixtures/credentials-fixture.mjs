@@ -18,7 +18,7 @@ const TOOLS = [
   { name: "credentials_list", description: "列出登录", inputSchema: { type: "object", properties: {} }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "list" } },
   { name: "credentials_secret", description: "取密码", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "secret" } },
   { name: "credentials_generate", description: "生成密码", inputSchema: { type: "object", properties: { length: { type: "number" }, lowercase: { type: "boolean" }, uppercase: { type: "boolean" }, numbers: { type: "boolean" }, symbols: { type: "boolean" } }, required: ["length", "lowercase", "uppercase", "numbers", "symbols"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "generate" } },
-  { name: "credentials_save", description: "保存登录", inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, uris: { type: "array", items: { type: "string" } }, username: { type: "string" }, password: { type: "string" }, folder: { type: "string" } }, required: ["name", "uris", "username", "password"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "save" } },
+  { name: "credentials_save", description: "保存登录", inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, uris: { type: "array", items: { type: "string" } }, username: { type: "string" }, password: { type: "string" }, folder: { type: "string" }, notes: { type: "string" } }, required: ["name", "uris", "username", "password"] }, _meta: { ui: { visibility: ["app"] }, "hob/credentials": "save" } },
 ];
 
 const SETS = { lowercase: "abcdefghijkmnpqrstuvwxyz", uppercase: "ABCDEFGHJKLMNPQRSTUVWXYZ", numbers: "23456789", symbols: "!@#$%^&*-" };
@@ -40,7 +40,7 @@ function call(name, args) {
     if (failAt() === "secret") return { content: [{ type: "text", text: "密码库锁着" }], isError: true };
     const item = vault.items.find((entry) => String(entry.id) === args.id);
     if (!item) return { content: [{ type: "text", text: "没有这个登录" }], isError: true };
-    return empty({ username: item.login.username, password: item.login.password });
+    return empty({ username: item.login.username, password: item.login.password, ...(item.login.notes ? { notes: item.login.notes } : {}) });
   }
   if (name === "credentials_generate") {
     if (failAt() === "generate") return { content: [{ type: "text", text: "生成器不可用" }], isError: true };
@@ -62,7 +62,7 @@ function call(name, args) {
       id: existing?.id ?? `login-${Date.now().toString(36)}`,
       name: args.name,
       ...(folderId ? { folderId } : {}),
-      login: { ...(existing?.login ?? {}), username: args.username, password: args.password, uris: args.uris.map((uri) => ({ uri })) },
+      login: { ...(existing?.login ?? {}), username: args.username, password: args.password, uris: args.uris.map((uri) => ({ uri })), ...(args.notes !== undefined ? { notes: args.notes } : {}) },
     };
     if (existing) vault.items[vault.items.indexOf(existing)] = item; else vault.items.push(item);
     writeFileSync(vaultPath, `${JSON.stringify(vault, null, 2)}\n`);

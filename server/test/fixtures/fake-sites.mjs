@@ -26,7 +26,36 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
     const body = req.method === "POST" ? await readBody(req) : {};
     const record = (kind, values) => { const entry = { site, kind, at: new Date().toISOString(), ...values }; received.push(entry); onReceived(entry); return entry; };
 
-    // ---------- forum.example.net：一步登录（表单最前面有个隐藏的 csrf 框，像很多真实网站那样） ----------
+    // ---------- portal.example.net：外层页面在 A 主机，登录框在 accounts.example.org（或 sso.example.org）的跨域 iframe 里 ----------
+    if (site === "portal.example.net") {
+      if (url.pathname === "/" && req.method === "GET") {
+        const target = url.searchParams.get("site") === "sso" ? "sso.example.org" : "accounts.example.org";
+        return send(200, page("Example 门户", `<p>登录 Example 门户</p><iframe name="login" title="登录" src="http://${target}:${url.port}/login" width="420" height="340"></iframe>`));
+      }
+      return send(404, page("Example 门户", "<p>没有这个页面</p>"));
+    }
+
+    // ---------- accounts.example.org：统一登录的登录框（被 portal.example.net 嵌在跨域 iframe 里） ----------
+    if (site === "accounts.example.org") {
+      const want = expected.accounts ?? {};
+      if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 统一登录", form("/login", [["账号", `<input type="email" name="account" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
+      if (url.pathname === "/login" && req.method === "POST") {
+        const usernameOk = !want.username || body.account === want.username;
+        const passwordOk = !want.password || body.password === want.password;
+        record("login", { username: body.account, usernameOk, passwordOk, passwordLength: body.password?.length ?? 0 });
+        return send(200, page("Example 统一登录", `<p>${usernameOk && passwordOk ? "登录成功，可以关掉这个窗口了。" : "登录失败。"}</p>`));
+      }
+      return send(404, page("Example 统一登录", "<p>没有这个页面</p>"));
+    }
+
+    // ---------- sso.example.org：另一个统一登录页（密码库里没有存，测跨域 iframe 的录入卡） ----------
+    if (site === "sso.example.org") {
+      if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example SSO", form("/login", [["用户名", `<input type="text" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
+      if (url.pathname === "/login" && req.method === "POST") { record("login", { username: body.user, usernameOk: true, passwordOk: true, passwordLength: body.password?.length ?? 0 }); return send(200, page("Example SSO", "<p>登录成功。</p>")); }
+      return send(404, page("Example SSO", "<p>没有这个页面</p>"));
+    }
+
+    // ---------- forum.example.net：一个页面，登录框来自另一个网站（测外层存过、iframe 里的网站没存） ----------
     if (site === "forum.example.net") {
       const want = expected.forum ?? {};
       if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 论坛 · 登录", form("/login", [["", `<input type="hidden" name="authenticity_token" value="csrf-7QhV">`], ["邮箱", `<input type="email" name="email" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
@@ -41,6 +70,7 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
         if (!sessions.has(cookies.session ?? "")) return send(302, "", { location: "/login" });
         return send(200, page("Example 论坛 · 私信", `<p>欢迎，${sessions.get(cookies.session)}。</p><p>新私信：2 条</p><ul><li>花友小柯：「周末的换盆活动你来吗？」</li><li>站长通知：「你的帖子被加精了」</li></ul>`));
       }
+      if (url.pathname === "/embed") return send(200, page("Example 论坛", `<p>登录框来自另一个网站。</p><iframe title="登录" src="http://wiki.example.org:${url.port}/login" width="420" height="340"></iframe>`));
       if (url.pathname === "/about") return send(200, page("关于 Example 论坛", `<p>Example 论坛是一个聊园艺的社区。</p>${url.searchParams.has("search") ? '<input type="search" name="q" placeholder="搜索帖子">' : ""}`));
       return send(200, page("Example 论坛", `<p>一个聊园艺的社区。<a href="/login">登录</a> · <a href="/about">关于</a></p>`));
     }
@@ -145,6 +175,16 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 网盘 · 登录", form("/login", [["邮箱", `<input type="email" name="email" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
       if (url.pathname === "/login" && req.method === "POST") { record("login", { username: body.email, usernameOk: true, passwordOk: true, passwordLength: body.password?.length ?? 0 }); return send(200, page("Example 网盘 · 文件", "<p>最近上传：假期照片.zip</p>")); }
       return send(200, page("Example 网盘", "<p><a href=\"/login\">登录</a></p>"));
+    }
+
+    // ---------- journal.example.org：表单用 XHR 提交、不跳页（密码框里的值还在），测抓到登录和命令输出里抹掉密码 ----------
+    if (site === "journal.example.org") {
+      if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 日志 · 登录", `<form id="login" method="post" action="/login"><label>邮箱<input type="email" name="email" autocomplete="username" required></label><label>密码<input type="password" name="password" autocomplete="current-password" required></label><button type="submit">登录</button></form><p id="status"></p><script>document.getElementById("login").addEventListener("submit", async (event) => { event.preventDefault(); const response = await fetch("/login", { method: "POST", body: new URLSearchParams(new FormData(event.target)) }); document.getElementById("status").textContent = (await response.json()).ok ? "登录成功" : "登录失败"; });</script>`));
+      if (url.pathname === "/login" && req.method === "POST") {
+        record("login", { username: body.email, usernameOk: true, passwordOk: true, passwordLength: body.password?.length ?? 0 });
+        return send(200, JSON.stringify({ ok: true }), { "content-type": "application/json" });
+      }
+      return send(404, page("Example 日志", "<p>没有这个页面</p>"));
     }
 
     // ---------- chat.example.org：只能用第三方账号登录的页面（没有账号密码框） ----------

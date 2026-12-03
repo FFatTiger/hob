@@ -7,8 +7,8 @@ import { deletePluginLogin, loadPluginLoginSecret, savePluginLogin } from "../st
 import { useMenu } from "./use-menu.ts";
 
 export interface LoginData { service: string; logins: PluginLoginView[]; folders: string[] }
-interface LoginEdit { id: string; name: string; folder: string; uri: string; username: string; password: string }
-interface ImportRow { name: string; uri: string; username: string; password: string; folder?: string }
+interface LoginEdit { id: string; name: string; folder: string; uri: string; username: string; password: string; notes: string }
+interface ImportRow { name: string; uri: string; username: string; password: string; folder?: string; notes?: string }
 
 function host(uri: string): string {
   try { return new URL(uri).host || uri; } catch { return uri; }
@@ -45,10 +45,11 @@ export function parseLoginCsv(text: string): ImportRow[] {
   const username = index("login_username", "username");
   const password = index("login_password", "password");
   const folder = index("folder");
+  const notes = index("notes", "note");
   if (name < 0 || uri < 0 || username < 0 || password < 0) return [];
   return rows.flatMap(row => {
     const value = (at: number) => at >= 0 ? String(row[at] ?? "").trim() : "";
-    const result = { name: value(name), uri: value(uri), username: value(username), password: value(password), ...(folder >= 0 && value(folder) ? { folder: value(folder) } : {}) };
+    const result = { name: value(name), uri: value(uri), username: value(username), password: value(password), ...(folder >= 0 && value(folder) ? { folder: value(folder) } : {}), ...(notes >= 0 && value(notes) ? { notes: value(notes) } : {}) };
     return result.name && result.password ? [result] : [];
   });
 }
@@ -100,16 +101,16 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
   };
   const beginEdit = async (login: PluginLoginView) => {
     menu.close();
-    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "" });
+    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "", notes: "" });
     try {
       const value = await loadPluginLoginSecret(id, login.id, data.service);
-      setEdit(current => current?.id === login.id ? { ...current, password: value.password } : current);
+      setEdit(current => current?.id === login.id ? { ...current, password: value.password, notes: value.notes ?? "" } : current);
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
   };
   const saveEdit = async () => {
     if (!edit) return;
     try {
-      await savePluginLogin(id, { id: edit.id, service: data.service, name: edit.name, uris: edit.uri ? [edit.uri] : [], username: edit.username, password: edit.password, folder: edit.folder });
+      await savePluginLogin(id, { id: edit.id, service: data.service, name: edit.name, uris: edit.uri ? [edit.uri] : [], username: edit.username, password: edit.password, folder: edit.folder, notes: edit.notes });
       setEdit(null); await reload(); showNotice(t("已保存"));
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
   };
@@ -132,7 +133,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
       let saved = 0;
       for (const row of imported) {
         if (duplicate(row, data.logins)) continue;
-        await savePluginLogin(id, { service: data.service, name: row.name, uris: row.uri ? [row.uri] : [], username: row.username, password: row.password, ...(row.folder ? { folder: row.folder } : {}) });
+        await savePluginLogin(id, { service: data.service, name: row.name, uris: row.uri ? [row.uri] : [], username: row.username, password: row.password, ...(row.folder ? { folder: row.folder } : {}), ...(row.notes ? { notes: row.notes } : {}) });
         saved++;
       }
       setImported(null); await reload(); showNotice(t("导入了 {n} 条", { n: saved }));
@@ -155,6 +156,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
         <label className="lbl">{t("网址")}<input className="field" value={edit.uri} onChange={event => setEdit({ ...edit, uri: event.target.value })} /></label>
         <label className="lbl">{t("用户名")}<input className="field" value={edit.username} onChange={event => setEdit({ ...edit, username: event.target.value })} /></label>
         <label className="lbl">{t("密码")}<input className="field" type="password" value={edit.password} onChange={event => setEdit({ ...edit, password: event.target.value })} /></label>
+        <label className="lbl">{t("备注")}<textarea className="field" rows={2} value={edit.notes} onChange={event => setEdit({ ...edit, notes: event.target.value })} /></label>
         <div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" onClick={() => void saveEdit()}>{t("保存")}</button><button className="hob-btn" type="button" onClick={() => setEdit(null)}>{t("取消")}</button></div>
       </div> : null}
     </div>;

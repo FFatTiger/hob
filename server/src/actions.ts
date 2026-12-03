@@ -15,8 +15,7 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, hideSecrets, rememberAutoLogin } from "./login.ts";
-import { parseUrl } from "./uri-match.ts";
+import { candidateId, fillCandidate, fillLoginPage, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { setTopicRule } from "./topic-config.ts";
@@ -490,7 +489,9 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
   } else {
     const username = typeof input.username === "string" ? input.username.trim() : "";
     const password = typeof input.password === "string" ? input.password : "";
+    const notes = typeof input.notes === "string" ? input.notes.trim() : "";
     if (!username || !password) return { status: 400, body: { error: "用户名和密码都要填。" } };
+    if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
     const chosen = entry.providers.find((item) => item.provider === (input.provider ?? entry.providers[0]?.provider));
     const provider = chosen && runtime.plugins.credentialProviders(approval.assistantId, "save").find((item) => item.pluginId === chosen.provider);
     if (!chosen || !provider) {
@@ -502,13 +503,11 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       return { status: 400, body: { error: message } };
     }
     // 存进密码管理器的名称用助手写的网站名（去掉「」这类引号）；网址带非标准端口时保留协议和端口
-    const name = site.trim().replace(/^[「『"'“]+|[」』"'”]+$/g, "") || entry.host;
-    const parsedEntryUrl = entry.pageUrl ? parseUrl(entry.pageUrl) : undefined;
-    const savedUri = parsedEntryUrl?.port ? parsedEntryUrl.origin : `https://${entry.host}`;
-    const uris = [savedUri];
+    const name = siteNameOf(site, entry.host);
+    const uris = [savedUriFor(entry.host, entry.pageUrl)];
     let savedId: string;
     try {
-      const saved = await runtime.plugins.callCredential(provider, { name, uris, username, password });
+      const saved = await runtime.plugins.callCredential(provider, { name, uris, username, password, ...(notes ? { notes } : {}) });
       savedId = typeof saved.id === "string" ? saved.id : "";
       if (!savedId) throw new Error("密码管理器没有返回已保存条目的 id。");
     } catch (error) {

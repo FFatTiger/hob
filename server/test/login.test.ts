@@ -89,6 +89,8 @@ describe("login safety boundaries", () => {
     let currentUrl = "http://10.0.0.5:8080/login";
     const fakePage = {
       url: () => currentUrl,
+      mainFrame: () => fakePage,
+      frames: () => [fakePage],
       locator: () => ({
         evaluateAll: async () => [
           { type: "text", autocomplete: "username", name: "user", id: "user", value: "", index: 0 },

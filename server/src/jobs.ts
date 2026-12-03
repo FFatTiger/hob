@@ -1239,6 +1239,8 @@ export class JobManager {
     };
     this.store.saveApproval(approval);
     if (!worker) { this.store.saveApproval({ ...approval, status: "expired" }); return "（任务未在运行）"; }
+    // 任务里问的卡也要当场出现在界面上（自己登录卡还要靠这条事件开始盯浏览器）
+    this.bus.emit({ type: "approval", approval });
     const resumeTimeout = pauseToolTimeoutForUser(signal);
     let resolveAnswer!: (answer: string) => void;
     const answer = new Promise<string>((resolve) => {

@@ -5997,6 +5997,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         emit({ type: "profile", assistantId: ap.assistantId });
       }
       emit({ type: "approval", approval: clone(ap) });
+      // README 动图（票 334）：演示里答完这张卡助手再接着说一句，流程才走得通；真实后端由模型回话
+      if (scene === "readme-interactive-cards" && ap.questions?.length) {
+        const reply = ap.answers?.[0]?.key === "B"
+          ? L("好，直接全量切换。回滚只要一条命令，错误率我盯着。", "OK — full switch. Rollback is one command away and I'll watch the error rate.")
+          : L("好，先灰度 10% 半小时。我盯着错误率和延迟，稳了就全量。", "OK — canary 10% for 30 minutes. I'll watch the error rate and latency, then take it to 100%.");
+        setTimeout(() => pushItem(ap.assistantId, { kind: "assistant", id: "readme-answer-reply", at: new Date().toISOString(), text: reply, lead: true }), 700);
+      }
       for (const delegation of Object.values(db.delegations)) {
         if (!delegation.reportedAt && ((delegation.approvalIds ?? []).includes(ap.id) || (ap.jobId && delegation.jobIds.includes(ap.jobId)))) {
           delegation.status = "running";

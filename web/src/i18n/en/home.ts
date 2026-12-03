@@ -30,6 +30,7 @@ export const homeEn: Record<string, TranslationEntry> = {
   "已减少这类推荐": "Showing fewer like this",
   "撤销": "Undo",
   "动态加载失败：{error}": "Could not load the feed: {error}",
+  "动态操作失败：{error}": "Feed action failed: {error}",
   "的动态": "'s feed",
   "回到首页": "Back to home",
   "查看全部 {n} 条": { one: "View all {n}", other: "View all {n}" },

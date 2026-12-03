@@ -149,6 +149,25 @@ describe("动态调度", () => {
     }
   });
 
+  it("两个助手都有话说：一天各轮一次，一次只跑一个", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const base = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...base, id: "tutor", name: "课程助手", duty: "课程", primary: false, pinned: false });
+      const now = new Date("2026-11-27T01:30:00Z");
+      await userSaid(hob, "hob", "想找一条周末的路线");
+      await userSaid(hob, "tutor", "下周的课程安排还没定");
+      const round = vi.spyOn(hob.runtime.feed, "runRound").mockResolvedValue(undefined);
+      await hob.runtime.feed.look(now);
+      await hob.runtime.feed.look(now);
+      await hob.runtime.feed.look(now);
+      expect(round).toHaveBeenCalledTimes(2);
+      expect(new Set(round.mock.calls.map((call) => call[0].id))).toEqual(new Set(["hob", "tutor"]));
+    } finally {
+      hob.close();
+    }
+  });
+
   it("安静时段不跑；当天发满不跑；关掉开关不跑", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

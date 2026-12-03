@@ -23,7 +23,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { marked } from "marked";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
-import { renderStage, stageCss, windowBox } from "./readme-stage.mjs";
+import { renderStage, windowBox } from "./readme-stage.mjs";
 
 const chrome = process.env.CHROME_PATH;
 if (!chrome) throw new Error("Set CHROME_PATH to the Chrome or Chromium executable.");
@@ -190,8 +190,8 @@ async function assistant({ page, lang }) {
   await type(label(lang, "帮我核对这周的报销单，汇总成一张表。", "Check this week's receipts and make one table."), lang === "en" ? 15 : 40);
   await wait(200);
   await page.keyboard.press("Enter");
-  // mock: 0.7s 回复和任务卡，之后每 0.52s 一行过程（6 行），做完 0.6s 后结果回来；再停 1.6 秒循环
-  await wait(6600);
+  // mock: 0.7s 回复和任务卡，之后每 0.52s 一行过程（6 行），做完 0.6s 后结果回来；留够读结果的时间再循环
+  await wait(7400);
 }
 
 /** 对话里的卡片：点选、填空打字、提交，助手接着回复（票 334 的那段）。 */
@@ -229,9 +229,9 @@ async function apps({ page, lang }) {
   await click(page.locator(".appcard").first());
   await wait(1300);
   await click(page.locator(".app-seg button").nth(1));
-  await wait(900);
+  await wait(1200);
   await click(page.getByRole("button", { name: label(lang, "复制带密钥的链接", "Copy link with key") }));
-  await wait(1900);
+  await wait(2600);
 }
 
 /**

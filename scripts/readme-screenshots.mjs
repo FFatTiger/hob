@@ -1,10 +1,14 @@
 // Run after npm run build. All screenshots use the browser-only mock backend.
 // Chinese screenshots go to docs/screenshots, English ones to docs/screenshots/en.
 // Pass --lang=zh or --lang=en to do only one language, --only=avatars to do only those shots.
+//
+// Every picture is laid on the same light stage as the README clips (see readme-stage.mjs):
+// the window at 1440x900, 1600px wide output, 4% margin, rounded corners and a soft shadow.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
+import { PAD, WIDTH, windowBox, stageCss } from "./readme-stage.mjs";
 
 const chrome = process.env.CHROME_PATH;
 if (!chrome) throw new Error("Set CHROME_PATH to the Chrome or Chromium executable.");
@@ -13,6 +17,11 @@ if (!["zh", "en", "both"].includes(langArg)) throw new Error(`Unknown --lang: ${
 const languages = langArg === "both" ? ["zh", "en"] : [langArg];
 const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice("--only=".length).split(",");
 const pick = (name) => !only || only.includes(name);
+
+const VIEW = { width: 1440, height: 900 };
+const WIN = windowBox(VIEW); // 窗口在成品里的位置和大小：1480 × 925
+const GAP = 32;
+const LIMIT = 1024 * 1024;
 
 const root = resolve("dist/web");
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff" };
@@ -37,6 +46,8 @@ const WAIT = {
   en: { group: "Dark mode for the website", plugins: "Cloudflare", lineup: "All characters" },
 };
 
+const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
+
 let browser;
 try {
   await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
@@ -48,9 +59,9 @@ try {
     await mkdir(output, { recursive: true });
     const query = lang === "en" ? "&lang=en" : "";
 
-    async function open(scene, mobile = false, hash = "", width = 1440) {
+    async function open(scene, mobile = false, hash = "", width = VIEW.width) {
       const context = await browser.newContext({
-        viewport: mobile ? { width: 390, height: 844 } : { width, height: 900 },
+        viewport: mobile ? { width: 390, height: 844 } : { width, height: VIEW.height },
         deviceScaleFactor: 2,
         isMobile: mobile,
         hasTouch: mobile,
@@ -66,76 +77,100 @@ try {
       return { page, context };
     }
 
-    async function save(page, name) {
+    /**
+     * 把几张图上下摆在舞台上：底色、留白、圆角和阴影都照动图那一套。
+     * panels 里每张写成品里的宽高（宽高比和原图一致，图本身是 2 倍，缩下来才清）。
+     */
+    async function montage(panels, direction = "column") {
+      const height = direction === "row"
+        ? PAD * 2 + Math.max(...panels.map((panel) => panel.height))
+        : PAD * 2 + panels.reduce((sum, panel) => sum + panel.height, 0) + GAP * (panels.length - 1);
+      const page = await browser.newPage({ viewport: { width: WIDTH, height }, deviceScaleFactor: 1 });
+      await page.setContent(`<!doctype html><meta charset="utf-8"><style>${stageCss()}
+        body { width: ${WIDTH}px; padding: ${PAD}px 0; display: flex; flex-direction: ${direction}; align-items: center; justify-content: center; gap: ${GAP}px; }
+        .win { flex: none; }
+        .win img { display: block; width: 100%; height: 100%; }
+      </style>`);
+      for (const panel of panels) {
+        await page.evaluate(({ bytes, width, height }) => new Promise((ok) => {
+          const img = document.createElement("img");
+          const win = document.createElement("div");
+          win.className = "win";
+          win.style.width = `${width}px`;
+          win.style.height = `${height}px`;
+          img.onload = () => ok();
+          img.src = `data:image/png;base64,${bytes}`;
+          win.append(img);
+          document.body.append(win);
+        }), { bytes: panel.bytes.toString("base64"), width: panel.width, height: panel.height });
+      }
+      return page;
+    }
+
+    async function save(page, name, panels, direction = "column") {
       const path = resolve(output, `${name}.png`);
       await page.screenshot({ path, type: "png", animations: "disabled" });
       const size = (await stat(path)).size;
-      if (size > 600 * 1024) throw new Error(`${path}: ${size} bytes exceeds 600 KiB`);
-      console.log(`${path}: ${size} bytes`);
+      if (size > LIMIT) throw new Error(`${path}: ${size} bytes exceeds ${kb(LIMIT)}`);
+      const shape = panels.map((panel) => `${panel.width}×${panel.height}`).join(" + ");
+      const total = direction === "row"
+        ? `${WIDTH}×${PAD * 2 + Math.max(...panels.map((panel) => panel.height))}`
+        : `${WIDTH}×${PAD * 2 + panels.reduce((sum, panel) => sum + panel.height, 0) + GAP * (panels.length - 1)}`;
+      console.log(`${path}: ${total} (${shape}), ${kb(size)}`);
+      await page.close();
+    }
+
+    /** 整窗截图：抓 2 倍，缩到舞台里的窗口大小。 */
+    async function windowShot(page) {
+      const bytes = await page.screenshot({ type: "png", animations: "disabled" });
+      return { bytes, width: WIN.width, height: WIN.height };
     }
 
     if (pick("chat")) {
       const pc = await open("readme-group-now");
       await pc.page.getByText(WAIT[lang].group, { exact: true }).first().waitFor();
-      await save(pc.page, "chat");
+      const panels = [await windowShot(pc.page)];
       await pc.context.close();
+      await save(await montage(panels), "chat", panels);
     }
 
     if (pick("plugins")) {
       const plugins = await open("readme-plugins", false, "#/plugins/market");
       await plugins.page.getByText(WAIT[lang].plugins, { exact: true }).first().waitFor();
-      await save(plugins.page, "plugins");
+      const panels = [await windowShot(plugins.page)];
       await plugins.context.close();
+      await save(await montage(panels), "plugins", panels);
     }
 
     if (pick("mobile")) {
-      const phones = [];
+      // 三台手机横排：舞台里每台约 466 宽，图是 2 倍抓的，缩下来清楚
+      const panelWidth = Math.round((WIDTH - PAD * 2 - GAP * 2) / 3);
+      const panelHeight = Math.round((panelWidth * 844) / 390);
+      const panels = [];
       for (const scene of ["readme-mobile-list", "readme-mobile-chat", "readme-mobile-todos"]) {
         const mobile = await open(scene, true);
-        phones.push(await mobile.page.screenshot({ type: "png", animations: "disabled" }));
+        panels.push({ bytes: await mobile.page.screenshot({ type: "png", animations: "disabled" }), width: panelWidth, height: panelHeight });
         await mobile.context.close();
       }
-      const composite = await browser.newPage({ viewport: { width: 1270, height: 900 }, deviceScaleFactor: 2 });
-      await composite.setContent("<style>body{margin:0;background:#f2f1ed;display:flex;justify-content:center;gap:20px;padding:28px 0}img{width:390px;height:844px;border-radius:22px;box-shadow:0 5px 24px #0002}</style>");
-      for (const image of phones) {
-        await composite.evaluate((bytes) => {
-          const img = document.createElement("img");
-          img.src = `data:image/png;base64,${bytes}`;
-          document.body.append(img);
-        }, image.toString("base64"));
-      }
-      await composite.evaluate(() => Promise.all([...document.images].map((img) => img.decode())));
-      await save(composite, "mobile");
-      await composite.close();
+      await save(await montage(panels, "row"), "mobile", panels, "row");
     }
 
-    // 头像：上面是首页（整套换成像素画风，左栏一直看到收起的助手），下面是「自己设计」生成的一组（画风、描述、全家福是同一套机器人）
+    // 头像：上面是首页（整套换成像素画风），下面是「自己设计」生成的一组（画风、描述、全家福是同一套机器人）
     if (pick("avatars")) {
-      const home = await open("avatar-pixel", false, "", 1000);
-      const homeShot = await home.page.screenshot({ clip: { x: 0, y: 0, width: 1000, height: 640 }, animations: "disabled" });
+      const home = await open("avatar-pixel");
+      const phone = await windowShot(home.page);
       await home.context.close();
       const design = await open("cast-lineup", false, "#/settings/appearance/series/user-cast302");
       await design.page.getByText(WAIT[lang].lineup, { exact: true }).first().waitFor();
       // 裁到有内容的那一段：标题、你填的、画其余的、全家福和下面两个按钮；下面的「每一张」列表不要。
       // 英文的每一行都短一点，整页矮 37px，高度按语言分开定
       const designClip = { x: 340, y: 48, width: 980, height: lang === "en" ? 608 : 645 };
-      const designShot = await design.page.screenshot({ clip: designClip, animations: "disabled" });
+      const designBytes = await design.page.screenshot({ clip: designClip, animations: "disabled" });
       await design.context.close();
-      // 1.5 倍：两块都是大面积浅色，2 倍的 PNG 会超过 600 KiB
-      const designHeight = Math.round((designClip.height * 1000) / designClip.width);
-      const avatars = await browser.newPage({ viewport: { width: 1048, height: 24 + 640 + 20 + designHeight + 24 }, deviceScaleFactor: 1.5 });
-      await avatars.setContent("<style>body{margin:0;background:#f2f1ed;padding:24px;display:grid;gap:20px}img{display:block;width:1000px;border-radius:14px;box-shadow:0 5px 24px #0002}</style>");
-      for (const [bytes, height] of [[homeShot, 640], [designShot, designHeight]]) {
-        await avatars.evaluate(({ b64, height }) => new Promise((ok) => {
-          const img = document.createElement("img");
-          img.height = height;
-          img.onload = () => ok();
-          img.src = `data:image/png;base64,${b64}`;
-          document.body.append(img);
-        }), { b64: bytes.toString("base64"), height });
-      }
-      await save(avatars, "avatars");
-      await avatars.close();
+      // 和整窗同一个缩放：980 宽的设计页在成品里占 980 × (1480 / 1440)
+      const designWidth = Math.round((designClip.width * WIN.width) / VIEW.width);
+      const panels = [phone, { bytes: designBytes, width: designWidth, height: Math.round((designClip.height * designWidth) / designClip.width) }];
+      await save(await montage(panels), "avatars", panels);
     }
   }
 } finally {

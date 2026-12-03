@@ -4,63 +4,68 @@
 // the cloud-desktop scene swaps the mock screenshot for a page rendered by this script, so
 // the "browser" on screen moves and takes the typed text.
 //
+// Every clip is the whole Hob window (1440 × 900), laid on the light stage from readme-stage.mjs:
+// gradient background, 4% margin, rounded corners and a soft shadow. Frames are captured at
+// 2× (deviceScaleFactor) and encoded 1600px wide at 20fps.
+//
 //   CHROME_PATH=$(which google-chrome) node scripts/readme-animations.mjs              # record + encode
 //   ... --lang=zh | --lang=en        only one language (default both, like readme-screenshots.mjs)
 //   ... --only=cards,apps            only these scenes
-//   ... --check                     reopen each file in an <img> at 880px, screenshot at 0/3/6/9s
-//                                    into .scratch/v2/shots/335/
+//   ... --check                     reopen each file in a 1000px <img>, screenshot at 0/3/6/9s
+//                                    into .scratch/v2/shots/336/
+//   ... --readme                    render README.md and README.zh-CN.md at 1000px, full page
 //
 // Output: docs/screenshots/<scene>.webp (Chinese) and docs/screenshots/en/<scene>.webp (English).
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { marked } from "marked";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve, sep } from "node:path";
+import { renderStage, windowBox } from "./readme-stage.mjs";
 
 const chrome = process.env.CHROME_PATH;
 if (!chrome) throw new Error("Set CHROME_PATH to the Chrome or Chromium executable.");
 const check = process.argv.includes("--check");
+const readme = process.argv.includes("--readme");
 const langArg = process.argv.find((arg) => arg.startsWith("--lang="))?.slice("--lang=".length) ?? "both";
 if (!["zh", "en", "both"].includes(langArg)) throw new Error(`Unknown --lang: ${langArg}`);
 const languages = langArg === "both" ? ["zh", "en"] : [langArg];
 const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice("--only=".length).split(",");
 
-const SHOTS = resolve(".scratch/v2/shots/335");
+const SHOTS = resolve(".scratch/v2/shots/336");
 const ROOT = resolve("dist/web");
-const SCALE = 2;
-const WIDTH = 880;
-const FPS = 16;
-const QUALITY = 78;
+const SCALE = 2; // 抓帧倍数
+const FPS = 20; // 目标帧率；文件超过 2MB 时依次降到 15、12
+const BUNDLE_BUDGET = 2 * 1024 * 1024;
 const CHECK_SECONDS = [0, 3, 6, 9];
+const CHECK_WIDTH = 1000; // GitHub 正文的宽度
+const VIEW = { width: 1440, height: 900 };
 
-/**
- * 每段动图：窗口大小、抓取区域（CSS 像素）、等什么出现、怎么演。
- * 窗口 1200 宽时对话列约 534、右栏 362，整段 904 宽缩到 880 几乎是 1:1，字才看得清。
- */
+/** 编码的几档：先 20fps，超了降帧率，再降 WebP 质量。 */
+const LADDER = [
+  { fps: 20, quality: 80 },
+  { fps: 15, quality: 80 },
+  { fps: 15, quality: 70 },
+  { fps: 12, quality: 68 },
+];
+
+/** 每段动图：等什么出现、怎么演。四段都录整个窗口。 */
 const SCENES = {
   assistant: {
     scene: "readme-assistant",
-    viewport: { width: 1200, height: 900 },
-    clip: { x: 296, y: 0, width: 904, height: 900 },
     ready: async (page) => { await page.locator("textarea").first().waitFor(); },
     play: assistant,
   },
   cards: {
     scene: "readme-interactive-cards",
-    viewport: { width: 1440, height: 900 },
-    // 整个对话列：气泡约 548 宽，抓整列、编码时裁到卡片居中（见 crop），四周留白才匀
-    clip: { x: 296, y: 384, width: 776, height: 428 },
-    crop: { x: 16, y: 0, width: 1200, height: 856 },
     alt: { zh: "在对话里的提问卡上点选、填空、提交，助手接着回复", en: "Answering a question card in the chat: choose, fill in, submit, and the assistant replies" },
     ready: async (page, lang) => { await page.getByText(lang === "en" ? "A few details before the weekend release" : "周末上线前，定一下这几项", { exact: true }).first().waitFor(); },
     play: cards,
   },
   apps: {
     scene: "readme-apps",
-    // 应用页是整页（没有左栏），按它的宽度开窗口；对话阶段右栏收起（SCENE_UI），整窗 1000 宽缩到 880
-    viewport: { width: 1000, height: 900 },
-    clip: { x: 0, y: 0, width: 1000, height: 900 },
     alt: { zh: "对话里的应用卡，打开应用页看访问数据，把「谁能打开」换成凭密钥并复制链接", en: "The app card in the chat, then the app page with its visit data, switching who can open it to the access key and copying the link" },
     ready: async (page, lang) => { await page.getByText(lang === "en" ? "Daily check-in" : "每日打卡", { exact: true }).first().waitFor(); },
     play: apps,
@@ -68,13 +73,6 @@ const SCENES = {
   desktop: {
     scene: "readme-desktop",
     query: "&desktop=ready",
-    // 1440 宽时对话列 784、右栏 360；接管后右栏原地展开到 720（100vw − 296 − 420），对话列让到 424。
-    // 抓展开后的「整个对话列 + 整个右栏」：从左栏右边 296 抓到 1440，对话里的字不被切断
-    // （抓整个 900 高：屏幕在右栏里垂直居中，截半截会看成贴在底下）
-    viewport: { width: 1440, height: 900 },
-    clip: { x: 296, y: 0, width: 1144, height: 900 },
-    // 抓 2 倍再缩到 880：1 倍缩下去对话里的字发糊
-    scale: 2,
     alt: { zh: "右栏里助手的浏览器在动，点「接管」右栏原地展开、吃掉对话列的一半，在页面上点一下、输入几个字，再点「交还」", en: "The assistant's browser moves in the side panel; Take over expands the panel in place over half the chat, the user clicks and types on the page, then hands it back" },
     ready: async (page) => { await page.locator(".now-screen .desktop-shot").waitFor(); },
     prepare: desktopPrepare,
@@ -113,7 +111,7 @@ async function installPointer(page) {
   await page.evaluate(() => {
     const style = document.createElement("style");
     style.textContent = `
-      #anim-cursor { position: fixed; left: 0; top: 0; width: 19px; height: 27px; opacity: 0; pointer-events: none; z-index: 2147483000;
+      #anim-cursor { position: fixed; left: 0; top: 0; width: 21px; height: 30px; opacity: 0; pointer-events: none; z-index: 2147483000;
         background: #14110f; clip-path: polygon(0 0, 0 100%, 28% 74%, 45% 100%, 58% 94%, 41% 69%, 100% 69%);
         filter: drop-shadow(0 0 1.2px #fff) drop-shadow(0 0 1.2px #fff) drop-shadow(0 1px 2px #0004); transition: transform 70ms linear, opacity 120ms linear; }
       #anim-ring { position: fixed; left: 0; top: 0; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; opacity: 0;
@@ -142,9 +140,9 @@ async function installPointer(page) {
   });
 }
 
-/** 指针沿着直线慢慢走，录下来才看得出是在移动，而不是瞬移。 */
-async function glide(page, at, pointer, ms = 340) {
-  const steps = 14;
+/** 指针沿着直线慢慢走，录下来才看得出是在移动，而不是瞬移。整窗下距离长，步子多一点。 */
+async function glide(page, at, pointer, ms = 480) {
+  const steps = 18;
   const from = { ...pointer };
   for (let step = 1; step <= steps; step += 1) {
     await page.mouse.move(from.x + ((at.x - from.x) * step) / steps, from.y + ((at.y - from.y) * step) / steps);
@@ -164,7 +162,7 @@ const label = (lang, zh, en) => (lang === "en" ? en : zh);
 
 /** 每段动图共用的几个动作：滑过去点一下、打字。 */
 function actions(page) {
-  const pointer = { x: 700, y: 760 };
+  const pointer = { x: 700, y: 780 };
   const wait = (ms) => page.waitForTimeout(ms);
   const click = async (target, at = null) => {
     const point = at ?? (await centre(target));
@@ -192,8 +190,8 @@ async function assistant({ page, lang }) {
   await type(label(lang, "帮我核对这周的报销单，汇总成一张表。", "Check this week's receipts and make one table."), lang === "en" ? 15 : 40);
   await wait(200);
   await page.keyboard.press("Enter");
-  // mock: 0.7s 回复和任务卡，之后每 0.52s 一行过程（6 行），做完 0.6s 后结果回来；再停 1.6 秒循环
-  await wait(6600);
+  // mock: 0.7s 回复和任务卡，之后每 0.52s 一行过程（6 行），做完 0.6s 后结果回来；留够读结果的时间再循环
+  await wait(7400);
 }
 
 /** 对话里的卡片：点选、填空打字、提交，助手接着回复（票 334 的那段）。 */
@@ -231,9 +229,9 @@ async function apps({ page, lang }) {
   await click(page.locator(".appcard").first());
   await wait(1300);
   await click(page.locator(".app-seg button").nth(1));
-  await wait(900);
+  await wait(1200);
   await click(page.getByRole("button", { name: label(lang, "复制带密钥的链接", "Copy link with key") }));
-  await wait(1900);
+  await wait(2600);
 }
 
 /**
@@ -359,6 +357,42 @@ table{width:100%;border-collapse:collapse}th{text-align:left;color:#70757a;font-
   return { shots, field };
 }
 
+async function record(browser, base, lang, name) {
+  const spec = SCENES[name];
+  const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: SCALE, locale: lang === "en" ? "en-US" : "zh-CN" });
+  await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+  const page = await context.newPage();
+  await page.goto(`${base}?mock=1&scene=${spec.scene}${lang === "en" ? "&lang=en" : ""}${spec.query ?? ""}`);
+  await spec.ready(page, lang);
+  await page.waitForTimeout(500);
+  await installPointer(page);
+  if (spec.prepare) await spec.prepare({ page, lang, browser });
+
+  // 抓帧走 CDP 的 captureScreenshot：playwright 的 page.screenshot 整窗要 120ms 以上，
+  // 这里 35ms 左右，20fps 的间隔取得到真帧，不用靠重复帧凑。帧是 2 倍的 JPEG，比 PNG 快也更小。
+  const client = await context.newCDPSession(page);
+  const frames = [];
+  let stopped = false;
+  const started = Date.now();
+  const capture = (async () => {
+    while (!stopped) {
+      const at = Date.now() - started;
+      const { data } = await client.send("Page.captureScreenshot", { format: "jpeg", quality: 90 });
+      frames.push({ at, data });
+    }
+  })();
+  try {
+    await spec.play({ page, lang, browser });
+  } finally {
+    stopped = true;
+    await capture;
+  }
+  const span = (Date.now() - started) / 1000;
+  await context.close();
+  return { frames, span };
+}
+
 /** 按固定间隔重新取样，录的时候偶尔慢一两帧也不会让整段忽快忽慢。 */
 async function sampleFrames(frames, dir, fps) {
   await mkdir(dir, { recursive: true });
@@ -368,7 +402,7 @@ async function sampleFrames(frames, dir, fps) {
   let pick = 0;
   for (let time = 0; time <= end - step / 2; time += step) {
     while (pick + 1 < frames.length && frames[pick + 1].at <= time) pick += 1;
-    await writeFile(join(dir, `f${String(index).padStart(4, "0")}.png`), frames[pick].png);
+    await writeFile(join(dir, `f${String(index).padStart(4, "0")}.jpg`), Buffer.from(frames[pick].data, "base64"));
     index += 1;
   }
   return { count: index, seconds: Number((index / fps).toFixed(2)) };
@@ -383,51 +417,39 @@ function ffmpeg(args) {
   });
 }
 
-async function encodeWebp(frames, file, job) {
-  const filter = [job.crop ? `crop=${job.crop.width}:${job.crop.height}:${job.crop.x}:${job.crop.y}` : null, `scale=${WIDTH}:-2:flags=lanczos`].filter(Boolean).join(",");
+/** 帧铺在舞台的窗口位置上，再用挖空窗口的 matte 盖一层，四角才圆、阴影才在。 */
+async function encodeWebp(frames, file, stage, fps, quality, count) {
   await ffmpeg([
-    "-y", "-framerate", String(FPS), "-i", join(frames, "f%04d.png"),
-    "-vf", filter, "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(QUALITY), "-compression_level", "6", "-method", "5",
+    "-y", "-framerate", String(fps), "-i", join(frames, "f%04d.jpg"),
+    "-loop", "1", "-framerate", String(fps), "-i", stage.stage, "-loop", "1", "-framerate", String(fps), "-i", stage.matte,
+    "-filter_complex",
+    `[0:v]scale=${stage.width}:${stage.height}:flags=lanczos[frame];[1:v][frame]overlay=${stage.x}:${stage.y}[laid];[2:v][laid]overlay=0:0[out]`,
+    "-map", "[out]", "-frames:v", String(count),
+    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(quality), "-compression_level", "6", "-method", "5",
     "-loop", "0", "-an", file,
   ]);
   return (await stat(file)).size;
 }
 
-async function record(browser, base, lang, name) {
-  const spec = SCENES[name];
-  const context = await browser.newContext({ viewport: spec.viewport, deviceScaleFactor: spec.scale ?? SCALE, locale: lang === "en" ? "en-US" : "zh-CN" });
-  await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
-  const page = await context.newPage();
-  await page.goto(`${base}?mock=1&scene=${spec.scene}${lang === "en" ? "&lang=en" : ""}${spec.query ?? ""}`);
-  await spec.ready(page, lang);
-  await page.waitForTimeout(500);
-  await installPointer(page);
-  if (spec.prepare) await spec.prepare({ page, lang, browser });
-
-  const frames = [];
-  let stopped = false;
-  const started = Date.now();
-  const capture = (async () => {
-    while (!stopped) {
-      const at = Date.now() - started;
-      frames.push({ at, png: await page.screenshot({ clip: spec.clip, type: "png" }) });
-    }
-  })();
-  try {
-    await spec.play({ page, lang, browser });
-  } finally {
-    stopped = true;
-    await capture;
+/** 按 LADDER 依次试，超过 2MB 就降帧率、降质量。 */
+async function encodeScene(frames, file, stage, dir, tag) {
+  let result = null;
+  for (const { fps, quality } of LADDER) {
+    const work = join(dir, `${tag}-${fps}-${quality}`);
+    const sampled = await sampleFrames(frames, work, fps);
+    const size = await encodeWebp(work, file, stage, fps, quality, sampled.count);
+    await rm(work, { recursive: true, force: true });
+    result = { ...sampled, fps, quality, size };
+    if (size <= BUNDLE_BUDGET) break;
+    console.log(`  ${file}: ${kb(size)} at ${fps}fps/q${quality}, over 2MB, trying lower`);
   }
-  await context.close();
-  return frames;
+  return result;
 }
 
-/** 成品放进 <img>（880px，和 GitHub 正文一样宽）里按秒截图，看动画是不是真的在播、每一步对不对。 */
+/** 成品放进 <img>（1000px，和 GitHub 正文一样宽）里按秒截图，看动画是不是真的在播、每一步对不对。 */
 async function freezeFrames(browser, base, src, prefix) {
-  const page = await browser.newPage({ viewport: { width: 960, height: 1200 }, deviceScaleFactor: 1 });
-  await page.goto(`${base}.scratch/v2/shots/335/check.html`);
+  const page = await browser.newPage({ viewport: { width: CHECK_WIDTH + 40, height: 1400 }, deviceScaleFactor: 1 });
+  await page.goto(`${base}.scratch/v2/shots/336/check.html`);
   await page.evaluate((src) => new Promise((ok) => {
     const img = document.getElementById("shot");
     img.onload = () => ok();
@@ -444,22 +466,55 @@ async function freezeFrames(browser, base, src, prefix) {
   await page.close();
 }
 
+/** 用 marked 把两份 README 渲染成 HTML，1000px 整页截一张，看图片引用和新画面配不配。 */
+async function renderReadmes(browser) {
+  const page = await browser.newPage({ viewport: { width: CHECK_WIDTH, height: 1200 }, deviceScaleFactor: 1 });
+  for (const [file, name] of [["README.zh-CN.md", "readme-zh"], ["README.md", "readme-en"]]) {
+    const source = await readFile(resolve(file), "utf8");
+    const body = await marked.parse(source);
+    await page.setContent(`<!doctype html><meta charset="utf-8"><style>
+      body { margin: 0; padding: 24px 0; width: ${CHECK_WIDTH}px; font: 16px/1.65 -apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif; color: #1f2328; }
+      .markdown-body { padding: 0 24px; }
+      img { max-width: 100%; display: block; height: auto; }
+      h1,h2,h3 { line-height: 1.3; } table { border-collapse: collapse; } th,td { border: 1px solid #d1d9e0; padding: 4px 10px; }
+      code { background: #f6f8fa; padding: .2em .4em; border-radius: 6px; font-size: 85%; }
+      pre code { display: block; padding: 12px; overflow: auto; }
+      blockquote { margin: 0; padding: 0 1em; color: #59636e; border-left: .25em solid #d1d9e0; }
+      [align="center"] { text-align: center; }
+    </style><div class="markdown-body">${body}</div>`);
+    await page.evaluate(async () => {
+      await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
+      // 远程徽章可能连不上，别等太久
+    });
+    const path = resolve(SHOTS, `${name}.png`);
+    await page.screenshot({ path, type: "png", fullPage: true });
+    console.log(`readme ${path}: ${(await stat(path)).size} bytes`);
+  }
+  await page.close();
+}
+
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 const results = [];
 
 let browser;
 let framesDir;
+let stageCleanup;
 try {
   await mkdir(SHOTS, { recursive: true });
   const names = Object.keys(SCENES).filter((name) => !only || only.includes(name));
   // --check 时从仓库根目录托管：成品在 docs/screenshots 下，和 check.html 一起按相对路径取
-  if (check) await writeFile(resolve(SHOTS, "check.html"), `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#fff}img{display:block;width:${WIDTH}px}</style><img id="shot">`);
-  const { server, base } = await serve(check ? resolve(".") : ROOT);
+  if (check) await writeFile(resolve(SHOTS, "check.html"), `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#fff}img{display:block;width:${CHECK_WIDTH}px}</style><img id="shot">`);
+  const { server, base } = await serve(check || readme ? resolve(".") : ROOT);
   try {
     browser = await chromium.launch({ executablePath: chrome, args: ["--no-sandbox", "--disable-gpu"] });
+    if (readme) {
+      await renderReadmes(browser);
+      names.length = 0;
+    }
+    let stage = null;
     for (const lang of languages) {
       const output = resolve(lang === "en" ? "docs/screenshots/en" : "docs/screenshots");
-      if (!check) await mkdir(output, { recursive: true });
+      if (!check && !readme) await mkdir(output, { recursive: true });
       for (const name of names) {
         const file = resolve(output, `${name}.webp`);
         if (check) {
@@ -467,25 +522,26 @@ try {
           await freezeFrames(browser, base, `${base}${relative(resolve("."), file)}`, `${lang}-${name}`);
           continue;
         }
-        const frames = await record(browser, base, lang, name);
+        const { frames, span } = await record(browser, base, lang, name);
+        stage ??= await renderStage(browser, VIEW);
+        stageCleanup = stage.cleanup;
         framesDir ??= await mkdtemp(join(tmpdir(), "hob-anim-"));
-        const dir = join(framesDir, `${lang}-${name}`);
-        const sampled = await sampleFrames(frames, dir, FPS);
-        const size = await encodeWebp(dir, file, SCENES[name]);
-        results.push({ lang, name, file, frames: sampled.count, seconds: sampled.seconds, size });
-        console.log(`${file}: ${WIDTH}x${SCENES[name].crop ? Math.round((SCENES[name].crop.height * WIDTH) / SCENES[name].crop.width) : Math.round((SCENES[name].clip.height * WIDTH) / SCENES[name].clip.width)}, ${sampled.seconds}s, ${FPS}fps, ${sampled.count} frames, ${kb(size)}`);
-        await rm(dir, { recursive: true, force: true });
+        const shot = await encodeScene(frames, file, stage, framesDir, `${lang}-${name}`);
+        const { width, height } = windowBox(VIEW);
+        results.push({ lang, name, file, canvas: stage.canvas, ...shot });
+        console.log(`${file}: ${stage.canvas.width}x${stage.canvas.height} (window ${width}x${height}), ${shot.seconds}s, ${shot.fps}fps, ${shot.count} frames, ${kb(shot.size)}; captured ${(frames.length / span).toFixed(1)} fps`);
       }
     }
   } finally {
     await new Promise((ok) => server.close(ok));
   }
-  if (!check) {
+  if (!check && !readme) {
     console.log("\n| file | size | duration | fps | bytes |\n|---|---|---|---|---|");
-    for (const row of results) console.log(`| ${row.file} | ${Math.round((row.size / 1024) * 10) / 10} KB | ${row.seconds}s | ${FPS} | ${row.size} |`);
+    for (const row of results) console.log(`| ${row.file} | ${row.canvas.width} × ${row.canvas.height} | ${row.seconds}s | ${row.fps} | ${row.size} |`);
   }
 } finally {
   await browser?.close();
   if (framesDir) await rm(framesDir, { recursive: true, force: true });
+  await stageCleanup?.();
   await rm(resolve(SHOTS, "check.html"), { force: true });
 }

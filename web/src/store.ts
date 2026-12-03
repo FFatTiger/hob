@@ -1386,8 +1386,8 @@ async function loadBootstrap(reconnect = false) {
       watchVisibility();
     }
     void loadStars();
-    // 演示的时候启动就把应用拉下来，侧栏和首页才有内容
-    if (MOCK) void loadApps();
+    // 启动就把应用拉下来：对话里的应用卡、右栏「应用」页签都靠这份列表，不拉的话刷新后卡片会显示成「应用已删除」
+    void loadApps();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel

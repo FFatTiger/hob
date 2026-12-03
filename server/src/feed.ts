@@ -14,6 +14,7 @@ import { assistantForPlace, jobModel } from "./models.ts";
 import { intervalCron } from "./proactive.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { searchTools } from "./search.ts";
+import { nowText } from "./time.ts";
 import { newId } from "./ids.ts";
 
 /** 动态这一轮的系统提示词（票 342 设计 8，原文照抄）。 */
@@ -432,11 +433,11 @@ export class FeedService {
       return record.seen ? "看过没反应" : "还没看";
     };
     const lines = [
-      `【现在】${new Intl.DateTimeFormat("sv-SE", { timeZone: this.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short", hour12: false }).format(now)}`,
+      `【现在】${nowText(this.timezone, now)}`,
       `今天还能发 ${this.remainingToday(now)} 条。`,
       "",
       "用户最近 14 天对你说的话（原话，按时间排）：",
-      ...(kept.length ? kept.map((entry) => `- [${entry.at}] ${entry.text}`) : ["（没有）"]),
+      ...(kept.length ? kept.map((entry) => `- ${entry.text}`) : ["（没有）"]),
       "",
       `你以前发过的动态（最近 ${PREVIOUS_POSTS} 条，带用户的反应）：`,
       ...(previous.length ? previous.map((record) => `- [${record.at}] ${record.text.replace(/\s+/g, " ")}（${reactionText(record)}）`) : ["（还没有发过）"]),

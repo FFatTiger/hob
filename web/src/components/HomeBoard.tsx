@@ -348,7 +348,7 @@ export function HomeBoard({ editing, onPick }: { editing: boolean; onPick: (assi
     asks: data.asks.length > 0,
     live: data.live.length > 0,
     today: data.done.length > 0 || data.routines.length > 0,
-    feed: s.feed.length > 0,
+    feed: s.feed.length > 0 || Boolean(s.feedError),
     suggest: suggestions.length > 0,
     apps: data.apps.length > 0,
   };
@@ -358,7 +358,7 @@ export function HomeBoard({ editing, onPick }: { editing: boolean; onPick: (assi
       case "asks": return <Asks asks={data.asks} />;
       case "live": return <Live jobs={data.live} now={now} />;
       case "today": return <Today done={data.done} upcoming={data.routines} now={now} />;
-      case "feed": return <Feed posts={s.feed} />;
+      case "feed": return s.feedError ? <Card id="feed"><p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p></Card> : <Feed posts={s.feed} />;
       case "suggest": return <Suggest items={suggestions} onPick={onPick} />;
       case "apps": return <Apps apps={data.apps} />;
     }

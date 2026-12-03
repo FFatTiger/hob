@@ -176,6 +176,8 @@ export interface State {
   /** 页面：助手做出来的网页，定时更新的排在前面 */
   /** 首页的动态（新的在前）；拉不到就是空的，首页那一块不出现 */
   feed: FeedPost[];
+  /** 动态拉不到时的原因；首页那一块照实说，不用空列表冒充没有内容 */
+  feedError: string | null;
   apps: AppSummary[];
   appsError: string | null;
   appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
@@ -431,6 +433,7 @@ function initial(): State {
     stars: [],
     starsError: null,
     feed: [],
+    feedError: null,
     apps: [],
     appsError: null,
     appsFilter: null,
@@ -3882,10 +3885,10 @@ export type AppsProbe = { ok: boolean; at: string; error?: string };
 /** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
 export type AppKeyInfo = { id: string; key: string; url?: string };
 
-/** 首页的动态。拉不到不报错：首页上那一块本来就是没有内容就不出现。 */
+/** 首页的动态。拉不到不藏起来：把原因放在首页那一块，不用空列表冒充没有内容。 */
 export async function loadFeed() {
-  try { const { posts } = await api.feed(); set({ feed: posts }); }
-  catch { set({ feed: [] }); }
+  try { const { posts } = await api.feed(); set({ feed: posts, feedError: null }); }
+  catch (error) { set({ feed: [], feedError: errText(error) }); }
 }
 
 /** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */

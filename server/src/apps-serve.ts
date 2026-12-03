@@ -125,7 +125,7 @@ async function serveApp(runtime: HobRuntime, id: string, rest: string, request: 
 }
 
 /** 打开页面的请求：GET，而且浏览器要的是网页（Sec-Fetch-Dest: document）；没带这个头时看 Accept 里有没有 text/html。 */
-export function isPageRequest(request: Request): boolean {
+function isPageRequest(request: Request): boolean {
   if (request.method !== "GET") return false;
   const dest = request.headers.get("sec-fetch-dest");
   if (dest) return dest === "document";

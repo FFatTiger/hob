@@ -3249,15 +3249,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo, L).at(-1);
-  // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；README 和空状态里没有
+  // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；一条标了不感兴趣，一条收藏了；README 和空状态里没有
   const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") ? [] : [
     {
-      id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true,
+      id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true, reaction: "less",
       text: L("周末两天都是晴，山里白天 18 度，早上有雾。带上外套就不用赶早，十点出发正好。", "Both weekend days are sunny, 18°C in the hills with fog in the morning. Bring a jacket and there's no need to leave early; 10 am works."),
       link: { site: L("本地气象", "Local weather"), title: L("周六周日晴，山区早晨有雾", "Sunny weekend, morning fog in the hills"), url: "https://weather.example.test/weekend" },
     },
     {
-      id: "feed-fish", assistantId: "hob", at: minsAgo(95), unread: true,
+      id: "feed-fish", assistantId: "hob", at: minsAgo(95), unread: true, starred: true,
       text: L("上次说想学剁椒鱼头：剁椒先用油炒香再铺上去，蒸的时候盘底垫两根筷子，水汽从边上走，鱼肉不容易散。", "You wanted to try steamed fish with chopped chilies: fry the chilies in oil before spreading them on, and rest the fish on two chopsticks so the steam escapes and the flesh stays whole."),
       image: "/mock/photo.jpg",
     },
@@ -4477,6 +4477,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
     return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
   }) : [];
+  // 收藏了的那条动态也要出现在收藏页里
+  for (const post of feedPosts.filter((item) => item.starred)) {
+    stars = [{ conversation: { kind: "feed", id: post.assistantId }, itemId: post.id, speaker: post.assistantId, at: post.at, starredAt: post.at, text: post.text }, ...stars];
+  }
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -4518,6 +4522,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   return {
     stars: async () => ({ stars: clone(stars) }),
     addStar: async ({ conversation, itemId }) => {
+      if (conversation.kind === "feed") {
+        const post = feedPosts.find((entry) => entry.id === itemId && entry.assistantId === conversation.id);
+        if (!post) throw new ApiError(404, "这条动态已不在");
+        post.starred = true;
+        const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker: post.assistantId, at: post.at, starredAt: new Date().toISOString(), text: post.text };
+        stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
+        emit({ type: "stars" });
+        emit({ type: "feed" });
+        return { star: clone(star) };
+      }
       const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
       const starItem = item as { id: string; at: string; text: string; speaker?: string };
@@ -4527,8 +4541,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "stars" });
       return { star: clone(star) };
     },
-    deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    deleteStar: async ({ conversation, itemId }) => {
+      stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId);
+      if (conversation.kind === "feed") {
+        const post = feedPosts.find((entry) => entry.id === itemId);
+        if (post) post.starred = false;
+        emit({ type: "feed" });
+      }
+      emit({ type: "stars" });
+      return { ok: true };
+    },
     feed: async () => ({ posts: clone(feedPosts) }),
+    feedReaction: async (id, reaction) => {
+      const post = feedPosts.find((entry) => entry.id === id);
+      if (!post) throw new ApiError(404, "这条动态已不在");
+      if (reaction) post.reaction = reaction; else delete post.reaction;
+      emit({ type: "feed" });
+      return { post: clone(post) };
+    },
+    feedSeen: async (id) => {
+      const post = feedPosts.find((entry) => entry.id === id);
+      if (!post) throw new ApiError(404, "这条动态已不在");
+      post.unread = false;
+      emit({ type: "feed" });
+      return { post: clone(post) };
+    },
     apps: async () => ({ apps: clone(appList) }),
     // 演示里换方式看设置页：?mock=1&appsMode=subdomain（port / domain / subdomain / same）
     appsSettings: async () => mockAppsSettings(),

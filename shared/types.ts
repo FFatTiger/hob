@@ -1253,7 +1253,32 @@ export interface PageLive {
   error?: string;
 }
 
-export type ConversationRef = { kind: "assistant" | "group" | "topic"; id: string };
+export type ConversationRef = { kind: "assistant" | "group" | "topic" | "feed"; id: string };
+
+/** 动态里一条的链接块：网页自己声明的网站名、标题和分享图，由 Hob 取，不让模型填。 */
+export interface FeedLink {
+  site: string;
+  title: string;
+  url: string;
+  /** 网页声明的分享图（og:image）；没有就是没有 */
+  image?: string;
+}
+
+/** 首页动态的一条（GET /api/feed）：哪个助手找来的、正文，可以带一个链接块或一张图。 */
+export interface FeedPost {
+  id: string;
+  assistantId: string;
+  at: Iso;
+  text: string;
+  link?: FeedLink;
+  image?: string;
+  /** 用户标了「不感兴趣」；下一轮作为事实带给模型 */
+  reaction?: "less";
+  /** 用户收藏了（收藏里是 kind "feed" 的一条，itemId 就是这条动态的 id） */
+  starred?: boolean;
+  /** 用户还没看过；划进画面一半算看过 */
+  unread?: boolean;
+}
 
 /** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
 export type AppStatus = "running" | "stopped" | "failed";
@@ -1448,6 +1473,15 @@ export interface ProactiveSettings {
   quietEnd: string; // 安静时段结束
 }
 
+/**
+ * 首页动态：每天所有助手一共发几条、总开关。
+ * 和主动联系共用安静时段和间隔；关掉以后不再跑，首页那一块因为没有新内容只剩旧的。
+ */
+export interface FeedSettings {
+  enabled: boolean;
+  dailyLimit: number; // 每天最多发几条：3、5、10
+}
+
 /** 设置 → 通用。 */
 export interface GeneralSettings {
   /** 是否允许助手生成展示页面；旧设置缺省为开启。 */
@@ -1468,6 +1502,8 @@ export interface GeneralSettings {
   aboutYou: { name: string; language: string; notes: string }; // 空字符串 = 没填，提示词里就不出这一节
   /** 主动联系；旧设置没有这个字段时按默认值（开、每小时一次、每天最多 3 次、安静时段 22:00–08:00） */
   proactive?: ProactiveSettings;
+  /** 首页动态；旧设置没有这个字段时按默认值（开、每天最多 5 条） */
+  feed?: FeedSettings;
 }
 
 /** 设置 → 工作。 */
@@ -1733,6 +1769,7 @@ export interface Bootstrap {
 
 export type HobEvent =
   | { type: "stars" }
+  | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
   | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]> }

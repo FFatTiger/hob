@@ -1462,6 +1462,9 @@ function applyEventState(ev: HobEvent) {
     case "stars":
       void loadStars();
       break;
+    case "feed":
+      void loadFeed();
+      break;
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
       break;
@@ -3883,6 +3886,34 @@ export type AppKeyInfo = { id: string; key: string; url?: string };
 export async function loadFeed() {
   try { const { posts } = await api.feed(); set({ feed: posts }); }
   catch { set({ feed: [] }); }
+}
+
+/** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */
+export async function reactFeed(id: string, reaction: "less" | null) {
+  set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, ...(reaction ? { reaction } : { reaction: undefined }) } : post) }));
+  try { const { post } = await api.feedReaction(id, reaction); set((s) => ({ feed: s.feed.map((item) => item.id === id ? post : item) })); }
+  catch (error) { set({ notice: t("动态操作失败：{error}", { error: errText(error) }) }); void loadFeed(); }
+}
+
+/** 看过这条：去掉未读点。点「聊聊」时也记一笔，下一轮知道这条被拿去聊过。 */
+export async function seenFeed(id: string, chat = false) {
+  set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, unread: false } : post) }));
+  try { await api.feedSeen(id, chat); }
+  catch { /* 看过没记上不影响看，下次滚动还会再试 */ }
+}
+
+/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手。 */
+export async function starFeed(post: FeedPost) {
+  await toggleStar({ kind: "feed", id: post.assistantId }, post.id);
+  await loadFeed();
+}
+
+/** 聊聊：打开发这条的助手的对话，把动态作为引用放进输入框，不直接发。 */
+export async function chatFeed(post: FeedPost) {
+  await select(post.assistantId);
+  setQuote({ itemId: post.id, text: post.text.replace(/\s+/g, " ").slice(0, 60) });
+  focusComposer();
+  void seenFeed(post.id, true);
 }
 
 export async function loadApps() {

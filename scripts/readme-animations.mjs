@@ -1,43 +1,88 @@
-// Run after `npm run build`: serves dist/web, opens the browser-only demo scene
-// (?mock=1&scene=readme-interactive-cards, English UI) and records answering the card.
-// Frames are clipped screenshots taken at a fixed interval; ffmpeg turns them into a GIF
-// and an animated WebP. The mouse pointer and the click ripple are injected here only.
+// Run after `npm run build`: serves dist/web, opens the browser-only demo scenes (?mock=1)
+// and records one flow per scene as timed screenshots; ffmpeg turns them into animated WebP
+// files for the README. The mouse pointer and the click ripple are injected here only, and
+// the cloud-desktop scene swaps the mock screenshot for a page rendered by this script, so
+// the "browser" on screen moves and takes the typed text.
 //
-//   CHROME_PATH=$(which google-chrome) node scripts/readme-animations.mjs
-//   ... --check     reopen the two files in an <img> at 880px, screenshot at 0/3/6/9s
-//   ... --compare   also encode the parameter variants used in REPORT.md
+//   CHROME_PATH=$(which google-chrome) node scripts/readme-animations.mjs              # record + encode
+//   ... --lang=zh | --lang=en        only one language (default both, like readme-screenshots.mjs)
+//   ... --only=cards,apps            only these scenes
+//   ... --check                     reopen each file in an <img> at 880px, screenshot at 0/3/6/9s
+//                                    into .scratch/v2/shots/335/
 //
-// Output goes to .scratch/v2/readme-anim/a/ (not docs/; the README is changed after the trial).
+// Output: docs/screenshots/<scene>.webp (Chinese) and docs/screenshots/en/<scene>.webp (English).
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 
 const chrome = process.env.CHROME_PATH;
 if (!chrome) throw new Error("Set CHROME_PATH to the Chrome or Chromium executable.");
 const check = process.argv.includes("--check");
-const compare = process.argv.includes("--compare");
+const langArg = process.argv.find((arg) => arg.startsWith("--lang="))?.slice("--lang=".length) ?? "both";
+if (!["zh", "en", "both"].includes(langArg)) throw new Error(`Unknown --lang: ${langArg}`);
+const languages = langArg === "both" ? ["zh", "en"] : [langArg];
+const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice("--only=".length).split(",");
 
-const OUTPUT = resolve(".scratch/v2/readme-anim/a");
-const ROOT = check ? OUTPUT : resolve("dist/web");
-// The demo scene in the desktop layout: 1440x900 like docs/screenshots, English UI.
-const VIEWPORT = { width: 1440, height: 900 };
-// The whole conversation column at 1440x900: message bubbles are ~560px wide inside it,
-// so the capture keeps the column and the encoder crops to the card (see TIGHT).
-// y starts in the gap under the DNS card and ends where the conversation does.
-const CLIP = { x: 296, y: 384, width: 776, height: 428 };
+const SHOTS = resolve(".scratch/v2/shots/335");
+const ROOT = resolve("dist/web");
 const SCALE = 2;
-// Encoded framing, in captured pixels: 600x428 CSS with the 548px-wide card centred.
-// Cropping here instead of at capture time keeps the margin around the card even.
-const TIGHT = { x: 16, y: 0, width: 1200, height: CLIP.height * SCALE };
+const WIDTH = 880;
+const FPS = 16;
+const QUALITY = 78;
+const CHECK_SECONDS = [0, 3, 6, 9];
 
-const FINAL = { crop: TIGHT, width: 880, fps: 12, colors: 256, stats: "full", dither: "none" };
-const FINAL_WEBP = { crop: TIGHT, width: 880, fps: 12, quality: 80 };
-const CHECK_HTML = `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#fff}img{display:block;width:880px}</style><img id="shot" src="cards.gif">`;
+/**
+ * 每段动图：窗口大小、抓取区域（CSS 像素）、等什么出现、怎么演。
+ * 窗口 1200 宽时对话列约 534、右栏 362，整段 904 宽缩到 880 几乎是 1:1，字才看得清。
+ */
+const SCENES = {
+  assistant: {
+    scene: "readme-assistant",
+    viewport: { width: 1200, height: 900 },
+    clip: { x: 296, y: 0, width: 904, height: 900 },
+    ready: async (page) => { await page.locator("textarea").first().waitFor(); },
+    play: assistant,
+  },
+  cards: {
+    scene: "readme-interactive-cards",
+    viewport: { width: 1440, height: 900 },
+    // 整个对话列：气泡约 548 宽，抓整列、编码时裁到卡片居中（见 crop），四周留白才匀
+    clip: { x: 296, y: 384, width: 776, height: 428 },
+    crop: { x: 16, y: 0, width: 1200, height: 856 },
+    alt: { zh: "在对话里的提问卡上点选、填空、提交，助手接着回复", en: "Answering a question card in the chat: choose, fill in, submit, and the assistant replies" },
+    ready: async (page, lang) => { await page.getByText(lang === "en" ? "A few details before the weekend release" : "周末上线前，定一下这几项", { exact: true }).first().waitFor(); },
+    play: cards,
+  },
+  apps: {
+    scene: "readme-apps",
+    // 应用页是整页（没有左栏），按它的宽度开窗口；对话阶段右栏收起（SCENE_UI），整窗 1000 宽缩到 880
+    viewport: { width: 1000, height: 900 },
+    clip: { x: 0, y: 0, width: 1000, height: 900 },
+    alt: { zh: "对话里的应用卡，打开应用页看访问数据，把「谁能打开」换成凭密钥并复制链接", en: "The app card in the chat, then the app page with its visit data, switching who can open it to the access key and copying the link" },
+    ready: async (page, lang) => { await page.getByText(lang === "en" ? "Daily check-in" : "每日打卡", { exact: true }).first().waitFor(); },
+    play: apps,
+  },
+  desktop: {
+    scene: "readme-desktop",
+    query: "&desktop=ready",
+    viewport: { width: 1200, height: 900 },
+    // 右栏：小屏时 362 宽，接管后原地展开到 484（100vw − 296 − 420）。按展开后的宽度抓；
+    // 展开前多出来的左边一条是对话列，prepare 用一块白底盖住（见 desktopPrepare）
+    clip: { x: 718, y: 0, width: 482, height: 640 },
+    alt: { zh: "右栏里助手的浏览器在动，点「接管」右栏原地展开，在页面上点一下、输入几个字，再点「交还」", en: "The assistant's browser moves in the side panel; Take over expands the panel in place, the user clicks and types on the page, then hands it back" },
+    ready: async (page) => { await page.locator(".now-screen .desktop-shot").waitFor(); },
+    prepare: desktopPrepare,
+    play: desktop,
+  },
+};
 
-const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".woff2": "font/woff2", ".woff": "font/woff" };
+/** 云桌面场景在录制开始前要做的事：换上脚本渲染的页面，盖住抓取区里不属于右栏的那一条。 */
+const deskState = {};
+
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2", ".woff": "font/woff" };
 
 function serve(root) {
   const server = createServer(async (req, res) => {
@@ -95,7 +140,7 @@ async function installPointer(page) {
 }
 
 /** 指针沿着直线慢慢走，录下来才看得出是在移动，而不是瞬移。 */
-async function glide(page, at, pointer, ms) {
+async function glide(page, at, pointer, ms = 340) {
   const steps = 14;
   const from = { ...pointer };
   for (let step = 1; step <= steps; step += 1) {
@@ -112,51 +157,59 @@ const centre = async (locator) => {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
 
-async function record(browser, base) {
-  const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: SCALE, locale: "en-US" });
-  await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
-  const page = await context.newPage();
-  await page.goto(`${base}?mock=1&scene=readme-interactive-cards&lang=en`);
-  await page.getByText("A few details before the weekend release", { exact: true }).first().waitFor();
-  await page.waitForTimeout(500);
-  await installPointer(page);
+const label = (lang, zh, en) => (lang === "en" ? en : zh);
 
-  const optionB = page.getByRole("button", { name: "Switch all traffic at once" });
-  const optionA = page.getByRole("button", { name: "Canary 10% for 30 min, then full rollout" });
-  const title = page.getByPlaceholder("e.g. v2.1 homepage refresh");
-  const date = page.locator(".hc-date");
-  const submit = page.getByRole("button", { name: "Submit" });
-
-  const frames = [];
-  let stopped = false;
-  const started = Date.now();
-  const capture = (async () => {
-    while (!stopped) {
-      const at = Date.now() - started;
-      frames.push({ at, png: await page.screenshot({ clip: CLIP, type: "png" }) });
-    }
-  })();
-
+/** 每段动图共用的几个动作：滑过去点一下、打字。 */
+function actions(page) {
   const pointer = { x: 700, y: 760 };
   const wait = (ms) => page.waitForTimeout(ms);
-  const click = async (target) => {
-    const at = await centre(target);
-    await glide(page, at, pointer, 340);
+  const click = async (target, at = null) => {
+    const point = at ?? (await centre(target));
+    await glide(page, point, pointer);
     await wait(120);
     await page.mouse.down();
     await page.mouse.up();
   };
+  const type = async (text, delay) => {
+    for (const character of text) {
+      await page.keyboard.type(character);
+      await wait(delay);
+    }
+  };
+  return { pointer, wait, click, type };
+}
 
+/** 主助手：用户一句话交给它 → 回一句并出任务卡 → 右栏实时过程在滚动 → 做完结果回到对话。推进在 mock 的 sendMessage 里。 */
+async function assistant({ page, lang }) {
+  const { click, wait, type } = actions(page);
+  const composer = page.locator("textarea").first();
+  await wait(400);
+  await click(composer);
+  await wait(150);
+  await type(label(lang, "帮我核对这周的报销单，汇总成一张表。", "Check this week's receipts and make one table."), lang === "en" ? 15 : 40);
+  await wait(200);
+  await page.keyboard.press("Enter");
+  // mock: 0.7s 回复和任务卡，之后每 0.52s 一行过程（6 行），做完 0.6s 后结果回来；再停 1.6 秒循环
+  await wait(6600);
+}
+
+/** 对话里的卡片：点选、填空打字、提交，助手接着回复（票 334 的那段）。 */
+async function cards({ page, lang }) {
+  const { click, wait } = actions(page);
+  const optionB = page.getByRole("button", { name: label(lang, "直接全量切换", "Switch all traffic at once") });
+  const optionA = page.getByRole("button", { name: label(lang, "先灰度 10%，观察半小时再全量", "Canary 10% for 30 min, then full rollout") });
+  const title = page.getByPlaceholder(label(lang, "例如：v2.1 首页改版上线", "e.g. v2.1 homepage refresh"));
+  const date = page.locator(".hc-date");
+  const submit = page.getByRole("button", { name: label(lang, "提交", "Submit") });
   await wait(500);
-  // A is pre-selected (it is the recommended option), so click B and then back to A:
-  // that is the click that visibly moves the choice.
+  // A 本来就预选，点 B 再点回 A，才看得出选择在动
   await click(optionB);
   await wait(400);
   await click(optionA);
   await wait(350);
   await click(title);
   await wait(150);
-  await page.keyboard.type("v2.1 homepage refresh", { delay: 42 });
+  await page.keyboard.type(label(lang, "v2.1 首页改版上线", "v2.1 homepage refresh"), { delay: 42 });
   await wait(250);
   await click(date);
   await wait(200);
@@ -165,11 +218,126 @@ async function record(browser, base) {
   await page.keyboard.type("11252026", { delay: 70 });
   await wait(250);
   await click(submit);
-  await wait(2700);
-  stopped = true;
-  await capture;
-  await context.close();
-  return frames;
+  await wait(2300);
+}
+
+/** 应用：点对话里的应用卡打开应用页，看到访问数据，「谁能打开」切到凭密钥，复制带密钥的链接。 */
+async function apps({ page, lang }) {
+  const { click, wait } = actions(page);
+  await wait(900);
+  await click(page.locator(".appcard").first());
+  await wait(1300);
+  await click(page.locator(".app-seg button").nth(1));
+  await wait(900);
+  await click(page.getByRole("button", { name: label(lang, "复制带密钥的链接", "Copy link with key") }));
+  await wait(1900);
+}
+
+/**
+ * 云桌面：mock 里屏幕是一张静态截图，这里换成脚本自己渲染的一页「小店后台」，换滚动位置就是浏览器在动；
+ * 接管后在搜索框上点一下、打几个字，字用一层和页面同字体的浮层显示在搜索框里。
+ */
+async function desktopPrepare({ page, lang, browser }) {
+  const shop = await renderShop(browser, lang);
+  deskState.shop = shop;
+  deskState.show = (shot) => page.evaluate((src) => { for (const img of document.querySelectorAll(".desktop-shot")) img.src = src; }, shop.shots[shot]);
+  await deskState.show(0);
+  await page.evaluate(() => {
+    const panel = document.querySelector(".panelwrap").getBoundingClientRect();
+    const cover = document.createElement("div");
+    cover.id = "anim-cover";
+    cover.style.cssText = `position:fixed;left:0;top:0;width:${Math.round(panel.left)}px;height:100vh;background:#fff;z-index:2147482900;pointer-events:none`;
+    document.body.append(cover);
+  });
+}
+
+async function desktop({ page, lang }) {
+  const { click, wait } = actions(page);
+  const { show } = deskState;
+  await wait(700);
+  await show(1);
+  await wait(550);
+  await show(2);
+  await wait(550);
+  await show(3);
+  await wait(400);
+  // 盖住的那一条到点下去才揭开：展开一开始就看得到旁边的对话被让开
+  const at = await centre(page.locator(".now-acts .now-btn.txt"));
+  await glide(page, at, { x: at.x - 160, y: at.y + 300 }, 500);
+  await wait(120);
+  await page.evaluate(() => document.getElementById("anim-cover")?.remove());
+  await page.mouse.down();
+  await page.mouse.up();
+  await wait(700);
+  await show(3);
+  // 展开后的画面：搜索框在 1280×800 的页面里的位置，按画面实际宽度换算成页面坐标
+  const frame = page.locator(".desktop-overlay .desktop-frame");
+  const field = await frame.evaluate((element, box) => {
+    const rect = element.getBoundingClientRect();
+    const scale = rect.width / 1280;
+    return { x: rect.left + (box.x + box.width / 2) * scale, y: rect.top + (box.y + box.height / 2) * scale, scale };
+  }, deskState.shop.field);
+  await wait(500);
+  await click(null, { x: field.x, y: field.y });
+  await frame.evaluate((element, box) => {
+    const rect = element.getBoundingClientRect();
+    const scale = rect.width / 1280;
+    const text = document.createElement("div");
+    text.id = "anim-typed";
+    text.style.cssText = `position:absolute;left:${(box.x + 12) * scale}px;top:${box.y * scale}px;height:${box.height * scale}px;line-height:${box.height * scale}px;font-family:-apple-system,'PingFang SC','Noto Sans SC',sans-serif;font-size:${13.5 * scale}px;color:#1f1f1f;white-space:pre;z-index:3;pointer-events:none`;
+    element.append(text);
+  }, deskState.shop.field);
+  for (const character of label(lang, "周三", "wednes")) {
+    await page.keyboard.type(character);
+    await page.evaluate((value) => { document.getElementById("anim-typed")?.append(value); }, character);
+    await wait(160);
+  }
+  await wait(600);
+  await click(page.locator(".desktop-bar .hob-btn-primary"));
+  await wait(1900);
+}
+
+/** 渲染「小店后台」这一页：1280×800，浏览器外框仿 Chromium，下面是后台页面；截 4 个滚动位置，返回搜索框的位置。 */
+async function renderShop(browser, lang) {
+  const L = (zh, en) => (lang === "en" ? en : zh);
+  const orders = [
+    ["#2144", "42", L("数据线", "USB-C cable")], ["#2143", "760", L("显示器", "Monitor")], ["#2142", "86", L("手机壳", "Phone case")],
+    ["#2141", "128", L("蓝牙耳机", "Earbuds")], ["#2140", "312", L("键盘", "Keyboard")], ["#2139", "96", L("充电器", "Charger")],
+    ["#2138", "1,280", L("笔记本", "Laptop")], ["#2137", "58", L("手机膜", "Screen protector")], ["#2136", "216", L("鼠标", "Mouse")],
+    ["#2135", "480", L("固态硬盘", "SSD")], ["#2134", "36", L("收纳包", "Pouch")], ["#2133", "150", L("摄像头", "Webcam")],
+  ];
+  const row = ([id, amount, name], index) => `<tr><td>${id}</td><td>${name}</td><td>${String(9 + index).padStart(2, "0")}:${String((index * 17) % 60).padStart(2, "0")}</td><td>1</td><td>¥${amount}</td><td class="up">${L("已发货", "Shipped")}</td></tr>`;
+  const html = `<!doctype html><meta charset="utf-8"><style>
+*{box-sizing:border-box}html{background:#fff}body{margin:0;width:1280px;color:#1f1f1f;font:14px/1.45 -apple-system,"Segoe UI","PingFang SC","Noto Sans SC",sans-serif}
+.tabs{height:40px;background:#dee1e6;display:flex;align-items:flex-end;padding:0 12px;gap:6px}
+.tab{background:#fff;border-radius:8px 8px 0 0;padding:0 14px;height:32px;display:flex;align-items:center;gap:8px;font-size:12.5px;min-width:230px;color:#5f6368}
+.tab b{color:#202124;font-weight:500}.tab span{margin-left:auto;color:#5f6368}.plus{color:#5f6368;font-size:20px;padding:0 10px 6px}
+.bar{height:40px;background:#fff;display:flex;align-items:center;gap:16px;padding:0 16px;border-bottom:1px solid #e5e5e5}
+.nav{display:flex;gap:16px;color:#5f6368;font-size:17px}.url{flex:1;height:28px;border-radius:14px;background:#f1f3f4;display:flex;align-items:center;padding:0 14px;color:#202124;font-size:13px;gap:8px}.dots{color:#5f6368;font-size:18px}
+main{padding:24px 40px}h1{font-size:22px;margin:0 0 4px}.sub{color:#70757a;font-size:13px}
+.top{display:flex;align-items:flex-end;gap:14px;margin-bottom:18px}.top h1{margin:0}
+#q{margin-left:auto;width:300px;height:34px;border:1px solid #dadce0;border-radius:8px;padding:0 12px;display:flex;align-items:center;gap:8px;color:#9aa0a6;font-size:13.5px}
+.cards{display:flex;gap:14px;margin-bottom:20px}.card{flex:1;background:#f8f9fa;border-radius:12px;padding:14px 18px}.card small{color:#70757a}.card b{display:block;font-size:22px;margin-top:2px}
+table{width:100%;border-collapse:collapse}th{text-align:left;color:#70757a;font-weight:500;font-size:12.5px;padding:8px 10px;border-bottom:1px solid #e5e5e5}td{padding:9px 10px;border-bottom:1px solid #f1f3f4}
+.up{color:#188038}
+</style>
+<div class="tabs"><div class="tab">🏪 <b>${L("小店后台", "Shop admin")}</b><span>✕</span></div><div class="plus">+</div></div>
+<div class="bar"><div class="nav"><span>←</span><span>→</span><span>⟳</span></div><div class="url">🔒 ${L("shop.example.com/admin", "shop.example.com/admin")}</div><div class="dots">⋮</div></div>
+<main><div class="top"><div><h1>${L("小店后台", "Shop admin")}</h1><div class="sub">${L("昨天 · 11 月 23 日 · 全部渠道", "Yesterday · Nov 23 · all channels")}</div></div><div id="q">🔍 ${L("搜索订单号、商品", "Search orders, products")}</div></div>
+<div class="cards"><div class="card"><small>${L("订单", "Orders")}</small><b>12</b></div><div class="card"><small>${L("销售额", "Sales")}</small><b>¥3,433</b></div><div class="card"><small>${L("退款", "Refunds")}</small><b>0</b></div><div class="card"><small>${L("待发货", "To ship")}</small><b>3</b></div></div>
+<table><tr><th>#</th><th>${L("商品", "Product")}</th><th>${L("时间", "Time")}</th><th>${L("数量", "Qty")}</th><th>${L("金额", "Amount")}</th><th>${L("状态", "Status")}</th></tr>${orders.map(row).join("")}</table></main>`;
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1.5 });
+  await page.setContent(html);
+  await page.evaluate(() => document.fonts.ready);
+  const field = await page.evaluate(() => { const { x, y, width, height } = document.getElementById("q").getBoundingClientRect(); return { x, y, width, height }; });
+  const shots = [];
+  for (const top of [0, 120, 240, 360]) {
+    await page.evaluate((value) => window.scrollTo(0, value), top);
+    await page.waitForTimeout(80);
+    shots.push(`data:image/png;base64,${(await page.screenshot({ type: "png" })).toString("base64")}`);
+  }
+  await page.close();
+  return { shots, field };
 }
 
 /** 按固定间隔重新取样，录的时候偶尔慢一两帧也不会让整段忽快忽慢。 */
@@ -184,7 +352,7 @@ async function sampleFrames(frames, dir, fps) {
     await writeFile(join(dir, `f${String(index).padStart(4, "0")}.png`), frames[pick].png);
     index += 1;
   }
-  return { count: index, seconds: (index / fps).toFixed(1) };
+  return { count: index, seconds: Number((index / fps).toFixed(2)) };
 }
 
 function ffmpeg(args) {
@@ -196,46 +364,61 @@ function ffmpeg(args) {
   });
 }
 
-function filter(job) {
-  const parts = [];
-  if (job.crop) parts.push(`crop=${job.crop.width}:${job.crop.height}:${job.crop.x}:${job.crop.y}`);
-  parts.push(`scale=${job.width}:-2:flags=lanczos`);
-  return parts.join(",");
-}
-
-async function encodeGif(frames, file, job) {
-  await ffmpeg([
-    "-y", "-framerate", String(job.fps), "-i", join(frames, "f%04d.png"),
-    "-filter_complex", `${filter(job)},split[a][b];[a]palettegen=max_colors=${job.colors}:stats_mode=${job.stats ?? "diff"}[p];[b][p]paletteuse=dither=${job.dither}:diff_mode=rectangle`,
-    "-loop", "0", file,
-  ]);
-  return (await stat(file)).size;
-}
-
 async function encodeWebp(frames, file, job) {
+  const filter = [job.crop ? `crop=${job.crop.width}:${job.crop.height}:${job.crop.x}:${job.crop.y}` : null, `scale=${WIDTH}:-2:flags=lanczos`].filter(Boolean).join(",");
   await ffmpeg([
-    "-y", "-framerate", String(job.fps), "-i", join(frames, "f%04d.png"),
-    "-vf", filter(job),
-    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(job.quality), "-compression_level", "6",
-    "-cr_threshold", String(job.crThreshold ?? 0), "-loop", "0", "-an", file,
+    "-y", "-framerate", String(FPS), "-i", join(frames, "f%04d.png"),
+    "-vf", filter, "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(QUALITY), "-compression_level", "6", "-method", "5",
+    "-loop", "0", "-an", file,
   ]);
   return (await stat(file)).size;
+}
+
+async function record(browser, base, lang, name) {
+  const spec = SCENES[name];
+  const context = await browser.newContext({ viewport: spec.viewport, deviceScaleFactor: spec.scale ?? SCALE, locale: lang === "en" ? "en-US" : "zh-CN" });
+  await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
+  const page = await context.newPage();
+  await page.goto(`${base}?mock=1&scene=${spec.scene}${lang === "en" ? "&lang=en" : ""}${spec.query ?? ""}`);
+  await spec.ready(page, lang);
+  await page.waitForTimeout(500);
+  await installPointer(page);
+  if (spec.prepare) await spec.prepare({ page, lang, browser });
+
+  const frames = [];
+  let stopped = false;
+  const started = Date.now();
+  const capture = (async () => {
+    while (!stopped) {
+      const at = Date.now() - started;
+      frames.push({ at, png: await page.screenshot({ clip: spec.clip, type: "png" }) });
+    }
+  })();
+  try {
+    await spec.play({ page, lang, browser });
+  } finally {
+    stopped = true;
+    await capture;
+  }
+  await context.close();
+  return frames;
 }
 
 /** 成品放进 <img>（880px，和 GitHub 正文一样宽）里按秒截图，看动画是不是真的在播、每一步对不对。 */
-async function freezeFrames(browser, base, file, prefix) {
-  const page = await browser.newPage({ viewport: { width: 960, height: 900 }, deviceScaleFactor: 2 });
-  await page.goto(`${base}check.html`);
+async function freezeFrames(browser, base, src, prefix) {
+  const page = await browser.newPage({ viewport: { width: 960, height: 1200 }, deviceScaleFactor: 1 });
+  await page.goto(`${base}.scratch/v2/shots/335/check.html`);
   await page.evaluate((src) => new Promise((ok) => {
     const img = document.getElementById("shot");
     img.onload = () => ok();
     img.src = src;
-    if (img.complete) ok();
-  }), file);
+    if (img.complete && img.naturalWidth) ok();
+  }), src);
   const started = Date.now();
-  for (const second of [0, 3, 6, 9]) {
+  for (const second of CHECK_SECONDS) {
     await page.waitForTimeout(Math.max(0, started + second * 1000 - Date.now()));
-    const path = resolve(OUTPUT, `${prefix}-t${second}s.png`);
+    const path = resolve(SHOTS, `${prefix}-t${second}s.png`);
     await page.locator("#shot").screenshot({ path });
     console.log(`check ${path}: ${(await stat(path)).size} bytes`);
   }
@@ -243,67 +426,47 @@ async function freezeFrames(browser, base, file, prefix) {
 }
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
+const results = [];
 
 let browser;
 let framesDir;
 try {
-  await mkdir(OUTPUT, { recursive: true });
-  if (check) {
-    for (const name of ["cards.gif", "cards.webp"]) await stat(resolve(OUTPUT, name)).catch(() => { throw new Error(`${name} is missing: run the script without --check first`); });
-    await writeFile(resolve(OUTPUT, "check.html"), CHECK_HTML);
-  }
-  const { server, base } = await serve(ROOT);
+  await mkdir(SHOTS, { recursive: true });
+  const names = Object.keys(SCENES).filter((name) => !only || only.includes(name));
+  // --check 时从仓库根目录托管：成品在 docs/screenshots 下，和 check.html 一起按相对路径取
+  if (check) await writeFile(resolve(SHOTS, "check.html"), `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#fff}img{display:block;width:${WIDTH}px}</style><img id="shot">`);
+  const { server, base } = await serve(check ? resolve(".") : ROOT);
   try {
     browser = await chromium.launch({ executablePath: chrome, args: ["--no-sandbox", "--disable-gpu"] });
-    if (check) {
-      for (const [file, prefix] of [["cards.gif", "gif"], ["cards.webp", "webp"]]) await freezeFrames(browser, base, file, prefix);
-      await rm(resolve(OUTPUT, "check.html"), { force: true });
-    } else {
-      const frames = await record(browser, base);
-      framesDir = await mkdtemp(join(tmpdir(), "hob-anim-"));
-      // One sampled copy per frame rate used, so the GIF/WebP timings match the recording.
-      const sampled = new Map();
-      const sample = async (fps) => {
-        if (!sampled.has(fps)) {
-          const dir = join(framesDir, `fps${fps}`);
-          const done = await sampleFrames(frames, dir, fps);
-          sampled.set(fps, { dir, ...done });
-          console.log(`recorded ${frames.length} frames in ${(frames.at(-1).at / 1000).toFixed(1)}s, sampled ${done.count} at ${fps}fps (${done.seconds}s)`);
+    for (const lang of languages) {
+      const output = resolve(lang === "en" ? "docs/screenshots/en" : "docs/screenshots");
+      if (!check) await mkdir(output, { recursive: true });
+      for (const name of names) {
+        const file = resolve(output, `${name}.webp`);
+        if (check) {
+          await stat(file).catch(() => { throw new Error(`${file} is missing: run the script without --check first`); });
+          await freezeFrames(browser, base, `${base}${relative(resolve("."), file)}`, `${lang}-${name}`);
+          continue;
         }
-        return sampled.get(fps).dir;
-      };
-
-      const gif = resolve(OUTPUT, "cards.gif");
-      const webp = resolve(OUTPUT, "cards.webp");
-      console.log(`${gif}: ${kb(await encodeGif(await sample(FINAL.fps), gif, FINAL))}`);
-      console.log(`${webp}: ${kb(await encodeWebp(await sample(FINAL_WEBP.fps), webp, FINAL_WEBP))}`);
-
-      if (compare) {
-        const variants = [
-          { name: "wide-880-12fps-256c", gif: { width: 880, fps: 12, colors: 256, stats: "full", dither: "none" } },
-          { name: "tight-760-12fps-256c", crop: TIGHT, gif: { width: 760, fps: 12, colors: 256, stats: "full", dither: "none" } },
-          { name: "tight-880-10fps-256c", crop: TIGHT, gif: { width: 880, fps: 10, colors: 256, stats: "full", dither: "none" } },
-          { name: "tight-880-12fps-128c", crop: TIGHT, gif: { width: 880, fps: 12, colors: 128, stats: "full", dither: "none" } },
-          { name: "tight-880-12fps-256c-sierra", crop: TIGHT, gif: { width: 880, fps: 12, colors: 256, stats: "full", dither: "sierra2_4a" } },
-        ];
-        const dir = resolve(OUTPUT, "variants");
-        await mkdir(dir, { recursive: true });
-        for (const variant of variants) {
-          const job = { crop: variant.crop, ...variant.gif };
-          const size = await encodeGif(await sample(job.fps), resolve(dir, `${variant.name}.gif`), job);
-          console.log(`variant ${variant.name}: ${kb(size)}`);
-        }
-        for (const [quality, crThreshold] of [[60, 0], [60, 30], [80, 30]]) {
-          const file = resolve(dir, `tight-880-12fps-q${quality}-cr${crThreshold}.webp`);
-          const size = await encodeWebp(await sample(12), file, { ...FINAL_WEBP, quality, crThreshold });
-          console.log(`variant webp q${quality} cr${crThreshold}: ${kb(size)}`);
-        }
+        const frames = await record(browser, base, lang, name);
+        framesDir ??= await mkdtemp(join(tmpdir(), "hob-anim-"));
+        const dir = join(framesDir, `${lang}-${name}`);
+        const sampled = await sampleFrames(frames, dir, FPS);
+        const size = await encodeWebp(dir, file, SCENES[name]);
+        results.push({ lang, name, file, frames: sampled.count, seconds: sampled.seconds, size });
+        console.log(`${file}: ${WIDTH}x${SCENES[name].crop ? Math.round((SCENES[name].crop.height * WIDTH) / SCENES[name].crop.width) : Math.round((SCENES[name].clip.height * WIDTH) / SCENES[name].clip.width)}, ${sampled.seconds}s, ${FPS}fps, ${sampled.count} frames, ${kb(size)}`);
+        await rm(dir, { recursive: true, force: true });
       }
     }
   } finally {
     await new Promise((ok) => server.close(ok));
   }
+  if (!check) {
+    console.log("\n| file | size | duration | fps | bytes |\n|---|---|---|---|---|");
+    for (const row of results) console.log(`| ${row.file} | ${Math.round((row.size / 1024) * 10) / 10} KB | ${row.seconds}s | ${FPS} | ${row.size} |`);
+  }
 } finally {
   await browser?.close();
   if (framesDir) await rm(framesDir, { recursive: true, force: true });
+  await rm(resolve(SHOTS, "check.html"), { force: true });
 }

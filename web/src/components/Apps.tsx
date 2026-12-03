@@ -1,15 +1,15 @@
 // 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
-import type { AppStatus, AppSummary } from "../../../shared/types.ts";
+import type { AppAccess, AppStatus, AppSummary } from "../../../shared/types.ts";
 import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, openApp, openSettingsSection, probeApps, setAppPublic, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppsFilter, setNotice, showAppInChat, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -55,6 +55,17 @@ function statusLine(app: AppSummary): string {
 
 function Status({ status }: { status: AppStatus }) {
   return <span className={`app-status ${status}`}><i aria-hidden="true" />{STATUS[status]()}</span>;
+}
+
+/** 谁能打开的三档：分段按钮上的字和顺序。 */
+const ACCESS_LABEL: Record<AppAccess, () => string> = { private: () => t("只有我"), key: () => t("有密钥的人"), public: () => t("任何人") };
+const ACCESS_ORDER: AppAccess[] = ["private", "key", "public"];
+
+/** 列表和卡片上的标记：公开和凭密钥要标出来，只有我不用。 */
+function AccessBadge({ access }: { access: AppAccess }) {
+  if (access === "public") return <span className="app-public">{t("公开")}</span>;
+  if (access === "key") return <span className="app-public">{t("凭密钥")}</span>;
+  return null;
 }
 
 /** 运行中的排前面，出错的接着，停下的最后；同一档里先启动的在前。 */
@@ -134,7 +145,7 @@ function AppRow({ app }: { app: AppSummary }) {
         <span className="app-row-meta">
           {assistant ? <Avatar assistantId={assistant.id} sprite={assistant.sprite} size={16} /> : null}
           <span>{assistant?.name ?? app.assistantId}</span>
-          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}{app.web.public ? <span className="app-public">{t("公开")}</span> : null}</> : null}
+          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}<AccessBadge access={app.web.access} /></> : null}
         </span>
       </span>
       <span className="app-row-since">{app.status === "running" ? upFor(app.since) : ""}</span>
@@ -170,11 +181,13 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
           </div>
           <div className="app-fact">
             <span className="k">{t("谁能打开")}</span>
-            <div className="seg app-seg" role="group" aria-label={t("谁能打开")} style={{ "--seg-count": 2, "--seg-index": app.web.public ? 1 : 0 } as React.CSSProperties}>
-              <button className={app.web.public ? "" : "on"} onClick={() => void setAppPublic(app.id, false)}>{t("只有我")}</button>
-              <button className={app.web.public ? "on" : ""} onClick={() => void setAppPublic(app.id, true)}>{t("任何人")}</button>
+            <div className="seg app-seg" role="group" aria-label={t("谁能打开")} style={{ "--seg-count": 3, "--seg-index": ACCESS_ORDER.indexOf(app.web.access) } as React.CSSProperties}>
+              {ACCESS_ORDER.map((access) => (
+                <button key={access} className={app.web!.access === access ? "on" : ""} onClick={() => void setAppAccess(app.id, access)}>{ACCESS_LABEL[access]()}</button>
+              ))}
             </div>
           </div>
+          {app.web.access === "key" ? <AppKey app={app} /> : null}
         </>
       ) : null}
       <div className="app-fact">
@@ -265,6 +278,36 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   );
 }
 
+/**
+ * 「有密钥的人」下面的一组：密钥本身（等宽字，默认打码，点眼睛显示）、复制带密钥的链接（复制后提示已复制）、换一个密钥（先确认：发出去的链接都会失效）。
+ * 密钥和链接从 GET /api/apps/:id/key 取，只放在 store 里给这一组用。
+ */
+function AppKey({ app }: { app: AppSummary }) {
+  const s = useApp();
+  const [show, setShow] = useState(false);
+  const info = s.appKey?.id === app.id ? s.appKey : null;
+  useEffect(() => { void loadAppKey(app.id); }, [app.id]);
+  const copy = () => void copyText(info?.url ?? "").then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
+  const reset = () => { if (window.confirm(t("换了以后，发出去的链接都会失效"))) void resetAppKey(app.id); };
+  return (
+    <div className="app-fact app-key-row">
+      <span className="k">{t("访问密钥")}</span>
+      <div className="v app-key">
+        <span className="app-key-code">
+          <span className={show ? "show" : ""}>{show ? (info?.key || "…") : "•".repeat(20)}</span>
+          <button className="hob-icon-btn" title={show ? t("隐藏密钥") : t("显示密钥")} aria-label={show ? t("隐藏密钥") : t("显示密钥")} onClick={() => setShow(!show)}>
+            <Icon name={show ? "eyeoff" : "eye"} size={15} />
+          </button>
+        </span>
+        <span className="app-key-actions">
+          <button className="hob-btn" disabled={!info?.url} title={info?.url ? undefined : t("地址打不开")} onClick={copy}><Icon name="copy" size={14} />{t("复制带密钥的链接")}</button>
+          <button className="hob-btn" onClick={reset}><Icon name="retry" size={14} />{t("换一个密钥")}</button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** 对话里的应用卡：助手启动一个应用时发的那张。内容按 appId 从应用列表实时取，状态变了卡片跟着变。 */
 export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolean; itemId: string }) {
   const s = useApp();
@@ -296,6 +339,7 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
             <span className={`appcard-sub${app.web && !off ? " app-addr" : ""}${off ? " app-broken" : ""}`}>{app.web ? (off ? t("地址打不开") : address) : app.last?.text ?? app.summary}</span>
           </span>
           <Status status={app.status} />
+          {app.web ? <AccessBadge access={app.web.access} /> : null}
         </div>
       </div>
     </div>

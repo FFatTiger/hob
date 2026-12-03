@@ -175,6 +175,7 @@ export interface State {
   appsError: string | null;
   appsFilter: string | null; // 按哪个助手筛；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
+  appReturn: PanelPage[] | null; // 从对话里点进应用时记下右栏，返回时回到对话；null 是从列表进的
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
@@ -414,6 +415,7 @@ function initial(): State {
     appsError: null,
     appsFilter: null,
     openAppId: null,
+    appReturn: null,
     appLog: null,
     appsSettings: null,
     appsSettingsError: null,
@@ -3859,18 +3861,24 @@ export async function probeApps() {
 }
 
 export function openApps() {
-  set({ page: "apps", openAppId: null, appLog: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
   void loadApps();
 }
 
-export function openApp(id: string) {
-  set({ page: "apps", openAppId: id, appLog: null, panelStack: [], sheet: false, scrollTarget: null });
+/** fromChat：从对话里的应用卡或右栏点进来的，返回时回到对话。 */
+export function openApp(id: string, fromChat = false) {
+  const appReturn = fromChat && state.page === "main" ? state.panelStack : null;
+  set({ page: "apps", openAppId: id, appReturn, appLog: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
 }
 
-/** 从打开的应用回到列表。 */
-export function closeApp() { set({ openAppId: null, appLog: null }); }
+/** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），否则回到列表。 */
+export function closeApp() {
+  const back = state.appReturn;
+  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null });
+  else set({ openAppId: null, appLog: null });
+}
 
 export function setAppsFilter(assistantId: string | null) { set({ appsFilter: assistantId }); }
 

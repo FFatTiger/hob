@@ -280,7 +280,7 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
   const off = broken(app, s.appsProbe);
   const address = appAddress(app);
   const shot = Boolean(app.web) && app.status === "running" && !off && (Boolean(html) || canEmbed(app, hobOrigin()));
-  const open = () => openApp(app.id);
+  const open = () => openApp(app.id, true);
   return (
     <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
       <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
@@ -314,7 +314,7 @@ export function AssistantApps({ assistantId }: { assistantId: string }) {
           leading={<Icon name={app.web ? "globe" : "term"} size={18} />}
           title={app.name}
           detail={<><Status status={app.status} />{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
-          onClick={() => openApp(app.id)}
+          onClick={() => openApp(app.id, true)}
         />
       ))}
     </>

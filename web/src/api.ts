@@ -336,6 +336,7 @@ export interface HobApi {
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
   answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<void>;
+  answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
   dismissDraft(draftId: string): Promise<void>;
@@ -662,6 +663,8 @@ export const realApi: HobApi = {
   retryDelegation: (id) => req<void>(`/api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   answerApproval: (approvalId, answer) =>
     req<void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
+  answerLoginCapture: (approvalId, answer) =>
+    req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
   createDraft: (draftId, options) =>

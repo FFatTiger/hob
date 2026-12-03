@@ -2835,6 +2835,18 @@ export async function saveLoginEntry(approvalId: string, input: { username: stri
   }
 }
 
+/** 自己登录卡上抓到登录以后那块：存进密码管理器或不用。密码不在请求里（服务端内存里那份），结果写回卡上，不回助手。 */
+export async function saveLoginCapture(approvalId: string, input: import("../../shared/types.ts").LoginCaptureAnswer) {
+  try {
+    const result = await api.answerLoginCapture(approvalId, input);
+    if (result.approval) applyEvent({ type: "approval", approval: result.approval });
+    return true;
+  } catch (e) {
+    set({ notice: errText(e) });
+    return false;
+  }
+}
+
 /**
  * 登录卡的「去登录」：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
  * 同时把这个助手的浏览器拉起来、提到最前（浏览器可能已被空闲回收），用户一进去看到的就是要登录的页面。

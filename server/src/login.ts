@@ -243,8 +243,8 @@ function noFieldsText(info: PageInfo): string {
   return `当前页面（${info.url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
 }
 
-/** 录入卡存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
-function entryProviders(runtime: HobRuntime, assistantId: string): LoginEntryApproval["providers"] {
+/** 录入卡、抓到的登录存到哪：自带密码库（id 是 vault）排第一当默认，其余照插件顺序；同一个插件只列一次。 */
+export function entryProviders(runtime: HobRuntime, assistantId: string): LoginEntryApproval["providers"] {
   const seen = new Set<string>();
   return runtime.plugins.credentialProviders(assistantId, "save")
     .sort((a, b) => Number(b.pluginId === "vault") - Number(a.pluginId === "vault"))
@@ -332,6 +332,20 @@ export async function prepareLogin(runtime: HobRuntime, assistantId: string, sit
 
 export function entryDetail(providerName: string): string {
   return `密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进${providerName}再填进登录页，助手看不到。`;
+}
+
+/** 存进密码管理器的名称：助手写的网站名去掉「」这类引号；写的是网址时用主机名。 */
+export function siteNameOf(site: string, fallback: string): string {
+  const text = site.trim().replace(/^[「『"'“]+|[」』"'”]+$/g, "");
+  const parsed = text ? parseUrl(text) : undefined;
+  if (parsed && /^https?:$/.test(parsed.protocol) && parsed.hostname) return parsed.hostname.toLowerCase();
+  return text || fallback;
+}
+
+/** 存进密码管理器的网址：有非标准端口时保留协议和端口，否则用 https://主机名。 */
+export function savedUriFor(host: string, pageUrl?: string): string {
+  const parsed = pageUrl ? parseUrl(pageUrl) : undefined;
+  return parsed?.port ? parsed.origin : `https://${host}`;
 }
 
 /** 出卡的三种情况和回模型的那句（结束这一轮）。 */

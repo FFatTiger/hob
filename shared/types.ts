@@ -1172,6 +1172,28 @@ export interface LoginEntryApproval {
   result?: string; // 收起后那一行：填写失败的原因
 }
 
+/** 用户自己登录时 Hob 在页面里抓到的登录：只有主机名、用户名和能存的提供者，密码只在服务端内存里。 */
+export interface LoginCapture {
+  host: string;
+  username: string;
+  providers: LoginEntryProvider[];
+  /** 密码管理器里已经有这个主机、这个用户名的条目：按钮是「更新密码」，不给就是新存一条 */
+  existing?: { provider: string; providerName: string; id: string; name: string; uris: string[] };
+  state?: "pending" | "saved" | "failed" | "dismissed";
+  provider?: string;
+  providerName?: string;
+  /** 保存失败的原因（不含密码），可以重试 */
+  error?: string;
+  result?: string;
+}
+/** 卡上这一块的操作：存进密码管理器（可改用户名、备注、提供者）或不用。密码不在请求里。 */
+export interface LoginCaptureAnswer {
+  action: "save" | "dismiss";
+  username?: string;
+  notes?: string;
+  provider?: string;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1193,7 +1215,7 @@ export interface Approval {
   groupId?: string; // 在群里提的问题：卡片进群的时间线
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
-  login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval }; // login 工具的交接信息：自己登录卡、批准卡、录入卡，或新密码批准卡
+  login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   createdAt: Iso;
   answeredAt?: Iso;

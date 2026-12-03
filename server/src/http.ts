@@ -30,6 +30,7 @@ import type {
   UsagePriceSaved,
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
+import { answerLoginCapture } from "./login-capture.ts";
 import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
@@ -2185,6 +2186,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       ...(body.self ? { self: true } : {}),
       ...(typeof body.username === "string" ? { username: body.username } : {}),
       ...(typeof body.password === "string" ? { password: body.password } : {}),
+      ...(typeof body.provider === "string" ? { provider: body.provider } : {}),
+    });
+    return c.json(result.body as Record<string, unknown>, result.status as 200);
+  });
+
+  app.post("/api/approvals/:id/capture", async (c) => {
+    const body = await c.req.json().catch(() => ({})) as { action?: unknown; username?: unknown; notes?: unknown; provider?: unknown };
+    if (body.action !== "save" && body.action !== "dismiss") return c.json({ error: "缺操作：save 或 dismiss" }, 400);
+    const result = await answerLoginCapture(runtime, c.req.param("id"), {
+      action: body.action,
+      ...(typeof body.username === "string" ? { username: body.username } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
       ...(typeof body.provider === "string" ? { provider: body.provider } : {}),
     });
     return c.json(result.body as Record<string, unknown>, result.status as 200);

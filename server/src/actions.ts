@@ -15,8 +15,7 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, hideSecrets, rememberAutoLogin } from "./login.ts";
-import { parseUrl } from "./uri-match.ts";
+import { candidateId, fillCandidate, fillLoginPage, hideSecrets, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { setTopicRule } from "./topic-config.ts";
@@ -502,10 +501,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       return { status: 400, body: { error: message } };
     }
     // 存进密码管理器的名称用助手写的网站名（去掉「」这类引号）；网址带非标准端口时保留协议和端口
-    const name = site.trim().replace(/^[「『"'“]+|[」』"'”]+$/g, "") || entry.host;
-    const parsedEntryUrl = entry.pageUrl ? parseUrl(entry.pageUrl) : undefined;
-    const savedUri = parsedEntryUrl?.port ? parsedEntryUrl.origin : `https://${entry.host}`;
-    const uris = [savedUri];
+    const name = siteNameOf(site, entry.host);
+    const uris = [savedUriFor(entry.host, entry.pageUrl)];
     let savedId: string;
     try {
       const saved = await runtime.plugins.callCredential(provider, { name, uris, username, password });

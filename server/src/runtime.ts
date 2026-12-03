@@ -2,6 +2,7 @@ import { AppHost } from "./apps.ts";
 import { appScriptTools } from "./apps-tools.ts";
 import { homedir } from "node:os";
 import { settlePluginCard } from "./actions.ts";
+import { watchLoginCaptures } from "./login-capture.ts";
 import { PluginHost } from "./plugin-host.ts";
 import { ProviderPluginManager, type ProviderPluginManagerOptions } from "./provider-plugins.ts";
 import { ScriptToolCredentials } from "./script-tools.ts";
@@ -269,5 +270,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
   plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
+  // 自己登录卡挂着的时候盯着浏览器，抓用户手动登录的密码（只放内存）
+  watchLoginCaptures(runtime);
   return runtime;
 }

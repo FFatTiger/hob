@@ -42,6 +42,7 @@ import {
   openJob,
   replyJob,
   retryDelegation,
+  saveLoginCapture,
   saveLoginEntry,
   select,
   selectGroup,
@@ -609,6 +610,7 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
       <div className="qt">{approval.title}</div>
       <div className="qs">{t("网站：{site}", { site: login.site })}</div>
       <div className="qs">{login.reason}</div>
+      {login.capture ? <LoginCaptureBlock approval={approval} /> : null}
       {approval.status === "expired" ? <div className="opts"><div className="opt">{t("已结束")}</div></div> : done ? <div className="opts"><div className="opt chosen"><Icon name="check" size={15} />{t("已完成")}</div></div> : (
         <div className="qfoot qacts">
           <button className="hob-btn hob-btn-primary" onClick={() => openLoginDesktop(approval.id, approval.assistantId)}>
@@ -616,6 +618,47 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * 自己登录卡上抓到登录以后多出来的一块：用户名可改、备注选填，能存的提供者不止一个时选存到哪；
+ * 密码管理器里已有同主机同用户名的条目时是「更新密码」。保存结果写在这一块上，卡还挂着等用户点「完成」。
+ */
+function LoginCaptureBlock({ approval }: { approval: Approval }) {
+  const capture = approval.login!.capture!;
+  const [username, setUsername] = useState(capture.username);
+  const [notes, setNotes] = useState("");
+  const [provider, setProvider] = useState(capture.existing?.provider ?? capture.providers[0]?.provider ?? "");
+  const [busy, setBusy] = useState(false);
+  const providerName = capture.providers.find((item) => item.provider === provider)?.providerName ?? capture.providers[0]?.providerName ?? "";
+  const update = capture.existing !== undefined && capture.existing.provider === provider;
+  const pending = capture.state !== "saved" && capture.state !== "dismissed";
+  const run = async (body: { action: "save" | "dismiss"; username?: string; notes?: string; provider?: string }) => {
+    if (busy) return;
+    setBusy(true);
+    await saveLoginCapture(approval.id, body);
+    setBusy(false);
+  };
+  return (
+    <div className="qfill-capture">
+      <div className="qfill-capture-title">{capture.username ? t("检测到你在 {host} 登录了 {username}", { host: capture.host, username: capture.username }) : t("检测到你在 {host} 登录了", { host: capture.host })}</div>
+      {pending ? (
+        <div className="qfill-group">
+          <div className="qfill-row"><label className="qfill-label" htmlFor={`capture-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`capture-user-${approval.id}`} className="qfill-input" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
+          <div className="qfill-row"><label className="qfill-label" htmlFor={`capture-notes-${approval.id}`}>{t("备注")}</label><span className="qfill-inputwrap"><textarea id={`capture-notes-${approval.id}`} className="qfill-input qfill-notes" rows={2} placeholder={t("选填")} value={notes} onChange={(event) => setNotes(event.target.value)} /></span></div>
+          {capture.providers.length > 1 ? <div className="qfill-row"><label className="qfill-label" htmlFor={`capture-provider-${approval.id}`}>{t("存到")}</label><span className="qfill-selectwrap"><select id={`capture-provider-${approval.id}`} className="qfill-select" value={provider} onChange={(event) => setProvider(event.target.value)}>{capture.providers.map((item) => <option key={item.provider} value={item.provider}>{item.providerName}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
+        </div>
+      ) : null}
+      {capture.state === "saved" && capture.result ? <div className="qfill-result"><Icon name="check" size={15} />{capture.result}</div> : null}
+      {capture.state === "failed" && capture.error ? <div className="qfill-entry-error">{capture.error}</div> : null}
+      {pending ? (
+        <div className="qfoot qacts">
+          <button className="hob-btn" disabled={busy} onClick={() => void run({ action: "dismiss" })}>{t("不用")}</button>
+          <button className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void run({ action: "save", username, notes, provider })}>{update ? t("更新密码") : t("存进 {provider}", { provider: providerName })}</button>
+        </div>
+      ) : null}
     </div>
   );
 }

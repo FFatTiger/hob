@@ -12,6 +12,7 @@ import type { PushSender } from "../src/push.ts";
 import { PiHost } from "../src/pi.ts";
 import { hashPassword } from "../src/password.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
+import { stopLoginCaptures } from "../src/login-capture.ts";
 import { defaultSettings } from "../src/settings.ts";
 
 export function seedPluginSource(home: string): void {
@@ -140,6 +141,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     close: () => {
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
+      stopLoginCaptures(runtime);
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
       void runtime.apps.close();

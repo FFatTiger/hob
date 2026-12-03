@@ -1798,6 +1798,11 @@ svg.i {
 .qfill-options { margin-top: 8px; }
 .qfill-hint { color: var(--text3); font-size: 12.5px; line-height: 1.55; margin-top: 10px; }
 .qfill-entry-error { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 10%, var(--card)); color: var(--danger); font-size: 13px; }
+/* 自己登录卡上抓到登录以后多出来的一块：用户名可改、备注选填、选存到哪个提供者 */
+.qfill-capture { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.qfill-capture-title { font-size: 13.5px; color: var(--text); }
+.qfill-capture .qfill-group { margin-top: 8px; }
+.qfill-notes { resize: vertical; min-height: 40px; font: inherit; padding: 0; border: 0; background: transparent; color: var(--text); outline: none; }
 .qfill-result { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--text2); font-size: 14px; overflow-wrap: anywhere; }
 .qfill-result svg { flex: none; }
 .qfill .qacts .hob-btn:not(.hob-btn-primary) { background: var(--card); }

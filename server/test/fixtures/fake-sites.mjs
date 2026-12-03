@@ -177,6 +177,16 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       return send(200, page("Example 网盘", "<p><a href=\"/login\">登录</a></p>"));
     }
 
+    // ---------- journal.example.org：表单用 XHR 提交、不跳页（密码框里的值还在），测抓到登录和命令输出里抹掉密码 ----------
+    if (site === "journal.example.org") {
+      if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 日志 · 登录", `<form id="login" method="post" action="/login"><label>邮箱<input type="email" name="email" autocomplete="username" required></label><label>密码<input type="password" name="password" autocomplete="current-password" required></label><button type="submit">登录</button></form><p id="status"></p><script>document.getElementById("login").addEventListener("submit", async (event) => { event.preventDefault(); const response = await fetch("/login", { method: "POST", body: new URLSearchParams(new FormData(event.target)) }); document.getElementById("status").textContent = (await response.json()).ok ? "登录成功" : "登录失败"; });</script>`));
+      if (url.pathname === "/login" && req.method === "POST") {
+        record("login", { username: body.email, usernameOk: true, passwordOk: true, passwordLength: body.password?.length ?? 0 });
+        return send(200, JSON.stringify({ ok: true }), { "content-type": "application/json" });
+      }
+      return send(404, page("Example 日志", "<p>没有这个页面</p>"));
+    }
+
     // ---------- chat.example.org：只能用第三方账号登录的页面（没有账号密码框） ----------
     if (site === "chat.example.org") {
       if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 聊天 · 登录", `<p>用以下账号继续：</p><p><a href="/oauth?q=Provider" id="oauth">使用 Provider 账号登录</a></p>`));

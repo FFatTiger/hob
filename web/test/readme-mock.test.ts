@@ -1,9 +1,33 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
+import { characterForFace, getAvatarSeries, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { parseSprite } from "../../shared/sprites.ts";
 import { createMock } from "../src/mock.ts";
 
 describe("README 演示场景", () => {
+  it("头像场景：首页上每个助手的头像都在同一套像素动物里，不再混着旧形象", async () => {
+    const api = createMock("avatar-pixel");
+    const bootstrap = await api.bootstrap();
+    const series = getAvatarSeries(bootstrap.settings.settings.general.avatarSeries);
+    expect(series.id).toBe("animals-pixel");
+    // 群的头像拼的是成员的头像，成员都在这一套里，群自然也在一套里
+    const missing = bootstrap.assistants.filter((assistant) => !characterForFace(series, parseSprite(assistant.sprite)?.face));
+    expect(missing.map((assistant) => assistant.name)).toEqual([]);
+  });
+
+  it("全家福场景：描述、画风和画出来的四个角色是同一套东西", async () => {
+    const api = createMock("cast-lineup");
+    const avatars = (await api.bootstrap()).avatars!;
+    const series = avatars.series.find((entry) => entry.id === "user-cast302")!;
+    // 描述写的是住在旧收音机里的小机器人，画风就得是像素，画出来的也得是像素网格（不是贴图的动物）
+    expect(series.design?.description).toContain("机器人");
+    expect(series.kind).toBe("pixel");
+    const drawn = avatars.generated.filter((entry) => entry.seriesId === series.id);
+    expect(drawn).toHaveLength(4);
+    for (const entry of drawn) expect((entry.character as PixelAvatarCharacter).art.length).toBeGreaterThan(0);
+  });
+
   it("电脑对话中的任务、页面和确认卡引用有效数据", async () => {
     const api = createMock("readme-chat");
     const conversation = await api.items("hob");

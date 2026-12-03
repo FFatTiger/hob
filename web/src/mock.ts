@@ -82,7 +82,7 @@ import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts"
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type ImageAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
+import { ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
 import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
@@ -133,7 +133,7 @@ const MOCK_FACES: Face[] = [
 
 /**
  * 302 演示用的一套选角：原创世界「旧收音机里的小机器人」，角色、动作都是现编的，不写用户自己的环境。
- * 图用现有的扁平动物图标代替，页面上标「演示」。
+ * 图用 297 那套真实生成的小机器人（像素），和这句描述、画风对得上，页面上标「演示」。
  */
 const CAST_WORLD = "一群住在旧收音机里的小机器人，各有各的岗位";
 const CAST_ROLES: AvatarRole[] = [
@@ -671,11 +671,19 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   // README 英文版截全家福这一页（票 335）：角色名和那句描述跟界面语言走
   const say: Say = (zh, english) => (englishDemo(scene) ? english : zh);
   const castRoles = CAST_ROLES.map((role, index) => ({ ...role, name: say(role.name, CAST_ROLE_NAMES_EN[index]!) }));
-  // 每个角色一张演示图（现有的扁平动物），character 是图片系列的角色
-  const castArt = (role: AvatarRole, animal: string, id: string): ImageAvatarCharacter => ({ id, name: role.name, keywords: [], src: `/avatars/animals-flat/${animal}.webp` });
-  const castStyle = avatarStyleById("flat")!;
+  // 每个角色一张演示图：297 那套真实生成的圆脸机器人（像素网格），和描述、画风、全家福是同一套东西
+  const CAST_ROBOT_IMAGES = ["/mock/design-297/robot/gen-w17r1o.png", "/mock/design-297/robot/gen-aslr1i.png", "/mock/design-297/robot/gen-26ikcy.png", "/mock/design-297/robot/gen-nhlk9b.png"];
+  const castStyle = avatarStyleById("pixel")!;
   const castSeriesId = "user-cast302";
-  const castEntries = castRoles.map((role, index) => ({ id: `gen-cast${index + 1}`, seriesId: castSeriesId, face: role.face, createdAt: at(20), subject: role.subject, character: castArt(role, ["lion", "dog", "bear", "owl"][index]!, `gen-cast${index + 1}`) }));
+  const castEntries = castRoles.map((role, index) => ({
+    id: `gen-cast${index + 1}`,
+    seriesId: castSeriesId,
+    face: role.face,
+    createdAt: at(20),
+    subject: role.subject,
+    character: { ...(MOCK_ROBOT_CHARACTERS[index]!.character as PixelAvatarCharacter), id: `gen-cast${index + 1}`, name: role.name, keywords: [] },
+  }));
+  const castEntryImage = (characterId: string) => CAST_ROBOT_IMAGES[castEntries.findIndex((entry) => entry.id === characterId)] ?? CAST_ROBOT_IMAGES[0]!;
   const castEntry = (characterId: string) => castEntries.find((entry) => entry.id === characterId);
   const castRunFor = (role: AvatarRole, characterId: string, status: AvatarGenRun["status"], startedAgo: number): AvatarGenRun => ({
     id: `gen-cast-${role.face}`,
@@ -686,7 +694,7 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
     status,
     step: status === "running" ? "image" : undefined,
     role,
-    attempts: [{ n: 1, image: { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntry(characterId)?.character.src ?? "/avatars/animals-flat/lion.webp" } }],
+    attempts: [{ n: 1, image: { path: "/mock/avatar-gen/fitness-2-pass.png", width: 1024, height: 1024 }, result: { kind: "image", src: castEntryImage(characterId) } }],
     ...(status === "done" ? { characterId } : {}),
     auto: true,
     startedAt: at(startedAgo),
@@ -695,7 +703,10 @@ function mockAvatarGen(current: string, scene: SceneId, assistants: AssistantSum
   const CAST_LINEUP: AvatarSeries = {
     id: castSeriesId,
     name: say("旧收音机", "Old radio"),
-    kind: "image",
+    kind: "pixel",
+    size: 36,
+    ink: "#3a1300",
+    colorSlots: {},
     style: castStyle.id,
     hob: castEntries[0]!.id,
     supportsProps: false,
@@ -976,6 +987,19 @@ function buildDb(scene: SceneId): Db {
       busy: false,
     },
   ];
+
+  // 头像截图（README「Avatars」）要的是整套换成一种画风：每个助手（含群里的成员）都用像素动物里的角色，
+  // 不再混着旧火苗和生成的老头像。其他场景里这些助手照旧用自己的头像。
+  if (scene === "avatar-pixel") {
+    const pixelFaces: Record<string, string> = {
+      bird: "database:blue", house: "house:orange", coin: "coin:green", leaf: "gym:green", travel: "house:teal",
+      po: "kanban:purple", arch: "palette:slate",
+    };
+    for (const assistant of assistants) {
+      const sprite = pixelFaces[assistant.id];
+      if (sprite) assistant.sprite = sprite;
+    }
+  }
 
   const approval = (
     id: string,
@@ -3179,15 +3203,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "calendar", version: "1.0.0", manifest: { name: "日历", description: "查看和安排日程。", extensions: { "com.hob.plugins": { categories: ["productivity"] } } }, installed: false },
   ];
   const mockPluginModelOriginals = new Map<string, import("../../shared/types.ts").PluginProviderModelView>();
-  /** 302 演示：给这套系列的一个头像画一张（直接算完成），定基准那一步不自动确认。 */
+  /** 302 演示：给这套系列的一个头像画一张（直接算完成），定基准那一步不自动确认。画出来的是同一套小机器人（297 那套真生成的像素图）。 */
   const mockCastDraw = (series: AvatarSeries, face: string): void => {
     const role = series.design?.roles?.find((entry) => entry.face === face);
     if (!role) return;
     const id = uid("gen-cast");
     const users = db.assistants.filter((entry) => parseSprite(entry.sprite)?.face === face);
-    const animals = ["lion", "dog", "bear", "owl", "cat", "fox"];
-    const animal = animals[db.avatars.generated.filter((entry) => entry.seriesId === series.id).length % animals.length]!;
-    const character: ImageAvatarCharacter = { id, name: role.name, keywords: [], face, src: `/avatars/animals-flat/${animal}.webp` };
+    // 全家福里已经画了几张，就轮着用下一张机器人，四张用完后重复
+    const used = db.avatars.generated.filter((entry) => entry.seriesId === series.id).length;
+    const art = MOCK_ROBOT_CHARACTERS[used % MOCK_ROBOT_CHARACTERS.length]!.character as PixelAvatarCharacter;
+    const character: PixelAvatarCharacter = { ...art, id, name: role.name, keywords: [], face };
     db.avatars.generated = [...db.avatars.generated.filter((entry) => entry.seriesId !== series.id || entry.face !== face), { id, seriesId: series.id, face, createdAt: new Date().toISOString(), subject: role.subject, character }];
     db.avatars.runs = [{ id, seriesId: series.id, face, assistantId: users[0]?.id ?? "", assistantName: users.map((entry) => entry.name).join("、") || role.name, status: "done", role, characterId: id, attempts: [{ n: 1 }], auto: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString() }, ...db.avatars.runs];
   };
@@ -5919,8 +5944,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { faces: clone(db.faces), assistant: clone(assistant(assistantId)!) };
     },
     avatarNoticeDismiss: async () => ({ ok: true }),
-    // 设计一系列（演示）：建一套设计中的系列，样图按场景准备好的那样摆着
-    // 设计一系列（演示）：新建一套选角表已就绪的系列（图用现有的扁平动物图标代替，标「演示」）
+    // 设计一系列（演示）：新建一套选角表已就绪的系列（图用 297 那套真实生成的小机器人，标「演示」）
     avatarDesignStart: async (input) => {
       const id = uid("user-").replace(/[^a-z0-9-]/g, "").toLowerCase();
       const style = avatarStyleById(input.style ?? "flat");

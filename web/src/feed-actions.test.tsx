@@ -1,0 +1,78 @@
+// 首页动态的三个动作：不感兴趣（可撤销）、收藏（走现有收藏，会话 kind 是 feed）、聊聊（打开助手对话并把动态放进引用）。
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeedPost } from "../../shared/types.ts";
+
+const storage = new Map<string, string>();
+const api = vi.hoisted(() => ({
+  feed: vi.fn(), feedReaction: vi.fn(), feedSeen: vi.fn(), stars: vi.fn(), addStar: vi.fn(), deleteStar: vi.fn(),
+  items: vi.fn(), profile: vi.fn(),
+}));
+
+vi.mock("./api.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./api.ts")>();
+  return { ...original, realApi: { ...original.realApi, ...api } };
+});
+vi.mock("./theme.ts", () => ({ resolveTheme: () => ({ dark: false }), updateStatusColor: () => undefined, updateManifest: () => undefined, isNarrow: () => window.innerWidth < 768 }));
+
+let store: typeof import("./store.ts");
+const post: FeedPost = { id: "f-1", assistantId: "hob", at: "2026-12-03T02:30:00.000Z", text: "一条动态的正文，够长到放进引用时截成一句。", unread: true };
+
+beforeAll(async () => {
+  vi.stubGlobal("location", { search: "", hash: "" });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+  vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener: () => undefined }), innerWidth: 1440 });
+  vi.stubGlobal("document", { documentElement: { classList: { toggle: () => undefined }, style: {} } });
+  store = await import("./store.ts");
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const state = store.getState();
+  state.assistants = [{ id: "hob", name: "Hob", duty: "", primary: true, hidden: false, unread: 0, createdAt: "2026-01-01" }] as typeof state.assistants;
+  state.assistantTopics = [];
+  state.feed = [{ ...post }];
+  state.stars = [];
+  state.sel = null;
+  state.gsel = null;
+  state.composerDrafts = new Map();
+  api.items.mockResolvedValue({ items: [], hasMore: false, jobs: [], approvals: [], drafts: [] });
+  api.profile.mockResolvedValue({});
+});
+
+describe("首页动态的三个动作", () => {
+  it("不感兴趣先改本地，服务端回来再对齐；撤销一样", async () => {
+    api.feedReaction.mockResolvedValue({ post: { ...post, reaction: "less" } });
+    await store.reactFeed("f-1", "less");
+    expect(store.getState().feed[0]!.reaction).toBe("less");
+    expect(api.feedReaction).toHaveBeenCalledWith("f-1", "less");
+
+    api.feedReaction.mockResolvedValue({ post: { ...post } });
+    await store.reactFeed("f-1", null);
+    expect(store.getState().feed[0]!.reaction).toBeUndefined();
+  });
+
+  it("看过就去掉未读点；点聊聊时也告诉服务端这条被拿去聊过", async () => {
+    api.feedSeen.mockResolvedValue({ post: { ...post, unread: false } });
+    await store.seenFeed("f-1");
+    expect(store.getState().feed[0]!.unread).toBe(false);
+    expect(api.feedSeen).toHaveBeenCalledWith("f-1", false);
+  });
+
+  it("收藏走现有收藏：会话 kind 是 feed，id 是发这条的助手", async () => {
+    api.addStar.mockResolvedValue({ star: {} });
+    api.stars.mockResolvedValue({ stars: [{ conversation: { kind: "feed", id: "hob" }, itemId: "f-1", speaker: "hob", at: post.at, starredAt: post.at, text: post.text }] });
+    api.feed.mockResolvedValue({ posts: [{ ...post, starred: true }] });
+    await store.starFeed(post);
+    expect(api.addStar).toHaveBeenCalledWith({ conversation: { kind: "feed", id: "hob" }, itemId: "f-1" });
+    expect(store.getState().feed[0]!.starred).toBe(true);
+  });
+
+  it("聊聊打开那个助手的对话，把动态作为引用放进输入框，不直接发", async () => {
+    api.feedSeen.mockResolvedValue({ post: { ...post, unread: false } });
+    await store.chatFeed(post);
+    expect(store.getState().sel).toBe("hob");
+    expect(store.composerDraft(store.getState()).quote).toEqual({ itemId: "f-1", text: post.text.slice(0, 60) });
+    expect(store.composerDraft(store.getState()).text).toBe("");
+    expect(api.feedSeen).toHaveBeenCalledWith("f-1", true);
+  });
+});

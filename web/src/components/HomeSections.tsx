@@ -7,7 +7,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { isFollowUpRoutine } from "../../../shared/proactive.ts";
-import { homeGroups, type AssistantRowData, type ConversationEntry } from "../home.ts";
+import { homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
@@ -209,25 +209,17 @@ export function AssistantRow({
   );
 }
 
-/** 群里派的任务在哪：「群名」，话题里的是「群名 · 话题名」；群已经不在了就不写。 */
-function placeOf(groups: GroupSummary[], gid: string | undefined): string {
-  const place = gid ? groups.find((g) => g.id === gid) : undefined;
-  if (!place) return "";
-  const parent = place.parentId ? groups.find((g) => g.id === place.parentId) : undefined;
-  return parent ? `${parent.name} · ${place.name}` : place.name;
-}
-
 /** 进行中的任务：哪个助手的、在哪个群（话题），正在做哪一步（最近一行活动）。 */
 function liveText(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[]): string {
   const last = job.activity.at(-1);
-  return [owner?.name, placeOf(groups, job.groupId), last ? activityParts(last).join(" ") : ""].filter(Boolean).join(" · ");
+  return [owner?.name, placeText(groups, job.groupId), last ? activityParts(last).join(" ") : ""].filter(Boolean).join(" · ");
 }
 
 /**
  * 点首页的任务行：先进这个任务所在的地方——群里派的进那个群（话题），助手话题进那个话题，否则进助手的对话，
  * 手机上就是对话页；再展开任务详情。都不在了就只开详情。
  */
-function openJobRow(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[], assistantTopics: AssistantTopicSummary[]) {
+export function openJobRow(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[], assistantTopics: AssistantTopicSummary[]) {
   const before = getState();
   const currentKey = before.gsel ?? (before.sel ? assistantSessionKey(before.sel, before.tsel) : null);
   const targetKey = job.groupId ?? assistantSessionKey(job.assistantId, job.topicId);

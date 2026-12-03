@@ -377,6 +377,16 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **安静时段**：只推迟助手自己设的跟进：到点时若在安静时段内，记一条推迟记录，到安静时段结束再送；同一条已经排着就不重复记。推迟记录持久化在 `system/proactive.json`，启动时补送还没到的和已经到点的。主动看一眼在安静时段内直接跳过；用户自己在界面上设的定时、任务结果和对话里的回复不推迟。
 - **助手自己设的跟进**：用现有单次定时，`instructionBy` 是助手 id、`once: true`；不新增对象。定时列表、对话时间线照旧显示，列表里多一个「跟进」标记。什么时候设由系统提示词讲，代码只按 `instructionBy` 和 `once` 认定。
 
+## 首页动态（`server/src/feed.ts`）
+
+- **设置**：`settings.general.feed`（`FeedSettings`）：`enabled`、`dailyLimit`（3 / 5 / 10）。默认开、每天最多 5 条；旧设置缺这一节时按默认补上。设置 → 通知 → 动态里改，保存后立即重排。关掉以后不再跑新的一轮，首页那一块只剩已经发过的。
+- **存储**：动态本身和用户反应在 `HOB_HOME/feed/posts.jsonl`，一行一条：`id`、`assistantId`、`at`、`text`、可选的链接块、`reaction`（`less`）、`seen`、`chats`。收藏不另存，读 `system/stars.json` 里 `conversation.kind === "feed"` 的条目；`unread` 由 `seen` 反推。每一轮的会话记录在 `assistants/<id>/feed/<时间>.jsonl`，不进对话、不进任务列表。
+- **调度**：和主动联系共用 `general.proactive` 的间隔和安静时段（`server/src/proactive.ts` 的 `intervalCron`、`isQuiet`）。每个最近 7 天和用户说过话的助手每天最多一轮；一次 tick 只让一个助手做一轮，先排最久没轮的，自然错开。当天所有助手一共发满 `dailyLimit` 条就不再跑；安静时段里不跑。轮过的助手记在 `HOB_HOME/feed/state.json`，失败也算一轮，不在同一小时里反复重试。
+- **动态这一轮**：独立后台会话，用这个助手的任务模型（`jobModel`）。系统提示词是票 342 设计 8 的原文，加上助手的身份、职责、用户信息、规则和本地记忆。带给模型的事实由代码整理：用户最近 14 天对这个助手的原话（太长截掉最早的）、这个助手最近 30 条动态和每条的反应（不感兴趣 / 收藏了 / 拿去聊过 / 看过没反应 / 还没看）、现在几点、今天还能发几条。工具只有 `web_search`、`web_fetch` 和 `post_feed`；没有可用的联网搜索时这一轮不跑。
+- **`post_feed`**：`{text, url?}`。链接块的网站名、标题和分享图由代码去取（`og:site_name` / `og:title` / `og:image`，退回 `title` 和域名），取不到就挡下并告诉模型原因；同一个网址 30 天内只发一次；当天发满也挡下。返回「已发出，今天还能发 N 条。」。
+- **用户反应**：`POST /api/feed/:id/reaction {reaction: "less" | null}` 标不感兴趣或撤销；`POST /api/feed/:id/seen {chat?}` 记看过（点「聊聊」时 `chat: true`，下一轮知道这条被拿去聊过）。收藏走现有 `/api/stars`，会话是 `{kind: "feed", id: 发这条的助手}`，`itemId` 是动态 id。反应变化和新动态都推 `feed` 实时事件，打开着的首页重拉。
+- **对话里的一句**：所有助手的系统提示词里都有 `FEED_LINE`：动态是什么、想多看或少看哪类用 `set_rule` 记规则、整个关掉或改条数去设置里调。
+
 ## 记忆（长期记忆）
 
 记忆是所有助手共用的一份（关于用户的事实、偏好、约定），不属于某个助手；助手的职责写在职责和详细职责里，做事方式放在规则或技能里。
@@ -724,6 +734,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - `POST /api/approvals/:id {key}` 或 `{text}`（用户没选选项、自己写的一段，空白和超长都是 400）、`POST /api/drafts/:id/create {topics?}`（可选覆盖草稿的多话题开关）、`POST /api/drafts/:id/dismiss`
   - `POST /api/routines`（支持 `groupId` / `topicId` 指定归属会话）、`PATCH /api/routines/:id`、`DELETE /api/routines/:id`、`POST /api/routines/:id/run`
   - `POST /api/jobs/:id/reply {text}`、`POST /api/jobs/:id/stop`
+  - `GET /api/feed` → 动态（新的在前，带反应、收藏和未读）；`POST /api/feed/:id/reaction {reaction: "less" | null}`、`POST /api/feed/:id/seen {chat?}`（见上文“首页动态”）
   - `GET /api/jobs?assistantId&groupId&topicId&exact&status&before&limit` → 工作记录：全部任务，新的在前，分页；`groupId` 默认含该群及其话题，带 `exact=1|true` 仅精确匹配该群/话题，`topicId` 精确筛选助手话题任务
   - `GET /api/knowledge?origin&collection&kind&assistantId&groupId&topicId&exact&q&before&limit` → 知识库列表；支持与 `/api/jobs` 同口径的 `groupId` / `topicId` / `exact` 筛选
   - `GET /api/jobs/:id/transcript` → 任务过程（步骤列表，从 `worker.jsonl` 推导；单步输出超 20KB 时截断并给出全文路径）

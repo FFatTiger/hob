@@ -11,6 +11,7 @@ import type {
   ClaudeCodeView,
   DesktopView,
   EmbeddingSettings,
+  FeedSettings,
   ImageKeyView,
   ImageSettings,
   LoreTestResult,
@@ -45,6 +46,7 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
+import { feedSettings } from "../../../shared/feed.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -2385,6 +2387,45 @@ function ProactiveGroup() {
   );
 }
 
+/** 设置 → 通知：首页动态的开关和每天条数。 */
+function FeedGroup() {
+  const s = useApp();
+  const feedback = useSaveFeedback();
+  const feed = feedSettings(s.settings.settings.general);
+  const save = (next: FeedSettings) => void feedback.save({ general: { feed: next } });
+
+  return (
+    <Group>
+      <div className="lbl">{t("动态")}</div>
+      <div className="ctl">
+        <span style={{ fontSize: 14 }}>{t("发动态给我")}</span>
+        <span className="sp" />
+        <button
+          className={`tog${feed.enabled ? "" : " off"}`}
+          title={feed.enabled ? t("关闭动态") : t("开启动态")}
+          onClick={() => save({ ...feed, enabled: !feed.enabled })}
+        />
+      </div>
+
+      <div className="lbl sub">{t("每天最多几条")}</div>
+      <div className="ctl">
+        <Select
+          value={String(feed.dailyLimit)}
+          disabled={feedback.busy}
+          onChange={(value) => save({ ...feed, dailyLimit: Number(value) })}
+          options={[
+            { value: "3", label: "3" },
+            { value: "5", label: "5" },
+            { value: "10", label: "10" },
+          ]}
+        />
+      </div>
+      <SaveFeedback message={feedback.message} />
+      <div className="note">{t("助手按你聊过的事在后台找来的内容，放在首页动态里；不推送，想看的时候去翻。")}</div>
+    </Group>
+  );
+}
+
 /** 设置 → 通知：本机推送开关、已订阅设备、测试、iOS 说明。 */
 function PushSection() {
   const s = useApp();
@@ -2499,6 +2540,8 @@ function PushSection() {
       </Group>
 
       <ProactiveGroup />
+
+      <FeedGroup />
 
       <Group>
         <div className="lbl">{t("已订阅的设备")}</div>

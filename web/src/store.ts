@@ -1,6 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
+import { homeLayout, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
@@ -80,7 +81,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -173,6 +174,10 @@ export interface State {
   stars: StarredMessage[];
   starsError: string | null;
   /** 页面：助手做出来的网页，定时更新的排在前面 */
+  /** 首页的动态（新的在前）；拉不到就是空的，首页那一块不出现 */
+  feed: FeedPost[];
+  /** 动态拉不到时的原因；首页那一块照实说，不用空列表冒充没有内容 */
+  feedError: string | null;
   apps: AppSummary[];
   appsError: string | null;
   appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
@@ -312,6 +317,15 @@ export function loadSideWidth(): number | undefined {
 export function saveSideWidth(width: number | null) {
   saveUi({ sideWidth: width === null ? null : clampSideWidth(width) });
 }
+
+/** 电脑首页的模块排布：存在这台浏览器里，没排过就用默认的。 */
+export function loadHomeLayout(): HomeLayout {
+  return homeLayout(loadUi().homeLayout);
+}
+
+export function saveHomeLayout(layout: HomeLayout) {
+  saveUi({ homeLayout: layout });
+}
 /** 这台页面客户端的标识：上报可见性；SSE 断了服务端就把这台当不可见。 */
 const CLIENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 let watchingVisibility = false;
@@ -418,6 +432,8 @@ function initial(): State {
     globalRules: { rules: null, error: null, busy: false },
     stars: [],
     starsError: null,
+    feed: [],
+    feedError: null,
     apps: [],
     appsError: null,
     appsFilter: null,
@@ -1400,6 +1416,7 @@ async function loadBootstrap(reconnect = false) {
     void loadStars();
     // 启动就把应用拉下来：对话里的应用卡、右栏「应用」页签都靠这份列表，不拉的话刷新后卡片会显示成「应用已删除」
     void loadApps();
+    void loadFeed();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
@@ -1447,6 +1464,9 @@ function applyEventState(ev: HobEvent) {
   switch (ev.type) {
     case "stars":
       void loadStars();
+      break;
+    case "feed":
+      void loadFeed();
       break;
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
@@ -3876,6 +3896,40 @@ export function openStars() { set({ page: "stars", panelStack: [], sheet: false,
 export type AppsProbe = { ok: boolean; at: string; error?: string };
 /** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
 export type AppKeyInfo = { id: string; key: string; url?: string };
+
+/** 首页的动态。拉不到不藏起来：把原因放在首页那一块，不用空列表冒充没有内容。 */
+export async function loadFeed() {
+  try { const { posts } = await api.feed(); set({ feed: posts, feedError: null }); }
+  catch (error) { set({ feed: [], feedError: errText(error) }); }
+}
+
+/** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */
+export async function reactFeed(id: string, reaction: "less" | null) {
+  set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, ...(reaction ? { reaction } : { reaction: undefined }) } : post) }));
+  try { const { post } = await api.feedReaction(id, reaction); set((s) => ({ feed: s.feed.map((item) => item.id === id ? post : item) })); }
+  catch (error) { set({ notice: t("动态操作失败：{error}", { error: errText(error) }) }); void loadFeed(); }
+}
+
+/** 看过这条：去掉未读点。点「聊聊」时也记一笔，下一轮知道这条被拿去聊过。 */
+export async function seenFeed(id: string, chat = false) {
+  set((s) => ({ feed: s.feed.map((post) => post.id === id ? { ...post, unread: false } : post) }));
+  try { await api.feedSeen(id, chat); }
+  catch { /* 看过没记上不影响看，下次滚动还会再试 */ }
+}
+
+/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手。 */
+export async function starFeed(post: FeedPost) {
+  await toggleStar({ kind: "feed", id: post.assistantId }, post.id);
+  await loadFeed();
+}
+
+/** 聊聊：打开发这条的助手的对话，把动态作为引用放进输入框，不直接发。 */
+export async function chatFeed(post: FeedPost) {
+  await select(post.assistantId);
+  setQuote({ itemId: post.id, text: post.text.replace(/\s+/g, " ").slice(0, 60) });
+  focusComposer();
+  void seenFeed(post.id, true);
+}
 
 export async function loadApps() {
   try { const { apps } = await api.apps(); set({ apps, appsError: null }); }

@@ -76,7 +76,7 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type HobApi } from "./api.ts";
+import { ApiError, type FeedPost, type HobApi } from "./api.ts";
 import { currentLocale } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -150,7 +150,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
-  | "proactive" | "proactive-mobile" | "proactive-routines";
+  | "proactive" | "proactive-mobile" | "proactive-routines"
+  // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的
+  | "home-empty" | "home-asks";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -227,6 +229,8 @@ export const SCENE_UI: Record<
   "ask-rounds-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "ask-rounds-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "home-attention": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "home-empty": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
+  "home-asks": { sel: null, sideHome: true, panel: "now", collapsed: true, dark: false, mobile: "list" },
   s1: { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   s2: { sel: "bird", panel: "routine:r-daily", collapsed: false, dark: false, mobile: "list" },
   s3: { sel: "page", panel: "assistant", collapsed: false, dark: false, mobile: "list" },
@@ -769,8 +773,9 @@ function buildDb(scene: SceneId): Db {
   const avatarSeries = seriesParam && isAvatarSeriesId(seriesParam)
     ? seriesParam
     : scene === "avatar-clay" ? "animals-clay" : scene === "avatar-pixel" ? "animals-pixel" : scene.startsWith("avatar-") ? "animals-flat" : "flame";
-  // 需要演示“待确认”的场景：桌面的 s1 和手机列表的 mlist（两边截图看同一套内容）
-  const pending = s1 || scene === "mlist";
+  // 需要演示“待确认”的场景：桌面的 s1 和手机列表的 mlist（两边截图看同一套内容），
+  // 以及首页问题多到要折起来的 home-asks
+  const pending = s1 || scene === "mlist" || scene === "home-asks";
   const publishAnswered = !pending && scene !== "mchat";
 
   const assistants: AssistantSummary[] = [
@@ -807,6 +812,8 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("好的。每周五 17:00 撰写初稿，存入草稿箱，完成后通知你。", "Sure. Every Friday at 17:00 I'll write the draft, save it to the drafts folder, and tell you when it's done."), at: at(0, 10, 20) },
       unread: 2,
       busy: false,
+      // 首页「推荐」：几位助手最近一轮生成的推荐提问
+      ...(s1 ? { suggestions: [L("这周的初稿先给我看看提纲", "Show me the outline of this week's draft first")] } : {}),
     },
     {
       id: "server",
@@ -852,6 +859,7 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("相册备份完成，新增 312 张", "Photo backup done: 312 new photos"), at: at(0, 7, 30) },
       unread: 0,
       busy: false,
+      ...(s1 ? { suggestions: [L("把新增的照片按拍摄地点分好相册", "Sort the new photos into albums by place")] } : {}),
     },
     {
       id: "coin",
@@ -867,6 +875,7 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("10 月账单已整理完成，比上月减少 12%", "October bills are done, 12% less than last month"), at: at(1, 21, 10) },
       unread: 0,
       busy: false,
+      ...(s1 ? { suggestions: [L("哪几类开销降得最多？", "Which categories dropped the most?")] } : {}),
     },
     {
       id: "book",
@@ -1528,6 +1537,55 @@ cp now.txt "$seen"`,
   const jobs: Record<string, Job> = { "t-0931": jobRunning, "t-rounds": jobRounds, "t-0927": jobDone, "t-0929": jobBackup,
     "t-0926": { id: "t-0926", assistantId: "bird", title: L("每日简报", "Daily brief"), instruction: L("整理每日简报", "Put together the daily brief"), status: "done", createdAt: at(0, 8, 54), startedAt: at(0, 8, 54), endedAt: at(0, 9, 0), durationMs: 372000, stats: { reads: 30, commands: 60, edits: 5 }, usage: { input: 180000, output: 18000, cost: 0 }, routineId: "r-daily", summary: L("今天 6 条，挑选 2 条重点。", "Six items today, two worth your time."), activity: [] },
   };
+  // 337：首页要看的四块各多一点内容：问题多到要折起来、今天有带文件的活、过一会儿还有一条定时
+  if (scene === "home-asks") {
+    approvals["ap-home-share"] = {
+      id: "ap-home-share",
+      assistantId: "hob",
+      groupId: "g-home",
+      title: L("这周的分享要不要对外开放？", "Open this week's session to everyone?"),
+      detail: L("开放的话要提前把演示里对外的地址换掉。", "If it's open, swap the outward addresses in the demo first."),
+      options: [{ key: "A", label: L("只给同事", "Teammates only") }, { key: "B", label: L("对外开放", "Open to everyone") }],
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(11),
+    };
+    approvals["ap-home-tally"] = {
+      id: "ap-home-tally",
+      assistantId: "page",
+      title: L("记录整理成表格还是页面？", "Schedule as a table or a page?"),
+      options: [{ key: "A", label: L("表格", "Table") }, { key: "B", label: L("页面", "Page") }],
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(24),
+    };
+    jobs["t-0933"] = {
+      id: "t-0933",
+      assistantId: "page",
+      title: L("整理季度数据", "Tidy the quarterly numbers"),
+      instruction: L("把三份表格里的数据合并，算出每个季度的增减。", "Merge the three sheets and work out the change for each quarter."),
+      status: "done",
+      createdAt: minsAgo(118),
+      startedAt: minsAgo(118),
+      endedAt: minsAgo(96),
+      durationMs: 1320000,
+      stats: { reads: 18, commands: 4, edits: 2 },
+      summary: L("三份表格已合并，第二季度比第一季度增长 18%，明细在汇总文件里。", "The three sheets are merged: Q2 is up 18% on Q1. Details are in the summary file."),
+      files: ["/srv/example/reports/季度汇总.md", "/srv/example/reports/季度走势.csv"],
+      activity: [],
+    };
+    const soon = new Date(Date.now() + 95 * 60000);
+    routines.push({
+      id: "r-home-soon",
+      assistantId: "page",
+      name: L("周报初稿", "Weekly report draft"),
+      instruction: L("写这周的周报初稿，写完存进草稿箱。", "Write this week's report draft and save it to the drafts folder."),
+      schedules: [point(0, soon.getHours(), soon.getMinutes())],
+      active: true,
+      createdAt: at(4, 10, 0),
+      runs: [],
+    });
+  }
   if (scene === "s1" || scene === "s6") {
     delegations["dg-sidebar-running"] = { id: "dg-sidebar-running", from: "hob", to: "page", text: L("整理文章。", "Tidy the articles."), createdAt: minsAgo(6), status: "running", jobIds: [] };
     delegations["dg-sidebar-waiting"] = { id: "dg-sidebar-waiting", from: "hob", to: "server", text: L("检查服务器。", "Check the servers."), createdAt: minsAgo(5), status: "waiting", jobIds: [] };
@@ -1740,9 +1798,9 @@ cp now.txt "$seen"`,
     ...patch,
   });
   const homeJobs = [
-    groupJob({ id: "t-g-log", assistantId: "house", title: L("查看昨晚的备份日志", "Check last night's backup log"), endedAt: at(0, 9, 14), durationMs: 60_000 }),
-    groupJob({ id: "t-g-clean", assistantId: "server", title: L("清理 /backup 旧快照", "Clean old snapshots in /backup"), startedAt: at(0, 9, 15), endedAt: at(0, 9, 17) }),
-    groupJob({ id: "t-g-backup", assistantId: "house", title: L("重新备份相册", "Back up photos again"), startedAt: at(0, 9, 19), endedAt: at(0, 9, 25), durationMs: 360_000 }),
+    groupJob({ id: "t-g-log", assistantId: "house", title: L("查看昨晚的备份日志", "Check last night's backup log"), endedAt: at(0, 9, 14), durationMs: 60_000, summary: L("日志里没有报错，最后一次完整备份在 02:10。", "No errors in the log; the last full backup finished at 02:10.") }),
+    groupJob({ id: "t-g-clean", assistantId: "server", title: L("清理 /backup 旧快照", "Clean old snapshots in /backup"), startedAt: at(0, 9, 15), endedAt: at(0, 9, 17), summary: L("清掉 6 个旧快照，腾出 12GB。", "Removed six old snapshots and freed 12 GB.") }),
+    groupJob({ id: "t-g-backup", assistantId: "house", title: L("重新备份相册", "Back up photos again"), startedAt: at(0, 9, 19), endedAt: at(0, 9, 25), durationMs: 360_000, summary: L("补上 23 张漏掉的，总共 4.2GB。", "Added the 23 photos that were missed, 4.2 GB in all.") }),
     {
       ...groupJob({ id: "t-g-dl", assistantId: "server", title: L("检查下载目录", "Check the downloads folder"), startedAt: minsAgo(2) }),
       status: "running" as const,
@@ -3168,7 +3226,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
-  const appList = demoApps(at, minsAgo, scene, L);
+  // 337：首页空状态要是真的什么都没有：一个应用也没有
+  const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
   // 演示用的访问密钥（不是真密钥，只在 ?mock=1 里出现）
   const demoKeys = new Map<string, string>();
   // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
@@ -3179,7 +3238,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ];
   // README 截图用的场景内容是挑过的，不往里加
   for (const [aid, appId, ask, reply] of scene.startsWith("readme") ? [] : appTalk) {
-    const app = appList.find((entry) => entry.id === appId)!;
+    const app = appList.find((entry) => entry.id === appId);
+    if (!app) continue;
     app.itemId = `app-card-${appId}`;
     db.items[aid] = [
       ...(db.items[aid] ?? []),
@@ -3189,6 +3249,44 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo, L).at(-1);
+  // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；一条标了不感兴趣，一条收藏了；README 和空状态里没有
+  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") ? [] : [
+    {
+      id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true, reaction: "less",
+      text: L("周末两天都是晴，山里白天 18 度，早上有雾。带上外套就不用赶早，十点出发正好。", "Both weekend days are sunny, 18°C in the hills with fog in the morning. Bring a jacket and there's no need to leave early; 10 am works."),
+      link: { site: L("本地气象", "Local weather"), title: L("周六周日晴，山区早晨有雾", "Sunny weekend, morning fog in the hills"), url: "https://weather.example.test/weekend" },
+    },
+    {
+      id: "feed-fish", assistantId: "hob", at: minsAgo(95), unread: true, starred: true,
+      text: L("上次说想学剁椒鱼头：剁椒先用油炒香再铺上去，蒸的时候盘底垫两根筷子，水汽从边上走，鱼肉不容易散。", "You wanted to try steamed fish with chopped chilies: fry the chilies in oil before spreading them on, and rest the fish on two chopsticks so the steam escapes and the flesh stays whole."),
+      image: "/mock/photo.jpg",
+    },
+    {
+      id: "feed-retrieval", assistantId: "bird", at: minsAgo(3 * 60),
+      text: L("一篇讲长文本检索的论文，结论是分块方式比换更大的模型影响更明显。附录里有三种分块的对照，数字很干净。", "A paper on long-document retrieval: how you chunk matters more than a bigger model. The appendix compares three chunking schemes with clean numbers."),
+      link: { site: L("论文预印本", "Preprint server"), title: L("分块方式对长文本检索的影响", "How chunking affects long-document retrieval"), url: "https://papers.example.test/abs/2403.00001" },
+    },
+    {
+      id: "feed-scheduler", assistantId: "server", at: minsAgo(4 * 60 + 20),
+      text: L("那个调度项目发了 3.0，配置文件要改两处。我们的部署脚本里正好有这两项，改完不用动别的。", "The scheduler project shipped 3.0 and two config keys changed. Our deploy script uses exactly those two, so nothing else needs touching."),
+      link: { site: L("开源项目主页", "Project site"), title: L("3.0 发布说明：新的调度器和迁移步骤", "3.0 release notes: the new scheduler and migration steps"), url: "https://projects.example.test/scheduler/releases/3.0" },
+    },
+    {
+      id: "feed-fee", assistantId: "coin", at: at(1, 14, 30),
+      text: L("货币基金的申购费率这周降到 0.1%，你定投的那两只都在名单里。按现在的额度，一年能省下两顿饭钱。", "Money market fund fees drop to 0.1% this week, and both funds you invest in monthly are on the list. At your current amount that saves about two dinners a year."),
+      link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
+    },
+  ];
+  if (scene === "home-empty") {
+    // 337：刚装好、还没有活干过：没有任务、问题、定时，也没有应用；对话和群都还没说过话
+    db.jobs = {};
+    db.approvals = {};
+    db.delegations = {};
+    db.routines = [];
+    db.assistants = db.assistants.map((a) => ({ ...a, busy: false, unread: 0, last: undefined, suggestions: undefined }));
+    db.groups = db.groups.map((g) => ({ ...g, busy: [], unread: 0, last: undefined, activity: undefined }));
+    db.items = {};
+  }
   if (scene === "plugin-demo") {
     db.assistants = db.assistants.filter(a => ["hob", "page", "bird"].includes(a.id)).map(a => ({ ...a, name: a.id === "hob" ? "Hob" : a.id === "page" ? "写作" : "研究", duty: a.id === "hob" ? "主助手" : a.id === "page" ? "整理文章" : "收集资料", last: undefined, unread: 0, busy: false }));
     db.groups = []; db.jobs = {}; db.approvals = {}; db.delegations = {}; db.routines = []; db.items = {};
@@ -4379,6 +4477,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     const item = db.items.hob.find((row) => row.id === id)! as Extract<Item, { kind: "assistant" }>;
     return { conversation: { kind: "assistant" as const, id: "hob" }, itemId: id, speaker: "hob", at: item.at, starredAt: minsAgo(i), text: item.text };
   }) : [];
+  // 收藏了的那条动态也要出现在收藏页里
+  for (const post of feedPosts.filter((item) => item.starred)) {
+    stars = [{ conversation: { kind: "feed", id: post.assistantId }, itemId: post.id, speaker: post.assistantId, at: post.at, starredAt: post.at, text: post.text }, ...stars];
+  }
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -4420,6 +4522,16 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   return {
     stars: async () => ({ stars: clone(stars) }),
     addStar: async ({ conversation, itemId }) => {
+      if (conversation.kind === "feed") {
+        const post = feedPosts.find((entry) => entry.id === itemId && entry.assistantId === conversation.id);
+        if (!post) throw new ApiError(404, "这条动态已不在");
+        post.starred = true;
+        const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker: post.assistantId, at: post.at, starredAt: new Date().toISOString(), text: post.text };
+        stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
+        emit({ type: "stars" });
+        emit({ type: "feed" });
+        return { star: clone(star) };
+      }
       const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
       const starItem = item as { id: string; at: string; text: string; speaker?: string };
@@ -4429,7 +4541,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "stars" });
       return { star: clone(star) };
     },
-    deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    deleteStar: async ({ conversation, itemId }) => {
+      stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId);
+      if (conversation.kind === "feed") {
+        const post = feedPosts.find((entry) => entry.id === itemId);
+        if (post) post.starred = false;
+        emit({ type: "feed" });
+      }
+      emit({ type: "stars" });
+      return { ok: true };
+    },
+    feed: async () => ({ posts: clone(feedPosts) }),
+    feedReaction: async (id, reaction) => {
+      const post = feedPosts.find((entry) => entry.id === id);
+      if (!post) throw new ApiError(404, "这条动态已不在");
+      if (reaction) post.reaction = reaction; else delete post.reaction;
+      emit({ type: "feed" });
+      return { post: clone(post) };
+    },
+    feedSeen: async (id) => {
+      const post = feedPosts.find((entry) => entry.id === id);
+      if (!post) throw new ApiError(404, "这条动态已不在");
+      post.unread = false;
+      emit({ type: "feed" });
+      return { post: clone(post) };
+    },
     apps: async () => ({ apps: clone(appList) }),
     // 演示里换方式看设置页：?mock=1&appsMode=subdomain（port / domain / subdomain / same）
     appsSettings: async () => mockAppsSettings(),

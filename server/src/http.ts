@@ -176,7 +176,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/stars", async (c) => {
     const body = await c.req.json().catch(() => null) as import("../../shared/types.ts").StarRequest | null;
     const ref = body?.conversation;
-    if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string" || !body.itemId) return c.json({ error: "对话或消息无效" }, 400);
+    if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic" && ref.kind !== "feed") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string" || !body.itemId) return c.json({ error: "对话或消息无效" }, 400);
+    // 动态的收藏：会话 kind 是 feed，id 是发这条的助手；正文从动态里取
+    if (ref.kind === "feed") {
+      const post = runtime.feed.starOf(body.itemId);
+      if (!post || post.assistantId !== ref.id) return c.json({ error: "这条动态已不在" }, 404);
+      const star = store.saveStar({ conversation: ref, itemId: body.itemId, speaker: post.assistantId, at: post.at, starredAt: new Date().toISOString(), text: post.text });
+      bus.emit({ type: "stars" });
+      bus.emit({ type: "feed" });
+      return c.json({ star });
+    }
     const assistantTopic = ref.kind === "topic" ? store.assistantTopicById(ref.id) : undefined;
     if (ref.kind === "assistant" ? !store.assistant(ref.id) : ref.kind === "group" ? !store.group(ref.id) : !assistantTopic) return c.json({ error: "对话不存在" }, 404);
     let before: string | undefined;
@@ -199,10 +208,28 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.delete("/api/stars", async (c) => {
     const body = await c.req.json().catch(() => null) as import("../../shared/types.ts").StarRequest | null;
     const ref = body?.conversation;
-    if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string") return c.json({ error: "对话或消息无效" }, 400);
+    if (!ref || (ref.kind !== "assistant" && ref.kind !== "group" && ref.kind !== "topic" && ref.kind !== "feed") || typeof ref.id !== "string" || !ref.id || typeof body?.itemId !== "string") return c.json({ error: "对话或消息无效" }, 400);
     store.deleteStar(ref, body.itemId);
     bus.emit({ type: "stars" });
+    if (ref.kind === "feed") bus.emit({ type: "feed" });
     return c.json({ ok: true });
+  });
+
+  // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
+  app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
+  app.post("/api/feed/:id/reaction", async (c) => {
+    const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
+    const reaction = body?.reaction;
+    if (reaction !== "less" && reaction !== null) return c.json({ error: "反应只能是 less 或 null" }, 400);
+    const post = runtime.feed.setReaction(c.req.param("id"), reaction);
+    if (!post) return c.json({ error: "这条动态已不在" }, 404);
+    return c.json({ post });
+  });
+  app.post("/api/feed/:id/seen", async (c) => {
+    const body = await c.req.json().catch(() => null) as { chat?: unknown } | null;
+    const post = runtime.feed.markSeen(c.req.param("id"), body?.chat === true);
+    if (!post) return c.json({ error: "这条动态已不在" }, 404);
+    return c.json({ post });
   });
 
   app.get("/api/rules", (c) => c.json({ rules: store.globalRules() }));
@@ -260,6 +287,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.jobs.pump();
     runtime.routines.reload();
     runtime.proactive.reload();
+    runtime.feed.reload();
     return c.json(next);
   });
 

@@ -445,19 +445,13 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
       </div>
     );
   }
-  const html = MOCK ? mockAppHtml(app.id) : undefined;
   const off = broken(app, s.appsProbe);
   const address = appAddress(app);
-  const shot = Boolean(app.web) && app.status === "running" && !off && (Boolean(html) || canEmbed(app, hobOrigin()));
   const open = () => openApp(app.id, true);
   return (
     <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
       <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
-        {shot ? (
-          <div className="appcard-shot" aria-hidden="true">
-            <iframe tabIndex={-1} sandbox={html ? "" : "allow-scripts allow-forms allow-same-origin"} title="" {...(html ? { srcDoc: html } : { src: app.url })} />
-          </div>
-        ) : null}
+        <AppShot app={app} className="appcard-shot" />
         <div className="appcard-main">
           <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
           <span className="appcard-text">
@@ -468,6 +462,19 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
           {app.web ? <AccessBadge access={app.web.access} /> : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 应用网页的缩略图（半尺寸嵌进来，不能点）；没网页、没在跑、地址打不开的不画。 */
+export function AppShot({ app, className }: { app: AppSummary; className: string }) {
+  const probe = useApp().appsProbe;
+  const html = MOCK ? mockAppHtml(app.id) : undefined;
+  const shot = Boolean(app.web) && app.status === "running" && !broken(app, probe) && (MOCK ? Boolean(html) : canEmbed(app, hobOrigin()));
+  if (!shot) return null;
+  return (
+    <div className={className} aria-hidden="true">
+      <iframe tabIndex={-1} sandbox={html ? "" : "allow-scripts allow-forms allow-same-origin"} title="" {...(html ? { srcDoc: html } : { src: app.url })} />
     </div>
   );
 }

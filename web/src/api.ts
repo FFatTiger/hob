@@ -32,6 +32,7 @@ import type {
   EmbeddingTestResult,
   ExportedMarkdown,
   Face,
+  FeedPost,
   LookPatch,
   Group,
   GroupItemsPage,
@@ -136,10 +137,19 @@ export interface EventHandlers {
   onDown(reason: string): void;
 }
 
+/** 动态里的一条：哪个助手发的、正文，可以带一个链接块或一张图；unread 是用户还没看过。 */
+export type { FeedPost } from "../../shared/types.ts";
+
 export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
+  /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
+  feed(): Promise<{ posts: FeedPost[] }>;
+  /** 标「不感兴趣」（less）或撤销（null） */
+  feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
+  /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
+  feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
   apps(): Promise<{ apps: AppSummary[] }>;
   /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
@@ -422,6 +432,9 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
+  feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
+  feedReaction: (id, reaction) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
+  feedSeen: (id, chat) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),

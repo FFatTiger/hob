@@ -31,8 +31,8 @@ const server = createServer(async (req, res) => {
 
 // 截图里等这些文字出现，说明那段数据已经渲染好了；换成英文截图时等英文文字
 const WAIT = {
-  zh: { assistant: "交给「写作」", group: "网站加深色模式", cards: "周末上线前，定一下这几项", plugins: "Cloudflare" },
-  en: { assistant: "Assigned to Writing", group: "Dark mode for the website", cards: "A few details before the weekend release", plugins: "Cloudflare" },
+  zh: { group: "网站加深色模式", plugins: "Cloudflare", lineup: "全家福" },
+  en: { group: "Dark mode for the website", plugins: "Cloudflare", lineup: "All characters" },
 };
 
 let browser;
@@ -46,9 +46,9 @@ try {
     await mkdir(output, { recursive: true });
     const query = lang === "en" ? "&lang=en" : "";
 
-    async function open(scene, mobile = false, hash = "") {
+    async function open(scene, mobile = false, hash = "", width = 1440) {
       const context = await browser.newContext({
-        viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+        viewport: mobile ? { width: 390, height: 844 } : { width, height: 900 },
         deviceScaleFactor: 2,
         isMobile: mobile,
         hasTouch: mobile,
@@ -72,20 +72,10 @@ try {
       console.log(`${path}: ${size} bytes`);
     }
 
-    const assistant = await open("s1");
-    await assistant.page.getByText(WAIT[lang].assistant, { exact: true }).first().waitFor();
-    await save(assistant.page, "assistant");
-    await assistant.context.close();
-
     const pc = await open("readme-group-now");
     await pc.page.getByText(WAIT[lang].group, { exact: true }).first().waitFor();
     await save(pc.page, "chat");
     await pc.context.close();
-
-    const cards = await open("readme-interactive-cards");
-    await cards.page.getByText(WAIT[lang].cards, { exact: true }).first().waitFor();
-    await save(cards.page, "cards");
-    await cards.context.close();
 
     const plugins = await open("readme-plugins", false, "#/plugins/market");
     await plugins.page.getByText(WAIT[lang].plugins, { exact: true }).first().waitFor();
@@ -110,6 +100,29 @@ try {
     await composite.evaluate(() => Promise.all([...document.images].map((img) => img.decode())));
     await save(composite, "mobile");
     await composite.close();
+
+    // 头像：上面是首页（整套换成像素画风，左栏和中间的问候都是），下面是「自己设计」生成的一组（全家福和每一张）
+    const home = await open("avatar-pixel", false, "", 1000);
+    const homeShot = await home.page.screenshot({ clip: { x: 0, y: 0, width: 1000, height: 530 }, animations: "disabled" });
+    await home.context.close();
+    const design = await open("cast-lineup", false, "#/settings/appearance/series/user-cast302");
+    await design.page.getByText(WAIT[lang].lineup, { exact: true }).first().waitFor();
+    const designShot = await design.page.screenshot({ clip: { x: 350, y: 40, width: 1090, height: 560 }, animations: "disabled" });
+    await design.context.close();
+    // 1.5 倍：两块都是大面积浅色，2 倍的 PNG 会超过 600 KiB
+    const avatars = await browser.newPage({ viewport: { width: 1048, height: 1120 }, deviceScaleFactor: 1.5 });
+    await avatars.setContent("<style>body{margin:0;background:#f2f1ed;padding:24px;display:grid;gap:20px}img{display:block;width:1000px;border-radius:14px;box-shadow:0 5px 24px #0002}</style>");
+    for (const [bytes, height] of [[homeShot, 530], [designShot, 514]]) {
+      await avatars.evaluate(({ b64, height }) => new Promise((ok) => {
+        const img = document.createElement("img");
+        img.height = height;
+        img.onload = () => ok();
+        img.src = `data:image/png;base64,${b64}`;
+        document.body.append(img);
+      }), { b64: bytes.toString("base64"), height });
+    }
+    await save(avatars, "avatars");
+    await avatars.close();
   }
 } finally {
   await browser?.close();

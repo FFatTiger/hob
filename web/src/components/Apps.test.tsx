@@ -132,7 +132,7 @@ describe("应用", () => {
     state.appLog = [];
     const html = renderToStaticMarkup(<Apps narrow={false} />);
     expect(html).toContain("只有我");
-    expect(html).toContain("有密钥的人");
+    expect(html).toContain("凭密钥");
     expect(html).toContain("任何人");
     expect(html).toMatch(/--seg-count:3/);
     expect(html).toMatch(/--seg-index:2/);

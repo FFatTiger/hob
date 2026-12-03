@@ -19,7 +19,6 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "谁能打开": "Who can open",
   "只有我": "Only me",
   "任何人": "Anyone",
-  "有密钥的人": "With access key",
   "访问密钥": "Access key",
   "显示密钥": "Show access key",
   "隐藏密钥": "Hide access key",

@@ -58,7 +58,7 @@ function Status({ status }: { status: AppStatus }) {
 }
 
 /** 谁能打开的三档：分段按钮上的字和顺序。 */
-const ACCESS_LABEL: Record<AppAccess, () => string> = { private: () => t("只有我"), key: () => t("有密钥的人"), public: () => t("任何人") };
+const ACCESS_LABEL: Record<AppAccess, () => string> = { private: () => t("只有我"), key: () => t("凭密钥"), public: () => t("任何人") };
 const ACCESS_ORDER: AppAccess[] = ["private", "key", "public"];
 
 /** 列表和卡片上的标记：公开和凭密钥要标出来，只有我不用。 */

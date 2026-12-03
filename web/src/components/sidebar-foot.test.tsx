@@ -51,12 +51,12 @@ vi.mock("./SettingsParts.tsx", () => ({ UpdateDot: () => null, availableVersion:
 
 import { Sidebar } from "./Sidebar.tsx";
 
-describe("真实模式下还没有应用", () => {
-  it("左栏底部没有「应用」这一行，还有收藏、插件、知识库和设置", () => {
+describe("左栏底部", () => {
+  it("真实模式下有收藏、插件、知识库、应用和设置", () => {
     const html = renderToStaticMarkup(<Sidebar />);
     expect(html).toContain("收藏");
     expect(html).toContain("知识库");
     expect(html).toContain("设置");
-    expect(html).not.toContain("应用");
+    expect(html).toContain("应用");
   });
 });

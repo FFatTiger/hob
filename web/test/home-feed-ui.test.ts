@@ -3,12 +3,17 @@ import { createServer, type ViteDevServer } from "vite";
 import { chromium, type Browser, type Page } from "playwright-core";
 
 type Probe = {
-  sections: () => string[];
+  columns: () => { main: string[]; side: string[] };
   askIds: () => string[];
   approvalStatus: (id: string) => string | undefined;
   pager: () => string | null;
   suggestions: () => string[];
+  draft: () => string;
+  target: () => string;
   sent: () => number;
+  sentTo: (assistantId: string, text: string) => boolean;
+  sel: () => string | null;
+  saved: () => unknown;
 };
 
 /** 在页面里跑一段只用窗口上探针的小函数：探针在 fixture 里挂好，测试从外面点真按钮。 */
@@ -27,28 +32,30 @@ beforeAll(async () => {
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
   page.setDefaultTimeout(60_000);
   page.setDefaultNavigationTimeout(60_000);
+  // 每个用例从默认排布开始；要看「刷新后还在」的用例带 keep=1
+  await page.addInitScript(() => { if (!location.search.includes("keep=1")) localStorage.removeItem("hob.ui"); });
 });
 afterAll(async () => {
   await browser?.close();
   await server?.close();
 });
 
-const feed = () => (window as unknown as { __homeFeed: Probe }).__homeFeed;
-
-async function fixture(scene: string) {
+async function fixture(scene: string, keep = false) {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  await page.goto(`http://127.0.0.1:${address.port}/test/home-feed-fixture.html?mock=1&scene=${scene}`);
+  await page.goto(`http://127.0.0.1:${address.port}/test/home-feed-fixture.html?mock=1&scene=${scene}${keep ? "&keep=1" : ""}`);
   await page.waitForFunction(() => Boolean((window as unknown as { __homeFeed?: Probe }).__homeFeed));
-  await page.waitForFunction(() => document.querySelectorAll(".hb").length > 0);
+  await page.waitForFunction(() => document.querySelectorAll(".hm").length > 0);
 }
 
-describe("电脑首页输入框下面", () => {
-  it("默认场景四段都在，顺序固定：等你、此刻、今天、应用", async () => {
+describe("电脑首页的模块", () => {
+  it("默认两栏：左边等你确认、进行中、动态，右边今天、推荐、应用", async () => {
     await fixture("s1");
-    expect(await probe((p) => p.sections())).toEqual(["等你", "此刻", "今天", "应用"]);
-    expect(await page.locator(".hp").count()).toBeGreaterThan(0);
-    expect(await page.locator(".ht-dot").count()).toBeGreaterThan(0);
+    await page.waitForFunction(() => document.querySelector('[data-module="feed"]') !== null);
+    expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live", "feed"], side: ["today", "suggest", "apps"] });
+    expect(await page.locator(".hl").count()).toBeGreaterThan(0);
+    expect(await page.locator(".hd-dot").count()).toBeGreaterThan(0);
+    expect(await page.locator(".hf").count()).toBeGreaterThan(0);
     expect(await page.locator(".ha").count()).toBeGreaterThan(0);
   }, BROWSER_TEST_TIMEOUT);
 
@@ -67,20 +74,55 @@ describe("电脑首页输入框下面", () => {
     expect(await page.locator(".hq-title").count()).toBe(1);
     expect(await probe((p) => p.pager())).toBe("1 / 4");
     const first = await page.locator(".hq-title").textContent();
-    await page.getByRole("button", { name: "下一个" }).click();
+    await page.getByRole("button", { name: "下一个", exact: true }).click();
     expect(await probe((p) => p.pager())).toBe("2 / 4");
     expect(await page.locator(".hq-title").textContent()).not.toBe(first);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("什么都没有时给三句话，点了填进输入框、不直接发", async () => {
+  it("什么都没有时只剩推荐；点一句换成那个助手、话填进输入框，不直接发", async () => {
     await fixture("home-empty");
-    expect(await probe((p) => p.sections())).toEqual(["试试"]);
+    expect(await probe((p) => p.columns())).toEqual({ main: [], side: ["suggest"] });
     const before = await probe((p) => p.sent());
-    const suggestions = await probe((p) => p.suggestions());
-    expect(suggestions).toHaveLength(3);
-    await page.locator(".hh").first().click();
-    await page.waitForFunction((wanted) => (document.querySelector(".home-ask textarea") as HTMLTextAreaElement | null)?.value === wanted, suggestions[0]);
-    expect(suggestions[0]!.length).toBeGreaterThan(0);
+    const first = (await probe((p) => p.suggestions()))[0]!;
+    const who = (await page.locator(".hs-who").first().textContent())!;
+    await page.locator(".hs").first().click();
+    await page.waitForFunction((wanted) => (window as unknown as { __homeFeed: Probe }).__homeFeed.draft() === wanted, first);
+    expect(await probe((p) => p.target())).toBe(who);
     expect(await probe((p) => p.sent())).toBe(before);
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("输入框左上角换了助手，这句话就发给那个助手", async () => {
+    await fixture("s1");
+    expect(await probe((p) => p.target())).toBe("Hob");
+    await page.locator(".home-who").click();
+    await page.getByRole("option", { name: /写作/ }).click();
+    expect(await probe((p) => p.target())).toBe("写作");
+    await page.locator(".home-ask textarea").fill("先把提纲发我");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => (window as unknown as { __homeFeed: Probe }).__homeFeed.sentTo("page", "先把提纲发我"));
+    expect(await probe((p) => p.sel())).toBe("page");
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("编辑时收起一个模块，它进到添加里；刷新后照旧，加回来放回原来那一栏的最后", async () => {
+    await fixture("s1");
+    await page.getByRole("button", { name: "编辑首页" }).click();
+    await page.getByRole("button", { name: "从首页收起「应用」" }).click();
+    expect((await probe((p) => p.columns())).side).toEqual(["today", "suggest"]);
+    expect(await page.locator('.hadd-item[data-module="apps"]').count()).toBe(1);
+    expect(await probe((p) => p.saved())).toEqual({ main: ["asks", "live", "feed"], side: ["today", "suggest"] });
+    await page.getByRole("button", { name: "完成" }).click();
+    await fixture("s1", true);
+    expect((await probe((p) => p.columns())).side).toEqual(["today", "suggest"]);
+    await page.getByRole("button", { name: "编辑首页" }).click();
+    await page.locator('.hadd-item[data-module="apps"]').click();
+    expect((await probe((p) => p.columns())).side).toEqual(["today", "suggest", "apps"]);
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("编辑时按住一个模块拖到另一栏的模块上半截，就排到它前面", async () => {
+    await fixture("s1");
+    await page.getByRole("button", { name: "编辑首页" }).click();
+    await page.dragAndDrop('.hm-slot[data-module="today"]', '.hm-slot[data-module="asks"]', { sourcePosition: { x: 120, y: 60 }, targetPosition: { x: 200, y: 20 } });
+    expect(await probe((p) => p.columns())).toEqual({ main: ["today", "asks", "live", "feed"], side: ["suggest", "apps"] });
+    expect(await probe((p) => p.saved())).toEqual({ main: ["today", "asks", "live", "feed"], side: ["suggest", "apps"] });
   }, BROWSER_TEST_TIMEOUT);
 });

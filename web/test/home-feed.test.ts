@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppSummary, Approval, AssistantSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { DONE_TODAY, firstLine, homeFeed, homeSuggestions, nextToday, placeText } from "../src/home.ts";
+import { addModule, DEFAULT_HOME_LAYOUT, firstLine, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule, SUGGESTIONS } from "../src/home.ts";
 
 // 用本地时间造时间点：首页按当地时区算「今天」，测试也一样
 const NOW = new Date(2026, 10, 2, 12, 0, 0);
@@ -91,11 +91,10 @@ describe("首页四块的取数", () => {
     expect(result.live.map((item) => item.id)).toEqual(["waiting", "running", "queued"]);
   });
 
-  it("今天只列今天做完的，按结束时间倒序，最多 5 条", () => {
-    const done = Array.from({ length: DONE_TODAY + 2 }, (_, i) => job(`t-${i}`, "done", { endedAt: iso(i + 1) }));
+  it("今天只列今天做完的，按结束时间倒序，全部交给模块（大数字要的是总数）", () => {
+    const done = Array.from({ length: 7 }, (_, i) => job(`t-${i}`, "done", { endedAt: iso(i + 1) }));
     const result = feed({ jobs: [...done, job("yesterday", "done", { endedAt: new Date(NOW_MS - 26 * 3600_000).toISOString() }), job("live", "running", { startedAt: iso(1) })] });
-    expect(result.done).toHaveLength(DONE_TODAY);
-    expect(result.done.map((item) => item.id)).toEqual(done.slice(0, DONE_TODAY).map((item) => item.id));
+    expect(result.done.map((item) => item.id)).toEqual(done.map((item) => item.id));
   });
 
   it("今天还会跑的定时：只算启用的、今天还到得了点的，按钟点排", () => {
@@ -150,19 +149,23 @@ describe("首页上写给用户的那几句", () => {
     expect(firstLine("长".repeat(120))).toHaveLength(87);
   });
 
-  it("空状态的例子先取现有助手的职责，再用通用的补齐，收起的和主助手不算", () => {
+  it("推荐先拿各助手最近一轮的推荐提问（一个助手一句、最近说过话的在前），再按职责补，最后用主助手的通用例子补满", () => {
+    const say = (at: string) => ({ text: "", at });
     const list = [
-      { id: "hob", name: "Hob", duty: "主助手", primary: true, hidden: false },
-      { id: "page", name: "写作", duty: "周报和文章", primary: false, hidden: false },
-      { id: "server", name: "服务器", duty: "线上和机器", primary: false, hidden: false },
+      { id: "hob", name: "Hob", duty: "主助手", primary: true, hidden: false, last: say(iso(5)) },
+      { id: "page", name: "写作", duty: "周报和文章", primary: false, hidden: false, last: say(iso(3)), suggestions: ["提纲先给我看", "再短一点"] },
+      { id: "coin", name: "记账", duty: "账单和预算", primary: false, hidden: true, last: say(iso(1)), suggestions: ["哪类开销涨了？"] },
+      { id: "server", name: "服务器", duty: "线上和机器", primary: false, hidden: false, last: say(iso(2)) },
       { id: "book", name: "读书", duty: "读书笔记", primary: false, hidden: true },
     ] as AssistantSummary[];
     expect(homeSuggestions(list, ["通用的"])).toEqual([
-      "让写作帮我看看周报和文章的事",
-      "让服务器帮我看看线上和机器的事",
-      "通用的",
+      { assistantId: "coin", text: "哪类开销涨了？" },
+      { assistantId: "page", text: "提纲先给我看" },
+      { assistantId: "server", text: "帮我看看线上和机器" },
+      { assistantId: "hob", text: "通用的" },
     ]);
-    expect(homeSuggestions([list[0]!], ["甲", "乙", "丙"])).toEqual(["甲", "乙", "丙"]);
+    expect(homeSuggestions([list[0]!], ["甲", "乙", "丙", "丁", "戊"])).toHaveLength(SUGGESTIONS);
+    expect(homeSuggestions([], ["甲"])).toEqual([]);
   });
 
   it("群里派的任务写群名，群话题写群名加话题名", () => {
@@ -173,5 +176,33 @@ describe("首页上写给用户的那几句", () => {
     expect(placeText(groups, "g")).toBe("家里机器");
     expect(placeText(groups, "t")).toBe("家里机器 · 备份");
     expect(placeText(groups, "gone")).toBe("");
+  });
+});
+
+describe("首页模块的排布", () => {
+  it("存下来的排布坏了就用默认的；认不出的模块丢掉，重复的只留第一次", () => {
+    expect(homeLayout(undefined)).toBe(DEFAULT_HOME_LAYOUT);
+    expect(homeLayout({ main: "asks" })).toBe(DEFAULT_HOME_LAYOUT);
+    expect(homeLayout({ main: ["today", "nope", "asks"], side: ["asks", "feed", 3] })).toEqual({ main: ["today", "asks"], side: ["feed"] });
+  });
+
+  it("挪到别的模块前面、挪到一栏最后，两栏之间也能挪；位置没变就原样返回", () => {
+    const layout = { main: ["asks", "live", "feed"], side: ["today", "suggest"] } as const;
+    const start = { main: [...layout.main], side: [...layout.side] };
+    expect(moveModule(start, "feed", "main", "asks")).toEqual({ main: ["feed", "asks", "live"], side: ["today", "suggest"] });
+    expect(moveModule(start, "asks", "main", null)).toEqual({ main: ["live", "feed", "asks"], side: ["today", "suggest"] });
+    expect(moveModule(start, "today", "main", "live")).toEqual({ main: ["asks", "today", "live", "feed"], side: ["suggest"] });
+    expect(moveModule(start, "live", "side", null)).toEqual({ main: ["asks", "feed"], side: ["today", "suggest", "live"] });
+    expect(moveModule(start, "live", "main", "feed")).toBe(start);
+    expect(moveModule(start, "asks", "main", "asks")).toBe(start);
+  });
+
+  it("收起的模块列在添加里，加回来放到它默认那一栏的最后", () => {
+    const fewer = removeModule(removeModule(DEFAULT_HOME_LAYOUT, "apps"), "live");
+    expect(fewer).toEqual({ main: ["asks", "feed"], side: ["today", "suggest"] });
+    expect(hiddenModules(fewer)).toEqual(["live", "apps"]);
+    expect(addModule(fewer, "live")).toEqual({ main: ["asks", "feed", "live"], side: ["today", "suggest"] });
+    expect(addModule(fewer, "apps")).toEqual({ main: ["asks", "feed"], side: ["today", "suggest", "apps"] });
+    expect(hiddenModules(DEFAULT_HOME_LAYOUT)).toEqual([]);
   });
 });

@@ -136,10 +136,23 @@ export interface EventHandlers {
   onDown(reason: string): void;
 }
 
+/** 动态里的一条：哪个助手发的、正文，可以带一个链接块或一张图；unread 是用户还没看过。 */
+export interface FeedPost {
+  id: string;
+  assistantId: string;
+  at: string;
+  text: string;
+  link?: { site: string; title: string; url: string };
+  image?: string;
+  unread?: boolean;
+}
+
 export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
+  /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
+  feed(): Promise<{ posts: FeedPost[] }>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
   apps(): Promise<{ apps: AppSummary[] }>;
   /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
@@ -421,6 +434,8 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
+  // ponytail: 服务端还没有动态（助手发动态的工具和存储都没做），先回一个空列表；接上后改成 req("/api/feed")
+  feed: async () => ({ posts: [] }),
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),

@@ -76,7 +76,7 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type HobApi } from "./api.ts";
+import { ApiError, type FeedPost, type HobApi } from "./api.ts";
 import { currentLocale } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -812,6 +812,8 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("好的。每周五 17:00 撰写初稿，存入草稿箱，完成后通知你。", "Sure. Every Friday at 17:00 I'll write the draft, save it to the drafts folder, and tell you when it's done."), at: at(0, 10, 20) },
       unread: 2,
       busy: false,
+      // 首页「推荐」：几位助手最近一轮生成的推荐提问
+      ...(s1 ? { suggestions: [L("这周的初稿先给我看看提纲", "Show me the outline of this week's draft first")] } : {}),
     },
     {
       id: "server",
@@ -857,6 +859,7 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("相册备份完成，新增 312 张", "Photo backup done: 312 new photos"), at: at(0, 7, 30) },
       unread: 0,
       busy: false,
+      ...(s1 ? { suggestions: [L("把新增的照片按拍摄地点分好相册", "Sort the new photos into albums by place")] } : {}),
     },
     {
       id: "coin",
@@ -872,6 +875,7 @@ function buildDb(scene: SceneId): Db {
       last: { text: L("10 月账单已整理完成，比上月减少 12%", "October bills are done, 12% less than last month"), at: at(1, 21, 10) },
       unread: 0,
       busy: false,
+      ...(s1 ? { suggestions: [L("哪几类开销降得最多？", "Which categories dropped the most?")] } : {}),
     },
     {
       id: "book",
@@ -3245,6 +3249,34 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ];
   }
   for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo, L).at(-1);
+  // 首页的动态：几个助手按聊过的事找来的东西，有链接、有图；README 和空状态里没有
+  const feedPosts: FeedPost[] = scene === "home-empty" || scene.startsWith("readme") ? [] : [
+    {
+      id: "feed-hike", assistantId: "travel", at: minsAgo(40), unread: true,
+      text: L("周末两天都是晴，山里白天 18 度，早上有雾。带上外套就不用赶早，十点出发正好。", "Both weekend days are sunny, 18°C in the hills with fog in the morning. Bring a jacket and there's no need to leave early; 10 am works."),
+      link: { site: L("本地气象", "Local weather"), title: L("周六周日晴，山区早晨有雾", "Sunny weekend, morning fog in the hills"), url: "https://weather.example.test/weekend" },
+    },
+    {
+      id: "feed-fish", assistantId: "hob", at: minsAgo(95), unread: true,
+      text: L("上次说想学剁椒鱼头：剁椒先用油炒香再铺上去，蒸的时候盘底垫两根筷子，水汽从边上走，鱼肉不容易散。", "You wanted to try steamed fish with chopped chilies: fry the chilies in oil before spreading them on, and rest the fish on two chopsticks so the steam escapes and the flesh stays whole."),
+      image: "/mock/photo.jpg",
+    },
+    {
+      id: "feed-retrieval", assistantId: "bird", at: minsAgo(3 * 60),
+      text: L("一篇讲长文本检索的论文，结论是分块方式比换更大的模型影响更明显。附录里有三种分块的对照，数字很干净。", "A paper on long-document retrieval: how you chunk matters more than a bigger model. The appendix compares three chunking schemes with clean numbers."),
+      link: { site: L("论文预印本", "Preprint server"), title: L("分块方式对长文本检索的影响", "How chunking affects long-document retrieval"), url: "https://papers.example.test/abs/2403.00001" },
+    },
+    {
+      id: "feed-scheduler", assistantId: "server", at: minsAgo(4 * 60 + 20),
+      text: L("那个调度项目发了 3.0，配置文件要改两处。我们的部署脚本里正好有这两项，改完不用动别的。", "The scheduler project shipped 3.0 and two config keys changed. Our deploy script uses exactly those two, so nothing else needs touching."),
+      link: { site: L("开源项目主页", "Project site"), title: L("3.0 发布说明：新的调度器和迁移步骤", "3.0 release notes: the new scheduler and migration steps"), url: "https://projects.example.test/scheduler/releases/3.0" },
+    },
+    {
+      id: "feed-fee", assistantId: "coin", at: at(1, 14, 30),
+      text: L("货币基金的申购费率这周降到 0.1%，你定投的那两只都在名单里。按现在的额度，一年能省下两顿饭钱。", "Money market fund fees drop to 0.1% this week, and both funds you invest in monthly are on the list. At your current amount that saves about two dinners a year."),
+      link: { site: L("基金公告", "Fund notice"), title: L("申购费率调整公告", "Notice of fee changes"), url: "https://funds.example.test/notice/fee" },
+    },
+  ];
   if (scene === "home-empty") {
     // 337：刚装好、还没有活干过：没有任务、问题、定时，也没有应用；对话和群都还没说过话
     db.jobs = {};
@@ -4496,6 +4528,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { star: clone(star) };
     },
     deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    feed: async () => ({ posts: clone(feedPosts) }),
     apps: async () => ({ apps: clone(appList) }),
     // 演示里换方式看设置页：?mock=1&appsMode=subdomain（port / domain / subdomain / same）
     appsSettings: async () => mockAppsSettings(),

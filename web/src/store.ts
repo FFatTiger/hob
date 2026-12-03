@@ -1,6 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
+import { homeLayout, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
@@ -80,7 +81,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -173,6 +174,8 @@ export interface State {
   stars: StarredMessage[];
   starsError: string | null;
   /** 页面：助手做出来的网页，定时更新的排在前面 */
+  /** 首页的动态（新的在前）；拉不到就是空的，首页那一块不出现 */
+  feed: FeedPost[];
   apps: AppSummary[];
   appsError: string | null;
   appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
@@ -312,6 +315,15 @@ export function loadSideWidth(): number | undefined {
 export function saveSideWidth(width: number | null) {
   saveUi({ sideWidth: width === null ? null : clampSideWidth(width) });
 }
+
+/** 电脑首页的模块排布：存在这台浏览器里，没排过就用默认的。 */
+export function loadHomeLayout(): HomeLayout {
+  return homeLayout(loadUi().homeLayout);
+}
+
+export function saveHomeLayout(layout: HomeLayout) {
+  saveUi({ homeLayout: layout });
+}
 /** 这台页面客户端的标识：上报可见性；SSE 断了服务端就把这台当不可见。 */
 const CLIENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 let watchingVisibility = false;
@@ -418,6 +430,7 @@ function initial(): State {
     globalRules: { rules: null, error: null, busy: false },
     stars: [],
     starsError: null,
+    feed: [],
     apps: [],
     appsError: null,
     appsFilter: null,
@@ -1400,6 +1413,7 @@ async function loadBootstrap(reconnect = false) {
     void loadStars();
     // 启动就把应用拉下来：对话里的应用卡、右栏「应用」页签都靠这份列表，不拉的话刷新后卡片会显示成「应用已删除」
     void loadApps();
+    void loadFeed();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
@@ -3864,6 +3878,12 @@ export function openStars() { set({ page: "stars", panelStack: [], sheet: false,
 export type AppsProbe = { ok: boolean; at: string; error?: string };
 /** 一个应用的访问密钥和带密钥的链接（GET /api/apps/:id/key）：只存在 store 里给应用页用，不进别的地方。 */
 export type AppKeyInfo = { id: string; key: string; url?: string };
+
+/** 首页的动态。拉不到不报错：首页上那一块本来就是没有内容就不出现。 */
+export async function loadFeed() {
+  try { const { posts } = await api.feed(); set({ feed: posts }); }
+  catch { set({ feed: [] }); }
+}
 
 export async function loadApps() {
   try { const { apps } = await api.apps(); set({ apps, appsError: null }); }

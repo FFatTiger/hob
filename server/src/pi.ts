@@ -12,21 +12,29 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Model, Provider } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionFactory, Skill, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import type { ClaudeCodeSettings, MemoryProvider } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
-import { MEMORY_TOOL_PATTERNS } from "./memory.ts";
+import { bundledPluginEntry } from "./memory/plugin-entry.ts";
+import { stabilizeMemorySnapshot } from "./memory/providers/local.ts";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
+export { bundledPluginEntry, stabilizeMemorySnapshot };
+
 export interface PiHostOptions {
-  /** Hob 自己的引擎目录（凭据、资源、记忆），通常在 HOB_HOME/engine */
+  /** Hob 数据根目录（HOB_HOME）；缺省时按 engineDir 向上两级回退兼容旧测试 */
+  home?: string;
+  /** Hob 自己的引擎目录（凭据、资源、记忆），通常在 HOB_HOME/system/engine */
   engineDir: string;
+  /** 运行时记忆注册表/管理器（默认回退全局只读 memoryRegistry，createRuntime 会注入 runtime.memory） */
+  memory?: MemoryRegistry;
   /** 引擎的模型配置（内置服务商的思考档写成 modelOverrides）；缺省 HOB_HOME/engine/models.json */
   modelsPath?: string | null;
   /** 测试注入的假 provider */
@@ -141,29 +149,6 @@ export function refreshSystemPrompt(session: AgentSession, tools = session.getAc
 
 const requireFromHere = createRequire(import.meta.url);
 
-/** 捆绑的记忆插件包名（pi-memory 在 package.json 里钉死版本）。 */
-const MEMORY_PACKAGES = { local: "pi-memory", lore: "@local/lore-pi-extension" } as const;
-
-/**
- * 不在 npm 上的插件：源码（固定版本）直接放在 vendor/ 下随包发布，按路径加载。
- * 不用 bundleDependencies：npm 全局安装带捆绑依赖的包会去编译 macOS 才有的 fsevents，直接装失败。
- */
-const VENDORED_PLUGINS: Record<string, string> = {
-  "@local/lore-pi-extension": fileURLToPath(new URL("../../vendor/lore-pi-extension/package.json", import.meta.url)),
-};
-
-/** 每个插件注册的工具都属于自己那一家：用来做互斥断言。 */
-const PI_MEMORY_TOOLS = /^memory_(?:write|read|forget|restore|search|status)$|^scratchpad$/;
-
-/** 捆绑插件的入口文件（包 manifest 里 `pi.extensions` 的第一项）。 */
-export function bundledPluginEntry(packageName: string): string {
-  const manifest = VENDORED_PLUGINS[packageName] ?? requireFromHere.resolve(`${packageName}/package.json`);
-  const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { pi?: { extensions?: unknown } };
-  const declared = Array.isArray(pkg.pi?.extensions) ? pkg.pi?.extensions[0] : undefined;
-  const entry = typeof declared === "string" && declared ? declared : "./index.ts";
-  return join(dirname(manifest), entry);
-}
-
 function emptyLoader(systemPrompt: () => string, agentsFiles: Array<{ path: string; content: string }> = []): ResourceLoader {
   const frozenAgents = agentsFiles.map((file) => ({ ...file }));
   return {
@@ -182,59 +167,12 @@ function emptyLoader(systemPrompt: () => string, agentsFiles: Array<{ path: stri
   };
 }
 
-const MEMORY_SNAPSHOT_HEADER = /(\n\n## Memory\n\()Snapshot [^\n.]* at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\. /;
-
-/** 去掉 pi-memory 注入头里会变的快照原因和秒级时间戳，保留后面的指引和记忆正文。 */
-export function stabilizeMemorySnapshot(text: string): string {
-  return text.replace(MEMORY_SNAPSHOT_HEADER, "$1");
-}
-
-/**
- * 记忆插件互斥断言 + 本地记忆的工具修剪与快照去抖。只看捆绑插件（additionalExtensionPaths）：
- * 内联工厂（MCP、按需搜索）不是记忆插件，直接放行。
- *
- * 一次只加载一家的插件：万一哪天两条路径同时挂上，这里立刻报错，而不是把用户的记忆
- * 分裂成两份。pi-memory 没带 qmd，`memory_search` 只会报错，所以在注册前就去掉；
- * 它在 before_agent_start 里拼的快照行带原因和秒级时间，重开会话会改写 system，这里一并去掉。
- */
+/** 记忆插件互斥断言 + 适配器声明的工具过滤与快照去抖（委托 memoryRegistry）。 */
 export function filterMemoryExtensions(
   result: LoadExtensionsResult,
   provider: MemoryProvider,
 ): LoadExtensionsResult {
-  const isInline = (extension: LoadExtensionsResult["extensions"][number]) => extension.path.startsWith("<inline:");
-  const bundled = result.extensions.filter((extension) => !isInline(extension));
-  if (bundled.length > 1) throw new Error("记忆插件互斥：一次只能加载一个记忆插件。");
-  const families = new Set<MemoryProvider>();
-  for (const extension of bundled) {
-    for (const name of extension.tools?.keys() ?? []) {
-      if (PI_MEMORY_TOOLS.test(name)) families.add("local");
-      else if (name.startsWith("lore_")) families.add("lore");
-    }
-  }
-  if (families.size > 1) throw new Error("记忆插件互斥：本地记忆与 Lore 不能同时加载。");
-  const loaded = [...families][0];
-  if (provider === "off" ? loaded !== undefined : loaded !== provider) {
-    throw new Error(`记忆插件与当前记忆来源不一致：期望 ${provider}，实际 ${loaded ?? "无"}。`);
-  }
-  const extensions = bundled.map((extension) => {
-    let next = extension;
-    if (next.tools?.has("memory_search")) {
-      const tools = new Map(next.tools);
-      tools.delete("memory_search");
-      next = { ...next, tools };
-    }
-    if (provider === "local" && next.handlers?.has("before_agent_start")) {
-      const handlers = new Map(next.handlers);
-      const wrapped = (handlers.get("before_agent_start") ?? []).map((handler) => async (event: any, ctx: any) => {
-        const out = await handler(event, ctx) as { systemPrompt?: unknown; [key: string]: unknown } | undefined;
-        return out && typeof out.systemPrompt === "string" ? { ...out, systemPrompt: stabilizeMemorySnapshot(out.systemPrompt) } : out;
-      });
-      handlers.set("before_agent_start", wrapped);
-      next = { ...next, handlers };
-    }
-    return next;
-  });
-  return { ...result, extensions: [...result.extensions.filter(isInline), ...extensions] };
+  return memoryRegistry.filterExtensions(result, provider);
 }
 
 const DEFAULT_TURN_FACT_MIN_ELAPSED_MS = 90_000;
@@ -251,7 +189,7 @@ const TURN_META_TOOLS = new Set([
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
   "update_routine", "delete_routine", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
-  "set_avatar", "overview", "search_plugins", "tool_search", "scratchpad",
+  "set_avatar", "overview", "search_plugins", "tool_search",
 ]);
 
 function formatTurnElapsed(ms: number): string {
@@ -265,12 +203,13 @@ function formatTurnElapsed(ms: number): string {
   return `${totalSec} 秒`;
 }
 
-function isTurnMetaTool(name: string): boolean {
-  return TURN_META_TOOLS.has(name) || name.startsWith("memory_") || name.startsWith("lore_");
+function isTurnMetaTool(name: string, memory: MemoryRegistry = memoryRegistry): boolean {
+  return TURN_META_TOOLS.has(name) || memory.isTurnMetaTool(name);
 }
 
 function turnProgressFactExtension(
   config: NonNullable<OpenSessionOptions["turnProgressFact"]>,
+  memory: MemoryRegistry = memoryRegistry,
 ): ExtensionFactory {
   const minElapsedMs = config.minElapsedMs ?? DEFAULT_TURN_FACT_MIN_ELAPSED_MS;
   const minCalls = config.minCalls ?? DEFAULT_TURN_FACT_MIN_CALLS;
@@ -298,7 +237,7 @@ function turnProgressFactExtension(
         reset();
         return;
       }
-      if (isTurnMetaTool(event.toolName)) return;
+      if (isTurnMetaTool(event.toolName, memory)) return;
       const current = now();
       if (!turnStart) turnStart = current;
       workCalls += 1;
@@ -333,19 +272,46 @@ function turnProgressFactExtension(
  * 扩展只有按记忆提供者挑出来的那一个捆绑插件。
  */
 export class PiHost {
+  /** Hob 数据根目录（HOB_HOME） */
+  home: string;
   /** Hob 自己的引擎目录：凭据和资源都在 HOB_HOME 里，不碰任何别的工具。 */
   readonly engineDir: string;
+  /** 运行时记忆注册表/管理器（与 runtime.memory 共用同一实例） */
+  memory: MemoryRegistry;
   /** 引擎的模型配置：只读 Hob 自己写的那份（内置服务商的思考档），不读别的工具的 models.json。 */
   readonly modelsPath: string;
   /** 服务商套进引擎（设 Key、注册兼容接口）；引擎建好、返回之前调一次。 */
   configure?: (runtime: ModelRuntime) => Promise<void>;
   private runtimePromise?: Promise<ModelRuntime>;
   private claudeFactory?: ExtensionFactory;
-  /** Lore 插件在 resources_discover 中注册的目录。 */
-  loreSkillPaths: string[] = [];
+  /** 外部记忆插件在 resources_discover 中注册的技能目录（按能力源标签分组）。 */
+  private readonly externalSkills = new Map<string, string[]>();
+
+  getExternalSkillPaths(tag: string): string[] {
+    return this.externalSkills.get(tag) ?? [];
+  }
+
+  setExternalSkillPaths(tag: string, paths: string[]): void {
+    this.externalSkills.set(tag, paths);
+  }
+
+  clearExternalSkillPaths(tag: string): void {
+    this.externalSkills.delete(tag);
+  }
+
+  /** 兼容历史访问：读写外部技能目录。 */
+  get loreSkillPaths(): string[] {
+    return this.getExternalSkillPaths("lore");
+  }
+
+  set loreSkillPaths(paths: string[]) {
+    this.setExternalSkillPaths("lore", paths);
+  }
 
   constructor(private readonly options: PiHostOptions) {
     this.engineDir = options.engineDir;
+    this.home = options.home ?? dirname(dirname(options.engineDir));
+    this.memory = options.memory ?? memoryRegistry;
     this.modelsPath = options.modelsPath ?? join(this.engineDir, "models.json");
     this.configure = options.configure;
   }
@@ -394,18 +360,16 @@ export class PiHost {
     this.claudeFactory = factory;
   }
 
-  /** 设置页先于任何会话打开时，也通过插件自己的发现流程取得目录。 */
+  /** 通用外部技能发现入口：委托给具备 skillsCapability 的记忆提供者。 */
+  async discoverExternalSkills(provider: MemoryProvider): Promise<string[]> {
+    const capability = this.memory.activeSkillsCapability(provider);
+    if (!capability) return [];
+    return capability.discoverPaths(this);
+  }
+
+  /** 兼容既有测试与调用方：委托记忆提供者发现外部技能目录。 */
   async discoverLoreSkills(): Promise<void> {
-    const pluginDir = dirname(bundledPluginEntry(MEMORY_PACKAGES.lore));
-    const api = await import(pathToFileURL(join(pluginDir, "api.ts")).href);
-    const skills = await import(pathToFileURL(join(pluginDir, "skills.ts")).href);
-    const config = api.pickPluginConfig({});
-    if (!config.skillsEnabled) { this.loreSkillPaths = []; return; }
-    let discover: (() => Promise<{ skillPaths?: string[] } | undefined>) | undefined;
-    skills.registerSkillResourceDiscovery({ on: (event: string, handler: typeof discover) => { if (event === "resources_discover") discover = handler; } }, config);
-    const result = await discover?.();
-    if (!result?.skillPaths?.length) throw new Error("无法从 Lore 获取技能目录，请检查连接和服务端技能能力。");
-    this.loreSkillPaths = result.skillPaths;
+    await this.discoverExternalSkills("lore");
   }
 
   async model(ref: string): Promise<Model<any>> {
@@ -427,10 +391,12 @@ export class PiHost {
     settingsManager: SettingsManager,
   ): Promise<ResourceLoader> {
     const provider = options.memory ?? "off";
-    const pluginPath = provider === "off" ? undefined : provider === "lore" ? fileURLToPath(new URL("./lore-entry.ts", import.meta.url)) : bundledPluginEntry(MEMORY_PACKAGES.local);
-    if (provider === "local") {
-      // 会话被频繁回收，退出总结只会白花一次模型调用（和参考产品一致）
-      process.env.PI_MEMORY_EXIT_SUMMARY = "0";
+    const adapter = this.memory.get(provider);
+    const home = this.home;
+    const extSpec = adapter?.getExtensionSpec?.(home);
+    const skillsCap = adapter?.skillsCapability;
+    if (extSpec?.env) {
+      for (const [key, value] of Object.entries(extSpec.env)) process.env[key] = value;
     }
     const base = new DefaultResourceLoader({
       cwd: options.cwd,
@@ -441,7 +407,7 @@ export class PiHost {
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
-      additionalExtensionPaths: pluginPath ? [pluginPath] : [],
+      additionalExtensionPaths: extSpec ? [extSpec.path] : [],
       // 按需工具通过 tool_search 加载，连接由 Hob 的插件宿主管理。
       extensionFactories: [
         ...(this.claudeFactory ? [this.claudeFactory] : []),
@@ -470,9 +436,9 @@ export class PiHost {
             return { content };
           });
         }) satisfies ExtensionFactory] : []),
-        ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact)] : []),
+        ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
       ],
-      extensionsOverride: (result) => filterMemoryExtensions(result, provider),
+      extensionsOverride: (result) => this.memory.filterExtensions(result, provider, home),
     });
     await base.reload();
     // 系统提示词仍由我们每轮现读（DefaultResourceLoader 的提示词只在 reload 时算一次）
@@ -487,7 +453,7 @@ export class PiHost {
         const common = options.skills.filter((skill) => skill.sourceInfo.source !== "assistant" && skill.sourceInfo.source !== "hob");
         const seen = new Set<string>();
         const skills = [...assistant, ...own, ...discovered.skills, ...common].filter((skill) => {
-          if (discovered.skills.includes(skill) && options.disabledSkills?.includes(`lore:${skill.name}`)) return false;
+          if (skillsCap && discovered.skills.includes(skill) && options.disabledSkills?.includes(`${skillsCap.sourceTag}:${skill.name}`)) return false;
           if (seen.has(skill.name)) return false;
           seen.add(skill.name);
           return true;
@@ -495,8 +461,8 @@ export class PiHost {
         return { skills, diagnostics: discovered.diagnostics };
       },
       extendResources: (paths) => {
-        if (provider !== "lore") return;
-        this.loreSkillPaths = (paths.skillPaths ?? []).map((entry) => entry.path);
+        if (!skillsCap) return;
+        this.setExternalSkillPaths(skillsCap.sourceTag, (paths.skillPaths ?? []).map((entry) => entry.path));
         base.extendResources({ skillPaths: paths.skillPaths });
       },
     };
@@ -508,7 +474,10 @@ export class PiHost {
     const manager = SessionManager.open(options.file, dirname(options.file), options.cwd);
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
-    const memoryTools = MEMORY_TOOL_PATTERNS[options.memory ?? "off"];
+    const provider = options.memory ?? "off";
+    const adapter = this.memory.get(provider);
+    const extSpec = adapter?.getExtensionSpec?.(this.home);
+    const memoryTools = this.memory.allowedToolPatterns(provider);
     const customTools = [
       ...(options.bashSpawnHook ? [createBashTool(options.cwd, { spawnHook: options.bashSpawnHook })] : []),
       ...(options.writeGuard ? protectedFileTools(options.cwd, options.writeGuard.home, options.writeGuard.roots) : []),
@@ -547,9 +516,9 @@ export class PiHost {
       const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);
       markRuntimeStreamFunction(session.agent.streamFunction, await this.runtime());
     }
-    // resources_discover 由 bindExtensions 触发；Lore 注册技能目录，MCP 连服务（都在后台）
-    if (options.memory === "lore") {
-      this.loreSkillPaths = [];
+    // resources_discover 由 bindExtensions 触发；需要扩展绑定的记忆插件与按需工具走统一入口
+    if (extSpec?.bindExtensions) {
+      adapter?.skillsCapability?.clearCachedPaths(this);
       await session.bindExtensions({ mode: "print" });
     } else if (options.toolSearch || this.claudeFactory) {
       await session.bindExtensions({ mode: "print" });

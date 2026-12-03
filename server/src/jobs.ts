@@ -34,6 +34,7 @@ import { jobModel, assistantForPlace } from "./models.ts";
 import { duration, jobProcessLines, reviewedSkillsText } from "./job-view.ts";
 import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
+import type { MemoryTurnContext } from "./memory/types.ts";
 import { loadedVisibleSkills, skillDirOf, visibleSkills } from "./skills.ts";
 import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assistant-skills.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
@@ -324,6 +325,7 @@ export class JobManager {
       mcpServers: pluginToolDisplayNames(this.runtime.plugins),
       // 迁移前写进会话的绝对路径：换成新位置后，详情页里还是短文件名
       resolvePath: (path) => resolveMovedPath(this.runtime.home, path),
+      memory: this.runtime.memory,
     });
   }
 
@@ -533,6 +535,18 @@ export class JobManager {
     const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
+    const memoryProvider = this.runtime.settings.memory().provider;
+    const boundExternalCwd = Boolean(job.cwd && job.cwd !== ownDir);
+    const memoryCtx: MemoryTurnContext = {
+      sessionId: `hob:job:${job.id}`,
+      place: placeOf(job),
+      role: "worker",
+      assistantId: job.assistantId,
+      ...(boundExternalCwd && job.cwd ? { boundCwd: job.cwd } : {}),
+      chatType: "subagent",
+    };
+    const memoryBoot = await this.runtime.memory.onSessionOpen(memoryCtx);
+    customTools.push(...(await this.runtime.memory.getCustomTools(memoryCtx)));
     const existingNames = new Set([...workerTools(abilities), ...customTools.map(tool => tool.name), "tool_search"]);
     // 插件要用户确认时：卡进这个任务的会话，任务标成在等；卡了结后接着跑
     const elicitation: Required<Pick<PluginToolOptions, "onElicitation" | "onElicitationDone">> = {
@@ -566,11 +580,21 @@ export class JobManager {
       writeGuard: { home: this.runtime.home, roots: () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])] },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
       thinking: job.thinking ?? this.runtime.settings.settings.models.work.thinking,
-      memory: this.runtime.settings.memory().provider,
+      memory: memoryProvider,
       skills: loadedVisibleSkills(taskSkillInfo),
       disabledSkills: this.runtime.settings.settings.skills?.disabled,
       systemPrompt: () =>
-        buildWorkerPrompt(this.store, job.id, { ...this.promptSettings(), abilities: promptAbilities, desktopEnabled: !!desktop, credentialsEnabled, knowledgeNames: knowledge.map((collection) => collection.name), ...(taskSkills ? { taskSkills } : {}) }),
+        buildWorkerPrompt(this.store, job.id, {
+          ...this.promptSettings(),
+          memory: memoryProvider,
+          memoryPromptLines: this.runtime.memory.promptLines(memoryProvider),
+          ...(memoryBoot?.stablePrompt ? { memoryBoot: memoryBoot.stablePrompt } : {}),
+          abilities: promptAbilities,
+          desktopEnabled: !!desktop,
+          credentialsEnabled,
+          knowledgeNames: knowledge.map((collection) => collection.name),
+          ...(taskSkills ? { taskSkills } : {}),
+        }),
       tools: [
         ...new Set([
           ...workerTools(abilities),
@@ -611,7 +635,7 @@ export class JobManager {
         });
         scriptRevokes.add(credential.revoke);
         const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(job.assistantId)];
-        return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment), this.runtime.settings.settings.general), credential.token, binDirs) };
+        return { command, cwd, env: this.runtime.scriptTools.environment(proxyEnvironment(browserShellEnv(env, cliEnvironment, this.runtime.memory), this.runtime.settings.settings.general), credential.token, binDirs) };
       },
       toolSearch,
     });
@@ -668,6 +692,7 @@ export class JobManager {
           at: new Date().toISOString(),
           cwd: worker.job.cwd ?? "",
           mcpServers: worker.mcpServers,
+          memory: this.runtime.memory,
           running: true,
         });
         worker.steps.set(event.toolCallId, step);
@@ -692,7 +717,7 @@ export class JobManager {
         worker.readPaths.delete(event.toolCallId);
         const step =
           worker.steps.get(event.toolCallId) ??
-          toolStep({ id: event.toolCallId, name: event.toolName, args: {}, cwd: worker.job.cwd ?? "", mcpServers: worker.mcpServers });
+          toolStep({ id: event.toolCallId, name: event.toolName, args: {}, cwd: worker.job.cwd ?? "", mcpServers: worker.mcpServers, memory: this.runtime.memory });
         worker.steps.delete(event.toolCallId);
         this.emitStep(
           running.id,
@@ -1146,7 +1171,7 @@ export class JobManager {
     opened.session.subscribe((event) => {
       if (state.cancelled) return;
       if (event.type === "tool_execution_start") {
-        const step = toolStep({ id: event.toolCallId, name: event.toolName, args: event.args ?? {}, at: new Date().toISOString(), cwd: job.cwd ?? "", mcpServers: opened.mcpServers, running: true });
+        const step = toolStep({ id: event.toolCallId, name: event.toolName, args: event.args ?? {}, at: new Date().toISOString(), cwd: job.cwd ?? "", mcpServers: opened.mcpServers, memory: this.runtime.memory, running: true });
         steps.set(event.toolCallId, step);
         this.emitStep(job.id, step);
         return;

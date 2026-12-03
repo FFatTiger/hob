@@ -79,7 +79,7 @@
 - **知识库**：整理和预览文件，绑定给助手，引用能跳回原文；配了向量模型可以混合检索，PDF 也能建索引。
 - **联网搜索**：OpenAI Responses API、SearXNG、Exa、Tavily、Brave、Serper、Jina、Firecrawl、Perplexity、You.com、Ollama。
 - **密码**：自带一个本机密码库，也能接 Bitwarden。网站要登录时，Hob 核对网址、你批准后直接把账号密码填进云桌面的登录页，密码不经过助手；没存过的网站在卡片上填一次就存下。
-- **记忆**：存在本地，或者接入 [Lore](https://github.com/FFatTiger/lore)。
+- **记忆**：存在本地，或者接入 Kioku（原生 HTTP/MCP 集成，支持浏览器设备码一键授权、部署环境变量接管以及本地 `MEMORY.md` 幂等迁入），或接入 [Lore](https://github.com/FFatTiger/lore)。
 - **页面和图片**：助手可以把对比、调研做成网页在侧栏打开；配上 OpenAI 兼容的图像接口就能画图和改图。
 - **项目目录**：建群、话题或助手时可以绑一个项目目录。在那里聊天，命令和文件默认就在这个目录，并读项目的 `AGENTS.md`；任务也在这个目录里跑，几个任务并行时可以各用一个子目录（比如 worktree）。
 - **收藏、搜索和导出**：收藏一条消息，搜所有对话，把一段对话导出成 Markdown。
@@ -137,9 +137,10 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
 | `HOB_HOST` | `127.0.0.1` | 监听地址 |
 | `HOB_PASSWORD` | — | 登录密码，只在第一次启动时需要 |
 | `HOB_DESKTOP_URL`、`HOB_DESKTOP_TOKEN` 或 `HOB_DESKTOP_TOKEN_FILE` | — | 由部署指定云桌面，地址和令牌都有时覆盖界面里的设置 |
-| `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_LORE_HOME` | `~/.pi/agent`、`~/.lore` | 在设置里「从本机导入」时读取的目录 |
+| `HOB_KIOKU_URL`、`HOB_KIOKU_API_KEY` 或 `HOB_KIOKU_API_KEY_FILE` | — | 由部署指定 Kioku 记忆服务（如 `http://127.0.0.1:18920` 或 `https://kioku.example.com`）；地址和密钥都有时覆盖界面设置并切为只读 |
+| `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_KIOKU_CONFIG_DIR`、`HOB_LOCAL_LORE_HOME` | `~/.pi/agent`、`~/.config/kioku`、`~/.lore` | 在设置里「从本机导入」时读取的目录 |
 
-`HOB_HOME` 按归属分成 `system/`（配置、密钥、引擎、记忆）、`assistants/<id>/`（每个助手的对话、定时、任务和文件）、`cache/`（删了能重建）和 `archive/`。Hob 只用这个目录：本机已有的 pi、Lore 配置不会被自动读取，要用就在设置里主动导入。
+`HOB_HOME` 按归属分成 `system/`（配置、密钥、引擎、记忆）、`assistants/<id>/`（每个助手的对话、定时、任务和文件）、`cache/`（删了能重建）和 `archive/`。Hob 只用这个目录：本机已有的 pi、Kioku、Lore 配置不会被自动读取，要用就在设置里主动导入（或通过部署环境变量显式指定）。
 
 ## 开发
 

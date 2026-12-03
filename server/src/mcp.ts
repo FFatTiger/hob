@@ -28,6 +28,7 @@ import type {
   McpView,
 } from "../../shared/mcp.ts";
 import { localPiDir } from "./imports.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { engineDir } from "./config.ts";
 
 const exec = promisify(execCallback);
@@ -490,18 +491,18 @@ function expandHome(value: string): string {
   return value === "~" || value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
 }
 
-/** 值里的环境变量引用展开（缺失就报清是哪个变量）；`!command` 用 shell 跑一次取输出。 */
-async function resolveValue(raw: string, field: string): Promise<string> {
+/** 值里的环境变量引用展开（缺失就报清是哪个变量）；`!command` 用 shell 跑一次取输出。均仅读取清洗后的安全环境，防止展开部署密钥。 */
+async function resolveValue(raw: string, field: string, safeEnv: NodeJS.ProcessEnv = scrubSubprocessEnv(process.env)): Promise<string> {
   if (COMMAND_VALUE_RE.test(raw)) {
     try {
-      const { stdout } = await exec(raw.slice(1), { timeout: COMMAND_VALUE_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+      const { stdout } = await exec(raw.slice(1), { timeout: COMMAND_VALUE_TIMEOUT_MS, maxBuffer: 64 * 1024, env: safeEnv });
       return stdout.trim();
     } catch {
       throw new Error(`${field} 的命令取值失败`);
     }
   }
   return raw.replace(ENV_INLINE_RE, (whole, name: string) => {
-    const value = process.env[name];
+    const value = safeEnv[name];
     if (value === undefined || value === "") throw new Error(`${field}：环境变量 ${name} 未设置`);
     return value;
   });
@@ -541,13 +542,14 @@ const probeWaiting: Array<() => void> = [];
 /** 一次探测：连接 → 列工具 → 关闭。stdio 的子进程由 close 收掉（关 stdin 后对整个进程组 SIGTERM/SIGKILL）。 */
 async function probeEntry(entry: ValidEntry): Promise<McpTestResult> {
   let stderrBuffer = "";
+  const safeEnv = scrubSubprocessEnv(process.env);
   const secrets: string[] = [];
   const resolveSecret = async (raw: string, field: string) => {
     for (const match of raw.matchAll(ENV_INLINE_RE)) {
-      const value = process.env[match[1]!];
+      const value = safeEnv[match[1]!];
       if (value) secrets.push(value);
     }
-    const value = await resolveValue(raw, field);
+    const value = await resolveValue(raw, field, safeEnv);
     if (value) secrets.push(value);
     return value;
   };
@@ -560,11 +562,15 @@ async function probeEntry(entry: ValidEntry): Promise<McpTestResult> {
         env[key] = await resolveSecret(raw, `环境变量 ${key}`);
       }
       const cwd = entry.cwd ? resolve(homedir(), expandHome(entry.cwd)) : undefined;
+      const baseEnv = Object.fromEntries(
+        Object.entries(safeEnv).filter(([, value]) => value !== undefined),
+      ) as Record<string, string>;
       transport = new StdioTransport({
         command: expandHome(entry.command!),
         ...(entry.args?.length ? { args: entry.args.map(expandHome) } : {}),
         ...(cwd ? { cwd } : {}),
-        ...(Object.keys(env).length ? { env } : {}),
+        inheritEnv: false,
+        env: { ...baseEnv, ...env },
         stderr: "pipe",
         onStderr: (chunk) => {
           stderrBuffer = (stderrBuffer + chunk).slice(-16 * 1024);

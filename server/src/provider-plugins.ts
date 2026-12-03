@@ -1270,7 +1270,21 @@ export class ProviderPluginManager {
       throw new Error(this.redact(authz.error || "无法发起登录"));
     }
 
-    const url = authz.url ?? "";
+    const rawUrl = typeof authz.url === "string" ? authz.url.trim() : "";
+    if (rawUrl) {
+      let validProtocol = false;
+      try {
+        const parsed = new URL(rawUrl);
+        validProtocol = parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        validProtocol = false;
+      }
+      if (!validProtocol) {
+        releaseHost();
+        throw new Error("插件登录验证网址必须是 http(s) 地址");
+      }
+    }
+    const url = rawUrl;
     const instructions = authz.instructions ?? "";
     const method = authz.method === "code" ? "code" : "auto";
     const loopbackPorts = url ? extractLoopbackPorts(url) : [];

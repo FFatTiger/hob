@@ -92,6 +92,11 @@ interface Wave {
     epoch: number;
     participated: Set<string>;
   };
+  /** 群聊波次记忆聚合：按波次归属界定本波用户原话，避免跨波历史污染、steer 双报与 wrapWave 丢报。 */
+  memoryStartSeq?: number;
+  memoryUserItems?: Array<{ id: string; text: string }>;
+  memoryReplies?: Array<{ speaker: string; text: string }>;
+  memoryReported?: boolean;
 }
 
 /** 一个成员正在说的这一轮：正文（@ 检测用）、当前这条消息的条目、最后一条说成的条目、叫到它的条目。 */
@@ -100,6 +105,7 @@ interface RunningTurn {
   lastId?: string;
   text: string;
   triggerId?: string;
+  wave?: Wave;
   /** 事件那一轮（到用户插话为止）：文字照常边写边出，回了 NO_REPLY 的那一段整段不写 */
   event?: true;
   /** 这一条还没出条目时攒着的开头：可能是 NO_REPLY，确定不是再推 */
@@ -168,6 +174,8 @@ export class GroupManager {
   private delivering = new Set<string>();
   /** 启动修补流式条目时写入的重启提示 id（供 router.recover 替换为带续跑语义的提示，避免重复两行）。 */
   private repairedNotes = new Map<string, string>();
+  /** 群内每条直接用户消息（item.id）在记忆上报维度的唯一波次归属表（按群分桶、有界保留），防止跨波重收与 steer 双报。 */
+  private memoryUserOwners = new Map<string, Map<string, Wave>>();
 
   constructor(private readonly runtime: HobRuntime) {
     this.repairInterrupted();
@@ -687,6 +695,7 @@ export class GroupManager {
     for (const id of [gid, ...topics.map((topic) => topic.id)]) {
       this.counters.delete(id);
       this.epochs.delete(id);
+      this.memoryUserOwners.delete(id);
     }
     this.bus.emit({ type: "group_removed", id: gid });
     for (const topic of topics) this.bus.emit({ type: "group_removed", id: topic.id });
@@ -786,11 +795,15 @@ export class GroupManager {
       epoch,
       userInitiated: true,
       bypassBusy: true,
+      memoryStartSeq: this.itemSeq(item.id),
+      memoryUserItems: [],
+      memoryReplies: [],
       ...(skipHandoverOwnerNotify ? { skipHandoverOwnerNotify: true } : {}),
       ...(allReply
         ? { allReply: { triggerId: item.id, epoch, participated: new Set<string>() } }
         : {}),
     };
+    this.claimMemoryUserItem(gid, item.id, body.text, wave);
     for (const id of targets) void this.callTurn(gid, group, id, wave, item.id);
     return item;
   }
@@ -896,8 +909,126 @@ export class GroupManager {
     }
     if (!wave.handedToWrapUp && (this.epochs.get(gid) ?? 0) === wave.epoch) {
       this.flushWavePush(gid, wave);
+      this.reportWaveTurnEnd(gid, wave);
     }
     if (wave.finalSpeaker && !wave.stopped) void this.runtime.router.generateSuggestionsFor(wave.finalSpeaker, { groupId: gid });
+  }
+
+  private itemSeq(id: string): number {
+    const match = /^g-(\d+)$/.exec(id);
+    return match ? Number(match[1]) : 0;
+  }
+
+  private lastTimelineSeq(gid: string): number {
+    let max = 0;
+    for (const item of this.store.groupItems(gid)) {
+      const seq = this.itemSeq(item.id);
+      if (seq > max) max = seq;
+    }
+    return max;
+  }
+
+  private groupMemoryOwners(gid: string): Map<string, Wave> {
+    let map = this.memoryUserOwners.get(gid);
+    if (!map) {
+      map = new Map();
+      this.memoryUserOwners.set(gid, map);
+    }
+    return map;
+  }
+
+  private isWaveActiveOrReported(wave: Wave): boolean {
+    return wave.pending > 0 || wave.turns > 0 || Boolean(wave.memoryReported);
+  }
+
+  /** 将用户消息归属给 wave（允许从尚未排队的空壳 wave 转移，严禁从已活跃或已上报 wave 抢走，保证每条消息至多上报一次）。 */
+  private claimMemoryUserItem(gid: string, itemId: string, rawText: string, wave: Wave, allowTransfer = false): boolean {
+    const owners = this.groupMemoryOwners(gid);
+    const existing = owners.get(itemId);
+    if (existing === wave) {
+      return true;
+    }
+    if (existing) {
+      if (!allowTransfer || this.isWaveActiveOrReported(existing)) return false;
+      if (existing.memoryUserItems) {
+        const idx = existing.memoryUserItems.findIndex((entry) => entry.id === itemId);
+        if (idx >= 0) existing.memoryUserItems.splice(idx, 1);
+      }
+    }
+    owners.set(itemId, wave);
+    // 有界清理旧条目，避免长运行进程内存增长
+    while (owners.size > 500) {
+      const oldest = owners.keys().next().value;
+      if (!oldest) break;
+      owners.delete(oldest);
+    }
+    const clean = rawText.trim();
+    if (clean) {
+      wave.memoryUserItems ??= [];
+      if (!wave.memoryUserItems.some((entry) => entry.id === itemId)) {
+        wave.memoryUserItems.push({ id: itemId, text: clean });
+      }
+    }
+    return true;
+  }
+
+  /** 达 MAX_WAVE_TURNS 移交 wrapWave 时同步迁移所有权，确保整波仅由 wrapWave 收尾单次上报。 */
+  private transferMemoryWaveOwners(gid: string, from: Wave, to: Wave): void {
+    const owners = this.memoryUserOwners.get(gid);
+    if (!owners) return;
+    for (const [itemId, owner] of owners) {
+      if (owner === from) owners.set(itemId, to);
+    }
+  }
+
+  /** 过滤出属于当前 wave 的直接用户消息（严格排除前 N 波已归属或早于本波起始序号的历史旧消息）。 */
+  private waveDirectUserItems(gid: string, wave: Wave, items: readonly GroupItem[]): Array<Extract<GroupItem, { kind: "user" }>> {
+    const owners = this.memoryUserOwners.get(gid);
+    const result: Array<Extract<GroupItem, { kind: "user" }>> = [];
+    for (const entry of items) {
+      if (entry.kind !== "user" || entry.forwardedFrom) continue;
+      const owner = owners?.get(entry.id);
+      if (owner === wave) {
+        result.push(entry);
+        continue;
+      }
+      if (owner !== undefined) continue;
+      // 兜底：若条目未登记归属（如重启边界），仅允许不早于本波起始序号的消息归入本波
+      if (wave.memoryStartSeq !== undefined && this.itemSeq(entry.id) >= wave.memoryStartSeq) {
+        if (this.claimMemoryUserItem(gid, entry.id, entry.text, wave)) {
+          result.push(entry);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** 群聊整波收尾时按群/群话题 sessionId 单次合并上报记忆回合（chatType: "group"）。 */
+  private reportWaveTurnEnd(gid: string, wave: Wave): void {
+    if (wave.memoryReported) return;
+    wave.memoryReported = true;
+    // 区分“用户主动 stop（epoch 递增）”与“达 MAX_WAVE_TURNS 移交 wrapWave（wave.stopped 仅禁继续 @ 接力）”
+    if (!wave.userInitiated || wave.handedToWrapUp || (this.epochs.get(gid) ?? 0) !== wave.epoch) return;
+    const user = (wave.memoryUserItems ?? []).map((entry) => entry.text).join("\n").trim();
+    const reply = (wave.memoryReplies ?? [])
+      .map((entry) => `${entry.speaker}：${entry.text}`)
+      .join("\n\n")
+      .trim();
+    if (!user || !reply) return;
+    const group = this.store.group(gid);
+    const sessionId = group?.parentId ? `hob:gtopic:${group.parentId}:${group.id}` : `hob:group:${gid}`;
+    const boundCwd = (group?.parentId ? this.store.group(group.parentId)?.cwd : undefined) ?? group?.cwd;
+    void this.runtime.memory.onTurnEnd(
+      {
+        sessionId,
+        place: { groupId: gid },
+        role: "group",
+        assistantId: wave.finalSpeaker ?? group?.ownerId ?? "hob",
+        ...(boundCwd ? { boundCwd } : {}),
+        chatType: "group",
+      },
+      { user, reply },
+    );
   }
 
   /**
@@ -914,6 +1045,14 @@ export class GroupManager {
         // 插进的是事件那一轮：从用户这条起是回用户的话（和单聊一致）
         const turn = this.turns.get(`${gid}@${assistantId}`);
         if (turn?.event) delete turn.event;
+        if (turn?.wave) {
+          turn.wave.userInitiated = true;
+          for (const entry of input.items) {
+            if (entry.kind !== "user" || entry.forwardedFrom) continue;
+            // 仅在原波次（wave）无活跃/已上报任务时接管归属；若 wave2 已另行排给其他空闲成员，避免 wave1 与 wave2 双报同一条消息
+            this.claimMemoryUserItem(gid, entry.id, entry.text, turn.wave, true);
+          }
+        }
       };
       if (await this.runtime.router.steerMember(gid, assistantId, text, this.inputFiles(input), received).catch(() => false)) {
         if (wave.allReply) {
@@ -956,6 +1095,9 @@ export class GroupManager {
       epoch: this.epochs.get(gid) ?? 0,
       userInitiated,
       bypassBusy,
+      memoryStartSeq: this.lastTimelineSeq(gid) + 1,
+      memoryUserItems: [],
+      memoryReplies: [],
     };
     await this.schedule(gid, assistantId, wave, triggerId, text, workDone, false, options.files);
   }
@@ -992,15 +1134,19 @@ export class GroupManager {
         wave.stopped = true;
         wave.handedToWrapUp = true;
         this.note(gid, SYSTEM, RELAY_NOTE, "info");
-        // 群主在群里收尾：只给它这一轮，它再 @ 人也不接着转，免得停了又起
+        // 群主在群里收尾：只给它这一轮，它再 @ 人也不接着转，免得停了又起；继承本波用户原话与成员回复，收尾时单次上报 turn.end
         const wrapWave: Wave = {
           turns: MAX_WAVE_TURNS - 1,
           stopped: true,
           pending: 0,
-          epoch: this.epochs.get(gid) ?? 0,
+          epoch: wave.epoch,
           userInitiated: wave.userInitiated,
           bypassBusy: wave.bypassBusy,
+          ...(wave.memoryStartSeq !== undefined ? { memoryStartSeq: wave.memoryStartSeq } : {}),
+          memoryUserItems: wave.memoryUserItems ?? [],
+          memoryReplies: wave.memoryReplies ?? [],
         };
+        this.transferMemoryWaveOwners(gid, wave, wrapWave);
         void this.schedule(gid, group.ownerId, wrapWave, "", `${RELAY_NOTE}：一条消息引出的助手回复已经超过 ${MAX_WAVE_TURNS} 轮，后面的 @ 不再转给下一个成员。需要的话，把结论整理一下再发一条。`)
           .catch(() => undefined);
       }
@@ -1020,8 +1166,12 @@ export class GroupManager {
       wave.bypassBusy = true;
     }
     const key = `${gid}@${assistantId}`;
-    const turn: RunningTurn = { text: "", ...(event !== undefined ? { event: true as const } : {}), ...(triggerId ? { triggerId } : {}) };
+    const turn: RunningTurn = { text: "", wave, ...(event !== undefined ? { event: true as const } : {}), ...(triggerId ? { triggerId } : {}) };
     this.turns.set(key, turn);
+    const waveUserItems = this.waveDirectUserItems(gid, wave, input?.items ?? []);
+    const recallQuery =
+      waveUserItems.map((entry) => entry.text.trim()).filter(Boolean).join("\n") ||
+      (event === undefined && wave.userInitiated ? (wave.memoryUserItems?.at(-1)?.text ?? "") : "");
     let text = "";
     let outcome: TurnOutcome | undefined;
     try {
@@ -1034,9 +1184,16 @@ export class GroupManager {
         () => this.markSeen(gid, assistantId, input?.seenTo),
         files,
         event === undefined || workDone || hasDirectUserMessage,
-        { userInitiated: wave.userInitiated, bypassBusy: wave.bypassBusy },
+        {
+          userInitiated: wave.userInitiated,
+          bypassBusy: wave.bypassBusy,
+          ...(recallQuery ? { memoryRecallQuery: recallQuery } : {}),
+        },
       );
       text = turn.text;
+      if (!outcome?.error && text.trim()) {
+        (wave.memoryReplies ??= []).push({ speaker: this.nameOf(assistantId), text: text.trim() });
+      }
       if (reviewing && !wave.skipHandoverOwnerNotify && assistantId !== group.ownerId && !outcome?.error && (!turn.silent || turn.lastId)) wave.handoverReviewEpoch = epoch;
     } catch (error) {
       // 中途出错：已经写好的那几段照常留着（和单聊一致），再写失败原因
@@ -1236,7 +1393,7 @@ export class GroupManager {
       if (id) this.bus.emit({ type: "group-item", groupId: gid, item: this.append(gid, { kind: "assistant", speaker: assistantId, text: "" }, id) });
       return;
     }
-    turn.text += visible;
+    turn.text = turn.text ? `${turn.text}\n${visible}` : visible;
     const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible }, id ?? this.nextId(gid));
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });

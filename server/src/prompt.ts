@@ -4,7 +4,7 @@ import type { VisibleSkill } from "../../shared/skills.ts";
 import type { Locale } from "../../shared/i18n.ts";
 import type { Store } from "./store.ts";
 import { cronToChinese } from "./cron-text.ts";
-import { memoryPromptLines } from "./memory.ts";
+import { memoryRegistry } from "./memory/registry.ts";
 import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 
 export interface PromptModel { name: string; ref: string; note: string; thinking: ThinkingLevel; levels?: ThinkingLevel[]; isDefault: boolean }
@@ -15,6 +15,10 @@ export interface PromptSettings {
   locale?: Locale;
   aboutYou: GeneralSettings["aboutYou"];
   memory: MemoryProvider;
+  /** 当前记忆提供者的提示词行（由 runtime.memory.promptLines() 提供；未传时按 memory 字段兜底） */
+  memoryPromptLines?: string[];
+  /** 当前记忆提供者的稳态常驻记忆块（仅静态常驻段；严禁放动态 episodes） */
+  memoryBoot?: string;
   models?: PromptModel[];
   /** 这个助手看得到哪些技能：本群、自己的、通用的，顺序就是提示词里的顺序。 */
   skills?: VisibleSkill[];
@@ -293,7 +297,14 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     const format = new Intl.DateTimeFormat("sv-SE", { timeZone: settings.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
     for (const skill of usable) {
       if (!skill.editable) {
-        const from = skill.source === "lore" ? "Lore" : skill.source === "builtin" ? "Hob 自带" : "本机 ~/.agents/skills";
+        const from =
+          skill.source === "lore"
+            ? "Lore"
+            : skill.source === "builtin"
+              ? "Hob 自带"
+              : skill.source === "local" || !skill.source
+                ? "本机 ~/.agents/skills"
+                : skill.source;
         const title = skill.title ? `「${skill.title}」` : "";
         lines.push(`- ${skill.name}${title} · 通用 · 只读，来自 ${from}：${skill.description}（${skill.path}）`);
         continue;
@@ -336,8 +347,9 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       lines.push(group?.parentId ? "这个话题的规则和你自己的规则说法不一样时，在这里按这个话题的规则执行。" : "本群的规则和你自己的规则说法不一样时，在这个群里按本群规则执行。");
     }
   }
-  const memory = memoryPromptLines(settings.memory);
+  const memory = settings.memoryPromptLines ?? memoryRegistry.promptLines(settings.memory);
   if (memory.length) lines.push("", ...memory);
+  if (settings.memoryBoot) lines.push("", settings.memoryBoot);
   if (routines.length) {
     lines.push("", group ? "## 本群的定时" : "## 定时");
     for (const routine of routines) {
@@ -414,7 +426,8 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   if (allRules.length) {
     lines.push("", "## 用户定的规则", ...allRules.map((rule) => `- ${rule.text}`), "规则里要求先问用户的事，执行前用 ask_user 询问。");
   }
-  const memory = memoryPromptLines(settings.memory);
+  const memory = settings.memoryPromptLines ?? memoryRegistry.promptLines(settings.memory);
   if (memory.length) lines.push("", ...memory);
+  if (settings.memoryBoot) lines.push("", settings.memoryBoot);
   return lines.join("\n");
 }

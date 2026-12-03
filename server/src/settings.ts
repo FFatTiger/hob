@@ -23,7 +23,7 @@ import { checkEmbeddingSettings, normalizeEmbeddingSettings } from "./embedding.
 import { checkThinkingMap, isThinkingLevel } from "./models.ts";
 import { normalizeThinkingMap } from "../../shared/thinking.ts";
 import type { ModelScores } from "../../shared/types.ts";
-import { isMemoryProvider, LORE_PLUGIN_VERSION, loreConnection, resolveMemoryProvider } from "./memory.ts";
+import { createDefaultMemoryAdapters, memoryRegistry, MemoryRegistry } from "./memory/registry.ts";
 import { checkProvider } from "./providers.ts";
 import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
@@ -318,19 +318,27 @@ function legacySeed(home: string): SettingsPatch {
 export interface SettingsStoreOptions {
   /** config.json 里还没搬走的模型设置 */
   legacyModels?: LegacyModels;
+  /** 运行时记忆注册表/管理器（与 runtime.memory 共用同一实例，避免双轨分裂） */
+  memory?: MemoryRegistry;
+  /** 可注入自定义环境变量（未显式传 memory 时用于构造隔离的默认注册表） */
+  env?: NodeJS.ProcessEnv;
 }
 
 export class SettingsStore {
   private file: SettingsFile;
   /** 没有 models 节时的兜底（迁移只发生一次，之后以 settings.json 为准） */
   private readonly base: Settings;
-  /** 用户在设置里选过的记忆提供者；没选过就是 undefined（按有没有配好 Lore 决定） */
+  private readonly memoryRegistry: MemoryRegistry;
+  /** 用户在设置里选过的记忆提供者；没选过就是 undefined（由注册表按部署/配置自动选型） */
   private memoryProvider?: MemoryProvider;
 
   constructor(
     readonly home: string,
     options: SettingsStoreOptions = {},
   ) {
+    this.memoryRegistry =
+      options.memory ??
+      (options.env ? new MemoryRegistry(createDefaultMemoryAdapters({ home, env: options.env })) : memoryRegistry);
     this.base = defaultSettings(systemTimezone(), seedModels(options.legacyModels));
     const path = join(systemDir(home), FILE);
     if (!existsSync(path)) {
@@ -344,7 +352,7 @@ export class SettingsStore {
     } catch (error) {
       throw new Error(`读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-    if (isMemoryProvider(stored.memory?.provider)) this.memoryProvider = stored.memory.provider;
+    if (this.memoryRegistry.isProvider(stored.memory?.provider)) this.memoryProvider = stored.memory.provider;
     const legacyLocale = !stored.settings?.general?.locale
       && (existsSync(join(this.home, "system", "seeded.json")) || existsSync(join(this.home, "rules.json")));
     const normalized = normalize(stored.settings, this.base);
@@ -375,26 +383,22 @@ export class SettingsStore {
     return this.get().settings;
   }
 
-  /** 记忆提供者 + Lore 连接状态（Token 从不返回）。 */
+  /** 记忆提供者 + 连接状态 + 本地记忆摘要（Token / API Key 从不返回）。 */
   memory(): MemoryConfig {
-    const lore = loreConnection(this.home);
-    return {
-      revision: this.file.revision,
-      provider: resolveMemoryProvider(this.memoryProvider, lore.configured),
-      providerExplicit: this.memoryProvider !== undefined,
-      lore,
-      lorePlugin: LORE_PLUGIN_VERSION,
-    };
+    return this.memoryRegistry.buildConfig(this.home, this.file.revision, this.memoryProvider);
   }
 
   /**
-   * 改记忆提供者（同一份 revision 做 CAS）。选 Lore 但连接没配好 → 报错，绝不静默回退。
+   * 改记忆提供者（同一份 revision 做 CAS）。选未配好的外部提供者 → 报错，绝不静默回退。
    */
   setMemoryProvider(revision: number, provider: unknown): MemoryConfig | undefined {
     if (revision !== this.file.revision) return undefined;
-    if (!isMemoryProvider(provider)) throw new Error("记忆来源无效：可选值为 local、lore 或 off。");
-    if (provider === "lore" && !loreConnection(this.home).configured) {
-      throw new Error("Lore 尚未配置完成：请填写服务地址与 Token，并通过连接测试。");
+    if (!this.memoryRegistry.isProvider(provider)) {
+      throw new Error(`记忆来源无效：可选值为 ${this.memoryRegistry.providerIds().join(", ")}。`);
+    }
+    const adapter = this.memoryRegistry.get(provider);
+    if (!adapter?.isConfigured(this.home)) {
+      throw new Error(adapter?.notConfiguredError?.() ?? "记忆来源尚未配置完成。");
     }
     this.memoryProvider = provider;
     this.file = { ...this.file, revision: this.file.revision + 1 };

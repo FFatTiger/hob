@@ -80,12 +80,40 @@ describe("启动时把环境指向 HOB_HOME", () => {
     expect(env.OPENAI_API_KEY).toBeUndefined();
   });
 
-  it("记下本机配置目录：用户设过 PI_CODING_AGENT_DIR / LORE_HOME 就尊重", () => {
-    const env: NodeJS.ProcessEnv = { PI_CODING_AGENT_DIR: "/opt/pi-agent", LORE_HOME: "/opt/lore" };
+  it("记下本机配置目录：用户设过 PI_CODING_AGENT_DIR / LORE_HOME / KIOKU_CONFIG_DIR 就尊重", () => {
+    const env: NodeJS.ProcessEnv = {
+      PI_CODING_AGENT_DIR: "/opt/pi-agent",
+      LORE_HOME: "/opt/lore",
+      KIOKU_CONFIG_DIR: "/opt/kioku",
+    };
     const dirs = applyEngineEnv(env, tempHome());
-    expect(dirs).toEqual({ piDir: "/opt/pi-agent", loreHome: "/opt/lore" });
+    expect(dirs).toEqual({ piDir: "/opt/pi-agent", loreHome: "/opt/lore", kiokuConfigDir: "/opt/kioku" });
     expect(env.HOB_LOCAL_PI_DIR).toBe("/opt/pi-agent");
     expect(env.HOB_LOCAL_LORE_HOME).toBe("/opt/lore");
+    expect(env.HOB_LOCAL_KIOKU_CONFIG_DIR).toBe("/opt/kioku");
+    expect(env.KIOKU_CONFIG_DIR).toBeUndefined();
+  });
+
+  it("从 shell 继承的 Kioku 凭据全部删掉，保留 HOB_KIOKU_* 部署变量", () => {
+    const env: NodeJS.ProcessEnv = {
+      KIOKU_SERVER_URL: "https://old.kioku.example",
+      KIOKU_API_KEY: "kk_inherited",
+      KIOKU_API_KEY_FILE: "/tmp/old-key",
+      KIOKU_CONFIG_DIR: "/tmp/local-kioku",
+      HOB_KIOKU_URL: "https://deploy.kioku.example",
+      HOB_KIOKU_API_KEY: "kk_deploy",
+      HOB_KIOKU_API_KEY_FILE: "/run/secrets/kioku",
+      PATH: "/usr/bin",
+    };
+    const dirs = applyEngineEnv(env, tempHome());
+    for (const key of ["KIOKU_SERVER_URL", "KIOKU_API_KEY", "KIOKU_API_KEY_FILE", "KIOKU_CONFIG_DIR"]) {
+      expect(env[key], key).toBeUndefined();
+    }
+    expect(dirs.kiokuConfigDir).toBe("/tmp/local-kioku");
+    expect(env.HOB_LOCAL_KIOKU_CONFIG_DIR).toBe("/tmp/local-kioku");
+    expect(env.HOB_KIOKU_URL).toBe("https://deploy.kioku.example");
+    expect(env.HOB_KIOKU_API_KEY).toBe("kk_deploy");
+    expect(env.HOB_KIOKU_API_KEY_FILE).toBe("/run/secrets/kioku");
   });
 
   it("没设过就用用户目录下的默认位置", () => {
@@ -93,6 +121,7 @@ describe("启动时把环境指向 HOB_HOME", () => {
     const dirs = applyEngineEnv(env, tempHome());
     expect(dirs.piDir).toBe(join(homedir(), ".pi", "agent"));
     expect(dirs.loreHome).toBe(join(homedir(), ".lore"));
+    expect(dirs.kiokuConfigDir).toBe(join(homedir(), ".config", "kioku"));
   });
 
   it("用户直接设了 HOB_LOCAL_* 就照着用，重复调用不会记错", () => {

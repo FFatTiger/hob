@@ -30,11 +30,19 @@ function loreConfigFile(home: string): string {
 }
 
 describe("记忆提供者的缺省解析", () => {
-  it("没配 Lore 就是本地记忆，配好了就是 Lore，显式选过的优先", () => {
+  it("没配 Kioku/Lore 就是本地记忆；部署态 Kioku 优先，隐式 Lore 老用户配非部署 Kioku 不静默抢走 Lore，显式选过的优先", () => {
     expect(resolveMemoryProvider(undefined, false)).toBe("local");
     expect(resolveMemoryProvider(undefined, true)).toBe("lore");
-    expect(resolveMemoryProvider("off", true)).toBe("off");
-    expect(resolveMemoryProvider("local", true)).toBe("local");
+    expect(resolveMemoryProvider(undefined, false, true)).toBe("kioku");
+    // 隐式 Lore 老用户（providerExplicit=false 且已配 Lore）保存非部署 Kioku 时不静默抢走 Lore
+    expect(resolveMemoryProvider(undefined, true, true, false)).toBe("lore");
+    // 部署环境变量 HOB_KIOKU_* 始终优先于非部署配置
+    expect(resolveMemoryProvider(undefined, true, true, true)).toBe("kioku");
+    expect(resolveMemoryProvider(undefined, false, false, true)).toBe("kioku");
+    expect(resolveMemoryProvider("off", true, true)).toBe("off");
+    expect(resolveMemoryProvider("local", true, true)).toBe("local");
+    expect(resolveMemoryProvider("lore", true, true)).toBe("lore");
+    expect(resolveMemoryProvider("kioku", true, true)).toBe("kioku");
   });
 
   it("Lore 连接只认 Hob 自己的目录，环境变量不再生效", () => {
@@ -84,11 +92,12 @@ describe("记忆提供者的缺省解析", () => {
     }
   });
 
-  it("选 Lore 但没配好连接 → 报错，不回退", () => {
+  it("选 Lore / Kioku 但没配好连接 → 报错，不回退", () => {
     const hob = makeHob();
     try {
       const revision = hob.runtime.settings.get().revision;
       expect(() => hob.runtime.settings.setMemoryProvider(revision, "lore")).toThrow(/Lore 尚未配置完成/);
+      expect(() => hob.runtime.settings.setMemoryProvider(revision, "kioku")).toThrow(/Kioku 尚未配置完成/);
       expect(hob.runtime.settings.memory().provider).toBe("local");
     } finally {
       hob.close();
@@ -139,6 +148,31 @@ describe("插件加载", () => {
       expect(active).toContain("lore_search");
       expect(active).toContain("lore_create_node");
       expect(active.some((name) => name.startsWith("memory_") || name === "scratchpad")).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("Kioku 不加载任何捆绑记忆插件，出现任何捆绑插件直接断言报错", async () => {
+    const hob = makeHob();
+    try {
+      const opened = await hob.runtime.pi.open({
+        file: join(hob.home, "probe-kioku.jsonl"),
+        cwd: hob.home,
+        model: "hob-faux/faux-1",
+        thinking: "off",
+        systemPrompt: () => "x",
+        tools: [],
+        customTools: [],
+        memory: "kioku",
+      });
+      expect(opened.session.getActiveToolNames()).toEqual([]);
+      const withBundled = {
+        extensions: [{ path: "/x/pi-memory", tools: new Map([["memory_write", {}]]) }],
+        errors: [],
+        runtime: {},
+      } as unknown as Parameters<typeof filterMemoryExtensions>[0];
+      expect(() => filterMemoryExtensions(withBundled, "kioku")).toThrow(/不一致/);
     } finally {
       hob.close();
     }
@@ -351,11 +385,22 @@ describe("测试连接", () => {
 });
 
 describe("提示词的「记忆」一节", () => {
-  it("本地 / Lore / 关闭三种提供者", () => {
+  it("本地 / Kioku / Lore / 关闭四种提供者", () => {
     expect(memoryPromptLines("local")).toEqual([
       "## 记忆",
       "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_read 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
     ]);
+    const kiokuWritable = memoryPromptLines("kioku");
+    expect(kiokuWritable[0]).toBe("## 记忆");
+    expect(kiokuWritable[1]).toContain("kioku_search");
+    expect(kiokuWritable[1]).toContain("kioku_create");
+    expect(kiokuWritable[1]).not.toContain("kioku run");
+
+    const kiokuReadOnly = memoryPromptLines("kioku", { canWrite: false });
+    expect(kiokuReadOnly[1]).toContain("只读");
+    expect(kiokuReadOnly[1]).not.toContain("kioku_create");
+    expect(kiokuReadOnly[1]).not.toContain("kioku run");
+
     expect(memoryPromptLines("lore")[1]).toContain("用户过去的偏好、决定和约定，先去 Lore 查");
     expect(memoryPromptLines("off")).toEqual([]);
   });

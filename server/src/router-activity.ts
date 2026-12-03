@@ -1,9 +1,15 @@
 import { t } from "../../shared/i18n.ts";
 import { basename } from "node:path";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { browserCommandLabel } from "./transcript.ts";
 
 /** 把 Router 工具和流式参数压成界面上的一句话。 */
-export function activityLabel(name: string, args: Record<string, unknown> = {}, assistantName?: (id: string) => string | undefined): string {
+export function activityLabel(
+  name: string,
+  args: Record<string, unknown> = {},
+  assistantName?: (id: string) => string | undefined,
+  memory: MemoryRegistry = memoryRegistry,
+): string {
   const value = (key: string) => typeof args[key] === "string" ? (args[key] as string).trim() : "";
   const withValue = (label: string, text: string) => text ? t("{label}：{text}", { label, text }) : label;
   let labelText: string;
@@ -43,9 +49,11 @@ export function activityLabel(name: string, args: Record<string, unknown> = {}, 
     case "overview": labelText = t("查看工作概况"); break;
     case "read_skill": labelText = withValue(t("查看技能"), value("name")); break;
     case "review_job": labelText = t("沉淀技能"); break;
-    default:
-      labelText = /^(memory_write|memory_forget|memory_restore|lore_create_node|lore_update_node|lore_delete_node|lore_move_node)$/.test(name) ? t("保存记忆")
-        : /^(memory_|lore_|scratchpad)/.test(name) ? t("搜索记忆") : t("调用工具");
+    default: {
+      const mem = memory.classifyTool(name);
+      labelText = mem ? mem.activityLabel() : t("调用工具");
+      break;
+    }
   }
   return [...labelText].length > 24 ? `${[...labelText].slice(0, 23).join("")}…` : labelText;
 }

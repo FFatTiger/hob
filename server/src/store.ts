@@ -15,6 +15,7 @@ import {
   groupsDir,
 } from "./config.ts";
 import { newId } from "./ids.ts";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { isValidTopicId } from "./place.ts";
 import {
   effectiveRules,
@@ -161,7 +162,10 @@ export class Store {
   /** jobId → 任务目录（含归档助手目录里的） */
   private jobIndex: Map<string, string> | null = null;
 
-  constructor(readonly home: string) {}
+  constructor(
+    readonly home: string,
+    private readonly memory: MemoryRegistry = memoryRegistry,
+  ) {}
 
   init(locale?: Locale): void {
     mkdirSync(join(this.home, "assistants"), { recursive: true });
@@ -195,7 +199,7 @@ export class Store {
     for (const file of ["config.json", "settings.json", "secrets.json", "push.json", "seeded.json", "moves.json", "stars.json"]) {
       readJson(join(this.home, "system", file), null);
     }
-    for (const path of ["knowledge/entries.json", "knowledge/collections.json", "system/lore/config.json"]) readJson(join(this.home, path), null);
+    for (const path of ["knowledge/entries.json", "knowledge/collections.json", ...this.memory.allConfigFiles()]) readJson(join(this.home, path), null);
     for (const root of [join(this.home, "assistants"), archiveAssistantsDir(this.home)]) {
       if (existsSync(root)) for (const id of readdirSync(root)) {
         for (const name of ["profile.json", "rules.json", "state.json", "approvals.json", "cards.json", "routines.json", "drafts.json", "delegations.json"]) {

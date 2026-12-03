@@ -49,6 +49,11 @@ import type {
   JobsPage,
   JobStatus,
   JobStep,
+  KiokuDevicePollResult,
+  KiokuDeviceStartResult,
+  KiokuImportView,
+  KiokuTestResult,
+  LocalMemoryMigrateResult,
   LoreImportView,
   ModelsView,
   MemoryConfig,
@@ -1040,11 +1045,16 @@ export async function testImage(body: {
 /** 结果带成功/失败：记忆页要原样显示失败原因，不能静默回退。 */
 export type MemoryResult =
   | { ok: true; config: MemoryConfig }
-  | { ok: false; error: string };
+  | { ok: false; error: string; conflict?: boolean };
+
+function syncMemoryRevision(config: MemoryConfig): MemoryConfig {
+  set((s) => (config.revision > s.settings.revision ? { settings: { ...s.settings, revision: config.revision } } : {}));
+  return config;
+}
 
 export async function loadMemory(): Promise<MemoryResult> {
   try {
-    return { ok: true, config: await api.memory() };
+    return { ok: true, config: syncMemoryRevision(await api.memory()) };
   } catch (e) {
     return { ok: false, error: t("无法读取记忆设置：{error}", { error: errText(e) }) };
   }
@@ -1052,17 +1062,20 @@ export async function loadMemory(): Promise<MemoryResult> {
 
 export async function saveMemoryProvider(revision: number, provider: MemoryProvider): Promise<MemoryResult> {
   try {
-    const config = await api.putMemory(revision, provider);
-    set((s) => ({ settings: { ...s.settings, revision: Math.max(s.settings.revision, config.revision) } }));
+    const config = syncMemoryRevision(await api.putMemory(revision, provider));
     return { ok: true, config };
   } catch (e) {
-    return { ok: false, error: errText(e) };
+    return {
+      ok: false,
+      error: errText(e),
+      ...(e instanceof ApiError && e.status === 409 ? { conflict: true } : {}),
+    };
   }
 }
 
 export async function saveMemoryLore(body: { baseUrl: string; token?: string }): Promise<MemoryResult> {
   try {
-    return { ok: true, config: await api.putLore(body) };
+    return { ok: true, config: syncMemoryRevision(await api.putLore(body)) };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }
@@ -1088,7 +1101,81 @@ export async function loadLoreImport(): Promise<{ ok: true; view: LoreImportView
 /** 把本机的 Lore 连接导进 Hob 自己的配置。 */
 export async function importLore(): Promise<MemoryResult> {
   try {
-    return { ok: true, config: await api.importLore() };
+    return { ok: true, config: syncMemoryRevision(await api.importLore()) };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function putKioku(body: { baseUrl: string; apiKey?: string }): Promise<MemoryResult> {
+  try {
+    return { ok: true, config: syncMemoryRevision(await api.putKioku(body)) };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function kiokuTest(body: { baseUrl?: string; apiKey?: string }): Promise<
+  { ok: true; result: KiokuTestResult } | { ok: false; error: string }
+> {
+  try {
+    return { ok: true, result: await api.kiokuTest(body) };
+  } catch (e) {
+    return { ok: false, error: t("测试请求失败：{error}", { error: errText(e) }) };
+  }
+}
+
+export async function startKiokuDeviceAuth(body: { baseUrl: string; clientName?: string }): Promise<
+  { ok: true; flow: KiokuDeviceStartResult } | { ok: false; error: string }
+> {
+  try {
+    return { ok: true, flow: await api.startKiokuDeviceAuth(body) };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function pollKiokuDeviceAuth(id: string): Promise<
+  { ok: true; result: KiokuDevicePollResult } | { ok: false; error: string }
+> {
+  try {
+    const result = await api.pollKiokuDeviceAuth(id);
+    if (result.status === "approved") syncMemoryRevision(result.memory);
+    return { ok: true, result };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function cancelKiokuDeviceAuth(id: string): Promise<void> {
+  try {
+    await api.cancelKiokuDeviceAuth(id);
+  } catch {
+    /* 取消失败不阻断页面关闭或切换 */
+  }
+}
+
+export async function kiokuImport(): Promise<{ ok: true; view: KiokuImportView } | { ok: false; error: string }> {
+  try {
+    return { ok: true, view: await api.kiokuImport() };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function importKioku(profile?: string): Promise<MemoryResult> {
+  try {
+    return { ok: true, config: syncMemoryRevision(await api.importKioku(profile)) };
+  } catch (e) {
+    return { ok: false, error: errText(e) };
+  }
+}
+
+export async function migrateLocalMemoryToKioku(): Promise<
+  { ok: true; result: LocalMemoryMigrateResult } | { ok: false; error: string }
+> {
+  try {
+    return { ok: true, result: await api.migrateLocalMemoryToKioku() };
   } catch (e) {
     return { ok: false, error: errText(e) };
   }

@@ -5,7 +5,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { THINKING_LEVELS, THINKING_TEXT_MAX } from "../../shared/thinking.ts";
 import type {
-  LoreImportView,
   ProviderApi,
   ProviderImportItem,
   ProviderImportKey,
@@ -13,6 +12,16 @@ import type {
   ProviderSettings,
   ThinkingLevelMapSetting,
 } from "../../shared/types.ts";
+export {
+  localKiokuConfigDir,
+  readLocalKioku,
+  readLocalKiokuConnections,
+} from "./memory/providers/kioku-client.ts";
+export {
+  localLoreHome,
+  readLocalLore,
+  readLocalLoreConnection,
+} from "./memory/providers/lore.ts";
 
 const MAX_BYTES = 256 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/;
@@ -53,11 +62,6 @@ function readJson(path: string): Record<string, unknown> | undefined {
 /** 本机原有的引擎目录（启动时记下的原值，没启动过就用默认位置）。 */
 export function localPiDir(env: NodeJS.ProcessEnv = process.env): string {
   return text(env.HOB_LOCAL_PI_DIR) || join(homedir(), ".pi", "agent");
-}
-
-/** 本机原有的 Lore 目录。 */
-export function localLoreHome(env: NodeJS.ProcessEnv = process.env): string {
-  return text(env.HOB_LOCAL_LORE_HOME) || join(homedir(), ".lore");
 }
 
 export interface ImportKey {
@@ -278,25 +282,4 @@ export function listProviderImports(options: ListProviderImportsOptions): Provid
     for (const [id, raw] of Object.entries(authFile)) push(builtinCandidate(id, raw, options));
   }
   return out;
-}
-
-/** 读本机的 Lore 连接（只读）。token 只在导入时用，不返回给页面。 */
-export function readLocalLoreConnection(loreHome: string): { view: LoreImportView; token?: string } {
-  const document = readJson(join(loreHome, "config.json")) ?? {};
-  const baseUrl = text(document.base_url).replace(/\/+$/, "");
-  const token = text(document.api_token);
-  return {
-    view: {
-      source: loreHome,
-      found: baseUrl !== "",
-      ...(baseUrl ? { baseUrl } : {}),
-      tokenPresent: token !== "",
-    },
-    ...(token ? { token } : {}),
-  };
-}
-
-/** 本机 Lore 连接的页面视图（不带 Token）。 */
-export function readLocalLore(loreHome: string): LoreImportView {
-  return readLocalLoreConnection(loreHome).view;
 }

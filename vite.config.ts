@@ -15,8 +15,12 @@ export default defineConfig({
         target: `http://127.0.0.1:${process.env.HOB_PORT ?? 30148}`,
         changeOrigin: true,
         ws: true,
-        // changeOrigin 把 Host 改成了后端地址，WebSocket 升级的同源校验要拿浏览器看到的 host 比 Origin
-        configure: (proxy) => proxy.on("proxyReqWs", (proxyReq, req) => { if (req.headers.host) proxyReq.setHeader("x-forwarded-host", req.headers.host); }),
+        // changeOrigin 把 Host 改成了后端地址；同源校验（改动请求和 WebSocket 握手）要拿浏览器看到的 host 比 Origin
+        configure: (proxy) => {
+          const forwardHost = (proxyReq: { setHeader: (name: string, value: string) => void }, req: { headers: { host?: string } }) => { if (req.headers.host) proxyReq.setHeader("x-forwarded-host", req.headers.host); };
+          proxy.on("proxyReq", forwardHost);
+          proxy.on("proxyReqWs", forwardHost);
+        },
       },
     },
   },

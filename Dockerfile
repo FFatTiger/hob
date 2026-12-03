@@ -30,7 +30,8 @@ COPY --from=web /app/dist/web ./dist/web
 ENV NODE_ENV=production HOB_HOME=/data HOB_HOST=0.0.0.0 HOB_PORT=30148
 USER node
 VOLUME /data
-EXPOSE 30148
+# 30148 Hob；30149 应用（应用端口默认是 Hob 端口 + 1，见 docs/architecture.md「应用从哪个地址提供」）
+EXPOSE 30148 30149
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD curl -fsS -o /dev/null http://127.0.0.1:30148/ || exit 1
 ENTRYPOINT ["tini", "--"]
 CMD ["node", "bin/hob.mjs"]

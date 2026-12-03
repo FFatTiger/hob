@@ -5,6 +5,7 @@ import type {
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
+  AppsSettings,
   Bootstrap,
   AvatarGenAttempt,
   AvatarGenCheck,
@@ -90,6 +91,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
+import { demoAppLog, demoApps, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.23.0" };
 
@@ -3092,8 +3094,37 @@ const MOCK_IMPORTED_PROVIDERS: Record<string, ProviderSettings> = {
 /** 假后端：和 realApi 同一套接口，操作真的改内存里的状态并发事件。 */
 const mockUploads = new Map<string, string>();
 
+/** 演示用：换设置 → 应用显示的方式，?mock=1&appsMode=subdomain（domain / same 同理）。 */
+function mockAppsSettings(): AppsSettings {
+  const mode = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("appsMode");
+  if (mode === "domain") return { mode: "domain", template: "https://apps.example.com", url: "https://apps.example.com/daka/", probe: "https://apps.example.com/daka/.hob/ping" };
+  if (mode === "subdomain") return { mode: "subdomain", template: "https://{app}.apps.example.com", url: mockSubdomainUrl("daka"), probe: `${mockSubdomainUrl("daka")}.hob/ping` };
+  if (mode === "same") return { mode: "same", url: `http://${MOCK_HOST}/apps/daka/`, probe: `http://${MOCK_HOST}/apps/daka/.hob/ping` };
+  return { mode: "port", port: MOCK_APPS_PORT, url: `${MOCK_APPS_BASE}/daka/`, probe: `${MOCK_APPS_BASE}/daka/.hob/ping` };
+}
+
 export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
+  // 票 326：演示的应用和动态
+  const appList = demoApps(at, minsAgo);
+  // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
+  const appTalk: [string, string, string, string][] = [
+    ["hob", "daka", "帮我做个打卡页，跑步、读书、早睡三件，每天点一下就行。", "做好了。手机上打开以后加到主屏幕，用起来和一个应用一样。"],
+    ["coin", "orders", "网店每来一单都推给我，超过五百的马上告诉我。", "接上了：一直在后台收订单，收到就记下来，超过 500 的马上提醒你。"],
+    ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
+  ];
+  // README 截图用的场景内容是挑过的，不往里加
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") ? [] : appTalk) {
+    const app = appList.find((entry) => entry.id === appId)!;
+    app.itemId = `app-card-${appId}`;
+    db.items[aid] = [
+      ...(db.items[aid] ?? []),
+      { kind: "user", id: `app-ask-${appId}`, at: minsAgo(9), text: ask },
+      { kind: "assistant", id: `app-reply-${appId}`, at: minsAgo(8), text: reply, lead: true },
+      { kind: "app", id: app.itemId, at: minsAgo(8), appId },
+    ];
+  }
+  for (const app of appList) app.last = demoAppLog(app.id, at, minsAgo).at(-1);
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
   if (scene === "plugin-demo") {
@@ -4288,6 +4319,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { star: clone(star) };
     },
     deleteStar: async ({ conversation, itemId }) => { stars = stars.filter((star) => star.conversation.kind !== conversation.kind || star.conversation.id !== conversation.id || star.itemId !== itemId); emit({ type: "stars" }); return { ok: true }; },
+    apps: async () => ({ apps: clone(appList) }),
+    // 演示里换方式看设置页：?mock=1&appsMode=subdomain（port / domain / subdomain / same）
+    appsSettings: async () => mockAppsSettings(),
+    appLog: async (id) => ({ lines: demoAppLog(id, at, minsAgo) }),
+    controlApp: async (id, action) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      app.status = action === "stop" ? "stopped" : "running";
+      app.since = new Date().toISOString();
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    setAppPublic: async (id, open) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app?.web) throw new ApiError(404, "没有这个应用");
+      app.web = { public: open };
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    deleteApp: async (id) => {
+      const index = appList.findIndex((entry) => entry.id === id);
+      if (index >= 0) appList.splice(index, 1);
+      emit({ type: "app_removed", id });
+      return { ok: true };
+    },
     searchHistory: async (query) => {
       const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
       const snippetOf = (text: string) => {

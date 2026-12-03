@@ -34,6 +34,7 @@ import { ensureFacePicture } from "./avatar-auto.ts";
 import { assistantForPlace, defaultWorkRef, jobModel, noteOf, thinkingLevelsOf, usableRefs } from "./models.ts";
 import { overviewTool } from "./overview.ts";
 import { pageTool } from "./pages.ts";
+import { appTools } from "./apps-tools.ts";
 import { pushApproval } from "./push.ts";
 import { searchTools } from "./search.ts";
 import { searchPluginsTool } from "./search-plugins.ts";
@@ -1242,6 +1243,7 @@ export function buildRouterTools(
   };
 
   if (runtime.settings.settings.general.showPage !== false) tools.push(pageTool(runtime, assistantId, place));
+  if (assistant().abilities?.exec !== false) tools.push(...appTools(runtime, assistantId, place, cwd));
 
   {
     tools.push(

@@ -1,9 +1,11 @@
 import type { IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
-import { createApp } from "./http.ts";
+import { createApp, crossOrigin } from "./http.ts";
+import { appsResponse } from "./apps-serve.ts";
 import { prepareHome } from "./layout.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
@@ -34,6 +36,14 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
   const desktop = createDesktopUpgrade(runtime);
   const events = createEventsUpgrade(runtime);
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // 握手不受 CORS 管：别的网站的页面不能借浏览器的 cookie 连上来
+    const forwarded = req.headers["x-forwarded-host"];
+    if (crossOrigin(req.headers.origin, [Array.isArray(forwarded) ? forwarded[0] : forwarded, req.headers.host])) {
+      socket.on("error", () => undefined);
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     let pathname = "";
     try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { /* 非法 URL 当未匹配处理 */ }
     if (pathname === "/api/events/ws") { events.handle(req, socket, head); return; }
@@ -61,6 +71,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // config.json 里的旧模型字段在 loadConfig 里被清掉，所以先读出来搬进设置
   const legacyModels = readLegacyModels(home);
   const config = loadConfig(home, env);
+  const port = options.port ?? Number(env.HOB_PORT ?? config.port);
   const runtime = createRuntime({
     home,
     config,
@@ -94,13 +105,31 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   runtime.pluginUpdates.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
-  const port = options.port ?? Number(env.HOB_PORT ?? config.port);
-  const server = serve({ fetch: app.fetch, port, hostname: config.host });
+  runtime.apps.hobPort = port;
+  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
+  const appsPort = runtime.apps.appsPort;
+  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
+  const server = serve({ fetch: async (request) => (await appsResponse(runtime, request, "hob")) ?? app.fetch(request), port, hostname: config.host });
+  // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
+  if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
   const detachWebSockets = attachWebSockets(server, runtime);
+  // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
+  let appsServer: ReturnType<typeof serve> | undefined;
+  if (appsPort !== false) {
+    appsServer = serve({ fetch: async (request) => (await appsResponse(runtime, request, "apps")) ?? new Response("Not found", { status: 404 }), port: appsPort, hostname: config.host });
+    appsServer.on("error", (error: NodeJS.ErrnoException) => {
+      runtime.apps.listenError = error.code === "EADDRINUSE"
+        ? `应用端口 ${appsPort} 被占用，应用打不开。改 apps.port（或 HOB_APPS_PORT）换一个端口，再重启 Hob。`
+        : `应用端口 ${appsPort} 没能打开：${error.message}`;
+      console.error(runtime.apps.listenError);
+    });
+  }
+  void runtime.apps.resume();
 
   return {
     runtime,
-    port,
+    port: actualPort,
     close: async () => {
       detachWebSockets();
       runtime.update.stop();
@@ -110,12 +139,14 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime.routines.stop();
       runtime.proactive.stop();
       runtime.scriptTools.close();
+      await runtime.apps.close();
       runtime.jobs.disposeAll();
       runtime.router.recordShutdownTurns();
       runtime.router.disposeAll();
       await runtime.providerPlugins.close();
       await runtime.plugins.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => (appsServer ? appsServer.close(() => resolve()) : resolve()));
     },
   };
 }

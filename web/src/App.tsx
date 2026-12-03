@@ -15,6 +15,7 @@ import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
+import { Apps } from "./components/Apps.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
@@ -299,6 +300,7 @@ function AppShell() {
   }
 
   if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "apps") return <><Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
   if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {

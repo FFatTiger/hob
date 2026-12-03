@@ -61,7 +61,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   layout.json                {"version": 2}：有它说明已经是这个布局（迁移最后一步才写）
   rules.json                 全局规则 Rule[]（首次启动或升级时初始化；空数组保留）
   system/                    配置、凭据和引擎内部状态：/api/files 和读文件工具整个挡住
-    config.json              启动项：端口、host、密码哈希、cookie 签名密钥（0600）
+    config.json              启动项：端口、host、密码哈希、cookie 签名密钥、apps（应用端口、地址、同源）（0600）
     settings.json            界面可改的设置（主题、时区、网络代理、不走代理的地址、关于你、服务商、模型、并发、卡住判定、推送邮箱），带 revision，写入走 CAS
     secrets.json             密钥（0600，原子写），接口只写不读回：provider:<id>、imageApiKey
     push.json                Web Push：VAPID 密钥 + 订阅设备（0600，原子写）
@@ -102,6 +102,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     skills/                  本助手的技能（含 .history/、.archive/、skills.json），各话题共用
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
+    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、是否公开、运行意图）；进程输出只在内存里
     routines.json            这个助手的定时定义 Routine[]（topicId 指定到主对话或某个助手话题）
     routines/<rid>/          定时检查脚本的工作目录
     jobs/<jobId>/            这个助手的任务
@@ -169,6 +170,30 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **Routine（定时）**：cron 表达式或具体时间（`croner` 库），带 `groupId`（群综合或群话题）、`topicId`（助手话题）和 `pausedBy?: "topicClosed"`（见下文“定时”）。定时任务保存「要做的事」是谁写的（`instructionBy`：`"user"` 或助手 id）；到点时区分标明。
 - **Draft（新助手草稿）**：提议创建助手时生成，可带 `cwd` 与 `topics?: boolean`（建成多话题助手）。点"创建"才真正建助手，在新助手对话开头写一行"X月X日 由 X 创建"。
 
+## 应用（`apps.ts`、`apps-serve.ts`、`apps-tools.ts`）
+
+助手替用户挂着的后台程序（一直在跑，带网页或不带）。它和定时、任务的分工见 `.scratch/v2/design-apps.md` 第一节：要一直开着才能做成的才是应用。
+
+- **运行**：`AppHost`（`runtime.apps`）用 `bash -c <command>` 在应用目录里起进程，环境里有 `PORT`（Hob 分配的空闲端口，程序监听 `127.0.0.1:$PORT`），以及和定时检查脚本一样的工具桥（`HOB_TOOLS_URL` 加一个只属于这次运行的令牌）。输出保留最近 500 行。没有命令、只有 `index.html` 的静态网页，不起进程，由 Hob 直接提供目录里的文件。
+- **守护**：进程退出就重启，2 秒、10 秒、60 秒退避（每次退出后等的时间）；10 分钟内第 4 次退出就停在「出错」，并以 `[hob-event]` 送到应用所在的会话（带最后 20 行输出）。`AppRecord.running` 记着用户想要它跑，Hob 启动时据此拉起；关机杀掉子进程但不改这个意图。
+- **记录**：`assistants/<id>/apps.json`，只存元数据和意图。应用 id 全局唯一，小写字母、数字和连字符，≤63 字符，由名字推出，推不出来随机一个。
+- **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片）、`stop_app`、`show_app`、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`public: true` 不直接公开，发一张选择卡（`Approval.app`），用户选「公开」才改。
+- **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
+- **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
+  - 默认独立端口：Hob 端口 + 1（`sameOrigin` 时应用走 Hob 自己的地址，`port` 不写就不开），`http://<打开 Hob 的主机名>:<端口>/<id>/`；
+  - `apps.url` 固定地址：应用在它下面按 `/<id>/` 分；带 `{app}` 的（如 `https://{app}-apps.example.com`）每个应用一个子域名，id 从主机名第一段按模板前后缀取出；
+  - `sameOrigin: true`：应用放在 Hob 的 `/apps/<id>/` 下（不隔离，设置页要写明）。
+  - 启动时检查：`apps.url` 不是 http(s)、`{app}` 不在主机名第一段、应用端口和 Hob 端口相同，都不启动并报出原因；应用端口被占用时 Hob 照常启动，应用标成不可用（`AppSummary.unavailable`）。
+  - 反代后面（请求带 `X-Forwarded-Proto: https`）又没配 `apps.url` 时不猜地址，地址处和 `start_app` 的返回都说明怎么配。
+- **请求分流**（`appsResponse`，两个端口共用）：Host 对得上 `apps.url` 的归应用；应用端口上其余请求按 `/<id>/`；Hob 端口上只有 sameOrigin 的 `/apps/<id>/` 和 `/apps-auth` 归应用，其余是 Hob 的。应用的主机名上不提供 Hob 的页面和接口。
+- **隔离（代码挡住的）**：转发前删掉请求里 Hob 的 cookie（`hob` 和 `hob-app-<id>`），程序设的这两类 Set-Cookie 也删掉；私有应用的登录走一次跳转握手：应用源上没登录的跳到 Hob 的 `/apps-auth?app=…&next=…`，Hob 已登录就发 60 秒、只能用一次、绑定应用的令牌，跳到应用源的 `/.hob/auth`，换成自己的 `hob-app-<id>` cookie（签名、带过期）再跳回原页面；没登录 Hob 的先去 `/?next=…` 登录，登录页登录后回到握手。`/.hob/ping` 不要登录，允许 Hob 的源跨源读。
+- **Origin 检查**：Hob 的改动类 `/api` 请求和 WebSocket 握手，Origin 的主机不是 Hob 自己的（Host，或反代带的 `X-Forwarded-Host`）就 403；GET 不管。Vite 开发代理同样转发 `X-Forwarded-Host`。
+- **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/public`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
+  - 应用列表（`#/apps`）、打开的应用、对话里的 `app` 卡片和助手资料欄的「应用」都用 `AppSummary.url` 显示和打开，不再写死 `/apps/<id>/`。
+  - 地址打不开（`unavailable`，或者打开列表／设置页时探 `/.hob/ping` 探不通）时不放一个点了打不开的链接，也不嵌 iframe：按钮换成「地址打不开」，点了去设置 → 应用。
+  - 嵌着打开时 iframe 带 `allow-scripts allow-forms allow-same-origin`：私有应用要用自己的 cookie 和 localStorage。应用地址和 Hob 不在同一个站点（主机名最后两段不同）时不嵌，改成新窗口打开，跳站的 iframe 里的 cookie 会被浏览器当第三方 cookie 拦掉。
+  - 设置 → 应用只显示，不能改：现在的方式、应用端口、对外地址、探测结果和探不通时的可能原因，四种方式各一段 `config.json`，Caddy 和 nginx 各一段反代样例；同源方式一直显示那句提醒。
+
 ## 归档助手
 
 助手可以收起，也可以归档（`POST /api/assistants/:id/archive`）。归档不往主助手转任何东西。
@@ -226,6 +251,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `send_file(path)` | 把文件作为文件卡片发到对话；相对路径以当前工作目录为准。页面只读得到 Hob 自己的目录和任务工作目录，范围外的文件先复制到 `assistants/<id>/files/sent/` 再发；密钥类文件照样拒绝 |
 | `generate_image(prompt, size?, refs?)` | 配置图像生成且助手能力开启时可直接生图，结果自动显示在对话 |
 | `show_page(title, summary, html)` | 助手写正文 HTML 片段，Hob 套上自带样式（亮暗跟随）和离线 CSP 存为单页，发页面卡后结束本轮；对话生成时通过实时事件展示草稿（助手话题带 `topicId`）；群会话不注册；通用设置可关闭 |
+| `start_app(name, summary, dir, command?, web?, public?, app?)` / `stop_app(app)` / `show_app(app?)` / `delete_app(app)` | 应用：一直替用户跑着的程序（见下文「应用」）。助手和任务开着执行命令时都有；归属记助手和 `Place`，任务里启动的归任务所在的会话。`app` 填已有应用的 id 就是按新参数重启；第一次启动由代码在对话里落一张 `app` 卡片，重启不再发；`public: true` 只发确认卡（`Approval.app`），用户选「公开」才改 |
 | `search_history(query, ...)` | 检索单聊/主对话、群/群话题和助手话题（`ConversationRef` 为 `topic`）的历史消息 |
 | `web_search(query, depth?, max?)` / `web_fetch(url, raw?)` | 已启用联网搜索时可直接搜索或读取网页，搜索服务商按设置的优先级使用 |
 

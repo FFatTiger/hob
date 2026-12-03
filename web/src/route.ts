@@ -1,10 +1,10 @@
 // 地址里的 hash 和页面的对应：#/chat/<助手 id>[/<右栏的页>]、#/group/<群 id>[/<右栏的页>]、#/settings[/<分栏>]。首页没有 hash。
 import type { PanelPage } from "./panel-stack.ts";
 
-export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "work", "usage", "push", "about"] as const;
+export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "usage", "push", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null };
+type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null; openAppId?: string | null };
 
 function decode(arg: string | undefined): string | null {
   try {
@@ -33,7 +33,7 @@ function panelHash(page: PanelPage): string {
 }
 
 /** 地址里的 hash：刷新时据此回到原来那页。设置里的子页只有头像系列详情和设计页进了地址（#/settings/appearance/series/<系列 id 或 new>），前进后退才能回到它。 */
-export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
+export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; apps?: boolean; appId?: string | null; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
   const [kind, arg, panel, panelArg, subPanel, subPanelArg] = hash.replace(/^#\/?/, "").split("/");
   const value = decode(arg);
   if (kind === "plugins") {
@@ -41,6 +41,8 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
     return { sel: null, settings: false, section: null, plugins: true, pluginId: value, pluginPage: "installed" };
   }
   if (kind === "stars") return { sel: null, settings: false, section: null, stars: true };
+  // 应用列表在 #/apps，打开一个是 #/apps/<应用 id>
+  if (kind === "apps") return { sel: null, settings: false, section: null, apps: true, appId: value };
   if (kind === "knowledge") return { sel: null, settings: false, section: null, knowledge: true };
   if (kind === "jobs" || kind === "job" || kind === "file") {
     const rootPanel = parsePanel(kind, value);
@@ -77,6 +79,7 @@ export function routeHash(s: RouteState, narrow: boolean): string {
     return s.pluginPage === "market" || s.pluginPage === "new" ? `#/plugins/${s.pluginPage}` : "#/plugins";
   }
   if (s.page === "stars") return "#/stars";
+  if (s.page === "apps") return s.openAppId ? `#/apps/${encodeURIComponent(s.openAppId)}` : "#/apps";
   if (s.page === "knowledge") return "#/knowledge";
   if (s.page === "settings") {
     const base = s.section ? `#/settings/${s.section}` : "#/settings";

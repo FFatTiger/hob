@@ -1194,6 +1194,7 @@ export interface Approval {
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
   login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval }; // login 工具的交接信息：自己登录卡、批准卡、录入卡，或新密码批准卡
+  app?: { id: string }; // 公开应用的确认卡：选 A 才把这个应用改成公开
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1234,6 +1235,7 @@ export type Item = (
   | { kind: "file"; id: string; at: Iso; path: string; name: string; meta?: string } // meta 如 "3200 字 · 4 张图"
   | { kind: "topic"; id: string; at: Iso; topicId: string } // 综合时间线里的话题卡：开了话题、立事项开的话题
   | { kind: "card"; id: string; at: Iso; cardId: string } // 通用卡片，卡片正文由服务端按引用提供
+  | { kind: "app"; id: string; at: Iso; appId: string } // 助手启动的应用，卡片内容按 appId 从应用列表实时取
 ) & {
   /** 这条开启新的一组，前端在它上面拉开间距：事件触发的新一轮回复，或任务直接发进对话的图片、提问卡 */
   lead?: true;
@@ -1252,6 +1254,60 @@ export interface PageLive {
 }
 
 export type ConversationRef = { kind: "assistant" | "group" | "topic"; id: string };
+
+/** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
+export type AppStatus = "running" | "stopped" | "failed";
+
+/**
+ * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
+ * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.public 为 true 时不用登录也能打开，否则只有登录的用户能打开。
+ * since 是这次启动（运行中）或停下（已停止、出错）的时间；itemId 是对话里启动它的那条卡片；last 是最近一行输出。
+ */
+export interface AppSummary {
+  id: string;
+  name: string;
+  summary: string;
+  assistantId: string;
+  status: AppStatus;
+  since: Iso;
+  web?: { public: boolean };
+  itemId?: string;
+  last?: AppLogLine;
+  /** 对外地址（带网页的）；算不出来时没有，原因写在 unavailable 里 */
+  url?: string;
+  /** 地址打不开或算不出来的原因：应用端口被占用、没配 apps.url 却在反代后面等，界面和 start_app 的返回都照这句说 */
+  unavailable?: string;
+}
+
+/** 应用从哪个地址提供：独立端口、另一个域名、子域名（每个应用一个）、同源（不隔离）。 */
+export type AppsMode = "port" | "domain" | "subdomain" | "same";
+
+/**
+ * 应用地址的设置（GET /api/apps/settings）：只读，改的话在启动配置 config.json 的 apps 段里改，改完重启 Hob。
+ * url 和 probe 取第一个带网页的应用的地址；一个都没有时不给，页面上说明有了应用才能检测。
+ */
+export interface AppsSettings {
+  mode: AppsMode;
+  /** 应用端口；这个方式下不开端口时没有 */
+  port?: number;
+  /** 启动配置里填的应用地址模板（apps.url），带 {app} 时每个应用一个子域名；不填时按打开 Hob 的地址算 */
+  template?: string;
+  /** 现在用的对外地址：第一个带网页的应用的地址 */
+  url?: string;
+  /** 探测地址：<应用地址>/.hob/ping（打开设置页时浏览器探一下它） */
+  probe?: string;
+  /** 地址算不出来的原因 */
+  unavailable?: string;
+  /** 应用端口没能打开的原因（被占用等） */
+  portError?: string;
+}
+
+/** 应用输出的一行（GET /api/apps/:id/log），err 是标准错误。 */
+export interface AppLogLine {
+  at: Iso;
+  text: string;
+  err?: true;
+}
 
 /** 收藏保存消息快照，原消息消失后仍可查看。 */
 export interface StarredMessage {
@@ -1645,6 +1701,8 @@ export type HobEvent =
   | { type: "router-activity"; assistantId: string; topicId?: string; activity: RouterActivity | null }
   | { type: "activity"; jobId: string; line: ActivityLine; stats: Job["stats"] }
   | { type: "approval"; approval: Approval }
+  | { type: "app"; app: AppSummary } // 新建或变化（地址、状态、谁能打开）
+  | { type: "app_removed"; id: string }
   | { type: "card"; card: CardRecord }
   | { type: "draft"; draft: Draft }
   | { type: "routine"; routine: Routine }

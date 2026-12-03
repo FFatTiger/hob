@@ -4,7 +4,7 @@ import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { goHome, openKnowledge, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
+import { MOCK, goHome, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -74,6 +74,13 @@ export function Sidebar() {
           <Icon name="archive" size={18} />
           <span className="sp">{t("知识库")}</span>
         </button>
+        {/* 应用还没有服务端，先在演示模式里出现，免得点进去报错 */}
+        {MOCK ? (
+          <button className="frow" onClick={openApps}>
+            <Icon name="layers" size={18} />
+            <span className="sp">{t("应用")}</span>
+          </button>
+        ) : null}
         <button className="frow" onClick={openSettings}>
           <Icon name="gear" size={18} />
           <span className="sp">

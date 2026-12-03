@@ -5,7 +5,7 @@ import type { RoutineRun } from "../../shared/types.ts";
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 const WEEK_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-function clock(d: Date): string {
+export function clock(d: Date): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 

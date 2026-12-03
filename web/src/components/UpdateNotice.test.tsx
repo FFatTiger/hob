@@ -42,6 +42,8 @@ vi.mock("../store.ts", () => ({
   openPlugins: vi.fn(),
   openSettings: vi.fn(),
   openStars: vi.fn(),
+  openApps: vi.fn(),
+  MOCK: false,
   toggleSideCollapsed: vi.fn(),
   closeSettings: vi.fn(),
   closeSub: vi.fn(),

@@ -7,6 +7,9 @@ import type {
   AboutInfo,
   AnswerApprovalBody,
   Assistant,
+  AppLogLine,
+  AppSummary,
+  AppsSettings,
   AssistantSummary,
   AvatarGenRun,
   AvatarGenView,
@@ -135,6 +138,16 @@ export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
+  /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
+  apps(): Promise<{ apps: AppSummary[] }>;
+  /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
+  appsSettings(): Promise<AppsSettings>;
+  /** 这个应用最近的输出 */
+  appLog(id: string): Promise<{ lines: AppLogLine[] }>;
+  controlApp(id: string, action: "start" | "stop" | "restart"): Promise<{ app: AppSummary }>;
+  /** 带网页的应用：public 为 true 时不用登录也能打开 */
+  setAppPublic(id: string, open: boolean): Promise<{ app: AppSummary }>;
+  deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
   knowledgeEntry(id: string, chunk?: number): Promise<KnowledgeEntryView>;
@@ -399,6 +412,12 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
+  apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
+  appsSettings: () => req<AppsSettings>("/api/apps/settings"),
+  appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
+  controlApp: (id, action) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  setAppPublic: (id, open) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/public`, json({ public: open }, "PUT")),
+  deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
   putThinking: (body) => req<ModelThinkingSaved>("/api/models/thinking", json(body, "PUT")),

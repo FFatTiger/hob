@@ -27,6 +27,7 @@ hands longer work to background jobs, and checks with you when your rules say a 
 - **Work goes to the right assistant.** Assistants hand requests that belong to another assistant over to it and track them with a delegation card; the result comes back to whoever asked. When similar requests keep coming up, it offers to create a dedicated assistant for them.
 - **Schedules wake an assistant only when something changed.** A schedule can carry a check script that runs first; the assistant takes over only when the script finds something new.
 - **Finished work becomes a skill.** When an approach is worth keeping, whoever did the work writes it up as a skill: the assistant for what it did itself, or the job when the assistant asks it to review. Assistants and later jobs use it next time, and every change is kept as a new version.
+- **Assistants can keep apps running for you.** When you want something that stays up, like a small dashboard or a tool page, the assistant starts it as an app: a program Hob keeps running and restarts if it crashes, shown as a card in the conversation that created it. By default only you can open it; you can also share it with people who have its access key, or with anyone. The app page shows visits, visitors and run time, and lets you choose whether it starts with Hob.
 
 ## Cards in the chat
 

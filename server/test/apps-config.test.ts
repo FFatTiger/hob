@@ -73,7 +73,7 @@ describe("应用的启动配置", () => {
         expect(server.runtime.apps.listenError).toContain(`应用端口 ${busy} 被占用`);
         // Hob 自己照常能答
         expect((await fetch(`http://127.0.0.1:${server.port}/api/me`)).status).toBe(401);
-        const rec = { id: "busy", name: "占用", summary: "", assistantId: "hob", dir: home, web: true, public: true, running: true, status: "running" as const, since: new Date().toISOString(), createdAt: new Date().toISOString() };
+        const rec = { id: "busy", name: "占用", summary: "", assistantId: "hob", dir: home, web: true, access: "public" as const, running: true, status: "running" as const, since: new Date().toISOString(), createdAt: new Date().toISOString() };
         expect(server.runtime.apps.address(rec)).toEqual({ unavailable: expect.stringContaining("被占用") });
       } finally {
         await server.close();

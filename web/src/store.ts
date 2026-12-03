@@ -264,6 +264,8 @@ export interface State {
   updateReady: boolean; // 新版本装好了，等用户点「刷新」
   loggingIn: boolean;
   desktopLogin: { approvalId: string; assistantId: string } | null;
+  /** 电脑上在右栏展开里就地接管的屏幕 */
+  deskTake: string | null;
   scrollTarget: ScrollTarget | null;
 }
 
@@ -480,6 +482,7 @@ function initial(): State {
     updateReady: false,
     loggingIn: false,
     desktopLogin: null,
+    deskTake: null,
     scrollTarget: null,
   };
   if (MOCK) {
@@ -2859,6 +2862,17 @@ export function closeLoginDesktop() {
   set({ desktopLogin: null });
 }
 
+/** 右栏小屏点「接管」：电脑上把右栏展开成这块屏幕原地接管，左边对话还在。 */
+export function takeDesktopInPanel(screen: string) {
+  closePanelPages();
+  showNowWide();
+  set({ deskTake: screen });
+}
+
+export function closeDesktopTake() {
+  set({ deskTake: null });
+}
+
 export async function createDraft(id: string, options?: { topics?: boolean }) {
   try {
     await api.createDraft(id, options);
@@ -4056,7 +4070,7 @@ export function dismissAvatarNotice() {
 }
 
 export function toggleNowWide() {
-  set((s) => ({ nowWide: !s.nowWide }));
+  set((s) => ({ nowWide: !s.nowWide, deskTake: null }));
 }
 
 export function toggleSideCollapsed() {
@@ -4066,7 +4080,7 @@ export function toggleSideCollapsed() {
 }
 
 export function setNowWide(nowWide: boolean) {
-  set({ nowWide });
+  set({ nowWide, deskTake: null });
 }
 
 export function showNowWide() {

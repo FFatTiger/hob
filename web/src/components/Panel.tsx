@@ -75,6 +75,8 @@ import {
   designAvatarSeries,
   showNowWide,
   setNowWide,
+  takeDesktopInPanel,
+  closeDesktopTake,
   panelLogin,
   finishLoginDesktop,
   closeLoginDesktop,
@@ -566,6 +568,9 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     </button>
   );
 
+  // 电脑上原地接管：右栏展开成这块屏幕，左边对话还在；手机上全屏
+  const take = () => (mobile ? setScreen("take") : takeDesktopInPanel(screenId!));
+
   const deskBlock = <>
       {desk ? (
         <div className="now-desk">
@@ -577,7 +582,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
               {wide ? <button className="now-btn" title={t("缩小右栏")} aria-label={t("缩小右栏")} onClick={toggleNowWide}><Icon name="shrink" size={15} /></button> : null}
               {!mobile && !wide ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
               <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => setScreen("view")}><Icon name="expand" size={15} /></button>
-              <button className="now-btn txt" title={t("接管云桌面")} onClick={() => setScreen("take")}><Icon name="pointer" size={14} />{t("接管")}</button>
+              <button className="now-btn txt" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
             </div>
           </div>
           {job ? log("strip", wide ? t("缩小右栏") : t("在侧栏展开"), toggleNowWide) : null}
@@ -596,11 +601,15 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     <Suspense fallback={null}><DesktopScreen key={login.approvalId} embedded initialScreen={desktop.profiles[login.assistantId] ?? login.assistantId} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
   </div>;
 
+  if (focus && desk && s.deskTake === screenId) return <div className="focus-desktop focus-login">
+    <Suspense fallback={null}><DesktopScreen key={screenId} embedded initialScreen={screenId} takeOver usedBy={usedWhere} onClose={closeDesktopTake} /></Suspense>
+  </div>;
+
   if (focus && desk) return <div className="focus-desktop">
     <div className="focus-head"><strong>{assistant?.name}</strong><span className="focus-live">{t("实时")}</span><span className="sp" />
       <button className="hob-icon-btn" title={t("缩小右栏")} aria-label={t("缩小右栏")} onClick={toggleNowWide}><Icon name="shrink" size={17} /></button>
       <button className="hob-icon-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => setScreen("view")}><Icon name="expand" size={17} /></button>
-      <button className="hob-icon-btn focus-take" title={t("接管云桌面")} onClick={() => setScreen("take")}><Icon name="pointer" size={14} />{t("接管")}</button>
+      <button className="hob-icon-btn focus-take" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
       <CollapsePanelButton />
     </div>
     <div className="now-screen"><Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} /></Suspense></div>

@@ -2523,6 +2523,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.apps.setPublic(rec, body.public);
     return c.json({ app: runtime.apps.summary(rec) });
   });
+  app.put("/api/apps/:id/autostart", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { autostart?: unknown };
+    if (typeof body.autostart !== "boolean") return c.json({ error: "autostart 要填 true 或 false" }, 400);
+    runtime.apps.setAutostart(rec, body.autostart);
+    return c.json({ app: runtime.apps.summary(rec) });
+  });
   app.delete("/api/apps/:id", (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);

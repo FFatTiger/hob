@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { appsResponse } from "../src/apps-serve.ts";
 import { appScriptTools, appTools } from "../src/apps-tools.ts";
-import { deriveAppId, type AppRecord } from "../src/apps.ts";
+import { deriveAppId, AppHost, type AppRecord } from "../src/apps.ts";
 import { assistantAppsPath } from "../src/config.ts";
 import { answerApproval } from "../src/actions.ts";
 import { createApp, crossOrigin } from "../src/http.ts";
@@ -41,8 +41,8 @@ const get = (url: string, headers: Record<string, string> = {}) => new Request(u
 const serve = (request: Request, listener: "hob" | "apps" = "apps") => appsResponse(hob.runtime, request, listener);
 
 type ToolResult = { content: { type: string; text: string }[]; isError?: boolean };
-async function run(name: string, args: Record<string, unknown>, cwd = work): Promise<ToolResult> {
-  const tool = appTools(hob.runtime, "hob", undefined, cwd).find((item) => item.name === name)!;
+async function run(name: string, args: Record<string, unknown>, cwd = work, place?: { groupId?: string; topicId?: string }): Promise<ToolResult> {
+  const tool = appTools(hob.runtime, "hob", place, cwd).find((item) => item.name === name)!;
   return (await tool.execute("test", args as never, undefined as never, undefined as never, undefined as never)) as ToolResult;
 }
 const textOf = (result: ToolResult) => result.content.map((part) => part.text).join("\n");
@@ -357,6 +357,133 @@ describe("进程守护", () => {
     expect(hob.runtime.apps.get("keep")!.running).toBe(true);
     await hob.runtime.apps.resume();
     expect(hob.runtime.apps.alive("keep")).toBe(true);
+  });
+});
+
+describe("自动启动", () => {
+  const stay = (id: string) => {
+    const dir = join(work, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "stay.js"), "setInterval(() => {}, 1000);");
+    return { name: id, summary: "一直在", dir, command: `${process.execPath} stay.js` };
+  };
+
+  it("旧记录没有 autostart 时当作 true", async () => {
+    await run("start_app", stay("legacy"));
+    const file = assistantAppsPath(hob.home, "hob");
+    const stored = JSON.parse(readFileSync(file, "utf8")) as AppRecord[];
+    delete stored[0]!.autostart;
+    writeFileSync(file, JSON.stringify(stored));
+    const fresh = new AppHost(hob.runtime, async () => []);
+    expect(fresh.get("legacy")!.autostart).toBe(true);
+    expect(fresh.summary(fresh.get("legacy")!).autostart).toBe(true);
+  });
+
+  it("autostart 为假：Hob 重启后不拉起，记成已停止并写盘，不算出错、不发事件", async () => {
+    const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    await run("start_app", { ...stay("manual"), autostart: false });
+    await run("start_app", stay("auto"));
+    expect(hob.runtime.apps.alive("manual")).toBe(true);
+    await hob.runtime.apps.close();
+    await hob.runtime.apps.resume();
+    expect(hob.runtime.apps.alive("auto")).toBe(true);
+    expect(hob.runtime.apps.alive("manual")).toBe(false);
+    const rec = hob.runtime.apps.get("manual")!;
+    expect(rec.running).toBe(false);
+    expect(rec.status).toBe("stopped");
+    expect(event).not.toHaveBeenCalled();
+    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    expect(stored.find((entry) => entry.id === "manual")).toMatchObject({ running: false, status: "stopped", autostart: false });
+    // 用户要用时手动启动，照常起来
+    await hob.runtime.apps.run(rec);
+    expect(hob.runtime.apps.alive("manual")).toBe(true);
+  });
+
+  it("start_app 的 autostart：新建不填是 true，填了照填；重启不填保持原样，填了才改；返回里写明", async () => {
+    const first = await run("start_app", { ...stay("pick"), autostart: false });
+    expect(textOf(first)).toContain("不随 Hob 启动");
+    expect(hob.runtime.apps.get("pick")!.autostart).toBe(false);
+    const kept = await run("start_app", { ...stay("pick"), app: "pick" });
+    expect(hob.runtime.apps.get("pick")!.autostart).toBe(false);
+    expect(textOf(kept)).toContain("不随 Hob 启动");
+    const changed = await run("start_app", { ...stay("pick"), app: "pick", autostart: true });
+    expect(hob.runtime.apps.get("pick")!.autostart).toBe(true);
+    expect(textOf(changed)).toContain("随 Hob 启动自动运行");
+    const shown = await run("show_app", { app: "pick" });
+    expect(textOf(shown)).toContain("随 Hob 启动：是");
+    await run("start_app", { ...stay("pick"), app: "pick", autostart: false });
+    expect(textOf(await run("show_app", { app: "pick" }))).toContain("随 Hob 启动：否");
+    expect(textOf(await run("show_app", {}))).toContain("随 Hob 启动");
+    await run("start_app", stay("plain"));
+    expect(hob.runtime.apps.get("plain")!.autostart).toBe(true);
+  });
+
+  it("PUT /api/apps/:id/autostart：改记录并写盘；body 不是布尔就 400", async () => {
+    await run("start_app", stay("toggle"));
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await hobCookie();
+    const put = (body: unknown) => ({ method: "PUT", headers: { cookie, host: "127.0.0.1:31877", "content-type": "application/json" }, body: JSON.stringify(body) });
+    const bad = await app.request(`${HOB}/api/apps/toggle/autostart`, put({ autostart: "no" }));
+    expect(bad.status).toBe(400);
+    const ok = await app.request(`${HOB}/api/apps/toggle/autostart`, put({ autostart: false }));
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { app: { autostart: boolean } }).app.autostart).toBe(false);
+    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    expect(stored.find((entry) => entry.id === "toggle")!.autostart).toBe(false);
+  });
+});
+
+describe("归属", () => {
+  const dirOf = (id: string) => {
+    const dir = join(work, id);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+
+  it("place 记在记录和 summary 里：主对话的没有 place，话题和群里的带 topicId / groupId", async () => {
+    hob.runtime.store.saveAssistant({ ...hob.runtime.store.assistant("hob")!, topics: { enabledAt: new Date().toISOString() } });
+    const topic = (await hob.runtime.assistantTopics.create("hob", { title: "测试", createdBy: "user" })).topic;
+    await run("start_app", { name: "main", summary: "主对话", dir: dirOf("main"), command: "sleep 60" });
+    await run("start_app", { name: "topic", summary: "话题", dir: dirOf("topic"), command: "sleep 60" }, work, { topicId: topic.id });
+    const group = hob.runtime.groups.create({ name: "测试群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+    await run("start_app", { name: "group", summary: "群", dir: dirOf("group"), command: "sleep 60" }, work, { groupId: group.id });
+    expect(hob.runtime.apps.get("main")!.place).toBeUndefined();
+    expect(hob.runtime.apps.summary(hob.runtime.apps.get("main")!)).not.toHaveProperty("place");
+    expect(hob.runtime.apps.summary(hob.runtime.apps.get("topic")!).place).toEqual({ topicId: topic.id });
+    expect(hob.runtime.apps.summary(hob.runtime.apps.get("group")!).place).toEqual({ groupId: group.id });
+  });
+
+  it("群归档了：群和它话题里的应用归回建它的助手的主对话（写盘、推 app 事件），照常运行；别的群的不动", async () => {
+    const base = hob.runtime.store.assistant("hob")!;
+    hob.runtime.store.saveAssistant({ ...base, id: "ops", name: "运维", primary: false, sprite: "page" });
+    const group = hob.runtime.groups.create({ name: "交付", purpose: "一起做", ownerId: "hob", members: ["hob", "ops"] });
+    const topic = hob.runtime.groups.createTopic(group.id, "上线", "user");
+    const other = hob.runtime.groups.create({ name: "另一个", purpose: "别的", ownerId: "hob", members: ["hob"] });
+    await run("start_app", { name: "in-group", summary: "群里", dir: dirOf("in-group"), command: "sleep 60" }, work, { groupId: group.id });
+    await run("start_app", { name: "in-topic", summary: "话题里", dir: dirOf("in-topic"), command: "sleep 60" }, work, { groupId: topic.id });
+    await run("start_app", { name: "elsewhere", summary: "别的群", dir: dirOf("elsewhere"), command: "sleep 60" }, work, { groupId: other.id });
+    const events: string[] = [];
+    hob.runtime.bus.subscribe((event) => { if (event.type === "app") events.push(event.app.id); });
+    await hob.runtime.groups.archive(group.id);
+    const apps = hob.runtime.apps;
+    expect(apps.get("in-group")!.place).toBeUndefined();
+    expect(apps.get("in-topic")!.place).toBeUndefined();
+    expect(apps.get("elsewhere")!.place).toEqual({ groupId: other.id });
+    expect(events).toEqual(expect.arrayContaining(["in-group", "in-topic"]));
+    expect(events).not.toContain("elsewhere");
+    expect(apps.alive("in-group")).toBe(true);
+    expect(apps.summary(apps.get("in-group")!)).not.toHaveProperty("place");
+    const stored = JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[];
+    expect(stored.find((entry) => entry.id === "in-group")).not.toHaveProperty("place");
+    // 之后的出错事件去主对话（place 没有了）
+    const event = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    hob.runtime.apps.timing.restartDelaysMs = [5, 10, 20];
+    const rec = apps.get("in-group")!;
+    apps.stop(rec);
+    rec.command = "exit 1";
+    await apps.run(rec);
+    await waitFor(() => apps.get("in-group")?.status === "failed", 5_000);
+    expect(event.mock.calls.some((call) => call[0] === "hob" && call[3] === undefined && String(call[1]).includes("in-group"))).toBe(true);
   });
 });
 

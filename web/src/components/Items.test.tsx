@@ -104,6 +104,31 @@ describe("对话卡片出处", () => {
     state.approvals = {};
   });
 
+  it("自己登录卡抓到登录以后多出一块：主机名、用户名、备注和存到哪；已有条目时是更新密码", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const capture = { host: "chat.example.org", username: "lin@example.com", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }], state: "pending" as const };
+    const approval: Approval = {
+      id: "q-capture", assistantId: "hob", title: "需要登录：chat.example.org", options: [{ key: "A", label: "已登录" }],
+      status: "pending", source: "router", createdAt: "2026-01-01T00:00:00Z",
+      login: { site: "chat.example.org", reason: "这个网站只能用第三方账号登录", capture },
+    };
+    const html = (value: Approval) => {
+      state.approvals = { "q-capture": value };
+      return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "qi", at: "2026-01-01T00:00:00Z", approvalId: "q-capture" }]} />);
+    };
+    const fresh = html(approval);
+    expect(fresh).toContain("检测到你在 chat.example.org 登录了 lin@example.com");
+    expect(fresh).toContain("备注");
+    expect(fresh).toContain("存进 密码库");
+    expect(fresh).toContain("不用");
+    expect(fresh).toContain("存到");
+    const existing = html({ ...approval, login: { ...approval.login!, capture: { ...capture, existing: { provider: "vault", providerName: "密码库", id: "v1", name: "chat.example.org", uris: ["https://chat.example.org"] } } } });
+    expect(existing).toContain("更新密码");
+    expect(existing).not.toContain("存进 密码库");
+    state.approvals = {};
+    vi.unstubAllGlobals();
+  });
+
   it("群管理提示是按钮，旧提示和普通提示仍是文字", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     try {

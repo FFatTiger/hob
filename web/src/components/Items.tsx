@@ -610,7 +610,7 @@ function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) 
       <div className="qt">{approval.title}</div>
       <div className="qs">{t("网站：{site}", { site: login.site })}</div>
       <div className="qs">{login.reason}</div>
-      {login.capture ? <LoginCaptureBlock approval={approval} /> : null}
+      {login.capture && approval.status === "pending" && login.capture.state !== "dismissed" ? <LoginCaptureBlock approval={approval} /> : null}
       {approval.status === "expired" ? <div className="opts"><div className="opt">{t("已结束")}</div></div> : done ? <div className="opts"><div className="opt chosen"><Icon name="check" size={15} />{t("已完成")}</div></div> : (
         <div className="qfoot qacts">
           <button className="hob-btn hob-btn-primary" onClick={() => openLoginDesktop(approval.id, approval.assistantId)}>
@@ -669,6 +669,7 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   const [provider, setProvider] = useState(entry.provider ?? entry.providers[0]?.provider ?? "");
   const [username, setUsername] = useState(entry.account ?? "");
   const [password, setPassword] = useState("");
+  const [notes, setNotes] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   if (approval.status === "pending" && entry.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
@@ -681,7 +682,7 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   const submit = async () => {
     if (!ready || busy) return;
     setBusy(true);
-    const ok = await saveLoginEntry(approval.id, { username: username.trim(), password, provider });
+    const ok = await saveLoginEntry(approval.id, { username: username.trim(), password, provider, notes });
     setBusy(false);
     // 没存上（服务端回了原因）：表单保持可填；存上了卡片会自己收起
     if (!ok) return;
@@ -699,6 +700,7 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
             <form className="qfill-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
               <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`entry-user-${approval.id}`} className="qfill-input" placeholder={t("用户名或邮箱")} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
               <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-pass-${approval.id}`}>{t("密码")}</label><span className="qfill-inputwrap"><input id={`entry-pass-${approval.id}`} className="qfill-input" placeholder={t("这个网站的密码")} type={show ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /><button type="button" className="qfill-toggle" aria-label={show ? t("隐藏密码") : t("显示密码")} title={show ? t("隐藏密码") : t("显示密码")} onClick={() => setShow(!show)}><Icon name={show ? "eyeoff" : "eye"} size={15} /></button></span></div>
+              <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-notes-${approval.id}`}>{t("备注")}</label><span className="qfill-inputwrap"><textarea id={`entry-notes-${approval.id}`} className="qfill-input qfill-notes" rows={2} placeholder={t("选填")} value={notes} onChange={(event) => setNotes(event.target.value)} /></span></div>
               {entry.providers.length > 1 ? <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-provider-${approval.id}`}>{t("存到")}</label><span className="qfill-selectwrap"><select id={`entry-provider-${approval.id}`} className="qfill-select" value={provider} onChange={(event) => setProvider(event.target.value)}>{entry.providers.map((item) => <option key={item.provider} value={item.provider}>{item.providerName}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
             </form>
           </>

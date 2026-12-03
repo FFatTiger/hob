@@ -42,6 +42,46 @@ describe("built-in encrypted password vault", () => {
     expect((await host.callCredential(list!, {})).logins).toEqual([]);
   });
 
+  it("keeps notes in the entry, hands them to secret, and never to list", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    await host.start();
+    const save = host.credentialProvidersForPlugin("vault", "save")[0]!;
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+    const base = { name: "Example 论坛", uris: ["https://forum.example.test"], username: "person@example.test" };
+    const saved = await host.callCredential(save, { ...base, password: "vault-password", notes: "工作用；恢复码 1234" });
+    expect(await host.callCredential(secret, { id: saved.id })).toEqual({ username: "person@example.test", password: "vault-password", notes: "工作用；恢复码 1234" });
+    const listed = await host.callCredential(list, {});
+    expect(JSON.stringify(listed)).not.toContain("恢复码");
+    // 不给 notes 就保留原来的；给空字符串就清掉
+    await host.callCredential(save, { ...base, id: saved.id, password: "new-password" });
+    expect((await host.callCredential(secret, { id: saved.id })).notes).toBe("工作用；恢复码 1234");
+    await host.callCredential(save, { ...base, id: saved.id, password: "new-password", notes: "" });
+    expect((await host.callCredential(secret, { id: saved.id })).notes).toBeUndefined();
+  });
+
+  it("save_login card has an optional notes field and saves what the user wrote", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    await host.start();
+    const service = host.credentialProvidersForPlugin("vault", "save")[0]!.service;
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+    const card = await host.call("vault", service, "save_login", { name: "示例站", url: "https://example.test", username: "person", notes: "这是做什么用的" });
+    const shown = JSON.stringify((card as { _meta?: Record<string, unknown> })._meta?.["hob/card"]);
+    expect(shown).toContain('"name":"notes"');
+    expect(shown).toContain("multiline_text");
+    expect(shown).toContain("这是做什么用的");
+    const submitted = await host.call("vault", service, "save_login_submit", { card_id: "card-1", action: { name: "save", form_value: { name: "示例站", url: "https://example.test", username: "person", password: "card-password", folder: "__no_folder__", notes: "卡片里写的备注" } } });
+    expect(JSON.stringify((submitted as { _meta?: Record<string, unknown> })._meta?.["hob/card"])).toContain("卡片里写的备注");
+    const [login] = (await host.callCredential(list, {})).logins as { id: string }[];
+    expect(await host.callCredential(secret, { id: login!.id })).toMatchObject({ username: "person", password: "card-password", notes: "卡片里写的备注" });
+    expect(JSON.stringify(await host.callCredential(list, {}))).not.toContain("卡片里写的备注");
+  });
+
   it("serves credential detail actions through the authenticated API", async () => {
     const hob = makeHob(); hobs.push(hob);
     const host = hob.runtime.plugins;
@@ -53,11 +93,13 @@ describe("built-in encrypted password vault", () => {
     const listed = await app.request("/api/plugins/vault/logins", { headers });
     expect(listed.status).toBe(200);
     expect((await listed.json()).logins).toEqual([]);
-    const saved = await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret" }) });
+    const saved = await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret", notes: "恢复码 5678" }) });
     expect(saved.status).toBe(200);
     const id = (await saved.json()).id as string;
     const secret = await app.request("/api/plugins/vault/logins/secret", { method: "POST", headers, body: JSON.stringify({ service: "vault", id }) });
-    expect(await secret.json()).toEqual({ username: "person@example.test", password: "api-secret" });
+    expect(await secret.json()).toEqual({ username: "person@example.test", password: "api-secret", notes: "恢复码 5678" });
+    const listedAgain = await app.request("/api/plugins/vault/logins", { headers });
+    expect(JSON.stringify(await listedAgain.json())).not.toContain("恢复码");
     const removed = await app.request(`/api/plugins/vault/logins/${id}?service=vault`, { method: "DELETE", headers });
     expect(removed.status).toBe(200);
   });

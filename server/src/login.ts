@@ -46,6 +46,9 @@ export type FillLoginResult = { kind: "filled" | "username"; host: string; scope
 export type PageInfo = { url: string; pageUrl: string; host: string; port: string; frameUrl: string; frameOrdinal: number; inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number };
 export type InputInfo = { index: number; type: string; autocomplete: string; name: string; id: string; value: string; beforePassword: boolean };
 
+/** 登录备注的长度上限（录入卡、抓到的登录、插件详情页共用）。 */
+export const MAX_LOGIN_NOTES = 2000;
+
 const RECENT_MS = 10 * 60 * 1000;
 /** 10 分钟内批准过（或两步登录填过用户名）的提供者条目 + 匹配作用域 → 到期时间 */
 const recentAllowed = new WeakMap<HobRuntime, Map<string, number>>();

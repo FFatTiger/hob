@@ -1810,8 +1810,9 @@ export interface AnswerApprovalBody {
   answers?: ApprovalAnswer[];
   /** 登录卡：用户点了「我自己登录」，卡就地换成自己登录卡的样子，这一轮不回模型 */
   self?: boolean;
-  /** 登录录入卡「保存并登录」：用户填的用户名、密码和存到哪个提供者。密码只在这一次请求里经过 */
+  /** 登录录入卡「保存并登录」：用户填的用户名、密码、备注和存到哪个提供者。密码只在这一次请求里经过 */
   username?: string;
   password?: string;
   provider?: string;
+  notes?: string;
 }

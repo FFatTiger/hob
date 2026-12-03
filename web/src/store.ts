@@ -2825,7 +2825,7 @@ export async function switchLoginSelf(approvalId: string) {
 }
 
 /** 录入卡「保存并登录」：密码只在这次请求里经过；没存上时服务端回原因，卡不动，表单保持可填 */
-export async function saveLoginEntry(approvalId: string, input: { username: string; password: string; provider: string }) {
+export async function saveLoginEntry(approvalId: string, input: { username: string; password: string; provider: string; notes?: string }) {
   try {
     await api.answerApproval(approvalId, { key: "B", ...input });
     return true;

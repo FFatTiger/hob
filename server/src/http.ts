@@ -442,7 +442,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const rawLogins = Array.isArray(result.logins) ? result.logins : [];
       const logins = rawLogins.map((login) => {
         if (!login || typeof login !== "object") return login;
-        const item = login as Record<string, unknown>;
+        // 列表只给概况：备注里常有恢复码、密保答案这类东西，模型和界面列表都不需要
+        const { notes: _notes, ...item } = login as Record<string, unknown>;
         return { ...item, uris: normalizeCredentialUris(item.uris).map(credentialUriText) };
       });
       const folders = [...new Set(logins.map(login => login && typeof login === "object" && typeof login.folder === "string" ? login.folder : "").filter(Boolean))].sort();
@@ -463,14 +464,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/plugins/:id/logins", async c => {
     try {
       const id = c.req.param("id");
-      const body = await c.req.json().catch(() => null) as { id?: unknown; service?: unknown; name?: unknown; uris?: unknown; username?: unknown; password?: unknown; folder?: unknown } | null;
+      const body = await c.req.json().catch(() => null) as { id?: unknown; service?: unknown; name?: unknown; uris?: unknown; username?: unknown; password?: unknown; folder?: unknown; notes?: unknown } | null;
       if (typeof body?.name !== "string" || !Array.isArray(body.uris) || body.uris.some(uri => typeof uri !== "string") || typeof body.username !== "string" || typeof body.password !== "string") throw new Error("登录信息格式无效");
       if (body.id !== undefined && typeof body.id !== "string") throw new Error("登录 id 无效");
       if (body.service !== undefined && typeof body.service !== "string") throw new Error("插件服务无效");
       if (body.folder !== undefined && typeof body.folder !== "string") throw new Error("文件夹无效");
+      if (body.notes !== undefined && typeof body.notes !== "string") throw new Error("备注无效");
       const provider = runtime.plugins.credentialProvidersForPlugin(id, "save").find(item => !body.service || item.service === body.service);
       if (!provider) throw new Error("这个插件没有可用的密码保存工具");
-      const result = await runtime.plugins.callCredential(provider, { ...(body.id ? { id: body.id } : {}), name: body.name, uris: body.uris, username: body.username, password: body.password, ...(body.folder !== undefined ? { folder: body.folder } : {}) });
+      const result = await runtime.plugins.callCredential(provider, { ...(body.id ? { id: body.id } : {}), name: body.name, uris: body.uris, username: body.username, password: body.password, ...(body.folder !== undefined ? { folder: body.folder } : {}), ...(body.notes !== undefined ? { notes: body.notes } : {}) });
       return c.json(result);
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
@@ -2187,6 +2189,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       ...(typeof body.username === "string" ? { username: body.username } : {}),
       ...(typeof body.password === "string" ? { password: body.password } : {}),
       ...(typeof body.provider === "string" ? { provider: body.provider } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
     });
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });

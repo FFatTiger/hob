@@ -3,7 +3,7 @@ import { WebSocket } from "ws";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, LoginCapture, LoginCaptureAnswer } from "../../shared/types.ts";
 import { desktopProfile, rememberFilledSecret } from "./desktop-tools.ts";
-import { credentialCandidates, entryProviders, hideSecrets, matchingCandidates, savedUriFor, siteNameOf } from "./login.ts";
+import { credentialCandidates, entryProviders, hideSecrets, matchingCandidates, MAX_LOGIN_NOTES, savedUriFor, siteNameOf } from "./login.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { credentialUriText, displayHostOf, parseUrl } from "./uri-match.ts";
 
@@ -13,7 +13,6 @@ import { credentialUriText, displayHostOf, parseUrl } from "./uri-match.ts";
  * 密码只放在这个进程的内存里，按审批 id 存，10 分钟过期；不写审批、事件、日志、会话、HOB_HOME。
  */
 const CAPTURE_TTL = 10 * 60 * 1000;
-const MAX_NOTES = 2000;
 
 type CapturedLogin = { host: string; pageUrl: string; username: string; password: string; at: number };
 
@@ -203,6 +202,17 @@ class LoginCaptureWatcher {
     } catch { /* 密码管理器暂时读不到：只提示存新的，保存时再说 */ }
     const current = stillSelf(runtime, this.approvalId);
     if (!current) { this.stop(); return; }
+    // 密码管理器里存的就是这个密码：已经存过了，不弹保存提示（但命令输出里照样要抹掉）
+    if (existing) {
+      try {
+        const secretProvider = runtime.plugins.credentialProviders(this.assistantId, "secret").find((provider) => provider.pluginId === existing!.provider);
+        const stored = secretProvider ? await runtime.plugins.callCredential(secretProvider, { id: existing.id }) : undefined;
+        if (typeof stored?.password === "string" && stored.password === password) {
+          rememberFilledSecret(runtime, this.assistantId, password);
+          return;
+        }
+      } catch { /* 读不到原来的密码：照常提示保存 */ }
+    }
     const previous = capturedStore(runtime).get(this.approvalId);
     capturedStore(runtime).set(this.approvalId, { host, pageUrl, username, password, at: Date.now() });
     // 抓到的密码也进抹除清单：助手的浏览器命令输出里是「••••」
@@ -327,7 +337,7 @@ export async function answerLoginCapture(runtime: HobRuntime, approvalId: string
   const entry = store.get(approvalId);
   if (!entry || Date.now() - entry.at > CAPTURE_TTL) {
     store.delete(approvalId);
-    return { status: 400, body: { error: t("这次登录的信息已经过期，重新登录一次。") } };
+    return { status: 400, body: { error: "这次登录的信息已经过期，重新登录一次。" } };
   }
   if (input.action === "dismiss") {
     store.delete(approvalId);
@@ -336,7 +346,7 @@ export async function answerLoginCapture(runtime: HobRuntime, approvalId: string
   }
   const username = typeof input.username === "string" ? input.username.trim() : capture.username;
   const notes = typeof input.notes === "string" ? input.notes.trim() : "";
-  if (notes.length > MAX_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_NOTES }) } };
+  if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
   const providers = runtime.plugins.credentialProviders(approval.assistantId, "save");
   const wanted = input.provider ?? capture.existing?.provider ?? capture.providers[0]?.provider;
   const provider = providers.find((item) => item.pluginId === wanted);

@@ -95,7 +95,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   };
   const login = (args: Record<string, unknown>, userText?: string) => turn("login", { reason: "看里面的内容要先登录", ...args }, userText);
   /** 用户在卡片上作答（服务端 API）：等模型真的看到 [hob-event] 那一轮 */
-  const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string; folder?: string; username?: string; password?: string; provider?: string }) => {
+  const approve = async (body: { key: "A" | "B" | "C"; candidateId?: string; folder?: string; username?: string; password?: string; provider?: string; notes?: string }) => {
     const approval = pending().at(-1);
     if (!approval) throw new Error("没有待答复的卡");
     const before = logs.length;
@@ -374,11 +374,13 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(await inputs()).toMatchObject([{ value: "" }, { value: "" }]);
 
     secrets.push(PASSWORDS.entry);
-    const { approval: answered, event } = await approve({ key: "B", username: "wikier@example.org", password: PASSWORDS.entry });
+    const { approval: answered, event } = await approve({ key: "B", username: "wikier@example.org", password: PASSWORDS.entry, notes: "工作笔记账号" });
     expect(answered).toMatchObject({ status: "answered", chosen: "B", login: { entry: { state: "filled", result: "已填好", provider: "vault", username: "wikier@example.org" } } });
     expect(event).toBe("用户在卡片上填了 wiki.example.org 的账号，Hob 已存进测试密码库，并填好 wikier@example.org 的账号和密码，接下来点登录按钮。");
     const [item] = itemByName("wiki.example.org");
-    expect(item.login).toMatchObject({ username: "wikier@example.org", password: PASSWORDS.entry, uris: [{ uri: "https://wiki.example.org" }] });
+    expect(item.login).toMatchObject({ username: "wikier@example.org", password: PASSWORDS.entry, notes: "工作笔记账号", uris: [{ uri: "https://wiki.example.org" }] });
+    // 备注不写进审批记录
+    expect(JSON.stringify(approvals())).not.toContain("工作笔记账号");
     expect(await inputs()).toMatchObject([{ name: "name", value: "wikier@example.org" }, { name: "password", value: PASSWORDS.entry }]);
     // 存进去的那一条以后就是正常候选：再调一次走批准卡
     await goto("http://wiki.example.org/login");
@@ -598,12 +600,19 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
-  it("密码库里已经有这个主机、这个用户名的条目：抓到的这一块是更新，存回同一条并保留原来的备注", async () => {
+  it("密码库里已经有这个主机、这个用户名的条目：密码一样就不提示；改了密码是更新，存回同一条并保留原来的备注", async () => {
     await goto("http://journal.example.org/login");
     await login({ site: "http://journal.example.org/login", self: true }, "再自己登录一次日志");
     const approval = pending().at(-1)!;
     await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
     await page.locator('input[name="email"]').fill("journaler@example.org");
+    // 提交的就是密码库里存的密码：不弹保存提示
+    await page.locator('input[name="password"]').fill(PASSWORDS.journal);
+    await page.locator('button[type="submit"]').click();
+    await page.waitForFunction(() => document.querySelector("#status")?.textContent === "登录成功");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(hob.runtime.store.approval(approval.id)?.login?.capture).toBeUndefined();
+    // 换了一个密码：这一块出现，且是「更新密码」
     await page.locator('input[name="password"]').fill(PASSWORDS.journalNew);
     await page.locator('button[type="submit"]').click();
     await waitFor(() => Boolean(pending().at(-1)?.login?.capture), 10_000);

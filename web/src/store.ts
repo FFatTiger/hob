@@ -4246,7 +4246,7 @@ export function openSheet() {
 
 /**
  * 手机上从话题列表右上角的「…」打开信息：列表这一层讲的是这个群或这个助手，不是上次看过的话题。
- * 退回群（话题）、清掉话题 id，右栏从根页开始。
+ * 群话题退回它所属的群、清掉话题 id；右栏从根页开始。
  */
 export function openGroupSheet(id: string) {
   const group = state.groups.find((g) => g.id === id);

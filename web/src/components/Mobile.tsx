@@ -5,7 +5,7 @@ import { conversations, homeGroups, pinList } from "../home.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { openKnowledge, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
-import { Home } from "./Home.tsx";
+import { PhoneHome } from "./PhoneHome.tsx";
 import { FeedPage } from "./HomeBoard.tsx";
 import { Apps } from "./Apps.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
@@ -121,7 +121,7 @@ export function MobileRoot() {
   const tab = useAppSelect((st: State) => st.mtab);
   return (
     <>
-      <div className="mtabpage mhome" hidden={tab !== "home"}><Home mobile /></div>
+      <div className="mtabpage mhome" hidden={tab !== "home"}><PhoneHome /></div>
       <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
       <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage /></div>
       <div className="mtabpage mapps" hidden={tab !== "apps"}>{tab === "apps" ? <Apps narrow tab /> : null}</div>

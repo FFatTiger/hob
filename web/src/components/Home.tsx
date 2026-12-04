@@ -13,7 +13,7 @@ import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
 import { Select } from "./Select.tsx";
 
-function greeting(hour = new Date().getHours()): string {
+export function greeting(hour = new Date().getHours()): string {
   if (hour < 6) return t("夜深了");
   if (hour < 11) return t("早上好");
   if (hour < 13) return t("中午好");
@@ -21,7 +21,7 @@ function greeting(hour = new Date().getHours()): string {
   return t("晚上好");
 }
 
-export function Home({ mobile }: { mobile?: boolean }) {
+export function Home() {
   const s = useApp();
   const [text, setDraft] = useState("");
   const [to, setTo] = useState<string | null>(null);
@@ -78,12 +78,9 @@ export function Home({ mobile }: { mobile?: boolean }) {
               {!waiting && !live ? <span>{t("现在没有要你处理的事")}</span> : null}
             </p>
           </div>
-          {/* 手机上不排首页：不出现「编辑首页」，模块按存的排布一列往下排 */}
-          {mobile ? null : (
-            <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
-              {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
-            </button>
-          )}
+          <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
+            {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
+          </button>
         </div>
         <div className="comp home-ask">
           <div className="comp-main">

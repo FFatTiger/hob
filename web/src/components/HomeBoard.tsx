@@ -30,12 +30,12 @@ const NOTES: Record<HomeModuleId, () => string> = {
 };
 
 /** 首页能直接答完的卡：单选、不是登录卡、不是多问题、不是「谁能打开」这种确认卡。 */
-function answerHere(approval: Approval): boolean {
+export function answerHere(approval: Approval): boolean {
   return !approval.login && !approval.app && !approval.questions?.length && approval.options.length > 0;
 }
 
 /** 在哪：群名或话题名；助手的主对话没有地名，就不写。 */
-function whereOf(item: { groupId?: string; topicId?: string }, groups: GroupSummary[], topics: AssistantTopicSummary[]): string {
+export function whereOf(item: { groupId?: string; topicId?: string }, groups: GroupSummary[], topics: AssistantTopicSummary[]): string {
   if (item.groupId) return placeText(groups, item.groupId);
   if (item.topicId) return topics.find((topic) => topic.id === item.topicId)?.name ?? "";
   return "";
@@ -94,7 +94,7 @@ function Asks({ asks }: { asks: Approval[] }) {
 }
 
 /** 最近一步：换了一行就淡入；末尾一个橙色光标，和右栏的实时过程一个样子。 */
-function Step({ line }: { line: ActivityLine | undefined }) {
+export function Step({ line }: { line: ActivityLine | undefined }) {
   const key = line ? `${line.at}|${line.verb}|${line.text}` : "";
   const [shown, setShown] = useState(key);
   const [fade, setFade] = useState(false);

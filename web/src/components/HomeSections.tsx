@@ -298,11 +298,11 @@ function ConversationRows({ rows, size, assistantId, groupId, reorder, allowPin 
   </div>)}</>;
 }
 
-function Section({ title, count, more, children }: { title: string; count?: number; more?: ReactNode; children: ReactNode }) {
+function Section({ title, more, children }: { title: string; more?: ReactNode; children: ReactNode }) {
   return (
     <>
       <div className="gt">
-        <span>{title}{count ? ` ${count}` : ""}</span>
+        <span>{title}</span>
         {more}
       </div>
       {children}
@@ -346,7 +346,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
       {!g.searching ? <HomeFilters filter={filter} /> : null}
 
       {(filter === "all" || filter === "assistants") && g.attention.length ? (
-        <Section title={t("等你处理")} count={g.attention.length}>
+        <Section title={t("等你处理")}>
           <ConversationRows rows={g.attention} size={size} assistantId={markSel ? s.sel ?? undefined : undefined} groupId={markSel ? s.gsel ?? undefined : undefined} reorder={false} allowPin={false} />
         </Section>
       ) : null}

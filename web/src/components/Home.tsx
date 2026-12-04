@@ -32,7 +32,7 @@ export function Home() {
   // 发给谁：默认主助手；在输入框里换了、或者点了推荐里别的助手那一句，就发给那个助手
   const target = s.assistants.find((a) => a.id === to) ?? primary;
   const g = homeGroups(s);
-  const waiting = g.attention.length;
+  const waiting = g.asks.length;
   const live = g.live.length;
   // 一句话发出去：换成那个助手、进它的主对话（和输入框回车同一条路）
   const ask = (assistantId: string, body: string) => {
@@ -47,7 +47,7 @@ export function Home() {
     setDraft("");
     input.current?.focus();
   };
-  // 摘要里点「几个对话等你处理」就滚到那个模块（不喜欢动画的人直接跳过去）
+  // 摘要里点「几件等你处理」就滚到那个模块（数的是下面「等你处理」模块的卡数，和它的翻页对得上）（不喜欢动画的人直接跳过去）
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -72,7 +72,7 @@ export function Home() {
           <div className="home-hi">
             <h1>{greeting()}</h1>
             <p className="home-sum">
-              {waiting ? <button onClick={() => reveal("asks")}>{t("{n} 个对话等你处理", { n: waiting })}</button> : null}
+              {waiting ? <button onClick={() => reveal("asks")}>{t("{n} 件等你处理", { n: waiting })}</button> : null}
               {waiting && live ? <span className="home-dot">·</span> : null}
               {live ? <button onClick={() => reveal("live")}>{t("{n} 件进行中", { n: live })}</button> : null}
               {!waiting && !live ? <span>{t("现在没有要你处理的事")}</span> : null}

@@ -1,7 +1,7 @@
 import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for the desktop home: greeting summary, the assistant switch on the box, and the modules under it. */
 export const homeEn: Record<string, TranslationEntry> = {
-  "{n} 个对话等你处理": { one: "{n} conversation needs you", other: "{n} conversations need you" },
+  "{n} 件等你处理": { one: "{n} item needs you", other: "{n} items need you" },
   "{n} 件进行中": { one: "{n} job in progress", other: "{n} jobs in progress" },
   "编辑首页": "Edit home",
   "发给哪个助手": "Send to",

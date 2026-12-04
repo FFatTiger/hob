@@ -9749,3 +9749,62 @@ main.home { align-items: flex-start; }
 .app-config-head { display: flex; align-items: center; gap: 6px; padding: 2px 6px 0 14px; color: var(--text3); font-size: 11px; }
 .app-config-head span { flex: 1; min-width: 0; }
 .app-config pre { margin: 0; padding: 4px 14px 12px; overflow-x: auto; color: var(--text2); font-size: 12px; line-height: 1.6; }
+
+/* ---------------- 触屏点击区 ----------------
+   手机上的图标按钮、发送键、开关、小叉往往只有 20–40px。可点范围补到 44×44，
+   样子一点不变：透明的一层伪元素盖在控件周围，命中区变大，画出来的还是原来那个。
+   横排里前后只隔几像素的（头部图标、分段、翻页、图片查看条）只往上下扩，横向不动，
+   不然两个控件的命中区会互相盖住，点左边那个反而落到右边。 */
+@media (max-width: 767px) {
+  .me,
+  .hob-icon-btn,
+  .chead-btn,
+  .comp .sendbtn,
+  .mcomp .sendbtn,
+  .hob-btn,
+  .seg > button,
+  .draft-mode-seg > button,
+  .hc-table-switch,
+  .hq-pager button,
+  .iv-bar button,
+  .filechip button {
+    position: relative;
+  }
+  .me::after,
+  .hob-icon-btn::after,
+  .chead-btn::after,
+  .comp .sendbtn::after,
+  .mcomp .sendbtn::after,
+  .hob-btn::after,
+  .seg > button::after,
+  .draft-mode-seg > button::after,
+  .hc-table-switch::after,
+  .hq-pager button::after,
+  .iv-bar button::after,
+  .comp-thumb button::after,
+  .filechip button::after,
+  .series-ref .hob-icon-btn::after {
+    content: "";
+    position: absolute;
+  }
+  .me::after { inset: -6px; } /* 32 → 44 */
+  .hob-icon-btn::after { inset: -5px; } /* 34 → 44 */
+  .chead-btn::after { inset: -2px; } /* 40 → 44 */
+  .comp .sendbtn::after { inset: -4px; } /* 36 → 44 */
+  .mcomp .sendbtn::after { inset: -5px; } /* 34 → 44 */
+  .hob-btn::after { inset: -6px 0; } /* 高 32 → 44 */
+  .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
+  .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */
+  .hc-table-switch::after { inset: -12.5px -6px; } /* 32×19 → 44×44 */
+  .hq-pager button::after { inset: -9px 0; } /* 高 26 → 44 */
+  .iv-bar button::after { inset: -4px 0; } /* 高 36 → 44 */
+  .comp-thumb button::after { inset: -12px; } /* 20 → 44 */
+  .filechip button::after { inset: -11px; } /* 22 → 44 */
+  .series-ref .hob-icon-btn::after { inset: -12px; } /* 20 → 44 */
+  /* 开关的 ::after 是那个圆点，命中区用 ::before */
+  .tog::before { content: ""; position: absolute; inset: -11px -3px; } /* 38×22 → 44×44 */
+  /* 头部那排图标只隔 8px：横向各扩 4px 刚好贴着，再扩就互相压住了 */
+  .mhead .hob-icon-btn::after { inset: -5px -4px; } /* 34 → 42×44 */
+  /* 卡片操作竖着排时只隔 6px，上下各扩 6px 会盖住下面那个按钮 */
+  .hc-actions.stack .hob-btn::after { content: none; }
+}

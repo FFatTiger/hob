@@ -163,6 +163,29 @@ export function readMigratedLocalFile(home: string): MigratedFile {
   }
 }
 
+/**
+ * 严格解析迁移标记文档：只接受本模块写出的 MigratedFile（version=1 且 items 是记录数组），
+ * 数组里任意一条不合规都视为损坏。readMigratedLocalFile 面向只读统计会跳过坏记录，迁入预检不能沿用
+ * 这种宽松规则：合法 JSON 的 {}、{"version":1} 或 {"items":{}} 都会被当成「零条已迁」，
+ * 接着调用远端 kioku_create 重复创建已有记忆。
+ */
+function parseMigratedLocalFileStrict(raw: string): MigratedFile | undefined {
+  const parsed = jsonOrNull(raw);
+  if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.items)) return undefined;
+  const items: MigratedRecord[] = [];
+  for (const item of parsed.items) {
+    if (!isRecord(item) || typeof item.hash !== "string" || !item.hash) return undefined;
+    if (item.migratedAt !== undefined && typeof item.migratedAt !== "string") return undefined;
+    if (item.baseUrl !== undefined && (typeof item.baseUrl !== "string" || !item.baseUrl)) return undefined;
+    items.push({
+      hash: item.hash,
+      migratedAt: typeof item.migratedAt === "string" ? item.migratedAt : "",
+      ...(typeof item.baseUrl === "string" && item.baseUrl ? { baseUrl: item.baseUrl } : {}),
+    });
+  }
+  return { version: 1, items };
+}
+
 export function isLocalEntryMigrated(
   records: readonly MigratedRecord[],
   hash: string,
@@ -174,7 +197,8 @@ export function isLocalEntryMigrated(
 /**
  * 迁入开始前的记账前置检查：远端 kioku_create 一旦成功，本地必须能立即把哈希记进 migrated-local.json，
  * 否则下次迁入会把同一条记忆再创建一遍，文档承诺的幂等迁入就失效。所以符号链接 / 不可写的标记存储
- * 必须在调用远端之前就拒绝（返回已经记下的迁移记录，避免重复读盘）。
+ * 必须在调用远端之前就拒绝；标记内容也必须严格符合 MigratedFile 结构，坏记录不能被当成「零条已迁」
+ * 静默忽略。通过后直接返回解析出的迁移记录，避免重复读盘。
  */
 export function prepareMigratedLocalStore(home: string): MigratedFile {
   const dir = kiokuDir(home);
@@ -188,18 +212,20 @@ export function prepareMigratedLocalStore(home: string): MigratedFile {
     return fail(error instanceof Error ? error.message : String(error));
   }
   const path = join(dir, "migrated-local.json");
-  if (existsSync(path)) {
-    let raw: string | null = null;
-    try {
-      raw = readFileSync(path, "utf8");
-    } catch {
-      fail("读不出 migrated-local.json");
-    }
-    if (raw !== null && !isRecord(jsonOrNull(raw))) {
-      fail("migrated-local.json 内容已损坏，无法确定哪些条目已迁入，请先修复或删除该文件");
-    }
+  if (!existsSync(path)) return { version: 1, items: [] };
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return fail("读不出 migrated-local.json");
   }
-  return readMigratedLocalFile(home);
+  const migrated = parseMigratedLocalFileStrict(raw);
+  if (!migrated) {
+    return fail(
+      "migrated-local.json 内容已损坏（不是 version=1 且 items 为迁移记录数组），无法确定哪些条目已迁入，请先修复或删除该文件",
+    );
+  }
+  return migrated;
 }
 
 /** 仅检查 HOB_HOME/system/memory/MEMORY.md，并结合 system/kioku/migrated-local.json 统计迁移进度。 */

@@ -220,33 +220,6 @@ describe("对话页浮着的头部和输入框", () => {
     expect(min).toBeGreaterThan(LIGHT);
   });
 
-  it("头部垫了一层底：滚到名字那一行时，旁边不再是消息文字", async () => {
-    await openHobChat();
-    const found = await page.evaluate(() => {
-      const scroller = document.querySelector<HTMLElement>(".mmsgs")!;
-      const name = document.querySelector(".ccap-nm")!.getBoundingClientRect();
-      const face = document.querySelector(".ccap-face")!.getBoundingClientRect();
-      const back = document.querySelector(".chead-btn.left")!.getBoundingClientRect();
-      // 量头像左边那一片（避开返回键的圆钮）：消息从这儿滚过去
-      const box = { x: Math.round(back.right + 4), y: Math.round(face.top + 4), width: Math.max(8, Math.round(face.left - back.right - 10)), height: Math.max(4, Math.round(name.bottom - face.top - 4)) };
-      const rows = [...document.querySelectorAll<HTMLElement>(".mmsgs .hov")];
-      const max = scroller.scrollHeight - scroller.clientHeight;
-      for (let top = 0; top <= max; top += 12) {
-        scroller.scrollTop = top;
-        const hit = rows.find((row) => {
-          const r = row.getBoundingClientRect();
-          return r.height > 0 && r.top <= box.y && r.bottom >= box.y + box.height && r.left <= box.x && r.right >= box.x + box.width;
-        });
-        if (hit) return { box, gradient: getComputedStyle(document.querySelector(".chead")!, "::before").backgroundImage };
-      }
-      return null;
-    });
-    expect(found, "演示数据里滚不到「消息压在名字下面」的位置").not.toBeNull();
-    expect(found!.gradient).toContain("linear-gradient");
-    await wait(200);
-    expect(await darkest(found!.box)).toBeGreaterThan(LIGHT);
-  });
-
   it("底部安全区里也是底色：iPhone 的 Home 指示条那一段不露气泡", async () => {
     const cdp = await context.newCDPSession(page);
     const insets = (bottom: number) => cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: bottom ? 47 : 0, bottom, left: 0, right: 0 } });

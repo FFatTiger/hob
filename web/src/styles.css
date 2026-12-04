@@ -1374,13 +1374,9 @@ svg.i {
 .chead::before {
   content: "";
   position: absolute;
-  /* 一层半透明的毛玻璃，下沿渐隐：滚上去的字被虚化、头像和名字照样清楚，又不是一整块实心底色压在顶上 */
-  inset: 0 0 -24px;
-  background: color-mix(in srgb, var(--bg) 62%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  backdrop-filter: blur(18px) saturate(1.4);
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
+  inset: 0;
+  /* 上沿实一些、晚一点才透：贴着状态栏那段和底色连成一片，到名字一带才慢慢透到底；名字靠下面的光晕保证看得清 */
+  background: linear-gradient(var(--bg) 10%, color-mix(in srgb, var(--bg) 72%, transparent) 38%, color-mix(in srgb, var(--bg) 25%, transparent) 68%, transparent 90%);
   z-index: -1;
 }
 .ccap-nm,

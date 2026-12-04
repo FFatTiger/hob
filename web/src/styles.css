@@ -161,18 +161,23 @@
   .knowledge.has-preview .knowledge-preview { flex: 1; }
 }
 @media (max-width: 767px) {
-  .knowledge-categories { flex: none; display: flex; gap: 4px; padding: 8px 12px; overflow-x: auto; }
-  .knowledge-categories > div { flex: none; }
-  .knowledge-categories button { gap: 6px; white-space: nowrap; }
+  .knowledge-categories { flex: none; display: flex; align-items: center; gap: 6px; padding: 10px 12px 2px; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 12px; }
+  .knowledge-categories::-webkit-scrollbar { display: none; }
+  .knowledge-categories > * { flex: none; scroll-snap-align: start; }
   .knowledge-filters { padding: 10px 14px; gap: 6px; }
   .knowledge-search { flex: 1 0 100%; }
   .knowledge-filters .select-trigger { flex: 1; min-width: 0; }
   .knowledge-list { padding: 0 14px 20px; }
   .knowledge-source, .knowledge-row .knowledge-dots { opacity: 1; }
-  .knowledge-category .category-dots { display: none; }
-  .knowledge-category.selected .category-dots { display: block; opacity: 1; }
-  .knowledge-category.selected .knowledge-count { visibility: hidden; }
 }
+/* 手机上的知识库分类：一颗胶囊装一个分类（和首页、插件的筛选同一样式），名字和数量在同一颗里；选中的那颗右边多一个「…」 */
+.knowledge-categories .knowledge-chip { display: inline-flex; align-items: center; gap: 2px; padding-right: 4px; }
+.knowledge-categories .knowledge-chip:not(.on) { padding-right: 10px; }
+.knowledge-categories .knowledge-chip-label,
+.knowledge-categories .knowledge-chip-dots { display: inline-flex; align-items: center; gap: 4px; height: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; }
+.knowledge-categories .knowledge-chip-dots { position: static; padding: 0 2px; opacity: 1; }
+.knowledge-categories .knowledge-chip-count { font-size: 11px; opacity: .7; }
+.knowledge-categories .knowledge-chip:not(.on) .knowledge-chip-count { color: var(--text3); }
 
 /* 云桌面：整页浮层。顶栏是标题 + 状态胶囊 + 接管 / 关闭，画面区居中按比例缩放 */
 .desktop-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: var(--stage); animation: enter-fade var(--t-mid) var(--ease-in); }
@@ -912,6 +917,9 @@ svg.i {
   padding: 8px 8px 2px;
   overflow-x: auto;
   scrollbar-width: none;
+  /* 放不下横向滑：滑完停在整颗胶囊上，不把它切一半 */
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 8px;
 }
 .home-filters::-webkit-scrollbar { display: none; }
 .home-filter {
@@ -922,8 +930,11 @@ svg.i {
   color: var(--text2);
   font-size: 12px;
   white-space: nowrap;
+  scroll-snap-align: start;
 }
 .home-filter.on { background: var(--text); color: var(--bg); }
+/* 整页（应用、收藏）顶上那一排筛选：在页头下面 */
+.page-filters { flex: none; padding: 10px 14px 2px; }
 .home-row-wrap{width:100%}.home-row-wrap.enter{animation:enter-rise var(--t-mid) var(--ease-in)}.home-row-wrap.leave{opacity:0;transition:opacity var(--t-fast) var(--ease-out)}
 .home-order { white-space: nowrap; }
 .list-grip { margin-left: 4px; color: var(--text2); }
@@ -1301,6 +1312,8 @@ svg.i {
   right: 0;
   bottom: 0;
   pointer-events: none;
+  /* 输入框下面那一条也垫上底色，往下渐隐：消息从底下穿过去时不露出半截气泡 */
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg) 60%, transparent) 30%, var(--bg) 62%);
 }
 .comp,
 .mcomp {
@@ -1345,9 +1358,9 @@ svg.i {
 .chead::before {
   content: "";
   position: absolute;
-  inset: 0;
-  /* 上沿实一些、晚一点才透：贴着状态栏那段和底色连成一片，到名字一带才慢慢透到底；名字靠下面的光晕保证看得清 */
-  background: linear-gradient(var(--bg) 10%, color-mix(in srgb, var(--bg) 72%, transparent) 38%, color-mix(in srgb, var(--bg) 25%, transparent) 68%, transparent 90%);
+  /* 比胶囊本身再往下多垫一截，渐隐到页面底色里：滚到头像和名字下面的字也盖住 */
+  inset: 0 0 -28px;
+  background: linear-gradient(var(--bg) calc(100% - 26px), color-mix(in srgb, var(--bg) 55%, transparent) calc(100% - 12px), transparent 100%);
   z-index: -1;
 }
 .ccap-nm,

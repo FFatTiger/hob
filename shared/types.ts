@@ -1502,6 +1502,7 @@ export type KiokuTestResult =
         | "invalid_key"
         | "unauthorized"
         | "database_unavailable"
+        | "database_failed"
         | "incompatible_api"
         | "redirect"
         | "unreachable";

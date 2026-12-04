@@ -29,17 +29,23 @@ import {
   clip,
   formatKiokuBootStable,
   formatKiokuEpisodes,
+  formatKiokuGuidance,
   inspectLocalMemory,
   isTrivialPrompt,
+  KIOKU_RECALL_TIMEOUT_MS,
   kiokuConnection,
   KiokuMemoryAdapter,
+  kiokuPromptLines,
   KiokuService,
+  kiokuUnconfiguredPromptLines,
   parseLocalMemoryEntries,
   probeKioku,
   saveKiokuConnection,
+  STATIC_KIOKU_TOOLS,
 } from "../src/memory/providers/kioku.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { toolTitle } from "../src/transcript.ts";
+import { userError } from "../src/user-facing.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 
 const tempDirs: string[] = [];
@@ -203,12 +209,46 @@ describe("Kioku 连接测试与权限探测（probeKioku）", () => {
     const home = tempDir();
     saveKiokuConnection(home, { baseUrl: "http://127.0.0.1:19002", apiKey: "kk_live_1" });
 
-    // 503 database_unavailable
-    const dbDown = async () =>
+    // 503 database_unavailable（兼容旧 code 字段与 Kioku /v1/health 真实载荷）
+    const dbDownLegacy = async () =>
       new Response(JSON.stringify({ code: "database_unavailable", error: "db down" }), { status: 503 });
-    expect(await probeKioku(home, {}, { fetchImpl: dbDown as typeof fetch })).toEqual({
+    expect(await probeKioku(home, {}, { fetchImpl: dbDownLegacy as typeof fetch })).toEqual({
       ok: false,
       reason: "database_unavailable",
+    });
+
+    const dbUnavailableHealth = async () =>
+      new Response(
+        JSON.stringify({ status: "unavailable", version: "1.2.0", api: 3, database: "unavailable" }),
+        { status: 503 },
+      );
+    expect(await probeKioku(home, {}, { fetchImpl: dbUnavailableHealth as typeof fetch })).toEqual({
+      ok: false,
+      reason: "database_unavailable",
+    });
+
+    // 503 database_failed（Kioku 数据库启动检查未通过，进入只读诊断态）
+    const dbFailedHealth = async () =>
+      new Response(
+        JSON.stringify({ status: "unavailable", version: "1.2.0", api: 3, database: "failed" }),
+        { status: 503 },
+      );
+    expect(await probeKioku(home, {}, { fetchImpl: dbFailedHealth as typeof fetch })).toEqual({
+      ok: false,
+      reason: "database_failed",
+    });
+
+    // 反代 HTML 503 与无 database/code 字段的通用 JSON 503 均不误判为 Kioku 数据库错误
+    const proxy503 = async () => new Response("<html>503 Service Unavailable</html>", { status: 503 });
+    expect(await probeKioku(home, {}, { fetchImpl: proxy503 as typeof fetch })).toEqual({
+      ok: false,
+      reason: "unreachable",
+    });
+    const genericJson503 = async () =>
+      new Response(JSON.stringify({ status: "unavailable" }), { status: 503 });
+    expect(await probeKioku(home, {}, { fetchImpl: genericJson503 as typeof fetch })).toEqual({
+      ok: false,
+      reason: "unreachable",
     });
 
     // 3xx 重定向绝不跟随
@@ -395,6 +435,84 @@ describe("Kioku 设备授权代理", () => {
       hob.close();
     }
   });
+
+  it("startDeviceAuth 识别 /v1/health 503 中的 database=unavailable 与 database=failed 并支持英文错误翻译", async () => {
+    const home = tempDir();
+    const unavailableSvc = new KiokuService({
+      home,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ status: "unavailable", version: "1.2.0", api: 3, database: "unavailable" }),
+          { status: 503 },
+        )) as unknown as typeof fetch,
+    });
+    await expect(unavailableSvc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" })).rejects.toThrow(
+      "Kioku 数据库暂不可用。",
+    );
+
+    const failedSvc = new KiokuService({
+      home,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ status: "unavailable", version: "1.2.0", api: 3, database: "failed" }),
+          { status: 503 },
+        )) as unknown as typeof fetch,
+    });
+    let failedErr = "";
+    try {
+      await failedSvc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" });
+    } catch (error) {
+      failedErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(failedErr).toBe("Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。");
+    setLocale("en");
+    expect(userError(failedErr)).toBe(
+      "Kioku database check failed. Check the database configuration, extensions, or master key.",
+    );
+    setLocale("zh-CN");
+
+    // 通用 JSON 503（无 database/code 字段）在 startDeviceAuth 与 mcpCall 中均不误判为数据库错误
+    const generic503Home = tempDir();
+    saveKiokuConnection(generic503Home, { baseUrl: "http://127.0.0.1:19003", apiKey: "kk_generic_503" });
+    const generic503Svc = new KiokuService({
+      home: generic503Home,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ status: "unavailable" }), { status: 503 })) as unknown as typeof fetch,
+    });
+    await expect(generic503Svc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" })).rejects.toThrow(
+      "无法连接 Kioku 服务。",
+    );
+    await expect(generic503Svc.callMcpTool("kioku_search", { query: "test" })).rejects.toThrow(
+      "Kioku 服务返回错误（HTTP 503）。",
+    );
+
+    // missing 态：/v1/health 返回 200，第二步 POST /v1/device/authorize 返回 503 数据库状态
+    const step2UnavailableSvc = new KiokuService({
+      home,
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith("/v1/health")) {
+          return new Response(JSON.stringify({ status: "ok", version: "1.2.0", api: 3 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: "数据库尚未配置", code: "database_unavailable" }), { status: 503 });
+      }) as unknown as typeof fetch,
+    });
+    await expect(step2UnavailableSvc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" })).rejects.toThrow(
+      "Kioku 数据库暂不可用。",
+    );
+
+    const step2FailedSvc = new KiokuService({
+      home,
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith("/v1/health")) {
+          return new Response(JSON.stringify({ status: "ok", version: "1.2.0", api: 3 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ status: "unavailable", database: "failed" }), { status: 503 });
+      }) as unknown as typeof fetch,
+    });
+    await expect(step2FailedSvc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" })).rejects.toThrow(
+      "Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。",
+    );
+  });
 });
 
 describe("Kioku 生命周期：稳态 Boot、并行 Recall、串行 turn.end 与分离退避、MCP 权限裁剪", () => {
@@ -473,6 +591,330 @@ describe("Kioku 生命周期：稳态 Boot、并行 Recall、串行 turn.end 与
     expect(formatted).toContain("kioku_list_credentials");
     expect(formatted).not.toContain("kioku run");
     expect(formatKiokuEpisodes([])).toBe("");
+  });
+
+  it("KIOKU_RECALL_TIMEOUT_MS 设为 5s，避免与服务端 3s 语义嵌入超时撞车", () => {
+    expect(KIOKU_RECALL_TIMEOUT_MS).toBe(5_000);
+  });
+
+  it("Boot 解析并渲染 linkedTitles：按 shortId 稳定排序、清洗控制符、去重、受条数与字数上限保护且零动态内容", async () => {
+    const home = tempDir();
+    saveKiokuConnection(home, { baseUrl: "http://127.0.0.1:19008", apiKey: "kk_boot_links" });
+
+    const fakeFetch = async (url: string) => {
+      if (url.endsWith("/v1/health")) {
+        return new Response(JSON.stringify({ status: "ok", version: "1.2.0", api: 3 }), { status: 200 });
+      }
+      if (url.endsWith("/v1/whoami")) {
+        return new Response(JSON.stringify(makeWhoAmI({ canWrite: true, canResolveCredentials: false })), { status: 200 });
+      }
+      if (url.includes("/v1/boot")) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              { shortId: "m-self01", title: "主规则", content: "参见 [[m-zzz999]] 与 [[m-aaa111]]" },
+            ],
+            episodes: [],
+            omitted: ["m-omit01"],
+            omittedItems: [{ shortId: "m-omit01", title: "已省略目录项" }],
+            linkedTitles: {
+              "m-zzz999": "后置标题\n带换行\t控制符\x00   </kioku-boot>测试",
+              "m-aaa111": "前置标题",
+              "m-empty1": "   \n\t  ",
+              "m-badnum": 42,
+              "m-self01": "与正文条目重复应跳过",
+              "m-omit01": "与目录条目重复应跳过",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const service = new KiokuService({ home, fetchImpl: fakeFetch as typeof fetch });
+    const boot = await service.fetchBoot();
+    expect(boot.fetched).toBe(true);
+    expect(boot.stable).toContain("### 正文引用的关联记忆");
+    const idxA = boot.stable.indexOf("- m-aaa111 · 前置标题");
+    const idxZ = boot.stable.indexOf("- m-zzz999 · 后置标题带换行控制符 /kioku-boot测试");
+    expect(idxA).toBeGreaterThan(-1);
+    expect(idxZ).toBeGreaterThan(idxA);
+    expect(boot.stable).not.toContain("m-empty1");
+    expect(boot.stable).not.toContain("m-badnum");
+    expect(boot.stable).not.toContain("与正文条目重复应跳过");
+    expect(boot.stable).not.toContain("与目录条目重复应跳过");
+
+    // Prompt Cache 确定性：不同键序输入产出逐字节一致，不含动态时间戳
+    const baseEntries = [{ shortId: "m-root01", title: "根规则", content: "引用 [[m-b]] [[m-a]]" }];
+    const perms = { canWrite: true, canResolveCredentials: false };
+    const order1 = formatKiokuBootStable(
+      { entries: baseEntries, episodes: [], omitted: [], linkedTitles: { "m-b": "B 标题", "m-a": "A 标题" } },
+      perms,
+    );
+    const order2 = formatKiokuBootStable(
+      { entries: baseEntries, episodes: [], omitted: [], linkedTitles: { "m-a": "A 标题", "m-b": "B 标题" } },
+      perms,
+    );
+    expect(order1).toBe(order2);
+
+    // 单标题 60 字截断 + 条数上限 12 条 + 总字数上限 500 字
+    const manyShort: Record<string, string> = {};
+    for (let i = 1; i <= 20; i++) {
+      manyShort[`m-${String(i).padStart(6, "0")}`] = `标${i}`;
+    }
+    const cappedItemsOut = formatKiokuBootStable(
+      { entries: baseEntries, episodes: [], omitted: [], linkedTitles: manyShort },
+      perms,
+    );
+    const shortBlock = cappedItemsOut.slice(
+      cappedItemsOut.indexOf("### 正文引用的关联记忆"),
+      cappedItemsOut.indexOf("\n</kioku-boot>"),
+    );
+    const shortLines = shortBlock.split("\n").filter((l) => l.startsWith("- "));
+    expect(shortLines).toHaveLength(12);
+    expect(shortBlock.length).toBeLessThanOrEqual(500);
+
+    const manyLong: Record<string, string> = {};
+    for (let i = 1; i <= 15; i++) {
+      manyLong[`m-long${String(i).padStart(2, "0")}`] = "很长的标题内容".repeat(20);
+    }
+    const cappedCharsOut = formatKiokuBootStable(
+      { entries: baseEntries, episodes: [], omitted: [], linkedTitles: manyLong },
+      perms,
+    );
+    const longBlock = cappedCharsOut.slice(
+      cappedCharsOut.indexOf("### 正文引用的关联记忆"),
+      cappedCharsOut.indexOf("\n</kioku-boot>"),
+    );
+    expect(longBlock.length).toBeLessThanOrEqual(500);
+    const firstLongLine = longBlock.split("\n").find((l) => l.startsWith("- "))!;
+    const renderedTitle = firstLongLine.split(" · ")[1]!;
+    expect(renderedTitle.length).toBe(60);
+    expect(renderedTitle.endsWith("…")).toBe(true);
+
+    // 全部为空或重复时不输出空小节标题
+    const noEffectiveLinks = formatKiokuBootStable(
+      {
+        entries: baseEntries,
+        episodes: [],
+        omitted: ["m-omit"],
+        linkedTitles: { "m-root01": "重复", "m-omit": "重复2", "m-blank": "   " },
+      },
+      perms,
+    );
+    expect(noEffectiveLinks).not.toContain("### 正文引用的关联记忆");
+
+    // 防御原型污染键、畸形/超长键 DoS 及大小写碰撞键序无关
+    const protoRaw = JSON.parse('{"__proto__":"ProtoEvil","constructor":"CtorEvil","toString":"ToStrEvil"}') as Record<
+      string,
+      string
+    >;
+    const protoOnlyOut = formatKiokuBootStable(
+      { entries: baseEntries, episodes: [], omitted: [], linkedTitles: protoRaw },
+      perms,
+    );
+    expect(protoOnlyOut).not.toContain("ProtoEvil");
+    expect(protoOnlyOut).not.toContain("CtorEvil");
+    expect(protoOnlyOut).not.toContain("ToStrEvil");
+    expect(protoOnlyOut).not.toContain("### 正文引用的关联记忆");
+
+    const hugeKeyOut = formatKiokuBootStable(
+      {
+        entries: baseEntries,
+        episodes: [],
+        omitted: [],
+        linkedTitles: { ["a".repeat(520)]: "HugeKey", "m-aaa111": "ValidTitle" },
+      },
+      perms,
+    );
+    expect(hugeKeyOut).toContain("- m-aaa111 · ValidTitle");
+    expect(hugeKeyOut).not.toContain("HugeKey");
+
+    const caseOrder1 = formatKiokuBootStable(
+      {
+        entries: baseEntries,
+        episodes: [],
+        omitted: [],
+        linkedTitles: { "m-aaa111": "Second", "M-AAA111": "First", "<m-aaa111>": "Bracketed" },
+      },
+      perms,
+    );
+    const caseOrder2 = formatKiokuBootStable(
+      {
+        entries: baseEntries,
+        episodes: [],
+        omitted: [],
+        linkedTitles: { "<m-aaa111>": "Bracketed", "M-AAA111": "First", "m-aaa111": "Second" },
+      },
+      perms,
+    );
+    expect(caseOrder1).toBe(caseOrder2);
+    expect(caseOrder1).toContain("- m-aaa111 · First");
+    expect(caseOrder1).not.toContain("Second");
+    expect(caseOrder1).not.toContain("Bracketed");
+
+    // 经 fetchBoot 解析仅含原型污染键或大小写碰撞时同样完全防御且键序无关
+    const fetchCollision = async (rawLinkedJson: string) => {
+      const h = tempDir();
+      saveKiokuConnection(h, { baseUrl: "http://127.0.0.1:19009", apiKey: "kk_boot_proto" });
+      const svc = new KiokuService({
+        home: h,
+        fetchImpl: (async (url: string) => {
+          if (url.endsWith("/v1/health")) return new Response(JSON.stringify({ status: "ok", api: 3 }), { status: 200 });
+          if (url.endsWith("/v1/whoami")) return new Response(JSON.stringify(makeWhoAmI()), { status: 200 });
+          return new Response(
+            `{"entries":[{"shortId":"m-root01","title":"根规则","content":"正文"}],"episodes":[],"omitted":[],"linkedTitles":${rawLinkedJson}}`,
+            { status: 200 },
+          );
+        }) as unknown as typeof fetch,
+      });
+      return svc.fetchBoot();
+    };
+    const protoBoot = await fetchCollision('{"__proto__":"ProtoEvil","constructor":"CtorEvil","toString":"ToStrEvil"}');
+    expect(protoBoot.stable).not.toContain("ProtoEvil");
+    expect(protoBoot.stable).not.toContain("CtorEvil");
+    expect(protoBoot.stable).not.toContain("ToStrEvil");
+    expect(protoBoot.stable).not.toContain("### 正文引用的关联记忆");
+
+    const fetchCase1 = await fetchCollision('{"m-aaa111":"Second","M-AAA111":"First"}');
+    const fetchCase2 = await fetchCollision('{"M-AAA111":"First","m-aaa111":"Second"}');
+    expect(fetchCase1.stable).toBe(fetchCase2.stable);
+    expect(fetchCase1.stable).toContain("- m-aaa111 · First");
+
+    // 无展开正文（entries 为空但 omitted 非空，或 entries 仅含畸形项）时不渲染「正文引用的关联记忆」
+    const omittedOnlyOut = formatKiokuBootStable(
+      {
+        entries: [],
+        episodes: [],
+        omitted: ["m-omit01"],
+        omittedItems: [{ shortId: "m-omit01", title: "目录项" }],
+        linkedTitles: { "m-ext01": "不应出现的外链" },
+      },
+      perms,
+    );
+    expect(omittedOnlyOut).toContain("### 更多常驻记忆目录");
+    expect(omittedOnlyOut).not.toContain("### 正文引用的关联记忆");
+    expect(omittedOnlyOut).not.toContain("不应出现的外链");
+
+    const malformedEntriesOnly = formatKiokuBootStable(
+      {
+        entries: [null as unknown as { shortId: string; title: string; content: string }],
+        episodes: [],
+        omitted: [],
+        linkedTitles: { "m-ext01": "不应出现的外链" },
+      },
+      perms,
+    );
+    expect(malformedEntriesOnly).toBe(formatKiokuGuidance(perms));
+    expect(malformedEntriesOnly).not.toContain("</kioku-boot>");
+  });
+
+  it("STATIC_KIOKU_TOOLS 静态兜底 Schema 与 Kioku 服务端 MCP 契约对齐", () => {
+    const byName = new Map(STATIC_KIOKU_TOOLS.map((spec) => [spec.name, spec]));
+    const unionLiterals = (schema: Record<string, unknown>): unknown[] =>
+      Array.isArray(schema.anyOf)
+        ? (schema.anyOf as Array<Record<string, unknown>>).map((item) => item.const)
+        : [];
+    const propsOf = (name: string) =>
+      (byName.get(name)!.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+
+    // 全部静态声明中严禁残留 kioku run
+    expect(JSON.stringify(STATIC_KIOKU_TOOLS)).not.toContain("kioku run");
+
+    // kioku_boot 移除「终端透镜」残留
+    expect(byName.get("kioku_boot")!.description).not.toContain("终端透镜");
+
+    // kioku_search：mode(hybrid/exact)、offset(0..5000)、limit(1..50)
+    const searchSpec = byName.get("kioku_search")!;
+    expect(searchSpec.description).toContain("hybrid");
+    expect(searchSpec.description).toContain("exact");
+    const searchProps = propsOf("kioku_search");
+    expect(unionLiterals(searchProps.mode!)).toEqual(["hybrid", "exact"]);
+    expect(searchProps.limit).toMatchObject({ minimum: 1, maximum: 50 });
+    expect(searchProps.offset).toMatchObject({ minimum: 0, maximum: 5_000 });
+
+    // kioku_browse：group_by 含 kind
+    const browseProps = propsOf("kioku_browse");
+    expect(unionLiterals(browseProps.group_by!)).toEqual(["topic", "project", "env", "realm", "runtime", "kind"]);
+
+    // kioku_create：长度/条数上限与 boot_mode(full/index/none)
+    const createProps = propsOf("kioku_create");
+    expect(createProps.title).toMatchObject({ minLength: 1, maxLength: 80 });
+    expect(createProps.summary).toMatchObject({ maxLength: 300 });
+    expect(createProps.change_summary).toMatchObject({ maxLength: 300 });
+    expect(createProps.disclosure).toMatchObject({ maxLength: 500 });
+    expect(createProps.topics).toMatchObject({ maxItems: 32 });
+    expect(unionLiterals(createProps.boot_mode!)).toEqual(["full", "index", "none"]);
+
+    // kioku_update：补 patches(1..10)、PatchSchema 上限与删行说明、对齐字段上限
+    const updateProps = propsOf("kioku_update");
+    expect(updateProps.title).toMatchObject({ minLength: 1, maxLength: 200 });
+    expect(updateProps.change_summary).toMatchObject({ maxLength: 300 });
+    expect(updateProps.topics).toMatchObject({ maxItems: 32 });
+    expect(unionLiterals(updateProps.boot_mode!)).toEqual(["full", "index", "none"]);
+    expect(
+      (updateProps.summary!.anyOf as Array<Record<string, unknown>>).find((x) => x.type === "string"),
+    ).toMatchObject({ maxLength: 300 });
+    expect(
+      (updateProps.disclosure!.anyOf as Array<Record<string, unknown>>).find((x) => x.type === "string"),
+    ).toMatchObject({ maxLength: 500 });
+    expect(updateProps.patches).toMatchObject({ type: "array", minItems: 1, maxItems: 10 });
+    const patchProps = (updateProps.patch!.properties ?? {}) as Record<string, Record<string, unknown>>;
+    expect(patchProps.old_text).toMatchObject({ maxLength: 100_000 });
+    expect(patchProps.new_text).toMatchObject({ maxLength: 100_000 });
+    expect(String(patchProps.new_text!.description ?? "")).toContain('""');
+    expect(patchProps.heading).toMatchObject({ maxLength: 200 });
+    expect(patchProps.text).toMatchObject({ maxLength: 100_000 });
+
+    // kioku_get / kioku_delete：断链/反链提醒与 change_summary 上限
+    expect(byName.get("kioku_get")!.description).toContain("断链");
+    expect(byName.get("kioku_delete")!.description).toContain("反链");
+    expect(propsOf("kioku_delete").change_summary).toMatchObject({ maxLength: 300 });
+  });
+
+  it("引导提示词同步 exact / patch / patches / 双链 / 禁明文秘密，并严守只读、未配置与禁 kioku run 边界", () => {
+    const writableGuidance = formatKiokuGuidance({ canWrite: true, canResolveCredentials: false });
+    expect(writableGuidance).toContain('mode="exact"');
+    expect(writableGuidance).toContain("patch");
+    expect(writableGuidance).toContain("patches");
+    expect(writableGuidance).toContain('new_text=""');
+    expect(writableGuidance).toContain("change_summary");
+    expect(writableGuidance).toContain("[[m-xxxxxx]]");
+    expect(writableGuidance).toContain("明文");
+    expect(writableGuidance).not.toContain("kioku run");
+
+    const readOnlyGuidance = formatKiokuGuidance({ canWrite: false, canResolveCredentials: false });
+    expect(readOnlyGuidance).toContain('mode="exact"');
+    expect(readOnlyGuidance).toContain("只读权限");
+    expect(readOnlyGuidance).not.toContain("kioku_create");
+    expect(readOnlyGuidance).not.toContain("kioku_update");
+    expect(readOnlyGuidance).not.toContain("kioku_delete");
+    expect(readOnlyGuidance).not.toContain("kioku run");
+
+    const writablePrompt = kiokuPromptLines(true).join("\n");
+    expect(writablePrompt).toContain('mode="exact"');
+    expect(writablePrompt).toContain("patch");
+    expect(writablePrompt).toContain("patches");
+    expect(writablePrompt).toContain('new_text=""');
+    expect(writablePrompt).toContain("change_summary");
+    expect(writablePrompt).toContain("[[m-xxxxxx]]");
+    expect(writablePrompt).toContain("明文");
+    expect(writablePrompt).not.toContain("kioku run");
+
+    const readOnlyPrompt = kiokuPromptLines(false).join("\n");
+    expect(readOnlyPrompt).toContain('mode="exact"');
+    expect(readOnlyPrompt).toContain("只读");
+    expect(readOnlyPrompt).not.toContain("kioku_create");
+    expect(readOnlyPrompt).not.toContain("kioku_update");
+    expect(readOnlyPrompt).not.toContain("kioku_delete");
+    expect(readOnlyPrompt).not.toContain("kioku run");
+
+    const unconfiguredPrompt = kiokuUnconfiguredPromptLines().join("\n");
+    expect(unconfiguredPrompt).toContain("还没配好");
+    expect(unconfiguredPrompt).not.toContain("kioku_search");
+    expect(unconfiguredPrompt).not.toContain("kioku_create");
+    expect(unconfiguredPrompt).not.toContain("kioku run");
   });
 
   it("isTrivialPrompt 跳过寒暄与斜杠命令；读写 60s 退避完全隔离；同 sessionId turn.end 严格串行", async () => {

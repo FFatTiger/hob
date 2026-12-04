@@ -9469,6 +9469,335 @@ main.home { align-items: flex-start; }
   padding-bottom: 24px;
 }
 
+/* ---------------- 手机首页 ----------------
+   不是电脑首页那两栏模块的缩小版：按单手看一眼的顺序排——问候和日期，三个数字方块，
+   一句话的入口和推荐胶囊，然后等你处理、进行中、今天各一节。内容自己竖着滚，最后一块能滚到标签栏上面。 */
+.ph {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px))
+    var(--tabbar-space) calc(18px + env(safe-area-inset-left, 0px));
+}
+/* 标题和「对话」「我」两页的大标题一样高、左边对齐 */
+.ph-head h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px;
+}
+.ph-head p {
+  color: var(--text3);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+/* 三个数字：一行三格；有数的那格暖底、数字橙色，零的那格数字变浅，但整格不变淡 */
+.ph-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+.ph-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 20px;
+  background: var(--field);
+  text-align: left;
+}
+.ph-tile.hot {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+}
+.ph-tile:disabled {
+  cursor: default;
+}
+.ph-n {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.ph-tile.hot .ph-n {
+  color: var(--accent);
+}
+.ph-tile:disabled .ph-n {
+  color: var(--text3);
+}
+.ph-l {
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 有事跟助手说：整行一颗胶囊，左边小头像，右边发送图标；点了进主助手的对话 */
+.ph-say {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 52px;
+  margin-top: 14px;
+  padding: 0 16px 0 12px;
+  border-radius: 999px;
+  background: var(--field);
+  text-align: left;
+}
+.ph-say > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-say > svg {
+  flex: none;
+  color: var(--text3);
+}
+@media (hover: hover) {
+  .ph-say:hover {
+    background: var(--sel);
+  }
+}
+/* 推荐胶囊：一行横着滑，不换行；每颗高一点，最长占八成宽，放不下就省略号 */
+.ph-sug {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.ph-sug::-webkit-scrollbar {
+  display: none;
+}
+.ph-sug .sg {
+  flex: none;
+  max-width: 80%;
+  height: 34px;
+  font-size: 13.5px;
+}
+.ph-sug .sg > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 区段：标题小、浅，后面的数是更浅的灰，和下面隔一点 */
+.ph-sec {
+  margin-top: 28px;
+  scroll-margin-top: calc(10px + env(safe-area-inset-top, 0px));
+}
+.ph-sec h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 4px;
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.ph-sec h2 span {
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+/* 等你处理：卡片一张张横着滑，停在整张上；左右伸到屏幕边，多张时露出下一张一点边 */
+.ph-asks {
+  display: flex;
+  gap: 10px;
+  margin: 0 -18px;
+  padding: 0 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+}
+.ph-asks::-webkit-scrollbar {
+  display: none;
+}
+.ph-ask {
+  flex: none;
+  width: calc(100% - 28px);
+  padding: 16px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  scroll-snap-align: start;
+}
+.ph-ask:only-child {
+  width: 100%;
+}
+.ph-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  color: var(--text2);
+  font-size: 13px;
+  text-align: left;
+}
+.ph-name {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+.ph-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-where::before,
+.ph-when::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--text3);
+}
+.ph-when {
+  flex: none;
+  margin-left: auto;
+  color: var(--text3);
+}
+.ph-q {
+  margin-top: 12px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -.005em;
+  text-wrap: pretty;
+}
+.ph-d {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 6px;
+  color: var(--text2);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.ph-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.ph-opt {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 38px;
+  padding: 0 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-opt.rec {
+  background: var(--text);
+  color: var(--bg);
+}
+@media (hover: hover) {
+  .ph-opt:not(.rec):hover {
+    background: color-mix(in srgb, var(--bg) 92%, var(--text));
+  }
+  .ph-opt.rec:hover {
+    opacity: .86;
+  }
+}
+/* 进行中、今天：照手机设置页的分组卡片，行和行之间不画线 */
+.ph-group {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 20px;
+  background: var(--field);
+}
+.ph-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 16px;
+  text-align: left;
+}
+.ph-row:active {
+  background: var(--sel);
+}
+@media (hover: hover) {
+  .ph-row:hover {
+    background: var(--sel);
+  }
+}
+.ph-row.live {
+  align-items: flex-start;
+}
+.ph-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ph-t {
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ph-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.ph-ic.next {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--accent);
+}
+.ph-ic.done {
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg));
+  color: var(--ok);
+}
+.ph-quiet {
+  margin-top: 38px;
+  padding: 0 4px;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: 12px 14px 14px; box-sizing: border-box; }
 .hc.hc-disabled { opacity: .88; }

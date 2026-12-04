@@ -7,6 +7,7 @@ export const homeEn: Record<string, TranslationEntry> = {
   "发给哪个助手": "Send to",
   "有事跟{assistant}说": "Tell {assistant} what you need",
   "动态": "Feed",
+  "今天做完": "Done today",
   "助手要你回答的问题，可以直接点选项回答": "Questions your assistants need answered. Pick an option right here.",
   "进行中的任务，和它此刻在做的那一步": "Jobs in progress and the step each one is on",
   "今天完成的任务和接下来的定时任务": "Jobs done today and the schedules still to run",

@@ -1,10 +1,9 @@
-// 手机（宽 < 768px）：列表页、整页的首页 + 右栏内容的整页。
-import { memo } from "react";
-import { createPortal } from "react-dom";
+// 手机（宽 < 768px）：底部标签栏（首页、对话、我）的三个根页 + 右栏内容的整页。
+import { memo, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { conversations, pinList } from "../home.ts";
-import { Icon } from "../icons.tsx";
-import { leaveMobileHome, openKnowledge, openApps, openPlugins, openSettings, openStars, shallow, useAppSelect, type PanelPage, type State } from "../store.ts";
+import { conversations, homeGroups, pinList } from "../home.ts";
+import { Icon, type IconName } from "../icons.tsx";
+import { openKnowledge, openApps, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { Home } from "./Home.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
@@ -13,7 +12,6 @@ import { PlusButton } from "./GroupCreate.tsx";
 import { Panel } from "./Panel.tsx";
 import { usePinDrag } from "./PinDrag.ts";
 import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
-import { useMenu } from "./use-menu.ts";
 
 /** 手机首页只关心这几位：切页（mobile/sel/gsel）变了不重画这一大片。 */
 const pickList = (s: State) => ({
@@ -22,72 +20,10 @@ const pickList = (s: State) => ({
   groups: s.groups,
   groupPrefs: s.groupPrefs,
   approvals: s.approvals,
-  update: s.update,
-  pluginUpdates: s.pluginUpdates,
 });
-
-/**
- * 头像菜单里的五项：图标加文字，和电脑左栏底部那几行一样；插件和设置有新版本时带着小圆点。
- * onAction 决定点完以后怎么收场（菜单开着时先收菜单）。
- */
-export function MobileNavItems({ updateVersion, pluginUpdateCount, onAction }: { updateVersion: string | null; pluginUpdateCount: number; onAction: (run: () => void) => void }) {
-  return (
-    <>
-      <button role="menuitem" onClick={() => onAction(openStars)}>
-        <span className="pm-ic"><Icon name="star" size={18} /></span>
-        <span>{t("收藏")}</span>
-      </button>
-      <button role="menuitem" onClick={() => onAction(() => openPlugins())}>
-        <span className="pm-ic"><Icon name="plugin" size={18} /></span>
-        <span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span>
-      </button>
-      <button role="menuitem" onClick={() => onAction(openKnowledge)}>
-        <span className="pm-ic"><Icon name="archive" size={18} /></span>
-        <span>{t("知识库")}</span>
-      </button>
-      <button role="menuitem" onClick={() => onAction(openApps)}>
-        <span className="pm-ic"><Icon name="apps" size={18} /></span>
-        <span>{t("应用")}</span>
-      </button>
-      <button role="menuitem" onClick={() => onAction(openSettings)}>
-        <span className="pm-ic"><Icon name="gear" size={18} /></span>
-        <span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span>
-      </button>
-    </>
-  );
-}
-
-/**
- * 顶栏左边的头像：点开是导航。
- */
-function MobileNav({ updateVersion, pluginUpdateCount }: { updateVersion: string | null; pluginUpdateCount: number }) {
-  const menu = useMenu("left");
-  return (
-    <>
-      <button
-        className={`me${updateVersion ? " has-update" : ""}`}
-        title={updateVersion ? `${t("菜单")} · ${t("有新版本 {version}", { version: updateVersion })}` : t("菜单")}
-        aria-label={t("菜单")}
-        aria-expanded={menu.menu !== null}
-        onClick={(event) => menu.toggle("nav", event.currentTarget)}
-      >
-        <Icon name="user" size={17} />
-        {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-      </button>
-      {menu.menu ? createPortal(
-        <div className="plus-menu nav-menu" ref={menu.box} role="menu">
-          <MobileNavItems updateVersion={updateVersion} pluginUpdateCount={pluginUpdateCount} onAction={(run) => { menu.close(); run(); }} />
-        </div>,
-        document.body,
-      ) : null}
-    </>
-  );
-}
 
 export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
-  const updateVersion = availableVersion(s.update);
-  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false);
   const layout = pinLayout(pins.length);
@@ -95,7 +31,7 @@ export const MobileList = memo(function MobileList() {
   return (
     <>
       <div className="mhead">
-        <MobileNav updateVersion={updateVersion} pluginUpdateCount={pluginUpdateCount} />
+        <h1 className="mtitle">{t("对话")}</h1>
         <span className="sp" />
         <button className="hob-icon-btn" title={t("搜索对话和消息")} aria-label={t("搜索对话和消息")} onClick={triggerCommandPalette}>
           <Icon name="search" size={19} />
@@ -120,16 +56,71 @@ export const MobileList = memo(function MobileList() {
   );
 });
 
-/** 手机首页：整页，和对话页一样从右边推进来，左上角返回列表；内容就是电脑首页那一份。 */
-export function MobileHome() {
+/** 「我」：电脑左栏底部那几项，照手机设置页的分组卡片排；插件和设置有新版本时带着小圆点。 */
+function MobileMe() {
+  const s = useAppSelect((st: State) => ({ update: st.update, pluginUpdates: st.pluginUpdates }), shallow);
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const item = (icon: IconName, label: string, open: () => void, dot?: ReactNode) => (
+    <button type="button" className="setitem" onClick={open}>
+      <Icon name={icon} size={16} className="setitem-ic" />
+      <span className="setitem-label">{label}{dot}</span>
+      <Icon name="chev" size={15} className="setitem-chev" />
+    </button>
+  );
+  return (
+    <div className="mme">
+      <div className="mhead"><h1 className="mtitle">{t("我")}</h1></div>
+      <div className="setbody">
+        <section className="set-mgroup">
+          <div className="set-mgroup-card">
+            {item("star", t("收藏"), openStars)}
+            {item("archive", t("知识库"), openKnowledge)}
+            {item("apps", t("应用"), openApps)}
+          </div>
+        </section>
+        <section className="set-mgroup">
+          <div className="set-mgroup-card">
+            {item("plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null)}
+            {item("gear", t("设置"), openSettings, updateVersion ? <UpdateDot version={updateVersion} /> : null)}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** 底部标签栏：首页带等你处理的件数，「我」在有新版本时带圆点。 */
+function TabBar({ tab }: { tab: MobileTab }) {
+  const s = useApp();
+  const waiting = homeGroups(s).asks.length;
+  const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
+  const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
+    { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count">{waiting > 99 ? "99+" : waiting}</span> : null },
+    { id: "chats", icon: "chat", label: t("对话") },
+    { id: "me", icon: "user", label: t("我"), badge: updates ? <span className="tab-dot" /> : null },
+  ];
+  return (
+    <nav className="mtabs" aria-label={t("标签栏")}>
+      {tabs.map((item) => (
+        <button key={item.id} type="button" className={`mtab${tab === item.id ? " on" : ""}`} aria-current={tab === item.id ? "page" : undefined} onClick={() => setMobileTab(item.id)}>
+          <span className="mtab-ic"><Icon name={item.icon} size={24} />{item.badge}</span>
+          <span className="mtab-label">{item.label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** 手机的根页：三个标签各一页，切走的那页留着（滚动位置不丢），底部是标签栏。 */
+export function MobileRoot() {
+  const tab = useAppSelect((st: State) => st.mtab);
   return (
     <>
-      <div className="chead mobile">
-        <button className="chead-btn left" title={t("返回")} onClick={leaveMobileHome}>
-          <Icon name="left" size={22} />
-        </button>
-      </div>
-      <Home mobile />
+      <div className="mtabpage mhome" hidden={tab !== "home"}><Home mobile /></div>
+      <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
+      <div className="mtabpage" hidden={tab !== "me"}><MobileMe /></div>
+      <TabBar tab={tab} />
     </>
   );
 }

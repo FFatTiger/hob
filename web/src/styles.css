@@ -4491,8 +4491,7 @@ button:not(:disabled):active {
 /* 手机：列表 → 对话推入、返回滑出，列表轻微左移变暗；全屏页从下方上滑 */
 /* 两页提前各占一层，切换开始时不再临时建层（iOS 上会闪）；整页加 filter 也会闪，不用 */
 .mpane.list,
-.mpane.chat,
-.mpane.mhome {
+.mpane.chat {
   will-change: transform;
 }
 .mpane.list {
@@ -4501,12 +4500,10 @@ button:not(:disabled):active {
 .mpane.list.back {
   transform: translateX(-30%);
 }
-.mpane.chat,
-.mpane.mhome {
+.mpane.chat {
   animation: page-in var(--t-slow) var(--ease-in);
 }
-.mpane.chat.out,
-.mpane.mhome.out {
+.mpane.chat.out {
   opacity: 0;
   transform: translateX(100%);
   transition: transform var(--t-mid) var(--ease-out), opacity var(--t-mid) var(--ease-out);
@@ -4834,20 +4831,24 @@ button:not(:disabled):active {
   gap: 6px;
 }
 /* 手机设置列表：按组放在无边框浅灰圆角底块上，组外小号灰字标题，行间无分割线 */
-.settings-page.narrow .setbody {
+.settings-page.narrow .setbody,
+.mme .setbody {
   padding: 14px 16px calc(36px + env(safe-area-inset-bottom, 0px));
 }
-.settings-page.narrow .set-mgroup + .set-mgroup {
+.settings-page.narrow .set-mgroup + .set-mgroup,
+.mme .set-mgroup + .set-mgroup {
   margin-top: 20px;
 }
-.settings-page.narrow .set-mgroup-title {
+.settings-page.narrow .set-mgroup-title,
+.mme .set-mgroup-title {
   font-size: 12px;
   line-height: 1.4;
   font-weight: 400;
   color: var(--text3);
   padding: 0 12px 6px;
 }
-.settings-page.narrow .set-mgroup-card {
+.settings-page.narrow .set-mgroup-card,
+.mme .set-mgroup-card {
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -4855,7 +4856,8 @@ button:not(:disabled):active {
   border-radius: 12px;
   background: var(--field);
 }
-.settings-page.narrow .set-mgroup-card .setitem {
+.settings-page.narrow .set-mgroup-card .setitem,
+.mme .set-mgroup-card .setitem {
   justify-content: flex-start;
   gap: 11px;
   height: 46px;
@@ -4863,22 +4865,27 @@ button:not(:disabled):active {
   border-radius: 9px;
   background: transparent;
 }
-.settings-page.narrow .set-mgroup-card .setitem:active {
+.settings-page.narrow .set-mgroup-card .setitem:active,
+.mme .set-mgroup-card .setitem:active {
   background: var(--sel);
 }
 @media (hover: hover) {
-  .settings-page.narrow .set-mgroup-card .setitem:hover {
+  .settings-page.narrow .set-mgroup-card .setitem:hover,
+  .mme .set-mgroup-card .setitem:hover {
     background: var(--sel);
   }
 }
-.settings-page.narrow .set-mgroup-card .setitem-ic {
+.settings-page.narrow .set-mgroup-card .setitem-ic,
+.mme .set-mgroup-card .setitem-ic {
   color: var(--text2);
 }
-.settings-page.narrow .set-mgroup-card .setitem-label {
+.settings-page.narrow .set-mgroup-card .setitem-label,
+.mme .set-mgroup-card .setitem-label {
   flex: 1;
   min-width: 0;
 }
-.settings-page.narrow .set-mgroup-card .setitem-chev {
+.settings-page.narrow .set-mgroup-card .setitem-chev,
+.mme .set-mgroup-card .setitem-chev {
   color: var(--text3);
 }
 /* 设置 → 通知：已订阅的设备一行（名称、时间、删除） */
@@ -7048,7 +7055,7 @@ button.screen,
   .av-mark, .sidebar-identity em, .now-log, .settings-motion { transition: none !important; }
   button:not(:disabled):active, .b.jobcard:active, .message-popup-bubble { transform: none; }
   .upd:not(:disabled):active { transform: translateX(-50%); }
-  .mpane.chat:not(.out), .mpane.mhome:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
+  .mpane.chat:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
   .jd-overlay:not(.leaving) .jd, .jd-embedded, .fp-embedded, .fpwrap:not(.leaving) .fp, .tools.menu,
   .amenu, .tzlist, .toast, .hov.enter, .hov.enter-right, .b.enter, .att.enter, .imgcard.enter {
     animation: enter-fade var(--t-fast) linear !important;
@@ -9051,43 +9058,152 @@ main.home { align-items: flex-start; }
 .plus-menu .pm-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 @media (hover: hover) { .plus-menu button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); } }
 /* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
-.nav-menu { transform-origin: top left; }
-.nav-menu button > span:not(.pm-ic) { display: inline-flex; align-items: center; gap: 6px; }
 
-/* 手机首页（一整页，叠在列表上）：内容还是电脑首页那一份，只是页头浮在上面、排成一列 */
-.mpane.mhome .home {
+/* ---------------- 手机标签栏 ----------------
+   手机的根页是三个标签：首页、对话、我（照 iOS 标签栏）。每个标签页占满标签栏以上的高度、各自滚动；
+   切走的那页只是藏起来，回来时还在原来的位置。对话、设置这些整页盖上来时，标签栏跟着列表一起被盖住。 */
+.mpane.list {
+  --tabbar-h: calc(50px + env(safe-area-inset-bottom, 0px));
+}
+.mtabpage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--tabbar-h);
+}
+.mtabpage[hidden] {
+  display: none;
+}
+/* 三页的大标题：照 iOS 大标题，左对齐、粗一点；首页用问候语当标题，不另加 */
+.mtitle {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px; /* 三页的标题行一样高：对话页右边有按钮、「我」没有，标题不跟着上下跳 */
+}
+.mtabs {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  height: var(--tabbar-h);
+  padding: 0 calc(8px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(8px + env(safe-area-inset-left, 0px));
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: 0 -.5px 0 color-mix(in srgb, var(--text) 12%, transparent);
+}
+.mtab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--text3);
+  -webkit-tap-highlight-color: transparent;
+}
+.mtab.on {
+  color: var(--text);
+}
+.mtab-ic {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 26px;
+}
+.mtab-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.tab-count {
+  position: absolute;
+  top: -3px;
+  left: calc(100% - 7px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.tab-dot {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* 首页标签：内容还是电脑首页那一份，排成一列 */
+.mtabpage.mhome .home {
   min-height: 0;
 }
-/* 页头是对话页那颗浮着的返回钮：内容从它下面开始，往上滚时从它底下穿过去，和对话页一样 */
-.mpane.mhome .home-in {
-  padding: calc(70px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px))
-    calc(28px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+.mtabpage.mhome .home-in {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px))
+    28px calc(14px + env(safe-area-inset-left, 0px));
 }
-/* 模块：两栏在这里合成一列（.home-in 的容器宽度就小于断点），卡片收窄一点、间距和列表页一样 */
-.mpane.mhome .hboard {
+.mtabpage.mhome .home-head {
+  margin-bottom: 12px;
+  padding: 0 4px; /* 标题和另外两页的大标题左边对齐（那两页的页头内边距是 18px） */
+}
+.mtabpage.mhome .home-hi {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.mtabpage.mhome .home-in h1 {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 40px;
+}
+/* 模块：两栏在这里合成一列（.home-in 的容器宽度就小于断点），间距和列表页一样 */
+.mtabpage.mhome .hboard {
   gap: 14px;
   margin-top: 22px;
 }
-.mpane.mhome .hcol {
+.mtabpage.mhome .hcol {
   gap: 14px;
 }
-.mpane.mhome .hm {
+.mtabpage.mhome .hm {
   padding: 18px 16px 20px;
   border-radius: 22px;
 }
 /* 推荐胶囊一行横向滑动，一颗颗不缩，滚到头就停 */
-.mpane.mhome .home-sug {
+.mtabpage.mhome .home-sug {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
 }
-.mpane.mhome .home-sug::-webkit-scrollbar {
+.mtabpage.mhome .home-sug::-webkit-scrollbar {
   display: none;
 }
-.mpane.mhome .sg {
+.mtabpage.mhome .sg {
   flex: none;
   max-width: 78%;
+}
+/* 「我」：分组卡片照手机设置页 */
+.mme {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mme .setbody {
+  padding-bottom: 24px;
 }
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */

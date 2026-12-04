@@ -4,7 +4,7 @@ import type { PanelPage } from "./panel-stack.ts";
 export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "usage", "push", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
-type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat" | "home"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null; openAppId?: string | null };
+type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null; openAppId?: string | null };
 
 function decode(arg: string | undefined): string | null {
   try {

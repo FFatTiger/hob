@@ -4,7 +4,7 @@ import type { State } from "../src/store.ts";
 vi.mock("../src/store.ts", () => ({
   backPanel: vi.fn(), closeImageViewer: vi.fn(), closeKnowledge: vi.fn(), closePlugins: vi.fn(), openPlugins: vi.fn(),
   closeSettings: vi.fn(), closeSheet: vi.fn(), closeSub: vi.fn(), getState: vi.fn(), goHome: vi.fn(),
-  leaveChat: vi.fn(), leaveTopicList: vi.fn(), leaveMobileHome: vi.fn(),
+  leaveChat: vi.fn(), leaveTopicList: vi.fn(),
   setMobile: vi.fn(), setSection: vi.fn(), subscribe: vi.fn(),
 }));
 
@@ -41,11 +41,5 @@ describe("知识库手机历史层级", () => {
     const state = { page: "stars", mobile: "list", panelStack: [] } as unknown as State;
     expect(layers(state, true)).toEqual(["stars"]);
     expect(layers(state, false)).toEqual([]);
-  });
-
-  it("手机首页整页盖着列表，只占一层", () => {
-    const state = { page: "main", mobile: "home", sel: null, gsel: null, panelStack: [] } as unknown as State;
-    expect(layers(state, true)).toEqual(["home"]);
-    expect(layers({ ...state, mobile: "list" } as State, true)).toEqual([]);
   });
 });

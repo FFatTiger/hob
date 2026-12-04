@@ -10,7 +10,7 @@ import { JobOverlay } from "./components/JobDetail.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
-import { MobileHome, MobileList, Sheet } from "./components/Mobile.tsx";
+import { MobileRoot, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
@@ -87,7 +87,6 @@ function AppShell() {
   if (!groupSide.mounted) sideStill.current = false;
   const mobileAssistant = !s.gsel && s.sel ? s.assistants.find((a) => a.id === s.sel && Boolean(a.topics)) : undefined;
   const topicsPane = useLeave(s.mobile !== "list" && Boolean(s.gsel || mobileAssistant), 180);
-  const homePane = useLeave(s.mobile === "home", 240);
   const topicsTarget = useRef<{ kind: "group" | "assistant"; id: string } | undefined>(undefined);
   if (s.mobile !== "list" && s.gsel) topicsTarget.current = { kind: "group", id: s.gsel };
   else if (s.mobile !== "list" && mobileAssistant) topicsTarget.current = { kind: "assistant", id: mobileAssistant.id };
@@ -339,13 +338,8 @@ function AppShell() {
       <>
         <div className="mapp">
           <div className={`mpane list${s.mobile === "list" ? "" : " back"}`}>
-            <MobileList />
+            <MobileRoot />
           </div>
-          {homePane.mounted ? (
-            <div className={`mpane mhome${homePane.leaving ? " out" : ""}`}>
-              <MobileHome />
-            </div>
-          ) : null}
           {topicsPane.mounted && topicsTarget.current ? (
             <div className={`mpane topics${topicsPane.leaving ? " out" : s.mobile === "chat" ? " back" : ""}`}>
               {topicsTarget.current.kind === "group"

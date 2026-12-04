@@ -17,6 +17,8 @@ import type { TSchema } from "typebox";
 import { resolvePluginMcp, validatePluginValues } from "./plugin-config.ts";
 import { PluginStore } from "./plugin-store.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 export type PluginConnectionStatus = "pending_config" | "connecting" | "idle" | "connected" | "needs_login" | "needs_relogin" | "error";
 export interface PluginServiceState { pluginId: string; name: string; status: PluginConnectionStatus; missing?: string[]; error?: string; tools: Tool[]; toolErrors?: { name: string; reason: string }[]; oauth?: { declared: boolean; loggedIn: boolean }; login?: { roles: PluginLoginRole[]; status?: PluginToolLoginStatus } }
@@ -135,7 +137,16 @@ function parseLoginStatus(
   };
 }
 
-function parseLoginStart(
+function isHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function parseLoginStart(
   response: { content?: { type: string; text?: string }[]; structuredContent?: unknown; isError?: boolean },
   redact: (text: string) => string,
 ): PluginToolLoginStartResult {
@@ -144,6 +155,10 @@ function parseLoginStart(
   if (data.kind === "device_code") {
     if (typeof data.url !== "string" || !data.url || typeof data.userCode !== "string" || !data.userCode) {
       throw new Error("插件设备码登录缺少验证网址或验证码");
+    }
+    const url = data.url.trim();
+    if (!isHttpUrl(url)) {
+      throw new Error("插件登录验证网址必须是 http(s) 地址");
     }
     const expiresAt = typeof data.expiresAt === "string" && data.expiresAt
       ? data.expiresAt
@@ -155,7 +170,7 @@ function parseLoginStart(
       : undefined;
     return {
       kind: "device_code",
-      url: data.url,
+      url,
       userCode: data.userCode,
       ...(expiresAt ? { expiresAt } : {}),
       ...(interval !== undefined ? { interval } : {}),
@@ -191,6 +206,7 @@ export class PluginHost {
   private pendingElicitations = new Map<string, PendingElicitation>();
   private closed = false;
   migrationErrors: string[] = [];
+  memory: MemoryRegistry = memoryRegistry;
   onToolsChanged?: () => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
@@ -411,7 +427,7 @@ export class PluginHost {
       for (const key of plugin.secretCommands ?? []) {
         const command = values[key];
         if (typeof command !== "string" || !command.startsWith("!")) throw new Error(`配置项 ${key} 的命令无效`);
-        try { values[key] = (await execSecret(command.slice(1), { timeout: 10_000, maxBuffer: 64 * 1024 })).stdout.trim(); }
+        try { values[key] = (await execSecret(command.slice(1), { timeout: 10_000, maxBuffer: 64 * 1024, env: scrubSubprocessEnv(process.env, this.memory) })).stdout.trim(); }
         catch { throw new Error(`配置项 ${key} 的取值命令执行失败`); }
       }
     } catch (error) {
@@ -558,7 +574,16 @@ export class PluginHost {
   }
   private makeTransport(service: Service, parsed: Extract<McpServerConfigResult, { kind: "stdio" | "http" }>): StdioTransport | StreamableHttpTransport {
     return parsed.kind === "stdio"
-      ? new StdioTransport({ command: parsed.config.command, args: parsed.config.args, cwd: parsed.config.cwd, env: { ...parsed.config.env, ...proxyEnvironment(process.env, this.proxySettings()) } })
+      ? new StdioTransport({
+          command: parsed.config.command,
+          args: parsed.config.args,
+          cwd: parsed.config.cwd,
+          inheritEnv: false,
+          env: {
+            ...parsed.config.env,
+            ...proxyEnvironment(scrubSubprocessEnv(process.env, this.memory), this.proxySettings()),
+          },
+        })
       : new StreamableHttpTransport({ url: parsed.config.url, headers: parsed.config.headers, authProvider: pluginOAuthProvider(this.oauthTarget(service.pluginId, service.name)) });
   }
   /**

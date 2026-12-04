@@ -13,7 +13,6 @@ import type {
   EmbeddingSettings,
   ImageKeyView,
   ImageSettings,
-  LoreTestResult,
   MemoryConfig,
   MemoryProvider,
   ModelInfo,
@@ -92,10 +91,8 @@ import {
   loadModels,
   loadMemory,
   loadProviders,
-  loadLoreImport,
   loadProviderImports,
   loadPush,
-  importLore,
   importProviders,
   MOCK,
   openJobs,
@@ -103,7 +100,6 @@ import {
   removeProvider,
   removePushDevice,
   saveImage,
-  saveMemoryLore,
   saveMemoryProvider,
   saveProvider,
   saveSettings,
@@ -118,42 +114,18 @@ import {
   avatarSeriesList,
   dismissAvatarNotice,
   testImage,
-  testMemoryLore,
   testProviderConnection,
   useApp,
   type Theme,
 } from "../store.ts";
-import { PageHead, Group, PalettePicker, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
+import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
 import { AppsSettingsSection } from "./AppsSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
-
-/** 保存行的提示：成功和失败跟按钮同一行，各页一个样子。 */
-/** 保存行。lead 放在最左边（测试连接这类），和保存按钮同一行。 */
-function SaveRow({
-  saved,
-  error,
-  children,
-  lead,
-}: {
-  saved: boolean;
-  error: string | null;
-  children: ReactNode;
-  lead?: ReactNode;
-}) {
-  return (
-    <div className="sfoot">
-      {lead}
-      {saved && !error ? <span className="okline">{t("已保存")}</span> : null}
-      {error ? <span className="badline">{error}</span> : null}
-      <span className="sp" />
-      {children}
-    </div>
-  );
-}
 
 function useSaveFeedback() {
   const [message, setMessage] = useSaveMessage();
@@ -2533,214 +2505,73 @@ function PushSection() {
   );
 }
 
-const LORE_SAAS = "https://api.loremem.com";
-/** 注册 / 登录入口：Token 小标题右边那个链接。 */
-const LORE_LINKS = { saas: "https://app.loremem.com/login" };
-
-const DEPLOYMENTS: { key: "saas" | "self" }[] = [{ key: "saas" }, { key: "self" }];
-function deploymentLabel(key: "saas" | "self"): string {
-  return key === "saas" ? t("Lore 云服务") : t("自部署");
-}
-
-const PROVIDERS: { key: MemoryProvider }[] = [{ key: "local" }, { key: "lore" }, { key: "off" }];
-function memoryProviderLabel(key: MemoryProvider): string {
-  if (key === "local") return t("本地记忆");
-  if (key === "lore") return "Lore";
-  return t("关闭");
-}
-
-function loreTestReason(reason: Exclude<LoreTestResult, { ok: true }>["reason"]): string {
-  switch (reason) {
-    case "invalid_url": return t("服务地址无效。");
-    case "insecure_http": return t("公网地址必须使用 https，明文 http 仅允许本机或局域网地址。");
-    case "missing_token": return t("缺少 API Token。");
-    case "unauthorized": return t("API Token 被拒绝。");
-    case "unreachable": return t("无法连接该地址。");
-  }
-}
-
 const normalizeBase = (value: string) => value.trim().replace(/\/+$/, "");
 
-/** 部署方式：已存的地址等于云服务（或还没配）就是云服务。 */
-function deploymentOf(baseUrl: string | null): "saas" | "self" {
-  return baseUrl === null || normalizeBase(baseUrl) === LORE_SAAS ? "saas" : "self";
-}
-
-function MemorySection() {
+export function MemorySection() {
   const [config, setConfig] = useState<MemoryConfig | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<MemoryProvider | null>(null);
-  const [deployment, setDeployment] = useState<"saas" | "self">("saas");
-  const [baseUrl, setBaseUrl] = useState(LORE_SAAS);
-  const [token, setToken] = useState("");
-  const [connectionDirty, setConnectionDirty] = useState(false);
-  const [tested, setTested] = useState(false);
-  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [draftProvider, setDraftProvider] = useState<MemoryProvider | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [loreSource, setLoreSource] = useState<{ source: string; found: boolean } | null>(null);
-  const [loreImportError, setLoreImportError] = useState<string | null>(null);
-  const [loreImported, setLoreImported] = useState(false);
+
   useEffect(() => {
     if (!saved) return;
     const timer = setTimeout(() => setSaved(false), 3000);
     return () => clearTimeout(timer);
   }, [saved]);
 
-  const reset = (next: MemoryConfig) => {
-    setConfig(next);
-    setLoadError(null);
-    setProvider(null);
-    setDeployment(deploymentOf(next.lore.baseUrl));
-    setBaseUrl(next.lore.baseUrl ?? LORE_SAAS);
-    setToken("");
-    setConnectionDirty(false);
-    setTested(false);
-    setTest(null);
-    setError(null);
-    setSaved(false);
+  const reload = async (options?: { preserveError?: boolean }) => {
+    const result = await loadMemory();
+    if (result.ok) {
+      setConfig(result.config);
+      setLoadError(null);
+      setDraftProvider(null);
+      if (!options?.preserveError) setError(null);
+    } else {
+      setLoadError(result.error);
+    }
   };
 
   useEffect(() => {
-    void loadMemory().then((result) => {
-      if (result.ok) reset(result.config);
-      else setLoadError(result.error);
-    });
+    void reload();
   }, []);
 
   if (loadError) return <div className="note">{loadError}</div>;
   if (!config) return <Empty>{t("正在读取记忆设置…")}</Empty>;
 
-  const shown = provider ?? config.provider;
-  // 存的 Token 只对存的地址生效：换了地址就要重新填
-  const tokenKept = config.lore.tokenConfigured && normalizeBase(baseUrl) === normalizeBase(config.lore.baseUrl ?? "");
-  const verified = provider === "lore" && !connectionDirty ? config.lore.configured : tested;
-  const dirty = provider !== null || connectionDirty;
+  const shown = draftProvider ?? config.provider;
+  const activeDesc = getMemoryProviderPanel(config.provider);
+  const shownDesc = getMemoryProviderPanel(shown);
 
   const changeProvider = async (next: MemoryProvider) => {
     if (busy) return;
-    if (next === config.provider) { setProvider(null); return; }
+    if (next === config.provider) {
+      setDraftProvider(null);
+      setError(null);
+      return;
+    }
     setError(null);
     setSaved(false);
-    if (next === "lore" && !config.lore.configured) {
-      setProvider("lore");
+    const target = getMemoryProviderPanel(next);
+    if (!target.isReady(config)) {
+      setDraftProvider(next);
       return;
     }
     setBusy(true);
     const result = await saveMemoryProvider(config.revision, next);
     setBusy(false);
-    if (!result.ok) { setError(result.error); return; }
-    reset(result.config);
-    setSaved(true);
-  };
-
-  const edit = (fn: () => void) => {
-    if (busy) return;
-    fn();
-    setConnectionDirty(true);
-    setTested(false);
-    setTest(null);
-    setError(null);
-    setSaved(false);
-  };
-
-  const chooseDeployment = (next: "saas" | "self") =>
-    edit(() => {
-      setDeployment(next);
-      setBaseUrl(next === "saas" ? LORE_SAAS : deploymentOf(config.lore.baseUrl) === "self" ? config.lore.baseUrl ?? "" : "");
-    });
-
-  /** 从本机导入 Lore 连接：只读本机那份配置，写进 Hob 自己的。 */
-  const importFromLocal = async () => {
-    if (busy) return;
-    setBusy(true);
-    setLoreImportError(null);
-    setLoreImported(false);
-    const listed = await loadLoreImport();
-    if (!listed.ok) {
-      setBusy(false);
-      setLoreImportError(listed.error);
-      return;
-    }
-    setLoreSource({ source: listed.view.source, found: listed.view.found });
-    if (!listed.view.found) {
-      setBusy(false);
-      return;
-    }
-    const result = await importLore();
-    setBusy(false);
-    if (!result.ok) {
-      setLoreImportError(result.error);
-      return;
-    }
-    reset(result.config);
-    setProvider("lore");
-    setLoreImported(true);
-  };
-
-  const runTest = async () => {
-    if (busy) return;
-    setBusy(true);
-    setTest(null);
-    const body = { baseUrl: baseUrl.trim(), ...(token ? { token } : {}) };
-    const outcome = await testMemoryLore(body);
-    setBusy(false);
-    if (!outcome.ok) {
-      setTest({ ok: false, text: outcome.error });
-      return;
-    }
-    if (outcome.result.ok) {
-      setTested(true);
-      setTest({ ok: true, text: t("已连接") });
-    } else {
-      setTest({ ok: false, text: loreTestReason(outcome.result.reason) });
-    }
-  };
-
-  const commit = async () => {
-    if (busy || !dirty) return;
-    setBusy(true);
-    setError(null);
-    if (shown === "lore" && !verified) {
-      const outcome = await testMemoryLore({ baseUrl: baseUrl.trim(), ...(token ? { token } : {}) });
-      if (!outcome.ok) {
-        setBusy(false);
-        setError(outcome.error);
-        return;
-      }
-      if (!outcome.result.ok) {
-        setBusy(false);
-        setError(loreTestReason(outcome.result.reason));
-        return;
-      }
-      setTested(true);
-    }
-    let current = config;
-    if (shown === "lore" && connectionDirty) {
-      const connection = await saveMemoryLore({ baseUrl: baseUrl.trim(), ...(token ? { token } : {}) });
-      if (!connection.ok) {
-        setBusy(false);
-        setError(connection.error);
-        return;
-      }
-      current = connection.config;
-    }
-    const result = await saveMemoryProvider(current.revision, shown);
-    setBusy(false);
     if (!result.ok) {
       setError(result.error);
-      // 被别处改过：重新拉一份，不猜
-      if (/已刷新/.test(result.error)) void loadMemory().then((again) => again.ok && reset(again.config));
+      if (result.conflict || /已刷新/.test(result.error)) void reload({ preserveError: true });
       return;
     }
-    reset(result.config);
+    setConfig(result.config);
+    setDraftProvider(null);
     setSaved(true);
   };
 
-  const statusText = config.provider === "lore"
-    ? config.lore.configured ? t("Lore · 已连接 · 插件 {plugin}", { plugin: config.lorePlugin }) : t("Lore · 尚未配置完成：请填写服务地址与 API Token 后保存")
-    : config.provider === "local" ? t("本地记忆 · 已启用") : t("关闭 · 助手不使用长期记忆");
+  const Panel = shownDesc.Panel;
 
   return (
     <>
@@ -2751,74 +2582,34 @@ function MemorySection() {
 
       <Group>
         <div className="lbl">{t("提供者")}</div>
-        <Seg items={PROVIDERS.map((item) => ({ ...item, label: memoryProviderLabel(item.key) }))} value={shown} onChange={(next) => void changeProvider(next)} disabled={busy} />
-        <div className="sline">{statusText}</div>
+        <Seg
+          items={MEMORY_PROVIDER_PANELS.map((item) => ({ key: item.key, label: item.label() }))}
+          value={shown}
+          onChange={(next) => void changeProvider(next)}
+          disabled={busy}
+        />
+        <div className="sline">{activeDesc.statusText(config)}</div>
+        {activeDesc.renderStatusExtra?.(config, shown) ?? null}
         <SaveFeedback message={error ?? (saved ? t("已保存") : null)} />
       </Group>
 
-      {shown === "lore" ? (
-        <>
-          <Group>
-            <div className="formcard">
-            <div className="lbl">{t("部署方式")}</div>
-            <Seg items={DEPLOYMENTS.map((item) => ({ ...item, label: deploymentLabel(item.key) }))} value={deployment} onChange={chooseDeployment} disabled={busy} />
-            <div className="lbl">{t("服务地址")}</div>
-            {deployment === "saas" ? (
-              <div className="field ro">{LORE_SAAS}</div>
-            ) : (
-              <div className="field">
-                <input
-                  value={baseUrl}
-                  placeholder={t("自部署地址示例")}
-                  onChange={(e) => edit(() => setBaseUrl(e.target.value))}
-                  disabled={busy}
-                />
-              </div>
-            )}
-            <div className="lblrow">
-              <span className="lbl">{t("Token")}</span>
-              <a className="link" href={LORE_LINKS.saas} target="_blank" rel="noreferrer">
-                {t("注册 / 登录 Lore")}
-              </a>
-            </div>
-            <div className="field">
-              <input
-                type="password"
-                value={token}
-                placeholder={tokenKept ? t("已保存，留空不变") : "lm_…"}
-                onChange={(e) => edit(() => setToken(e.target.value))}
-                disabled={busy}
-              />
-            </div>
-            <SaveRow saved={saved && !dirty} error={error} lead={<>
-              <button className="hob-btn" onClick={() => void runTest()} disabled={busy || baseUrl.trim() === ""}>
-                {t("测试连接")}
-              </button>
-              {test ? <span className={test.ok ? "okline" : "badline"}>{test.text}</span> : null}
-            </>}>
-              {!error && dirty ? <span className="note">{t("未保存的修改")}</span> : null}
-              <button className="hob-btn" onClick={() => void loadMemory().then((r) => (r.ok ? reset(r.config) : setLoadError(r.error)))} disabled={busy || !dirty}>{t("取消")}</button>
-              <button className="hob-btn hob-btn-primary" onClick={() => void commit()} disabled={busy || !dirty}>{busy ? t("正在验证…") : t("保存")}</button>
-            </SaveRow>
-            </div>
-          </Group>
-
-          <Group>
-            <div className="lbl">{t("本机配置")}</div>
-            <div className="ctl" style={{ gap: 10, flexWrap: "wrap" }}>
-              <button className="hob-btn" onClick={() => void importFromLocal()} disabled={busy}>
-                {busy ? t("正在导入…") : t("从本机导入")}
-              </button>
-              {loreImported ? <span className="okline">{t("已导入本机的连接")}</span> : null}
-            </div>
-            <div className="note">{t("读取这台电脑上已保存的 Lore 连接，导入后无需重新填写。")}</div>
-            {loreSource ? <div className="sline">{t("来源：{source}", { source: loreSource.source })}</div> : null}
-            {loreSource && !loreSource.found ? <div className="note">{t("未找到可导入的配置。")}</div> : null}
-            {loreImportError ? <div className="badline">{loreImportError}</div> : null}
-          </Group>
-        </>
+      {Panel ? (
+        <Panel
+          config={config}
+          selected={shown}
+          busy={busy}
+          setBusy={setBusy}
+          onConfig={(next, options) => {
+            setConfig((prev) => (typeof next === "function" ? next(prev!) : next));
+            setLoadError(null);
+            if (!options?.preserveError) setError(null);
+            if (!options?.keepDraft) setDraftProvider(null);
+            if (options?.saved) setSaved(true);
+          }}
+          onReload={reload}
+          onError={setError}
+        />
       ) : null}
-
     </>
   );
 }
@@ -3089,15 +2880,23 @@ const SKILL_IMPORT_SOURCES: { key: SkillImportSource; label: string }[] = [
 const skillKey = (skill: SkillView) => `${skill.source}:${skill.id}`;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** 技能页：三组列表（Hob / Lore / 本机），整行点进详情，行尾是启用开关；导入和详情是子页。 */
-function SkillsSection() {
+/** 仅当服务端声明 Lore 外部技能启用或拉取失败时展示 Lore 技能区，避免非 Lore 提供者出现 Lore 引导。 */
+export function shouldShowLoreSkills(view: Pick<SkillsView, "loreActive" | "loreError">): boolean {
+  return Boolean(view.loreActive || view.loreError);
+}
+
+/** 技能页：列表按来源分组（Hob / 外部 Lore（若启用） / 本机），整行点进详情，行尾是启用开关；导入和详情是子页。 */
+export function SkillsSection() {
   const state = useApp();
   const sub = state.sub;
   const [view, setView] = useState<SkillsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const refresh = async () => {
-    try { setView(await loadSkills()); setError(null); } catch (e) { setError(errText(e)); }
+    try {
+      setView(await loadSkills());
+      setError(null);
+    } catch (e) { setError(errText(e)); }
   };
   useEffect(() => { void refresh(); }, []);
   useEffect(() => { if (sub) setNotice(null); }, [sub]);
@@ -3132,9 +2931,17 @@ function SkillsSection() {
       </div>
     )) : <Empty>{empty}</Empty>;
   const hob = view.skills.filter((x) => x.source === "hob");
+  const showLoreSkills = shouldShowLoreSkills(view);
   return (
     <>
-      <PageHead title={t("技能")} desc={t("这里的技能所有助手都能用，任务按需读取。助手也能改 Hob 的技能；Lore 和本机目录里的只读，去原处改。同名时 Hob 的技能优先，其次是 Lore，最后是本机目录。")} />
+      <PageHead
+        title={t("技能")}
+        desc={
+          showLoreSkills
+            ? t("这里的技能所有助手都能用，任务按需读取。助手也能改 Hob 的技能；Lore 和本机目录里的只读，去原处改。同名时 Hob 的技能优先，其次是 Lore，最后是本机目录。")
+            : t("这里的技能所有助手都能用，任务按需读取。助手也能改 Hob 的技能；本机目录里的只读，去原处改。同名时 Hob 的技能优先，其次是本机目录。")
+        }
+      />
       <Group>
         <div className="lbl">{t("Hob 的技能")}</div>
         <div className="group-card settings-card">
@@ -3146,13 +2953,14 @@ function SkillsSection() {
         </div>
         {notice ? <div className="okline">{notice}</div> : null}
       </Group>
-      <Group>
-        <div className="lbl">{t("Lore 技能")}{view.loreActive && view.loreUrl ? <a className="lbl-aside" href={view.loreUrl} target="_blank" rel="noreferrer">{t("在 Lore 控制台管理")}</a> : null}</div>
-        {view.loreError ? <div className="badline" role="alert">{view.loreError} <button onClick={() => void refresh()}>{t("重试")}</button></div>
-          : view.loreActive
-          ? <div className="group-card settings-card">{rows(view.skills.filter((x) => x.source === "lore"), t("Lore 中没有技能"))}</div>
-          : <div className="note">{t("在 设置 → 记忆 中连接 Lore 后，这里会列出 Lore 中的技能。")}</div>}
-      </Group>
+      {showLoreSkills ? (
+        <Group>
+          <div className="lbl">{t("Lore 技能")}{view.loreActive && view.loreUrl ? <a className="lbl-aside" href={view.loreUrl} target="_blank" rel="noreferrer">{t("在 Lore 控制台管理")}</a> : null}</div>
+          {view.loreError
+            ? <div className="badline" role="alert">{view.loreError} <button onClick={() => void refresh()}>{t("重试")}</button></div>
+            : <div className="group-card settings-card">{rows(view.skills.filter((x) => x.source === "lore"), t("Lore 中没有技能"))}</div>}
+        </Group>
+      ) : null}
       <Group>
         <div className="lbl">{t("本机技能")} <span className="lbl-aside">~/.agents/skills</span></div>
         <div className="group-card settings-card">{rows(view.skills.filter((x) => x.source === "common"), t("目录中没有技能"))}</div>

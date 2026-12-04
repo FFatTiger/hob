@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillSource, SkillView, VisibleSkill } from "../../shared/skills.ts";
 import { assistantSkillsDir, groupSkillsDir, isSkillName, skillHead, skillIndex, listSkills, saveAssistantSkillsIndex } from "./assistant-skills.ts";
+import { memoryRegistry } from "./memory/registry.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Group } from "../../shared/types.ts";
 
@@ -85,8 +86,8 @@ function builtinSkills(): VisibleSkill[] {
   }));
 }
 
-/** 只读的一档：Lore 的工作副本、本机 ~/.agents/skills。Hob 管不了，只能照着用。 */
-function readOnly(root: string, source: "lore" | "local"): VisibleSkill[] {
+/** 只读的一档：外部记忆技能的工作副本、本机 ~/.agents/skills。Hob 管不了，只能照着用。 */
+function readOnly(root: string, source: string): VisibleSkill[] {
   if (!existsSync(root)) return [];
   const skills: VisibleSkill[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -97,14 +98,16 @@ function readOnly(root: string, source: "lore" | "local"): VisibleSkill[] {
       if (skill.filePath !== file) continue;
       let title: string | undefined;
       try { title = skillHead(readFileSync(file, "utf8")).title; } catch { title = undefined; }
-      skills.push({ name: skill.name, ...(title ? { title } : {}), description: skill.description, path: file, dir: skill.baseDir, scope: "general", editable: false, source });
+      skills.push({ name: skill.name, ...(title ? { title } : {}), description: skill.description, path: file, dir: skill.baseDir, scope: "general", editable: false, source: source as VisibleSkill["source"] });
     }
   }
   return skills;
 }
 
-function loreRoots(runtime: HobRuntime): string[] {
-  return runtime.settings.memory().provider === "lore" ? runtime.pi.loreSkillPaths : [];
+function externalMemorySkillRoots(runtime: HobRuntime): Array<{ source: string; root: string }> {
+  const cap = (runtime.memory ?? memoryRegistry).activeSkillsCapability(runtime.settings.memory().provider);
+  if (!cap) return [];
+  return cap.getCachedPaths(runtime.pi).map((root) => ({ source: cap.sourceTag, root }));
 }
 
 /**
@@ -132,15 +135,17 @@ export function visibleSkills(runtime: HobRuntime, assistantId: string, group?: 
   }
   const desktop = runtime.desktop?.view();
   if (desktop?.enabled && desktop.url && desktop.tokenConfigured) for (const skill of builtinSkills()) add(skill);
-  for (const root of loreRoots(runtime)) for (const skill of readOnly(root, "lore")) if (!disabled.includes(`lore:${skill.name}`)) add(skill);
+  for (const { source, root } of externalMemorySkillRoots(runtime)) {
+    for (const skill of readOnly(root, source)) if (!disabled.includes(`${source}:${skill.name}`)) add(skill);
+  }
   for (const skill of readOnly(join(userHome, ".agents", "skills"), "local")) if (!disabled.includes(`common:${skill.name}`)) add(skill);
   return all;
 }
 
-/** 交给 pi 的技能：能改的和本机的各按档位标来源，Lore 的由插件自己发现，不重复给。停用的不给。 */
+/** 交给 pi 的技能：能改的和本机的各按档位标来源，外部记忆插件发现的由插件自己加载，不重复给。停用的不给。 */
 export function loadedVisibleSkills(skills: VisibleSkill[]): Skill[] {
   return skills.filter((skill) => skill.enabled !== false).flatMap((skill) => {
-    if (skill.source === "lore") return [];
+    if (skill.source !== undefined && skill.source !== "local" && skill.source !== "builtin") return [];
     if (skill.source === "builtin") return loadSkillsFromDir({ dir: skill.dir, source: "common" }).skills.filter((item) => item.filePath === skill.path);
     const source = skill.source === "local" ? "common" : skill.scope === "general" ? "hob" : "assistant";
     return loadSkillsFromDir({ dir: skill.dir, source }).skills.filter((item) => item.filePath === skill.path);
@@ -159,6 +164,7 @@ export function notEditable(name: string, skills: VisibleSkill[]): string {
   if (skill?.source === "lore") return `${name} 来自 Lore，只能照着用，Hob 里改不了；要改，到 Lore 里改，或者让任务另存一份 Hob 的技能。`;
   if (skill?.source === "local") return `${name} 在本机 ~/.agents/skills 里，只能照着用，Hob 里改不了；要改得在那个目录里改，或者让任务另存一份 Hob 的技能。`;
   if (skill?.source === "builtin") return `${name} 是 Hob 自带的只读技能；要改可以让任务另存一份 Hob 的技能。`;
+  if (skill?.source) return `${name} 来自外部只读来源（${skill.source}），Hob 里改不了；要改可以让任务另存一份 Hob 的技能。`;
   return `没有这个技能：${name}`;
 }
 
@@ -192,7 +198,13 @@ function directSkills(root: string, source: string, confined = false): Skill[] {
 }
 
 /** 三个来源原样展示，覆盖关系不影响列表中的开关。Hob 的带版本和更新时间，能回退。 */
-export function skillViews(home: string, disabled: string[], lorePaths: string[], userHome = homedir()): SkillView[] {
+export function skillViews(
+  home: string,
+  disabled: string[],
+  externalPaths: string[],
+  userHome = homedir(),
+  externalSourceTag = "lore",
+): SkillView[] {
   syncGeneralIndex(generalSkillsDir(home));
   const own = listSkills(generalSkillsDir(home)).map((skill): SkillView => ({
     id: skill.name, name: skill.name, title: skill.title, description: skill.description, source: "hob",
@@ -200,13 +212,14 @@ export function skillViews(home: string, disabled: string[], lorePaths: string[]
     version: skill.version, updatedAt: skill.updatedAt, ...(skill.origin ? { origin: skill.origin } : {}), ...(skill.fromJobId ? { fromJobId: skill.fromJobId } : {}),
     rollbackable: existsSync(join(dirname(skill.path), ".history")) && readdirSync(join(dirname(skill.path), ".history")).some((entry) => /^\d+$/.test(entry)),
   }));
-  const groups: [SkillSource, Skill[]][] = [
-    ["lore", lorePaths.flatMap((root) => directSkills(root, "lore"))],
-    ["common", directSkills(join(userHome, ".agents", "skills"), "common")],
+  const externalSource: SkillSource = externalSourceTag === "lore" ? "lore" : "common";
+  const groups: Array<{ source: SkillSource; disableTag: string; skills: Skill[] }> = [
+    { source: externalSource, disableTag: externalSourceTag, skills: externalPaths.flatMap((root) => directSkills(root, externalSourceTag)) },
+    { source: "common", disableTag: "common", skills: directSkills(join(userHome, ".agents", "skills"), "common") },
   ];
   const seen = new Set(own.filter((skill) => skill.enabled).map((skill) => skill.name));
-  return [...own, ...groups.flatMap(([source, skills]) => skills.map((skill) => {
-    const enabled = !disabled.includes(`${source}:${skill.name}`);
+  return [...own, ...groups.flatMap(({ source, disableTag, skills }) => skills.map((skill) => {
+    const enabled = !disabled.includes(`${disableTag}:${skill.name}`);
     const overridden = seen.has(skill.name);
     if (enabled) seen.add(skill.name);
     return { id: basename(skill.baseDir), name: skill.name, description: skill.description, source,

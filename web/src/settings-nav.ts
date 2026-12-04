@@ -80,7 +80,7 @@ function sectionKeywords(id: SettingsSection): string {
     case "models":
       return [t("默认模型"), t("任务的思考档"), t("可用模型"), t("添加模型"), t("用途说明"), t("思考强度"), t("对话模型"), t("默认任务模型"), "model roster thinking"].join(" ");
     case "memory":
-      return [t("本地记忆"), t("提供者"), t("部署方式"), t("服务地址"), t("Token"), t("本机配置"), "memory lore"].join(" ");
+      return [t("本地记忆"), t("提供者"), t("部署方式"), t("服务地址"), t("Token"), t("API Key"), t("设备授权"), t("导入本地记忆"), t("本机配置"), "memory kioku lore device auth"].join(" ");
     case "image":
       return [t("图像生成"), t("生成方式"), t("服务地址"), t("模型名称"), t("默认尺寸"), "image openai"].join(" ");
     case "knowledge":

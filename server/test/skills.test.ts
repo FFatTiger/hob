@@ -139,7 +139,7 @@ describe("技能来源", () => {
       expect(result.skills).toContainEqual(expect.objectContaining({ name: "mine", source: "hob" }));
       const memory = hob.runtime.settings.memory();
       hob.runtime.settings.memory = () => ({ ...memory, provider: "lore" });
-      hob.runtime.pi.discoverLoreSkills = async () => { throw new Error("Lore 连不上"); };
+      hob.runtime.pi.discoverExternalSkills = async () => { throw new Error("Lore 连不上"); };
       const broken = await (await app.request("/api/skills", { headers: { cookie } })).json() as { skills: { name: string }[]; loreError?: string };
       expect(broken.loreError).toBe("Lore 连不上");
       expect(broken.skills).toContainEqual(expect.objectContaining({ name: "mine" }));

@@ -49,6 +49,11 @@ import type {
   JobStatus,
   JobTranscript,
   FileMeta,
+  KiokuDevicePollResult,
+  KiokuDeviceStartResult,
+  KiokuImportView,
+  KiokuTestResult,
+  LocalMemoryMigrateResult,
   ModelsView,
   LoreImportView,
   LoreTestResult,
@@ -269,6 +274,14 @@ export interface HobApi {
   loreTest(body: { baseUrl?: string; token?: string }): Promise<LoreTestResult>;
   loreImport(): Promise<LoreImportView>;
   importLore(): Promise<MemoryConfig>;
+  putKioku(body: { baseUrl: string; apiKey?: string }): Promise<MemoryConfig>;
+  kiokuTest(body: { baseUrl?: string; apiKey?: string }): Promise<KiokuTestResult>;
+  startKiokuDeviceAuth(body: { baseUrl: string; clientName?: string }): Promise<KiokuDeviceStartResult>;
+  pollKiokuDeviceAuth(id: string): Promise<KiokuDevicePollResult>;
+  cancelKiokuDeviceAuth(id: string): Promise<{ ok: true }>;
+  kiokuImport(): Promise<KiokuImportView>;
+  importKioku(profile?: string): Promise<MemoryConfig>;
+  migrateLocalMemoryToKioku(): Promise<LocalMemoryMigrateResult>;
   items(assistantId: string, before?: string): Promise<ItemsPage>;
   exportAssistant(assistantId: string, topicId?: string): Promise<ExportedMarkdown>;
   profile(assistantId: string): Promise<Profile>;
@@ -520,6 +533,14 @@ export const realApi: HobApi = {
   loreTest: (body) => req<LoreTestResult>("/api/memory/lore-test", json(body)),
   loreImport: () => req<LoreImportView>("/api/memory/lore/import"),
   importLore: () => req<MemoryConfig>("/api/memory/lore/import", { method: "POST" }),
+  putKioku: (body) => req<MemoryConfig>("/api/memory/kioku", json(body, "PUT")),
+  kiokuTest: (body) => req<KiokuTestResult>("/api/memory/kioku-test", json(body)),
+  startKiokuDeviceAuth: (body) => req<KiokuDeviceStartResult>("/api/memory/kioku/device/start", json(body)),
+  pollKiokuDeviceAuth: (id) => req<KiokuDevicePollResult>(`/api/memory/kioku/device/${encodeURIComponent(id)}`),
+  cancelKiokuDeviceAuth: (id) => req<{ ok: true }>(`/api/memory/kioku/device/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  kiokuImport: () => req<KiokuImportView>("/api/memory/kioku/import"),
+  importKioku: (profile) => req<MemoryConfig>("/api/memory/kioku/import", json(profile ? { profile } : {})),
+  migrateLocalMemoryToKioku: () => req<LocalMemoryMigrateResult>("/api/memory/kioku/migrate-local", { method: "POST" }),
   items: (assistantId, before) =>
     req<ItemsPage>(
       `/api/assistants/${encodeURIComponent(assistantId)}/items?limit=60${

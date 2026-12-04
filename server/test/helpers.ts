@@ -50,6 +50,8 @@ export interface MakeHobOptions {
   pushSender?: PushSender;
   /** 测试注入假的服务商接口（拉模型列表用） */
   fetchImpl?: typeof fetch;
+  /** 测试注入隔离环境变量（不污染 process.env） */
+  env?: NodeJS.ProcessEnv;
   /** 引擎的重试预算：失败用例把间隔调小，不干等十几秒 */
   retry?: { maxRetries?: number; baseDelayMs?: number };
 }
@@ -120,6 +122,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     );
   }
   const pi = new PiHost({
+    home,
     engineDir: join(home, "system", "engine"),
     nativeProviders: [faux.provider],
     ...(options.retry ? { retry: options.retry } : {}),
@@ -131,6 +134,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     pi,
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.env ? { env: options.env } : {}),
   });
   runtime.assistantLook.autoWrite = options.assistantLook === true;
   return {
@@ -142,6 +146,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.desktopControl.dispose();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
+      void runtime.memory.close(100);
       void runtime.apps.close();
       rmSync(home, { recursive: true, force: true });
     },

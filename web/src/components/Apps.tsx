@@ -1,6 +1,6 @@
 // 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
 // 每个应用归创建它的会话（place）：右栏的「应用」页签按它分；应用页（全部应用）每行写它在哪，可按助手或群筛。
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t, currentLocale } from "../../../shared/i18n.ts";
 import type { AppAccess, AppStats, AppStatus, AppSummary, GroupSummary } from "../../../shared/types.ts";
@@ -483,15 +483,37 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
   );
 }
 
-/** 应用网页的缩略图（半尺寸嵌进来，不能点）；没网页、没在跑、地址打不开的不画。 */
+/** 缩略图里的网页按这个宽度排版再缩小：框多宽都看到电脑上的样子，不会因为框窄被网页当成手机。 */
+const SHOT_VIEW_WIDTH = 1024;
+
+/** 应用网页的缩略图（按电脑宽度排好再缩进框里，不能点，不出滚动条）；没网页、没在跑、地址打不开的不画。 */
 export function AppShot({ app, className }: { app: AppSummary; className: string }) {
   const probe = useApp().appsProbe;
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number }>();
   const html = MOCK ? mockAppHtml(app.id) : undefined;
   const shot = Boolean(app.web) && app.status === "running" && !broken(app, probe) && (MOCK ? Boolean(html) : canEmbed(app, hobOrigin()));
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setSize({ width: el.clientWidth, height: el.clientHeight }));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shot]);
   if (!shot) return null;
+  const scale = size?.width ? size.width / SHOT_VIEW_WIDTH : 0;
   return (
-    <div className={className} aria-hidden="true">
-      <iframe tabIndex={-1} sandbox={html ? "" : "allow-scripts allow-forms allow-same-origin"} title="" {...(html ? { srcDoc: html } : { src: app.url })} />
+    <div ref={box} className={className} aria-hidden="true">
+      {scale ? (
+        <iframe
+          tabIndex={-1}
+          scrolling="no"
+          sandbox={html ? "" : "allow-scripts allow-forms allow-same-origin"}
+          title=""
+          style={{ width: SHOT_VIEW_WIDTH, height: size!.height / scale, transform: `scale(${scale})` }}
+          {...(html ? { srcDoc: html } : { src: app.url })}
+        />
+      ) : null}
     </div>
   );
 }

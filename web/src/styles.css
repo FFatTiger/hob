@@ -8991,7 +8991,7 @@ main.home { align-items: flex-start; }
 .ha { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0; color: var(--text); text-align: left; }
 .ha-frame { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 14px; background: var(--bg); color: var(--text3); box-shadow: 0 0 0 .5px var(--line); transition: transform var(--t-mid) var(--ease-out); }
 .ha-shot { position: absolute; inset: 0; z-index: 1; background: var(--bg); }
-.ha-shot iframe { position: absolute; top: 0; left: 0; width: 300%; height: 300%; border: 0; transform: scale(.3334); transform-origin: 0 0; pointer-events: none; }
+.ha-shot iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
 .ha-name { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 8px; overflow: hidden; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .ha-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); }
 .ha-dot.running { background: var(--ok); }
@@ -10348,7 +10348,7 @@ main.home { align-items: flex-start; }
 /* 对话里的应用卡：带网页的上面是缩小的实时预览，下面一行图标、名字、地址或最近一行输出、状态 */
 .appcard { display: flex; flex-direction: column; width: 360px; max-width: 100%; padding: 0; overflow: hidden; cursor: pointer; }
 .appcard-shot { position: relative; height: 200px; margin: 6px 6px 0; border-radius: 12px; overflow: hidden; background: var(--bg); }
-.appcard-shot iframe { position: absolute; top: 0; left: 0; width: 200%; height: 200%; border: 0; transform: scale(.5); transform-origin: 0 0; pointer-events: none; }
+.appcard-shot iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
 .appcard-main { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .appcard-main .app-tile { width: 34px; height: 34px; border-radius: 10px; background: var(--bg); }
 .appcard-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }

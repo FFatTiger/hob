@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, AssistantSummary, AssistantTopicSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
+import { byEnded, byStarted, conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
 
 const NOW = Date.UTC(2026, 10, 2, 12, 0, 0);
 /** n 分钟前（ISO，和接口给的一致用 Z）。 */
@@ -514,5 +514,23 @@ describe("群和助手混在一起", () => {
     );
     expect(attentionResult.attention.map((row) => row.id)).toEqual(["planner"]);
     expect(attentionResult.rows.map((row) => row.id)).toEqual(["solo"]);
+  });
+});
+
+// 同一分钟开始的任务不少（演示数据里就有一对），只按时间排，顺序会跟着任务表先来哪份而翻；
+// 首页截图对比就是因为这个两次不一样。时间一样就再按 id 排。
+describe("同一时间开始、结束的任务", () => {
+  it("顺序固定，不跟着数组先后变", () => {
+    const sixB = job("t-b", "running", { startedAt: minsAgo(6) });
+    const sixA = job("t-a", "running", { startedAt: minsAgo(6) });
+    const two = job("t-c", "running", { startedAt: minsAgo(2) });
+    expect([sixB, sixA, two].sort(byStarted).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+    expect([two, sixA, sixB].sort(byStarted).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+
+    const doneB = job("t-b", "done", { endedAt: minsAgo(5) });
+    const doneA = job("t-a", "done", { endedAt: minsAgo(5) });
+    const later = job("t-c", "done", { endedAt: minsAgo(1) });
+    expect([doneB, doneA, later].sort(byEnded).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+    expect([later, doneA, doneB].sort(byEnded).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
   });
 });

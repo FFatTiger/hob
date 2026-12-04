@@ -151,6 +151,7 @@ npm run build && npm start   # 从源码运行，等同于 hob 命令
 npm run dev:server   # 后端，改动自动重载，端口 30148
 npm run dev:web      # 前端，/api 代理到 30148
 npm test
+npm run test:visual   # 界面截图对比（基准图在 web/test/visual/__screenshots__/），-- --update 重拍基准
 npm run typecheck
 ```
 

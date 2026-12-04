@@ -1,7 +1,19 @@
 import type { ReactNode } from "react";
+import { Icon } from "../icons.tsx";
 
-export function DetailRow({ leading, title, detail, trailing = "›", onClick, className = "sidebar-row" }: { leading: ReactNode; title: ReactNode; detail?: ReactNode; trailing?: ReactNode; onClick: () => void; className?: string }) {
-  return <button className={`list-row${className ? ` ${className}` : ""}`} onClick={onClick}>
-    {leading}<span><strong>{title}</strong>{detail !== undefined ? <small>{detail}</small> : null}</span><b>{trailing}</b>
-  </button>;
+/**
+ * 列表行：灰底分组卡片里的一行，左边图标，中间标题和副标题，右边是值或箭头。
+ * 有一个组件就够了，各页不再各写一套行；行间不画线，靠一个灰底分组（.hob-group）把它们收在一起。
+ */
+export function DetailRow({ leading, title, detail, trailing = "›", onClick, className = "" }: { leading?: ReactNode; title: ReactNode; detail?: ReactNode; trailing?: ReactNode; onClick?: () => void; className?: string }) {
+  const body = <>
+    {leading !== undefined ? <span className="hob-row-ic">{leading}</span> : null}
+    <span className="hob-row-main">
+      <strong className="hob-row-title">{title}</strong>
+      {detail !== undefined ? <span className="hob-row-sub">{detail}</span> : null}
+    </span>
+    {trailing === "›" ? <Icon name="chev" size={15} className="hob-row-chevron" /> : trailing !== undefined && trailing !== null ? <span className="hob-row-value">{trailing}</span> : null}
+  </>;
+  const classes = `hob-row${className ? ` ${className}` : ""}`;
+  return onClick ? <button type="button" className={classes} onClick={onClick}>{body}</button> : <div className={classes}>{body}</div>;
 }

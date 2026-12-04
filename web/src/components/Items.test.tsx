@@ -85,7 +85,7 @@ describe("对话卡片出处", () => {
     // 每题都能自己写，卡上不另设补充框
     expect(pending).not.toContain("补充说明（可选）");
     // 推荐的那项默认选中（两题默认均选中 A）
-    expect(pending.match(/class="hc-option active"/g)).toHaveLength(2);
+    expect(pending.match(/class="hob-chip on"/g)).toHaveLength(2);
 
     const answered = html(
       ask({ status: "answered", answers: [{ key: "B" }, { text: "按季度给" }], answerText: "先按这个做" }),

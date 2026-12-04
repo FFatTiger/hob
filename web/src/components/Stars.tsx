@@ -70,10 +70,10 @@ export function Stars({ narrow }: { narrow: boolean }) {
   const words = query.trim().toLocaleLowerCase();
   const stars = s.stars.filter((star) => (!only || conversationKey(star) === only) && star.text.toLocaleLowerCase().includes(words));
   const filters = (
-    <div className="home-filters page-filters" role="tablist" aria-label={t("来自")}>
-      <button role="tab" aria-selected={!only} className={`home-filter${only ? "" : " on"}`} onClick={() => setOnly(null)}>{t("全部")}</button>
+    <div className="hob-chips page-filters" role="tablist" aria-label={t("来自")}>
+      <button role="tab" aria-selected={!only} className={`hob-chip${only ? "" : " on"}`} onClick={() => setOnly(null)}>{t("全部")}</button>
       {conversations.map((star) => (
-        <button key={conversationKey(star)} role="tab" aria-selected={only === conversationKey(star)} className={`home-filter${only === conversationKey(star) ? " on" : ""}`} onClick={() => setOnly(conversationKey(star))}>{nameOf(star)}</button>
+        <button key={conversationKey(star)} role="tab" aria-selected={only === conversationKey(star)} className={`hob-chip${only === conversationKey(star) ? " on" : ""}`} onClick={() => setOnly(conversationKey(star))}>{nameOf(star)}</button>
       ))}
     </div>
   );

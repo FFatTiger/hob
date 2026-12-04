@@ -118,13 +118,13 @@ function Categories({ collections, selected, narrow }: { collections: KnowledgeC
   // 手机：分类排成一行胶囊（和首页、插件的筛选同一个样式），整颗是一个可点的圆角块，数字跟名字在同一颗里；放不下横向滑。
   const chips = <>
     {[['all', 'all'], ['output', 'output'], ['chat', 'chat']].map(([id, key]) => (
-      <button key={id} className={`home-filter${selected === id ? " on" : ""}`} onClick={() => setKnowledgeFilter({ category: id })}>
+      <button key={id} className={`hob-chip${selected === id ? " on" : ""}`} onClick={() => setKnowledgeFilter({ category: id })}>
         {categoryLabel(key)}
       </button>
     ))}
     {collections.map((collection) => (
       <span
-        className={`home-filter knowledge-chip${selected === collection.id ? " on" : ""}${menu.menu?.id === collection.id ? " menu-open" : ""}`}
+        className={`hob-chip knowledge-chip${selected === collection.id ? " on" : ""}${menu.menu?.id === collection.id ? " menu-open" : ""}`}
         key={collection.id}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -147,7 +147,7 @@ function Categories({ collections, selected, narrow }: { collections: KnowledgeC
     {creating ? (
       <NameInput label={t("新知识库名称")} save={async (name) => !!await createKnowledgeCollection(name)} cancel={() => setCreating(false)} />
     ) : (
-      <button className="home-filter knowledge-new" onClick={() => setCreating(true)}>＋ {t("新建")}</button>
+      <button className="hob-chip knowledge-new" onClick={() => setCreating(true)}>＋ {t("新建")}</button>
     )}
   </>;
   return (
@@ -192,7 +192,7 @@ function Filters({ knowledge, assistants, uploading, upload }: { knowledge: Know
       <Select aria-label={t("助手")} value={knowledge.assistantId} onChange={(value) => setKnowledgeFilter({ assistantId: value })} options={[{ value: "", label: t("全部助手") }, ...assistants.map((assistant) => ({ value: assistant.id, label: assistant.name }))]} />
       {collection && <>
         <input ref={input} type="file" multiple hidden onChange={(e) => { upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-        <button className="hob-btn hob-btn-upload" disabled={uploading} onClick={() => input.current?.click()}>
+        <button className="hob-btn hob-btn-lg" disabled={uploading} onClick={() => input.current?.click()}>
           {uploading ? t("正在上传…") : t("上传")}
         </button>
       </>}
@@ -327,9 +327,11 @@ function EntryList({ knowledge, assistants, previewPath, upload }: { knowledge: 
       {knowledge.error ? (
         <Empty large action={{ label: t("重试"), onClick: () => void loadKnowledge() }}>{t("加载失败：{error}", { error: knowledge.error })}</Empty>
       ) : !knowledge.entries.length && !knowledge.loading ? <Empty large>{empty}</Empty> : null}
-      {knowledge.entries.map((entry) => (
-        <EntryRow key={entry.id} entry={entry} collections={knowledge.collections} assistants={assistants} selected={entry.path === previewPath} category={knowledge.category} />
-      ))}
+      {knowledge.entries.length ? <div className="hob-group knowledge-rows">
+        {knowledge.entries.map((entry) => (
+          <EntryRow key={entry.id} entry={entry} collections={knowledge.collections} assistants={assistants} selected={entry.path === previewPath} category={knowledge.category} />
+        ))}
+      </div> : null}
       {knowledge.loading ? <Empty large>{t("正在加载…")}</Empty> : null}
       {knowledge.hasMore && !knowledge.loading ? <button className="knowledge-more" onClick={() => void loadKnowledge(true)}>{t("加载更多")}</button> : null}
     </div>

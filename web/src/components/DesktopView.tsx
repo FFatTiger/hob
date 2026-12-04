@@ -363,7 +363,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     <div className={`desktop-overlay${embedded ? " embedded" : ""}`} role={embedded ? "region" : "dialog"} aria-label={t("云桌面")}>
       <div className="desktop-bar">
         <span className="desktop-title">{t("云桌面")}</span>
-        <span className={`desktop-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
+        <span className={`hob-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
         {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && usedBy ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: usedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
           if (!navigator.clipboard) return setError(t("复制失败，请使用支持剪贴板的安全连接。"));

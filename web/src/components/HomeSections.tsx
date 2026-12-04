@@ -273,11 +273,11 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
     { value: "routines", label: t("定时任务") },
   ];
   return (
-    <div className="home-filters" role="tablist" aria-label={t("首页筛选")}>
+    <div className="hob-chips" role="tablist" aria-label={t("首页筛选")}>
       {options.map((option) => (
         <button
           key={option.value}
-          className={`home-filter${filter === option.value ? " on" : ""}`}
+          className={`hob-chip${filter === option.value ? " on" : ""}`}
           role="tab"
           aria-selected={filter === option.value}
           onClick={() => setHomeFilter(option.value)}

@@ -32,7 +32,6 @@ export const homeEn: Record<string, TranslationEntry> = {
   "动态操作失败：{error}": "Feed action failed: {error}",
   "的动态": "'s feed",
   "回到首页": "Back to home",
-  "查看全部 {n} 条": { one: "View all {n}", other: "View all {n}" },
   "从首页收起「{name}」": "Remove “{name}” from home",
   "拖到这里": "Drag here",
   "添加模块": "Add to home",

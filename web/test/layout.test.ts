@@ -93,7 +93,8 @@ describe("圆角画布的样式", () => {
     expect(css).toMatch(/::-webkit-scrollbar-thumb \{\n  background: var\(--line\);/);
     expect(css).not.toMatch(/(^|\n)::-webkit-scrollbar-track \{\n  background: transparent;\n  margin-block: 20px;/);
     expect(css).toMatch(/html:not\(\[data-layout="flat"\]\) ::-webkit-scrollbar-thumb \{\n  background: transparent;/);
-    expect(css).toMatch(/html:not\(\[data-layout="flat"\]\) :hover::-webkit-scrollbar-thumb \{\n  background: var\(--line\);/);
+    // 悬停才出现的那条只给有悬停的设备：触屏点一下不会把滚动条粘出来
+    expect(css).toMatch(/@media \(hover: hover\) \{\n  html:not\(\[data-layout="flat"\]\) :hover::-webkit-scrollbar-thumb \{\n    background: var\(--line\);/);
     expect(css).toMatch(/html:not\(\[data-layout="flat"\]\) ::-webkit-scrollbar-track \{[^}]*margin-block: 20px;/);
   });
 });

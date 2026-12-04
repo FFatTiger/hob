@@ -1,5 +1,6 @@
 import { t } from "../../shared/i18n.ts";
-// 浏览器这边的推送：VAPID 公钥转字节、订阅 / 退订、设备名。纯函数单独拿出来方便测。
+// 浏览器这边的推送：VAPID 公钥转字节、订阅 / 退订、设备名、收起已经读过的通知。纯函数单独拿出来方便测。
+import { targetOfPushUrl } from "../../shared/push-target.ts";
 import type { PushSubscriptionJson } from "../../shared/types.ts";
 
 export const PUSH_PROMPT_DISMISSED = "hob.push-prompt-dismissed";
@@ -81,6 +82,62 @@ export async function currentSubscription(): Promise<PushSubscription | null> {
   if (!pushSupported()) return null;
   const registration = await navigator.serviceWorker.getRegistration();
   return (await registration?.pushManager.getSubscription()) ?? null;
+}
+
+/** 通知中心里已经显示的通知（Notification 够用的一部分）。 */
+export interface ShownNotification {
+  data?: { url?: string } | null;
+  close(): void;
+}
+
+/**
+ * 关掉已经读过的对话留下的通知：按通知里的地址找到对应的对话，没有未读就收掉。
+ * 认不出对话的（比如「发送测试通知」）和还有未读的留着。返回关了几条。
+ */
+export function closeReadNotifications(
+  items: readonly ShownNotification[],
+  hasUnread: (target: string) => boolean,
+): number {
+  let closed = 0;
+  for (const item of items) {
+    const target = targetOfPushUrl(item.data?.url ?? "");
+    if (!target || hasUnread(target)) continue;
+    item.close();
+    closed += 1;
+  }
+  return closed;
+}
+
+/** 页面在浏览器里注册的那份 service worker；不支持或没注册就是 null。 */
+async function currentRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  try {
+    return (await navigator.serviceWorker.getRegistration()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function shownNotifications(): Promise<ShownNotification[]> {
+  const registration = await currentRegistration();
+  if (!registration?.getNotifications) return [];
+  try {
+    return await registration.getNotifications();
+  } catch {
+    return [];
+  }
+}
+
+/** 页面回到前台（启动、切回来）：在这个设备上把已经读完的对话通知收掉（iOS 不能远程撤回，只能这样补）。 */
+export async function closeReadShownNotifications(hasUnread: (target: string) => boolean): Promise<void> {
+  closeReadNotifications(await shownNotifications(), hasUnread);
+}
+
+/** 用户打开了这个对话：它的通知不用再留在通知中心里。 */
+export async function closeShownNotificationsOf(target: string): Promise<void> {
+  for (const item of await shownNotifications()) {
+    if (targetOfPushUrl(item.data?.url ?? "") === target) item.close();
+  }
 }
 
 /** 申请权限并订阅；被拒绝时把原因交给调用方显示。 */

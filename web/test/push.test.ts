@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { base64ToBytes, canShowPushPrompt, deviceLabel, pushSupportIssue, pushSupported, sameKey, subscribePush } from "../src/push.ts";
+import {
+  base64ToBytes,
+  canShowPushPrompt,
+  closeReadNotifications,
+  closeReadShownNotifications,
+  closeShownNotificationsOf,
+  deviceLabel,
+  pushSupportIssue,
+  pushSupported,
+  sameKey,
+  subscribePush,
+} from "../src/push.ts";
+import { targetOfPushUrl } from "../../shared/push-target.ts";
 
 describe("首次通知提示", () => {
   const base = { supported: true, subscribed: false, permission: "default" as NotificationPermission, dismissed: false };
@@ -116,5 +128,55 @@ describe("deviceLabel", () => {
     expect(deviceLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")).toBe("Windows");
     expect(deviceLabel("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")).toBe("Linux");
     expect(deviceLabel("curl/8.5.0")).toBe("浏览器");
+  });
+});
+
+describe("通知中心里已经读完的对话", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const notification = (url: string) => ({ data: { url }, close: vi.fn() });
+
+  it("通知里的地址按 pushTarget 的写法找回对话", () => {
+    expect(targetOfPushUrl("/?a=hob")).toBe("assistant:hob");
+    expect(targetOfPushUrl("https://hob.example/?a=hob")).toBe("assistant:hob");
+    expect(targetOfPushUrl("/#/chat/writer/topic/t1")).toBe("assistant:writer@t1");
+    expect(targetOfPushUrl("/#/chat/writer/jobs")).toBe("assistant:writer");
+    expect(targetOfPushUrl("/#/group/g1")).toBe("group:g1");
+    // 认不出对话的（首页、设置、测试通知）不动
+    expect(targetOfPushUrl("/")).toBeNull();
+    expect(targetOfPushUrl("/#/settings/push")).toBeNull();
+  });
+
+  it("回到前台只收掉已经读完的对话，未读的和认不出的留着", () => {
+    const readGroup = notification("/#/group/g1");
+    const unreadGroup = notification("/#/group/g2");
+    const unreadTopic = notification("/#/chat/writer/topic/t1");
+    const testNotice = notification("/");
+    const closed = closeReadNotifications(
+      [readGroup, unreadGroup, unreadTopic, testNotice],
+      (target) => target === "group:g2" || target === "assistant:writer@t1",
+    );
+    expect(closed).toBe(1);
+    expect(readGroup.close).toHaveBeenCalledTimes(1);
+    expect(unreadTopic.close).not.toHaveBeenCalled();
+    expect(unreadGroup.close).not.toHaveBeenCalled();
+    expect(testNotice.close).not.toHaveBeenCalled();
+  });
+
+  it("打开一个对话时只收掉这个对话的通知", async () => {
+    const same = notification("/#/group/g1");
+    const other = notification("/#/group/g2");
+    vi.stubGlobal("navigator", {
+      serviceWorker: { getRegistration: async () => ({ getNotifications: async () => [same, other] }) },
+    });
+    await closeShownNotificationsOf("group:g1");
+    expect(same.close).toHaveBeenCalledTimes(1);
+    expect(other.close).not.toHaveBeenCalled();
+  });
+
+  it("没有 service worker 或通知权限时静默什么都不做", async () => {
+    vi.stubGlobal("navigator", {});
+    await expect(closeReadShownNotifications(() => false)).resolves.toBeUndefined();
+    await expect(closeShownNotificationsOf("group:g1")).resolves.toBeUndefined();
   });
 });

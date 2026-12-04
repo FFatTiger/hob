@@ -10,6 +10,7 @@ import { parseSprite } from "../../shared/sprites.ts";
 import { allAvatarSeries, avatarName, getAvatarSeries, registeredAvatarSeries, setExtraAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { currentLocale, localeFromBrowser, setLocale as setSharedLocale, t, type Locale } from "../../shared/i18n.ts";
 import { conversationTarget } from "../../shared/push-target.ts";
+import { closeReadShownNotifications, closeShownNotificationsOf } from "./push.ts";
 import type {
   AppAccess,
   AppLogLine,
@@ -1351,6 +1352,8 @@ async function loadGroups() {
     const groups = await api.groups();
     // 打开页面、断线重连时，正在说话的成员以服务端为准（之后跟 group-activity 事件）
     set({ groups, groupActivity: Object.fromEntries(groups.flatMap((group) => group.activity ? [[group.id, group.activity]] : [])) });
+    // 群列表到之前认不出群的通知；到了再按服务端的未读收一遍
+    void closeReadShownNotifications(isTargetUnread);
   } catch (e) {
     set({ notice: t("无法加载群：{error}，稍后自动重试", { error: errText(e) }) });
     groupRetry = setTimeout(() => void loadGroups(), 5000);
@@ -1864,10 +1867,28 @@ function pageVisible(): boolean {
 
 let lastReportedVisibility: { visible: boolean; target: string | null } | null = null;
 
+/** 这个对话还有没有没读的消息（页面回到前台时据此收掉已经读过的通知）；认不出来就先留着。 */
+export function isTargetUnread(target: string): boolean {
+  if (target.startsWith("group:")) {
+    const group = state.groups.find((item) => item.id === target.slice("group:".length));
+    return group ? group.unread > 0 : true;
+  }
+  if (!target.startsWith("assistant:")) return true;
+  const [assistantId, topicId] = target.slice("assistant:".length).split("@");
+  if (topicId) {
+    const topic = state.assistantTopics.find((item) => item.id === topicId && item.assistantId === assistantId);
+    return topic ? topic.unread > 0 : true;
+  }
+  const assistant = state.assistants.find((item) => item.id === assistantId);
+  return assistant ? assistant.unread > 0 : true;
+}
+
 /** 页面在前台且聚焦正看着某个对话时才静默该对话推送（服务端根据这个决定）。状态未变不重复发；force 用于 SSE 重连补报。 */
 export function reportVisibility(opts?: { force?: boolean; visible?: boolean; keepalive?: boolean }): void {
   const visible = opts?.visible ?? pageVisible();
   const target = activeTarget(state);
+  // 换了对话（或刚打开页面）：通知中心里这个对话的通知收掉，用户已经在这儿看着了
+  if (lastReportedVisibility?.target !== target && target) void closeShownNotificationsOf(target);
   const changed =
     !lastReportedVisibility ||
     lastReportedVisibility.visible !== visible ||
@@ -1897,6 +1918,8 @@ function onVisibilityReturn(): void {
     set((s) => ({ groups: s.groups.map((x) => (x.id === g.id ? { ...x, unread: 0 } : x)) }));
     void api.markGroupRead(g.id).catch(() => {});
   }
+  // iOS 不让远程撤回已显示的通知：这台设备回到前台时，把已经读完的对话那几条收掉
+  void closeReadShownNotifications(isTargetUnread);
 }
 
 /** 用户正看着这个助手的主对话/单聊：页面在前台、在主界面，手机上要进了对话页。 */

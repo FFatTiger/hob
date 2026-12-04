@@ -245,8 +245,8 @@ export class HomeSuggestionsService {
     renameSync(tmp, path);
   }
 
-  private publish(items: HomeSuggestion[]): void {
-    if (JSON.stringify(items) === JSON.stringify(this.state().items)) return;
+  private publish(items: HomeSuggestion[], previous: HomeSuggestion[]): void {
+    if (JSON.stringify(items) === JSON.stringify(previous)) return;
     this.runtime.bus.emit({ type: "home-suggestions", items });
   }
 
@@ -272,21 +272,23 @@ export class HomeSuggestionsService {
       const material = homeMaterial(this.runtime, now);
       if (!material) {
         const cleared = { items: [] };
-        const had = this.state().items.length > 0 || Boolean(this.state().fingerprint);
-        if (had) this.save(cleared);
-        this.publish(cleared.items);
+        const previous = this.state().items;
+        if (previous.length > 0 || this.state().fingerprint) this.save(cleared);
+        this.publish(cleared.items, previous);
         return;
       }
       const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
       if (!primary) return;
+      await this.runtime.models.get();
       const pick = followUpPick(this.runtime.settings.settings.models, primary, this.runtime.models);
       if (!pick) return;
       const fingerprint = `${material.fingerprint}|${pick.ref}`;
       if (this.state().fingerprint === fingerprint) return;
       const model = await this.runtime.pi.model(pick.ref);
       const items = await generateHomeSuggestions(await this.runtime.pi.runtime(), model, material);
+      const previous = this.state().items;
       this.save({ fingerprint, at: now.toISOString(), items });
-      this.publish(items);
+      this.publish(items, previous);
     } finally {
       this.running = false;
     }

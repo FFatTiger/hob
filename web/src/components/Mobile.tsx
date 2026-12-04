@@ -1,4 +1,4 @@
-// 手机（宽 < 768px）：底部标签栏（首页、对话、我）的三个根页 + 右栏内容的整页。
+// 手机（宽 < 768px）：底部标签栏（首页、对话、动态、我）的三个根页 + 右栏内容的整页。
 import { memo, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { conversations, homeGroups, pinList } from "../home.ts";
@@ -6,6 +6,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { openKnowledge, openApps, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { Home } from "./Home.tsx";
+import { FeedPage } from "./HomeBoard.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
@@ -90,14 +91,16 @@ function MobileMe() {
   );
 }
 
-/** 底部标签栏：首页带等你处理的件数，「我」在有新版本时带圆点。 */
+/** 底部标签栏：首页带等你处理的件数，动态有没看过的、「我」有新版本时带圆点。 */
 function TabBar({ tab }: { tab: MobileTab }) {
   const s = useApp();
   const waiting = homeGroups(s).asks.length;
+  const fresh = s.feed.some((post) => post.unread);
   const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
   const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
     { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count">{waiting > 99 ? "99+" : waiting}</span> : null },
     { id: "chats", icon: "chat", label: t("对话") },
+    { id: "feed", icon: "spark", label: t("动态"), badge: fresh ? <span className="tab-dot" /> : null },
     { id: "me", icon: "user", label: t("我"), badge: updates ? <span className="tab-dot" /> : null },
   ];
   return (
@@ -119,6 +122,7 @@ export function MobileRoot() {
     <>
       <div className="mtabpage mhome" hidden={tab !== "home"}><Home mobile /></div>
       <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
+      <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage /></div>
       <div className="mtabpage" hidden={tab !== "me"}><MobileMe /></div>
       <TabBar tab={tab} />
     </>

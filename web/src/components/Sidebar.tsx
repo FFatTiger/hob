@@ -4,7 +4,7 @@ import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { goHome, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
+import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -20,6 +20,8 @@ export function Sidebar() {
   const drag = usePinDrag(pins, false);
   const pinRows = useRows(drag.order, (row) => row.id);
   const layout = pinLayout(pins.length);
+  const home = !s.sel && !s.gsel;
+  const fresh = s.feed.filter((post) => post.unread).length;
 
   return (
     <aside className="side">
@@ -36,11 +38,18 @@ export function Sidebar() {
           <kbd className="search-kbd">{cmdkShortcut()}</kbd>
         </button>
         {s.sel || s.gsel ? <button className="hob-icon-btn" title={t("收起左栏")} aria-label={t("收起左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
-        <button className={`hob-icon-btn side-home${!s.sel && !s.gsel ? " on" : ""}`} title={t("首页")} onClick={goHome}>
-          <Icon name="home" size={18} />
-        </button>
         <PlusButton />
       </div>
+      {/* 两个去处，和手机底部的「首页」「动态」标签对应；对话列表就是下面这一栏，「我」是最底下那一组 */}
+      <nav className="side-nav">
+        <button className={`frow side-home${home && s.homeView === "home" ? " on" : ""}`} onClick={() => goHome()}>
+          <Icon name="home" size={18} /><span className="sp">{t("首页")}</span>
+        </button>
+        <button className={`frow side-feed${home && s.homeView === "feed" ? " on" : ""}`} onClick={openFeed}>
+          <Icon name="spark" size={18} /><span className="sp">{t("动态")}</span>
+          {fresh ? <span className="side-nav-n">{fresh}</span> : null}
+        </button>
+      </nav>
       <div className="side-scroll">
         <div className={`pins${layout.cls}${drag.locked ? " locked" : ""}`} ref={drag.grid}>
           {pinRows.map((row) => (

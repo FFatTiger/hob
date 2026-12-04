@@ -165,7 +165,7 @@ export function Apps({ narrow }: { narrow: boolean }) {
       {narrow ? (
         <>
           <div className="sethead">
-            <button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button>
+            <button className="hob-icon-btn" title={t("返回")} onClick={() => goHome()}><Icon name="left" size={17} /></button>
             <span className="t">{t("应用")}</span>
           </div>
           {assistants.length || groups.length ? filters : null}

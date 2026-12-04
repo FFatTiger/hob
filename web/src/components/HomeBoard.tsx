@@ -18,7 +18,6 @@ const NAMES: Record<HomeModuleId, () => string> = {
   asks: () => t("等你处理"),
   live: () => t("进行中"),
   today: () => t("今天"),
-  feed: () => t("动态"),
   apps: () => t("应用"),
 };
 
@@ -27,7 +26,6 @@ const NOTES: Record<HomeModuleId, () => string> = {
   asks: () => t("助手要你回答的问题，可以直接点选项回答"),
   live: () => t("进行中的任务，和它此刻在做的那一步"),
   today: () => t("今天完成的任务和接下来的定时任务"),
-  feed: () => t("助手按你聊过的事找来的内容"),
   apps: () => t("助手替你运行着的应用"),
 };
 
@@ -205,9 +203,8 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
 }
 
 /** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
- * 鼠标放到名字那一行右边出「聊聊」「收藏」「不感兴趣」；不感兴趣收成一行，可以撤销；划进画面一半算看过。 */
-const FEED_SHOWN = 3;
-function FeedRow({ post }: { post: FeedPost }) {
+ * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过。 */
+function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
   const s = useApp();
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -235,6 +232,13 @@ function FeedRow({ post }: { post: FeedPost }) {
   }
 
   const owner = s.assistants.find((a) => a.id === post.assistantId);
+  const actions = (
+    <>
+      <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>
+      <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{page ? <Icon name={post.starred ? "starFilled" : "star"} size={16} /> : null}{post.starred ? t("已收藏") : t("收藏")}</button>
+      <button onClick={() => void reactFeed(post.id, "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{t("不感兴趣")}</button>
+    </>
+  );
   return (
     <article className="hf" ref={ref as RefObject<HTMLElement>}>
       <Avatar assistantId={post.assistantId} sprite={owner?.sprite ?? "hob"} size={32} />
@@ -243,11 +247,7 @@ function FeedRow({ post }: { post: FeedPost }) {
           <span className="hf-name">{owner?.name ?? post.assistantId}</span>
           <span className="hf-time">{fmtWhen(post.at)}</span>
           {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
-          <span className="hf-actions">
-            <button onClick={() => void chatFeed(post)}>{t("聊聊")}</button>
-            <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{post.starred ? t("已收藏") : t("收藏")}</button>
-            <button onClick={() => void reactFeed(post.id, "less")}>{t("不感兴趣")}</button>
-          </span>
+          {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <p className="hf-text">{post.text}</p>
         {post.image ? <img className="hf-img" src={post.image} alt="" loading="lazy" /> : null}
@@ -258,22 +258,35 @@ function FeedRow({ post }: { post: FeedPost }) {
             <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
           </a>
         ) : null}
+        {page ? <div className="hf-foot">{actions}</div> : null}
       </div>
     </article>
   );
 }
 
-export function Feed({ posts }: { posts: FeedPost[] }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? posts : posts.slice(0, FEED_SHOWN);
-  const fresh = posts.filter((post) => post.unread).length;
+/**
+ * 「动态」一整页：电脑上没打开对话时中间那一栏（左栏「动态」），手机上是底部「动态」标签。
+ * 一条一张卡片，一列往下刷；操作常驻在每张卡片底下，不用悬停。
+ */
+export function FeedPage() {
+  const s = useApp();
+  const fresh = s.feed.filter((post) => post.unread).length;
   return (
-    <Card id="feed" aside={fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}>
-      <div className="hf-list">
-        {shown.map((post) => <FeedRow key={post.id} post={post} />)}
+    <main className="feedpage">
+      <div className="feed-in">
+        <header className="feed-head">
+          <h1>{t("动态")}</h1>
+          {fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}
+        </header>
+        <p className="feed-sub">{t("助手按你聊过的事找来的内容")}</p>
+        {s.feedError ? <p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p> : null}
+        {s.feed.length ? (
+          <div className="feed-list">
+            {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
+          </div>
+        ) : s.feedError ? null : <p className="feed-empty">{t("还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。")}</p>}
       </div>
-      {shown.length < posts.length ? <button className="hm-more" onClick={() => setAll(true)}>{t("查看全部 {n} 条", { n: posts.length })}</button> : null}
-    </Card>
+    </main>
   );
 }
 
@@ -321,7 +334,6 @@ export function HomeBoard({ editing }: { editing: boolean }) {
     asks: data.asks.length > 0,
     live: data.live.length > 0,
     today: data.done.length > 0 || data.routines.length > 0,
-    feed: s.feed.length > 0 || Boolean(s.feedError),
     apps: data.apps.length > 0,
   };
   const body = (id: HomeModuleId): ReactNode => {
@@ -330,7 +342,6 @@ export function HomeBoard({ editing }: { editing: boolean }) {
       case "asks": return <Asks asks={data.asks} />;
       case "live": return <Live jobs={data.live} now={now} />;
       case "today": return <Today done={data.done} upcoming={data.routines} now={now} />;
-      case "feed": return s.feedError ? <Card id="feed"><p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p></Card> : <Feed posts={s.feed} />;
       case "apps": return <Apps apps={data.apps} />;
     }
   };

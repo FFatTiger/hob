@@ -38,5 +38,6 @@ export const homeEn: Record<string, TranslationEntry> = {
   "所有模块都已经在首页上": "Everything is already on your home",
   "帮我看看{duty}": "Help me with {duty}",
   "我": "Me",
+  "还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。": "Nothing here yet. Each day your assistants look for things related to what you talked about and post what they find here.",
   "标签栏": "Tab bar",
 };

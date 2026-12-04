@@ -1078,6 +1078,22 @@ svg.i {
   align-items: center;
   gap: 6px;
 }
+/* 左栏顶部的「首页」「动态」：和底部那组同一种行，选中的那一行加深 */
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+}
+.frow.on {
+  background: var(--sel);
+  color: var(--text);
+}
+.side-nav-n {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
 /* 有新版本：强调色小圆点，放在这一行最右边（手机设置入口上贴在图标右上角） */
 .update-dot {
   flex: none;
@@ -9058,6 +9074,112 @@ main.home { align-items: flex-start; }
 .plus-menu .pm-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 @media (hover: hover) { .plus-menu button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); } }
 /* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
+
+/* ---------------- 动态 ----------------
+   一整页的内容流：电脑上是中间一栏（居中、限宽，像读文章），手机上是「动态」标签。
+   一条一张浅底大圆角卡片，图片放大，操作常驻在卡片底下，带图标。 */
+.feedpage {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--bg);
+}
+.feed-in {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 56px 24px 12vh;
+}
+.feed-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.feed-head h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px;
+}
+.feed-sub {
+  margin-top: 2px;
+  color: var(--text3);
+  font-size: 13.5px;
+}
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 24px;
+}
+.feed-card {
+  padding: 18px 18px 10px;
+  border-radius: 24px;
+  background: var(--field);
+}
+.feed-card:has(.hf-less) {
+  padding: 12px 18px;
+  background: transparent;
+}
+.feed-card .hf-text {
+  margin-top: 6px;
+  font-size: 15px;
+  line-height: 1.75;
+}
+.feed-card .hf-img {
+  max-height: 420px;
+  margin-top: 14px;
+  border-radius: 18px;
+}
+.feed-card .hf-link {
+  margin-top: 14px;
+}
+.hf-foot {
+  display: flex;
+  gap: 4px;
+  margin: 10px 0 0 -8px;
+}
+.hf-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--text2);
+  font-size: 13px;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.hf-foot button.on {
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .hf-foot button:hover {
+    background: var(--sel);
+    color: var(--text);
+  }
+}
+.feed-empty {
+  margin-top: 40px;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1.7;
+}
+/* 手机「动态」标签：标题和另外几页对齐 */
+.mtabpage.mfeed .feedpage {
+  min-height: 0;
+}
+.mtabpage.mfeed .feed-in {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) var(--tabbar-space) calc(14px + env(safe-area-inset-left, 0px));
+}
+.mtabpage.mfeed .feed-head,
+.mtabpage.mfeed .feed-sub {
+  padding: 0 4px;
+}
+.mtabpage.mfeed .feed-list {
+  margin-top: 16px;
+  gap: 12px;
+}
 
 /* ---------------- 手机标签栏 ----------------
    手机的根页是三个标签：首页、对话、我。标签栏是一颗浮在底部的玻璃胶囊（照 iOS 新版的悬浮标签栏）：

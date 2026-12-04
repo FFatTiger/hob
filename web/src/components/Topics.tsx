@@ -20,7 +20,8 @@ import {
   openKnowledge,
   openNewAssistantTopic,
   openSettings,
-  openSheet,
+  openGroupSheet,
+  openAssistantSheet,
   openTopic,
   pinTopic,
   reopenAssistantTopic,
@@ -306,8 +307,8 @@ export function MobileTopics({ groupId }: { groupId?: string }) {
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => setCreating(true)}>
           <Icon name="plus" size={20} />
         </button>
-        {/* 和对话页右上角的「…」一样：手机上任何一层都能进群信息 */}
-        <button className="hob-icon-btn" title={t("群信息")} aria-label={t("群信息")} onClick={openSheet}>
+        {/* 和对话页右上角的「…」一样：手机上任何一层都能进群信息；列表讲的是这个群，不带上次看过的话题 */}
+        <button className="hob-icon-btn" title={t("群信息")} aria-label={t("群信息")} onClick={() => openGroupSheet(g.id)}>
           <Icon name="more" size={20} />
         </button>
       </div>
@@ -460,7 +461,7 @@ export function MobileAssistantTopics({ assistantId }: { assistantId?: string })
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => openNewAssistantTopic(a.id)}>
           <Icon name="plus" size={20} />
         </button>
-        <button className="hob-icon-btn" title={t("助手信息")} aria-label={t("助手信息")} onClick={openSheet}>
+        <button className="hob-icon-btn" title={t("助手信息")} aria-label={t("助手信息")} onClick={() => openAssistantSheet(a.id)}>
           <Icon name="more" size={20} />
         </button>
       </div>

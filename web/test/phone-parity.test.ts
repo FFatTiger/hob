@@ -125,6 +125,31 @@ describe("群信息在手机上进得去", () => {
     await page.waitForSelector(".mfull .gmembers");
     expect(await page.locator(".mfull .gmembers .gm-open").count()).toBeGreaterThanOrEqual(3);
   });
+
+  it("看过一个话题再退回列表，「…」讲的是这个群自己，不是上次那个话题", async () => {
+    await open("?mock=1&scene=topics");
+    await page.waitForSelector(".mpane.topics .gtopics-head");
+    const groupName = (await page.locator(".gtopics-head .gside-id strong").first().textContent())!;
+    await tap(".mpane.topics .home-row.topic-row:not(.general-row)");
+    await page.waitForSelector(".mpane.chat .mmsgs");
+    await tap(".mpane.chat .chead-btn.left");
+    await page.waitForSelector(".mpane.topics .gtopics-head");
+    await tap(".gtopics-head .hob-icon-btn[title=群信息]");
+    await page.waitForSelector(".mfull .sidebar-identity strong");
+    expect(await page.locator(".mfull .sidebar-identity strong").first().textContent()).toBe(groupName);
+  });
+
+  it("多话题助手的话题列表：「…」讲的是助手本人，不是上次那个话题", async () => {
+    await open("?mock=1&scene=assistant-topics");
+    await page.waitForSelector(".mpane.chat .mmsgs");
+    await tap(".mpane.chat .chead-btn.left");
+    await page.waitForSelector(".mpane.topics .gtopics-head");
+    await tap(".gtopics-head .hob-icon-btn[title=助手信息]");
+    await page.waitForSelector(".mfull .sidebar-identity strong");
+    const body = await page.locator(".mfull .pbody").innerText();
+    expect(body).not.toContain("关闭这个话题");
+    expect(body).toContain("技能");
+  });
 });
 
 describe("应用页和收藏页的来源筛选", () => {

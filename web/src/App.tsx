@@ -10,15 +10,16 @@ import { JobOverlay } from "./components/JobDetail.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
-import { MobileList, Sheet } from "./components/Mobile.tsx";
+import { MobileRoot, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Apps } from "./components/Apps.tsx";
-import { Sidebar } from "./components/Sidebar.tsx";
+import { Rail, Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
+import { FeedPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
@@ -287,6 +288,7 @@ function AppShell() {
   if (settings.mounted) {
     return (
       <>
+        {narrow ? null : <Rail fixed />}
         <SettingsPage narrow={narrow} leaving={settings.leaving} />
         {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
@@ -299,14 +301,16 @@ function AppShell() {
     );
   }
 
-  if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (s.page === "apps") return <><Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  const rail = narrow ? null : <Rail fixed />;
+  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {
     return (
       <>
         {/* 知识库自己能拖文件进分类，这里不接管，免得一次拖放传两份 */}
+        {rail}
         <Knowledge narrow={narrow} leaving={knowledge.leaving} />
         {narrow ? mobileLayers : null}
         {toast}
@@ -338,7 +342,7 @@ function AppShell() {
       <>
         <div className="mapp">
           <div className={`mpane list${s.mobile === "list" ? "" : " back"}`}>
-            <MobileList />
+            <MobileRoot />
           </div>
           {topicsPane.mounted && topicsTarget.current ? (
             <div className={`mpane topics${topicsPane.leaving ? " out" : s.mobile === "chat" ? " back" : ""}`}>
@@ -370,6 +374,7 @@ function AppShell() {
       className={`app${fullPage ? " preview-full" : ""}${sideHidden ? " side-collapsed" : ""}`}
       style={!sideHidden && sideWidth ? { ["--side-width" as string]: `${sideWidth}px` } : undefined}
     >
+      <Rail />
       <div ref={sidestack} className="sidestack" inert={sideHidden}>
         <div className={`sidepane home${hasSecondarySide ? " away" : ""}`} aria-hidden={hasSecondarySide ? true : undefined}>
           <Sidebar />
@@ -401,7 +406,7 @@ function AppShell() {
           />
         ) : null}
       </div>
-      {home ? <Home /> : <Chat />}
+      {home ? (s.homeView === "feed" ? <FeedPage /> : <Home />) : <Chat />}
       {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
       <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={desktopWidth ? { ["--desk-w" as string]: `${desktopWidth}px` } : undefined}>
         {desktopFocus && !widePage && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}

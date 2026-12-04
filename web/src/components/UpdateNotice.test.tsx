@@ -14,6 +14,9 @@ const state = vi.hoisted(() => ({
   sub: null,
   update: null as UpdateCheck | null,
   pluginUpdates: [] as PluginUpdate[],
+  page: "main",
+  homeView: "home",
+  feed: [],
   settings: {
     revision: 1,
     settings: {
@@ -43,6 +46,8 @@ vi.mock("../store.ts", () => ({
   openSettings: vi.fn(),
   openStars: vi.fn(),
   openApps: vi.fn(),
+  openFeed: vi.fn(),
+  select: vi.fn(),
   MOCK: false,
   toggleSideCollapsed: vi.fn(),
   closeSettings: vi.fn(),
@@ -59,9 +64,9 @@ vi.mock("./Panel.tsx", () => ({ Panel: () => null }));
 vi.mock("./Markdown.tsx", () => ({ Markdown: () => null }));
 vi.mock("./Usage.tsx", () => ({ UsageSection: () => null }));
 
-import { MobileList } from "./Mobile.tsx";
+import { MobileMe } from "./Mobile.tsx";
 import { SettingsPage } from "./Settings.tsx";
-import { Sidebar } from "./Sidebar.tsx";
+import { MeMenu, Rail } from "./Sidebar.tsx";
 
 describe("新版本小箭头提示", () => {
   beforeEach(() => {
@@ -70,23 +75,52 @@ describe("新版本小箭头提示", () => {
     state.section = "about";
   });
 
-  it("左栏底部「设置」有新版本时带强调色小箭头和读屏说明，没有时不显示", () => {
-    const plain = renderToStaticMarkup(<Sidebar />);
-    expect(plain).toContain(">设置</span>");
-    expect(plain).not.toContain("update-dot");
-    expect(plain).not.toContain("有新版本");
+  it("竖栏「我」有新版本或可更新插件时带圆点，没有时不显示", () => {
+    const plain = renderToStaticMarkup(<Rail />);
+    expect(plain).toContain('class="rail-me"');
+    expect(plain).not.toContain("rail-dot");
 
     state.update = { status: "up-to-date", latest: "1.14.0" };
-    expect(renderToStaticMarkup(<Sidebar />)).not.toContain("update-dot");
+    expect(renderToStaticMarkup(<Rail />)).not.toContain("rail-dot");
 
     state.update = { status: "error", error: "请求超时" };
-    expect(renderToStaticMarkup(<Sidebar />)).not.toContain("update-dot");
+    expect(renderToStaticMarkup(<Rail />)).not.toContain("rail-dot");
 
     state.update = { status: "available", latest: "1.15.0" };
-    const withUpdate = renderToStaticMarkup(<Sidebar />);
-    expect(withUpdate).toContain('class="update-dot"');
-    expect(withUpdate).toContain('title="有新版本 1.15.0"');
-    expect(withUpdate).toContain('aria-label="有新版本 1.15.0"');
+    expect(renderToStaticMarkup(<Rail />)).toContain('class="rail-dot"');
+
+    state.update = null;
+    state.pluginUpdates = [{ id: "github", source: "official", current: "1.0.0", latest: "1.2.0" }];
+    expect(renderToStaticMarkup(<Rail />)).toContain('class="rail-dot"');
+  });
+
+  it("「我」菜单里插件和设置各带自己的版本提示", () => {
+    const plain = renderToStaticMarkup(<MeMenu onPick={() => {}} />);
+    expect(plain).toContain(">插件</span>");
+    expect(plain).toContain(">设置</span>");
+    expect(plain).not.toContain("update-dot");
+
+    state.pluginUpdates = [
+      { id: "github", source: "official", current: "1.0.0", latest: "1.2.0" },
+      { id: "email", source: "official", current: "1.0.0", latest: "1.1.0" },
+    ];
+    state.update = { status: "available", latest: "1.15.0" };
+    const withUpdate = renderToStaticMarkup(<MeMenu onPick={() => {}} />);
+    expect(withUpdate).toMatch(/插件<span class="update-dot" title="2 个插件有新版本" role="img" aria-label="2 个插件有新版本"/);
+    expect(withUpdate).toMatch(/设置<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0"/);
+  });
+
+  it("手机「我」页的设置、插件入口带小箭头，没有时保持原样", () => {
+    const plain = renderToStaticMarkup(<MobileMe />);
+    expect(plain).toContain(">设置</span>");
+    expect(plain).toContain(">插件</span>");
+    expect(plain).not.toContain("update-dot");
+
+    state.update = { status: "available", latest: "1.15.0" };
+    state.pluginUpdates = [{ id: "github", source: "official", current: "1.0.0", latest: "1.2.0" }];
+    const withUpdate = renderToStaticMarkup(<MobileMe />);
+    expect(withUpdate).toMatch(/设置<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0"/);
+    expect(withUpdate).toMatch(/插件<span class="update-dot" title="1 个插件有新版本" role="img" aria-label="1 个插件有新版本"/);
   });
 
   it("设置页桌面导航和手机列表中「关于」有新版本时带小箭头，没有时不显示", () => {
@@ -105,40 +139,5 @@ describe("新版本小箭头提示", () => {
     state.section = null;
     const mobileUpdate = renderToStaticMarkup(<SettingsPage narrow leaving={false} />);
     expect(mobileUpdate).toMatch(/关于<span class="update-dot" title="有新版本 1\.15\.0" role="img" aria-label="有新版本 1\.15\.0">/);
-  });
-
-  it("手机端首页设置入口有新版本时带小箭头，没有时保持原样", () => {
-    const plain = renderToStaticMarkup(<MobileList />);
-    expect(plain).toContain('class="me"');
-    expect(plain).not.toContain("has-update");
-    expect(plain).not.toContain("update-dot");
-
-    state.update = { status: "available", latest: "1.15.0" };
-    const withUpdate = renderToStaticMarkup(<MobileList />);
-    expect(withUpdate).toContain('class="me has-update"');
-    expect(withUpdate).toContain('class="update-dot"');
-    expect(withUpdate).toContain('aria-label="有新版本 1.15.0"');
-  });
-
-  it("左栏与手机首页「插件」入口有可更新插件时带圆点与个数说明，没有时保持原样", () => {
-    const desktopPlain = renderToStaticMarkup(<Sidebar />);
-    expect(desktopPlain).toContain(">插件</span>");
-    expect(desktopPlain).not.toContain("update-dot");
-
-    const mobilePlain = renderToStaticMarkup(<MobileList />);
-    expect(mobilePlain).toContain('title="插件"');
-    expect(mobilePlain).not.toContain("个插件有新版本");
-
-    state.pluginUpdates = [
-      { id: "github", source: "official", current: "1.0.0", latest: "1.2.0" },
-      { id: "email", source: "official", current: "1.0.0", latest: "1.1.0" },
-    ];
-    const desktopUpdate = renderToStaticMarkup(<Sidebar />);
-    expect(desktopUpdate).toMatch(/插件<span class="update-dot" title="2 个插件有新版本" role="img" aria-label="2 个插件有新版本"/);
-
-    const mobileUpdate = renderToStaticMarkup(<MobileList />);
-    expect(mobileUpdate).toContain('class="hob-icon-btn has-update"');
-    expect(mobileUpdate).toContain('title="插件 · 2 个插件有新版本"');
-    expect(mobileUpdate).toContain('aria-label="2 个插件有新版本"');
   });
 });

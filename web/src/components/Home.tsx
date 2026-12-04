@@ -13,7 +13,7 @@ import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
 import { Select } from "./Select.tsx";
 
-function greeting(hour = new Date().getHours()): string {
+export function greeting(hour = new Date().getHours()): string {
   if (hour < 6) return t("夜深了");
   if (hour < 11) return t("早上好");
   if (hour < 13) return t("中午好");

@@ -78,7 +78,7 @@ export function Stars({ narrow }: { narrow: boolean }) {
     </div>
   );
   return <main className={`setpage stars-page${narrow ? " narrow" : ""}`}>
-    {narrow ? <><div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div>{conversations.length ? filters : null}</> : (
+    {narrow ? <><div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={() => goHome()}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div>{conversations.length ? filters : null}</> : (
       <nav className="setnav" aria-label={t("收藏")}>
         <SetNavHead title={t("收藏")} onBack={goHome} />
         <div className="setnav-scroll">

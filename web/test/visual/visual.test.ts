@@ -48,13 +48,13 @@ type View = {
   mobileReady?: string;
 };
 
-// 每页电脑、手机各一张；首页和对话再加深色。手机上的首页就是列表页，设置等整页在手机上也是整页。
+// 每页电脑、手机各一张；首页和对话再加深色。手机上的首页是「首页」标签，对话和设置这些整页照常。
 const VIEWS: View[] = [
   { id: "home", scene: "s1", hash: "", size: DESKTOP, click: ".side-home", ready: "main.home .hboard" },
-  { id: "home", scene: "s1", hash: "", size: MOBILE, ready: ".mlist" },
+  { id: "home", scene: "s1", hash: "", size: MOBILE, ready: ".mtabpage.mhome main.ph" },
   // 深色首页：同一份数据换个主题（?dark=1 是演示模式切深色的开关）
   { id: "home-dark", scene: "s1", query: "&dark=1", hash: "", size: DESKTOP, click: ".side-home", ready: "main.home .hboard" },
-  { id: "home-dark", scene: "s1", query: "&dark=1", hash: "", size: MOBILE, ready: ".mlist" },
+  { id: "home-dark", scene: "s1", query: "&dark=1", hash: "", size: MOBILE, ready: ".mtabpage.mhome main.ph" },
   // 一条工具行（「搜索：最新 AI 动态」）加一张应用卡
   { id: "chat", scene: "act-tool", hash: "#/chat/hob", size: DESKTOP, ready: "main.chat .appcard" },
   { id: "chat", scene: "act-tool", hash: "#/chat/hob", size: MOBILE, ready: "main.chat .appcard", mobileReady: ".mpane.chat .appcard" },
@@ -147,14 +147,17 @@ async function settle(page: Page) {
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() =>
     Promise.all(
-      Array.from(document.images).map((img) =>
-        img.complete
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              img.addEventListener("load", () => resolve(), { once: true });
-              img.addEventListener("error", () => resolve(), { once: true });
-            }),
-      ),
+      // 藏着的标签页（手机根的首页 / 对话 / 动态）里的懒加载图不会开始加载，别等它们
+      Array.from(document.images)
+        .filter((img) => img.getClientRects().length > 0)
+        .map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.addEventListener("load", () => resolve(), { once: true });
+                img.addEventListener("error", () => resolve(), { once: true });
+              }),
+        ),
     ),
   );
   for (const frame of page.frames()) {

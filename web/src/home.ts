@@ -297,8 +297,8 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
 /** 输入框下面最多几颗推荐胶囊。 */
 export const SUGGESTIONS = 4;
 
-/** 首页上能摆的模块（推荐是输入框下面的胶囊，不占模块）。 */
-export type HomeModuleId = "asks" | "live" | "today" | "feed" | "apps";
+/** 首页上能摆的模块（推荐是输入框下面的胶囊，不占模块；动态有自己的一页）。 */
+export type HomeModuleId = "asks" | "live" | "today" | "apps";
 
 /** 左边宽的一栏、右边窄的一栏，各自从上往下排；两栏里都没有的就是用户收起来的。 */
 export interface HomeLayout {
@@ -307,7 +307,7 @@ export interface HomeLayout {
 }
 export type HomeColumn = keyof HomeLayout;
 
-export const DEFAULT_HOME_LAYOUT: HomeLayout = { main: ["asks", "live", "feed"], side: ["today", "apps"] };
+export const DEFAULT_HOME_LAYOUT: HomeLayout = { main: ["asks", "live"], side: ["today", "apps"] };
 const MODULES: HomeModuleId[] = [...DEFAULT_HOME_LAYOUT.main, ...DEFAULT_HOME_LAYOUT.side];
 
 /** 存下来的排布：认不出的模块丢掉（比如已经去掉的「推荐」），同一个模块只留第一次出现的；整个坏了就用默认的。 */

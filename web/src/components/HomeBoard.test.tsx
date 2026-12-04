@@ -1,14 +1,15 @@
-// 首页动态模块：平时每条右边有「聊聊」「收藏」「不感兴趣」；不感兴趣的收成一行「已减少这类推荐 · 撤销」；收藏过的写「已收藏」。
+// 「动态」一整页：每条卡片底下常驻「聊聊」「收藏」「不感兴趣」；不感兴趣的收成一行「已减少这类推荐 · 撤销」；收藏过的写「已收藏」。
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { AssistantSummary, FeedPost } from "../../../shared/types.ts";
+import type { AssistantSummary } from "../../../shared/types.ts";
+import type { FeedPost } from "../api.ts";
 
 const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn() }));
+const feed = vi.hoisted(() => ({ posts: [] as FeedPost[] }));
 
 vi.mock("../store.ts", () => ({
-  useApp: () => ({ assistants: [{ id: "hob", name: "Hob", sprite: "hob" }] as AssistantSummary[] }),
-  answer: vi.fn(), jumpToApproval: vi.fn(), loadHomeLayout: () => ({ main: ["feed"], side: [] }), openApp: vi.fn(), openApps: vi.fn(),
-  openJob: vi.fn(), openRoutine: vi.fn(), saveHomeLayout: vi.fn(), select: vi.fn(), send: vi.fn(), ...actions,
+  useApp: () => ({ assistants: [{ id: "hob", name: "Hob", sprite: "hob" }] as AssistantSummary[], feed: feed.posts, feedError: null }),
+  ...actions,
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./Apps.tsx", () => ({ AppShot: () => null }));
@@ -17,7 +18,7 @@ vi.mock("./HomeSections.tsx", () => ({ openJobRow: vi.fn() }));
 vi.mock("./Panel.tsx", () => ({ activityParts: () => ["", ""] }));
 
 import { HomeSuggest } from "./Home.tsx";
-import { Feed } from "./HomeBoard.tsx";
+import { FeedPage } from "./HomeBoard.tsx";
 
 const at = "2026-11-27T01:30:00.000Z";
 const posts: FeedPost[] = [
@@ -26,9 +27,15 @@ const posts: FeedPost[] = [
   { id: "f-3", assistantId: "hob", at, text: "这条收藏了。", starred: true },
 ];
 
-describe("首页动态", () => {
-  it("每条右边有三个动作；不感兴趣的收成一行，可以撤销", () => {
-    const html = renderToStaticMarkup(<Feed posts={posts} />);
+const renderFeed = () => {
+  feed.posts = posts;
+  return renderToStaticMarkup(<FeedPage />);
+};
+
+describe("动态一整页", () => {
+  it("每张卡片底下有三个动作；不感兴趣的收成一行，可以撤销", () => {
+    const html = renderFeed();
+    expect(html).toContain("hf-foot");
     expect(html).toContain("聊聊");
     expect(html).toContain("收藏");
     expect(html).toContain("不感兴趣");
@@ -38,9 +45,16 @@ describe("首页动态", () => {
   });
 
   it("收藏过的写「已收藏」；没看过的带未读点", () => {
-    const html = renderToStaticMarkup(<Feed posts={posts} />);
+    const html = renderFeed();
     expect(html).toContain("已收藏");
     expect(html).toContain("没看过");
+  });
+
+  it("没有动态时说实话，不用空卡片占位", () => {
+    feed.posts = [];
+    const html = renderToStaticMarkup(<FeedPage />);
+    expect(html).toContain("还没有动态");
+    expect(html).not.toContain("hf-text");
   });
 });
 

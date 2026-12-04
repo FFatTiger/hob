@@ -1078,6 +1078,22 @@ svg.i {
   align-items: center;
   gap: 6px;
 }
+/* 左栏顶部的「首页」「动态」：和底部那组同一种行，选中的那一行加深 */
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+}
+.frow.on {
+  background: var(--sel);
+  color: var(--text);
+}
+.side-nav-n {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
 /* 有新版本：强调色小圆点，放在这一行最右边（手机设置入口上贴在图标右上角） */
 .update-dot {
   flex: none;
@@ -4831,20 +4847,24 @@ button:not(:disabled):active {
   gap: 6px;
 }
 /* 手机设置列表：按组放在无边框浅灰圆角底块上，组外小号灰字标题，行间无分割线 */
-.settings-page.narrow .setbody {
+.settings-page.narrow .setbody,
+.mme .setbody {
   padding: 14px 16px calc(36px + env(safe-area-inset-bottom, 0px));
 }
-.settings-page.narrow .set-mgroup + .set-mgroup {
+.settings-page.narrow .set-mgroup + .set-mgroup,
+.mme .set-mgroup + .set-mgroup {
   margin-top: 20px;
 }
-.settings-page.narrow .set-mgroup-title {
+.settings-page.narrow .set-mgroup-title,
+.mme .set-mgroup-title {
   font-size: 12px;
   line-height: 1.4;
   font-weight: 400;
   color: var(--text3);
   padding: 0 12px 6px;
 }
-.settings-page.narrow .set-mgroup-card {
+.settings-page.narrow .set-mgroup-card,
+.mme .set-mgroup-card {
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -4852,7 +4872,8 @@ button:not(:disabled):active {
   border-radius: 12px;
   background: var(--field);
 }
-.settings-page.narrow .set-mgroup-card .setitem {
+.settings-page.narrow .set-mgroup-card .setitem,
+.mme .set-mgroup-card .setitem {
   justify-content: flex-start;
   gap: 11px;
   height: 46px;
@@ -4860,22 +4881,27 @@ button:not(:disabled):active {
   border-radius: 9px;
   background: transparent;
 }
-.settings-page.narrow .set-mgroup-card .setitem:active {
+.settings-page.narrow .set-mgroup-card .setitem:active,
+.mme .set-mgroup-card .setitem:active {
   background: var(--sel);
 }
 @media (hover: hover) {
-  .settings-page.narrow .set-mgroup-card .setitem:hover {
+  .settings-page.narrow .set-mgroup-card .setitem:hover,
+  .mme .set-mgroup-card .setitem:hover {
     background: var(--sel);
   }
 }
-.settings-page.narrow .set-mgroup-card .setitem-ic {
+.settings-page.narrow .set-mgroup-card .setitem-ic,
+.mme .set-mgroup-card .setitem-ic {
   color: var(--text2);
 }
-.settings-page.narrow .set-mgroup-card .setitem-label {
+.settings-page.narrow .set-mgroup-card .setitem-label,
+.mme .set-mgroup-card .setitem-label {
   flex: 1;
   min-width: 0;
 }
-.settings-page.narrow .set-mgroup-card .setitem-chev {
+.settings-page.narrow .set-mgroup-card .setitem-chev,
+.mme .set-mgroup-card .setitem-chev {
   color: var(--text3);
 }
 /* 设置 → 通知：已订阅的设备一行（名称、时间、删除） */
@@ -9047,6 +9073,731 @@ main.home { align-items: flex-start; }
 .plus-menu .pm-back { flex: none; color: var(--text2); font-size: 13px; }
 .plus-menu .pm-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 @media (hover: hover) { .plus-menu button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); } }
+/* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
+
+/* ---------------- 电脑最左边的竖栏 ----------------
+   首页 / 对话 / 动态，最底下「我」：和手机底部标签栏同样四个去处。底色和左栏一样，靠选中的浅块区分。 */
+.rail {
+  flex: none;
+  width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0 14px;
+  background: var(--side);
+}
+.rail .sp {
+  flex: 1;
+}
+.rail-i {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 60px;
+  padding: 7px 0 6px;
+  border-radius: 14px;
+  color: var(--text2);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.rail-i.on {
+  background: var(--sel);
+  color: var(--text);
+}
+@media (hover: hover) {
+  .rail-i:not(.on):hover {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+    color: var(--text);
+  }
+}
+.rail-ic {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.rail-t {
+  font-size: 11px;
+  font-weight: 500;
+}
+.rail-n {
+  position: absolute;
+  top: -5px;
+  left: calc(100% - 6px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--side);
+}
+.rail-me {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--text2);
+}
+.rail-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--side);
+}
+.rail-menu button > span:not(.pm-ic) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* 收藏、知识库、插件、设置、应用这些整页：竖栏固定在最左边，整页让出它的宽度 */
+.rail.fixed {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+}
+.rail.fixed ~ .setpage {
+  left: 72px;
+}
+/* 竖栏和左栏挨着：左栏左边不再留自己的边 */
+.rail + .sidestack .side {
+  padding-left: 4px;
+}
+
+/* ---------------- 动态 ----------------
+   一整页的内容流：电脑上是中间一栏（居中、限宽，像读文章），手机上是「动态」标签。
+   一条一张浅底大圆角卡片，图片放大，操作常驻在卡片底下，带图标。 */
+.feedpage {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--bg);
+}
+.feed-in {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 56px 24px 12vh;
+}
+.feed-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.feed-head h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px;
+}
+.feed-sub {
+  margin-top: 2px;
+  color: var(--text3);
+  font-size: 13.5px;
+}
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 24px;
+}
+.feed-card {
+  padding: 18px 18px 10px;
+  border-radius: 24px;
+  background: var(--field);
+}
+.feed-card:has(.hf-less) {
+  padding: 12px 18px;
+  background: transparent;
+}
+.feed-card .hf-text {
+  margin-top: 6px;
+  font-size: 15px;
+  line-height: 1.75;
+}
+.feed-card .hf-img {
+  max-height: 420px;
+  margin-top: 14px;
+  border-radius: 18px;
+}
+.feed-card .hf-link {
+  margin-top: 14px;
+}
+.hf-foot {
+  display: flex;
+  gap: 4px;
+  margin: 10px 0 0 -8px;
+}
+.hf-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--text2);
+  font-size: 13px;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.hf-foot button.on {
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .hf-foot button:hover {
+    background: var(--sel);
+    color: var(--text);
+  }
+}
+.feed-empty {
+  margin-top: 40px;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1.7;
+}
+/* 手机「动态」标签：标题和另外几页对齐 */
+.mtabpage.mfeed .feedpage {
+  min-height: 0;
+}
+.mtabpage.mfeed .feed-in {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) var(--tabbar-space) calc(14px + env(safe-area-inset-left, 0px));
+}
+.mtabpage.mfeed .feed-head,
+.mtabpage.mfeed .feed-sub {
+  padding: 0 4px;
+}
+.mtabpage.mfeed .feed-list {
+  margin-top: 16px;
+  gap: 12px;
+}
+
+/* ---------------- 手机标签栏 ----------------
+   手机的根页是三个标签：首页、对话、我。标签栏是一颗浮在底部的玻璃胶囊（照 iOS 新版的悬浮标签栏）：
+   内容一直滚到屏幕底，从胶囊后面透过去；选中的那一格是胶囊里再深一层的小胶囊。
+   切走的那页只是藏起来，回来时还在原来的位置。对话、设置这些整页盖上来时，标签栏跟着列表一起被盖住。 */
+.mpane.list {
+  --tabbar-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  /* 内容最后一行要能滚到胶囊上面：胶囊高 + 离底的距离 + 一点余量 */
+  --tabbar-space: calc(64px + var(--tabbar-bottom) + 16px);
+}
+.mtabpage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mtabpage[hidden] {
+  display: none;
+}
+.mtabpage .mlist,
+.mtabpage.mhome .home-in,
+.mme .setbody {
+  padding-bottom: var(--tabbar-space) !important;
+}
+/* 三页的大标题：照 iOS 大标题，左对齐、粗一点；首页用问候语当标题，不另加 */
+.mtitle {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px; /* 三页的标题行一样高：对话页右边有按钮、「我」没有，标题不跟着上下跳 */
+}
+.mtabs {
+  position: absolute;
+  left: 50%;
+  bottom: var(--tabbar-bottom);
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  width: min(320px, calc(100% - 48px));
+  height: 64px;
+  padding: 5px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  backdrop-filter: saturate(180%) blur(22px);
+  box-shadow:
+    inset 0 0 0 .5px color-mix(in srgb, var(--text) 10%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent),
+    0 10px 30px -6px rgba(0, 0, 0, .18),
+    0 2px 6px rgba(0, 0, 0, .06);
+}
+.dark .mtabs {
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  box-shadow:
+    inset 0 0 0 .5px color-mix(in srgb, #fff 14%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 10%, transparent),
+    0 10px 30px -6px rgba(0, 0, 0, .6),
+    0 2px 6px rgba(0, 0, 0, .3);
+}
+.mtab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 999px;
+  color: var(--text2);
+  -webkit-tap-highlight-color: transparent;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.mtab.on {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.mtab-ic {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 26px;
+}
+.mtab.on .mtab-ic svg {
+  stroke-width: 2.1;
+}
+.mtab-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.tab-count {
+  position: absolute;
+  top: -3px;
+  left: calc(100% - 7px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.tab-dot {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* 「应用」标签：应用页本来是盖满屏幕的整页，放进标签里就跟着标签页排 */
+.mtabpage.mapps .setpage {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  animation: none;
+}
+.mtabpage.mapps .apps-main {
+  padding-bottom: var(--tabbar-space);
+}
+
+/* 首页标签：内容还是电脑首页那一份，排成一列 */
+.mtabpage.mhome .home {
+  min-height: 0;
+}
+.mtabpage.mhome .home-in {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px))
+    28px calc(14px + env(safe-area-inset-left, 0px));
+}
+.mtabpage.mhome .home-head {
+  margin-bottom: 12px;
+  padding: 0 4px; /* 标题和另外两页的大标题左边对齐（那两页的页头内边距是 18px） */
+}
+.mtabpage.mhome .home-hi {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.mtabpage.mhome .home-in h1 {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 40px;
+}
+/* 模块：两栏在这里合成一列（.home-in 的容器宽度就小于断点），间距和列表页一样 */
+.mtabpage.mhome .hboard {
+  gap: 14px;
+  margin-top: 22px;
+}
+.mtabpage.mhome .hcol {
+  gap: 14px;
+}
+.mtabpage.mhome .hm {
+  padding: 18px 16px 20px;
+  border-radius: 22px;
+}
+/* 推荐胶囊一行横向滑动，一颗颗不缩，滚到头就停 */
+.mtabpage.mhome .home-sug {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.mtabpage.mhome .home-sug::-webkit-scrollbar {
+  display: none;
+}
+.mtabpage.mhome .sg {
+  flex: none;
+  max-width: 78%;
+}
+/* 「我」：分组卡片照手机设置页 */
+.mme {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.mme .setbody {
+  padding-bottom: 24px;
+}
+
+/* ---------------- 手机首页 ----------------
+   不是电脑首页那两栏模块的缩小版：按单手看一眼的顺序排——问候和日期，三个数字方块，
+   一句话的入口和推荐胶囊，然后等你处理、进行中、今天各一节。内容自己竖着滚，最后一块能滚到标签栏上面。 */
+.ph {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px))
+    var(--tabbar-space) calc(18px + env(safe-area-inset-left, 0px));
+}
+/* 标题和「对话」「我」两页的大标题一样高、左边对齐 */
+.ph-head h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  line-height: 40px;
+}
+.ph-head p {
+  color: var(--text3);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+/* 三个数字：一行三格；有数的那格暖底、数字橙色，零的那格数字变浅，但整格不变淡 */
+.ph-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+.ph-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 20px;
+  background: var(--field);
+  text-align: left;
+}
+.ph-tile.hot {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+}
+.ph-tile:disabled {
+  cursor: default;
+}
+.ph-n {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.ph-tile.hot .ph-n {
+  color: var(--accent);
+}
+.ph-tile:disabled .ph-n {
+  color: var(--text3);
+}
+.ph-l {
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 有事跟助手说：整行一颗胶囊，左边小头像，右边发送图标；点了进主助手的对话 */
+.ph-say {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 52px;
+  margin-top: 14px;
+  padding: 0 16px 0 12px;
+  border-radius: 999px;
+  background: var(--field);
+  text-align: left;
+}
+.ph-say > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-say > svg {
+  flex: none;
+  color: var(--text3);
+}
+@media (hover: hover) {
+  .ph-say:hover {
+    background: var(--sel);
+  }
+}
+/* 推荐胶囊：一行横着滑，不换行；每颗高一点，最长占八成宽，放不下就省略号 */
+.ph-sug {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* 和等你处理卡片一样伸到屏幕边，滑的时候不在内容边上被硬切 */
+  margin: 10px -18px 0;
+  padding: 0 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.ph-sug::-webkit-scrollbar {
+  display: none;
+}
+.ph-sug .sg {
+  flex: none;
+  max-width: 80%;
+  height: 34px;
+  font-size: 13.5px;
+}
+.ph-sug .sg > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 区段：标题小、浅，后面的数是更浅的灰，和下面隔一点 */
+.ph-sec {
+  margin-top: 28px;
+  scroll-margin-top: calc(10px + env(safe-area-inset-top, 0px));
+}
+.ph-sec h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 4px;
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.ph-sec h2 span {
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+/* 等你处理：卡片一张张横着滑，停在整张上；左右伸到屏幕边，多张时露出下一张一点边 */
+.ph-asks {
+  display: flex;
+  gap: 10px;
+  margin: 0 -18px;
+  padding: 0 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+}
+.ph-asks::-webkit-scrollbar {
+  display: none;
+}
+.ph-ask {
+  flex: none;
+  width: calc(100% - 28px);
+  padding: 16px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  scroll-snap-align: start;
+}
+.ph-ask:only-child {
+  width: 100%;
+}
+.ph-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  color: var(--text2);
+  font-size: 13px;
+  text-align: left;
+}
+.ph-name {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+.ph-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-where::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--text3);
+}
+.ph-when {
+  flex: none;
+  margin-left: auto;
+  color: var(--text3);
+}
+.ph-q {
+  margin-top: 12px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -.005em;
+  text-wrap: pretty;
+}
+.ph-d {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 6px;
+  color: var(--text2);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.ph-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.ph-opt {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 38px;
+  padding: 0 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-opt.rec {
+  background: var(--text);
+  color: var(--bg);
+}
+@media (hover: hover) {
+  .ph-opt:not(.rec):hover {
+    background: color-mix(in srgb, var(--bg) 92%, var(--text));
+  }
+  .ph-opt.rec:hover {
+    opacity: .86;
+  }
+}
+/* 进行中、今天：照手机设置页的分组卡片，行和行之间不画线 */
+.ph-group {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 20px;
+  background: var(--field);
+}
+.ph-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 16px;
+  text-align: left;
+}
+.ph-row:active {
+  background: var(--sel);
+}
+@media (hover: hover) {
+  .ph-row:hover {
+    background: var(--sel);
+  }
+}
+.ph-row.live {
+  align-items: flex-start;
+}
+.ph-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ph-t {
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ph-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.ph-ic.next {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--accent);
+}
+.ph-ic.done {
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg));
+  color: var(--ok);
+}
+.ph-quiet {
+  margin-top: 38px;
+  padding: 0 4px;
+  color: var(--text3);
+  font-size: 14px;
+  line-height: 1.6;
+}
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: 12px 14px 14px; box-sizing: border-box; }

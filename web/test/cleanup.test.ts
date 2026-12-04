@@ -128,12 +128,12 @@ describe("前端失败路径", () => {
     await go("?mock=1&scene=topics&lang=zh-CN#/group/t-remember");
     await check(root);
     await go("?mock=1&lang=zh-CN");
-    await page.locator('.sidestack button[title="首页"]').click();
+    await page.locator('.rail button.side-home').click();
     await page.locator(".sidestack button.more").filter({ hasText: "全部" }).last().click();
     await check(top);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await go("?mock=1&a=hob&desktop=ready&lang=zh-CN");
+    await go("?mock=1&a=hob&desktop=ready&lang=zh-CN&tab=chats");
     await page.getByText("主助手", { exact: true }).first().click();
     await page.getByRole("button", { name: "助手信息" }).click();
     expect(await page.getByRole("button", { name: "收起右栏" }).count()).toBe(0);
@@ -215,14 +215,17 @@ describe("前端失败路径", () => {
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
-    await page.getByRole("button", { name: "插件", exact: true }).first().click();
+    await page.locator(".rail-me").click();
+    await page.locator(".rail-menu button", { hasText: "插件" }).click();
     await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/?mock=1&scene=plugin-demo&lang=zh-CN`);
     const dismiss = page.getByRole("button", { name: "暂不开启" });
     if (await dismiss.isVisible()) await dismiss.click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
+    // 手机上的插件入口在底部「我」页（顶栏只留头像、搜索、新建）
+    await page.locator(".mtab", { hasText: "我" }).click();
+    await page.locator(".mme .setitem", { hasText: "插件" }).click();
     await expect.poll(() => new URL(page.url()).hash).toBe("#/plugins");
   }, BROWSER_TEST_TIMEOUT);
   it("工具开关和助手范围保存到插件，没有提供方式的选项", async () => {

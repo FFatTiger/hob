@@ -246,7 +246,7 @@ export function GroupSidebar({ groupId }: { groupId?: string }) {
   return (
     <aside className="side gside">
       <div className="gside-head">
-        <button className="hob-icon-btn" title={t("返回首页")} onClick={goHome}>
+        <button className="hob-icon-btn" title={t("返回首页")} onClick={() => goHome()}>
           <Icon name="left" size={20} />
         </button>
         <GroupCluster g={g} assistants={s.assistants} size={30} />
@@ -406,7 +406,7 @@ export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
   return (
     <aside className="side gside">
       <div className="gside-head">
-        <button className="hob-icon-btn" title={t("返回首页")} onClick={goHome}>
+        <button className="hob-icon-btn" title={t("返回首页")} onClick={() => goHome()}>
           <Icon name="left" size={20} />
         </button>
         <Avatar assistantId={a.id} sprite={a.sprite} size={30} />

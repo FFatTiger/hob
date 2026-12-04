@@ -1,6 +1,5 @@
-// 346：首页动态那一行的操作（聊聊 / 收藏 / 不感兴趣）在触屏上一直显示、能点；有鼠标时还是悬停才出现。
-// 光给 hasTouch 不够：Chrome 的触摸模拟不一定把 hover 报成 none，用 CDP 明确指定。
-// 手机壳不画首页（App.tsx 的 narrow 分支直接返回列表页），所以这里挂的是首页模块自己的 fixture。
+// 350：动态从首页模块搬成了一整页。操作（聊聊 / 收藏 / 不感兴趣）常驻在每张卡片底下，
+// 不用悬停——触屏和鼠标都一样。这里看真页面：手机上切到「动态」标签，电脑上点竖栏「动态」。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -49,52 +48,29 @@ afterAll(async () => {
   await server?.close();
 });
 
-describe("没有悬停的手机", () => {
-  it("动态那一行的操作一直显示，标题没被挤掉，点「不感兴趣」真的生效", async () => {
-    await phone.goto(`${base}/test/home-feed-fixture.html?mock=1&scene=s1`, { waitUntil: "load" });
-    await phone.waitForSelector(".hf-actions");
-    // fixture 没有 viewport meta，不能开 isMobile：那样布局宽度会按 980 算，测的就不是手机宽度了
+describe("动态一整页的操作", () => {
+  it("手机上切到「动态」标签，每张卡片底下的操作一直显示，点「不感兴趣」真的生效", async () => {
+    await phone.goto(`${base}/?mock=1&scene=s1&tab=feed`, { waitUntil: "load" });
+    await phone.waitForSelector(".feedpage .feed-card .hf-foot");
     expect(await phone.evaluate(() => innerWidth)).toBe(PHONE.width);
-    expect(await opacityOf(phone, ".hf:not(.hf-less) .hf-actions")).toBe(1);
-
-    const row = phone.locator(".hf:not(.hf-less)").nth(1);
-    // 操作落在名字右边、正文框里：不压住名字，也不溢出正文
-    const boxes = await row.evaluate((el) => {
-      const box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
-      const name = box(".hf-name");
-      const acts = box(".hf-actions");
-      return { nameRight: name.right, actsLeft: acts.left, actsRight: acts.right, bodyRight: box(".hf-body").right };
-    });
-    expect(boxes.nameRight).toBeLessThanOrEqual(boxes.actsLeft + 0.5);
-    expect(boxes.actsRight).toBeLessThanOrEqual(boxes.bodyRight + 0.5);
+    expect(await opacityOf(phone, ".hf:not(.hf-less) .hf-foot")).toBe(1);
 
     const less = await phone.locator(".hf-less").count();
-    await row.locator(".hf-actions button", { hasText: "不感兴趣" }).click();
+    await phone.locator(".hf:not(.hf-less) .hf-foot button", { hasText: "不感兴趣" }).first().click();
     await phone.waitForFunction((n) => document.querySelectorAll(".hf-less").length === n + 1, less);
     expect(await phone.locator(".hf-less .hf-undo").count()).toBeGreaterThan(0);
   }, TIMEOUT);
-});
 
-describe("有悬停的电脑", () => {
-  it("动态那一行的操作平时隐藏，鼠标移上去才出现", async () => {
+  it("电脑上竖栏「动态」打开同一页，操作也不用悬停", async () => {
     const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
     const page = await context.newPage();
     page.setDefaultTimeout(60_000);
     try {
-      await page.goto(`${base}/test/home-feed-fixture.html?mock=1&scene=s1`, { waitUntil: "load" });
-      await page.waitForSelector(".hf-actions");
-      expect(await opacityOf(page, ".hf:not(.hf-less) .hf-actions")).toBe(0);
-      await page.locator(".hf:not(.hf-less)").first().hover();
-      await page.waitForFunction(() => {
-        const el = document.querySelector<HTMLElement>(".hf:not(.hf-less) .hf-actions");
-        return el !== null && Number(getComputedStyle(el).opacity) === 1;
-      });
-      // 移开又收起来
-      await page.locator(".home-head").hover();
-      await page.waitForFunction(() => {
-        const el = document.querySelector<HTMLElement>(".hf:not(.hf-less) .hf-actions");
-        return el !== null && Number(getComputedStyle(el).opacity) === 0;
-      });
+      await page.goto(`${base}/?mock=1&scene=s1`, { waitUntil: "load" });
+      await page.locator(".side-feed").click();
+      await page.waitForSelector(".feedpage .feed-card .hf-foot");
+      expect(await opacityOf(page, ".hf:not(.hf-less) .hf-foot")).toBe(1);
+      expect(await page.locator(".hf:not(.hf-less) .hf-foot button", { hasText: "不感兴趣" }).first().isVisible()).toBe(true);
     } finally {
       await context.close();
     }

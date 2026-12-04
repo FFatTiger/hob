@@ -1,10 +1,13 @@
-// 左栏：搜索和回首页 + 置顶助手和群 + 首页各组（待确认 / 进行中 / 对话 / 最近任务 / 定时任务）+ 底部设置。
-// 置顶跟着整栏一起滚，「设置」固定在底部；置顶头像可以按住拖着换位置。
+// 左栏：搜索和回首页 + 置顶助手和群 + 首页各组（待确认 / 进行中 / 对话 / 最近任务 / 定时任务）。
+// 收藏、知识库、插件、设置在竖栏底部「我」的菜单里；左栏只放对话列表。
+// 置顶跟着整栏一起滚；置顶头像可以按住拖着换位置。
 import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { goHome, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
+import { createPortal } from "react-dom";
+import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, select, toggleSideCollapsed, useApp } from "../store.ts";
+import { useMenu } from "./use-menu.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -14,8 +17,6 @@ import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
 
 export function Sidebar() {
   const s = useApp();
-  const updateVersion = availableVersion(s.update);
-  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false);
   const pinRows = useRows(drag.order, (row) => row.id);
@@ -36,9 +37,6 @@ export function Sidebar() {
           <kbd className="search-kbd">{cmdkShortcut()}</kbd>
         </button>
         {s.sel || s.gsel ? <button className="hob-icon-btn" title={t("收起左栏")} aria-label={t("收起左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
-        <button className={`hob-icon-btn side-home${!s.sel && !s.gsel ? " on" : ""}`} title={t("首页")} onClick={goHome}>
-          <Icon name="home" size={18} />
-        </button>
         <PlusButton />
       </div>
       <div className="side-scroll">
@@ -61,31 +59,70 @@ export function Sidebar() {
         </div>
         <HomeSections size={42} markSel />
       </div>
-      <div className="side-foot">
-        <button className="frow" onClick={openStars}><Icon name="star" size={18} /><span className="sp">{t("收藏")}</span></button>
-        <button className="frow" onClick={() => openPlugins()}>
-          <Icon name="plugin" size={18} />
-          <span className="sp">
-            {t("插件")}
-            {pluginUpdateCount > 0 ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}
-          </span>
-        </button>
-        <button className="frow" onClick={openKnowledge}>
-          <Icon name="archive" size={18} />
-          <span className="sp">{t("知识库")}</span>
-        </button>
-        <button className="frow" onClick={openApps}>
-          <Icon name="apps" size={18} />
-          <span className="sp">{t("应用")}</span>
-        </button>
-        <button className="frow" onClick={openSettings}>
-          <Icon name="gear" size={18} />
-          <span className="sp">
-            {t("设置")}
-            {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </span>
-        </button>
-      </div>
     </aside>
+  );
+}
+
+/**
+ * 最左边的一条竖栏：首页、对话、动态、应用，最底下「我」。和手机底部的标签栏一一对应（照 Slack 电脑版）。
+ * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、插件、设置。
+ * 收藏、知识库、插件、设置、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
+ */
+/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页和电脑竖栏用的是同一份。 */
+export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
+  const s = useApp();
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  return (
+    <>
+      <button role="menuitem" onClick={() => onPick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
+      <button role="menuitem" onClick={() => onPick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
+      <button role="menuitem" onClick={() => onPick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
+      <button role="menuitem" onClick={() => onPick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
+    </>
+  );
+}
+
+export function Rail({ fixed }: { fixed?: boolean }) {
+  const s = useApp();
+  const menu = useMenu("left");
+  const main = s.page === "main";
+  const home = main && !s.sel && !s.gsel;
+  const fresh = s.feed.filter((post) => post.unread).length;
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
+  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark" | "apps", label: string, run: () => void, badge?: number) => (
+    <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
+      <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className="rail-n">{badge > 99 ? "99+" : badge}</span> : null}</span>
+      <span className="rail-t">{label}</span>
+    </button>
+  );
+  const pick = (run: () => void) => { menu.close(); run(); };
+  return (
+    <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
+      {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome())}
+      {item("rail-chats", main && !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
+      {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh)}
+      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
+      <span className="sp" />
+      <button
+        type="button"
+        className={`rail-me${updateVersion || pluginUpdateCount ? " has-update" : ""}`}
+        title={t("我")}
+        aria-label={t("我")}
+        aria-expanded={menu.menu !== null}
+        onClick={(event) => menu.toggle("me", event.currentTarget)}
+      >
+        <Icon name="user" size={18} />
+        {updateVersion || pluginUpdateCount ? <span className="rail-dot" /> : null}
+      </button>
+      {menu.menu ? createPortal(
+        <div className="plus-menu rail-menu" ref={menu.box} role="menu">
+          <MeMenu onPick={pick} />
+        </div>,
+        document.body,
+      ) : null}
+    </nav>
   );
 }

@@ -114,6 +114,10 @@ export interface WorklogState {
 }
 export type PluginPage = "installed" | "market" | "new";
 export type MobilePage = "list" | "topics" | "chat";
+/** 手机底部标签栏：首页、对话、我。切标签不进历史，返回键照旧退对话、退设置这些叠上去的页。 */
+export type MobileTab = "home" | "chats" | "feed" | "apps" | "me";
+/** 电脑上没打开对话时中间那一栏：首页还是动态。 */
+export type HomeView = "home" | "feed";
 export type { SettingsSection } from "./route.ts";
 
 /** 设置分栏下的一层：手机标题栏显示 title，返回回到分栏。 */
@@ -263,6 +267,8 @@ export interface State {
   pending: Record<string, PendingMessage[]>; // 发件箱：点了发送还没被服务端那条顶替的消息
   nonce: number; // 让输入框重新聚焦／重新量高度
   mobile: MobilePage;
+  mtab: MobileTab; // 手机根页显示哪个标签（mobile 是 list 时）
+  homeView: HomeView; // 电脑上没选对话时中间显示首页还是动态
   sheet: boolean; // 手机上右栏内容的全屏页
   menu: { id: string; x: number; y: number } | null; // 助手右键 / 长按菜单（视口坐标）
   tick: number; // 定时刷新“进行中 · N 分钟”
@@ -389,6 +395,11 @@ function saveGroupPrefs(prefs: Record<string, GroupPrefs>) {
 }
 
 const themeFromUrl = params.get("dark") === "1";
+/** 手机打开先看首页；演示和测试可以用 ?tab=chats / ?tab=me 指定。 */
+function initialTab(): MobileTab {
+  const tab = params.get("tab");
+  return tab === "chats" || tab === "feed" || tab === "apps" || tab === "me" ? tab : "home";
+}
 
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
 const bootRoute = parseRoute(location.hash);
@@ -492,6 +503,8 @@ function initial(): State {
     pending: {},
     nonce: 0,
     mobile: "list",
+    mtab: initialTab(),
+    homeView: params.get("view") === "feed" ? "feed" : "home",
     sheet: false,
     menu: null,
     tick: 0,
@@ -2175,9 +2188,10 @@ export async function openNoteGroup(id: string) {
 }
 
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左栏二级页的返回、设置和知识库的返回、左栏的首页键都走这里）。 */
-export function goHome() {
+export function goHome(view?: HomeView) {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openAppId: null, appLog: null, appStats: null });
+  // 常被直接当点击回调传（会收到事件对象），只认 "feed"
+  set({ homeView: view === "feed" ? "feed" : "home", page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openAppId: null, appLog: null, appStats: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -4238,6 +4252,17 @@ export function leaveChat() {
 /** 手机上从话题列表返回首页。 */
 export function leaveTopicList() {
   set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true });
+}
+
+/** 电脑上没打开对话时，中间显示首页还是动态。 */
+export function openFeed() {
+  goHome("feed");
+}
+
+/** 手机底部标签栏切到哪一页。 */
+export function setMobileTab(mtab: MobileTab) {
+  set({ mtab });
+  if (mtab === "apps") void loadApps();
 }
 
 export function openSheet() {

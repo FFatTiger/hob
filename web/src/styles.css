@@ -8772,7 +8772,7 @@ main.home { align-items: flex-start; }
 /* 一块模块都没有时（新装的、全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
 .home-in:not(:has(.hboard)) { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
 /* 头部：问候和摘要排一行，字号压小、靠左对齐输入框；「编辑首页」在同一行右边 */
-.home-head { display: flex; align-items: center; gap: 16px; width: 100%; max-width: 720px; margin-bottom: 14px; }
+.home-head { display: flex; align-items: center; gap: 16px; width: 100%; margin-bottom: 14px; }
 .home-hi { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
 .home-in h1 { font-size: 17px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; white-space: nowrap; }
 .home-sum { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--text3); font-size: 13px; white-space: nowrap; }
@@ -8786,7 +8786,7 @@ main.home { align-items: flex-start; }
 }
 
 /* 输入框：一行高，左边一颗小胶囊写发给谁（小头像跟着它），打字时自己长高；右边发送 */
-.home-ask { width: 100%; max-width: 720px; min-height: 48px; padding: 6px 6px 6px 8px; border-radius: 22px; }
+.home-ask { width: 100%; min-height: 48px; padding: 6px 6px 6px 8px; border-radius: 22px; }
 .home-ask .comp-main { gap: 6px; }
 .home-who.pick { flex: none; max-width: 42%; height: 34px; min-width: 0; padding: 0 10px 0 5px; gap: 4px; border-radius: 999px; background: color-mix(in srgb, var(--text) 6%, transparent); font-size: 13px; font-weight: 500; }
 .home-who .select-value { gap: 7px; }
@@ -8795,7 +8795,7 @@ main.home { align-items: flex-start; }
 }
 
 /* 推荐胶囊：输入框正下方一行，最多四颗，小头像加一句话；一行放不下就每颗自己省略号截断，不换行 */
-.home-sug { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 720px; margin-top: 10px; overflow: hidden; }
+.home-sug { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 10px; overflow: hidden; }
 .sg { display: flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 11px 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--text3) 13%, transparent); color: var(--text2); font-size: 12.5px; line-height: 1.2; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .sg-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) {
@@ -8803,6 +8803,8 @@ main.home { align-items: flex-start; }
 }
 
 /* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；模块是大圆角的浅底，之间留大空 */
+/* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
+.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-sug) { max-width: 720px; }
 .hboard { width: 100%; margin-top: 34px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; align-items: start; text-align: left; }
 .hboard.single { grid-template-columns: minmax(0, 720px); justify-content: center; }
 .hcol { display: flex; flex-direction: column; gap: 28px; min-width: 0; }

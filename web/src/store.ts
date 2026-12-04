@@ -2251,7 +2251,6 @@ export function applyRoute(hash: string) {
     return;
   }
   if (route.feed) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
     openFeed();
     return;
   }

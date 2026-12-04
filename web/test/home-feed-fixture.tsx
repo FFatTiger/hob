@@ -33,7 +33,7 @@ const probe: Probe = {
     const pager = document.querySelector(".hq-pager > span");
     return pager ? text(pager) : null;
   },
-  suggestions: () => [...document.querySelectorAll(".hs-text")].map(text),
+  suggestions: () => [...document.querySelectorAll(".sg-text")].map(text),
   draft: () => (document.querySelector(".home-ask textarea") as HTMLTextAreaElement | null)?.value ?? "",
   target: () => text(document.querySelector(".home-who .select-value")),
   sent: () => users().length,

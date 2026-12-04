@@ -8,14 +8,15 @@ const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenF
 vi.mock("../store.ts", () => ({
   useApp: () => ({ assistants: [{ id: "hob", name: "Hob", sprite: "hob" }] as AssistantSummary[] }),
   answer: vi.fn(), jumpToApproval: vi.fn(), loadHomeLayout: () => ({ main: ["feed"], side: [] }), openApp: vi.fn(), openApps: vi.fn(),
-  openJob: vi.fn(), openRoutine: vi.fn(), saveHomeLayout: vi.fn(), ...actions,
+  openJob: vi.fn(), openRoutine: vi.fn(), saveHomeLayout: vi.fn(), select: vi.fn(), send: vi.fn(), ...actions,
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./Apps.tsx", () => ({ AppShot: () => null }));
-vi.mock("./Chat.tsx", () => ({ examples: () => [] }));
+vi.mock("./Chat.tsx", () => ({ examples: () => [], sendName: (name: string) => name }));
 vi.mock("./HomeSections.tsx", () => ({ openJobRow: vi.fn() }));
 vi.mock("./Panel.tsx", () => ({ activityParts: () => ["", ""] }));
 
+import { HomeSuggest } from "./Home.tsx";
 import { Feed } from "./HomeBoard.tsx";
 
 const at = "2026-11-27T01:30:00.000Z";
@@ -40,5 +41,22 @@ describe("首页动态", () => {
     const html = renderToStaticMarkup(<Feed posts={posts} />);
     expect(html).toContain("已收藏");
     expect(html).toContain("没看过");
+  });
+});
+
+describe("首页推荐胶囊", () => {
+  const assistants = [{ id: "hob", name: "Hob", sprite: "hob" }, { id: "page", name: "写作", sprite: "page" }] as AssistantSummary[];
+
+  it("一颗小头像加一句话，记着这句话发给哪个助手", () => {
+    const html = renderToStaticMarkup(<HomeSuggest items={[{ assistantId: "page", text: "提纲先给我看" }]} assistants={assistants} onSend={() => {}} />);
+    expect(html).toContain("home-sug");
+    expect(html).toContain("提纲先给我看");
+    expect(html).toContain("title=\"写作\"");
+    expect(html).toContain("data-assistant=\"page\"");
+    expect(html).toContain("avatar");
+  });
+
+  it("没有推荐时整行不出现", () => {
+    expect(renderToStaticMarkup(<HomeSuggest items={[]} assistants={assistants} onSend={() => {}} />)).toBe("");
   });
 });

@@ -186,23 +186,28 @@ describe("首页模块的排布", () => {
     expect(homeLayout({ main: ["today", "nope", "asks"], side: ["asks", "feed", 3] })).toEqual({ main: ["today", "asks"], side: ["feed"] });
   });
 
+  it("旧排布里还带着已经不存在的「推荐」，读的时候直接忽略，不报错", () => {
+    expect(DEFAULT_HOME_LAYOUT).toEqual({ main: ["asks", "live", "feed"], side: ["today", "apps"] });
+    expect(homeLayout({ main: ["asks", "suggest", "live"], side: ["today", "suggest", "apps"] })).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
+  });
+
   it("挪到别的模块前面、挪到一栏最后，两栏之间也能挪；位置没变就原样返回", () => {
-    const layout = { main: ["asks", "live", "feed"], side: ["today", "suggest"] } as const;
+    const layout = { main: ["asks", "live", "feed"], side: ["today", "apps"] } as const;
     const start = { main: [...layout.main], side: [...layout.side] };
-    expect(moveModule(start, "feed", "main", "asks")).toEqual({ main: ["feed", "asks", "live"], side: ["today", "suggest"] });
-    expect(moveModule(start, "asks", "main", null)).toEqual({ main: ["live", "feed", "asks"], side: ["today", "suggest"] });
-    expect(moveModule(start, "today", "main", "live")).toEqual({ main: ["asks", "today", "live", "feed"], side: ["suggest"] });
-    expect(moveModule(start, "live", "side", null)).toEqual({ main: ["asks", "feed"], side: ["today", "suggest", "live"] });
+    expect(moveModule(start, "feed", "main", "asks")).toEqual({ main: ["feed", "asks", "live"], side: ["today", "apps"] });
+    expect(moveModule(start, "asks", "main", null)).toEqual({ main: ["live", "feed", "asks"], side: ["today", "apps"] });
+    expect(moveModule(start, "today", "main", "live")).toEqual({ main: ["asks", "today", "live", "feed"], side: ["apps"] });
+    expect(moveModule(start, "live", "side", null)).toEqual({ main: ["asks", "feed"], side: ["today", "apps", "live"] });
     expect(moveModule(start, "live", "main", "feed")).toBe(start);
     expect(moveModule(start, "asks", "main", "asks")).toBe(start);
   });
 
   it("收起的模块列在添加里，加回来放到它默认那一栏的最后", () => {
     const fewer = removeModule(removeModule(DEFAULT_HOME_LAYOUT, "apps"), "live");
-    expect(fewer).toEqual({ main: ["asks", "feed"], side: ["today", "suggest"] });
+    expect(fewer).toEqual({ main: ["asks", "feed"], side: ["today"] });
     expect(hiddenModules(fewer)).toEqual(["live", "apps"]);
-    expect(addModule(fewer, "live")).toEqual({ main: ["asks", "feed", "live"], side: ["today", "suggest"] });
-    expect(addModule(fewer, "apps")).toEqual({ main: ["asks", "feed"], side: ["today", "suggest", "apps"] });
+    expect(addModule(fewer, "live")).toEqual({ main: ["asks", "feed", "live"], side: ["today"] });
+    expect(addModule(fewer, "apps")).toEqual({ main: ["asks", "feed"], side: ["today", "apps"] });
     expect(hiddenModules(DEFAULT_HOME_LAYOUT)).toEqual([]);
   });
 });

@@ -222,7 +222,9 @@ describe("前端失败路径", () => {
     await page.goto(`${base}/?mock=1&scene=plugin-demo&lang=zh-CN`);
     const dismiss = page.getByRole("button", { name: "暂不开启" });
     if (await dismiss.isVisible()) await dismiss.click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
+    // 手机上的插件入口在头像菜单里（顶栏只留头像、搜索、新建）
+    await page.getByRole("button", { name: "菜单" }).click();
+    await page.getByRole("menuitem", { name: "插件", exact: true }).click();
     await expect.poll(() => new URL(page.url()).hash).toBe("#/plugins");
   }, BROWSER_TEST_TIMEOUT);
   it("工具开关和助手范围保存到插件，没有提供方式的选项", async () => {

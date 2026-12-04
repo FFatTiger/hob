@@ -59,7 +59,7 @@ vi.mock("./Panel.tsx", () => ({ Panel: () => null }));
 vi.mock("./Markdown.tsx", () => ({ Markdown: () => null }));
 vi.mock("./Usage.tsx", () => ({ UsageSection: () => null }));
 
-import { MobileList } from "./Mobile.tsx";
+import { MobileList, MobileNavItems } from "./Mobile.tsx";
 import { SettingsPage } from "./Settings.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 
@@ -120,13 +120,14 @@ describe("新版本小箭头提示", () => {
     expect(withUpdate).toContain('aria-label="有新版本 1.15.0"');
   });
 
-  it("左栏与手机首页「插件」入口有可更新插件时带圆点与个数说明，没有时保持原样", () => {
+  it("左栏与手机头像菜单「插件」入口有可更新插件时带圆点与个数说明，没有时保持原样", () => {
     const desktopPlain = renderToStaticMarkup(<Sidebar />);
     expect(desktopPlain).toContain(">插件</span>");
     expect(desktopPlain).not.toContain("update-dot");
 
-    const mobilePlain = renderToStaticMarkup(<MobileList />);
-    expect(mobilePlain).toContain('title="插件"');
+    // 手机上「插件」在头像菜单里（顶栏只留头像、搜索、新建）
+    const mobilePlain = renderToStaticMarkup(<MobileNavItems updateVersion={null} pluginUpdateCount={0} onAction={() => {}} />);
+    expect(mobilePlain).toContain("插件");
     expect(mobilePlain).not.toContain("个插件有新版本");
 
     state.pluginUpdates = [
@@ -136,9 +137,8 @@ describe("新版本小箭头提示", () => {
     const desktopUpdate = renderToStaticMarkup(<Sidebar />);
     expect(desktopUpdate).toMatch(/插件<span class="update-dot" title="2 个插件有新版本" role="img" aria-label="2 个插件有新版本"/);
 
-    const mobileUpdate = renderToStaticMarkup(<MobileList />);
-    expect(mobileUpdate).toContain('class="hob-icon-btn has-update"');
-    expect(mobileUpdate).toContain('title="插件 · 2 个插件有新版本"');
+    const mobileUpdate = renderToStaticMarkup(<MobileNavItems updateVersion={null} pluginUpdateCount={2} onAction={() => {}} />);
+    expect(mobileUpdate).toContain('class="update-dot"');
     expect(mobileUpdate).toContain('aria-label="2 个插件有新版本"');
   });
 });

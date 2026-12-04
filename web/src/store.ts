@@ -113,7 +113,7 @@ export interface WorklogState {
   loading: boolean;
 }
 export type PluginPage = "installed" | "market" | "new";
-export type MobilePage = "list" | "topics" | "chat";
+export type MobilePage = "list" | "topics" | "chat" | "home";
 export type { SettingsSection } from "./route.ts";
 
 /** 设置分栏下的一层：手机标题栏显示 title，返回回到分栏。 */
@@ -4238,6 +4238,16 @@ export function leaveChat() {
 /** 手机上从话题列表返回首页。 */
 export function leaveTopicList() {
   set({ mobile: "list", gsel: null, sel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true });
+}
+
+/** 手机上打开首页整页：和对话页一样叠在列表上，左上角返回列表。 */
+export function openMobileHome() {
+  set({ mobile: "home", sheet: false });
+}
+
+/** 手机上从首页返回列表。 */
+export function leaveMobileHome() {
+  set({ mobile: "list" });
 }
 
 export function openSheet() {

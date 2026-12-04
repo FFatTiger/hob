@@ -21,7 +21,7 @@ function greeting(hour = new Date().getHours()): string {
   return t("晚上好");
 }
 
-export function Home() {
+export function Home({ mobile }: { mobile?: boolean }) {
   const s = useApp();
   const [text, setDraft] = useState("");
   const [to, setTo] = useState<string | null>(null);
@@ -78,9 +78,12 @@ export function Home() {
               {!waiting && !live ? <span>{t("现在没有要你处理的事")}</span> : null}
             </p>
           </div>
-          <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
-            {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
-          </button>
+          {/* 手机上不排首页：不出现「编辑首页」，模块按存的排布一列往下排 */}
+          {mobile ? null : (
+            <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
+              {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
+            </button>
+          )}
         </div>
         <div className="comp home-ask">
           <div className="comp-main">

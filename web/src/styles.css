@@ -4478,7 +4478,8 @@ button:not(:disabled):active {
 /* 手机：列表 → 对话推入、返回滑出，列表轻微左移变暗；全屏页从下方上滑 */
 /* 两页提前各占一层，切换开始时不再临时建层（iOS 上会闪）；整页加 filter 也会闪，不用 */
 .mpane.list,
-.mpane.chat {
+.mpane.chat,
+.mpane.mhome {
   will-change: transform;
 }
 .mpane.list {
@@ -4487,10 +4488,12 @@ button:not(:disabled):active {
 .mpane.list.back {
   transform: translateX(-30%);
 }
-.mpane.chat {
+.mpane.chat,
+.mpane.mhome {
   animation: page-in var(--t-slow) var(--ease-in);
 }
-.mpane.chat.out {
+.mpane.chat.out,
+.mpane.mhome.out {
   opacity: 0;
   transform: translateX(100%);
   transition: transform var(--t-mid) var(--ease-out), opacity var(--t-mid) var(--ease-out);
@@ -7032,7 +7035,7 @@ button.screen,
   .av-mark, .sidebar-identity em, .now-log, .settings-motion { transition: none !important; }
   button:not(:disabled):active, .b.jobcard:active, .message-popup-bubble { transform: none; }
   .upd:not(:disabled):active { transform: translateX(-50%); }
-  .mpane.chat:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
+  .mpane.chat:not(.out), .mpane.mhome:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
   .jd-overlay:not(.leaving) .jd, .jd-embedded, .fp-embedded, .fpwrap:not(.leaving) .fp, .tools.menu,
   .amenu, .tzlist, .toast, .hov.enter, .hov.enter-right, .b.enter, .att.enter, .imgcard.enter {
     animation: enter-fade var(--t-fast) linear !important;
@@ -9034,6 +9037,45 @@ main.home { align-items: flex-start; }
 .plus-menu .pm-back { flex: none; color: var(--text2); font-size: 13px; }
 .plus-menu .pm-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 @media (hover: hover) { .plus-menu button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); } }
+/* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
+.nav-menu { transform-origin: top left; }
+.nav-menu button > span:not(.pm-ic) { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 手机首页（一整页，叠在列表上）：内容还是电脑首页那一份，只是页头浮在上面、排成一列 */
+.mpane.mhome .home {
+  min-height: 0;
+}
+/* 页头是对话页那颗浮着的返回钮：内容从它下面开始，往上滚时从它底下穿过去，和对话页一样 */
+.mpane.mhome .home-in {
+  padding: calc(70px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px))
+    calc(28px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+}
+/* 模块：两栏在这里合成一列（.home-in 的容器宽度就小于断点），卡片收窄一点、间距和列表页一样 */
+.mpane.mhome .hboard {
+  gap: 14px;
+  margin-top: 22px;
+}
+.mpane.mhome .hcol {
+  gap: 14px;
+}
+.mpane.mhome .hm {
+  padding: 18px 16px 20px;
+  border-radius: 22px;
+}
+/* 推荐胶囊一行横向滑动，一颗颗不缩，滚到头就停 */
+.mpane.mhome .home-sug {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.mpane.mhome .home-sug::-webkit-scrollbar {
+  display: none;
+}
+.mpane.mhome .sg {
+  flex: none;
+  max-width: 78%;
+}
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: 12px 14px 14px; box-sizing: border-box; }

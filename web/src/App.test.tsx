@@ -29,7 +29,7 @@ vi.mock("./components/Panel.tsx", () => ({ Panel: () => <div>右栏</div> }));
 vi.mock("./components/JobDetail.tsx", () => ({ JobOverlay: () => <div className="jd-embedded">任务详情</div> }));
 vi.mock("./components/AssistantMenu.tsx", () => ({ AssistantMenu: () => null }));
 vi.mock("./components/Login.tsx", () => ({ Login: () => null }));
-vi.mock("./components/Mobile.tsx", () => ({ MobileList: () => null, Sheet: () => null }));
+vi.mock("./components/Mobile.tsx", () => ({ MobileList: () => null, MobileHome: () => null, Sheet: () => null }));
 vi.mock("./components/Settings.tsx", () => ({ SettingsPage: () => null }));
 vi.mock("./components/Markdown.tsx", () => ({ Markdown: () => null }));
 vi.mock("./pwa.ts", () => ({ applyUpdate: vi.fn() }));

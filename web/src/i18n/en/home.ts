@@ -37,4 +37,5 @@ export const homeEn: Record<string, TranslationEntry> = {
   "添加模块": "Add to home",
   "所有模块都已经在首页上": "Everything is already on your home",
   "帮我看看{duty}": "Help me with {duty}",
+  "菜单": "Menu",
 };

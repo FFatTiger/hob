@@ -15,6 +15,7 @@ import {
   getState,
   goHome,
   leaveChat,
+  leaveMobileHome,
   leaveTopicList,
   setMobile,
   setSection,
@@ -24,7 +25,7 @@ import {
 import { routeHash } from "./route.ts";
 import { isNarrow } from "./theme.ts";
 
-type Layer = "plugins" | "pluginDetail" | "stars" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
+type Layer = "plugins" | "pluginDetail" | "stars" | "chat" | "topics" | "home" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
 
 /** 当前从底到顶叠着哪几层。 */
 export function layers(s: State, narrow: boolean): Layer[] {
@@ -41,6 +42,9 @@ export function layers(s: State, narrow: boolean): Layer[] {
     out.push("settings");
     if (s.section) out.push("section");
     if (s.sub) out.push("sub");
+  } else if (s.mobile === "home") {
+    // 首页整页盖着列表：底下那些层都看不见，只有这一层
+    out.push("home");
   } else {
     if ((s.gsel || (s.sel && s.assistants?.some((a) => a.id === s.sel && Boolean(a.topics)))) && s.mobile !== "list") out.push("topics");
     if (s.mobile === "chat" && (s.sel || s.gsel)) out.push("chat");
@@ -61,6 +65,7 @@ const CLOSE: Record<Layer, () => void> = {
   knowledge: () => { closeKnowledge(); setMobile("list"); },
   chat: leaveChat,
   topics: leaveTopicList,
+  home: leaveMobileHome,
   sub: closeSub,
   section: () => setSection(null),
   settings: closeSettings,

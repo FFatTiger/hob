@@ -96,6 +96,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
   runtime.routines.start();
   runtime.proactive.start();
+  runtime.homeSuggestions.start();
   runtime.feed.start();
   runtime.jobs.startWatchdog();
   runtime.desktopEvents.restart();
@@ -139,6 +140,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime.desktopControl.dispose();
       runtime.routines.stop();
       runtime.proactive.stop();
+      runtime.homeSuggestions.stop();
       runtime.feed.stop();
       runtime.scriptTools.close();
       await runtime.apps.close();

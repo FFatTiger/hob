@@ -51,11 +51,15 @@ const FACT_HEADINGS: Record<FactGroup, string> = {
 
 const FACT_ORDER: FactGroup[] = ["todos", "waiting", "blocked", "scheduled", "checks", "asked"];
 
-interface ProactiveFact {
+export interface ProactiveFact {
   key: string;
   group: FactGroup;
-  /** 清单里的主体那一句 */
-  text: string;
+  /** 这条事实属于哪个助手；首页推荐用它决定推荐发给谁 */
+  assistantId: string;
+  /** 在哪个对话（助手的主对话、某个话题、某个群），例如「写作 的话题「周报」」 */
+  where: string;
+  /** 事实本身那一句，不带地点和标签 */
+  body: string;
   /** 现在的样子：没变就不列，变了拿它和上次的样子对照 */
   label: string;
   /** 只把会变的那些算进去：状态、跨过的时间档、截止的时间档 */
@@ -384,8 +388,8 @@ export class ProactiveService {
     const lines = ["主动看一眼：下面是系统整理的各处状态，是事实，不是用户的消息。"];
     const line = (fact: ProactiveFact) => {
       const previous = listed[fact.key];
-      if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.text}（上次提到时：${previous.label}；现在：${fact.label}）`;
-      return `${fact.text}（${fact.label}）`;
+      if (previous && previous.fingerprint !== fact.fingerprint) return `${fact.where}：${fact.body}（上次提到时：${previous.label}；现在：${fact.label}）`;
+      return `${fact.where}：${fact.body}（${fact.label}）`;
     };
     for (const group of FACT_ORDER) {
       const groupFacts = facts.filter((fact) => fact.group === group);
@@ -499,7 +503,7 @@ export class ProactiveService {
         const state = item.status === "doing" ? "做到一半" : "还没开始";
         const place = conversation.place;
         const key = `todo:${conversation.assistantId}:${place?.groupId ?? place?.topicId ?? "main"}:${item.text}`;
-        facts.push({ key, group: "todos", text: `- ${where}：${item.text}`, label: `${state}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
+        facts.push({ key, group: "todos", assistantId: conversation.assistantId, where, body: item.text, label: `${state}，${bucket.idle}`, fingerprint: `${item.status}|${bucket.key}` });
       }
 
       // 助手问过用户、超过半天没回
@@ -511,7 +515,9 @@ export class ProactiveService {
           facts.push({
             key: `asked:${last.id}`,
             group: "asked",
-            text: `- ${where}：助手问「${excerpt(last.text)}」，还没回`,
+            assistantId: conversation.assistantId,
+            where,
+            body: `助手问「${excerpt(last.text)}」，还没回`,
             label: `问过还没回，${bucket.waited}`,
             fingerprint: `asked|${bucket.key}`,
           });
@@ -526,7 +532,9 @@ export class ProactiveService {
       facts.push({
         key: `approval:${approval.id}`,
         group: "waiting",
-        text: `- ${this.labelFor(approval.assistantId, { ...(approval.groupId ? { groupId: approval.groupId } : {}), ...(approval.topicId ? { topicId: approval.topicId } : {}) })}：等你答复「${approval.title}」`,
+        assistantId: approval.assistantId,
+        where: this.labelFor(approval.assistantId, { ...(approval.groupId ? { groupId: approval.groupId } : {}), ...(approval.topicId ? { topicId: approval.topicId } : {}) }),
+        body: `等你答复「${approval.title}」`,
         label: `等你确认，${bucket.waited}`,
         fingerprint: `waiting|${bucket.key}`,
       });
@@ -538,7 +546,9 @@ export class ProactiveService {
       facts.push({
         key: `job-wait:${job.id}`,
         group: "waiting",
-        text: `- ${this.labelFor(job.assistantId, this.jobPlace(job))}：任务「${job.title}」在等你回复`,
+        assistantId: job.assistantId,
+        where: this.labelFor(job.assistantId, this.jobPlace(job)),
+        body: `任务「${job.title}」在等你回复`,
         label: `在等你回复，${bucket.waited}`,
         fingerprint: `waiting|${bucket.key}`,
       });
@@ -557,7 +567,9 @@ export class ProactiveService {
       facts.push({
         key: `job-bad:${job.id}`,
         group: "blocked",
-        text: `- ${this.labelFor(job.assistantId, place)}：任务「${job.title}」`,
+        assistantId: job.assistantId,
+        where: this.labelFor(job.assistantId, place),
+        body: `任务「${job.title}」`,
         label: `${status}${job.statusReason ? `——${excerpt(job.statusReason)}` : ""}，用户还没看到`,
         fingerprint: `${job.status}|${job.statusReason ?? ""}`,
       });
@@ -576,7 +588,9 @@ export class ProactiveService {
         facts.push({
           key: `due:${routine.id}:${schedule}`,
           group: "scheduled",
-          text: `- ${this.routineLabel(routine)}：${routine.name}（${kind}）`,
+          assistantId: routine.assistantId,
+          where: this.routineLabel(routine),
+          body: `${routine.name}（${kind}）`,
           label: `${day} ${point.clock} 到点`,
           fingerprint: `${day}@${point.clock}`,
         });
@@ -592,7 +606,9 @@ export class ProactiveService {
         facts.push({
           key: `check:${routine.id}:${entry.at}`,
           group: "checks",
-          text: `- ${this.routineLabel(routine)}：定时「${routine.name}」检查到新内容`,
+          assistantId: routine.assistantId,
+          where: this.routineLabel(routine),
+          body: `定时「${routine.name}」检查到新内容`,
           label: `${agoText(this.timezone, new Date(entry.at), now)}命中`,
           fingerprint: entry.at,
         });

@@ -23,6 +23,7 @@ import type {
   GroupMemberModel,
   GroupSummary,
   HobEvent,
+  HomeSuggestion,
   ImageKeyView,
   ImageSettings,
   ImageTestResult,
@@ -3225,6 +3226,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
+  // 首页推荐：像一个真在用的账号那样，从手上的事里想出几件具体的事（不是「帮我看看 X」）；
+  // 只放 s1 / s6：这两套数据里写作、服务器、记账都在
+  const homeSuggestions: HomeSuggestion[] = scene === "s1" || scene === "s6"
+    ? [
+        { assistantId: "page", text: L("初稿里引用的数据核对一遍", "Double-check the numbers cited in the draft") },
+        { assistantId: "server", text: L("备份校验的结果发我", "Send me the backup check results") },
+        { assistantId: "coin", text: L("超支的那两笔标出来", "Flag the two categories that went over") },
+      ]
+    : [];
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态要是真的什么都没有：一个应用也没有
   const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
@@ -4691,6 +4701,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       routines: clone(db.routines),
       approvals: clone(Object.values(db.approvals).filter((a) => a.status === "pending")),
       settings: clone(db.settings),
+      homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
       avatars: clone(db.avatars),

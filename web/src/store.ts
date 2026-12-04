@@ -29,6 +29,7 @@ import type {
   AvatarGenRun,
   AvatarGenView,
   Face,
+  HomeSuggestion,
   LookPatch,
   Bootstrap,
   ClaudeCodeSettings,
@@ -214,6 +215,7 @@ export interface State {
   routines: Routine[];
   approvals: Record<string, Approval>;
   drafts: Record<string, Draft>;
+  homeSuggestions: HomeSuggestion[]; // 首页输入框下面的推荐，服务端后台生成
   cards: Record<string, CardRecord>;
   settings: SettingsFile;
   locale: Locale;
@@ -438,6 +440,7 @@ function initial(): State {
     routines: [],
     approvals: {},
     drafts: {},
+    homeSuggestions: [],
     cards: {},
     settings: { revision: 0, settings: EMPTY_SETTINGS },
     locale: initialLocale,
@@ -1354,7 +1357,7 @@ export async function logout() {
   } catch {
     /* 后端没有退出接口时也要能把界面退回登录页 */
   }
-  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), scrollTarget: null });
+  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, homeSuggestions: [], cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), scrollTarget: null });
 }
 
 let groupRetry: ReturnType<typeof setTimeout> | undefined;
@@ -1386,6 +1389,7 @@ async function loadBootstrap(reconnect = false) {
       delegations: index(boot.delegations ?? []),
       routines: boot.routines,
       approvals: index(boot.approvals),
+      homeSuggestions: boot.homeSuggestions ?? [],
       cards: {},
       settings: boot.settings,
       update: boot.update ?? null,
@@ -1483,6 +1487,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "feed":
       void loadFeed();
+      break;
+    case "home-suggestions":
+      set({ homeSuggestions: ev.items });
       break;
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();

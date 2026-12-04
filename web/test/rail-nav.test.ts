@@ -80,6 +80,13 @@ describe("电脑竖栏", () => {
     await page.locator(".side-home").click();
     await page.waitForSelector("main.home .home-in");
     expect(await page.locator(".side .side-top").isVisible()).toBe(true);
+
+    // 浏览器后退也照现在的规则：动态是地址里的一页（#/feed），退一次回到刚才那页
+    await page.locator(".side-feed").click();
+    await page.waitForSelector(".feedpage.setpage .feed-card");
+    expect(new URL(page.url()).hash).toBe("#/feed");
+    await page.goBack();
+    await page.waitForSelector("main.home .home-in");
   }, TIMEOUT);
 
   it("打开应用页、设置页时，竖栏还在最左边", async () => {

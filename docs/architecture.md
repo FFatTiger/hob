@@ -606,7 +606,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ## 填写登录
 
-Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；条目里的备注和密码一起加密存着。`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。密码库的 `save_login` 卡片有「备注」（多行，选填，助手可以预填这个账号用来做什么），`list_logins` 不返回备注，`credentials_secret` 返回 `notes`。
+Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；条目里的备注和密码一起加密存着。`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。密码库的 `save_login` 卡片有「备注」（多行，选填，助手可以预填这个账号用来做什么），`list_logins` 只把登录概况交给助手、不出卡片，也不返回备注，`credentials_secret` 返回 `notes`。
 
 所有声明 `list` 角色的凭据提供者都会在插件详情页显示登录列表。列表只通过 app-only 的 `list` 角色读取概况；密码显示、复制、编辑、删除和 CSV 导入分别调用 `secret`、`save`、`delete`，密码只在这一次请求和界面内存中经过，不写入 Hob 文件、事件、日志或会话。详情页支持 Bitwarden、Chrome 和 1Password 的 CSV 表头（备注列认 `notes`、`Notes`、`note`），文件只在浏览器内存里解析，重复的名称、用户名和网址会跳过。编辑登录时备注从 `secret` 取，和密码一样只在这一次请求和界面内存里经过。
 

@@ -144,17 +144,7 @@ function textResult(text, meta) { return { content: [{ type: "text", text }], ..
 function valueOf(values, name) { const value = values?.[name]; return value === undefined || value === null ? "" : String(value); }
 function formValue(action) { return action?.form_value && typeof action.form_value === "object" ? action.form_value : {}; }
 function folderOf(values) { const folder = valueOf(values, "folder"); return folder === NO_FOLDER ? "" : folder; }
-function hostOf(uri) { try { return new URL(uri).host || uri; } catch { return uri; } }
 function loginLabel(login, separator = "、") { const values = []; if (login.hasPassword) values.push("密码"); if (login.hasTotp) values.push("两步验证"); return values.length ? values.join(separator) : "无"; }
-function loginRow(login) {
-  return { tag: "interactive_container", elements: [{ tag: "div", text: `${login.name}\n${login.username || "（无用户名）"} · ${login.uris[0] ? hostOf(login.uris[0]) : "（无网址）"}` }, { tag: "div", text: loginLabel(login, " · ") }] };
-}
-function listCard(title, logins) {
-  const rows = logins.slice(0, 50).map(loginRow);
-  const elements = rows.slice(0, 20);
-  if (rows.length > 20) elements.push({ tag: "collapsible_panel", header: { title: `其余 ${rows.length - 20} 个` }, expanded: false, elements: rows.slice(20) });
-  return { header: { title, subtitle: `${logins.length} 个登录` }, body: { elements } };
-}
 function savedCard(values, folder, status) {
   const row = (label, value) => ({ tag: "column_set", background_style: "light", columns: [{ weight: 1, elements: [{ tag: "div", text: label }] }, { weight: 5, elements: [{ tag: "div", text: value }] }] });
   const elements = [row("名称", valueOf(values, "name")), row("网址", valueOf(values, "url") || "（没填）"), row("用户名", valueOf(values, "username") || "（没填）"), row("密码", valueOf(values, "password") ? "已填写" : "未填写")];
@@ -182,7 +172,7 @@ function duplicate(values) {
 
 const server = new McpServer({ name: "vault", version: "1.0.0" }, { capabilities: { tools: {} } });
 server.registerTool("list_logins", {
-  description: "列出密码库里存的登录：名称、用户名、网址、所在文件夹、存了哪些内容（密码、两步验证）。不返回密码，也不返回备注。参数 search 按名称、用户名或网址筛选，folder 只看某个文件夹，都可以不填。结果同时显示成一张列表卡给用户看。",
+  description: "列出密码库里存的登录：名称、用户名、网址、所在文件夹、存了哪些内容（密码、两步验证）。不返回密码，也不返回备注。参数 search 按名称、用户名或网址筛选，folder 只看某个文件夹，都可以不填。",
   inputSchema: z.object({ search: z.string().optional(), folder: z.string().optional() }),
 }, async ({ search, folder }) => {
   const logins = listLogins({ search, folder });
@@ -190,7 +180,7 @@ server.registerTool("list_logins", {
   const shown = logins.slice(0, 50);
   const lines = [`共 ${logins.length} 条`, ...shown.map(login => `${login.name} · ${login.username} · ${login.uris[0] || ""} · ${login.folder || "无文件夹"} · 存了：${loginLabel(login)}`)];
   if (logins.length > 50) lines.push(`还有 ${logins.length - 50} 条，用 search 缩小范围`);
-  return textResult(lines.join("\n"), { "hob/card": listCard(folder || "密码库里的登录", logins) });
+  return textResult(lines.join("\n"));
 });
 server.registerTool("save_login", {
   description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、备注。密码由用户在卡片里填或点「生成」，直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",

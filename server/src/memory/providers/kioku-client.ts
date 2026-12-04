@@ -680,12 +680,15 @@ type FetchLike = typeof fetch;
 
 type KiokuHealthDbFailure = "database_failed" | "database_unavailable";
 
-/** 解析 Kioku 503 响应中的数据库故障类型：区分启动检查失败（failed）与暂不可用（unavailable）。 */
+/** 解析 Kioku 503 响应中的数据库故障类型：区分启动检查失败（failed）与暂不可用（unavailable）。
+ *  带 database 字段的分支只认 Kioku 健康响应（status=unavailable 且 api=3），避免把反代或其他服务的 503 误判成 Kioku 数据库故障；
+ *  setup app 的错误响应没有 database/status/api，只能靠 code=database_unavailable 识别。 */
 function classifyHealth503(status: number, data: unknown): KiokuHealthDbFailure | undefined {
-  if (status !== 503) return undefined;
-  if (isRecord(data)) {
-    if (data.database === "failed") return "database_failed";
-    if (data.database === "unavailable") return "database_unavailable";
+  if (status !== 503 || !isRecord(data)) return undefined;
+  const database = data.database;
+  if (database === "failed" || database === "unavailable") {
+    if (data.status !== "unavailable" || data.api !== KIOKU_API_GENERATION) return undefined;
+    return database === "failed" ? "database_failed" : "database_unavailable";
   }
   if (errorCodeOf(data) === DATABASE_UNAVAILABLE_CODE) return "database_unavailable";
   return undefined;

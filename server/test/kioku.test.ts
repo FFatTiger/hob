@@ -251,6 +251,23 @@ describe("Kioku 连接测试与权限探测（probeKioku）", () => {
       reason: "unreachable",
     });
 
+    // 只有 503 + database 字段还不够：必须是 Kioku 健康响应的 status=unavailable 且 api=3，
+    // 否则反代或其他服务的 503 会被误判成 Kioku 数据库故障。
+    const lookalike503 = [
+      { status: "ok", version: "1.2.0", api: 3, database: "failed" },
+      { status: "degraded", version: "1.2.0", api: 3, database: "unavailable" },
+      { version: "1.2.0", api: 3, database: "failed" },
+      { status: "unavailable", version: "1.2.0", database: "unavailable" },
+      { status: "unavailable", version: "1.2.0", api: 2, database: "failed" },
+    ];
+    for (const body of lookalike503) {
+      const lookalike = async () => new Response(JSON.stringify(body), { status: 503 });
+      expect(await probeKioku(home, {}, { fetchImpl: lookalike as typeof fetch })).toEqual({
+        ok: false,
+        reason: "unreachable",
+      });
+    }
+
     // 3xx 重定向绝不跟随
     let redirectOpt: RequestRedirect | undefined;
     const redir = async (_url: string, init?: RequestInit) => {
@@ -506,7 +523,10 @@ describe("Kioku 设备授权代理", () => {
         if (url.endsWith("/v1/health")) {
           return new Response(JSON.stringify({ status: "ok", version: "1.2.0", api: 3 }), { status: 200 });
         }
-        return new Response(JSON.stringify({ status: "unavailable", database: "failed" }), { status: 503 });
+        return new Response(
+          JSON.stringify({ status: "unavailable", version: "1.2.0", api: 3, database: "failed" }),
+          { status: 503 },
+        );
       }) as unknown as typeof fetch,
     });
     await expect(step2FailedSvc.startDeviceAuth({ baseUrl: "http://127.0.0.1:19003" })).rejects.toThrow(

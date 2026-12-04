@@ -145,12 +145,13 @@ export function pinList(rows: ConversationEntry[], query: string): ConversationE
 /** 还在跑的（含排队、等确认）。 */
 export const isLive = (j: Job) => j.status === "running" || j.status === "queued" || j.status === "waiting";
 
+/** 同一分钟开始的任务很多（演示数据里就有），只按时间排会跟着任务表的合并先后跳来跳去；再按 id 排一次，列表就固定了。 */
 export function byStarted(a: Job, b: Job): number {
-  return (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt);
+  return (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt) || a.id.localeCompare(b.id);
 }
 
 export function byEnded(a: Job, b: Job): number {
-  return (b.endedAt ?? b.createdAt).localeCompare(a.endedAt ?? a.createdAt);
+  return (b.endedAt ?? b.createdAt).localeCompare(a.endedAt ?? a.createdAt) || a.id.localeCompare(b.id);
 }
 
 /** 固定顺序：排过的按用户保存的位置，没排过的按最近活跃。 */

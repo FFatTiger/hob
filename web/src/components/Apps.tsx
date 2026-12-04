@@ -149,13 +149,27 @@ export function Apps({ narrow }: { narrow: boolean }) {
   // 群只列群本身（话题的应用算在群里），和右栏一致
   const groups = s.groups.filter((g) => !g.parentId && s.apps.some((app) => app.place?.groupId && inFilter(app, g.id, s.groups)));
   const countOf = (id: string) => s.apps.filter((app) => inFilter(app, id, s.groups)).length;
+  const filters = (
+    <div className="home-filters page-filters" role="tablist" aria-label={t("来自")}>
+      <button role="tab" aria-selected={!s.appsFilter} className={`home-filter${s.appsFilter ? "" : " on"}`} onClick={() => setAppsFilter(null)}>{t("全部")}</button>
+      {assistants.map((a) => (
+        <button key={a.id} role="tab" aria-selected={s.appsFilter === a.id} className={`home-filter${s.appsFilter === a.id ? " on" : ""}`} onClick={() => setAppsFilter(a.id)}>{a.name}</button>
+      ))}
+      {groups.map((g) => (
+        <button key={g.id} role="tab" aria-selected={s.appsFilter === g.id} className={`home-filter${s.appsFilter === g.id ? " on" : ""}`} onClick={() => setAppsFilter(g.id)}>{g.name}</button>
+      ))}
+    </div>
+  );
   return (
     <main className={`setpage apps-page${narrow ? " narrow" : ""}`}>
       {narrow ? (
-        <div className="sethead">
-          <button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button>
-          <span className="t">{t("应用")}</span>
-        </div>
+        <>
+          <div className="sethead">
+            <button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button>
+            <span className="t">{t("应用")}</span>
+          </div>
+          {assistants.length || groups.length ? filters : null}
+        </>
       ) : (
         <nav className="setnav" aria-label={t("应用")}>
           <SetNavHead title={t("应用")} onBack={goHome} />

@@ -69,8 +69,16 @@ export function Stars({ narrow }: { narrow: boolean }) {
   const count = (key: string) => s.stars.filter((star) => conversationKey(star) === key).length;
   const words = query.trim().toLocaleLowerCase();
   const stars = s.stars.filter((star) => (!only || conversationKey(star) === only) && star.text.toLocaleLowerCase().includes(words));
+  const filters = (
+    <div className="home-filters page-filters" role="tablist" aria-label={t("来自")}>
+      <button role="tab" aria-selected={!only} className={`home-filter${only ? "" : " on"}`} onClick={() => setOnly(null)}>{t("全部")}</button>
+      {conversations.map((star) => (
+        <button key={conversationKey(star)} role="tab" aria-selected={only === conversationKey(star)} className={`home-filter${only === conversationKey(star) ? " on" : ""}`} onClick={() => setOnly(conversationKey(star))}>{nameOf(star)}</button>
+      ))}
+    </div>
+  );
   return <main className={`setpage stars-page${narrow ? " narrow" : ""}`}>
-    {narrow ? <div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div> : (
+    {narrow ? <> <div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div>{conversations.length ? filters : null}</> : (
       <nav className="setnav" aria-label={t("收藏")}>
         <SetNavHead title={t("收藏")} onBack={goHome} />
         <div className="setnav-scroll">

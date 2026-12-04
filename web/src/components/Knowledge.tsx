@@ -110,9 +110,49 @@ function Categories({ collections, selected, narrow }: { collections: KnowledgeC
         )}
       </div>
   </>;
+  const menuTab = (collection: KnowledgeCollection, chip = false) => (
+    <button className={`knowledge-dots category-dots${chip ? " knowledge-chip-dots" : ""}`} aria-label={`${collection.name}${t("的操作")}`} onClick={(e) => menu.toggle(collection.id, e.currentTarget)}>
+      <Icon name="more" size={18} />
+    </button>
+  );
+  // 手机：分类排成一行胶囊（和首页、插件的筛选同一个样式），整颗是一个可点的圆角块，数字跟名字在同一颗里；放不下横向滑。
+  const chips = <>
+    {[['all', 'all'], ['output', 'output'], ['chat', 'chat']].map(([id, key]) => (
+      <button key={id} className={`home-filter${selected === id ? " on" : ""}`} onClick={() => setKnowledgeFilter({ category: id })}>
+        {categoryLabel(key)}
+      </button>
+    ))}
+    {collections.map((collection) => (
+      <span
+        className={`home-filter knowledge-chip${selected === collection.id ? " on" : ""}${menu.menu?.id === collection.id ? " menu-open" : ""}`}
+        key={collection.id}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const button = e.currentTarget.querySelector<HTMLButtonElement>(".knowledge-chip-dots");
+          if (button) menu.toggle(collection.id, button);
+          else menu.toggle(collection.id, e.currentTarget);
+        }}
+      >
+        {renaming === collection.id ? (
+          <NameInput initial={collection.name} label={t("知识库名称")} save={(name) => renameKnowledgeCollection(collection.id, name)} cancel={() => setRenaming(null)} />
+        ) : (
+          <button className="knowledge-chip-label" onClick={() => setKnowledgeFilter({ category: collection.id })}>
+            {collection.name}
+            <span className="knowledge-chip-count">{collection.count}</span>
+          </button>
+        )}
+        {selected === collection.id && renaming !== collection.id ? menuTab(collection, true) : null}
+      </span>
+    ))}
+    {creating ? (
+      <NameInput label={t("新知识库名称")} save={async (name) => !!await createKnowledgeCollection(name)} cancel={() => setCreating(false)} />
+    ) : (
+      <button className="home-filter knowledge-new" onClick={() => setCreating(true)}>＋ {t("新建")}</button>
+    )}
+  </>;
   return (
     <nav className={narrow ? "knowledge-categories" : "setnav"} aria-label={t("知识库分类")}>
-      {narrow ? rows : <><SetNavHead title={t("知识库")} onBack={closeKnowledge} /><div className="setnav-scroll">{rows}</div></>}
+      {narrow ? chips : <><SetNavHead title={t("知识库")} onBack={closeKnowledge} /><div className="setnav-scroll">{rows}</div></>}
       {current && createPortal(
         <div className="amenu knowledge-popup" ref={menu.box}>
           <button onClick={() => { menu.close(); setRenaming(current.id); }}>{t("改名")}</button>

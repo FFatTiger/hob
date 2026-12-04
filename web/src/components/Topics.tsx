@@ -20,6 +20,7 @@ import {
   openKnowledge,
   openNewAssistantTopic,
   openSettings,
+  openSheet,
   openTopic,
   pinTopic,
   reopenAssistantTopic,
@@ -305,6 +306,10 @@ export function MobileTopics({ groupId }: { groupId?: string }) {
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => setCreating(true)}>
           <Icon name="plus" size={20} />
         </button>
+        {/* 和对话页右上角的「…」一样：手机上任何一层都能进群信息 */}
+        <button className="hob-icon-btn" title={t("群信息")} aria-label={t("群信息")} onClick={openSheet}>
+          <Icon name="more" size={20} />
+        </button>
       </div>
       <div className="mlist gtopics-list">
         <GeneralRow g={g} sel={false} onClick={() => void openGroupHome(g.id)} />
@@ -454,6 +459,9 @@ export function MobileAssistantTopics({ assistantId }: { assistantId?: string })
         <span className="sp" />
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => openNewAssistantTopic(a.id)}>
           <Icon name="plus" size={20} />
+        </button>
+        <button className="hob-icon-btn" title={t("助手信息")} aria-label={t("助手信息")} onClick={openSheet}>
+          <Icon name="more" size={20} />
         </button>
       </div>
       <div className="mlist gtopics-list">

@@ -253,7 +253,7 @@ const KIOKU_API_GENERATION = 3;
 
 export const KIOKU_HEALTH_TIMEOUT_MS = 10_000;
 export const KIOKU_BOOT_TIMEOUT_MS = 8_000;
-export const KIOKU_RECALL_TIMEOUT_MS = 3_000;
+export const KIOKU_RECALL_TIMEOUT_MS = 5_000;
 export const KIOKU_REPORT_TIMEOUT_MS = 5_000;
 export const KIOKU_MCP_TOOLS_TIMEOUT_MS = 8_000;
 export const KIOKU_MCP_TOOLS_COLD_TIMEOUT_MS = 3_000;
@@ -272,12 +272,17 @@ export const KIOKU_MAX_SESSION_ID = 200;
 const KIOKU_MAX_NAME = 128;
 const KIOKU_BOOT_CATALOG_BUDGET = 3_000;
 const KIOKU_BOOT_MAX_OMITTED = 24;
+const KIOKU_BOOT_LINKED_TITLES_MAX_ITEMS = 12;
+const KIOKU_BOOT_LINKED_TITLES_MAX_CHARS = 500;
+const KIOKU_BOOT_LINKED_TITLE_MAX_CHARS = 60;
 const KIOKU_EPISODE_CONTENT_MAX = 220;
 const KIOKU_MAX_DEVICE_FLOWS = 20;
 
 const KEY_PATTERN = /^[\x21-\x7e]+$/;
 const VERIFICATION_PATH = /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
+const KIOKU_LINKED_SHORT_ID_RE = /^[mM]-[a-zA-Z0-9-]{1,32}$/;
 const DATABASE_UNAVAILABLE_CODE = "database_unavailable";
+const KIOKU_DATABASE_FAILED_MESSAGE = "Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。";
 const MAX_DEVICE_EXPIRES = 1800;
 const MIN_DEVICE_INTERVAL = 1;
 const MAX_DEVICE_INTERVAL = 60;
@@ -379,6 +384,7 @@ export interface KiokuBootPayload {
   episodes: KiokuEpisodeItem[];
   omitted: string[];
   omittedItems?: KiokuBootOmittedItem[];
+  linkedTitles?: Record<string, string>;
 }
 
 export interface KiokuTurnEndInput {
@@ -672,7 +678,44 @@ function persistServerProfile(home: string, profile: KiokuServerProfile, env: No
 
 type FetchLike = typeof fetch;
 
-/** 探测 Kioku：GET /v1/health（验 api === 3 与 503 database_unavailable）+ GET /v1/whoami（缓存非敏感元数据）。 */
+type KiokuHealthDbFailure = "database_failed" | "database_unavailable";
+
+/** 解析 Kioku 503 响应中的数据库故障类型：区分启动检查失败（failed）与暂不可用（unavailable）。 */
+function classifyHealth503(status: number, data: unknown): KiokuHealthDbFailure | undefined {
+  if (status !== 503) return undefined;
+  if (isRecord(data)) {
+    if (data.database === "failed") return "database_failed";
+    if (data.database === "unavailable") return "database_unavailable";
+  }
+  if (errorCodeOf(data) === DATABASE_UNAVAILABLE_CODE) return "database_unavailable";
+  return undefined;
+}
+
+function normalizeLinkedShortId(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  return KIOKU_LINKED_SHORT_ID_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
+}
+
+function parseLinkedTitles(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const pairs: Array<[string, string]> = [];
+  for (const [rawId, rawTitle] of Object.entries(raw)) {
+    if (typeof rawTitle !== "string") continue;
+    const shortId = normalizeLinkedShortId(rawId);
+    const title = inlineText(rawTitle.replace(/[<>]/g, ""));
+    if (!shortId || !title) continue;
+    pairs.push([shortId, title]);
+  }
+  if (!pairs.length) return undefined;
+  pairs.sort((a, b) => (a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const result = Object.create(null) as Record<string, string>;
+  for (const [shortId, title] of pairs) {
+    if (!(shortId in result)) result[shortId] = title;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/** 探测 Kioku：GET /v1/health（验 api === 3 与 503 database_unavailable / database_failed）+ GET /v1/whoami（缓存非敏感元数据）。 */
 export async function probeKioku(
   home: string,
   input: { baseUrl?: unknown; apiKey?: unknown } = {},
@@ -711,8 +754,9 @@ export async function probeKioku(
   if (isRedirect(healthRes.status)) return { ok: false, reason: "redirect" };
   const healthText = await healthRes.text().catch(() => "");
   const healthData = jsonOrNull(healthText);
-  if (healthRes.status === 503 && errorCodeOf(healthData) === DATABASE_UNAVAILABLE_CODE) {
-    return { ok: false, reason: "database_unavailable" };
+  const healthDbFailure = classifyHealth503(healthRes.status, healthData);
+  if (healthDbFailure) {
+    return { ok: false, reason: healthDbFailure };
   }
   if (!healthRes.ok || !isRecord(healthData) || healthData.status !== "ok") {
     return { ok: false, reason: "unreachable" };
@@ -740,8 +784,9 @@ export async function probeKioku(
   const whoText = await whoRes.text().catch(() => "");
   const whoData = jsonOrNull(whoText);
   if (whoRes.status === 401 || whoRes.status === 403) return { ok: false, reason: "unauthorized" };
-  if (whoRes.status === 503 && errorCodeOf(whoData) === DATABASE_UNAVAILABLE_CODE) {
-    return { ok: false, reason: "database_unavailable" };
+  const whoDbFailure = classifyHealth503(whoRes.status, whoData);
+  if (whoDbFailure) {
+    return { ok: false, reason: whoDbFailure };
   }
   if (!whoRes.ok || !isRecord(whoData) || !isRecord(whoData.key)) {
     return { ok: false, reason: "unreachable" };
@@ -896,11 +941,12 @@ function bootDateOnly(iso: string | undefined): string {
 /** Hob 按 Key 权限裁剪后的稳态 Kioku 引导（绝不出现 kioku run）。 */
 export function formatKiokuGuidance(perms: KiokuPermissions): string {
   const lines = [
-    "以下是来自 Kioku 的常驻长期记忆（`<kioku-boot>`）。需要查更多历史或展开目录词条时，用 `kioku_search`、`kioku_get`、`kioku_browse` 或 `kioku_history`；涉及具体事实时请先核实当前状态。",
+    '以下是来自 Kioku 的常驻长期记忆（`<kioku-boot>`）。需要查更多历史或展开目录词条时，用 `kioku_search`（排查具体字面、路径或短 ID 时可用 `mode="exact"`）、`kioku_get`、`kioku_browse` 或 `kioku_history`；涉及具体事实时请先核实当前状态。',
   ];
   if (perms.canWrite) {
     lines.push(
-      "沉淀新的长期偏好、决定或约定时用 `kioku_create`；发现旧记忆过时或与核实结果不符时，用 `kioku_update` 修正或 `kioku_delete` 删除。",
+      '沉淀新的长期偏好、决定或约定时用 `kioku_create`；发现旧记忆过时或与核实结果不符时，用 `kioku_update` 修正（局部修改优先用 `patch` 或多块原子 `patches`，`replace` 传 `new_text=""` 可删行；正文只维护现行状态，变更原因写 `change_summary`）或 `kioku_delete` 删除。',
+      "记忆间引用默认写裸 `[[m-xxxxxx]]`（无需复制标题到 `|...`）；严禁在正文写入明文密码、令牌或密钥。",
     );
   } else {
     lines.push("当前 Kioku 连接为只读权限，仅查询记忆，不执行写入、修改或删除。");
@@ -911,7 +957,7 @@ export function formatKiokuGuidance(perms: KiokuPermissions): string {
   return lines.join("\n");
 }
 
-/** 格式化稳态 Boot（仅 entries 与 omittedItems，日期仅 YYYY-MM-DD，严禁包含 episodes 或动态时间戳）。 */
+/** 格式化稳态 Boot（仅 entries、omittedItems 与 linkedTitles，日期仅 YYYY-MM-DD，严禁包含 episodes 或动态时间戳）。 */
 export function formatKiokuBootStable(boot: KiokuBootPayload, perms: KiokuPermissions): string {
   const guidance = formatKiokuGuidance(perms);
   const entries = Array.isArray(boot.entries) ? boot.entries : [];
@@ -923,6 +969,7 @@ export function formatKiokuBootStable(boot: KiokuBootPayload, perms: KiokuPermis
   }
 
   const sections: string[] = [];
+  let renderedEntries = 0;
   for (const entry of entries) {
     if (!entry || typeof entry.shortId !== "string" || typeof entry.content !== "string") continue;
     const title = typeof entry.title === "string" ? entry.title : entry.shortId;
@@ -937,6 +984,7 @@ export function formatKiokuBootStable(boot: KiokuBootPayload, perms: KiokuPermis
     const meta = metaParts.length ? ` (${metaParts.join("; ")})` : "";
     const body = stripDuplicateLeadingHeading(title, entry.content);
     sections.push(`## ${bootHeading(entry.shortId, title)}${scopeHint}${meta}\n\n${body}`);
+    renderedEntries += 1;
   }
 
   const catalogIds = omitted.length ? omitted : omittedItems.map((item) => item.shortId);
@@ -973,6 +1021,57 @@ export function formatKiokuBootStable(boot: KiokuBootPayload, perms: KiokuPermis
     sections.push(`### 更多常驻记忆目录（按需用 kioku_get 展开）\n\n${catalogLines.join("\n")}`);
   }
 
+  if (renderedEntries > 0 && isRecord(boot.linkedTitles)) {
+    const presentIds = new Set<string>();
+    for (const entry of entries) {
+      if (entry && typeof entry.shortId === "string" && typeof entry.content === "string") {
+        presentIds.add(inlineText(entry.shortId).toLowerCase());
+      }
+    }
+    for (const id of catalogIds) {
+      if (typeof id === "string") presentIds.add(inlineText(id).toLowerCase());
+    }
+    for (const item of omittedItems) {
+      if (item && typeof item.shortId === "string") {
+        presentIds.add(inlineText(item.shortId).toLowerCase());
+      }
+    }
+
+    const candidates: Array<[string, string]> = [];
+    for (const [rawId, rawTitle] of Object.entries(boot.linkedTitles)) {
+      if (typeof rawTitle !== "string") continue;
+      const shortId = normalizeLinkedShortId(rawId);
+      const cleanTitle = clipWithEllipsis(
+        inlineText(rawTitle.replace(/[<>]/g, "")),
+        KIOKU_BOOT_LINKED_TITLE_MAX_CHARS,
+      );
+      if (!shortId || !cleanTitle) continue;
+      if (presentIds.has(shortId)) continue;
+      candidates.push([shortId, cleanTitle]);
+    }
+    candidates.sort((a, b) =>
+      a[0] !== b[0] ? (a[0] < b[0] ? -1 : 1) : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,
+    );
+
+    const seenIds = new Set<string>();
+    const heading = "### 正文引用的关联记忆";
+    const linkedLines: string[] = [];
+    let usedChars = heading.length + 1;
+    for (const [shortId, cleanTitle] of candidates) {
+      if (linkedLines.length >= KIOKU_BOOT_LINKED_TITLES_MAX_ITEMS) break;
+      if (seenIds.has(shortId)) continue;
+      const line = `- ${shortId} · ${cleanTitle}`;
+      if (usedChars + 1 + line.length > KIOKU_BOOT_LINKED_TITLES_MAX_CHARS) break;
+      seenIds.add(shortId);
+      linkedLines.push(line);
+      usedChars += 1 + line.length;
+    }
+    if (linkedLines.length) {
+      sections.push(`${heading}\n\n${linkedLines.join("\n")}`);
+    }
+  }
+
+  if (!sections.length) return guidance;
   return `${guidance}\n\n<kioku-boot>\n${sections.join("\n\n")}\n</kioku-boot>`;
 }
 
@@ -1230,7 +1329,11 @@ export class KiokuService {
     }
     if (isRedirect(healthRes.status)) throw new Error("Kioku 服务返回了重定向，请填写最终地址。");
     const healthData = jsonOrNull(await healthRes.text().catch(() => ""));
-    if (healthRes.status === 503 && errorCodeOf(healthData) === DATABASE_UNAVAILABLE_CODE) {
+    const healthDbFailure = classifyHealth503(healthRes.status, healthData);
+    if (healthDbFailure === "database_failed") {
+      throw new Error(KIOKU_DATABASE_FAILED_MESSAGE);
+    }
+    if (healthDbFailure === "database_unavailable") {
       throw new Error("Kioku 数据库暂不可用。");
     }
     if (!healthRes.ok || !isRecord(healthData) || healthData.status !== "ok") {
@@ -1269,6 +1372,13 @@ export class KiokuService {
     // 旧版 Kioku 尚未注册 runtimeFamily="hob" 时回 400，自动降级重试 "generic"
     if (attempt.status === 400) {
       attempt = await requestAuthorize("generic");
+    }
+    const authDbFailure = classifyHealth503(attempt.status, attempt.data);
+    if (authDbFailure === "database_failed") {
+      throw new Error(KIOKU_DATABASE_FAILED_MESSAGE);
+    }
+    if (authDbFailure === "database_unavailable") {
+      throw new Error("Kioku 数据库暂不可用。");
     }
     if (attempt.status === 429) throw new Error("Kioku 授权请求过多，请稍后再试。");
     if (attempt.status === 404) throw new Error("当前 Kioku 服务不支持浏览器设备授权。");
@@ -1514,11 +1624,13 @@ export class KiokuService {
         return { stable: "", episodes: "", fetched: false };
       }
 
+      const linkedTitles = parseLinkedTitles(data.linkedTitles);
       const payload: KiokuBootPayload = {
         entries: data.entries as KiokuBootEntry[],
         episodes: Array.isArray(data.episodes) ? (data.episodes as KiokuEpisodeItem[]) : [],
         omitted: Array.isArray(data.omitted) ? stringArray(data.omitted) : [],
         ...(Array.isArray(data.omittedItems) ? { omittedItems: data.omittedItems as KiokuBootOmittedItem[] } : {}),
+        ...(linkedTitles ? { linkedTitles } : {}),
       };
       const perms = this.permissions();
       const stable = formatKiokuBootStable(payload, perms);
@@ -1534,7 +1646,7 @@ export class KiokuService {
     return task;
   }
 
-  // ---- 每轮召回（prompt.submit，3s 超时，失败静默降级） ----
+  // ---- 每轮召回（prompt.submit，5s 超时，失败静默降级） ----
 
   async recallTurn(input: KiokuRecallInput): Promise<string> {
     if (isTrivialPrompt(input.prompt)) return "";
@@ -1726,7 +1838,11 @@ export class KiokuService {
 
     if (isRedirect(res.status)) throw new Error("Kioku 服务返回了重定向。");
     if (res.status === 401 || res.status === 403) throw new Error("Kioku API Key 无效或权限不足。");
-    if (res.status === 503 && errorCodeOf(jsonOrNull(text)) === DATABASE_UNAVAILABLE_CODE) {
+    const mcpDbFailure = classifyHealth503(res.status, jsonOrNull(text));
+    if (mcpDbFailure === "database_failed") {
+      throw new Error(KIOKU_DATABASE_FAILED_MESSAGE);
+    }
+    if (mcpDbFailure === "database_unavailable") {
       throw new Error("Kioku 数据库暂不可用。");
     }
     if (!res.ok) throw new Error(`Kioku 服务返回错误（HTTP ${res.status}）。`);

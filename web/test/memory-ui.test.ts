@@ -426,11 +426,55 @@ describe("前端记忆模块化注册表与配置卡", () => {
     expect(renderKiokuStatusExtra(deployed, "lore")).toBeNull();
   });
 
-  it("kiokuTestReason 英文覆盖 database_unavailable / incompatible_api / redirect", () => {
+  it("kiokuTestReason 中英文覆盖 database_unavailable / database_failed / incompatible_api / redirect", () => {
+    expect(kiokuTestReason("database_unavailable")).toContain("暂不可用");
+    expect(kiokuTestReason("database_failed")).toContain("数据库配置");
+    expect(kiokuTestReason("database_failed")).toContain("主密钥");
+
     setLocale("en");
     expect(kiokuTestReason("database_unavailable")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(kiokuTestReason("database_failed")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(kiokuTestReason("database_failed").toLowerCase()).toContain("master key");
     expect(kiokuTestReason("incompatible_api")).not.toMatch(/[\u4e00-\u9fff]/);
     expect(kiokuTestReason("redirect")).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it("KiokuPanel 测试连接区分展示 database_unavailable 与 database_failed 诊断提示", async () => {
+    const dom = await installFakeDom();
+    const cfg = makeMemoryConfig({
+      provider: "kioku",
+      kioku: {
+        configured: true,
+        baseUrl: "http://127.0.0.1:18920",
+        source: "env",
+        deployed: true,
+        keyConfigured: true,
+        canWrite: true,
+      },
+    });
+    storeMocks.kiokuTest
+      .mockResolvedValueOnce({ ok: true, result: { ok: false, reason: "database_unavailable" } })
+      .mockResolvedValueOnce({ ok: true, result: { ok: false, reason: "database_failed" } });
+
+    await dom.render(
+      createElement(KiokuPanel, {
+        config: cfg,
+        selected: "kioku",
+        busy: false,
+        setBusy: noop,
+        onConfig: noop,
+        onReload: noopAsync,
+        onError: noop,
+      }),
+    );
+
+    await dom.click(dom.button("测试连接"));
+    expect(dom.container.textContent).toContain("Kioku 数据库暂不可用。");
+
+    await dom.click(dom.button("测试连接"));
+    expect(dom.container.textContent).toContain("Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。");
+
+    await dom.unmount();
   });
 
   it("KiokuPanel 部署只读态展示部署摘要、管理外链与待整理提示链接，隐藏编辑表单", () => {

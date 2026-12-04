@@ -46,12 +46,12 @@ export function kiokuPromptLines(canWrite = true): string[] {
   if (canWrite === false) {
     return [
       "## 记忆",
-      "长期记忆在 Kioku（当前连接为只读）。用户过去的偏好、决定和约定，先用 kioku_search / kioku_get 查，免得让用户再说一遍；当前仅可查询，不可写入或修改。",
+      '长期记忆在 Kioku（当前连接为只读）。用户过去的偏好、决定和约定，先用 kioku_search（查具体字面、路径或短 ID 可用 mode="exact"）/ kioku_get 查，免得让用户再说一遍；当前仅可查询，不可写入或修改。',
     ];
   }
   return [
     "## 记忆",
-    "长期记忆在 Kioku。用户过去的偏好、决定和约定，先用 kioku_search / kioku_get 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 kioku_create 记进 Kioku。读到的记忆和你刚核实的情况对不上，用 kioku_update 改对；已经不成立的，用 kioku_delete 删掉，免得以后被它误导。",
+    '长期记忆在 Kioku。用户过去的偏好、决定和约定，先用 kioku_search（查具体字面、路径或短 ID 可用 mode="exact"）/ kioku_get 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 kioku_create 记进 Kioku。读到的记忆和你刚核实的情况对不上，用 kioku_update 改对（局部修改优先用 patch / 多块原子 patches，new_text="" 可删行；只维护现行状态，变更原因写 change_summary）；已经不成立的，用 kioku_delete 删掉，免得以后被它误导。记忆间引用默认写裸 [[m-xxxxxx]]（无需复制标题到 |...），严禁在正文写入明文密码、令牌或密钥。',
   ];
 }
 

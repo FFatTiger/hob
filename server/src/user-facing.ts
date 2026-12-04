@@ -78,6 +78,7 @@ const ERRORS = [
   "Kioku 服务返回了重定向，请填写最终地址。",
   "Kioku 服务返回了重定向。",
   "Kioku 数据库暂不可用。",
+  "Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。",
   "Kioku 服务版本不兼容。",
   "Kioku 请求已取消。",
   "Kioku 请求超时（{seconds} 秒）。",

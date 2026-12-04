@@ -147,6 +147,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "Kioku 服务返回了重定向，请填写最终地址。": "Kioku returned a redirect. Enter the final URL instead.",
   "Kioku 服务返回了重定向。": "Kioku returned a redirect.",
   "Kioku 数据库暂不可用。": "Kioku's database is currently unavailable.",
+  "Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。": "Kioku database check failed. Check the database configuration, extensions, or master key.",
   "Kioku 服务版本不兼容。": "Incompatible Kioku server version.",
   "Kioku 请求已取消。": "Kioku request was cancelled.",
   "Kioku 请求超时（{seconds} 秒）。": "Kioku request timed out ({seconds}s).",

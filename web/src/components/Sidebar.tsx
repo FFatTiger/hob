@@ -4,7 +4,9 @@ import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
+import { createPortal } from "react-dom";
+import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, select, toggleSideCollapsed, useApp } from "../store.ts";
+import { useMenu } from "./use-menu.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -14,14 +16,10 @@ import { UpdateDot, availableVersion } from "./SettingsParts.tsx";
 
 export function Sidebar() {
   const s = useApp();
-  const updateVersion = availableVersion(s.update);
-  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
   const drag = usePinDrag(pins, false);
   const pinRows = useRows(drag.order, (row) => row.id);
   const layout = pinLayout(pins.length);
-  const home = !s.sel && !s.gsel;
-  const fresh = s.feed.filter((post) => post.unread).length;
 
   return (
     <aside className="side">
@@ -40,16 +38,6 @@ export function Sidebar() {
         {s.sel || s.gsel ? <button className="hob-icon-btn" title={t("收起左栏")} aria-label={t("收起左栏")} onClick={toggleSideCollapsed}><Icon name="panel" size={18} style={{ transform: "scaleX(-1)" }} /></button> : null}
         <PlusButton />
       </div>
-      {/* 两个去处，和手机底部的「首页」「动态」标签对应；对话列表就是下面这一栏，「我」是最底下那一组 */}
-      <nav className="side-nav">
-        <button className={`frow side-home${home && s.homeView === "home" ? " on" : ""}`} onClick={() => goHome()}>
-          <Icon name="home" size={18} /><span className="sp">{t("首页")}</span>
-        </button>
-        <button className={`frow side-feed${home && s.homeView === "feed" ? " on" : ""}`} onClick={openFeed}>
-          <Icon name="spark" size={18} /><span className="sp">{t("动态")}</span>
-          {fresh ? <span className="side-nav-n">{fresh}</span> : null}
-        </button>
-      </nav>
       <div className="side-scroll">
         <div className={`pins${layout.cls}${drag.locked ? " locked" : ""}`} ref={drag.grid}>
           {pinRows.map((row) => (
@@ -70,31 +58,56 @@ export function Sidebar() {
         </div>
         <HomeSections size={42} markSel />
       </div>
-      <div className="side-foot">
-        <button className="frow" onClick={openStars}><Icon name="star" size={18} /><span className="sp">{t("收藏")}</span></button>
-        <button className="frow" onClick={() => openPlugins()}>
-          <Icon name="plugin" size={18} />
-          <span className="sp">
-            {t("插件")}
-            {pluginUpdateCount > 0 ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}
-          </span>
-        </button>
-        <button className="frow" onClick={openKnowledge}>
-          <Icon name="archive" size={18} />
-          <span className="sp">{t("知识库")}</span>
-        </button>
-        <button className="frow" onClick={openApps}>
-          <Icon name="apps" size={18} />
-          <span className="sp">{t("应用")}</span>
-        </button>
-        <button className="frow" onClick={openSettings}>
-          <Icon name="gear" size={18} />
-          <span className="sp">
-            {t("设置")}
-            {updateVersion ? <UpdateDot version={updateVersion} /> : null}
-          </span>
-        </button>
-      </div>
     </aside>
+  );
+}
+
+/**
+ * 最左边的一条竖栏：首页、对话、动态，最底下「我」。和手机底部的标签栏一一对应（照 Slack 电脑版）。
+ * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、应用、插件、设置。
+ */
+export function Rail() {
+  const s = useApp();
+  const menu = useMenu("left");
+  const home = !s.sel && !s.gsel;
+  const fresh = s.feed.filter((post) => post.unread).length;
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
+  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark", label: string, run: () => void, badge?: number) => (
+    <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
+      <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className="rail-n">{badge > 99 ? "99+" : badge}</span> : null}</span>
+      <span className="rail-t">{label}</span>
+    </button>
+  );
+  const pick = (run: () => void) => { menu.close(); run(); };
+  return (
+    <nav className="rail" aria-label={t("导航")}>
+      {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome())}
+      {item("rail-chats", !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
+      {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh)}
+      <span className="sp" />
+      <button
+        type="button"
+        className={`rail-me${updateVersion || pluginUpdateCount ? " has-update" : ""}`}
+        title={t("我")}
+        aria-label={t("我")}
+        aria-expanded={menu.menu !== null}
+        onClick={(event) => menu.toggle("me", event.currentTarget)}
+      >
+        <Icon name="user" size={18} />
+        {updateVersion || pluginUpdateCount ? <span className="rail-dot" /> : null}
+      </button>
+      {menu.menu ? createPortal(
+        <div className="plus-menu rail-menu" ref={menu.box} role="menu">
+          <button role="menuitem" onClick={() => pick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
+          <button role="menuitem" onClick={() => pick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
+          <button role="menuitem" onClick={() => pick(openApps)}><span className="pm-ic"><Icon name="apps" size={18} /></span><span>{t("应用")}</span></button>
+          <button role="menuitem" onClick={() => pick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
+          <button role="menuitem" onClick={() => pick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
+        </div>,
+        document.body,
+      ) : null}
+    </nav>
   );
 }

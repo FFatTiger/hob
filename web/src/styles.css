@@ -9075,6 +9075,97 @@ main.home { align-items: flex-start; }
 @media (hover: hover) { .plus-menu button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); } }
 /* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
 
+/* ---------------- 电脑最左边的竖栏 ----------------
+   首页 / 对话 / 动态，最底下「我」：和手机底部标签栏同样四个去处。底色和左栏一样，靠选中的浅块区分。 */
+.rail {
+  flex: none;
+  width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 0 14px;
+  background: var(--side);
+}
+.rail .sp {
+  flex: 1;
+}
+.rail-i {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 60px;
+  padding: 7px 0 6px;
+  border-radius: 14px;
+  color: var(--text2);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+}
+.rail-i.on {
+  background: var(--sel);
+  color: var(--text);
+}
+@media (hover: hover) {
+  .rail-i:not(.on):hover {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+    color: var(--text);
+  }
+}
+.rail-ic {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.rail-t {
+  font-size: 11px;
+  font-weight: 500;
+}
+.rail-n {
+  position: absolute;
+  top: -5px;
+  left: calc(100% - 6px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--side);
+}
+.rail-me {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--text2);
+}
+.rail-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--side);
+}
+.rail-menu button > span:not(.pm-ic) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* 竖栏和左栏挨着：左栏左边不再留自己的边 */
+.rail + .sidestack .side {
+  padding-left: 4px;
+}
+
 /* ---------------- 动态 ----------------
    一整页的内容流：电脑上是中间一栏（居中、限宽，像读文章），手机上是「动态」标签。
    一条一张浅底大圆角卡片，图片放大，操作常驻在卡片底下，带图标。 */

@@ -16,7 +16,7 @@ import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Apps } from "./components/Apps.tsx";
-import { Sidebar } from "./components/Sidebar.tsx";
+import { Rail, Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
 import { FeedPage } from "./components/HomeBoard.tsx";
@@ -371,6 +371,7 @@ function AppShell() {
       className={`app${fullPage ? " preview-full" : ""}${sideHidden ? " side-collapsed" : ""}`}
       style={!sideHidden && sideWidth ? { ["--side-width" as string]: `${sideWidth}px` } : undefined}
     >
+      <Rail />
       <div ref={sidestack} className="sidestack" inert={sideHidden}>
         <div className={`sidepane home${hasSecondarySide ? " away" : ""}`} aria-hidden={hasSecondarySide ? true : undefined}>
           <Sidebar />

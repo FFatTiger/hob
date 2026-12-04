@@ -1,17 +1,16 @@
-// 电脑首页输入框下面的模块。左边宽的一栏默认放等你确认、进行中、动态，右边窄的一栏放今天、推荐、应用。
+// 电脑首页输入框下面的模块。左边宽的一栏默认放等你确认、进行中、动态，右边窄的一栏放今天、应用。
 // 点「编辑首页」以后可以拖着换位置（两栏之间也能拖）、收起不要的、把收起的加回来；排布存在这台浏览器里。
 // 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的，动态还只有演示数据。
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type RefObject } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { ActivityLine, AppSummary, Approval, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
-import { addModule, hiddenModules, homeFeed, homeSuggestions, moveModule, placeText, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeSuggestion, type HomeUpcoming } from "../home.ts";
+import { addModule, hiddenModules, homeFeed, moveModule, placeText, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { answer, chatFeed, jumpToApproval, loadHomeLayout, openApp, openApps, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
 import { clock, fmtElapsed, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
-import { examples } from "./Chat.tsx";
 import { openJobRow } from "./HomeSections.tsx";
 import { activityParts } from "./Panel.tsx";
 
@@ -20,7 +19,6 @@ const NAMES: Record<HomeModuleId, () => string> = {
   live: () => t("进行中"),
   today: () => t("今天"),
   feed: () => t("动态"),
-  suggest: () => t("推荐"),
   apps: () => t("应用"),
 };
 
@@ -30,7 +28,6 @@ const NOTES: Record<HomeModuleId, () => string> = {
   live: () => t("进行中的任务，和它此刻在做的那一步"),
   today: () => t("今天完成的任务和接下来的定时任务"),
   feed: () => t("助手按你聊过的事找来的内容"),
-  suggest: () => t("可以接着问助手的话，点一下填进输入框"),
   apps: () => t("助手替你运行着的应用"),
 };
 
@@ -280,29 +277,6 @@ export function Feed({ posts }: { posts: FeedPost[] }) {
   );
 }
 
-/** 推荐：可以接着跟哪个助手说什么；点了输入框换成那个助手、话填进去，不直接发。 */
-function Suggest({ items, onPick }: { items: HomeSuggestion[]; onPick: (assistantId: string, text: string) => void }) {
-  const s = useApp();
-  return (
-    <Card id="suggest">
-      <div className="hs-list">
-        {items.map((item) => {
-          const owner = s.assistants.find((a) => a.id === item.assistantId);
-          return (
-            <button key={`${item.assistantId}|${item.text}`} className="hs" onClick={() => onPick(item.assistantId, item.text)}>
-              <Avatar assistantId={item.assistantId} sprite={owner?.sprite ?? "hob"} size={26} />
-              <span className="hs-main">
-                <span className="hs-text">{item.text}</span>
-                <span className="hs-who">{owner?.name ?? item.assistantId}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </Card>
-  );
-}
-
 /** 应用：有网页的放缩略图，没网页的一个终端图标；下面名字和今天的访问。最多四个，其余去应用页看。 */
 const APPS_SHOWN = 4;
 function Apps({ apps }: { apps: AppSummary[] }) {
@@ -328,7 +302,7 @@ function Apps({ apps }: { apps: AppSummary[] }) {
  * 输入框下面的两栏。平时只摆有内容的模块，一栏都空了另一栏就居中独占；
  * 编辑时每个模块都摆出来，可以拖、可以收起，底下列着收起的模块，点一下加回来。
  */
-export function HomeBoard({ editing, onPick }: { editing: boolean; onPick: (assistantId: string, text: string) => void }) {
+export function HomeBoard({ editing }: { editing: boolean }) {
   const s = useApp();
   const [layout, setLayout] = useState(loadHomeLayout);
   const [dragging, setDragging] = useState<HomeModuleId | null>(null);
@@ -343,13 +317,11 @@ export function HomeBoard({ editing, onPick }: { editing: boolean; onPick: (assi
   };
   const now = Date.now();
   const data = homeFeed(s, now);
-  const suggestions = homeSuggestions(s.assistants, examples());
   const has: Record<HomeModuleId, boolean> = {
     asks: data.asks.length > 0,
     live: data.live.length > 0,
     today: data.done.length > 0 || data.routines.length > 0,
     feed: s.feed.length > 0 || Boolean(s.feedError),
-    suggest: suggestions.length > 0,
     apps: data.apps.length > 0,
   };
   const body = (id: HomeModuleId): ReactNode => {
@@ -359,7 +331,6 @@ export function HomeBoard({ editing, onPick }: { editing: boolean; onPick: (assi
       case "live": return <Live jobs={data.live} now={now} />;
       case "today": return <Today done={data.done} upcoming={data.routines} now={now} />;
       case "feed": return s.feedError ? <Card id="feed"><p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p></Card> : <Feed posts={s.feed} />;
-      case "suggest": return <Suggest items={suggestions} onPick={onPick} />;
       case "apps": return <Apps apps={data.apps} />;
     }
   };

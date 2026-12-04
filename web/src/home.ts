@@ -293,11 +293,11 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
 
 /* ---------------- 电脑首页：输入框下面的模块 ---------------- */
 
-/** 推荐最多几句。 */
+/** 输入框下面最多几颗推荐胶囊。 */
 export const SUGGESTIONS = 4;
 
-/** 首页上能摆的模块。 */
-export type HomeModuleId = "asks" | "live" | "today" | "feed" | "suggest" | "apps";
+/** 首页上能摆的模块（推荐是输入框下面的胶囊，不占模块）。 */
+export type HomeModuleId = "asks" | "live" | "today" | "feed" | "apps";
 
 /** 左边宽的一栏、右边窄的一栏，各自从上往下排；两栏里都没有的就是用户收起来的。 */
 export interface HomeLayout {
@@ -306,10 +306,10 @@ export interface HomeLayout {
 }
 export type HomeColumn = keyof HomeLayout;
 
-export const DEFAULT_HOME_LAYOUT: HomeLayout = { main: ["asks", "live", "feed"], side: ["today", "suggest", "apps"] };
+export const DEFAULT_HOME_LAYOUT: HomeLayout = { main: ["asks", "live", "feed"], side: ["today", "apps"] };
 const MODULES: HomeModuleId[] = [...DEFAULT_HOME_LAYOUT.main, ...DEFAULT_HOME_LAYOUT.side];
 
-/** 存下来的排布：认不出的模块丢掉，同一个模块只留第一次出现的；整个坏了就用默认的。 */
+/** 存下来的排布：认不出的模块丢掉（比如已经去掉的「推荐」），同一个模块只留第一次出现的；整个坏了就用默认的。 */
 export function homeLayout(raw: unknown): HomeLayout {
   const saved = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (!Array.isArray(saved.main) || !Array.isArray(saved.side)) return DEFAULT_HOME_LAYOUT;
@@ -461,7 +461,7 @@ export interface HomeSuggestion {
 /**
  * 推荐：先拿各助手最近一轮生成的推荐提问，一个助手一句，最近说过话的在前；
  * 不够再按没收起的助手的职责补一句「帮我看看…」，最后用主助手的通用例子补满。
- * 点一下换成那个助手、话填进输入框，不直接发出去。
+ * 每颗是「说给哪个助手、说什么」；点一下就把这句话直接发给它。
  */
 export function homeSuggestions(assistants: AssistantSummary[], generic: string[]): HomeSuggestion[] {
   const recent = [...assistants].sort((a, b) => (b.last?.at ?? "").localeCompare(a.last?.at ?? ""));

@@ -12,7 +12,6 @@ interface Probe {
   suggestions: () => string[];
   draft: () => string;
   target: () => string;
-  sent: () => number;
   sentTo: (assistantId: string, text: string) => boolean;
   sel: () => string | null;
   saved: () => unknown;
@@ -33,10 +32,9 @@ const probe: Probe = {
     const pager = document.querySelector(".hq-pager > span");
     return pager ? text(pager) : null;
   },
-  suggestions: () => [...document.querySelectorAll(".hs-text")].map(text),
+  suggestions: () => [...document.querySelectorAll(".sg-text")].map(text),
   draft: () => (document.querySelector(".home-ask textarea") as HTMLTextAreaElement | null)?.value ?? "",
   target: () => text(document.querySelector(".home-who .select-value")),
-  sent: () => users().length,
   sentTo: (assistantId, body) => users().some((item) => item.id === assistantId && item.text === body)
     || Object.entries(getState().pending).some(([key, list]) => key === assistantId && list.some((p) => p.text === body)),
   sel: () => getState().sel,

@@ -8920,9 +8920,13 @@ main.home { align-items: flex-start; }
   .hs-link:hover { color: var(--text); }
 }
 
-/* 等你处理：暖色卡片横着排，电脑上宽了两张并排，多了左右滑；列窄下来一张也不小于 260，停在一张整卡上 */
-.hboard .hs-asks { scroll-padding-inline: 0; }
-.hboard .hs-ask { flex: none; width: max(260px, calc((100% - 10px) / 2)); box-sizing: border-box; }
+/* 等你处理：暖色卡片横着排，列宽够两张就并排，多了左右滑；不够两张时一张整卡，右边只露一条边提示还能滑，
+   不把下一张切成半张、按钮切一半 */
+.hboard .hs-asks { scroll-padding-inline: 0; container-type: inline-size; }
+.hboard .hs-ask { flex: none; width: calc(100% - 40px); box-sizing: border-box; }
+@container (min-width: 540px) {
+  .hboard .hs-ask { width: calc((100% - 10px) / 2); }
+}
 .hboard .hs-ask:only-child { width: 100%; }
 
 /* 进行中：一件一行，头像、任务名和用时，最后一行是它此刻那一步，带一个橙色光标 */

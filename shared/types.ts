@@ -1094,7 +1094,7 @@ export interface ApprovalQuestion {
   options: ApprovalOption[]; // 选择题 2 到 3 个；填空题为空数组
   recommended?: ApprovalOption["key"]; // 推荐哪个选项（仅选择题）
   input?: ApprovalQuestionInput; // 填空题类型
-  placeholder?: string; // 填空题提示文字
+  placeholder?: string; // 填空题的提示文字；选择题是「自己写」那一格的提示
 }
 
 /** 一个问题答了什么：选了选项（key），或者自己写了一句（text）。 */

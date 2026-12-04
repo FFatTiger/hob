@@ -91,6 +91,19 @@ describe("一张卡问几个问题", () => {
     }
   });
 
+  it("选择题同时带 input：照选择题出卡，不报错；placeholder 留给「自己写」那一格", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const result = await run(hob, { title: "从哪开始", questions: [{ title: "想用在哪？", options: [{ label: "网页" }, { label: "手机" }], recommended: "网页", input: "text", placeholder: "也可以写别的" }] });
+      expect(result).toMatchObject({ text: "问题卡已显示给用户。", terminate: true });
+      expect(hob.runtime.store.approvals()[0]!.questions).toEqual([
+        { title: "想用在哪？", options: [{ key: "A", label: "网页" }, { key: "B", label: "手机" }], recommended: "A", placeholder: "也可以写别的" },
+      ]);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("卡片自己给问题编号：每题都带的序号去掉", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -260,20 +273,9 @@ describe("一张卡问几个问题", () => {
 });
 
 describe("填空题", () => {
-  it("参数校验：两样都带、都不带、类型不对、带 recommended 都会指出具体题号", async () => {
+  it("参数校验：都不带、类型不对、带 recommended 都会指出具体题号", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const both = await run(hob, {
-        title: "订场地",
-        questions: [
-          { title: "人数", options: [{ label: "10 人" }, { label: "20 人" }], input: "number" },
-        ],
-      });
-      expect(both.isError).toBe(true);
-      expect(both.text).toContain("第 1 个问题");
-      expect(both.text).toContain("options");
-      expect(both.text).toContain("input");
-
       const neither = await run(hob, {
         title: "订场地",
         questions: [

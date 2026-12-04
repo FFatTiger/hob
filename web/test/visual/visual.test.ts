@@ -26,7 +26,7 @@ const DESKTOP = { width: 1440, height: 900 };
 const MOBILE = { width: 390, height: 844 };
 /** 每个通道允许的差：抗锯齿的边缘会有 1–2 的抖动，真正的样式变化远大于它。 */
 const PIXEL_TOLERANCE = 2;
-/** 超过这个像素数算失败；1280×900 的千分之一。 */
+/** 超过这个像素数算失败；1440×900 的千分之一。 */
 const MAX_CHANGED = 1_300;
 const TIMEOUT = 180_000;
 

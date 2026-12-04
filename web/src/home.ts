@@ -381,6 +381,18 @@ export function placeText(groups: GroupSummary[], gid: string | undefined): stri
   return parent ? `${parent.name} · ${place.name}` : place.name;
 }
 
+/** 首页上那件事在哪：群名或话题名；助手的主对话没有地名，就不写。 */
+export function whereOf(item: { groupId?: string; topicId?: string }, groups: GroupSummary[], topics: AssistantTopicSummary[]): string {
+  if (item.groupId) return placeText(groups, item.groupId);
+  if (item.topicId) return topics.find((topic) => topic.id === item.topicId)?.name ?? "";
+  return "";
+}
+
+/** 首页能直接答完的卡：单选、不是登录卡、不是多问题、不是「谁能打开」这种确认卡。 */
+export function answerHere(approval: Approval): boolean {
+  return !approval.login && !approval.app && !approval.questions?.length && approval.options.length > 0;
+}
+
 const TIME_POINT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/;
 const EVERY_MINUTES = /^\*\/(\d+) \* \* \* \*$/;
 

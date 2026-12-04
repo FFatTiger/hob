@@ -87,8 +87,6 @@ export const EN: Record<string, TranslationEntry> = {
   "中午好": "Good afternoon",
   "下午好": "Good afternoon",
   "晚上好": "Good evening",
-  "{n} 件等你处理": { one: "{n} item needs you", other: "{n} items need you" },
-  "{n} 件进行中": { one: "{n} item in progress", other: "{n} items in progress" },
   "发送": "Send",
   "正在工作": "Working",
   "受阻": "Blocked",

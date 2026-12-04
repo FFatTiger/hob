@@ -8858,7 +8858,8 @@ button.screen,
   transform: translateX(100%);
 }
 
-/* 桌面首页：没打开对话时中间这一块。顶上一行问候和摘要，下面是输入框和推荐胶囊，再下面两栏模块；头部只占一条，内容多了整页往下滚 */
+/* 桌面首页：没打开对话时中间这一块。大标题是问候，下面一行日期；右边「编辑首页」。
+   下面是输入框和推荐胶囊，再下面一行四格数字和两栏模块；头部只占一条，内容多了整页往下滚 */
 .side-home.on { color: var(--text); background: var(--sel); }
 .home { flex: 1; min-width: 0; overflow-y: auto; display: flex; background: var(--bg); }
 /* 侧栏的 .sidepane.home 也带 home 类，顶端对齐只给首页正文，不然侧栏被撑到内容高度、滚不动 */
@@ -8866,17 +8867,14 @@ main.home { align-items: flex-start; }
 .home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: 26px 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: left; container-type: inline-size; }
 /* 一块模块都没有时（新装的、全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
 .home-in:not(:has(.hboard)) { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
-/* 头部：问候和摘要排一行，字号压小、靠左对齐输入框；「编辑首页」在同一行右边 */
-.home-head { display: flex; align-items: center; gap: 16px; width: 100%; margin-bottom: 14px; }
-.home-hi { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; }
-.home-in h1 { font-size: 17px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; white-space: nowrap; }
-.home-sum { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--text3); font-size: 13px; white-space: nowrap; }
-.home-sum button { padding: 0; color: var(--text2); font-size: 13px; transition: color var(--t-fast) var(--ease-out); }
-.home-dot { color: var(--text3); }
-.home-edit { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 12px; border-radius: 999px; color: var(--text2); font-size: 13px; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+/* 头部：大标题的问候，下面一行日期；「编辑首页」在右上角 */
+.home-head { display: flex; align-items: flex-start; gap: 16px; width: 100%; margin-bottom: 18px; }
+.home-hi { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; white-space: nowrap; }
+.home-date { color: var(--text3); font-size: 13.5px; line-height: 1.4; }
+.home-edit { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; margin-top: 3px; padding: 0 12px; border-radius: 999px; color: var(--text2); font-size: 13px; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .home-edit.on { background: var(--text); color: var(--bg); font-weight: 500; }
 @media (hover: hover) {
-  .home-sum button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
   .home-edit:not(.on):hover { background: var(--field); color: var(--text); }
 }
 
@@ -8897,78 +8895,46 @@ main.home { align-items: flex-start; }
   .sg:hover { background: color-mix(in srgb, var(--text3) 22%, transparent); color: var(--text); }
 }
 
-/* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；模块是大圆角的浅底，之间留大空 */
+/* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，卡片是浅灰分组 */
 /* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
-.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-sug) { max-width: 720px; }
-.hboard { width: 100%; margin-top: 34px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px; align-items: start; text-align: left; }
+.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-sug, .hs-tiles) { max-width: 720px; }
+.hboard { width: 100%; margin-top: 28px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px 32px; align-items: start; text-align: left; }
 .hboard.single { grid-template-columns: minmax(0, 720px); justify-content: center; }
 .hcol { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
 @container (max-width: 720px) {
   .hboard { grid-template-columns: minmax(0, 1fr); }
 }
-.hm { padding: 22px 24px 24px; border-radius: 26px; background: var(--side); }
-.hm-head { display: flex; align-items: center; gap: 8px; min-height: 26px; margin-bottom: 14px; color: var(--text2); font-size: 13px; }
-.hm-title { font-weight: 500; }
-.hm-count { color: var(--text3); font-variant-numeric: tabular-nums; }
-.hm-aside { margin-left: auto; display: inline-flex; align-items: center; color: var(--text3); font-size: 12.5px; }
+/* 四格数字：等你处理、进行中、今天做完、下一个定时，等宽占满内容宽度 */
+.home .hs-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 18px; }
+.home .hs-tile { padding: 16px 18px; }
+/* 分组卡片里写「这一块放什么」的句子，和「全部」这类小链接 */
 .hm-note { color: var(--text3); font-size: 13px; line-height: 1.6; }
-.hm-more, .hm-link { padding: 0; color: var(--text2); font-size: 13px; transition: color var(--t-fast) var(--ease-out); }
-.hm-more { margin-top: 12px; }
-.hm-link { color: var(--text3); font-size: 12.5px; }
+.hm-empty, .hm-apps-g { padding: 12px; }
+.hm-empty .hm-note { margin: 2px 2px 4px; }
+.hm-tl { padding: 14px 12px 4px; }
+.hm-tl .hd-line { margin: 10px 5px 0; }
+.hm-apps-g { gap: 0; }
+.hm-more, .hs-more { color: var(--text2); font-size: 13px; }
+.hs-more { justify-content: center; }
+.hs-link { padding: 0; color: var(--text3); font-size: 12.5px; transition: color var(--t-fast) var(--ease-out); }
 @media (hover: hover) {
-  .hm-more:hover, .hm-link:hover { color: var(--text); }
+  .hs-link:hover { color: var(--text); }
 }
 
-/* 等你确认：整块暖色底，一次一个问题、大字；选项是一排白药丸，推荐的那个实心 */
-.hm-asks { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
-.hm-asks .hm-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: var(--accent); vertical-align: 2px; }
-.hq-pager { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.hq-pager button { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; color: var(--text2); }
-.hq-pager button:disabled { opacity: .3; cursor: default; }
-.hq-who { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0; color: var(--text2); font-size: 13px; text-align: left; }
-.hq-name { flex: none; color: var(--text); font-weight: 500; }
-.hq-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hq-time { flex: none; color: var(--text3); }
-.hq-where::before, .hq-time::before { content: "·"; margin-right: 8px; color: var(--text3); }
-.hq-q { animation: hq-in var(--t-mid) var(--ease-in); }
-.hq-title { margin-top: 14px; font-size: 20px; font-weight: 600; line-height: 1.45; letter-spacing: -.005em; text-wrap: pretty; }
-.hq-detail { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 6px; color: var(--text2); font-size: 13.5px; line-height: 1.6; }
-.hq-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-.hq-opt { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 9px 16px; border-radius: 999px; background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.35; text-align: left; transition: background var(--t-fast) var(--ease-out), opacity var(--t-fast) var(--ease-out); }
-.hq-opt.rec { background: var(--text); color: var(--bg); }
-.hq-opt.go { padding-right: 12px; }
-@keyframes hq-in { from { opacity: 0; transform: translateY(4px); } }
-@media (hover: hover) {
-  .hq-pager button:not(:disabled):hover { background: var(--bg); color: var(--text); }
-  .hq-who:hover .hq-name { text-decoration: underline; text-underline-offset: 3px; }
-  .hq-opt:not(.rec):hover { background: color-mix(in srgb, var(--text) 7%, var(--bg)); }
-  .hq-opt.rec:hover { opacity: .86; }
-}
+/* 等你处理：暖色卡片横着排，电脑上宽了两张并排，多了左右滑；列窄下来一张也不小于 260，停在一张整卡上 */
+.hboard .hs-asks { scroll-padding-inline: 0; }
+.hboard .hs-ask { flex: none; width: max(260px, calc((100% - 10px) / 2)); box-sizing: border-box; }
+.hboard .hs-ask:only-child { width: 100%; }
 
-/* 进行中：一件一行，头像、任务名和用时、谁在哪，最后一行是它此刻那一步，带一个橙色光标 */
-.hl-list { display: flex; flex-direction: column; gap: 4px; margin: 0 -10px; }
-.hl { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px; border-radius: 16px; color: var(--text); text-align: left; transition: background var(--t-fast) var(--ease-out); }
-.hl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.hl-top { display: flex; align-items: baseline; gap: 12px; }
-.hl-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; font-weight: 500; }
-.hl-time { flex: none; color: var(--text3); font-size: 12px; font-variant-numeric: tabular-nums; }
-.hl-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text3); font-size: 12.5px; }
+/* 进行中：一件一行，头像、任务名和用时，最后一行是它此刻那一步，带一个橙色光标 */
 .hl-step { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 5px; color: var(--text2); font-family: "JetBrains Mono", "Noto Sans Mono CJK SC", monospace; font-size: 11.5px; line-height: 1.5; white-space: nowrap; }
-.hl-step.fade .hl-text { animation: hq-in 600ms var(--ease-out); }
+.hl-step.fade .hl-text { animation: hs-in 600ms var(--ease-out); }
 .hl-verb { flex: none; color: var(--text3); }
 .hl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .hl-cur { flex: none; width: 6px; height: 12px; border-radius: 1px; background: var(--accent); animation: blink 1.1s steps(1) infinite; }
-@media (hover: hover) {
-  .hl:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
-}
 
-/* 今天：两个大数字（做完几件、下一个定时几点），下面一根线：走过的一段深一点，做完的实心点、还要跑的空心点、现在是橙点 */
+/* 今天：分组卡片顶上一根线：走过的一段深一点，做完的实心点、还要跑的空心点、现在是橙点；下面一行行是定时和做完的 */
 .hd-date { color: var(--text3); }
-.hd-stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; }
-.hd-stat { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 0; color: var(--text); text-align: left; }
-.hd-label { color: var(--text3); font-size: 12px; }
-.hd-big { margin-top: 2px; font-size: 34px; font-weight: 600; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.hd-sub { max-width: 100%; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); font-size: 12.5px; }
 .hd-line { position: relative; height: 2px; margin: 24px 5px 0; border-radius: 1px; background: linear-gradient(to right, var(--text3) var(--now), color-mix(in srgb, var(--text) 10%, transparent) var(--now)); }
 .hd-dot { position: absolute; top: 50%; width: 9px; height: 9px; padding: 0; border-radius: 50%; background: var(--text); transform: translate(-50%, -50%); transition: transform var(--t-fast) var(--ease-out); }
 .hd-dot.next { background: var(--side); box-shadow: inset 0 0 0 1.5px var(--text3); }
@@ -8976,14 +8942,7 @@ main.home { align-items: flex-start; }
 .hd-now::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; background: var(--accent); opacity: .18; animation: hd-pulse 2.4s var(--ease-out) infinite; }
 @keyframes hd-pulse { 0% { transform: scale(.5); opacity: .35; } 100% { transform: scale(1.6); opacity: 0; } }
 .hd-ticks { display: flex; justify-content: space-between; margin-top: 10px; color: var(--text3); font-size: 11px; font-variant-numeric: tabular-nums; }
-.hd-done { display: flex; flex-direction: column; margin: 12px -8px 0; }
-.hd-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border-radius: 10px; color: var(--text); font-size: 13px; text-align: left; transition: background var(--t-fast) var(--ease-out); }
-.hd-row svg { flex: none; color: var(--ok); }
-.hd-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hd-time { flex: none; color: var(--text3); font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (hover: hover) {
-  .hd-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
-  button.hd-stat:hover .hd-sub { color: var(--text); }
   .hd-dot:hover { transform: translate(-50%, -50%) scale(1.5); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -9040,18 +8999,17 @@ main.home { align-items: flex-start; }
 }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
-.hboard.editing .hm-slot { position: relative; cursor: grab; }
-/* 从摘要里点进来滚到某个模块时，别贴着滚动区的上沿 */
+.hboard.editing .hm-slot { position: relative; cursor: grab; padding: 22px 10px 10px; border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) 14%, transparent); outline-offset: 0; }
+/* 数字方块或摘要点进来滚到某个模块时，别贴着滚动区的上沿 */
 .hm-slot { scroll-margin-top: 20px; }
-.hboard.editing .hm { outline: 1.5px dashed color-mix(in srgb, var(--text) 16%, transparent); outline-offset: -1.5px; }
-.hboard.editing .hm > * { pointer-events: none; }
+.hboard.editing .hm-slot .hs-sec * { pointer-events: none; }
 .hboard.editing .hm-slot.dragging { opacity: .35; }
-.hm-remove { position: absolute; top: -8px; left: -8px; z-index: 2; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
-.hcol-drop { display: grid; place-items: center; min-height: 64px; border-radius: 22px; color: var(--text3); font-size: 12.5px; outline: 1.5px dashed color-mix(in srgb, var(--text) 10%, transparent); outline-offset: -1.5px; }
+.hm-remove { position: absolute; top: 2px; left: 2px; z-index: 2; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 0 0 3px var(--bg); }
+.hcol-drop { display: grid; place-items: center; min-height: 64px; border-radius: 20px; color: var(--text3); font-size: 12.5px; outline: 1.5px dashed color-mix(in srgb, var(--text) 10%, transparent); outline-offset: -1.5px; }
 .hadd { grid-column: 1 / -1; margin-top: 16px; }
 .hadd-title { margin-bottom: 12px; color: var(--text2); font-size: 13px; font-weight: 500; }
 .hadd-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-.hadd-item { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 18px; background: var(--side); color: var(--text); text-align: left; transition: background var(--t-fast) var(--ease-out); }
+.hadd-item { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 18px; background: var(--field); color: var(--text); text-align: left; transition: background var(--t-fast) var(--ease-out); }
 .hadd-plus { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--text); color: var(--bg); }
 .hadd-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .hadd-text b { font-size: 13.5px; font-weight: 500; }
@@ -9469,6 +9427,207 @@ main.home { align-items: flex-start; }
   padding-bottom: 24px;
 }
 
+/* ---------------- 首页两端共用 ----------------
+   手机首页和电脑首页用同一套元素：数字方块、区段标题、浅灰分组卡片和行、等你处理的暖色卡片。
+   两个页面只在排列和间距上分开，看起来是一家人。 */
+@keyframes hs-in { from { opacity: 0; transform: translateY(4px); } }
+/* 数字：一行三格是手机，电脑上四格（见上面 .home .hs-tiles）；有数的那格暖底、数字橙色，零的那格数字变浅，但整格不变淡 */
+.hs-tiles {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.hs-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 20px;
+  background: var(--field);
+  text-align: left;
+}
+.hs-tile.hot { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+.hs-tile:disabled { cursor: default; }
+.hs-n {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.hs-tile.hot .hs-n { color: var(--accent); }
+.hs-tile:disabled .hs-n { color: var(--text3); }
+.hs-l {
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text3);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 区段：标题小、浅，后面的数是更浅的灰；右边放日期、「全部」这类小东西 */
+.hs-sec h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 4px;
+  color: var(--text2);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.hs-sec h2 > span { color: var(--text3); font-variant-numeric: tabular-nums; }
+.hs-sec h2 > .hs-aside { margin-left: auto; }
+/* 分组卡片：浅灰底、大圆角，行和行之间不画线 */
+.hs-group {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 20px;
+  background: var(--field);
+}
+.hs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 16px;
+  text-align: left;
+}
+.hs-row:active { background: var(--sel); }
+@media (hover: hover) {
+  .hs-row:hover { background: var(--sel); }
+}
+.hs-row.live { align-items: flex-start; }
+.hs-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hs-t {
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hs-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.hs-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.hs-ic.next {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--accent);
+}
+.hs-ic.done {
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg));
+  color: var(--ok);
+}
+/* 等你处理：卡片一张张横着滑，停在整张上；手机左右伸到屏幕边，电脑上两张并排（见上面 .hboard .hs-ask） */
+.hs-asks {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.hs-asks::-webkit-scrollbar { display: none; }
+.hs-ask {
+  flex: none;
+  width: calc(100% - 28px);
+  padding: 16px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  scroll-snap-align: start;
+}
+.hs-ask:only-child { width: 100%; }
+.hs-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  color: var(--text2);
+  font-size: 13px;
+  text-align: left;
+}
+.hs-name { flex: none; color: var(--text); font-weight: 500; }
+.hs-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hs-where::before { content: "·"; margin-right: 6px; color: var(--text3); }
+.hs-when { flex: none; margin-left: auto; color: var(--text3); }
+.hs-q {
+  margin-top: 12px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -.005em;
+  text-wrap: pretty;
+}
+.hs-d {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 6px;
+  color: var(--text2);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.hs-opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.hs-opt {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 38px;
+  padding: 0 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: nowrap;
+}
+.hs-opt-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hs-opt.rec { background: var(--text); color: var(--bg); }
+@media (hover: hover) {
+  .hs-opt:not(.rec):hover { background: color-mix(in srgb, var(--bg) 92%, var(--text)); }
+  .hs-opt.rec:hover { opacity: .86; }
+}
+
 /* ---------------- 手机首页 ----------------
    不是电脑首页那两栏模块的缩小版：按单手看一眼的顺序排——问候和日期，三个数字方块，
    一句话的入口和推荐胶囊，然后等你处理、进行中、今天各一节。内容自己竖着滚，最后一块能滚到标签栏上面。 */
@@ -9491,52 +9650,8 @@ main.home { align-items: flex-start; }
   font-size: 13.5px;
   line-height: 1.4;
 }
-/* 三个数字：一行三格；有数的那格暖底、数字橙色，零的那格数字变浅，但整格不变淡 */
-.ph-tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 18px;
-}
-.ph-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-  padding: 14px;
-  border-radius: 20px;
-  background: var(--field);
-  text-align: left;
-}
-.ph-tile.hot {
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
-}
-.ph-tile:disabled {
-  cursor: default;
-}
-.ph-n {
-  font-size: 30px;
-  font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: -.02em;
-  font-variant-numeric: tabular-nums;
-}
-.ph-tile.hot .ph-n {
-  color: var(--accent);
-}
-.ph-tile:disabled .ph-n {
-  color: var(--text3);
-}
-.ph-l {
-  max-width: 100%;
-  margin-top: 2px;
-  overflow: hidden;
-  color: var(--text3);
-  font-size: 12.5px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* 三个数字：一行三格；方块本身和电脑端共用 .hs-tile，这里只管和上面日期的距离 */
+.ph .hs-tiles { margin-top: 18px; }
 /* 有事跟助手说：整行一颗胶囊，左边小头像，右边发送图标；点了进主助手的对话 */
 .ph-say {
   display: flex;
@@ -9596,200 +9711,16 @@ main.home { align-items: flex-start; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 区段：标题小、浅，后面的数是更浅的灰，和下面隔一点 */
-.ph-sec {
+/* 区段和电脑端共用 .hs-sec；手机上各节之间隔开一点，滚到这一节时不让它贴住屏幕顶 */
+.ph .hs-sec {
   margin-top: 28px;
   scroll-margin-top: calc(10px + env(safe-area-inset-top, 0px));
 }
-.ph-sec h2 {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 0 4px;
-  color: var(--text2);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.4;
-}
-.ph-sec h2 span {
-  color: var(--text3);
-  font-variant-numeric: tabular-nums;
-}
-/* 等你处理：卡片一张张横着滑，停在整张上；左右伸到屏幕边，多张时露出下一张一点边 */
+/* 等你处理：左右伸到屏幕边，多张时露出下一张一点边（卡片本身共用 .hs-ask） */
 .ph-asks {
-  display: flex;
-  gap: 10px;
   margin: 0 -18px;
   padding: 0 18px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x mandatory;
   scroll-padding-inline: 18px;
-  scrollbar-width: none;
-}
-.ph-asks::-webkit-scrollbar {
-  display: none;
-}
-.ph-ask {
-  flex: none;
-  width: calc(100% - 28px);
-  padding: 16px;
-  border-radius: 22px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
-  scroll-snap-align: start;
-}
-.ph-ask:only-child {
-  width: 100%;
-}
-.ph-who {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  color: var(--text2);
-  font-size: 13px;
-  text-align: left;
-}
-.ph-name {
-  flex: none;
-  color: var(--text);
-  font-weight: 500;
-}
-.ph-where {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ph-where::before {
-  content: "·";
-  margin-right: 6px;
-  color: var(--text3);
-}
-.ph-when {
-  flex: none;
-  margin-left: auto;
-  color: var(--text3);
-}
-.ph-q {
-  margin-top: 12px;
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.45;
-  letter-spacing: -.005em;
-  text-wrap: pretty;
-}
-.ph-d {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  margin-top: 6px;
-  color: var(--text2);
-  font-size: 14px;
-  line-height: 1.55;
-}
-.ph-opts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-}
-.ph-opt {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  height: 38px;
-  padding: 0 16px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 14px;
-  line-height: 1.35;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ph-opt.rec {
-  background: var(--text);
-  color: var(--bg);
-}
-@media (hover: hover) {
-  .ph-opt:not(.rec):hover {
-    background: color-mix(in srgb, var(--bg) 92%, var(--text));
-  }
-  .ph-opt.rec:hover {
-    opacity: .86;
-  }
-}
-/* 进行中、今天：照手机设置页的分组卡片，行和行之间不画线 */
-.ph-group {
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  border-radius: 20px;
-  background: var(--field);
-}
-.ph-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: 16px;
-  text-align: left;
-}
-.ph-row:active {
-  background: var(--sel);
-}
-@media (hover: hover) {
-  .ph-row:hover {
-    background: var(--sel);
-  }
-}
-.ph-row.live {
-  align-items: flex-start;
-}
-.ph-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.ph-t {
-  overflow: hidden;
-  font-size: 15px;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ph-time {
-  flex: none;
-  margin-left: auto;
-  color: var(--text3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-.ph-ic {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-}
-.ph-ic.next {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
-  color: var(--accent);
-}
-.ph-ic.done {
-  background: color-mix(in srgb, var(--ok) 14%, var(--bg));
-  color: var(--ok);
 }
 .ph-quiet {
   margin-top: 38px;
@@ -10528,7 +10459,6 @@ main.home { align-items: flex-start; }
   .seg > button,
   .draft-mode-seg > button,
   .hc-table-switch,
-  .hq-pager button,
   .iv-bar button,
   .filechip button {
     position: relative; /* 伪元素的定位基准；.chead-btn 本来就是 absolute，不能放进来，不然对话顶栏的返回键被挤到中间 */
@@ -10542,7 +10472,6 @@ main.home { align-items: flex-start; }
   .seg > button::after,
   .draft-mode-seg > button::after,
   .hc-table-switch::after,
-  .hq-pager button::after,
   .iv-bar button::after,
   .comp-thumb button::after,
   .filechip button::after,
@@ -10559,7 +10488,6 @@ main.home { align-items: flex-start; }
   .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
   .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */
   .hc-table-switch::after { inset: -12.5px -6px; } /* 32×19 → 44×44 */
-  .hq-pager button::after { inset: -9px 0; } /* 高 26 → 44 */
   .iv-bar button::after { inset: -4px 0; } /* 高 36 → 44 */
   .comp-thumb button::after { inset: -12px; } /* 20 → 44 */
   .filechip button::after { inset: -11px; } /* 22 → 44 */

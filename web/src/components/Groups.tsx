@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { Icon } from "../icons.tsx";
-import { Avatar, type AvatarMark } from "../sprites.tsx";
+import { Avatar, markIcon, type AvatarMark } from "../sprites.tsx";
 import { fmtList } from "../util.ts";
 import { openGroup, shallow, useAppSelect, type State } from "../store.ts";
 import type { GroupRowData } from "../home.ts";
@@ -34,10 +34,10 @@ export function GroupCluster({ g, assistants, size, mark }: { g: GroupSummary; a
           <Avatar assistantId={a.id} sprite={a.sprite} size={inner} />
         </span>
       ))}
-      {/* 首页那行：有话题在等你回答是「?」，有人在说话或任务在跑是三个点，和助手头像的标记一样 */}
+      {/* 首页那行：和助手头像的标记同一套画法（等你处理「?」、在跑三个点、做完没看对勾、受阻「!」） */}
       {mark ? (
         <span className={`av-mark present ${mark}`}>
-          <span className="av-mark-icon">{mark === "busy" ? <svg viewBox="0 0 13 5"><circle className="av-dot" cx="2.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="6.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="10.5" cy="2.5" r="1.5" /></svg> : "?"}</span>
+          <span className="av-mark-icon">{markIcon(mark)}</span>
         </span>
       ) : null}
     </div>

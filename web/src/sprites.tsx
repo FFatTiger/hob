@@ -76,6 +76,12 @@ function VectorPart({ part }: { part: RenderedVectorPart }) {
 }
 
 export type AvatarMark = "busy" | "ask" | "stuck" | "done";
+/** 头像右下角标记里画什么：在跑是三个点，做完没看是对勾，等你处理是「?」，受阻是「!」。助手头像和群的叠放头像共用。 */
+export function markIcon(mark: AvatarMark) {
+  if (mark === "busy") return <svg viewBox="0 0 13 5"><circle className="av-dot" cx="2.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="6.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="10.5" cy="2.5" r="1.5" /></svg>;
+  if (mark === "done") return <svg viewBox="0 0 16 16" fill="none"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  return mark === "ask" ? "?" : "!";
+}
 const MARK_LABEL: Record<AvatarMark, string> = { busy: "正在工作", ask: "等你处理", stuck: "受阻", done: "已完成，未读" };
 
 /** peek：每 30 秒看一圈（约 3.6 秒，见 styles.css 的 eye-peek）；第 n 个在忙的助手晚 n×4 秒开始，一个看完下一个才看。 */
@@ -223,7 +229,7 @@ export function Avatar({
           )}
         </svg>
       )}
-      <span className={`av-mark${mark ? " present" : ""}${displayedMark ? ` ${displayedMark}` : ""}`} aria-label={mark ? t(MARK_LABEL[mark]) : undefined} aria-hidden={!mark}><span key={displayedMark} className="av-mark-icon">{displayedMark === "busy" ? <svg viewBox="0 0 13 5"><circle className="av-dot" cx="2.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="6.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="10.5" cy="2.5" r="1.5" /></svg> : displayedMark === "done" ? <svg viewBox="0 0 16 16" fill="none"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg> : displayedMark === "ask" ? "?" : displayedMark === "stuck" ? "!" : null}</span></span>
+      <span className={`av-mark${mark ? " present" : ""}${displayedMark ? ` ${displayedMark}` : ""}`} aria-label={mark ? t(MARK_LABEL[mark]) : undefined} aria-hidden={!mark}><span key={displayedMark} className="av-mark-icon">{displayedMark ? markIcon(displayedMark) : null}</span></span>
     </div>
   );
 }

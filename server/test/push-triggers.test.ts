@@ -26,6 +26,7 @@ function runningJob(id: string, assistantId: string, groupId?: string): Job {
 }
 
 describe("推送触发全路径回归", () => {
+  // 推送调用只看 payload 和 target：第三个参数是「到点还该不该推」的判断，单独在 push.test.ts 里测
   it("并行任务收紧：有在跑任务时用户新消息仍推，后台正常回流抑制，全部收口与失败/受阻回流照推", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -41,7 +42,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("可以先合并这个改动。")]);
       hob.runtime.groups.send(topic.id, { text: "这个改动现在能合并吗？" });
       await waitFor(() => push.mock.calls.length === 1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "修复推送", body: "可以先合并这个改动。", url: `/#/group/${topic.id}` }),
         `group:${topic.id}`,
       ]);
@@ -57,7 +58,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("任务 C 执行受阻，需要检查凭证。")]);
       await hob.runtime.router.event("hob", "任务 C 受阻", { workDone: true, urgent: true }, { groupId: topic.id });
       await waitFor(() => push.mock.calls.length === 2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "修复推送", body: "任务 C 执行受阻，需要检查凭证。" }),
         `group:${topic.id}`,
       ]);
@@ -78,7 +79,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("全部任务已完成，可以验收。")]);
       await hob.runtime.router.event("hob", "任务 A 已完成", { workDone: true }, { groupId: topic.id });
       await waitFor(() => push.mock.calls.length === 3);
-      expect(push.mock.calls[2]).toEqual([
+      expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "修复推送", body: "全部任务已完成，可以验收。" }),
         `group:${topic.id}`,
       ]);
@@ -188,7 +189,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.routines.runNow(dmRoutine.id);
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "今天有 2 项待办。", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -204,7 +205,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("集群状态正常。")]);
       await hob.runtime.routines.runNow(groupRoutine.id);
       await waitFor(() => push.mock.calls.length === 2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "值班群", body: "集群状态正常。", url: `/#/group/${group.id}` }),
         `group:${group.id}`,
       ]);
@@ -219,7 +220,7 @@ describe("推送触发全路径回归", () => {
       });
       await hob.runtime.routines.runNow(dmNotify.id);
       expect(push).toHaveBeenCalledTimes(3);
-      expect(push.mock.calls[2]).toEqual([
+      expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "磁盘使用率 92%", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -235,7 +236,7 @@ describe("推送触发全路径回归", () => {
       });
       await hob.runtime.routines.runNow(groupNotify.id);
       expect(push).toHaveBeenCalledTimes(4);
-      expect(push.mock.calls[3]).toEqual([
+      expect(push.mock.calls[3]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "值班群", body: "节点 2 延迟升高", url: `/#/group/${group.id}` }),
         `group:${group.id}`,
       ]);
@@ -260,7 +261,7 @@ describe("推送触发全路径回归", () => {
       hob.runtime.groups.send(group.id, { text: "帮我清理磁盘" });
       await waitFor(() => push.mock.calls.length === 1);
       const createdTopic = hob.runtime.groups.activeTopics(group.id)[0]!;
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "磁盘清理", body: "日志已经清理完成。", url: `/#/group/${createdTopic.id}` }),
         `group:${createdTopic.id}`,
       ]);
@@ -272,7 +273,7 @@ describe("推送触发全路径回归", () => {
       ]);
       hob.runtime.groups.send(group.id, { text: "顺便看下 /var/tmp" });
       await waitFor(() => push.mock.calls.length === 2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "磁盘清理", body: "/var/tmp 也已清理干净。" }),
         `group:${createdTopic.id}`,
       ]);
@@ -284,7 +285,7 @@ describe("推送触发全路径回归", () => {
       ]);
       await hob.runtime.router.send("ops", { text: "帮我写一封邮件" });
       await waitFor(() => push.mock.calls.length === 3);
-      expect(push.mock.calls[2]).toEqual([
+      expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "邮件草稿已经写好了。", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -298,7 +299,7 @@ describe("推送触发全路径回归", () => {
       ]);
       hob.runtime.groups.send(createdTopic.id, { text: "帮我联合排查超时" });
       await waitFor(() => push.mock.calls.length === beforeChain + 1 && hob.runtime.groups.summary(createdTopic.id).busy.length === 0);
-      expect(push.mock.calls.slice(beforeChain)).toEqual([
+      expect(push.mock.calls.slice(beforeChain).map((call) => call.slice(0, 2))).toEqual([
         [
           expect.objectContaining({ title: "磁盘清理", body: "代码已确认，根因是超时参数过短，现已修复。" }),
           `group:${createdTopic.id}`,
@@ -317,7 +318,7 @@ describe("推送触发全路径回归", () => {
       await waitFor(
         () => hob.faux.state.callCount >= beforeFallbackCalls + 3 && hob.runtime.groups.summary(createdTopic.id).busy.length === 0 && push.mock.calls.length === beforeFallback + 1,
       );
-      expect(push.mock.calls.slice(beforeFallback)).toEqual([
+      expect(push.mock.calls.slice(beforeFallback).map((call) => call.slice(0, 2))).toEqual([
         [
           expect.objectContaining({ title: "磁盘清理", body: "我已经把限流阈值调好了，@运维 @开发 如有补充再说。" }),
           `group:${createdTopic.id}`,
@@ -351,7 +352,7 @@ describe("推送触发全路径回归", () => {
         push.mock.calls.slice(beforeRelay).some(([payload]) => payload.body === "接力已到上限，这里给出最终汇总。") &&
         hob.runtime.groups.summary(relayGroup.id).busy.length === 0,
       );
-      expect(push.mock.calls.slice(beforeRelay)).toEqual([
+      expect(push.mock.calls.slice(beforeRelay).map((call) => call.slice(0, 2))).toEqual([
         [
           expect.objectContaining({ title: "接力群", body: "接力已到上限，这里给出最终汇总。" }),
           `group:${relayGroup.id}`,
@@ -393,7 +394,7 @@ describe("推送触发全路径回归", () => {
       ]);
       await hob.runtime.groups.deliverEvent(handoverTopic.id, "ops", "需要用户确认是否终止进程");
       await waitFor(() => push.mock.calls.length === 1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "是否立即终止 8080 进程？", body: "运维 · 等待你的回答", url: `/#/group/${handoverTopic.id}` }),
         `group:${handoverTopic.id}`,
       ]);
@@ -402,7 +403,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("收到，先保留 8080 进程。")]);
       await hob.runtime.router.answerEvent("ops", "用户选择了「先保留」", { groupId: handoverTopic.id });
       await waitFor(() => push.mock.calls.length === 2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "端口排查", body: "收到，先保留 8080 进程。" }),
         `group:${handoverTopic.id}`,
       ]);
@@ -411,7 +412,7 @@ describe("推送触发全路径回归", () => {
       hob.faux.setResponses([text("目前 8080 是 dev-server 在用。")]);
       hob.runtime.groups.send(handoverTopic.id, { text: "具体是哪个进程？" });
       await waitFor(() => push.mock.calls.length === 3);
-      expect(push.mock.calls[2]).toEqual([
+      expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "端口排查", body: "目前 8080 是 dev-server 在用。" }),
         `group:${handoverTopic.id}`,
       ]);
@@ -420,7 +421,7 @@ describe("推送触发全路径回归", () => {
       vi.spyOn(hob.runtime.router, "deliverMember").mockRejectedValueOnce(new Error("模型超时"));
       await hob.runtime.groups.deliverEvent(handoverTopic.id, "ops", "继续检查端口");
       await waitFor(() => push.mock.calls.length === 4);
-      expect(push.mock.calls[3]).toEqual([
+      expect(push.mock.calls[3]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "端口排查", body: "执行失败：模型超时" }),
         `group:${handoverTopic.id}`,
       ]);
@@ -440,7 +441,7 @@ describe("推送触发全路径回归", () => {
       releaseSteer();
       await internalTurn;
       await waitFor(() => push.mock.calls.length === 5);
-      expect(push.mock.calls[4]).toEqual([
+      expect(push.mock.calls[4]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "端口排查", body: "收到你在委托话题里的插话，正在核对端口监听。" }),
         `group:${handoverTopic.id}`,
       ]);
@@ -452,7 +453,7 @@ describe("推送触发全路径回归", () => {
       ]);
       await hob.runtime.groups.deliverEvent(handoverTopic.id, "hob", "排查结束，可以关闭话题");
       await waitFor(() => push.mock.calls.length === 6 && !hob.runtime.router.isBusy("hob"));
-      expect(push.mock.calls.slice(5)).toEqual([
+      expect(push.mock.calls.slice(5).map((call) => call.slice(0, 2))).toEqual([
         [
           expect.objectContaining({ title: "Hob", body: "运维组排查完成：8080 端口由 dev-server 占用，已为你保留。", url: "/?a=hob" }),
           "assistant:hob",
@@ -474,7 +475,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.router.answerEvent("hob", "用户选择了 A");
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "已按你的选择执行完毕。" }),
         "assistant:hob",
       ]);
@@ -489,7 +490,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.router.send("hob", { text: "给我发确认卡" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "发布确认", body: "Hob · 等待你的操作", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -502,7 +503,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.router.send("hob", { text: "发一张数据卡片" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(3);
-      expect(push.mock.calls[2]).toEqual([
+      expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "本周数据概览", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -515,7 +516,7 @@ describe("推送触发全路径回归", () => {
       const sent = await hob.runtime.router.send("hob", { text: "给我发比价卡片" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(4);
-      expect(push.mock.calls[3]).toEqual([
+      expect(push.mock.calls[3]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "四家供应商比价", url: "/?a=hob" }),
         "assistant:hob",
       ]);
@@ -530,7 +531,7 @@ describe("推送触发全路径回归", () => {
       ]);
       const groupSent = await hob.runtime.groups.send(grp.id, { text: "把对账结果发一下" });
       await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0 && push.mock.calls.length === 5);
-      expect(push.mock.calls[4]).toEqual([
+      expect(push.mock.calls[4]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "比价群", body: "采购对账结果", url: `/#/group/${grp.id}` }),
         `group:${grp.id}`,
       ]);
@@ -562,7 +563,7 @@ describe("推送触发全路径回归", () => {
       releaseGroup();
       await groupEvent;
       expect(push).toHaveBeenCalledTimes(1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "插话群", body: "先收到你的插话，这是直接答复。" }),
         `group:${group.id}`,
       ]);
@@ -580,7 +581,7 @@ describe("推送触发全路径回归", () => {
       releaseDm();
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "单聊插话已收到并答复。" }),
         "assistant:hob",
       ]);
@@ -611,7 +612,7 @@ describe("推送触发全路径回归", () => {
       await hob.runtime.router.send("hob", { text: "会抛错的消息" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "执行失败：上游网关断开" }),
         "assistant:hob",
       ]);
@@ -621,7 +622,7 @@ describe("推送触发全路径回归", () => {
       vi.spyOn(hob.runtime.router, "deliverMember").mockRejectedValueOnce(new Error("会话打开失败"));
       hob.runtime.groups.send(group.id, { text: "触发群异常" });
       await waitFor(() => push.mock.calls.length === 2);
-      expect(push.mock.calls[1]).toEqual([
+      expect(push.mock.calls[1]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "异常群", body: "执行失败：会话打开失败", url: `/#/group/${group.id}` }),
         `group:${group.id}`,
       ]);
@@ -658,7 +659,7 @@ describe("推送触发全路径回归", () => {
       const stuckJob = await hob.runtime.jobs.start("hob", { title: "发布任务", instruction: "执行发布" });
       await waitFor(() => hob.runtime.store.job(stuckJob.id)?.status === "stuck");
       await waitFor(() => hob.faux.state.callCount >= beforeStuck + 3 && push.mock.calls.length === 1);
-      expect(push.mock.calls[0]).toEqual([
+      expect(push.mock.calls[0]?.slice(0, 2)).toEqual([
         expect.objectContaining({ title: "Hob", body: "发布任务受阻：缺少发布凭据，需要你补充。", url: "/?a=hob" }),
         "assistant:hob",
       ]);

@@ -129,7 +129,7 @@ const defaultDefer: PushDefer = {
   clear: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
 
-/** 到点了这条推送还该不该发：各自的调用方知道怎么判断（对话看未读、审批看状态、卡片看有没有回）。 */
+/** 到点后这条推送还该不该发：各自的调用方知道怎么判断（对话看未读、审批看状态、卡片看有没有回）。 */
 export type PushStillNeeded = () => boolean;
 
 export interface PushSendOptions {
@@ -444,7 +444,7 @@ export class PushService {
       try {
         needed = item.stillNeeded();
       } catch (error) {
-        // 判断本身出错时宁可按没读处理：少推一条比漏掉一条糟得轻
+        // 判断本身出错时按还需要推处理：多推一条比漏掉一条糟得轻
         console.error("延迟推送的判断出错：", error instanceof Error ? error.message : String(error));
       }
       if (!needed) return;

@@ -145,6 +145,16 @@
 .knowledge-source { opacity: 0; }
 .knowledge-source:focus-visible { opacity: 1; }
 @media (hover: hover) { .knowledge-row:hover .knowledge-source { opacity: 1; } }
+/* 没有悬停的设备（手机、平板、触屏笔记本）：操作一直显示，不靠悬停；分类上的「…」占着右边，条目数让开，和有鼠标时移上去的样子一样 */
+@media (hover: none) {
+  .knowledge-dots,
+  .knowledge-source {
+    opacity: 1;
+  }
+  .knowledge-category .knowledge-count {
+    visibility: hidden;
+  }
+}
 @media (hover: hover) { .knowledge-row:hover { background: var(--field); } }
 @media (min-width: 768px) and (max-width: 1079px) {
   .knowledge.has-preview .knowledge-main { display: none; }
@@ -8946,7 +8956,7 @@ main.home { align-items: flex-start; }
 .hf-list { display: flex; flex-direction: column; gap: 26px; }
 .hf { display: flex; align-items: flex-start; gap: 12px; }
 .hf-body { flex: 1; min-width: 0; }
-.hf-meta { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.hf-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 20px; }
 .hf-name { font-size: 13.5px; font-weight: 500; }
 .hf-time { color: var(--text3); font-size: 12px; }
 .hf-new { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }

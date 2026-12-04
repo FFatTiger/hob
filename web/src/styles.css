@@ -9573,7 +9573,9 @@ main.home { align-items: flex-start; }
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 10px;
+  /* 和等你处理卡片一样伸到屏幕边，滑的时候不在内容边上被硬切 */
+  margin: 10px -18px 0;
+  padding: 0 18px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -9662,8 +9664,7 @@ main.home { align-items: flex-start; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ph-where::before,
-.ph-when::before {
+.ph-where::before {
   content: "·";
   margin-right: 6px;
   color: var(--text3);

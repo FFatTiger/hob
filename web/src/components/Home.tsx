@@ -47,7 +47,7 @@ export function Home() {
     setDraft("");
     input.current?.focus();
   };
-  // 摘要里点「几件等你确认」就滚到那个模块（不喜欢动画的人直接跳过去）
+  // 摘要里点「几件等你处理」就滚到那个模块（数的是下面「等你处理」模块的卡数，和它的翻页对得上）（不喜欢动画的人直接跳过去）
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -72,7 +72,7 @@ export function Home() {
           <div className="home-hi">
             <h1>{greeting()}</h1>
             <p className="home-sum">
-              {waiting ? <button onClick={() => reveal("asks")}>{t("{n} 件等你确认", { n: waiting })}</button> : null}
+              {waiting ? <button onClick={() => reveal("asks")}>{t("{n} 件等你处理", { n: waiting })}</button> : null}
               {waiting && live ? <span className="home-dot">·</span> : null}
               {live ? <button onClick={() => reveal("live")}>{t("{n} 件进行中", { n: live })}</button> : null}
               {!waiting && !live ? <span>{t("现在没有要你处理的事")}</span> : null}

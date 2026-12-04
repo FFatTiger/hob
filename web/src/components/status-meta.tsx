@@ -36,7 +36,7 @@ export function todoStamp(g: { todos?: TodoItem[] }): { text: string; title: str
 
 export const DELEGATION_STATUS: Record<Delegation["status"], StatusMeta> = {
   running: dynamicMeta("进行中", "spin", "live", true),
-  waiting: dynamicMeta("等你确认", "pause", "", false),
+  waiting: dynamicMeta("等你处理", "pause", "", false),
   done: dynamicMeta("已完成", "check", "ok", false),
   stuck: dynamicMeta("受阻", "close", "bad", false),
   interrupted: dynamicMeta("已中断", "close", "bad", false),

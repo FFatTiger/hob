@@ -91,16 +91,16 @@ export function MobileMe() {
   );
 }
 
-/** 底部标签栏：首页带等你处理的件数，动态有没看过的、「我」有新版本时带圆点。 */
+/** 底部标签栏：首页带等你处理的件数（最显眼），动态写没看过的条数、「我」有新版本时带圆点。 */
 function TabBar({ tab }: { tab: MobileTab }) {
   const s = useApp();
   const waiting = homeGroups(s).asks.length;
-  const fresh = s.feed.some((post) => post.unread);
+  const fresh = s.feed.filter((post) => post.unread).length;
   const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
   const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
-    { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count">{waiting > 99 ? "99+" : waiting}</span> : null },
+    { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count needs">{waiting > 99 ? "99+" : waiting}</span> : null },
     { id: "chats", icon: "chat", label: t("对话") },
-    { id: "feed", icon: "spark", label: t("动态"), badge: fresh ? <span className="tab-dot" /> : null },
+    { id: "feed", icon: "spark", label: t("动态"), badge: fresh ? <span className="tab-count">{fresh > 99 ? "99+" : fresh}</span> : null },
     { id: "apps", icon: "apps", label: t("应用") },
     { id: "me", icon: "user", label: t("我"), badge: updates ? <span className="tab-dot" /> : null },
   ];

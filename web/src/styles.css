@@ -26,7 +26,7 @@
 .sidebar-identity small, .sidebar-info small, .sidebar-row small, .sidebar-facts small, .sidebar-delegation small { color: var(--text2); font-size: 12px; }
 .sidebar-identity em { font-style: normal; white-space: nowrap; background: var(--field); border-radius: 20px; padding: 4px 8px; color: var(--text2); font-size: 11px; }
 .sidebar-identity em::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); margin-right: 5px; vertical-align: middle; }
-.sidebar-identity em.active::before { background: var(--accent); }
+.sidebar-identity em.active::before { background: var(--text2); }
 .sidebar-card .screen, .sidebar-card .now-desk { margin-top: 12px; }
 .sidebar-card .screen:not(.strip) { height: 120px; width: 100%; text-align: left; }
 .sidebar-card .now-desk .screen.strip { height: auto; }
@@ -1094,14 +1094,14 @@ svg.i {
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
-/* 有新版本：强调色小圆点，放在这一行最右边（手机设置入口上贴在图标右上角） */
+/* 有新版本：绿色小圆点（有新东西没看），放在这一行最右边（手机设置入口上贴在图标右上角） */
 .update-dot {
   flex: none;
   width: 8px;
   height: 8px;
   margin-left: auto;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
 }
 
 /* avatars */
@@ -1163,7 +1163,10 @@ svg.i {
   9%, 15% { transform: rotate(-2deg); }
   18%, 100% { transform: rotate(0deg); }
 }
-/* 右下角状态符号：淡蓝 ··· 正在工作，? 等你确认，红 ! 受阻，绿色对勾完成未读；外圈和列表底色一样 */
+/*
+ * 头像右下角的状态符号，含义见 docs/copy.md「角标和点」：
+ * 橙 ? 等你处理，绿对勾有新东西没看，中性灰 ··· 进行中，红 ! 受阻（出错）；外圈和列表底色一样。
+ */
 .av-marked { position: relative; }
 .av-mark {
   --m: max(15px, calc(var(--av-size) * 0.36));
@@ -1176,13 +1179,13 @@ svg.i {
   display: grid;
   place-items: center;
   box-shadow: 0 0 0 2px var(--mark-ring, var(--bg));
-  color: #fff;
+  color: var(--bg);
   font: 800 calc(var(--m) * 0.7) / 1 system-ui, sans-serif;
 }
 .av-mark { opacity: 0; pointer-events: none; transition: opacity var(--t-mid) var(--ease-out), background-color var(--t-mid) var(--ease-in); }
 .av-mark.present { opacity: 1; animation: badge-in var(--t-mid) var(--ease-in); }
 .av-mark-icon { display: grid; place-items: center; width: 100%; height: 100%; animation: enter-fade var(--t-fast) var(--ease-in); }
-.av-mark.busy { background: #5aaeff; }
+.av-mark.busy { background: var(--text2); }
 .av-mark svg { width: 70%; fill: currentColor; }
 /* 忙碌标记里的三个点不动，从左到右轮流变亮（像「对方正在输入」），表示正在运行；减少动态效果时由文件末尾的全局规则停掉 */
 .av-mark.busy .av-dot { animation: mark-dot 1.2s ease-in-out infinite; }
@@ -1197,7 +1200,7 @@ svg.i {
     opacity: 1;
   }
 }
-.av-mark.ask { background: #f5a524; }
+.av-mark.ask { background: var(--accent); }
 .av-mark.stuck { background: var(--danger); }
 .av-mark.done { background: var(--ok); }
 .side { --mark-ring: var(--side); }
@@ -7682,13 +7685,6 @@ button.screen,
   color: var(--text3);
   margin-left: 6px;
 }
-.gunread {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-}
 /* 群聊：同一个人连着说的合成一段，头像在左、名字在上、内容缩进 */
 .gblock {
   display: grid;
@@ -7895,7 +7891,7 @@ button.screen,
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--text2);
   border: 2px solid var(--field);
   box-sizing: content-box;
 }
@@ -8518,7 +8514,7 @@ button.screen,
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--accent);
+  background: var(--ok);
   color: #fff;
   font-size: 11px;
   line-height: 18px;
@@ -8596,8 +8592,8 @@ button.screen,
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-top-color: var(--accent);
+  border: 2px solid color-mix(in srgb, var(--text3) 35%, transparent);
+  border-top-color: var(--text2);
   animation: spin 1.4s linear infinite;
 }
 .gtopic-more {
@@ -8960,7 +8956,7 @@ main.home { align-items: flex-start; }
 .hf-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 20px; }
 .hf-name { font-size: 13.5px; font-weight: 500; }
 .hf-time { color: var(--text3); font-size: 12px; }
-.hf-new { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.hf-new { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
 .hf-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; opacity: 0; transition: opacity var(--t-fast) var(--ease-out); }
 .hf-actions button { padding: 2px 7px; border-radius: 8px; color: var(--text3); font-size: 12.5px; white-space: nowrap; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .hf-actions button.on { color: var(--accent); }
@@ -8994,7 +8990,7 @@ main.home { align-items: flex-start; }
 .ha-shot iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
 .ha-name { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 8px; overflow: hidden; font-size: 13px; font-weight: 500; white-space: nowrap; }
 .ha-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); }
-.ha-dot.running { background: var(--ok); }
+.ha-dot.running { background: var(--text2); }
 .ha-dot.failed { background: var(--danger); }
 .ha-sub { color: var(--text3); font-size: 12px; }
 @media (hover: hover) {
@@ -9089,7 +9085,7 @@ main.home { align-items: flex-start; }
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--ok);
   color: #fff;
   font-size: 10.5px;
   font-weight: 600;
@@ -9097,6 +9093,8 @@ main.home { align-items: flex-start; }
   text-align: center;
   box-shadow: 0 0 0 2px var(--side);
 }
+/* 首页那格是等你处理的件数，用最显眼的一种 */
+.rail-n.needs { background: var(--accent); }
 .rail-me {
   position: relative;
   display: grid;
@@ -9114,7 +9112,7 @@ main.home { align-items: flex-start; }
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
   box-shadow: 0 0 0 2px var(--side);
 }
 .rail-menu button > span:not(.pm-ic) {
@@ -9341,7 +9339,7 @@ main.home { align-items: flex-start; }
   height: 17px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--ok);
   color: #fff;
   font-size: 11px;
   font-weight: 600;
@@ -9350,6 +9348,8 @@ main.home { align-items: flex-start; }
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2px var(--bg);
 }
+/* 首页那格是等你处理的件数，用最显眼的一种 */
+.tab-count.needs { background: var(--accent); }
 .tab-dot {
   position: absolute;
   top: 0;
@@ -9357,7 +9357,7 @@ main.home { align-items: flex-start; }
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
   box-shadow: 0 0 0 2px var(--bg);
 }
 

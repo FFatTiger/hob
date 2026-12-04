@@ -110,7 +110,7 @@ export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true }
             </div>
             <div className="pv">{groupPreview(g, s.assistants)}</div>
           </div>
-          {g.unread > 0 ? <span className="gunread" title={t("有未读消息")} aria-label={t("有未读消息")} /> : null}
+          {!g.waiting && g.unread > 0 ? <span className="topic-unread">{g.unread > 99 ? "99+" : g.unread}</span> : null}
           {reorder && !prefs?.pinned ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
         </button>
         {toPin.ghost ? createPortal(

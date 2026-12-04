@@ -89,21 +89,23 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const main = s.page === "main";
   const home = main && !s.sel && !s.gsel;
   const fresh = s.feed.filter((post) => post.unread).length;
+  // 首页那格和手机标签栏一样，写等你处理的件数（审批、回答、登录）
+  const waiting = Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark" | "apps", label: string, run: () => void, badge?: number) => (
+  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark" | "apps", label: string, run: () => void, badge?: { count: number; needs?: boolean }) => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
-      <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className="rail-n">{badge > 99 ? "99+" : badge}</span> : null}</span>
+      <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className={`rail-n${badge.needs ? " needs" : ""}`}>{badge.count > 99 ? "99+" : badge.count}</span> : null}</span>
       <span className="rail-t">{label}</span>
     </button>
   );
   const pick = (run: () => void) => { menu.close(); run(); };
   return (
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
-      {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome())}
+      {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome(), waiting ? { count: waiting, needs: true } : undefined)}
       {item("rail-chats", main && !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
-      {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh)}
+      {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh ? { count: fresh } : undefined)}
       {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
       <span className="sp" />
       <button

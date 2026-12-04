@@ -249,8 +249,8 @@ describe("CardView", () => {
     expect(html).toContain("</p>\n<h3>第三节</h3>\n<p>段落后正文。</p>");
 
     const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-    expect(css).toContain(".hc > .qs + .hc-elements { margin-top: 18px; }");
-    expect(css).toContain("margin: 18px 0 6px;");
-    expect(css).toContain(".hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: 8px; }");
+    expect(css).toContain(".hc > .qs + .hc-elements { margin-top: var(--sp-8); }");
+    expect(css).toContain("margin: var(--sp-8) 0 var(--sp-3);");
+    expect(css).toContain(".hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-4); }");
   });
 });

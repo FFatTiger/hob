@@ -1593,7 +1593,7 @@ svg.i {
 }
 .hello .t {
   margin-top: var(--sp-7);
-  font-size: 17px;
+  font-size: 17px; /* 欢迎语的标题：页面级字号，不进六档 */
   font-weight: 600;
 }
 .hello .d {
@@ -3626,7 +3626,7 @@ textarea.field { resize: vertical; min-height: 44px; }
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  border-radius: 23px;
+  border-radius: 23px; /* 手机输入框的一整块胶囊：同上，手机整块卡片的一档 */
   margin: var(--sp-3) var(--sp-6) 0;
   padding: var(--sp-3) var(--sp-3);
   min-height: 46px;
@@ -6187,7 +6187,7 @@ button.screen,
   padding: var(--sp-8) var(--sp-10) 28px;
 }
 .jd-title {
-  font-size: 19px;
+  font-size: 19px; /* 任务详情页标题：页面级字号，不进六档 */
   font-weight: 600;
   line-height: 1.4;
 }
@@ -7210,7 +7210,7 @@ button.screen,
   color: var(--text3);
 }
 .u-stat .v {
-  font-size: 26px;
+  font-size: 26px; /* 消耗页的大数字：按版面单独定，不进六档 */
   font-weight: 600;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
@@ -8922,7 +8922,7 @@ main.home { align-items: flex-start; }
 /* 头部：大标题的问候，下面一行日期；「编辑首页」在右上角 */
 .home-head { display: flex; align-items: flex-start; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-8); }
 .home-hi { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1; min-width: 0; }
-.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; white-space: nowrap; }
+.home-in h1 { font-size: 28px; font-weight: 700; line-height: 1.25; letter-spacing: -.015em; white-space: nowrap; } /* 首页大标题：页面级字号，不进六档 */
 .home-date { color: var(--text3); font-size: var(--fs-md); line-height: 1.4; }
 .home-edit { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; height: 30px; margin-top: var(--sp-1); padding: 0 var(--sp-6); border-radius: var(--r-pill); color: var(--text2); font-size: var(--fs-md); transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
 .home-edit.on { background: var(--text); color: var(--bg); font-weight: 500; }
@@ -8931,7 +8931,7 @@ main.home { align-items: flex-start; }
 }
 
 /* 输入框：一行高，左边一颗小胶囊写发给谁（小头像跟着它），打字时自己长高；右边发送 */
-.home-ask { width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: 22px; }
+.home-ask { width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: 22px; } /* 同上：手机整块入口卡 */
 .home-ask .comp-main { gap: var(--sp-3); }
 .home-who.pick { flex: none; max-width: 42%; height: 34px; min-width: 0; padding: 0 var(--sp-5) 0 var(--sp-2); gap: var(--sp-2); border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); font-size: var(--fs-md); font-weight: 500; }
 .home-who .select-value { gap: var(--sp-3); }
@@ -9211,7 +9211,7 @@ main.home { align-items: flex-start; }
   gap: var(--sp-6);
 }
 .feed-head h1 {
-  font-size: 26px;
+  font-size: 26px; /* 页头大标题：页面级字号，不进六档 */
   font-weight: 700;
   letter-spacing: -.01em;
   line-height: 40px;
@@ -9229,7 +9229,7 @@ main.home { align-items: flex-start; }
 }
 .feed-card {
   padding: var(--sp-8) var(--sp-8) var(--sp-5);
-  border-radius: 24px;
+  border-radius: 24px; /* 手机动态卡：同上，手机整页卡片的一档 */
   background: var(--field);
 }
 .feed-card:has(.hf-less) {
@@ -9456,7 +9456,7 @@ main.home { align-items: flex-start; }
 }
 .mtabpage.mhome .hm {
   padding: var(--sp-8) var(--sp-8) var(--sp-9);
-  border-radius: 22px;
+  border-radius: 22px; /* 手机上的整块大卡片：22–24px 比桌面的 18 大一档，先不并 */
 }
 /* 推荐胶囊一行横向滑动，一颗颗不缩，滚到头就停 */
 .mtabpage.mhome .home-sug {
@@ -9506,7 +9506,7 @@ main.home { align-items: flex-start; }
 .hs-tile.hot { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
 .hs-tile:disabled { cursor: default; }
 .hs-n {
-  font-size: 30px;
+  font-size: 30px; /* 首页的数字方块：按版面单独定，不进六档 */
   font-weight: 600;
   line-height: 1.15;
   letter-spacing: -.02em;
@@ -10171,18 +10171,18 @@ main.home { align-items: flex-start; }
   }
 }
 
-/* 圆角画布用的发丝描边和分层阴影（平铺样式不用这两个阴影变量） */
+/* 阴影两档：--shadow-xs 是小件（选中的胶囊、分段滑块、小按钮）抬起来的一层，
+   --shadow-sm 是整块画布的一层薄影。菜单、对话框、toast、右栏的投影按层高和方向各有强度，
+   合到这两档会让对话框和小按钮看起来一样平，那些保留字面值。 */
 :root {
   --surface-hairline: color-mix(in srgb, var(--text) var(--tint-2), transparent);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 1px rgba(0, 0, 0, 0.03);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 .dark {
   --surface-hairline: color-mix(in srgb, #ffffff 8%, transparent);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
   --shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.28);
-  --shadow-md: 0 12px 34px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
 }
 
 /* ==========================================================================

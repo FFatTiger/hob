@@ -302,7 +302,6 @@ describe("助手话题右栏、助手设置与草稿卡", () => {
     expect(html).toContain("日程统筹");
     expect(html).toContain("下月搬家筹备");
     expect(html).toContain("空闲");
-    expect(html).not.toContain(">执行中<");
     expect(html).toContain("工作目录 · 跟随助手");
     expect(html).toContain("「年度体检预约」正在用");
     expect(html).toContain("跟随助手 · 1 个");

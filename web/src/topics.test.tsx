@@ -260,7 +260,7 @@ describe("话题行和话题卡", () => {
     state.jobs = { a: job("a", "g-topics", "running", "查日志"), b: job("b", "t-remember", "queued", "实现「记住我」"), c: job("c", "t-remember", "done", "定方案") };
     const html = render(<PlaceJobs ids={["g-topics", "t-remember"]} />);
     state.jobs = {};
-    expect(html).toContain("进行中 · 2");
+    expect(html).toContain("进行中 2");
     expect(html).toContain("开发 · 综合");
     expect(html).toContain("开发 · 「登录页加「记住我」」");
     expect(html).not.toContain("定方案");

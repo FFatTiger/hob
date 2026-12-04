@@ -66,7 +66,7 @@ describe("今天下一次什么时候跑", () => {
 });
 
 describe("首页四块的取数", () => {
-  it("等你确认只要还没答的、不是任务提问的，新的在前", () => {
+  it("等你处理只要还没答的、不是任务提问的，新的在前", () => {
     const result = feed({
       approvals: [
         approval("old", { createdAt: iso(4) }),
@@ -78,7 +78,7 @@ describe("首页四块的取数", () => {
     expect(result.asks.map((item) => item.id)).toEqual(["new", "old"]);
   });
 
-  it("正在做只要在跑的（执行中、排队、等助手回复），结束的不算", () => {
+  it("正在做只要在跑的（进行中、排队、等助手回复），结束的不算", () => {
     const result = feed({
       jobs: [
         job("running", "running", { startedAt: iso(1) }),

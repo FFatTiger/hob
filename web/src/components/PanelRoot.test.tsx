@@ -44,9 +44,9 @@ beforeEach(() => {
     users: { "screen-a": [{ assistantId: "hob", place: {} }] },
   };
 });
-it("助手自己工作时显示执行中但不显示命令行", () => { data.profiles.hob.assistant.busy = true; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("执行中"); expect(html).not.toContain('class="screen '); });
-it("等待确认和排队不显示命令行", () => { data.jobs = { j: job("queued") }; data.approvals = { p: { assistantId: "hob", status: "pending" } }; const waiting = renderToStaticMarkup(<Panel page={null} />); expect(waiting).toContain("等你确认"); expect(waiting).not.toContain('class="screen '); data.approvals = {}; const queued = renderToStaticMarkup(<Panel page={null} />); expect(queued).toContain("排队中"); expect(queued).not.toContain('class="screen '); });
-it("运行中显示小屏和说明", () => { data.jobs = { j: job("running") }; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain('class="screen '); expect(html).toContain("任务详情"); expect(html).toContain("执行中"); });
+it("助手自己工作时显示进行中但不显示命令行", () => { data.profiles.hob.assistant.busy = true; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("进行中"); expect(html).not.toContain('class="screen '); });
+it("等你处理和排队不显示命令行", () => { data.jobs = { j: job("queued") }; data.approvals = { p: { assistantId: "hob", status: "pending" } }; const waiting = renderToStaticMarkup(<Panel page={null} />); expect(waiting).toContain("等你处理"); expect(waiting).not.toContain('class="screen '); data.approvals = {}; const queued = renderToStaticMarkup(<Panel page={null} />); expect(queued).toContain("排队中"); expect(queued).not.toContain('class="screen '); });
+it("进行中显示小屏和说明", () => { data.jobs = { j: job("running") }; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain('class="screen '); expect(html).toContain("任务详情"); expect(html).toContain("进行中"); });
 it("运行中的云桌面显示侧栏展开按钮", () => {
   const html = renderToStaticMarkup(<Panel page={null} />);
   expect(html).toContain('aria-label="在侧栏展开"');
@@ -70,7 +70,7 @@ it("展开后只显示桌面与正在运行任务，收起后恢复根页", () =
 
 it("空闲显示上次和下一次", () => { data.jobs = { j: job("done") }; data.routines = [{ id: "r", assistantId: "hob", name: "每日简报", schedules: ["0 9 * * *"], active: true }]; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).not.toContain('class="screen '); expect(html).toContain("上次"); expect(html).toContain("下一次"); });
 it("助手设置不显示补充说明", () => { const html = renderToStaticMarkup(<Panel page={null} />); expect(html).not.toContain("记下这个助手要知道的事实"); });
-it("主助手显示转交", () => { data.delegations = { d: { id: "d", from: "hob", to: "someone", status: "waiting" } }; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("交给「someone」"); expect(html).toContain("等你确认"); });
+it("主助手显示转交", () => { data.delegations = { d: { id: "d", from: "hob", to: "someone", status: "waiting" } }; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("交给「someone」"); expect(html).toContain("等你处理"); });
 it("已有知识库时刷新仍显示列表", () => {
   data.knowledge = { collections: [{ id: "k", name: "项目资料" }], collectionsLoaded: true, loading: true, error: null };
   const html = renderToStaticMarkup(<Panel page={{ kind: "knowledge" }} />);

@@ -1,4 +1,4 @@
-// 电脑首页输入框下面的模块。左边宽的一栏默认放等你确认、进行中、动态，右边窄的一栏放今天、应用。
+// 电脑首页输入框下面的模块。左边宽的一栏默认放等你处理、进行中、动态，右边窄的一栏放今天、应用。
 // 点「编辑首页」以后可以拖着换位置（两栏之间也能拖）、收起不要的、把收起的加回来；排布存在这台浏览器里。
 // 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的，动态还只有演示数据。
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type RefObject } from "react";
@@ -15,7 +15,7 @@ import { openJobRow } from "./HomeSections.tsx";
 import { activityParts } from "./Panel.tsx";
 
 const NAMES: Record<HomeModuleId, () => string> = {
-  asks: () => t("等你确认"),
+  asks: () => t("等你处理"),
   live: () => t("进行中"),
   today: () => t("今天"),
   feed: () => t("动态"),
@@ -57,7 +57,7 @@ function Card({ id, count, aside, children }: { id: HomeModuleId; count?: number
   );
 }
 
-/** 等你确认：一次摆一个问题，大字；选项直接点，推荐的那个实心；还有别的就在右上角翻。 */
+/** 等你处理：一次摆一个问题，大字；选项直接点，推荐的那个实心；还有别的就在右上角翻。 */
 function Asks({ asks }: { asks: Approval[] }) {
   const s = useApp();
   const [index, setIndex] = useState(0);

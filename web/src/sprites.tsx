@@ -76,7 +76,7 @@ function VectorPart({ part }: { part: RenderedVectorPart }) {
 }
 
 export type AvatarMark = "busy" | "ask" | "stuck" | "done";
-const MARK_LABEL: Record<AvatarMark, string> = { busy: "正在工作", ask: "等你确认", stuck: "受阻", done: "已完成，未读" };
+const MARK_LABEL: Record<AvatarMark, string> = { busy: "正在工作", ask: "等你处理", stuck: "受阻", done: "已完成，未读" };
 
 /** peek：每 30 秒看一圈（约 3.6 秒，见 styles.css 的 eye-peek）；第 n 个在忙的助手晚 n×4 秒开始，一个看完下一个才看。 */
 const PEEK_GAP_S = 4;
@@ -110,7 +110,7 @@ export function Avatar({
   title?: string;
   onClick?: () => void;
   motion?: "think" | "work" | "home" | "peek";
-  /** 右下角状态符号：busy 正在工作、ask 等你确认、stuck 受阻、done 完成未读 */
+  /** 右下角状态符号：busy 正在工作、ask 等你处理、stuck 受阻、done 完成未读 */
   mark?: AvatarMark;
   free?: boolean;
   /** peek 的轮次：第几个在忙的助手，按顺序轮流看一圈，不同时动 */

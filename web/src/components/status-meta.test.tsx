@@ -51,6 +51,6 @@ describe("任务和转交状态元数据", () => {
       expect(renderToStaticMarkup(<StatusTag meta={meta} card />)).toContain(meta.text);
     }
     expect(DELEGATION_STATUS.takenOver.icon).toBe("user");
-    expect(DELEGATION_STATUS.waiting.text).toBe("等你确认");
+    expect(DELEGATION_STATUS.waiting.text).toBe("等你处理");
   });
 });

@@ -185,7 +185,7 @@ function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation
 /** 首页第一节：useMark 会挂到头像上的 ask / stuck / done。 */
 function needsAttention(a: AssistantSummary, jobs: Job[], approvals: Approval[], delegations: Delegation[]): boolean {
   const status = assistantStatus(a, jobs, approvals, delegations);
-  if (status === "等你确认") return true;
+  if (status === "等你处理") return true;
   const ended = lastEndedMark(a, jobs, delegations);
   if (a.unread > 0 && ended === "stuck") return true;
   if (status !== "空闲") return false;
@@ -248,7 +248,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const remaining = activeRows.filter((row) => searching || statusOf(row) === "assistant");
   // 最近活跃：正在运行的算「现在」排最前，其余按最近一条消息；置顶时留下的位置数字不再参与（那是置顶区的先后）
   const running = (row: ConversationEntry) =>
-    row.kind === "group" ? row.g.busy.length > 0 : ["执行中", "排队中"].includes(assistantStatus(row.a, jobs, Object.values(s.approvals), Object.values(s.delegations ?? {})));
+    row.kind === "group" ? row.g.busy.length > 0 : ["进行中", "排队中"].includes(assistantStatus(row.a, jobs, Object.values(s.approvals), Object.values(s.delegations ?? {})));
   const byRecent = (a: ConversationEntry, b: ConversationEntry) =>
     Number(running(b)) - Number(running(a)) || byLast(a, b) || (a.since ?? "").localeCompare(b.since ?? "") || a.id.localeCompare(b.id);
   const sortRows = (items: ConversationEntry[]) => [...items].sort(order === "custom" && !searching ? byListOrder : byRecent);
@@ -361,7 +361,7 @@ export interface HomeFeedSource extends HomeSource {
 export interface HomeFeed {
   /** 要用户回答的问题（和左栏「等你处理」同一个口径），新的在前 */
   asks: Approval[];
-  /** 在跑的任务（执行中、排队、等助手回复） */
+  /** 在跑的任务（进行中、排队、等助手回复） */
   live: Job[];
   /** 今天做完的任务，按结束时间倒序（全部，模块里自己决定列几条） */
   done: Job[];
@@ -419,7 +419,7 @@ export function nextToday(schedule: string, now = new Date()): number | null {
   return null;
 }
 
-/** 今天那块：做完的任务和还会跑的定时，加上等你确认、正在做、在跑的应用。 */
+/** 今天那块：做完的任务和还会跑的定时，加上等你处理、正在做、在跑的应用。 */
 export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
   const jobs = Object.values(s.jobs ?? {});
   const asks = Object.values(s.approvals ?? {})

@@ -4254,6 +4254,19 @@ export function openSheet() {
   set({ sheet: true });
 }
 
+/**
+ * 手机上从话题列表右上角的「…」打开信息：列表这一层讲的是这个群或这个助手，不是上次看过的话题。
+ * 群话题退回它所属的群、清掉话题 id；右栏从根页开始。
+ */
+export function openGroupSheet(id: string) {
+  const group = state.groups.find((g) => g.id === id);
+  set({ gsel: group?.parentId ?? id, tsel: null, sheet: true, panelStack: [] });
+}
+
+export function openAssistantSheet(id: string) {
+  set({ sel: id, tsel: null, sheet: true, panelStack: [] });
+}
+
 export function closeSheet() {
   set({ sheet: false });
 }

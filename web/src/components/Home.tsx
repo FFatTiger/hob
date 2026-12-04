@@ -1,16 +1,18 @@
-// 桌面首页：没打开对话时中间这一块。上面一行是问候和摘要，下面是输入框；
-// 输入框左上角换这句话发给哪个助手，正下方几颗推荐胶囊，点了直接把那句话发给那个助手。
-// 再往下是用户自己排的模块（HomeBoard），右上角「编辑首页」进去拖动、收起、加回。
-// 左栏已经列过的助手、任务、定时不在这里重复成列表。
+// 桌面首页：没打开对话时中间这一块。上面是大标题的问候和日期，右边「编辑首页」；
+// 下面是输入框，输入框左上角换这句话发给哪个助手，正下方几颗推荐胶囊，点了直接把那句话发给那个助手；
+// 再下面一行四格数字（等你处理、进行中、今天做完、下一个定时），点了滚到对应模块或打开定时；
+// 最下面是用户自己排的模块（HomeBoard），和手机首页用同一套元素。左栏已经列过的助手、任务、定时不在这里重复成列表。
 import { useLayoutEffect, useRef, useState } from "react";
-import { t } from "../../../shared/i18n.ts";
+import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
-import { homeGroups, homeSuggestions, type HomeModuleId, type HomeSuggestion } from "../home.ts";
+import { homeFeed, homeSuggestions, type HomeModuleId, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { select, send, useApp } from "../store.ts";
+import { openRoutine, select, send, useApp } from "../store.ts";
+import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
+import { HomeTiles, type HomeTile } from "./HomeBits.tsx";
 import { Select } from "./Select.tsx";
 
 export function greeting(hour = new Date().getHours()): string {
@@ -31,9 +33,9 @@ export function Home() {
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   // 发给谁：默认主助手；在输入框里换了、或者点了推荐里别的助手那一句，就发给那个助手
   const target = s.assistants.find((a) => a.id === to) ?? primary;
-  const g = homeGroups(s);
-  const waiting = g.asks.length;
-  const live = g.live.length;
+  const now = Date.now();
+  const data = homeFeed(s, now);
+  const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   // 一句话发出去：换成那个助手、进它的主对话（和输入框回车同一条路）
   const ask = (assistantId: string, body: string) => {
     const line = body.trim();
@@ -47,11 +49,20 @@ export function Home() {
     setDraft("");
     input.current?.focus();
   };
-  // 摘要里点「几件等你处理」就滚到那个模块（数的是下面「等你处理」模块的卡数，和它的翻页对得上）（不喜欢动画的人直接跳过去）
+  // 数字方块点了滚到下面那个模块（0 件的格子不能点；不喜欢动画的人直接跳过去）
   const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
     block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
   });
+  const next = data.routines[0];
+  const tiles: HomeTile[] = [
+    { n: data.asks.length, label: t("等你处理"), hot: data.asks.length > 0, ...(data.asks.length ? { onClick: () => reveal("asks") } : {}) },
+    { n: data.live.length, label: t("进行中"), ...(data.live.length ? { onClick: () => reveal("live") } : {}) },
+    { n: data.done.length, label: t("今天做完"), ...(data.done.length ? { onClick: () => reveal("today") } : {}) },
+    next
+      ? { n: clock(new Date(next.at)), label: next.routine.name, onClick: () => openRoutine(next.routine.id) }
+      : { n: "—", label: t("下一个定时") },
+  ];
   // 输入框平时一行高，打完一行跟着长高，到 6 行左右就不再长（里面自己滚）
   useLayoutEffect(() => {
     const el = input.current;
@@ -71,12 +82,7 @@ export function Home() {
         <div className="home-head">
           <div className="home-hi">
             <h1>{greeting()}</h1>
-            <p className="home-sum">
-              {waiting ? <button onClick={() => reveal("asks")}>{t("{n} 件等你处理", { n: waiting })}</button> : null}
-              {waiting && live ? <span className="home-dot">·</span> : null}
-              {live ? <button onClick={() => reveal("live")}>{t("{n} 件进行中", { n: live })}</button> : null}
-              {!waiting && !live ? <span>{t("现在没有要你处理的事")}</span> : null}
-            </p>
+            <p className="home-date">{date}</p>
           </div>
           <button className={`home-edit${editing ? " on" : ""}`} onClick={() => setEditing(!editing)}>
             {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
@@ -113,6 +119,7 @@ export function Home() {
           </div>
         </div>
         <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
+        <HomeTiles tiles={tiles} />
         <HomeBoard editing={editing} />
       </div>
     </main>

@@ -68,14 +68,14 @@ describe("桌面首页下的左栏和竖栏", () => {
     expect(me!.y + me!.height).toBeLessThanOrEqual(VIEW.height);
   }, TIMEOUT);
 
-  it("摘要里的「等你处理」点了能滚到那个模块", async () => {
+  it("数字方块里的「等你处理」点了能滚到那个模块", async () => {
     await page.goto(`${base}/?mock=1`, { waitUntil: "load" });
     await page.locator(".side-home").first().click();
     await page.waitForSelector('main.home [data-module="asks"]');
     const home = page.locator("main.home");
     await home.evaluate((el) => el.scrollTo(0, el.scrollHeight));
     expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    await page.locator(".home-sum button", { hasText: "等你处理" }).click();
+    await page.locator(".hs-tile", { hasText: "等你处理" }).click();
     await page.waitForFunction(() => {
       const main = document.querySelector("main.home")!;
       const asks = document.querySelector('[data-module="asks"]')!;

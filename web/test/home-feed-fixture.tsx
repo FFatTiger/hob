@@ -8,13 +8,14 @@ interface Probe {
   columns: () => { main: string[]; side: string[] };
   askIds: () => string[];
   approvalStatus: (id: string) => string | undefined;
-  pager: () => string | null;
   suggestions: () => string[];
   draft: () => string;
   target: () => string;
   sentTo: (assistantId: string, text: string) => boolean;
   sel: () => string | null;
   saved: () => unknown;
+  panelTop: () => { kind?: string; id?: string } | null;
+  routineByName: (name: string) => string | null;
 }
 
 await start();
@@ -26,12 +27,8 @@ const users = () => Object.entries(getState().items).flatMap(([id, items]) => it
 
 const probe: Probe = {
   columns: () => ({ main: modules("main"), side: modules("side") }),
-  askIds: () => [...document.querySelectorAll(".hq-opts")].map((row) => row.getAttribute("data-approval") ?? ""),
+  askIds: () => [...document.querySelectorAll(".hs-opts")].map((row) => row.getAttribute("data-approval") ?? ""),
   approvalStatus: (id) => getState().approvals[id]?.status,
-  pager: () => {
-    const pager = document.querySelector(".hq-pager > span");
-    return pager ? text(pager) : null;
-  },
   suggestions: () => [...document.querySelectorAll(".sg-text")].map(text),
   draft: () => (document.querySelector(".home-ask textarea") as HTMLTextAreaElement | null)?.value ?? "",
   target: () => text(document.querySelector(".home-who .select-value")),
@@ -39,6 +36,11 @@ const probe: Probe = {
     || Object.entries(getState().pending).some(([key, list]) => key === assistantId && list.some((p) => p.text === body)),
   sel: () => getState().sel,
   saved: () => JSON.parse(localStorage.getItem("hob.ui") ?? "{}").homeLayout,
+  panelTop: () => {
+    const page = getState().panelStack.at(-1);
+    return page ? { kind: page.kind, id: "id" in page ? page.id : undefined } : null;
+  },
+  routineByName: (name) => getState().routines.find((routine) => routine.name === name)?.id ?? null,
 };
 
 (window as Window & { __homeFeed?: Probe }).__homeFeed = probe;

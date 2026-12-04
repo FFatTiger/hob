@@ -86,7 +86,7 @@ describe("手机底部标签栏", () => {
   it("三格数字点了滚到对应的区段", async () => {
     for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今天做完", "today"]] as const) {
       await openHome();
-      await page.locator(".ph-tile", { hasText: label }).click();
+      await page.locator(".hs-tile", { hasText: label }).click();
       await page.waitForFunction((name) => {
         const scroller = document.querySelector(".mtabpage.mhome main.ph");
         const section = document.querySelector(`main.ph [data-part="${name}"]`);
@@ -111,14 +111,14 @@ describe("手机底部标签栏", () => {
 
   it("等你处理的卡能直接答，答完这张就不在首页了", async () => {
     await openHome();
-    const before = await page.locator(".ph-ask").count();
+    const before = await page.locator(".hs-ask").count();
     expect(before).toBeGreaterThan(0);
     const pending = () => page.evaluate(`import("/src/store.ts").then((m) => Object.values(m.getState().approvals).filter((a) => a.status === "pending").map((a) => a.id))`) as Promise<string[]>;
     const ids = await pending();
-    const card = page.locator(".ph-ask").first();
+    const card = page.locator(".hs-ask").first();
     await card.scrollIntoViewIfNeeded();
-    await card.locator(".ph-opt").first().click();
-    await page.waitForFunction((n) => document.querySelectorAll(".ph-ask").length === n - 1, before);
+    await card.locator(".hs-opt").first().click();
+    await page.waitForFunction((n) => document.querySelectorAll(".hs-ask").length === n - 1, before);
     const left = await pending();
     expect(ids.some((id) => !left.includes(id))).toBe(true);
   }, TIMEOUT);

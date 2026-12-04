@@ -6,13 +6,14 @@ type Probe = {
   columns: () => { main: string[]; side: string[] };
   askIds: () => string[];
   approvalStatus: (id: string) => string | undefined;
-  pager: () => string | null;
   suggestions: () => string[];
   draft: () => string;
   target: () => string;
   sentTo: (assistantId: string, text: string) => boolean;
   sel: () => string | null;
   saved: () => unknown;
+  panelTop: () => { kind?: string; id?: string } | null;
+  routineByName: (name: string) => string | null;
 };
 
 /** 在页面里跑一段只用窗口上探针的小函数：探针在 fixture 里挂好，测试从外面点真按钮。 */
@@ -52,37 +53,74 @@ describe("电脑首页的模块", () => {
   it("默认两栏：左边等你处理、进行中，右边今天、应用；推荐是输入框下面的胶囊", async () => {
     await fixture("s1");
     expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
-    expect(await page.locator(".hl").count()).toBeGreaterThan(0);
+    expect(await page.locator(".hs-row.live").count()).toBeGreaterThan(0);
     expect(await page.locator(".hd-dot").count()).toBeGreaterThan(0);
     expect(await page.locator(".ha").count()).toBeGreaterThan(0);
+    // 点开头三个方块去下面的模块
+    expect(await page.locator(".hs-tile").count()).toBe(4);
+    expect(await page.locator(".hs-tile.hot .hs-l").first().innerText()).toBe("等你处理");
     // 胶囊在输入框正下方、模块上面，最多四颗
     expect(await page.locator(".home-ask + .home-sug .sg").count()).toBeGreaterThan(0);
     expect(await page.locator(".sg").count()).toBeLessThanOrEqual(4);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("问题上点选项就走同一套回答，答完换下一个", async () => {
+  it("四格数字：前三格滚到对应的模块，0 件的格子不能点", async () => {
+    await fixture("s1");
+    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今天做完", "today"]] as const) {
+      await page.locator(".hs-tile", { hasText: label }).click();
+      await page.waitForFunction((name) => {
+        const scroller = document.querySelector("main.home");
+        const slot = document.querySelector(`main.home [data-module="${name}"]`);
+        if (!scroller || !slot) return false;
+        const gap = slot.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        // 最后一格在有内容时滚得到；底部没有更多内容时它停在上半屏
+        return gap >= -2 && gap <= scroller.clientHeight - 40;
+      }, part);
+    }
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("下一个定时那格写着钟点，点了打开那个定时", async () => {
+    await fixture("s1");
+    const tile = page.locator(".hs-tile").nth(3);
+    expect((await tile.locator(".hs-n").innerText()).trim()).toMatch(/^\d{2}:\d{2}$/);
+    const name = (await tile.locator(".hs-l").innerText()).trim();
+    const id = await page.evaluate((routine) => (window as unknown as { __homeFeed: Probe }).__homeFeed.routineByName(routine), name);
+    expect(id).toBeTruthy();
+    await tile.click();
+    expect(await probe((p) => p.panelTop())).toEqual({ kind: "routine", id });
+  }, BROWSER_TEST_TIMEOUT);
+
+  it("问题上点选项就走同一套回答，答完就不在首页了", async () => {
     await fixture("s1");
     const ids = await probe((p) => p.askIds());
-    expect(ids).toHaveLength(1);
+    expect(ids.length).toBeGreaterThan(0);
     const id = ids[0]!;
-    await page.locator(`.hq-opts[data-approval="${id}"] .hq-opt`).first().click();
+    const before = ids.length;
+    await page.locator(`.hs-opts[data-approval="${id}"] .hs-opt`).first().click();
     await page.waitForFunction((target) => (window as unknown as { __homeFeed: Probe }).__homeFeed.approvalStatus(target) === "answered", id);
+    await page.waitForFunction((n) => document.querySelectorAll(".hs-ask").length === n - 1, before);
     expect(await probe((p) => p.askIds())).not.toContain(id);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("一次只摆一个问题，多了翻页", async () => {
+  it("几个问题一起摆出来横着排：宽的两张并排，多了左右滑", async () => {
     await fixture("home-asks");
-    expect(await page.locator(".hq-title").count()).toBe(1);
-    expect(await probe((p) => p.pager())).toBe("1 / 4");
-    const first = await page.locator(".hq-title").textContent();
-    await page.getByRole("button", { name: "下一个", exact: true }).click();
-    expect(await probe((p) => p.pager())).toBe("2 / 4");
-    expect(await page.locator(".hq-title").textContent()).not.toBe(first);
+    const geo = await page.locator(".hs-asks").evaluate((el) => ({
+      width: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      cards: [...el.querySelectorAll(".hs-ask")].map((card) => { const box = card.getBoundingClientRect(); return { left: box.left, right: box.right }; }),
+    }));
+    expect(geo.cards).toHaveLength(4);
+    const left = geo.cards[0]!.left;
+    expect(geo.cards[1]!.right).toBeLessThanOrEqual(left + geo.width + 1);
+    expect(geo.cards[2]!.left).toBeGreaterThanOrEqual(left + geo.width);
+    expect(geo.scrollWidth).toBeGreaterThan(geo.width);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("什么都没有时不摆模块；点一颗推荐胶囊，这句话直接进了那个助手", async () => {
+  it("什么都没有时不摆模块，数字方块都写着 0、不能点", async () => {
     await fixture("home-empty");
     expect(await probe((p) => p.columns())).toEqual({ main: [], side: [] });
+    expect(await page.locator(".hs-tile").count()).toBe(4);
+    expect(await page.locator(".hs-tile:disabled").count()).toBe(4);
     const first = (await probe((p) => p.suggestions()))[0]!;
     const who = (await page.locator(".sg").first().getAttribute("data-assistant"))!;
     expect(first.length).toBeGreaterThan(0);

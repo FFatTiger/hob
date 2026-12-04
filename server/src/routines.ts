@@ -336,7 +336,11 @@ export class RoutineScheduler {
         routine: { id: routine.id, name: routine.name },
       }, place);
       pushAssistantTurnEnd(
-        { push: this.runtime.push, store: this.runtime.store },
+        {
+          push: this.runtime.push,
+          store: this.runtime.store,
+          unread: (id, where) => (where?.groupId ? this.runtime.groups.unreadOf(where.groupId) : this.runtime.router.unread(id, where)),
+        },
         { assistantId: routine.assistantId, place, text: output },
       );
       return { outcome: "notify" };

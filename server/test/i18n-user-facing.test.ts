@@ -126,7 +126,7 @@ describe("server user-facing translations", () => {
         createdAt: new Date().toISOString(),
       };
       pushApproval({ push: { send: async (payload) => { sent.push(payload); return { sent: 1, removed: 0 }; } }, store: hob.runtime.store }, approval);
-      pushInteractiveCard({ push: { send: async (payload) => { sent.push(payload); return { sent: 1, removed: 0 }; } }, store: hob.runtime.store }, { assistantId: "hob", title: "Confirm settings" });
+      pushInteractiveCard({ push: { send: async (payload) => { sent.push(payload); return { sent: 1, removed: 0 }; } }, store: hob.runtime.store }, { assistantId: "hob", cardId: "card-en", title: "Confirm settings" });
       await new Promise((resolve) => setImmediate(resolve));
       expect(sent[0]).toMatchObject({ title: "Publish it?", body: "Hob · Waiting for your answer" });
       expect(sent[1]).toMatchObject({ title: "Confirm settings", body: "Hob · Waiting for your action" });

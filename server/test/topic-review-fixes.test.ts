@@ -239,10 +239,11 @@ describe("issue 269 step 2 server review fixes", () => {
         },
       };
 
-      pushAssistantTurnEnd({ push, store: hob.runtime.store }, { assistantId: aid, place: { topicId: topic.id }, text: "初稿写好了" });
-      pushAssistantTurnEnd({ push, store: hob.runtime.store }, { assistantId: aid, text: "主对话回复" });
-      pushAssistantTurnEnd({ push, store: hob.runtime.store }, { assistantId: "hob", place: { groupId: gTopic.id }, text: "群话题回复" });
-      pushInteractiveCard({ push, store: hob.runtime.store }, { assistantId: aid, place: { topicId: topic.id } });
+      const deps = { push, store: hob.runtime.store, unread: () => 1 };
+      pushAssistantTurnEnd(deps, { assistantId: aid, place: { topicId: topic.id }, text: "初稿写好了" });
+      pushAssistantTurnEnd(deps, { assistantId: aid, text: "主对话回复" });
+      pushAssistantTurnEnd(deps, { assistantId: "hob", place: { groupId: gTopic.id }, text: "群话题回复" });
+      pushInteractiveCard({ push, store: hob.runtime.store }, { assistantId: aid, cardId: "card-topic", place: { topicId: topic.id } });
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(sent[0]?.title).toBe("写作助手 · 季度总结");

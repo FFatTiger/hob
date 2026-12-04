@@ -1691,7 +1691,7 @@ export class RouterManager {
     if (cardInteractive(card.card)) {
       pushInteractiveCard(
         { push: this.runtime.push, store: this.store },
-        { assistantId, ...(place ? { place } : {}), title: cardTitle(card.card) },
+        { assistantId, cardId: record.id, ...(place ? { place } : {}), title: cardTitle(card.card) },
       );
       if (state) state.turnDispatched = true;
     } else if (state) {
@@ -2068,7 +2068,7 @@ export class RouterManager {
         (Boolean(error) || (!outcome.silent && !outcome.dispatched && Boolean(outcome.text) && !suppressedByPendingWork));
       if (shouldPush) {
         pushAssistantTurnEnd(
-          { push: this.runtime.push, store: this.store },
+          { push: this.runtime.push, store: this.store, unread: (id, place) => this.unread(id, place) },
           {
             assistantId: state.assistantId,
             place: state.place,

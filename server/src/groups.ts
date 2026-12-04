@@ -246,6 +246,11 @@ export class GroupManager {
     this.publish(gid);
   }
 
+  /** 这个群还有多少条没读（延迟推送到点时用：用户已经看过就不推了）。 */
+  unreadOf(gid: string): number {
+    return this.unread(gid, this.timeline(gid));
+  }
+
   private unread(gid: string, items: GroupItem[]): number {
     const readAt = this.store.groupState(gid).readAt;
     // 从没记过已读：从现在开始算，以前的都当读过（和助手的未读一样）
@@ -864,7 +869,7 @@ export class GroupManager {
     // 后台回流轮次在当前话题仍有其他在跑/排队/等待中的任务时，不推中间进度播报
     if (!candidate.bypassBusy && this.runtime.router.hasPendingWork(candidate.assistantId, { groupId: gid })) return;
     pushAssistantTurnEnd(
-      { push: this.runtime.push, store: this.store },
+      { push: this.runtime.push, store: this.store, unread: (_id, place) => (place?.groupId ? this.unreadOf(place.groupId) : 0) },
       { assistantId: candidate.assistantId, place: { groupId: gid }, text: candidate.text },
     );
   }
@@ -1043,7 +1048,7 @@ export class GroupManager {
       const message = error instanceof Error ? error.message : String(error);
       this.note(gid, assistantId, t("回复失败：{error}。@{name} 发送一条消息即可重试。", { error: message, name: this.nameOf(assistantId) }), "info");
       pushAssistantTurnEnd(
-        { push: this.runtime.push, store: this.store },
+        { push: this.runtime.push, store: this.store, unread: (_id, place) => (place?.groupId ? this.unreadOf(place.groupId) : 0) },
         { assistantId, place: { groupId: gid }, error: message },
       );
       wave.suppressedByAction = true;
@@ -1064,7 +1069,7 @@ export class GroupManager {
       }
       if (outcome.error) {
         pushAssistantTurnEnd(
-          { push: this.runtime.push, store: this.store },
+          { push: this.runtime.push, store: this.store, unread: (_id, place) => (place?.groupId ? this.unreadOf(place.groupId) : 0) },
           { assistantId, place: { groupId: gid }, error: outcome.error },
         );
         wave.suppressedByAction = true;

@@ -29,7 +29,7 @@ import type { FeedService } from "./feed.ts";
 import type { LegacyModels } from "./settings.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
-import type { PushSender, PushService } from "./push.ts";
+import type { PushDefer, PushSender, PushService } from "./push.ts";
 import type { UsageService } from "./usage.ts";
 import { Bus as BusImpl } from "./bus.ts";
 import { seedDevTeam, seedHacker, migrateProductOwnerDuty } from "./dev-team.ts";
@@ -133,6 +133,8 @@ export interface CreateRuntimeOptions {
   legacyModels?: LegacyModels;
   /** 测试注入的推送发送器（不碰网络） */
   pushSender?: PushSender;
+  /** 测试注入的延迟推送计时（不真等两分钟） */
+  pushDefer?: PushDefer;
   /** 测试注入假的服务商接口（拉模型列表用）和价格表接口（价格用） */
   fetchImpl?: typeof fetch;
   /** 测试用：覆盖供应商插件的 Bun 下载地址、闲置超时等 */
@@ -257,6 +259,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     home: options.home,
     email: () => runtime.settings.settings.push.email,
     ...(options.pushSender ? { sender: options.pushSender } : {}),
+    ...(options.pushDefer ? { defer: options.pushDefer } : {}),
   });
   runtime.usage = new UsageServiceImpl({
     home: options.home,

@@ -9139,7 +9139,8 @@ main.home { align-items: flex-start; }
 }
 
 /* ---------------- 动态 ----------------
-   一整页的内容流：电脑上是中间一栏（居中、限宽，像读文章），手机上是「动态」标签。
+   电脑上是竖栏「动态」那一整页：竖栏在最左，内容占满右边，宽屏上卡片两列错落排（一列到底会空出一大片）。
+   手机上是「动态」标签里的一页：一列，限宽。
    一条一张浅底大圆角卡片，图片放大，操作常驻在卡片底下，带图标。 */
 .feedpage {
   flex: 1;
@@ -9152,6 +9153,24 @@ main.home { align-items: flex-start; }
   max-width: 640px;
   margin: 0 auto;
   padding: 56px 24px 12vh;
+}
+/* 整页：和首页一样铺开；卡片排两列，列宽跟着窗口走 */
+.feedpage.setpage .feed-in {
+  max-width: 1240px;
+  padding: 48px 40px 12vh;
+}
+.feedpage.setpage .feed-head h1 {
+  font-size: 30px;
+}
+.feedpage.setpage .feed-list {
+  display: block;
+  columns: 2;
+  column-gap: 16px;
+  margin-top: 26px;
+}
+.feedpage.setpage .feed-card {
+  break-inside: avoid;
+  margin-bottom: 16px;
 }
 .feed-head {
   display: flex;

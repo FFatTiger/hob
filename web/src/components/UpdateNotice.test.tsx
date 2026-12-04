@@ -15,7 +15,6 @@ const state = vi.hoisted(() => ({
   update: null as UpdateCheck | null,
   pluginUpdates: [] as PluginUpdate[],
   page: "main",
-  homeView: "home",
   feed: [],
   settings: {
     revision: 1,

@@ -1,5 +1,5 @@
-// 350：电脑导航。竖栏（首页 / 对话 / 动态 / 应用，底下「我」）在整页上还在，
-// 「我」菜单的四项各自进对应页面。
+// 350：电脑导航。竖栏（首页 / 动态 / 应用，底下「我」）在整页上还在，
+// 353 B 版：首页这一栏里是对话列表 + 首页（或选中的对话），动态、应用各自是整页；「我」菜单的四项各自进对应页面。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,13 +44,42 @@ async function open(query = ""): Promise<void> {
 }
 
 describe("电脑竖栏", () => {
-  it("点「动态」：中间换成动态页，左栏和竖栏都还在", async () => {
+  it("首页这一栏里就是对话：点列表里的一个对话右边换成对话，再点「首页」回到首页", async () => {
+    await open();
+    await page.locator(".side-home").click();
+    await page.waitForSelector("main.home .home-in");
+    // 列表和首页同时在：首页并在对话这一栏里
+    expect(await page.locator(".side .side-top").isVisible()).toBe(true);
+    expect(await page.locator(".rail .side-home").getAttribute("aria-current")).toBe("page");
+
+    await page.locator(".side .home-row .nm", { hasText: "行业动态" }).first().click();
+    await page.waitForSelector("main.chat .msgs");
+    expect(await page.locator("main.home").count()).toBe(0);
+    // 右边是对话时，竖栏还停在「首页」上
+    expect(await page.locator(".rail .side-home").getAttribute("aria-current")).toBe("page");
+
+    await page.locator(".side-home").click();
+    await page.waitForSelector("main.home .home-in");
+    expect(await page.locator("main.chat").count()).toBe(0);
+  }, TIMEOUT);
+
+  it("点「动态」：整页，不带对话列表；竖栏固定在左边", async () => {
     await open();
     await page.locator(".side-feed").click();
-    await page.waitForSelector(".feedpage .feed-card");
+    await page.waitForSelector(".feedpage.setpage .feed-card");
+    // 整页从右边滑进来：等它落定再量位置
+    await page.waitForTimeout(500);
     expect(await page.locator(".rail .side-feed").getAttribute("aria-current")).toBe("page");
+    expect(await page.locator(".side").count()).toBe(0);
+    const rail = await page.locator(".rail.fixed").boundingBox();
+    expect(Math.round(rail!.x)).toBe(0);
+    const feed = await page.locator(".feedpage").boundingBox();
+    expect(Math.round(feed!.x)).toBe(72);
+
+    // 点「首页」回到有对话列表的首页
+    await page.locator(".side-home").click();
+    await page.waitForSelector("main.home .home-in");
     expect(await page.locator(".side .side-top").isVisible()).toBe(true);
-    expect(await page.locator(".rail").isVisible()).toBe(true);
   }, TIMEOUT);
 
   it("打开应用页、设置页时，竖栏还在最左边", async () => {

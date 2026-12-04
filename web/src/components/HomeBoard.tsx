@@ -168,14 +168,14 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
 }
 
 /**
- * 「动态」一整页：电脑上没打开对话时中间那一栏（左栏「动态」），手机上是底部「动态」标签。
- * 一条一张卡片，一列往下刷；操作常驻在每张卡片底下，不用悬停。
+ * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
+ * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排，一列到底会空出一大片。
  */
-export function FeedPage() {
+export function FeedPage({ full = false }: { full?: boolean }) {
   const s = useApp();
   const fresh = s.feed.filter((post) => post.unread).length;
   return (
-    <main className="feedpage">
+    <main className={`feedpage${full ? " setpage" : ""}`}>
       <div className="feed-in">
         <header className="feed-head">
           <h1>{t("动态")}</h1>

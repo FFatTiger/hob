@@ -369,6 +369,11 @@ function AppShell() {
     );
   }
 
+  // 动态是整页：竖栏固定在最左，不算对话列表也不算右栏（像应用页）
+  if (s.page === "feed") {
+    return <>{rail}<FeedPage full />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  }
+
   return (
     <div
       className={`app${fullPage ? " preview-full" : ""}${sideHidden ? " side-collapsed" : ""}`}
@@ -406,7 +411,7 @@ function AppShell() {
           />
         ) : null}
       </div>
-      {home ? (s.homeView === "feed" ? <FeedPage /> : <Home />) : <Chat />}
+      {home ? <Home /> : <Chat />}
       {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件）打开时变宽、把对话区挤窄；上面的页一层层盖在右栏里 */}
       <div ref={panelwrap} className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`} style={desktopWidth ? { ["--desk-w" as string]: `${desktopWidth}px` } : undefined}>
         {desktopFocus && !widePage && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}

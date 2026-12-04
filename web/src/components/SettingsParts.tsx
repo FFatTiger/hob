@@ -135,11 +135,14 @@ export function Group({ children }: { children: ReactNode }) {
 }
 
 /** 整页左栏的头：左上角返回 Hob + 页名。设置、知识库、插件、收藏共用。 */
-export function SetNavHead({ title, onBack }: { title: string; onBack: () => void }) {
+/** 整页左栏的页头。onBack 不给就没有返回键：那一页本身是竖栏上的一个去处（比如应用）。 */
+export function SetNavHead({ title, onBack }: { title: string; onBack?: () => void }) {
   return <div className="setnav-head">
-    <button type="button" className="hob-icon-btn" title={t("返回 Hob")} aria-label={t("返回 Hob")} onClick={onBack}>
-      <Icon name="left" size={17} />
-    </button>
+    {onBack ? (
+      <button type="button" className="hob-icon-btn" title={t("返回 Hob")} aria-label={t("返回 Hob")} onClick={onBack}>
+        <Icon name="left" size={17} />
+      </button>
+    ) : null}
     <span className="setnav-title">{title}</span>
   </div>;
 }

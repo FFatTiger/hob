@@ -63,18 +63,20 @@ export function Sidebar() {
 }
 
 /**
- * 最左边的一条竖栏：首页、对话、动态，最底下「我」。和手机底部的标签栏一一对应（照 Slack 电脑版）。
- * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、应用、插件、设置。
+ * 最左边的一条竖栏：首页、对话、动态、应用，最底下「我」。和手机底部的标签栏一一对应（照 Slack 电脑版）。
+ * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、插件、设置。
+ * 收藏、知识库、插件、设置、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
  */
-export function Rail() {
+export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
   const menu = useMenu("left");
-  const home = !s.sel && !s.gsel;
+  const main = s.page === "main";
+  const home = main && !s.sel && !s.gsel;
   const fresh = s.feed.filter((post) => post.unread).length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark", label: string, run: () => void, badge?: number) => (
+  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark" | "apps", label: string, run: () => void, badge?: number) => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
       <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className="rail-n">{badge > 99 ? "99+" : badge}</span> : null}</span>
       <span className="rail-t">{label}</span>
@@ -82,10 +84,11 @@ export function Rail() {
   );
   const pick = (run: () => void) => { menu.close(); run(); };
   return (
-    <nav className="rail" aria-label={t("导航")}>
+    <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
       {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome())}
-      {item("rail-chats", !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
+      {item("rail-chats", main && !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
       {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh)}
+      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
       <span className="sp" />
       <button
         type="button"
@@ -102,7 +105,6 @@ export function Rail() {
         <div className="plus-menu rail-menu" ref={menu.box} role="menu">
           <button role="menuitem" onClick={() => pick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
           <button role="menuitem" onClick={() => pick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
-          <button role="menuitem" onClick={() => pick(openApps)}><span className="pm-ic"><Icon name="apps" size={18} /></span><span>{t("应用")}</span></button>
           <button role="menuitem" onClick={() => pick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
           <button role="menuitem" onClick={() => pick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
         </div>,

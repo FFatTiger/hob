@@ -9161,6 +9161,17 @@ main.home { align-items: flex-start; }
   align-items: center;
   gap: 6px;
 }
+/* 收藏、知识库、插件、设置、应用这些整页：竖栏固定在最左边，整页让出它的宽度 */
+.rail.fixed {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+}
+.rail.fixed ~ .setpage {
+  left: 72px;
+}
 /* 竖栏和左栏挨着：左栏左边不再留自己的边 */
 .rail + .sidestack .side {
   padding-left: 4px;
@@ -9387,6 +9398,17 @@ main.home { align-items: flex-start; }
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* 「应用」标签：应用页本来是盖满屏幕的整页，放进标签里就跟着标签页排 */
+.mtabpage.mapps .setpage {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  animation: none;
+}
+.mtabpage.mapps .apps-main {
+  padding-bottom: var(--tabbar-space);
 }
 
 /* 首页标签：内容还是电脑首页那一份，排成一列 */

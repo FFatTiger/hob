@@ -1,12 +1,13 @@
-// 手机（宽 < 768px）：底部标签栏（首页、对话、动态、我）的三个根页 + 右栏内容的整页。
+// 手机（宽 < 768px）：底部标签栏（首页、对话、动态、应用、我）的三个根页 + 右栏内容的整页。
 import { memo, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { conversations, homeGroups, pinList } from "../home.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { openKnowledge, openApps, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
+import { openKnowledge, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { Home } from "./Home.tsx";
 import { FeedPage } from "./HomeBoard.tsx";
+import { Apps } from "./Apps.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
 import { PlusButton } from "./GroupCreate.tsx";
@@ -77,7 +78,6 @@ function MobileMe() {
           <div className="set-mgroup-card">
             {item("star", t("收藏"), openStars)}
             {item("archive", t("知识库"), openKnowledge)}
-            {item("apps", t("应用"), openApps)}
           </div>
         </section>
         <section className="set-mgroup">
@@ -101,6 +101,7 @@ function TabBar({ tab }: { tab: MobileTab }) {
     { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count">{waiting > 99 ? "99+" : waiting}</span> : null },
     { id: "chats", icon: "chat", label: t("对话") },
     { id: "feed", icon: "spark", label: t("动态"), badge: fresh ? <span className="tab-dot" /> : null },
+    { id: "apps", icon: "apps", label: t("应用") },
     { id: "me", icon: "user", label: t("我"), badge: updates ? <span className="tab-dot" /> : null },
   ];
   return (
@@ -123,6 +124,7 @@ export function MobileRoot() {
       <div className="mtabpage mhome" hidden={tab !== "home"}><Home mobile /></div>
       <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
       <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage /></div>
+      <div className="mtabpage mapps" hidden={tab !== "apps"}>{tab === "apps" ? <Apps narrow tab /> : null}</div>
       <div className="mtabpage" hidden={tab !== "me"}><MobileMe /></div>
       <TabBar tab={tab} />
     </>

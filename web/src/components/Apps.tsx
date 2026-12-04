@@ -127,7 +127,8 @@ function AppWhere({ app }: { app: AppSummary }) {
   );
 }
 
-export function Apps({ narrow }: { narrow: boolean }) {
+/** tab：手机底部「应用」标签里那一页，没有返回键（它本身就是根页）。 */
+export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
   const s = useApp();
   // 列表打开时先探一下应用地址：探不通就把「打开」换成「地址打不开」
   useEffect(() => { void probeApps(); }, []);
@@ -135,7 +136,7 @@ export function Apps({ narrow }: { narrow: boolean }) {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (s.openAppId) closeApp();
-      else goHome();
+      else if (!tab) goHome();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -161,18 +162,20 @@ export function Apps({ narrow }: { narrow: boolean }) {
     </div>
   );
   return (
-    <main className={`setpage apps-page${narrow ? " narrow" : ""}`}>
+    <main className={`setpage apps-page${narrow ? " narrow" : ""}${tab ? " in-tab" : ""}`}>
       {narrow ? (
         <>
-          <div className="sethead">
-            <button className="hob-icon-btn" title={t("返回")} onClick={() => goHome()}><Icon name="left" size={17} /></button>
-            <span className="t">{t("应用")}</span>
-          </div>
+          {tab ? <div className="mhead"><h1 className="mtitle">{t("应用")}</h1></div> : (
+            <div className="sethead">
+              <button className="hob-icon-btn" title={t("返回")} onClick={() => goHome()}><Icon name="left" size={17} /></button>
+              <span className="t">{t("应用")}</span>
+            </div>
+          )}
           {assistants.length || groups.length ? filters : null}
         </>
       ) : (
         <nav className="setnav" aria-label={t("应用")}>
-          <SetNavHead title={t("应用")} onBack={goHome} />
+          <SetNavHead title={t("应用")} />
           <div className="setnav-scroll">
             <button className={`navrow${s.appsFilter ? "" : " sel"}`} onClick={() => setAppsFilter(null)}>
               <span>{t("全部")}</span>

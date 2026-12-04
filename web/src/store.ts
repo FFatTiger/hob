@@ -115,7 +115,7 @@ export interface WorklogState {
 export type PluginPage = "installed" | "market" | "new";
 export type MobilePage = "list" | "topics" | "chat";
 /** 手机底部标签栏：首页、对话、我。切标签不进历史，返回键照旧退对话、退设置这些叠上去的页。 */
-export type MobileTab = "home" | "chats" | "feed" | "me";
+export type MobileTab = "home" | "chats" | "feed" | "apps" | "me";
 /** 电脑上没打开对话时中间那一栏：首页还是动态。 */
 export type HomeView = "home" | "feed";
 export type { SettingsSection } from "./route.ts";
@@ -398,7 +398,7 @@ const themeFromUrl = params.get("dark") === "1";
 /** 手机打开先看首页；演示和测试可以用 ?tab=chats / ?tab=me 指定。 */
 function initialTab(): MobileTab {
   const tab = params.get("tab");
-  return tab === "chats" || tab === "feed" || tab === "me" ? tab : "home";
+  return tab === "chats" || tab === "feed" || tab === "apps" || tab === "me" ? tab : "home";
 }
 
 /** 打开页面时地址里的 hash；读一次，后面 history 会改写地址。 */
@@ -4262,6 +4262,7 @@ export function openFeed() {
 /** 手机底部标签栏切到哪一页。 */
 export function setMobileTab(mtab: MobileTab) {
   set({ mtab });
+  if (mtab === "apps") void loadApps();
 }
 
 export function openSheet() {

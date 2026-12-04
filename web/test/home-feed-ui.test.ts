@@ -10,7 +10,6 @@ type Probe = {
   suggestions: () => string[];
   draft: () => string;
   target: () => string;
-  sent: () => number;
   sentTo: (assistantId: string, text: string) => boolean;
   sel: () => string | null;
   saved: () => unknown;

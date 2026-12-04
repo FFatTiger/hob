@@ -47,8 +47,11 @@ export function Home() {
     setDraft("");
     input.current?.focus();
   };
-  // 摘要里点「几件等你确认」就滚到那个模块
-  const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  // 摘要里点「几件等你确认」就滚到那个模块（不喜欢动画的人直接跳过去）
+  const reveal = (id: HomeModuleId) => page.current?.querySelector(`[data-module="${id}"]`)?.scrollIntoView({
+    block: "start",
+    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  });
   // 输入框平时一行高，打完一行跟着长高，到 6 行左右就不再长（里面自己滚）
   useLayoutEffect(() => {
     const el = input.current;

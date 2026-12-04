@@ -63,4 +63,20 @@ describe("桌面首页下的左栏", () => {
     expect(foot!.y).toBeGreaterThan(0);
     expect(foot!.y + foot!.height).toBeLessThanOrEqual(VIEW.height);
   }, TIMEOUT);
+
+  it("摘要里的「等你确认」点了能滚到那个模块", async () => {
+    await page.goto(`${base}/?mock=1`, { waitUntil: "load" });
+    await page.locator(".side-home").first().click();
+    await page.waitForSelector('main.home [data-module="asks"]');
+    const home = page.locator("main.home");
+    await home.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    expect(await home.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await page.locator(".home-sum button", { hasText: "等你确认" }).click();
+    await page.waitForFunction(() => {
+      const main = document.querySelector("main.home")!;
+      const asks = document.querySelector('[data-module="asks"]')!;
+      const gap = asks.getBoundingClientRect().top - main.getBoundingClientRect().top;
+      return gap >= 0 && gap <= 40;
+    });
+  }, TIMEOUT);
 });

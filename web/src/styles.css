@@ -8944,6 +8944,8 @@ main.home { align-items: flex-start; }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
 .hboard.editing .hm-slot { position: relative; cursor: grab; }
+/* 从摘要里点进来滚到某个模块时，别贴着滚动区的上沿 */
+.hm-slot { scroll-margin-top: 20px; }
 .hboard.editing .hm { outline: 1.5px dashed color-mix(in srgb, var(--text) 16%, transparent); outline-offset: -1.5px; }
 .hboard.editing .hm > * { pointer-events: none; }
 .hboard.editing .hm-slot.dragging { opacity: .35; }

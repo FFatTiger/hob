@@ -27,6 +27,7 @@
 .sidebar-identity em { font-style: normal; white-space: nowrap; background: var(--field); border-radius: 20px; padding: 4px 8px; color: var(--text2); font-size: 11px; }
 .sidebar-identity em::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); margin-right: 5px; vertical-align: middle; }
 .sidebar-identity em.active::before { background: var(--text2); }
+.sidebar-identity em.needs::before { background: var(--accent); }
 .sidebar-card .screen, .sidebar-card .now-desk { margin-top: 12px; }
 .sidebar-card .screen:not(.strip) { height: 120px; width: 100%; text-align: left; }
 .sidebar-card .now-desk .screen.strip { height: auto; }
@@ -1900,7 +1901,11 @@ svg.i {
   white-space: nowrap;
 }
 .st .i {
-  color: var(--accent);
+  color: var(--text2);
+}
+.st.bad,
+.st.bad .i {
+  color: var(--danger);
 }
 .st.done .i {
   color: var(--ok);
@@ -6172,14 +6177,14 @@ button.screen,
   color: var(--text3);
 }
 .jt-st.live .i {
-  color: var(--accent);
+  color: var(--text2);
 }
 .jt-st.ok .i {
   color: var(--ok);
 }
 .jt-st.bad,
 .jt-st.bad .i {
-  color: var(--accent);
+  color: var(--danger);
 }
 .jd-reason {
   font-size: 13.5px;

@@ -44,27 +44,32 @@ describe("newerBuild", () => {
 });
 
 describe("sw.js 通知行为", () => {
-  it("不加会话级 tag，即使 payload 含未知 tag 字段也忽略", async () => {
+  it("同一个对话的推送用会话目标作 tag 并 renotify，新的顶掉旧的；没带 tag 的通知照旧", async () => {
     const { listeners, shown } = loadSw();
     const waitPromises: Promise<unknown>[] = [];
     const push = listeners.get("push")!;
 
     push({
-      data: { json: () => ({ title: "话题 A", body: "第一条", url: "/#/group/g1" }) },
+      data: { json: () => ({ title: "话题 A", body: "第一条", url: "/#/group/g1", tag: "group:g1" }) },
       waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
     });
     push({
-      data: { json: () => ({ title: "话题 A", body: "第二条", url: "/#/group/g1", tag: "custom-tag" }) },
+      data: { json: () => ({ title: "话题 A", body: "第二条", url: "/#/group/g1", tag: "group:g1" }) },
+      waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
+    });
+    push({
+      data: { json: () => ({ title: "Hob", body: "测试通知", url: "/" }) },
       waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
     });
     await Promise.all(waitPromises);
 
-    expect(shown).toHaveLength(2);
-    expect(shown[0]?.options).not.toHaveProperty("tag");
-    expect(shown[0]?.options).toMatchObject({ body: "第一条", data: { url: "/#/group/g1" }, navigate: "https://hob.example/#/group/g1" });
-    expect(shown[1]?.options).not.toHaveProperty("tag");
-    expect(shown[1]?.options).not.toHaveProperty("renotify");
-    expect(shown[1]?.options).toMatchObject({ body: "第二条", data: { url: "/#/group/g1" } });
+    expect(shown).toHaveLength(3);
+    expect(shown[0]?.options).toMatchObject({ body: "第一条", tag: "group:g1", renotify: true, data: { url: "/#/group/g1" }, navigate: "https://hob.example/#/group/g1" });
+    // 同一个 tag：浏览器里只剩最新这条，仍会提醒
+    expect(shown[1]?.options).toMatchObject({ body: "第二条", tag: "group:g1", renotify: true });
+    // 测试通知这种没有对话的通知不合并
+    expect(shown[2]?.options).not.toHaveProperty("tag");
+    expect(shown[2]?.options).not.toHaveProperty("renotify");
   });
 
   it("点开通知时清理同 url 旧通知，不影响其他会话通知", async () => {

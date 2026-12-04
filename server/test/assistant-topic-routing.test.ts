@@ -672,9 +672,9 @@ describe("票 D 回流：nowBlock、sessionOrigin、待办收起与推送", () =
       // 4. 推送地址与 target
       const sent: Array<{ payload: PushPayload; target?: string }> = [];
       const push = { send: async (payload: PushPayload, target?: string) => { sent.push({ payload, target }); return { sent: 1, removed: 0 }; } };
-      pushAssistantTurnEnd({ push, store: hob.runtime.store }, { assistantId: aid, place: { topicId: topicA.id }, text: "话题完成" });
-      pushAssistantTurnEnd({ push, store: hob.runtime.store }, { assistantId: aid, place: { topicId: topicA.id }, error: "网络断开" });
-      pushInteractiveCard({ push, store: hob.runtime.store }, { assistantId: aid, place: { topicId: topicA.id }, title: "确认单" });
+      pushAssistantTurnEnd({ push, store: hob.runtime.store, unread: () => 1 }, { assistantId: aid, place: { topicId: topicA.id }, text: "话题完成" });
+      pushAssistantTurnEnd({ push, store: hob.runtime.store, unread: () => 1 }, { assistantId: aid, place: { topicId: topicA.id }, error: "网络断开" });
+      pushInteractiveCard({ push, store: hob.runtime.store }, { assistantId: aid, cardId: "card-topic-a", place: { topicId: topicA.id }, title: "确认单" });
       pushApproval({ push, store: hob.runtime.store }, {
         id: "q-push", assistantId: aid, topicId: topicA.id, title: "要继续吗", options: [], status: "pending", source: "router", createdAt: nowIso,
       });

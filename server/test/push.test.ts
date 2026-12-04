@@ -4,9 +4,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Approval, PushSubscriptionJson } from "../../shared/types.ts";
+import type { Approval, Place, PushSubscriptionJson } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
-import { createWebPushSender, pushApproval, PushService, type PushSender } from "../src/push.ts";
+import { createWebPushSender, pushApproval, pushAssistantTurnEnd, pushInteractiveCard, PUSH_DEFER_MS, PushService, type PushDefer, type PushSender } from "../src/push.ts";
 import type { HobRuntime } from "../src/runtime.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -47,6 +47,39 @@ function subscription(id: string): PushSubscriptionJson {
 
 async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+/** 假时钟：延迟推送的定时器手动拨，不真等两分钟。 */
+function fakeClock(ms = PUSH_DEFER_MS) {
+  let now = 0;
+  let seq = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const defer: PushDefer = {
+    ms,
+    set: (fn) => {
+      seq += 1;
+      timers.set(seq, { at: now + ms, fn });
+      return seq;
+    },
+    clear: (handle) => {
+      timers.delete(handle as number);
+    },
+  };
+  return {
+    defer,
+    waiting: () => timers.size,
+    /** 拨到下一个到点时间，跑掉到点的定时器，再让异步发送落定 */
+    async advance(): Promise<void> {
+      const due = [...timers.entries()].filter(([, timer]) => timer.at <= now + ms).sort((a, b) => a[1].at - b[1].at);
+      for (const [id, timer] of due) {
+        if (!timers.has(id)) continue;
+        timers.delete(id);
+        now = Math.max(now, timer.at);
+        timer.fn();
+      }
+      await flush();
+    },
+  };
 }
 
 function approvalOf(assistantId: string, title = "发到公众号吗？"): Approval {
@@ -171,6 +204,70 @@ describe("推送触发规则", () => {
       pushApproval(deps, approvalOf("hob", "不该推"));
       await flush();
       expect(fake.sent).toHaveLength(3);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("延迟到点时按调用方的判断重看：对话已读、审批答过、卡片回过了都不推", async () => {
+    const fake = fakeSender();
+    const clock = fakeClock();
+    const hob = makeHob({}, { pushSender: fake.sender, pushDefer: clock.defer });
+    try {
+      hob.runtime.push.subscribe(subscription("a"), "iPhone");
+      // 人在前台，但停在首页：推送先排队，等一会儿再看
+      hob.runtime.push.setVisibility("c1", true, null);
+      const deps = {
+        push: hob.runtime.push,
+        store: hob.runtime.store,
+        unread: (id: string, place?: Place) => hob.runtime.router.unread(id, place),
+      };
+      hob.runtime.store.saveState("hob", { readAt: "2020-01-01T00:00:00.000Z" });
+
+      // 对话：到点还有未读 -> 推
+      await hob.runtime.router.addItem("hob", { kind: "assistant", text: "报表做好了" });
+      pushAssistantTurnEnd(deps, { assistantId: "hob", text: "报表做好了" });
+      expect(fake.sent).toHaveLength(0);
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]?.payload).toMatchObject({ title: "Hob", body: "报表做好了", tag: "assistant:hob" });
+
+      // 对话：到点前用户读了 -> 不推
+      await hob.runtime.router.addItem("hob", { kind: "assistant", text: "还有一个附件" });
+      pushAssistantTurnEnd(deps, { assistantId: "hob", text: "还有一个附件" });
+      hob.runtime.router.read("hob");
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+
+      // 审批：到点前答了 -> 不推
+      const answered: Approval = { ...approvalOf("hob", "要发布吗"), id: "q-answered" };
+      hob.runtime.store.saveApproval(answered);
+      pushApproval(deps, answered);
+      hob.runtime.store.saveApproval({ ...answered, status: "answered", chosen: "A", answeredAt: new Date().toISOString() });
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+
+      // 审批：到点还没答 -> 推
+      const waiting: Approval = { ...approvalOf("hob", "要重启吗"), id: "q-waiting" };
+      hob.runtime.store.saveApproval(waiting);
+      pushApproval(deps, waiting);
+      await clock.advance();
+      expect(fake.sent).toHaveLength(2);
+      expect(fake.sent[1]?.payload).toMatchObject({ title: "要重启吗", body: "Hob · 等待你的回答" });
+
+      // 交互卡片：到点前已经回过（status 不再 open）-> 不推；还开着 -> 推
+      const card = { id: "card-done", owner: { type: "assistant" as const, assistantId: "hob" }, card: { body: { elements: [] } }, status: "done" as const, createdAt: new Date().toISOString() };
+      hob.runtime.store.saveCard(card);
+      pushInteractiveCard(deps, { assistantId: "hob", cardId: card.id });
+      await clock.advance();
+      expect(fake.sent).toHaveLength(2);
+
+      const openCard = { ...card, id: "card-open", status: "open" as const };
+      hob.runtime.store.saveCard(openCard);
+      pushInteractiveCard(deps, { assistantId: "hob", cardId: openCard.id });
+      await clock.advance();
+      expect(fake.sent).toHaveLength(3);
+      expect(fake.sent[2]?.payload).toMatchObject({ body: "Hob · 等待你的操作" });
     } finally {
       hob.close();
     }
@@ -309,9 +406,10 @@ describe("推送接口", () => {
     }
   });
 
-  it("按会话目标与焦点细粒度静默：只静默正看着的对话，首页/失焦/其他对话照常推送，SSE 断开后恢复", async () => {
+  it("按会话目标与焦点细粒度静默：正看着的对话不推，人在别的对话上先等一会儿，离开或断线后马上推", async () => {
     const fake = fakeSender();
-    const hob = makeHob({}, { pushSender: fake.sender });
+    const clock = fakeClock();
+    const hob = makeHob({}, { pushSender: fake.sender, pushDefer: clock.defer });
     try {
       const { app, cookie } = await appWithCookie(hob.runtime, hob.home);
       hob.runtime.push.subscribe(subscription("a"), "iPhone");
@@ -321,47 +419,39 @@ describe("推送接口", () => {
           headers: { "content-type": "application/json", cookie },
           body: JSON.stringify(body),
         });
+      const send = (title: string, body: string, url: string, target: string) => hob.runtime.push.send({ title, body, url }, target);
 
       const detach = hob.runtime.push.attachClient("c1");
 
-      // 客户端 A 聚焦看 group:g1 -> 仅跳过 group:g1，其他群和单聊照常发送
+      // 客户端 A 正看着 group:g1 -> 只有这一条不推
       expect((await post({ clientId: "c1", visible: true, target: "group:g1" })).status).toBe(200);
-      expect(await hob.runtime.push.send({ title: "G1", body: "1", url: "/#/group/g1" }, "group:g1")).toMatchObject({
-        sent: 0,
-        skipped: "visible",
-      });
-      expect(await hob.runtime.push.send({ title: "G2", body: "2", url: "/#/group/g2" }, "group:g2")).toMatchObject({
-        sent: 1,
-      });
-      expect(await hob.runtime.push.send({ title: "Hob", body: "3", url: "/?a=hob" }, "assistant:hob")).toMatchObject({
-        sent: 1,
-      });
+      expect(await send("G1", "1", "/#/group/g1", "group:g1")).toMatchObject({ sent: 0, skipped: "visible" });
 
-      // 客户端 A 在前台但停在首页/设置页（target: null）-> 任意单聊/群聊照常发送
-      expect((await post({ clientId: "c1", visible: true, target: null })).status).toBe(200);
-      expect(await hob.runtime.push.send({ title: "G1", body: "4", url: "/#/group/g1" }, "group:g1")).toMatchObject({
-        sent: 1,
-      });
-      expect(await hob.runtime.push.send({ title: "Hob", body: "5", url: "/?a=hob" }, "assistant:hob")).toMatchObject({
-        sent: 1,
-      });
+      // 人在前台但停在别的对话上：先不打扰另一台设备，到点还有未读才推
+      expect(await send("G2", "2", "/#/group/g2", "group:g2")).toMatchObject({ sent: 0, skipped: "deferred" });
+      expect(fake.sent).toHaveLength(0);
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]?.payload).toMatchObject({ url: "/#/group/g2", tag: "group:g2", body: "2" });
 
-      // 客户端 A 窗口失焦/后台（visible: false, target: "group:g1"）-> group:g1 照常发送
+      // 同一个对话连着来几条：到点只推最新的一条
+      expect(await send("Hob", "3", "/?a=hob", "assistant:hob")).toMatchObject({ skipped: "deferred" });
+      expect(await send("Hob", "4", "/?a=hob", "assistant:hob")).toMatchObject({ skipped: "deferred" });
+      await clock.advance();
+      expect(fake.sent).toHaveLength(2);
+      expect(fake.sent[1]?.payload).toMatchObject({ tag: "assistant:hob", body: "4" });
+
+      // 客户端 A 窗口失焦/后台（visible: false）-> 马上推
       expect((await post({ clientId: "c1", visible: false, target: "group:g1" })).status).toBe(200);
-      expect(await hob.runtime.push.send({ title: "G1", body: "6", url: "/#/group/g1" }, "group:g1")).toMatchObject({
-        sent: 1,
-      });
+      expect(await send("G1", "5", "/#/group/g1", "group:g1")).toMatchObject({ sent: 1 });
+      expect(fake.sent).toHaveLength(3);
 
       // 重新聚焦看 group:g1，随后 SSE 断线 detach() -> 清除可见性，group:g1 恢复推送
       expect((await post({ clientId: "c1", visible: true, target: "group:g1" })).status).toBe(200);
-      expect(await hob.runtime.push.send({ title: "G1", body: "7", url: "/#/group/g1" }, "group:g1")).toMatchObject({
-        sent: 0,
-        skipped: "visible",
-      });
+      expect(await send("G1", "6", "/#/group/g1", "group:g1")).toMatchObject({ sent: 0, skipped: "visible" });
       detach();
-      expect(await hob.runtime.push.send({ title: "G1", body: "8", url: "/#/group/g1" }, "group:g1")).toMatchObject({
-        sent: 1,
-      });
+      expect(await send("G1", "7", "/#/group/g1", "group:g1")).toMatchObject({ sent: 1 });
+      expect(fake.sent).toHaveLength(4);
     } finally {
       hob.close();
     }
@@ -397,6 +487,66 @@ describe("PushService 单独用", () => {
       const service = new PushService({ home, email: () => "" });
       const result = await service.send({ title: "Hob", body: "x", url: "/" });
       expect(result).toMatchObject({ sent: 0, skipped: "no-devices" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("延迟推送：人在别的对话上先等一会儿，到点还有未读才推，正看着的不推，没人用就马上推", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-push-defer-"));
+    try {
+      const fake = fakeSender();
+      const clock = fakeClock();
+      const service = new PushService({ home, email: () => "", sender: fake.sender, defer: clock.defer });
+      service.subscribe(subscription("a"), "iPhone");
+      service.setVisibility("c1", true, "group:g2");
+
+      let unread = 1;
+      const payload = { title: "G1", body: "第一条", url: "/#/group/g1" };
+      expect(await service.send(payload, "group:g1", { stillNeeded: () => unread > 0 })).toMatchObject({ sent: 0, skipped: "deferred" });
+      expect(fake.sent).toHaveLength(0);
+      // 到点前用户已经在这个对话里读过了 -> 不推
+      unread = 0;
+      await clock.advance();
+      expect(fake.sent).toHaveLength(0);
+
+      // 到点还有未读 -> 推，并带上会话目标作 tag
+      unread = 1;
+      expect(await service.send(payload, "group:g1", { stillNeeded: () => unread > 0 })).toMatchObject({ skipped: "deferred" });
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]?.payload).toMatchObject({ body: "第一条", tag: "group:g1" });
+
+      // 到点时客户端已经切到这个对话上看着了 -> 不推
+      expect(await service.send(payload, "group:g1", { stillNeeded: () => true })).toMatchObject({ skipped: "deferred" });
+      service.setVisibility("c1", true, "group:g1");
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+
+      // 没有客户端开着 Hob：不看 stillNeeded，马上推
+      service.setVisibility("c1", false);
+      expect(await service.send(payload, "group:g1", { stillNeeded: () => false })).toMatchObject({ sent: 1 });
+      expect(fake.sent).toHaveLength(2);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("同一个对话的延迟推送合并成一条，正文用最新的那条", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-push-merge-"));
+    try {
+      const fake = fakeSender();
+      const clock = fakeClock();
+      const service = new PushService({ home, email: () => "", sender: fake.sender, defer: clock.defer });
+      service.subscribe(subscription("a"), "iPhone");
+      service.setVisibility("c1", true, null);
+      for (const body of ["一", "二", "三"]) {
+        expect(await service.send({ title: "Hob", body, url: "/?a=hob" }, "assistant:hob")).toMatchObject({ skipped: "deferred" });
+      }
+      expect(clock.waiting()).toBe(1);
+      await clock.advance();
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]?.payload).toMatchObject({ body: "三", tag: "assistant:hob" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

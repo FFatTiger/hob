@@ -1,6 +1,6 @@
 // 远程记忆后端共用的安全原语：明文 http 网段限制、URL 校验、防符号链接 0600 原子写、UTF-16 安全截断。
 import { randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -171,6 +171,45 @@ export function ensureSafeDir(dir: string, label: string): string {
   }
   chmodSync(dir, 0o700);
   return dir;
+}
+
+/**
+ * 试写探测：确认 dir 下能以 0600 原子写落盘（临时文件 + 同目录重命名 + 清理），但不碰目标文件内容。
+ * 用于“远端调用成功后才写本地记录”的场景：写不进去就必须在调远端之前发现，否则远端会重复创建。
+ */
+export function probeSecureWrite(dir: string, fileName: string, label: string): void {
+  ensureSafeDir(dir, label);
+  const path = join(dir, fileName);
+  if (isSymlinkPath(path)) {
+    throw new Error(`${label} 是个符号链接，不往里面写`);
+  }
+  if (existsSync(path)) {
+    let isFile: boolean;
+    try {
+      isFile = lstatSync(path).isFile();
+    } catch {
+      throw new Error(`${label} 无法检查，不往里面写`);
+    }
+    if (!isFile) throw new Error(`${label} 不是普通文件，不往里面写`);
+  }
+  const tmp = join(dir, `.${fileName}.${process.pid}.${randomUUID().slice(0, 8)}.probe`);
+  const moved = `${tmp}.ok`;
+  try {
+    writeFileSync(tmp, "", { mode: 0o600, flag: "wx" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, moved);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
+    throw new Error(`${label} 所在目录写不进去${code ? `（${code}）` : ""}`);
+  } finally {
+    for (const name of [tmp, moved]) {
+      try {
+        rmSync(name, { force: true });
+      } catch {
+        // 清理探测文件失败忽略
+      }
+    }
+  }
 }
 
 /** 0600 原子写 JSON 文件，拒绝目录和目标路径为符号链接（含悬空符号链接）。 */

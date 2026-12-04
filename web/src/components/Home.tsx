@@ -74,7 +74,7 @@ export function Home() {
   const options = [...s.assistants]
     .sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)) || Number(Boolean(a.hidden)) - Number(Boolean(b.hidden)))
     .map((a) => ({ value: a.id, label: a.name, meta: a.duty, icon: <Avatar assistantId={a.id} sprite={a.sprite} size={20} /> }));
-  const suggestions = homeSuggestions(s.assistants, examples());
+  const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
 
   return (
     <main className={`home${editing ? " editing" : ""}`}>

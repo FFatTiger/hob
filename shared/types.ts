@@ -720,7 +720,7 @@ export interface AssistantSummary extends Assistant {
   busy: boolean; // Router 正在回复（在跑的任务不算，任务状态看任务卡）
   activity?: RouterActivity | null;
   todos?: TodoItem[]; // 这个助手单聊里的待办，按做的先后
-  suggestions?: string[]; // 最近一轮生成的推荐提问，进程内保存
+  suggestions?: string[]; // 最近一轮生成的推荐提问，落在 system/suggestions.json，重启后读回来
 }
 
 /**
@@ -747,7 +747,7 @@ export interface AssistantTopicSummary extends AssistantTopic {
   busy: boolean; // 这个话题的会话正在回复
   activity?: RouterActivity | null;
   todos?: TodoItem[];
-  suggestions?: string[];
+  suggestions?: string[]; // 同 AssistantSummary.suggestions
 }
 
 /**
@@ -861,7 +861,7 @@ export interface GroupSummary extends Group {
   unread: number;
   busy: string[]; // 正在这个群（话题）里说话、或者有任务在跑的成员
   todos?: TodoItem[]; // 这个会话（综合、话题）的待办，按做的先后
-  suggestions?: string[]; // 最近一轮生成的推荐提问，进程内保存
+  suggestions?: string[]; // 同 AssistantSummary.suggestions
   activity?: Record<string, RouterActivity>; // 正在说话的成员现在在做什么：页面刚打开时用，之后跟 group-activity 事件
 }
 
@@ -1773,6 +1773,15 @@ export interface JobFilesView {
   directoryCount: number;
 }
 
+/** 首页推荐胶囊的一颗：说给哪个助手（点一下原样发给它的主对话）、说什么。 */
+export interface HomeSuggestion {
+  assistantId: string;
+  text: string;
+}
+
+/** 首页推荐最多几颗：和对话里的一轮推荐一样，多了挤不下一行，用户也看不完。 */
+export const HOME_SUGGESTIONS_MAX = 4;
+
 export interface Bootstrap {
   assistants: AssistantSummary[];
   assistantTopics: AssistantTopicSummary[];
@@ -1787,6 +1796,8 @@ export interface Bootstrap {
   avatars?: AvatarGenView;
   /** 自己做的头像（预设头像在前端代码里）：火苗下挑头像用 */
   faces?: Face[];
+  /** 从手上的事里想出来的首页推荐；后台生成，变了才重来 */
+  homeSuggestions?: HomeSuggestion[];
 }
 
 export type HobEvent =
@@ -1827,7 +1838,8 @@ export type HobEvent =
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
-  | { type: "faces"; faces: Face[] }; // 自己做的头像增减（换整份）
+  | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
+  | { type: "home-suggestions"; items: HomeSuggestion[] }; // 首页推荐重新生成（换整份）
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

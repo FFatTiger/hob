@@ -100,12 +100,12 @@ describe("手机底部标签栏", () => {
 
   it("点推荐胶囊：发给那颗胶囊对应的助手，并进它的对话", async () => {
     await openHome();
-    const pill = page.locator('.ph-sug .sg[data-assistant="house"]');
+    const pill = page.locator('.ph-sug .sg[data-assistant="page"]').first();
     const text = (await pill.innerText()).trim();
     expect(text.length).toBeGreaterThan(0);
     await pill.click();
     await page.waitForSelector(".mpane.chat .mmsgs");
-    expect((await page.locator(".mpane.chat .ccap-nm").innerText()).trim()).toBe("家里 NAS");
+    expect((await page.locator(".mpane.chat .ccap-nm").innerText()).trim()).toBe("写作");
     expect((await page.locator(".mpane.chat .hov.right .u-text").last().innerText()).trim()).toBe(text);
   }, TIMEOUT);
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppSummary, Approval, AssistantSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { addModule, DEFAULT_HOME_LAYOUT, firstLine, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule, SUGGESTIONS } from "../src/home.ts";
+import { addModule, DEFAULT_HOME_LAYOUT, firstLine, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
 
 // 用本地时间造时间点：首页按当地时区算「今天」，测试也一样
 const NOW = new Date(2026, 10, 2, 12, 0, 0);
@@ -149,7 +149,7 @@ describe("首页上写给用户的那几句", () => {
     expect(firstLine("长".repeat(120))).toHaveLength(87);
   });
 
-  it("推荐先拿各助手最近一轮的推荐提问（一个助手一句、最近说过话的在前），再按职责补，最后用主助手的通用例子补满", () => {
+  it("推荐：首页推荐在前，再补各助手最近一轮的推荐提问（一个助手一句、最近说过话的在前）；不再按职责拼「帮我看看」", () => {
     const say = (at: string) => ({ text: "", at });
     const list = [
       { id: "hob", name: "Hob", duty: "主助手", primary: true, hidden: false, last: say(iso(5)) },
@@ -158,14 +158,43 @@ describe("首页上写给用户的那几句", () => {
       { id: "server", name: "服务器", duty: "线上和机器", primary: false, hidden: false, last: say(iso(2)) },
       { id: "book", name: "读书", duty: "读书笔记", primary: false, hidden: true },
     ] as AssistantSummary[];
+    expect(homeSuggestions(list, ["通用的"], [
+      { assistantId: "server", text: "备份校验的结果发我" },
+      { assistantId: "page", text: "初稿里引用的数据核对一遍" },
+    ])).toEqual([
+      { assistantId: "server", text: "备份校验的结果发我" },
+      { assistantId: "page", text: "初稿里引用的数据核对一遍" },
+      { assistantId: "coin", text: "哪类开销涨了？" },
+      { assistantId: "page", text: "提纲先给我看" },
+    ]);
+    // 没有首页推荐时只剩各助手最近一轮的推荐提问，不按职责拼一句
     expect(homeSuggestions(list, ["通用的"])).toEqual([
       { assistantId: "coin", text: "哪类开销涨了？" },
       { assistantId: "page", text: "提纲先给我看" },
-      { assistantId: "server", text: "帮我看看线上和机器" },
-      { assistantId: "hob", text: "通用的" },
     ]);
-    expect(homeSuggestions([list[0]!], ["甲", "乙", "丙", "丁", "戊"])).toHaveLength(SUGGESTIONS);
+    // 凑不满四颗就少放，不凑数
+    expect(homeSuggestions([list[0]!, list[3]!], ["甲", "乙", "丙", "丁", "戊"])).toEqual([]);
     expect(homeSuggestions([], ["甲"])).toEqual([]);
+  });
+
+  it("只有完全新的用户（哪个助手都没说过话）才用主助手的通用例子，最多四颗", () => {
+    const fresh = [
+      { id: "hob", name: "Hob", duty: "主助手", primary: true, hidden: false },
+      { id: "page", name: "写作", duty: "周报和文章", primary: false, hidden: false },
+    ] as AssistantSummary[];
+    expect(homeSuggestions(fresh, ["甲", "乙", "丙", "丁", "戊"])).toEqual([
+      { assistantId: "hob", text: "甲" },
+      { assistantId: "hob", text: "乙" },
+      { assistantId: "hob", text: "丙" },
+      { assistantId: "hob", text: "丁" },
+    ]);
+    // 首页推荐来了就不再用通用例子
+    expect(homeSuggestions(fresh, ["甲"], [{ assistantId: "page", text: "提纲先给我看" }])).toEqual([{ assistantId: "page", text: "提纲先给我看" }]);
+  });
+
+  it("同样的句子只说一次：首页推荐和推荐提问撞了，留前一颗", () => {
+    const list = [{ id: "page", name: "写作", duty: "周报和文章", primary: false, hidden: false, last: { text: "", at: iso(1) }, suggestions: ["提纲先给我看"] }] as AssistantSummary[];
+    expect(homeSuggestions(list, [], [{ assistantId: "page", text: "提纲先给我看" }])).toEqual([{ assistantId: "page", text: "提纲先给我看" }]);
   });
 
   it("群里派的任务写群名，群话题写群名加话题名", () => {

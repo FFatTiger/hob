@@ -21,7 +21,7 @@ export function PhoneHome() {
   const now = Date.now();
   const data = homeFeed(s, now);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const suggestions = homeSuggestions(s.assistants, examples());
+  const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   // 一句话发给某个助手：进它的主对话再发，和电脑首页的胶囊同一条路

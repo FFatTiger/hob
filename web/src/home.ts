@@ -2,7 +2,7 @@
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import type { AppSummary, Approval, AssistantSummary, AssistantTopicSummary, Delegation, GroupSummary, Job, Routine } from "../../shared/types.ts";
+import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
@@ -295,7 +295,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
 /* ---------------- 电脑首页：输入框下面的模块 ---------------- */
 
 /** 输入框下面最多几颗推荐胶囊。 */
-export const SUGGESTIONS = 4;
+export const SUGGESTIONS = HOME_SUGGESTIONS_MAX;
 
 /** 首页上能摆的模块（推荐是输入框下面的胶囊，不占模块；动态有自己的一页）。 */
 export type HomeModuleId = "asks" | "live" | "today" | "apps";
@@ -466,23 +466,25 @@ export function firstLine(text: string | undefined, max = 86): string {
 }
 
 /** 推荐里的一句：说给哪个助手、说什么。 */
-export interface HomeSuggestion {
-  assistantId: string;
-  text: string;
-}
+export type { HomeSuggestion };
 
 /**
- * 推荐：先拿各助手最近一轮生成的推荐提问，一个助手一句，最近说过话的在前；
- * 不够再按没收起的助手的职责补一句「帮我看看…」，最后用主助手的通用例子补满。
+ * 推荐：首页推荐（从手上的事里想出来的，服务端后台生成）在前，再补各助手最近一轮的推荐提问，
+ * 最近说过话的在前；一个助手最多一句，同样的句子只说一次。凑不满四颗就少放，不凑数。
+ * 只有完全新的用户（哪个助手都没说过话）才用主助手的通用例子。
  * 每颗是「说给哪个助手、说什么」；点一下就把这句话直接发给它。
  */
-export function homeSuggestions(assistants: AssistantSummary[], generic: string[]): HomeSuggestion[] {
+export function homeSuggestions(assistants: AssistantSummary[], generic: string[], items: HomeSuggestion[] = []): HomeSuggestion[] {
   const recent = [...assistants].sort((a, b) => (b.last?.at ?? "").localeCompare(a.last?.at ?? ""));
-  const asked = recent.flatMap((a) => (a.suggestions?.[0] ? [{ assistantId: a.id, text: a.suggestions[0] }] : []));
-  const duty = recent
-    .filter((a) => !a.primary && !a.hidden && !a.suggestions?.length && a.duty)
-    .map((a) => ({ assistantId: a.id, text: t("帮我看看{duty}", { duty: a.duty }) }));
+  const followUps = recent.flatMap((a) => (a.suggestions?.[0] ? [{ assistantId: a.id, text: a.suggestions[0] }] : []));
+  const seen = new Set<string>();
+  const all = [...items, ...followUps].filter((item) => {
+    if (!item.text || seen.has(item.text)) return false;
+    seen.add(item.text);
+    return true;
+  });
+  if (all.length) return all.slice(0, SUGGESTIONS);
+  if (recent.some((a) => a.last)) return [];
   const primary = assistants.find((a) => a.primary) ?? assistants[0];
-  const plain = primary ? generic.map((text) => ({ assistantId: primary.id, text })) : [];
-  return [...asked, ...duty, ...plain].slice(0, SUGGESTIONS);
+  return primary ? generic.map((text) => ({ assistantId: primary.id, text })).slice(0, SUGGESTIONS) : [];
 }

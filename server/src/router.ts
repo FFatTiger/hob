@@ -730,6 +730,7 @@ export class RouterManager {
         for (const item of pending) manager.appendCustomEntry(ITEM_UPDATE_TYPE, { id: item.id, status: "failed", error: "生成被中断" });
       }
     }
+    this.loadSuggestions();
   }
 
   private get store() {
@@ -1444,6 +1445,7 @@ export class RouterManager {
     for (const topic of this.store.assistantTopics(assistantId)) {
       this.suggestions.delete(`topic:${topic.id}`);
     }
+    this.saveSuggestions();
     for (const [key, state] of [...this.routers]) {
       if (state.assistantId !== assistantId) continue;
       this.close(state);
@@ -1458,6 +1460,7 @@ export class RouterManager {
     this.idleChecked.delete(key);
     this.clearLivePagesForKey(key);
     this.suggestions.delete(this.suggestionKey(assistantId, place));
+    this.saveSuggestions();
     const state = this.routers.get(key);
     if (!state) return;
     this.close(state);
@@ -2191,6 +2194,7 @@ export class RouterManager {
       if (topic.closedAt) throw new TopicError(TOPIC_CLOSED, 400);
     }
     this.clearSuggestions(assistantId, target);
+    this.runtime.homeSuggestions.dismiss(assistantId);
     this.runtime.delegations.takeOver(assistantId, target);
     for (const approval of this.store.approvals()) {
       if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;
@@ -2595,6 +2599,58 @@ export class RouterManager {
     return place?.groupId ? `group:${place.groupId}` : place?.topicId ? `topic:${place.topicId}` : assistantId;
   }
 
+  /** 推荐提问落在 system/suggestions.json：重启（每次部署都会重启）之后还在。 */
+  private get suggestionsFile(): string {
+    return join(systemDir(this.runtime.home), "suggestions.json");
+  }
+
+  /** 这一条现在还有没有对应的会话：助手还在，群或话题还开着。 */
+  private suggestionKeyLives(key: string): boolean {
+    if (key.startsWith("group:")) {
+      const group = this.store.group(key.slice("group:".length));
+      return Boolean(group) && !group!.closedAt;
+    }
+    if (key.startsWith("topic:")) {
+      const topic = key.slice("topic:".length);
+      return this.store.assistants().some((assistant) => {
+        const found = this.store.assistantTopic(assistant.id, topic);
+        return Boolean(found) && !found!.closedAt;
+      });
+    }
+    return Boolean(this.store.assistant(key));
+  }
+
+  /** 启动时读回来：坏文件、格式不对的条目丢掉，不拦住启动。 */
+  private loadSuggestions(): void {
+    try {
+      const raw = JSON.parse(readFileSync(this.suggestionsFile, "utf8")) as { items?: unknown };
+      const items = raw.items && typeof raw.items === "object" ? (raw.items as Record<string, unknown>) : {};
+      for (const [key, value] of Object.entries(items)) {
+        if (!Array.isArray(value) || !value.length || !value.every((line) => typeof line === "string" && line.trim())) continue;
+        try {
+          if (!this.suggestionKeyLives(key)) continue;
+        } catch {
+          continue;
+        }
+        this.suggestions.set(key, value.slice(0, 3));
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取推荐提问失败：", error);
+    }
+  }
+
+  private saveSuggestions(): void {
+    const path = this.suggestionsFile;
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ items: Object.fromEntries(this.suggestions) }, null, 2)}\n`);
+      renameSync(tmp, path);
+    } catch (error) {
+      console.error("保存推荐提问失败：", error);
+    }
+  }
+
   suggestionsFor(assistantId: string, place?: Place): string[] | undefined {
     return this.suggestions.get(this.suggestionKey(assistantId, place));
   }
@@ -2604,6 +2660,7 @@ export class RouterManager {
     this.suggestionEpoch.set(key, (this.suggestionEpoch.get(key) ?? 0) + 1);
     const had = this.suggestions.delete(key);
     if (!had) return;
+    this.saveSuggestions();
     this.publishPlaceSummary(assistantId, place);
   }
 
@@ -2627,6 +2684,7 @@ export class RouterManager {
       const state = this.routers.get(sessionKey(assistantId, place));
       if (state && (state.running > 0 || state.session?.isStreaming || this.hasIdleWork(state))) return;
       this.suggestions.set(key, suggestions);
+      this.saveSuggestions();
       this.publishPlaceSummary(assistantId, place);
     } catch (error) {
       console.error("推荐提问准备失败：", error instanceof Error ? error.message : String(error));
@@ -2671,6 +2729,7 @@ export class RouterManager {
       approvals: this.store.approvals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
+      homeSuggestions: this.runtime.homeSuggestions.items(),
       avatars: this.runtime.avatarGen.view(),
       faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),

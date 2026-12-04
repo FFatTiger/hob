@@ -8914,8 +8914,7 @@ main.home { align-items: flex-start; }
 .hm-tl { padding: 14px 12px 4px; }
 .hm-tl .hd-line { margin: 10px 5px 0; }
 .hm-apps-g { gap: 0; }
-.hm-more, .hs-more { color: var(--text2); font-size: 13px; }
-.hs-more { justify-content: center; }
+.hs-more { justify-content: center; color: var(--text2); font-size: 13px; }
 .hs-link { padding: 0; color: var(--text3); font-size: 12.5px; transition: color var(--t-fast) var(--ease-out); }
 @media (hover: hover) {
   .hs-link:hover { color: var(--text); }

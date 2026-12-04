@@ -8,7 +8,7 @@ import { homeFeed, homeSuggestions } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { openJob, openRoutine, select, send, useApp } from "../store.ts";
-import { clock, fmtElapsed } from "../util.ts";
+import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
 import { AskCard, HomeSec, HomeTiles, LiveRow, type HomeTile } from "./HomeBits.tsx";

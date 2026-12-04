@@ -1364,6 +1364,83 @@ describe("三轮独立复核 #56 阻塞项：迁移标记不可记账时绝不�
     expect(counter.creates).toBe(0);
   });
 
+  // 合法 JSON 但文档结构不是 MigratedFile：预检必须拒绝，不能当成「零条已迁」继续调远端
+  const incompatibleMarkers: Array<[string, string]> = [
+    ["空对象 {}", "{}"],
+    ["缺 items", JSON.stringify({ version: 1 })],
+    ["items 不是数组", JSON.stringify({ version: 1, items: {} })],
+    ["version 不是 1", JSON.stringify({ version: 2, items: [] })],
+    ["items 含非对象记录", JSON.stringify({ version: 1, items: [{ hash: "abc", migratedAt: "" }, "oops"] })],
+    ["记录缺 hash", JSON.stringify({ version: 1, items: [{ migratedAt: "2026-01-01T00:00:00.000Z" }] })],
+    ["hash 为空", JSON.stringify({ version: 1, items: [{ hash: "", migratedAt: "" }] })],
+    ["migratedAt 不是字符串", JSON.stringify({ version: 1, items: [{ hash: "abc", migratedAt: 1 }] })],
+    ["baseUrl 不是非空字符串", JSON.stringify({ version: 1, items: [{ hash: "abc", migratedAt: "", baseUrl: 5 }] })],
+  ];
+
+  it.each(incompatibleMarkers)(
+    "合法 JSON 但迁移标记结构不兼容（%s）时预检拒绝，create 次数为 0",
+    async (_label, marker) => {
+      const home = seedHome("mig-preflight-shape-");
+      writeFileSync(markerPath(home), marker);
+
+      const { counter, fetchImpl } = fakeRemote();
+      const svc = new KiokuService({ home, fetchImpl });
+      await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/本地迁移标记无法记账/);
+      await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/损坏/);
+      expect(counter.creates).toBe(0);
+      // 坏文件保持原样，交给用户修复或删除，不能被静默重写成空记录
+      expect(readFileSync(markerPath(home), "utf8")).toBe(marker);
+    },
+  );
+
+  it("version=1 且 items 为空数组是合法的初始状态，可正常迁入并保持幂等", async () => {
+    const home = seedHome("mig-preflight-empty-");
+    writeFileSync(markerPath(home), JSON.stringify({ version: 1, items: [] }));
+
+    const { counter, fetchImpl } = fakeRemote();
+    const svc = new KiokuService({ home, fetchImpl });
+    const first = await svc.importLocalMemoryToKioku();
+    expect(first).toMatchObject({ total: 2, imported: 2, skipped: 0, failed: 0 });
+    expect(counter.creates).toBe(2);
+
+    const second = await svc.importLocalMemoryToKioku();
+    expect(second).toMatchObject({ total: 2, imported: 0, skipped: 2, failed: 0 });
+    expect(counter.creates).toBe(2);
+  });
+
+  it("结构兼容的已有迁移记录被接受，新增条目迁入后仍幂等", async () => {
+    const home = seedHome("mig-preflight-valid-");
+    writeFileSync(
+      markerPath(home),
+      JSON.stringify({
+        version: 1,
+        items: [{ hash: "deadbeef", migratedAt: "2026-01-01T00:00:00.000Z", baseUrl: "http://127.0.0.1:19600" }],
+      }),
+    );
+
+    const { counter, fetchImpl } = fakeRemote();
+    const svc = new KiokuService({ home, fetchImpl });
+    const first = await svc.importLocalMemoryToKioku();
+    expect(first).toMatchObject({ total: 2, imported: 2, skipped: 0, failed: 0 });
+    expect(counter.creates).toBe(2);
+
+    const written = JSON.parse(readFileSync(markerPath(home), "utf8")) as {
+      version: number;
+      items: Array<Record<string, unknown>>;
+    };
+    expect(written.version).toBe(1);
+    expect(written.items).toHaveLength(3);
+    for (const item of written.items) {
+      expect(typeof item.hash).toBe("string");
+      expect((item.hash as string).length).toBeGreaterThan(0);
+      expect(typeof item.migratedAt).toBe("string");
+    }
+
+    const second = await svc.importLocalMemoryToKioku();
+    expect(second).toMatchObject({ total: 2, imported: 0, skipped: 2, failed: 0 });
+    expect(counter.creates).toBe(2);
+  });
+
   it("写入阶段突然不可记账（TOCTOU）时立即停手：本次只创建 1 条，重跑也不会重复创建", async () => {
     const home = seedHome("mig-preflight-toctou-");
     const linkedTarget = join(tempDir("mig-preflight-toctou-target-"), "migrated-local.json");

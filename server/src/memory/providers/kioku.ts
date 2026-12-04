@@ -55,6 +55,17 @@ export function kiokuPromptLines(canWrite = true): string[] {
   ];
 }
 
+/**
+ * 选了 Kioku 但连接没配好（配置丢了、Key 失效）时的提示：工具表是空的，
+ * 不能再说“先搜一下”“用 kioku_create 记下来”。
+ */
+export function kiokuUnconfiguredPromptLines(): string[] {
+  return [
+    "## 记忆",
+    "长期记忆在 Kioku，但当前连接还没配好（缺服务地址或有效 API Key），现在既查不到也写不进；用户问到记忆时，说明要先在设置里配好 Kioku。",
+  ];
+}
+
 function toKiokuChatType(ctx: MemoryTurnContext): "dm" | "topic" | "group" {
   if (ctx.chatType === "group" || ctx.place.groupId) return "group";
   if (ctx.place.topicId) return "topic";
@@ -123,7 +134,13 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
     this.service?.resetState();
   }
 
+  /** 服务存在但连接未配好（配置丢失/Key 无效）：此时既没工具也查不到东西。 */
+  private unconfigured(): boolean {
+    return this.service !== undefined && !this.service.connection().configured;
+  }
+
   promptLines(options?: { canWrite?: boolean }): string[] {
+    if (this.unconfigured()) return kiokuUnconfiguredPromptLines();
     const canWrite = options?.canWrite ?? (this.service ? this.service.permissions().canWrite : true);
     return kiokuPromptLines(canWrite);
   }
@@ -134,6 +151,8 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
 
   async getCustomTools(): Promise<ToolDefinition<any, any>[]> {
     if (!this.service) return [];
+    // 连接没配好就没有远端工具可调：不能拿静态兜底清单充数，否则工具表说能写、调用却全部失败
+    if (this.unconfigured()) return [];
     return resolveKiokuTools(this.service);
   }
 

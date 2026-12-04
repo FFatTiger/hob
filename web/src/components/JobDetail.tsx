@@ -67,10 +67,13 @@ const TOOL_ICON: Record<string, IconName> = {
   ask_user: "info",
 };
 
-/** 按后端语义分类和内置工具名决定步骤图标，不再硬编码记忆工具名前缀正则。 */
+/** 按后端语义分类和内置工具名决定步骤图标；老步骤没有 toolCategory，保留记忆工具名前缀兜底。 */
 export function toolStepIcon(step: Pick<JobStep, "name" | "toolCategory">): IconName {
   if (step.toolCategory === "memory") return "mem";
-  return TOOL_ICON[step.name ?? ""] ?? "more";
+  const name = step.name ?? "";
+  // 历史数据（本次改动前落盘的步骤）没有 toolCategory 字段，仍按三家记忆工具名前缀认出来
+  if (/^(memory|lore|kioku)_/.test(name)) return "mem";
+  return TOOL_ICON[name] ?? "more";
 }
 
 /** 是不是还在跑（详情里的“补充/停止”只在这时给）。 */

@@ -655,6 +655,32 @@ describe("Kioku 生命周期：稳态 Boot、并行 Recall、串行 turn.end 与
     expect(toolTitle("kioku_get", { id: "pref-1" })).toBe("读取记忆 `pref-1`");
     expect(toolTitle("kioku_delete", { id: "pref-1" })).toBe("删除记忆 `pref-1`");
   });
+
+  it("选了 Kioku 但配置丢失时 getCustomTools 不回退静态工具，提示词也不宣称可写入", async () => {
+    const home = tempDir();
+    const adapter = new KiokuMemoryAdapter({
+      home,
+      env: {},
+      fetchImpl: (async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch,
+    });
+
+    // 配置没了：没有远端工具可调，也不能拿静态兜底清单充数
+    expect(adapter.isConfigured(home)).toBe(false);
+    expect(await adapter.getCustomTools()).toEqual([]);
+    const unconfigured = adapter.promptLines().join("\n");
+    expect(unconfigured).toContain("还没配好");
+    expect(unconfigured).not.toContain("kioku_create");
+    expect(unconfigured).not.toContain("kioku_search");
+
+    // 重新配好后（远端不可达）：工具回到静态兜底，提示词回到可写，只读选项仍然生效
+    saveKiokuConnection(home, { baseUrl: "http://127.0.0.1:19007", apiKey: "kk_lost_config_1" }, {});
+    expect(adapter.isConfigured(home)).toBe(true);
+    expect((await adapter.getCustomTools()).map((tool) => tool.name)).toContain("kioku_search");
+    expect(adapter.promptLines().join("\n")).toContain("kioku_create");
+    expect(adapter.promptLines({ canWrite: false }).join("\n")).toContain("只读");
+  });
 });
 
 describe("Router / Groups / Jobs 端到端闭环", () => {

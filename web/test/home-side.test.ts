@@ -1,6 +1,6 @@
 // 首页回归（343）：整页（不是只挂 Home 的 fixture）在 1440×900 打开就要看得见左栏的整条。
 // 340 给 .home 加的 align-items: flex-start 误伤了同样带 home 类的 .sidepane.home，侧栏被撑到内容高度、
-// 滚不动、底部按钮掉出屏幕。这条用真页面拦住它。
+// 滚不动、底部按钮掉出屏幕。这条用真页面拦住它；导航改版后左栏不再有底部按钮，改看竖栏的「我」在屏幕里。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,8 +38,8 @@ afterAll(async () => {
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
-describe("桌面首页下的左栏", () => {
-  it("整窗高度；一屏放不下时能滚，底部按钮留在屏幕内", async () => {
+describe("桌面首页下的左栏和竖栏", () => {
+  it("整窗高度；一屏放不下时能滚，竖栏的「我」留在屏幕内", async () => {
     await page.goto(`${base}/?mock=1`, { waitUntil: "load" });
     await page.locator(".side-home").first().click();
     await page.waitForSelector("main.home .hboard");
@@ -57,11 +57,15 @@ describe("桌面首页下的左栏", () => {
     });
     expect(after).toBeGreaterThan(0);
 
-    // 底部的收藏、插件、知识库、应用、设置都在屏幕里
-    const foot = await page.locator(".side-foot").boundingBox();
-    expect(foot).not.toBeNull();
-    expect(foot!.y).toBeGreaterThan(0);
-    expect(foot!.y + foot!.height).toBeLessThanOrEqual(VIEW.height);
+    // 左栏不再放收藏、插件、知识库、应用、设置；它们进了竖栏底部的「我」
+    expect(await page.locator(".side-foot").count()).toBe(0);
+    const rail = await page.locator(".rail").boundingBox();
+    expect(rail).not.toBeNull();
+    expect(Math.round(rail!.height)).toBe(VIEW.height);
+    const me = await page.locator(".rail-me").boundingBox();
+    expect(me).not.toBeNull();
+    expect(me!.y).toBeGreaterThan(0);
+    expect(me!.y + me!.height).toBeLessThanOrEqual(VIEW.height);
   }, TIMEOUT);
 
   it("摘要里的「等你处理」点了能滚到那个模块", async () => {

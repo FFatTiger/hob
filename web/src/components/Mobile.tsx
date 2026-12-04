@@ -59,7 +59,7 @@ export const MobileList = memo(function MobileList() {
 });
 
 /** 「我」：电脑左栏底部那几项，照手机设置页的分组卡片排；插件和设置有新版本时带着小圆点。 */
-function MobileMe() {
+export function MobileMe() {
   const s = useAppSelect((st: State) => ({ update: st.update, pluginUpdates: st.pluginUpdates }), shallow);
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;

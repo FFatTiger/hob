@@ -1,7 +1,6 @@
-// 347：手机首页和顶栏的头像菜单。演示模式（?mock=1&scene=s1）下点真页面看：切换是 store 里那几步，
-// 这里只按用户看得见的东西判断——首页的内容是不是首页那一份、推荐胶囊发给了谁、菜单每一项进的是哪一页。
-//
-// 这个分支还没有进首页的入口（底部悬浮 / 顶部横条各在一条分支上），先用 store 的 openMobileHome 打开。
+// 350：手机底部标签栏（首页、对话、动态、应用、我）和手机首页。
+// 演示模式（?mock=1&scene=s1）下点真页面：标签切得过去、切走再回来位置还在、三格数字滚到对应区段、
+// 推荐胶囊发给对应助手、等你处理的卡能直接答。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,90 +39,95 @@ afterAll(async () => {
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
-/** 打开演示数据里的手机列表页。 */
-async function openList(): Promise<void> {
-  await page.goto(`${base}/?mock=1&scene=s1`);
-  await page.waitForSelector(".mpane.list .mhead");
-}
-
-/** 打开手机首页（这条分支上还没有入口）。 */
+/** 打开手机首页（默认标签）。 */
 async function openHome(): Promise<void> {
-  await openList();
-  // 用字符串传：函数形式会被 vitest 那一侧的转换改写，页里跑不了
-  await page.evaluate('import("/src/store.ts").then((m) => m.openMobileHome())');
-  await page.waitForSelector(".mpane.mhome main.home .home-ask");
+  await page.goto(`${base}/?mock=1&scene=s1`);
+  await page.waitForSelector(".mtabpage.mhome main.ph");
 }
 
-describe("手机上的头像菜单", () => {
-  it("顶栏只剩头像、搜索和新建", async () => {
-    await openList();
-    const header = page.locator(".mpane.list .mhead");
-    expect(await header.locator("button").count()).toBe(3);
-    expect(await header.locator(".me").count()).toBe(1);
-  });
+/** 点底部标签。 */
+async function openTab(label: string): Promise<void> {
+  await page.locator(".mtab", { hasText: label }).click();
+}
 
-  it("点头像弹出五项，每项图标加文字，都点得进对应的页面", async () => {
-    const items: [string, string][] = [
-      ["收藏", ".setpage.stars-page"],
-      ["插件", ".setpage.plugins"],
-      ["知识库", ".setpage.knowledge"],
-      ["应用", ".setpage.apps-page"],
-      ["设置", ".setpage.settings-page"],
-    ];
-    for (const [label, ready] of items) {
-      await openList();
-      await page.locator(".mpane.list .mhead .me").click();
-      const entry = page.locator(".nav-menu button").filter({ hasText: label });
-      expect(await entry.count()).toBe(1);
-      // 每项左边一个图标，不是光一行字
-      expect(await entry.locator("svg").count()).toBe(1);
-      await entry.click();
+describe("手机底部标签栏", () => {
+  it("五个标签：首页、对话、动态、应用、我，每个都切得过去", async () => {
+    await openHome();
+    expect(await page.locator(".mtab-label").allInnerTexts()).toEqual(["首页", "对话", "动态", "应用", "我"]);
+    const pages = [
+      ["首页", ".mtabpage.mhome main.ph"],
+      ["对话", ".mtabpage:not([hidden]) .mlist"],
+      ["动态", ".feedpage"],
+      ["应用", ".mtabpage.mapps .setpage.apps-page"],
+      ["我", ".mme .setitem"],
+    ] as const;
+    for (const [label, ready] of pages) {
+      await openTab(label);
       await page.waitForSelector(ready);
-      expect(await page.locator(".nav-menu").count()).toBe(0);
+      expect(await page.locator(".mtab.on .mtab-label").innerText()).toBe(label);
     }
   }, TIMEOUT);
-});
 
-describe("手机首页", () => {
-  it("从右边推进来，是首页那一份内容：问候、摘要、输入框、推荐胶囊、模块一列往下排", async () => {
+  it("切走再回来，首页还停在原来的位置", async () => {
     await openHome();
-    const home = page.locator(".mpane.mhome");
-    expect(await home.isVisible()).toBe(true);
-    // 问候和「N 件等你确认 · N 件进行中」那一行
-    expect((await home.locator(".home-hi h1").innerText()).trim().length).toBeGreaterThan(0);
-    const summary = await home.locator(".home-sum").innerText();
-    expect(summary).toMatch(/件等你确认/);
-    expect(summary).toMatch(/件进行中/);
-    // 输入框左边是选助手的胶囊
-    expect(await home.locator(".home-ask .home-who").count()).toBe(1);
-    expect(await home.locator(".home-sug .sg").count()).toBeGreaterThan(0);
-    // 模块都在，而且是一列：左右位置一样，从上往下排
-    const boxes = await home.locator(".hboard .hm-slot").evaluateAll((nodes) =>
-      nodes.map((node) => { const r = node.getBoundingClientRect(); return { left: Math.round(r.left), top: Math.round(r.top) }; }),
-    );
-    expect(boxes.length).toBeGreaterThan(2);
-    expect(new Set(boxes.map((box) => box.left)).size).toBe(1);
-    expect(boxes.map((box) => box.top)).toEqual([...boxes.map((box) => box.top)].sort((a, b) => a - b));
-    // 手机上不排首页
-    expect(await home.locator(".home-edit").count()).toBe(0);
+    const scroller = page.locator(".mtabpage.mhome main.ph");
+    await scroller.evaluate((el) => el.scrollTo(0, 620));
+    await page.waitForTimeout(200);
+    const before = await scroller.evaluate((el) => el.scrollTop);
+    expect(before).toBeGreaterThan(500);
+
+    await openTab("对话");
+    await page.waitForSelector(".mtabpage:not([hidden]) .mlist");
+    await openTab("首页");
+    await page.waitForSelector(".mtabpage.mhome:not([hidden]) main.ph");
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(before);
   }, TIMEOUT);
 
-  it("左上角的返回回到列表", async () => {
-    await openHome();
-    await page.locator(".mpane.mhome .chead-btn.left").click();
-    await page.waitForSelector(".mpane.mhome", { state: "detached" });
-    expect(await page.locator(".mpane.list .mhead").count()).toBe(1);
+  it("三格数字点了滚到对应的区段", async () => {
+    for (const [label, part] of [["等你处理", "asks"], ["进行中", "live"], ["今天做完", "today"]] as const) {
+      await openHome();
+      await page.locator(".ph-tile", { hasText: label }).click();
+      await page.waitForFunction((name) => {
+        const scroller = document.querySelector(".mtabpage.mhome main.ph");
+        const section = document.querySelector(`main.ph [data-part="${name}"]`);
+        if (!scroller || !section) return false;
+        const gap = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        // 最后一段比剩下的可滚距离高，滚到底时它顶在屏幕上半部，不要求正对滚动区上沿
+        return gap >= -2 && gap <= scroller.clientHeight - 40;
+      }, part);
+    }
   }, TIMEOUT);
 
   it("点推荐胶囊：发给那颗胶囊对应的助手，并进它的对话", async () => {
     await openHome();
-    const pill = page.locator('.mpane.mhome .sg[data-assistant="house"]');
+    const pill = page.locator('.ph-sug .sg[data-assistant="house"]');
     const text = (await pill.innerText()).trim();
     expect(text.length).toBeGreaterThan(0);
     await pill.click();
     await page.waitForSelector(".mpane.chat .mmsgs");
-    // 对话页是「家里 NAS」的，用户那条消息就是胶囊上那句话
     expect((await page.locator(".mpane.chat .ccap-nm").innerText()).trim()).toBe("家里 NAS");
     expect((await page.locator(".mpane.chat .hov.right .u-text").last().innerText()).trim()).toBe(text);
+  }, TIMEOUT);
+
+  it("等你处理的卡能直接答，答完这张就不在首页了", async () => {
+    await openHome();
+    const before = await page.locator(".ph-ask").count();
+    expect(before).toBeGreaterThan(0);
+    const pending = () => page.evaluate(`import("/src/store.ts").then((m) => Object.values(m.getState().approvals).filter((a) => a.status === "pending").map((a) => a.id))`) as Promise<string[]>;
+    const ids = await pending();
+    const card = page.locator(".ph-ask").first();
+    await card.scrollIntoViewIfNeeded();
+    await card.locator(".ph-opt").first().click();
+    await page.waitForFunction((n) => document.querySelectorAll(".ph-ask").length === n - 1, before);
+    const left = await pending();
+    expect(ids.some((id) => !left.includes(id))).toBe(true);
+  }, TIMEOUT);
+
+  it("「我」页列着收藏、知识库、插件、设置", async () => {
+    await openHome();
+    await openTab("我");
+    await page.waitForSelector(".mme .setitem");
+    const labels = await page.locator(".mme .setitem-label").allInnerTexts();
+    expect(labels).toEqual(["收藏", "知识库", "插件", "设置"]);
   }, TIMEOUT);
 });

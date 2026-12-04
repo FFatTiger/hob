@@ -75,7 +75,7 @@ async function tap(selector: string, text?: string) {
 }
 
 async function openHobChat() {
-  await open("?mock=1&scene=s1");
+  await open("?mock=1&scene=s1&tab=chats");
   await tap(".pin", "Hob");
   await page.waitForSelector(".mpane.chat .mmsgs");
 }

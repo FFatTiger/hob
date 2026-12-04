@@ -49,13 +49,11 @@ async function fixture(scene: string, keep = false) {
 }
 
 describe("电脑首页的模块", () => {
-  it("默认两栏：左边等你处理、进行中、动态，右边今天、应用；推荐是输入框下面的胶囊", async () => {
+  it("默认两栏：左边等你处理、进行中，右边今天、应用；推荐是输入框下面的胶囊", async () => {
     await fixture("s1");
-    await page.waitForFunction(() => document.querySelector('[data-module="feed"]') !== null);
-    expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live", "feed"], side: ["today", "apps"] });
+    expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
     expect(await page.locator(".hl").count()).toBeGreaterThan(0);
     expect(await page.locator(".hd-dot").count()).toBeGreaterThan(0);
-    expect(await page.locator(".hf").count()).toBeGreaterThan(0);
     expect(await page.locator(".ha").count()).toBeGreaterThan(0);
     // 胶囊在输入框正下方、模块上面，最多四颗
     expect(await page.locator(".home-ask + .home-sug .sg").count()).toBeGreaterThan(0);
@@ -113,7 +111,7 @@ describe("电脑首页的模块", () => {
     await page.getByRole("button", { name: "从首页收起「应用」" }).click();
     expect((await probe((p) => p.columns())).side).toEqual(["today"]);
     expect(await page.locator('.hadd-item[data-module="apps"]').count()).toBe(1);
-    expect(await probe((p) => p.saved())).toEqual({ main: ["asks", "live", "feed"], side: ["today"] });
+    expect(await probe((p) => p.saved())).toEqual({ main: ["asks", "live"], side: ["today"] });
     await page.getByRole("button", { name: "完成" }).click();
     await fixture("s1", true);
     expect((await probe((p) => p.columns())).side).toEqual(["today"]);
@@ -126,7 +124,7 @@ describe("电脑首页的模块", () => {
     await fixture("s1");
     await page.getByRole("button", { name: "编辑首页" }).click();
     await page.dragAndDrop('.hm-slot[data-module="today"]', '.hm-slot[data-module="asks"]', { sourcePosition: { x: 120, y: 60 }, targetPosition: { x: 200, y: 20 } });
-    expect(await probe((p) => p.columns())).toEqual({ main: ["today", "asks", "live", "feed"], side: ["apps"] });
-    expect(await probe((p) => p.saved())).toEqual({ main: ["today", "asks", "live", "feed"], side: ["apps"] });
+    expect(await probe((p) => p.columns())).toEqual({ main: ["today", "asks", "live"], side: ["apps"] });
+    expect(await probe((p) => p.saved())).toEqual({ main: ["today", "asks", "live"], side: ["apps"] });
   }, BROWSER_TEST_TIMEOUT);
 });

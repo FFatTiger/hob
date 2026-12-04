@@ -1,5 +1,6 @@
-// 左栏：搜索和回首页 + 置顶助手和群 + 首页各组（待确认 / 进行中 / 对话 / 最近任务 / 定时任务）+ 底部设置。
-// 置顶跟着整栏一起滚，「设置」固定在底部；置顶头像可以按住拖着换位置。
+// 左栏：搜索和回首页 + 置顶助手和群 + 首页各组（待确认 / 进行中 / 对话 / 最近任务 / 定时任务）。
+// 收藏、知识库、插件、设置在竖栏底部「我」的菜单里；左栏只放对话列表。
+// 置顶跟着整栏一起滚；置顶头像可以按住拖着换位置。
 import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
@@ -67,6 +68,21 @@ export function Sidebar() {
  * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、插件、设置。
  * 收藏、知识库、插件、设置、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
  */
+/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页和电脑竖栏用的是同一份。 */
+export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
+  const s = useApp();
+  const updateVersion = availableVersion(s.update);
+  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  return (
+    <>
+      <button role="menuitem" onClick={() => onPick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
+      <button role="menuitem" onClick={() => onPick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
+      <button role="menuitem" onClick={() => onPick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
+      <button role="menuitem" onClick={() => onPick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
+    </>
+  );
+}
+
 export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
   const menu = useMenu("left");
@@ -103,10 +119,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
       </button>
       {menu.menu ? createPortal(
         <div className="plus-menu rail-menu" ref={menu.box} role="menu">
-          <button role="menuitem" onClick={() => pick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
-          <button role="menuitem" onClick={() => pick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
-          <button role="menuitem" onClick={() => pick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
-          <button role="menuitem" onClick={() => pick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
+          <MeMenu onPick={pick} />
         </div>,
         document.body,
       ) : null}

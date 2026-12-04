@@ -183,31 +183,31 @@ describe("首页模块的排布", () => {
   it("存下来的排布坏了就用默认的；认不出的模块丢掉，重复的只留第一次", () => {
     expect(homeLayout(undefined)).toBe(DEFAULT_HOME_LAYOUT);
     expect(homeLayout({ main: "asks" })).toBe(DEFAULT_HOME_LAYOUT);
-    expect(homeLayout({ main: ["today", "nope", "asks"], side: ["asks", "feed", 3] })).toEqual({ main: ["today", "asks"], side: ["feed"] });
+    expect(homeLayout({ main: ["today", "nope", "asks"], side: ["asks", "feed", 3] })).toEqual({ main: ["today", "asks"], side: [] });
   });
 
-  it("旧排布里还带着已经不存在的「推荐」，读的时候直接忽略，不报错", () => {
-    expect(DEFAULT_HOME_LAYOUT).toEqual({ main: ["asks", "live", "feed"], side: ["today", "apps"] });
-    expect(homeLayout({ main: ["asks", "suggest", "live"], side: ["today", "suggest", "apps"] })).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
+  it("旧排布里还带着已经搬走的「推荐」「动态」，读的时候直接忽略，不报错", () => {
+    expect(DEFAULT_HOME_LAYOUT).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
+    expect(homeLayout({ main: ["asks", "suggest", "live"], side: ["today", "feed", "suggest", "apps"] })).toEqual({ main: ["asks", "live"], side: ["today", "apps"] });
   });
 
   it("挪到别的模块前面、挪到一栏最后，两栏之间也能挪；位置没变就原样返回", () => {
-    const layout = { main: ["asks", "live", "feed"], side: ["today", "apps"] } as const;
+    const layout = { main: ["asks", "live"], side: ["today", "apps"] } as const;
     const start = { main: [...layout.main], side: [...layout.side] };
-    expect(moveModule(start, "feed", "main", "asks")).toEqual({ main: ["feed", "asks", "live"], side: ["today", "apps"] });
-    expect(moveModule(start, "asks", "main", null)).toEqual({ main: ["live", "feed", "asks"], side: ["today", "apps"] });
-    expect(moveModule(start, "today", "main", "live")).toEqual({ main: ["asks", "today", "live", "feed"], side: ["apps"] });
-    expect(moveModule(start, "live", "side", null)).toEqual({ main: ["asks", "feed"], side: ["today", "apps", "live"] });
-    expect(moveModule(start, "live", "main", "feed")).toBe(start);
+    expect(moveModule(start, "live", "main", "asks")).toEqual({ main: ["live", "asks"], side: ["today", "apps"] });
+    expect(moveModule(start, "asks", "main", null)).toEqual({ main: ["live", "asks"], side: ["today", "apps"] });
+    expect(moveModule(start, "today", "main", "live")).toEqual({ main: ["asks", "today", "live"], side: ["apps"] });
+    expect(moveModule(start, "live", "side", null)).toEqual({ main: ["asks"], side: ["today", "apps", "live"] });
+    expect(moveModule(start, "live", "main", "live")).toBe(start);
     expect(moveModule(start, "asks", "main", "asks")).toBe(start);
   });
 
   it("收起的模块列在添加里，加回来放到它默认那一栏的最后", () => {
     const fewer = removeModule(removeModule(DEFAULT_HOME_LAYOUT, "apps"), "live");
-    expect(fewer).toEqual({ main: ["asks", "feed"], side: ["today"] });
+    expect(fewer).toEqual({ main: ["asks"], side: ["today"] });
     expect(hiddenModules(fewer)).toEqual(["live", "apps"]);
-    expect(addModule(fewer, "live")).toEqual({ main: ["asks", "feed", "live"], side: ["today"] });
-    expect(addModule(fewer, "apps")).toEqual({ main: ["asks", "feed"], side: ["today", "apps"] });
+    expect(addModule(fewer, "live")).toEqual({ main: ["asks", "live"], side: ["today"] });
+    expect(addModule(fewer, "apps")).toEqual({ main: ["asks"], side: ["today", "apps"] });
     expect(hiddenModules(DEFAULT_HOME_LAYOUT)).toEqual([]);
   });
 });

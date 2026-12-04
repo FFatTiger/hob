@@ -1,28 +1,20 @@
+// 电脑最左边的竖栏：五个去处和手机底部标签栏一一对应，首页 / 对话 / 动态 / 应用在上，「我」在最底下。
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AssistantSummary } from "../../../shared/types.ts";
 
 const state = vi.hoisted(() => ({
   assistants: [{ id: "hob", name: "Hob", duty: "", sprite: "hob", primary: true, createdAt: "2026-01-01" }] as AssistantSummary[],
-  assistantTopics: [],
-  groups: [],
-  groupPrefs: {},
-  jobs: {},
-  approvals: {},
-  delegations: {},
-  routines: [],
-  query: "",
-  tick: 0,
-  homeFilter: "all",
-  homeOrder: "recent",
-  sel: null,
-  gsel: null,
+  page: "main",
+  sel: null as string | null,
+  gsel: null as string | null,
+  homeView: "home",
+  feed: [],
   update: null,
   pluginUpdates: [],
   stars: [],
   panelStack: [],
   sheet: false,
-  collapsed: true,
 }));
 const noop = vi.hoisted(() => vi.fn());
 
@@ -34,29 +26,27 @@ vi.mock("../store.ts", () => ({
   goHome: noop,
   openKnowledge: noop,
   openApps: noop,
+  openFeed: noop,
   openPlugins: noop,
   openSettings: noop,
   openStars: noop,
   select: noop,
-  send: noop,
   toggleSideCollapsed: noop,
 }));
 vi.mock("./Chat.tsx", () => ({ sendName: (name: string) => name }));
 vi.mock("./CommandPalette.tsx", () => ({ cmdkShortcut: () => null, triggerCommandPalette: noop }));
-vi.mock("./HomeSections.tsx", () => ({ HomeSections: () => <div className="home-sections" />, pinLayout: () => ({ size: 42, cls: "" }), Pin: () => null }));
-vi.mock("./Groups.tsx", () => ({ GroupPin: () => null }));
-vi.mock("./GroupCreate.tsx", () => ({ PlusButton: () => null }));
-vi.mock("./PinDrag.ts", () => ({ usePinDrag: () => ({ order: [], grid: { current: null }, locked: false, className: () => "", target: () => null }) }));
 vi.mock("./SettingsParts.tsx", () => ({ UpdateDot: () => null, availableVersion: () => null }));
 
-import { Sidebar } from "./Sidebar.tsx";
+import { Rail } from "./Sidebar.tsx";
 
-describe("左栏底部", () => {
-  it("真实模式下有收藏、插件、知识库、应用和设置", () => {
-    const html = renderToStaticMarkup(<Sidebar />);
-    expect(html).toContain("收藏");
-    expect(html).toContain("知识库");
-    expect(html).toContain("设置");
-    expect(html).toContain("应用");
+describe("电脑竖栏", () => {
+  it("首页、对话、动态、应用在上，「我」在最底下", () => {
+    const html = renderToStaticMarkup(<Rail />);
+    expect([...html.matchAll(/class="rail-t">([^<]+)<\/span>/g)].map((match) => match[1])).toEqual(["首页", "对话", "动态", "应用"]);
+    expect(html).toContain('class="rail-me"');
+    expect(html).toContain('aria-label="我"');
+    expect(html).toContain("side-home");
+    expect(html).toContain("side-feed");
+    expect(html).toContain("rail-apps");
   });
 });

@@ -90,6 +90,13 @@ describe("首页推荐的生成", () => {
     expect(parseHomeSuggestions("没有数组", ["page"])).toEqual([]);
     expect(parseHomeSuggestions('[{"assistantId":"page"}]', ["page"])).toEqual([]);
   });
+
+  it("首页胶囊比对话里的宽：五个英文词的推荐还在，超过 17 个汉字才丢", () => {
+    expect(parseHomeSuggestions('[{"assistantId":"page","text":"What soil mix should we use?"}]', ["page"])).toEqual([
+      { assistantId: "page", text: "What soil mix should we use?" },
+    ]);
+    expect(parseHomeSuggestions(`[{"assistantId":"page","text":"${"这是一句特别长长到按钮上放不下的推荐"}"}]`, ["page"])).toEqual([]);
+  });
 });
 
 describe("首页推荐的后台生成和落盘", () => {

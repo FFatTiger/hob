@@ -17,7 +17,6 @@ import {
   firstJsonArray,
   historyText,
   HOME_SUGGESTIONS_SYSTEM_PROMPT,
-  MAX_SUGGESTION_WIDTH,
   type FollowUpTurn,
 } from "./follow-up.ts";
 import { followUpPick } from "./models.ts";
@@ -25,6 +24,10 @@ import type { HobRuntime } from "./runtime.ts";
 
 /** 后台多久看一次材料。和主动联系分开：首页推荐不看安静时段，也不占主动联系每天说几句话的名额。 */
 const INTERVAL_MINUTES = 30;
+/** 首页胶囊多宽：比对话里的推荐提问宽一点。首页一排是整行，装得下 15 个汉字；
+ * 英文的词比汉字长，用同一个宽度会先被截掉一半，所以按 17 个汉字的高度算（约 34 个字母）。 */
+export const HOME_MAX_SUGGESTION_WIDTH = 34;
+
 /** 每条事实清单最多带多少条：清单平时不长，多了也挤掉最旧的。 */
 const MAX_FACTS = 30;
 /** 一个对话最多带最后几句；再早的和推荐的关系不大。 */
@@ -179,7 +182,7 @@ export function parseHomeSuggestions(text: string, assistantIds: readonly string
     if (typeof assistantId !== "string" || typeof line !== "string") continue;
     const id = assistantId.trim();
     const body = line.trim();
-    if (!allowed.has(id) || !body || displayWidth(body) > MAX_SUGGESTION_WIDTH || seen.has(body)) continue;
+    if (!allowed.has(id) || !body || displayWidth(body) > HOME_MAX_SUGGESTION_WIDTH || seen.has(body)) continue;
     seen.add(body);
     out.push({ assistantId: id, text: body });
     if (out.length >= HOME_SUGGESTIONS_MAX) break;
@@ -191,17 +194,21 @@ function assistantText(message: AssistantMessage): string {
   return message.content.map((part) => part.type === "text" ? part.text : "").filter(Boolean).join("\n").trim();
 }
 
+/** 生成用的上下文：系统提示词 + 材料那句话。导出给评测用，保证评测看的就是线上这一份。 */
+export function homeContext(material: HomeMaterial): Context {
+  return {
+    systemPrompt: HOME_SUGGESTIONS_SYSTEM_PROMPT,
+    messages: [{ role: "user", content: `${material.text}\n\n${closingRequest(material.latestUser)}`, timestamp: 0 }],
+  };
+}
+
 export async function generateHomeSuggestions(
   runtime: { completeSimple: (model: Model<any>, context: Context, options?: Record<string, unknown>) => Promise<AssistantMessage> },
   model: Model<any>,
   material: HomeMaterial,
 ): Promise<HomeSuggestion[]> {
   try {
-    const context: Context = {
-      systemPrompt: HOME_SUGGESTIONS_SYSTEM_PROMPT,
-      messages: [{ role: "user", content: `${material.text}\n\n${closingRequest(material.latestUser)}`, timestamp: 0 }],
-    };
-    const response = await runtime.completeSimple(model, context, {
+    const response = await runtime.completeSimple(model, homeContext(material), {
       reasoning: "off",
       maxTokens: 512,
       signal: AbortSignal.timeout(30_000),

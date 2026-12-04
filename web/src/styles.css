@@ -265,6 +265,7 @@
   --accent: #ff6a2b;
   --ok: #22a065;
   --danger: #d92d20;
+  --warn: #b45309;
   --stage: #ecebe7;
   --seg-thumb: #ffffff;
   /* 设置 → 消耗：热力图五档和占比条 */
@@ -296,6 +297,7 @@
   --accent: #ff6a2b;
   --ok: #22a065;
   --danger: #ff6b5e;
+  --warn: #f0b429;
   --stage: #0e0e0f;
   --u-l0: #2c2c30;
   --u-l1: #4a3a12;
@@ -329,6 +331,7 @@ html[data-palette="ocean"] {
   --accent: #2f7de1;
   --ok: #1f9d6b;
   --danger: #d92d20;
+  --warn: #b45309;
   --stage: #e6edf3;
   --seg-thumb: #ffffff;
   --u-l0: #dfe7ee;
@@ -358,6 +361,7 @@ html.dark[data-palette="ocean"] {
   --accent: #4a90e8;
   --ok: #37b378;
   --danger: #ff6b5e;
+  --warn: #f0b429;
   --stage: #0b0e12;
   --seg-thumb: #35424f;
   --u-l0: #232c37;
@@ -387,6 +391,7 @@ html[data-palette="forest"] {
   --accent: #2f9e63;
   --ok: #1f9d6b;
   --danger: #d92d20;
+  --warn: #b45309;
   --stage: #e7efe5;
   --seg-thumb: #ffffff;
   --u-l0: #e2e8dd;
@@ -416,6 +421,7 @@ html.dark[data-palette="forest"] {
   --accent: #3fbc7a;
   --ok: #37b378;
   --danger: #ff6b5e;
+  --warn: #f0b429;
   --stage: #0b0f0c;
   --seg-thumb: #35443a;
   --u-l0: #232e27;
@@ -445,6 +451,7 @@ html[data-palette="dusk"] {
   --accent: #7c5cf0;
   --ok: #1f9d6b;
   --danger: #d92d20;
+  --warn: #b45309;
   --stage: #efeaf5;
   --seg-thumb: #ffffff;
   --u-l0: #e6e1ee;
@@ -474,6 +481,7 @@ html.dark[data-palette="dusk"] {
   --accent: #9678ff;
   --ok: #37b378;
   --danger: #ff6b5e;
+  --warn: #f0b429;
   --stage: #0c0b10;
   --seg-thumb: #3b3550;
   --u-l0: #2b2739;
@@ -503,6 +511,7 @@ html[data-palette="rose"] {
   --accent: #d94f68;
   --ok: #1f9d6b;
   --danger: #cf1f2e;
+  --warn: #b45309;
   --stage: #f5eaec;
   --seg-thumb: #ffffff;
   --u-l0: #f0e2e4;
@@ -532,6 +541,7 @@ html.dark[data-palette="rose"] {
   --accent: #f2728c;
   --ok: #37b378;
   --danger: #ff6b5e;
+  --warn: #f0b429;
   --stage: #0e0a0c;
   --seg-thumb: #42303a;
   --u-l0: #31232a;
@@ -2200,7 +2210,7 @@ svg.i {
 .stars-main .knowledge-search { width: 100%; }
 .stars-list { margin-top: 20px; border-radius: 14px; background: var(--field); }
 .star-row { position: relative; padding: 18px; }
-.star-row:hover { background: var(--hover); border-radius: 14px; }
+.star-row:hover { background: var(--sel); border-radius: 14px; }
 .star-meta { display: flex; align-items: center; gap: 8px; color: var(--text3); font-size: 12px; padding-right: 100px; }
 .star-meta strong { color: var(--text2); }
 .star-body { margin-top: 10px; max-height: 144px; overflow: hidden; }
@@ -3054,11 +3064,11 @@ textarea.field { resize: vertical; min-height: 44px; }
   padding: 0;
   border-radius: 50%;
   background: var(--card);
-  color: var(--dim);
+  color: var(--text3);
   box-shadow: 0 0 0 1px var(--line);
 }
 .sprite-face-del:hover {
-  color: var(--fg);
+  color: var(--text);
 }
 .sprite-pick button,
 .sprite-colors button:not(.hob-btn) {
@@ -3905,6 +3915,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   max-width: 520px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
   z-index: 40;
+  animation: toast-in var(--t-mid) var(--ease-in);
 }
 .push-prompt {
   position: fixed;
@@ -4870,9 +4881,6 @@ button:not(:disabled):active {
 .amenu {
   transform-origin: top left;
   animation: popup-in var(--t-mid) var(--ease-in);
-}
-.toast {
-  animation: toast-in var(--t-mid) var(--ease-in);
 }
 .tzlist {
   position: absolute;

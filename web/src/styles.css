@@ -8765,7 +8765,9 @@ button.screen,
 
 /* 桌面首页：没打开对话时中间这一块。上面是问候和输入框，下面是用户自己排的两栏模块，内容多了整页往下滚 */
 .side-home.on { color: var(--text); background: var(--sel); }
-.home { flex: 1; min-width: 0; overflow-y: auto; display: flex; align-items: flex-start; background: var(--bg); }
+.home { flex: 1; min-width: 0; overflow-y: auto; display: flex; background: var(--bg); }
+/* 侧栏的 .sidepane.home 也带 home 类，顶端对齐只给首页正文，不然侧栏被撑到内容高度、滚不动 */
+main.home { align-items: flex-start; }
 .home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: clamp(40px, 7vh, 72px) 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: center; container-type: inline-size; }
 .home-in h1 { margin-top: 14px; font-size: 28px; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
 .home-sum { margin-top: 6px; font-size: 13.5px; color: var(--text2); }

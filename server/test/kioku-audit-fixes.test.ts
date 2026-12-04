@@ -21,6 +21,7 @@ import { writeSecureJsonAtomic } from "../src/memory/http-utils.ts";
 import {
   clearKiokuEnvProfileCache,
   clearProjectCache,
+  inspectLocalMemory,
   kiokuConnection,
   KiokuMemoryAdapter,
   KiokuService,
@@ -1272,5 +1273,143 @@ describe("二轮复审 #38/#39 补强：重试复位 aborted、MCP ${VAR} 清洗
     clearProjectCache();
     const info2 = await projectOfAsync(repoDir2);
     expect(info2.repoName).toBe("plain-repo");
+  });
+});
+
+describe("三轮独立复核 #56 阻塞项：迁移标记不可记账时绝不能再调远端 kioku_create", () => {
+  const MEMORY_MD = [
+    "<!-- 2026-11-24 06:02:18 [11111111] -->",
+    "条目一",
+    "",
+    "<!-- 2026-11-24 06:03:00 [22222222] -->",
+    "条目二",
+  ].join("\n");
+
+  /** 假远端：统计 tools/call（kioku_create）次数，可在首次成功后插一段本地副作用模拟 TOCTOU。 */
+  function fakeRemote(options: { afterFirstCreate?: () => void } = {}) {
+    const counter = { creates: 0 };
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/mcp")) {
+        const rpc = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        if (rpc.method === "tools/call") {
+          counter.creates += 1;
+          const first = counter.creates === 1;
+          const result = new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "created" }] } }),
+            { status: 200 },
+          );
+          if (first && options.afterFirstCreate) options.afterFirstCreate();
+          return result;
+        }
+      }
+      return new Response("not found", { status: 404 });
+    };
+    return { counter, fetchImpl: fetchImpl as typeof fetch };
+  }
+
+  function seedHome(prefix: string): string {
+    const home = tempDir(prefix);
+    mkdirSync(join(home, "system", "memory"), { recursive: true });
+    writeFileSync(join(home, "system", "memory", "MEMORY.md"), `${MEMORY_MD}\n`);
+    saveKiokuConnection(home, { baseUrl: "http://127.0.0.1:19600", apiKey: "kk_mig_preflight" });
+    return home;
+  }
+
+  function markerPath(home: string): string {
+    return join(home, "system", "kioku", "migrated-local.json");
+  }
+
+  it("迁移标记是符号链接时在调远端之前拒绝（create 次数为 0），修好后仍保持幂等", async () => {
+    const home = seedHome("mig-preflight-link-");
+    const linkedTarget = join(tempDir("mig-preflight-target-"), "migrated-local.json");
+    writeFileSync(linkedTarget, JSON.stringify({ version: 1, items: [] }));
+    symlinkSync(linkedTarget, markerPath(home));
+
+    const { counter, fetchImpl } = fakeRemote();
+    const svc = new KiokuService({ home, fetchImpl });
+
+    await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/本地迁移标记无法记账/);
+    await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/符号链接/);
+    expect(counter.creates).toBe(0);
+    // 符号链接指向的文件也不能被写入
+    expect(JSON.parse(readFileSync(linkedTarget, "utf8"))).toEqual({ version: 1, items: [] });
+
+    // 换成可写的普通存储后恢复：迁入 2 条，重复执行不再创建
+    rmSync(markerPath(home), { force: true });
+    const first = await svc.importLocalMemoryToKioku();
+    expect(first).toMatchObject({ total: 2, imported: 2, skipped: 0, failed: 0 });
+    expect(counter.creates).toBe(2);
+    const second = await svc.importLocalMemoryToKioku();
+    expect(second).toMatchObject({ total: 2, imported: 0, skipped: 2, failed: 0 });
+    expect(counter.creates).toBe(2);
+  });
+
+  it("迁移标记路径不是普通文件（目录）时拒绝，create 次数为 0", async () => {
+    const home = seedHome("mig-preflight-dir-");
+    mkdirSync(markerPath(home), { recursive: true });
+
+    const { counter, fetchImpl } = fakeRemote();
+    const svc = new KiokuService({ home, fetchImpl });
+    await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/不是普通文件/);
+    expect(counter.creates).toBe(0);
+  });
+
+  it("迁移标记内容损坏无法确定已迁条目时拒绝，create 次数为 0", async () => {
+    const home = seedHome("mig-preflight-broken-");
+    writeFileSync(markerPath(home), "{ not json");
+
+    const { counter, fetchImpl } = fakeRemote();
+    const svc = new KiokuService({ home, fetchImpl });
+    await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/损坏/);
+    expect(counter.creates).toBe(0);
+  });
+
+  it("写入阶段突然不可记账（TOCTOU）时立即停手：本次只创建 1 条，重跑也不会重复创建", async () => {
+    const home = seedHome("mig-preflight-toctou-");
+    const linkedTarget = join(tempDir("mig-preflight-toctou-target-"), "migrated-local.json");
+    writeFileSync(linkedTarget, JSON.stringify({ version: 1, items: [] }));
+    const { counter, fetchImpl } = fakeRemote({
+      // 首次远端创建成功后把标记文件换成符号链接：预检已过、真正记账时失败
+      afterFirstCreate: () => symlinkSync(linkedTarget, markerPath(home)),
+    });
+    const svc = new KiokuService({ home, fetchImpl });
+
+    const result = await svc.importLocalMemoryToKioku();
+    expect(counter.creates).toBe(1);
+    expect(result).toMatchObject({ total: 2, imported: 0, failed: 1 });
+    expect(result.errors.join("\n")).toMatch(/已在远端创建，但本地迁移记录写不进去/);
+
+    // 第二次迁移在预检就停下，不会把剩余条目再创建一遍
+    await expect(svc.importLocalMemoryToKioku()).rejects.toThrow(/本地迁移标记无法记账/);
+    expect(counter.creates).toBe(1);
+  });
+
+  it("POST /api/memory/kioku/migrate-local 在标记不可写时返回 400 且不调用远端", async () => {
+    const { counter, fetchImpl } = fakeRemote();
+    const hob = makeHob({}, { fetchImpl });
+    try {
+      mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
+      writeFileSync(join(hob.home, "system", "memory", "MEMORY.md"), `${MEMORY_MD}\n`);
+      saveKiokuConnection(hob.home, { baseUrl: "http://127.0.0.1:19601", apiKey: "kk_mig_route" });
+      const target = join(tempDir("mig-route-target-"), "migrated-local.json");
+      writeFileSync(target, JSON.stringify({ version: 1, items: [] }));
+      symlinkSync(target, markerPath(hob.home));
+
+      const { app, cookie } = await signedIn(hob);
+      const response = await app.request("/api/memory/kioku/migrate-local", { method: "POST", headers: { cookie } });
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as { error?: string };
+      expect(body.error).toMatch(/本地迁移标记无法记账/);
+      expect(counter.creates).toBe(0);
+      // 前端展示的统计仍然是“未迁入”，不会被误标成已迁移
+      expect(inspectLocalMemory(hob.home, "http://127.0.0.1:19601")).toEqual({
+        hasEntries: true,
+        entryCount: 2,
+        migratedCount: 0,
+        remainingCount: 2,
+      });
+    } finally {
+      hob.close();
+    }
   });
 });

@@ -32,6 +32,7 @@ import {
   jsonOrNull,
   nonEmpty,
   normalizeBase,
+  probeSecureWrite,
   stripControl,
   validateRemoteBaseUrl,
   writeSecureJsonAtomic,
@@ -168,6 +169,37 @@ export function isLocalEntryMigrated(
   baseUrl: string | null,
 ): boolean {
   return records.some((item) => item.hash === hash && (!baseUrl || !item.baseUrl || item.baseUrl === baseUrl));
+}
+
+/**
+ * 迁入开始前的记账前置检查：远端 kioku_create 一旦成功，本地必须能立即把哈希记进 migrated-local.json，
+ * 否则下次迁入会把同一条记忆再创建一遍，文档承诺的幂等迁入就失效。所以符号链接 / 不可写的标记存储
+ * 必须在调用远端之前就拒绝（返回已经记下的迁移记录，避免重复读盘）。
+ */
+export function prepareMigratedLocalStore(home: string): MigratedFile {
+  const dir = kiokuDir(home);
+  const fail = (detail: string): never => {
+    throw new Error(`本地迁移标记无法记账（${detail}），已取消导入且没有调用远端。`);
+  };
+  if (isSymlinkPath(dir)) fail("system/kioku 是符号链接");
+  try {
+    probeSecureWrite(dir, "migrated-local.json", "migrated-local.json");
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  const path = join(dir, "migrated-local.json");
+  if (existsSync(path)) {
+    let raw: string | null = null;
+    try {
+      raw = readFileSync(path, "utf8");
+    } catch {
+      fail("读不出 migrated-local.json");
+    }
+    if (raw !== null && !isRecord(jsonOrNull(raw))) {
+      fail("migrated-local.json 内容已损坏，无法确定哪些条目已迁入，请先修复或删除该文件");
+    }
+  }
+  return readMigratedLocalFile(home);
 }
 
 /** 仅检查 HOB_HOME/system/memory/MEMORY.md，并结合 system/kioku/migrated-local.json 统计迁移进度。 */
@@ -1769,7 +1801,7 @@ export class KiokuService {
     }
 
     const entries = readLocalMemoryEntries(this.home);
-    const migrated = readMigratedLocalFile(this.home);
+    const migrated = prepareMigratedLocalStore(this.home);
     let imported = 0;
     let skipped = 0;
     let failed = 0;
@@ -1797,7 +1829,16 @@ export class KiokuService {
           migratedAt: new Date(this.now()).toISOString(),
           baseUrl: resolved.baseUrl,
         });
-        writeSecureJsonAtomic(kiokuDir(this.home), "migrated-local.json", migrated, "Kioku");
+        try {
+          writeSecureJsonAtomic(kiokuDir(this.home), "migrated-local.json", migrated, "Kioku");
+        } catch (error) {
+          // 远端已创建但记不上账：立刻停手，继续调用只会造出更多无法记账的重复条目
+          migrated.items.pop();
+          failed += 1;
+          const detail = error instanceof Error ? error.message : String(error);
+          errors.push(`「${clip(entry.title, 80)}」已在远端创建，但本地迁移记录写不进去（${detail}），本次导入已停止`);
+          break;
+        }
         imported += 1;
       } catch (error) {
         failed += 1;

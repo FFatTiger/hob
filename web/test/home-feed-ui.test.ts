@@ -49,7 +49,7 @@ async function fixture(scene: string, keep = false) {
 }
 
 describe("电脑首页的模块", () => {
-  it("默认两栏：左边等你确认、进行中、动态，右边今天、应用；推荐是输入框下面的胶囊", async () => {
+  it("默认两栏：左边等你处理、进行中、动态，右边今天、应用；推荐是输入框下面的胶囊", async () => {
     await fixture("s1");
     await page.waitForFunction(() => document.querySelector('[data-module="feed"]') !== null);
     expect(await probe((p) => p.columns())).toEqual({ main: ["asks", "live", "feed"], side: ["today", "apps"] });

@@ -254,7 +254,7 @@ describe("P3 群话题右栏与成员行", () => {
     expect(html).toContain("<span>没点名时</span><small>本话题 · 全员回应</small>");
 
     // 正在做 & 任务页签：只含 j-t1，不含 j-g 与 j-t2
-    expect(html).toContain("进行中 · 1");
+    expect(html).toContain("进行中 1");
     expect(html).toContain("定位慢查询");
     expect(html).not.toContain("整理群目标");
     expect(html).not.toContain("校验登录边界");
@@ -282,7 +282,7 @@ describe("P3 群话题右栏与成员行", () => {
 
     expect(html).toContain("<strong>研发协作群</strong>");
     expect(html).toContain("<span>定时任务</span><small>3 个 · ");
-    expect(html).toContain("进行中 · 3");
+    expect(html).toContain("进行中 3");
     expect(html).toContain("整理群目标");
     expect(html).toContain("定位慢查询");
     expect(html).toContain("校验登录边界");

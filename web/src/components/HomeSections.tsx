@@ -93,12 +93,12 @@ function lastEnded(s: Pick<State, "jobs" | "delegations">, a: AssistantSummary):
 }
 
 /**
- * 头像右下角只显示最要紧的状态：等你确认（?）> 受阻（!）> 正在工作（淡蓝 ···）> 完成未读（绿色对勾）。
+ * 头像右下角只显示最要紧的状态：等你处理（?）> 受阻（!）> 正在工作（淡蓝 ···）> 完成未读（绿色对勾）。
  * 受阻和完成未读由最近结束的活决定（任务或自己转交出去的转交），未读清零后不再显示。
  */
 function useMark(a: AssistantSummary, busy: boolean): AvatarMark | undefined {
   const s = useAppSelect(pickStatus, shallow);
-  if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你确认") return "ask";
+  if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你处理") return "ask";
   const last = lastEnded(s, a);
   if (a.unread > 0 && last === "stuck") return "stuck";
   if (busy) return "busy";
@@ -298,11 +298,11 @@ function ConversationRows({ rows, size, assistantId, groupId, reorder, allowPin 
   </div>)}</>;
 }
 
-function Section({ title, more, children }: { title: string; more?: ReactNode; children: ReactNode }) {
+function Section({ title, count, more, children }: { title: string; count?: number; more?: ReactNode; children: ReactNode }) {
   return (
     <>
       <div className="gt">
-        <span>{title}</span>
+        <span>{title}{count ? ` ${count}` : ""}</span>
         {more}
       </div>
       {children}
@@ -346,7 +346,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
       {!g.searching ? <HomeFilters filter={filter} /> : null}
 
       {(filter === "all" || filter === "assistants") && g.attention.length ? (
-        <Section title={t("等你处理")}>
+        <Section title={t("等你处理")} count={g.attention.length}>
           <ConversationRows rows={g.attention} size={size} assistantId={markSel ? s.sel ?? undefined : undefined} groupId={markSel ? s.gsel ?? undefined : undefined} reorder={false} allowPin={false} />
         </Section>
       ) : null}
@@ -394,7 +394,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
                 job={job}
                 owner={owner(job.assistantId)}
                 moving={false}
-                time={fmtList(live ? job.startedAt ?? job.createdAt : job.endedAt ?? job.createdAt)}
+                time={live ? fmtElapsed(job.startedAt ?? job.createdAt) : fmtList(job.endedAt ?? job.createdAt)}
                 text={live ? liveText(job, owner(job.assistantId), s.groups) : job.summary || job.statusReason || ""}
                 size={size}
                 onClick={() => openJobRow(job, owner(job.assistantId), s.groups, s.assistantTopics ?? [])}

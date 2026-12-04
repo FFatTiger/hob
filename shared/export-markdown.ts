@@ -91,7 +91,7 @@ function jobStatusText(status: JobStatus): string {
 function delegationStatusText(status: Delegation["status"]): string {
   const labels: Record<Delegation["status"], string> = {
     running: t("进行中"),
-    waiting: t("等你确认"),
+    waiting: t("等你处理"),
     done: t("已完成"),
     stuck: t("受阻"),
     interrupted: t("已中断"),

@@ -127,8 +127,7 @@
 | 知识库 / 记忆 / 联网搜索 / 图像生成 / 云桌面 / 页面 / 用量 / 通知 | knowledge base / memory / web search / image generation / cloud desktop / page / usage / notifications |
 | 最大并行任务数 / 无响应判定时间 | max parallel jobs / stall timeout |
 | 归档 / 收起（助手） | archive / hide |
-| 排队中 / 进行中 / 等助手回复 / 已完成 / 受阻 / 失败 / 已停止 | Queued / Running / Waiting for assistant / Done / Blocked / Failed / Stopped |
-| 等你确认 / 已中断 / 已退回 / 已被你接手 | Waiting for you / Interrupted / Returned / Taken over by you |
-| 需求澄清 / 任务拆分 / 执行中 / 验收中 / 已完成 / 已放弃 | Clarifying / Planning / Executing / In review / Done / Dropped |
+| 排队中 / 进行中 / 等助手回复 / 已完成 / 受阻 / 失败 / 已停止 | Queued / In progress / Waiting for assistant / Done / Blocked / Failed / Stopped |
+| 等你处理 / 已中断 / 已退回 / 已被你接手 | Waiting for you / Interrupted / Returned / Taken over by you |
 | 未开始 / 等前面的 / 待开始 / 进行中 / 已完成 / 受阻 / 待你执行 | Not started / Waiting on earlier items / Ready / In progress / Done / Blocked / Your turn |
 | 关闭 / 最低 / 低 / 中 / 高 / 很高 / 最高 | Off / Minimal / Low / Medium / High / Very high / Max |

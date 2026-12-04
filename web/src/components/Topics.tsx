@@ -42,7 +42,7 @@ export function membersLine(g: GroupSummary): string {
 }
 
 function Unread({ g, waiting = false }: { g: { unread: number; busy: boolean | string[] }; waiting?: boolean }) {
-  if (waiting) return <span className="topic-waiting" title={t("等你确认")} aria-label={t("等你确认")}>?</span>;
+  if (waiting) return <span className="topic-waiting" title={t("等你处理")} aria-label={t("等你处理")}>?</span>;
   if (g.unread > 0) return <span className="topic-unread">{g.unread}</span>;
   const isBusy = Array.isArray(g.busy) ? g.busy.length > 0 : Boolean(g.busy);
   if (isBusy) return <span className="topic-busy" title={t("进行中")} aria-label={t("进行中")} />;
@@ -476,7 +476,7 @@ export function PlaceJobs({ ids, where = true }: { ids: string[]; where?: boolea
   if (!jobs.length) return null;
   return (
     <div className="group-card gmembers place-jobs">
-      <span className="gm-title">{t("进行中 · {n}", { n: jobs.length })}</span>
+      <span className="gm-title">{t("进行中 {n}", { n: jobs.length })}</span>
       {jobs.map((job) => {
         const a = s.assistants.find((x) => x.id === job.assistantId);
         const place = s.groups.find((g) => g.id === job.groupId);

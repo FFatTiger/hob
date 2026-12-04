@@ -383,7 +383,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "设置": "Settings",
   "创建话题": "Create topic",
   "创建新话题": "Create a new topic",
-  "进行中 · {n}": "In progress · {n}",
   "「{name}」": "“{name}”",
   "新话题": "New topic",
   "话题名": "Topic name",

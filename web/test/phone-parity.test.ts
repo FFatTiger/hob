@@ -312,5 +312,12 @@ describe("知识库分类", () => {
     expect(last.scrollLeft).toBeGreaterThan(0);
     expect(last.right).toBeLessThanOrEqual(last.view - 4);
     expect(last.width).toBeGreaterThan(30);
+    // 选中一个知识库，胶囊里出现「…」，菜单还是改名 / 删除
+    await page.evaluate(() => { const nav = document.querySelector<HTMLElement>(".knowledge-categories")!; nav.scrollLeft = 0; });
+    await tap(".knowledge-categories .home-filter", "工作资料");
+    await tap(".knowledge-categories .knowledge-chip-dots");
+    const menu = await page.locator(".knowledge-popup").innerText();
+    expect(menu).toContain("改名");
+    expect(menu).toContain("删除");
   });
 });

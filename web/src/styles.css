@@ -1907,6 +1907,9 @@ svg.i {
 .st.bad .i {
   color: var(--danger);
 }
+.st.ask .i {
+  color: var(--accent);
+}
 .st.done .i {
   color: var(--ok);
 }
@@ -6181,6 +6184,9 @@ button.screen,
 }
 .jt-st.ok .i {
   color: var(--ok);
+}
+.jt-st.ask .i {
+  color: var(--accent);
 }
 .jt-st.bad,
 .jt-st.bad .i {

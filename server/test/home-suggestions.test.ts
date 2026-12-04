@@ -141,6 +141,22 @@ describe("首页推荐的后台生成和落盘", () => {
     }
   });
 
+  it("用户开口跟一个助手说话：首页上给他的推荐马上拿掉，给别人的留着", async () => {
+    const hob = makeHob({}, { followUpSuggestions: true });
+    try {
+      writeTodos(assistantTodosPath(hob.home, "hob"), [{ text: "写周报初稿", status: "todo" }]);
+      hob.faux.setResponses([text(JSON.stringify([{ assistantId: "hob", text: "周报初稿先给我看看" }]))]);
+      await hob.runtime.homeSuggestions.refresh();
+      expect(hob.runtime.homeSuggestions.items()).toHaveLength(1);
+      hob.faux.setResponses([text("好的"), text("[]")]);
+      await hob.runtime.router.send("hob", { text: "周报初稿先给我看看" });
+      expect(hob.runtime.homeSuggestions.items()).toEqual([]);
+      expect(new HomeSuggestionsService(hob.runtime).items()).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("手上的事都完了、材料空了：清掉推荐，不调模型", async () => {
     const hob = makeHob({}, { followUpSuggestions: true });
     try {

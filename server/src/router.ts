@@ -2194,6 +2194,7 @@ export class RouterManager {
       if (topic.closedAt) throw new TopicError(TOPIC_CLOSED, 400);
     }
     this.clearSuggestions(assistantId, target);
+    this.runtime.homeSuggestions.dismiss(assistantId);
     this.runtime.delegations.takeOver(assistantId, target);
     for (const approval of this.store.approvals()) {
       if (approval.assistantId !== assistantId || approval.source !== "router" || approval.status !== "pending") continue;

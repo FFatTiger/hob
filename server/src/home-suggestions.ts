@@ -243,6 +243,15 @@ export class HomeSuggestionsService {
     return this.state().items.filter((item) => Boolean(this.runtime.store.assistant(item.assistantId)));
   }
 
+  /** 用户开口跟某个助手说话了：首页上给他的那几颗先拿掉，不等下一轮；对话变了，下一轮会照新的材料重想。 */
+  dismiss(assistantId: string): void {
+    const previous = this.state().items;
+    const items = previous.filter((item) => item.assistantId !== assistantId);
+    if (items.length === previous.length) return;
+    this.save({ ...this.state(), items });
+    this.publish(items, previous);
+  }
+
   private save(state: HomeSuggestionsState): void {
     this.loaded = state;
     const path = this.file;

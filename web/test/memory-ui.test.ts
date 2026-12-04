@@ -1248,20 +1248,23 @@ describe("交互状态机回归测试（P0 / P1 / P2 闭环）", () => {
   });
 });
 
-describe("SkillsSection 隐藏非 Lore 引导 & JobDetail 零硬编码识别记忆工具", () => {
+describe("SkillsSection 隐藏非 Lore 引导 & JobDetail 识别记忆工具", () => {
   it("仅 loreActive 或 loreError 时展示 Lore 技能区", () => {
     expect(shouldShowLoreSkills({ loreActive: false })).toBe(false);
     expect(shouldShowLoreSkills({ loreActive: true })).toBe(true);
     expect(shouldShowLoreSkills({ loreActive: false, loreError: "timeout" })).toBe(true);
   });
 
-  it("JobDetail 仅凭 step.toolCategory === 'memory' 识别记忆工具，无前缀正则硬编码", () => {
+  it("JobDetail 以 step.toolCategory === 'memory' 为主，无该字段的历史步骤按记忆工具名前缀兜底", () => {
     expect(toolStepIcon({ name: "kioku_search", toolCategory: "memory" })).toBe("mem");
     expect(toolStepIcon({ name: "lore_search", toolCategory: "memory" })).toBe("mem");
     expect(toolStepIcon({ name: "memory_read", toolCategory: "memory" })).toBe("mem");
     expect(toolStepIcon({ name: "custom_provider_recall", toolCategory: "memory" })).toBe("mem");
-    expect(toolStepIcon({ name: "lore_search" })).toBe("more");
-    expect(toolStepIcon({ name: "memory_read" })).toBe("more");
+    // 本次改动前落盘的步骤没有 toolCategory，靠 memory_/lore_/kioku_ 前缀仍然显示记忆图标
+    expect(toolStepIcon({ name: "memory_read" })).toBe("mem");
+    expect(toolStepIcon({ name: "lore_search" })).toBe("mem");
+    expect(toolStepIcon({ name: "kioku_get" })).toBe("mem");
+    expect(toolStepIcon({ name: "custom_provider_recall" })).toBe("more");
     expect(toolStepIcon({ name: "bash" })).toBe("term");
     expect(toolStepIcon({ name: "read" })).toBe("doc");
   });

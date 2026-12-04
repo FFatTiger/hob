@@ -98,6 +98,9 @@ async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let raw = "";
+    // 交给 StringDecoder 按 UTF-8 跨块续接：直接拼 Buffer 会在中文被拆到两个 TCP 分块时插进 U+FFFD，
+    // 让同一份 tools 声明看起来前后不一致，制造 sameTools 假失败。
+    req.setEncoding("utf8");
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       if (url.pathname === "/models") {
@@ -448,6 +451,7 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     const kiokuServer = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       let raw = "";
+      req.setEncoding("utf8");
       req.on("data", (chunk) => { raw += chunk; });
       req.on("end", () => {
         if (url.pathname === "/v1/health") {

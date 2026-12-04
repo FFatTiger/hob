@@ -151,6 +151,7 @@ npm run build && npm start   # run from source, same as the hob command
 npm run dev:server   # API server with reload, port 30148
 npm run dev:web      # Vite dev server; proxies /api to 30148
 npm test
+npm run test:visual   # UI screenshot comparison against web/test/visual/__screenshots__/; -- --update re-takes the baselines
 npm run typecheck
 ```
 

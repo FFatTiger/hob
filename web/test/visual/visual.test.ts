@@ -147,14 +147,17 @@ async function settle(page: Page) {
   await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() =>
     Promise.all(
-      Array.from(document.images).map((img) =>
-        img.complete
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              img.addEventListener("load", () => resolve(), { once: true });
-              img.addEventListener("error", () => resolve(), { once: true });
-            }),
-      ),
+      // 藏着的标签页（手机根的首页 / 对话 / 动态）里的懒加载图不会开始加载，别等它们
+      Array.from(document.images)
+        .filter((img) => img.getClientRects().length > 0)
+        .map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.addEventListener("load", () => resolve(), { once: true });
+                img.addEventListener("error", () => resolve(), { once: true });
+              }),
+        ),
     ),
   );
   for (const frame of page.frames()) {

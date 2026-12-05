@@ -18,4 +18,14 @@ document.addEventListener("gesturestart", (event) => event.preventDefault());
 // 只在生产构建里注册：开发时免得 Vite 的热更新被缓存的旧壳挡住
 if (import.meta.env.PROD) registerServiceWorker();
 
+// 部署会删掉旧构建的分块文件；手机上挂在后台的旧页面再去按需加载（比如右栏的云桌面小窗）就拿不到，
+// React 整页卸掉成白屏。这时直接刷新到新版本；一分钟内只刷一次，新版本里真缺文件也不会来回刷
+window.addEventListener("vite:preloadError", (event) => {
+  const last = Number(sessionStorage.getItem("hob.chunk-reload") ?? 0);
+  if (Date.now() - last < 60_000) return;
+  sessionStorage.setItem("hob.chunk-reload", String(Date.now()));
+  event.preventDefault();
+  location.reload();
+});
+
 

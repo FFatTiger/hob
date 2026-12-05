@@ -2557,7 +2557,7 @@ svg.i {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  border-radius: var(--r-pill);
+  border-radius: 26px;
   padding: var(--sp-3) var(--sp-4);
   min-height: 52px;
   justify-content: center;
@@ -9138,7 +9138,7 @@ main.home { align-items: flex-start; }
 }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
-.hboard.editing .hm-slot { position: relative; cursor: grab; padding: var(--sp-9) var(--sp-5) var(--sp-5); border-radius: var(--r-pill); outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
+.hboard.editing .hm-slot { position: relative; cursor: grab; padding: var(--sp-9) var(--sp-5) var(--sp-5); border-radius: 26px; outline: 1.5px dashed color-mix(in srgb, var(--text) var(--tint-3), transparent); outline-offset: 0; }
 /* 数字方块或摘要点进来滚到某个模块时，别贴着滚动区的上沿 */
 .hm-slot { scroll-margin-top: 20px; }
 .hboard.editing .hm-slot .hs-sec * { pointer-events: none; }
@@ -9158,7 +9158,7 @@ main.home { align-items: flex-start; }
   .hadd-item:hover { background: var(--sel); }
 }
 /* 输入框加号的菜单：和输入框同一种磨砂底，大圆角；每行左边一个圆形图标底，模型一行右边写当前模型，点进去是模型列表 */
-.plus-menu { position: fixed; z-index: var(--z-menu); width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: var(--sp-5); border-radius: var(--r-pill); background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 0 0 0.5px var(--line), 0 16px 48px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-in); }
+.plus-menu { position: fixed; z-index: var(--z-menu); width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: var(--sp-5); border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 0 0 0.5px var(--line), 0 16px 48px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-in); }
 .plus-menu button { display: flex; align-items: center; gap: var(--sp-6); width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-6) var(--sp-3) var(--sp-3); border-radius: var(--r-xl); background: transparent; color: var(--text); font-size: var(--fs-lg); text-align: left; }
 .plus-menu button[role="menuitemradio"] { padding-left: var(--sp-7); }
 .plus-menu button > span:not(.pm-ic) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

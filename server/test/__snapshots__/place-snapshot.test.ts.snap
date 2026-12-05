@@ -387,6 +387,7 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
       "start_app",
       "stop_app",
       "show_app",
+      "set_app_icon",
       "delete_app",
       "overview",
       "show_assistant",
@@ -534,6 +535,7 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
       "start_app",
       "stop_app",
       "show_app",
+      "set_app_icon",
       "delete_app",
       "overview",
       "show_assistant",
@@ -1039,6 +1041,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -1055,6 +1058,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -1412,6 +1423,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -1428,6 +1440,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -1834,6 +1854,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -1850,6 +1871,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -2230,6 +2259,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -2246,6 +2276,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -2613,6 +2651,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -2629,6 +2668,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -2988,6 +3035,7 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "web",
         "access",
         "autostart",
+        "icon",
         "app",
       ],
     },
@@ -3004,6 +3052,14 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       "params": [
         "app",
         "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {

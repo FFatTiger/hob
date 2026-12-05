@@ -4093,6 +4093,14 @@ export async function setAppAutostart(id: string, on: boolean) {
   catch (error) { set({ notice: t("没能改自动运行：{error}", { error: errText(error) }) }); }
 }
 
+/** 换图标（应用详情里的「换图标」）：form 里 kind 是 emoji / image / default。失败时返回原因，对话框里写出来。 */
+export async function setAppIcon(id: string, form: FormData): Promise<string | null> {
+  try {
+    putApp((await api.setAppIcon(id, form)).app);
+    return null;
+  } catch (error) { return errText(error); }
+}
+
 export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);

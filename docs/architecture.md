@@ -105,7 +105,8 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     skills/                  本助手的技能（含 .history/、.archive/、skills.json），各话题共用
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
-    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图）；进程输出只在内存里
+    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标）；进程输出只在内存里
+    app-icons/<应用 id>.<扩展名>  用户在界面上传的，或者助手交给 Hob 的那张图标（Hob 自己发这张图，不写进应用目录；用了默认或删掉应用时一起删）
     app-stats/<应用 id>.json  这个应用的访问和重启数据 AppDayStats[]（按天分桶，留 30 天；每分钟写一次）
     routines.json            这个助手的定时定义 Routine[]（topicId 指定到主对话或某个助手话题）
     routines/<rid>/          定时检查脚本的工作目录
@@ -182,12 +183,13 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **守护**：进程退出就重启，2 秒、10 秒、60 秒退避（每次退出后等的时间）；10 分钟内第 4 次退出就停在「出错」，并以 `[hob-event]` 送到应用所在的会话（带最后 20 行输出）。`AppRecord.running` 记着用户想要它跑；关机杀掉子进程但不改这个意图。
 - **归属**（`AppRecord.place`，`AppSummary.place`）：应用记着创建它的会话，和任务一样——`{}` 是助手的主对话，`{ topicId }` 是助手话题，`{ groupId }` 是群或群话题；卡片、`$notify` / `$handoff` 和出错事件都回到那里。右栏的「应用」页签按它分：助手主对话只列 `place` 为空的，话题只列 `place.topicId` 是它的，群列 `place.groupId` 是这个群的（综合连它的话题一起，每行带助手名）；没有应用时不出现页签。应用页（全部应用）每行写它在哪：助手名，话题里的加「· 话题名」，群里的写群名；左栏可以按助手筛（列出它的全部应用，含话题里的），也可以按群筛。群归档时（连它的话题一起），在里面建的应用归回建它的那个助手的主对话（`place` 清空、写盘、推 `app` 事件），照常运行；助手话题只会关闭、可以重新打开，应用留在话题里。
 - **自动启动**（`AppRecord.autostart`，默认 `true`，旧记录没写时当作 `true`）：Hob 启动时只拉起 `running && autostart` 的应用；`autostart` 为假的记成「已停止」（`running` 置假并写盘），不算出错、不发事件，要用时在应用页点「启动」。用户在应用页切「Hob 启动时自动运行」（`PUT /api/apps/:id/autostart`），助手在 `start_app` 里填 `autostart`（不填时新建的用默认值，已有的保持原样）。出错后的自动重启（退避那一套）和它无关。
+- **图标**（`app-icon.ts`，`AppSummary.icon`）：服务端算好，列表、打开的应用、对话里的卡片、右栏和首页都用它。顺序是用户或助手设过的（`AppRecord.icon`，`AppIconChoice`：一个预设，或者一张图片；`by` 记着谁设的）> 带网页的应用自己的图标 > 通用的「应用」预设。预设放在 `shared/app-icons.ts`（前后端共用）：30 个名字各对应一幅 24×24 的线条画（线宽和圆角跟 `web/src/icons.tsx` 一样，白色线条），底色从 8 个预设色里取，没指定时按应用 id 挑一个（`appIconTint`，同一个应用每次都一样）。自己带的图标按这个顺序找：应用目录里 `index.html` 的 `<link rel="apple-touch-icon">` / `<link rel="icon">` 指的文件、`manifest` 里 `sizes` 最大的那张（src 按 manifest 自己的目录算）、根目录的 `apple-touch-icon.png` / `favicon.png` / `favicon.svg` / `favicon.ico`。只认应用目录里的文件，路径按 `serveStatic` 的规矩检查、不许跑出目录；带后端（`command`）的应用读不到它运行时的页面，跳过这一步，不去请求它的端口。图片由 Hob 从 `GET /api/apps/:id/icon` 发（登录后才能取，`cache-control: private, max-age=31536000, immutable`），地址里带 `?v=<mtime>-<size>`，文件变了地址跟着变。用户上传的图、以及助手把 `generate_image` 生成的那张交过来的图都存在 `assistants/<id>/app-icons/`（后者复制进来，不引用原路径），不写进应用目录。
 - **记录**：`assistants/<id>/apps.json`，只存元数据和意图。应用 id 全局唯一，小写字母、数字和连字符，≤63 字符，由名字推出，推不出来随机一个。老记录的 `public: true` 读进来记成 `access: "public"`，其余 `"private"`，下次保存就是新格式。
 - **谁能打开**（`AppRecord.access`，`AppSummary.web.access` 同步）：三档。`private` 只有登录 Hob 的用户能打开；`key` 有访问密钥的人能打开；`public` 任何拿到地址的人都能打开。访问密钥（`AppRecord.key`，`randomBytes(24)` 的 base64url）在换成 `key` 时生成，换回别的档位留着，再换回来发出去的链接照样能用；「换一个密钥」让旧链接和已进来的访客全部失效。密钥不进 `AppSummary`、事件、工具返回和日志（模型的上下文会发给模型服务商），只有登录的用户从 `GET /api/apps/:id/key` 拿。
 - **访问数据**（`app-stats.ts`）：转发给应用的请求记一次请求数，应用回 5xx 或者连不上记一次出错。打开页面的请求（GET，且带 `Sec-Fetch-Dest: document`；没有这个头时看 `Accept` 里有没有 `text/html`）记一次访问；页面里的接口、图片、脚本只算请求。访客按浏览器算：第一次来时 Hob 种一个 `hob-app-vid`（随机值，一年有效，Path 和 `hob-app-<id>` 一样，转发时和 `hob-app-*` 一起在两个方向剥掉），只存它的哈希，不存 IP 和 User-Agent；登录了 Hob 的用户也算一个访客。按设置时区分天存在 `assistants/<id>/app-stats/<应用 id>.json`：每天一个桶（`visits`、`requests`、`errors`、`restarts`、访客哈希（每天最多 5000 个，满了只加次数）和这一天最后一次访问的时间），留 30 天，更早的丢掉；内存里攒着每分钟写一次，Hob 正常退出时再写一次，删除应用时文件一起删。重启次数也记在这里，按天。
   - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。
   - `AppSummary.visitsToday` 只在今天有访问时带，列表每行写「今天 N 次访问」；`show_app` 的返回里有一行数据（访问、人数、今天、请求、出错、最近一次访问、7 天重启）。运行了多久用 `since` 算，不另算在线占比。
-- **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片；重启不发，返回里如实写没发）、`stop_app`、`show_app`（`card: true` 时把这个应用的卡片发到当前对话，用来在别的对话里给用户看已有的应用）、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
+- **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片；重启不发，返回里如实写没发；可选参数 `icon` 设图标，填预设的名字或一张图片的路径）、`stop_app`、`show_app`（`card: true` 时把这个应用的卡片发到当前对话，用来在别的对话里给用户看已有的应用）、`set_app_icon`（换已有应用的图标，不重启；会换掉用户在界面上选的）、`delete_app`。`icon` 的图片可以是应用目录里的相对路径，也可以是 `generate_image` 刚生成的那张（它的绝对路径，落在 `assistants/<id>/files/images/` 里才认，按真实路径检查、跑出去的不认），后者复制进应用数据。`start_app` 重启时不覆盖用户在界面上设过的图标。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
 - **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
   - 默认独立端口：Hob 端口 + 1（`sameOrigin` 时应用走 Hob 自己的地址，`port` 不写就不开），`http://<打开 Hob 的主机名>:<端口>/<id>/`；
@@ -203,7 +205,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - `/.hob/key` 不转给应用；不是 `key` 档位的应用没有这一页。
 - **Origin 检查**：Hob 的改动类 `/api` 请求和 WebSocket 握手，Origin 的主机不是 Hob 自己的（Host，或反代带的 `X-Forwarded-Host`）就 403；GET 不管。Vite 开发代理同样转发 `X-Forwarded-Host`。
 - **界面**（`web/src/components/Apps.tsx`、`AppsSettings.tsx`，地址的显示和能不能嵌在 `web/src/app-url.ts`）：`GET /api/apps`、`GET /api/apps/settings`（`AppsSettings`：现在的方式、端口、对外地址、探测地址、算不出地址或端口没打开的原因）、`/api/apps/:id/log`、`/api/apps/:id/stats`，`POST /api/apps/:id/{start,stop,restart}`，`PUT /api/apps/:id/access`（body `{ access }`，用户在界面上自己改，不用确认卡），`GET /api/apps/:id/key`（`{ key, url }`，url 是带密钥的完整链接，只有登录的用户能调），`POST /api/apps/:id/key/reset`，`PUT /api/apps/:id/autostart`，`DELETE /api/apps/:id`；应用有变化推 `app` 事件，删掉推 `app_removed`。
+  - 图标：`GET /api/apps/:id/icon` 是那张图片（地址由 `AppSummary.icon.url` 给）；`POST /api/apps/:id/icon` 是「换图标」用的，表单里 `kind` 是 `preset`（`name` 一个预设的名字、`color` 底色，认不出来时按应用 id 挑）、`image`（`file` 一张图，2 MB 以内，只收 PNG / JPG / WebP / GIF / SVG / AVIF）或 `default`（用默认）。用户设的记成 `by: "user"`，助手在 `start_app` 里填的 `icon` 不会覆盖它（`set_app_icon` 是明确要换，会换掉）。
   - 打开的应用里「谁能打开」是三段（只有我 / 有密钥的人 / 任何人）；选「有密钥的人」时下面多一组：复制带密钥的链接（复制后提示已复制）、密钥本身（等宽字、默认打码、点眼睛显示）、换一个密钥（先确认发出去的链接都会失效）。应用列表和对话里的应用卡上，「公开」和「凭密钥」都有标记。
+  - 打开的应用最上面一行是「图标」（现在的图标和「换图标」），弹层里是预设图标网格（每个都画成最终的样子）、一行底色、上传一张图片和「用默认」；应用列表、右栏、首页应用模块和对话里的应用卡都用同一个小方块（`web/src/components/AppIcon.tsx`）：图片 `object-fit: cover` 填满圆角，预设是白色线条画在带色的方块上。
   - 应用列表（`#/apps`）、打开的应用、对话里的 `app` 卡片和助手资料欄的「应用」都用 `AppSummary.url` 显示和打开，不再写死 `/apps/<id>/`。
   - 地址打不开（`unavailable`，或者打开列表／设置页时探 `/.hob/ping` 探不通）时不放一个点了打不开的链接，也不嵌 iframe：按钮换成「地址打不开」，点了去设置 → 应用。
   - 嵌着打开时 iframe 带 `allow-scripts allow-forms allow-same-origin`：私有应用要用自己的 cookie 和 localStorage。应用地址和 Hob 不在同一个站点（主机名最后两段不同）时不嵌，改成新窗口打开，跳站的 iframe 里的 cookie 会被浏览器当第三方 cookie 拦掉。

@@ -83,6 +83,11 @@ export function assistantDir(home: string, id: string): string {
   return join(home, "assistants", id);
 }
 
+/** 用户在界面上传的应用图标：存在应用数据里，不写进应用目录（每个应用一张，文件名是应用 id 加扩展名）。 */
+export function assistantAppIconsDir(home: string, id: string): string {
+  return join(assistantDir(home, id), "app-icons");
+}
+
 /** 这个助手的任务目录。 */
 export function assistantJobsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "jobs");

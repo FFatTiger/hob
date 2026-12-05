@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { APP_ICON_PRESET_NAMES } from "../../shared/app-icons.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
+import { iconFromArg } from "./app-icon.ts";
+import { assistantFilesDir } from "./config.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -43,15 +46,20 @@ function errorText(error: unknown): string {
 const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
 
 const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（默认），key 有访问密钥的人，public 任何拿到地址的人。换成 key 或 public 会请用户确认";
+
+/** icon 参数怎么填：工具说明只写这个，不说什么时候值得生图（那个交给模型按情况判断）。 */
+const ICON_DESCRIPTION = `应用的图标：一个预设图标的名字（${APP_ICON_PRESET_NAMES.join("、")}），或者一张图片：应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的绝对路径。不填就用应用自带的图标，也没有时是通用的「应用」预设`;
 /** 工具返回里「谁能打开」的说法。 */
 const WHO_CAN_OPEN: Record<AppAccess, string> = { private: "只有登录 Hob 的用户能打开", key: "有访问密钥的人能打开", public: "任何拿到地址的人都能打开，不用登录" };
 
 const STOP_DESCRIPTION = "停掉一个应用，它不再运行，目录和设置都留着，之后可以用 start_app 再启动。";
+/** 换图标：不改应用的运行状态。 */
+const SET_ICON_DESCRIPTION = "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。";
 const SHOW_DESCRIPTION = "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。";
 const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失，地址打不开了。目录里的文件留着。";
 
 /**
- * 应用的四个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
+ * 应用的五个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
  * 任务里启动的，place 是任务所在的会话。cwd 是这个会话的工作目录，相对的 dir 按它算。
  */
 /**
@@ -81,6 +89,21 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
   const whoCanOpen = (rec: AppRecord) => ({ private: "只有登录 Hob 的用户", key: "有访问密钥的人", public: "任何拿到地址的人" })[rec.access];
   const isAccess = (value: unknown): value is AppAccess => value === "private" || value === "key" || value === "public";
 
+  /** icon 参数落在哪个应用上：助手用 generate_image 生成的那张图允许，它不在应用目录里，要复制进应用数据。 */
+  const iconArg = (rec: Pick<AppRecord, "id" | "dir">, value: unknown) => iconFromArg(value, {
+    dir: rec.dir,
+    seed: rec.id,
+    imagesDir: assistantFilesDir(runtime.home, assistantId, "images"),
+    cwd,
+  });
+
+  /** 把图标存到记录上：图不在应用目录里的（生成的那张）读出来存进应用数据，不引用原路径。 */
+  const applyIcon = (rec: AppRecord, arg: ReturnType<typeof iconArg>): void => {
+    if (!arg.ok) throw new Error(arg.error);
+    if ("image" in arg) apps.saveIconImage(rec, readFileSync(arg.image.file), arg.image.ext, "assistant");
+    else apps.setIcon(rec, arg.choice);
+  };
+
   const startApp = {
     name: "start_app",
     label: "启动应用",
@@ -93,6 +116,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
       access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
       autostart: Type.Optional(Type.Boolean({ description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
+      icon: Type.Optional(Type.String({ description: ICON_DESCRIPTION })),
       app: Type.Optional(Type.String({ description: "已有应用的 id：按新参数重启它" })),
     }),
     execute: async (_id: string, params: any) => {
@@ -115,7 +139,11 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         const rec: AppRecord = existing
           ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
           : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
+        const icon = params.icon === undefined || params.icon === "" ? undefined : iconArg(rec, params.icon);
+        if (icon && !icon.ok) throw new Error(icon.error);
         if (existing) apps.stop(existing);
+        // 用户在界面上设过的图标不会被助手重启应用时覆盖；助手没填 icon 时保持原样
+        if (icon?.ok && rec.icon?.by !== "user") applyIcon(rec, icon);
         // 第一次启动落一张卡片到对话里；重启不再发（要在别的对话里给用户看，用 show_app 带 card）
         const firstCard = !rec.itemId;
         if (firstCard) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
@@ -204,6 +232,23 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     },
   };
 
+  const setIconTool = {
+    name: "set_app_icon",
+    label: "换应用图标",
+    description: SET_ICON_DESCRIPTION,
+    parameters: Type.Object({
+      app: Type.String({ description: "应用 id" }),
+      icon: Type.String({ description: ICON_DESCRIPTION }),
+    }),
+    execute: async (_id: string, params: any) => {
+      try {
+        const rec = owned(params.app);
+        applyIcon(rec, iconArg(rec, params.icon));
+        return ok(`已换「${rec.name}」（${rec.id}）的图标，应用照常运行。`);
+      } catch (error) { return fail(errorText(error)); }
+    },
+  };
+
   const deleteApp = {
     name: "delete_app",
     label: "删除应用",
@@ -218,7 +263,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     },
   };
 
-  return [startApp, stopApp, showApp, deleteApp].map((tool) => tool as unknown as ToolDefinition<any, any>);
+  return [startApp, stopApp, showApp, setIconTool, deleteApp].map((tool) => tool as unknown as ToolDefinition<any, any>);
 }
 
 /**

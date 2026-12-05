@@ -2,6 +2,7 @@
 import type {
   Approval,
   ApprovalQuestion,
+  AppSummary,
   Assistant,
   AssistantSummary,
   AssistantTopicSummary,
@@ -88,6 +89,7 @@ import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
+import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
 import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
@@ -3267,6 +3269,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态要是真的什么都没有：一个应用也没有
   const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
+  // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
+  const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
+  for (const app of appList) app.icon ??= defaultIcon(app);
   // 演示用的访问密钥（不是真密钥，只在 ?mock=1 里出现）
   const demoKeys = new Map<string, string>();
   // 打卡页、订单和库存盘点在各自助手的对话末尾有一张卡片：用户提一句，助手做好发出来
@@ -4630,6 +4635,30 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const app = appList.find((entry) => entry.id === id);
       if (!app) throw new ApiError(404, "没有这个应用");
       app.autostart = on;
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    setAppIcon: async (id, form) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const kind = String(form.get("kind") ?? "");
+      if (kind === "default") app.icon = defaultIcon(app);
+      else if (kind === "preset") {
+        const name = String(form.get("name") ?? "");
+        const color = String(form.get("color") ?? "");
+        if (!isAppIconPreset(name)) throw new ApiError(400, "没有这个预设图标。");
+        app.icon = { kind: "preset", name, color: isAppIconTint(color) ? color : appIconTint(app.id) };
+      } else if (kind === "image") {
+        const file = form.get("file");
+        if (!(file instanceof File)) throw new ApiError(400, "没有收到图片。");
+        const url = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new ApiError(400, "这张图读不出来，换一张。"));
+          reader.readAsDataURL(file);
+        });
+        app.icon = { kind: "image", url };
+      } else throw new ApiError(400, "kind 要填 preset、image 或 default。");
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },

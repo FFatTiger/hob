@@ -106,7 +106,8 @@ describe("手机底部标签栏", () => {
     await pill.click();
     await page.waitForSelector(".mpane.chat .mmsgs");
     expect((await page.locator(".mpane.chat .ccap-nm").innerText()).trim()).toBe("写作");
-    expect((await page.locator(".mpane.chat .hov.right .u-text").last().innerText()).trim()).toBe(text);
+    // 演示对话里有时间更晚的旧消息排在后面，所以只看这条有没有发进来
+    await expect.poll(() => page.locator(".mpane.chat .hov.right .u-text").allInnerTexts(), { timeout: 10_000 }).toContain(text);
   }, TIMEOUT);
 
   it("等你处理的卡能直接答，答完这张就不在首页了", async () => {

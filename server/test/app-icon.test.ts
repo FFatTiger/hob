@@ -228,6 +228,19 @@ describe("start_app 的 icon 参数", () => {
     expect(textOf(result)).toContain("没有这张图");
   });
 
+  it("任务里生成的那张图（会话工作目录里 img- 开头的）也认；工作目录里别的图片不认", async () => {
+    const dir = site("fromjob", { "index.html": "<h1>hi</h1>" });
+    const drawn = join(work, "img-abcdef.png");
+    writeFileSync(drawn, "job-drawing");
+    const other = join(work, "family-photo.png");
+    writeFileSync(other, "private");
+    const refused = await run("start_app", { name: "fromjob", summary: "静态网页", dir, web: true, icon: other });
+    expect(refused.isError).toBe(true);
+    const result = await run("start_app", { name: "fromjob", summary: "静态网页", dir, web: true, icon: drawn });
+    expect(result.isError).toBeFalsy();
+    expect(readFileSync(join(assistantAppIconsDir(hob.home, "hob"), "fromjob.png"), "utf8")).toBe("job-drawing");
+  });
+
   it("生成目录里指向外面的符号链接不认", () => {
     const images = assistantFilesDir(hob.home, "hob", "images");
     mkdirSync(images, { recursive: true });

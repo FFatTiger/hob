@@ -119,13 +119,14 @@ function extOf(name: string): string | undefined {
   return ext === "jpeg" ? "jpg" : ext;
 }
 
-/** file 是不是 dir 里面的一个文件（符号链接按真实路径算，跑出去的不算）。 */
-function insideDir(dir: string | undefined, file: string): string | undefined {
+/** file 是不是 dir 里面的一个文件（符号链接按真实路径算，跑出去的不算）；给了 namePrefix 时文件名还要照它开头。 */
+function insideDir(dir: string | undefined, file: string, namePrefix?: string): string | undefined {
   if (!dir || !isAbsolute(file)) return undefined;
   try {
     const base = realpathSync(dir);
     const target = realpathSync(file);
     if (!target.startsWith(`${base}${sep}`)) return undefined;
+    if (namePrefix && !basename(target).startsWith(namePrefix)) return undefined;
     return statSync(target).isFile() ? target : undefined;
   } catch {
     return undefined;
@@ -135,15 +136,16 @@ function insideDir(dir: string | undefined, file: string): string | undefined {
 /**
  * icon 参数：预设的名字就用它，底色按 seed（应用 id）挑一个；图片按上面写的位置找。
  * 图片这里只判断认不认，应用目录里的记成相对路径，别处的交给调用方复制。
+ * 任务里生图写在会话工作目录（img- 开头的文件名），和对话里的 files/images 不是一处，两处都认。
  */
-export function iconFromArg(value: unknown, opts: { dir: string; imagesDir?: string; seed: string }): IconArg {
+export function iconFromArg(value: unknown, opts: { dir: string; imagesDir?: string; cwd?: string; seed: string }): IconArg {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) return { ok: false, error: "icon 要填一个预设图标的名字，或者一张图片的路径。" };
   if (isAppIconPreset(text)) return { ok: true, choice: { kind: "preset", name: text, color: appIconTint(opts.seed), by: "assistant" } };
   if (ICON_EXT.test(text)) {
     const inApp = appFile(opts.dir, text);
     if (inApp) return { ok: true, choice: { kind: "image", path: relative(resolve(opts.dir), inApp).split(sep).join("/"), by: "assistant" } };
-    const generated = insideDir(opts.imagesDir, text);
+    const generated = insideDir(opts.imagesDir, text) ?? insideDir(opts.cwd, text, "img-");
     if (generated) return { ok: true, image: { file: generated, ext: extOf(basename(generated)) ?? "png" } };
     return { ok: false, error: `没有这张图：${text}。图片写应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的那个绝对路径。` };
   }
@@ -167,7 +169,8 @@ export function iconUploadExt(mime: string, name: string): string | undefined {
   if (clean && clean !== "application/octet-stream") return undefined;
   const ext = ICON_EXT.exec(name.toLowerCase())?.[0]?.slice(1).toLowerCase();
   if (ext === "jpeg") return "jpg";
-  return ext && ICON_EXTS.includes(ext) ? ext : undefined;}
+  return ext && ICON_EXTS.includes(ext) ? ext : undefined;
+}
 
 /** 图标地址里的版本：文件变了版本跟着变，浏览器就不会一直用旧图。 */
 export function iconVersion(file: string): string {

@@ -59,7 +59,7 @@ const SHOW_DESCRIPTION = "不填 app 列出你的应用（主助手列出全部�
 const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失，地址打不开了。目录里的文件留着。";
 
 /**
- * 应用的四个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
+ * 应用的五个工具（助手和任务都有，前提是开着执行命令）。应用归属记助手和 place；
  * 任务里启动的，place 是任务所在的会话。cwd 是这个会话的工作目录，相对的 dir 按它算。
  */
 /**
@@ -94,6 +94,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     dir: rec.dir,
     seed: rec.id,
     imagesDir: assistantFilesDir(runtime.home, assistantId, "images"),
+    cwd,
   });
 
   /** 把图标存到记录上：图不在应用目录里的（生成的那张）读出来存进应用数据，不引用原路径。 */

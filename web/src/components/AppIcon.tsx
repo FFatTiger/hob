@@ -27,10 +27,13 @@ export function PresetAppIcon({ name, color, size = 36, className = "" }: { name
 /** 一个应用的图标方块；size 是边长，默认和列表里的一样大（36）。 */
 export function AppIcon({ app, size = 36, className = "" }: { app: AppSummary; size?: number; className?: string }) {
   const icon = app.icon;
-  const classes = `app-icon${className ? ` ${className}` : ""}`;
   if (icon?.kind === "image") {
     const style = { "--app-icon-size": `${size}px` } as React.CSSProperties;
-    return <span className={`${classes} has-img`} style={style}><img src={icon.url} alt="" loading="lazy" draggable={false} /></span>;
+    return (
+      <span className={`app-icon has-img${className ? ` ${className}` : ""}`} style={style}>
+        <img src={icon.url} alt="" loading="lazy" draggable={false} />
+      </span>
+    );
   }
   return <PresetAppIcon name={icon?.name ?? DEFAULT_APP_ICON} color={icon?.color ?? appIconTint(app.id)} size={size} className={className} />;
 }

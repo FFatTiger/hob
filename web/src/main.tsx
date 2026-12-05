@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { App } from "./App.tsx";
+import { App, Crashed } from "./App.tsx";
 import { ImageViewerHost } from "./components/FilePreview.tsx";
 import { startHistory } from "./history.ts";
 import { registerServiceWorker } from "./pwa.ts";
@@ -7,7 +7,7 @@ import { registerServiceWorker } from "./pwa.ts";
 import "github-markdown-css/github-markdown.css";
 import "./styles.css";
 
-createRoot(document.getElementById("root")!).render(<><App /><ImageViewerHost /></>);
+createRoot(document.getElementById("root")!).render(<Crashed><App /><ImageViewerHost /></Crashed>);
 
 // 手机上侧滑 / 返回键退回上一层页面
 startHistory();

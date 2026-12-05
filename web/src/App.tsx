@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
@@ -54,6 +54,28 @@ function useLayers(stack: PanelPage[], owner: string | null) {
 /** 页面已经写了「无法连接 Hob」，原始错误里重复的前缀去掉。 */
 function rawError(text: string): string {
   return text.replace(/^无法连接 Hob：/, "");
+}
+
+/** 界面里哪一块渲染出错，React 会把整页卸掉成白屏；这里接住，给一张能刷新的卡，并写出错误好排查。 */
+export class Crashed extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div className="boot">
+        <div className="boot-card">
+          <div className="t">{t("页面出错了")}</div>
+          <div className="d">{t("刷新一下通常就好；还不行，把下面的错误发给开发者。")}</div>
+          <button className="hob-btn hob-btn-primary" onClick={() => location.reload()}>{t("刷新")}</button>
+          <div className="raw">{error.message || String(error)}</div>
+        </div>
+      </div>
+    );
+  }
 }
 
 export function App() {

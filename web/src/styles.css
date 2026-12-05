@@ -10593,7 +10593,7 @@ main.home { align-items: flex-start; }
    不然两个控件的命中区会互相盖住，点左边那个反而落到右边。 */
 @media (max-width: 767px) {
   .me,
-  .hob-icon-btn,
+  .hob-icon-btn:not(.chead-btn, .side-expand),
   .comp .sendbtn,
   .mcomp .sendbtn,
   .hob-btn,
@@ -10602,7 +10602,7 @@ main.home { align-items: flex-start; }
   .hc-table-switch,
   .iv-bar button,
   .filechip button {
-    position: relative; /* 伪元素的定位基准；.chead-btn 本来就是 absolute，不能放进来，不然对话顶栏的返回键被挤到中间 */
+    position: relative; /* 伪元素的定位基准；自己就是 absolute 的图标键（对话顶栏 .chead-btn、展开左栏 .side-expand）不能放进来，不然被挤回文档流（对话顶栏的返回键跑到中间） */
   }
   .me::after,
   .hob-icon-btn::after,

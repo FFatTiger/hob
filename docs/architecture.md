@@ -187,7 +187,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 - **访问数据**（`app-stats.ts`）：转发给应用的请求记一次请求数，应用回 5xx 或者连不上记一次出错。打开页面的请求（GET，且带 `Sec-Fetch-Dest: document`；没有这个头时看 `Accept` 里有没有 `text/html`）记一次访问；页面里的接口、图片、脚本只算请求。访客按浏览器算：第一次来时 Hob 种一个 `hob-app-vid`（随机值，一年有效，Path 和 `hob-app-<id>` 一样，转发时和 `hob-app-*` 一起在两个方向剥掉），只存它的哈希，不存 IP 和 User-Agent；登录了 Hob 的用户也算一个访客。按设置时区分天存在 `assistants/<id>/app-stats/<应用 id>.json`：每天一个桶（`visits`、`requests`、`errors`、`restarts`、访客哈希（每天最多 5000 个，满了只加次数）和这一天最后一次访问的时间），留 30 天，更早的丢掉；内存里攒着每分钟写一次，Hob 正常退出时再写一次，删除应用时文件一起删。重启次数也记在这里，按天。
   - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。
   - `AppSummary.visitsToday` 只在今天有访问时带，列表每行写「今天 N 次访问」；`show_app` 的返回里有一行数据（访问、人数、今天、请求、出错、最近一次访问、7 天重启）。运行了多久用 `since` 算，不另算在线占比。
-- **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片）、`stop_app`、`show_app`、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
+- **工具**（助手和任务开着执行命令时有）：`start_app`（新建或按新参数重启，第一次启动在对话里落一张 `app` 卡片；重启不发，返回里如实写没发）、`stop_app`、`show_app`（`card: true` 时把这个应用的卡片发到当前对话，用来在别的对话里给用户看已有的应用）、`delete_app`。目录按 `validateWorkspaceCwd` 检查（不能是数据目录或它的上级）。`access` 换成 `key` 或 `public` 不直接改，发一张选择卡（`Approval.app` 记着要换成的档位），卡上写清给谁看（有访问密钥的人 / 任何拿到地址的人），用户选了才改；换回 `private` 不用确认。工具返回写现在谁能打开，`key` 时说带密钥的链接在 Hob 的应用页复制。
 - **应用发来的消息**：应用里 `tools.$notify(text)` 落一行提醒（前面标上应用名），`tools.$handoff(text)` 作为 `[hob-event]` 交给助手。同一句 10 分钟内只送一次，每个应用每小时最多 20 条，超了落一行说明。
 - **地址**（`config.json` 的 `apps`，环境变量 `HOB_APPS_PORT`（数字或 `off`）、`HOB_APPS_URL`、`HOB_APPS_SAME_ORIGIN=1` 优先）：
   - 默认独立端口：Hob 端口 + 1（`sameOrigin` 时应用走 Hob 自己的地址，`port` 不写就不开），`http://<打开 Hob 的主机名>:<端口>/<id>/`；
@@ -267,7 +267,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 | `send_file(path)` | 把文件作为文件卡片发到对话；相对路径以当前工作目录为准。页面只读得到 Hob 自己的目录和任务工作目录，范围外的文件先复制到 `assistants/<id>/files/sent/` 再发；密钥类文件照样拒绝 |
 | `generate_image(prompt, size?, refs?)` | 配置图像生成且助手能力开启时可直接生图，结果自动显示在对话 |
 | `show_page(title, summary, html)` | 助手写正文 HTML 片段，Hob 套上自带样式（亮暗跟随）和离线 CSP 存为单页，发页面卡后结束本轮；对话生成时通过实时事件展示草稿（助手话题带 `topicId`）；群会话不注册；通用设置可关闭 |
-| `start_app(name, summary, dir, command?, web?, access?, autostart?, app?)` / `stop_app(app)` / `show_app(app?)` / `delete_app(app)` | 应用：一直替用户跑着的程序（见下文「应用」）。助手和任务开着执行命令时都有；归属记助手和 `Place`，任务里启动的归任务所在的会话。`app` 填已有应用的 id 就是按新参数重启；第一次启动由代码在对话里落一张 `app` 卡片，重启不再发；`access` 换成 `key` 或 `public` 只发确认卡（`Approval.app`），用户选了才改；`autostart` 是 Hob 重启后要不要自动拉起来（默认要），返回里写明现在随不随 Hob 启动 |
+| `start_app(name, summary, dir, command?, web?, access?, autostart?, app?)` / `stop_app(app)` / `show_app(app?, card?)` / `delete_app(app)` | 应用：一直替用户跑着的程序（见下文「应用」）。助手和任务开着执行命令时都有；归属记助手和 `Place`，任务里启动的归任务所在的会话。`app` 填已有应用的 id 就是按新参数重启；第一次启动由代码在对话里落一张 `app` 卡片，重启不再发（要在当前对话出卡片用 `show_app` 带 `card`）；`access` 换成 `key` 或 `public` 只发确认卡（`Approval.app`），用户选了才改；`autostart` 是 Hob 重启后要不要自动拉起来（默认要），返回里写明现在随不随 Hob 启动 |
 | `search_history(query, ...)` | 检索单聊/主对话、群/群话题和助手话题（`ConversationRef` 为 `topic`）的历史消息 |
 | `web_search(query, depth?, max?)` / `web_fetch(url, raw?)` | 已启用联网搜索时可直接搜索或读取网页，搜索服务商按设置的优先级使用 |
 

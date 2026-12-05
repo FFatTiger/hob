@@ -47,7 +47,7 @@ const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（
 const WHO_CAN_OPEN: Record<AppAccess, string> = { private: "只有登录 Hob 的用户能打开", key: "有访问密钥的人能打开", public: "任何拿到地址的人都能打开，不用登录" };
 
 const STOP_DESCRIPTION = "停掉一个应用，它不再运行，目录和设置都留着，之后可以用 start_app 再启动。";
-const SHOW_DESCRIPTION = "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。";
+const SHOW_DESCRIPTION = "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。";
 const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失，地址打不开了。目录里的文件留着。";
 
 /**
@@ -116,8 +116,9 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
           : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
         if (existing) apps.stop(existing);
-        // 第一次启动落一张卡片到对话里；重启不再发
-        if (!rec.itemId) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
+        // 第一次启动落一张卡片到对话里；重启不再发（要在别的对话里给用户看，用 show_app 带 card）
+        const firstCard = !rec.itemId;
+        if (firstCard) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;
         // 换回只有登录的用户不用确认；换成 key 或 public 只发确认卡，用户选了才改（卡片答完之前照旧）
         let pending: AppAccess | undefined;
         const access = params.access;
@@ -146,7 +147,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (rec.access === "key") lines.push("带密钥的链接在 Hob 的应用页复制，发给要用的人。");
         if (address.unavailable) lines.push(`用户那边的地址还没配好：${address.unavailable}`);
         if (child && rec.web) lines.push(`本机试用：curl http://127.0.0.1:${apps.port(rec.id)}/（直连程序，不用登录）。`);
-        lines.push("对话里已经发了这个应用的卡片。");
+        lines.push(firstCard ? "对话里已经发了这个应用的卡片。" : "这次是重启，没有新发卡片：卡片还在第一次启动它的那个对话里。要在这个对话里给用户看卡片，用 show_app 带 app 和 card。");
         return ok(lines.join("\n"), { app: rec.id });
       } catch (error) {
         return fail(errorText(error));
@@ -172,7 +173,10 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     name: "show_app",
     label: "查看应用",
     description: SHOW_DESCRIPTION,
-    parameters: Type.Object({ app: Type.Optional(Type.String({ description: "应用 id；不填列出全部" })) }),
+    parameters: Type.Object({
+      app: Type.Optional(Type.String({ description: "应用 id；不填列出全部" })),
+      card: Type.Optional(Type.Boolean({ description: "true：把这个应用的卡片发到当前对话，用户点卡片就能打开。要填 app" })),
+    }),
     execute: async (_id: string, params: any) => {
       try {
         if (params.app === undefined || params.app === "") {
@@ -181,6 +185,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}`).join("\n"));
         }
         const rec = owned(params.app);
+        if (params.card === true) await router.addItem(assistantId, { kind: "app", appId: rec.id }, place);
         const stats = apps.statsOf(rec);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
@@ -193,6 +198,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,
           `随 Hob 启动：${autostartText(rec)}`,
           `最近输出：\n${out || "（没有输出）"}`,
+          ...(params.card === true ? ["这个应用的卡片已经发到这个对话。"] : []),
         ].join("\n"));
       } catch (error) { return fail(errorText(error)); }
     },

@@ -293,6 +293,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "API Key 格式无效。": "Invalid API key format.",
   "API Key 被拒绝。": "API key was rejected.",
   "Kioku 数据库暂不可用。": "Kioku database is temporarily unavailable.",
+  "Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。": "Kioku database check failed. Check the database configuration, extensions, or master key.",
   "Kioku 服务版本不兼容。": "Kioku server version is incompatible.",
   "Kioku 服务返回了重定向，请填写最终地址。": "Kioku server returned a redirect; enter the final URL.",
   "记忆关闭": "Off",

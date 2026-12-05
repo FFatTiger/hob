@@ -69,6 +69,7 @@ export function kiokuTestReason(reason: Exclude<KiokuTestResult, { ok: true }>["
     case "invalid_key": return t("API Key 格式无效。");
     case "unauthorized": return t("API Key 被拒绝。");
     case "database_unavailable": return t("Kioku 数据库暂不可用。");
+    case "database_failed": return t("Kioku 数据库检查未通过，请检查数据库配置、扩展或主密钥。");
     case "incompatible_api": return t("Kioku 服务版本不兼容。");
     case "redirect": return t("Kioku 服务返回了重定向，请填写最终地址。");
     case "unreachable": return t("无法连接该地址。");

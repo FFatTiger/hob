@@ -10,6 +10,7 @@ import { lookOf } from "../../shared/look.ts";
 import type { Assistant, BackgroundSettings, Job } from "../../shared/types.ts";
 import { assistantTodosPath } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
+import { RouterManager } from "../src/router.ts";
 import { assistantJobResultEvent, sedimentHint } from "../src/jobs.ts";
 import { defaultSettings, SettingsStore } from "../src/settings.ts";
 import { writeTodos } from "../src/todos.ts";
@@ -127,9 +128,15 @@ describe("关掉以后不调模型", () => {
       expect(hob.runtime.router.suggestionsFor("hob")).toBeUndefined();
       await hob.runtime.router.generateSuggestionsFor("hob");
       expect(hob.faux.state.callCount).toBe(0);
-      // 文件里以前存的推荐，开关关着时读进来也不显示
+      // 文件里以前存的推荐：重启读进来也不显示，并且被清掉
       writeFileSync(join(hob.home, "system", "suggestions.json"), JSON.stringify({ items: { hob: ["继续整理"] } }));
-      expect(hob.runtime.router.suggestionsFor("hob")).toBeUndefined();
+      const restarted = new RouterManager(hob.runtime);
+      try {
+        expect(restarted.suggestionsFor("hob")).toBeUndefined();
+        expect(JSON.parse(readFileSync(join(hob.home, "system", "suggestions.json"), "utf8")).items).toEqual({});
+      } finally {
+        restarted.disposeAll();
+      }
     } finally {
       hob.close();
     }

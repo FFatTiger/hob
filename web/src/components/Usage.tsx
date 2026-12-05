@@ -1,9 +1,10 @@
 // 设置 → 消耗：从会话文件统计的请求、token 和估算花费（数据来源见 docs/architecture.md“消耗”）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRow, UsageView } from "../../../shared/types.ts";
+import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
 import { DelayedText, Empty } from "./Empty.tsx";
 import { Group, PageHead, Seg } from "./SettingsParts.tsx";
 import { loadUsage, saveUsagePrice, useApp } from "../store.ts";
+import { usageRowCost, usageSourceLabel, USAGE_SOURCES } from "../usage-view.ts";
 import { fmtWhen } from "../util.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
 
@@ -84,11 +85,6 @@ function usagePercent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
-/** 一行用掉多少钱（美元）：四项 token 各乘自己的单价，再除以一百万。 */
-function usageRowCost(row: UsageRow, price: TokenPrice): number {
-  return (row.input * price.input + row.output * price.output + row.cacheRead * price.cacheRead + row.cacheWrite * price.cacheWrite) / 1e6;
-}
-
 /** 输入侧 token（含缓存读和缓存写）。 */
 function usageInput(row: UsageRow): number {
   return row.input + row.cacheRead + row.cacheWrite;
@@ -148,7 +144,7 @@ export function UsageSection() {
   if (error) {
     return (
       <>
-        <PageHead title={t("消耗")} desc={t("对话和任务消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
+        <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
         <div className="badline" role="status">{error}</div>
       </>
     );
@@ -244,22 +240,36 @@ function UsagePage({ view }: { view: UsageView }) {
   }, [current, prices]);
 
   const whoRows = useMemo(() => {
-    const byAssistant = new Map<string, { chat: number; job: number; requests: number }>();
+    const byAssistant = new Map<string, { chat: number; job: number; background: number; requests: number }>();
     for (const row of current) {
-      const entry = byAssistant.get(row.assistantId) ?? { chat: 0, job: 0, requests: 0 };
+      const entry = byAssistant.get(row.assistantId) ?? { chat: 0, job: 0, background: 0, requests: 0 };
       const price = prices.models[row.model]?.price;
-      if (price) entry[row.source === "chat" ? "chat" : "job"] += usageRowCost(row, price);
+      if (price) entry[row.source === "chat" ? "chat" : row.source === "job" ? "job" : "background"] += usageRowCost(row, price);
       entry.requests += row.requests;
       byAssistant.set(row.assistantId, entry);
     }
     return view.assistants
       .map((assistant) => {
-        const entry = byAssistant.get(assistant.id) ?? { chat: 0, job: 0, requests: 0 };
-        return { ...assistant, ...entry, cost: entry.chat + entry.job };
+        const entry = byAssistant.get(assistant.id) ?? { chat: 0, job: 0, background: 0, requests: 0 };
+        return { ...assistant, ...entry, cost: entry.chat + entry.job + entry.background };
       })
       .filter((row) => row.requests > 0)
       .sort((a, b) => b.cost - a.cost);
   }, [current, prices, view.assistants]);
+
+  /** 按来源：对话、任务和每一种后台功能分开。 */
+  const sourceRows = useMemo(() => {
+    const bySource = new Map<UsageSource, { requests: number; tokens: number; cost: number }>();
+    for (const row of current) {
+      const entry = bySource.get(row.source) ?? { requests: 0, tokens: 0, cost: 0 };
+      entry.requests += row.requests;
+      entry.tokens += usageInput(row) + row.output;
+      const price = prices.models[row.model]?.price;
+      if (price) entry.cost += usageRowCost(row, price);
+      bySource.set(row.source, entry);
+    }
+    return USAGE_SOURCES.filter((source) => bySource.has(source)).map((source) => ({ source, ...bySource.get(source)! }));
+  }, [current, prices]);
 
   /** 热力图：最近一年，一周一列，周一开始。 */
   const heat = useMemo(() => {
@@ -315,6 +325,7 @@ function UsagePage({ view }: { view: UsageView }) {
   const note = priceNote(prices);
   const maxModelCost = Math.max(0, ...modelRows.map((row) => row.cost ?? 0));
   const maxWhoCost = Math.max(0, ...whoRows.map((row) => row.cost));
+  const maxSourceCost = Math.max(0, ...sourceRows.map((row) => row.cost));
   const yearSums = year.reduce((sum, day) => {
     const entry = perDay.get(day);
     return { requests: sum.requests + (entry?.requests ?? 0) };
@@ -374,7 +385,7 @@ function UsagePage({ view }: { view: UsageView }) {
 
   return (
     <>
-      <PageHead title={t("消耗")} desc={t("对话和任务消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
+      <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
 
       <Group>
         <div className="u-seg">
@@ -525,15 +536,39 @@ function UsagePage({ view }: { view: UsageView }) {
       </Group>
 
       <Group>
+        <div className="lbl">{t("按来源 · {range}", { range: rangeLabel })}</div>
+        <div className="group-card settings-card u-cards">
+          {sourceRows.length ? sourceRows.map((row) => {
+            const share = maxSourceCost > 0 ? (row.cost / maxSourceCost) * 100 : 0;
+            return (
+              <div className="u-wrow" key={row.source}>
+                <b>{usageSourceLabel(row.source)}</b>
+                <span>{t("{n} 次请求 · {tokens} token", { n: row.requests, tokens: usageCount(row.tokens) })}</span>
+                <div className="u-bar"><i style={{ width: `${share}%` }} /></div>
+                <div className="u-num strong">{usageMoney(row.cost)}</div>
+              </div>
+            );
+          }) : <Empty>{t("这段时间没有用量")}</Empty>}
+        </div>
+        <div className="note">{t("对话和任务从会话文件统计；动态、主动联系、推荐提问、首页推荐、话题起名和头像标志物各自记下自己调模型用的量。")}</div>
+      </Group>
+
+      <Group>
         <div className="lbl">{t("按助手 · {range}", { range: rangeLabel })}</div>
         <div className="group-card settings-card u-cards">
           {whoRows.length ? whoRows.map((row) => {
-            const total = row.chat + row.job;
+            const total = row.chat + row.job + row.background;
             const share = maxWhoCost > 0 ? (row.cost / maxWhoCost) * 100 : 0;
             return (
               <div className="u-wrow" key={row.id}>
                 <b title={row.name}>{row.name}{row.archived ? `（${t("已归档")}）` : ""}</b>
-                <span>{total ? t("对话 {chat} · 任务 {job}", { chat: usagePercent(row.chat / total), job: usagePercent(row.job / total) }) : t("对话 — · 任务 —")}</span>
+                <span>
+                  {total
+                    ? row.background > 0
+                      ? t("对话 {chat} · 任务 {job} · 后台 {background}", { chat: usagePercent(row.chat / total), job: usagePercent(row.job / total), background: usagePercent(row.background / total) })
+                      : t("对话 {chat} · 任务 {job}", { chat: usagePercent(row.chat / total), job: usagePercent(row.job / total) })
+                    : t("对话 — · 任务 —")}
+                </span>
                 <div className="u-bar"><i style={{ width: `${share}%` }} /></div>
                 <div className="u-num strong">{usageMoney(row.cost)}</div>
               </div>

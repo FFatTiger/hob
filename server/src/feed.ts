@@ -380,7 +380,6 @@ export class FeedService {
     if (about.length) lines.push("", "用户：", ...about.map((line) => `- ${line}`));
     const rules = [...this.runtime.store.globalRules(), ...this.runtime.store.rules(assistant.id)];
     if (rules.length) lines.push("", "用户定的规则：", ...rules.map((rule) => `- ${rule.text}`));
-    if (general.feed?.enabled === false) lines.push("", "用户关掉了动态，这一轮不要发。");
     const memory = this.memoryText();
     if (memory) lines.push("", "记忆里记着的（用户以前的偏好、决定和约定）：", memory);
     return lines.join("\n");
@@ -499,8 +498,9 @@ export class FeedService {
     };
   }
 
-  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。 */
+  /** 一个助手的动态这一轮：独立后台会话，用它的任务模型；不进对话、不进任务列表。关掉时根本不跑这一轮。 */
   async runRound(assistant: Assistant, now: Date = new Date()): Promise<void> {
+    if (!this.settings().enabled) return;
     if (this.remainingToday(now) <= 0) return;
     const tools = searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers);
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数

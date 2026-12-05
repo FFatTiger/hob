@@ -6,6 +6,8 @@ import { assistantTopicDir, assistantTopicTodosPath } from "./config.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId } from "./place.ts";
 import { allowedRefs, assistantTopicModelPick, checkAssistantModels, followUpPick } from "./models.ts";
+import { backgroundSettings } from "../../shared/background.ts";
+import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Store } from "./store.ts";
 import { clearTodos, readTodos } from "./todos.ts";
@@ -228,6 +230,7 @@ export class AssistantTopicManager {
   }
 
   private async autoName(aid: string, tid: string, text: string): Promise<void> {
+    if (!backgroundSettings(this.runtime.settings.settings.general).topicName) return;
     const assistant = this.store.assistant(aid);
     if (!assistant) return;
     await this.runtime.models.get();
@@ -235,7 +238,8 @@ export class AssistantTopicManager {
     if (!pick) return;
     const model = await this.runtime.pi.model(pick.ref);
     const piRuntime = await this.runtime.pi.runtime();
-    const response = await piRuntime.completeSimple(
+    const response = await completeWithUsage(
+      piRuntime,
       model,
       {
         systemPrompt: "根据用户的第一条消息起一个简短的话题标题，用用户说话的语言写，不超过 12 个字。只输出标题本身，不加引号、句号或多余解释。",
@@ -247,6 +251,7 @@ export class AssistantTopicManager {
         signal: AbortSignal.timeout(15_000),
         disableContinuation: true,
       } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
+      { home: this.runtime.home, source: "topic-name", assistantId: aid },
     );
     if (response.stopReason === "error" || response.stopReason === "aborted") return;
     const generated = cleanGeneratedTitle(textOfContent(response.content));

@@ -36,6 +36,7 @@ import { overviewTool } from "./overview.ts";
 import { buildWorkerPrompt, type Abilities, type PromptSettings } from "./prompt.ts";
 import { loadedVisibleSkills, skillDirOf, visibleSkills } from "./skills.ts";
 import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assistant-skills.ts";
+import { backgroundSettings } from "../../shared/background.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { briefModelError, showPath } from "./text.ts";
@@ -205,11 +206,13 @@ export function sedimentHint(home: string, job: Job, skills: SkillName[] = usabl
 }
 
 /** 发给任务所属助手的结果事件。转交结束发给 Hob 的汇总用它不带提醒的那份（delegations.ts）。 */
-export function assistantJobResultEvent(home: string, job: Job, options: { prefix?: string; toolCount?: number; group?: Group; skills?: SkillName[] } = {}): string {
+export function assistantJobResultEvent(home: string, job: Job, options: { prefix?: string; toolCount?: number; group?: Group; skills?: SkillName[]; sedimentHint?: boolean } = {}): string {
   const skills = options.skills ?? combinedSkills(home, job.assistantId, options.group);
   const skillTitles = (job.skillsUsed ?? []).map((name) => skills.find((skill) => skill.name === name)?.title ?? name);
   const filesNote = job.files?.length ? `\n任务交来的文件：${job.files.join("、")}。` : "";
-  const text = jobResultEvent(job, options.prefix ?? jobResultHeader(job), skillTitles, options.toolCount ?? job.stats.reads + job.stats.commands + job.stats.edits, sedimentHint(home, job, skills));
+  // 设置里关掉「任务结束提示沉淀技能」就不再带这一句，任务本身照常结束
+  const hint = options.sedimentHint === false ? undefined : sedimentHint(home, job, skills);
+  const text = jobResultEvent(job, options.prefix ?? jobResultHeader(job), skillTitles, options.toolCount ?? job.stats.reads + job.stats.commands + job.stats.edits, hint);
   return `${text}${filesNote}`;
 }
 
@@ -990,13 +993,14 @@ export class JobManager {
         const updated = { ...routine, runs };
         this.store.saveRoutine(updated);
         this.bus.emit({ type: "routine", routine: updated });
-        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills }), {
+        const resultsHint = backgroundSettings(this.runtime.settings.settings.general).sedimentHint;
+        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
           routine: { id: routine.id, name: routine.name, jobId: job.id },
           ...resultDetails,
         }).catch((error) => console.error("发送定时任务结果失败：", error));
       }
     } else if (assistant) {
-      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills });
+      const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint });
       if (delegationId) {
         void this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
           this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);

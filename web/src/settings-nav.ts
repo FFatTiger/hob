@@ -7,7 +7,7 @@ export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "us
   { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
   { id: "workspace", items: ["skills", "desktop", "apps", "work"] },
-  { id: "usage", items: ["usage", "about"] },
+  { id: "usage", items: ["usage", "background", "about"] },
 ];
 
 export function sectionGroupLabel(id: (typeof SECTION_GROUPS)[number]["id"]): string {
@@ -35,6 +35,7 @@ export function sectionLabel(id: SettingsSection): string {
     case "apps": return t("应用");
     case "work": return t("任务");
     case "usage": return t("消耗");
+    case "background": return t("后台功能");
     case "push": return t("通知");
     case "about": return t("关于");
   }
@@ -57,6 +58,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "apps": return "apps";
     case "work": return "tasks";
     case "usage": return "chart";
+    case "background": return "spark";
     case "about": return "info";
   }
 }
@@ -97,6 +99,8 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
     case "usage":
       return [t("消耗"), t("请求"), t("输入 token"), t("输出 token"), t("花费"), t("单价"), t("缓存命中"), "usage token cost"].join(" ");
+    case "background":
+      return [t("后台功能"), t("动态"), t("主动联系"), t("推荐提问"), t("首页推荐"), t("沉淀技能"), t("话题自动起名"), t("头像标志物"), t("记忆"), "background features feed proactive follow-up"].join(" ");
     case "about":
       return [t("关于"), t("Hob 版本"), t("数据目录"), t("有新版本 {version}"), "GitHub about version"].join(" ");
   }

@@ -386,6 +386,35 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
       }
     }
   });
+  // 后台功能：最近 7 天各有几次调用，量比对话小；设置 → 后台功能每行写最近 7 天的花费，消耗页按来源分开
+  const background: { source: UsageRow["source"]; assistantId: string; model: number; base: number }[] = [
+    { source: "feed", assistantId: "hob", model: 0, base: 2 },
+    { source: "proactive", assistantId: "hob", model: 1, base: 1 },
+    { source: "follow-up", assistantId: "hob", model: 2, base: 6 },
+    { source: "home", assistantId: "hob", model: 2, base: 4 },
+    { source: "topic-name", assistantId: "page", model: 2, base: 1 },
+    { source: "look", assistantId: "page", model: 2, base: 1 },
+  ];
+  days.slice(-7).forEach((day, index) => {
+    for (const item of background) {
+      const model = USAGE_MODELS[item.model]!;
+      const requests = item.base + (index % 3 === 0 ? 1 : 0);
+      const input = requests * model.input;
+      const cacheRead = Math.round(input * model.cache);
+      rows.push({
+        day,
+        assistantId: item.assistantId,
+        source: item.source,
+        provider: model.provider,
+        model: model.id,
+        requests,
+        input: input - cacheRead,
+        output: Math.round(requests * model.output),
+        cacheRead,
+        cacheWrite: Math.round((input - cacheRead) * 0.15),
+      });
+    }
+  });
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 

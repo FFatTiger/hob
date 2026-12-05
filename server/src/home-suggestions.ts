@@ -20,6 +20,8 @@ import {
   type FollowUpTurn,
 } from "./follow-up.ts";
 import { followUpPick } from "./models.ts";
+import { backgroundSettings } from "../../shared/background.ts";
+import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 /** 后台多久看一次材料。和主动联系分开：首页推荐不看安静时段，也不占主动联系每天说几句话的名额。 */
@@ -206,14 +208,15 @@ export async function generateHomeSuggestions(
   runtime: { completeSimple: (model: Model<any>, context: Context, options?: Record<string, unknown>) => Promise<AssistantMessage> },
   model: Model<any>,
   material: HomeMaterial,
+  usage: { home?: string; assistantId?: string } = {},
 ): Promise<HomeSuggestion[]> {
   try {
-    const response = await runtime.completeSimple(model, homeContext(material), {
+    const response = await completeWithUsage(runtime, model, homeContext(material), {
       reasoning: "off",
       maxTokens: 512,
       signal: AbortSignal.timeout(30_000),
       disableContinuation: true,
-    });
+    }, { source: "home", ...usage });
     if (response.stopReason === "error" || response.stopReason === "aborted") return [];
     return parseHomeSuggestions(assistantText(response), material.assistantIds);
   } catch (error) {
@@ -239,8 +242,14 @@ export class HomeSuggestionsService {
     return this.loaded;
   }
 
-  /** 现在的推荐：已经归档的助手提出的不再显示。 */items(): HomeSuggestion[] {
+  /** 现在的推荐：关掉时不显示（旧结果还在文件里，重新打开后下一轮会按新材料重想），已经归档的助手提出的也不显示。 */
+  items(): HomeSuggestion[] {
+    if (!this.enabled()) return [];
     return this.state().items.filter((item) => Boolean(this.runtime.store.assistant(item.assistantId)));
+  }
+
+  private enabled(): boolean {
+    return backgroundSettings(this.runtime.settings.settings.general).homeSuggestions;
   }
 
   /** 用户开口跟某个助手说话了：首页上给他的那几颗先拿掉，不等下一轮；对话变了，下一轮会照新的材料重想。 */
@@ -267,12 +276,27 @@ export class HomeSuggestionsService {
   }
 
   start(): void {
+    this.reload();
+    // 启动时先看一次：关着的时候手上的事变了的话，不用等满一个间隔
+    if (this.enabled()) void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
+  }
+
+  /** 开关变了：关掉就停排、清掉已有推荐；重新打开立刻看一次。 */
+  reload(): void {
     this.stop();
+    if (!this.enabled()) {
+      this.clear();
+      return;
+    }
     this.cron = new Cron(intervalCron(INTERVAL_MINUTES), { timezone: this.runtime.settings.settings.general.timezone }, () => {
       void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
     });
-    // 启动时先看一次：关着的时候手上的事变了的话，不用等满一个间隔
-    void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
+  }
+
+  private clear(): void {
+    const previous = this.state().items;
+    if (previous.length > 0 || this.state().fingerprint) this.save({ items: [] });
+    this.publish([], previous);
   }
 
   stop(): void {
@@ -280,17 +304,18 @@ export class HomeSuggestionsService {
     this.cron = undefined;
   }
 
-  /** 看一次材料：指纹没变就不调模型；材料空了就把推荐清掉。 */
+  /** 看一次材料：关掉直接清掉；指纹没变就不调模型；材料空了也把推荐清掉。 */
   async refresh(now: Date = new Date()): Promise<void> {
+    if (!this.enabled()) {
+      this.clear();
+      return;
+    }
     if (this.running) return;
     this.running = true;
     try {
       const material = homeMaterial(this.runtime, now);
       if (!material) {
-        const cleared = { items: [] };
-        const previous = this.state().items;
-        if (previous.length > 0 || this.state().fingerprint) this.save(cleared);
-        this.publish(cleared.items, previous);
+        this.clear();
         return;
       }
       const primary = this.runtime.store.assistants().find((assistant) => assistant.primary);
@@ -301,7 +326,7 @@ export class HomeSuggestionsService {
       const fingerprint = `${material.fingerprint}|${pick.ref}`;
       if (this.state().fingerprint === fingerprint) return;
       const model = await this.runtime.pi.model(pick.ref);
-      const items = await generateHomeSuggestions(await this.runtime.pi.runtime(), model, material);
+      const items = await generateHomeSuggestions(await this.runtime.pi.runtime(), model, material, { home: this.runtime.home, assistantId: primary.id });
       const previous = this.state().items;
       this.save({ fingerprint, at: now.toISOString(), items });
       this.publish(items, previous);

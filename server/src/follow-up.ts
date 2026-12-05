@@ -2,6 +2,7 @@ import type { AssistantMessage, Context, Message, Model } from "@earendil-works/
 import { basename } from "node:path";
 import { attachmentName, isImagePath } from "../../shared/media.ts";
 import type { GroupItem, Item } from "../../shared/types.ts";
+import { completeWithUsage } from "./background-usage.ts";
 
 /** 给推荐提问模型的固定系统提示词。 */
 export const FOLLOW_UP_SYSTEM_PROMPT = `你在给一段对话想「用户接下来可能会说的话」。这些话会显示在输入框上方，用户点一下就原样发给助手，所以每一句都要是用户自己会说的话：用用户的口吻，简短，具体到这段对话里的事，发出去以后助手能直接接着做。
@@ -280,14 +281,15 @@ export async function generateFollowUpSuggestions(
   runtime: { completeSimple: (model: Model<any>, context: Context, options?: Record<string, unknown>) => Promise<AssistantMessage> },
   model: Model<any>,
   turns: readonly FollowUpTurn[],
+  usage: { home?: string; assistantId?: string } = {},
 ): Promise<string[]> {
   try {
-    const response = await runtime.completeSimple(model, followUpContext(FOLLOW_UP_SYSTEM_PROMPT, turns, model), {
+    const response = await completeWithUsage(runtime, model, followUpContext(FOLLOW_UP_SYSTEM_PROMPT, turns, model), {
       reasoning: "off",
       maxTokens: 256,
       signal: AbortSignal.timeout(30_000),
       disableContinuation: true,
-    });
+    }, { source: "follow-up", ...usage });
     if (response.stopReason === "error" || response.stopReason === "aborted") return [];
     return parseSuggestions(assistantText(response));
   } catch (error) {

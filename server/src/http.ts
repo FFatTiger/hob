@@ -53,6 +53,7 @@ import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY
 import { parseSprite } from "../../shared/sprites.ts";
 import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
 import { groupDefaultModelPick, groupModelPick, checkModelsPatch } from "./models.ts";
+import { backgroundSettings } from "../../shared/background.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { saveLoreConnection, testLoreConnection } from "./memory.ts";
 import { verifyPassword } from "./password.ts";
@@ -288,6 +289,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.routines.reload();
     runtime.proactive.reload();
     runtime.feed.reload();
+    runtime.homeSuggestions.reload();
+    // 关掉推荐提问：已经想好、还在输入框上方的那几句一起清掉，不等到下一轮
+    if (!backgroundSettings(next.settings.general).followUp) router.clearAllSuggestions();
     return c.json(next);
   });
 

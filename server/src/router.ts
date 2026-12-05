@@ -56,6 +56,7 @@ import { openHandedOverTopics, reactionsList, type AssistantState } from "./stor
 import { TOPIC_CLOSED } from "./groups.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
 import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
+import { backgroundSettings } from "../../shared/background.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
@@ -731,6 +732,11 @@ export class RouterManager {
       }
     }
     this.loadSuggestions();
+    // 开关关着的时候不留旧推荐：重新打开时从新材料重新想，不把关之前的拿回来
+    if (!backgroundSettings(runtime.settings.settings.general).followUp && this.suggestions.size) {
+      this.suggestions.clear();
+      this.saveSuggestions();
+    }
   }
 
   private get store() {
@@ -2652,6 +2658,7 @@ export class RouterManager {
   }
 
   suggestionsFor(assistantId: string, place?: Place): string[] | undefined {
+    if (!backgroundSettings(this.runtime.settings.settings.general).followUp) return undefined;
     return this.suggestions.get(this.suggestionKey(assistantId, place));
   }
 
@@ -2664,8 +2671,41 @@ export class RouterManager {
     this.publishPlaceSummary(assistantId, place);
   }
 
-  /** 在一轮真正停下后后台生成推荐提问；结果只接受当前这一轮。 */
+  /** 设置里关掉推荐提问：清掉所有会话存着的推荐并推给界面，正在想的那一轮也不收结果。 */
+  clearAllSuggestions(): void {
+    const keys = [...this.suggestions.keys()];
+    if (!keys.length) return;
+    const places: { assistantId: string; place?: Place }[] = [];
+    for (const key of keys) {
+      const place = this.placeOfSuggestionKey(key);
+      if (place) places.push(place);
+    }
+    this.suggestions.clear();
+    for (const key of keys) this.suggestionEpoch.set(key, (this.suggestionEpoch.get(key) ?? 0) + 1);
+    this.saveSuggestions();
+    for (const item of places) this.publishPlaceSummary(item.assistantId, item.place);
+  }
+
+  /** 推荐提问的键：群是 group:<gid>，话题是 topic:<tid>（话题 id 全局唯一），其余是助手 id。 */
+  private placeOfSuggestionKey(key: string): { assistantId: string; place?: Place } | undefined {
+    if (key.startsWith("group:")) {
+      const groupId = key.slice("group:".length);
+      const group = this.store.group(groupId);
+      return group ? { assistantId: group.ownerId, place: { groupId } } : undefined;
+    }
+    if (key.startsWith("topic:")) {
+      const topicId = key.slice("topic:".length);
+      for (const assistant of this.store.assistants()) {
+        if (this.store.assistantTopic(assistant.id, topicId)) return { assistantId: assistant.id, place: { topicId } };
+      }
+      return undefined;
+    }
+    return { assistantId: key };
+  }
+
+  /** 在一轮真正停下后后台生成推荐提问；结果只接受当前这一轮。开关关着就一次都不调模型。 */
   async generateSuggestionsFor(assistantId: string, place?: Place): Promise<void> {
+    if (!backgroundSettings(this.runtime.settings.settings.general).followUp) return;
     const key = this.suggestionKey(assistantId, place);
     const epoch = this.suggestionEpoch.get(key) ?? 0;
     const assistant = this.store.assistant(assistantId);
@@ -2679,7 +2719,7 @@ export class RouterManager {
       const turns = place?.groupId
         ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker)
         : routerHistory(this.entries(assistantId, place));
-      const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns);
+      const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns, { home: this.runtime.home, assistantId });
       if ((this.suggestionEpoch.get(key) ?? 0) !== epoch || !suggestions.length) return;
       const state = this.routers.get(sessionKey(assistantId, place));
       if (state && (state.running > 0 || state.session?.isStreaming || this.hasIdleWork(state))) return;

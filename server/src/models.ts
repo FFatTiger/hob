@@ -370,9 +370,8 @@ export function conversationPick(settings: ModelSettings, assistant: Assistant):
   return pick;
 }
 
-/** 推荐提问这一轮使用的模型：null 关闭，缺省跟随这个助手的对话模型，思考固定关闭。 */
+/** 推荐提问这一轮使用的模型：缺省跟随这个助手的对话模型，思考固定关闭；开关不在这里（见 general.background）。 */
 export function followUpPick(settings: ModelSettings, assistant: Assistant, catalog: ModelCatalog): ModelPick | undefined {
-  if (settings.suggest === null) return undefined;
   let pick: ModelPick;
   try {
     pick = settings.suggest ?? conversationPick(settings, assistant);

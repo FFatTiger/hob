@@ -404,8 +404,8 @@ export interface ModelSettings {
   roster: RosterEntry[]; // Hob 能用的模型
   conversation: ModelPick; // 对话（助手本身）
   work: ModelPick; // 任务执行（分派任务不指定就用它）
-  /** 推荐提问模型：undefined 跟随对话模型，null 关闭 */
-  suggest?: ModelPick | null;
+  /** 推荐提问用哪个模型：undefined 跟随对话模型；开关在 general.background.followUp */
+  suggest?: ModelPick;
   thinkingChoice?: "auto" | "fixed"; // 缺省 auto：助手按任务选择；fixed：使用模型默认档
   /** 每个模型的自定义思考档，键是模型 ref（"服务商/模型"）；没存就用 Hob 的默认规则 */
   thinking?: Record<string, ThinkingLevelMapSetting>;
@@ -1504,6 +1504,23 @@ export interface FeedSettings {
   dailyLimit: number; // 每天最多发几条：3、5、10
 }
 
+/**
+ * 后台功能：不用用户开口、自己调用模型的功能开关。设置 → 后台功能一处管全部。
+ * 每个开关在调用模型之前判断，关掉就一次都不调；旧设置缺的字段按「开」补（见 shared/background.ts）。
+ */
+export interface BackgroundSettings {
+  /** 推荐提问：每轮结束后输入框上方那几句 */
+  followUp: boolean;
+  /** 首页推荐：首页输入框下面那排胶囊 */
+  homeSuggestions: boolean;
+  /** 任务结束后在结果里提示助手回顾、沉淀技能 */
+  sedimentHint: boolean;
+  /** 话题没写标题时，用第一条消息自动起名 */
+  topicName: boolean;
+  /** 新建助手时让模型选一个头像标志物 */
+  lookEmblem: boolean;
+}
+
 /** 设置 → 通用。 */
 export interface GeneralSettings {
   /** 是否允许助手生成展示页面；旧设置缺省为开启。 */
@@ -1526,6 +1543,8 @@ export interface GeneralSettings {
   proactive?: ProactiveSettings;
   /** 首页动态；旧设置没有这个字段时按默认值（开、每天最多 5 条） */
   feed?: FeedSettings;
+  /** 后台功能开关；旧设置没有的字段按开（见 shared/background.ts） */
+  background?: Partial<BackgroundSettings>;
 }
 
 /** 设置 → 工作。 */
@@ -1554,8 +1573,12 @@ export interface UsageSettings {
   prices: Record<string, TokenPrice>;
 }
 
-/** 用量的来源：助手自己的对话 / 任务的会话。 */
-export type UsageSource = "chat" | "job";
+/**
+ * 用量的来源：助手自己的对话、任务的会话，以及后台功能自己调模型的那几种。
+ * 对话和任务从会话文件统计；动态是它自己的会话文件，主动联系是主对话里带标记的一轮；
+ * 推荐提问、首页推荐、话题起名、头像标志物记在 system/background-usage.jsonl。
+ */
+export type UsageSource = "chat" | "job" | "feed" | "proactive" | "follow-up" | "home" | "topic-name" | "look";
 
 /** GET /api/usage 的一行：按天 × 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
 export interface UsageRow {

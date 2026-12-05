@@ -78,6 +78,8 @@ function usageCount(value: number): string {
 }
 
 function usageMoney(value: number): string {
+  // 有花费但不到一分钱：写 $0.00 会看成没花钱
+  if (value > 0 && value < 0.01) return "<$0.01";
   return `$${value.toFixed(2)}`;
 }
 

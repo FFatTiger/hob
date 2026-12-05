@@ -1486,6 +1486,7 @@ export type Theme = "system" | "light" | "dark";
 /**
  * 主动联系：由主助手隔一段时间主动看一眼的次数、每天上限、安静时段和总开关。
  * 时间都是设置时区里的钟点（"HH:MM"）；安静时段跨午夜时从开始到第二天结束。
+ * 设置页在 设置 → 后台功能 → 主动联系。
  */
 export interface ProactiveSettings {
   enabled: boolean; // 主动看一眼的开关
@@ -1498,6 +1499,7 @@ export interface ProactiveSettings {
 /**
  * 首页动态：每天所有助手一共发几条、总开关。
  * 和主动联系共用安静时段和间隔；关掉以后不再跑，首页那一块因为没有新内容只剩旧的。
+ * 设置页在 设置 → 后台功能 → 动态。
  */
 export interface FeedSettings {
   enabled: boolean;

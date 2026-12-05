@@ -95,27 +95,25 @@ describe("电脑竖栏", () => {
     await page.waitForSelector(".setpage.apps-page");
     expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
 
-    await page.locator(".rail-me").click();
-    await page.locator(".rail-menu button", { hasText: "设置" }).click();
+    await page.locator(".rail-settings").click();
     await page.waitForSelector(".setpage.settings-page");
     expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
     const rail = await page.locator(".rail.fixed").boundingBox();
     expect(Math.round(rail!.x)).toBe(0);
   }, TIMEOUT);
 
-  it("「我」菜单四项：收藏、知识库、插件、设置各自进对应页面", async () => {
+  it("竖栏上的收藏、知识库、插件、设置各自进对应页面，进去后这一格选中", async () => {
     const items = [
-      ["收藏", ".setpage.stars-page"],
-      ["知识库", ".setpage.knowledge"],
-      ["插件", ".setpage.plugins"],
-      ["设置", ".setpage.settings-page"],
+      [".rail-stars", ".setpage.stars-page"],
+      [".rail-knowledge", ".setpage.knowledge"],
+      [".rail-plugins", ".setpage.plugins"],
+      [".rail-settings", ".setpage.settings-page"],
     ] as const;
-    for (const [label, ready] of items) {
+    for (const [button, ready] of items) {
       await open("&starsDemo=1");
-      await page.locator(".rail-me").click();
-      await page.locator(".rail-menu button", { hasText: label }).click();
+      await page.locator(button).click();
       await page.waitForSelector(ready);
-      expect(await page.locator(".rail-menu").count()).toBe(0);
+      expect(await page.locator(`.rail.fixed ${button}.on`).count()).toBe(1);
       expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
     }
   }, TIMEOUT);

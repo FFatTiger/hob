@@ -44,13 +44,12 @@ function selected(html: string): string[] {
 }
 
 describe("电脑竖栏", () => {
-  it("首页、动态、应用在上，「我」在最底下，没有单独的「对话」", () => {
+  it("首页、动态、应用、收藏、知识库、插件在上，设置在最底下，没有单独的「对话」", () => {
     state.page = "main";
     const html = renderToStaticMarkup(<Rail />);
-    expect([...html.matchAll(/class="rail-t">([^<]+)<\/span>/g)].map((match) => match[1])).toEqual(["首页", "动态", "应用"]);
+    expect([...html.matchAll(/class="rail-t">([^<]+)<\/span>/g)].map((match) => match[1])).toEqual(["首页", "动态", "应用", "收藏", "知识库", "插件", "设置"]);
     expect(html).not.toContain("rail-chats");
-    expect(html).toContain('class="rail-me"');
-    expect(html).toContain('aria-label="我"');
+    expect(html).not.toContain("rail-me");
     expect(html).toContain("side-home");
     expect(html).toContain("side-feed");
     expect(html).toContain("rail-apps");

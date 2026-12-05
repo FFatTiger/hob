@@ -74,9 +74,9 @@ describe("新版本小箭头提示", () => {
     state.section = "about";
   });
 
-  it("竖栏「我」有新版本或可更新插件时带圆点，没有时不显示", () => {
+  it("竖栏的设置有新版本、插件有可更新时各自带圆点，没有时不显示", () => {
+    const dotOn = (html: string) => [...html.matchAll(/class="rail-i (rail-[a-z]+)[^"]*"[^>]*><span class="rail-ic">(?:(?!<\/button>).)*?rail-dot/g)].map((m) => m[1]);
     const plain = renderToStaticMarkup(<Rail />);
-    expect(plain).toContain('class="rail-me"');
     expect(plain).not.toContain("rail-dot");
 
     state.update = { status: "up-to-date", latest: "1.14.0" };
@@ -86,11 +86,11 @@ describe("新版本小箭头提示", () => {
     expect(renderToStaticMarkup(<Rail />)).not.toContain("rail-dot");
 
     state.update = { status: "available", latest: "1.15.0" };
-    expect(renderToStaticMarkup(<Rail />)).toContain('class="rail-dot"');
+    expect(dotOn(renderToStaticMarkup(<Rail />))).toEqual(["rail-settings"]);
 
     state.update = null;
     state.pluginUpdates = [{ id: "github", source: "official", current: "1.0.0", latest: "1.2.0" }];
-    expect(renderToStaticMarkup(<Rail />)).toContain('class="rail-dot"');
+    expect(dotOn(renderToStaticMarkup(<Rail />))).toEqual(["rail-plugins"]);
   });
 
   it("「我」菜单里插件和设置各带自己的版本提示", () => {

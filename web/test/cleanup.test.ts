@@ -217,8 +217,7 @@ describe("前端失败路径", () => {
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
-    await page.locator(".rail-me").click();
-    await page.locator(".rail-menu button", { hasText: "插件" }).click();
+    await page.locator(".rail-plugins").click();
     await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");
     await page.setViewportSize({ width: 390, height: 844 });

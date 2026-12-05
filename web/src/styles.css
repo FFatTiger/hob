@@ -9173,7 +9173,7 @@ main.home { align-items: flex-start; }
 /* 头像菜单（手机顶栏）：开在头像下面，从左上角展开；一项一行字，有新版本的圆点靠右，和左栏底部那几行一样 */
 
 /* ---------------- 电脑最左边的竖栏 ----------------
-   首页 / 对话 / 动态，最底下「我」：和手机底部标签栏同样四个去处。底色和左栏一样，靠选中的浅块区分。 */
+   首页、动态、应用、收藏、知识库、插件，最底下设置。底色和左栏一样，靠选中的浅块区分。 */
 .rail {
   flex: none;
   width: 72px;
@@ -9235,30 +9235,16 @@ main.home { align-items: flex-start; }
 }
 /* 首页那格是等你处理的件数，用最显眼的一种 */
 .rail-n.needs { background: var(--accent); }
-.rail-me {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--field);
-  color: var(--text2);
-}
+/* 有新版本：插件、设置图标右上角一个绿点（有新东西） */
 .rail-dot {
   position: absolute;
-  top: 1px;
-  right: 1px;
+  top: -2px;
+  right: -4px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 0 2px var(--side);
-}
-.rail-menu button > span:not(.pm-ic) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
 }
 /* 收藏、知识库、插件、设置、应用这些整页：竖栏固定在最左边，整页让出它的宽度 */
 .rail.fixed {

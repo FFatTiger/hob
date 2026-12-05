@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { basename, extname, join } from "node:path";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import { getMimeType } from "hono/utils/mime";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
@@ -31,6 +32,7 @@ import type {
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
+import { iconEmoji, iconUploadExt } from "./app-icon.ts";
 import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
@@ -2583,6 +2585,47 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (typeof body.autostart !== "boolean") return c.json({ error: "autostart 要填 true 或 false" }, 400);
     runtime.apps.setAutostart(rec, body.autostart);
     return c.json({ app: runtime.apps.summary(rec) });
+  });
+  // 图标的图片由 Hob 自己发（设过的优先，其次是应用自带的）：地址里带版本，文件变了地址跟着变，可以长缓存
+  app.get("/api/apps/:id/icon", (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const file = runtime.apps.iconFile(rec);
+    if (!file) return c.json({ error: "这个应用没有图片图标" }, 404, { "cache-control": "no-store" });
+    return c.body(readFileSync(file), 200, {
+      "content-type": getMimeType(file) ?? "application/octet-stream",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+    });
+  });
+  // 换图标（应用详情里的「换图标」）：kind 是 emoji（text）、image（file）或 default（用默认）。
+  // 用户在界面上设的记成 by: "user"，之后助手用 start_app 重启不会覆盖它。
+  app.post("/api/apps/:id/icon", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = await c.req.parseBody({ all: true }).catch(() => null);
+    if (!body) return c.json({ error: "没有收到表单：少了 kind" }, 400);
+    const kind = String(body.kind ?? "");
+    if (kind === "default") {
+      runtime.apps.setIcon(rec, undefined);
+      return c.json({ app: runtime.apps.summary(rec) });
+    }
+    if (kind === "emoji") {
+      const text = iconEmoji(String(body.text ?? ""));
+      if (!text) return c.json({ error: "图标只填一个 emoji。" }, 400);
+      runtime.apps.setIcon(rec, { kind: "emoji", text, by: "user" });
+      return c.json({ app: runtime.apps.summary(rec) });
+    }
+    if (kind === "image") {
+      const file = Object.values(body).flatMap((value) => (Array.isArray(value) ? value : [value])).find((value): value is File => value instanceof File);
+      if (!file) return c.json({ error: "没有收到图片。" }, 400);
+      if (file.size > 2 * 1024 * 1024) return c.json({ error: "图片超过 2 MB，换一张小一点的。" }, 400);
+      const ext = iconUploadExt(file.type, file.name);
+      if (!ext) return c.json({ error: "只收图片：PNG、JPG、WebP、GIF、SVG、AVIF 都行。" }, 400);
+      runtime.apps.saveIconImage(rec, Buffer.from(await file.arrayBuffer()), ext);
+      return c.json({ app: runtime.apps.summary(rec) });
+    }
+    return c.json({ error: "kind 要填 emoji、image 或 default。" }, 400);
   });
   // 访问密钥和带密钥的链接：只给登录的用户（上面 /api/* 已挡），不进 AppSummary、事件和工具返回
   app.get("/api/apps/:id/key", (c) => {

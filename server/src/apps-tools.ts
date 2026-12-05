@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
+import { iconFromArg } from "./app-icon.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -93,6 +94,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
       web: Type.Optional(Type.Boolean({ description: "有没有网页" })),
       access: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("key"), Type.Literal("public")], { description: ACCESS_DESCRIPTION })),
       autostart: Type.Optional(Type.Boolean({ description: "Hob 重启后要不要自动把它拉起来，默认要。用户只是偶尔打开用一下、平时不用一直开着的，填 false" })),
+      icon: Type.Optional(Type.String({ description: "应用的图标：一个 emoji，或者应用目录里一张图片的相对路径，如 icons/app.png" })),
       app: Type.Optional(Type.String({ description: "已有应用的 id：按新参数重启它" })),
     }),
     execute: async (_id: string, params: any) => {
@@ -109,12 +111,16 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         try { dir = appDir(String(params.dir ?? ""), runtime.home, cwd); }
         catch (error) { throw new Error(`应用目录不对：${errorText(error)}`); }
         if (web && !command && !existsSync(join(dir, "index.html"))) throw new Error(`静态网页的目录里没有 index.html：${dir}。首页要叫 index.html；需要后端的，填 command。`);
+        const icon = params.icon === undefined || params.icon === "" ? undefined : iconFromArg(dir, params.icon);
+        if (icon && !icon.ok) throw new Error(icon.error);
 
         const now = new Date().toISOString();
         const autostart = typeof params.autostart === "boolean" ? params.autostart : undefined;
         const rec: AppRecord = existing
           ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
           : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
+        // 用户在界面上设过的图标不会被助手覆盖；助手没填 icon 时保持原样
+        if (icon?.ok && rec.icon?.by !== "user") rec.icon = icon.choice;
         if (existing) apps.stop(existing);
         // 第一次启动落一张卡片到对话里；重启不再发
         if (!rec.itemId) rec.itemId = (await router.addItem(assistantId, { kind: "app", appId: rec.id }, place)).id;

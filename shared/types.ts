@@ -1309,6 +1309,24 @@ export type AppStatus = "running" | "stopped" | "failed";
 export type AppAccess = "private" | "key" | "public";
 
 /**
+ * 应用在列表、卡片和打开的应用上的图标（服务端算好）：设过的图片、设过的 emoji，或者应用名首字。
+ * 首字的底色是负责这个应用的助手的代表色（助手头像的那个颜色），界面按底色明暗选白色或深色字。
+ */
+export type AppIcon =
+  | { kind: "image"; url: string }
+  | { kind: "emoji"; text: string }
+  | { kind: "letter"; text: string; color: string };
+
+/**
+ * 一个用户或助手设过的图标（AppRecord.icon）：一个 emoji，或者一张图片。
+ * 用户上传的存在应用数据里（upload 为真，path 是那里的文件名）；助手给的是应用目录里的相对路径。
+ * by 记着谁设的：用户在界面上设过的不会被助手重启应用时覆盖。
+ */
+export type AppIconChoice =
+  | { kind: "emoji"; text: string; by: "user" | "assistant" }
+  | { kind: "image"; path: string; upload?: true; by: "user" | "assistant" };
+
+/**
  * 一个应用（GET /api/apps）：助手替用户挂着的一个后台进程。
  * 带网页的（web 有值）从 url 打开，这个地址由启动配置里的应用方式决定（见 AppsSettings）；web.access 说谁能打开。
  * 访问密钥不在这里（模型的上下文会发给模型服务商）：只有登录的用户从 GET /api/apps/:id/key 拿。
@@ -1334,6 +1352,8 @@ export interface AppSummary {
   unavailable?: string;
   /** 今天打开了几次页面（带网页的应用才有）；没有访问时不带，免得每次推送都带一堆 0 */
   visitsToday?: number;
+  /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 应用名首字 */
+  icon?: AppIcon;
 }
 
 /**

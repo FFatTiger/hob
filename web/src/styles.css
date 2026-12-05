@@ -445,6 +445,7 @@ html[data-palette="ocean"] {
   --ok: #1f9d6b;
   --danger: #d92d20;
   --warn: #b45309;
+  --live: #8b7cf6; /* 强调色是蓝的，进行中换成紫，免得和「等你处理」撞色 */
   --stage: #e6edf3;
   --seg-thumb: #ffffff;
   --u-l0: #dfe7ee;
@@ -505,6 +506,7 @@ html[data-palette="forest"] {
   --ok: #1f9d6b;
   --danger: #d92d20;
   --warn: #b45309;
+  --live: #5aaeff;
   --stage: #e7efe5;
   --seg-thumb: #ffffff;
   --u-l0: #e2e8dd;
@@ -565,6 +567,7 @@ html[data-palette="dusk"] {
   --ok: #1f9d6b;
   --danger: #d92d20;
   --warn: #b45309;
+  --live: #5aaeff;
   --stage: #efeaf5;
   --seg-thumb: #ffffff;
   --u-l0: #e6e1ee;
@@ -625,6 +628,7 @@ html[data-palette="rose"] {
   --ok: #1f9d6b;
   --danger: #cf1f2e;
   --warn: #b45309;
+  --live: #5aaeff;
   --stage: #f5eaec;
   --seg-thumb: #ffffff;
   --u-l0: #f0e2e4;

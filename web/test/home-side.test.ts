@@ -57,12 +57,12 @@ describe("桌面首页下的左栏和竖栏", () => {
     });
     expect(after).toBeGreaterThan(0);
 
-    // 左栏不再放收藏、插件、知识库、应用、设置；它们进了竖栏底部的「我」
+    // 左栏不再放收藏、插件、知识库、应用、设置；它们在竖栏上，设置在最底下
     expect(await page.locator(".side-foot").count()).toBe(0);
     const rail = await page.locator(".rail").boundingBox();
     expect(rail).not.toBeNull();
     expect(Math.round(rail!.height)).toBe(VIEW.height);
-    const me = await page.locator(".rail-me").boundingBox();
+    const me = await page.locator(".rail-settings").boundingBox();
     expect(me).not.toBeNull();
     expect(me!.y).toBeGreaterThan(0);
     expect(me!.y + me!.height).toBeLessThanOrEqual(VIEW.height);

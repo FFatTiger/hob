@@ -3,11 +3,9 @@
 // 置顶跟着整栏一起滚；置顶头像可以按住拖着换位置。
 import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
-import { Icon } from "../icons.tsx";
+import { Icon, type IconName } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { createPortal } from "react-dom";
 import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
-import { useMenu } from "./use-menu.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
 import { GroupPin } from "./Groups.tsx";
@@ -63,12 +61,7 @@ export function Sidebar() {
   );
 }
 
-/**
- * 最左边的一条竖栏：首页、动态、应用，最底下「我」。首页这一栏里就是对话：对话列表在左，选中的对话在右。
- * 「我」点开一个小菜单：收藏、知识库、插件、设置。
- * 收藏、知识库、插件、设置、动态、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
- */
-/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页和电脑竖栏用的是同一份。 */
+/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页用它（手机标签栏放不下这几项）。 */
 export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
   const s = useApp();
   const updateVersion = availableVersion(s.update);
@@ -83,9 +76,12 @@ export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
   );
 }
 
+/**
+ * 最左边的一条竖栏：首页、动态、应用、收藏、知识库、插件，最底下设置。首页这一栏里就是对话：对话列表在左，选中的对话在右。
+ * 这些整页打开时竖栏还在（fixed），整页让出它的宽度。手机标签栏放不下的几项在「我」页里（MeMenu）。
+ */
 export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
-  const menu = useMenu("left");
   // 「首页」管的就是对话这一栏：右边是首页或是某个对话，都算在首页上
   const home = s.page === "main";
   const fresh = s.feed.filter((post) => post.unread).length;
@@ -93,36 +89,25 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const waiting = Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
-  const item = (cls: string, on: boolean, icon: "home" | "spark" | "apps", label: string, run: () => void, badge?: { count: number; needs?: boolean }) => (
+  const item = (cls: string, on: boolean, icon: IconName, label: string, run: () => void, badge?: { count: number; needs?: boolean } | "dot") => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
-      <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className={`rail-n${badge.needs ? " needs" : ""}`}>{badge.count > 99 ? "99+" : badge.count}</span> : null}</span>
+      <span className="rail-ic">
+        <Icon name={icon} size={22} />
+        {badge === "dot" ? <span className="rail-dot" /> : badge ? <span className={`rail-n${badge.needs ? " needs" : ""}`}>{badge.count > 99 ? "99+" : badge.count}</span> : null}
+      </span>
       <span className="rail-t">{label}</span>
     </button>
   );
-  const pick = (run: () => void) => { menu.close(); run(); };
   return (
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
       {item("side-home", home, "home", t("首页"), () => goHome(), waiting ? { count: waiting, needs: true } : undefined)}
       {item("side-feed", s.page === "feed", "spark", t("动态"), openFeed, fresh ? { count: fresh } : undefined)}
       {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
+      {item("rail-stars", s.page === "stars", "star", t("收藏"), openStars)}
+      {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
+      {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}
       <span className="sp" />
-      <button
-        type="button"
-        className={`rail-me${updateVersion || pluginUpdateCount ? " has-update" : ""}`}
-        title={t("我")}
-        aria-label={t("我")}
-        aria-expanded={menu.menu !== null}
-        onClick={(event) => menu.toggle("me", event.currentTarget)}
-      >
-        <Icon name="user" size={18} />
-        {updateVersion || pluginUpdateCount ? <span className="rail-dot" /> : null}
-      </button>
-      {menu.menu ? createPortal(
-        <div className="plus-menu rail-menu" ref={menu.box} role="menu">
-          <MeMenu onPick={pick} />
-        </div>,
-        document.body,
-      ) : null}
+      {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion ? "dot" : undefined)}
     </nav>
   );
 }

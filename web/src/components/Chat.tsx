@@ -634,7 +634,7 @@ export function Chat() {
         <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} />
         {s.collapsed ? (
           <div className="chead-right">
-            <button className="chead-btn right" title={t("展开右栏")} onClick={expandPanel}>
+            <button className="hob-icon-btn hob-icon-btn-lg hob-icon-btn-float chead-btn right" title={t("展开右栏")} onClick={expandPanel}>
               <Icon name="panel" size={18} />
             </button>
           </div>
@@ -652,7 +652,7 @@ function FollowUpStrip({ items, group, prefix, onPick }: { items?: string[]; gro
   if (!leave.mounted) return null;
   return (
     <div className={`followup-strip${group ? " in-group" : ""}${leave.leaving ? " leaving" : ""}`} role="list" aria-label={t("推荐提问")}>
-      {(items ?? []).map((item) => <button className="followup-chip" key={item} role="listitem" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>)}
+      {(items ?? []).map((item) => <button className="hob-chip" key={item} role="listitem" onClick={() => onPick(`${prefix ?? ""}${item}`)}>{item}</button>)}
     </div>
   );
 }
@@ -884,12 +884,12 @@ export function ChatPage() {
   return (
     <>
       <div className="chead mobile">
-        <button className="chead-btn left" title={t("返回")} onClick={leaveChat}>
+        <button className="hob-icon-btn hob-icon-btn-lg hob-icon-btn-float chead-btn left" title={t("返回")} onClick={leaveChat}>
           <Icon name="left" size={22} />
         </button>
         <ChatHead g={g} a={a} topic={topic} isNewTopic={isNewTopic} parent={parent} mobile />
         <div className="chead-right">
-          <button className="chead-btn right" title={g ? t("群信息") : t("助手信息")} onClick={openSheet}>
+          <button className="hob-icon-btn hob-icon-btn-lg hob-icon-btn-float chead-btn right" title={g ? t("群信息") : t("助手信息")} onClick={openSheet}>
             <Icon name="more" size={20} />
           </button>
         </div>

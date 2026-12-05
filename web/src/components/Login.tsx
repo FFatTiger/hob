@@ -38,7 +38,7 @@ export function Login() {
             }}
           />
         </label>
-        <button className="hob-btn hob-btn-primary" onClick={go} disabled={s.loggingIn}>
+        <button className="hob-btn hob-btn-lg hob-btn-primary" onClick={go} disabled={s.loggingIn}>
           {s.loggingIn ? t("正在登录…") : t("登录")}
         </button>
         <button className="lang" type="button" onClick={() => setLocale(s.locale === "en" ? "zh-CN" : "en", false)}>

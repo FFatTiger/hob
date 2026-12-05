@@ -1079,7 +1079,7 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
         <div className="group-card settings-card providers-list">
           {view.providers.map((provider) => (
             <button
-              className="list-row setting-row"
+              className="hob-row setting-row"
               key={provider.id}
               onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
             >
@@ -1098,7 +1098,7 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
             const st = pluginProviderStatus(provider);
             return (
               <button
-                className="list-row setting-row"
+                className="hob-row setting-row"
                 key={provider.id}
                 onClick={() => openPlugins(provider.pluginId)}
               >
@@ -1281,7 +1281,7 @@ function AddProvider({
         <PageHead title={t("添加服务商")} desc={t("内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。")} />
         <Group>
           <div className="group-card settings-card">
-            <button className="list-row model-row" onClick={() => setKind("builtin")}>
+            <button className="hob-row model-row" onClick={() => setKind("builtin")}>
               <span className="mtop">
                 <span className="mname">{t("内置服务商")}</span>
                 <span className="sp" />
@@ -1289,7 +1289,7 @@ function AddProvider({
               </span>
               <span className="mprev">{t("提供完整的模型目录，填写 API Key 即可。")}</span>
             </button>
-            <button className="list-row model-row" onClick={() => setKind("custom")}>
+            <button className="hob-row model-row" onClick={() => setKind("custom")}>
               <span className="mtop">
                 <span className="mname">{t("兼容接口")}</span>
                 <span className="sp" />
@@ -1306,7 +1306,7 @@ function AddProvider({
   if (kind === "builtin" && builtinId === null) {
     return <><button className="subback" onClick={() => setKind(null)}><Icon name="left" size={15} />{t("添加服务商")}</button>
       <PageHead title={t("选择内置服务商")} desc={t("选择服务商后填写 API Key。")} />
-      <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="list-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
+      <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="hob-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
     </>;
   }
 
@@ -1386,18 +1386,18 @@ function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: 
                     <div className="rname">
                       {item.id}
                       <span className="rtags">
-                        <span className="rtag">
+                        <span className="hob-tag">
                           {item.kind === "builtin"
                             ? t("内置服务商")
                             : t("兼容接口{api}", { api: item.api ? ` · ${providerApiLabel(item.api)}` : "" })}
                         </span>
-                        {item.models ? <span className="rtag">{t("{n} 个模型", { n: item.models })}</span> : null}
-                        {item.exists ? <span className="rtag">{t("将覆盖")}</span> : null}
+                        {item.models ? <span className="hob-tag">{t("{n} 个模型", { n: item.models })}</span> : null}
+                        {item.exists ? <span className="hob-tag">{t("将覆盖")}</span> : null}
                       </span>
                     </div>
                     {item.baseUrl ? <div className="rprov">{item.baseUrl}</div> : null}
                     <div className="rfoot">
-                      <span className={item.key === "none" && !item.note ? "rtag bad" : "rtag"}>
+                      <span className={item.key === "none" && !item.note ? "hob-tag bad" : "hob-tag"}>
                         {importKeyLabel(item.key)}
                       </span>
                     </div>
@@ -1807,7 +1807,7 @@ function ProviderForm({
               <div className="group-card providers-list settings-card">
                 {found.map((model) => {
                   const on = draft.models.some((item) => item.id === model.id);
-                  return <div className="list-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
+                  return <div className="hob-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
                 })}
               </div>
             </Group>
@@ -2546,14 +2546,16 @@ function PushSection() {
       <Group>
         <div className="lbl">{t("已订阅的设备")}</div>
         {view.devices.length ? (
-          view.devices.map((device) => (
-            <div className="dev" key={device.endpoint}>
-              <span className="n">{device.label}</span>
-              <span className="tm">{fmtWhen(device.createdAt)}</span>
-              <span className="sp" />
-              {confirmEndpoint === device.endpoint ? <><span className="note">{t("确认删除？")}</span><button className="hob-btn" onClick={() => setConfirmEndpoint(null)}>{t("取消")}</button><button className="hob-btn hob-btn-danger" onClick={() => void drop(device.endpoint)}>{t("确认删除")}</button></> : <button className="del" title={t("删除这台设备")} onClick={() => setConfirmEndpoint(device.endpoint)}>{t("删除")}</button>}
-            </div>
-          ))
+          <div className="hob-group devices">
+            {view.devices.map((device) => (
+              <div className="hob-row dev" key={device.endpoint}>
+                <span className="n">{device.label}</span>
+                <span className="tm">{fmtWhen(device.createdAt)}</span>
+                <span className="sp" />
+                {confirmEndpoint === device.endpoint ? <span className="dev-actions"><span className="note">{t("确认删除？")}</span><button className="hob-btn hob-btn-sm" onClick={() => setConfirmEndpoint(null)}>{t("取消")}</button><button className="hob-btn hob-btn-sm hob-btn-danger" onClick={() => void drop(device.endpoint)}>{t("确认删除")}</button></span> : <button className="del" title={t("删除这台设备")} onClick={() => setConfirmEndpoint(device.endpoint)}>{t("删除")}</button>}
+              </div>
+            ))}
+          </div>
         ) : (
           <Empty>{t("暂无已订阅的设备")}</Empty>
         )}
@@ -3162,8 +3164,8 @@ function SkillsSection() {
         <button className="rmain rbtn" onClick={() => openSub({ kind: "skill", key: skillKey(skill), title: skill.title || skill.name })}>
           <div className="rname">
             {skill.title || skill.name}
-            {skill.version ? <span className="rtag">{t("第 {version} 版", { version: skill.version })}</span> : null}
-            {skill.overridden ? <span className="rtag">{t("被同名技能覆盖")}</span> : null}
+            {skill.version ? <span className="hob-tag">{t("第 {version} 版", { version: skill.version })}</span> : null}
+            {skill.overridden ? <span className="hob-tag">{t("被同名技能覆盖")}</span> : null}
           </div>
           <div className="rprov rclamp">
             {skill.updatedAt ? `${fmtWhen(skill.updatedAt)} · ` : ""}
@@ -3267,11 +3269,11 @@ function ImportSkills({ onDone }: { onDone: (message: string) => void }) {
         ) : (
           <div className="group-card settings-card">
             {view.skills.length ? view.skills.map((skill) => (
-              <label className="list-row setting-row" key={skill.id}>
+              <label className="hob-row setting-row" key={skill.id}>
                 <input type="checkbox" className="rcheck" checked={chosen.includes(skill.id)} disabled={busy}
                   onChange={(e) => setChosen(e.target.checked ? [...chosen, skill.id] : chosen.filter((id) => id !== skill.id))} />
                 <div className="rmain">
-                  <div className="rname">{skill.name}{skill.exists ? <span className="rtag">{t("已存在")}</span> : null}</div>
+                  <div className="rname">{skill.name}{skill.exists ? <span className="hob-tag">{t("已存在")}</span> : null}</div>
                   <div className="rprov rclamp">{skill.description}</div>
                 </div>
               </label>
@@ -3404,7 +3406,7 @@ function SearchSection() {
         {enabled.length ? (
           <div className="group-card settings-card">
             {enabled.map((p, index) => (
-              <div className="list-row setting-row" key={p.name}>
+              <div className="hob-row setting-row" key={p.name}>
                 <span className="rorder">{index + 1}</span>
                 <button className="rmain rbtn" onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
                   <div className="rname">{SEARCH_INFO[p.name].label}</div>
@@ -3422,7 +3424,7 @@ function SearchSection() {
         <div className="lbl">{enabled.length ? t("其他服务商") : t("选择服务商")}</div>
         <div className="group-card settings-card">
           {providers.filter((p) => !p.enabled).map((p) => (
-            <button className="list-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
+            <button className="hob-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
               <div className="rmain">
                 <div className="rname">{SEARCH_INFO[p.name].label}</div>
                 <div className="rprov">{searchDesc(p.name)}</div>

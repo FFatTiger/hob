@@ -144,15 +144,15 @@ export function DesignForm({ initial, onSubmit, onCancel, submitLabel, currentSe
             type="button"
             role="radio"
             aria-checked={mode === "library" && styleId === style.id}
-            className={`cast-chip${mode === "library" && styleId === style.id ? " on" : ""}`}
+            className={`hob-chip${mode === "library" && styleId === style.id ? " on" : ""}`}
             disabled={busy}
             onClick={() => { setMode("library"); setStyleId(style.id); }}
           >
             {avatarName(style)}
           </button>
         ))}
-        <button type="button" role="radio" aria-checked={mode === "custom"} className={`cast-chip${mode === "custom" ? " on" : ""}`} disabled={busy} onClick={() => setMode("custom")}>{t("自己写")}</button>
-        <button type="button" role="radio" aria-checked={mode === "auto"} className={`cast-chip${mode === "auto" ? " on" : ""}`} disabled={busy} onClick={() => setMode("auto")}>{t("让模型按描述定")}</button>
+        <button type="button" role="radio" aria-checked={mode === "custom"} className={`hob-chip${mode === "custom" ? " on" : ""}`} disabled={busy} onClick={() => setMode("custom")}>{t("自己写")}</button>
+        <button type="button" role="radio" aria-checked={mode === "auto"} className={`hob-chip${mode === "auto" ? " on" : ""}`} disabled={busy} onClick={() => setMode("auto")}>{t("让模型按描述定")}</button>
       </div>
       {mode === "custom" ? (
         <div className="field"><textarea rows={2} value={styleText} maxLength={400} placeholder={t("一句英文画风描述，比如：Soft pastel gouache, thick outlines")} onChange={(e) => setStyleText(e.target.value)} disabled={busy} /></div>
@@ -271,7 +271,7 @@ export function SeriesDesign({ id }: { id: string }) {
         {draft && draft.id !== series?.id ? (
           <Group>
             <div className="lbl">{t("有一套还在设计中")}</div>
-            <button type="button" className="list-row setting-row series-row" onClick={() => openAvatarSeries(draft.id)}>
+            <button type="button" className="hob-row setting-row series-row" onClick={() => openAvatarSeries(draft.id)}>
               <Avatar series={draft} character={draft.characters[0]?.id} sprite="hob" size={36} />
               <span className="rmain rbtn series-main">
                 <span className="rname">{draft.name}<span className="tag">{t("设计中")}</span></span>
@@ -476,7 +476,7 @@ export function SeriesDesign({ id }: { id: string }) {
                 const open = editing === role.face;
                 return (
                   <div key={role.face} className="series-assistant">
-                    <div className="list-row setting-row series-row">
+                    <div className="hob-row setting-row series-row">
                       {drawn ? <Avatar series={series} character={drawn.id} sprite={spriteOf(role.face)} size={36} /> : <PendingAvatar name={labelOf(role.face)} size={36} />}
                       <span className="rmain rbtn series-main">
                         <span className="rname">{labelOf(role.face)}<span className="tag">{role.name}</span></span>

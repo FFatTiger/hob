@@ -356,7 +356,7 @@ function CodeView({ text }: { text: string }) {
     <>
       <div className="fp-codebar">
         <span className="dim">{t("{n} 行", { n: lines.length })}</span>
-        <button className="hob-btn" onClick={() => setWrap(!wrap)}>
+        <button className="hob-btn hob-btn-sm" onClick={() => setWrap(!wrap)}>
           {wrap ? t("不自动换行") : t("自动换行")}
         </button>
       </div>

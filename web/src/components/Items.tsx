@@ -334,7 +334,7 @@ function JobCard({ job: current, round, fresh, itemId }: { job: Job; round?: num
           <div className="acts">
             {canReply ? (
               <button
-                className={`hob-btn job-reply${replying ? " selected" : ""}`}
+                className={`hob-btn hob-btn-sm job-reply${replying ? " selected" : ""}`}
                 aria-pressed={replying}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -347,7 +347,7 @@ function JobCard({ job: current, round, fresh, itemId }: { job: Job; round?: num
             ) : null}
             {running ? (
               <button
-                className="hob-btn hob-btn-danger job-stop"
+                className="hob-btn hob-btn-sm hob-btn-danger-quiet job-stop"
                 onClick={(event) => {
                   event.stopPropagation();
                   void stopJob(job.id);

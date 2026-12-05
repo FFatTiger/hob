@@ -151,13 +151,13 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
   const groups = s.groups.filter((g) => !g.parentId && s.apps.some((app) => app.place?.groupId && inFilter(app, g.id, s.groups)));
   const countOf = (id: string) => s.apps.filter((app) => inFilter(app, id, s.groups)).length;
   const filters = (
-    <div className="home-filters page-filters" role="tablist" aria-label={t("来自")}>
-      <button role="tab" aria-selected={!s.appsFilter} className={`home-filter${s.appsFilter ? "" : " on"}`} onClick={() => setAppsFilter(null)}>{t("全部")}</button>
+    <div className="hob-chips page-filters" role="tablist" aria-label={t("来自")}>
+      <button role="tab" aria-selected={!s.appsFilter} className={`hob-chip${s.appsFilter ? "" : " on"}`} onClick={() => setAppsFilter(null)}>{t("全部")}</button>
       {assistants.map((a) => (
-        <button key={a.id} role="tab" aria-selected={s.appsFilter === a.id} className={`home-filter${s.appsFilter === a.id ? " on" : ""}`} onClick={() => setAppsFilter(a.id)}>{a.name}</button>
+        <button key={a.id} role="tab" aria-selected={s.appsFilter === a.id} className={`hob-chip${s.appsFilter === a.id ? " on" : ""}`} onClick={() => setAppsFilter(a.id)}>{a.name}</button>
       ))}
       {groups.map((g) => (
-        <button key={g.id} role="tab" aria-selected={s.appsFilter === g.id} className={`home-filter${s.appsFilter === g.id ? " on" : ""}`} onClick={() => setAppsFilter(g.id)}>{g.name}</button>
+        <button key={g.id} role="tab" aria-selected={s.appsFilter === g.id} className={`hob-chip${s.appsFilter === g.id ? " on" : ""}`} onClick={() => setAppsFilter(g.id)}>{g.name}</button>
       ))}
     </div>
   );
@@ -202,7 +202,7 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
       <section className="apps-main">
         {s.appsError ? <p className="apps-empty">{t("加载失败：{error}", { error: s.appsError })}</p>
           : !s.apps.length ? <p className="apps-empty">{t("还没有应用。")}</p>
-          : <div className="apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}
+          : <div className="hob-group apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}
       </section>
     </main>
   );
@@ -213,7 +213,7 @@ function AppRow({ app }: { app: AppSummary }) {
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
   return (
-    <button className="app-row" onClick={() => openApp(app.id)}>
+    <button className="hob-row app-row" onClick={() => openApp(app.id)}>
       <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
       <span className="app-row-main">
         <span className="app-row-top">
@@ -443,8 +443,8 @@ function AppKey({ app }: { app: AppSummary }) {
           </button>
         </span>
         <span className="app-key-actions">
-          <button className="hob-btn" disabled={!info?.url} title={info?.url ? undefined : t("地址打不开")} onClick={copy}><Icon name="copy" size={14} />{t("复制带密钥的链接")}</button>
-          <button className="hob-btn" onClick={reset}><Icon name="retry" size={14} />{t("换一个密钥")}</button>
+          <button className="hob-btn hob-btn-sm" disabled={!info?.url} title={info?.url ? undefined : t("地址打不开")} onClick={copy}><Icon name="copy" size={14} />{t("复制带密钥的链接")}</button>
+          <button className="hob-btn hob-btn-sm" onClick={reset}><Icon name="retry" size={14} />{t("换一个密钥")}</button>
         </span>
       </div>
     </div>

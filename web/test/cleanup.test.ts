@@ -68,7 +68,7 @@ describe("前端失败路径", () => {
     expect(await page.locator(".panelwrap .sidebar-card").count()).toBeGreaterThan(0);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("右栏各页只显示一个收起按钮，收起展开后回到首页", async () => {
+  it("右栏各页只有一个离开这一步的键，收起展开后回到首页", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const go = async (query: string) => {
       await page.goto(`${base}/${query}`);
@@ -78,8 +78,10 @@ describe("前端失败路径", () => {
     const root = page.locator(".panelwrap > .panel > .phead");
     const top = page.locator(".panel-layer:not(.leaving) .panel-head").last();
     const check = async (head: typeof top) => {
-      await expect.poll(() => head.getByRole("button", { name: "收起右栏" }).count()).toBe(1);
-      expect(await head.getByRole("button", { name: "收起右栏" }).isVisible()).toBe(true);
+      // 一个头上只有一个离开这一步的键：桌面上根页是「收起右栏」，进到下一层是「返回」，不同时出现
+      const leave = head.locator('button[title="收起右栏"]:visible, button[title="返回"]:visible');
+      await expect.poll(() => leave.count()).toBe(1);
+      expect(await leave.first().isVisible()).toBe(true);
       expect(await head.locator('button[title="关闭"]:visible').count()).toBe(0);
     };
     const back = async () => { await top.getByTitle("返回").click(); };

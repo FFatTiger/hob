@@ -156,7 +156,7 @@ describe("应用页和收藏页的来源筛选", () => {
   it("应用页顶上有一排来源胶囊，选了只列这一来源，选「全部」恢复", async () => {
     await open("?mock=1&scene=readme-apps#/apps");
     await page.waitForSelector(".apps-page .app-row");
-    const chips = page.locator(".page-filters .home-filter");
+    const chips = page.locator(".page-filters .hob-chip");
     expect(await chips.count()).toBeGreaterThan(2);
     expect(await chips.first().textContent()).toBe("全部");
     expect(await chips.first().evaluate((el) => getComputedStyle(el).borderRadius)).toBe("999px");
@@ -180,7 +180,7 @@ describe("应用页和收藏页的来源筛选", () => {
   it("收藏页顶上同样有一排，选了只剩这个对话的收藏", async () => {
     await open("?mock=1&scene=s1&starsDemo=1#/stars");
     await page.waitForSelector(".stars-page .star-row");
-    const chips = page.locator(".page-filters .home-filter");
+    const chips = page.locator(".page-filters .hob-chip");
     expect(await chips.count()).toBeGreaterThan(1);
     const all = await page.locator(".star-row").count();
     await chips.nth(1).click();
@@ -245,10 +245,10 @@ describe("对话页浮着的头部和输入框", () => {
 describe("知识库分类", () => {
   it("放不下横向滑，一颗胶囊装一个分类，数字跟在自己那颗里", async () => {
     await open("?mock=1&scene=s1#/knowledge");
-    await page.waitForSelector(".knowledge-categories .home-filter");
+    await page.waitForSelector(".knowledge-categories .hob-chip");
     const info = await page.evaluate(() => {
       const nav = document.querySelector<HTMLElement>(".knowledge-categories")!;
-      const chips = [...nav.querySelectorAll<HTMLElement>(".home-filter")].map((chip) => {
+      const chips = [...nav.querySelectorAll<HTMLElement>(".hob-chip")].map((chip) => {
         const box = chip.getBoundingClientRect();
         const count = chip.querySelector<HTMLElement>(".knowledge-chip-count");
         const label = chip.querySelector<HTMLElement>(".knowledge-chip-label");
@@ -278,7 +278,7 @@ describe("知识库分类", () => {
     await wait(300);
     const last = await page.evaluate(() => {
       const nav = document.querySelector<HTMLElement>(".knowledge-categories")!;
-      const chips = [...nav.querySelectorAll<HTMLElement>(".home-filter")];
+      const chips = [...nav.querySelectorAll<HTMLElement>(".hob-chip")];
       const box = chips.at(-1)!.getBoundingClientRect();
       return { right: box.right, width: box.width, view: nav.getBoundingClientRect().right, scrollLeft: nav.scrollLeft };
     });
@@ -287,7 +287,7 @@ describe("知识库分类", () => {
     expect(last.width).toBeGreaterThan(30);
     // 选中一个知识库，胶囊里出现「…」，菜单还是改名 / 删除
     await page.evaluate(() => { const nav = document.querySelector<HTMLElement>(".knowledge-categories")!; nav.scrollLeft = 0; });
-    await tap(".knowledge-categories .home-filter", "工作资料");
+    await tap(".knowledge-categories .hob-chip", "工作资料");
     await tap(".knowledge-categories .knowledge-chip-dots");
     const menu = await page.locator(".knowledge-popup").innerText();
     expect(menu).toContain("改名");

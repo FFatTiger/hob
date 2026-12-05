@@ -56,9 +56,9 @@ export function PluginIcon({ name: _name, id, manifest, source }: { name: string
 
 export function PluginNav({ narrow, page, pluginId, view, catalog, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
   const choose = (next: PluginPage) => { onSelectMarket?.(); openPlugins(null, next); };
-  if (narrow) return <nav className="home-filters plugin-categories" aria-label={t("插件分类")}>
-    <button className={`home-filter${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>{t("已安装")}</button>
-    <button className={`home-filter${page === "market" ? " on" : ""}`} onClick={() => choose("market")}>{t("市场")}</button>
+  if (narrow) return <nav className="hob-chips plugin-categories" aria-label={t("插件分类")}>
+    <button className={`hob-chip${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>{t("已安装")}</button>
+    <button className={`hob-chip${page === "market" ? " on" : ""}`} onClick={() => choose("market")}>{t("市场")}</button>
   </nav>;
   return <nav className="setnav" aria-label={t("插件分类")}>
     <SetNavHead title={t("插件")} onBack={closePlugins} />
@@ -136,7 +136,7 @@ export function PluginRow({
   const clickable = Boolean(onOpen);
   return (
     <div
-      className={`plugin-list-row${clickable ? " clickable" : ""}`}
+      className={`hob-row plugin-list-row${clickable ? " clickable" : ""}`}
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
       onClick={onOpen}
@@ -341,8 +341,8 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <span className="plugin-note">{t("上传一个插件目录打成的 zip（比如别人导出的头像）。只解压和校验，不运行里面的任何东西。")}</span>
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件")} onChange={(event) => setQuery(event.target.value)} /></label>
-    {categories.length > 1 && <div className="home-filters plugin-category-filter"><button className={`home-filter${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`home-filter${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}
-    {sources.length > 1 && <div className="plugin-filter plugin-source-filter"><button className={sourceFilter === "all" ? "on" : ""} onClick={() => setSourceFilter("all")}>{t("全部来源")}</button>{sources.map(source => <button key={source.id} className={sourceFilter === source.id ? "on" : ""} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}</button>)}</div>}
+    {categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`hob-chip${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}
+    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}`} onClick={() => setSourceFilter("all")}>{t("全部来源")}</button>{sources.map(source => <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}`} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}</button>)}</div>}
     <div className="plugin-grid">{shown.map((item, index) => {
       const installedVersion = view?.plugins.find(plugin => plugin.plugin.id === item.id && plugin.plugin.source === item.source)?.plugin.version;
       const update = Boolean(item.installed && !item.error && installedVersion && newerPluginVersion(item.version, installedVersion));

@@ -41,10 +41,10 @@ describe("任务详情回复", () => {
   it("按任务沉淀状态禁用按钮", () => {
     state.status = "done";
     state.sediment = { status: "running" };
-    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-compact" disabled="">');
+    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-sm" disabled="">');
     expect(renderToStaticMarkup(<JobOverlay />)).toContain("正在沉淀…");
     state.sediment = undefined;
-    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-compact">');
+    expect(renderToStaticMarkup(<JobOverlay />)).toContain('<button class="hob-btn hob-btn-sm">');
   });
   it("详情把沉淀步骤放在独立的沉淀技能段", () => {
     state.status = "done";

@@ -2481,11 +2481,11 @@ function BackgroundSection() {
               {detailRow(
                 "proactive-quiet",
                 t("安静时段"),
-                <span className="ctl" style={{ marginTop: 0 }}>
+                <Fragment>
                   <input className="proactive-time" type="time" value={proactive.quietStart} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietStart: event.target.value })} />
-                  <span className="note">{t("到")}</span>
+                  <span className="hob-row-value">{t("到")}</span>
                   <input className="proactive-time" type="time" value={proactive.quietEnd} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietEnd: event.target.value })} />
-                </span>,
+                </Fragment>,
               )}
             </Fragment>
           ) : null}

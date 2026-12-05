@@ -238,6 +238,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "保存失败：{error}": "Couldn't save: {error}",
   "群主 · {name} · {n} 位成员": "Owner · {name} · {n} members",
   "空闲": "Idle",
+  "已休眠": "Asleep",
   "未填写": "Not filled in",
   "{name}的设置": "{name}'s settings",
   "正在发言": "Speaking",

@@ -21,8 +21,8 @@ import type {
   ClaudeCodeView,
   DiscoveredModels,
   Draft,
-  DesktopScreen,
   DesktopScreenUser,
+  DesktopScreensView,
   DesktopView,
   DesktopTestResult,
   HobEvent,
@@ -215,7 +215,7 @@ export interface HobApi {
   deleteSkill(id: string): Promise<void>;
   rollbackGeneralSkill(name: string): Promise<AssistantSkill>;
   desktop(): Promise<DesktopView>;
-  desktopScreens(): Promise<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>;
+  desktopScreens(): Promise<DesktopScreensView>;
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
@@ -464,7 +464,7 @@ export const realApi: HobApi = {
   deleteSkill: (id) => req<void>(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
   desktop: () => req<DesktopView>("/api/desktop"),
-  desktopScreens: () => req<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>("/api/desktop/screens"),
+  desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
   openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),

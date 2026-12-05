@@ -19,43 +19,64 @@ const profiles = { po: "s-po", dev: "s-dev", qa: "s-qa", solo: "s-solo" };
 const screens = (...running: string[]) => ["s-po", "s-dev", "s-qa", "s-solo"].map((id) => ({ id, running: running.includes(id) }));
 
 describe("panelDesk：右栏云桌面按会话呈现", () => {
-  it("单聊：本会话在用才内嵌小屏，别处在用和没人用分别返回 elsewhere / idle", () => {
+  it("单聊：屏幕没休眠就显示小屏，当前会话在用 / 别处在用 / 没人用分三种状态；休眠了收成 asleep", () => {
+    // 当前会话在用：实时，可自动展开
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", jobId: "j-1", place: {} }] },
     })).toEqual({
-      aid: "solo", screenId: "s-solo", running: true, status: "active", watch: ["s-solo"], activeWatch: ["s-solo"],
+      aid: "solo", screenId: "s-solo", awake: true, running: true, status: "active", watch: ["s-solo"], activeWatch: ["s-solo"],
     });
 
+    // 别的会话在用：照样显示小屏，标「…正在用」，但不自动展开
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", jobId: "j-2", place: { groupId: "t" } }] },
     })).toEqual({
-      aid: "solo", screenId: "s-solo", running: false, status: "elsewhere",
+      aid: "solo", screenId: "s-solo", awake: true, running: false, status: "elsewhere",
       usedBy: { assistantId: "solo", jobId: "j-2", place: { groupId: "t" } },
       watch: ["s-solo"], activeWatch: [],
     });
 
+    // 没人用：照样显示小屏，标「空闲」
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: {},
+      connected: true,
     })).toEqual({
-      aid: "solo", screenId: "s-solo", running: false, status: "idle", watch: ["s-solo"], activeWatch: [],
+      aid: "solo", screenId: "s-solo", awake: true, running: false, status: "idle", watch: ["s-solo"], activeWatch: [],
     });
 
+    // 休眠了（或从没开过）：连着云桌面就收成一行「已休眠」
     expect(panelDesk([], "solo", null, groups, {
       screens: [],
       profiles,
       users: {},
+      connected: true,
     })).toEqual({
-      aid: "solo", screenId: "s-solo", running: false, status: "off", watch: ["s-solo"], activeWatch: [],
+      aid: "solo", screenId: "s-solo", awake: false, running: false, status: "asleep", watch: ["s-solo"], activeWatch: [],
     });
+
+    // 连不上云桌面分不清是不是休眠：照旧不显示
+    expect(panelDesk([], "solo", null, groups, {
+      screens: [],
+      profiles,
+      users: {},
+      connected: false,
+    })).toEqual({
+      aid: "solo", screenId: "s-solo", awake: false, running: false, status: "off", watch: ["s-solo"], activeWatch: [],
+    });
+    expect(panelDesk([], "solo", null, groups, {
+      screens: [],
+      profiles,
+      users: {},
+    })).toMatchObject({ status: "off", awake: false });
   });
 
-  it("群话题：先挑正被本话题用着的屏幕；别处在用时显示别处；没人用时显示空闲", () => {
+  it("群话题：先挑正被本话题用着的屏幕；没在用的挑别处在用的，再次是没人用的", () => {
     // 群主屏幕在 t2 用，qa 屏幕在当前话题 t 用 → 选中 qa
     expect(panelDesk([], null, "t", groups, {
       screens: screens("s-po", "s-qa"),
@@ -64,27 +85,29 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
         "s-po": [{ assistantId: "po", place: { groupId: "t2" } }],
         "s-qa": [{ assistantId: "qa", jobId: "j-qa", place: { groupId: "t" } }],
       },
-    })).toMatchObject({ aid: "qa", screenId: "s-qa", running: true, status: "active", activeWatch: ["s-qa"], watch: ["s-po", "s-dev", "s-qa"] });
+    })).toMatchObject({ aid: "qa", screenId: "s-qa", awake: true, running: true, status: "active", activeWatch: ["s-qa"], watch: ["s-po", "s-dev", "s-qa"] });
 
-    // 本话题没人用，dev 屏幕在单聊用 → elsewhere
+    // 本话题没人用，dev 屏幕在单聊用 → 照样显示这块屏，标别处
     expect(panelDesk([], null, "t", groups, {
       screens: screens("s-dev"),
       profiles,
       users: { "s-dev": [{ assistantId: "dev", place: {} }] },
-    })).toMatchObject({ aid: "dev", screenId: "s-dev", running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: {} }, activeWatch: [] });
+    })).toMatchObject({ aid: "dev", screenId: "s-dev", awake: true, running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: {} }, activeWatch: [] });
 
-    // 即使有屏幕处于运行态但没人占用 → idle（不内嵌小屏）
+    // 屏幕在跑但没人占用 → 显示小屏，标空闲
     expect(panelDesk([], null, "t", groups, {
       screens: screens("s-qa"),
       profiles,
       users: {},
-    })).toMatchObject({ aid: "qa", screenId: "s-qa", running: false, status: "idle", activeWatch: [] });
+    })).toMatchObject({ aid: "qa", screenId: "s-qa", awake: true, running: false, status: "idle", activeWatch: [] });
 
+    // 屏幕都休眠了 → 收成一行，落在群主的那块屏上
     expect(panelDesk([], null, "t", groups, {
       screens: screens(),
       profiles,
       users: {},
-    })).toMatchObject({ aid: "po", screenId: "s-po", running: false, status: "idle", activeWatch: [] });
+      connected: true,
+    })).toMatchObject({ aid: "po", screenId: "s-po", awake: false, running: false, status: "asleep", activeWatch: [] });
   });
 
   it("群综合汇总本群及名下话题；其他群或单聊的占用视为别处", () => {
@@ -92,13 +115,13 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       screens: screens("s-qa"),
       profiles,
       users: { "s-qa": [{ assistantId: "qa", place: { groupId: "t" } }] },
-    })).toMatchObject({ aid: "qa", running: true, status: "active", activeWatch: ["s-qa"] });
+    })).toMatchObject({ aid: "qa", awake: true, running: true, status: "active", activeWatch: ["s-qa"] });
 
     expect(panelDesk([], null, "g", groups, {
       screens: screens("s-dev"),
       profiles,
       users: { "s-dev": [{ assistantId: "dev", place: { groupId: "g2" } }] },
-    })).toMatchObject({ aid: "dev", running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: { groupId: "g2" } }, activeWatch: [] });
+    })).toMatchObject({ aid: "dev", awake: true, running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: { groupId: "g2" } }, activeWatch: [] });
   });
 
   it("群里推进了成员页：只看那个成员，但仍按当前群/话题判断", () => {
@@ -109,7 +132,7 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
         "s-qa": [{ assistantId: "qa", place: { groupId: "t" } }],
         "s-dev": [{ assistantId: "dev", place: { groupId: "t2" } }],
       },
-    })).toMatchObject({ aid: "dev", screenId: "s-dev", running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: { groupId: "t2" } } });
+    })).toMatchObject({ aid: "dev", screenId: "s-dev", awake: true, running: false, status: "elsewhere", usedBy: { assistantId: "dev", place: { groupId: "t2" } } });
   });
 
   it("助手话题与主对话：话题按 topicId 隔离，主对话汇总主对话和话题，desktopUserWhere 返回主对话", () => {
@@ -117,26 +140,26 @@ describe("panelDesk：右栏云桌面按会话呈现", () => {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", place: { topicId: "tp-1" } }] },
-    }, { topicId: "tp-1" })).toMatchObject({ status: "active", running: true });
+    }, { topicId: "tp-1" })).toMatchObject({ status: "active", awake: true, running: true });
 
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", place: {} }] },
-    }, { topicId: "tp-1" })).toMatchObject({ status: "elsewhere", running: false });
+    }, { topicId: "tp-1" })).toMatchObject({ status: "elsewhere", awake: true, running: false });
 
     // 主对话（multiTopic=true）汇总该助手的主对话及名下话题，但群里占用的仍算别处
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", place: { topicId: "tp-1" } }] },
-    }, undefined, true)).toMatchObject({ status: "active", running: true });
+    }, undefined, true)).toMatchObject({ status: "active", awake: true, running: true });
 
     expect(panelDesk([], "solo", null, groups, {
       screens: screens("s-solo"),
       profiles,
       users: { "s-solo": [{ assistantId: "solo", place: { groupId: "g" } }] },
-    }, undefined, true)).toMatchObject({ status: "elsewhere", running: false });
+    }, undefined, true)).toMatchObject({ status: "elsewhere", awake: true, running: false });
 
     const multiAssistants = [...assistants, { id: "planner", name: "日程", topics: { enabledAt: "2026-01-01T00:00:00Z" } }];
     setLocale("zh-CN");

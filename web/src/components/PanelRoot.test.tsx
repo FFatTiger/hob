@@ -15,6 +15,7 @@ const data = vi.hoisted(() => ({
     profiles: { hob: "screen-a" } as Record<string, string>,
     screens: [{ id: "screen-a", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }] as any[],
     users: { "screen-a": [{ assistantId: "hob", place: {} }] } as Record<string, any[]>,
+    connected: true,
   },
   settings: { settings: { general: { timezone: "UTC" }, models: { conversation: { ref: "p/m", thinking: "low" }, work: { ref: "p/m", thinking: "low" }, roster: [] }, image: { source: "off" }, providers: [] } },
 }));
@@ -42,6 +43,7 @@ beforeEach(() => {
     profiles: { hob: "screen-a" },
     screens: [{ id: "screen-a", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
     users: { "screen-a": [{ assistantId: "hob", place: {} }] },
+    connected: true,
   };
 });
 it("助手自己工作时显示进行中但不显示命令行", () => { data.profiles.hob.assistant.busy = true; const html = renderToStaticMarkup(<Panel page={null} />); expect(html).toContain("进行中"); expect(html).not.toContain('class="screen '); });
@@ -183,7 +185,7 @@ it("群与话题右栏及群编辑页按来源只读展示工作目录，未绑�
   expect(followHtml).not.toContain("本话题");
 });
 
-it("云桌面在单聊和群话题下按占用者呈现：本会话在用内嵌小屏、别处在用提示来源、无人用显示空闲", () => {
+it("云桌面只要没休眠就显示小屏：本会话在用写实时、别处在用写来源、没人用写空闲；休眠了收成一行", () => {
   const g: GroupSummary = { id: "g-1", name: "网站项目", purpose: "开发", ownerId: "hob", members: ["hob", "dev"], createdAt: "2026-01-01T00:00:00Z", unread: 0, busy: [] };
   const t1: GroupSummary = { ...g, id: "t-1", name: "深色模式", parentId: "g-1" };
   const t2: GroupSummary = { ...g, id: "t-2", name: "登录改版", parentId: "g-1" };
@@ -199,34 +201,48 @@ it("云桌面在单聊和群话题下按占用者呈现：本会话在用内嵌�
       { id: "screen-dev", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
     ],
     users: { "screen-dev": [{ assistantId: "dev", jobId: "j-1", place: { groupId: "t-2" } }] },
+    connected: true,
   };
 
-  // 单聊看 dev：dev 正在 t-2 用 → 不内嵌小屏，显示「网站项目 · 登录改版」正在用
+  // 单聊看 dev：dev 正在 t-2 用 → 照样内嵌小屏，标签写「网站项目 · 登录改版」正在用
   data.sel = "dev";
   data.gsel = null;
   const singleElsewhere = renderToStaticMarkup(<Panel page={null} />);
-  expect(singleElsewhere).not.toContain('class="now-desk"');
+  expect(singleElsewhere).toContain('class="now-desk"');
   expect(singleElsewhere).toContain("「网站项目 · 登录改版」正在用");
 
-  // 群话题 t-1：dev 在 t-2 用 → 显示「登录改版」正在用，不内嵌小屏
+  // 群话题 t-1：dev 在 t-2 用 → 内嵌小屏，标签写「登录改版」正在用
   data.sel = null;
   data.gsel = "t-1";
   const topicElsewhere = renderToStaticMarkup(<Panel page={null} />);
-  expect(topicElsewhere).not.toContain('class="now-desk"');
+  expect(topicElsewhere).toContain('class="now-desk"');
   expect(topicElsewhere).toContain("「登录改版」正在用");
 
-  // 切换到 t-2：本话题在用 → 内嵌 dev 的小屏
+  // 切换到 t-2：本话题在用 → 内嵌 dev 的小屏，标实时
   data.gsel = "t-2";
   const topicActive = renderToStaticMarkup(<Panel page={null} />);
   expect(topicActive).toContain('class="now-desk"');
   expect(topicActive).toContain("开发 · 实时");
   expect(topicActive).not.toContain("正在用");
 
-  // 无人使用时即使屏幕仍 running 也显示空闲，不内嵌小屏
+  // 无人使用但屏幕还在跑 → 照样内嵌小屏，标空闲
   data.desktop.users = {};
   const topicIdle = renderToStaticMarkup(<Panel page={null} />);
-  expect(topicIdle).not.toContain('class="now-desk"');
-  expect(topicIdle).toContain("<span>云桌面</span><small>空闲</small>");
+  expect(topicIdle).toContain('class="now-desk"');
+  expect(topicIdle).toContain("空闲");
+  expect(topicIdle).not.toContain("正在用");
+
+  // 屏幕都休眠了 → 收成一行「云桌面 · 已休眠」
+  data.desktop.screens = [];
+  const asleep = renderToStaticMarkup(<Panel page={null} />);
+  expect(asleep).not.toContain('class="now-desk"');
+  expect(asleep).toContain("<span>云桌面</span><small>已休眠</small>");
+
+  // 连不上云桌面就分不清是不是休眠：照旧不显示
+  data.desktop.connected = false;
+  const offline = renderToStaticMarkup(<Panel page={null} />);
+  expect(offline).not.toContain('class="now-desk"');
+  expect(offline).not.toContain("已休眠");
 });
 
 it("群成员详情页只读显示对话模型与来源并提示在群设置里改，仅留默认任务模型下拉", () => {

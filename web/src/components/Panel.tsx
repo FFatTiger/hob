@@ -620,7 +620,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   return (
     <>
     <div className="group-card sidebar-card">
-      {assistant ? <div className="sidebar-identity"><Avatar assistantId={assistant.id} sprite={assistant.sprite} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em></div> : null}
+      {assistant ? <div className="sidebar-identity"><Avatar assistantId={assistant.id} sprite={assistant.sprite} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={`${status !== "空闲" ? "active" : ""}${status === "等你处理" ? " needs" : ""}`}><span key={status}>{t(status)}</span></em></div> : null}
       {topic ? (
         assistant?.cwd ? (
           <div className="gpanel-origin"><small>{t("工作目录")} · {t("跟随助手")}</small>{assistant.cwd}</div>

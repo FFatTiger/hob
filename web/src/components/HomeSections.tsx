@@ -93,7 +93,7 @@ function lastEnded(s: Pick<State, "jobs" | "delegations">, a: AssistantSummary):
 }
 
 /**
- * 头像右下角只显示最要紧的状态：等你处理（?）> 受阻（!）> 正在工作（淡蓝 ···）> 完成未读（绿色对勾）。
+ * 头像右下角只显示最要紧的状态：等你处理（橙 ?）> 受阻（红 !）> 进行中（灰 ···）> 有新东西没看（绿色对勾）。
  * 受阻和完成未读由最近结束的活决定（任务或自己转交出去的转交），未读清零后不再显示。
  */
 function useMark(a: AssistantSummary, busy: boolean): AvatarMark | undefined {

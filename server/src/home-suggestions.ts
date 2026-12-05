@@ -277,11 +277,9 @@ export class HomeSuggestionsService {
 
   start(): void {
     this.reload();
-    // 启动时先看一次：关着的时候手上的事变了的话，不用等满一个间隔
-    if (this.enabled()) void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
   }
 
-  /** 开关变了：关掉就停排、清掉已有推荐；重新打开立刻看一次。 */
+  /** 开关变了：关掉就停排、清掉已有推荐；重新打开排上并立刻看一次（指纹没变就不会白调模型）。 */
   reload(): void {
     this.stop();
     if (!this.enabled()) {
@@ -291,6 +289,7 @@ export class HomeSuggestionsService {
     this.cron = new Cron(intervalCron(INTERVAL_MINUTES), { timezone: this.runtime.settings.settings.general.timezone }, () => {
       void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
     });
+    void this.refresh().catch((error) => console.error("首页推荐这一轮失败：", error));
   }
 
   private clear(): void {

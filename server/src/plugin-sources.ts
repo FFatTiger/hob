@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { pluginConfig, providerDeclarations } from "./plugin-config.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 export const OFFICIAL_SOURCE = "official";
 export const OFFICIAL_SOURCE_URL = "https://github.com/FFatTiger/hob-plugins";
@@ -126,7 +127,7 @@ export class PluginSources {
         const branch = hash < 0 ? "" : source.url.slice(hash + 1);
         if (!url || url.startsWith("-") || (hash >= 0 && (!branch || branch.startsWith("-")))) throw new Error("仓库地址或分支无效");
         try {
-          await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "clone", "--depth", "1", ...(branch ? ["--branch", branch] : []), "--", url, temp], { timeout: 30_000, maxBuffer: 1024 * 1024, env: { ...proxyEnvironment(process.env, this.proxy()), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+          await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "clone", "--depth", "1", ...(branch ? ["--branch", branch] : []), "--", url, temp], { timeout: 30_000, maxBuffer: 1024 * 1024, env: { ...proxyEnvironment(scrubSubprocessEnv(process.env), this.proxy()), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("这台机器没有装 git，可以改填索引 JSON 的地址");
           throw new Error(`git 拉取失败：${reason(error)}`);

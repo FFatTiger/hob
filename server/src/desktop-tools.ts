@@ -9,6 +9,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { chromium, type Page } from "playwright-core";
 import type { DesktopScreenUser, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
 
@@ -251,9 +253,21 @@ export interface PlaywrightCliEnvironment {
   HOB_PLAYWRIGHT_CACHE_HOME: string;
 }
 
-export function browserShellEnv(env: NodeJS.ProcessEnv, cli?: PlaywrightCliEnvironment): NodeJS.ProcessEnv {
-  const result = { ...env };
-  for (const key of ["HOB_DESKTOP_URL", "HOB_DESKTOP_TOKEN", "HOB_DESKTOP_TOKEN_FILE", "PLAYWRIGHT_MCP_CDP_ENDPOINT", "PLAYWRIGHT_MCP_CDP_HEADERS", "PLAYWRIGHT_CLI_SESSION", "HOB_PLAYWRIGHT_CACHE_HOME", "PWTEST_DAEMON_SESSION_DIR"]) delete result[key];
+export { scrubSubprocessEnv };
+
+export function browserShellEnv(
+  env: NodeJS.ProcessEnv,
+  cli?: PlaywrightCliEnvironment,
+  memory: MemoryRegistry = memoryRegistry,
+): NodeJS.ProcessEnv {
+  const result = scrubSubprocessEnv(env, memory);
+  for (const key of [
+    "PLAYWRIGHT_MCP_CDP_ENDPOINT",
+    "PLAYWRIGHT_MCP_CDP_HEADERS",
+    "PLAYWRIGHT_CLI_SESSION",
+    "HOB_PLAYWRIGHT_CACHE_HOME",
+    "PWTEST_DAEMON_SESSION_DIR",
+  ]) delete result[key];
   return { ...result, ...cli };
 }
 

@@ -8,7 +8,8 @@ import { Disclosure } from "./Disclosure.tsx";
 import { Select } from "./Select.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
 import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./Plugins.tsx";
-import { approvePlugin, DeviceCodeLoginCard, PluginProvidersSection, PluginUpdateApprovalBanner } from "./PluginProviders.tsx";
+import { DeviceCodeLoginCard } from "./DeviceCodeCard.tsx";
+import { approvePlugin, PluginProvidersSection, PluginUpdateApprovalBanner } from "./PluginProviders.tsx";
 import { hasProviderContribution, isUnofficialPlugin, pluginDetailText, pluginReviewedVersion, pluginUpdateVersion } from "./plugin-meta.ts";
 
 export function InlineLinks({ text }: { text: string }) {

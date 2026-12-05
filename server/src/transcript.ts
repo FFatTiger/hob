@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { t } from "../../shared/i18n.ts";
+import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { commandSummary } from "../../shared/command.ts";
 import type { JobStep } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
@@ -143,19 +144,6 @@ export function browserCommandLabel(command: string): string | undefined {
   return label ? t(label) : t("浏览器 · {action}", { action });
 }
 
-function memoryLabel(name: string): string | undefined {
-  switch (name) {
-    case "memory_search": case "lore_search": return t("搜索记忆");
-    case "memory_read": case "lore_boot": case "lore_get_node": return t("读取记忆");
-    case "memory_write": case "lore_create_node": case "lore_update_node": return t("保存记忆");
-    case "memory_forget": case "lore_delete_node": return t("删除记忆");
-    case "memory_restore": return t("恢复记忆");
-    case "memory_status": case "lore_list_domains": case "lore_status": return t("查看记忆状态");
-    case "lore_move_node": return t("整理记忆");
-    default: return /^(memory_|lore_|scratchpad)/.test(name) ? t("搜索记忆") : undefined;
-  }
-}
-
 /** MCP 工具（mcp__<服务>__<工具）显示成「服务名 · 工具名」，不露原始名。 */
 function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undefined): string | undefined {
   if (!name.startsWith("mcp__")) {
@@ -172,7 +160,12 @@ function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undef
 }
 
 /** 一行中文：「运行 `npm test`」「修改 server/src/jobs.ts」「读取 README.md」。 */
-export function toolTitle(name: string, args: Record<string, unknown>, mcpServers?: Record<string, string>): string {
+export function toolTitle(
+  name: string,
+  args: Record<string, unknown>,
+  mcpServers?: Record<string, string>,
+  memory: MemoryRegistry = memoryRegistry,
+): string {
   const path = String(args.path ?? "");
   switch (name) {
     case "bash": return browserCommandLabel(String(args.command ?? "")) ?? `${t("运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
@@ -215,9 +208,10 @@ export function toolTitle(name: string, args: Record<string, unknown>, mcpServer
     default: {
       const mcp = mcpToolDisplay(name, mcpServers);
       if (mcp) return `${t("调用")} ${mcp}`;
-      const label = memoryLabel(name);
-      if (!label) return name;
-      const target = String(args.uri ?? args.query ?? "");
+      const mem = memory.classifyTool(name);
+      if (!mem) return name;
+      const label = mem.transcriptLabel();
+      const target = String(args.uri ?? args.query ?? args.id ?? args.title ?? "");
       return target ? `${label} ${tick(target)}` : label;
     }
   }
@@ -252,18 +246,23 @@ export interface ToolStepInput {
   mcpServers?: Record<string, string>;
   /** 会话里的老绝对路径换到新位置（迁移后显示老步骤用） */
   resolvePath?: (path: string) => string;
+  /** 运行时记忆注册表（缺省回退全局 memoryRegistry） */
+  memory?: MemoryRegistry;
 }
 
 /** 一次工具调用 → 一个步骤（还没有结果）。实时事件和落盘推导都用它，页面按 id 合并。 */
 export function toolStep(input: ToolStepInput): JobStep {
   const args = toolArgs(input.name, input.args, input.cwd ?? "", input.resolvePath);
   const mcp = mcpToolDisplay(input.name, input.mcpServers);
+  const memory = input.memory ?? memoryRegistry;
+  const isMemory = !mcp && Boolean(memory.classifyTool(input.name));
   return {
     id: input.id,
     kind: "tool",
     at: input.at ?? new Date().toISOString(),
     name: mcp ?? input.name,
-    title: toolTitle(input.name, args, input.mcpServers),
+    ...(isMemory ? { toolCategory: "memory" as const } : {}),
+    title: toolTitle(input.name, args, input.mcpServers, memory),
     args,
     ...(input.running ? { running: true } : {}),
   };
@@ -304,6 +303,8 @@ export interface DeriveOptions {
   mcpServers?: Record<string, string>;
   /** 会话里的老绝对路径换到新位置（迁移后显示老步骤用） */
   resolvePath?: (path: string) => string;
+  /** 运行时记忆注册表（缺省回退全局 memoryRegistry） */
+  memory?: MemoryRegistry;
 }
 
 /** 从任务会话文件推导整个过程：说明文字、思考摘要、工具调用（含结果）。 */
@@ -355,6 +356,7 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
             cwd: options.cwd ?? "",
             mcpServers: options.mcpServers,
             resolvePath: options.resolvePath,
+            ...(options.memory ? { memory: options.memory } : {}),
             running: true,
           });
           toolIndex.set(step.id, steps.length);

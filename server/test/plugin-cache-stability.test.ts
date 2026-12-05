@@ -13,6 +13,7 @@ import { PiHost } from "../src/pi.ts";
 import { PROJECT_RECALL_LINE } from "../src/prompt.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
 import { defaultSettings } from "../src/settings.ts";
+import { KiokuMemoryAdapter, saveKiokuConnection } from "../src/memory/providers/kioku.ts";
 import { writeTodos } from "../src/todos.ts";
 import { waitFor } from "./helpers.ts";
 
@@ -21,6 +22,7 @@ interface CapturedRequest {
   body: {
     model?: string;
     system?: string | Array<{ type?: string; text?: string; [key: string]: unknown }>;
+    tools?: unknown[];
     messages?: Array<{ role: string; content: unknown }>;
   };
 }
@@ -79,8 +81,10 @@ function compareContinuation(prev: CapturedRequest, next: CapturedRequest) {
     && JSON.stringify(prevHistory[0]) === JSON.stringify(nextHistory[0]);
   const isHistoryPrefix = nextHistory.length > prevHistory.length
     && prevHistory.every((msg, idx) => JSON.stringify(nextHistory[idx]) === JSON.stringify(msg));
+  const sameTools = JSON.stringify(prev.body.tools ?? null) === JSON.stringify(next.body.tools ?? null);
   return {
     sameSystem: prevSystem === nextSystem,
+    sameTools,
     sameFirstMessage,
     sameConversationKey: conversationKey(prev) === conversationKey(next),
     isHistoryPrefix,
@@ -94,6 +98,9 @@ async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let raw = "";
+    // 交给 StringDecoder 按 UTF-8 跨块续接：直接拼 Buffer 会在中文被拆到两个 TCP 分块时插进 U+FFFD，
+    // 让同一份 tools 声明看起来前后不一致，制造 sameTools 假失败。
+    req.setEncoding("utf8");
     req.on("data", (chunk) => { raw += chunk; });
     req.on("end", () => {
       if (url.pathname === "/models") {
@@ -437,5 +444,226 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
       sameFirstMessage: true,
       isHistoryPrefix: true,
     });
+  }, 30_000);
+
+  it("Kioku 模式下多轮与 releaseSessions() 重开后 body.system 字节一致，episodes 仅首轮注入用户消息不进 system", async () => {
+    let bootHits = 0;
+    const kiokuServer = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      let raw = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        if (url.pathname === "/v1/health") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ status: "ok", version: "1.1.0", api: 3 }));
+          return;
+        }
+        if (url.pathname === "/v1/whoami") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            accountName: "Tester",
+            key: {
+              id: "11111111-1111-4111-8111-111111111111",
+              name: "Hob",
+              prefix: "kk_test",
+              runtimeFamily: "hob",
+              envs: [],
+              allowedRealms: null,
+              focusRealms: null,
+              canWrite: true,
+              canResolveCredentials: false,
+            },
+            client: { slug: "hob", name: "Hob", runtimeFamily: "hob" },
+            pendingDreamCount: 2,
+          }));
+          return;
+        }
+        if (url.pathname === "/v1/boot") {
+          bootHits += 1;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            entries: [
+              {
+                shortId: "pref-1",
+                title: "回复风格偏好",
+                kind: "entry",
+                content: "保持简洁直接，重要结论放开头。",
+                updatedAt: `2026-11-24T06:02:${String(10 + bootHits).padStart(2, "0")}.000Z`,
+                version: 2,
+                lastChangeSummary: "补充结论前置要求",
+              },
+            ],
+            episodes: [
+              {
+                shortId: "ep-1",
+                title: "上次发布复盘",
+                content: "完成了数据库备份并确认回滚脚本可用。",
+                createdAt: "2026-11-23T18:45:12.000Z",
+              },
+            ],
+            omitted: ["cat-1"],
+            omittedItems: [
+              {
+                shortId: "cat-1",
+                title: "部署清单",
+                summary: "生产发布前检查项",
+                updatedAt: "2026-11-20T09:00:00.000Z",
+                charCount: 1500,
+              },
+            ],
+          }));
+          return;
+        }
+        if (url.pathname === "/v1/lifecycle/event") {
+          const body = raw ? (JSON.parse(raw) as { event?: string }) : {};
+          res.writeHead(200, { "content-type": "application/json" });
+          if (body.event === "prompt.submit") {
+            res.end(JSON.stringify({
+              hostOutput: { mode: "return_value", value: { context: "<kioku-recall>\n- pref-1 回复风格偏好\n</kioku-recall>" } },
+              shortIds: ["pref-1"],
+            }));
+            return;
+          }
+          res.end(JSON.stringify({ hostOutput: { mode: "none", value: null }, shortIds: [] }));
+          return;
+        }
+        if (url.pathname === "/v1/mcp") {
+          const rpc = raw ? (JSON.parse(raw) as { id?: number; method?: string }) : {};
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id ?? 1,
+              result: {
+                tools: [
+                  {
+                    name: "kioku_search",
+                    description: "Remote MCP search description for cache stability verification.",
+                    inputSchema: {
+                      $schema: "https://json-schema.org/draft/2020-12/schema",
+                      type: "object",
+                      properties: {
+                        query: { type: "string", description: "Search query text" },
+                        limit: { type: "integer", minimum: 1, maximum: 30 },
+                      },
+                      required: ["query"],
+                    },
+                  },
+                  {
+                    name: "kioku_get",
+                    description: "Remote MCP get entry description.",
+                    inputSchema: {
+                      $schema: "https://json-schema.org/draft/2020-12/schema",
+                      type: "object",
+                      properties: {
+                        id: { type: "string" },
+                      },
+                      required: ["id"],
+                    },
+                  },
+                  {
+                    name: "kioku_create",
+                    description: "Remote MCP create entry description.",
+                    inputSchema: {
+                      type: "object",
+                      properties: {
+                        title: { type: "string" },
+                        content: { type: "string" },
+                      },
+                      required: ["content"],
+                    },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404).end("not found");
+      });
+    });
+    await new Promise<void>((resolve) => kiokuServer.listen(0, "127.0.0.1", () => resolve()));
+    const kiokuPort = (kiokuServer.address() as AddressInfo).port;
+    const kiokuUrl = `http://127.0.0.1:${kiokuPort}`;
+
+    try {
+      saveKiokuConnection(home, { baseUrl: kiokuUrl, apiKey: "kk_cache_stability_test" });
+      runtime.memory.onConfigChanged("kioku");
+      await (runtime.memory.get("kioku") as KiokuMemoryAdapter).service!.probe({});
+      const rev = runtime.settings.get().revision;
+      runtime.settings.setMemoryProvider(rev, "kioku");
+      runtime.router.releaseSessions();
+
+      const writer: Assistant = {
+        ...runtime.store.assistant("hob")!,
+        id: "kioku-writer",
+        name: "写作助手",
+        duty: "文档整理",
+        primary: false,
+        pinned: false,
+        sprite: "page",
+      };
+      runtime.store.saveAssistant(writer);
+
+      const start = captured.length;
+      await runtime.router.send("kioku-writer", { text: "第一轮：请整理本周技术发布说明" });
+      await runtime.router.waitIdle("kioku-writer", 20_000);
+
+      await runtime.router.send("kioku-writer", { text: "第二轮：补充回滚验证步骤" });
+      await runtime.router.waitIdle("kioku-writer", 20_000);
+
+      await runtime.router.send("kioku-writer", { text: "第三轮：压缩一下标题字数" });
+      await runtime.router.waitIdle("kioku-writer", 20_000);
+
+      // 模拟 30m 闲置回收重开：稳态 boot 快照缓存保证 body.system 字节一致
+      runtime.router.releaseSessions();
+
+      await runtime.router.send("kioku-writer", { text: "第四轮：重开后输出最终版本" });
+      await runtime.router.waitIdle("kioku-writer", 20_000);
+
+      const turns = captured.slice(start);
+      expect(turns).toHaveLength(4);
+      expect(bootHits).toBe(1);
+
+      const sys1 = extractSystemText(turns[0].body.system);
+      expect(sys1).toContain("<kioku-boot>");
+      expect(sys1).toContain("回复风格偏好 (pref-1)");
+      expect(sys1).toContain("2026-11-24");
+      expect(sys1).toContain("cat-1");
+      // episodes 与动态时间、kioku run 严禁进入 systemPrompt
+      expect(sys1).not.toContain("<kioku-episodes>");
+      expect(sys1).not.toContain("上次发布复盘");
+      expect(sys1).not.toContain("06:02:11");
+      expect(sys1).not.toContain("kioku run");
+
+      // 首轮用户消息携带一次 episodes；后续轮次与重开后的第 4 轮不再重复注入 episodes
+      const msg1Text = JSON.stringify(turns[0].body.messages?.[0]);
+      const msg2LastText = JSON.stringify(turns[1].body.messages?.at(-1));
+      const msg4LastText = JSON.stringify(turns[3].body.messages?.at(-1));
+      expect(msg1Text).toContain("<kioku-episodes>");
+      expect(msg1Text).toContain("上次发布复盘");
+      expect(msg2LastText).not.toContain("<kioku-episodes>");
+      expect(msg4LastText).not.toContain("<kioku-episodes>");
+
+      // 校验首轮即使用远端 MCP tools/list（无漂移），且顶层 $schema 已被剥离
+      const firstToolsJson = JSON.stringify(turns[0].body.tools ?? []);
+      expect(firstToolsJson).toContain("Remote MCP search description for cache stability verification.");
+      expect(firstToolsJson).not.toContain("$schema");
+
+      for (let i = 0; i < turns.length - 1; i++) {
+        const cmp = compareContinuation(turns[i], turns[i + 1]);
+        expect(cmp, `kioku turn ${i + 1} -> ${i + 2}`).toMatchObject({
+          sameSystem: true,
+          sameTools: true,
+          sameFirstMessage: true,
+          sameConversationKey: true,
+          isHistoryPrefix: true,
+        });
+      }
+    } finally {
+      await runtime.memory.flush();
+      await new Promise<void>((resolve) => kiokuServer.close(() => resolve()));
+    }
   }, 30_000);
 });

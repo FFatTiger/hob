@@ -5,8 +5,9 @@
 // 只能静态导入 node 内置模块和不碰引擎的小工具，main.ts 必须动态导入。
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { engineDir, loreDir, memoryDir, resolveHome } from "./config.ts";
+import { engineDir, resolveHome } from "./config.ts";
 import { prepareHome } from "./layout.ts";
+import { memoryRegistry } from "./memory/registry.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
 
 /** 从本机导入时要读的目录（只记路径，不记密钥）。 */
@@ -15,16 +16,9 @@ export interface LocalConfigDirs {
   piDir: string;
   /** 原 LORE_HOME，没有就是 ~/.lore */
   loreHome: string;
+  /** 原 KIOKU_CONFIG_DIR，没有就是 $XDG_CONFIG_HOME/kioku 或 ~/.config/kioku */
+  kiokuConfigDir: string;
 }
-
-/** 从 shell 继承、但必须由 Hob 自己管的变量：删掉，任务里的 bash 也读不到用户的凭据。 */
-const INHERITED_CONFIG_ENV = [
-  "LORE_BASE_URL",
-  "LORE_API_TOKEN",
-  "API_TOKEN",
-  "LORE_CLIENT_TYPE",
-  "LORE_SKILLS_ENABLED",
-];
 
 /**
  * 从启动终端继承的模型密钥：Hob 的服务商 Key 只从自己的 secrets.json 来，不读环境变量。
@@ -57,22 +51,24 @@ const INHERITED_MODE_ENV = ["NODE_ENV"];
 const INHERITED_ENV_PREFIXES = ["CLAUDE_CODE_"];
 
 /**
- * 把引擎和记忆的环境变量指到 HOB_HOME，删掉从 shell 继承的 Lore 凭据、模型密钥、Claude Code 的变量和 NODE_ENV，
+ * 把引擎和记忆的环境变量指到 HOB_HOME，删掉从 shell 继承的记忆凭据、模型密钥、Claude Code 的变量和 NODE_ENV，
  * 返回本机配置的目录。纯函数：只改传进来的 env，不读 process.env。
  */
 export function applyEngineEnv(env: NodeJS.ProcessEnv, home: string): LocalConfigDirs {
   const piDir = env.HOB_LOCAL_PI_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
-  const loreHome = env.HOB_LOCAL_LORE_HOME?.trim() || env.LORE_HOME?.trim() || join(homedir(), ".lore");
   env.HOB_LOCAL_PI_DIR = piDir;
-  env.HOB_LOCAL_LORE_HOME = loreHome;
   env.PI_CODING_AGENT_DIR = engineDir(home);
-  env.PI_MEMORY_DIR = memoryDir(home);
-  env.LORE_HOME = loreDir(home);
-  for (const key of [...INHERITED_CONFIG_ENV, ...INHERITED_MODEL_ENV, ...INHERITED_MODE_ENV]) delete env[key];
+  // 各记忆提供者的环境目录指向与继承凭据清洗统一委托给 memoryRegistry
+  memoryRegistry.applyBootEnv(home, env);
+  for (const key of [...INHERITED_MODEL_ENV, ...INHERITED_MODE_ENV]) delete env[key];
   for (const key of Object.keys(env)) {
     if (INHERITED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) delete env[key];
   }
-  return { piDir, loreHome };
+  return {
+    piDir,
+    loreHome: env.HOB_LOCAL_LORE_HOME ?? "",
+    kiokuConfigDir: env.HOB_LOCAL_KIOKU_CONFIG_DIR ?? "",
+  };
 }
 
 /** 命令行入口：`tsx server/src/boot.ts` 和 npm 包的 `hob` 命令都走这里。 */

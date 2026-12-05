@@ -63,14 +63,24 @@ export function engineDir(home: string): string {
   return join(home, "system", "engine");
 }
 
+/** 记忆提供者的专属目录（HOB_HOME/system/<id>），各提供者隔离存放配置与状态。 */
+export function memoryProviderDir(home: string, id: string): string {
+  return join(systemDir(home), id);
+}
+
 /** 本地记忆插件的目录（插件在模块加载时就读这个环境变量）。 */
 export function memoryDir(home: string): string {
-  return join(home, "system", "memory");
+  return memoryProviderDir(home, "memory");
 }
 
 /** Lore 连接的目录：Hob 自己的 config.json 在这里，不碰其他 Lore 客户端的那份。 */
 export function loreDir(home: string): string {
-  return join(home, "system", "lore");
+  return memoryProviderDir(home, "lore");
+}
+
+/** Kioku 连接配置与迁移记录目录：Hob 自己的 config.json 在这里，不碰其他客户端的配置。 */
+export function kiokuDir(home: string): string {
+  return memoryProviderDir(home, "kioku");
 }
 
 /** 这个助手的应用：apps.json，一个数组（应用目录在用户指定的地方，这里只记元数据和运行状态）。 */

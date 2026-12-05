@@ -11,6 +11,7 @@ import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { AppStatsStore } from "./app-stats.ts";
 import { assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { ScriptTool } from "./script-tools.ts";
 
@@ -520,7 +521,7 @@ export class AppHost {
     proc.revoke = credential.revoke;
     proc.port = port;
     const env = scriptTools.environment(
-      { ...proxyEnvironment(process.env, settings.settings.general), PORT: String(port) },
+      { ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), settings.settings.general), PORT: String(port) },
       credential.token,
       [join(engineDir(home), "bin"), ...plugins.binDirsForAssistant(rec.assistantId)],
     );

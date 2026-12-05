@@ -2596,6 +2596,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       "content-type": getMimeType(file) ?? "application/octet-stream",
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
+      // 允许 SVG：直接打开这张图时脚本不许跑（嵌在 <img> 里本来就不会跑）
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     });
   });
   // 换图标（应用详情里的「换图标」）：kind 是 emoji（text）、image（file）或 default（用默认）。

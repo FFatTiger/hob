@@ -263,6 +263,7 @@ describe("接口：图片由 Hob 自己发，用户上传的存在应用数据�
     expect(own.status).toBe(200);
     expect(own.headers.get("content-type")).toBe("image/png");
     expect(own.headers.get("cache-control")).toContain("immutable");
+    expect(own.headers.get("content-security-policy")).toContain("sandbox");
     expect(await own.text()).toBe("app-own");
 
     const uploaded = await app.request(`${HOB}/api/apps/serve/icon`, { method: "POST", headers, body: form({ kind: "image", file: new File([new Uint8Array([1, 2, 3])], "shot.jpg", { type: "image/jpeg" }) }) });

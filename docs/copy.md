@@ -81,12 +81,12 @@
 |---|---|---|
 | 等你处理 | 橙色（`--accent`）实心。有件数写件数，没有件数写「?」 | 头像右下角、话题行、首页和「动态」的导航格、手机标签栏 |
 | 有新东西没看 | 绿色（`--ok`）实心。有件数写件数，没有件数写一个小圆点 | 头像右下角的对勾、未读消息、未读动态、插件和设置的新版本 |
-| 进行中 | 中性灰（`--text2` / `--text3`）的转圈或三个点，不写件数 | 头像右下角、话题行、群成员行、群信息页的状态 |
+| 进行中 | 蓝（`--live`）的转圈或三个点，不写件数；灰色只留给排队、闲着 | 头像右下角、话题行、群成员行、群信息页的状态 |
 | 出错 | 红色（`--danger`），只给受阻和失败 | 头像的「!」、应用失败、头像生成失败 |
 
 - 同一件事在列表、竖栏、标签栏、头像上用同一种。
 - 竖栏和标签栏有件数时写数字，没有件数时用点。
-- 不新加颜色，不新加别的含义。带文字的「已连接」「出错」「进行中」这类状态标签不算角标。
+- 不再新加颜色，不新加别的含义（进行中的蓝 `--live` 单独一个变量，不跟主题强调色走）。带文字的「已连接」「出错」「进行中」这类状态标签不算角标。
 - 鼠标悬停和读屏用完整的句子说明，比如「等你处理」「3 条未读」。
 
 ## English
@@ -160,10 +160,10 @@ Unlabelled markers on the interface mean only one of the following. They are ran
 |---|---|---|
 | Waiting for you | Solid accent color (`--accent`). Shows a count when there is one, otherwise `?`. | Avatar corner, topic rows, Home and Feed in the nav, mobile tab bar |
 | New and unread | Solid green (`--ok`). Shows a count when there is one, otherwise a small dot. | Check mark on avatars, unread messages, unread feed items, plugin and app updates |
-| In progress | Neutral gray (`--text2` / `--text3`): a spinner or three dots, never a count. | Avatar corner, topic rows, group member rows, group status |
+| In progress | Blue (`--live`): a spinner or three dots, never a count. Gray is only for queued or idle. | Avatar corner, topic rows, group member rows, group status |
 | Error | Red (`--danger`), only for blocked and failed. | `!` on an avatar, failed apps, failed avatar generation |
 
 - The same meaning uses the same marker in lists, the rail, the tab bar and on avatars.
 - The rail and tab bar show numbers when there is a count, and dots when there is not.
-- Do not add colors or meanings. Status labels with words ("Connected", "Error", "In progress") are not badges.
+- Do not add more colors or meanings (the in-progress blue `--live` has its own variable and does not follow the theme accent). Status labels with words ("Connected", "Error", "In progress") are not badges.
 - Hover text and screen readers spell out the meaning, such as "Waiting for you" and "3 unread".

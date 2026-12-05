@@ -118,7 +118,7 @@ button.hob-row { cursor: pointer; }
 .sidebar-identity small, .sidebar-info small, .sidebar-row small, .sidebar-facts small, .sidebar-delegation small { color: var(--text2); font-size: var(--fs-sm); }
 .sidebar-identity em { font-style: normal; white-space: nowrap; background: var(--field); border-radius: var(--r-xl); padding: var(--sp-2) var(--sp-4); color: var(--text2); font-size: var(--fs-xs); }
 .sidebar-identity em::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); margin-right: var(--sp-2); vertical-align: middle; }
-.sidebar-identity em.active::before { background: var(--text2); }
+.sidebar-identity em.active::before { background: var(--live); }
 .sidebar-identity em.needs::before { background: var(--accent); }
 .sidebar-card .screen, .sidebar-card .now-desk { margin-top: var(--sp-6); }
 .sidebar-card .screen:not(.strip) { height: 120px; width: 100%; text-align: left; }
@@ -378,6 +378,7 @@ button.hob-row { cursor: pointer; }
   --ok: #22a065;
   --danger: #d92d20;
   --warn: #b45309;
+  --live: #5aaeff; /* 进行中：不跟主题强调色走，强调色是蓝的主题里也不和「等你处理」撞色 */
   --stage: #ecebe7;
   --seg-thumb: #ffffff;
   /* 设置 → 消耗：热力图五档和占比条 */
@@ -1304,7 +1305,7 @@ svg.i {
 .av-mark { opacity: 0; pointer-events: none; transition: opacity var(--t-mid) var(--ease-out), background-color var(--t-mid) var(--ease-in); }
 .av-mark.present { opacity: 1; animation: badge-in var(--t-mid) var(--ease-in); }
 .av-mark-icon { display: grid; place-items: center; width: 100%; height: 100%; animation: enter-fade var(--t-fast) var(--ease-in); }
-.av-mark.busy { background: var(--text2); }
+.av-mark.busy { background: var(--live); }
 .av-mark svg { width: 70%; fill: currentColor; }
 /* 忙碌标记里的三个点不动，从左到右轮流变亮（像「对方正在输入」），表示正在运行；减少动态效果时由文件末尾的全局规则停掉 */
 .av-mark.busy .av-dot { animation: mark-dot 1.2s ease-in-out infinite; }
@@ -2029,7 +2030,7 @@ svg.i {
   white-space: nowrap;
 }
 .st .i {
-  color: var(--text2);
+  color: var(--live);
 }
 .st.bad,
 .st.bad .i {
@@ -6309,7 +6310,7 @@ button.screen,
   color: var(--text3);
 }
 .jt-st.live .i {
-  color: var(--text2);
+  color: var(--live);
 }
 .jt-st.ok .i {
   color: var(--ok);
@@ -7226,7 +7227,7 @@ button.screen,
 .delegation-card .delegation-job { display: flex; align-items: center; gap: var(--sp-4); width: 100%; margin-top: var(--sp-5); padding: var(--sp-4) var(--sp-6); border-radius: var(--r-md); background: var(--card); color: var(--text); font-size: var(--fs-md); text-align: left; }
 .delegation-card .delegation-job > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .delegation-card .delegation-job > svg { flex: none; color: var(--text3); }
-.delegation-card .delegation-job.running > svg:first-child { color: var(--accent); }
+.delegation-card .delegation-job.running > svg:first-child { color: var(--live); }
 .delegation-card .delegation-job.done > svg:first-child { color: var(--ok); }
 .delegation-card .delegation-job.waiting > svg:first-child { color: var(--accent); }
 .delegation-card .delegation-job:is(.stuck, .failed) > svg:first-child { color: var(--danger); }
@@ -8030,7 +8031,7 @@ button.screen,
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--text2);
+  background: var(--live);
   border: 2px solid var(--field);
   box-sizing: content-box;
 }
@@ -8732,8 +8733,8 @@ button.screen,
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--text3) 35%, transparent);
-  border-top-color: var(--text2);
+  border: 2px solid color-mix(in srgb, var(--live) 30%, transparent);
+  border-top-color: var(--live);
   animation: spin 1.4s linear infinite;
 }
 .gtopic-more {
@@ -9130,7 +9131,7 @@ main.home { align-items: flex-start; }
 .ha-shot iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
 .ha-name { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; margin-top: var(--sp-4); overflow: hidden; font-size: var(--fs-md); font-weight: 500; white-space: nowrap; }
 .ha-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text3); }
-.ha-dot.running { background: var(--text2); }
+.ha-dot.running { background: var(--ok); }
 .ha-dot.failed { background: var(--danger); }
 .ha-sub { color: var(--text3); font-size: var(--fs-sm); }
 @media (hover: hover) {

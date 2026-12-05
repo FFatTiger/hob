@@ -350,8 +350,8 @@ afterEach(() => {
 });
 
 describe("前端记忆模块化注册表与配置卡", () => {
-  it("MEMORY_PROVIDER_PANELS 按 local / kioku / lore / off 顺序注册，且 off 英文标签为 Off", () => {
-    expect(MEMORY_PROVIDER_PANELS.map((item) => item.key)).toEqual(["local", "kioku", "lore", "off"]);
+  it("MEMORY_PROVIDER_PANELS 按 local / lore / kioku / off 顺序注册，且 off 英文标签为 Off", () => {
+    expect(MEMORY_PROVIDER_PANELS.map((item) => item.key)).toEqual(["local", "lore", "kioku", "off"]);
     expect(getMemoryProviderPanel("local").Panel).toBeUndefined();
     expect(getMemoryProviderPanel("kioku").Panel).toBe(KiokuPanel);
     expect(getMemoryProviderPanel("lore").Panel).toBe(LorePanel);

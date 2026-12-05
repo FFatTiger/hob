@@ -4675,6 +4675,16 @@ button:not(:disabled):active {
   pointer-events: none;
   animation: drawer-out var(--t-mid) var(--ease-out) forwards;
 }
+/* 电脑上这些整页是竖栏上平级的去处：原地淡入淡出，不从右边滑进来（那是手机「点进下一层」的动作） */
+@keyframes leave-fade {
+  to { opacity: 0; }
+}
+.setpage:not(.narrow) {
+  animation: enter-fade var(--t-mid) var(--ease-in);
+}
+.setpage.leaving:not(.narrow) {
+  animation: leave-fade var(--t-fast) var(--ease-out) forwards;
+}
 /* 整页左栏（设置、知识库、插件、收藏）：浅灰底，左上角返回 + 标题，列表单独滚动 */
 .setnav {
   width: 228px;

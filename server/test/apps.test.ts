@@ -513,8 +513,25 @@ describe("start_app 的返回", () => {
     expect(text).toContain("对话里已经发了这个应用的卡片");
     const itemId = hob.runtime.apps.get("echo2")!.itemId;
     expect(itemId).toBeTruthy();
-    await run("start_app", { name: "echo2", summary: "回显", dir: join(work, "echo2"), command: `${process.execPath} server.js`, web: true, app: "echo2" });
+    const again = await run("start_app", { name: "echo2", summary: "回显", dir: join(work, "echo2"), command: `${process.execPath} server.js`, web: true, app: "echo2" });
     expect(hob.runtime.apps.get("echo2")!.itemId).toBe(itemId);
+    // 重启没发卡片，返回不能再说「已经发了」，要指给它在这个对话里出卡片的办法
+    expect(textOf(again)).not.toContain("对话里已经发了这个应用的卡片");
+    expect(textOf(again)).toContain("show_app 带 app 和 card");
+  });
+
+  it("show_app 带 card：把应用卡片发到当前对话；不带就不发", async () => {
+    const dir = join(work, "cardy");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "stay.js"), "setInterval(() => {}, 1000);");
+    await run("start_app", { name: "cardy", summary: "一直在", dir, command: `${process.execPath} stay.js` });
+    const appCards = () => hob.runtime.router.items("hob").items.filter((item) => item.kind === "app" && item.appId === "cardy").length;
+    expect(appCards()).toBe(1);
+    await run("show_app", { app: "cardy" });
+    expect(appCards()).toBe(1);
+    const shown = await run("show_app", { app: "cardy", card: true });
+    expect(textOf(shown)).toContain("卡片已经发到这个对话");
+    expect(appCards()).toBe(2);
   });
 
   it("网页起不来：15 秒内没响应说明原因和最后输出（进程还在跑 / 已退出两种）", async () => {

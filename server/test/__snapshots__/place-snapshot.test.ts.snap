@@ -387,6 +387,7 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
       "start_app",
       "stop_app",
       "show_app",
+      "set_app_icon",
       "delete_app",
       "overview",
       "show_assistant",
@@ -534,6 +535,7 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
       "start_app",
       "stop_app",
       "show_app",
+      "set_app_icon",
       "delete_app",
       "overview",
       "show_assistant",
@@ -1051,10 +1053,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -1424,10 +1435,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -1846,10 +1866,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -2242,10 +2271,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -2625,10 +2663,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {
@@ -3000,10 +3047,19 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
       ],
     },
     {
-      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出。",
+      "description": "不填 app 列出你的应用（主助手列出全部）：名字、id、状态、地址、谁能打开。填了 app 看一个应用：启动命令、目录、这次运行了多久、重启过几次、最近 50 行输出；再填 card 为 true，就把这个应用的卡片发到当前对话给用户。",
       "name": "show_app",
       "params": [
         "app",
+        "card",
+      ],
+    },
+    {
+      "description": "换一个已有应用的图标，应用照常运行。用户在界面上选过的图标也会被换掉。",
+      "name": "set_app_icon",
+      "params": [
+        "app",
+        "icon",
       ],
     },
     {

@@ -127,7 +127,7 @@ export const APP_ICON_PRESETS = {
   },
   game: {
     label: "游戏",
-    paths: '<rect x="2.5" y="7.5" width="19" height="9.5" rx="4.7"/><path d="M8 10.5v3M6.5 12h3M15.5 11.6h.01M17.5 13.4h.01"/>',
+    paths: '<path d="M7.8 8.5h8.4a4.8 4.8 0 0 1 4.7 5.8l-.7 3a2.4 2.4 0 0 1-4.3.9L14.6 16H9.4l-1.3 2.2a2.4 2.4 0 0 1-4.3-.9l-.7-3A4.8 4.8 0 0 1 7.8 8.5z"/><path d="M8.2 11.4v3M6.7 12.9h3M15.3 11.9h.01M17 13.6h.01"/>',
   },
   links: {
     label: "链接/导航页",

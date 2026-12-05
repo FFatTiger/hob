@@ -6,7 +6,7 @@ import { conversations, pinList } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { useRows } from "../motion.ts";
 import { createPortal } from "react-dom";
-import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, select, toggleSideCollapsed, useApp } from "../store.ts";
+import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
 import { useMenu } from "./use-menu.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
@@ -64,9 +64,9 @@ export function Sidebar() {
 }
 
 /**
- * 最左边的一条竖栏：首页、对话、动态、应用，最底下「我」。和手机底部的标签栏一一对应（照 Slack 电脑版）。
- * 「对话」打开主助手的对话；「我」点开一个小菜单：收藏、知识库、插件、设置。
- * 收藏、知识库、插件、设置、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
+ * 最左边的一条竖栏：首页、动态、应用，最底下「我」。首页这一栏里就是对话：对话列表在左，选中的对话在右。
+ * 「我」点开一个小菜单：收藏、知识库、插件、设置。
+ * 收藏、知识库、插件、设置、动态、应用这些整页打开时竖栏还在（fixed），整页让出它的宽度。
  */
 /** 「我」菜单：收藏、知识库、插件、设置；手机「我」页和电脑竖栏用的是同一份。 */
 export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
@@ -86,13 +86,12 @@ export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
 export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
   const menu = useMenu("left");
-  const main = s.page === "main";
-  const home = main && !s.sel && !s.gsel;
+  // 「首页」管的就是对话这一栏：右边是首页或是某个对话，都算在首页上
+  const home = s.page === "main";
   const fresh = s.feed.filter((post) => post.unread).length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
-  const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const item = (cls: string, on: boolean, icon: "home" | "chat" | "spark" | "apps", label: string, run: () => void, badge?: number) => (
+  const item = (cls: string, on: boolean, icon: "home" | "spark" | "apps", label: string, run: () => void, badge?: number) => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
       <span className="rail-ic"><Icon name={icon} size={22} />{badge ? <span className="rail-n">{badge > 99 ? "99+" : badge}</span> : null}</span>
       <span className="rail-t">{label}</span>
@@ -101,9 +100,8 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const pick = (run: () => void) => { menu.close(); run(); };
   return (
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
-      {item("side-home", home && s.homeView === "home", "home", t("首页"), () => goHome())}
-      {item("rail-chats", main && !home, "chat", t("对话"), () => { if (primary) void select(primary.id); })}
-      {item("side-feed", home && s.homeView === "feed", "spark", t("动态"), openFeed, fresh)}
+      {item("side-home", home, "home", t("首页"), () => goHome())}
+      {item("side-feed", s.page === "feed", "spark", t("动态"), openFeed, fresh)}
       {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
       <span className="sp" />
       <button

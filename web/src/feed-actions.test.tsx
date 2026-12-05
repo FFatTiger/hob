@@ -75,4 +75,18 @@ describe("首页动态的三个动作", () => {
     expect(store.composerDraft(store.getState()).text).toBe("");
     expect(api.feedSeen).toHaveBeenCalledWith("f-1", true);
   });
+
+  it("从动态这一整页回来：聊聊回到对话页，首页键回首页", async () => {
+    store.getState().page = "feed";
+    api.feedSeen.mockResolvedValue({ post: { ...post, unread: false } });
+    await store.chatFeed(post);
+    expect(store.getState().page).toBe("main");
+    expect(store.getState().sel).toBe("hob");
+
+    store.openFeed();
+    expect(store.getState().page).toBe("feed");
+    store.goHome();
+    expect(store.getState().page).toBe("main");
+    expect(store.getState().sel).toBe(null);
+  });
 });

@@ -89,8 +89,9 @@ import { MOCK_GEN_ART } from "./mock-avatar-gen-art.ts";
 import { MOCK_MONSTER_CHARACTERS, MOCK_MONSTER_SERIES, MOCK_ROBOT_CHARACTERS, MOCK_ROBOT_SERIES } from "./mock-design-297.ts";
 import { ANIMALS_CAST } from "../../shared/avatar-cast.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
+import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
 import { faceById } from "../../shared/faces.ts";
-import { COLORS, parseSprite } from "../../shared/sprites.ts";
+import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
@@ -3268,11 +3269,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   // 票 326、333：演示的应用和动态（话题里的应用只在多话题场景里有，那边才有话题）
   // 337：首页空状态要是真的什么都没有：一个应用也没有
   const appList = scene === "home-empty" ? [] : demoApps(at, minsAgo, scene, L);
-  // 图标（票 359）：打卡页自带图标，小店订单用户选了 emoji；其余和服务端一样，用应用名首字，底色是负责它的助手的代表色
-  const defaultIcon = (app: AppSummary): AppSummary["icon"] => {
-    const color = parseSprite(db.assistants.find((assistant) => assistant.id === app.assistantId)?.sprite ?? "")?.color ?? "orange";
-    return { kind: "letter", text: [...app.name.trim()][0]?.toUpperCase() ?? "?", color: COLORS[color].o };
-  };
+  // 图标（票 359）：打卡页自带图标，小店订单用的是预设、家庭账本是用户上传的照片；其余和服务端一样，是通用的「应用」预设
+  const defaultIcon = (app: AppSummary): AppSummary["icon"] => ({ kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(app.id) });
   for (const app of appList) app.icon ??= defaultIcon(app);
   // 演示用的访问密钥（不是真密钥，只在 ?mock=1 里出现）
   const demoKeys = new Map<string, string>();
@@ -4645,10 +4643,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!app) throw new ApiError(404, "没有这个应用");
       const kind = String(form.get("kind") ?? "");
       if (kind === "default") app.icon = defaultIcon(app);
-      else if (kind === "emoji") {
-        const text = String(form.get("text") ?? "").trim();
-        if (!text) throw new ApiError(400, "图标只填一个 emoji。");
-        app.icon = { kind: "emoji", text };
+      else if (kind === "preset") {
+        const name = String(form.get("name") ?? "");
+        const color = String(form.get("color") ?? "");
+        if (!isAppIconPreset(name)) throw new ApiError(400, "没有这个预设图标。");
+        app.icon = { kind: "preset", name, color: isAppIconTint(color) ? color : appIconTint(app.id) };
       } else if (kind === "image") {
         const file = form.get("file");
         if (!(file instanceof File)) throw new ApiError(400, "没有收到图片。");
@@ -4659,7 +4658,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           reader.readAsDataURL(file);
         });
         app.icon = { kind: "image", url };
-      } else throw new ApiError(400, "kind 要填 emoji、image 或 default。");
+      } else throw new ApiError(400, "kind 要填 preset、image 或 default。");
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },

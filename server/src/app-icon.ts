@@ -1,41 +1,17 @@
-// 应用的图标（票 359）：用户或助手设过的优先，其次是带网页的应用自己的图标，都没有时是应用名首字。
+// 应用的图标（票 359）：用户或助手设过的优先，其次是带网页的应用自己的图标，都没有时是通用的「应用」预设。
 // 应用自己的图标按这个顺序找：index.html 里 <link rel="apple-touch-icon"> / <link rel="icon"> 指的文件、
 // manifest 里最大的那张、根目录的 apple-touch-icon.png / favicon.png / favicon.svg / favicon.ico。只认应用目录里的文件。
-import { readFileSync, statSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
-import { COLORS, parseSprite } from "../../shared/sprites.ts";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { APP_ICON_PRESET_NAMES, appIconTint, isAppIconPreset } from "../../shared/app-icons.ts";
 import type { AppIconChoice } from "../../shared/types.ts";
 
-/** 图标认的图片类型；也用来看 start_app 的 icon 参数像不像一张图。 */
+/** 图标认的图片类型；也用来看 icon 参数像不像一张图。 */
 export const ICON_EXT = /\.(?:png|jpe?g|gif|webp|avif|svg|ico)$/i;
 /** 换上传的图标时把同名的旧文件删掉：这些扩展名都算。 */
 export const ICON_EXTS = ["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "ico"];
 /** 根目录里的图标，按这个顺序找。 */
 const ROOT_ICONS = ["apple-touch-icon.png", "favicon.png", "favicon.svg", "favicon.ico"];
-/** 一个图标最多几个字素：一个 emoji 可能由好几段拼起来（肤色、ZWJ 序列、国旗）。 */
-const MAX_EMOJI = 8;
-
-/** 按字素切：不留神会把带肤色的 emoji、国旗切成两半。 */
-function graphemes(text: string): string[] {
-  const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl
-    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-    : undefined;
-  if (segmenter) return [...segmenter.segment(text)].map((part) => part.segment);
-  return [...text];
-}
-
-/** 应用名的第一个字：中文取第一个字，英文取首字母大写；数字、emoji 开头的照原样取（emoji 整颗取）。 */
-export function appIconLetter(name: string): string {
-  const first = graphemes(name.trim())[0] ?? "";
-  if (!first) return "?";
-  return /^[a-z]$/.test(first) ? first.toUpperCase() : first;
-}
-
-/** 助手 sprite 的代表色（和头像用同一个颜色表）；认不出来时是主助手的橙色。 */
-export function assistantAccent(sprite: string | undefined): string {
-  const color = sprite ? parseSprite(sprite)?.color : undefined;
-  return COLORS[color ?? "orange"].o;
-}
 
 /**
  * 应用里的一个文件：rel 是应用目录里的相对路径（<img src> 里怎么写就怎么给，前面带不带斜杠都行）。
@@ -126,26 +102,52 @@ export function findAppIcon(dir: string): string | undefined {
   return undefined;
 }
 
-/** 一个 emoji（最多 MAX_EMOJI 个字素）；太长或空的不是图标。 */
-export function iconEmoji(text: string): string | undefined {
-  const clean = text.trim();
-  if (!clean) return undefined;
-  return graphemes(clean).length <= MAX_EMOJI ? clean : undefined;
+/**
+ * start_app / set_app_icon 的 icon 参数：一个预设图标的名字，或者一张图片。
+ * 图片可以是应用目录里的相对路径，也可以是助手用 generate_image 生成的那张（imagesDir 里的绝对路径）——
+ * 后者的文件不在应用目录里，交给调用方复制进应用数据（image.file 是要读的那个文件）。
+ */
+export type IconArg =
+  | { ok: true; choice: AppIconChoice }
+  | { ok: true; image: { file: string; ext: string } }
+  | { ok: false; error: string };
+
+/** 上传/交来的图片存成什么扩展名；jpg 统一记成 jpg。 */
+function extOf(name: string): string | undefined {
+  const ext = ICON_EXT.exec(name)?.[0].slice(1).toLowerCase();
+  if (!ext) return undefined;
+  return ext === "jpeg" ? "jpg" : ext;
 }
 
-/** start_app 的 icon 参数：一个 emoji，或者应用目录里一张图片的相对路径。 */
-export function iconFromArg(dir: string, value: unknown): { ok: true; choice: AppIconChoice } | { ok: false; error: string } {
-  const text = typeof value === "string" ? value.trim() : "";
-  if (!text) return { ok: false, error: "icon 要填一个 emoji，或者应用目录里一张图片的相对路径，比如 icons/app.png。" };
-  if (ICON_EXT.test(text)) {
-    const file = appFile(dir, text);
-    if (!file) return { ok: false, error: `应用目录里没有这张图：${text}。路径按应用目录算，用相对路径，比如 icons/app.png。` };
-    const path = relative(resolve(dir), file).split(sep).join("/");
-    return { ok: true, choice: { kind: "image", path, by: "assistant" } };
+/** file 是不是 dir 里面的一个文件（符号链接按真实路径算，跑出去的不算）。 */
+function insideDir(dir: string | undefined, file: string): string | undefined {
+  if (!dir || !isAbsolute(file)) return undefined;
+  try {
+    const base = realpathSync(dir);
+    const target = realpathSync(file);
+    if (!target.startsWith(`${base}${sep}`)) return undefined;
+    return statSync(target).isFile() ? target : undefined;
+  } catch {
+    return undefined;
   }
-  const emoji = iconEmoji(text);
-  if (!emoji) return { ok: false, error: `「${text}」不是图标。icon 填一个 emoji，或者应用目录里一张图片的相对路径，比如 icons/app.png。` };
-  return { ok: true, choice: { kind: "emoji", text: emoji, by: "assistant" } };
+}
+
+/**
+ * icon 参数：预设的名字就用它，底色按 seed（应用 id）挑一个；图片按上面写的位置找。
+ * 图片这里只判断认不认，应用目录里的记成相对路径，别处的交给调用方复制。
+ */
+export function iconFromArg(value: unknown, opts: { dir: string; imagesDir?: string; seed: string }): IconArg {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return { ok: false, error: "icon 要填一个预设图标的名字，或者一张图片的路径。" };
+  if (isAppIconPreset(text)) return { ok: true, choice: { kind: "preset", name: text, color: appIconTint(opts.seed), by: "assistant" } };
+  if (ICON_EXT.test(text)) {
+    const inApp = appFile(opts.dir, text);
+    if (inApp) return { ok: true, choice: { kind: "image", path: relative(resolve(opts.dir), inApp).split(sep).join("/"), by: "assistant" } };
+    const generated = insideDir(opts.imagesDir, text);
+    if (generated) return { ok: true, image: { file: generated, ext: extOf(basename(generated)) ?? "png" } };
+    return { ok: false, error: `没有这张图：${text}。图片写应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的那个绝对路径。` };
+  }
+  return { ok: false, error: `没有「${text}」这个预设图标。可以填的名字：${APP_ICON_PRESET_NAMES.join("、")}；也可以填一张图片的路径。` };
 }
 
 /** 上传的图片存成什么扩展名：只收这几种图片类型（mime 认不出来时看文件名），别的（网页、脚本）不收。 */
@@ -165,8 +167,7 @@ export function iconUploadExt(mime: string, name: string): string | undefined {
   if (clean && clean !== "application/octet-stream") return undefined;
   const ext = ICON_EXT.exec(name.toLowerCase())?.[0]?.slice(1).toLowerCase();
   if (ext === "jpeg") return "jpg";
-  return ext && ICON_EXTS.includes(ext) ? ext : undefined;
-}
+  return ext && ICON_EXTS.includes(ext) ? ext : undefined;}
 
 /** 图标地址里的版本：文件变了版本跟着变，浏览器就不会一直用旧图。 */
 export function iconVersion(file: string): string {

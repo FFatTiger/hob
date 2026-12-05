@@ -5,8 +5,9 @@ import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
+import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
 import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
-import { appFile, appIconLetter, assistantAccent, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
+import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { AppStatsStore } from "./app-stats.ts";
 import { assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
@@ -54,7 +55,7 @@ export interface AppRecord {
   itemId?: string;
   /** Hob 重启后要不要自动拉起来。旧记录没写时读成 true；为假的在 Hob 重启后是「已停止」 */
   autostart: boolean;
-  /** 用户或助手设过的图标；没设过时用应用自带的（见 app-icon.ts），再没有就是首字 */
+  /** 用户或助手设过的图标；没设过时用应用自带的（见 app-icon.ts），再没有就是通用的「应用」预设 */
   icon?: AppIconChoice;
   createdAt: Iso;
 }
@@ -113,7 +114,9 @@ function pipeLines(stream: Readable | null, onLine: (line: string) => void): voi
 function readIcon(raw: unknown): AppIconChoice | undefined {
   const icon = raw as Partial<AppIconChoice> | undefined;
   const by = icon?.by === "user" ? "user" : "assistant";
-  if (icon?.kind === "emoji" && typeof icon.text === "string" && icon.text) return { kind: "emoji", text: icon.text, by };
+  if (icon?.kind === "preset" && isAppIconPreset(icon.name)) {
+    return { kind: "preset", name: icon.name, color: isAppIconTint(icon.color) ? icon.color : "slate", by };
+  }
   if (icon?.kind === "image" && typeof icon.path === "string" && icon.path) return { kind: "image", path: icon.path, ...(icon.upload ? { upload: true } : {}), by };
   return undefined;
 }
@@ -355,18 +358,18 @@ export class AppHost {
     return rec.web && !rec.command ? findAppIcon(rec.dir) : undefined;
   }
 
-  /** AppSummary.icon：设过的 emoji、设过的或应用自带的图片（Hob 自己的地址，版本跟着文件走），都没有时是首字。 */
+  /** AppSummary.icon：设过的预设、设过的或应用自带的图片（Hob 自己的地址，版本跟着文件走），都没有时是通用的「应用」预设。 */
   iconOf(rec: AppRecord): AppIcon {
-    if (rec.icon?.kind === "emoji") return { kind: "emoji", text: rec.icon.text };
+    if (rec.icon?.kind === "preset") return { kind: "preset", name: rec.icon.name, color: rec.icon.color };
     const file = this.iconFile(rec);
     if (file) {
       try { return { kind: "image", url: `/api/apps/${rec.id}/icon?v=${iconVersion(file)}` }; }
-      catch { /* 刚好被删了：退回首字 */ }
+      catch { /* 刚好被删了：退回预设 */ }
     }
-    return { kind: "letter", text: appIconLetter(rec.name), color: assistantAccent(this.runtime.store.assistant(rec.assistantId)?.sprite) };
+    return { kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(rec.id) };
   }
 
-  /** 换图标：choice 为空是用默认（应用自带的图标，再没有就首字）。换走的或没在用的上传图删掉。 */
+  /** 换图标：choice 为空是用默认（应用自带的图标，再没有就通用的「应用」预设）。换走的或没在用的上传图删掉。 */
   setIcon(rec: AppRecord, choice: AppIconChoice | undefined): void {
     const previous = rec.icon;
     if (choice) rec.icon = choice; else delete rec.icon;
@@ -375,14 +378,14 @@ export class AppHost {
     this.save(rec);
   }
 
-  /** 用户上传的图标：存进应用数据（assistants/<id>/app-icons），不写进应用目录；同名的旧图删掉。 */
-  saveIconImage(rec: AppRecord, data: Buffer, ext: string): void {
+  /** 用户上传、或者助手交来的图片：存进应用数据（assistants/<id>/app-icons），不写进应用目录；同名的旧图删掉。 */
+  saveIconImage(rec: AppRecord, data: Buffer, ext: string, by: "user" | "assistant" = "user"): void {
     const dir = assistantAppIconsDir(this.runtime.home, rec.assistantId);
     mkdirSync(dir, { recursive: true });
     const name = `${rec.id}.${ext}`;
     for (const other of ICON_EXTS) if (`${rec.id}.${other}` !== name) rmSync(join(dir, `${rec.id}.${other}`), { force: true });
     writeFileSync(join(dir, name), data);
-    this.setIcon(rec, { kind: "image", path: name, upload: true, by: "user" });
+    this.setIcon(rec, { kind: "image", path: name, upload: true, by });
   }
 
   /**

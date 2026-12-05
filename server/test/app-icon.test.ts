@@ -1,12 +1,14 @@
-// 应用图标（票 359）：从哪来（设过的 > 应用自带 > 首字）、应用自带的怎么找（index.html、manifest、根目录的 favicon）、
-// 路径不许跑出应用目录、首字取法、start_app 的 icon 参数、用户设的不被助手覆盖、图片由 Hob 自己发。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+// 应用图标（票 359）：从哪来（设过的 > 应用自带 > 通用的「应用」预设）、应用自带的怎么找（index.html、manifest、
+// 根目录的 favicon）、路径不许跑出应用目录、start_app / set_app_icon 的 icon 参数、用户设的不被助手覆盖、
+// 生成的那张图复制进应用数据、图片由 Hob 自己发。
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { appIconLetter, appFile, findAppIcon, iconEmoji, iconFromArg, iconUploadExt, ICON_EXTS } from "../src/app-icon.ts";
+import { APP_ICON_PRESET_NAMES, appIconTint } from "../../shared/app-icons.ts";
+import { appFile, findAppIcon, iconFromArg, iconUploadExt, ICON_EXTS } from "../src/app-icon.ts";
 import { appTools } from "../src/apps-tools.ts";
-import { assistantAppIconsDir, assistantAppsPath } from "../src/config.ts";
+import { assistantAppIconsDir, assistantAppsPath, assistantFilesDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import type { AppRecord } from "../src/apps.ts";
 import type { AppIconChoice } from "../../shared/types.ts";
@@ -53,25 +55,13 @@ async function staticSite(id: string, files: Record<string, string> = { "index.h
   return hob.runtime.apps.get(id)!;
 }
 
-describe("应用名的第一个字", () => {
-  it("中文取第一个字，英文取首字母大写，数字照原样", () => {
-    expect(appIconLetter("每日打卡")).toBe("每");
-    expect(appIconLetter("ledger")).toBe("L");
-    expect(appIconLetter("3 天记账")).toBe("3");
-    expect(appIconLetter("  换行开头的名字")).toBe("换");
-  });
-
-  it("emoji 开头的整颗取出来（带肤色的、带 ZWJ 的不切一半）", () => {
-    expect(appIconLetter("🍅 番茄钟")).toBe("🍅");
-    expect(appIconLetter("👍🏽 点赞板")).toBe("👍🏽");
-    expect(appIconLetter("🧑‍💻 工作台")).toBe("🧑‍💻");
-  });
-
-  it("空名字给一个问号", () => {
-    expect(appIconLetter("")).toBe("?");
-    expect(appIconLetter("   ")).toBe("?");
-  });
-});
+/** 助手用 generate_image 生成的那张图放在哪。 */
+function generatedImage(name: string, body = "png"): string {
+  const dir = assistantFilesDir(hob.home, "hob", "images");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), body);
+  return join(dir, name);
+}
 
 describe("应用自带的图标", () => {
   it("index.html 里的 apple-touch-icon 排在 icon 前面，相对路径按应用目录算", () => {
@@ -135,41 +125,45 @@ describe("应用自带的图标", () => {
 });
 
 describe("图标从哪来（优先顺序）", () => {
-  it("设过的 emoji > 应用自带的图片 > 首字", async () => {
+  it("设过的预设 > 应用自带的图片 > 通用的「应用」预设", async () => {
     const rec = await staticSite("order", { "index.html": '<link rel="icon" href="icon.png">', "icon.png": "png" });
     const own = hob.runtime.apps.summary(rec).icon!;
     expect(own.kind).toBe("image");
-    expect(own).toHaveProperty("url");
     expect((own as { url: string }).url).toMatch(/^\/api\/apps\/order\/icon\?v=/);
 
-    hob.runtime.apps.setIcon(rec, { kind: "emoji", text: "📦", by: "user" });
-    expect(hob.runtime.apps.summary(rec).icon).toEqual({ kind: "emoji", text: "📦" });
+    hob.runtime.apps.setIcon(rec, { kind: "preset", name: "orders", color: "teal", by: "user" });
+    expect(hob.runtime.apps.summary(rec).icon).toEqual({ kind: "preset", name: "orders", color: "teal" });
 
     hob.runtime.apps.setIcon(rec, undefined);
     expect(hob.runtime.apps.summary(rec).icon).toEqual(own);
 
-    // 没有自带的图标就是首字，底色是负责它的助手的代表色（主助手是橙色）
+    // 没有自带的图标：通用的「应用」预设，底色按应用 id 挑
     const plain = await staticSite("plain", { "index.html": "<h1>hi</h1>" });
-    expect(hob.runtime.apps.summary(plain).icon).toEqual({ kind: "letter", text: "P", color: "#ff7a2e" });
+    expect(hob.runtime.apps.summary(plain).icon).toEqual({ kind: "preset", name: "app", color: appIconTint("plain") });
   });
 
-  it("设过的图片：助手给的是应用目录里的相对路径，文件没了退回应用自带的或者首字", async () => {
+  it("底色按应用 id 挑：同一个应用每次都一样，不同的应用不会挤在一个颜色上", () => {
+    expect(appIconTint("daka")).toBe(appIconTint("daka"));
+    expect(new Set(["daka", "orders", "trip", "ledger", "stock", "nas-panel"].map(appIconTint)).size).toBeGreaterThan(2);
+  });
+
+  it("设过的图片：助手给的是应用目录里的相对路径，文件没了退回应用自带的或者预设", async () => {
     const rec = await staticSite("shot", { "index.html": "<h1>hi</h1>", "icons/me.png": "me" });
-    expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("letter");
+    expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("preset");
     hob.runtime.apps.setIcon(rec, { kind: "image", path: "icons/me.png", by: "assistant" });
     expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("image");
     rmSync(join(rec.dir, "icons/me.png"));
-    expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("letter");
+    expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("preset");
   });
 
-  it("带后端（command）的应用不去读它运行时的页面：找不到自带图标就用首字", async () => {
+  it("带后端（command）的应用不去读它运行时的页面：找不到自带图标就用通用的「应用」预设", async () => {
     const dir = site("backend", { "index.html": '<link rel="icon" href="icon.png">', "icon.png": "png" });
     const now = new Date().toISOString();
     hob.runtime.apps.save({
       id: "backend", name: "后台", summary: "", assistantId: "hob", dir, command: "sleep 30", web: true,
       access: "private", running: false, status: "stopped", since: now, autostart: false, createdAt: now,
     });
-    expect(hob.runtime.apps.summary(hob.runtime.apps.get("backend")!).icon).toEqual({ kind: "letter", text: "后", color: "#ff7a2e" });
+    expect(hob.runtime.apps.summary(hob.runtime.apps.get("backend")!).icon).toEqual({ kind: "preset", name: "app", color: appIconTint("backend") });
   });
 
   it("图标地址里的版本跟着文件变：换一张图，地址不一样", async () => {
@@ -183,17 +177,27 @@ describe("图标从哪来（优先顺序）", () => {
 });
 
 describe("start_app 的 icon 参数", () => {
-  it("填 emoji 就用它；不填时用应用自带的图标", async () => {
+  it("填预设的名字就用它；不填时用应用自带的图标", async () => {
     const dir = site("withicon", { "index.html": "<h1>hi</h1>" });
-    await run("start_app", { name: "withicon", summary: "静态网页", dir, web: true, icon: "🗺️" });
-    expect(hob.runtime.apps.get("withicon")!.icon).toEqual({ kind: "emoji", text: "🗺️", by: "assistant" });
+    const result = await run("start_app", { name: "withicon", summary: "静态网页", dir, web: true, icon: "map" });
+    expect(result.isError).toBeFalsy();
+    expect(hob.runtime.apps.get("withicon")!.icon).toEqual({ kind: "preset", name: "map", color: appIconTint("withicon"), by: "assistant" });
   });
 
-  it("填应用目录里图片的相对路径就用那张图；路径跑出目录、文件不存在时直说怎么改", async () => {
+  it("认不出的名字直说没有这个预设，并列出能填的名字", async () => {
+    const dir = site("typo", { "index.html": "<h1>hi</h1>" });
+    const bad = await run("start_app", { name: "typo", summary: "静态网页", dir, web: true, icon: "📦" });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).toContain("没有「📦」这个预设图标");
+    expect(textOf(bad)).toContain("money");
+    expect(APP_ICON_PRESET_NAMES.length).toBeGreaterThanOrEqual(28);
+  });
+
+  it("填应用目录里图片的相对路径就用那张图；跑出目录、文件不存在时直说怎么改", async () => {
     const dir = site("withimg", { "index.html": "<h1>hi</h1>", "assets/icon.png": "png" });
     const bad = await run("start_app", { name: "withimg", summary: "静态网页", dir, web: true, icon: "../secret.png" });
     expect(bad.isError).toBe(true);
-    expect(textOf(bad)).toContain("应用目录里没有这张图");
+    expect(textOf(bad)).toContain("没有这张图");
     const missing = await run("start_app", { name: "withimg", summary: "静态网页", dir, web: true, icon: "assets/none.png" });
     expect(missing.isError).toBe(true);
     expect(textOf(missing)).toContain("相对路径");
@@ -202,33 +206,82 @@ describe("start_app 的 icon 参数", () => {
     expect(hob.runtime.apps.get("withimg")!.icon).toEqual({ kind: "image", path: "assets/icon.png", by: "assistant" });
   });
 
+  it("generate_image 生成的那张图：复制进应用数据，不引用原路径", async () => {
+    const dir = site("drawn", { "index.html": "<h1>hi</h1>" });
+    const source = generatedImage("drawing.png", "drawn-bytes");
+    const result = await run("start_app", { name: "drawn", summary: "静态网页", dir, web: true, icon: source });
+    expect(result.isError).toBeFalsy();
+    const rec = hob.runtime.apps.get("drawn")!;
+    expect(rec.icon).toEqual({ kind: "image", path: "drawn.png", upload: true, by: "assistant" });
+    const copy = join(assistantAppIconsDir(hob.home, "hob"), "drawn.png");
+    expect(readFileSync(copy, "utf8")).toBe("drawn-bytes");
+    rmSync(source);
+    expect(hob.runtime.apps.summary(rec).icon?.kind).toBe("image");
+  });
+
+  it("别处的绝对路径（不在这个助手的生成目录里）不认", async () => {
+    const dir = site("outside", { "index.html": "<h1>hi</h1>" });
+    const elsewhere = join(work, "elsewhere.png");
+    writeFileSync(elsewhere, "png");
+    const result = await run("start_app", { name: "outside", summary: "静态网页", dir, web: true, icon: elsewhere });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("没有这张图");
+  });
+
+  it("生成目录里指向外面的符号链接不认", () => {
+    const images = assistantFilesDir(hob.home, "hob", "images");
+    mkdirSync(images, { recursive: true });
+    const link = join(images, "linked.png");
+    symlinkSync(join(work, "real.png"), link);
+    writeFileSync(join(work, "real.png"), "png");
+    expect(iconFromArg(link, { dir: work, seed: "x", imagesDir: images })).toMatchObject({ ok: false });
+  });
+
   it("用户在界面上设过的图标不会被助手重启应用时覆盖；助手还能改自己设过的", async () => {
     const dir = site("keep", { "index.html": "<h1>hi</h1>" });
-    await run("start_app", { name: "keep", summary: "静态网页", dir, web: true, icon: "📚" });
-    expect(hob.runtime.apps.get("keep")!.icon).toEqual({ kind: "emoji", text: "📚", by: "assistant" });
-    await run("start_app", { app: "keep", name: "keep", summary: "改了写法", dir, web: true, icon: "⏰" });
-    expect(hob.runtime.apps.get("keep")!.icon).toEqual({ kind: "emoji", text: "⏰", by: "assistant" });
+    await run("start_app", { name: "keep", summary: "静态网页", dir, web: true, icon: "reading" });
+    expect(hob.runtime.apps.get("keep")!.icon).toMatchObject({ kind: "preset", name: "reading", by: "assistant" });
+    await run("start_app", { app: "keep", name: "keep", summary: "改了写法", dir, web: true, icon: "clock" });
+    expect(hob.runtime.apps.get("keep")!.icon).toMatchObject({ kind: "preset", name: "clock", by: "assistant" });
 
     const rec = hob.runtime.apps.get("keep")!;
-    hob.runtime.apps.setIcon(rec, { kind: "emoji", text: "✅", by: "user" });
-    await run("start_app", { app: "keep", name: "keep", summary: "再改一次", dir, web: true, icon: "⏰" });
-    expect(hob.runtime.apps.get("keep")!.icon).toEqual({ kind: "emoji", text: "✅", by: "user" });
+    hob.runtime.apps.setIcon(rec, { kind: "preset", name: "checklist", color: "green", by: "user" });
+    await run("start_app", { app: "keep", name: "keep", summary: "再改一次", dir, web: true, icon: "clock" });
+    expect(hob.runtime.apps.get("keep")!.icon).toEqual({ kind: "preset", name: "checklist", color: "green", by: "user" });
+  });
+});
+
+describe("set_app_icon：给已有的应用换图标，不用重启", () => {
+  it("换预设不改运行状态，并且会换掉用户选的", async () => {
+    const rec = await staticSite("swap-icon", { "index.html": "<h1>hi</h1>" });
+    hob.runtime.apps.setIcon(rec, { kind: "preset", name: "home", color: "red", by: "user" });
+    const since = rec.since;
+    const result = await run("set_app_icon", { app: "swap-icon", icon: "chart" });
+    expect(result.isError).toBeFalsy();
+    const after = hob.runtime.apps.get("swap-icon")!;
+    expect(after.icon).toEqual({ kind: "preset", name: "chart", color: appIconTint("swap-icon"), by: "assistant" });
+    expect(after.status).toBe("running");
+    expect(after.since).toBe(since);
+  });
+
+  it("也能用 generate_image 生成的那张图；应用不存在时直说", async () => {
+    await staticSite("swap-img", { "index.html": "<h1>hi</h1>" });
+    const source = generatedImage("later.png", "later");
+    const result = await run("set_app_icon", { app: "swap-img", icon: source });
+    expect(result.isError).toBeFalsy();
+    expect(hob.runtime.apps.get("swap-img")!.icon).toEqual({ kind: "image", path: "swap-img.png", upload: true, by: "assistant" });
+    const missing = await run("set_app_icon", { app: "nope", icon: "chart" });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("没有这个应用");
   });
 });
 
 describe("icon 参数的形状", () => {
-  it("一个 emoji 最多几个字素；太长的不算图标", () => {
-    expect(iconEmoji("📦")).toBe("📦");
-    expect(iconEmoji(" 👍🏽 ")).toBe("👍🏽");
-    expect(iconEmoji("checkmark")).toBeUndefined();
-    expect(iconEmoji("")).toBeUndefined();
-  });
-
   it("图片路径的检查：在目录里的才算，路径规范化成相对路径", () => {
     const dir = site("shape", { "a/b.png": "png", "outside.txt": "x" });
-    const ok = iconFromArg(dir, "./a/../a/b.png");
+    const ok = iconFromArg("./a/../a/b.png", { dir, seed: "shape" });
     expect(ok).toEqual({ ok: true, choice: { kind: "image", path: "a/b.png", by: "assistant" } });
-    expect(iconFromArg(dir, "../etc/passwd")).toMatchObject({ ok: false });
+    expect(iconFromArg("../etc/passwd", { dir, seed: "shape" })).toMatchObject({ ok: false });
   });
 
   it("上传只收图片：mime 认不出来时看文件名", () => {
@@ -240,7 +293,7 @@ describe("icon 参数的形状", () => {
   });
 });
 
-describe("接口：图片由 Hob 自己发，用户上传的存在应用数据里", () => {
+describe("接口：图片由 Hob 自己发，用户换的图标存在应用数据里", () => {
   async function login(): Promise<Headers> {
     const app = createApp(hob.runtime, { home: hob.home });
     const response = await app.request(`${HOB}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
@@ -253,11 +306,11 @@ describe("接口：图片由 Hob 自己发，用户上传的存在应用数据�
     return body;
   }
 
-  it("设过的图片：地址能取到字节，带缓存头和版本；用默认以后回到应用自带或者首字", async () => {
-    const rec = await staticSite("serve", { "index.html": '<link rel="icon" href="icon.png">', "icon.png": "app-own" });
+  it("设过的图片：地址能取到字节，带缓存头和版本；用默认以后回到应用自带或者预设", async () => {
+    await staticSite("serve", { "index.html": '<link rel="icon" href="icon.png">', "icon.png": "app-own" });
     const app = createApp(hob.runtime, { home: hob.home });
     const headers = await login();
-    let icon = (await (await app.request(`${HOB}/api/apps`, { headers })).json() as { apps: { id: string; icon?: { kind: string; url?: string } }[] }).apps.find((entry) => entry.id === "serve")!.icon!;
+    const icon = (await (await app.request(`${HOB}/api/apps`, { headers })).json() as { apps: { id: string; icon?: { kind: string; url?: string } }[] }).apps.find((entry) => entry.id === "serve")!.icon!;
     expect(icon.kind).toBe("image");
     const own = await app.request(`${HOB}${icon.url}`, { headers });
     expect(own.status).toBe(200);
@@ -283,27 +336,30 @@ describe("接口：图片由 Hob 自己发，用户上传的存在应用数据�
     expect(statSync(file, { throwIfNoEntry: false })).toBeUndefined();
   });
 
-  it("emoji 和默认：写进记录并推 app 事件；太长的 emoji、不是图片的文件都回 400", async () => {
-    const rec = await staticSite("pick", { "index.html": "<h1>hi</h1>" });
+  it("预设和默认：写进记录并推 app 事件；没有的预设、不是图片的文件都回 400", async () => {
+    await staticSite("pick", { "index.html": "<h1>hi</h1>" });
     const app = createApp(hob.runtime, { home: hob.home });
     const headers = await login();
-    const emoji = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "emoji", text: "🧾" }) });
-    expect(emoji.status).toBe(200);
-    expect(hob.runtime.apps.get("pick")!.icon).toEqual({ kind: "emoji", text: "🧾", by: "user" });
-    const long = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "emoji", text: "not-an-emoji" }) });
-    expect(long.status).toBe(400);
+    const preset = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "preset", name: "checklist", color: "teal" }) });
+    expect(preset.status).toBe(200);
+    expect(hob.runtime.apps.get("pick")!.icon).toEqual({ kind: "preset", name: "checklist", color: "teal", by: "user" });
+    // 底色认不出来时按应用 id 挑，不报错
+    const noColor = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "preset", name: "money" }) });
+    expect(noColor.status).toBe(200);
+    expect(hob.runtime.apps.get("pick")!.icon).toEqual({ kind: "preset", name: "money", color: appIconTint("pick"), by: "user" });
+    const unknown = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "preset", name: "spaceship" }) });
+    expect(unknown.status).toBe(400);
     const html = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "image", file: new File(["<h1>x</h1>"], "x.html", { type: "text/html" }) }) });
     expect(html.status).toBe(400);
-    expect(hob.runtime.apps.get("pick")!.icon).toEqual({ kind: "emoji", text: "🧾", by: "user" });
+    expect(hob.runtime.apps.get("pick")!.icon).toMatchObject({ kind: "preset", name: "money" });
 
     const reset = await app.request(`${HOB}/api/apps/pick/icon`, { method: "POST", headers, body: form({ kind: "default" }) });
     expect(reset.status).toBe(200);
     expect(hob.runtime.apps.get("pick")!.icon).toBeUndefined();
     expect(JSON.parse(readFileSync(assistantAppsPath(hob.home, "hob"), "utf8")) as AppRecord[]).not.toContainEqual(expect.objectContaining({ id: "pick", icon: expect.anything() }));
-    expect(rec.id).toBe("pick");
   });
 
-  it("没登录取不到图标；记录里的图标是用户设的时候，删掉应用把上传的图一起删", async () => {
+  it("没登录取不到图标；删掉应用把上传的图一起删", async () => {
     await staticSite("gone", { "index.html": "<h1>hi</h1>" });
     const app = createApp(hob.runtime, { home: hob.home });
     expect((await app.request(`${HOB}/api/apps/gone/icon`)).status).toBe(401);

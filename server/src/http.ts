@@ -32,8 +32,8 @@ import type {
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
-import { iconEmoji, iconUploadExt } from "./app-icon.ts";
-import { TopicError } from "./assistant-topics.ts";
+import { iconUploadExt } from "./app-icon.ts";
+import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
@@ -2600,7 +2600,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     });
   });
-  // 换图标（应用详情里的「换图标」）：kind 是 emoji（text）、image（file）或 default（用默认）。
+  // 换图标（应用详情里的「换图标」）：kind 是 preset（name、color）、image（file）或 default（用默认）。
   // 用户在界面上设的记成 by: "user"，之后助手用 start_app 重启不会覆盖它。
   app.post("/api/apps/:id/icon", async (c) => {
     const rec = appOrNotFound(c);
@@ -2612,10 +2612,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       runtime.apps.setIcon(rec, undefined);
       return c.json({ app: runtime.apps.summary(rec) });
     }
-    if (kind === "emoji") {
-      const text = iconEmoji(String(body.text ?? ""));
-      if (!text) return c.json({ error: "图标只填一个 emoji。" }, 400);
-      runtime.apps.setIcon(rec, { kind: "emoji", text, by: "user" });
+    if (kind === "preset") {
+      const name = String(body.name ?? "");
+      const color = String(body.color ?? "");
+      if (!isAppIconPreset(name)) return c.json({ error: "没有这个预设图标。" }, 400);
+      runtime.apps.setIcon(rec, { kind: "preset", name, color: isAppIconTint(color) ? color : appIconTint(rec.id), by: "user" });
       return c.json({ app: runtime.apps.summary(rec) });
     }
     if (kind === "image") {
@@ -2624,10 +2625,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       if (file.size > 2 * 1024 * 1024) return c.json({ error: "图片超过 2 MB，换一张小一点的。" }, 400);
       const ext = iconUploadExt(file.type, file.name);
       if (!ext) return c.json({ error: "只收图片：PNG、JPG、WebP、GIF、SVG、AVIF 都行。" }, 400);
-      runtime.apps.saveIconImage(rec, Buffer.from(await file.arrayBuffer()), ext);
+      runtime.apps.saveIconImage(rec, Buffer.from(await file.arrayBuffer()), ext, "user");
       return c.json({ app: runtime.apps.summary(rec) });
     }
-    return c.json({ error: "kind 要填 emoji、image 或 default。" }, 400);
+    return c.json({ error: "kind 要填 preset、image 或 default。" }, 400);
   });
   // 访问密钥和带密钥的链接：只给登录的用户（上面 /api/* 已挡），不进 AppSummary、事件和工具返回
   app.get("/api/apps/:id/key", (c) => {

@@ -4,6 +4,7 @@ import type { Locale } from "./i18n.ts";
 import type { CardRecord } from "./cards.ts";
 import type { AvatarSeries, GeneratedAvatarCharacter } from "./avatar-series.ts";
 import type { AvatarRole } from "./avatar-roles.ts";
+import type { AppIconPresetName, AppIconTint } from "./app-icons.ts";
 import type { Face } from "./faces.ts";
 export type { Face };
 export type {
@@ -1305,25 +1306,24 @@ export interface FeedPost {
 /** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
 export type AppStatus = "running" | "stopped" | "failed";
 
-/** 谁能打开一个带网页的应用：private 只有登录 Hob 的用户；key 有访问密钥的人（填密钥，或者点带密钥的链接）；public 任何拿到地址的人。 */
+/** 谁能打开一个带网页的应用：private 只有登录 Hob 的用户；key 有访问密钥的人（点带密钥的链接）；public 任何拿到地址的人。 */
 export type AppAccess = "private" | "key" | "public";
 
 /**
- * 应用在列表、卡片和打开的应用上的图标（服务端算好）：设过的图片、设过的 emoji，或者应用名首字。
- * 首字的底色是负责这个应用的助手的代表色（助手头像的那个颜色），界面按底色明暗选白色或深色字。
+ * 应用在列表、卡片和打开的应用上的图标（服务端算好）：设过的图片、设过的预设，或者应用自带的图片，
+ * 都没有时是通用的「应用」预设。预设的名字和底色见 shared/app-icons.ts。
  */
 export type AppIcon =
   | { kind: "image"; url: string }
-  | { kind: "emoji"; text: string }
-  | { kind: "letter"; text: string; color: string };
+  | { kind: "preset"; name: AppIconPresetName; color: AppIconTint };
 
 /**
- * 一个用户或助手设过的图标（AppRecord.icon）：一个 emoji，或者一张图片。
- * 用户上传的存在应用数据里（upload 为真，path 是那里的文件名）；助手给的是应用目录里的相对路径。
- * by 记着谁设的：用户在界面上设过的不会被助手重启应用时覆盖。
+ * 一个用户或助手设过的图标（AppRecord.icon）：一个预设，或者一张图片。
+ * 用户上传或助手交来的图片存在应用数据里（upload 为真，path 是那里的文件名）；应用目录里的图片按相对路径引用。
+ * by 记着谁设的：用户在界面上设过的不会被 start_app 重启应用时覆盖（set_app_icon 是明确要换，会换掉）。
  */
 export type AppIconChoice =
-  | { kind: "emoji"; text: string; by: "user" | "assistant" }
+  | { kind: "preset"; name: AppIconPresetName; color: AppIconTint; by: "user" | "assistant" }
   | { kind: "image"; path: string; upload?: true; by: "user" | "assistant" };
 
 /**
@@ -1352,7 +1352,7 @@ export interface AppSummary {
   unavailable?: string;
   /** 今天打开了几次页面（带网页的应用才有）；没有访问时不带，免得每次推送都带一堆 0 */
   visitsToday?: number;
-  /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 应用名首字 */
+  /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 通用的「应用」预设 */
   icon?: AppIcon;
 }
 

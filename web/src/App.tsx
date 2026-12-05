@@ -357,7 +357,7 @@ function AppShell() {
     desktop,
     !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
-  ).running;
+  ).awake;
 
   if (narrow) {
     return (

@@ -157,7 +157,7 @@ describe("首页分组", () => {
     expect(answered.rows.map((row) => row.id)).toEqual(["ask"]);
   });
 
-  it("受阻和完成未读进入等你处理，运行中的助手留在助手节", () => {
+  it("受阻未读进入等你处理；做完未读的只挂对勾，和运行中的一起留在助手节", () => {
     const stuck = job("stuck", "stuck", { assistantId: "stuck", endedAt: minsAgo(2) });
     const done = job("done", "done", { assistantId: "done", endedAt: minsAgo(1) });
     const running = job("running", "running", { assistantId: "running", startedAt: minsAgo(1) });
@@ -174,8 +174,8 @@ describe("首页分组", () => {
       routines: [],
       query: "",
     }, NOW);
-    expect(result.attention.map((row) => row.id)).toEqual(["unread", "done", "stuck"]);
-    expect(result.rows.map((row) => row.id)).toEqual(["busy", "running", "quiet"]);
+    expect(result.attention.map((row) => row.id)).toEqual(["stuck"]);
+    expect(result.rows.map((row) => row.id)).toEqual(["busy", "running", "unread", "done", "quiet"]);
   });
   it("筛选只保留对应的首页分节", () => {
     const base = {

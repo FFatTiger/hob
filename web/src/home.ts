@@ -182,14 +182,10 @@ function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation
   return last?.mark;
 }
 
-/** 首页第一节：useMark 会挂到头像上的 ask / stuck / done。 */
+/** 「等你处理」一节：头像上是 ask（在等用户）或 stuck（出了错还没看）的。做完没看的只挂绿色对勾，留在下面的列表里。 */
 function needsAttention(a: AssistantSummary, jobs: Job[], approvals: Approval[], delegations: Delegation[]): boolean {
-  const status = assistantStatus(a, jobs, approvals, delegations);
-  if (status === "等你处理") return true;
-  const ended = lastEndedMark(a, jobs, delegations);
-  if (a.unread > 0 && ended === "stuck") return true;
-  if (status !== "空闲") return false;
-  return a.unread > 0 && ended === "done";
+  if (assistantStatus(a, jobs, approvals, delegations) === "等你处理") return true;
+  return a.unread > 0 && lastEndedMark(a, jobs, delegations) === "stuck";
 }
 /** 分组要看的那几份数据（State 里都有）。 */
 export interface HomeSource {
@@ -238,8 +234,7 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const pins = pinList(all, s.query);
   const statusOf = (row: ConversationEntry): "attention" | "assistant" => {
     if (row.kind === "group") {
-      if (row.g.waiting || (!row.g.busy.length && row.g.unread > 0)) return "attention";
-      return "assistant";
+      return row.g.waiting ? "attention" : "assistant";
     }
     return needsAttention(row.a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations ?? {})) ? "attention" : "assistant";
   };

@@ -1692,6 +1692,13 @@ export interface Place { groupId?: string; topicId?: string }
 
 export interface DesktopScreen { id: string; running: boolean; browserRunning: boolean; viewers: number; lastActiveAt: string | null }
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }
+/** GET /api/desktop/screens：助手到屏幕的对应固定，connected 是 Hob 当刻有没有连着 desktopd。 */
+export interface DesktopScreensView {
+  screens: DesktopScreen[];
+  profiles: Record<string, string>;
+  users?: Record<string, DesktopScreenUser[]>;
+  connected: boolean;
+}
 export type DesktopTestResult = { ok: true; health: { version: string; display: { width: number; height: number }; screens: DesktopScreen[] } } | { ok: false; error: string };
 
 export interface SettingsFile {
@@ -1830,7 +1837,7 @@ export type HobEvent =
   | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
-  | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]> }
+  | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]>; connected?: boolean }
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }

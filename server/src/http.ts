@@ -315,6 +315,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     screens: runtime.desktopEvents.screens,
     profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, desktopProfile(assistant.id)])),
     users: desktopScreenUsers(runtime),
+    connected: runtime.desktopEvents.connected,
   }));
   app.post("/api/desktop/screens/:id/start", async (c) => {
     const id = c.req.param("id");

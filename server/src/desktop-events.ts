@@ -10,6 +10,8 @@ export class DesktopEvents {
   private generation = 0;
   private delay = 1000;
   screens: DesktopScreen[] = [];
+  /** 当刻有没有连着 desktopd：没连上时分不清「屏幕都休眠」和「连不上」，右栏据此收起云桌面 */
+  private open = false;
   constructor(private runtime: HobRuntime) {
     // 登录卡出现或答完，屏幕的使用者跟着变
     runtime.bus.subscribe((event) => { if (event.type === "approval" && event.approval.login) this.emit(); });
@@ -27,12 +29,15 @@ export class DesktopEvents {
     this.timer = undefined;
     this.socket?.terminate();
     this.socket = undefined;
+    this.open = false;
     this.publish([]);
   }
 
   emit() {
-    this.runtime.bus.emit({ type: "desktop-screens", screens: this.screens, users: desktopScreenUsers(this.runtime) });
+    this.runtime.bus.emit({ type: "desktop-screens", screens: this.screens, users: desktopScreenUsers(this.runtime), connected: this.connected });
   }
+
+  get connected() { return this.open; }
 
   private publish(screens: DesktopScreen[]) {
     this.screens = screens;
@@ -46,6 +51,7 @@ export class DesktopEvents {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${connection.token}` } });
     this.socket = socket;
+    socket.on("open", () => { this.open = true; });
     socket.on("message", (data) => {
       if (generation !== this.generation) return;
       try {
@@ -57,6 +63,7 @@ export class DesktopEvents {
     socket.on("close", () => {
       if (generation !== this.generation) return;
       this.socket = undefined;
+      this.open = false;
       this.publish([]);
       this.retry(generation);
     });

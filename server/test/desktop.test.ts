@@ -248,6 +248,69 @@ describe("云桌面配置", () => {
       hob.close();
     }
   });
+  it("右栏预览把 preview=1 转给云桌面，普通观看不带", async () => {
+    const hob = makeHob();
+    const upstream = createServer();
+    const wss = new WebSocketServer({ server: upstream });
+    const urls: string[] = [];
+    wss.on("connection", (_socket, request) => { urls.push(request.url ?? ""); });
+    upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
+    const port = (upstream.address() as AddressInfo).port;
+    hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
+    writeSecret(hob.home, "desktop:token", "test-token");
+    const proxy = createServer();
+    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
+    const url = (client: string) => `ws://127.0.0.1:${(proxy.address() as AddressInfo).port}/api/desktop/vnc?screen=hob&client=${client}`;
+    const clients: WebSocket[] = [];
+    try {
+      const cookie = await loginCookie(hob);
+      const open = async (link: string) => {
+        const client = new WebSocket(link, { headers: { cookie } });
+        clients.push(client);
+        await once(client, "open");
+      };
+      await open(url("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+      await open(`${url("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")}&preview=1`);
+      await vi.waitFor(() => expect(urls).toHaveLength(2));
+      expect(urls.filter((path) => path === "/vnc/hob")).toHaveLength(1);
+      expect(urls.filter((path) => path === "/vnc/hob?preview=1")).toHaveLength(1);
+    } finally {
+      for (const client of clients) client.terminate();
+      detach(); hob.runtime.desktopControl.dispose();
+      for (const socket of wss.clients) socket.terminate();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+      hob.close();
+    }
+  });
+  it("没连着云桌面和连着但屏幕都休眠分开报：connected 跟着事件连接走", async () => {
+    const hob = makeHob();
+    const upstream = createServer();
+    const wss = new WebSocketServer({ server: upstream });
+    wss.on("connection", (socket) => { socket.send(JSON.stringify({ type: "screens", screens: [] })); });
+    upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
+    const port = (upstream.address() as AddressInfo).port;
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await loginCookie(hob);
+    const snapshot = async () => (await app.request("/api/desktop/screens", { headers: { cookie } })).json() as Promise<{ screens: unknown[]; connected: boolean }>;
+    try {
+      expect(await snapshot()).toMatchObject({ screens: [], connected: false });
+      hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
+      writeSecret(hob.home, "desktop:token", "test-token");
+      hob.runtime.desktopEvents.restart();
+      await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ screens: [], connected: true }));
+      for (const socket of wss.clients) socket.terminate();
+      await vi.waitFor(async () => expect(await snapshot()).toMatchObject({ screens: [], connected: false }));
+    } finally {
+      hob.runtime.desktopEvents.stop();
+      for (const socket of wss.clients) socket.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+      hob.close();
+    }
+  });
   // 云桌面接受了连接却迟迟不完成升级：一种是一声不吭，一种是每隔一会儿滴一个字节、永远凑不齐响应头
   it.each(["silent", "trickle"] as const)("云桌面升级卡住（%s）：到总时限回 502，两端连接和接管登记都清掉", async (mode) => {
     // 浏览器对同一 host:port 的 WebSocket 握手是排队的：VNC 握手一直挂着，/api/events/ws 也连不上

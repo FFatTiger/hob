@@ -366,9 +366,12 @@ export class AppHost {
     return { kind: "letter", text: appIconLetter(rec.name), color: assistantAccent(this.runtime.store.assistant(rec.assistantId)?.sprite) };
   }
 
-  /** 换图标：choice 为空是用默认（应用自带的图标，再没有就首字）。 */
+  /** 换图标：choice 为空是用默认（应用自带的图标，再没有就首字）。换走的或没在用的上传图删掉。 */
   setIcon(rec: AppRecord, choice: AppIconChoice | undefined): void {
+    const previous = rec.icon;
     if (choice) rec.icon = choice; else delete rec.icon;
+    const kept = choice?.kind === "image" && choice.upload && choice.path === (previous?.kind === "image" ? previous.path : undefined);
+    if (!kept && previous?.kind === "image" && previous.upload) rmSync(join(assistantAppIconsDir(this.runtime.home, rec.assistantId), previous.path), { force: true });
     this.save(rec);
   }
 

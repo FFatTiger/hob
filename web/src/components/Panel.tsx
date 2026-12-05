@@ -148,16 +148,16 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const [rootScrolled, setRootScrolled] = useState(false);
   const selectedAssistant = s.profiles[panelAssistant(s.panelStack, s.sel)]?.assistant ?? s.assistants.find((a) => a.id === (panelAssistant(s.panelStack, s.sel)));
   const desktop = useDesktopScreens();
-  const focus = !mobile && kind === "now" && (Boolean(panelLogin(s)) || s.nowWide) && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).running;
+  const focus = !mobile && kind === "now" && (Boolean(panelLogin(s)) || s.nowWide) && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).awake;
   useEffect(() => setRootScrolled(false), [s.sel, s.gsel, s.tsel]);
-  const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : panel.kind === "assistantField" ? assistantFieldTitle(panel.field) : panel.kind === "assistantPick" ? assistantPickTitle(panel.field) : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? "" : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
+  const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : panel.kind === "assistantField" ? assistantFieldTitle(panel.field) : panel.kind === "assistantPick" ? assistantPickTitle(panel.field) : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? (group ? t("群信息") : member ? t("助手信息") : assistantTopic ? t("话题信息") : t("助手信息")) : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
     <aside className={`panel${focus ? " desktop-focus" : ""}`} onScroll={(event) => { if (kind === "now") { const card = event.currentTarget.querySelector(".sidebar-card"); const head = event.currentTarget.querySelector(".phead"); setRootScrolled(!!card && !!head && card.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom); } }}>
-      {!focus ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar assistantId={selectedAssistant.id} sprite={selectedAssistant.sprite} size={24} />{selectedAssistant.name}</span> : title}</span>}>
+      {!focus && !(page === null && s.panelStack.length > 1) ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar assistantId={selectedAssistant.id} sprite={selectedAssistant.sprite} size={24} />{selectedAssistant.name}</span> : title}</span>}>
         {kind === "now" && !group && !assistantTopic ? <button className="hob-icon-btn" title={t("编辑助手")} onClick={openAssistantPanel}><Icon name="edit" size={17} /></button> : null}
         {kind === "now" && group ? <button className="hob-icon-btn" title={t("编辑群")} onClick={() => openGroupSettings(group.parentId ?? group.id)}><Icon name="edit" size={17} /></button> : null}
         {kind === "routines" ? <button className="hob-icon-btn" title={t("新建定时任务")} onClick={openNewRoutine}><Icon name="plus" size={17} /></button> : null}
-        {panel.kind === "routine" ? <button className="hob-btn hob-btn-primary hob-btn-compact" onClick={() => void runRoutine(panel.id)}>{t("立即运行")}</button> : null}
+        {panel.kind === "routine" ? <button className="hob-btn hob-btn-primary hob-btn-sm" onClick={() => void runRoutine(panel.id)}>{t("立即运行")}</button> : null}
       </PanelHead> : null}
       <div className={`pbody sidebar-page-${kind}`}>
         {kind === "routine" ? (
@@ -263,7 +263,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
             <strong>{topic ? topic.name : g.name}</strong>
             <small>{topic ? t("群「{group}」· 群主 · {name} · {n} 位成员", { group: g.name, name: owner?.name ?? g.ownerId, n: g.members.length }) : t("群主 · {name} · {n} 位成员", { name: owner?.name ?? g.ownerId, n: g.members.length })}</small>
           </span>
-          <em className={busy.size ? "active" : ""}><span key={busy.size ? "busy" : "idle"}>{busy.size ? t("执行中") : t("空闲")}</span></em>
+          <em className={busy.size ? "active" : ""}><span key={busy.size ? "busy" : "idle"}>{busy.size ? t("进行中") : t("空闲")}</span></em>
         </div>
         <div className="gpanel-origin"><small>{t("职责")}</small>{g.purpose || t("未填写")}</div>
         {topic ? (
@@ -517,14 +517,13 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
     return found ? t("「{name}」", { name: found.name }) : "";
   };
 
-  // 只有当前会话正在用且屏幕运行时显示小屏，别处在用或空闲时显示一行入口。
+  // 屏幕没休眠就显示小屏（预览连接，不算在看）；休眠了、从没开过才收成一行入口。
   const screenId = deskOf.screenId;
-  const desk = deskOf.running;
+  const desk = deskOf.awake;
   const usedWhere = deskOf.status === "elsewhere" && deskOf.usedBy ? desktopUserWhere(deskOf.usedBy, s.groups, s.assistants, s.gsel, s.assistantTopics) : undefined;
-  const desktopRow = deskOf.status === "elsewhere" && usedWhere ? (
-    <button onClick={() => setScreen("view")}><Icon name="monitor" size={15} /><span>{t("云桌面")}</span><small>{t("「{where}」正在用", { where: usedWhere })}</small><b>›</b></button>
-  ) : deskOf.status === "idle" ? (
-    <button onClick={() => setScreen("view")}><Icon name="monitor" size={15} /><span>{t("云桌面")}</span><small>{t("空闲")}</small><b>›</b></button>
+  const deskLabel = deskOf.status === "active" ? t("实时") : usedWhere ? t("「{where}」正在用", { where: usedWhere }) : t("空闲");
+  const desktopRow = deskOf.status === "asleep" ? (
+    <button onClick={() => setScreen("view")}><Icon name="monitor" size={15} /><span>{t("云桌面")}</span><small>{t("已休眠")}</small><b>›</b></button>
   ) : null;
   const currentPanel = s.panelStack.at(-1);
   const wakeEligible = !mobile && s.page === "main" && Boolean(s.sel ?? s.gsel) && (!currentPanel || currentPanel.kind === "member");
@@ -536,10 +535,9 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   }, [desktop.screens, deskOf.watch.join(), deskOf.activeWatch.join(), wakeEligible, s.collapsed, s.nowWide, sessionKey]);
   useEffect(() => () => desktopWakeTracker.unwatch(), []);
   const [screen, setScreen] = useState<null | "view" | "take">(null);
-  const wide = desk && s.nowWide;
   const previousLines = useRef<ActivityLine[]>([]);
   if (job) previousLines.current = job.activity;
-  const lines = (job?.activity ?? previousLines.current).slice(desk && !wide ? -2 : -8);
+  const lines = (job?.activity ?? previousLines.current).slice(desk ? -2 : -8);
   const logPresence = useLeave(Boolean(job) && !desk);
   // 新活动行淡入；打开面板时已经有的行不动
   const keys = lines.map((l) => `${l.at}|${l.verb}|${l.text}`);
@@ -575,17 +573,16 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
       {desk ? (
         <div className="now-desk">
           <div className="now-screen">
-            <button className="now-hit" title={wide ? t("缩小右栏") : t("在侧栏展开")} aria-label={wide ? t("缩小右栏") : t("在侧栏展开")} onClick={toggleNowWide} />
-            <Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} /></Suspense>
-            <span className="now-live">{deskOnly && assistant ? `${assistant.name} · ` : ""}{t("实时")}</span>
+            <button className="now-hit" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide} />
+            <Suspense fallback={null}><DesktopMini key={screenId} screen={screenId!} preview /></Suspense>
+            <span className="now-live">{deskOnly && assistant && deskOf.status === "active" ? `${assistant.name} · ` : ""}{deskLabel}</span>
             <div className="now-acts">
-              {wide ? <button className="now-btn" title={t("缩小右栏")} aria-label={t("缩小右栏")} onClick={toggleNowWide}><Icon name="shrink" size={15} /></button> : null}
-              {!mobile && !wide ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
+              {!mobile ? <button className="now-btn" title={t("在侧栏展开")} aria-label={t("在侧栏展开")} onClick={toggleNowWide}><Icon name="panel" size={15} /></button> : null}
               <button className="now-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => setScreen("view")}><Icon name="expand" size={15} /></button>
               <button className="now-btn txt" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
             </div>
           </div>
-          {job ? log("strip", wide ? t("缩小右栏") : t("在侧栏展开"), toggleNowWide) : null}
+          {job ? log("strip", t("在侧栏展开"), toggleNowWide) : null}
         </div>
       ) : null}
       {screen && screenId ? <Suspense fallback={null}><DesktopScreen initialScreen={screenId} takeOver={screen === "take"} usedBy={usedWhere} onClose={() => setScreen(null)} /></Suspense> : null}
@@ -606,7 +603,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   </div>;
 
   if (focus && desk) return <div className="focus-desktop">
-    <div className="focus-head"><strong>{assistant?.name}</strong><span className="focus-live">{t("实时")}</span><span className="sp" />
+    <div className="focus-head"><strong>{assistant?.name}</strong><span className="focus-live">{deskLabel}</span><span className="sp" />
       <button className="hob-icon-btn" title={t("缩小右栏")} aria-label={t("缩小右栏")} onClick={toggleNowWide}><Icon name="shrink" size={17} /></button>
       <button className="hob-icon-btn" title={t("全屏")} aria-label={t("全屏查看云桌面")} onClick={() => setScreen("view")}><Icon name="expand" size={17} /></button>
       <button className="hob-icon-btn focus-take" title={t("接管云桌面")} onClick={take}><Icon name="pointer" size={14} />{t("接管")}</button>
@@ -620,7 +617,7 @@ function PanelNow({ mobile, focus, deskOnly = false, topic, children }: { mobile
   return (
     <>
     <div className="group-card sidebar-card">
-      {assistant ? <div className="sidebar-identity"><Avatar assistantId={assistant.id} sprite={assistant.sprite} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={status !== "空闲" ? "active" : ""}><span key={status}>{t(status)}</span></em></div> : null}
+      {assistant ? <div className="sidebar-identity"><Avatar assistantId={assistant.id} sprite={assistant.sprite} size={44} /><span><strong>{assistant.name}</strong><small>{topic ? topic.name : assistant.duty}</small></span><em className={`${status !== "空闲" ? "active" : ""}${status === "等你处理" ? " needs" : ""}`}><span key={status}>{t(status)}</span></em></div> : null}
       {topic ? (
         assistant?.cwd ? (
           <div className="gpanel-origin"><small>{t("工作目录")} · {t("跟随助手")}</small>{assistant.cwd}</div>
@@ -1235,7 +1232,7 @@ function RoutineEditor({ id }: { id: string }) {
 
       <div className="group-card sidebar-card-group sidebar-danger" style={{ marginTop: 18 }}>
         <button
-          className="hob-btn hob-btn-danger"
+          className="hob-btn hob-btn-danger-quiet"
           onClick={async () => {
             if (!window.confirm(t("删除定时任务「{name}」？已有的运行记录会保留在对话里。", { name: r.name }))) return;
             await deleteRoutine(r.id);
@@ -1553,7 +1550,7 @@ function AssistantSkills({ aid }: { aid: string }) {
   useEffect(() => { if (!state?.loading) void loadAssistantSkills(aid); }, [aid]);
   const selected = state?.skills.find((skill) => skill.name === menu.menu?.id);
   return <>{state?.error ? <div className="badline">{t("加载失败：{error}", { error: state.error })} <button onClick={() => void loadAssistantSkills(aid)}>{t("重试")}</button></div> : null}
-    {!state?.loaded ? state?.error ? null : <SidebarLoading /> : state.skills.length ? <div className="group-card sidebar-card-group card-rows">{state.skills.map((skill) => <div className="list-row assistant-skill" key={skill.name}>
+    {!state?.loaded ? state?.error ? null : <SidebarLoading /> : state.skills.length ? <div className="group-card sidebar-card-group card-rows">{state.skills.map((skill) => <div className="hob-row assistant-skill" key={skill.name}>
       <button className="assistant-skill-info" onClick={() => openFilePreview(skill.path)} title={`${skill.description} · ${skillUsage(skill)}`}><strong>{skill.title}</strong><span>{skill.description} · {skillUsage(skill)}{skillOriginText(skill, app) ? ` · ${skillOriginText(skill, app)}` : ""}</span></button>
       <button className={`tog${skill.enabled ? "" : " off"}`} aria-label={skill.title} aria-pressed={skill.enabled} onClick={() => void changeAssistantSkill(aid, skill.name, skill.enabled ? "disable" : "enable")} />
       <button className="knowledge-dots" aria-label={t("{name}的操作", { name: skill.title })} onClick={(e) => menu.toggle(skill.name, e.currentTarget)}><Icon name="more" size={18} /></button>

@@ -125,7 +125,7 @@ describe("主动看一眼：事实清单", () => {
       store.saveRoutine({ ...watched, checks: { total: 1, hits: 1, history: [{ at: new Date(now.getTime() - 30 * 60 * 1000).toISOString(), outcome: "hit", tools: [] }] } });
 
       const facts = new ProactiveService(hob.runtime).collectFacts(now, new Date(now.getTime() - 60 * 60 * 1000).toISOString());
-      const all = facts.map((fact) => `${fact.text}（${fact.label}）`).join("\n");
+      const all = facts.map((fact) => `${fact.where}：${fact.body}（${fact.label}）`).join("\n");
       expect(all).toContain("你的单聊：确认报名材料（还没开始，半天以内没动）");
       expect(all).toContain("群「家里维修」：等师傅回电（做到一半，半天以内没动）");
       expect(all).toContain("群「家里维修」：等你答复「确认是否更换整机」（等你确认，已等一天）");
@@ -150,11 +150,11 @@ describe("主动看一眼：事实清单", () => {
       await hob.runtime.router.send("hob", { text: "帮我看看课程报名" });
       await hob.runtime.router.waitIdle("hob");
       const fresh = new ProactiveService(hob.runtime).collectFacts(now);
-      expect(fresh.map((fact) => fact.text).join("\n")).not.toContain("还没回");
+      expect(fresh.map((fact) => fact.body).join("\n")).not.toContain("还没回");
 
       const later = new Date(now.getTime() + 13 * 60 * 60 * 1000);
       const facts = new ProactiveService(hob.runtime).collectFacts(later);
-      expect(facts.map((fact) => fact.text).join("\n")).toContain("需要我先帮你占位吗？");
+      expect(facts.map((fact) => fact.body).join("\n")).toContain("需要我先帮你占位吗？");
     } finally {
       hob.close();
     }

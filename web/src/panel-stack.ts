@@ -61,13 +61,13 @@ export function panelAssistant(stack: readonly PanelPage[], sel: string | null):
  * watch 是会被看作「正在看」的屏幕：群信息页上是全体成员的，谁的屏幕被唤醒都能自动展开。
  * 其余：右栏讲的那个助手。
  */
-export type PanelDeskStatus = "active" | "elsewhere" | "idle" | "off";
+export type PanelDeskStatus = "active" | "elsewhere" | "idle" | "asleep" | "off";
 
 export interface PanelDeskState {
   aid: string;
   screenId?: string;
-  /** 本会话正在用且屏幕正在运行：显示内嵌小屏、可自动展开 */
-  running: boolean;
+  /** 屏幕没休眠：右栏显示小屏（预览连接），不管当前对话用没用 */
+  awake: boolean;
   status: PanelDeskStatus;
   usedBy?: DesktopScreenUser;
   watch: string[];
@@ -76,11 +76,12 @@ export interface PanelDeskState {
 
 /**
  * 右栏的云桌面看哪个助手的屏幕，以及在这个会话里怎么呈现：
- * - active：屏幕正被当前会话（或本会话的任务）使用且正在运行 → 内嵌小屏、可自动展开
- * - elsewhere：屏幕正被其他会话使用 → 显示「「…」正在用」
- * - idle：云桌面已接入但当前没人用 → 显示「空闲」
- * - off：云桌面未配置或未连接
- * 群信息页（选中群或话题、没推进成员页）：先挑正被这个会话用着的成员，其次被别处用着的，其次空闲的；综合汇总本群及全部话题。
+ * - active：屏幕没休眠，正被当前会话（或本会话的任务）使用 → 小屏标「实时」，可自动展开
+ * - elsewhere：屏幕没休眠，正被其他会话使用 → 小屏标「「…」正在用」
+ * - idle：屏幕没休眠，当前没人用 → 小屏标「空闲」
+ * - asleep：云桌面连着，但屏幕休眠了或从没开过 → 收成一行「云桌面 · 已休眠」
+ * - off：云桌面未配置或连不上 → 不显示
+ * 群信息页（选中群或话题、没推进成员页）：先挑正被这个会话用着的成员，其次屏幕没休眠的，综合汇总本群及全部话题。
  */
 export function panelDesk(
   stack: readonly PanelPage[], sel: string | null, gsel: string | null,
@@ -89,12 +90,12 @@ export function panelDesk(
     screens: readonly { id: string; running: boolean }[];
     profiles: Record<string, string>;
     users?: Record<string, readonly DesktopScreenUser[]>;
+    connected?: boolean;
   },
   place?: Place,
   multiTopic = false,
 ): PanelDeskState {
   const isRunning = (screenId?: string) => !!screenId && desktop.screens.some((screen) => screen.id === screenId && screen.running);
-  const isKnown = (screenId?: string) => !!screenId && desktop.screens.some((screen) => screen.id === screenId);
   const usersOf = (screenId?: string) => (screenId ? desktop.users?.[screenId] ?? [] : []);
 
   const memberOpen = stack.some((page) => page.kind === "member");
@@ -127,24 +128,27 @@ export function panelDesk(
     return isRunning(screenId) && usersOf(screenId).some(matchesHere);
   });
   if (activeAid) {
-    return { aid: activeAid, screenId: desktop.profiles[activeAid], running: true, status: "active", watch, activeWatch };
+    return { aid: activeAid, screenId: desktop.profiles[activeAid], awake: true, status: "active", watch, activeWatch };
   }
 
-  const elsewhereAid = ids.find((id) => isKnown(desktop.profiles[id]) && usersOf(desktop.profiles[id]).some((user) => !matchesHere(user)));
+  // 屏幕没休眠就显示画面：先挑别处在用的，再挑没人用的。自动展开只看 active（本会话在用）。
+  const elsewhereAid = ids.find((id) => isRunning(desktop.profiles[id]) && usersOf(desktop.profiles[id]).some((user) => !matchesHere(user)));
   if (elsewhereAid) {
     const screenId = desktop.profiles[elsewhereAid];
-    const usedBy = usersOf(screenId).find((user) => !matchesHere(user)) ?? usersOf(screenId)[0];
-    return { aid: elsewhereAid, ...(screenId ? { screenId } : {}), running: false, status: "elsewhere", ...(usedBy ? { usedBy } : {}), watch, activeWatch };
+    const usedBy = usersOf(screenId).find((user) => !matchesHere(user))!;
+    return { aid: elsewhereAid, ...(screenId ? { screenId } : {}), awake: true, status: "elsewhere", usedBy, watch, activeWatch };
   }
 
-  const idleAid = ids.find((id) => isRunning(desktop.profiles[id])) ?? ids.find((id) => isKnown(desktop.profiles[id]));
-  if (idleAid) {
-    return { aid: idleAid, screenId: desktop.profiles[idleAid], running: false, status: "idle", watch, activeWatch };
+  const awakeAid = ids.find((id) => isRunning(desktop.profiles[id]));
+  if (awakeAid) {
+    return { aid: awakeAid, screenId: desktop.profiles[awakeAid], awake: true, status: "idle", watch, activeWatch };
   }
 
   const fallbackAid = ids[0]!;
   const screenId = desktop.profiles[fallbackAid];
-  return { aid: fallbackAid, ...(screenId ? { screenId } : {}), running: false, status: "off", watch, activeWatch };
+  // 连着云桌面才分得清「屏幕都休眠」和「连不上」；连不上时照旧不显示。
+  const status: PanelDeskStatus = desktop.connected && screenId ? "asleep" : "off";
+  return { aid: fallbackAid, ...(screenId ? { screenId } : {}), awake: false, status, watch, activeWatch };
 }
 
 /** 格式化「别处正在用」的会话名称，供右栏显示「「{where}」正在用」。 */

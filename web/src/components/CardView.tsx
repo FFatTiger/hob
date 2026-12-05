@@ -249,9 +249,9 @@ function CardInputControl({
         <div className="hc-options">
           {options.map((option: any) => {
             const active = selected === option.value;
-            return <button type="button" className={`hc-option${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{cardText(option.text)}</button>;
+            return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{cardText(option.text)}</button>;
           })}
-          {allowCustom ? <button type="button" className={`hc-option${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name="edit" size={12} />{t("自己写")}</button> : null}
+          {allowCustom ? <button type="button" className={`hob-chip${customSelected ? " on" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name="edit" size={12} />{t("自己写")}</button> : null}
         </div>
         {customInput}
       </>;
@@ -272,7 +272,7 @@ function CardInputControl({
     const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 8 && options.every((option: any) => cardText(option.text).length <= 8));
     if (compact) {
       const selected = Array.isArray(value) ? value.map(String) : [];
-      return <div className="hc-options">{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hc-option${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>;
+      return <div className="hc-options">{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>;
     }
     return <CardMenuField element={element} value={value} onChange={onChange} disabled={disabled} />;
   }

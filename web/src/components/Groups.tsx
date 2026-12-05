@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { Icon } from "../icons.tsx";
-import { Avatar, type AvatarMark } from "../sprites.tsx";
+import { Avatar, markIcon, type AvatarMark } from "../sprites.tsx";
 import { fmtList } from "../util.ts";
 import { openGroup, shallow, useAppSelect, type State } from "../store.ts";
 import type { GroupRowData } from "../home.ts";
@@ -34,10 +34,10 @@ export function GroupCluster({ g, assistants, size, mark }: { g: GroupSummary; a
           <Avatar assistantId={a.id} sprite={a.sprite} size={inner} />
         </span>
       ))}
-      {/* 首页那行：有话题在等你回答是「?」，有人在说话或任务在跑是三个点，和助手头像的标记一样 */}
+      {/* 首页那行：和助手头像的标记同一套画法（等你处理「?」、在跑三个点、做完没看对勾、受阻「!」） */}
       {mark ? (
         <span className={`av-mark present ${mark}`}>
-          <span className="av-mark-icon">{mark === "busy" ? <svg viewBox="0 0 13 5"><circle className="av-dot" cx="2.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="6.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="10.5" cy="2.5" r="1.5" /></svg> : "?"}</span>
+          <span className="av-mark-icon">{markIcon(mark)}</span>
         </span>
       ) : null}
     </div>
@@ -110,7 +110,7 @@ export function GroupRow({ g, size = 42, sel, reorder = false, allowPin = true }
             </div>
             <div className="pv">{groupPreview(g, s.assistants)}</div>
           </div>
-          {g.unread > 0 ? <span className="gunread" title={t("有未读消息")} aria-label={t("有未读消息")} /> : null}
+          {!g.waiting && g.unread > 0 ? <span className="topic-unread">{g.unread > 99 ? "99+" : g.unread}</span> : null}
           {reorder && !prefs?.pinned ? <Icon name="grip" size={14} className="grip list-grip" /> : null}
         </button>
         {toPin.ghost ? createPortal(

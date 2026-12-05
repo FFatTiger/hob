@@ -115,6 +115,7 @@ describe("Router", () => {
       expect(push).toHaveBeenLastCalledWith(
         expect.objectContaining({ title: "Hob", body: "这是给你刚才问题的直接回答。" }),
         "assistant:hob",
+        expect.anything(),
       );
 
       // 本轮调 ask_user 出审批卡 -> 仅 pushApproval 推一条，finishTurn 不重复推第二条
@@ -127,6 +128,7 @@ describe("Router", () => {
       expect(push).toHaveBeenLastCalledWith(
         expect.objectContaining({ title: "要继续吗？", body: "Hob · 等待你的回答" }),
         "assistant:hob",
+        expect.anything(),
       );
     } finally { hob.close(); }
   });
@@ -1024,7 +1026,7 @@ describe("Router", () => {
       const notes = hob.runtime.router.items("hob").items.filter((item) => item.kind === "note");
       expect(notes.at(-1)).toMatchObject({ kind: "note", text: expect.stringMatching(/^未能回复：模型调用失败（模型服务返回 400：request exceeds client API key limits）。可重新发送。$/) });
       await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(push).toHaveBeenCalledWith(expect.objectContaining({ title: "Hob", body: expect.stringContaining("执行失败") }), "assistant:hob");
+      expect(push).toHaveBeenCalledWith(expect.objectContaining({ title: "Hob", body: expect.stringContaining("执行失败") }), "assistant:hob", expect.anything());
     } finally {
       hob.close();
     }

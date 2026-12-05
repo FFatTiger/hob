@@ -15,7 +15,7 @@ export function resolveTheme(theme: Theme, systemDark: boolean) {
 
 interface StatusPage {
   phase: "loading" | "login" | "ready" | "error";
-  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps";
+  page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed";
   sheet: boolean;
   panelStack: Array<{ kind: string; full?: boolean }>;
 }
@@ -27,7 +27,7 @@ export function statusSurface(page: StatusPage, narrow: boolean): "bg" | "side" 
   if (top?.kind === "file" && (narrow || top.full)) return "bg";
   if (page.page === "plugins") return "bg";
   if (narrow) return top?.kind === "job" || top?.kind === "jobs" || page.page === "settings" || page.page === "knowledge" || page.page === "apps" ? "bg" : top || page.sheet ? "panel" : "bg";
-  return page.page === "settings" || page.page === "knowledge" || page.page === "apps" ? "bg" : "side";
+  return page.page === "settings" || page.page === "knowledge" || page.page === "apps" || page.page === "feed" ? "bg" : "side";
 }
 
 const LIGHT_MANIFEST = "/manifest.webmanifest?v=4";

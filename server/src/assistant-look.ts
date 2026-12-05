@@ -9,6 +9,8 @@ import { t } from "../../shared/i18n.ts";
 import type { Assistant, AssistantSummary } from "../../shared/types.ts";
 import { updateAssistant } from "./actions.ts";
 import { NoModelError, conversationPick } from "./models.ts";
+import { backgroundSettings } from "../../shared/background.ts";
+import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
 
@@ -79,9 +81,10 @@ export class AssistantLookManager {
     return this.writing.has(assistantId);
   }
 
-  /** 新建助手以后在后台选一次：预设头像自带标志物就不调；没配对话模型不写、不报错；选失败把原因记在 faceError。永远不抛。 */
+  /** 新建助手以后在后台选一次：开关关着就不选；预设头像自带标志物就不调；没配对话模型不写、不报错；选失败把原因记在 faceError。永远不抛。 */
   writeInBackground(assistantId: string): Promise<void> {
     if (!this.autoWrite) return Promise.resolve();
+    if (!backgroundSettings(this.runtime.settings.settings.general).lookEmblem) return Promise.resolve();
     return this.write(assistantId, { background: true }).then(
       () => undefined,
       () => undefined,
@@ -130,10 +133,12 @@ export class AssistantLookManager {
     try {
       const model = await this.runtime.pi.model(ref);
       const piRuntime = await this.runtime.pi.runtime();
-      const response = await piRuntime.completeSimple(
+      const response = await completeWithUsage(
+        piRuntime,
         model,
         { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
         { reasoning: "off", maxTokens: 80, signal: AbortSignal.timeout(45_000), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
+        { home: this.runtime.home, source: "look", assistantId: assistant.id },
       );
       if (response.stopReason === "error" || response.stopReason === "aborted") {
         return { ok: false, error: t("写头像特征失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("45 秒内没有回答") : t("模型没有给出回答")) }) };

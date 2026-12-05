@@ -7,7 +7,7 @@ import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { isFollowUpRoutine } from "../../../shared/proactive.ts";
-import { homeGroups, type AssistantRowData, type ConversationEntry } from "../home.ts";
+import { homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
@@ -93,12 +93,12 @@ function lastEnded(s: Pick<State, "jobs" | "delegations">, a: AssistantSummary):
 }
 
 /**
- * 头像右下角只显示最要紧的状态：等你确认（?）> 受阻（!）> 正在工作（淡蓝 ···）> 完成未读（绿色对勾）。
+ * 头像右下角只显示最要紧的状态：等你处理（橙 ?）> 受阻（红 !）> 进行中（灰 ···）> 有新东西没看（绿色对勾）。
  * 受阻和完成未读由最近结束的活决定（任务或自己转交出去的转交），未读清零后不再显示。
  */
 function useMark(a: AssistantSummary, busy: boolean): AvatarMark | undefined {
   const s = useAppSelect(pickStatus, shallow);
-  if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你确认") return "ask";
+  if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你处理") return "ask";
   const last = lastEnded(s, a);
   if (a.unread > 0 && last === "stuck") return "stuck";
   if (busy) return "busy";
@@ -209,25 +209,17 @@ export function AssistantRow({
   );
 }
 
-/** 群里派的任务在哪：「群名」，话题里的是「群名 · 话题名」；群已经不在了就不写。 */
-function placeOf(groups: GroupSummary[], gid: string | undefined): string {
-  const place = gid ? groups.find((g) => g.id === gid) : undefined;
-  if (!place) return "";
-  const parent = place.parentId ? groups.find((g) => g.id === place.parentId) : undefined;
-  return parent ? `${parent.name} · ${place.name}` : place.name;
-}
-
 /** 进行中的任务：哪个助手的、在哪个群（话题），正在做哪一步（最近一行活动）。 */
 function liveText(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[]): string {
   const last = job.activity.at(-1);
-  return [owner?.name, placeOf(groups, job.groupId), last ? activityParts(last).join(" ") : ""].filter(Boolean).join(" · ");
+  return [owner?.name, placeText(groups, job.groupId), last ? activityParts(last).join(" ") : ""].filter(Boolean).join(" · ");
 }
 
 /**
  * 点首页的任务行：先进这个任务所在的地方——群里派的进那个群（话题），助手话题进那个话题，否则进助手的对话，
  * 手机上就是对话页；再展开任务详情。都不在了就只开详情。
  */
-function openJobRow(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[], assistantTopics: AssistantTopicSummary[]) {
+export function openJobRow(job: Job, owner: AssistantSummary | undefined, groups: GroupSummary[], assistantTopics: AssistantTopicSummary[]) {
   const before = getState();
   const currentKey = before.gsel ?? (before.sel ? assistantSessionKey(before.sel, before.tsel) : null);
   const targetKey = job.groupId ?? assistantSessionKey(job.assistantId, job.topicId);
@@ -281,11 +273,11 @@ function HomeFilters({ filter }: { filter: State["homeFilter"] }) {
     { value: "routines", label: t("定时任务") },
   ];
   return (
-    <div className="home-filters" role="tablist" aria-label={t("首页筛选")}>
+    <div className="hob-chips" role="tablist" aria-label={t("首页筛选")}>
       {options.map((option) => (
         <button
           key={option.value}
-          className={`home-filter${filter === option.value ? " on" : ""}`}
+          className={`hob-chip${filter === option.value ? " on" : ""}`}
           role="tab"
           aria-selected={filter === option.value}
           onClick={() => setHomeFilter(option.value)}
@@ -402,7 +394,7 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
                 job={job}
                 owner={owner(job.assistantId)}
                 moving={false}
-                time={fmtList(live ? job.startedAt ?? job.createdAt : job.endedAt ?? job.createdAt)}
+                time={live ? fmtElapsed(job.startedAt ?? job.createdAt) : fmtList(job.endedAt ?? job.createdAt)}
                 text={live ? liveText(job, owner(job.assistantId), s.groups) : job.summary || job.statusReason || ""}
                 size={size}
                 onClick={() => openJobRow(job, owner(job.assistantId), s.groups, s.assistantTopics ?? [])}

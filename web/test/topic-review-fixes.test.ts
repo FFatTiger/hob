@@ -309,9 +309,10 @@ describe("issue 269 step 3 frontend store & target fixes", () => {
     );
   });
 
-  it("报告 18：web/public/sw.js 不包含死代码 payload.tag / renotify", () => {
+  it("报告 18 的结论已在 344 推翻：同一个对话的推送用 payload.tag 作会话级合并", () => {
+    // 当时没有会话级合并，带着 tag / renotify 是死代码；现在推送要按对话合并，这两个字段回来了
     const sw = readFileSync(resolve(process.cwd(), "web/public/sw.js"), "utf8");
-    expect(sw).not.toContain("payload.tag");
-    expect(sw).not.toContain("renotify");
+    expect(sw).toContain("payload.tag");
+    expect(sw).toContain("renotify");
   });
 });

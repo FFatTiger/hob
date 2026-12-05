@@ -45,7 +45,7 @@ function questionElement(question: ApprovalQuestion, index: number): CardElement
     ...(question.recommended ? { initial_option: question.recommended } : {}),
     required: true,
     allow_custom: true,
-    custom_placeholder: t("自己写这个问题的答案"),
+    custom_placeholder: question.placeholder || t("自己写这个问题的答案"),
   };
 }
 

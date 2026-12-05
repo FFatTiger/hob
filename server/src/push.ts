@@ -36,6 +36,8 @@ export interface PushPayload {
   title: string;
   body: string;
   url: string;
+  /** 同一个对话的通知在通知中心只留一条（sw.js 用它作 tag，新的顶掉旧的）。 */
+  tag?: string;
 }
 
 export interface PushTarget {
@@ -102,8 +104,37 @@ export function createWebPushSender(fetchImpl?: typeof fetch): PushSender {
 export interface PushResult {
   sent: number;
   removed: number; // 订阅已失效（404/410、密钥对不上）被删掉的条数
-  skipped?: "visible" | "no-devices"; // 没发的原因
+  skipped?: "visible" | "no-devices" | "deferred"; // 没发的原因（deferred：有客户端在用，等一会儿再看）
   error?: string; // 发送失败的原因（几台都失败时取第一台）
+}
+
+/** 有客户端开着 Hob、但没在看着这个对话时，先等这么久再决定推不推（常量，重启丢掉）。 */
+export const PUSH_DEFER_MS = 2 * 60_000;
+
+/** 延迟计时（测试注入假时钟，不真等两分钟）。 */
+export interface PushDefer {
+  ms: number;
+  set: (fn: () => void, ms: number) => unknown;
+  clear: (handle: unknown) => void;
+}
+
+const defaultDefer: PushDefer = {
+  ms: PUSH_DEFER_MS,
+  // unref：进程里还有没到点的推送时，不用它撑着不退出
+  set: (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  clear: (handle) => clearTimeout(handle as NodeJS.Timeout),
+};
+
+/** 到点后这条推送还该不该发：各自的调用方知道怎么判断（对话看未读、审批看状态、卡片看有没有回）。 */
+export type PushStillNeeded = () => boolean;
+
+export interface PushSendOptions {
+  /** 到点时再看一眼；不传就照发。 */
+  stillNeeded?: PushStillNeeded;
 }
 
 /** 没填邮箱时的 VAPID subject：Apple 不认 mailto:…@localhost（回 403 BadJwtToken） */
@@ -115,6 +146,8 @@ export interface PushServiceOptions {
   email: () => string;
   sender?: PushSender;
   retryDelaysMs?: readonly number[];
+  /** 有客户端在别的对话上时，延迟多久再推（测试注入假时钟） */
+  defer?: PushDefer;
 }
 
 function isVapid(value: unknown): value is VapidKeys {
@@ -184,6 +217,13 @@ interface ClientViewState {
   target: string | null | "*";
 }
 
+interface PendingPush {
+  payload: PushPayload;
+  target?: string;
+  stillNeeded?: PushStillNeeded;
+  timer: unknown;
+}
+
 /** 推送服务（可见性只在内存里：进程重启后没有前台客户端）。 */
 export class PushService {
   private data?: PushFile;
@@ -192,9 +232,13 @@ export class PushService {
   private readonly clientViews = new Map<string, ClientViewState>();
   /** clientId → 还连着几条 SSE（重连时旧的断开不会把新的状态清掉） */
   private readonly clients = new Map<string, number>();
+  /** 还没到点的推送，按会话目标合并成一条（只存内存，重启就丢） */
+  private readonly pending = new Map<string, PendingPush>();
+  private readonly defer: PushDefer;
 
   constructor(private readonly options: PushServiceOptions) {
     this.sender = options.sender ?? createWebPushSender();
+    this.defer = options.defer ?? defaultDefer;
   }
 
   private file(): string {
@@ -302,6 +346,12 @@ export class PushService {
     return false;
   }
 
+  /** 有没有任何客户端在前台（不管在看哪个对话）：用户正用着 Hob，就先别打扰别的设备。 */
+  hasAnyVisible(): boolean {
+    for (const view of this.clientViews.values()) if (view.visible) return true;
+    return false;
+  }
+
   private async sendWithRetry(
     target: PushTarget,
     body: string,
@@ -322,9 +372,10 @@ export class PushService {
     }
   }
 
-  private async deliver(devices: DeviceRecord[], payload: PushPayload): Promise<PushResult> {
+  private async deliver(devices: DeviceRecord[], payload: PushPayload, target?: string): Promise<PushResult> {
     const file = this.load();
-    const body = JSON.stringify(payload);
+    // 同一个对话的通知带同一个 tag：设备上只留最新那条
+    const body = JSON.stringify(target ? { ...payload, tag: target } : payload);
     const vapid = { ...file.vapid, subject: this.subject() };
     const gone: string[] = [];
     const failures: string[] = [];
@@ -358,12 +409,49 @@ export class PushService {
     return { sent, removed: gone.length, ...(failures.length ? { error: failures[0] } : {}) };
   }
 
-  /** 该推的时候推：目标对话正被某个客户端聚焦查看、或一台设备都没订阅就不发。 */
-  async send(payload: PushPayload, target?: string): Promise<PushResult> {
+  /**
+   * 该推的时候推。目标对话正被某个客户端聚焦看着就不推；有客户端开着 Hob 但在别的对话上，
+   * 先等一会儿（到点再看 stillNeeded，读过就不推）；没有客户端在用就马上推。
+   */
+  async send(payload: PushPayload, target?: string, options?: PushSendOptions): Promise<PushResult> {
     if (this.hasVisible(target)) return { sent: 0, removed: 0, skipped: "visible" };
     const devices = this.load().devices;
     if (!devices.length) return { sent: 0, removed: 0, skipped: "no-devices" };
-    return this.deliver(devices, payload);
+    if (this.hasAnyVisible()) {
+      this.schedule(payload, target, options?.stillNeeded);
+      return { sent: 0, removed: 0, skipped: "deferred" };
+    }
+    return this.deliver(devices, payload, target);
+  }
+
+  /** 排一条延迟推送；同一个对话已经有没到点的那条就换成最新的（正文用最新的那条）。 */
+  private schedule(payload: PushPayload, target: string | undefined, stillNeeded?: PushStillNeeded): void {
+    const key = target ?? payload.url;
+    const existing = this.pending.get(key);
+    if (existing) this.defer.clear(existing.timer);
+    const item: PendingPush = { payload, ...(target ? { target } : {}), ...(stillNeeded ? { stillNeeded } : {}), timer: undefined };
+    item.timer = this.defer.set(() => this.fire(key, item), this.defer.ms);
+    this.pending.set(key, item);
+  }
+
+  /** 到点：这条已经被新的一条顶掉、用户已经读过、或正看着这个对话，就不推。 */
+  private fire(key: string, item: PendingPush): void {
+    if (this.pending.get(key) !== item) return;
+    this.pending.delete(key);
+    if (this.hasVisible(item.target)) return;
+    if (item.stillNeeded) {
+      let needed = true;
+      try {
+        needed = item.stillNeeded();
+      } catch (error) {
+        // 判断本身出错时按还需要推处理：多推一条比漏掉一条糟得轻
+        console.error("延迟推送的判断出错：", error instanceof Error ? error.message : String(error));
+      }
+      if (!needed) return;
+    }
+    const devices = this.load().devices;
+    if (!devices.length) return;
+    void this.deliver(devices, item.payload, item.target).catch((error) => console.error("延迟推送失败：", error instanceof Error ? error.message : String(error)));
   }
 
   /** 设置页的「发一条测试」：不看可见性，只发指定设备（不给就发全部）。 */
@@ -377,12 +465,17 @@ export class PushService {
 
 /** 该推送的子集：只用到这一个方法（测试可以直接给假对象）。 */
 export interface PushSink {
-  send(payload: PushPayload, target?: string): Promise<PushResult>;
+  send(payload: PushPayload, target?: string, options?: PushSendOptions): Promise<PushResult>;
 }
 
 export interface NotifyDeps {
   push: PushSink;
   store: Store;
+}
+
+/** 一轮结束的推送额外要知道这个对话还剩多少未读：到点时读过了就不推。 */
+export interface TurnEndDeps extends NotifyDeps {
+  unread: (assistantId: string, place?: Place) => number;
 }
 
 /** 一轮结束后通知助手：完成通知和失败通知共用这一条入口。 */
@@ -415,7 +508,7 @@ function pushConversationTitle(store: Store, assistantId: string, assistantName:
 }
 
 /** 一轮结束后推送；是否需要推送由 Router 按本轮面向用户状态与分派任务/已推标记判断。 */
-export function pushAssistantTurnEnd(deps: NotifyDeps, turn: AssistantTurnEnd): void {
+export function pushAssistantTurnEnd(deps: TurnEndDeps, turn: AssistantTurnEnd): void {
   const assistant = deps.store.assistant(turn.assistantId);
   if (!assistant?.notify) return;
   const title = pushConversationTitle(deps.store, turn.assistantId, assistant.name, turn.place);
@@ -425,7 +518,11 @@ export function pushAssistantTurnEnd(deps: NotifyDeps, turn: AssistantTurnEnd): 
       ? plainText(turn.text).replace(/\s+/g, " ").slice(0, 160)
       : t("已完成");
   void deps.push
-    .send({ title, body, url: openUrl(turn.assistantId, turn.place) }, pushTarget(turn.assistantId, turn.place))
+    .send(
+      { title, body, url: openUrl(turn.assistantId, turn.place) },
+      pushTarget(turn.assistantId, turn.place),
+      { stillNeeded: () => deps.unread(turn.assistantId, turn.place) > 0 },
+    )
     .catch(() => undefined);
 }
 
@@ -434,6 +531,8 @@ export interface InteractiveCardPush {
   assistantId: string;
   place?: Place;
   title?: string;
+  /** 到点时还没回才推：卡片已经答过（status 变成 done）就不推。 */
+  cardId: string;
 }
 
 /** 交互卡片（含按钮/表单/选择器等）：这个助手开了通知就推送一条「等待你的操作」。 */
@@ -447,6 +546,7 @@ export function pushInteractiveCard(deps: NotifyDeps, card: InteractiveCardPush)
     .send(
       { title, body: t("{assistant} · 等待你的操作", { assistant: assistant.name }), url: openUrl(card.assistantId, card.place) },
       pushTarget(card.assistantId, card.place),
+      { stillNeeded: () => deps.store.card(card.cardId)?.status === "open" },
     )
     .catch(() => undefined);
 }
@@ -462,6 +562,7 @@ export function pushApproval(deps: NotifyDeps, approval: Approval): void {
     .send(
       { title: plainText(approval.title), body: t("{assistant} · 等待你的回答", { assistant: assistant.name }), url: openUrl(approval.assistantId, place) },
       pushTarget(approval.assistantId, place),
+      { stillNeeded: () => deps.store.approval(approval.id)?.status === "pending" },
     )
     .catch(() => undefined);
 }

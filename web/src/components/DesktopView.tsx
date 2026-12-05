@@ -7,6 +7,7 @@ import { desktopMockScene } from "../mock.ts";
 import { MOCK, subscribeConnection, subscribeEvents, useApp } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
+import { desktopVncUrl } from "../desktop-vnc.ts";
 import { t } from "../../../shared/i18n.ts";
 
 type Control = { taken: boolean; mine: boolean };
@@ -15,11 +16,6 @@ type Phase = "connecting" | "ready" | "lost";
 
 const MOCK_SHOT = "/mock/desktop.jpg";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-
-function vncUrl(id: string, screen: string) {
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${location.host}/api/desktop/vnc?screen=${encodeURIComponent(screen)}&client=${encodeURIComponent(id)}`;
-}
 
 function clientId() {
   const key = "hob-desktop-client";
@@ -32,8 +28,8 @@ function clientId() {
   return id;
 }
 
-/** 右栏里的桌面小屏：只看，画质调低；断线 5 秒后自动重连 */
-export function DesktopMini({ screen }: { screen: string }) {
+/** 右栏里的桌面小屏：只看，画质调低；断线 5 秒后自动重连。preview 连接不算在看，不阻止回收。 */
+export function DesktopMini({ screen, preview = false }: { screen: string; preview?: boolean }) {
   const target = useRef<HTMLDivElement>(null);
   const [id] = useState(clientId);
   const [phase, setPhase] = useState<Phase>(MOCK ? "ready" : "connecting");
@@ -42,7 +38,7 @@ export function DesktopMini({ screen }: { screen: string }) {
   useEffect(() => {
     if (MOCK) return;
     setPhase("connecting");
-    const client = new RFB(target.current!, vncUrl(id, screen));
+    const client = new RFB(target.current!, desktopVncUrl(id, screen, preview));
     client.viewOnly = true;
     client.scaleViewport = true;
     client.resizeSession = false;
@@ -61,7 +57,7 @@ export function DesktopMini({ screen }: { screen: string }) {
       clearTimeout(timer);
       client.disconnect();
     };
-  }, [id, screen, attempt]);
+  }, [id, screen, preview, attempt]);
 
   return (
     <>
@@ -192,7 +188,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       try {
         await startDesktopScreen(screen);
         if (!active) return;
-        client = new RFB(target.current!, vncUrl(id, screen));
+        client = new RFB(target.current!, desktopVncUrl(id, screen));
         rfb.current = client;
         client.viewOnly = true;
         client.scaleViewport = true;
@@ -363,7 +359,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     <div className={`desktop-overlay${embedded ? " embedded" : ""}`} role={embedded ? "region" : "dialog"} aria-label={t("云桌面")}>
       <div className="desktop-bar">
         <span className="desktop-title">{t("云桌面")}</span>
-        <span className={`desktop-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
+        <span className={`hob-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
         {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && usedBy ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: usedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
           if (!navigator.clipboard) return setError(t("复制失败，请使用支持剪贴板的安全连接。"));

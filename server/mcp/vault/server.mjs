@@ -13,7 +13,7 @@ const NO_FOLDER = "__no_folder__";
 const emptyObject = z.object({});
 const secretInput = z.object({ id: z.string() });
 const generateInput = z.object({ length: z.number(), lowercase: z.boolean(), uppercase: z.boolean(), numbers: z.boolean(), symbols: z.boolean() });
-const saveInput = z.object({ id: z.string().optional(), name: z.string(), uris: z.array(z.string()), username: z.string(), password: z.string(), folder: z.string().optional() });
+const saveInput = z.object({ id: z.string().optional(), name: z.string(), uris: z.array(z.string()), username: z.string(), password: z.string(), folder: z.string().optional(), notes: z.string().optional() });
 const saveFormInput = z.object({ card_id: z.string(), action: z.any() });
 
 const initialVault = () => ({ folders: [], items: [] });
@@ -103,12 +103,13 @@ function findItem(vault, id) {
   if (!item) throw new Error("密码库里没有这个登录");
   return item;
 }
-function saveCredential({ id, name, uris, username, password, folder } = {}) {
+function saveCredential({ id, name, uris, username, password, folder, notes } = {}) {
   const vault = readVault();
   const existing = id ? findItem(vault, id) : undefined;
   const selected = folder === undefined ? undefined : ensureFolder(vault, folder);
   const folderId = folder === undefined ? existing?.folderId : selected?.id;
-  const login = { ...(existing?.login || {}), username: username || "", password, uris: (Array.isArray(uris) ? uris : []).map(uri => ({ uri })) };
+  // notes 不给（undefined）就保留原来的；给了（包括空字符串）就换成新的
+  const login = { ...(existing?.login || {}), username: username || "", password, uris: (Array.isArray(uris) ? uris : []).map(uri => ({ uri })), ...(notes !== undefined ? { notes: String(notes) } : {}) };
   const item = existing || { id: randomBytes(12).toString("hex"), type: 1, login: {} };
   item.name = name;
   item.login = login;
@@ -128,7 +129,7 @@ function deleteCredential(id) {
 }
 function getSecret(id) {
   const item = findItem(readVault(), id);
-  return { username: String(item.login?.username || ""), password: String(item.login?.password || ""), ...(item.login?.totp ? { totp: String(item.login.totp) } : {}) };
+  return { username: String(item.login?.username || ""), password: String(item.login?.password || ""), ...(item.login?.totp ? { totp: String(item.login.totp) } : {}), ...(item.login?.notes ? { notes: String(item.login.notes) } : {}) };
 }
 function generatePassword({ length, lowercase, uppercase, numbers, symbols }) {
   if (!Number.isInteger(length) || length < 4 || length > 128) throw new Error("密码长度须在 4 到 128 之间");
@@ -143,24 +144,15 @@ function textResult(text, meta) { return { content: [{ type: "text", text }], ..
 function valueOf(values, name) { const value = values?.[name]; return value === undefined || value === null ? "" : String(value); }
 function formValue(action) { return action?.form_value && typeof action.form_value === "object" ? action.form_value : {}; }
 function folderOf(values) { const folder = valueOf(values, "folder"); return folder === NO_FOLDER ? "" : folder; }
-function hostOf(uri) { try { return new URL(uri).host || uri; } catch { return uri; } }
 function loginLabel(login, separator = "、") { const values = []; if (login.hasPassword) values.push("密码"); if (login.hasTotp) values.push("两步验证"); return values.length ? values.join(separator) : "无"; }
-function loginRow(login) {
-  return { tag: "interactive_container", elements: [{ tag: "div", text: `${login.name}\n${login.username || "（无用户名）"} · ${login.uris[0] ? hostOf(login.uris[0]) : "（无网址）"}` }, { tag: "div", text: loginLabel(login, " · ") }] };
-}
-function listCard(title, logins) {
-  const rows = logins.slice(0, 50).map(loginRow);
-  const elements = rows.slice(0, 20);
-  if (rows.length > 20) elements.push({ tag: "collapsible_panel", header: { title: `其余 ${rows.length - 20} 个` }, expanded: false, elements: rows.slice(20) });
-  return { header: { title, subtitle: `${logins.length} 个登录` }, body: { elements } };
-}
 function savedCard(values, folder, status) {
   const row = (label, value) => ({ tag: "column_set", background_style: "light", columns: [{ weight: 1, elements: [{ tag: "div", text: label }] }, { weight: 5, elements: [{ tag: "div", text: value }] }] });
   const elements = [row("名称", valueOf(values, "name")), row("网址", valueOf(values, "url") || "（没填）"), row("用户名", valueOf(values, "username") || "（没填）"), row("密码", valueOf(values, "password") ? "已填写" : "未填写")];
+  if (valueOf(values, "notes")) elements.push(row("备注", valueOf(values, "notes")));
   elements.push({ tag: "div", icon: "check", text: status || (folder ? `已保存到「${folder}」` : "已保存") });
   return { header: { title: "保存登录信息" }, body: { elements } };
 }
-function saveLoginCard({ name, url, username, folder } = {}) {
+function saveLoginCard({ name, url, username, folder, notes } = {}) {
   const options = [...folders().map(entry => ({ text: entry.name, value: entry.name })), { text: "不放进文件夹", value: NO_FOLDER }];
   const initial = folder && options.some(option => option.value === folder) ? { initial_option: folder } : {};
   return { config: { callback_tool: "save_login_submit" }, header: { title: "保存登录信息" }, body: { elements: [{ tag: "form", name: "login", elements: [
@@ -168,6 +160,7 @@ function saveLoginCard({ name, url, username, folder } = {}) {
     { tag: "input", name: "url", label: "网址", default_value: url || "", input_type: "text" },
     { tag: "input", name: "username", label: "用户名", default_value: username || "", input_type: "text" },
     { tag: "input", name: "password", label: "密码", input_type: "password", generate: true, required: true },
+    { tag: "input", name: "notes", label: "备注", default_value: notes || "", input_type: "multiline_text" },
     { tag: "button", name: "cancel", text: "取消", type: "default" },
     { tag: "button", name: "save", text: "保存", type: "primary_filled", form_action_type: "submit" },
   ] }] } };
@@ -179,7 +172,7 @@ function duplicate(values) {
 
 const server = new McpServer({ name: "vault", version: "1.0.0" }, { capabilities: { tools: {} } });
 server.registerTool("list_logins", {
-  description: "列出密码库里存的登录：名称、用户名、网址、所在文件夹、存了哪些内容（密码、两步验证）。不返回密码。参数 search 按名称、用户名或网址筛选，folder 只看某个文件夹，都可以不填。结果同时显示成一张列表卡给用户看。",
+  description: "列出密码库里存的登录：名称、用户名、网址、所在文件夹、存了哪些内容（密码、两步验证）。不返回密码，也不返回备注。参数 search 按名称、用户名或网址筛选，folder 只看某个文件夹，都可以不填。",
   inputSchema: z.object({ search: z.string().optional(), folder: z.string().optional() }),
 }, async ({ search, folder }) => {
   const logins = listLogins({ search, folder });
@@ -187,11 +180,11 @@ server.registerTool("list_logins", {
   const shown = logins.slice(0, 50);
   const lines = [`共 ${logins.length} 条`, ...shown.map(login => `${login.name} · ${login.username} · ${login.uris[0] || ""} · ${login.folder || "无文件夹"} · 存了：${loginLabel(login)}`)];
   if (logins.length > 50) lines.push(`还有 ${logins.length - 50} 条，用 search 缩小范围`);
-  return textResult(lines.join("\n"), { "hob/card": listCard(folder || "密码库里的登录", logins) });
+  return textResult(lines.join("\n"));
 });
 server.registerTool("save_login", {
-  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码。密码由用户在卡片里填或点「生成」，直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填。用户保存或取消后会告诉你结果。",
-  inputSchema: z.object({ name: z.string().optional(), url: z.string().optional(), username: z.string().optional(), folder: z.string().optional() }),
+  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、备注。密码由用户在卡片里填或点「生成」，直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",
+  inputSchema: z.object({ name: z.string().optional(), url: z.string().optional(), username: z.string().optional(), folder: z.string().optional(), notes: z.string().optional() }),
 }, async values => textResult("保存登录的卡片已显示给用户，用户填好保存后会告诉你结果。", { "hob/card": saveLoginCard(values) }));
 server.registerTool("save_login_submit", { description: "保存登录卡片的回调。", inputSchema: saveFormInput, _meta: { ui: { visibility: ["app"] } } }, async ({ action }) => {
   const values = formValue(action); const button = action?.name || action?.value?.name || action?.value?.action;
@@ -199,7 +192,7 @@ server.registerTool("save_login_submit", { description: "保存登录卡片的�
   const password = valueOf(values, "password");
   try {
     if (duplicate(values)) return { content: [], _meta: { "hob/errors": { name: "密码库里已经有这一条了" } } };
-    const result = saveCredential({ name: valueOf(values, "name"), uris: valueOf(values, "url") ? [valueOf(values, "url")] : [], username: valueOf(values, "username"), password, folder: folderOf(values) });
+    const result = saveCredential({ name: valueOf(values, "name"), uris: valueOf(values, "url") ? [valueOf(values, "url")] : [], username: valueOf(values, "username"), password, folder: folderOf(values), notes: valueOf(values, "notes") });
     return textResult(`用户在密码库存好了登录：${valueOf(values, "name")}（${valueOf(values, "username")}），文件夹「${result.folder || ""}」。`, { "hob/card": savedCard(values, result.folder) });
   } catch (error) { return { content: [], _meta: { "hob/toast": { type: "error", content: String(error?.message || error).replaceAll(password, "[已隐藏]") } } }; }
 });

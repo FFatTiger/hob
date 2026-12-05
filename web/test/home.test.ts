@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, AssistantSummary, AssistantTopicSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
+import { byEnded, byStarted, conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
 
 const NOW = Date.UTC(2026, 10, 2, 12, 0, 0);
 /** n 分钟前（ISO，和接口给的一致用 Z）。 */
@@ -157,7 +157,7 @@ describe("首页分组", () => {
     expect(answered.rows.map((row) => row.id)).toEqual(["ask"]);
   });
 
-  it("受阻和完成未读进入等你处理，运行中的助手留在助手节", () => {
+  it("受阻未读进入等你处理；做完未读的只挂对勾，和运行中的一起留在助手节", () => {
     const stuck = job("stuck", "stuck", { assistantId: "stuck", endedAt: minsAgo(2) });
     const done = job("done", "done", { assistantId: "done", endedAt: minsAgo(1) });
     const running = job("running", "running", { assistantId: "running", startedAt: minsAgo(1) });
@@ -174,8 +174,8 @@ describe("首页分组", () => {
       routines: [],
       query: "",
     }, NOW);
-    expect(result.attention.map((row) => row.id)).toEqual(["unread", "done", "stuck"]);
-    expect(result.rows.map((row) => row.id)).toEqual(["busy", "running", "quiet"]);
+    expect(result.attention.map((row) => row.id)).toEqual(["stuck"]);
+    expect(result.rows.map((row) => row.id)).toEqual(["busy", "running", "unread", "done", "quiet"]);
   });
   it("筛选只保留对应的首页分节", () => {
     const base = {
@@ -407,7 +407,7 @@ describe("群和助手混在一起", () => {
     ).toEqual(["g-topics"]);
   });
 
-  it("多话题助手汇总未读（含已关闭）、最新消息（带话题名）、忙碌与等你确认；单会话助手输出完全不变", () => {
+  it("多话题助手汇总未读（含已关闭）、最新消息（带话题名）、忙碌与等你处理；单会话助手输出完全不变", () => {
     const single = asst("solo", {
       name: "日常管家",
       unread: 1,
@@ -514,5 +514,23 @@ describe("群和助手混在一起", () => {
     );
     expect(attentionResult.attention.map((row) => row.id)).toEqual(["planner"]);
     expect(attentionResult.rows.map((row) => row.id)).toEqual(["solo"]);
+  });
+});
+
+// 同一分钟开始的任务不少（演示数据里就有一对），只按时间排，顺序会跟着任务表先来哪份而翻；
+// 首页截图对比就是因为这个两次不一样。时间一样就再按 id 排。
+describe("同一时间开始、结束的任务", () => {
+  it("顺序固定，不跟着数组先后变", () => {
+    const sixB = job("t-b", "running", { startedAt: minsAgo(6) });
+    const sixA = job("t-a", "running", { startedAt: minsAgo(6) });
+    const two = job("t-c", "running", { startedAt: minsAgo(2) });
+    expect([sixB, sixA, two].sort(byStarted).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+    expect([two, sixA, sixB].sort(byStarted).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+
+    const doneB = job("t-b", "done", { endedAt: minsAgo(5) });
+    const doneA = job("t-a", "done", { endedAt: minsAgo(5) });
+    const later = job("t-c", "done", { endedAt: minsAgo(1) });
+    expect([doneB, doneA, later].sort(byEnded).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
+    expect([later, doneA, doneB].sort(byEnded).map((item) => item.id)).toEqual(["t-c", "t-a", "t-b"]);
   });
 });

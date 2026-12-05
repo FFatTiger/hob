@@ -23,13 +23,13 @@ afterAll(async () => {
 });
 
 describe("插件更新提示与详情页更新交互", () => {
-  it("左栏、插件列表与详情页显示有新版本，点击更新后消失", async () => {
+  it("竖栏「插件」、插件列表与详情页显示有新版本，点击更新后消失", async () => {
     await page.goto(`${baseUrl}/?mock=1&lang=zh-CN`);
 
-    const sidebarPluginsDot = page.locator(".side-foot .frow", { hasText: "插件" }).locator(".update-dot");
-    await expect.poll(() => sidebarPluginsDot.getAttribute("title")).toBe("1 个插件有新版本");
+    const pluginItem = page.locator(".rail-plugins");
+    await expect.poll(() => pluginItem.locator(".rail-dot").count()).toBe(1);
 
-    await page.locator(".side-foot .frow", { hasText: "插件" }).click();
+    await pluginItem.click();
     const githubNavRow = page.locator(".plugin-navrow", { hasText: "GitHub" });
     await expect.poll(() => githubNavRow.locator(".update-dot").getAttribute("title")).toBe("有新版本 1.2.0");
 
@@ -42,7 +42,6 @@ describe("插件更新提示与详情页更新交互", () => {
     await expect.poll(() => updateRow.count()).toBe(0);
     await expect.poll(() => githubNavRow.locator(".update-dot").count()).toBe(0);
 
-    await page.locator(".setnav-head button[aria-label='返回 Hob']").click();
-    await expect.poll(() => sidebarPluginsDot.count()).toBe(0);
+    await expect.poll(() => pluginItem.locator(".rail-dot").count()).toBe(0);
   });
 });

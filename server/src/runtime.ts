@@ -2,6 +2,7 @@ import { AppHost } from "./apps.ts";
 import { appScriptTools } from "./apps-tools.ts";
 import { homedir } from "node:os";
 import { settlePluginCard } from "./actions.ts";
+import { watchLoginCaptures } from "./login-capture.ts";
 import { PluginHost } from "./plugin-host.ts";
 import { ProviderPluginManager, type ProviderPluginManagerOptions } from "./provider-plugins.ts";
 import { ScriptToolCredentials } from "./script-tools.ts";
@@ -24,10 +25,12 @@ import type { RouterManager } from "./router.ts";
 import type { JobManager } from "./jobs.ts";
 import type { RoutineScheduler } from "./routines.ts";
 import type { ProactiveService } from "./proactive.ts";
+import type { FeedService } from "./feed.ts";
+import type { HomeSuggestionsService } from "./home-suggestions.ts";
 import type { LegacyModels } from "./settings.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
-import type { PushSender, PushService } from "./push.ts";
+import type { PushDefer, PushSender, PushService } from "./push.ts";
 import type { UsageService } from "./usage.ts";
 import { Bus as BusImpl } from "./bus.ts";
 import { seedDevTeam, seedHacker, migrateProductOwnerDuty } from "./dev-team.ts";
@@ -39,6 +42,8 @@ import { ProviderService as ProviderServiceImpl } from "./providers.ts";
 import { RouterManager as RouterManagerImpl } from "./router.ts";
 import { RoutineScheduler as RoutineSchedulerImpl } from "./routines.ts";
 import { ProactiveService as ProactiveServiceImpl } from "./proactive.ts";
+import { FeedService as FeedServiceImpl } from "./feed.ts";
+import { HomeSuggestionsService as HomeSuggestionsServiceImpl } from "./home-suggestions.ts";
 import { SettingsStore as SettingsStoreImpl } from "./settings.ts";
 import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
@@ -108,6 +113,10 @@ export interface HobRuntime {
   routines: RoutineScheduler;
   /** 主动看一眼（按间隔、忙时和每天上限）、安静时段的推迟 */
   proactive: ProactiveService;
+  /** 首页动态：每个助手的动态这一轮、存储和用户反应 */
+  feed: FeedService;
+  /** 首页推荐：从手上正在发生的事里想，后台生成、落盘 */
+  homeSuggestions: HomeSuggestionsService;
   /** Web Push：VAPID 密钥和订阅在 HOB_HOME/push.json，可见性只在内存里 */
   push: PushService;
   /** 消耗：从会话文件统计用量，单价从 models.dev 拉 */
@@ -130,6 +139,8 @@ export interface CreateRuntimeOptions {
   legacyModels?: LegacyModels;
   /** 测试注入的推送发送器（不碰网络） */
   pushSender?: PushSender;
+  /** 测试注入的延迟推送计时（不真等两分钟） */
+  pushDefer?: PushDefer;
   /** 测试注入假的服务商接口（拉模型列表用）和价格表接口（价格用） */
   fetchImpl?: typeof fetch;
   /** 可注入隔离的环境变量（供记忆部署态/导入隔离测试） */
@@ -268,10 +279,13 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
   runtime.proactive = new ProactiveServiceImpl(runtime);
+  runtime.feed = new FeedServiceImpl(runtime);
+  runtime.homeSuggestions = new HomeSuggestionsServiceImpl(runtime);
   runtime.push = new PushServiceImpl({
     home: options.home,
     email: () => runtime.settings.settings.push.email,
     ...(options.pushSender ? { sender: options.pushSender } : {}),
+    ...(options.pushDefer ? { defer: options.pushDefer } : {}),
   });
   runtime.usage = new UsageServiceImpl({
     home: options.home,
@@ -290,5 +304,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
   plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
+  // 自己登录卡挂着的时候盯着浏览器，抓用户手动登录的密码（只放内存）
+  watchLoginCaptures(runtime);
   return runtime;
 }

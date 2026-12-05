@@ -81,15 +81,15 @@ export function mockAppHtml(id: string): string | undefined {
  * 多话题场景另加一个在话题里建的（票 333：右栏按会话分）；「照片去重」是偶尔用一次的，不随 Hob 启动。 */
 export function demoApps(at: When, ago: Ago, scene = "", L: Say = (zh) => zh): AppSummary[] {
   return [
-    { id: "daka", name: L("每日打卡", "Daily check-in"), summary: L("三件每天做的事，点一下记今天，月底看格子。", "Three things a day: tap to mark today, see the month as a grid."), assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/daka/`, visitsToday: 4 },
-    { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5), autostart: true },
-    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), autostart: true, web: { access: "public" }, url: `${MOCK_APPS_BASE}/trip/`, visitsToday: 2 },
-    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), autostart: true, web: { access: "key" }, url: `${MOCK_APPS_BASE}/ledger/`, visitsToday: 1 },
+    { id: "daka", name: L("每日打卡", "Daily check-in"), summary: L("三件每天做的事，点一下记今天，月底看格子。", "Three things a day: tap to mark today, see the month as a grid."), assistantId: "hob", status: "running", since: at(3, 21, 40), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/daka/`, visitsToday: 4, icon: { kind: "image", url: "/mock/app-icons/daka.svg" } },
+    { id: "orders", name: "小店订单", summary: "一直接着网店推来的订单，大单马上提醒你。", assistantId: "coin", status: "running", since: at(5, 10, 5), autostart: true, icon: { kind: "preset", name: "orders", color: "orange" } },
+    { id: "trip", name: "海边三天", summary: "这趟出门的安排，同行的人打开就能看。", assistantId: "travel", status: "running", since: at(1, 18, 12), autostart: true, web: { access: "public" }, url: `${MOCK_APPS_BASE}/trip/`, visitsToday: 2, icon: { kind: "preset", name: "map", color: "teal" } },
+    { id: "ledger", name: "家庭账本", summary: "两个人一起记账，按类看这个月花了多少。", assistantId: "coin", status: "running", since: at(12, 9, 30), autostart: true, web: { access: "key" }, url: `${MOCK_APPS_BASE}/ledger/`, visitsToday: 1, icon: { kind: "image", url: "/mock/app-icons/photo.png" } },
     // 地址打不开的例子：部署时应用端口没开放，列表和卡片上都不放一个点了打不开的链接
     { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), autostart: true, web: { access: "private" }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
     // 群里建的：归那个群，右栏在群（和它的话题）里，每行带助手名
-    { id: "nas-panel", name: "状态板", summary: "存储、备份和下载任务一眼看完，有异常的标红。", assistantId: "house", status: "running", since: at(2, 9, 0), autostart: true, place: { groupId: "g-home" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/nas-panel/` },
-    { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40), autostart: true },
+    { id: "nas-panel", name: "状态板", summary: "存储、备份和下载任务一眼看完，有异常的标红。", assistantId: "house", status: "running", since: at(2, 9, 0), autostart: true, place: { groupId: "g-home" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/nas-panel/`, icon: { kind: "preset", name: "monitor", color: "slate" } },
+    { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40), autostart: true, icon: { kind: "preset", name: "reading", color: "purple" } },
     { id: "photo-dedupe", name: "照片去重", summary: "把相册里重复的照片挪进一个文件夹，等你过目再删。", assistantId: "house", status: "stopped", since: at(1, 2, 18), autostart: false },
     // 话题里建的：只在多话题场景里有，那边才有这个话题
     ...(scene.startsWith("assistant-topics") ? [{ id: "packlist", name: "打包清单", summary: "按房间列要装箱的东西，装好一箱点一下。", assistantId: "planner", status: "running", since: at(0, 9, 20), autostart: true, place: { topicId: "tp-move" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/packlist/` } as AppSummary] : []),

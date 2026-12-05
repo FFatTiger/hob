@@ -107,14 +107,12 @@ function approvalFromParams(assistantId: string, place: Place | undefined, param
       if (!title) return { error: `第 ${n} 个问题缺 title：每个问题都要写清问什么。` };
       const hasOptions = item?.options !== undefined && item?.options !== null;
       const hasInput = item?.input !== undefined && item?.input !== null;
-      if (hasOptions && hasInput) {
-        return { error: `第 ${n} 个问题不能同时带 options 和 input：选择题只写 options，填空题只写 input。` };
-      }
       if (!hasOptions && !hasInput) {
         return { error: `第 ${n} 个问题缺 options 或 input：选择题写 options（2 到 3 个选项），填空题写 input（text、multiline、number、date 或 time）。` };
       }
       const why = typeof item?.why === "string" ? item.why.trim() : "";
-      if (hasInput) {
+      // 有选项就是选择题：选择题本来就能让用户自己写答案，同时带的 input 不用报错，placeholder 当「自己写」那一格的提示
+      if (hasInput && !hasOptions) {
         const input = typeof item.input === "string" ? item.input.trim() : "";
         if (!QUESTION_INPUTS.includes(input as ApprovalQuestionInput)) {
           return { error: `第 ${n} 个问题的 input 只能是 text、multiline、number、date 或 time，现在填的是「${String(item.input)}」：改成这五种之一。` };
@@ -142,7 +140,8 @@ function approvalFromParams(assistantId: string, place: Place | undefined, param
       if (recommended && !hit) {
         return { error: `第 ${n} 个问题的 recommended 要和其中一个选项的文字一字不差，现在填的是「${recommended}」：填${options.map((option) => `「${option.label}」`).join("或")}。` };
       }
-      questions.push({ title, ...(why ? { why } : {}), options, ...(hit ? { recommended: hit.key } : {}) });
+      const placeholder = typeof item?.placeholder === "string" ? item.placeholder.trim() : "";
+      questions.push({ title, ...(why ? { why } : {}), options, ...(hit ? { recommended: hit.key } : {}), ...(placeholder ? { placeholder } : {}) });
     }
     return { ...base, options: [], questions };
   }

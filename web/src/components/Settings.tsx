@@ -7,10 +7,12 @@ import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import type {
   AboutInfo,
+  BackgroundSettings,
   ClaudeCodeSettings,
   ClaudeCodeView,
   DesktopView,
   EmbeddingSettings,
+  FeedSettings,
   ImageKeyView,
   ImageSettings,
   MemoryConfig,
@@ -33,6 +35,8 @@ import type {
   SettingsFile,
   SettingsPatch,
   ThinkingLevel,
+  UsageSource,
+  UsageView,
 } from "../../../shared/types.ts";
 import {
   DEFAULT_OPENAI_SEARCH_BASE_URL,
@@ -44,6 +48,8 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
+import { feedSettings } from "../../../shared/feed.ts";
+import { backgroundSettings } from "../../../shared/background.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
 import type { SkillImportSource, SkillImportView, SkillsView, SkillView } from "../../../shared/skills.ts";
@@ -52,7 +58,7 @@ import { Disclosure } from "./Disclosure.tsx";
 import { ModelParamsEditor, ThinkingLevels } from "./ModelParams.tsx";
 const DesktopScreen = lazy(() => import("./DesktopView.tsx").then((module) => ({ default: module.DesktopView })) );
 import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary } from "../../../shared/model-note.ts";
-import { currentLocale, t } from "../../../shared/i18n.ts";
+import { t } from "../../../shared/i18n.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { BrandIcon, brandForRef, modelBrand, providerBrand } from "../brand-icons.tsx";
@@ -78,6 +84,7 @@ import {
   loadSearch,
   loadRules,
   saveRules,
+  loadUsage,
   loadSkills,
   loadSkillImports,
   importSelectedSkills,
@@ -125,6 +132,7 @@ import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
 import { UsageSection } from "./Usage.tsx";
+import { usageRowCost } from "../usage-view.ts";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../settings-nav.ts";
 
 function useSaveFeedback() {
@@ -380,6 +388,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <WorkSection />
         ) : current === "usage" ? (
           <UsageSection />
+        ) : current === "background" ? (
+          <BackgroundSection />
         ) : current === "push" ? (
           <PushSection />
         ) : current === "about" ? (
@@ -624,13 +634,6 @@ function AppearanceSection() {
             <button type="button" className="link" onClick={() => void dismissAvatarNotice()}>{t("知道了")}</button>
           </div>
         ) : null}
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("缺头像时自动生成")}</div>
-        <button className={`tog${s.settings.settings.general.avatarAutoGenerate === false ? " off" : ""}`} aria-label={t("缺头像时自动生成")} aria-pressed={s.settings.settings.general.avatarAutoGenerate !== false} disabled={feedback.busy} onClick={() => void feedback.save({ general: { avatarAutoGenerate: s.settings.settings.general.avatarAutoGenerate === false } })} />
-        <SaveFeedback message={feedback.message} />
-        <div className="note">{t("助手挑的头像在当前这一套里还没有图时，自动画一张，要几分钟，画好自动换上；失败了会在头像上标一个红点，点开能看到原因。关着的话先显示火苗里的样子，可以手动生成。")}</div>
       </Group>
     </>
   );
@@ -1049,7 +1052,7 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
         <div className="group-card settings-card providers-list">
           {view.providers.map((provider) => (
             <button
-              className="list-row setting-row"
+              className="hob-row setting-row"
               key={provider.id}
               onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
             >
@@ -1068,7 +1071,7 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
             const st = pluginProviderStatus(provider);
             return (
               <button
-                className="list-row setting-row"
+                className="hob-row setting-row"
                 key={provider.id}
                 onClick={() => openPlugins(provider.pluginId)}
               >
@@ -1251,7 +1254,7 @@ function AddProvider({
         <PageHead title={t("添加服务商")} desc={t("内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。")} />
         <Group>
           <div className="group-card settings-card">
-            <button className="list-row model-row" onClick={() => setKind("builtin")}>
+            <button className="hob-row model-row" onClick={() => setKind("builtin")}>
               <span className="mtop">
                 <span className="mname">{t("内置服务商")}</span>
                 <span className="sp" />
@@ -1259,7 +1262,7 @@ function AddProvider({
               </span>
               <span className="mprev">{t("提供完整的模型目录，填写 API Key 即可。")}</span>
             </button>
-            <button className="list-row model-row" onClick={() => setKind("custom")}>
+            <button className="hob-row model-row" onClick={() => setKind("custom")}>
               <span className="mtop">
                 <span className="mname">{t("兼容接口")}</span>
                 <span className="sp" />
@@ -1276,7 +1279,7 @@ function AddProvider({
   if (kind === "builtin" && builtinId === null) {
     return <><button className="subback" onClick={() => setKind(null)}><Icon name="left" size={15} />{t("添加服务商")}</button>
       <PageHead title={t("选择内置服务商")} desc={t("选择服务商后填写 API Key。")} />
-      <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="list-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
+      <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="hob-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
     </>;
   }
 
@@ -1356,18 +1359,18 @@ function ImportProviders({ onSaved }: { onSaved: (view: ProvidersView, message: 
                     <div className="rname">
                       {item.id}
                       <span className="rtags">
-                        <span className="rtag">
+                        <span className="hob-tag">
                           {item.kind === "builtin"
                             ? t("内置服务商")
                             : t("兼容接口{api}", { api: item.api ? ` · ${providerApiLabel(item.api)}` : "" })}
                         </span>
-                        {item.models ? <span className="rtag">{t("{n} 个模型", { n: item.models })}</span> : null}
-                        {item.exists ? <span className="rtag">{t("将覆盖")}</span> : null}
+                        {item.models ? <span className="hob-tag">{t("{n} 个模型", { n: item.models })}</span> : null}
+                        {item.exists ? <span className="hob-tag">{t("将覆盖")}</span> : null}
                       </span>
                     </div>
                     {item.baseUrl ? <div className="rprov">{item.baseUrl}</div> : null}
                     <div className="rfoot">
-                      <span className={item.key === "none" && !item.note ? "rtag bad" : "rtag"}>
+                      <span className={item.key === "none" && !item.note ? "hob-tag bad" : "hob-tag"}>
                         {importKeyLabel(item.key)}
                       </span>
                     </div>
@@ -1777,7 +1780,7 @@ function ProviderForm({
               <div className="group-card providers-list settings-card">
                 {found.map((model) => {
                   const on = draft.models.some((item) => item.id === model.id);
-                  return <div className="list-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
+                  return <div className="hob-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
                 })}
               </div>
             </Group>
@@ -1957,7 +1960,6 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
   const { models, save, roles, feedback } = useModelSettings();
   const byRef = new Map(view.models.map((model) => [model.ref, model]));
   const providerLabel = (providerId?: string) => (providerId ? providerNames[providerId] ?? providerId : "");
-  const suggestOff = "__suggest_off__";
   const pickOptions = (current: string) => [
     ...(models.roster.length ? [] : [{ value: "", text: t("未设置") }]),
     ...models.roster
@@ -1990,10 +1992,9 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
       </span>
     </div>
   );
-  const suggestRef = models.suggest === null ? suggestOff : models.suggest?.ref ?? "";
+  const suggestRef = models.suggest?.ref ?? "";
   const suggestOptions = [
     { value: "", text: t("跟随对话模型") },
-    { value: suggestOff, text: currentLocale() === "en" ? t("推荐提问关闭") : t("关闭") },
     ...pickOptions(models.suggest?.ref ?? ""),
   ];
 
@@ -2014,7 +2015,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
                 value={suggestRef}
                 label={t("推荐提问模型")}
                 options={suggestOptions}
-                onChange={(ref) => save({ suggest: ref === suggestOff ? null : ref ? { ref, thinking: "off" } : { ref: "", thinking: "off" } })}
+                onChange={(ref) => save({ suggest: ref ? { ref, thinking: "off" } : { ref: "", thinking: "off" } })}
               />
             </span>
           </div>
@@ -2295,65 +2296,231 @@ function WorkSection() {
   );
 }
 
-/** 设置 → 通知：主动联系（多久看一次、每天上限、安静时段）。 */
-function ProactiveGroup() {
+/**
+ * 设置 → 后台功能：不用用户开口、自己调用模型的功能都在这一个列表里，一行一个开关。
+ * 动态和主动联系开着时，行下面展开它们原来的细项；每行右边写最近 7 天花了多少（没有就不写）。
+ */
+function BackgroundSection() {
   const s = useApp();
   const feedback = useSaveFeedback();
-  const proactive = proactiveSettings(s.settings.settings.general);
-  const save = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
+  const general = s.settings.settings.general;
+  const background = backgroundSettings(general);
+  const proactive = proactiveSettings(general);
+  const feed = feedSettings(general);
+  const avatarAuto = general.avatarAutoGenerate !== false;
+  const [usage, setUsage] = useState<UsageView | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void loadUsage().then((result) => {
+      if (live && result.ok) setUsage(result.view);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: { ...background, ...next } } });
+  const saveProactive = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
+  const saveFeed = (next: FeedSettings) => void feedback.save({ general: { feed: next } });
+
+  /** 最近 7 天（按设置时区的今天往前数 6 天）这个来源花了多少；没有调用就不返回。 */
+  const recentCost = (source: UsageSource): string | undefined => {
+    if (!usage) return undefined;
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: usage.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const first = new Date(Date.parse(`${today}T00:00:00Z`) - 6 * 86_400_000).toISOString().slice(0, 10);
+    const rows = usage.rows.filter((row) => row.source === source && row.day >= first);
+    if (!rows.length) return undefined;
+    let cost = 0;
+    let priced = false;
+    for (const row of rows) {
+      const price = usage.prices.models[row.model]?.price;
+      if (!price) continue;
+      priced = true;
+      cost += usageRowCost(row, price);
+    }
+    const text = priced ? (cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`) : "—";
+    return t("近 7 天 {cost}", { cost: text });
+  };
+
+  const costText = (source?: UsageSource) => (source ? recentCost(source) : undefined);
+
+  /** 一行功能：名字、做什么和什么时候花 token、开关；右边是最近 7 天的花费。 */
+  const featureRow = (key: string, label: string, what: string, on: boolean, onToggle: () => void, source?: UsageSource) => {
+    const cost = costText(source);
+    return (
+      <div className="hob-row" key={key}>
+        <div className="rmain">
+          <div className="rname">{label}</div>
+          <div className="rprov">{what}</div>
+        </div>
+        {cost ? <span className="hob-row-value">{cost}</span> : null}
+        <button
+          type="button"
+          className={`tog${on ? "" : " off"}`}
+          aria-label={label}
+          aria-pressed={on}
+          title={on ? t("关闭{name}", { name: label }) : t("开启{name}", { name: label })}
+          disabled={feedback.busy}
+          onClick={onToggle}
+        />
+      </div>
+    );
+  };
+
+  /** 开关下面的一条细项：左边名字，右边原来的控件。 */
+  const detailRow = (key: string, label: string, control: ReactNode) => (
+    <div className="hob-row" key={key}>
+      <div className="rmain">
+        <div className="rname">{label}</div>
+      </div>
+      {control}
+    </div>
+  );
 
   return (
-    <Group>
-      <div className="lbl">{t("主动联系")}</div>
-      <div className="ctl">
-        <span style={{ fontSize: 14 }}>{t("主动联系我")}</span>
-        <span className="sp" />
-        <button
-          className={`tog${proactive.enabled ? "" : " off"}`}
-          title={proactive.enabled ? t("关闭主动联系") : t("开启主动联系")}
-          onClick={() => save({ ...proactive, enabled: !proactive.enabled })}
-        />
-      </div>
+    <>
+      <PageHead title={t("后台功能")} desc={t("这些功能不用你开口，自己在后台调用模型。关掉以后不再调用，也不会产生花费；停着的功能不占当天的次数。")} />
 
-      <div className="lbl sub">{t("多久看一次")}</div>
-      <div className="ctl">
-        <Select
-          value={String(proactive.intervalMinutes)}
-          disabled={feedback.busy}
-          onChange={(value) => save({ ...proactive, intervalMinutes: Number(value) })}
-          options={[
-            { value: "30", label: t("30 分钟") },
-            { value: "60", label: t("1 小时") },
-            { value: "120", label: t("2 小时") },
-            { value: "240", label: t("4 小时") },
-          ]}
-        />
-      </div>
+      <Group>
+        <div className="hob-group">
+          {featureRow(
+            "feed",
+            t("动态"),
+            t("助手在后台去找你聊过的事有什么新进展，放在动态页。和主动联系共用间隔和安静时段，每轮调用模型和联网搜索。"),
+            feed.enabled,
+            () => saveFeed({ ...feed, enabled: !feed.enabled }),
+            "feed",
+          )}
+          {feed.enabled
+            ? detailRow(
+                "feed-limit",
+                t("每天最多几条"),
+                <Select
+                  value={String(feed.dailyLimit)}
+                  disabled={feedback.busy}
+                  onChange={(value) => saveFeed({ ...feed, dailyLimit: Number(value) })}
+                  options={[
+                    { value: "3", label: "3" },
+                    { value: "5", label: "5" },
+                    { value: "10", label: "10" },
+                  ]}
+                />,
+              )
+            : null}
 
-      <div className="lbl sub">{t("每天最多找我几次")}</div>
-      <div className="ctl">
-        <Select
-          value={String(proactive.dailyLimit)}
-          disabled={feedback.busy}
-          onChange={(value) => save({ ...proactive, dailyLimit: Number(value) })}
-          options={[
-            { value: "1", label: "1" },
-            { value: "2", label: "2" },
-            { value: "3", label: "3" },
-            { value: "5", label: "5" },
-            { value: "0", label: t("不限") },
-          ]}
-        />
-      </div>
+          {featureRow(
+            "proactive",
+            t("主动联系"),
+            t("隔一段时间看一遍各处的状态，值得说的时候来找你。有事要说才调用模型。"),
+            proactive.enabled,
+            () => saveProactive({ ...proactive, enabled: !proactive.enabled }),
+            "proactive",
+          )}
+          {proactive.enabled ? (
+            <Fragment>
+              {detailRow(
+                "proactive-interval",
+                t("多久看一次"),
+                <Select
+                  value={String(proactive.intervalMinutes)}
+                  disabled={feedback.busy}
+                  onChange={(value) => saveProactive({ ...proactive, intervalMinutes: Number(value) })}
+                  options={[
+                    { value: "30", label: t("30 分钟") },
+                    { value: "60", label: t("1 小时") },
+                    { value: "120", label: t("2 小时") },
+                    { value: "240", label: t("4 小时") },
+                  ]}
+                />,
+              )}
+              {detailRow(
+                "proactive-limit",
+                t("每天最多找我几次"),
+                <Select
+                  value={String(proactive.dailyLimit)}
+                  disabled={feedback.busy}
+                  onChange={(value) => saveProactive({ ...proactive, dailyLimit: Number(value) })}
+                  options={[
+                    { value: "1", label: "1" },
+                    { value: "2", label: "2" },
+                    { value: "3", label: "3" },
+                    { value: "5", label: "5" },
+                    { value: "0", label: t("不限") },
+                  ]}
+                />,
+              )}
+              {detailRow(
+                "proactive-quiet",
+                t("安静时段"),
+                <Fragment>
+                  <input className="proactive-time" type="time" value={proactive.quietStart} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietStart: event.target.value })} />
+                  <span className="hob-row-value">{t("到")}</span>
+                  <input className="proactive-time" type="time" value={proactive.quietEnd} disabled={feedback.busy} onChange={(event) => event.target.value && saveProactive({ ...proactive, quietEnd: event.target.value })} />
+                </Fragment>,
+              )}
+            </Fragment>
+          ) : null}
 
-      <div className="lbl sub">{t("安静时段")}</div>
-      <div className="ctl">
-        <input className="proactive-time" type="time" value={proactive.quietStart} onChange={(event) => event.target.value && save({ ...proactive, quietStart: event.target.value })} />
-        <span className="note">{t("到")}</span>
-        <input className="proactive-time" type="time" value={proactive.quietEnd} onChange={(event) => event.target.value && save({ ...proactive, quietEnd: event.target.value })} />
-      </div>
-      <SaveFeedback message={feedback.message} />
-    </Group>
+          {featureRow(
+            "follow-up",
+            t("推荐提问"),
+            t("每轮结束后想几句你可能接着说的事，显示在输入框上方。每轮结束调用一次，用推荐提问模型。"),
+            background.followUp,
+            () => saveBackground({ followUp: !background.followUp }),
+            "follow-up",
+          )}
+          {featureRow(
+            "home",
+            t("首页推荐"),
+            t("从手上的事里想出几句推荐，显示在首页输入框下面。材料变了才调用模型。"),
+            background.homeSuggestions,
+            () => saveBackground({ homeSuggestions: !background.homeSuggestions }),
+            "home",
+          )}
+          {featureRow(
+            "sediment",
+            t("任务结束提示沉淀技能"),
+            t("任务做完时在结果里提醒助手回顾、把值得的做法存成技能。关掉后不再提醒，仍可在任务详情里手动回顾。"),
+            background.sedimentHint,
+            () => saveBackground({ sedimentHint: !background.sedimentHint }),
+          )}
+          {featureRow(
+            "topic-name",
+            t("话题自动起名"),
+            t("新建话题没写标题时，用第一条消息生成标题。每次新建话题调用一次。"),
+            background.topicName,
+            () => saveBackground({ topicName: !background.topicName }),
+            "topic-name",
+          )}
+          {featureRow(
+            "look",
+            t("新建助手时选头像标志物"),
+            t("新助手没有标志物时让模型选一个，以后画头像时用。新建助手和生成头像时各调用一次。"),
+            background.lookEmblem,
+            () => saveBackground({ lookEmblem: !background.lookEmblem }),
+            "look",
+          )}
+          {featureRow(
+            "avatar-auto",
+            t("头像自动生成"),
+            t("助手挑的头像在当前这一套里还没有图时，自动画一张。走图像生成接口，按张计费。"),
+            avatarAuto,
+            () => void feedback.save({ general: { avatarAutoGenerate: !avatarAuto } }),
+          )}
+
+          <button type="button" className="hob-row" onClick={() => setSection("memory")}>
+            <span className="rmain">
+              <span className="rname">{t("记忆自动记")}</span>
+              <span className="rprov">{t("助手把值得记的事写进长期记忆。记什么由记忆提供者决定；不记时在记忆设置里选「关闭」。")}</span>
+            </span>
+            <span className="hob-row-value">{t("记忆设置")}</span>
+            <Icon name="chev" size={14} className="hob-row-chevron" />
+          </button>
+        </div>
+        <SaveFeedback message={feedback.message} />
+      </Group>
+    </>
   );
 }
 
@@ -2468,21 +2635,22 @@ function PushSection() {
         ) : null}
         <div className="note">{t("页面在前台时不推送，页面不在前台或锁屏时才推送。各助手还需在助手设置中开启「需要我回答或做完时通知我」。")}</div>
         <div className="note">{t("在 iPhone 上需先将 Hob 添加到主屏幕，再从主屏幕打开才能接收推送。")}</div>
+        <div className="note">{t("动态、主动联系和其他后台功能已移到设置 → 后台功能。")}</div>
       </Group>
-
-      <ProactiveGroup />
 
       <Group>
         <div className="lbl">{t("已订阅的设备")}</div>
         {view.devices.length ? (
-          view.devices.map((device) => (
-            <div className="dev" key={device.endpoint}>
-              <span className="n">{device.label}</span>
-              <span className="tm">{fmtWhen(device.createdAt)}</span>
-              <span className="sp" />
-              {confirmEndpoint === device.endpoint ? <><span className="note">{t("确认删除？")}</span><button className="hob-btn" onClick={() => setConfirmEndpoint(null)}>{t("取消")}</button><button className="hob-btn hob-btn-danger" onClick={() => void drop(device.endpoint)}>{t("确认删除")}</button></> : <button className="del" title={t("删除这台设备")} onClick={() => setConfirmEndpoint(device.endpoint)}>{t("删除")}</button>}
-            </div>
-          ))
+          <div className="hob-group devices">
+            {view.devices.map((device) => (
+              <div className="hob-row dev" key={device.endpoint}>
+                <span className="n">{device.label}</span>
+                <span className="tm">{fmtWhen(device.createdAt)}</span>
+                <span className="sp" />
+                {confirmEndpoint === device.endpoint ? <span className="dev-actions"><span className="note">{t("确认删除？")}</span><button className="hob-btn hob-btn-sm" onClick={() => setConfirmEndpoint(null)}>{t("取消")}</button><button className="hob-btn hob-btn-sm hob-btn-danger" onClick={() => void drop(device.endpoint)}>{t("确认删除")}</button></span> : <button className="del" title={t("删除这台设备")} onClick={() => setConfirmEndpoint(device.endpoint)}>{t("删除")}</button>}
+              </div>
+            ))}
+          </div>
         ) : (
           <Empty>{t("暂无已订阅的设备")}</Empty>
         )}
@@ -2918,8 +3086,8 @@ export function SkillsSection() {
         <button className="rmain rbtn" onClick={() => openSub({ kind: "skill", key: skillKey(skill), title: skill.title || skill.name })}>
           <div className="rname">
             {skill.title || skill.name}
-            {skill.version ? <span className="rtag">{t("第 {version} 版", { version: skill.version })}</span> : null}
-            {skill.overridden ? <span className="rtag">{t("被同名技能覆盖")}</span> : null}
+            {skill.version ? <span className="hob-tag">{t("第 {version} 版", { version: skill.version })}</span> : null}
+            {skill.overridden ? <span className="hob-tag">{t("被同名技能覆盖")}</span> : null}
           </div>
           <div className="rprov rclamp">
             {skill.updatedAt ? `${fmtWhen(skill.updatedAt)} · ` : ""}
@@ -3032,11 +3200,11 @@ function ImportSkills({ onDone }: { onDone: (message: string) => void }) {
         ) : (
           <div className="group-card settings-card">
             {view.skills.length ? view.skills.map((skill) => (
-              <label className="list-row setting-row" key={skill.id}>
+              <label className="hob-row setting-row" key={skill.id}>
                 <input type="checkbox" className="rcheck" checked={chosen.includes(skill.id)} disabled={busy}
                   onChange={(e) => setChosen(e.target.checked ? [...chosen, skill.id] : chosen.filter((id) => id !== skill.id))} />
                 <div className="rmain">
-                  <div className="rname">{skill.name}{skill.exists ? <span className="rtag">{t("已存在")}</span> : null}</div>
+                  <div className="rname">{skill.name}{skill.exists ? <span className="hob-tag">{t("已存在")}</span> : null}</div>
                   <div className="rprov rclamp">{skill.description}</div>
                 </div>
               </label>
@@ -3169,7 +3337,7 @@ function SearchSection() {
         {enabled.length ? (
           <div className="group-card settings-card">
             {enabled.map((p, index) => (
-              <div className="list-row setting-row" key={p.name}>
+              <div className="hob-row setting-row" key={p.name}>
                 <span className="rorder">{index + 1}</span>
                 <button className="rmain rbtn" onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
                   <div className="rname">{SEARCH_INFO[p.name].label}</div>
@@ -3187,7 +3355,7 @@ function SearchSection() {
         <div className="lbl">{enabled.length ? t("其他服务商") : t("选择服务商")}</div>
         <div className="group-card settings-card">
           {providers.filter((p) => !p.enabled).map((p) => (
-            <button className="list-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
+            <button className="hob-row setting-row" key={p.name} onClick={() => openSub({ kind: "searchProvider", name: p.name, title: SEARCH_INFO[p.name].label })}>
               <div className="rmain">
                 <div className="rname">{SEARCH_INFO[p.name].label}</div>
                 <div className="rprov">{searchDesc(p.name)}</div>

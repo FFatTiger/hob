@@ -1,0 +1,318 @@
+// 电脑首页输入框下面的模块。左边宽的一栏默认放等你处理、进行中，右边窄的一栏放今天、应用。
+// 点「编辑首页」以后可以拖着换位置（两栏之间也能拖）、收起不要的、把收起的加回来；排布存在这台浏览器里。
+// 平时没内容的模块不出现；编辑时都摆出来，空的写一句它放什么。数据都是现有状态里的。
+// 模块标题在卡片外面，内容放在和手机首页同一套的浅灰分组卡片里（HomeBits 和 styles.css 的 .hs-*）。
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type RefObject } from "react";
+import { currentLocale, t } from "../../../shared/i18n.ts";
+import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
+import type { FeedPost } from "../api.ts";
+import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
+import { Icon } from "../icons.tsx";
+import { AppIcon } from "./AppIcon.tsx";
+import { Avatar } from "../sprites.tsx";
+import { chatFeed, loadHomeLayout, openApp, openApps, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
+import { clock, fmtWhen } from "../util.ts";
+import { AppShot } from "./Apps.tsx";
+import { AskCard, HomeSec, LiveRow } from "./HomeBits.tsx";
+
+const NAMES: Record<HomeModuleId, () => string> = {
+  asks: () => t("等你处理"),
+  live: () => t("进行中"),
+  today: () => t("今天"),
+  apps: () => t("应用"),
+};
+
+/** 编辑时空模块里、和「添加模块」里写的那一句：这一块放什么。 */
+const NOTES: Record<HomeModuleId, () => string> = {
+  asks: () => t("助手要你回答的问题，可以直接点选项回答"),
+  live: () => t("进行中的任务，和它此刻在做的那一步"),
+  today: () => t("今天完成的任务和接下来的定时任务"),
+  apps: () => t("助手替你运行着的应用"),
+};
+
+/** 等你处理：一张张暖色卡片横着排，电脑上宽了两张并排，多了左右滑；选项直接点，推荐的那个实心。 */
+function Asks({ asks }: { asks: Approval[] }) {
+  return (
+    <HomeSec title={t("等你处理")} count={asks.length}>
+      <div className="hs-asks">
+        {asks.map((approval) => <AskCard key={approval.id} approval={approval} />)}
+      </div>
+    </HomeSec>
+  );
+}
+
+/** 进行中：一件一行，头像、任务名和此刻那一步、跑了多久；多了先收着，点「还有 N 件」展开。 */
+const LIVE_SHOWN = 3;
+function Live({ jobs, now }: { jobs: Job[]; now: number }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? jobs : jobs.slice(0, LIVE_SHOWN);
+  return (
+    <HomeSec title={t("进行中")} count={jobs.length}>
+      <div className="hs-group">
+        {shown.map((job) => <LiveRow key={job.id} job={job} now={now} />)}
+        {shown.length < jobs.length ? (
+          <button className="hs-row hs-more" onClick={() => setAll(true)}>{t("还有 {n} 件", { n: jobs.length - shown.length })}</button>
+        ) : null}
+      </div>
+    </HomeSec>
+  );
+}
+
+const HOUR = 3_600_000;
+
+/** 今天：分组卡片顶上一根线，做完的实心点、还要跑的空心点、现在是橙点；下面列接下来的定时和今天做完的。 */
+function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[]; now: number }) {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const doneAt = (job: Job) => new Date(job.endedAt ?? job.createdAt).getTime();
+  const points = [...done.map(doneAt), ...upcoming.map((item) => item.at), now];
+  // 线只画今天有事的那一段：最早那件事的前一个钟头，到最晚那件事（至少现在往后 3 个钟头）的后一个钟头
+  const first = Math.max(0, Math.floor((Math.min(...points) - midnight) / HOUR) - 1);
+  const last = Math.min(24, Math.ceil((Math.max(...points, now + 3 * HOUR) - midnight) / HOUR) + 1);
+  const from = midnight + first * HOUR;
+  const to = midnight + last * HOUR;
+  const x = (at: number) => `${(Math.min(Math.max(at, from), to) - from) / (to - from) * 100}%`;
+  const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "short" });
+  return (
+    <HomeSec title={t("今天")} aside={<span className="hd-date">{date}</span>}>
+      <div className="hs-group">
+        <div className="hm-tl">
+          <div className="hd-line" style={{ "--now": x(now) } as CSSProperties}>
+            {done.map((job) => (
+              <button key={job.id} className="hd-dot done" style={{ left: x(doneAt(job)) }} title={`${clock(new Date(doneAt(job)))} ${job.title}`} onClick={() => openJob(job.id)} />
+            ))}
+            {upcoming.map((item) => (
+              <button key={item.routine.id} className="hd-dot next" style={{ left: x(item.at) }} title={`${clock(new Date(item.at))} ${item.routine.name}`} onClick={() => openRoutine(item.routine.id)} />
+            ))}
+            <span className="hd-now" style={{ left: x(now) }} title={t("现在")} />
+          </div>
+          <div className="hd-ticks"><span>{`${String(first).padStart(2, "0")}:00`}</span><span>{`${String(last).padStart(2, "0")}:00`}</span></div>
+        </div>
+        {upcoming.map((item) => (
+          <button key={item.routine.id} className="hs-row" onClick={() => openRoutine(item.routine.id)}>
+            <span className="hs-ic next"><Icon name="clock" size={16} /></span>
+            <span className="hs-main"><span className="hs-t">{item.routine.name}</span></span>
+            <span className="hs-time">{clock(new Date(item.at))}</span>
+          </button>
+        ))}
+        {done.slice(0, 5).map((job) => (
+          <button key={job.id} className="hs-row" onClick={() => openJob(job.id)}>
+            <span className="hs-ic done"><Icon name="check" size={16} /></span>
+            <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+            <span className="hs-time">{clock(new Date(doneAt(job)))}</span>
+          </button>
+        ))}
+      </div>
+    </HomeSec>
+  );
+}
+
+/** 动态：助手发的一条条，头像、名字、时间、正文，带链接块或图；先放三条，点了再看全部。
+ * 「聊聊」「收藏」「不感兴趣」在卡片底下；不感兴趣收成一行，可以撤销；划进画面一半算看过。 */
+function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
+  const s = useApp();
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!post.unread) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting && entry.intersectionRatio >= 0.5) {
+        observer.disconnect();
+        void seenFeed(post.id);
+      }
+    }, { threshold: 0.5 });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [post.id, post.unread]);
+
+  if (post.reaction === "less") {
+    return (
+      <div className="hf hf-less" ref={ref as RefObject<HTMLDivElement>}>
+        <span className="hf-less-text">{t("已减少这类推荐")}</span>
+        <span className="hf-less-dot">·</span>
+        <button className="hf-undo" onClick={() => void reactFeed(post.id, null)}>{t("撤销")}</button>
+      </div>
+    );
+  }
+
+  const owner = s.assistants.find((a) => a.id === post.assistantId);
+  const actions = (
+    <>
+      <button onClick={() => void chatFeed(post)}>{page ? <Icon name="chat" size={16} /> : null}{t("聊聊")}</button>
+      <button className={post.starred ? "on" : ""} onClick={() => void starFeed(post)}>{page ? <Icon name={post.starred ? "starFilled" : "star"} size={16} /> : null}{post.starred ? t("已收藏") : t("收藏")}</button>
+      <button onClick={() => void reactFeed(post.id, "less")}>{page ? <Icon name="eyeoff" size={16} /> : null}{t("不感兴趣")}</button>
+    </>
+  );
+  return (
+    <article className="hf" ref={ref as RefObject<HTMLElement>}>
+      <Avatar assistantId={post.assistantId} sprite={owner?.sprite ?? "hob"} size={32} />
+      <div className="hf-body">
+        <div className="hf-meta">
+          <span className="hf-name">{owner?.name ?? post.assistantId}</span>
+          <span className="hf-time">{fmtWhen(post.at)}</span>
+          {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+          {page ? null : <span className="hf-actions">{actions}</span>}
+        </div>
+        <p className="hf-text">{post.text}</p>
+        {post.image ? <img className="hf-img" src={post.image} alt="" loading="lazy" /> : null}
+        {post.link ? (
+          <a className="hf-link" href={post.link.url} target="_blank" rel="noreferrer">
+            {post.link.image ? <img className="hf-link-img" src={post.link.image} alt="" loading="lazy" /> : null}
+            <span className="hf-link-t">{post.link.title}</span>
+            <span className="hf-link-s"><Icon name="globe" size={12} />{post.link.site}</span>
+          </a>
+        ) : null}
+        {page ? <div className="hf-foot">{actions}</div> : null}
+      </div>
+    </article>
+  );
+}
+
+/**
+ * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
+ * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排，一列到底会空出一大片。
+ */
+export function FeedPage({ full = false }: { full?: boolean }) {
+  const s = useApp();
+  const fresh = s.feed.filter((post) => post.unread).length;
+  return (
+    <main className={`feedpage${full ? " setpage" : ""}`}>
+      <div className="feed-in">
+        <header className="feed-head">
+          <h1>{t("动态")}</h1>
+          {fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}
+        </header>
+        <p className="feed-sub">{t("助手按你聊过的事找来的内容")}</p>
+        {s.feedError ? <p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p> : null}
+        {s.feed.length ? (
+          <div className="feed-list">
+            {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
+          </div>
+        ) : s.feedError ? null : <p className="feed-empty">{t("还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。")}</p>}
+      </div>
+    </main>
+  );
+}
+
+/** 应用：有网页的放缩略图，没网页的一个终端图标；下面名字和今天的访问。最多四个，其余去应用页看。 */
+const APPS_SHOWN = 4;
+function Apps({ apps }: { apps: AppSummary[] }) {
+  return (
+    <HomeSec title={t("应用")} aside={<button className="hs-link" onClick={openApps}>{t("全部")}</button>} className="hm-apps">
+      <div className="hs-group hm-apps-g">
+        <div className="ha-grid">
+          {apps.slice(0, APPS_SHOWN).map((app) => (
+            <button key={app.id} className="ha" onClick={() => openApp(app.id)} title={app.summary}>
+              <span className="ha-frame">
+                <AppShot app={app} className="ha-shot" />
+                <AppIcon app={app} size={46} />
+              </span>
+              <span className="ha-name"><span className={`ha-dot ${app.status}`} aria-hidden="true" />{app.name}</span>
+              {app.visitsToday ? <span className="ha-sub">{t("今天 {n} 次访问", { n: app.visitsToday })}</span> : null}
+            </button>
+          ))}
+        </div>
+      </div>
+    </HomeSec>
+  );
+}
+
+/**
+ * 输入框下面的两栏。平时只摆有内容的模块，一栏都空了另一栏就居中独占；
+ * 编辑时每个模块都摆出来，可以拖、可以收起，底下列着收起的模块，点一下加回来。
+ */
+export function HomeBoard({ editing }: { editing: boolean }) {
+  const s = useApp();
+  const [layout, setLayout] = useState(loadHomeLayout);
+  const [dragging, setDragging] = useState<HomeModuleId | null>(null);
+  // 只有用户动过才存：没排过的人以后跟着默认排布走
+  const touched = useRef(false);
+  useEffect(() => {
+    if (touched.current) saveHomeLayout(layout);
+  }, [layout]);
+  const change = (next: (current: HomeLayout) => HomeLayout) => {
+    touched.current = true;
+    setLayout(next);
+  };
+  const now = Date.now();
+  const data = homeFeed(s, now);
+  const has: Record<HomeModuleId, boolean> = {
+    asks: data.asks.length > 0,
+    live: data.live.length > 0,
+    today: data.done.length > 0 || data.routines.length > 0,
+    apps: data.apps.length > 0,
+  };
+  const body = (id: HomeModuleId): ReactNode => {
+    if (!has[id]) return <HomeSec title={NAMES[id]()}><div className="hs-group hm-empty"><p className="hm-note">{NOTES[id]()}</p></div></HomeSec>;
+    switch (id) {
+      case "asks": return <Asks asks={data.asks} />;
+      case "live": return <Live jobs={data.live} now={now} />;
+      case "today": return <Today done={data.done} upcoming={data.routines} now={now} />;
+      case "apps": return <Apps apps={data.apps} />;
+    }
+  };
+  // 拖到别的模块上：指针在它上半截就排到它前面，下半截就排到它后面；拖到一栏底下的空处就排到那一栏最后
+  const over = (column: HomeColumn, id: HomeModuleId | null) => (event: DragEvent) => {
+    if (!dragging) return;
+    event.preventDefault();
+    if (id === dragging) return;
+    let before = id;
+    if (id) {
+      const box = event.currentTarget.getBoundingClientRect();
+      const rest = layout[column].filter((m) => m !== dragging);
+      if (event.clientY > box.top + box.height / 2) before = rest[rest.indexOf(id) + 1] ?? null;
+    }
+    change((current) => moveModule(current, dragging, column, before));
+  };
+  const columns = (["main", "side"] as const).map((column) => ({ column, ids: editing ? layout[column] : layout[column].filter((id) => has[id]) }));
+  const shown = editing ? columns : columns.filter((c) => c.ids.length);
+  if (!shown.length) return null;
+  const hidden = hiddenModules(layout);
+  return (
+    <div className={`hboard${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
+      {shown.map(({ column, ids }) => (
+        <div key={column} className={`hcol hcol-${column}`}>
+          {ids.map((id) => editing ? (
+            <div
+              key={id}
+              className={`hm-slot${dragging === id ? " dragging" : ""}`}
+              data-module={id}
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", id);
+                setDragging(id);
+              }}
+              onDragEnd={() => setDragging(null)}
+              onDragOver={over(column, id)}
+              onDrop={(event) => event.preventDefault()}
+            >
+              {body(id)}
+              <button className="hm-remove" aria-label={t("从首页收起「{name}」", { name: NAMES[id]() })} onClick={() => change((current) => removeModule(current, id))}>
+                <Icon name="minus" size={14} />
+              </button>
+            </div>
+          ) : (
+            <div key={id} className="hm-slot" data-module={id}>{body(id)}</div>
+          ))}
+          {editing ? <div className="hcol-drop" onDragOver={over(column, null)} onDrop={(event) => event.preventDefault()}>{t("拖到这里")}</div> : null}
+        </div>
+      ))}
+      {editing ? (
+        <div className="hadd">
+          <div className="hadd-title">{t("添加模块")}</div>
+          {hidden.length ? (
+            <div className="hadd-row">
+              {hidden.map((id) => (
+                <button key={id} className="hadd-item" data-module={id} onClick={() => change((current) => addModule(current, id))}>
+                  <span className="hadd-plus"><Icon name="plus" size={15} /></span>
+                  <span className="hadd-text"><b>{NAMES[id]()}</b><small>{NOTES[id]()}</small></span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="hadd-none">{t("所有模块都已经在首页上")}</p>}
+        </div>
+      ) : null}
+    </div>
+  );
+}

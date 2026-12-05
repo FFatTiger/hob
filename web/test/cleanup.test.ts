@@ -68,7 +68,7 @@ describe("前端失败路径", () => {
     expect(await page.locator(".panelwrap .sidebar-card").count()).toBeGreaterThan(0);
   }, BROWSER_TEST_TIMEOUT);
 
-  it("右栏各页只显示一个收起按钮，收起展开后回到首页", async () => {
+  it("右栏各页只有一个离开这一步的键，收起展开后回到首页", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const go = async (query: string) => {
       await page.goto(`${base}/${query}`);
@@ -78,8 +78,10 @@ describe("前端失败路径", () => {
     const root = page.locator(".panelwrap > .panel > .phead");
     const top = page.locator(".panel-layer:not(.leaving) .panel-head").last();
     const check = async (head: typeof top) => {
-      await expect.poll(() => head.getByRole("button", { name: "收起右栏" }).count()).toBe(1);
-      expect(await head.getByRole("button", { name: "收起右栏" }).isVisible()).toBe(true);
+      // 一个头上只有一个离开这一步的键：桌面上根页是「收起右栏」，进到下一层是「返回」，不同时出现
+      const leave = head.locator('button[title="收起右栏"]:visible, button[title="返回"]:visible');
+      await expect.poll(() => leave.count()).toBe(1);
+      expect(await leave.first().isVisible()).toBe(true);
       expect(await head.locator('button[title="关闭"]:visible').count()).toBe(0);
     };
     const back = async () => { await top.getByTitle("返回").click(); };
@@ -128,12 +130,12 @@ describe("前端失败路径", () => {
     await go("?mock=1&scene=topics&lang=zh-CN#/group/t-remember");
     await check(root);
     await go("?mock=1&lang=zh-CN");
-    await page.locator('.sidestack button[title="首页"]').click();
+    await page.locator('.rail button.side-home').click();
     await page.locator(".sidestack button.more").filter({ hasText: "全部" }).last().click();
     await check(top);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await go("?mock=1&a=hob&desktop=ready&lang=zh-CN");
+    await go("?mock=1&a=hob&desktop=ready&lang=zh-CN&tab=chats");
     await page.getByText("主助手", { exact: true }).first().click();
     await page.getByRole("button", { name: "助手信息" }).click();
     expect(await page.getByRole("button", { name: "收起右栏" }).count()).toBe(0);
@@ -215,14 +217,16 @@ describe("前端失败路径", () => {
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
-    await page.getByRole("button", { name: "插件", exact: true }).first().click();
+    await page.locator(".rail-plugins").click();
     await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/?mock=1&scene=plugin-demo&lang=zh-CN`);
     const dismiss = page.getByRole("button", { name: "暂不开启" });
     if (await dismiss.isVisible()) await dismiss.click();
-    await page.getByRole("button", { name: "插件", exact: true }).click();
+    // 手机上的插件入口在底部「我」页（顶栏只留头像、搜索、新建）
+    await page.locator(".mtab", { hasText: "我" }).click();
+    await page.locator(".mme .setitem", { hasText: "插件" }).click();
     await expect.poll(() => new URL(page.url()).hash).toBe("#/plugins");
   }, BROWSER_TEST_TIMEOUT);
   it("工具开关和助手范围保存到插件，没有提供方式的选项", async () => {

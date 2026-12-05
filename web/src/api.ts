@@ -21,8 +21,8 @@ import type {
   ClaudeCodeView,
   DiscoveredModels,
   Draft,
-  DesktopScreen,
   DesktopScreenUser,
+  DesktopScreensView,
   DesktopView,
   DesktopTestResult,
   HobEvent,
@@ -32,6 +32,7 @@ import type {
   EmbeddingTestResult,
   ExportedMarkdown,
   Face,
+  FeedPost,
   LookPatch,
   Group,
   GroupItemsPage,
@@ -141,10 +142,19 @@ export interface EventHandlers {
   onDown(reason: string): void;
 }
 
+/** 动态里的一条：哪个助手发的、正文，可以带一个链接块或一张图；unread 是用户还没看过。 */
+export type { FeedPost } from "../../shared/types.ts";
+
 export interface HobApi {
   stars(): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
+  /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
+  feed(): Promise<{ posts: FeedPost[] }>;
+  /** 标「不感兴趣」（less）或撤销（null） */
+  feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
+  /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
+  feedSeen(id: string, chat?: boolean): Promise<{ post: FeedPost }>;
   /** 应用：助手替用户挂着的后台进程，带网页的从 AppSummary.url 打开。服务端接口见票 326 */
   apps(): Promise<{ apps: AppSummary[] }>;
   /** 应用从哪个地址提供（只读，改在启动配置 config.json 的 apps 段里改） */
@@ -161,6 +171,8 @@ export interface HobApi {
   resetAppKey(id: string): Promise<{ key: string; url?: string }>;
   /** Hob 重启后要不要自动把它拉起来 */
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
+  /** 换图标：表单里 kind 是 emoji（text）、image（file）或 default（用默认） */
+  setAppIcon(id: string, form: FormData): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -210,7 +222,7 @@ export interface HobApi {
   deleteSkill(id: string): Promise<void>;
   rollbackGeneralSkill(name: string): Promise<AssistantSkill>;
   desktop(): Promise<DesktopView>;
-  desktopScreens(): Promise<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>;
+  desktopScreens(): Promise<DesktopScreensView>;
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
@@ -238,8 +250,8 @@ export interface HobApi {
   logoutPluginToolLogin(id: string, service?: string): Promise<{ ok: true; status?: PluginToolLoginStatus }>;
   removePluginLoginAuto(id: string, host: string, username: string): Promise<PluginView>;
   pluginLogins(id: string, service?: string): Promise<PluginLoginsView>;
-  pluginLoginSecret(id: string, loginId: string, service?: string): Promise<{ username: string; password: string; totp?: string }>;
-  savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string }): Promise<{ id: string; folder?: string }>;
+  pluginLoginSecret(id: string, loginId: string, service?: string): Promise<{ username: string; password: string; totp?: string; notes?: string }>;
+  savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string; notes?: string }): Promise<{ id: string; folder?: string }>;
   deletePluginLogin(id: string, loginId: string, service?: string): Promise<{ ok: true }>;
   pluginProviderHost(): Promise<ProviderHostStatusView>;
   approvePlugin(id: string): Promise<PluginView>;
@@ -349,6 +361,7 @@ export interface HobApi {
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
   answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<void>;
+  answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
   dismissDraft(draftId: string): Promise<void>;
@@ -434,6 +447,9 @@ export const realApi: HobApi = {
   stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
+  feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
+  feedReaction: (id, reaction) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
+  feedSeen: (id, chat) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),
   appsSettings: () => req<AppsSettings>("/api/apps/settings"),
   appLog: (id) => req<{ lines: AppLogLine[] }>(`/api/apps/${encodeURIComponent(id)}/log`),
@@ -443,6 +459,7 @@ export const realApi: HobApi = {
   appKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key`),
   resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
   setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
+  setAppIcon: (id, form) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/icon`, { method: "POST", body: form }),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
@@ -463,7 +480,7 @@ export const realApi: HobApi = {
   deleteSkill: (id) => req<void>(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
   desktop: () => req<DesktopView>("/api/desktop"),
-  desktopScreens: () => req<{ screens: DesktopScreen[]; profiles: Record<string, string>; users?: Record<string, DesktopScreenUser[]> }>("/api/desktop/screens"),
+  desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
   openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
@@ -490,7 +507,7 @@ export const realApi: HobApi = {
   logoutPluginToolLogin: (id, service) => req<{ ok: true; status?: PluginToolLoginStatus }>(`/api/plugins/${encodeURIComponent(id)}/login/logout`, json(service ? { service } : {})),
   removePluginLoginAuto: (id, host, username) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/login-auto`, json({ host, username }, "DELETE")),
   pluginLogins: (id, service) => req<PluginLoginsView>(`/api/plugins/${encodeURIComponent(id)}/logins${service ? `?service=${encodeURIComponent(service)}` : ""}`),
-  pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
+  pluginLoginSecret: (id, loginId, service) => req<{ username: string; password: string; totp?: string; notes?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins/secret`, json({ id: loginId, ...(service ? { service } : {}) })),
   savePluginLogin: (id, body) => req<{ id: string; folder?: string }>(`/api/plugins/${encodeURIComponent(id)}/logins`, json(body)),
   deletePluginLogin: (id, loginId, service) => req<{ ok: true }>(`/api/plugins/${encodeURIComponent(id)}/logins/${encodeURIComponent(loginId)}${service ? `?service=${encodeURIComponent(service)}` : ""}`, { method: "DELETE" }),
   pluginProviderHost: () => req<ProviderHostStatusView>("/api/plugins/provider-host"),
@@ -683,6 +700,8 @@ export const realApi: HobApi = {
   retryDelegation: (id) => req<void>(`/api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   answerApproval: (approvalId, answer) =>
     req<void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
+  answerLoginCapture: (approvalId, answer) =>
+    req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
   createDraft: (draftId, options) =>

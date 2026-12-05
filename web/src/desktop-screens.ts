@@ -5,7 +5,7 @@ import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";
 
-export interface DesktopScreensSnapshot { screens: DesktopScreen[]; profiles: Record<string, string>; users: Record<string, DesktopScreenUser[]>; error?: string }
+export interface DesktopScreensSnapshot { screens: DesktopScreen[]; profiles: Record<string, string>; users: Record<string, DesktopScreenUser[]>; /** Hob 当刻连着 desktopd 没有；不知道时留空，右栏不据此判断休眠 */ connected?: boolean; error?: string }
 
 const EMPTY: DesktopScreensSnapshot = { screens: [], profiles: {}, users: {} };
 
@@ -37,6 +37,7 @@ async function refreshShared() {
       profiles: result.profiles,
       screens: version === pushed ? result.screens : old.screens,
       users: version === pushed ? (result.users ?? {}) : old.users,
+      connected: result.connected,
     }));
   } catch (error) {
     if (stale()) return;
@@ -53,6 +54,7 @@ function attachShared() {
         profiles: old.profiles,
         screens: value.screens,
         users: value.users && typeof value.users === "object" ? value.users : old.users,
+        ...(typeof value.connected === "boolean" ? { connected: value.connected } : {}),
       }));
     } else if (value.type === "assistant" || value.type === "assistant_removed") {
       void refreshShared();
@@ -60,9 +62,9 @@ function attachShared() {
   });
   const unsubConn = subscribeConnection((status) => {
     if (status === "down") {
-      // 断线时跟不上屏幕变化，先当都没在跑；助手到屏幕的对应不变，留着
+      // 断线时跟不上屏幕变化，先当都没在跑、也当不知道云桌面通不通；助手到屏幕的对应不变，留着
       epoch++;
-      setShared((old) => ({ ...old, screens: [], users: {} }));
+      setShared((old) => ({ ...old, screens: [], users: {}, connected: false }));
     } else void refreshShared();
   });
   stopSubscriptions = () => {
@@ -106,6 +108,7 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
           screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
           profiles: { hob: "hob" },
           users: { hob: [{ assistantId: "hob", place: {} }] },
+          connected: true,
         });
       }
       // 演示和验收用：页面里发 hob-mock-desktop 事件（detail 是在不在运行，或完整快照），模拟云桌面状态变化
@@ -117,6 +120,7 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
             screens: next.screens ?? old.screens,
             profiles: next.profiles ?? old.profiles,
             users: next.users ?? {},
+            connected: next.connected ?? old.connected,
           }));
           return;
         }
@@ -125,6 +129,7 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
           screens: [{ id: "hob", running, browserRunning: running, viewers: 0, lastActiveAt: null }],
           profiles: { hob: "hob" },
           users: running ? { hob: [{ assistantId: "hob", place: {} }] } : {},
+          connected: true,
         });
       };
       window.addEventListener("hob-mock-desktop", onMock);

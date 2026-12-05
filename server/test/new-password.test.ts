@@ -15,6 +15,9 @@ vi.mock("../src/login.ts", () => ({
   credentialCandidates: mocks.candidates,
   inspectCurrentPage: mocks.inspect,
   pageInfo: mocks.pageInfo,
+  fillInputAt: async (page: { locator: (selector: string) => { nth: (index: number) => { fill: (value: string) => Promise<void> } } }, _info: unknown, index: number, value: string) => {
+    await page.locator("input").nth(index).fill(value);
+  },
 }));
 
 vi.mock("../src/desktop-tools.ts", () => ({

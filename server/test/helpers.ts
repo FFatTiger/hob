@@ -8,10 +8,11 @@ import type { AvatarSeries } from "../../shared/avatar-series.ts";
 import type { MemoryProvider, ModelSettings, ProviderSettings, SettingsPatch } from "../../shared/types.ts";
 import { applyEngineEnv } from "../src/boot.ts";
 import type { HobConfig } from "../src/config.ts";
-import type { PushSender } from "../src/push.ts";
+import type { PushDefer, PushSender } from "../src/push.ts";
 import { PiHost } from "../src/pi.ts";
 import { hashPassword } from "../src/password.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
+import { stopLoginCaptures } from "../src/login-capture.ts";
 import { defaultSettings } from "../src/settings.ts";
 
 export function seedPluginSource(home: string): void {
@@ -48,6 +49,8 @@ export interface MakeHobOptions {
   providers?: ProviderSettings[];
   /** 测试注入的推送发送器（不碰网络） */
   pushSender?: PushSender;
+  /** 测试注入的延迟推送计时（不碰真时间） */
+  pushDefer?: PushDefer;
   /** 测试注入假的服务商接口（拉模型列表用） */
   fetchImpl?: typeof fetch;
   /** 测试注入隔离环境变量（不污染 process.env） */
@@ -133,6 +136,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     config,
     pi,
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
+    ...(options.pushDefer ? { pushDefer: options.pushDefer } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.env ? { env: options.env } : {}),
   });
@@ -144,6 +148,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     close: () => {
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
+      stopLoginCaptures(runtime);
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
       void runtime.memory.close(100);

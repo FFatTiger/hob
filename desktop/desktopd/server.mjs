@@ -316,6 +316,24 @@ function publish() {
   for (const ws of eventClients) if (ws.readyState === WebSocket.OPEN) ws.send(msg);
 }
 function touch(s) { s.lastActiveAt = new Date().toISOString(); }
+/** 带 `preview=1` 的观看连接是右栏预览：只推画面，不算在看。老 Hob 不带参数，按普通观看算。 */
+function isPreview(req) {
+  try { return new URL(req.url, "http://localhost").searchParams.get("preview") === "1"; }
+  catch { return false; }
+}
+/**
+ * 观看连接：预览连上去不记观看者、不刷新最近活动时间，到点照样回收，回收时随 sockets 一起断开；
+ * 其余（全屏、接管、在侧栏展开）算在看，有它就不回收。
+ */
+function attachViewer(s, ws, preview) {
+  s.sockets.add(ws);
+  if (preview) {
+    ws.on("close", () => { s.sockets.delete(ws); });
+    return;
+  }
+  s.viewers++; touch(s); publish();
+  ws.on("close", () => { s.viewers--; s.sockets.delete(ws); touch(s); publish(); });
+}
 function ensureScreen(id, timezone = TZ) {
   if (shuttingDown) return Promise.reject(new HttpError(503, "shutting_down", "桌面正在关闭"));
   const existing = screens.get(id);
@@ -981,8 +999,7 @@ server.on("upgrade", (req, socket, head) => {
     const s = screens.get(vncM[1]);
     if (!s || s.stopping) return deny(404, "Not Found");
     wss.handleUpgrade(req, socket, head, (ws) => {
-      s.viewers++; s.sockets.add(ws); touch(s); publish();
-      ws.on("close", () => { s.viewers--; s.sockets.delete(ws); touch(s); publish(); });
+      attachViewer(s, ws, isPreview(req));
       pipeVnc(ws, s.vncPort);
     });
     return;

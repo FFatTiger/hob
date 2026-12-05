@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
@@ -10,15 +10,16 @@ import { JobOverlay } from "./components/JobDetail.tsx";
 import { Login } from "./components/Login.tsx";
 import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
-import { MobileList, Sheet } from "./components/Mobile.tsx";
+import { MobileRoot, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
 import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Apps } from "./components/Apps.tsx";
-import { Sidebar } from "./components/Sidebar.tsx";
+import { Rail, Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
+import { FeedPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
@@ -53,6 +54,28 @@ function useLayers(stack: PanelPage[], owner: string | null) {
 /** 页面已经写了「无法连接 Hob」，原始错误里重复的前缀去掉。 */
 function rawError(text: string): string {
   return text.replace(/^无法连接 Hob：/, "");
+}
+
+/** 界面里哪一块渲染出错，React 会把整页卸掉成白屏；这里接住，给一张能刷新的卡，并写出错误好排查。 */
+export class Crashed extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <div className="boot">
+        <div className="boot-card">
+          <div className="t">{t("页面出错了")}</div>
+          <div className="d">{t("刷新一下通常就好；还不行，把下面的错误发给开发者。")}</div>
+          <button className="hob-btn hob-btn-primary" onClick={() => location.reload()}>{t("刷新")}</button>
+          <div className="raw">{error.message || String(error)}</div>
+        </div>
+      </div>
+    );
+  }
 }
 
 export function App() {
@@ -287,6 +310,7 @@ function AppShell() {
   if (settings.mounted) {
     return (
       <>
+        {narrow ? null : <Rail fixed />}
         <SettingsPage narrow={narrow} leaving={settings.leaving} />
         {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
@@ -299,14 +323,16 @@ function AppShell() {
     );
   }
 
-  if (s.page === "stars") return <><Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (s.page === "apps") return <><Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (plugins.mounted) return <><Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  const rail = narrow ? null : <Rail fixed />;
+  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {
     return (
       <>
         {/* 知识库自己能拖文件进分类，这里不接管，免得一次拖放传两份 */}
+        {rail}
         <Knowledge narrow={narrow} leaving={knowledge.leaving} />
         {narrow ? mobileLayers : null}
         {toast}
@@ -331,14 +357,14 @@ function AppShell() {
     desktop,
     !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
-  ).running;
+  ).awake;
 
   if (narrow) {
     return (
       <>
         <div className="mapp">
           <div className={`mpane list${s.mobile === "list" ? "" : " back"}`}>
-            <MobileList />
+            <MobileRoot />
           </div>
           {topicsPane.mounted && topicsTarget.current ? (
             <div className={`mpane topics${topicsPane.leaving ? " out" : s.mobile === "chat" ? " back" : ""}`}>
@@ -365,11 +391,17 @@ function AppShell() {
     );
   }
 
+  // 动态是整页：竖栏固定在最左，不算对话列表也不算右栏（像应用页）
+  if (s.page === "feed") {
+    return <>{rail}<FeedPage full />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  }
+
   return (
     <div
       className={`app${fullPage ? " preview-full" : ""}${sideHidden ? " side-collapsed" : ""}`}
       style={!sideHidden && sideWidth ? { ["--side-width" as string]: `${sideWidth}px` } : undefined}
     >
+      <Rail />
       <div ref={sidestack} className="sidestack" inert={sideHidden}>
         <div className={`sidepane home${hasSecondarySide ? " away" : ""}`} aria-hidden={hasSecondarySide ? true : undefined}>
           <Sidebar />

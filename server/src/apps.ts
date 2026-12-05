@@ -1,13 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
-import type { AppAccess, AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
+import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { AppStatsStore } from "./app-stats.ts";
-import { assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
+import { assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -54,6 +56,8 @@ export interface AppRecord {
   itemId?: string;
   /** Hob 重启后要不要自动拉起来。旧记录没写时读成 true；为假的在 Hob 重启后是「已停止」 */
   autostart: boolean;
+  /** 用户或助手设过的图标；没设过时用应用自带的（见 app-icon.ts），再没有就是通用的「应用」预设 */
+  icon?: AppIconChoice;
   createdAt: Iso;
 }
 
@@ -107,13 +111,25 @@ function pipeLines(stream: Readable | null, onLine: (line: string) => void): voi
   stream.on("end", () => { if (rest) onLine(rest); rest = ""; });
 }
 
+/** apps.json 里的图标：形状不对（手改坏了）当没设过，免得每次取摘要都报错。 */
+function readIcon(raw: unknown): AppIconChoice | undefined {
+  const icon = raw as Partial<AppIconChoice> | undefined;
+  const by = icon?.by === "user" ? "user" : "assistant";
+  if (icon?.kind === "preset" && isAppIconPreset(icon.name)) {
+    return { kind: "preset", name: icon.name, color: isAppIconTint(icon.color) ? icon.color : "slate", by };
+  }
+  if (icon?.kind === "image" && typeof icon.path === "string" && icon.path) return { kind: "image", path: icon.path, ...(icon.upload ? { upload: true } : {}), by };
+  return undefined;
+}
+
 /** 读 apps.json。老记录的 public 布尔值换成 access：true 记成 "public"，其余 "private"；下次保存就是新格式。 */
 function readRecords(file: string): AppRecord[] {
   if (!existsSync(file)) return [];
   try {
     const list = JSON.parse(readFileSync(file, "utf8")) as (Partial<AppRecord> & { public?: boolean })[];
-    return list.map(({ public: open, ...rec }) => ({
+    return list.map(({ public: open, icon: rawIcon, ...rec }) => ({
       ...rec,
+      ...(readIcon(rawIcon) ? { icon: readIcon(rawIcon) } : {}),
       access: rec.access === "key" || rec.access === "public" || rec.access === "private" ? rec.access : open ? "public" : "private",
       // 旧记录没有 autostart：那时候所有在跑的应用都随 Hob 启动，照旧
       autostart: typeof rec.autostart === "boolean" ? rec.autostart : true,
@@ -215,6 +231,7 @@ export class AppHost {
       since: rec.since,
       ...(rec.place?.groupId || rec.place?.topicId ? { place: rec.place } : {}),
       autostart: rec.autostart,
+      icon: this.iconOf(rec),
       ...(rec.web ? { web: { access: rec.access } } : {}),
       ...(rec.itemId ? { itemId: rec.itemId } : {}),
       ...(last ? { last } : {}),
@@ -312,6 +329,9 @@ export class AppHost {
     this.procs.delete(rec.id);
     this.records.delete(rec.id);
     this.appStats.remove(rec);
+    // 用户上传的图标也跟着删掉（应用目录里的东西本来就不归 Hob 管）
+    const icons = assistantAppIconsDir(this.runtime.home, rec.assistantId);
+    for (const ext of ICON_EXTS) rmSync(join(icons, `${rec.id}.${ext}`), { force: true });
     this.persist(rec.assistantId);
     this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
@@ -327,6 +347,46 @@ export class AppHost {
   setAutostart(rec: AppRecord, on: boolean): void {
     rec.autostart = on;
     this.save(rec);
+  }
+
+  /**
+   * 图标图片在磁盘上的位置：设过的图片（用户上传的，或者助手给的应用目录里的那张）优先，
+   * 其次是带网页的应用自己带的（index.html、manifest、根目录的 favicon）。有后端的不去找它运行时的页面。
+   */
+  iconFile(rec: AppRecord): string | undefined {
+    if (rec.icon?.kind === "image") return appFile(rec.icon.upload ? assistantAppIconsDir(this.runtime.home, rec.assistantId) : rec.dir, rec.icon.path);
+    if (rec.icon) return undefined;
+    return rec.web && !rec.command ? findAppIcon(rec.dir) : undefined;
+  }
+
+  /** AppSummary.icon：设过的预设、设过的或应用自带的图片（Hob 自己的地址，版本跟着文件走），都没有时是通用的「应用」预设。 */
+  iconOf(rec: AppRecord): AppIcon {
+    if (rec.icon?.kind === "preset") return { kind: "preset", name: rec.icon.name, color: rec.icon.color };
+    const file = this.iconFile(rec);
+    if (file) {
+      try { return { kind: "image", url: `/api/apps/${rec.id}/icon?v=${iconVersion(file)}` }; }
+      catch { /* 刚好被删了：退回预设 */ }
+    }
+    return { kind: "preset", name: DEFAULT_APP_ICON, color: appIconTint(rec.id) };
+  }
+
+  /** 换图标：choice 为空是用默认（应用自带的图标，再没有就通用的「应用」预设）。换走的或没在用的上传图删掉。 */
+  setIcon(rec: AppRecord, choice: AppIconChoice | undefined): void {
+    const previous = rec.icon;
+    if (choice) rec.icon = choice; else delete rec.icon;
+    const kept = choice?.kind === "image" && choice.upload && choice.path === (previous?.kind === "image" ? previous.path : undefined);
+    if (!kept && previous?.kind === "image" && previous.upload) rmSync(join(assistantAppIconsDir(this.runtime.home, rec.assistantId), previous.path), { force: true });
+    this.save(rec);
+  }
+
+  /** 用户上传、或者助手交来的图片：存进应用数据（assistants/<id>/app-icons），不写进应用目录；同名的旧图删掉。 */
+  saveIconImage(rec: AppRecord, data: Buffer, ext: string, by: "user" | "assistant" = "user"): void {
+    const dir = assistantAppIconsDir(this.runtime.home, rec.assistantId);
+    mkdirSync(dir, { recursive: true });
+    const name = `${rec.id}.${ext}`;
+    for (const other of ICON_EXTS) if (`${rec.id}.${other}` !== name) rmSync(join(dir, `${rec.id}.${other}`), { force: true });
+    writeFileSync(join(dir, name), data);
+    this.setIcon(rec, { kind: "image", path: name, upload: true, by });
   }
 
   /**

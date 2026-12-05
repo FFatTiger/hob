@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
 import type { GroupItem } from "../../shared/types.ts";
+import { backgroundSettings } from "../../shared/background.ts";
 import { makeHob } from "./helpers.ts";
 import { createApp } from "../src/http.ts";
 async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
@@ -95,14 +96,19 @@ describe("follow-up suggestion output", () => {
     expect(completeSimple).toHaveBeenCalledOnce();
   });
 
-  it("supports the three setting values", () => {
+  it("旧设置的「推荐提问：关闭」（suggest 为 null）迁移成后台功能里的开关", () => {
     const follow = makeHob({}, { followUpSuggestions: true });
     const off = makeHob();
     const explicit = makeHob({}, { settings: { models: { suggest: { ref: "hob-faux/faux-1", thinking: "high" } } } });
     try {
       expect(follow.runtime.settings.settings.models.suggest).toBeUndefined();
-      expect(off.runtime.settings.settings.models.suggest).toBeNull();
+      expect(backgroundSettings(follow.runtime.settings.settings.general).followUp).toBe(true);
+      // 旧数据：suggest 为 null 当成关，模型不再兼做开关；当时跟着它一起停的首页推荐和话题起名也记成关
+      expect(off.runtime.settings.settings.models.suggest).toBeUndefined();
+      const migrated = backgroundSettings(off.runtime.settings.settings.general);
+      expect(migrated).toMatchObject({ followUp: false, homeSuggestions: false, topicName: false });
       expect(explicit.runtime.settings.settings.models.suggest).toEqual({ ref: "hob-faux/faux-1", thinking: "high" });
+      expect(backgroundSettings(explicit.runtime.settings.settings.general).followUp).toBe(true);
     } finally {
       follow.close();
       off.close();

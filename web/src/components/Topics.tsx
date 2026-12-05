@@ -20,6 +20,8 @@ import {
   openKnowledge,
   openNewAssistantTopic,
   openSettings,
+  openGroupSheet,
+  openAssistantSheet,
   openTopic,
   pinTopic,
   reopenAssistantTopic,
@@ -42,7 +44,7 @@ export function membersLine(g: GroupSummary): string {
 }
 
 function Unread({ g, waiting = false }: { g: { unread: number; busy: boolean | string[] }; waiting?: boolean }) {
-  if (waiting) return <span className="topic-waiting" title={t("等你确认")} aria-label={t("等你确认")}>?</span>;
+  if (waiting) return <span className="topic-waiting" title={t("等你处理")} aria-label={t("等你处理")}>?</span>;
   if (g.unread > 0) return <span className="topic-unread">{g.unread}</span>;
   const isBusy = Array.isArray(g.busy) ? g.busy.length > 0 : Boolean(g.busy);
   if (isBusy) return <span className="topic-busy" title={t("进行中")} aria-label={t("进行中")} />;
@@ -244,7 +246,7 @@ export function GroupSidebar({ groupId }: { groupId?: string }) {
   return (
     <aside className="side gside">
       <div className="gside-head">
-        <button className="hob-icon-btn" title={t("返回首页")} onClick={goHome}>
+        <button className="hob-icon-btn" title={t("返回首页")} onClick={() => goHome()}>
           <Icon name="left" size={20} />
         </button>
         <GroupCluster g={g} assistants={s.assistants} size={30} />
@@ -304,6 +306,10 @@ export function MobileTopics({ groupId }: { groupId?: string }) {
         <span className="sp" />
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => setCreating(true)}>
           <Icon name="plus" size={20} />
+        </button>
+        {/* 和对话页右上角的「…」一样：手机上任何一层都能进群信息；列表讲的是这个群，不带上次看过的话题 */}
+        <button className="hob-icon-btn" title={t("群信息")} aria-label={t("群信息")} onClick={() => openGroupSheet(g.id)}>
+          <Icon name="more" size={20} />
         </button>
       </div>
       <div className="mlist gtopics-list">
@@ -400,7 +406,7 @@ export function AssistantSidebar({ assistantId }: { assistantId?: string }) {
   return (
     <aside className="side gside">
       <div className="gside-head">
-        <button className="hob-icon-btn" title={t("返回首页")} onClick={goHome}>
+        <button className="hob-icon-btn" title={t("返回首页")} onClick={() => goHome()}>
           <Icon name="left" size={20} />
         </button>
         <Avatar assistantId={a.id} sprite={a.sprite} size={30} />
@@ -455,6 +461,9 @@ export function MobileAssistantTopics({ assistantId }: { assistantId?: string })
         <button className="hob-icon-btn" title={t("创建新话题")} onClick={() => openNewAssistantTopic(a.id)}>
           <Icon name="plus" size={20} />
         </button>
+        <button className="hob-icon-btn" title={t("助手信息")} aria-label={t("助手信息")} onClick={() => openAssistantSheet(a.id)}>
+          <Icon name="more" size={20} />
+        </button>
       </div>
       <div className="mlist gtopics-list">
         <AssistantTopicRows a={a} mobile />
@@ -476,7 +485,7 @@ export function PlaceJobs({ ids, where = true }: { ids: string[]; where?: boolea
   if (!jobs.length) return null;
   return (
     <div className="group-card gmembers place-jobs">
-      <span className="gm-title">{t("进行中 · {n}", { n: jobs.length })}</span>
+      <span className="gm-title">{t("进行中 {n}", { n: jobs.length })}</span>
       {jobs.map((job) => {
         const a = s.assistants.find((x) => x.id === job.assistantId);
         const place = s.groups.find((g) => g.id === job.groupId);

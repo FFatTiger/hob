@@ -1,0 +1,110 @@
+// 手机首页（底部「首页」标签）：按单手看一眼的节奏排，不照搬电脑的两栏模块。
+// 从上往下：问候和日期；三个数字小方块（等你处理、进行中、今天做完），点了跳到下面那一块；
+// 跟助手说话的入口和推荐胶囊；等你处理一张张横着滑，选项直接点；进行中一行一件；今天接下来的定时和做完的。
+// 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
+import { useRef } from "react";
+import { currentLocale, t } from "../../../shared/i18n.ts";
+import { homeFeed, homeSuggestions } from "../home.ts";
+import { Icon } from "../icons.tsx";
+import { Avatar } from "../sprites.tsx";
+import { openJob, openRoutine, select, send, useApp } from "../store.ts";
+import { clock } from "../util.ts";
+import { examples, sendName } from "./Chat.tsx";
+import { greeting } from "./Home.tsx";
+import { AskCard, HomeSec, HomeTiles, LiveRow, type HomeTile } from "./HomeBits.tsx";
+
+type Part = "asks" | "live" | "today";
+
+export function PhoneHome() {
+  const s = useApp();
+  const page = useRef<HTMLElement>(null);
+  const now = Date.now();
+  const data = homeFeed(s, now);
+  const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
+  const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
+  const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
+  const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  // 一句话发给某个助手：进它的主对话再发，和电脑首页的胶囊同一条路
+  const say = (assistantId: string, text: string) => {
+    void select(assistantId);
+    void send(text);
+  };
+  const tiles: HomeTile[] = [
+    { n: data.asks.length, label: t("等你处理"), hot: data.asks.length > 0, ...(data.asks.length ? { onClick: () => jump("asks") } : {}) },
+    { n: data.live.length, label: t("进行中"), ...(data.live.length ? { onClick: () => jump("live") } : {}) },
+    { n: data.done.length, label: t("今天做完"), ...(data.done.length ? { onClick: () => jump("today") } : {}) },
+  ];
+
+  return (
+    <main className="ph" ref={page}>
+      <header className="ph-head">
+        <h1>{greeting()}</h1>
+        <p>{date}</p>
+      </header>
+
+      <HomeTiles tiles={tiles} />
+
+      {primary ? (
+        <button className="ph-say" onClick={() => void select(primary.id)}>
+          <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />
+          <span>{t("有事跟{assistant}说", { assistant: sendName(primary.name) })}</span>
+          <Icon name="send" size={16} />
+        </button>
+      ) : null}
+      {suggestions.length ? (
+        <div className="ph-sug">
+          {suggestions.map((item) => {
+            const owner = s.assistants.find((a) => a.id === item.assistantId);
+            return (
+              <button key={`${item.assistantId}:${item.text}`} className="sg" data-assistant={item.assistantId} onClick={() => say(item.assistantId, item.text)}>
+                <Avatar assistantId={item.assistantId} sprite={owner?.sprite ?? "hob"} size={18} />
+                <span>{item.text}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {data.asks.length ? (
+        <HomeSec part="asks" title={t("等你处理")} count={data.asks.length}>
+          <div className="hs-asks ph-asks">
+            {data.asks.map((approval) => <AskCard key={approval.id} approval={approval} />)}
+          </div>
+        </HomeSec>
+      ) : null}
+
+      {data.live.length ? (
+        <HomeSec part="live" title={t("进行中")} count={data.live.length}>
+          <div className="hs-group">
+            {data.live.map((job) => <LiveRow key={job.id} job={job} now={now} />)}
+          </div>
+        </HomeSec>
+      ) : null}
+
+      {data.routines.length || data.done.length ? (
+        <HomeSec part="today" title={t("今天")}>
+          <div className="hs-group">
+            {data.routines.slice(0, 3).map((item) => (
+              <button key={item.routine.id} className="hs-row" onClick={() => openRoutine(item.routine.id)}>
+                <span className="hs-ic next"><Icon name="clock" size={16} /></span>
+                <span className="hs-main"><span className="hs-t">{item.routine.name}</span></span>
+                <span className="hs-time">{clock(new Date(item.at))}</span>
+              </button>
+            ))}
+            {data.done.slice(0, 5).map((job) => (
+              <button key={job.id} className="hs-row" onClick={() => openJob(job.id)}>
+                <span className="hs-ic done"><Icon name="check" size={16} /></span>
+                <span className="hs-main"><span className="hs-t">{job.title}</span></span>
+                <span className="hs-time">{clock(new Date(job.endedAt ?? job.createdAt))}</span>
+              </button>
+            ))}
+          </div>
+        </HomeSec>
+      ) : null}
+
+      {!data.asks.length && !data.live.length && !data.routines.length && !data.done.length ? (
+        <p className="ph-quiet">{t("现在没有要你处理的事")}</p>
+      ) : null}
+    </main>
+  );
+}

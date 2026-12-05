@@ -36,6 +36,16 @@ export const MEMORY_PROVIDER_PANELS: readonly MemoryProviderPanelDescriptor[] = 
     statusText: () => t("本地记忆 · 已启用"),
   },
   {
+    key: "lore",
+    label: () => "Lore",
+    isReady: (config) => config.lore.configured,
+    statusText: (config) =>
+      config.lore.configured
+        ? t("Lore · 已连接 · 插件 {plugin}", { plugin: config.lorePlugin })
+        : t("Lore · 尚未配置完成：请填写服务地址与 API Token 后保存"),
+    Panel: LorePanel,
+  },
+  {
     key: "kioku",
     label: () => "Kioku",
     isReady: (config) => config.kioku.configured,
@@ -53,16 +63,6 @@ export const MEMORY_PROVIDER_PANELS: readonly MemoryProviderPanelDescriptor[] = 
     },
     renderStatusExtra: renderKiokuStatusExtra,
     Panel: KiokuPanel,
-  },
-  {
-    key: "lore",
-    label: () => "Lore",
-    isReady: (config) => config.lore.configured,
-    statusText: (config) =>
-      config.lore.configured
-        ? t("Lore · 已连接 · 插件 {plugin}", { plugin: config.lorePlugin })
-        : t("Lore · 尚未配置完成：请填写服务地址与 API Token 后保存"),
-    Panel: LorePanel,
   },
   {
     key: "off",

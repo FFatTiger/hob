@@ -29,6 +29,13 @@ describe("password vault CSV import", () => {
     expect(parseLoginCsv("Title,Url,Username,Password\n文档,https://docs.example,writer@example.com,doc-secret")).toEqual([{ name: "文档", uri: "https://docs.example", username: "writer@example.com", password: "doc-secret" }]);
   });
 
+  it("imports the notes column from Bitwarden, 1Password, and Chrome exports", () => {
+    expect(parseLoginCsv("name,url,username,password,notes\n日志,https://journal.example,writer@example.com,secret,工作用；恢复码在抽屉里")).toEqual([{ name: "日志", uri: "https://journal.example", username: "writer@example.com", password: "secret", notes: "工作用；恢复码在抽屉里" }]);
+    expect(parseLoginCsv("Title,Url,Username,Password,Notes\n文档,https://docs.example,writer@example.com,doc-secret,团队文档")).toEqual([{ name: "文档", uri: "https://docs.example", username: "writer@example.com", password: "doc-secret", notes: "团队文档" }]);
+    expect(parseLoginCsv("name,url,username,password,note\n商城,https://shop.example,buyer@example.com,shop-secret,买日用品")).toEqual([{ name: "商城", uri: "https://shop.example", username: "buyer@example.com", password: "shop-secret", notes: "买日用品" }]);
+    expect(parseLoginCsv("name,url,username,password,notes\n无备注,https://empty.example,user,secret,")).toEqual([{ name: "无备注", uri: "https://empty.example", username: "user", password: "secret" }]);
+  });
+
   it("handles quoted commas and skips rows without a password", () => {
     expect(parseLoginCsv("name,url,username,password\n\"带,逗号\",https://example.test,user,secret\n空密码,https://empty.test,user,")).toEqual([{ name: "带,逗号", uri: "https://example.test", username: "user", password: "secret" }]);
   });

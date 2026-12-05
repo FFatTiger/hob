@@ -25,6 +25,7 @@ function StarRow({ star }: { star: StarredMessage }) {
   const assistant = s.assistants.find((a) => a.id === (star.speaker === "user" ? group?.ownerId ?? topic?.assistantId ?? star.conversation.id : star.speaker));
   const name = group?.name
     ?? (topic ? (topicOwner ? `${topicOwner.name} · ${topic.name}` : topic.name) : undefined)
+    ?? (star.conversation.kind === "feed" ? `${assistant?.name ?? star.conversation.id}${t("的动态")}` : undefined)
     ?? s.assistants.find((a) => a.id === star.conversation.id)?.name
     ?? star.conversation.id;
   return <div className="star-row">
@@ -33,7 +34,7 @@ function StarRow({ star }: { star: StarredMessage }) {
     {long ? <Disclosure label={t("展开")} open={open} onToggle={() => setOpen(!open)} /> : null}
     <div className="star-actions">
       <button className="hob-icon-btn" title={t("复制")} aria-label={t("复制")} onClick={() => void copyText(star.text).then((ok) => { if (!ok) setNotice(t("复制失败：浏览器不允许写入剪贴板")); })}><Icon name="copy" /></button>
-      <button className="hob-icon-btn" title={t("跳到原文")} aria-label={t("跳到原文")} onClick={() => void jumpToHistory(star.conversation, star.itemId)}><Icon name="out" /></button>
+      <button className="hob-icon-btn" title={star.conversation.kind === "feed" ? t("回到首页") : t("跳到原文")} aria-label={star.conversation.kind === "feed" ? t("回到首页") : t("跳到原文")} onClick={() => star.conversation.kind === "feed" ? goHome() : void jumpToHistory(star.conversation, star.itemId)}><Icon name="out" /></button>
       <button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={(event) => menu.toggle("star", event.currentTarget)}><Icon name="more" /></button>
       {menu.menu ? createPortal(<div className="amenu" ref={menu.box}><button onClick={() => { menu.close(); void toggleStar(star.conversation, star.itemId); }}>{t("取消收藏")}</button></div>, document.body) : null}
     </div>
@@ -53,6 +54,7 @@ export function Stars({ narrow }: { narrow: boolean }) {
   const conversationKey = (star: StarredMessage) => `${star.conversation.kind}:${star.conversation.id}`;
   const nameOf = (star: StarredMessage) => {
     if (star.conversation.kind === "group") return s.groups.find((g) => g.id === star.conversation.id)?.name ?? star.conversation.id;
+    if (star.conversation.kind === "feed") return `${s.assistants.find((a) => a.id === star.speaker)?.name ?? star.conversation.id}${t("的动态")}`;
     if (star.conversation.kind === "topic") {
       const topic = s.assistantTopics.find((item) => item.id === star.conversation.id);
       if (topic) {
@@ -67,8 +69,16 @@ export function Stars({ narrow }: { narrow: boolean }) {
   const count = (key: string) => s.stars.filter((star) => conversationKey(star) === key).length;
   const words = query.trim().toLocaleLowerCase();
   const stars = s.stars.filter((star) => (!only || conversationKey(star) === only) && star.text.toLocaleLowerCase().includes(words));
+  const filters = (
+    <div className="hob-chips page-filters" role="tablist" aria-label={t("来自")}>
+      <button role="tab" aria-selected={!only} className={`hob-chip${only ? "" : " on"}`} onClick={() => setOnly(null)}>{t("全部")}</button>
+      {conversations.map((star) => (
+        <button key={conversationKey(star)} role="tab" aria-selected={only === conversationKey(star)} className={`hob-chip${only === conversationKey(star) ? " on" : ""}`} onClick={() => setOnly(conversationKey(star))}>{nameOf(star)}</button>
+      ))}
+    </div>
+  );
   return <main className={`setpage stars-page${narrow ? " narrow" : ""}`}>
-    {narrow ? <div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={goHome}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div> : (
+    {narrow ? <><div className="sethead"><button className="hob-icon-btn" title={t("返回")} onClick={() => goHome()}><Icon name="left" size={17} /></button><span className="t">{t("收藏")}</span></div>{conversations.length ? filters : null}</> : (
       <nav className="setnav" aria-label={t("收藏")}>
         <SetNavHead title={t("收藏")} onBack={goHome} />
         <div className="setnav-scroll">

@@ -189,7 +189,7 @@ export function PluginUpdateApprovalBanner({
             const meta = permissionMeta(slug);
             return (
               <div className="plugin-perm-row" key={slug}>
-                <span className={`plugin-perm-tag ${isNew ? "new" : "old"}`}>{isNew ? t("新增") : t("已有")}</span>
+                <span className={`hob-tag ${isNew ? "new" : "old"}`}>{isNew ? t("新增") : t("已有")}</span>
                 <span className="plugin-perm-name">{meta.title}</span>
                 {meta.desc ? <span className="plugin-perm-desc">{meta.desc}</span> : null}
               </div>
@@ -197,7 +197,7 @@ export function PluginUpdateApprovalBanner({
           })}
           {extraChanges.map((text) => (
             <div className="plugin-perm-row" key={text}>
-              <span className="plugin-perm-tag new">{t("新增")}</span>
+              <span className="hob-tag new">{t("新增")}</span>
               <span className="plugin-perm-name">{text}</span>
             </div>
           ))}
@@ -308,7 +308,7 @@ export function ProviderQuotaSection({
           <div className="plugin-connection-top">
             <span className="plugin-state error"><span className="plugin-state-dot" />{t("拿不到额度")}</span>
             <span className="sp" />
-            <button type="button" className="hob-btn hob-btn-compact plugin-btn-white" disabled={busy} onClick={onRefresh}>
+            <button type="button" className="hob-btn hob-btn-sm" disabled={busy} onClick={onRefresh}>
               {t("重试")}
             </button>
           </div>
@@ -459,7 +459,7 @@ export function ProviderModelsSection({
           <div className="plugin-connection-top">
             <span className="plugin-state error"><span className="plugin-state-dot" />{t("拉取模型列表失败")}</span>
             <span className="sp" />
-            <button type="button" className="hob-btn hob-btn-compact plugin-btn-white" disabled={busy} onClick={onRefresh}>
+            <button type="button" className="hob-btn hob-btn-sm" disabled={busy} onClick={onRefresh}>
               {t("重新拉取")}
             </button>
           </div>
@@ -1358,7 +1358,7 @@ export function PluginProvidersSection({
                         <div className="plugin-acct-main">
                           <div className="plugin-acct-name">
                             <span>{account.displayName}</span>
-                            {account.active ? <span className="plugin-pill">{t("在用")}</span> : null}
+                            {account.active ? <span className="hob-tag">{t("在用")}</span> : null}
                           </div>
                           {subParts.length ? <div className="plugin-acct-sub">{subParts.join(" · ")}</div> : null}
                         </div>
@@ -1371,7 +1371,7 @@ export function PluginProvidersSection({
                               {account.status !== "logged_in" ? (
                                 <button
                                   type="button"
-                                  className="hob-btn hob-btn-compact plugin-btn-white"
+                                  className="hob-btn hob-btn-sm"
                                   disabled={busyKey === `acct:${account.id}`}
                                   onClick={() => setReloginTarget({ providerId: provider.providerId, accountId: account.id })}
                                 >

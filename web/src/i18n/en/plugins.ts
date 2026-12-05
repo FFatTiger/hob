@@ -32,6 +32,7 @@ export const pluginsEn = {
   "网址": "URL",
   "用户名": "Username",
   "密码": "Password",
+  "备注": "Notes",
   "沟通": "Communication",
   "开发工具": "Developer tools",
   "效率": "Productivity",

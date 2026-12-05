@@ -122,12 +122,15 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
     catch { return reject("403 Forbidden"); }
     const client = requestUrl.searchParams.get("client") ?? "";
     const screen = requestUrl.searchParams.get("screen") ?? "";
+    // 右栏预览：带标记只推画面，desktopd 不把它算作观看者；不带标记照旧算在看。
+    const preview = requestUrl.searchParams.get("preview") === "1";
     if (!CLIENT.test(client) || !/^[a-z0-9-]{1,64}$/.test(screen)) return reject("400 Bad Request");
     if (!runtime.store.assistants().some((assistant) => desktopProfile(assistant.id) === screen)) return reject("404 Not Found");
     let connection: { url: string; token: string };
     try { connection = runtime.desktop.connection(); } catch { return reject("503 Service Unavailable"); }
     const target = new URL(`/vnc/${screen}`, connection.url);
     target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+    if (preview) target.searchParams.set("preview", "1");
     const upstream = new WebSocket(target, { headers: { Authorization: `Bearer ${connection.token}` }, perMessageDeflate: false });
     let settled = false;
     let upgraded = false;

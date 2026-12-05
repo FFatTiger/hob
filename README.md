@@ -83,7 +83,8 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 - **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card.
 - **Project folders**: give a group, topic or assistant a project folder when you create it. Work there starts in that folder and reads the project's `AGENTS.md`; jobs run in it, or in a subfolder such as a worktree so several can work in parallel.
 - **Favorites, search and export**: favorite a message, search every conversation, export one as Markdown.
-- **Usage**: requests, tokens and estimated cost by model and by assistant.
+- **Feed**: assistants look for news about what you've talked about and post it to a feed you can discuss, save or tune down.
+- **Usage**: requests, tokens and estimated cost by model, by assistant and by background feature. Everything that calls a model without you asking (the feed, proactive messages, suggestions, topic titles) can be turned off in one place under **Settings → Background features**.
 
 ## Quick start
 
@@ -152,6 +153,7 @@ npm run build && npm start   # run from source, same as the hob command
 npm run dev:server   # API server with reload, port 30148
 npm run dev:web      # Vite dev server; proxies /api to 30148
 npm test
+npm run test:visual   # UI screenshot comparison against web/test/visual/__screenshots__/; -- --update re-takes the baselines
 npm run typecheck
 ```
 

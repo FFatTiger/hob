@@ -66,8 +66,28 @@
 | 头像系列（界面上的） | 头像（一套头像是形象 × 画风，分两行选） |
 | 挂着的小程序 / 后台程序 | 应用（助手替你一直挂着的程序，带不带网页都叫应用） |
 | 密码 / 口令（打开应用用的） | 访问密钥 |
+| 后台功能（不用你开口、自己调模型的功能） | Background features |
+| 推荐提问 / 首页推荐 | Follow-up suggestions / Home suggestions |
+| 话题自动起名 | Auto-name topics |
+| 头像标志物 | Avatar emblem |
 
 表里没有的词，按同样的标准选：正式软件产品的设置页、提示里会怎么写，就怎么写。
+
+## 角标和点
+
+界面上不写文字的小标记，只有下面几种含义，按要你动手的程度排：
+
+| 意思 | 画法 | 用在哪 |
+|---|---|---|
+| 等你处理 | 橙色（`--accent`）实心。有件数写件数，没有件数写「?」 | 头像右下角、话题行、首页和「动态」的导航格、手机标签栏 |
+| 有新东西没看 | 绿色（`--ok`）实心。有件数写件数，没有件数写一个小圆点 | 头像右下角的对勾、未读消息、未读动态、插件和设置的新版本 |
+| 进行中 | 蓝（`--live`）的转圈或三个点，不写件数；灰色只留给排队、闲着 | 头像右下角、话题行、群成员行、群信息页的状态 |
+| 出错 | 红色（`--danger`），只给受阻和失败 | 头像的「!」、应用失败、头像生成失败 |
+
+- 同一件事在列表、竖栏、标签栏、头像上用同一种。
+- 竖栏和标签栏有件数时写数字，没有件数时用点。
+- 不再新加颜色，不新加别的含义（进行中的蓝 `--live` 单独一个变量，不跟主题强调色走）。带文字的「已连接」「出错」「进行中」这类状态标签不算角标。
+- 鼠标悬停和读屏用完整的句子说明，比如「等你处理」「3 条未读」。
 
 ## English
 
@@ -127,8 +147,23 @@
 | 知识库 / 记忆 / 联网搜索 / 图像生成 / 云桌面 / 页面 / 用量 / 通知 | knowledge base / memory / web search / image generation / cloud desktop / page / usage / notifications |
 | 最大并行任务数 / 无响应判定时间 | max parallel jobs / stall timeout |
 | 归档 / 收起（助手） | archive / hide |
-| 排队中 / 进行中 / 等助手回复 / 已完成 / 受阻 / 失败 / 已停止 | Queued / Running / Waiting for assistant / Done / Blocked / Failed / Stopped |
-| 等你确认 / 已中断 / 已退回 / 已被你接手 | Waiting for you / Interrupted / Returned / Taken over by you |
-| 需求澄清 / 任务拆分 / 执行中 / 验收中 / 已完成 / 已放弃 | Clarifying / Planning / Executing / In review / Done / Dropped |
+| 排队中 / 进行中 / 等助手回复 / 已完成 / 受阻 / 失败 / 已停止 | Queued / In progress / Waiting for assistant / Done / Blocked / Failed / Stopped |
+| 等你处理 / 已中断 / 已退回 / 已被你接手 | Waiting for you / Interrupted / Returned / Taken over by you |
 | 未开始 / 等前面的 / 待开始 / 进行中 / 已完成 / 受阻 / 待你执行 | Not started / Waiting on earlier items / Ready / In progress / Done / Blocked / Your turn |
 | 关闭 / 最低 / 低 / 中 / 高 / 很高 / 最高 | Off / Minimal / Low / Medium / High / Very high / Max |
+
+### Badges and dots
+
+Unlabelled markers on the interface mean only one of the following. They are ranked by how much they need from you:
+
+| Meaning | Look | Where |
+|---|---|---|
+| Waiting for you | Solid accent color (`--accent`). Shows a count when there is one, otherwise `?`. | Avatar corner, topic rows, Home and Feed in the nav, mobile tab bar |
+| New and unread | Solid green (`--ok`). Shows a count when there is one, otherwise a small dot. | Check mark on avatars, unread messages, unread feed items, plugin and app updates |
+| In progress | Blue (`--live`): a spinner or three dots, never a count. Gray is only for queued or idle. | Avatar corner, topic rows, group member rows, group status |
+| Error | Red (`--danger`), only for blocked and failed. | `!` on an avatar, failed apps, failed avatar generation |
+
+- The same meaning uses the same marker in lists, the rail, the tab bar and on avatars.
+- The rail and tab bar show numbers when there is a count, and dots when there is not.
+- Do not add more colors or meanings (the in-progress blue `--live` has its own variable and does not follow the theme accent). Status labels with words ("Connected", "Error", "In progress") are not badges.
+- Hover text and screen readers spell out the meaning, such as "Waiting for you" and "3 unread".

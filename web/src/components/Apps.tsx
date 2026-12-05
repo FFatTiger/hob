@@ -205,7 +205,7 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
       <section className="apps-main">
         {s.appsError ? <p className="apps-empty">{t("加载失败：{error}", { error: s.appsError })}</p>
           : !s.apps.length ? <p className="apps-empty">{t("还没有应用。")}</p>
-          : <div className="hob-group apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}
+          : <div className="apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}
       </section>
     </main>
   );
@@ -216,21 +216,27 @@ function AppRow({ app }: { app: AppSummary }) {
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
   return (
-    <button className="hob-row app-row" onClick={() => openApp(app.id)}>
-      <AppIcon app={app} />
-      <span className="app-row-main">
-        <span className="app-row-top">
+    <button className="app-row" onClick={() => openApp(app.id)}>
+      <span className="app-row-top">
+        <AppIcon app={app} />
+        <span className="app-row-title">
           <span className="app-row-name">{app.name}</span>
-          <Status status={app.status} />
-          {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
-        </span>
-        <span className="app-row-sub">{app.summary}</span>
-        <span className="app-row-meta">
-          <AppWhere app={app} />
-          {app.web ? <><span aria-hidden="true">·</span>{off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}{app.visitsToday ? <><span aria-hidden="true">·</span><span className="app-visits">{t("今天 {n} 次访问", { n: app.visitsToday })}</span></> : null}<AccessBadge access={app.web.access} /></> : null}
+          <span className="app-row-state">
+            <Status status={app.status} />
+            {app.status === "running" ? <><span aria-hidden="true">·</span><span>{upFor(app.since)}</span></> : null}
+            {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
+          </span>
         </span>
       </span>
-      <span className="app-row-since">{app.status === "running" ? upFor(app.since) : ""}</span>
+      <span className="app-row-sub">{app.summary}</span>
+      <span className="app-row-meta"><AppWhere app={app} /></span>
+      {app.web ? (
+        <span className="app-row-meta">
+          {off ? <span className="app-broken">{t("地址打不开")}</span> : <span className="app-addr">{address}</span>}
+          {app.visitsToday ? <><span aria-hidden="true">·</span><span className="app-visits">{t("今天 {n} 次访问", { n: app.visitsToday })}</span></> : null}
+          <AccessBadge access={app.web.access} />
+        </span>
+      ) : null}
     </button>
   );
 }

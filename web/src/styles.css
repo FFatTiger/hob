@@ -2395,9 +2395,9 @@ svg.i {
 .stars-main > * { max-width: var(--content-max); margin-inline: auto; }
 .stars-page.narrow .stars-main { padding: var(--sp-8) var(--sp-8) 40px; }
 .stars-main .knowledge-search { width: 100%; }
-.stars-list { margin-top: var(--sp-9); border-radius: var(--r-lg); background: var(--field); }
-.star-row { position: relative; padding: var(--sp-8); }
-@media (hover: hover) { .star-row:hover { background: var(--sel); border-radius: var(--r-lg); } }
+/* 一条收藏一张卡片（照动态页）：够宽时两列错落排 */
+.stars-list { margin-top: var(--sp-9); columns: 2 380px; column-gap: var(--sp-7); }
+.star-row { position: relative; break-inside: avoid; margin-bottom: var(--sp-7); padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); }
 .star-meta { display: flex; align-items: center; gap: var(--sp-4); color: var(--text3); font-size: var(--fs-sm); padding-right: 100px; }
 .star-meta strong { color: var(--text2); }
 .star-body { margin-top: var(--sp-5); max-height: 144px; overflow: hidden; }
@@ -10354,7 +10354,7 @@ main.home { align-items: flex-start; }
   html:not([data-layout="flat"]) .app.side-collapsed > .home {
     margin-left: var(--sp-4);
   }
-  /* 设置、插件、知识库、收藏：左栏照旧铺在外底上，正文是内嵌画布 */
+  /* 设置、插件、知识库、收藏、应用：左栏照旧铺在外底上，正文是内嵌画布 */
   html:not([data-layout="flat"]) .setpage:not(.narrow) {
     background: var(--side);
   }
@@ -10364,6 +10364,7 @@ main.home { align-items: flex-start; }
   }
   html:not([data-layout="flat"]) .setpage:not(.narrow) > .setmain,
   html:not([data-layout="flat"]) .setpage:not(.narrow) > .stars-main,
+  html:not([data-layout="flat"]) .setpage:not(.narrow) > .apps-main,
   html:not([data-layout="flat"]) .setpage:not(.narrow) > .knowledge-main {
     margin: var(--sp-4) var(--sp-4) var(--sp-4) 0;
     border-radius: var(--r-xl);
@@ -10490,30 +10491,40 @@ main.home { align-items: flex-start; }
 
 /* ==========================================================================
    应用（票 326）
-   应用：列表照收藏页，左栏是「全部」和有应用的助手；打开一个时上面几条事实，下面网页和输出。
+   应用：左栏是「全部」和有应用的助手，右边一个应用一张卡片（照插件市场的卡片）；打开一个时上面几条事实，下面网页和输出。
    ========================================================================== */
 .apps-page .sethead { display: flex; }
 .apps-main { flex: 1; min-width: 0; overflow-y: auto; padding: 30px var(--sp-10) 48px; }
 .apps-main > * { max-width: var(--content-max); margin-inline: auto; }
 .apps-page.narrow .apps-main { padding: var(--sp-6) var(--sp-6) 40px; }
-.apps-list { display: flex; flex-direction: column; }
+.apps-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-5); }
 .apps-empty { color: var(--text3); margin-top: 30px; }
 
-.app-row { align-items: center; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); }
+.app-row { --app-icon-size: 40px; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); }
+.app-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) { .app-row:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); } }
 /* 应用图标（票 359）：图片填满圆角方块；预设是白色线条画在带色的方块上（1.7 的线宽和圆角跟 icons.tsx 一样）。
    大小由 --app-icon-size 定（列表 36，卡片 34，右栏 24） */
 .app-icon { flex: none; display: grid; place-items: center; width: var(--app-icon-size, 36px); height: var(--app-icon-size, 36px); overflow: hidden; border-radius: var(--r-md); }
 .app-icon.has-img > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .app-icon.has-preset { color: #fff; }
 .app-icon.has-preset svg { width: 58%; height: 58%; }
-.app-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
-.app-row-top { display: flex; align-items: center; gap: var(--sp-5); }
-.app-row-name { font-size: var(--fs-base); font-weight: 500; color: var(--text); }
-.app-row-sub { color: var(--text2); font-size: var(--fs-sm); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-row-meta { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-1); color: var(--text3); font-size: var(--fs-sm); min-width: 0; }
+.app-row-top { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; margin-bottom: var(--sp-2); }
+.app-row-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.app-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-lg); font-weight: 500; color: var(--text); }
+.app-row-state { display: flex; align-items: center; gap: var(--sp-3); color: var(--text3); font-size: var(--fs-sm); white-space: nowrap; }
+.app-row-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 2.9em; color: var(--text2); font-size: var(--fs-md); line-height: 1.45; }
+.app-row-meta { display: flex; align-items: center; gap: var(--sp-3); color: var(--text3); font-size: var(--fs-sm); min-width: 0; }
 .app-row-meta > span { white-space: nowrap; }
+/* 同一排的卡片一样高：助手和地址两行贴底，摘要短的卡片空在中间 */
+.app-row-sub + .app-row-meta { margin-top: auto; }
+@media (max-width: 767px) {
+  .apps-list { grid-template-columns: 1fr; gap: var(--sp-4); }
+  .app-row { padding: var(--sp-7); }
+  .app-row-sub { min-height: 0; }
+  .star-row { margin-bottom: var(--sp-5); padding: var(--sp-7); }
+}
 .app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
-.app-row-since { flex: none; padding-top: var(--sp-1); color: var(--text3); font-size: var(--fs-sm); }
 .app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }
 .app-public, .app-manual { flex: none; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); }
 .app-manual { color: var(--text3); }

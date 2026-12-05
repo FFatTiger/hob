@@ -8,6 +8,7 @@ import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
+import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
 import { chatFeed, loadHomeLayout, openApp, openApps, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -204,7 +205,7 @@ function Apps({ apps }: { apps: AppSummary[] }) {
             <button key={app.id} className="ha" onClick={() => openApp(app.id)} title={app.summary}>
               <span className="ha-frame">
                 <AppShot app={app} className="ha-shot" />
-                <Icon name={app.web ? "globe" : "term"} size={20} />
+                <AppIcon app={app} size={46} />
               </span>
               <span className="ha-name"><span className={`ha-dot ${app.status}`} aria-hidden="true" />{app.name}</span>
               {app.visitsToday ? <span className="ha-sub">{t("今天 {n} 次访问", { n: app.visitsToday })}</span> : null}

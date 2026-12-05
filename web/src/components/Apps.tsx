@@ -10,11 +10,13 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
+import { AppIcon } from "./AppIcon.tsx";
 import { DetailRow } from "./DetailRow.tsx";
+import { DialogShell } from "./DialogShell.tsx";
 import { SetNavHead } from "./SettingsParts.tsx";
 import { useMenu } from "./use-menu.ts";
 
@@ -214,7 +216,7 @@ function AppRow({ app }: { app: AppSummary }) {
   const off = broken(app, s.appsProbe);
   return (
     <button className="hob-row app-row" onClick={() => openApp(app.id)}>
-      <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
+      <AppIcon app={app} />
       <span className="app-row-main">
         <span className="app-row-top">
           <span className="app-row-name">{app.name}</span>
@@ -296,6 +298,7 @@ function AppData({ app, stats }: { app: AppSummary; stats: AppStats | null }) {
 function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const s = useApp();
   const menu = useMenu();
+  const [iconOpen, setIconOpen] = useState(false);
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
@@ -305,6 +308,13 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const split = Boolean(app.web) && !narrow;
   const facts = (
     <div className="app-facts">
+      <div className="app-fact">
+        <span className="k">{t("图标")}</span>
+        <span className="v app-icon-fact">
+          <AppIcon app={app} size={28} />
+          <button className="hob-btn hob-btn-sm" onClick={() => setIconOpen(true)}><Icon name="image" size={14} />{t("换图标")}</button>
+        </span>
+      </div>
       {app.web ? (
         <>
           <div className="app-fact">
@@ -417,7 +427,74 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </div>,
         document.body,
       ) : null}
+      {iconOpen ? <IconDialog app={app} onClose={() => setIconOpen(false)} /> : null}
     </main>
+  );
+}
+
+/** 换图标对话框里摆的几个 emoji：各行业都常见的，不挑领域。 */
+const ICON_EMOJI = ["📋", "✅", "📦", "💰", "🗺️", "📚", "⏰", "🧾", "📷", "🎨", "🏠", "🛠️"];
+
+/**
+ * 换图标：挑一个 emoji、上传一张图片，或者用默认（应用自带的图标，再没有就应用名首字）。
+ * 图片存进 Hob 的应用数据，不写进应用目录；用户设过以后，助手重启应用不会覆盖。
+ */
+function IconDialog({ app, onClose }: { app: AppSummary; onClose: () => void }) {
+  const file = useRef<HTMLInputElement>(null);
+  const [custom, setCustom] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = app.icon?.kind === "emoji" ? app.icon.text : null;
+  const send = async (form: FormData) => {
+    setBusy(true);
+    setError(null);
+    const failure = await setAppIcon(app.id, form);
+    setBusy(false);
+    if (failure) setError(t("没能换图标：{error}", { error: failure }));
+  };
+  const pickEmoji = (text: string) => { const form = new FormData(); form.set("kind", "emoji"); form.set("text", text); void send(form); };
+  const upload = (picked: File | undefined) => {
+    if (!picked) return;
+    const form = new FormData();
+    form.set("kind", "image");
+    form.set("file", picked);
+    void send(form);
+  };
+  const useDefault = () => { const form = new FormData(); form.set("kind", "default"); void send(form); };
+  return (
+    <DialogShell
+      label={t("换图标")}
+      title={t("换图标")}
+      className="app-icon-dialog"
+      onClose={onClose}
+      onSubmit={(event) => { event.preventDefault(); if (custom.trim()) pickEmoji(custom.trim()); onClose(); }}
+      actions={<>
+        <button type="button" className="hob-btn" onClick={useDefault} disabled={busy}>{t("用默认")}</button>
+        <button type="submit" className="hob-btn hob-btn-primary" disabled={busy}>{t("完成")}</button>
+      </>}
+    >
+      <div className="app-icon-now">
+        <AppIcon app={app} size={52} />
+        <span>{t("{name}现在的样子", { name: app.name })}</span>
+      </div>
+      <div className="gcreate-label">{t("选一个 emoji")}</div>
+      <div className="hob-chips app-icon-choices">
+        {ICON_EMOJI.map((text) => (
+          <button key={text} type="button" className={`hob-chip app-icon-choice${current === text ? " on" : ""}`} disabled={busy} onClick={() => pickEmoji(text)}>{text}</button>
+        ))}
+      </div>
+      <label className="gcreate-field">
+        <span>{t("或者自己填一个")}</span>
+        <input value={custom} maxLength={8} placeholder="🙂" onChange={(event) => setCustom(event.target.value)} />
+      </label>
+      <div className="gcreate-field">
+        <span>{t("上传一张图片")}</span>
+        <input ref={file} type="file" accept="image/*" hidden onChange={(event) => { upload(event.target.files?.[0]); event.target.value = ""; }} />
+        <button type="button" className="hob-btn" disabled={busy} onClick={() => file.current?.click()}><Icon name="image" size={14} />{t("选一张图")}</button>
+      </div>
+      <div className="gcreate-note">{t("图片存进 Hob 的数据里，不动应用目录里的文件。")}</div>
+      {error ? <div className="gcreate-error">{error}</div> : null}
+    </DialogShell>
   );
 }
 
@@ -470,7 +547,7 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
       <div className="b appcard" role="button" tabIndex={0} onClick={open} onKeyDown={(event) => { if (event.key === "Enter") open(); }}>
         <AppShot app={app} className="appcard-shot" />
         <div className="appcard-main">
-          <span className="app-tile"><Icon name={app.web ? "globe" : "term"} size={18} /></span>
+          <AppIcon app={app} size={34} />
           <span className="appcard-text">
             <span className="appcard-name">{app.name}</span>
             <span className={`appcard-sub${app.web && !off ? " app-addr" : ""}${off ? " app-broken" : ""}`}>{app.web ? (off ? t("地址打不开") : address) : app.last?.text ?? app.summary}</span>
@@ -526,7 +603,7 @@ export function AssistantApps({ apps, showAssistant = false }: { apps: AppSummar
       {apps.map((app) => (
         <DetailRow
           key={app.id}
-          leading={<Icon name={app.web ? "globe" : "term"} size={18} />}
+          leading={<AppIcon app={app} size={24} />}
           title={app.name}
           detail={<>{showAssistant ? <>{s.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId} · </> : null}<Status status={app.status} />{app.autostart ? null : <> · {t("手动启动")}</>}{app.web ? (broken(app, s.appsProbe) ? <span className="app-broken"> · {t("地址打不开")}</span> : <span className="app-addr"> · {appAddress(app)}</span>) : null}</>}
           onClick={() => openApp(app.id, true)}

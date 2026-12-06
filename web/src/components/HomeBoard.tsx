@@ -14,6 +14,7 @@ import { chatFeed, loadHomeLayout, openApp, openApps, openJob, openRoutine, reac
 import { clock, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
 import { AskCard, HomeSec, LiveRow } from "./HomeBits.tsx";
+import { Masonry } from "./Masonry.tsx";
 
 const NAMES: Record<HomeModuleId, () => string> = {
   asks: () => t("等你处理"),
@@ -111,6 +112,8 @@ function Today({ done, upcoming, now }: { done: Job[]; upcoming: HomeUpcoming[];
 function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
   const s = useApp();
   const ref = useRef<HTMLElement>(null);
+  // 打开时没看过的，这一趟一直标着：划进画面就记成看过（左栏的数马上减），点不能跟着就没了，不然一打开就分不出哪些是新的
+  const [fresh] = useState(post.unread === true);
   useEffect(() => {
     if (!post.unread) return;
     const el = ref.current;
@@ -150,7 +153,7 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
         <div className="hf-meta">
           <span className="hf-name">{owner?.name ?? post.assistantId}</span>
           <span className="hf-time">{fmtWhen(post.at)}</span>
-          {post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
+          {fresh || post.unread ? <span className="hf-new" role="img" aria-label={t("没看过")} /> : null}
           {page ? null : <span className="hf-actions">{actions}</span>}
         </div>
         <p className="hf-text">{post.text}</p>
@@ -170,11 +173,14 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
 
 /**
  * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
- * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排，一列到底会空出一大片。
+ * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排（一列到底会空出一大片），从左到右按时间先后。
  */
 export function FeedPage({ full = false }: { full?: boolean }) {
   const s = useApp();
-  const fresh = s.feed.filter((post) => post.unread).length;
+  // 和卡片上的点一样：这一趟打开时是新的，看过了也还算在「n 条新的」里
+  const freshIds = useRef(new Set<string>());
+  for (const post of s.feed) if (post.unread) freshIds.current.add(post.id);
+  const fresh = s.feed.filter((post) => freshIds.current.has(post.id)).length;
   return (
     <main className={`feedpage${full ? " setpage" : ""}`}>
       <div className="feed-in">
@@ -185,9 +191,9 @@ export function FeedPage({ full = false }: { full?: boolean }) {
         <p className="feed-sub">{t("助手按你聊过的事找来的内容")}</p>
         {s.feedError ? <p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p> : null}
         {s.feed.length ? (
-          <div className="feed-list">
+          <Masonry className="feed-list" gap={16}>
             {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
-          </div>
+          </Masonry>
         ) : s.feedError ? null : <p className="feed-empty">{t("还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。")}</p>}
       </div>
     </main>

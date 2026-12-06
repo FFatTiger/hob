@@ -2395,9 +2395,9 @@ svg.i {
 .stars-main > * { max-width: var(--content-max); margin-inline: auto; }
 .stars-page.narrow .stars-main { padding: var(--sp-8) var(--sp-8) 40px; }
 .stars-main .knowledge-search { width: 100%; }
-/* 一条收藏一张卡片（照动态页）：够宽时两列错落排 */
-.stars-list { margin-top: var(--sp-9); columns: 2 380px; column-gap: var(--sp-7); }
-.star-row { position: relative; break-inside: avoid; margin-bottom: var(--sp-7); padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); }
+/* 一条收藏一张卡片（照动态页）：够宽时两列错落排（Masonry 排，同动态） */
+.stars-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); grid-auto-rows: 1px; gap: 0 16px; margin-top: var(--sp-9); }
+.star-row { position: relative; padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); }
 .star-meta { display: flex; align-items: center; gap: var(--sp-4); color: var(--text3); font-size: var(--fs-sm); padding-right: 100px; }
 .star-meta strong { color: var(--text2); }
 .star-body { margin-top: var(--sp-5); max-height: 144px; overflow: hidden; }
@@ -9321,16 +9321,15 @@ main.home { align-items: flex-start; }
 .feedpage.setpage .feed-head h1 {
   font-size: 30px;
 }
+/* 两列由 Masonry 排：1px 一行，每张跨自己的高度加 16px 空隙 */
 .feedpage.setpage .feed-list {
-  display: block;
-  columns: 2;
-  column-gap: 16px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: 1px;
+  gap: 0 16px;
   margin-top: 26px;
 }
-.feedpage.setpage .feed-card {
-  break-inside: avoid;
-  margin-bottom: 16px;
-}
+.masonry-i { align-self: start; min-width: 0; }
 .feed-head {
   display: flex;
   align-items: baseline;
@@ -10522,7 +10521,8 @@ main.home { align-items: flex-start; }
   .apps-list { grid-template-columns: 1fr; gap: var(--sp-4); }
   .app-row { padding: var(--sp-7); }
   .app-row-sub { min-height: 0; }
-  .star-row { margin-bottom: var(--sp-5); padding: var(--sp-7); }
+  .stars-list { grid-template-columns: 1fr; }
+  .star-row { padding: var(--sp-7); }
 }
 .app-row-meta .app-addr { overflow: hidden; text-overflow: ellipsis; }
 .app-addr { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }

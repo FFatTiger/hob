@@ -11,6 +11,7 @@ import { goHome, jumpToHistory, setNotice, toggleStar, useApp } from "../store.t
 import { fmtWhen } from "../util.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { Masonry } from "./Masonry.tsx";
 
 function StarRow({ star }: { star: StarredMessage }) {
   const s = useApp();
@@ -90,7 +91,7 @@ export function Stars({ narrow }: { narrow: boolean }) {
     )}
     <section className="stars-main">
       <label className="knowledge-search"><Icon name="search" size={16} /><input placeholder={t("搜索收藏消息")} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-      {s.starsError ? <p className="stars-empty">{t("加载失败：{error}", { error: s.starsError })}</p> : !s.stars.length ? <p className="stars-empty">{t("还没有收藏的消息。在消息上点收藏，常用的结论、地址就能在这里找到。")}</p> : !stars.length ? <p className="stars-empty">{t("没有找到匹配的收藏消息")}</p> : <div className="stars-list">{stars.map((star) => <StarRow key={`${conversationKey(star)}:${star.itemId}`} star={star} />)}</div>}
+      {s.starsError ? <p className="stars-empty">{t("加载失败：{error}", { error: s.starsError })}</p> : !s.stars.length ? <p className="stars-empty">{t("还没有收藏的消息。在消息上点收藏，常用的结论、地址就能在这里找到。")}</p> : !stars.length ? <p className="stars-empty">{t("没有找到匹配的收藏消息")}</p> : <Masonry className="stars-list" gap={16}>{stars.map((star) => <StarRow key={`${conversationKey(star)}:${star.itemId}`} star={star} />)}</Masonry>}
     </section>
   </main>;
 }

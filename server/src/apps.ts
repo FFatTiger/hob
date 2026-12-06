@@ -196,6 +196,15 @@ export class AppHost {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
+  /**
+   * 这个助手能管的应用：show_app 不填参数时列的就是这一批，系统提示词的「## 应用」一节也用它。
+   * 主助手能管全部助手的，其余助手只管自己的。
+   */
+  manageable(assistantId: string): AppRecord[] {
+    const primary = !!this.runtime.store.assistant(assistantId)?.primary;
+    return this.list().filter((rec) => rec.assistantId === assistantId || primary);
+  }
+
   /** 新建记录时用：id 全局唯一（域名和路径都靠它分应用）。 */
   uniqueId(name: string): string {
     const base = deriveAppId(name);

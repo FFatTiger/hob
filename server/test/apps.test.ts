@@ -1,6 +1,6 @@
 // 应用：路由（三种地址方式）、登录握手、cookie 删改、访问密钥（带密钥的链接、填密钥、换密钥、限速）、Origin 检查、进程守护、工具返回、通知限流、谁能打开的确认。
 // 不碰真实模型；应用进程是几行 node 脚本，端口都在 127.0.0.1。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -828,6 +828,25 @@ describe("应用发来的消息", () => {
     const handoff = list.find((tool) => tool.name === "$handoff")!;
     await handoff.execute("x", { text: "请处理" } as never, undefined, undefined, undefined as never);
     expect(relay).toHaveBeenLastCalledWith("tools", "请处理", true);
+  });
+
+  it("别的语言的程序不经过 node 的 preload，直接发 HTTP 也能调 $handoff，助手那边收到", async () => {
+    const dir = join(work, "plain");
+    mkdirSync(dir, { recursive: true });
+    // 只有 bash 和 curl，没有 node，也就没有 tools 全局对象；拿到的只有环境变量里的地址和令牌。
+    writeFileSync(join(dir, "call.sh"), [
+      "#!/bin/bash",
+      "curl -sS -X POST \"$HOB_TOOLS_URL\" -H \"Authorization: Bearer $HOB_TOOLS_TOKEN\" -H \"content-type: application/json\" -d '{\"name\":\"$handoff\",\"args\":{\"text\":\"3 号货架的扫码枪连不上了\"}}' > reply.json",
+      "while true; do sleep 1; done",
+    ].join("\n"));
+    const received = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    const started = await run("start_app", { name: "现场登记", summary: "别的语言写的常驻程序", dir, command: "bash call.sh" });
+    expect(started.isError).toBeFalsy();
+    const reply = join(dir, "reply.json");
+    await waitFor(() => existsSync(reply), 5_000);
+    expect(JSON.parse(readFileSync(reply, "utf8"))).toEqual({ value: "已收到" });
+    await waitFor(() => received.mock.calls.length > 0, 5_000);
+    expect(received.mock.calls[0]![1]).toBe("应用「现场登记」交来：3 号货架的扫码枪连不上了");
   });
 });
 

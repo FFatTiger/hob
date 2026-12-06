@@ -1319,6 +1319,37 @@ export interface FeedPost {
   unread?: boolean;
 }
 
+/** 关注清单里一项盯的是什么：GitHub 仓库、RSS、会更新的网页，或者搜索词。 */
+export type FeedWatchKind = "github" | "rss" | "page" | "search";
+
+/** 设置里只读显示的关注项：不含巡查用的指纹和正文快照。 */
+export interface FeedWatchItem {
+  id: string;
+  kind: FeedWatchKind;
+  /** github 是 owner/repo，rss 和 page 是 http(s) 地址，search 是搜索词 */
+  target: string;
+  /** 为什么盯它，引用用户说过的话 */
+  why: string;
+  createdAt: Iso;
+  /** 最近一次巡查的时间 */
+  checkedAt?: Iso;
+  /** 最近一次查到新东西的时间 */
+  foundAt?: Iso;
+  /** 最近一次巡查失败的原因；成功后清掉 */
+  error?: string;
+}
+
+/** 设置 → 后台功能 → 动态里「正在关注」的一组：一个助手和它的清单。 */
+export interface FeedWatchGroup {
+  assistantId: string;
+  assistantName: string;
+  items: FeedWatchItem[];
+}
+
+export interface FeedWatchView {
+  groups: FeedWatchGroup[];
+}
+
 /** 应用的状态：运行中、自己停下或被用户停下、出错退出。 */
 export type AppStatus = "running" | "stopped" | "failed";
 
@@ -1622,7 +1653,7 @@ export interface ProactiveSettings {
 
 /**
  * 首页动态：每天所有助手一共发几条、总开关。
- * 和主动联系共用安静时段和间隔；关掉以后不再跑，首页那一块因为没有新内容只剩旧的。
+ * 巡查跟着自己的 15 分钟节拍，安静时段只推迟判断，不推迟巡查。
  * 设置页在 设置 → 后台功能 → 动态。
  */
 export interface FeedSettings {

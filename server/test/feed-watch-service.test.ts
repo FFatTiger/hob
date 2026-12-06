@@ -302,6 +302,58 @@ describe("发的时间", () => {
     }
   });
 
+  it("同一轮里接着发的第二条不受 30 分钟间隔限制", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T02:00:00Z"));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const tool = hob.runtime.feed.postFeedTool("hob", { maxPosts: 2 });
+      const first = await tool.execute("c1", { text: "一" }, undefined as never, undefined as never, undefined as never) as { isError?: boolean };
+      const second = await tool.execute("c2", { text: "二" }, undefined as never, undefined as never, undefined as never) as { isError?: boolean };
+      expect(first.isError).toBeUndefined();
+      expect(second.isError).toBeUndefined();
+      // 另起一轮的第一条照样要隔 30 分钟
+      const other = await hob.runtime.feed.postFeedTool("hob").execute("c3", { text: "三" }, undefined as never, undefined as never, undefined as never) as { isError?: boolean };
+      expect(other.isError).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("离上一条不到 30 分钟：这一拍不起判断，也不起每日一轮、不记成今天轮过", async () => {
+    const start = new Date("2026-12-03T02:00:00Z"); // 上海 10:00
+    const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await userSaid(hob, "hob", "最近在等这个项目的更新");
+      hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户说在等更新" }], start);
+      await hob.runtime.feed.patrol(start);
+      fetchMock.mockImplementation(async () => feedResponse(rss([
+        { title: "旧", link: "https://example.test/a", guid: "a" },
+        { title: "新版", link: "https://example.test/b", guid: "b" },
+      ])));
+      const posted = new Date(start.getTime() + 25 * 60_000);
+      expect((await hob.runtime.feed.addPost("a-other", "别的助手刚发的", undefined, posted)).ok).toBe(true);
+      const judge = vi.spyOn(hob.runtime.feed, "runJudge").mockResolvedValue(undefined);
+      const round = vi.spyOn(hob.runtime.feed, "runRound").mockResolvedValue(undefined);
+
+      const soon = new Date(start.getTime() + 37 * 60_000); // 巡查到期，离那一条才 12 分钟
+      await hob.runtime.feed.look(soon);
+      expect(judge).not.toHaveBeenCalled();
+      expect(round).not.toHaveBeenCalled();
+      expect(hob.runtime.feed.dueAssistants(soon).map((a) => a.id)).toContain("hob");
+      expect(hob.runtime.feed.pendingCandidates(soon)).toHaveLength(1);
+
+      const later = new Date(start.getTime() + 56 * 60_000); // 离那一条 31 分钟
+      await hob.runtime.feed.look(later);
+      expect(judge).toHaveBeenCalledTimes(1);
+      expect(round).toHaveBeenCalledTimes(1);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("每日一轮的会话把 post_feed 的上限带成 2", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {

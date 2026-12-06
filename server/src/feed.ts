@@ -2,7 +2,7 @@
 // 存储：动态和用户反应 HOB_HOME/feed/posts.jsonl，关注清单 feed/watch.json，待判断的新东西 feed/candidates.jsonl；
 // 每日一轮和判断会话的记录都在 assistants/<id>/feed/。
 // 巡查自己走 15 分钟节拍；安静时段只推迟判断，不推迟巡查。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import { Type } from "typebox";
@@ -91,8 +91,9 @@ const URL_DAYS = 30;
 const POST_INTERVAL_MS = 30 * 60 * 1000;
 /** 每日一轮一次最多发两条，给判断留出额度。 */
 const DAILY_ROUND_POSTS = 2;
-/** 一次判断最多带 5 条新东西。 */
+/** 一次判断最多带 5 条新东西，最多发 2 条（同一批里发两条不算扎堆，再多就是刷屏）。 */
 const JUDGE_BATCH = 5;
+const JUDGE_POSTS = 2;
 /** 巡查节拍：每 15 分钟一次，避开整点和半点。 */
 const WATCH_CRON = "7,22,37,52 * * * *";
 const WATCH_BEAT_MS = 15 * 60 * 1000;
@@ -132,6 +133,23 @@ function localDate(timezone: string, at: Date): string {
 
 function localClock(timezone: string, at: Date): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(at);
+}
+
+/** 对话记录只读末尾这么多：要的是最近 24 小时，主对话的记录能有几十 MB，整份读太慢。 */
+const ROUTER_TAIL_BYTES = 4 * 1024 * 1024;
+
+/** 文件最后 ROUTER_TAIL_BYTES 里的完整行（开头那半行丢掉）。 */
+function recentLines(file: string): string[] {
+  const size = statSync(file).size;
+  if (size <= ROUTER_TAIL_BYTES) return readFileSync(file, "utf8").split("\n");
+  const fd = openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(ROUTER_TAIL_BYTES);
+    readSync(fd, buffer, 0, ROUTER_TAIL_BYTES, size - ROUTER_TAIL_BYTES);
+    return buffer.toString("utf8").split("\n").slice(1);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** 会话记录里一条 assistant 消息的文字：只看 text 部分。 */
@@ -721,7 +739,7 @@ export class FeedService {
       byAssistant.set(candidate.assistantId, list);
     }
     for (const assistant of this.runtime.store.assistants()) {
-      if (this.remainingToday(now) <= 0) break;
+      if (this.remainingToday(now) <= 0 || this.tooSoon(now)) break;
       const batch = (byAssistant.get(assistant.id) ?? []).slice(0, JUDGE_BATCH);
       if (!batch.length) continue;
       await this.runJudge(assistant, batch, now);
@@ -742,7 +760,7 @@ export class FeedService {
     let blockedByInterval = false;
     const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
     const tools: ToolDefinition<any, any>[] = [
-      this.postFeedTool(assistant.id, { onBlocked: (blocked) => { if (blocked === "interval") blockedByInterval = true; } }),
+      this.postFeedTool(assistant.id, { maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked === "interval") blockedByInterval = true; } }),
       webFetchTool(fetchService),
     ];
     const dir = assistantFeedDir(this.runtime.home, assistant.id);
@@ -794,6 +812,8 @@ export class FeedService {
     if (this.runtime.proactive.isQuiet(now)) return;
     if (this.runtime.proactive.isQuiet(new Date(now.getTime() - WATCH_BEAT_MS))) return;
     if (this.remainingToday(now) <= 0) return;
+    // 刚发过一条：这一轮发不出去，等下一拍，不记成今天轮过
+    if (this.tooSoon(now)) return;
     const assistant = this.dueAssistants(now)[0];
     if (!assistant) return;
     try {
@@ -946,7 +966,7 @@ export class FeedService {
       const file = this.runtime.store.routerFile(assistant.id);
       if (!existsSync(file)) continue;
       let proactive = false;
-      for (const line of readFileSync(file, "utf8").split("\n")) {
+      for (const line of recentLines(file)) {
         if (!line.trim()) continue;
         let entry: { type?: string; customType?: string; details?: { proactive?: boolean }; timestamp?: string; message?: { role?: string; content?: unknown; stopReason?: string } };
         try {
@@ -976,18 +996,15 @@ export class FeedService {
   }
 
   /** 发一条：先挡发满、间隔、重复网址、网址打不开，再存下来。 */
-  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date()): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string; blocked?: "interval" | "daily" }> {
+  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date(), options: { sameSession?: boolean } = {}): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string; blocked?: "interval" | "daily" }> {
     const body = text.trim();
     if (!body) return { ok: false, reason: "正文是空的。写两三句到五六句，说清是什么、为什么跟用户有关。" };
     const settings = this.settings();
     if (!settings.enabled) return { ok: false, reason: "用户关掉了动态，这一轮不要发。" };
     if (this.remainingToday(now) <= 0) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
-    // 所有助手合计，两条动态之间至少隔 30 分钟
-    const latest = this.records().reduce((last, record) => {
-      const at = Date.parse(record.at);
-      return Number.isFinite(at) && at > last ? at : last;
-    }, 0);
-    if (latest && now.getTime() - latest < POST_INTERVAL_MS) {
+    // 所有助手合计，两条动态之间至少隔 30 分钟；同一轮里接着发的第二条不算（一轮的条数另有上限）
+    const latest = this.latestPostAt();
+    if (!options.sameSession && latest && now.getTime() - latest < POST_INTERVAL_MS) {
       const next = new Date(latest + POST_INTERVAL_MS);
       return {
         ok: false,
@@ -1024,6 +1041,20 @@ export class FeedService {
     return { ok: true, post, remaining: this.remainingToday(now) };
   }
 
+  /** 最近一条动态的时间（毫秒）；还没有发过是 0。 */
+  private latestPostAt(): number {
+    return this.records().reduce((last, record) => {
+      const at = Date.parse(record.at);
+      return Number.isFinite(at) && at > last ? at : last;
+    }, 0);
+  }
+
+  /** 离上一条动态还不到 30 分钟：这一拍不开会话（开了也发不出去，白花 token），等下一拍。 */
+  private tooSoon(now: Date): boolean {
+    const latest = this.latestPostAt();
+    return latest > 0 && now.getTime() - latest < POST_INTERVAL_MS;
+  }
+
   /** post_feed 工具：链接块由代码取，模型只给正文和依据的那一页。 */
   postFeedTool(assistantId: string, options: { maxPosts?: number; onBlocked?: (blocked: "interval" | "daily" | "round") => void } = {}): ToolDefinition<any, any> {
     let posted = 0;
@@ -1040,7 +1071,7 @@ export class FeedService {
           options.onBlocked?.("round");
           return { content: [{ type: "text" as const, text: `这一轮最多发 ${options.maxPosts} 条，这一条不发。` }], details: undefined, isError: true };
         }
-        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : undefined);
+        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : undefined, new Date(), { sameSession: posted > 0 });
         if (!result.ok) {
           if (result.blocked) options.onBlocked?.(result.blocked);
           return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };

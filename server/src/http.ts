@@ -218,6 +218,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
   app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
+  // 设置 → 后台功能 → 动态：只读的「正在关注」，按助手分组
+  app.get("/api/feed/watch", (c) => c.json(runtime.feed.watchView()));
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;

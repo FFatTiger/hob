@@ -97,6 +97,21 @@ button.hob-row { cursor: pointer; }
 .hob-group .field { background: var(--bg); }
 /* 分组卡里的按钮同理：默认灰底会跟卡片融在一起，用页面底色 */
 .hob-group .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) { background: var(--bg); }
+/* 设置 → 后台功能 → 动态：只读的「正在关注」，按助手分组 */
+.watch-list { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-4) var(--sp-6) var(--sp-5); border-top: 1px solid var(--line); }
+.watch-list > .note { padding: 0; }
+.watch-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.watch-group { display: flex; flex-direction: column; gap: var(--sp-2); }
+.watch-group + .watch-group { margin-top: var(--sp-2); }
+.watch-head { font-size: var(--fs-sm); color: var(--text2); font-weight: 500; }
+.watch-item { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) 0 0; border-top: 1px solid var(--line); }
+.watch-group .watch-item:first-of-type { border-top: 0; padding-top: 0; }
+.watch-kind { flex: none; margin-top: 1px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--text2); font-size: var(--fs-xs); white-space: nowrap; }
+.watch-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.watch-target { color: var(--text); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.watch-why { color: var(--text2); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
+.watch-status { color: var(--text3); font-size: var(--fs-xs); }
+.watch-status.err { color: var(--danger); }
 .hob-row .rmain, .hob-row .main, .hob-row .history-content { flex: 1; min-width: 0; }
 /* 行操作（删除、更多）只在有鼠标时出现；触屏常亮 */
 .hob-row-actions { flex: none; display: flex; align-items: center; gap: var(--sp-2); }

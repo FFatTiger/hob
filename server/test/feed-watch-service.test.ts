@@ -189,6 +189,33 @@ describe("巡查", () => {
     }
   });
 
+  it("第一次查失败时不记基线，下一次成功仍只记基线", async () => {
+    const fetchMock = vi.fn(async () => { throw new Error("连不上"); });
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T02:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在等" }], start);
+      await hob.runtime.feed.patrol(start);
+      const failed = hob.runtime.feed.watchItems("hob")[0]!;
+      expect(failed.error).toContain("连不上");
+      expect(failed.checkedAt).toBeUndefined();
+      expect(failed.seen).toEqual([]);
+
+      fetchMock.mockImplementation(async () => feedResponse(rss([
+        { title: "旧", link: "https://example.test/a", guid: "a" },
+        { title: "也旧", link: "https://example.test/b", guid: "b" },
+      ])));
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 15 * 60_000));
+      const recovered = hob.runtime.feed.watchItems("hob")[0]!;
+      expect(recovered.error).toBeUndefined();
+      expect(recovered.seen).toEqual(["a", "b"]);
+      expect(hob.runtime.feed.pendingCandidates(new Date(start.getTime() + 15 * 60_000))).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("动态关掉时巡查、判断、每日一轮都不跑；没有候选就不起判断会话", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -274,6 +301,21 @@ describe("发的时间", () => {
       hob.close();
     }
   });
+
+  it("每日一轮的会话把 post_feed 的上限带成 2", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:9" }]);
+      const open = vi.spyOn(hob.runtime.pi, "open").mockResolvedValue({ session: { prompt: async () => undefined, dispose: () => undefined } } as never);
+      const tool = vi.spyOn(hob.runtime.feed, "postFeedTool");
+      await hob.runtime.feed.runRound(hob.runtime.store.assistant("hob")!, now);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(tool).toHaveBeenCalledWith("hob", { maxPosts: 2 });
+    } finally {
+      hob.close();
+    }
+  });
 });
 
 describe("判断会话的事实", () => {
@@ -304,6 +346,23 @@ describe("判断会话的事实", () => {
       expect(facts).toContain("昨晚提过：绿道规划下周开始征集意见。");
       expect(facts).not.toContain("这句不是主动联系说的。");
       expect(facts).toContain("自己以前发过的一条");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("判断前先把现在可用的模型列表拉一遍；拉不到就不起会话", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const get = vi.spyOn(hob.runtime.models, "get").mockResolvedValue([]);
+      const open = vi.spyOn(hob.runtime.pi, "open");
+      await hob.runtime.feed.runJudge(assistant, [{
+        id: "c-1", assistantId: "hob", itemId: "w-1", kind: "rss", target: "https://example.test/feed.xml", why: "用户说在等", title: "新版本", foundAt: now.toISOString(),
+      }], now);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
     } finally {
       hob.close();
     }

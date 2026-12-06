@@ -371,8 +371,9 @@ export class FeedService {
   private watch(): WatchState {
     try {
       const raw = JSON.parse(readFileSync(watchFile(this.runtime.home), "utf8")) as Partial<WatchState>;
+      const source = raw.assistants && typeof raw.assistants === "object" && !Array.isArray(raw.assistants) ? raw.assistants : {};
       const assistants: Record<string, WatchItemState[]> = {};
-      for (const [assistantId, items] of Object.entries(raw.assistants ?? {})) {
+      for (const [assistantId, items] of Object.entries(source)) {
         if (!Array.isArray(items)) continue;
         assistants[assistantId] = items.filter((item): item is WatchItemState => Boolean(item)
           && typeof item === "object"
@@ -636,7 +637,8 @@ export class FeedService {
     } catch (error) {
       const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
       if (!current) return;
-      this.replaceWatchItem(assistantId, { ...current, checkedAt: now.toISOString(), error: error instanceof Error ? error.message : String(error) });
+      // 出错不动 checkedAt：这一项下一拍就再试，第一次成功时仍按基线记
+      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -728,6 +730,13 @@ export class FeedService {
 
   /** 判断会话：短上下文，用后台轻量模型、低思考档；这一批判断完就从候选里删掉。 */
   async runJudge(assistant: Assistant, batch: FeedCandidate[], now: Date): Promise<void> {
+    // 进程刚起来、还没人打开过模型设置时注册表是空的：先把现在可用的模型拉一遍
+    try {
+      await this.runtime.models.get();
+    } catch (error) {
+      console.error(`动态判断读不到模型列表（${assistant.id}）：`, error);
+      return;
+    }
     const picked = this.judgeModel(assistant);
     if (!picked) return;
     let blockedByInterval = false;
@@ -918,7 +927,7 @@ export class FeedService {
     return record.seen ? "看过没反应" : "还没看";
   }
 
-  /** 今天所有助手发过的动态；自己发过的那一条在最近动态里已经列了，这里不重复。 */
+  /** 今天别的助手发过的动态；自己发过的那一条在最近动态里已经列了，这里不重复。 */
   private todayPostsLines(assistantId: string, now: Date): string[] {
     const today = localDate(this.timezone, now);
     const posts = this.records()
@@ -1074,6 +1083,13 @@ export class FeedService {
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);
+      return;
+    }
+    // 进程刚起来、还没人打开过模型设置时注册表是空的：先把现在可用的模型拉一遍
+    try {
+      await this.runtime.models.get();
+    } catch (error) {
+      console.error(`动态这一轮读不到模型列表（${assistant.id}）：`, error);
       return;
     }
     const picked = jobModel({

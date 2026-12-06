@@ -2325,7 +2325,7 @@ function FeedWatchList({ view, error }: { view: FeedWatchView | null; error: str
               <div className="watch-main">
                 <div className="watch-target">{item.target}</div>
                 <div className="watch-why">{item.why}</div>
-                <div className={`watch-status${item.error ? " err" : ""}`}>
+                <div className={`watch-status${item.error ? " watch-status-error" : ""}`}>
                   {item.error
                     ? t("上次没查到：{error}", { error: item.error })
                     : item.foundAt

@@ -111,7 +111,7 @@ button.hob-row { cursor: pointer; }
 .watch-target { color: var(--text); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .watch-why { color: var(--text2); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .watch-status { color: var(--text3); font-size: var(--fs-xs); }
-.watch-status.err { color: var(--danger); }
+.watch-status-error { color: var(--danger); }
 .hob-row .rmain, .hob-row .main, .hob-row .history-content { flex: 1; min-width: 0; }
 /* 行操作（删除、更多）只在有鼠标时出现；触屏常亮 */
 .hob-row-actions { flex: none; display: flex; align-items: center; gap: var(--sp-2); }

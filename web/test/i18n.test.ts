@@ -26,3 +26,14 @@ describe("翻译函数", () => {
     expect(localeFromBrowser([])).toBe("en");
   });
 });
+
+describe("tIn", () => {
+  it("英文按语境取，中文照原文，没登记语境时退回原文那条", async () => {
+    await import("../src/i18n/en/index.ts");
+    const { tIn } = await import("../../shared/i18n.ts");
+    expect(tIn("消息", "收藏", {}, "en")).toBe("Favorite");
+    expect(tIn("动态", "收藏", {}, "en")).toBe("Save");
+    expect(tIn("没登记", "收藏", {}, "en")).toBe("Favorites");
+    expect(tIn("消息", "收藏", {}, "zh-CN")).toBe("收藏");
+  });
+});

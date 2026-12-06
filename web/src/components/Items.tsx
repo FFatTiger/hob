@@ -1,5 +1,5 @@
 // 对话条目的渲染：气泡、选择题、任务卡、草稿卡、文件卡、灰字提示。
-import { t } from "../../../shared/i18n.ts";
+import { t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
@@ -163,7 +163,7 @@ function Tools({
       >
         <Icon name="reply" size={16} />{menu ? t("回复") : null}
       </button>
-      <button title={starred ? t("取消收藏") : t("收藏")} aria-label={starred ? t("取消收藏") : t("收藏")} onClick={() => void toggleStar(conversation, itemId)}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
+      <button title={starred ? t("取消收藏") : tIn("消息", "收藏")} aria-label={starred ? t("取消收藏") : tIn("消息", "收藏")} onClick={() => void toggleStar(conversation, itemId)}><Icon name={starred ? "starFilled" : "star"} size={16} /></button>
       <button
         className={copied ? "copied" : ""}
         title={copied ? t("已复制") : t("复制")}
@@ -237,7 +237,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
   }}>
     {actionsFor(popup.item.kind).map((action) => <button key={action} onClick={() => run(action)}>
-      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : t("收藏")) : t("查看任务详情")}</span>
+      <span>{action === "reply" ? t("回复") : action === "copy" ? t("复制") : action === "select" ? t("选择文字") : action === "star" ? (starred ? t("取消收藏") : tIn("消息", "收藏")) : t("查看任务详情")}</span>
       <Icon name={action === "reply" ? "reply" : action === "copy" ? "copy" : action === "select" ? "textSelect" : action === "star" ? (starred ? "starFilled" : "star") : "chev"} size={17} />
     </button>)}
   </div>, document.body);
@@ -393,7 +393,7 @@ function DraftCard({ draft }: { draft: Draft }) {
           </div>
         </div>
         <div className="kv">
-          <span className="k">{t("职责")}</span>
+          <span className="k">{tIn("助手", "职责")}</span>
           <span>{draft.dutyLong}</span>
         </div>
         {draft.cwd ? (

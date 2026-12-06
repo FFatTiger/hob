@@ -7,7 +7,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "凭密钥": "Access key",
   "运行中": "Running",
   "已停止": "Stopped",
-  "出错": "Failed",
+  
   "运行了 {time}": "Up {time}",
   "{when} 出错": "Failed {when}",
   "{when} 停下": "Stopped {when}",
@@ -20,8 +20,8 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "只有我": "Only me",
   "任何人": "Anyone",
   "访问密钥": "Access key",
-  "显示密钥": "Show access key",
-  "隐藏密钥": "Hide access key",
+  
+  
   "复制带密钥的链接": "Copy link with key",
   "换一个密钥": "Generate new key",
   "换了以后，发出去的链接都会失效": "Links you've shared will stop working. Generate a new access key?",
@@ -67,7 +67,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "连不上应用地址。": "Couldn't reach the app's address.",
   "去设置里看怎么配": "See how to set it up",
   "应用和 Hob 不在同一个站点，嵌在这里浏览器会拦掉登录状态。": "The app and Hob are on different sites, so the browser blocks its sign-in state when it is embedded here.",
-  "在新窗口打开": "Open in a new window",
+  
   "应用从哪个地址提供。在启动配置里改，改完重启 Hob；这里只显示，改不了。": "Where apps are served from. Change it in the startup configuration and restart Hob; this page only shows the current setup.",
   "读取应用设置失败：{error}": "Couldn't read the app settings: {error}",
   "现在的方式": "Current mode",
@@ -136,7 +136,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "阅读/订阅": "Reading",
   "监控/状态": "Status",
   "服务器/机器": "Servers",
-  "下载": "Downloads",
+  
   "音乐": "Music",
   "视频": "Video",
   "聊天/消息": "Chat",

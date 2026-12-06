@@ -5,7 +5,7 @@ export const cardsEn: Record<string, string> = {
   "至少 {count} 位": "At least {count} characters",
   "请选择": "Choose",
   "未命名卡片": "Untitled card",
-  "插件": "Plugin",
+  "来源|插件": "Plugin",
   "填写的内容只交给 {plugin}": "Your entry is sent only to {plugin}",
   "显示密码": "Show password",
   "处理中…": "Processing…",

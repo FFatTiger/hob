@@ -79,21 +79,21 @@ describe("动态存储", () => {
       const now = new Date("2026-11-27T01:30:00Z");
       withFeed(hob, { dailyLimit: 3 });
       expect((await hob.runtime.feed.addPost("hob", "一", undefined, now)).ok).toBe(true);
-      expect((await hob.runtime.feed.addPost("hob", "二", undefined, now)).ok).toBe(true);
-      expect((await hob.runtime.feed.addPost("hob", "三", undefined, now)).ok).toBe(true);
-      const full = await hob.runtime.feed.addPost("hob", "四", undefined, now);
+      expect((await hob.runtime.feed.addPost("hob", "二", undefined, new Date(now.getTime() + 30 * 60_000))).ok).toBe(true);
+      expect((await hob.runtime.feed.addPost("hob", "三", undefined, new Date(now.getTime() + 60 * 60_000))).ok).toBe(true);
+      const full = await hob.runtime.feed.addPost("hob", "四", undefined, new Date(now.getTime() + 90 * 60_000));
       expect(full.ok).toBe(false);
       if (!full.ok) expect(full.reason).toContain("已经发满 3 条");
 
-      // 换一天，重复网址挡下
+      // 换一天，重复网址挡下；中间隔过 30 分钟
       const tomorrow = new Date("2026-11-28T01:30:00Z");
       expect((await hob.runtime.feed.addPost("hob", "有链接", "https://example.test/route", tomorrow)).ok).toBe(true);
-      const again = await hob.runtime.feed.addPost("hob", "同一个网址", "https://example.test/route#part", tomorrow);
+      const again = await hob.runtime.feed.addPost("hob", "同一个网址", "https://example.test/route#part", new Date(tomorrow.getTime() + 31 * 60_000));
       expect(again.ok).toBe(false);
       if (!again.ok) expect(again.reason).toContain("30 天内发过");
 
       vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("连不上"); }));
-      const broken = await hob.runtime.feed.addPost("hob", "打不开的", "https://example.test/broken", tomorrow);
+      const broken = await hob.runtime.feed.addPost("hob", "打不开的", "https://example.test/broken", new Date(tomorrow.getTime() + 62 * 60_000));
       expect(broken.ok).toBe(false);
       if (!broken.ok) expect(broken.reason).toContain("网址打不开");
     } finally {
@@ -178,7 +178,9 @@ describe("动态调度", () => {
 
       const now = new Date("2026-11-27T01:30:00Z");
       withFeed(hob, { dailyLimit: 3 });
-      for (const text of ["一", "二", "三"]) await hob.runtime.feed.addPost("hob", text, undefined, now);
+      await hob.runtime.feed.addPost("hob", "一", undefined, new Date(now.getTime() - 90 * 60_000));
+      await hob.runtime.feed.addPost("hob", "二", undefined, new Date(now.getTime() - 60 * 60_000));
+      await hob.runtime.feed.addPost("hob", "三", undefined, new Date(now.getTime() - 30 * 60_000));
       await hob.runtime.feed.look(now);
       expect(round).not.toHaveBeenCalled();
 
@@ -195,21 +197,23 @@ describe("post_feed 工具", () => {
   it("发出后告诉模型今天还能发几条；挡下时把原因交给模型", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => pageResponse()));
     const hob = makeHob({}, { memory: "off" });
+    vi.useFakeTimers();
     try {
       const now = new Date("2026-11-27T01:30:00Z");
+      vi.setSystemTime(now);
       withFeed(hob, { dailyLimit: 3 });
       const tool = hob.runtime.feed.postFeedTool("hob");
       const first = await tool.execute("c1", { text: "一条", url: "https://example.test/a" }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[] };
       expect(first.content[0]!.text).toBe("已发出，今天还能发 2 条。");
+      vi.setSystemTime(new Date(now.getTime() + 31 * 60_000));
       const second = await tool.execute("c2", { text: "重复", url: "https://example.test/a" }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[]; isError?: boolean };
       expect(second.isError).toBe(true);
       expect(second.content[0]!.text).toContain("30 天内发过");
-      // 工具用的是现在，不是测试里的 now：把当天发满再挡一次
       await hob.runtime.feed.addPost("hob", "二", undefined, new Date());
-      await hob.runtime.feed.addPost("hob", "三", undefined, new Date());
+      await hob.runtime.feed.addPost("hob", "三", undefined, new Date(now.getTime() + 62 * 60_000));
+      vi.setSystemTime(new Date(now.getTime() + 93 * 60_000));
       const full = await tool.execute("c3", { text: "四" }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[] };
       expect(full.content[0]!.text).toContain("已经发满 3 条");
-      expect(now.getTime()).toBeGreaterThan(0);
     } finally {
       hob.close();
     }

@@ -1,0 +1,327 @@
+// 关注清单在动态服务里的行为：巡查基线、去重、安静时段攒着、判断会话、30 分钟间隔、每日两上限、候选过期。
+// 网络全部是假的：RSS 用假的 fetch，网页用 WebSearch.prototype.fetch 的桩，不连真实网站。
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { feedSettings } from "../../shared/feed.ts";
+import type { Assistant, FeedWatchKind } from "../../shared/types.ts";
+import { WebSearch } from "../src/search.ts";
+import { makeHob, type TestHob } from "./helpers.ts";
+
+function withFeed(hob: TestHob, feed: Partial<{ enabled: boolean; dailyLimit: number }>): void {
+  const revision = hob.runtime.settings.get().revision;
+  hob.runtime.settings.patch(revision, { general: { feed: { ...feedSettings(hob.runtime.settings.settings.general), ...feed } } });
+}
+
+function rss(entries: { title: string; link: string; guid: string; date?: string; summary?: string }[]): string {
+  return `<rss version="2.0"><channel>${entries.map((entry) => `
+    <item><title>${entry.title}</title><link>${entry.link}</link><guid>${entry.guid}</guid>${entry.date ? `<pubDate>${entry.date}</pubDate>` : ""}${entry.summary ? `<description>${entry.summary}</description>` : ""}</item>`).join("")}</channel></rss>`;
+}
+
+function feedResponse(xml: string): Response {
+  return new Response(xml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+}
+
+async function userSaid(hob: TestHob, assistantId: string, text: string): Promise<void> {
+  await hob.runtime.router.addItem(assistantId, { kind: "user", text });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("关注清单格式和替换", () => {
+  it("按助手保存，设置页按助手分组；同一个目标保留巡查状态，why 可以改", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => feedResponse(rss([{ title: "旧条目", link: "https://example.test/a", guid: "a" }]))));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      const first = hob.runtime.feed.setWatch("hob", [
+        { kind: "rss", target: "https://example.test/feed.xml", why: "用户说「等这个项目的更新」" },
+      ], now);
+      expect(first.ok).toBe(true);
+      expect(hob.runtime.feed.watchView().groups).toMatchObject([{ assistantId: "hob", items: [{ kind: "rss", target: "https://example.test/feed.xml" }] }]);
+
+      await hob.runtime.feed.patrol(now);
+      const before = hob.runtime.feed.watchItems("hob")[0]!;
+      expect(before.checkedAt).toBe(now.toISOString());
+      expect(before.seen).toEqual(["a"]);
+
+      const again = hob.runtime.feed.setWatch("hob", [
+        { kind: "rss", target: "https://example.test/feed.xml/", why: "用户说「出了新版告诉我」" },
+      ], new Date(now.getTime() + 60 * 60_000));
+      expect(again.ok).toBe(true);
+      const after = hob.runtime.feed.watchItems("hob")[0]!;
+      expect(after.id).toBe(before.id);
+      expect(after.checkedAt).toBe(before.checkedAt);
+      expect(after.seen).toEqual(["a"]);
+      expect(after.why).toContain("出了新版");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("格式不对说清哪一项：kind、地址、why、重复目标、超过 12 项都挡下", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const badKind = hob.runtime.feed.setWatch("hob", [{ kind: "wiki", target: "x", why: "因为" }]);
+      expect(badKind.ok).toBe(false);
+      if (!badKind.ok) expect(badKind.reason).toContain("第 1 项");
+      const badTarget = hob.runtime.feed.setWatch("hob", [{ kind: "github", target: "https://github.com/acme/tool", why: "因为" }]);
+      expect(badTarget.ok).toBe(false);
+      if (!badTarget.ok) expect(badTarget.reason).toContain("owner/repo");
+      const noWhy = hob.runtime.feed.setWatch("hob", [{ kind: "search", target: "绿道 规划", why: " " }]);
+      expect(noWhy.ok).toBe(false);
+      if (!noWhy.ok) expect(noWhy.reason).toContain("why 是空的");
+      const duplicate = hob.runtime.feed.setWatch("hob", [
+        { kind: "page", target: "https://example.test/a", why: "一" },
+        { kind: "page", target: "https://example.test/a/", why: "二" },
+      ]);
+      expect(duplicate.ok).toBe(false);
+      if (!duplicate.ok) expect(duplicate.reason).toContain("同一个目标");
+      const tooMany = hob.runtime.feed.setWatch("hob", Array.from({ length: 13 }, (_, index) => ({ kind: "search" as FeedWatchKind, target: `搜索 ${index}`, why: "因为" })));
+      expect(tooMany.ok).toBe(false);
+      if (!tooMany.ok) expect(tooMany.reason).toContain("最多盯 12 项");
+      expect(hob.runtime.feed.watchItems("hob")).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("巡查", () => {
+  it("第一次只记基线；之后只把没见过的指纹记成候选，同一批不重复", async () => {
+    const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "1.7 发布", link: "https://example.test/170", guid: "r-170" }])));
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T02:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在用这个项目" }], start);
+      await hob.runtime.feed.patrol(start);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.feed.pendingCandidates(start)).toEqual([]);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.seen).toEqual(["r-170"]);
+
+      // 没到 30 分钟不查
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 10 * 60_000));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // 30 分钟后多了一条：只记新的那条
+      fetchMock.mockImplementation(async () => feedResponse(rss([
+        { title: "1.7 发布", link: "https://example.test/170", guid: "r-170" },
+        { title: "1.8 修了薄板夹持", link: "https://example.test/180", guid: "r-180", summary: "修掉薄板夹不稳的问题。" },
+      ])));
+      const later = new Date(start.getTime() + 30 * 60_000);
+      await hob.runtime.feed.patrol(later);
+      const candidates = hob.runtime.feed.pendingCandidates(later);
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]).toMatchObject({ assistantId: "hob", kind: "rss", target: "https://example.test/feed.xml", title: "1.8 修了薄板夹持", url: "https://example.test/180", summary: "修掉薄板夹不稳的问题。" });
+      expect(hob.runtime.feed.watchItems("hob")[0]!.foundAt).toBe(later.toISOString());
+
+      // 同样的内容再查：不重复记
+      await hob.runtime.feed.patrol(new Date(later.getTime() + 30 * 60_000));
+      expect(hob.runtime.feed.pendingCandidates(new Date(later.getTime() + 30 * 60_000))).toHaveLength(1);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("GitHub 抓 releases.atom，网页变了附上变化的那一段", async () => {
+    const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "v2", link: "https://github.com/acme/tool/releases/tag/v2", guid: "v2" }])));
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T02:00:00Z");
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "github", target: "acme/tool", why: "用户在等新版" },
+        { kind: "page", target: "https://example.test/notice", why: "用户在等公告" },
+      ], start);
+      const page = vi.spyOn(WebSearch.prototype, "fetch").mockResolvedValue({ text: "公告 第一版 截止 12 月 10 日", title: "公告", contentType: "text/html" });
+      await hob.runtime.feed.patrol(start);
+      expect(fetchMock.mock.calls[0]![0]).toBe("https://github.com/acme/tool/releases.atom");
+      page.mockResolvedValue({ text: "公告 第二版 截止 12 月 20 日", title: "公告", contentType: "text/html" });
+      const later = new Date(start.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(later);
+      const candidate = hob.runtime.feed.pendingCandidates(later).find((entry) => entry.kind === "page");
+      expect(candidate?.summary).toContain("二版");
+      expect(candidate?.summary).toContain("12 月 2");
+      expect(candidate?.title).toBe("公告");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("安静时段攒着；结束后的第一拍判断、不起每日一轮；下一拍才轮到每日一轮", async () => {
+    const start = new Date("2026-12-03T02:00:00Z");
+    const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      await userSaid(hob, "hob", "最近在等这个项目的更新");
+      hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户说在等更新" }], start);
+      await hob.runtime.feed.patrol(start);
+      const judge = vi.spyOn(hob.runtime.feed, "runJudge").mockResolvedValue(undefined);
+      const round = vi.spyOn(hob.runtime.feed, "runRound").mockResolvedValue(undefined);
+
+      fetchMock.mockImplementation(async () => feedResponse(rss([
+        { title: "旧", link: "https://example.test/a", guid: "a" },
+        { title: "夜里刚发的新版", link: "https://example.test/b", guid: "b" },
+      ])));
+      const night = new Date("2026-12-03T15:30:00Z"); // 上海 23:30
+      await hob.runtime.feed.look(night);
+      expect(judge).not.toHaveBeenCalled();
+      expect(round).not.toHaveBeenCalled();
+      expect(hob.runtime.feed.pendingCandidates(night)).toHaveLength(1);
+
+      const firstBeat = new Date("2026-12-04T00:07:00Z"); // 上海 08:07，安静结束后的第一拍
+      await hob.runtime.feed.look(firstBeat);
+      expect(judge).toHaveBeenCalledTimes(1);
+      expect(round).not.toHaveBeenCalled();
+      expect(hob.runtime.feed.pendingCandidates(firstBeat)).toHaveLength(1);
+
+      const secondBeat = new Date("2026-12-04T00:22:00Z"); // 上海 08:22
+      await hob.runtime.feed.look(secondBeat);
+      expect(round).toHaveBeenCalledTimes(1);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("动态关掉时巡查、判断、每日一轮都不跑；没有候选就不起判断会话", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      await userSaid(hob, "hob", "想看看的项目");
+      hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在等" }], now);
+      const judge = vi.spyOn(hob.runtime.feed, "runJudge");
+      const round = vi.spyOn(hob.runtime.feed, "runRound");
+      withFeed(hob, { enabled: false });
+      await hob.runtime.feed.look(now);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(judge).not.toHaveBeenCalled();
+      expect(round).not.toHaveBeenCalled();
+
+      withFeed(hob, { enabled: true });
+      // 第一次巡查只记基线，没有候选；每日一轮照常可以轮，但不该起判断会话
+      fetchMock.mockImplementation(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));
+      await hob.runtime.feed.look(now);
+      expect(judge).not.toHaveBeenCalled();
+      expect(round).toHaveBeenCalledTimes(1);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("候选超过 3 天没判断就丢掉，文件里也只留还在 3 天内的", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-10T02:00:00Z");
+      const file = `${hob.home}/feed/candidates.jsonl`;
+      mkdirSync(dirname(file), { recursive: true });
+      const base = { assistantId: "hob", itemId: "w-1", kind: "rss", target: "https://example.test/feed.xml", why: "用户在意", title: "旧" };
+      writeFileSync(file, [
+        JSON.stringify({ ...base, id: "c-old", foundAt: new Date(now.getTime() - 4 * 86_400_000).toISOString() }),
+        JSON.stringify({ ...base, id: "c-new", title: "新", foundAt: new Date(now.getTime() - 2 * 86_400_000).toISOString() }),
+      ].join("\n") + "\n");
+      expect(hob.runtime.feed.pendingCandidates(now).map((entry) => entry.id)).toEqual(["c-new"]);
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("发的时间", () => {
+  it("所有助手合计两条动态至少隔 30 分钟；到点放行", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      expect((await hob.runtime.feed.addPost("hob", "第一条", undefined, now)).ok).toBe(true);
+      const early = await hob.runtime.feed.addPost("hob", "太近", undefined, new Date(now.getTime() + 29 * 60_000));
+      expect(early.ok).toBe(false);
+      if (!early.ok) {
+        expect(early.blocked).toBe("interval");
+        expect(early.reason).toContain("至少隔 30 分钟");
+        expect(early.reason).toMatch(/\d{2}:\d{2} 之后/);
+      }
+      expect((await hob.runtime.feed.addPost("hob", "到点", undefined, new Date(now.getTime() + 30 * 60_000))).ok).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("每日一轮的 post_feed 一次最多发 2 条", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-12-03T02:00:00Z");
+    vi.setSystemTime(now);
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const tool = hob.runtime.feed.postFeedTool("hob", { maxPosts: 2 });
+      const first = await tool.execute("c1", { text: "一" }, undefined as never, undefined as never, undefined as never) as { isError?: boolean };
+      expect(first.isError).toBeUndefined();
+      vi.setSystemTime(new Date(now.getTime() + 31 * 60_000));
+      const second = await tool.execute("c2", { text: "二" }, undefined as never, undefined as never, undefined as never) as { isError?: boolean };
+      expect(second.isError).toBeUndefined();
+      vi.setSystemTime(new Date(now.getTime() + 62 * 60_000));
+      const third = await tool.execute("c3", { text: "三" }, undefined as never, undefined as never, undefined as never) as { content: { text: string }[]; isError?: boolean };
+      expect(third.isError).toBe(true);
+      expect(third.content[0]!.text).toContain("这一轮最多发 2 条");
+      expect(hob.runtime.feed.posts()).toHaveLength(2);
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("判断会话的事实", () => {
+  it("带上这一批、为什么盯它、今天别的助手的动态和最近 24 小时主动联系说过的话", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      const base = hob.runtime.store.assistant("hob")!;
+      const tutor: Assistant = { ...base, id: "tutor", name: "课程助手", duty: "课程安排", primary: false, pinned: false, hidden: false };
+      hob.runtime.store.saveAssistant(tutor);
+      await hob.runtime.feed.addPost("tutor", "另一件事的进展", undefined, new Date(now.getTime() - 90 * 60_000));
+      await hob.runtime.feed.addPost("hob", "自己以前发过的一条", undefined, new Date(now.getTime() - 60 * 60_000));
+      await userSaid(hob, "hob", "我在等绿道规划的公告");
+      const router = hob.runtime.store.routerFile("hob");
+      mkdirSync(dirname(router), { recursive: true });
+      writeFileSync(router, [
+        JSON.stringify({ type: "custom_message", customType: "hob.event", details: { proactive: true }, timestamp: new Date(now.getTime() - 2 * 60 * 60_000).toISOString() }),
+        JSON.stringify({ type: "message", timestamp: new Date(now.getTime() - 2 * 60 * 60_000).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "昨晚提过：绿道规划下周开始征集意见。" }] } }),
+        JSON.stringify({ type: "message", timestamp: new Date(now.getTime() - 60 * 60_000).toISOString(), message: { role: "user", content: [{ type: "text", text: "知道了" }] } }),
+        JSON.stringify({ type: "message", timestamp: new Date(now.getTime() - 50 * 60_000).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "这句不是主动联系说的。" }] } }),
+      ].join("\n") + "\n");
+      const facts = hob.runtime.feed.judgeFactsText(base, [{
+        id: "c-1", assistantId: "hob", itemId: "w-1", kind: "page", target: "https://example.test/notice", why: "用户说「我在等绿道规划的公告」", title: "意见征集开始了", url: "https://example.test/notice", date: "2026-12-02", summary: "征集到 12 月 20 日。", foundAt: now.toISOString(),
+      }], now);
+      expect(facts).toContain("意见征集开始了");
+      expect(facts).toContain("[page] https://example.test/notice——用户说「我在等绿道规划的公告」");
+      expect(facts).toContain("课程助手：另一件事的进展");
+      expect(facts).toContain("昨晚提过：绿道规划下周开始征集意见。");
+      expect(facts).not.toContain("这句不是主动联系说的。");
+      expect(facts).toContain("自己以前发过的一条");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("系统提示词照票里的两段原文，判断会话复用身份和职责", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const assistant = hob.runtime.store.assistant("hob")!;
+      const daily = hob.runtime.feed.systemPrompt(assistant);
+      expect(daily).toContain("除了发动态，你还要维护一份关注清单。");
+      expect(daily).toContain("你是「Hob」，职责：主助手。");
+      const judge = hob.runtime.feed.judgeSystemPrompt(assistant);
+      expect(judge).toContain("这一轮不是在对话，用户不在。你替用户盯着几件他在意的事");
+      expect(judge).toContain("你是「Hob」，职责：主助手。");
+      expect(judge).not.toContain("除了发动态，你还要维护一份关注清单。");
+    } finally {
+      hob.close();
+    }
+  });
+});

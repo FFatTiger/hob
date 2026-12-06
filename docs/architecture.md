@@ -84,6 +84,7 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     github/                  GitHub 抓取缓存
     usage-prices.json        models.dev 拉下来的模型单价和上次更新的时间（一天最多更新一次）
   knowledge/                 知识库（几个助手共用）：entries.json、collections.json、blobs/、pages/、text/、index/
+  feed/                      首页动态：posts.jsonl（动态和反应）、watch.json（关注清单和巡查状态）、candidates.jsonl（待判断的新东西，超过 3 天丢掉）、state.json（每日一轮的时间）
   avatars/<系列 id>/          这一套里生成出来的图：<图 id>.json（带 face）+ .webp / .png；runs/ 下是生成过程 <run id>.json 和每次出图的原图
   avatars/casts/              314–317 的选角结果；318 启动迁移时读过一次，迁完删掉
   avatars/faces/<头像 id>.json  自己做的头像：名字、标志物、火苗里手上那件东西、哪个助手画的（shared/faces.ts）；从插件包装进来的还记着哪个插件、包里哪个头像（importedFrom）
@@ -404,11 +405,14 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ## 首页动态（`server/src/feed.ts`）
 
-- **设置**：`settings.general.feed`（`FeedSettings`）：`enabled`、`dailyLimit`（3 / 5 / 10）。默认开、每天最多 5 条；旧设置缺这一节时按默认补上。设置 → 后台功能 → 动态里改（开着时开关下面展开条数），保存后立即重排。关掉以后 `runRound` 直接返回，不再跑新的一轮，动态页只剩已经发过的。
-- **存储**：动态本身和用户反应在 `HOB_HOME/feed/posts.jsonl`，一行一条：`id`、`assistantId`、`at`、`text`、可选的链接块、`reaction`（`less`）、`seen`、`chats`。收藏不另存，读 `system/stars.json` 里 `conversation.kind === "feed"` 的条目；`unread` 由 `seen` 反推。每一轮的会话记录在 `assistants/<id>/feed/<时间>.jsonl`，不进对话、不进任务列表。
-- **调度**：和主动联系共用 `general.proactive` 的间隔和安静时段（`server/src/proactive.ts` 的 `intervalCron`、`isQuiet`）。每个最近 7 天和用户说过话的助手每天最多一轮；一次 tick 只让一个助手做一轮，先排最久没轮的，自然错开。当天所有助手一共发满 `dailyLimit` 条就不再跑；安静时段里不跑。轮过的助手记在 `HOB_HOME/feed/state.json`，失败也算一轮，不在同一小时里反复重试。
-- **动态这一轮**：独立后台会话，用这个助手的任务模型（`jobModel`）。系统提示词是票 342 设计 8 的原文，加上助手的身份、职责、用户信息、规则和本地记忆。带给模型的事实由代码整理：用户最近 14 天对这个助手的原话（太长截掉最早的）、这个助手最近 30 条动态和每条的反应（不感兴趣 / 收藏了 / 拿去聊过 / 看过没反应 / 还没看）、现在几点、今天还能发几条。工具只有 `web_search`、`web_fetch` 和 `post_feed`；没有可用的联网搜索时这一轮不跑。
-- **`post_feed`**：`{text, url?}`。链接块的网站名、标题和分享图由代码去取（`og:site_name` / `og:title` / `og:image`，退回 `title` 和域名），取不到就挡下并告诉模型原因；同一个网址 30 天内只发一次；当天发满也挡下。返回「已发出，今天还能发 N 条。」。
+- **设置**：`settings.general.feed`（`FeedSettings`）：`enabled`、`dailyLimit`（3 / 5 / 10）。默认开、每天最多 5 条；旧设置缺这一节时按默认补上。设置 → 后台功能 → 动态里改（开着时开关下面展开条数），保存后立即重排。动态行展开后还有一份只读的「正在关注」清单（`GET /api/feed/watch`），按助手分组，每项写类型、目标、why 和最近一次查到新东西的时间或报错；不提供编辑，要改就让助手在下一轮里改。关掉以后巡查、判断、每日一轮都不跑，动态页只剩已经发过的。
+- **存储**：动态本身和用户反应在 `HOB_HOME/feed/posts.jsonl`，一行一条：`id`、`assistantId`、`at`、`text`、可选的链接块、`reaction`（`less`）、`seen`、`chats`。关注清单在 `HOB_HOME/feed/watch.json`，按助手分：`id`、`kind`（`github` / `rss` / `page` / `search`）、`target`、`why`、`createdAt`，以及巡查状态 `checkedAt`、`seen`（见过的指纹，最多 200 个）、`error`、`foundAt`（最近一次查到新东西）和 page 的 `snapshot`（上次正文）。待判断的新东西在 `HOB_HOME/feed/candidates.jsonl`，一行一条，超过 3 天没判断的在读的时候丢掉。收藏不另存，读 `system/stars.json` 里 `conversation.kind === "feed"` 的条目；`unread` 由 `seen` 反推。每日一轮和判断会话的记录在 `assistants/<id>/feed/<时间>.jsonl` / `<时间>-judge.jsonl`，不进对话、不进任务列表。
+- **关注清单**：每个助手最多 12 项，同一个助手里同一个目标只留一项；`why` 不能为空；`github` 的 target 要 `owner/repo`，`rss` 和 `page` 要完整的 http(s) 地址。每日一轮的工具 `set_watch(items)` 用 `{kind, target, why}` 数组整份替换这个助手的清单；已有同一目标保留原来的 `id`、`createdAt` 和巡查状态，不当成新项重新记基线；格式不对时返回哪一项错在哪、怎么改。每日一轮的事实里带当前清单，每项附上次查到新东西、在报错还是「一直没查到新东西」。
+- **巡查**：`server/src/feed.ts` 自己的 15 分钟节拍（`7,22,37,52 * * * *`），不借主动联系的间隔。每项按自己的间隔到期才查：`github` 和 `rss` 30 分钟、`page` 2 小时、`search` 4 小时。`github` 抓 `https://github.com/<owner>/<repo>/releases.atom` 按 RSS 处理，不走 API；`rss` 用自己写的 RSS 2.0 / Atom 解析（`server/src/feed-watch.ts`，不加 XML 依赖）；`page` 用 `WebSearch.fetch` 取正文，去掉空白后算哈希；`search` 用 `WebSearch.search`，启用了 SearXNG 就只用它，否则只用第一个启用的服务商。第一次查只把现有内容记成基线，不产生候选。出错记进这一项的 `error`，下一次照常再查。新东西追加到候选文件，带助手、关注项、标题、链接、日期、摘要和发现时间。
+- **判断**：巡查完，有新东西的助手各起一个判断会话，一次最多带 5 条，多的留到下一次。安静时段里不跑，攒到结束后的第一拍；当天发满也不跑，新东西继续攒着。模型用 `models.suggest`，没设就用这个助手的任务模型，思考档用低档。工具是 `post_feed` 和 `web_fetch`，不给 `web_search`。事实包括现在几点、今天还能发几条、每条新东西和对应的关注项（`kind`、`target`、`why`）、这个助手最近 10 条动态和反应、今天别的助手发过的动态、最近 24 小时主动联系发给用户的话。一次判断最多发 2 条。离上一条动态不到 30 分钟时这一拍不起判断（开了也发不出去），候选留着等下一拍。判断完这一批从候选里删掉；被间隔挡住时整批留着，下次再判断。判断会话的系统提示词是票 361 的原文，后面接和每日一轮相同的身份、职责、用户信息、规则和记忆（`profilePrompt`）。
+- **每日一轮**：跟着巡查的 15 分钟节拍走，一次最多起一个到期的助手，规则照旧（每个最近 7 天和用户说过话的助手每天最多一轮，先排最久没轮的）。安静时段结束后的第一拍只巡查和判断，不起每日一轮；当天所有助手发满 `dailyLimit` 条后不再起。每日一轮一次最多发 2 条（`post_feed` 里挡），给判断留额度。轮过的助手记在 `HOB_HOME/feed/state.json`，失败也算一轮。
+- **动态这一轮**：独立后台会话，用这个助手的任务模型（`jobModel`）。系统提示词是票 342 设计 8 的原文，加上票 361 的关注清单一段，再加助手的身份、职责、用户信息、规则和本地记忆。带给模型的事实由代码整理：用户最近 14 天对这个助手的原话（太长截掉最早的）、这个助手最近 30 条动态和每条的反应（不感兴趣 / 收藏了 / 拿去聊过 / 看过没反应 / 还没看）、现在几点、今天还能发几条、当前关注清单、今天别的助手发过的动态、最近 24 小时主动联系发给用户的话。工具是 `web_search`、`web_fetch`、`post_feed` 和 `set_watch`；没有可用的联网搜索时这一轮不跑。
+- **发的时间**：判断里发出去的就是发现的时间，不再等整点。所有助手合计，两条动态之间至少隔 30 分钟，`addPost` 里挡，挡住时告诉模型现在不能发、几点之后可以；同一个会话里接着发的第二条不算（每日一轮和判断各自最多 2 条）。离上一条不到 30 分钟时，判断和每日一轮这一拍都不开会话，每日一轮也不记成今天轮过。`post_feed` 的 `{text, url?}`：链接块的网站名、标题和分享图由代码去取（`og:site_name` / `og:title` / `og:image`，退回 `title` 和域名），取不到就挡下并告诉模型原因；同一个网址 30 天内只发一次；当天发满也挡下。返回「已发出，今天还能发 N 条。」。
 - **用户反应**：`POST /api/feed/:id/reaction {reaction: "less" | null}` 标不感兴趣或撤销；`POST /api/feed/:id/seen {chat?}` 记看过（点「聊聊」时 `chat: true`，下一轮知道这条被拿去聊过）。收藏走现有 `/api/stars`，会话是 `{kind: "feed", id: 发这条的助手}`，`itemId` 是动态 id。反应变化和新动态都推 `feed` 实时事件，打开着的动态页重拉。
 - **对话里的一句**：所有助手的系统提示词里都有 `FEED_LINE`：动态是什么、想多看或少看哪类用 `set_rule` 记规则、整个关掉或改条数去设置里调。
 
@@ -737,7 +741,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 不另外记账：对话、任务、动态和主动联系直接从会话文件里的 assistant 消息统计（每条 assistant 消息算一次请求，带 `provider`、`model`、`timestamp` 和 `usage` 的 input / output / cacheRead / cacheWrite），后台功能单独调模型的那几种把服务商回的 usage 记到 `system/background-usage.jsonl`。花费是按 token 数和单价自己算的，不用会话里的 `usage.cost`（自定义服务商那里都是 0）。
 
-- 来源（`UsageSource`）：助手自己的对话（`router.jsonl`，含 `archive/assistants/` 里的）算「对话」（`chat`），任务会话（`worker.jsonl`，按 `job.json` 归到所属助手）算「任务」（`job`）；动态每一轮的会话（`assistants/<id>/feed/*.jsonl`，归档助手也算）算「动态」（`feed`）；主对话里带 proactive 标记的那一轮从对话里分出来算「主动联系」（`proactive`）：读 `router.jsonl` 时看 `hob.event` 的 `details.proactive`，后面跟着的 assistant 消息算主动联系，用户再说一句或来了别的事件就回到对话。推荐提问、首页推荐、话题起名、头像标志物各记一行（`follow-up` / `home` / `topic-name` / `look`），带助手 id。
+- 来源（`UsageSource`）：助手自己的对话（`router.jsonl`，含 `archive/assistants/` 里的）算「对话」（`chat`），任务会话（`worker.jsonl`，按 `job.json` 归到所属助手）算「任务」（`job`）；动态每日一轮和判断会话（`assistants/<id>/feed/*.jsonl`，归档助手也算）算「动态」（`feed`）；主对话里带 proactive 标记的那一轮从对话里分出来算「主动联系」（`proactive`）：读 `router.jsonl` 时看 `hob.event` 的 `details.proactive`，后面跟着的 assistant 消息算主动联系，用户再说一句或来了别的事件就回到对话。推荐提问、首页推荐、话题起名、头像标志物各记一行（`follow-up` / `home` / `topic-name` / `look`），带助手 id。
 - 统计（`server/src/usage.ts`）：每个会话文件按大小和修改时间缓存；文件变长时只读追加的那一段，规则是会话文件只往后写（主动联系的分段状态跟着上次读到的位置接着算）。第一次扫描是异步流式读，不把几百 MB 的 jobs 目录塞进一次同步读里，服务照常响应。后台用量文件不大，变了就整份重读。按设置时区把时间戳归到哪一天。
 - 消耗页按模型、按来源、按助手分开：按来源把对话、任务和每一种后台功能各列一行；按助手写对话 / 任务 / 后台各占多少。设置 → 后台功能每行右侧写最近 7 天的花费（没有调用就不写；模型没定价时写「—」）。
 - 价格（`server/src/usage-prices.ts`）：默认单价从 `https://models.dev/api.json` 拉（美元 / 百万 token，四项），存 `HOB_HOME/cache/usage-prices.json`，一天最多更新一次；拉不到就留上次的并在页面写清原因，失败后 10 分钟内不重试（不然每次打开页面都要等一次超时）。服务商 id 是用户自己起的，所以按模型 id 匹配：先找完全一样的，多个服务商都有时优先模型厂商自己那家（`canonical_model_id` 指回自己，或在厂商名单里），再取第一个。匹配不上的记「未定价」，花费不计。
@@ -775,7 +779,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - `POST /api/approvals/:id {key}` 或 `{text}`（用户没选选项、自己写的一段，空白和超长都是 400）、`POST /api/drafts/:id/create {topics?}`（可选覆盖草稿的多话题开关）、`POST /api/drafts/:id/dismiss`
   - `POST /api/routines`（支持 `groupId` / `topicId` 指定归属会话）、`PATCH /api/routines/:id`、`DELETE /api/routines/:id`、`POST /api/routines/:id/run`
   - `POST /api/jobs/:id/reply {text}`、`POST /api/jobs/:id/stop`
-  - `GET /api/feed` → 动态（新的在前，带反应、收藏和未读）；`POST /api/feed/:id/reaction {reaction: "less" | null}`、`POST /api/feed/:id/seen {chat?}`（见上文“首页动态”）
+  - `GET /api/feed` → 动态（新的在前，带反应、收藏和未读）；`GET /api/feed/watch` → 设置页只读的关注清单；`POST /api/feed/:id/reaction {reaction: "less" | null}`、`POST /api/feed/:id/seen {chat?}`（见上文“首页动态”）
   - `GET /api/jobs?assistantId&groupId&topicId&exact&status&before&limit` → 工作记录：全部任务，新的在前，分页；`groupId` 默认含该群及其话题，带 `exact=1|true` 仅精确匹配该群/话题，`topicId` 精确筛选助手话题任务
   - `GET /api/knowledge?origin&collection&kind&assistantId&groupId&topicId&exact&q&before&limit` → 知识库列表；支持与 `/api/jobs` 同口径的 `groupId` / `topicId` / `exact` 筛选
   - `GET /api/jobs/:id/transcript` → 任务过程（步骤列表，从 `worker.jsonl` 推导；单步输出超 20KB 时截断并给出全文路径）

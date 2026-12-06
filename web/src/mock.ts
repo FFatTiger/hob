@@ -4674,6 +4674,26 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true };
     },
     feed: async () => ({ posts: clone(feedPosts) }),
+    // 设置 → 后台功能 → 动态里的只读清单（票 361）
+    feedWatch: async () => ({
+      groups: [
+        {
+          assistantId: "hob",
+          assistantName: L("Hob", "Hob"),
+          items: [
+            { id: "w-demo-1", kind: "github" as const, target: "acme/planner", why: L("你说过在等这个项目修掉导出乱码", "You said you were waiting for this project to fix garbled exports"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8), foundAt: minsAgo(2 * 60) },
+            { id: "w-demo-2", kind: "rss" as const, target: "https://example.test/notices/feed.xml", why: L("你在等这份公告的下一版", "You are waiting for the next version of this notice"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8) },
+          ],
+        },
+        {
+          assistantId: "travel",
+          assistantName: L("旅行助手", "Travel"),
+          items: [
+            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: L("网页 15 秒内没有响应", "The page did not respond within 15 seconds") },
+          ],
+        },
+      ],
+    }),
     feedReaction: async (id, reaction) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");

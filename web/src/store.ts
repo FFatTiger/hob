@@ -88,7 +88,7 @@ import type {
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
-import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type HobApi } from "./api.ts";
+import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -4042,6 +4042,12 @@ export type AppKeyInfo = { id: string; key: string; url?: string };
 export async function loadFeed() {
   try { const { posts } = await api.feed(); set({ feed: posts, feedError: null }); }
   catch (error) { set({ feed: [], feedError: errText(error) }); }
+}
+
+/** 设置页只读的「正在关注」：直接返回，放组件自己的 state 里。 */
+export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView } | { ok: false; error: string }> {
+  try { return { ok: true, view: await api.feedWatch() }; }
+  catch (error) { return { ok: false, error: errText(error) }; }
 }
 
 /** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */

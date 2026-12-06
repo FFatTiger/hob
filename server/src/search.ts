@@ -95,6 +95,28 @@ export class WebSearch {
   }
 }
 
+/** 工具执行结果统一成模型看的文字：成功是 JSON，失败是原因。 */
+function toolOutput(run: () => Promise<unknown>) {
+  return async () => {
+    try { return { content: [{ type: "text" as const, text: JSON.stringify(await run()) }], details: undefined }; }
+    catch (error) { return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true }; }
+  };
+}
+
+/** 只读网页的工具：动态的判断会话也会用，不要求先启用搜索服务商。 */
+export function webFetchTool(service: WebSearch): ToolDefinition<any, any> {
+  return {
+    name: "web_fetch",
+    label: "读取网页",
+    description: "读取网页正文，最多返回 40000 字符。",
+    parameters: Type.Object({ url: Type.String(), raw: Type.Optional(Type.Boolean()) }),
+    execute: async (_id: string, p: any) => {
+      const output = toolOutput(() => service.fetch(p.url, p.raw));
+      return output();
+    },
+  };
+}
+
 export function searchTools(
   home: string,
   settings: () => SearchSettings,
@@ -102,12 +124,8 @@ export function searchTools(
 ): ToolDefinition<any, any>[] {
   if (!settings().some((p) => p.enabled)) return [];
   const service = new WebSearch(home, settings, undefined, {}, modelProviders);
-  const output = async (run: () => Promise<unknown>) => {
-    try { return { content: [{ type: "text" as const, text: JSON.stringify(await run()) }], details: undefined }; }
-    catch (error) { return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true }; }
-  };
   return [
-    { name: "web_search", label: "联网搜索", description: "搜索互联网，返回结果、来源和服务商错误。", parameters: Type.Object({ query: Type.String(), depth: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("deep")])), max: Type.Optional(Type.Number()) }), execute: async (_id, p: any) => output(() => service.search(p.query, p.depth, p.max)) },
-    { name: "web_fetch", label: "读取网页", description: "读取网页正文，最多返回 40000 字符。", parameters: Type.Object({ url: Type.String(), raw: Type.Optional(Type.Boolean()) }), execute: async (_id, p: any) => output(() => service.fetch(p.url, p.raw)) },
+    { name: "web_search", label: "联网搜索", description: "搜索互联网，返回结果、来源和服务商错误。", parameters: Type.Object({ query: Type.String(), depth: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("deep")])), max: Type.Optional(Type.Number()) }), execute: async (_id, p: any) => toolOutput(() => service.search(p.query, p.depth, p.max))() },
+    webFetchTool(service),
   ];
 }

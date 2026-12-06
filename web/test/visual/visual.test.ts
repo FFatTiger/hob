@@ -67,6 +67,9 @@ const VIEWS: View[] = [
   { id: "profile", scene: "readme-profile", hash: "#/chat/page/assistant", size: MOBILE, ready: "aside.panel" },
   { id: "settings", scene: "s1", hash: "#/settings", size: DESKTOP, ready: ".setpage.settings-page" },
   { id: "settings", scene: "s1", hash: "#/settings", size: MOBILE, ready: ".setpage.settings-page" },
+  // 票 361：后台功能里的动态行展开后，多了按助手分组的只读关注清单
+  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: DESKTOP, ready: ".watch-list" },
+  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: MOBILE, ready: ".watch-list" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: DESKTOP, ready: ".setpage.plugins" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: MOBILE, ready: ".setpage.plugins" },
   { id: "knowledge", scene: "readme-knowledge", hash: "#/knowledge", size: DESKTOP, ready: ".setpage.knowledge" },

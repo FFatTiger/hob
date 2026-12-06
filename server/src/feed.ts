@@ -1,21 +1,36 @@
-// 首页动态：助手在后台按用户聊过的事去外面找新东西，发成动态。
-// 存储只有动态本身和用户反应（HOB_HOME/feed/posts.jsonl）；每一轮的会话记录在 assistants/<id>/feed/。
-// 调度和主动联系共用安静时段与间隔：每个最近 7 天和用户说过话的助手每天最多一轮，错开排；
-// 当天所有助手一共发满设置里的条数就不再跑。
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// 首页动态：助手列一份关注清单，代码每 15 分钟照着查，查到新东西才叫模型判断发不发。
+// 存储：动态和用户反应 HOB_HOME/feed/posts.jsonl，关注清单 feed/watch.json，待判断的新东西 feed/candidates.jsonl；
+// 每日一轮和判断会话的记录都在 assistants/<id>/feed/。
+// 巡查自己走 15 分钟节拍；安静时段只推迟判断，不推迟巡查。
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Assistant, FeedLink, FeedPost, FeedSettings } from "../../shared/types.ts";
+import type { Assistant, FeedLink, FeedPost, FeedSettings, FeedWatchGroup, FeedWatchItem, FeedWatchKind, FeedWatchView } from "../../shared/types.ts";
 import { feedSettings } from "../../shared/feed.ts";
 import { assistantDir, memoryDir } from "./config.ts";
-import { assistantForPlace, jobModel } from "./models.ts";
-import { intervalCron } from "./proactive.ts";
+import { fitThinking, thinkingLevelsOf, assistantForPlace, jobModel } from "./models.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { searchTools } from "./search.ts";
-import { nowText } from "./time.ts";
+import { WebSearch, searchTools, webFetchTool } from "./search.ts";
+import { agoText, nowText } from "./time.ts";
 import { newId } from "./ids.ts";
+import {
+  CANDIDATE_DAYS,
+  WATCH_MAX_ITEMS,
+  WATCH_MAX_SEEN,
+  changedExcerpt,
+  isWatchKind,
+  normalizeSearchUrl,
+  pageFingerprint,
+  parseFeed,
+  releaseFeedUrl,
+  sameWatchTarget,
+  watchIntervalMs,
+  watchTargetError,
+  type FeedCandidate,
+  type WatchItemState,
+} from "./feed-watch.ts";
 
 /** 动态这一轮的系统提示词（票 342 设计 8，原文照抄）。 */
 export const FEED_PROMPT = [
@@ -25,6 +40,18 @@ export const FEED_PROMPT = [
   "每条只说一件事。开头说是什么，再用一句话说为什么跟他有关、他可能怎么用。事实要能核对：附上你读过的那一页，只写你在页面上读到的，日期、数字、名字照原文；没读到原文的不发，拿不准真假或者已经过时的也不发。",
   "用户对以前的动态有反应。标了不感兴趣的，那一类以后少发；收藏了或者拿去聊过的，说明方向找对了。没反应不代表不喜欢，可能只是还没顾上看。和以前发过的重复、只是换个说法的，不发。",
   "这一轮可以一条都不发。找不到够好的，不发比凑数好：动态里凑数的多了，用户就不来翻了。",
+].join("\n\n");
+
+/** 每日一轮里维护关注清单的那一段（票 361，原文照抄）。 */
+export const WATCH_PROMPT = "除了发动态，你还要维护一份关注清单。代码会照着清单每隔一阵去查，查到新东西才叫你来看，所以清单决定了用户在意的事有了变化时，你能多快知道。清单里放用户在意、而且以后还会有新消息的具体东西：他在用的项目出新版本，他在等的政策、公告或者上市，他常看的人或团队发新文章。每一项写清楚去哪里查：能落到一个 GitHub 仓库、一个 RSS 地址或者一个会更新的网页最好，代码查起来准；找不到固定来源的才用搜索词。再写上为什么盯它，引用他说过的话。已经办完、他不再提的，或者一直在报错、一直查不到东西的，换掉或者拿掉。这一轮也照常发动态，清单管的是平时，这一轮管的是清单盯不到的新东西。";
+
+/** 判断会话的系统提示词（票 361，原文照抄）。 */
+export const JUDGE_PROMPT = [
+  "这一轮不是在对话，用户不在。你替用户盯着几件他在意的事，代码刚查到一些新冒出来的东西，你来判断哪些值得发成动态。",
+  "动态是用户闲下来时自己来翻的一列内容，不推送，不打断他。值得发的，是他看到会觉得「这跟我有关，我还不知道，现在知道正好」的东西。每条新东西旁边写着当初为什么盯这件事，照着它判断：是他在意的那件事本身有了变化，还是只沾了个关键词、换了个日期、换了个说法。",
+  "今天别的助手发过的动态、最近主动联系对他说过的话也列在下面。同一件事已经有人告诉过他了，就不再发。",
+  "每条只说一件事。开头说是什么，再用一句话说为什么跟他有关、他可能怎么用。只写你读到的：摘要不够判断时读一下原文，日期、数字、名字照原文。",
+  "这一批可以一条都不发。查到的新东西大多是噪音，不发比凑数好：动态里凑数的多了，用户就不来翻了。",
 ].join("\n\n");
 
 /** 一条动态的存储记录：只放动态本身和用户反应，starred 从收藏里现算。 */
@@ -46,17 +73,34 @@ interface FeedState {
   rounds: Record<string, string>;
 }
 
+/** 关注清单：按助手分；巡查状态也跟着这一份走。 */
+interface WatchState {
+  assistants: Record<string, WatchItemState[]>;
+}
+
 /** 最近 7 天和用户说过话的助手才安排；最近 14 天的话带进这一轮。 */
 const ACTIVE_DAYS = 7;
 const RECENT_DAYS = 14;
 /** 用户原话太长就截掉最早的，留这么多字。 */
 const RECENT_CHARS = 12_000;
-/** 上一批动态看最近 30 条。 */
+/** 上一批动态看最近 30 条；判断会话只看这个助手最近 10 条。 */
 const PREVIOUS_POSTS = 30;
-/** 同一个网址 30 天内只发一次。 */
+const JUDGE_PREVIOUS_POSTS = 10;
+/** 同一个网址 30 天内只发一次；所有助手合计两条动态至少隔 30 分钟。 */
 const URL_DAYS = 30;
+const POST_INTERVAL_MS = 30 * 60 * 1000;
+/** 每日一轮一次最多发两条，给判断留出额度。 */
+const DAILY_ROUND_POSTS = 2;
+/** 一次判断最多带 5 条新东西，最多发 2 条（同一批里发两条不算扎堆，再多就是刷屏）。 */
+const JUDGE_BATCH = 5;
+const JUDGE_POSTS = 2;
+/** 巡查节拍：每 15 分钟一次，避开整点和半点。 */
+const WATCH_CRON = "7,22,37,52 * * * *";
+const WATCH_BEAT_MS = 15 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15_000;
 const FETCH_MAX_BYTES = 500_000;
+const RSS_MAX_BYTES = 2_000_000;
+const CANDIDATE_EXPIRE_MS = CANDIDATE_DAYS * 24 * 60 * 60 * 1000;
 
 /** 一个助手的动态目录：每一轮的会话记录。 */
 export function assistantFeedDir(home: string, assistantId: string): string {
@@ -75,8 +119,46 @@ function stateFile(home: string): string {
   return join(feedDir(home), "state.json");
 }
 
+function watchFile(home: string): string {
+  return join(feedDir(home), "watch.json");
+}
+
+function candidatesFile(home: string): string {
+  return join(feedDir(home), "candidates.jsonl");
+}
+
 function localDate(timezone: string, at: Date): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+function localClock(timezone: string, at: Date): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hour12: false }).format(at);
+}
+
+/** 对话记录只读末尾这么多：要的是最近 24 小时，主对话的记录能有几十 MB，整份读太慢。 */
+const ROUTER_TAIL_BYTES = 4 * 1024 * 1024;
+
+/** 文件最后 ROUTER_TAIL_BYTES 里的完整行（开头那半行丢掉）。 */
+function recentLines(file: string): string[] {
+  const size = statSync(file).size;
+  if (size <= ROUTER_TAIL_BYTES) return readFileSync(file, "utf8").split("\n");
+  const fd = openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(ROUTER_TAIL_BYTES);
+    readSync(fd, buffer, 0, ROUTER_TAIL_BYTES, size - ROUTER_TAIL_BYTES);
+    return buffer.toString("utf8").split("\n").slice(1);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 会话记录里一条 assistant 消息的文字：只看 text 部分。 */
+function assistantMessageText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part): part is { type: "text"; text: string } => Boolean(part) && typeof part === "object" && (part as { type?: string }).type === "text" && typeof (part as { text?: unknown }).text === "string")
+    .map((part) => part.text)
+    .join("\n");
 }
 
 function decodeEntities(text: string): string {
@@ -175,6 +257,8 @@ function sameUrl(a: string, b: string): boolean {
  */
 export class FeedService {
   private cron?: Cron;
+  /** 一次节拍还没跑完时不让下一拍叠上来（判断会话可能比 15 分钟长）。 */
+  private running = false;
 
   constructor(private readonly runtime: HobRuntime) {}
 
@@ -301,6 +385,167 @@ export class FeedService {
     this.saveState({ ...state, rounds: { ...state.rounds, [assistantId]: now.toISOString() } });
   }
 
+  /** 关注清单的原始状态；文件断了或格式不对就当空，不挡住别的功能。 */
+  private watch(): WatchState {
+    try {
+      const raw = JSON.parse(readFileSync(watchFile(this.runtime.home), "utf8")) as Partial<WatchState>;
+      const source = raw.assistants && typeof raw.assistants === "object" && !Array.isArray(raw.assistants) ? raw.assistants : {};
+      const assistants: Record<string, WatchItemState[]> = {};
+      for (const [assistantId, items] of Object.entries(source)) {
+        if (!Array.isArray(items)) continue;
+        assistants[assistantId] = items.filter((item): item is WatchItemState => Boolean(item)
+          && typeof item === "object"
+          && typeof (item as WatchItemState).id === "string"
+          && typeof (item as WatchItemState).target === "string"
+          && typeof (item as WatchItemState).why === "string"
+          && isWatchKind(String((item as WatchItemState).kind))
+          && Array.isArray((item as WatchItemState).seen));
+      }
+      return { assistants };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取关注清单失败：", error);
+      return { assistants: {} };
+    }
+  }
+
+  private saveWatch(state: WatchState): void {
+    const file = watchFile(this.runtime.home);
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+    renameSync(tmp, file);
+  }
+
+  /** 一个助手现在的清单（含巡查状态）；没有就是空数组。 */
+  watchItems(assistantId: string): WatchItemState[] {
+    return this.watch().assistants[assistantId] ?? [];
+  }
+
+  /** 设置页的只读清单：只给界面要的字段，按助手分组，空的助手不列。 */
+  watchView(): FeedWatchView {
+    const state = this.watch();
+    const groups: FeedWatchGroup[] = [];
+    for (const assistant of this.runtime.store.assistants()) {
+      const items = state.assistants[assistant.id] ?? [];
+      if (!items.length) continue;
+      groups.push({
+        assistantId: assistant.id,
+        assistantName: assistant.name,
+        items: items.map((item) => this.watchItemView(item)),
+      });
+    }
+    return { groups };
+  }
+
+  private watchItemView(item: WatchItemState): FeedWatchItem {
+    return {
+      id: item.id,
+      kind: item.kind,
+      target: item.target,
+      why: item.why,
+      createdAt: item.createdAt,
+      ...(item.checkedAt ? { checkedAt: item.checkedAt } : {}),
+      ...(item.foundAt ? { foundAt: item.foundAt } : {}),
+      ...(item.error ? { error: item.error } : {}),
+    };
+  }
+
+  /** 整份替换一个助手的清单；同一目标保留原来的巡查状态。返回给模型看的文字。 */
+  setWatch(assistantId: string, raw: unknown, now: Date = new Date()): { ok: true; items: FeedWatchItem[] } | { ok: false; reason: string } {
+    if (!Array.isArray(raw)) return { ok: false, reason: "items 要是数组，每项写 { kind, target, why }。" };
+    if (raw.length > WATCH_MAX_ITEMS) return { ok: false, reason: `一个助手最多盯 ${WATCH_MAX_ITEMS} 项，现在给了 ${raw.length} 项。挑最在意的几项，其余的合并或者拿掉。` };
+    const previous = this.watchItems(assistantId);
+    const items: WatchItemState[] = [];
+    for (const [index, entry] of raw.entries()) {
+      const at = `第 ${index + 1} 项`;
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return { ok: false, reason: `${at}不是对象，要写成 { kind, target, why }。` };
+      const item = entry as { kind?: unknown; target?: unknown; why?: unknown };
+      const kind = typeof item.kind === "string" ? item.kind.trim() : "";
+      const target = typeof item.target === "string" ? item.target.trim() : "";
+      const why = typeof item.why === "string" ? item.why.trim() : "";
+      if (!isWatchKind(kind)) return { ok: false, reason: `${at}的 kind 是「${kind || "空"}」，只能是 github、rss、page、search。` };
+      if (!why) return { ok: false, reason: `${at}的 why 是空的。写清楚为什么盯它，引用用户说过的话。` };
+      const targetError = watchTargetError(kind, target);
+      if (targetError) return { ok: false, reason: `${at}：${targetError}` };
+      if (items.some((existing) => sameWatchTarget(kind, existing.target, target))) return { ok: false, reason: `${at}和前面一项盯的是同一个目标，同一个助手里每个目标只留一项。` };
+      const kept = previous.find((old) => old.kind === kind && sameWatchTarget(kind, old.target, target));
+      items.push(kept
+        ? { ...kept, why }
+        : { id: newId("w-", 6), kind, target, why, createdAt: now.toISOString(), seen: [] });
+    }
+    const state = this.watch();
+    this.saveWatch({ ...state, assistants: { ...state.assistants, [assistantId]: items } });
+    return { ok: true, items: items.map((item) => this.watchItemView(item)) };
+  }
+
+  /** 清单带给每日一轮的事实：每项一行，附上次查到新东西、报错、一直没东西。 */
+  private watchFactsText(assistantId: string, now: Date): string[] {
+    const items = this.watchItems(assistantId);
+    if (!items.length) return ["你现在的关注清单：（空）", "关注清单可以先用 set_watch 立起来。"];
+    const lines = [`你现在的关注清单（${items.length} 项）：`];
+    for (const item of items) {
+      const status = item.error
+        ? `上次巡查失败：${item.error}`
+        : item.foundAt
+          ? `上次查到新东西：${agoText(this.timezone, new Date(item.foundAt), now)}`
+          : "一直没查到新东西";
+      lines.push(`- [${item.kind}] ${item.target}：${item.why}（${status}）`);
+    }
+    return lines;
+  }
+
+  /** 候选文件：只认结构完整的行；超过 3 天没判断的丢掉。 */
+  private candidates(now: Date = new Date()): FeedCandidate[] {
+    const file = candidatesFile(this.runtime.home);
+    if (!existsSync(file)) return [];
+    const kept: FeedCandidate[] = [];
+    let dropped = false;
+    const expire = now.getTime() - CANDIDATE_EXPIRE_MS;
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let candidate: FeedCandidate;
+      try {
+        candidate = JSON.parse(line) as FeedCandidate;
+      } catch {
+        dropped = true;
+        continue;
+      }
+      const foundAt = Date.parse(candidate.foundAt);
+      if (!Number.isFinite(foundAt) || foundAt < expire || !candidate.id || !candidate.assistantId || !candidate.target) {
+        dropped = true;
+        continue;
+      }
+      kept.push(candidate);
+    }
+    if (dropped) this.saveCandidates(kept);
+    return kept.sort((a, b) => a.foundAt.localeCompare(b.foundAt));
+  }
+
+  private saveCandidates(candidates: FeedCandidate[]): void {
+    const file = candidatesFile(this.runtime.home);
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, candidates.map((candidate) => JSON.stringify(candidate)).join("\n") + (candidates.length ? "\n" : ""));
+    renameSync(tmp, file);
+  }
+
+  private appendCandidates(candidates: FeedCandidate[]): void {
+    if (!candidates.length) return;
+    const file = candidatesFile(this.runtime.home);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, candidates.map((candidate) => JSON.stringify(candidate)).join("\n") + "\n");
+  }
+
+  private removeCandidates(ids: Set<string>, now: Date = new Date()): void {
+    if (!ids.size) return;
+    this.saveCandidates(this.candidates(now).filter((candidate) => !ids.has(candidate.id)));
+  }
+
+  /** 还没判断的新东西；超过 3 天的读的时候就丢掉。 */
+  pendingCandidates(now: Date = new Date()): FeedCandidate[] {
+    return this.candidates(now);
+  }
+
   start(): void {
     this.reload();
   }
@@ -310,15 +555,12 @@ export class FeedService {
     this.cron = undefined;
   }
 
-  /** 开关或间隔变了：按现在的设置重新排。和主动联系同一个间隔，安静时段也同一套。 */
+  /** 开关变了：按现在开没开重新排巡查；巡查不再借主动联系的间隔。 */
   reload(): void {
     this.cron?.stop();
     this.cron = undefined;
-    const settings = this.settings();
-    if (!settings.enabled) return;
-    const proactive = this.runtime.settings.settings.general.proactive;
-    const minutes = proactive?.intervalMinutes && proactive.intervalMinutes >= 30 ? proactive.intervalMinutes : 60;
-    this.cron = new Cron(intervalCron(minutes), { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态这一轮失败：", error)));
+    if (!this.settings().enabled) return;
+    this.cron = new Cron(WATCH_CRON, { timezone: this.timezone }, () => void this.look().catch((error) => console.error("动态巡查失败：", error)));
   }
 
   nextRunAt(): Date | undefined {
@@ -351,26 +593,251 @@ export class FeedService {
       .sort((a, b) => (rounds[a.id] ?? "").localeCompare(rounds[b.id] ?? ""));
   }
 
-  /** 到点看一眼：安静时段不跑，发满了不跑，一次只让一个助手做一轮。 */
+  /** 每一拍：先巡查（代码，不调模型），再判断新东西，最后最多起一个每日一轮。 */
   async look(now: Date = new Date()): Promise<void> {
-    const settings = this.settings();
-    if (!settings.enabled) return;
+    if (!this.settings().enabled || this.running) return;
+    this.running = true;
+    try {
+      await this.patrol(now);
+      await this.judge(now);
+      await this.dailyRound(now);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** 巡查：按每项自己的间隔到期才查；只有第一次查记基线，不算新东西。 */
+  async patrol(now: Date = new Date()): Promise<void> {
+    if (!this.settings().enabled) return;
+    const state = this.watch();
+    for (const [assistantId, items] of Object.entries(state.assistants)) {
+      for (const item of items) {
+        const checkedAt = item.checkedAt ? Date.parse(item.checkedAt) : Number.NaN;
+        if (Number.isFinite(checkedAt) && now.getTime() - checkedAt < watchIntervalMs(item.kind)) continue;
+        await this.checkWatchItem(assistantId, item, now);
+      }
+    }
+  }
+
+  /** 查一项：成功的指纹记进 seen，有新的就追加候选；失败记 error，下次照常再查。 */
+  private async checkWatchItem(assistantId: string, item: WatchItemState, now: Date): Promise<void> {
+    try {
+      const result = await this.inspectWatchItem(item);
+      const first = !item.checkedAt;
+      const seen = new Set(item.seen);
+      const fresh = first ? [] : result.entries.filter((entry) => !seen.has(entry.fingerprint));
+      const merged = [...item.seen];
+      for (const entry of result.entries) if (!merged.includes(entry.fingerprint)) merged.push(entry.fingerprint);
+      const next: WatchItemState = {
+        ...item,
+        checkedAt: now.toISOString(),
+        seen: merged.slice(-WATCH_MAX_SEEN),
+        ...(result.snapshot ? { snapshot: result.snapshot } : {}),
+        ...(fresh.length ? { foundAt: now.toISOString() } : {}),
+      };
+      delete next.error;
+      this.replaceWatchItem(assistantId, next);
+      if (fresh.length) {
+        this.appendCandidates(fresh.map((entry) => ({
+          id: newId("c-", 6),
+          assistantId,
+          itemId: item.id,
+          kind: item.kind,
+          target: item.target,
+          why: item.why,
+          title: entry.title,
+          ...(entry.link ? { url: entry.link } : {}),
+          ...(entry.date ? { date: entry.date } : {}),
+          ...(entry.summary ? { summary: entry.summary } : {}),
+          foundAt: now.toISOString(),
+        })));
+      }
+    } catch (error) {
+      const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
+      if (!current) return;
+      // 出错不动 checkedAt：这一项下一拍就再试，第一次成功时仍按基线记
+      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** 按 id 替换一项：巡查在网络上等的时候清单可能被每日一轮改过，不能把整份旧状态写回去。 */
+  private replaceWatchItem(assistantId: string, next: WatchItemState): void {
+    const state = this.watch();
+    const items = state.assistants[assistantId] ?? [];
+    if (!items.some((item) => item.id === next.id)) return;
+    this.saveWatch({ ...state, assistants: { ...state.assistants, [assistantId]: items.map((item) => item.id === next.id ? next : item) } });
+  }
+
+  /** 按 kind 去查：GitHub 走 releases.atom；RSS 解析；网页取正文算哈希；搜索只看结果网址。 */
+  private async inspectWatchItem(item: WatchItemState): Promise<{ entries: { title: string; link?: string; date?: string; summary?: string; fingerprint: string }[]; snapshot?: string }> {
+    if (item.kind === "github") return { entries: await this.fetchFeedEntries(releaseFeedUrl(item.target)) };
+    if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
+    const service = new WebSearch(
+      this.runtime.home,
+      () => this.runtime.settings.settings.search,
+      undefined,
+      {},
+      () => this.runtime.settings.settings.providers,
+    );
+    if (item.kind === "page") {
+      const page = await service.fetch(item.target);
+      // 指纹去掉空白；变化的那一段用原文，读起来才是句子
+      const text = page.text.trim();
+      const fingerprint = pageFingerprint(page.text);
+      const changed = item.snapshot ? changedExcerpt(item.snapshot, text) : "";
+      return {
+        snapshot: text.slice(0, 40_000),
+        entries: [{ title: page.title?.trim() || item.target, link: item.target, summary: changed || undefined, fingerprint }],
+      };
+    }
+    const providers = this.runtime.settings.settings.search.filter((provider) => provider.enabled);
+    const chosen = providers.find((provider) => provider.name === "searxng") ?? providers[0];
+    if (!chosen) throw new Error("没有启用联网搜索，这一项搜不了。");
+    const search = new WebSearch(this.runtime.home, () => [chosen], undefined, {}, () => this.runtime.settings.settings.providers);
+    const result = await search.search(item.target, "fast", 8);
+    return {
+      entries: result.results.map((entry) => ({
+        title: entry.title || entry.url,
+        link: entry.url,
+        summary: entry.snippet || undefined,
+        fingerprint: normalizeSearchUrl(entry.url),
+      })),
+    };
+  }
+
+  /** 抓一份 RSS / Atom：不走搜索服务商，直接取 XML。 */
+  private async fetchFeedEntries(url: string): Promise<{ title: string; link?: string; date?: string; summary?: string; fingerprint: string }[]> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        redirect: "follow",
+        headers: { "user-agent": "Mozilla/5.0 (compatible; HobFeed/1.0)", accept: "application/atom+xml,application/rss+xml,application/xml,text/xml,*/*" },
+      });
+      if (!response.ok) throw new Error(`订阅返回 ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。`);
+      const xml = (await response.text()).slice(0, RSS_MAX_BYTES);
+      return parseFeed(xml, url);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw new Error(`订阅 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。`);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 判断：安静时段不跑，当天发满不跑；有新东西的助手各起一个短会话，一次最多带 5 条。 */
+  async judge(now: Date = new Date()): Promise<void> {
+    if (!this.settings().enabled) return;
     if (this.runtime.proactive.isQuiet(now)) return;
     if (this.remainingToday(now) <= 0) return;
+    const candidates = this.candidates(now);
+    const byAssistant = new Map<string, FeedCandidate[]>();
+    for (const candidate of candidates) {
+      const list = byAssistant.get(candidate.assistantId) ?? [];
+      list.push(candidate);
+      byAssistant.set(candidate.assistantId, list);
+    }
+    for (const assistant of this.runtime.store.assistants()) {
+      if (this.remainingToday(now) <= 0 || this.tooSoon(now)) break;
+      const batch = (byAssistant.get(assistant.id) ?? []).slice(0, JUDGE_BATCH);
+      if (!batch.length) continue;
+      await this.runJudge(assistant, batch, now);
+    }
+  }
+
+  /** 判断会话：短上下文，用后台轻量模型、低思考档；这一批判断完就从候选里删掉。 */
+  async runJudge(assistant: Assistant, batch: FeedCandidate[], now: Date): Promise<void> {
+    // 进程刚起来、还没人打开过模型设置时注册表是空的：先把现在可用的模型拉一遍
+    try {
+      await this.runtime.models.get();
+    } catch (error) {
+      console.error(`动态判断读不到模型列表（${assistant.id}）：`, error);
+      return;
+    }
+    const picked = this.judgeModel(assistant);
+    if (!picked) return;
+    let blockedByInterval = false;
+    const fetchService = new WebSearch(this.runtime.home, () => this.runtime.settings.settings.search, undefined, {}, () => this.runtime.settings.settings.providers);
+    const tools: ToolDefinition<any, any>[] = [
+      this.postFeedTool(assistant.id, { maxPosts: JUDGE_POSTS, onBlocked: (blocked) => { if (blocked === "interval") blockedByInterval = true; } }),
+      webFetchTool(fetchService),
+    ];
+    const dir = assistantFeedDir(this.runtime.home, assistant.id);
+    mkdirSync(dir, { recursive: true });
+    const stamp = now.toISOString().replace(/[:.]/g, "-");
+    try {
+      const opened = await this.runtime.pi.open({
+        file: join(dir, `${stamp}-judge.jsonl`),
+        cwd: dir,
+        model: picked.ref,
+        thinking: picked.thinking,
+        memory: this.runtime.settings.memory().provider as "off" | "local" | "kioku" | "lore",
+        systemPrompt: () => this.judgeSystemPrompt(assistant),
+        tools: tools.map((tool) => tool.name),
+        customTools: tools,
+      });
+      try {
+        await opened.session.prompt(this.judgeFactsText(assistant, batch, now));
+      } finally {
+        opened.session.dispose();
+      }
+      if (!blockedByInterval) this.removeCandidates(new Set(batch.map((candidate) => candidate.id)), now);
+    } catch (error) {
+      // 判断没跑完：这一批留着，下一次巡查后再判断
+      console.error(`动态判断失败（${assistant.id}）：`, error);
+    }
+  }
+
+  /** 判断用的模型：有推荐模型用它，否则用这个助手的任务模型；思考档都用低档。 */
+  private judgeModel(assistant: Assistant): { ref: string; thinking: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" } | undefined {
+    const settings = this.runtime.settings.settings.models;
+    const suggested = settings.suggest;
+    let ref: string | undefined;
+    if (suggested?.ref && this.runtime.models.find(suggested.ref)) ref = suggested.ref;
+    else {
+      try {
+        ref = jobModel({ settings, assistant: assistantForPlace(this.runtime.store, assistant, undefined, this.runtime.models, settings), catalog: this.runtime.models }).model.ref;
+      } catch (error) {
+        console.error(`动态判断没有可用模型（${assistant.id}）：`, error);
+        return undefined;
+      }
+    }
+    if (!ref || !this.runtime.models.find(ref)) return undefined;
+    return { ref, thinking: fitThinking(thinkingLevelsOf(this.runtime.models.find(ref)), "low") };
+  }
+
+  /** 每日一轮：跟着巡查节拍走，一次最多一个；安静结束后的第一拍只巡查和判断。 */
+  private async dailyRound(now: Date): Promise<void> {
+    if (this.runtime.proactive.isQuiet(now)) return;
+    if (this.runtime.proactive.isQuiet(new Date(now.getTime() - WATCH_BEAT_MS))) return;
+    if (this.remainingToday(now) <= 0) return;
+    // 刚发过一条：这一轮发不出去，等下一拍，不记成今天轮过
+    if (this.tooSoon(now)) return;
     const assistant = this.dueAssistants(now)[0];
     if (!assistant) return;
     try {
       await this.runRound(assistant, now);
     } finally {
-      // 这一轮做过就记上：失败也不在同一小时里反复重试
+      // 这一轮做过就记上：失败也不在同一天里反复重试
       this.markRound(assistant.id, now);
     }
   }
 
-  /** 动态这一轮的系统提示词：身份、职责、用户信息、规则、记忆，加上票里的那几段。 */
+  /** 每日一轮的系统提示词：动态这一轮，加上关注清单那一段和这个助手的身份、职责、用户信息、规则、记忆。 */
   systemPrompt(assistant: Assistant): string {
+    return [FEED_PROMPT, "", WATCH_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  }
+
+  /** 判断会话的系统提示词：票里的判断说明，后面接和每日一轮一样的身份、职责、用户信息、规则、记忆。 */
+  judgeSystemPrompt(assistant: Assistant): string {
+    return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  }
+
+  /** 两个会话共用的一段：身份、职责、用户信息、规则、本地记忆。 */
+  private profilePrompt(assistant: Assistant): string[] {
     const general = this.runtime.settings.settings.general;
-    const lines = [FEED_PROMPT, "", `你是「${assistant.name}」，职责：${assistant.duty}。`];
+    const lines = [`你是「${assistant.name}」，职责：${assistant.duty}。`];
     if (assistant.dutyLong?.trim()) lines.push(`详细职责：${assistant.dutyLong.trim()}`);
     const about = [
       general.aboutYou.name && `称呼：${general.aboutYou.name}`,
@@ -382,7 +849,7 @@ export class FeedService {
     if (rules.length) lines.push("", "用户定的规则：", ...rules.map((rule) => `- ${rule.text}`));
     const memory = this.memoryText();
     if (memory) lines.push("", "记忆里记着的（用户以前的偏好、决定和约定）：", memory);
-    return lines.join("\n");
+    return lines;
   }
 
   private memoryText(): string | undefined {
@@ -425,12 +892,6 @@ export class FeedService {
       .sort((a, b) => b.at.localeCompare(a.at))
       .slice(0, PREVIOUS_POSTS);
     const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
-    const reactionText = (record: FeedRecord): string => {
-      if (record.reaction === "less") return "不感兴趣";
-      if (starred.has(record.id)) return "收藏了";
-      if ((record.chats ?? 0) > 0) return "拿去聊过";
-      return record.seen ? "看过没反应" : "还没看";
-    };
     const lines = [
       `【现在】${nowText(this.timezone, now)}`,
       `今天还能发 ${this.remainingToday(now)} 条。`,
@@ -439,18 +900,118 @@ export class FeedService {
       ...(kept.length ? kept.map((entry) => `- ${entry.text}`) : ["（没有）"]),
       "",
       `你以前发过的动态（最近 ${PREVIOUS_POSTS} 条，带用户的反应）：`,
-      ...(previous.length ? previous.map((record) => `- [${record.at}] ${record.text.replace(/\s+/g, " ")}（${reactionText(record)}）`) : ["（还没有发过）"]),
+      ...(previous.length ? previous.map((record) => `- [${record.at}] ${record.text.replace(/\s+/g, " ")}（${this.reactionText(record, starred)}）`) : ["（还没有发过）"]),
+      "",
+      ...this.watchFactsText(assistant.id, now),
+      "",
+      "今天所有助手已经发过的动态：",
+      ...this.todayPostsLines(assistant.id, now),
+      "",
+      "最近 24 小时主动联系发给用户的话：",
+      ...this.proactiveLines(now),
     ];
     return lines.join("\n");
   }
 
-  /** 发一条：先挡发满、重复网址、网址打不开，再存下来。 */
-  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date()): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string }> {
+  /** 判断会话的事实：这一批新东西、对应的关注项、这个助手最近的动态、今天所有助手的动态、最近主动联系说过的话。 */
+  judgeFactsText(assistant: Assistant, batch: FeedCandidate[], now: Date = new Date()): string {
+    const starred = new Set(this.runtime.store.stars().filter((star) => star.conversation.kind === "feed").map((star) => star.itemId));
+    const previous = this.records()
+      .filter((record) => record.assistantId === assistant.id)
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, JUDGE_PREVIOUS_POSTS);
+    const lines = [
+      `【现在】${nowText(this.timezone, now)}`,
+      `今天还能发 ${this.remainingToday(now)} 条。`,
+      "",
+      `这一批新东西（${batch.length} 条）：`,
+    ];
+    for (const candidate of batch) {
+      lines.push(`- ${candidate.title}`);
+      lines.push(`  链接：${candidate.url ?? "（没有）"}`);
+      lines.push(`  日期：${candidate.date ?? "（原文没有写）"}`);
+      lines.push(`  摘要：${candidate.summary?.replace(/\s+/g, " ").trim() || "（原文没有摘要，需要时读链接那一页）"}`);
+      lines.push(`  为什么盯它：[${candidate.kind}] ${candidate.target}——${candidate.why}`);
+    }
+    lines.push("", `你这个助手最近 ${JUDGE_PREVIOUS_POSTS} 条动态和用户的反应：`);
+    lines.push(...(previous.length ? previous.map((record) => `- [${record.at}] ${record.text.replace(/\s+/g, " ")}（${this.reactionText(record, starred)}）`) : ["（还没有发过）"]));
+    lines.push("", "今天所有助手已经发过的动态：", ...this.todayPostsLines(assistant.id, now));
+    lines.push("", "最近 24 小时主动联系发给用户的话：", ...this.proactiveLines(now));
+    return lines.join("\n");
+  }
+
+  private reactionText(record: FeedRecord, starred: Set<string>): string {
+    if (record.reaction === "less") return "不感兴趣";
+    if (starred.has(record.id)) return "收藏了";
+    if ((record.chats ?? 0) > 0) return "拿去聊过";
+    return record.seen ? "看过没反应" : "还没看";
+  }
+
+  /** 今天别的助手发过的动态；自己发过的那一条在最近动态里已经列了，这里不重复。 */
+  private todayPostsLines(assistantId: string, now: Date): string[] {
+    const today = localDate(this.timezone, now);
+    const posts = this.records()
+      .filter((record) => record.assistantId !== assistantId && localDate(this.timezone, new Date(record.at)) === today)
+      .sort((a, b) => a.at.localeCompare(b.at));
+    return posts.length
+      ? posts.map((record) => `- [${localClock(this.timezone, new Date(record.at))}] ${this.runtime.store.assistant(record.assistantId)?.name ?? record.assistantId}：${record.text.replace(/\s+/g, " ")}`)
+      : ["（今天还没有别的助手发过）"];
+  }
+
+  /** 最近 24 小时主动联系在主对话里真正说给用户的话；NO_REPLY 和用户的消息不算。 */
+  private proactiveLines(now: Date): string[] {
+    const since = now.getTime() - 24 * 60 * 60 * 1000;
+    const lines: string[] = [];
+    for (const assistant of this.runtime.store.assistants()) {
+      const file = this.runtime.store.routerFile(assistant.id);
+      if (!existsSync(file)) continue;
+      let proactive = false;
+      for (const line of recentLines(file)) {
+        if (!line.trim()) continue;
+        let entry: { type?: string; customType?: string; details?: { proactive?: boolean }; timestamp?: string; message?: { role?: string; content?: unknown; stopReason?: string } };
+        try {
+          entry = JSON.parse(line) as typeof entry;
+        } catch {
+          continue;
+        }
+        if (entry.type === "custom_message" && entry.customType === "hob.event") {
+          proactive = entry.details?.proactive === true;
+          continue;
+        }
+        if (entry.type !== "message") continue;
+        const message = entry.message;
+        if (message?.role === "user") {
+          proactive = false;
+          continue;
+        }
+        if (!proactive || message?.role !== "assistant" || message.stopReason === "error") continue;
+        const at = Date.parse(String(entry.timestamp ?? ""));
+        if (!Number.isFinite(at) || at < since) continue;
+        const text = assistantMessageText(message.content).replace(/\s+/g, " ").trim();
+        if (!text || text === "NO_REPLY") continue;
+        lines.push(`- [${nowText(this.timezone, new Date(at))}] ${assistant.name}：${text}`);
+      }
+    }
+    return lines.length ? lines : ["（最近 24 小时没有主动联系说过话）"];
+  }
+
+  /** 发一条：先挡发满、间隔、重复网址、网址打不开，再存下来。 */
+  async addPost(assistantId: string, text: string, url?: string, now: Date = new Date(), options: { sameSession?: boolean } = {}): Promise<{ ok: true; post: FeedPost; remaining: number } | { ok: false; reason: string; blocked?: "interval" | "daily" }> {
     const body = text.trim();
     if (!body) return { ok: false, reason: "正文是空的。写两三句到五六句，说清是什么、为什么跟用户有关。" };
     const settings = this.settings();
     if (!settings.enabled) return { ok: false, reason: "用户关掉了动态，这一轮不要发。" };
-    if (this.remainingToday(now) <= 0) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。` };
+    if (this.remainingToday(now) <= 0) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
+    // 所有助手合计，两条动态之间至少隔 30 分钟；同一轮里接着发的第二条不算（一轮的条数另有上限）
+    const latest = this.latestPostAt();
+    if (!options.sameSession && latest && now.getTime() - latest < POST_INTERVAL_MS) {
+      const next = new Date(latest + POST_INTERVAL_MS);
+      return {
+        ok: false,
+        reason: `两条动态之间至少隔 30 分钟。上一条刚发过，${localClock(this.timezone, next)} 之后才能再发；这一批留到下次判断。`,
+        blocked: "interval",
+      };
+    }
     const wanted = url?.trim();
     if (wanted) {
       const since = now.getTime() - URL_DAYS * 24 * 60 * 60 * 1000;
@@ -480,8 +1041,23 @@ export class FeedService {
     return { ok: true, post, remaining: this.remainingToday(now) };
   }
 
+  /** 最近一条动态的时间（毫秒）；还没有发过是 0。 */
+  private latestPostAt(): number {
+    return this.records().reduce((last, record) => {
+      const at = Date.parse(record.at);
+      return Number.isFinite(at) && at > last ? at : last;
+    }, 0);
+  }
+
+  /** 离上一条动态还不到 30 分钟：这一拍不开会话（开了也发不出去，白花 token），等下一拍。 */
+  private tooSoon(now: Date): boolean {
+    const latest = this.latestPostAt();
+    return latest > 0 && now.getTime() - latest < POST_INTERVAL_MS;
+  }
+
   /** post_feed 工具：链接块由代码取，模型只给正文和依据的那一页。 */
-  postFeedTool(assistantId: string): ToolDefinition<any, any> {
+  postFeedTool(assistantId: string, options: { maxPosts?: number; onBlocked?: (blocked: "interval" | "daily" | "round") => void } = {}): ToolDefinition<any, any> {
+    let posted = 0;
     return {
       name: "post_feed",
       label: "发动态",
@@ -491,9 +1067,41 @@ export class FeedService {
         url: Type.Optional(Type.String({ description: "这条依据的网页地址" })),
       }),
       execute: async (_id: string, params: any) => {
-        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : undefined);
-        if (!result.ok) return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };
+        if (options.maxPosts !== undefined && posted >= options.maxPosts) {
+          options.onBlocked?.("round");
+          return { content: [{ type: "text" as const, text: `这一轮最多发 ${options.maxPosts} 条，这一条不发。` }], details: undefined, isError: true };
+        }
+        const result = await this.addPost(assistantId, String(params.text ?? ""), typeof params.url === "string" ? params.url : undefined, new Date(), { sameSession: posted > 0 });
+        if (!result.ok) {
+          if (result.blocked) options.onBlocked?.(result.blocked);
+          return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };
+        }
+        posted += 1;
         return { content: [{ type: "text" as const, text: `已发出，今天还能发 ${result.remaining} 条。` }], details: { id: result.post.id } };
+      },
+    };
+  }
+
+  /** set_watch 工具：整份替换关注清单；格式不对说清哪一项、怎么改。 */
+  setWatchTool(assistantId: string): ToolDefinition<any, any> {
+    return {
+      name: "set_watch",
+      label: "更新关注清单",
+      description: "整份替换这个助手的关注清单。items 每项写 { kind, target, why }：kind 是 github、rss、page 或 search；github 的 target 是 owner/repo，rss 和 page 是 http(s) 地址，search 是搜索词；why 写为什么盯它，引用用户说过的话。一个助手最多 12 项，同一个目标只留一项。",
+      parameters: Type.Object({
+        items: Type.Array(Type.Object({
+          kind: Type.Union([Type.Literal("github"), Type.Literal("rss"), Type.Literal("page"), Type.Literal("search")]),
+          target: Type.String(),
+          why: Type.String(),
+        })),
+      }),
+      execute: async (_id: string, params: any) => {
+        const result = this.setWatch(assistantId, params.items);
+        if (!result.ok) return { content: [{ type: "text" as const, text: result.reason }], details: undefined, isError: true };
+        const lines = [`已保存 ${result.items.length} 项：`];
+        if (!result.items.length) lines.push("（清单现在是空的）");
+        for (const item of result.items) lines.push(`- [${item.kind}] ${item.target}：${item.why}`);
+        return { content: [{ type: "text" as const, text: lines.join("\n") }], details: { items: result.items } };
       },
     };
   }
@@ -506,6 +1114,13 @@ export class FeedService {
     // 没有联网搜索就没法去外面找新东西：这一轮不跑，也不占今天的次数
     if (!tools.length) {
       console.error(`动态这一轮跳过：「${assistant.name}」没有可用的联网搜索。`);
+      return;
+    }
+    // 进程刚起来、还没人打开过模型设置时注册表是空的：先把现在可用的模型拉一遍
+    try {
+      await this.runtime.models.get();
+    } catch (error) {
+      console.error(`动态这一轮读不到模型列表（${assistant.id}）：`, error);
       return;
     }
     const picked = jobModel({
@@ -524,8 +1139,8 @@ export class FeedService {
         thinking: picked.model.thinking,
         memory: this.runtime.settings.memory().provider as "off" | "local" | "lore",
         systemPrompt: () => this.systemPrompt(assistant),
-        tools: [...tools.map((tool) => tool.name), "post_feed"],
-        customTools: [...tools, this.postFeedTool(assistant.id)],
+        tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],
+        customTools: [...tools, this.postFeedTool(assistant.id, { maxPosts: DAILY_ROUND_POSTS }), this.setWatchTool(assistant.id)],
       });
       try {
         await opened.session.prompt(this.factsText(assistant, now));

@@ -29,6 +29,14 @@ hands longer work to background jobs, and checks with you when your rules say a 
 - **Finished work becomes a skill.** When an approach is worth keeping, whoever did the work writes it up as a skill: the assistant for what it did itself, or the job when the assistant asks it to review. Later jobs use it, and every change is kept as a new version.
 - **The assistant comes to you when it should.** During the day Hob collects the things worth your attention from every assistant and hands them to the main assistant, which decides whether to bring them to you. Something you mentioned that will have a follow-up later, the assistant notes and comes back to on its own.
 
+## Home and feed
+
+Hob opens on a home page that shows what is going on across your assistants: what waits for your answer, what is running, today's schedules and finished work, your apps, and a few suggestions drawn from the work in flight. **Edit home** chooses and arranges its modules. A narrow rail on the left reaches the feed, apps, favorites, the knowledge base and plugins in one click.
+
+The feed is where assistants post what they found for you: news about the things you talked about, each with the page it came from. Discuss a post, save it, or mark it not interested, and the next round takes that into account. It sends no notifications; it waits for you to come and read.
+
+![Home: what waits for you, what is running and today's schedule; below it the feed, with posts in two columns and their source pages](docs/screenshots/en/home.png)
+
 ## Cards in the chat
 
 Assistants and plugins can send structured cards right inside a conversation—tables, collapsible details, toggles and forms—so you don't have to copy things back and forth. When an assistant needs your input, it uses a card too, combining multiple-choice questions and fill-in fields so you can answer everything in one go.
@@ -45,13 +53,13 @@ For a larger piece of work, the group owner opens a topic and the team works thr
 
 ## Apps
 
-When you want something that stays up, like a small dashboard or a tool page, the assistant starts it as an app: a program Hob keeps running and restarts if it crashes, shown as a card in the conversation that created it. By default only you can open it; you can also share it with people who have its access key, or with anyone. The app page shows visits and visitors and lets you choose whether it starts with Hob.
+When you want something that stays up, like a small dashboard or a tool page, the assistant starts it as an app: a program Hob keeps running and restarts if it crashes, shown as a card in the conversation that created it. By default only you can open it; you can also share it with people who have its access key, or with anyone. Each app gets an icon: the one its page declares, one of the presets, or an image you upload; assistants can set one too, including an image they generated. The app page shows visits and visitors and lets you choose whether it starts with Hob.
 
 ![The app card in the chat, then the app page with its visit data, switching who can open it to the access key and copying the link](docs/screenshots/en/apps.webp)
 
 ## Cloud desktop
 
-Optional. Each assistant gets its own browser; a site you sign in to in one is signed in for all of them. The side panel shows the assistant's screen live while it works, and you can watch or take over: the panel expands in place, you click and type on the page yourself, then hand it back. Logins are filled by Hob itself after you approve, so passwords never pass through the assistant.
+Optional. Each assistant gets its own browser; a site you sign in to in one is signed in for all of them. The side panel shows the desktop live whenever it is awake, and you can watch or take over: the panel expands in place, you click and type on the page yourself, then hand it back. Logins are filled by Hob itself after you approve, so passwords never pass through the assistant.
 
 ![The assistant's browser moves in the side panel; Take over expands the panel in place, the user clicks and types on the page, then hands it back](docs/screenshots/en/desktop.webp)
 
@@ -63,9 +71,9 @@ Every assistant has a pixel avatar. You can switch the whole set to another styl
 
 ## On a phone
 
-Hob works in a mobile browser and can be added to the home screen as an app. Push notifications tell you when an assistant needs your answer, finishes its work or fails (HTTPS required).
+Hob works in a mobile browser and can be added to the home screen as an app. It opens on a home page made for a quick glance, with a floating tab bar for home, conversations, the feed, apps and your own menu. Push notifications tell you when an assistant needs your answer, finishes its work or fails (HTTPS required).
 
-![Hob on a phone: the home list, a job card in a conversation and the to-do list](docs/screenshots/en/mobile.png)
+![Hob on a phone: the home tab, a job card in a conversation and the to-do list](docs/screenshots/en/mobile.png)
 
 ## Plugin marketplace
 
@@ -80,10 +88,9 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 - **Web search**: OpenAI Responses API, SearXNG, Exa, Tavily, Brave, Serper, Jina, Firecrawl, Perplexity, You.com and Ollama.
 - **Memory**: stored locally, in Kioku (native HTTP/MCP integration with browser device sign-in, deployment environment takeover, and idempotent migration from local `MEMORY.md`), or in [Lore](https://github.com/FFatTiger/lore).
 - **Pages and images**: assistants can present comparisons and research as pages in the side panel, and generate or edit images through an OpenAI-compatible image API.
-- **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card.
+- **Passwords**: a built-in local vault, or Bitwarden. When a site needs a login, Hob checks the address and, once you approve, fills the username and password into the cloud desktop page itself; a new site takes one entry on a card, and a password you type yourself on the desktop can be saved for next time.
 - **Project folders**: give a group, topic or assistant a project folder when you create it. Work there starts in that folder and reads the project's `AGENTS.md`; jobs run in it, or in a subfolder such as a worktree so several can work in parallel.
 - **Favorites, search and export**: favorite a message, search every conversation, export one as Markdown.
-- **Feed**: assistants look for news about what you've talked about and post it to a feed you can discuss, save or tune down.
 - **Usage**: requests, tokens and estimated cost by model, by assistant and by background feature. Everything that calls a model without you asking (the feed, proactive messages, suggestions, topic titles) can be turned off in one place under **Settings → Background features**.
 
 ## Quick start

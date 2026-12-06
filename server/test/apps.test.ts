@@ -843,7 +843,8 @@ describe("应用发来的消息", () => {
     const started = await run("start_app", { name: "现场登记", summary: "别的语言写的常驻程序", dir, command: "bash call.sh" });
     expect(started.isError).toBeFalsy();
     const reply = join(dir, "reply.json");
-    await waitFor(() => existsSync(reply), 5_000);
+    // 重定向一打开文件就在了，curl 的返回要晚一点才写进去：等到有内容再读。
+    await waitFor(() => existsSync(reply) && readFileSync(reply, "utf8").trim() !== "", 5_000);
     expect(JSON.parse(readFileSync(reply, "utf8"))).toEqual({ value: "已收到" });
     await waitFor(() => received.mock.calls.length > 0, 5_000);
     expect(received.mock.calls[0]![1]).toBe("应用「现场登记」交来：3 号货架的扫码枪连不上了");

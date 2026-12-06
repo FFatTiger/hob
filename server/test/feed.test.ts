@@ -31,10 +31,10 @@ afterEach(() => {
 
 describe("动态设置", () => {
   it("新设置默认开、每天最多 5 条；旧设置没有这一节时补默认值", () => {
-    expect(defaultSettings("Asia/Shanghai").general.feed).toEqual({ enabled: true, dailyLimit: 5 });
+    expect(defaultSettings("Asia/Shanghai").general.feed).toEqual({ enabled: true, dailyLimit: 5, searchBudget: 30 });
     expect(feedSettings({})).toEqual(DEFAULT_FEED);
-    expect(feedSettings({ feed: { enabled: false } as unknown as FeedSettings })).toEqual({ enabled: false, dailyLimit: 5 });
-    expect(feedSettings({ feed: { enabled: true, dailyLimit: 4 } as unknown as FeedSettings })).toEqual({ enabled: true, dailyLimit: 5 });
+    expect(feedSettings({ feed: { enabled: false } as unknown as FeedSettings })).toEqual({ enabled: false, dailyLimit: 5, searchBudget: 30 });
+    expect(feedSettings({ feed: { enabled: true, dailyLimit: 4 } as unknown as FeedSettings })).toEqual({ enabled: true, dailyLimit: 5, searchBudget: 30 });
   });
 
   it("每天条数只认 3、5、10，写错直接报错；保存后读回来", () => {
@@ -42,10 +42,11 @@ describe("动态设置", () => {
     try {
       const store = new SettingsStore(home);
       const saved = store.patch(store.get().revision, { general: { feed: { enabled: false, dailyLimit: 10 } } })!;
-      expect(saved.settings.general.feed).toEqual({ enabled: false, dailyLimit: 10 });
-      expect(new SettingsStore(home).settings.general.feed).toEqual({ enabled: false, dailyLimit: 10 });
+      expect(saved.settings.general.feed).toEqual({ enabled: false, dailyLimit: 10, searchBudget: 30 });
+      expect(new SettingsStore(home).settings.general.feed).toEqual({ enabled: false, dailyLimit: 10, searchBudget: 30 });
       expect(() => store.patch(store.get().revision, { general: { feed: { enabled: true, dailyLimit: 4 } } })).toThrow(/3、5 或 10/);
       expect(() => store.patch(store.get().revision, { general: { feed: { enabled: "yes", dailyLimit: 5 } as unknown as FeedSettings } })).toThrow(/动态开关/);
+      expect(() => store.patch(store.get().revision, { general: { feed: { enabled: true, dailyLimit: 5, searchBudget: 25 } } })).toThrow(/10、30、60 或 120/);
       expect(isFeedDailyLimit(3)).toBe(true);
       expect(isFeedDailyLimit(4)).toBe(false);
     } finally {

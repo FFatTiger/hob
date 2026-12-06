@@ -272,6 +272,8 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "主动联系": "Proactive messages",
   "动态": "Feed",
   "每天最多几条": "At most per day",
+  "巡查每天最多搜几次": "Watch searches per day",
+  "清单里的搜索词按这个次数平均分到一天里轮流查，安静时段不搜。GitHub、RSS 和网页直接去对方网站查，不算在里面。": "Search terms on the watch lists take turns, spread evenly across the day; none run in quiet hours. GitHub, RSS and web pages are checked on their own sites and don't count.",
   "多久看一次": "Check in every",
   "30 分钟": "30 minutes",
   "1 小时": "1 hour",

@@ -18,6 +18,8 @@ export interface WatchItemState extends FeedWatchItem {
   seen: string[];
   /** page 上次的正文（规范化后），下一次变了用它算变化的那一段 */
   snapshot?: string;
+  /** 上次查失败的时间：失败了也等到下一个间隔再查，一直打不开的地址不会每一拍都去撞 */
+  failedAt?: string;
 }
 
 /** 一条待判断的新东西；存在 HOB_HOME/feed/candidates.jsonl。 */
@@ -40,11 +42,12 @@ export function isWatchKind(value: string): value is FeedWatchKind {
   return (WATCH_KINDS as string[]).includes(value);
 }
 
-/** 每一项隔多久查一次：搜索服务有配额，查得最慢。 */
-export function watchIntervalMs(kind: FeedWatchKind): number {
-  if (kind === "page") return 2 * 60 * 60 * 1000;
-  if (kind === "search") return 4 * 60 * 60 * 1000;
-  return 30 * 60 * 1000;
+/**
+ * 不花服务商额度的几类隔多久查一次：GitHub、RSS 和网页都是直接请求对方的网站。
+ * 搜索词另算：按每天的搜索预算摊开轮流查（见 FeedService.searchAllowance）。
+ */
+export function watchIntervalMs(kind: Exclude<FeedWatchKind, "search">): number {
+  return kind === "page" ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000;
 }
 
 /** GitHub 的 releases.atom 地址；仓库名已经校验过是 owner/repo。 */

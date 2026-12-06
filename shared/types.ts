@@ -1653,12 +1653,13 @@ export interface ProactiveSettings {
 
 /**
  * 首页动态：每天所有助手一共发几条、总开关。
- * 巡查跟着自己的 15 分钟节拍，安静时段只推迟判断，不推迟巡查。
+ * 巡查跟着自己的 15 分钟节拍；搜索词按每天的搜索预算摊到醒着的时段里轮流查，安静时段不搜。
  * 设置页在 设置 → 后台功能 → 动态。
  */
 export interface FeedSettings {
   enabled: boolean;
   dailyLimit: number; // 每天最多发几条：3、5、10
+  searchBudget: number; // 巡查每天最多搜几次（所有助手合计）：10、30、60、120
 }
 
 /**

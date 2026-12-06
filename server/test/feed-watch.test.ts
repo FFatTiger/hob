@@ -98,11 +98,10 @@ describe("关注目标和间隔", () => {
     expect(sameWatchTarget("rss", "https://example.test/a", "https://example.test/b")).toBe(false);
   });
 
-  it("GitHub 和 RSS 半小时、网页两小时、搜索四小时", () => {
+  it("GitHub 和 RSS 半小时、网页两小时（搜索词按预算另算）", () => {
     expect(watchIntervalMs("github")).toBe(30 * 60 * 1000);
     expect(watchIntervalMs("rss")).toBe(30 * 60 * 1000);
     expect(watchIntervalMs("page")).toBe(2 * 60 * 60 * 1000);
-    expect(watchIntervalMs("search")).toBe(4 * 60 * 60 * 1000);
   });
 });
 

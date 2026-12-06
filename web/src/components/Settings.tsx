@@ -49,7 +49,7 @@ import {
 } from "../../../shared/search.ts";
 import type { Palette } from "../palette.ts";
 import { proactiveSettings } from "../../../shared/proactive.ts";
-import { feedSettings } from "../../../shared/feed.ts";
+import { FEED_SEARCH_BUDGETS, feedSettings } from "../../../shared/feed.ts";
 import { backgroundSettings } from "../../../shared/background.ts";
 import type { Layout } from "../layout.ts";
 import { DEFAULT_AVATAR_SERIES } from "../../../shared/avatar-series.ts";
@@ -2441,10 +2441,11 @@ function BackgroundSection() {
   };
 
   /** 开关下面的一条细项：左边名字，右边原来的控件。 */
-  const detailRow = (key: string, label: string, control: ReactNode) => (
+  const detailRow = (key: string, label: string, control: ReactNode, note?: string) => (
     <div className="hob-row" key={key}>
       <div className="rmain">
         <div className="rname">{label}</div>
+        {note ? <div className="rprov">{note}</div> : null}
       </div>
       {control}
     </div>
@@ -2478,6 +2479,19 @@ function BackgroundSection() {
                     { value: "10", label: "10" },
                   ]}
                 />,
+              )
+            : null}
+          {feed.enabled
+            ? detailRow(
+                "feed-search-budget",
+                t("巡查每天最多搜几次"),
+                <Select
+                  value={String(feed.searchBudget)}
+                  disabled={feedback.busy}
+                  onChange={(value) => saveFeed({ ...feed, searchBudget: Number(value) })}
+                  options={FEED_SEARCH_BUDGETS.map((n) => ({ value: String(n), label: String(n) }))}
+                />,
+                t("清单里的搜索词按这个次数平均分到一天里轮流查，安静时段不搜。GitHub、RSS 和网页直接去对方网站查，不算在里面。"),
               )
             : null}
           {feed.enabled ? <FeedWatchList view={watch} error={watchError} /> : null}

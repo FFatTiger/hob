@@ -30,7 +30,7 @@ import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
-import { DEFAULT_FEED, feedSettings, isFeedDailyLimit } from "../../shared/feed.ts";
+import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
 import type { BackgroundSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
@@ -241,6 +241,7 @@ function normalizeFeed(raw: unknown, base: FeedSettings): FeedSettings {
   return {
     enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
     dailyLimit: isFeedDailyLimit(input.dailyLimit) ? input.dailyLimit : base.dailyLimit,
+    searchBudget: isFeedSearchBudget(input.searchBudget) ? input.searchBudget : base.searchBudget,
   };
 }
 
@@ -484,6 +485,9 @@ export class SettingsStore {
       }
       if (feed.dailyLimit !== undefined && !isFeedDailyLimit(feed.dailyLimit)) {
         throw new Error("每天最多发几条动态只能是 3、5 或 10。");
+      }
+      if (feed.searchBudget !== undefined && !isFeedSearchBudget(feed.searchBudget)) {
+        throw new Error("巡查每天最多搜几次只能是 10、30、60 或 120。");
       }
     }
     if (general.background !== undefined) {

@@ -138,16 +138,22 @@ describe("巡查", () => {
         { kind: "github", target: "acme/tool", why: "用户在等新版" },
         { kind: "page", target: "https://example.test/notice", why: "用户在等公告" },
       ], start);
-      const page = vi.spyOn(WebSearch.prototype, "fetch").mockResolvedValue({ text: "公告 第一版 截止 12 月 10 日", title: "公告", contentType: "text/html" });
+      // 网页直接去对方网站取，不经过搜索服务商的抓取接口
+      const providerFetch = vi.spyOn(WebSearch.prototype, "fetch");
+      let notice = "公告 第一版 截止 12 月 10 日";
+      fetchMock.mockImplementation(async (url: string) => String(url).includes("example.test/notice")
+        ? new Response(`<html><head><title>公告</title></head><body><p>${notice}</p></body></html>`, { status: 200, headers: { "content-type": "text/html" } })
+        : feedResponse(rss([{ title: "v2", link: "https://github.com/acme/tool/releases/tag/v2", guid: "v2" }])));
       await hob.runtime.feed.patrol(start);
       expect(fetchMock.mock.calls[0]![0]).toBe("https://github.com/acme/tool/releases.atom");
-      page.mockResolvedValue({ text: "公告 第二版 截止 12 月 20 日", title: "公告", contentType: "text/html" });
+      notice = "公告 第二版 截止 12 月 20 日";
       const later = new Date(start.getTime() + 2 * 60 * 60_000);
       await hob.runtime.feed.patrol(later);
       const candidate = hob.runtime.feed.pendingCandidates(later).find((entry) => entry.kind === "page");
       expect(candidate?.summary).toContain("二版");
       expect(candidate?.summary).toContain("12 月 2");
       expect(candidate?.title).toBe("公告");
+      expect(providerFetch).not.toHaveBeenCalled();
     } finally {
       hob.close();
     }
@@ -206,11 +212,15 @@ describe("巡查", () => {
         { title: "旧", link: "https://example.test/a", guid: "a" },
         { title: "也旧", link: "https://example.test/b", guid: "b" },
       ])));
+      // 失败了也等到下一个间隔：15 分钟后不重试
       await hob.runtime.feed.patrol(new Date(start.getTime() + 15 * 60_000));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.error).toContain("连不上");
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 30 * 60_000));
       const recovered = hob.runtime.feed.watchItems("hob")[0]!;
       expect(recovered.error).toBeUndefined();
       expect(recovered.seen).toEqual(["a", "b"]);
-      expect(hob.runtime.feed.pendingCandidates(new Date(start.getTime() + 15 * 60_000))).toEqual([]);
+      expect(hob.runtime.feed.pendingCandidates(new Date(start.getTime() + 30 * 60_000))).toEqual([]);
     } finally {
       hob.close();
     }
@@ -431,6 +441,69 @@ describe("判断会话的事实", () => {
       expect(judge).toContain("这一轮不是在对话，用户不在。你替用户盯着几件他在意的事");
       expect(judge).toContain("你是「Hob」，职责：主助手。");
       expect(judge).not.toContain("除了发动态，你还要维护一份关注清单。");
+    } finally {
+      hob.close();
+    }
+  });
+});
+
+describe("搜索预算", () => {
+  // 测试环境的时区是上海，安静时段 22:00–08:00：一天醒着 14 小时，56 个 15 分钟格子
+  function searchHob(budget: number) {
+    const hob = makeHob({}, { memory: "off" });
+    withFeed(hob, { searchBudget: budget } as never);
+    hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "tavily", enabled: true }]);
+    const search = vi.spyOn(WebSearch.prototype, "search").mockImplementation(async (query: string) => ({ results: [{ title: query, url: `https://example.test/${encodeURIComponent(query)}/${Date.now()}`, snippet: "", sources: [] }], errors: [], providers: ["tavily"] }) as never);
+    return { hob, search };
+  }
+
+  it("按醒着的时段平均摊开：早上只放一点，傍晚放到大半，到深夜正好用完不超", () => {
+    const { hob } = searchHob(30);
+    try {
+      expect(hob.runtime.feed.searchAllowance(new Date("2026-12-03T23:00:00Z"))).toBe(0); // 07:00 安静时段
+      expect(hob.runtime.feed.searchAllowance(new Date("2026-12-04T00:07:00Z"))).toBe(0); // 08:07 第一格，30/56 不到 1
+      expect(hob.runtime.feed.searchAllowance(new Date("2026-12-04T07:07:00Z"))).toBe(15); // 15:07，过了一半
+      expect(hob.runtime.feed.searchAllowance(new Date("2026-12-04T13:52:00Z"))).toBe(30); // 21:52，最后一格
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("一天搜的次数不超过预算；最久没查的先查，几个搜索词轮流", async () => {
+    const { hob, search } = searchHob(10);
+    try {
+      const start = new Date("2026-12-04T00:07:00Z"); // 08:07
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "search", target: "甲", why: "一" },
+        { kind: "search", target: "乙", why: "二" },
+        { kind: "search", target: "丙", why: "三" },
+      ], start);
+      for (let beat = 0; beat < 56; beat += 1) await hob.runtime.feed.patrol(new Date(start.getTime() + beat * 15 * 60_000));
+      expect(search).toHaveBeenCalledTimes(10);
+      expect(hob.runtime.feed.searchesToday(new Date(start.getTime() + 55 * 15 * 60_000))).toBe(10);
+      const counts = new Map<string, number>();
+      for (const call of search.mock.calls) counts.set(String(call[0]), (counts.get(String(call[0])) ?? 0) + 1);
+      // 10 次分给 3 个词：每个 3 或 4 次
+      expect([...counts.values()].sort()).toEqual([3, 3, 4]);
+      // 夜里不搜
+      await hob.runtime.feed.patrol(new Date("2026-12-04T15:07:00Z"));
+      expect(search).toHaveBeenCalledTimes(10);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("预算多、搜索词少时，同一个词也至少隔一小时", async () => {
+    const { hob, search } = searchHob(120);
+    try {
+      const start = new Date("2026-12-04T04:07:00Z"); // 12:07，已经攒了一大截预算
+      hob.runtime.feed.setWatch("hob", [{ kind: "search", target: "甲", why: "一" }], start);
+      await hob.runtime.feed.patrol(start);
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 15 * 60_000));
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 45 * 60_000));
+      expect(search).toHaveBeenCalledTimes(1);
+      await hob.runtime.feed.patrol(new Date(start.getTime() + 60 * 60_000));
+      expect(search).toHaveBeenCalledTimes(2);
     } finally {
       hob.close();
     }

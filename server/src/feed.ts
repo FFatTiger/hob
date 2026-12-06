@@ -15,6 +15,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
 import { newId } from "./ids.ts";
+import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
 import {
   CANDIDATE_DAYS,
   WATCH_MAX_ITEMS,
@@ -71,6 +72,8 @@ interface FeedRecord {
 interface FeedState {
   /** 每个助手最近一轮的时间（ISO）；一天最多一轮，错开排 */
   rounds: Record<string, string>;
+  /** 巡查今天搜了几次（按设置时区的日历日）；换了一天从 0 算 */
+  searches?: { date: string; count: number };
 }
 
 /** 关注清单：按助手分；巡查状态也跟着这一份走。 */
@@ -97,6 +100,8 @@ const JUDGE_POSTS = 2;
 /** 巡查节拍：每 15 分钟一次，避开整点和半点。 */
 const WATCH_CRON = "7,22,37,52 * * * *";
 const WATCH_BEAT_MS = 15 * 60 * 1000;
+/** 同一个搜索词两次之间至少隔这么久：预算多、搜索词少时也不对着同一个词连着搜。 */
+const SEARCH_MIN_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 15_000;
 const FETCH_MAX_BYTES = 500_000;
 const RSS_MAX_BYTES = 2_000_000;
@@ -365,7 +370,8 @@ export class FeedService {
   private state(): FeedState {
     try {
       const raw = JSON.parse(readFileSync(stateFile(this.runtime.home), "utf8")) as Partial<FeedState>;
-      return { rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {} };
+      const searches = raw.searches && typeof raw.searches.date === "string" && Number.isFinite(raw.searches.count) ? raw.searches : undefined;
+      return { rounds: raw.rounds && typeof raw.rounds === "object" && !Array.isArray(raw.rounds) ? raw.rounds as Record<string, string> : {}, ...(searches ? { searches } : {}) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("读取动态状态失败：", error);
       return { rounds: {} };
@@ -610,13 +616,59 @@ export class FeedService {
   async patrol(now: Date = new Date()): Promise<void> {
     if (!this.settings().enabled) return;
     const state = this.watch();
+    const searches: { assistantId: string; item: WatchItemState; last: number }[] = [];
     for (const [assistantId, items] of Object.entries(state.assistants)) {
       for (const item of items) {
-        const checkedAt = item.checkedAt ? Date.parse(item.checkedAt) : Number.NaN;
-        if (Number.isFinite(checkedAt) && now.getTime() - checkedAt < watchIntervalMs(item.kind)) continue;
+        // 成功和失败都算查过：失败的也等到下一次，一直打不开的地址不会每一拍都去撞
+        const last = Math.max(item.checkedAt ? Date.parse(item.checkedAt) : 0, item.failedAt ? Date.parse(item.failedAt) : 0);
+        if (item.kind === "search") {
+          if (!last || now.getTime() - last >= SEARCH_MIN_MS) searches.push({ assistantId, item, last });
+          continue;
+        }
+        if (last > 0 && now.getTime() - last < watchIntervalMs(item.kind)) continue;
         await this.checkWatchItem(assistantId, item, now);
       }
     }
+    // 搜索词花服务商的额度：按每天的预算摊到醒着的时段里，最久没查的先查，轮流来
+    const allowance = this.searchAllowance(now);
+    for (const { assistantId, item } of searches.sort((a, b) => a.last - b.last).slice(0, allowance)) {
+      this.countSearch(now);
+      await this.checkWatchItem(assistantId, item, now);
+    }
+  }
+
+  /**
+   * 这一拍还能搜几次：一天的预算按醒着的 15 分钟格子平均摊开，到现在为止该用掉的减去已经用掉的。
+   * 安静时段不搜（夜里查到的也要等到早上才判断），预算全留给白天。
+   */
+  searchAllowance(now: Date = new Date()): number {
+    if (this.runtime.proactive.isQuiet(now)) return 0;
+    const [hour, minute] = localClock(this.timezone, now).split(":").map(Number);
+    const midnight = now.getTime() - ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
+    let total = 0;
+    let elapsed = 0;
+    for (let slot = 0; slot < 96; slot += 1) {
+      const at = new Date(midnight + slot * WATCH_BEAT_MS);
+      if (this.runtime.proactive.isQuiet(at)) continue;
+      total += 1;
+      if (at.getTime() <= now.getTime()) elapsed += 1;
+    }
+    if (!total) return 0;
+    const due = Math.floor((this.settings().searchBudget * elapsed) / total);
+    return Math.max(0, due - this.searchesToday(now));
+  }
+
+  /** 巡查今天已经搜了几次。 */
+  searchesToday(now: Date = new Date()): number {
+    const searches = this.state().searches;
+    return searches?.date === localDate(this.timezone, now) ? searches.count : 0;
+  }
+
+  private countSearch(now: Date): void {
+    const state = this.state();
+    const today = localDate(this.timezone, now);
+    const count = state.searches?.date === today ? state.searches.count + 1 : 1;
+    this.saveState({ ...state, searches: { date: today, count } });
   }
 
   /** 查一项：成功的指纹记进 seen，有新的就追加候选；失败记 error，下次照常再查。 */
@@ -636,6 +688,7 @@ export class FeedService {
         ...(fresh.length ? { foundAt: now.toISOString() } : {}),
       };
       delete next.error;
+      delete next.failedAt;
       this.replaceWatchItem(assistantId, next);
       if (fresh.length) {
         this.appendCandidates(fresh.map((entry) => ({
@@ -655,8 +708,8 @@ export class FeedService {
     } catch (error) {
       const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
       if (!current) return;
-      // 出错不动 checkedAt：这一项下一拍就再试，第一次成功时仍按基线记
-      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error) });
+      // 出错不动 checkedAt（第一次成功时仍按基线记），记下失败时间，等下一个间隔再试
+      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error), failedAt: now.toISOString() });
     }
   }
 
@@ -672,15 +725,11 @@ export class FeedService {
   private async inspectWatchItem(item: WatchItemState): Promise<{ entries: { title: string; link?: string; date?: string; summary?: string; fingerprint: string }[]; snapshot?: string }> {
     if (item.kind === "github") return { entries: await this.fetchFeedEntries(releaseFeedUrl(item.target)) };
     if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
-    const service = new WebSearch(
-      this.runtime.home,
-      () => this.runtime.settings.settings.search,
-      undefined,
-      {},
-      () => this.runtime.settings.settings.providers,
-    );
     if (item.kind === "page") {
-      const page = await service.fetch(item.target);
+      // 直接请求这个网页，不走 Exa、Tavily 这类抓取服务：巡查一天要查很多次，走服务商会一直花它们的额度
+      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS)).catch((error: unknown) => {
+        throw new Error(error instanceof Error && error.name === "TimeoutError" ? `网页 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。` : error instanceof Error ? error.message : String(error));
+      });
       // 指纹去掉空白；变化的那一段用原文，读起来才是句子
       const text = page.text.trim();
       const fingerprint = pageFingerprint(page.text);

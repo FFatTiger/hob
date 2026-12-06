@@ -43,7 +43,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
+const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 Authorization: Bearer $HOB_TOOLS_TOKEN，JSON 请求体 { name, args }，返回 { value }，出错时状态码不是 2xx、返回 { error }。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
 
 const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（默认），key 有访问密钥的人，public 任何拿到地址的人。换成 key 或 public 会请用户确认";
 
@@ -73,8 +73,8 @@ function appDir(raw: string, home: string, cwd: string): string {
 }
 
 export function appTools(runtime: HobRuntime, assistantId: string, place: Place | undefined, cwd: string): ToolDefinition<any, any>[] {
-  const { store, router, apps } = runtime;
-  const canManage = (rec: AppRecord) => rec.assistantId === assistantId || !!store.assistant(assistantId)?.primary;
+  const { router, apps } = runtime;
+  const canManage = (rec: AppRecord) => runtime.apps.manageable(assistantId).some((item) => item.id === rec.id);
   const owned = (given: unknown): AppRecord => {
     const id = typeof given === "string" ? given.trim() : "";
     const rec = id ? apps.get(id) : undefined;
@@ -208,7 +208,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
     execute: async (_id: string, params: any) => {
       try {
         if (params.app === undefined || params.app === "") {
-          const all = apps.list().filter((rec) => canManage(rec));
+          const all = runtime.apps.manageable(assistantId);
           if (!all.length) return ok("还没有应用。");
           return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}`).join("\n"));
         }

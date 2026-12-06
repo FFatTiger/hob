@@ -1025,6 +1025,8 @@ export class RouterManager {
           thinkingChoice: this.runtime.settings.settings.models.thinkingChoice,
           abilities,
           knowledgeNames: state.knowledgeNames,
+          // 「## 应用」一节和 show_app 不填参数时列的是同一批
+          apps: this.runtime.apps.manageable(assistant.id),
           ...(group ? { group } : {}),
           ...(!group && place.topicId ? { topicId: place.topicId } : {}),
           ...(workspacePrompt ? { workspace: workspacePrompt } : {}),

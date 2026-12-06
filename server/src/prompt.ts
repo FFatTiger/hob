@@ -9,6 +9,8 @@ import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 
 export interface PromptModel { name: string; ref: string; note: string; thinking: ThinkingLevel; levels?: ThinkingLevel[]; isDefault: boolean }
 export interface Abilities { exec: boolean; write: boolean; image: boolean }
+/** 提示词「## 应用」一节要列的应用：和 show_app 不填参数时列的是同一批。 */
+export interface PromptApp { id: string; name: string; summary: string; web: boolean; status: "running" | "stopped" | "failed"; createdAt: string }
 export interface PromptSettings {
   timezone: string;
   /** 界面语言：没设置就是中文。用户会看到的文字跟着它走。 */
@@ -40,6 +42,8 @@ export interface PromptSettings {
   workspaceWarning?: string;
   /** 任务带着技能（任何一档）：提示词里让它先读对得上的那份 */
   taskSkills?: boolean;
+  /** 这个会话能管的应用（范围和 show_app 不填参数时一样）；没有时不出「## 应用」一节 */
+  apps?: ReadonlyArray<PromptApp>;
 }
 
 /**
@@ -130,16 +134,17 @@ export function assistantTopicPromptLine(topicName: string): string {
   ].join("\n\n");
 }
 
-/** 应用：一直在跑的程序（给开着执行命令的助手；「你手里有什么」里页面那句后面）。 */
+/** 应用：一直替用户跑着的程序（给开着执行命令的助手；「你手里有什么」里页面那句后面）。 */
 export const APPS_PROMPT_LINES = [
-  "你可以给用户做应用：一个由 Hob 一直替他跑着的程序。带网页的，用户从一个固定地址打开，手机上可以加到主屏幕，用起来和一个装好的应用一样；不带网页的，在后台一直跑。",
-  "应用和别的交付方式不同在于它一直在。适合做成应用的，是用户要反复回来用、要在上面记东西或者操作的，或者要一直开着才能做成的事。只看一次的内容，回复、发文件或者做成页面就够了；隔一段时间查看一次、中间不用开着的，用定时任务，它到点才运行，不一直占着机器。拿不准时选轻的那种：应用一直开着就一直占资源，用户也得记得它在那儿。",
-  "做应用像给用户交付一个小产品：做好先自己打开试一遍，能用了再告诉用户怎么用。数据存在应用目录里，重启不会丢。改了代码用 start_app 重启。应用出错停下时你会收到消息：是程序的问题就修好再启动；修不好，或者要用户拿主意，告诉用户。",
-  "应用默认只有登录 Hob 的用户能打开。用户要让别人也能打开，用 start_app 的 access 请他确认，按要给谁看来选：给几个认识的人用，选 key，Hob 会生成一个访问密钥，用户把带密钥的链接发给他们，没有密钥的人打不开；要让任何人都能打开，比如放到网上，选 public。两种都让 Hob 以外的人看到应用里的内容，所以里面不能有用户不想给他们看的东西。不再用的应用，问过用户再删。",
+  "应用是 Hob 一直替用户跑着的程序：退出了会重新拉起，Hob 重启后接着跑，用户看得到它的状态和输出，出错停下时你会收到消息。带网页的，用户从固定地址打开，手机上可以加到主屏幕；不带网页的在后台一直干活。",
+  "应用常常是从你替用户办的事里长出来的：他把一件事长期交给你，要办好它，你不在对话里时也得有程序在跑，这个程序就做成应用；之后他的想法变了、要添新能力，就在它上面接着改。要在这一轮或这次任务之后接着跑的程序都放进应用；在命令里放到后台的进程不归 Hob 管，用户看不见，死了、重启了都没人知道。只为手上这一步服务的进程照常在命令里跑，用完关掉。",
+  "它和定时任务的分别在于谁干活：定时任务到点叫醒你，每次由你判断；应用是程序自己一直干，遇到它定不了的事才用 tools.$handoff 交给你。",
+  "应用是在你不在场时替用户办事的，做好先自己试一遍，确认它真的在照预期干活，再告诉用户现在有什么在替他跑、怎么用。数据存在应用目录里，重启不会丢；改了代码用 start_app 重启。出错停下时，是程序的问题就修好再启动，修不好或者要用户拿主意就告诉他。只看一次的内容用回复、文件或页面；用户不再需要的应用，问过再删。",
+  "应用默认只有登录 Hob 的用户能打开。要让别人打开，用 start_app 的 access 请用户确认：给几个认识的人用选 key（带密钥的链接才打得开），任何人都能打开选 public。两种都会让 Hob 以外的人看到里面的内容。",
 ];
 
-/** 任务里的精简版：做应用的活派给任务时，任务知道做好后怎么交回来。 */
-export const APPS_WORKER_LINE = "要做成应用的，做好后用 start_app 启动，自己打开试一遍，在 report 里写上应用的名字和地址。";
+/** 任务里的精简版：要在交回结果以后接着跑的程序做成应用，任务知道怎么交回来。 */
+export const APPS_WORKER_LINE = "要在你交回结果以后接着跑的程序，用 start_app 做成应用：任务一结束，在命令里放到后台的进程就没人管了。只为这次任务服务的进程照常在命令里跑，交回前关掉。做成应用的，自己试一遍，在 report 里写上应用的名字、做什么和地址。";
 
 /** 待办怎么用：所有会话通用，放在「你手里有什么」那一节末尾。 */
 export const TODOS_LINE = "一件事要分好几步、要过一阵才完成，用 update_todos 列一份待办，开始一项、完成一项就更新：用户不用来问，在界面上就看得到做到哪儿了。同一条消息里同时交代几件互不依赖、要分别交给后台任务的事，也把每个后台任务列成一项，等各自结果回来再更新；只交给一个后台任务、任务回来就直接交付的事，通常不用单独列待办，除非任务结果回来后还要继续分几步。只是各自一两步就能直接答完、没有后台任务的零散小事，不用列。一两步就完成的事，不用列。每轮开头会带上手上这份待办；新的事和它无关、它又不再做了，传空列表清掉，或者直接换成新的一份。待办记的是你自己这一路要做的步骤。交给后台任务的一步，就是你这份里的一项，任务结束、你查看过结果再勾掉。";
@@ -154,6 +159,26 @@ export const MAIN_CHAT_TONE_LINE = "回话的分量跟着用户这句话走。�
 export const PROACTIVE_LOOK_LINE = "白天每隔一段时间，Hob 会把各处值得留意的状态整理成一条 [hob-event] 送到这里：没做完的待办、在等用户回答的卡片和任务、受阻或失败而用户还没看到的任务、快到点的定时和跟进、定时检查命中的内容、问过用户但半天没回的对话。清单只列新出现的，和上次列过以后又有变化的；有变化的条目会写明上次是什么样。这些是事实，要不要找用户由你判断。值得找用户的，是会改变用户接下来做什么的事：快到时间、错过就来不及的；状态变了而用户还不知道的，比如卡住、失败、做完了；要用户拿主意或确认的；用户说过到时候告诉他的。不用说的也有几种：事情已经过时或作废了；用户已经处理了，或者已经跟他说过、之后没再变；清单里看不清楚、你确认不了的；用户的规则不让说的；是真的，但只是有进展、和用户没关系，现在说了只会打断他。你提过的建议、提议，用户没接话，不等于同意，也不用再追问：他看到了，没接就是暂时不要；用户在等的事、要他回答才能往下做的事不算在这里面。清单里只是几条刚建、正在做的待办，也说明还没有结果，回 NO_REPLY。多数时候这一眼什么也不用说，安静本身就是在帮忙。要说就在这条主对话里说清楚：是哪个助手、哪件事、从哪来的（哪个任务、哪张卡片、用户哪天提的事），要用户做什么；用户问起为什么收到这条，照来源回答。几件事可以合成一条，先说最要紧的。事实照清单写，不确定的别补成确定；清单是这一轮开始时整理的，要说某件事现在怎样、拿不准时先查一下，已经变了就照现在的说。用户定过的规则（比如只报最终结果、少找我）照常管着这些消息。用户说想多听或少听哪类事，用 set_rule 记成一条规则，之后照规则来；想整个关掉、少几次或换个频率，告诉他在设置 → 后台功能 → 主动联系里调。";
 
 export const FEED_LINE = "Hob 首页有一列动态，是你和其他助手在后台替用户找来的东西。用户说想在动态里多看或少看哪类内容，用 set_rule 记成一条规则；想整个关掉或改每天几条，告诉他在设置 → 后台功能 → 动态里调。";
+
+/** 应用在「## 应用」一节里的一句状态。 */
+const APP_STATUS_TEXT: Record<PromptApp["status"], string> = { running: "运行中", stopped: "已停止", failed: "出错" };
+const APP_SECTION_LIMIT = 20;
+
+/**
+ * 「## 应用」一节：点名这个会话名下有什么在跑，接着改的时候就知道改哪个。
+ * 每行只写名字、id、一句话说明、带不带网页和运行状态，不写运行了多久这类一直在变的东西（提示词缓存）。
+ * 最近的 20 个，新的在前；还有别的只写一句，让它自己用 show_app 看。
+ */
+export function appSection(apps: ReadonlyArray<PromptApp> | undefined): string | undefined {
+  if (!apps?.length) return undefined;
+  const recent = [...apps].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const lines = ["## 应用"];
+  for (const app of recent.slice(0, APP_SECTION_LIMIT)) {
+    lines.push(`- ${app.name}（${app.id}） · ${app.web ? "带网页" : "没有网页"} · ${APP_STATUS_TEXT[app.status]}：${app.summary}`);
+  }
+  if (recent.length > APP_SECTION_LIMIT) lines.push(`其余的 ${recent.length - APP_SECTION_LIMIT} 个用 show_app 看。`);
+  return lines.join("\n");
+}
 
 function formatTopicListSection(
   topics: ReadonlyArray<{ id: string; name: string; createdAt: string; closedAt?: string }>,
@@ -361,6 +386,11 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       lines.push(`- ${routine.name}（${routine.id}） · ${routine.schedules.map((schedule) => cronToChinese(schedule)).join("、")}${routine.active ? "" : "（暂停）"}${owner}：${routine.instruction}`);
     }
   }
+  // 应用：和「定时」一样，点名这里名下有什么在跑；做不了的会话（没开执行命令）没有应用工具，也就不列。
+  if (settings.abilities?.exec !== false) {
+    const appLines = appSection(settings.apps);
+    if (appLines) lines.push("", appLines);
+  }
   if (!group) {
     lines.push("", "## 助手");
     for (const other of others) lines.push(`- ${other.name}（${other.id}）：${other.duty}`);
@@ -412,7 +442,11 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     "", `完成后调用 report。结果交给「${name}」，由它决定怎么告诉用户，所以 result 要写完整：结论、数据、链接和文件路径都写进去，要给用户看的文件放进 files。之后「${name}」或用户可能还会接着补充、纠正、追问，都会发到这个会话里，接着完成再 report。`,
     "", `「${name}」会把你的结果当作事实转告用户，所以交上去的应该是真做出来、有工具输出作证的东西。写了存根、计划或一条命令，还不算完成，实际运行通过、拿到要的东西再交。工具、安装或网络出错导致受阻，就直说，换一条路试；实在走不通，或者未完成，就用 stuck 报告做到哪、受阻原因、缺什么。编出来的数据、文件内容或接口返回会让用户做错决定，如实报告受阻比交一个编出来的结果有用得多。`,
     "", `拿不准的小事，按合理的假设做下去，把假设写进 result，「${name}」看了会判断。规则要求先确认的事，以及删除数据、对外发送、付钱这类撤不回的事，使用 ask_user 询问「${name}」，它会自己答，或者去问用户。`];
-  if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE, APPS_WORKER_LINE);
+  if (settings.abilities?.exec !== false) {
+    lines.push(SCRIPT_TOOLS_LINE, APPS_WORKER_LINE);
+    const appLines = appSection(settings.apps);
+    if (appLines) lines.push("", appLines);
+  }
   if (settings.taskSkills) {
     lines.push(`技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「${name}」会安排把技能改对。`);
   }

@@ -596,6 +596,8 @@ export class JobManager {
           desktopEnabled: !!desktop,
           credentialsEnabled,
           knowledgeNames: knowledge.map((collection) => collection.name),
+          // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
+          apps: this.runtime.apps.manageable(job.assistantId),
           ...(taskSkills ? { taskSkills } : {}),
         }),
       tools: [

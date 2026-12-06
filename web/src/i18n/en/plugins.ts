@@ -64,7 +64,7 @@ export const pluginsEn = {
   "已安装的插件": "Installed plugins",
   "插件分类": "Plugin categories",
   "安装": "Install",
-  "连接": "Connect",
+  "动作|连接": "Connect",
   "已连接": "Connected",
   "待配置": "Setup required",
   "连接中": "Connecting",
@@ -95,7 +95,7 @@ export const pluginsEn = {
   "已选 {name}，保存后生效": "Selected {name}; save to apply",
   "已上传": "Uploaded",
   "还没选文件": "No file chosen",
-  "请选择": "Please choose",
+  
   "浏览器阻止了登录窗口": "The browser blocked the sign-in window",
   "给哪些助手用": "Available to assistants",
   "更新": "Update",
@@ -191,7 +191,7 @@ export const pluginsEn = {
   "确认并启用": "Confirm and enable",
   "保持停用": "Keep disabled",
   "{n} 个模型（上次缓存）": { one: "{n} model (last cached)", other: "{n} models (last cached)" },
-  "账号": "Accounts",
+  
   "在用": "Active",
   "已保留登录态，确认权限后恢复使用": "Sign-in kept; resumes once you confirm permissions",
   "上次刷新 {time}": "Last refreshed {time}",

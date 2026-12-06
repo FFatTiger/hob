@@ -1,7 +1,7 @@
 import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for conversations and right panels. */
 export const conversationEn: Record<string, TranslationEntry> = {
-  "收藏": "Favorite", "来自": "From",
+  "消息|收藏": "Favorite", "来自": "From",
   "取消收藏": "Remove favorite",
   "收藏操作失败：{error}": "Couldn't update favorite: {error}",
   "搜索收藏消息": "Search favorite messages",
@@ -65,7 +65,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "报告": "Report",
   "产出文件": "Output files",
   "大小读取失败": "Couldn't read size",
-  "工作目录": "Work directory",
+  
   "个文件": "files",
   "个文件夹": "folders",
   "还有 {n} 项": "{n} more items",
@@ -128,7 +128,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "补充说明或更正方向": "Add a note or correct the direction",
   "新助手 · 已创建": "New assistant · Created",
   "新助手 · 草稿": "New assistant · Draft",
-  "职责": "Role",
+  "助手|职责": "Role",
   "没有": "None",
   "执行前确认": "Ask first",
   "创建": "Create",
@@ -378,7 +378,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "话题已不存在": "Topic no longer exists",
   "已关闭": "Closed",
   "进入话题": "Open topic",
-  "{n} 位成员": "{n} members",
+  
   "进行中": "In progress",
   "查看全部已关闭的话题": "View all closed topics",
   "返回首页": "Back to home",
@@ -528,7 +528,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "本话题改过": "Changed in this topic",
   "恢复跟随": "Follow again",
   "本话题不用这条": "Turn off in this topic",
-  "停用": "Turn off",
+  "规则|停用": "Turn off",
   "已在本话题停用": "Turned off in this topic",
   "这个话题已不存在": "This topic no longer exists",
   "话题默认": "Topic defaults",

@@ -36,6 +36,15 @@ export function t(source: string, values: TranslationValues = {}, locale: Locale
   return replaceValues((plural === "one" ? entry.one : entry.other), values);
 }
 
+/**
+ * 同一句中文在不同地方意思不同时用它，比如「收藏」既是页面名（Favorites），又是消息上的按钮（Favorite）。
+ * 英文词条登记成「语境|原文」；中文照原文，英文没登记这个语境时退回原文那一条。
+ */
+export function tIn(context: string, source: string, values: TranslationValues = {}, locale: Locale = activeLocale): string {
+  const key = `${context}|${source}`;
+  return locale !== "zh-CN" && EN[key] !== undefined ? t(key, values, locale) : t(source, values, locale);
+}
+
 export function localeFromBrowser(languages: readonly string[] = []): Locale {
   // 只看浏览器的首选语言：英文为先、中文排第二的人想要的是英文
   return languages[0]?.toLowerCase().startsWith("zh") ? "zh-CN" : "en";

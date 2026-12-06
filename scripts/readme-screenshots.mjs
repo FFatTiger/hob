@@ -134,6 +134,22 @@ try {
       await save(await montage(panels), "chat", panels);
     }
 
+    // 首页和动态：上面电脑首页（竖栏、等你处理、在跑的、今天），下面动态整页
+    if (pick("home")) {
+      const home = await open("s1");
+      await home.page.locator(".side-home").first().click();
+      await home.page.locator("main.home .hboard").waitFor();
+      await home.page.waitForTimeout(600);
+      const panels = [await windowShot(home.page)];
+      await home.context.close();
+      const feed = await open("s1", false, "#/feed");
+      await feed.page.locator(".feedpage .feed-card").first().waitFor();
+      await feed.page.waitForTimeout(600);
+      panels.push(await windowShot(feed.page));
+      await feed.context.close();
+      await save(await montage(panels), "home", panels);
+    }
+
     if (pick("plugins")) {
       const plugins = await open("readme-plugins", false, "#/plugins/market");
       await plugins.page.getByText(WAIT[lang].plugins, { exact: true }).first().waitFor();

@@ -1,5 +1,5 @@
 // 右栏：进行中的任务 + 定时任务列表 / 定时任务编辑 / 助手设置 / 应用设置。
-import { currentLocale, t } from "../../../shared/i18n.ts";
+import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import { Select } from "./Select.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { DelayedText, Empty } from "./Empty.tsx";
@@ -1711,7 +1711,7 @@ function RuleRow({ aid, rule, topic = false, parentLabel, onUpdate, onDelete, on
         <div className="rule-confirm">
           <span>{topic && effective?.from === "parent" ? t("本话题不用这条") : t("删除这条规则")}</span>
           <span className="sp" />
-          <button type="button" className="hob-btn hob-btn-danger" disabled={busy} onClick={() => { setBusy(true); void (onDelete ? onDelete() : deleteRule(aid, rule.id)).finally(() => { setBusy(false); setConfirming(false); }); }}>{topic && effective?.from === "parent" ? t("停用") : t("删除")}</button>
+          <button type="button" className="hob-btn hob-btn-danger" disabled={busy} onClick={() => { setBusy(true); void (onDelete ? onDelete() : deleteRule(aid, rule.id)).finally(() => { setBusy(false); setConfirming(false); }); }}>{topic && effective?.from === "parent" ? tIn("规则", "停用") : t("删除")}</button>
           <button type="button" className="hob-btn" disabled={busy} onClick={() => setConfirming(false)}>{t("取消")}</button>
         </div>
       ) : null}

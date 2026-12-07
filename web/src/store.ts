@@ -16,6 +16,7 @@ import type {
   AppLogLine,
   AppStats,
   AppSummary,
+  AppUpdate,
   AppsSettings,
   PluginModelOverridePatch,
   StarredMessage,
@@ -236,6 +237,7 @@ export interface State {
   pluginProviderTick: number;
   pluginSignIn: Record<string, PluginSignInSessionView>;
   pluginUpdates: PluginUpdate[];
+  appUpdates: AppUpdate[];
   /** 本机生成的头像角色和生成过程（设置 → 外观 → 头像系列详情页）；角色同时登记进 shared 的表，getAvatarSeries 会合并它们 */
   avatarGen: AvatarGenView;
   /** 自己做的头像（预设的在前端代码里）：火苗下挑头像用，同时登记进 shared/faces 的表 */
@@ -480,6 +482,7 @@ function initial(): State {
     pluginProviderTick: 0,
     pluginSignIn: {},
     pluginUpdates: [],
+    appUpdates: [],
     avatarGen: { generated: [], runs: [], series: [], seriesErrors: [] },
     faces: [],
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
@@ -1510,6 +1513,7 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
+      appUpdates: boot.appUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
@@ -1880,6 +1884,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "backup":
       set((s) => ({ backupTick: s.backupTick + 1 }));
+      break;
+    case "app-updates":
+      set({ appUpdates: ev.updates });
       break;
     case "faces":
       set({ faces: applyFaces(ev.faces) });
@@ -3011,7 +3018,11 @@ export async function answer(approvalId: string, answer: AnswerApprovalBody) {
     },
   }));
   try {
-    await api.answerApproval(approvalId, answer);
+    const res = await api.answerApproval(approvalId, answer);
+    if (res && typeof res === "object") {
+      if (res.approval) set((s) => ({ approvals: { ...s.approvals, [approvalId]: res.approval! } }));
+      if (res.message) set({ notice: res.message });
+    }
     return true;
   } catch (e) {
     set({ approvals: { ...state.approvals, [approvalId]: ap }, notice: t("提交失败：{error}", { error: errText(e) }) });
@@ -4360,9 +4371,55 @@ export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);
     const closing = state.openAppId === id;
-    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id) }));
+    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id), appUpdates: s.appUpdates.filter((u) => u.id !== id) }));
     if (closing) closeApp();
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
+}
+
+export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }) {
+  const res = await api.installMarketApp(body);
+  set((s) => ({
+    apps: [...s.apps.filter((entry) => entry.id !== res.app.id), res.app],
+  }));
+  return res;
+}
+
+export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }) {
+  const res = await api.updateMarketApp(id, body);
+  putApp(res.app);
+  set((s) => ({ appUpdates: s.appUpdates.filter((u) => u.id !== id) }));
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res.app;
+}
+
+export async function rollbackMarketApp(id: string) {
+  const res = await api.rollbackMarketApp(id);
+  putApp(res.app);
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res.app;
+}
+
+export async function publishApp(id: string, body: { sourceId: string; note?: string }) {
+  const { job } = await api.publishApp(id, body);
+  set((s) => ({
+    jobs: { ...s.jobs, [job.id]: job },
+    page: "main",
+    openAppId: null,
+    appLog: null,
+    appStats: null,
+    appKey: null,
+  }));
+  if (job.groupId && state.groups.some((group) => group.id === job.groupId)) {
+    await selectGroup(job.groupId, true, true, true);
+  } else if (job.topicId && state.assistantTopics.some((topic) => topic.id === job.topicId)) {
+    await openAssistantTopic(job.assistantId, job.topicId, true, true);
+  } else if (state.assistants.some((assistant) => assistant.id === job.assistantId)) {
+    await select(job.assistantId, true, true, true);
+  }
+  openJob(job.id);
+  return job;
 }
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */

@@ -334,8 +334,50 @@ export interface PluginView {
 }
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
-export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean }
-export interface PluginCatalogView { plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[]; sources?: PluginSourceView[] }
+export interface PluginSourceView { id: string; name: string; subtitle?: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean; git?: boolean; official?: boolean }
+export interface AppConfigFieldView {
+  type: "string" | "number" | "boolean" | "file" | "directory";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  default?: string | number | boolean | (string | number | boolean)[];
+  options?: (string | number | boolean)[];
+  multiple?: boolean;
+  sensitive?: boolean;
+  min?: number;
+  max?: number;
+}
+export interface AppManifestView {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  icon?: string;
+  run?: string;
+  setup?: string;
+  web: boolean;
+  autostart: boolean;
+  config?: Record<string, AppConfigFieldView>;
+  minHobVersion?: string;
+  license: string;
+  homepage?: string;
+}
+export interface CatalogAppItem {
+  id: string;
+  version: string;
+  manifest: AppManifestView;
+  source: string;
+  sourceName: string;
+  sourceSubtitle?: string;
+  official: boolean;
+  installedAssistants: string[];
+  error?: string;
+}
+export interface PluginCatalogView {
+  plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; sourceSubtitle?: string; error?: string }[];
+  apps?: CatalogAppItem[];
+  sources?: PluginSourceView[];
+}
 export interface PluginLoginView {
   id: string;
   name: string;
@@ -1046,6 +1088,16 @@ export type SedimentStatus =
   | { status: "empty"; reason: string }
   | { status: "failed"; reason: string };
 
+export interface JobAppPublish {
+  appId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string;
+  notes?: string;
+  exportedVersion?: string;
+  exportDir?: string;
+}
+
 export interface Job {
   id: string; // "t-" + 4 位以上
   assistantId: string;
@@ -1083,6 +1135,8 @@ export interface Job {
   keepWork?: boolean;
   /** 工作目录已被定期清理过 */
   workCleaned?: { at: Iso; reason: "age" | "disk"; bytes: number };
+  /** 发布应用到市场任务的参数与已导出信息 */
+  appPublish?: JobAppPublish;
   activity: ActivityLine[]; // 最近 200 行
 }
 
@@ -1215,6 +1269,40 @@ export interface LoginCaptureAnswer {
   provider?: string;
 }
 
+export interface AppReleaseFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface AppReleaseExcludeGroup {
+  category: string;
+  count: number;
+}
+
+export interface AppReleaseWarning {
+  kind: "hob_home" | "user_home" | "email" | "private_ip";
+  file: string;
+  line: number;
+  label: string;
+}
+
+export interface AppReleaseApproval {
+  jobId: string;
+  appId: string;
+  appName: string;
+  version: string;
+  sourceId: string;
+  sourceName: string;
+  official?: boolean;
+  notes?: string;
+  files: AppReleaseFileEntry[];
+  totalBytes: number;
+  excluded: AppReleaseExcludeGroup[];
+  warnings: AppReleaseWarning[];
+  exportDir?: string;
+  invalidReason?: string;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1238,6 +1326,7 @@ export interface Approval {
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
   login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
+  appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1385,6 +1474,27 @@ export type AppIconChoice =
  * place 是创建它的会话（没有就是助手的主对话）：右栏的「应用」页签按它分，卡片和出错事件也回到那里。
  * autostart：Hob 重启后要不要自动把它拉起来；为假的应用重启后是「已停止」，要用的时候手动启动。
  */
+/** 从市场安装的应用的来源与版本信息（记在 apps.json 和 AppSummary 里，不含任何敏感配置）。 */
+export interface AppSourceRef {
+  sourceId: string;
+  sourceName?: string;
+  appId: string;
+  version: string;
+  previousVersion?: string;
+  run?: string;
+  setup?: string;
+  modified?: boolean;
+  updateError?: string;
+}
+
+export interface AppPublishedRef {
+  sourceId: string;
+  sourceName?: string;
+  version: string;
+  url: string;
+  at: Iso;
+}
+
 export interface AppSummary {
   id: string;
   name: string;
@@ -1405,6 +1515,10 @@ export interface AppSummary {
   visitsToday?: number;
   /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 通用的「应用」预设 */
   icon?: AppIcon;
+  /** 从市场安装时的来源与版本信息 */
+  source?: AppSourceRef;
+  /** 最近一次发布到市场的记录 */
+  published?: AppPublishedRef;
 }
 
 /**
@@ -1967,6 +2081,19 @@ export interface PluginUpdate {
   latest: string;
 }
 
+/** 市场源里有比已安装版本更新的应用。 */
+export interface AppUpdate {
+  id: string;
+  appId: string;
+  source: string;
+  current: string;
+  latest: string;
+  run?: string;
+  setup?: string;
+  runChanged?: boolean;
+  setupChanged?: boolean;
+}
+
 /** GET /api/about：设置 → 关于 里显示的那几项。 */
 export interface AboutInfo {
   version: string; // Hob 的版本（package.json）
@@ -2035,6 +2162,7 @@ export interface Bootstrap {
   delegations?: Delegation[];
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
+  appUpdates?: AppUpdate[];
   /** 本机生成出来的头像角色和最近的生成过程（详情页刷新后能接着看） */
   avatars?: AvatarGenView;
   /** 自己做的头像（预设头像在前端代码里）：火苗下挑头像用 */
@@ -2078,6 +2206,7 @@ export type HobEvent =
   | { type: "skills"; assistantId: string } // 这个助手的技能有变化，打开着的技能列表重拉
   | { type: "update"; update: UpdateCheck } // 版本检查结果变化
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
+  | { type: "app-updates"; updates: AppUpdate[] } // 市场源里有新版本的已安装应用变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）

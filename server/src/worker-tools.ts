@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalOption } from "../../shared/types.ts";
 import { generateImage } from "./image.ts";
+import { submitAppRelease } from "./app-publish.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -11,7 +12,7 @@ function ok(text: string) {
 }
 
 /** Worker 的收尾工具：必须调用一次提交结果。 */
-export function registerReportTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+export function registerReportTool(runtime: HobRuntime, jobId: string, sediment = false, appPublish = false): ToolDefinition<any, any> {
   return {
     name: "report",
     label: "提交结果",
@@ -22,6 +23,9 @@ export function registerReportTool(runtime: HobRuntime, jobId: string, sediment 
       ),
       result: Type.String({ description: "完整结果，按这个顺序写：结论；做了什么；验证了什么、怎么验证的；没验证或不确定的；需要用户决定的。带上数据、链接和文件路径，写给分派任务的助手。" }),
       files: Type.Optional(Type.Array(Type.String(), { description: "交给助手的文件（绝对路径），比如要给用户看的图。" })),
+      ...(appPublish && !sediment
+        ? { url: Type.Optional(Type.String({ description: "发布完成后的提交链接或 PR 链接（已推送到仓库时填）。" })) }
+        : {}),
     }),
     execute: async (_id, params: any) => {
       // 不认识的结果不能当成已完成：退回让模型重新调用
@@ -42,8 +46,29 @@ export function registerReportTool(runtime: HobRuntime, jobId: string, sediment 
         outcome: params.outcome,
         result: String(params.result ?? ""),
         ...(Array.isArray(params.files) && params.files.length ? { files: params.files as string[] } : {}),
+        ...(typeof params.url === "string" && params.url.trim() ? { url: params.url.trim() } : {}),
       });
       return ok("结果已记录。");
+    },
+  };
+}
+
+/** 发布应用任务专用工具：收集文件、扫密钥并请用户确认发布。 */
+export function registerSubmitAppReleaseTool(runtime: HobRuntime, jobId: string): ToolDefinition<any, any> {
+  return {
+    name: "submit_app_release",
+    label: "提交应用发布确认",
+    description: "把整理好的应用交给用户确认发布：Hob 按 app.json 收集要发布的文件，排除数据和本机的东西，扫一遍密钥，把文件清单发给用户确认。用户确认以后返回导出目录和推送的做法。",
+    parameters: Type.Object({
+      notes: Type.Optional(Type.String({ description: "给安装的人看的更新说明，可选" })),
+    }),
+    execute: async (_id, params: any, signal) => {
+      const notes = typeof params.notes === "string" ? params.notes : undefined;
+      const result = await submitAppRelease(runtime, jobId, notes, signal);
+      if (!result.ok) {
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined, isError: true };
+      }
+      return ok(result.text);
     },
   };
 }

@@ -6,17 +6,19 @@ import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
 import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
-import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppPublishedRef, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
 import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
+import { APP_ID_RE } from "./app-manifest.ts";
 import { AppStatsStore } from "./app-stats.ts";
-import { assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
+import { assistantAppDataDir, assistantAppIconsDir, assistantAppsPath, engineDir, writeAtomic } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
+import type { PluginConfigValue } from "./plugin-config.ts";
+import { readSecrets, writeSecret } from "./secrets.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { ScriptTool } from "./script-tools.ts";
 
-/** 应用 id：小写字母、数字和连字符，不超过 63 个字符，能直接当域名的一段。 */
-export const APP_ID_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+export { APP_ID_RE };
 const LOG_LINES = 500;
 const STOP_GRACE_MS = 3_000;
 /**
@@ -58,6 +60,12 @@ export interface AppRecord {
   autostart: boolean;
   /** 用户或助手设过的图标；没设过时用应用自带的（见 app-icon.ts），再没有就是通用的「应用」预设 */
   icon?: AppIconChoice;
+  /** 从市场安装时的来源与版本信息 */
+  source?: AppSourceRef;
+  /** 最近一次发布到市场的记录 */
+  published?: AppPublishedRef;
+  /** 非敏感配置项的值（敏感项存在 secrets.json 的 app:<id>:config:<key> 里） */
+  config?: Record<string, PluginConfigValue>;
   createdAt: Iso;
 }
 
@@ -231,6 +239,13 @@ export class AppHost {
     const last = this.procs.get(rec.id)?.lines.at(-1);
     const address = this.address(rec);
     const visitsToday = rec.web ? this.appStats.visitsToday(rec) : 0;
+    const sources = this.runtime.plugins?.store?.sources.list();
+    const resolveSourceName = (sourceId: string, saved?: string) => {
+      if (sourceId === "official") return "Hob 官方";
+      return sources?.find((s) => s.id === sourceId)?.name ?? (saved && saved !== "Hob 官方" ? saved : sourceId);
+    };
+    const source = rec.source ? { ...rec.source, sourceName: resolveSourceName(rec.source.sourceId, rec.source.sourceName) } : undefined;
+    const published = rec.published ? { ...rec.published, sourceName: resolveSourceName(rec.published.sourceId, rec.published.sourceName) } : undefined;
     return {
       id: rec.id,
       name: rec.name,
@@ -244,9 +259,12 @@ export class AppHost {
       ...(rec.web ? { web: { access: rec.access } } : {}),
       ...(rec.itemId ? { itemId: rec.itemId } : {}),
       ...(last ? { last } : {}),
+      ...(rec.icon?.kind === "image" || rec.icon?.kind === "preset" ? {} : {}),
       ...(address.url ? { url: address.url } : {}),
       ...(address.unavailable ? { unavailable: address.unavailable } : {}),
       ...(visitsToday ? { visitsToday } : {}),
+      ...(source ? { source } : {}),
+      ...(published ? { published } : {}),
     };
   }
 
@@ -309,13 +327,28 @@ export class AppHost {
 
   get hobOrigin(): HobOrigin | undefined { return this.origin; }
 
-  /** 启动：记为运行中，带命令的起进程；返回进程（没有命令的静态网页返回 undefined）。 */
+  /** 启动：记为运行中，建数据目录，带命令的起进程；返回进程（没有命令的静态网页返回 undefined）。 */
   async run(rec: AppRecord): Promise<ChildProcess | undefined> {
+    mkdirSync(assistantAppDataDir(this.runtime.home, rec.assistantId, rec.id), { recursive: true });
+    const firstMarketStart = Boolean(rec.source && !rec.itemId);
+    if (firstMarketStart) {
+      rec.itemId = (await this.runtime.router.addItem(rec.assistantId, { kind: "app", appId: rec.id })).id;
+    }
     rec.running = true;
     rec.status = "running";
     rec.since = new Date().toISOString();
     this.save(rec);
-    return rec.command ? this.spawn(rec) : undefined;
+    const child = rec.command ? await this.spawn(rec) : undefined;
+    if (firstMarketStart) {
+      const address = this.address(rec);
+      const where = rec.web
+        ? (address.url ? `地址 ${address.url}` : `带网页（${address.unavailable ?? "地址未配置"}）`)
+        : "在后台运行，没有网页";
+      const eventText = `用户从市场安装了应用「${rec.name}」（${rec.id}，来自 ${rec.source?.sourceName ?? rec.source?.sourceId ?? "市场"} v${rec.source?.version ?? ""}）：${rec.summary}。${where}。`;
+      try { await this.runtime.router.remember(rec.assistantId, eventText); }
+      catch { /* 还没配置模型时不阻塞应用启动 */ }
+    }
+    return child;
   }
 
   /** 停下：不再运行，目录和记录都留着。 */
@@ -341,6 +374,11 @@ export class AppHost {
     // 用户上传的图标也跟着删掉（应用目录里的东西本来就不归 Hob 管）
     const icons = assistantAppIconsDir(this.runtime.home, rec.assistantId);
     for (const ext of ICON_EXTS) rmSync(join(icons, `${rec.id}.${ext}`), { force: true });
+    // 清理这个应用在 secrets.json 里的敏感配置，但数据目录和代码目录保留
+    const prefix = `app:${rec.id}:config:`;
+    for (const key of Object.keys(readSecrets(this.runtime.home))) {
+      if (key.startsWith(prefix)) writeSecret(this.runtime.home, key, "");
+    }
     this.persist(rec.assistantId);
     this.runtime.bus.emit({ type: "app_removed", id: rec.id });
   }
@@ -365,6 +403,16 @@ export class AppHost {
   iconFile(rec: AppRecord): string | undefined {
     if (rec.icon?.kind === "image") return appFile(rec.icon.upload ? assistantAppIconsDir(this.runtime.home, rec.assistantId) : rec.dir, rec.icon.path);
     if (rec.icon) return undefined;
+    const manifestPath = join(rec.dir, "app.json");
+    if (existsSync(manifestPath)) {
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { icon?: unknown };
+        if (typeof manifest?.icon === "string" && manifest.icon.trim()) {
+          const declared = appFile(rec.dir, manifest.icon);
+          if (declared) return declared;
+        }
+      } catch { /* 忽略损坏的 app.json，继续走默认查找 */ }
+    }
     return rec.web && !rec.command ? findAppIcon(rec.dir) : undefined;
   }
 
@@ -518,6 +566,70 @@ export class AppHost {
     return false;
   }
 
+  /** 这个应用要注入环境变量的配置项与要脱敏的敏感值（读非敏感 config + secrets.json）。 */
+  configEnvironment(rec: AppRecord): { env: Record<string, string>; secrets: string[] } {
+    const env: Record<string, string> = {};
+    const secrets: string[] = [];
+    const formatValue = (value: unknown): string | undefined => {
+      if (value === undefined || value === null) return undefined;
+      return Array.isArray(value) ? value.map(String).join(",") : String(value);
+    };
+    const manifestPath = join(rec.dir, "app.json");
+    let defaults: Record<string, unknown> = {};
+    if (existsSync(manifestPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { config?: Record<string, { default?: unknown }> };
+        if (parsed?.config && typeof parsed.config === "object") {
+          for (const [k, field] of Object.entries(parsed.config)) {
+            if (field && typeof field === "object" && field.default !== undefined) defaults[k] = field.default;
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    for (const [key, value] of Object.entries(defaults)) {
+      const formatted = formatValue(value);
+      if (formatted !== undefined) env[key] = formatted;
+    }
+    if (rec.config) {
+      for (const [key, value] of Object.entries(rec.config)) {
+        const formatted = formatValue(value);
+        if (formatted !== undefined) env[key] = formatted;
+      }
+    }
+    const prefix = `app:${rec.id}:config:`;
+    for (const [secretKey, raw] of Object.entries(readSecrets(this.runtime.home))) {
+      if (!secretKey.startsWith(prefix)) continue;
+      const key = secretKey.slice(prefix.length);
+      if (!key) continue;
+      let parsed: unknown = raw;
+      try { parsed = JSON.parse(raw); } catch { /* raw string fallback */ }
+      const formatted = formatValue(parsed);
+      if (formatted !== undefined) {
+        env[key] = formatted;
+        if (formatted) secrets.push(formatted);
+      }
+    }
+    return { env, secrets };
+  }
+
+  /** 把敏感配置值从日志或报错文本里擦掉。 */
+  redact(rec: AppRecord, text: string): string {
+    const { secrets } = this.configEnvironment(rec);
+    let out = text;
+    for (const secret of secrets) out = out.replaceAll(secret, "[已隐藏]");
+    return out;
+  }
+
+  /** 把一行输出记到内存日志里（同时擦掉敏感配置值）。 */
+  pushLog(rec: AppRecord, text: string, err = false): void {
+    this.push(this.proc(rec.id), this.redact(rec, text), err);
+  }
+
+  /** 清空内存日志（比如重新安装/测试时）或直接写标记错误状态。 */
+  markFailed(rec: AppRecord, headline: string, detail: string): void {
+    this.failed(rec, headline, detail);
+  }
+
   async spawn(rec: AppRecord): Promise<ChildProcess> {
     const proc = this.proc(rec.id);
     clearTimeout(proc.timer);
@@ -529,16 +641,29 @@ export class AppHost {
     const credential = scriptTools.issue({ tools: () => this.toolsFor(this.records.get(rec.id) ?? rec) });
     proc.revoke = credential.revoke;
     proc.port = port;
+    const dataDir = assistantAppDataDir(home, rec.assistantId, rec.id);
+    mkdirSync(dataDir, { recursive: true });
+    const { env: configEnv, secrets } = this.configEnvironment(rec);
+    const redactLine = (text: string) => {
+      let out = text;
+      for (const secret of secrets) out = out.replaceAll(secret, "[已隐藏]");
+      return out;
+    };
     const env = scriptTools.environment(
-      { ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), settings.settings.general), PORT: String(port) },
+      {
+        ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), settings.settings.general),
+        ...configEnv,
+        HOB_APP_DATA: dataDir,
+        PORT: String(port),
+      },
       credential.token,
       [join(engineDir(home), "bin"), ...plugins.binDirsForAssistant(rec.assistantId)],
     );
     const child = spawn("/bin/bash", ["-c", rec.command!], { cwd: rec.dir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     proc.child = child;
-    pipeLines(child.stdout, (text) => this.push(proc, text, false));
-    pipeLines(child.stderr, (text) => this.push(proc, text, true));
-    child.on("error", (error) => { this.push(proc, error.message, true); this.exited(rec.id, child, -1, null); });
+    pipeLines(child.stdout, (text) => this.push(proc, redactLine(text), false));
+    pipeLines(child.stderr, (text) => this.push(proc, redactLine(text), true));
+    child.on("error", (error) => { this.push(proc, redactLine(error.message), true); this.exited(rec.id, child, -1, null); });
     child.on("exit", (code, signal) => this.exited(rec.id, child, code, signal));
     return child;
   }

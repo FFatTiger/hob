@@ -98,6 +98,21 @@ export function assistantAppIconsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "app-icons");
 }
 
+/** 每个应用独占的数据目录（HOB_APP_DATA）：重启、更新和回滚都保留。 */
+export function assistantAppDataDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-data", appId);
+}
+
+/** 从市场安装的应用代码目录（下面按版本号分目录，只保留当前版和上一个版本）。 */
+export function assistantAppCodeDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-code", appId);
+}
+
+/** 发布应用时按版本号导出的代码目录（HOB_HOME/assistants/<助手>/app-releases/<id>/<版本>/）。 */
+export function assistantAppReleasesDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-releases", appId);
+}
+
 /** 这个助手的任务目录。 */
 export function assistantJobsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "jobs");

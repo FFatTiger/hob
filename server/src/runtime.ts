@@ -53,6 +53,7 @@ import { BackupService } from "./backup.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { CleanupService } from "./cleanup.ts";
 import { hasActiveDesktopSessions } from "./desktop-tools.ts";
+import { AppUpdateChecker } from "./app-market.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { FaceStore, migrateFaces } from "./faces.ts";
@@ -134,6 +135,8 @@ export interface HobRuntime {
   backup: BackupService;
   /** 定期清理任务工作目录、缓存、迁移备份与存储空间统计 */
   cleanup: CleanupService;
+  /** 市场应用更新检查：随来源刷新比对已安装市场应用版本 */
+  appUpdates: AppUpdateChecker;
 }
 
 export interface CreateRuntimeOptions {
@@ -309,8 +312,16 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store: plugins.store,
     onChange: (updates) => bus.emit({ type: "plugin-updates", updates }),
   });
+  runtime.appUpdates = new AppUpdateChecker({
+    apps: runtime.apps,
+    sources: plugins.store.sources,
+    onChange: (updates) => bus.emit({ type: "app-updates", updates }),
+  });
   plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
-  plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
+  plugins.store.sources.onChanged = () => {
+    runtime.pluginUpdates.refresh();
+    runtime.appUpdates.refresh();
+  };
   runtime.cleanup = new CleanupService({
     home: options.home,
     store,

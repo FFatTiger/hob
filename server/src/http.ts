@@ -36,6 +36,9 @@ import type {
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
+import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
+import { startAppPublishJob } from "./app-publish.ts";
+import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
@@ -519,6 +522,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     let view: ReturnType<typeof runtime.plugins.store.view>;
     try { view = runtime.plugins.store.view(id); }
     catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [] }; }
+    if (view.plugin.source !== OFFICIAL_SOURCE && view.plugin.source !== "custom" && view.plugin.source !== "local" && view.plugin.source !== "builtin") {
+      const matchedSource = runtime.plugins.store.sources.list().find((s) => s.id === view.plugin.source);
+      if (matchedSource) {
+        view = { ...view, plugin: { ...view.plugin, sourceName: matchedSource.name } };
+      } else if (view.plugin.sourceName === "Hob 官方") {
+        view = { ...view, plugin: { ...view.plugin, sourceName: view.plugin.source } };
+      }
+    }
     const services = runtime.plugins.states(id);
     const appOnly = (tool: { _meta?: unknown }) => {
       const meta = tool._meta && typeof tool._meta === "object" && !Array.isArray(tool._meta) ? tool._meta as Record<string, unknown> : undefined;
@@ -625,8 +636,42 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const store = runtime.plugins.store;
       await store.sources.open();
       const installed = store.list();
-      return c.json({ sources: store.sources.list().map(source => ({ ...source, ...(source.error ? { error: userError(source.error) } : {}), refreshing: store.sources.isRefreshing(source.id) })), plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })) });
+      const installedApps = runtime.apps.list();
+      const apps = store.sources.appCatalog().map(({ path: _path, ...entry }) => ({
+        ...entry,
+        official: entry.source === OFFICIAL_SOURCE,
+        installedAssistants: installedApps
+          .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
+          .map((rec) => rec.assistantId),
+        ...(entry.error ? { error: userError(entry.error) } : {}),
+      }));
+      return c.json({
+        sources: store.sources.list().map(source => ({
+          ...source,
+          git: isGitSourceUrl(source.url),
+          official: source.id === OFFICIAL_SOURCE,
+          ...(source.error ? { error: userError(source.error) } : {}),
+          refreshing: store.sources.isRefreshing(source.id),
+        })),
+        plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })),
+        apps,
+      });
     } catch (error) { return c.json({ error: pluginError(error) }, 500); }
+  });
+  app.get("/api/market/apps/:id/icon", (c) => {
+    try {
+      const icon = runtime.plugins.store.sources.appIcon(c.req.param("id"), c.req.query("source"));
+      if (!icon) return c.notFound();
+      return new Response(new Uint8Array(icon.content), {
+        headers: {
+          "Content-Type": icon.type,
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        },
+      });
+    } catch {
+      return c.notFound();
+    }
   });
   app.post("/api/plugins/sources", async c => {
     const body = await c.req.json().catch(() => null) as { url?: unknown } | null;
@@ -2735,10 +2780,60 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.apps.resetKey(rec);
     return c.json({ key: rec.key!, url: runtime.apps.keyUrl(rec) });
   });
+  app.post("/api/apps/install", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown } | null;
+    try {
+      const appId = typeof body?.appId === "string" ? body.appId.trim() : "";
+      const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
+      if (!appId) throw new Error("缺少 appId");
+      if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const source = typeof body?.source === "string" && body.source.trim() ? body.source.trim() : undefined;
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      const start = typeof body?.start === "boolean" ? body.start : undefined;
+      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start }));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/update", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown };
+    try {
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values }));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/rollback", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    try {
+      return c.json(await rollbackMarketApp(runtime, rec.id));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/publish", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { sourceId?: unknown; note?: unknown } | null;
+    const sourceId = typeof body?.sourceId === "string" ? body.sourceId.trim() : "";
+    if (!sourceId) return c.json({ error: t("请选择要发布到哪个市场来源") }, 400);
+    const note = typeof body?.note === "string" ? body.note : undefined;
+    try {
+      const job = await startAppPublishJob(runtime, rec.id, { sourceId, ...(note !== undefined ? { note } : {}) });
+      return c.json({ job });
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
   app.delete("/api/apps/:id", (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
     runtime.apps.remove(rec);
+    runtime.appUpdates.refresh();
     return c.json({ ok: true });
   });
 

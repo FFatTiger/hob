@@ -7,10 +7,12 @@ import { commandSummary } from "../../shared/command.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
   ActivityLine,
+  AppReleaseApproval,
   Approval,
   ApprovalOption,
   Group,
   Job,
+  JobAppPublish,
   JobsPage,
   JobRound,
   JobStatus,
@@ -43,7 +45,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { briefModelError, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool } from "./worker-tools.ts";
+import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -127,13 +129,15 @@ export interface StartJobInput {
   startedBy?: string;
   /** 这些任务都做完了才开始（start_job 的 after） */
   after?: string[];
+  /** 发布应用到市场任务的关联参数 */
+  appPublish?: JobAppPublish;
 }
 
 interface WorkerState {
   job: Job;
   session?: AgentSession;
   manager?: SessionManager;
-  reported?: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[] };
+  reported?: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[]; url?: string };
   lastText?: string;
   /** 这一轮最后一条模型回复是出错（连重试也放弃了）：没交结果时，原因要写它，不写「没交代」 */
   turnError?: string;
@@ -405,6 +409,7 @@ export class JobManager {
       ...(input.groupId ? { groupId: input.groupId } : {}),
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
+      ...(input.appPublish ? { appPublish: input.appPublish } : {}),
     };
     this.store.saveJob(job);
     if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
@@ -514,11 +519,12 @@ export class JobManager {
     const workerCwd = job.cwd ?? ownDir;
     const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
     const customTools = [
-      registerReportTool(this.runtime, job.id, sediment),
+      registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish)),
       registerAskTool(this.runtime, job.id, sediment),
       findKnowledgeTool(this.runtime),
       saveSkillTool(this.runtime, job.assistantId, placeOf(job), workerCwd, job.id, [workerCwd, ownDir]),
     ];
+    if (job.appPublish && !sediment) customTools.push(registerSubmitAppReleaseTool(this.runtime, job.id));
     if (knowledge.length) customTools.push(searchKnowledgeTool(this.runtime, job.assistantId));
     if (abilities.image) customTools.push(registerImageTool(this.runtime, job.id));
     if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
@@ -905,10 +911,10 @@ export class JobManager {
     const status: JobStatus = worker.reported.outcome === "done" ? "done" : "stuck";
     // 不写原因：outcome 只说明模型自己认为没做完，状态词（受阻、待确认）卡片上已经写过一遍，
     // 当原因存下来就会重复。真正的原因由看门狗和停止操作给。
-    await this.finish(workerId, status, worker.reported.result, undefined, worker.reported.files);
+    await this.finish(workerId, status, worker.reported.result, undefined, worker.reported.files, worker.reported.url);
   }
 
-  reportFromTool(jobId: string, data: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[] }): void {
+  reportFromTool(jobId: string, data: { outcome: "done" | "stuck" | "need_approval"; result: string; files?: string[]; url?: string }): void {
     const worker = this.workers.get(jobId);
     if (!worker) return;
     worker.reported = { ...data, ...(data.files ? { files: data.files.map((path) => resolve(worker.job.cwd ?? this.store.workDir(jobId), path)) } : {}) };
@@ -921,15 +927,16 @@ export class JobManager {
     summary?: string,
     reason?: string,
     files?: string[],
+    publishedUrl?: string,
   ): Promise<void> {
     const pending = this.finishing.get(jobId);
     if (pending) return pending;
-    const task = this.finishOnce(jobId, status, summary, reason, files);
+    const task = this.finishOnce(jobId, status, summary, reason, files, publishedUrl);
     this.finishing.set(jobId, task);
     try { await task; } finally { this.finishing.delete(jobId); }
   }
 
-  private async finishOnce(jobId: string, status: JobStatus, summary?: string, reason?: string, files?: string[]): Promise<void> {
+  private async finishOnce(jobId: string, status: JobStatus, summary?: string, reason?: string, files?: string[], publishedUrl?: string): Promise<void> {
     const job = this.store.job(jobId);
     if (!job || ENDED.includes(job.status)) return;
     const worker = this.workers.get(jobId);
@@ -938,7 +945,7 @@ export class JobManager {
     this.followUps.delete(jobId);
     worker?.scriptRevokes?.forEach((revoke) => revoke());
     await worker?.desktop?.dispose();
-    await this.settle(job, status, { summary, reason, files, lastText: worker?.lastText });
+    await this.settle(job, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
 
     if (worker?.session) {
       worker.session.dispose();
@@ -952,7 +959,7 @@ export class JobManager {
   private async settle(
     job: Job,
     status: JobStatus,
-    options: { summary?: string; reason?: string; files?: string[]; lastText?: string },
+    options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string },
   ): Promise<void> {
     const endedAt = new Date().toISOString();
     // 报告原样保留（不压成一行、不截断）：任务详情和 report.md 要完整的；只有推给助手的事件太长时才截
@@ -986,6 +993,25 @@ export class JobManager {
       ...(options.summary !== undefined ? { files: options.files ?? [] } : {}),
     };
     this.store.saveJob(next);
+    if (status === "done" && next.appPublish?.exportedVersion) {
+      const explicitUrl = options.publishedUrl?.trim() ?? "";
+      const summaryUrl = !explicitUrl && cleanSummary
+        ? (/https?:\/\/[^\s)>\]"'`]+\/(?:pull\/\d+|commit\/[0-9a-f]{7,40})[^\s)>\]"'`]*/i.exec(cleanSummary)?.[0]
+          ?? /https?:\/\/[^\s)>\]"'`]+/i.exec(cleanSummary)?.[0]
+          ?? "")
+        : "";
+      const rec = this.runtime.apps.get(next.appPublish.appId);
+      if (rec) {
+        rec.published = {
+          sourceId: next.appPublish.sourceId,
+          sourceName: next.appPublish.sourceName,
+          version: next.appPublish.exportedVersion,
+          url: explicitUrl || summaryUrl,
+          at: endedAt,
+        };
+        this.runtime.apps.save(rec);
+      }
+    }
     for (const path of options.files ?? []) void this.runtime.knowledge.collect({ origin: "output", path, description: job.title, assistantId: job.assistantId, jobId: job.id, ...(job.topicId ? { topicId: job.topicId } : {}) }).catch((error) => console.error("知识库收集失败：", error));
     // 转交里的任务：先把转交重新打开，结果由目标助手接着处理完才回流 Hob（见 DelegationManager.resume）
     const delegationId = !job.routineId && job.delegationId && this.runtime.delegations.resume(job.delegationId) ? job.delegationId : undefined;
@@ -1081,7 +1107,7 @@ export class JobManager {
     const worker = this.workers.get(jobId);
     if (!worker?.session) throw new Error("这个任务当前未在运行。");
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
-    const asking = worker.ask ? this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending") : undefined;
+    const asking = worker.ask ? this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
       const answered: Approval = source === "user"
         ? { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() }
@@ -1268,6 +1294,60 @@ export class JobManager {
       await worker.session?.abort().catch(() => undefined);
     }
     await this.finish(jobId, "stopped", undefined, reason);
+  }
+
+  /** 发布应用确认卡：直接把确认卡放进任务所在会话，让任务进入 waiting 等待用户点击「发布」或「取消」。 */
+  async askAppRelease(
+    jobId: string,
+    input: { title: string; detail: string; options: ApprovalOption[]; recommended?: ApprovalOption["key"]; appRelease: AppReleaseApproval },
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const job = this.store.job(jobId);
+    if (!job) throw new Error(`任务不存在：${jobId}`);
+    const worker = this.workers.get(jobId);
+    const approval: Approval = {
+      id: newId("q-"),
+      assistantId: job.assistantId,
+      title: input.title,
+      detail: input.detail,
+      options: input.options,
+      ...(input.recommended ? { recommended: input.recommended } : {}),
+      status: "pending",
+      source: "job",
+      jobId,
+      ...placeFields(placeOf(job)),
+      appRelease: input.appRelease,
+      createdAt: new Date().toISOString(),
+    };
+    this.store.saveApproval(approval);
+    if (!worker) {
+      this.store.saveApproval({ ...approval, status: "expired" });
+      return "（任务未在运行）";
+    }
+    await this.runtime.router.addItem(job.assistantId, { kind: "question", approvalId: approval.id }, placeOf(job));
+    this.bus.emit({ type: "approval", approval });
+    const resumeTimeout = pauseToolTimeoutForUser(signal);
+    let resolveAnswer!: (answer: string) => void;
+    const answer = new Promise<string>((resolve) => {
+      resolveAnswer = (value) => { resumeTimeout(); resolve(value); };
+      worker.ask = resolveAnswer;
+    });
+    this.beginWait(worker);
+    const cancel = () => {
+      if (worker.ask !== resolveAnswer) return;
+      worker.ask = undefined;
+      const pending = this.store.approval(approval.id);
+      if (pending?.status === "pending") {
+        const expired = { ...pending, status: "expired" as const };
+        this.store.saveApproval(expired);
+        this.bus.emit({ type: "approval", approval: expired });
+      }
+      this.endWait(worker);
+      resolveAnswer("（发布确认已中止）");
+    };
+    if (signal?.aborted) { cancel(); return answer; }
+    signal?.addEventListener("abort", cancel, { once: true });
+    try { return await answer; } finally { signal?.removeEventListener("abort", cancel); resumeTimeout(); }
   }
 
   /** Worker 的 ask_user：只交给助手（用户只和助手打交道，不推送、不给用户出卡），把任务标成待确认，阻塞到助手或用户答复。 */

@@ -89,6 +89,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const waiting = Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const appUpdateCount = (s.appUpdates ?? []).length;
   const item = (cls: string, on: boolean, icon: IconName, label: string, run: () => void, badge?: { count: number; needs?: boolean } | "dot") => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
       <span className="rail-ic">
@@ -102,7 +103,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
       {item("side-home", home, "home", t("首页"), () => goHome(), waiting ? { count: waiting, needs: true } : undefined)}
       {item("side-feed", s.page === "feed", "spark", t("动态"), openFeed, fresh ? { count: fresh } : undefined)}
-      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
+      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps, appUpdateCount ? "dot" : undefined)}
       {item("rail-stars", s.page === "stars", "star", t("收藏"), openStars)}
       {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
       {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}

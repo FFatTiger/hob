@@ -335,7 +335,48 @@ export interface PluginView {
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
 export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean }
-export interface PluginCatalogView { plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[]; sources?: PluginSourceView[] }
+export interface AppConfigFieldView {
+  type: "string" | "number" | "boolean" | "file" | "directory";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  default?: string | number | boolean | (string | number | boolean)[];
+  options?: (string | number | boolean)[];
+  multiple?: boolean;
+  sensitive?: boolean;
+  min?: number;
+  max?: number;
+}
+export interface AppManifestView {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  icon?: string;
+  run?: string;
+  setup?: string;
+  web: boolean;
+  autostart: boolean;
+  config?: Record<string, AppConfigFieldView>;
+  minHobVersion?: string;
+  license: string;
+  homepage?: string;
+}
+export interface CatalogAppItem {
+  id: string;
+  version: string;
+  manifest: AppManifestView;
+  source: string;
+  sourceName: string;
+  official: boolean;
+  installedAssistants: string[];
+  error?: string;
+}
+export interface PluginCatalogView {
+  plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[];
+  apps?: CatalogAppItem[];
+  sources?: PluginSourceView[];
+}
 export interface PluginLoginView {
   id: string;
   name: string;
@@ -1381,6 +1422,19 @@ export type AppIconChoice =
  * place 是创建它的会话（没有就是助手的主对话）：右栏的「应用」页签按它分，卡片和出错事件也回到那里。
  * autostart：Hob 重启后要不要自动把它拉起来；为假的应用重启后是「已停止」，要用的时候手动启动。
  */
+/** 从市场安装的应用的来源与版本信息（记在 apps.json 和 AppSummary 里，不含任何敏感配置）。 */
+export interface AppSourceRef {
+  sourceId: string;
+  sourceName?: string;
+  appId: string;
+  version: string;
+  previousVersion?: string;
+  run?: string;
+  setup?: string;
+  modified?: boolean;
+  updateError?: string;
+}
+
 export interface AppSummary {
   id: string;
   name: string;
@@ -1401,6 +1455,8 @@ export interface AppSummary {
   visitsToday?: number;
   /** 列表和卡片上的图标：设过的 > 应用自带的（index.html、manifest、favicon）> 通用的「应用」预设 */
   icon?: AppIcon;
+  /** 从市场安装时的来源与版本信息 */
+  source?: AppSourceRef;
 }
 
 /**
@@ -1912,6 +1968,19 @@ export interface PluginUpdate {
   latest: string;
 }
 
+/** 市场源里有比已安装版本更新的应用。 */
+export interface AppUpdate {
+  id: string;
+  appId: string;
+  source: string;
+  current: string;
+  latest: string;
+  run?: string;
+  setup?: string;
+  runChanged?: boolean;
+  setupChanged?: boolean;
+}
+
 /** GET /api/about：设置 → 关于 里显示的那几项。 */
 export interface AboutInfo {
   version: string; // Hob 的版本（package.json）
@@ -1980,6 +2049,7 @@ export interface Bootstrap {
   delegations?: Delegation[];
   update?: UpdateCheck;
   pluginUpdates?: PluginUpdate[];
+  appUpdates?: AppUpdate[];
   /** 本机生成出来的头像角色和最近的生成过程（详情页刷新后能接着看） */
   avatars?: AvatarGenView;
   /** 自己做的头像（预设头像在前端代码里）：火苗下挑头像用 */
@@ -2023,6 +2093,7 @@ export type HobEvent =
   | { type: "skills"; assistantId: string } // 这个助手的技能有变化，打开着的技能列表重拉
   | { type: "update"; update: UpdateCheck } // 版本检查结果变化
   | { type: "plugin-updates"; updates: PluginUpdate[] } // 插件源里有新版本的已安装插件变化
+  | { type: "app-updates"; updates: AppUpdate[] } // 市场源里有新版本的已安装应用变化
   | ({ type: "plugin-install" } & PluginInstallProgress) // 安装/更新带模型插件时的 Bun/包进度
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）

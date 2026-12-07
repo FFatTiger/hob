@@ -43,7 +43,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 Authorization: Bearer $HOB_TOOLS_TOKEN，JSON 请求体 { name, args }，返回 { value }，出错时状态码不是 2xx、返回 { error }。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
+const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；数据写到环境变量 HOB_APP_DATA 指向的目录。网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 Authorization: Bearer $HOB_TOOLS_TOKEN，JSON 请求体 { name, args }，返回 { value }，出错时状态码不是 2xx、返回 { error }。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
 
 const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（默认），key 有访问密钥的人，public 任何拿到地址的人。换成 key 或 public 会请用户确认";
 
@@ -136,8 +136,11 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
 
         const now = new Date().toISOString();
         const autostart = typeof params.autostart === "boolean" ? params.autostart : undefined;
+        const source = existing?.source
+          ? { ...existing.source, ...((dir !== existing.dir || command !== existing.command) ? { modified: true } : {}) }
+          : undefined;
         const rec: AppRecord = existing
-          ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }) }
+          ? { ...existing, name, summary, dir, command, web, ...(autostart === undefined ? {} : { autostart }), ...(source ? { source } : {}) }
           : { id: apps.uniqueId(name), name, summary, assistantId, ...(place ? { place } : {}), dir, command, web, access: "private", running: false, status: "stopped", since: now, autostart: autostart ?? true, createdAt: now };
         const icon = params.icon === undefined || params.icon === "" ? undefined : iconArg(rec, params.icon);
         if (icon && !icon.ok) throw new Error(icon.error);
@@ -210,17 +213,22 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (params.app === undefined || params.app === "") {
           const all = runtime.apps.manageable(assistantId);
           if (!all.length) return ok("还没有应用。");
-          return ok(all.map((rec) => `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}`).join("\n"));
+          return ok(all.map((rec) => {
+            const src = rec.source ? ` · 来自 ${rec.source.sourceName ?? rec.source.sourceId} v${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}` : "";
+            return `- ${rec.name}（${rec.id}）· ${STATUS_TEXT[rec.status]} · ${addressLine(rec)} · 谁能打开：${whoCanOpen(rec)} · ${autostartLine(rec)}${src}`;
+          }).join("\n"));
         }
         const rec = owned(params.app);
         if (params.card === true) await router.addItem(assistantId, { kind: "app", appId: rec.id }, place);
         const stats = apps.statsOf(rec);
         const runningFor = rec.status === "running" ? `这次运行了 ${Math.max(0, Math.round((Date.now() - Date.parse(rec.since)) / 60_000))} 分钟` : `${STATUS_TEXT[rec.status]}（${rec.since}）`;
         const out = apps.logs(rec.id).slice(-50).map((line) => line.text).join("\n");
+        const sourceLine = rec.source ? [`来源：${rec.source.sourceName ?? rec.source.sourceId}（${rec.source.appId}）· 版本 ${rec.source.version}${rec.source.modified ? "（本地已改）" : ""}`] : [];
         return ok([
           `${rec.name}（${rec.id}）：${rec.summary}`,
           `状态：${STATUS_TEXT[rec.status]}，${runningFor}`,
           `数据：${statsText(rec, stats, runtime.settings.settings.general.timezone)}`,
+          ...sourceLine,
           `目录：${rec.dir}`,
           `启动命令：${rec.command ?? "（静态网页，直接提供目录里的文件）"}`,
           `地址：${addressLine(rec)}，谁能打开：${whoCanOpen(rec)}`,

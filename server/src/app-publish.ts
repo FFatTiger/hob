@@ -312,6 +312,11 @@ export function collectAppReleaseFiles(appDir: string, dataDir: string): Collect
   return { files, totalBytes, excluded };
 }
 
+const APP_JSON_FORMAT_HINT =
+  "app.json 字段要求：必填 id、version（semver）、name、description、web（boolean）、autostart（boolean）、license；" +
+  "需要启动命令时填 run（纯静态网页省略 run 并保留 index.html）；" +
+  "可选 setup、icon、minHobVersion、homepage、config（每项为对象，必填 type ∈ string|number|boolean|file|directory，可选 title、description、required、default、options、multiple、sensitive、min、max）。";
+
 function validateReleaseManifest(
   runtime: HobRuntime,
   appDir: string,
@@ -321,7 +326,7 @@ function validateReleaseManifest(
 ): AppManifest {
   const manifestPath = join(appDir, "app.json");
   if (!existsSync(manifestPath)) {
-    throw new Error(`应用目录根上缺少 app.json（${manifestPath}）。请先写好 app.json 并校验通过后再提交。`);
+    throw new Error(`应用目录根上缺少 app.json（${manifestPath}）。请先写好 app.json 并校验通过后再提交。\n${APP_JSON_FORMAT_HINT}`);
   }
   let raw: unknown;
   try {
@@ -329,7 +334,13 @@ function validateReleaseManifest(
   } catch (error) {
     throw new Error(`app.json 不是合法的 JSON：${error instanceof Error ? error.message : String(error)}`);
   }
-  const manifest = parseAppManifest(raw, appDir);
+  let manifest: AppManifest;
+  try {
+    manifest = parseAppManifest(raw, appDir);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\n${APP_JSON_FORMAT_HINT}`);
+  }
   if (manifest.id !== expectedAppId) {
     throw new Error(`app.json 的 id（${manifest.id}）与当前应用 id（${expectedAppId}）不一致，请改为 ${expectedAppId}。`);
   }

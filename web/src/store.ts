@@ -192,6 +192,9 @@ export interface State {
   appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
   openAppId: string | null; // 打开着的应用；null 是列表
   appReturn: PanelPage[] | null; // 从对话里点进应用时记下右栏，返回时回到对话；null 是从列表进的
+  appReturnSheet: boolean; // 手机从右栏「应用」页签进应用时记下右栏是否展开
+  appFromTab: boolean; // 手机从底部「应用」标签进应用时记下，返回回到标签页
+  settingsReturn: { openAppId: string | null; appReturn: PanelPage[] | null; appReturnSheet: boolean; appFromTab: boolean } | null; // 从应用页跳到设置→应用时记下上一级
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 打开着的应用的访问和运行数据；null 是还没取到 */
   appStats: AppStats | null;
@@ -456,6 +459,9 @@ function initial(): State {
     appsFilter: null,
     openAppId: null,
     appReturn: null,
+    appReturnSheet: false,
+    appFromTab: false,
+    settingsReturn: null,
     appLog: null,
     appStats: null,
     appKey: null,
@@ -1738,12 +1744,16 @@ function applyEventState(ev: HobEvent) {
       // 地址、状态、谁能打开都会变；新启动的应用也靠这条进列表
       set((s) => ({ apps: upsert(s.apps, ev.app) }));
       break;
-    case "app_removed":
+    case "app_removed": {
+      const closing = state.openAppId === ev.id;
+      const staleReturn = state.settingsReturn?.openAppId === ev.id;
       set((s) => ({
         apps: s.apps.filter((app) => app.id !== ev.id),
-        openAppId: s.openAppId === ev.id ? null : s.openAppId,
+        ...(staleReturn ? { settingsReturn: { ...s.settingsReturn!, openAppId: null } } : {}),
       }));
+      if (closing) closeApp();
       break;
+    }
     case "routine_removed":
       set((s) => ({
         routines: s.routines.filter((r) => r.id !== ev.id),
@@ -2255,6 +2265,8 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     ...(s.scrollTarget && s.scrollTarget.key !== `group:${id}` ? { scrollTarget: null } : {}),
     ...(s.gsel !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    ...CLEAR_APP_STATE,
+    settingsReturn: null,
   }));
   if (group && group.unread > 0 && !opensTopics) {
     set((s) => ({ groups: s.groups.map((x) => (x.id === id ? { ...x, unread: 0 } : x)) }));
@@ -2290,7 +2302,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, openAppId: null, appLog: null, appStats: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2318,6 +2330,8 @@ export function applyRoute(hash: string) {
       newTopic: null,
       newTopicBusy: false,
       newTopicError: null,
+      ...CLEAR_APP_STATE,
+      settingsReturn: null,
     });
     return;
   }
@@ -2332,9 +2346,13 @@ export function applyRoute(hash: string) {
     return;
   }
   if (route.apps) {
-    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null });
-    if (route.appId) openApp(route.appId);
-    else openApps();
+    set({ viewer: null, newTopic: null, newTopicBusy: false, newTopicError: null, settingsReturn: null });
+    if (route.appId && (!appsLoaded || state.apps.some((entry) => entry.id === route.appId))) {
+      openApp(route.appId);
+    } else {
+      set({ page: "apps", ...CLEAR_APP_STATE, panelStack: [], sheet: false, scrollTarget: null });
+      void loadApps();
+    }
     return;
   }
   if (route.feed) {
@@ -2343,7 +2361,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -2353,13 +2371,13 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === route.group && state.groupItems[route.group] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null });
+        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: false, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (group.unread > 0) {
           set((s) => ({ groups: s.groups.map((x) => (x.id === route.group ? { ...x, unread: 0 } : x)) }));
           void api.markGroupRead(route.group).catch(() => {});
         }
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         void selectGroup(route.group, true, true, true);
       }
       loadRoutePanelData(route.panel, null);
@@ -2375,11 +2393,11 @@ export function applyRoute(hash: string) {
       const panelStack = route.panel ? [route.panel] : [];
       const alreadyHere = state.gsel === null && state.sel === route.sel && (state.tsel ?? null) === topicId && !state.newTopic && state.items[key] !== undefined;
       if (alreadyHere) {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics });
+        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic && topic.unread > 0) markAssistantTopicRead(route.sel, topic.id);
         else if (!topic && assistant.unread > 0) markAssistantRead(route.sel);
       } else {
-        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null });
+        set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic) void openAssistantTopic(route.sel, topic.id, true, true);
         else void select(route.sel, true, true, true);
       }
@@ -2388,7 +2406,7 @@ export function applyRoute(hash: string) {
     }
   }
   if (!route.group && !route.sel && route.panel) {
-    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, mobile: "list", scrollTarget: null });
+    set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [route.panel], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -2414,6 +2432,8 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
     ...(s.scrollTarget && s.scrollTarget.key !== id ? { scrollTarget: null } : {}),
     ...(previous !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    ...CLEAR_APP_STATE,
+    settingsReturn: null,
   }));
   if (a && a.unread > 0 && !opensTopics) {
     markAssistantRead(id);
@@ -2432,6 +2452,7 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
   const nextKey = assistantSessionKey(aid, tid);
   const topic = state.assistantTopics.find((t) => t.id === tid && t.assistantId === aid);
   set((s) => ({
+    page: "main",
     sel: aid,
     gsel: null,
     tsel: tid,
@@ -2443,6 +2464,8 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
     ...(s.scrollTarget && s.scrollTarget.key !== nextKey ? { scrollTarget: null } : {}),
     ...(previous !== nextKey && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: "chat" as const, ...(!keepStack ? { sheet: false } : {}) } : {}),
+    ...CLEAR_APP_STATE,
+    settingsReturn: null,
   }));
   if (topic && topic.unread > 0) {
     markAssistantTopicRead(aid, tid);
@@ -2458,6 +2481,7 @@ export function openNewAssistantTopic(aid: string) {
   const previous = state.gsel ?? (state.sel ? assistantSessionKey(state.sel, state.tsel) : null);
   const nextKey = `${aid}@new`;
   set((s) => ({
+    page: "main",
     sel: aid,
     gsel: null,
     tsel: null,
@@ -2470,6 +2494,8 @@ export function openNewAssistantTopic(aid: string) {
     mobile: "chat" as const,
     sheet: false,
     scrollTarget: null,
+    ...CLEAR_APP_STATE,
+    settingsReturn: null,
   }));
   void loadProfile(aid);
 }
@@ -3124,6 +3150,8 @@ async function jumpToConversationTarget(options: {
   set((s) => ({
     scrollTarget: { key, ...(itemId ? { itemId } : {}), ...(domId ? { domId } : {}), ready: false, nonce },
     page: "main",
+    ...CLEAR_APP_STATE,
+    settingsReturn: null,
     ...(clearPanels ? { panelStack: [] } : {}),
     ...(sameConv && loaded ? { mobile: "chat" as MobilePage, ...(clearPanels ? { sheet: false } : {}) } : {}),
     ...(sameConv && loaded && s.gsel && s.groups.find((g) => g.id === s.gsel)?.unread ? {} : {}),
@@ -4029,7 +4057,7 @@ export async function toggleStar(conversation: ConversationRef, itemId: string) 
 
 export function searchHistory(query: string) { return api.searchHistory(query); }
 
-export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null }); void loadStars(); }
+export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null }); void loadStars(); }
 
 /* ---------------- 应用 ---------------- */
 
@@ -4078,8 +4106,30 @@ export async function chatFeed(post: FeedPost) {
   void seenFeed(post.id, true);
 }
 
+const CLEAR_APP_STATE = {
+  openAppId: null,
+  appReturn: null,
+  appReturnSheet: false,
+  appFromTab: false,
+  appLog: null,
+  appStats: null,
+  appKey: null,
+} as const;
+
+let appsLoaded = false;
+let appsListScroll = 0;
+export function getAppsListScroll(): number { return appsListScroll; }
+export function setAppsListScroll(top: number) { appsListScroll = top; }
+
 export async function loadApps() {
-  try { const { apps } = await api.apps(); set({ apps, appsError: null }); }
+  try {
+    const { apps } = await api.apps();
+    appsLoaded = true;
+    set({ apps, appsError: null });
+    if (state.page === "apps" && state.openAppId && !apps.some((entry) => entry.id === state.openAppId)) {
+      closeApp();
+    }
+  }
   catch (error) { set({ appsError: errText(error) }); }
 }
 
@@ -4118,27 +4168,41 @@ export async function probeApps() {
 }
 
 export function openApps() {
-  set({ page: "apps", openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  appsListScroll = 0;
+  set({ page: "apps", ...CLEAR_APP_STATE, settingsReturn: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
   void loadApps();
 }
 
 /** fromChat：从对话里的应用卡或右栏点进来的，返回时回到对话。 */
 export function openApp(id: string, fromChat = false) {
-  const appReturn = fromChat && state.page === "main" ? state.panelStack : null;
-  set({ page: "apps", openAppId: id, appReturn, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
+  const fromMainChat = fromChat && state.page === "main";
+  const appReturn = fromMainChat ? state.panelStack : null;
+  const appReturnSheet = fromMainChat ? state.sheet : false;
+  const appFromTab = !fromChat && state.page === "main" && state.mobile === "list" && isNarrow() && state.mtab === "apps";
+  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, settingsReturn: null, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
   void loadAppStats(id);
 }
 
-/** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），否则回到列表。 */
+/** 从打开的应用返回：从对话里进来的回到对话（右栏照原样），从手机底部应用标签进来的回标签页，否则回到列表。 */
 export function closeApp() {
   const back = state.appReturn;
-  if (back) set({ page: "main", panelStack: back, openAppId: null, appReturn: null, appLog: null, appStats: null, appKey: null });
-  else set({ openAppId: null, appLog: null, appStats: null, appKey: null });
+  if (back) {
+    set({ page: "main", panelStack: back, sheet: state.appReturnSheet, ...CLEAR_APP_STATE, settingsReturn: null });
+    return;
+  }
+  if (state.appFromTab) {
+    set({ page: "main", ...CLEAR_APP_STATE, settingsReturn: null });
+    return;
+  }
+  set({ openAppId: null, appLog: null, appStats: null, appKey: null });
 }
 
-export function setAppsFilter(assistantId: string | null) { set({ appsFilter: assistantId }); }
+export function setAppsFilter(assistantId: string | null) {
+  appsListScroll = 0;
+  set({ appsFilter: assistantId });
+}
 
 export async function loadAppLog(id: string) {
   try {
@@ -4197,13 +4261,15 @@ export async function setAppIcon(id: string, form: FormData): Promise<string | n
 export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);
-    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id), openAppId: s.openAppId === id ? null : s.openAppId, appStats: s.openAppId === id ? null : s.appStats }));
+    const closing = state.openAppId === id;
+    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id) }));
+    if (closing) closeApp();
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
 }
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */
 export async function showAppInChat(app: AppSummary) {
-  set({ page: "main", openAppId: null, appLog: null, appStats: null, appKey: null });
+  set({ page: "main", ...CLEAR_APP_STATE, settingsReturn: null });
   const where: ConversationRef = app.place?.groupId
     ? { kind: "group", id: app.place.groupId }
     : app.place?.topicId ? { kind: "topic", id: app.place.topicId } : { kind: "assistant", id: app.assistantId };
@@ -4253,11 +4319,11 @@ export async function jumpToCurrentItem(itemId: string) {
 }
 
 export function openPlugins(pluginId: string | null = null, pluginPage: PluginPage = "installed") {
-  set({ page: "plugins", pluginId, pluginPage: pluginId ? "installed" : pluginPage, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "plugins", pluginId, pluginPage: pluginId ? "installed" : pluginPage, panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
 }
 export function closePlugins() { goHome(); }
 export function openKnowledge() {
-  set({ page: "knowledge", panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "knowledge", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
   void loadKnowledge();
 }
 export function closeKnowledge() { goHome(); }
@@ -4271,21 +4337,48 @@ export async function jumpToItem(assistantId: string, itemId: string) {
 }
 
 export function openSettings() {
-  set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null });
+  set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
 }
 
 /** 从别的页跳到设置里的某一页（比如应用地址打不开时去设置 → 应用）。 */
 export function openSettingsSection(section: SettingsSection) {
-  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null });
+  const settingsReturn = state.page === "apps"
+    ? { openAppId: state.openAppId, appReturn: state.appReturn, appReturnSheet: state.appReturnSheet, appFromTab: state.appFromTab }
+    : null;
+  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn });
 }
 
 export function closeSettings() {
   goHome();
 }
 
-/** 桌面点了左导航 / 手机点了列表里的一项。 */
+/** 桌面点了左导航 / 手机点了列表里的一项；若是从应用页跳进来的子页，点返回或侧滑回到应用页。 */
 export function setSection(section: SettingsSection | null) {
-  set({ section, sub: null });
+  if (section === null && state.settingsReturn) {
+    const back = state.settingsReturn;
+    if (!back.openAppId && back.appReturn) {
+      set({ page: "main", section: null, sub: null, settingsReturn: null, panelStack: back.appReturn, sheet: back.appReturnSheet, ...CLEAR_APP_STATE });
+    } else if (!back.openAppId && back.appFromTab) {
+      set({ page: "main", section: null, sub: null, settingsReturn: null, ...CLEAR_APP_STATE });
+    } else {
+      set({
+        page: "apps",
+        section: null,
+        sub: null,
+        settingsReturn: null,
+        openAppId: back.openAppId,
+        appReturn: back.appReturn,
+        appReturnSheet: back.appReturnSheet,
+        appFromTab: back.appFromTab,
+      });
+      if (back.openAppId) {
+        void loadAppLog(back.openAppId);
+        void loadAppStats(back.openAppId);
+      }
+    }
+    return;
+  }
+  set({ section, sub: null, settingsReturn: null });
 }
 
 export function openSub(sub: SettingsSub) {
@@ -4295,7 +4388,7 @@ export function openSub(sub: SettingsSub) {
 /** 从画廊进某个系列的详情页：外观分栏下的子页，地址也跟着变（前进后退能回来）。 */
 export function openAvatarSeries(id: string) {
   const sub = settingsSubOf(id);
-  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [] });
+  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [], ...CLEAR_APP_STATE, settingsReturn: null });
 }
 
 export function closeSub() {

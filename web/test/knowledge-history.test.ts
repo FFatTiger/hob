@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { State } from "../src/store.ts";
 
 vi.mock("../src/store.ts", () => ({
-  backPanel: vi.fn(), closeImageViewer: vi.fn(), closeKnowledge: vi.fn(), closePlugins: vi.fn(), openPlugins: vi.fn(),
+  backPanel: vi.fn(), closeApp: vi.fn(), closeImageViewer: vi.fn(), closeKnowledge: vi.fn(), closePlugins: vi.fn(), openPlugins: vi.fn(),
   closeSettings: vi.fn(), closeSheet: vi.fn(), closeSub: vi.fn(), getState: vi.fn(), goHome: vi.fn(),
   leaveChat: vi.fn(), leaveTopicList: vi.fn(),
   setMobile: vi.fn(), setSection: vi.fn(), subscribe: vi.fn(),
@@ -41,5 +41,18 @@ describe("知识库手机历史层级", () => {
     const state = { page: "stars", mobile: "list", panelStack: [] } as unknown as State;
     expect(layers(state, true)).toEqual(["stars"]);
     expect(layers(state, false)).toEqual([]);
+  });
+
+  it("应用页和动态页各自成层；从对话进应用叠在对话层之上", () => {
+    const appsList = { page: "apps", openAppId: null, appReturn: null, appFromTab: false, mobile: "list", panelStack: [] } as unknown as State;
+    expect(layers(appsList, true)).toEqual(["apps"]);
+    expect(layers({ ...appsList, openAppId: "daka" } as State, true)).toEqual(["apps", "app"]);
+    expect(layers({ ...appsList, openAppId: "daka", appFromTab: true } as State, true)).toEqual(["app"]);
+    expect(layers({ ...appsList, page: "main", sel: "hob", mobile: "chat", openAppId: "daka" } as State, true)).toEqual(["chat"]);
+    expect(layers({ ...appsList, sel: "hob", mobile: "chat", openAppId: "daka", appReturn: [] } as State, true)).toEqual(["chat", "app"]);
+    expect(layers({ ...appsList, sel: "hob", mobile: "chat", openAppId: "daka", appReturn: [], appReturnSheet: true } as State, true)).toEqual(["chat", "sheet", "app"]);
+    expect(layers({ ...appsList, gsel: "g-1", mobile: "chat", openAppId: "nas", appReturn: [] } as State, true)).toEqual(["topics", "chat", "app"]);
+    expect(layers({ ...appsList, page: "settings", section: "apps", settingsReturn: { openAppId: "stock", appReturn: [], appReturnSheet: false, appFromTab: false } } as State, true)).toEqual(["app", "section"]);
+    expect(layers({ page: "feed", mobile: "list", panelStack: [] } as unknown as State, true)).toEqual(["feed"]);
   });
 });

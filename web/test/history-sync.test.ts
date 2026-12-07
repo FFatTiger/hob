@@ -2,7 +2,22 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 // 手机返回和浏览器历史对齐：一次打开好几层只压一条，退一次回到原来那页
 const { app, listeners } = vi.hoisted(() => ({
-  app: { page: "main", section: null, sub: null, gsel: null as string | null, sel: null as string | null, mobile: "list", sheet: false, panelStack: [] as { kind: string; id?: string }[], viewer: null },
+  app: {
+    page: "main",
+    section: null as string | null,
+    sub: null,
+    gsel: null as string | null,
+    sel: null as string | null,
+    mobile: "list",
+    sheet: false,
+    panelStack: [] as { kind: string; id?: string }[],
+    viewer: null,
+    openAppId: null as string | null,
+    appReturn: null as { kind: string; id?: string }[] | null,
+    appReturnSheet: false,
+    appFromTab: false,
+    settingsReturn: null as { openAppId: string | null; appReturn: { kind: string; id?: string }[] | null; appReturnSheet: boolean; appFromTab: boolean } | null,
+  },
   listeners: [] as (() => void)[],
 }));
 const change = (patch: Partial<typeof app>) => { Object.assign(app, patch); for (const listener of listeners) listener(); };
@@ -10,10 +25,27 @@ vi.mock("../src/store.ts", () => ({
   getState: () => app,
   subscribe: (listener: () => void) => { listeners.push(listener); return () => undefined; },
   backPanel: () => change({ panelStack: app.panelStack.slice(0, -1) }),
+  closeApp: () => {
+    if (app.appReturn) change({ page: "main", panelStack: app.appReturn, sheet: app.appReturnSheet, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false });
+    else if (app.appFromTab) change({ page: "main", openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false });
+    else change({ openAppId: null });
+  },
   leaveChat: () => change({ mobile: app.gsel ? "topics" : "list" }),
   leaveTopicList: () => change({ mobile: "list", gsel: null }),
-  goHome: () => change({ page: "main", mobile: "list" }),
-  closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined, closeSettings: () => undefined, closeSheet: () => undefined, closeSub: () => undefined, setMobile: () => undefined, setSection: () => undefined,
+  goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, settingsReturn: null }),
+  closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined,
+  closeSettings: () => change({ page: "main", mobile: "list", section: null, settingsReturn: null }),
+  closeSheet: () => change({ sheet: false }),
+  closeSub: () => change({ sub: null }),
+  setMobile: () => undefined,
+  setSection: (section: string | null) => {
+    if (section === null && app.settingsReturn) {
+      const back = app.settingsReturn;
+      change({ page: "apps", section: null, settingsReturn: null, openAppId: back.openAppId, appReturn: back.appReturn, appReturnSheet: back.appReturnSheet, appFromTab: back.appFromTab });
+    } else {
+      change({ section, settingsReturn: null });
+    }
+  },
 }));
 
 const entries: { hobDepth: number }[] = [];
@@ -72,5 +104,59 @@ describe("手机历史", () => {
     pop();
     await Promise.resolve();
     expect(app).toMatchObject({ mobile: "chat", gsel: "g", panelStack: [] });
+  });
+
+  it("背景四步复现：对话进应用后侧滑回对话、再侧滑回列表，再进别的助手不串回应用", async () => {
+    // 重置到列表首页
+    change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, settingsReturn: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    // 1. 列表点进对话 hob
+    change({ sel: "hob", mobile: "chat" });
+    await Promise.resolve();
+    // 2. 点应用卡进 daka
+    change({ page: "apps", openAppId: "daka", appReturn: [], appReturnSheet: false });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2]);
+    // 3. 侧滑一次回到 hob 对话，再侧滑回到列表
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", openAppId: null, appReturn: null, mobile: "chat", sel: "hob" });
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", openAppId: null, mobile: "list" });
+    // 4. 点进另一个助手 coin，进的是对话而不是应用页
+    change({ sel: "coin", mobile: "chat" });
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", openAppId: null, mobile: "chat", sel: "coin" });
+  });
+
+  it("应用列表进应用、右栏进应用、进设置子页、返回键后不再多退", async () => {
+    change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, settingsReturn: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    // 应用列表 -> 打开应用 -> 跳到设置应用 -> 侧滑回应用 -> 返回键回列表 -> 侧滑回首页
+    change({ page: "apps", openAppId: null });
+    await Promise.resolve();
+    change({ page: "apps", openAppId: "stock" });
+    await Promise.resolve();
+    change({ page: "settings", section: "apps", openAppId: null, settingsReturn: { openAppId: "stock", appReturn: null, appReturnSheet: false, appFromTab: false } });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2, 3]);
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "apps", openAppId: "stock", section: null });
+    // 用页面返回键退回列表，历史也同步退掉，再侧滑只退回首页
+    change({ openAppId: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1]);
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", mobile: "list", openAppId: null });
   });
 });

@@ -1812,6 +1812,8 @@ export interface Settings {
   knowledge?: { embedding: EmbeddingSettings };
   /** 消耗：按模型改过的单价；没改过的模型用 models.dev 的价格 */
   usage?: UsageSettings;
+  /** 定期备份：计划、加密、目标与保留策略（口令和密钥存在 secrets.json） */
+  backup?: BackupSettings;
 }
 
 /** 设置 → 知识库：向量模型，照图像生成的做法（兼容接口的地址 + 模型，Key 单独存）。 */
@@ -2027,7 +2029,8 @@ export type HobEvent =
   | { type: "plugin-providers"; pluginId?: string; providerId?: string; host?: ProviderHostStatusView; signIn?: PluginSignInSessionView } // 供应商插件宿主、账号、登录或模型有变化
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
-  | { type: "home-suggestions"; items: HomeSuggestion[] }; // 首页推荐重新生成（换整份）
+  | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
+  | { type: "backup" }; // 备份状态或待恢复状态变化
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {
@@ -2053,3 +2056,181 @@ export interface AnswerApprovalBody {
   provider?: string;
   notes?: string;
 }
+
+/* ---------------- 定期备份与恢复 ---------------- */
+
+export type BackupTargetType = "local" | "sftp" | "s3";
+
+export type BackupCategory =
+  | "conversations"
+  | "knowledge"
+  | "avatars"
+  | "skills"
+  | "apps"
+  | "settings";
+
+export interface BackupLocalTarget {
+  path: string;
+}
+
+export interface BackupSftpTarget {
+  host: string;
+  port: number;
+  user: string;
+  remoteDir: string;
+  auth: "key" | "password";
+  /** 已由用户确认的 SSH 主机指纹（例如 SHA256:...） */
+  hostFingerprint?: string;
+  /** 已确认的主机公钥（用于写入临时 known_hosts 做严格校验） */
+  hostKey?: string;
+}
+
+export interface BackupS3Target {
+  endpoint: string;
+  bucket: string;
+  prefix: string;
+  region: string;
+}
+
+export interface BackupRetentionSettings {
+  keepDaily: number;
+  keepWeekly: number;
+  keepMonthly: number;
+}
+
+export interface BackupSettings {
+  enabled: boolean;
+  /** 每天在设置时区的几点备份（"HH:MM"，默认 "04:00"） */
+  time: string;
+  /** 是否加密备份包（默认开） */
+  encrypt: boolean;
+  /** 是否包含 assistants/asterisk/work（默认关） */
+  includeAssistantWork: boolean;
+  targetType: BackupTargetType;
+  local: BackupLocalTarget;
+  sftp: BackupSftpTarget;
+  s3: BackupS3Target;
+  retention: BackupRetentionSettings;
+}
+
+export interface BackupAppManifestEntry {
+  id: string;
+  assistantId: string;
+  name: string;
+  dir: string;
+  archivePrefix: string;
+}
+
+export interface BackupDeliverableEntry {
+  assistantId: string;
+  jobId: string;
+  originalPath: string;
+  archivePath: string;
+  archived?: boolean;
+  archiveFolder?: string;
+}
+
+export interface BackupManifest {
+  formatVersion: 1;
+  hobVersion: string;
+  createdAt: Iso;
+  categories: BackupCategory[];
+  fileCount: number;
+  rawBytes: number;
+  includeAssistantWork: boolean;
+  apps: BackupAppManifestEntry[];
+  deliverables?: BackupDeliverableEntry[];
+}
+
+export interface BackupArchiveInfo {
+  name: string;
+  size: number;
+  createdAt: Iso;
+  encrypted: boolean;
+  preRestore: boolean;
+}
+
+export interface BackupPendingRestore {
+  archiveName: string;
+  createdAt: Iso;
+  stagedAt: Iso;
+  hobVersion: string;
+  categories: BackupCategory[];
+}
+
+export interface BackupLastRestore {
+  archiveName: string;
+  restoredAt: Iso;
+  hobVersion: string;
+  categories: BackupCategory[];
+  displacedAppDirs?: { from: string; to: string }[];
+}
+
+export interface BackupStatus {
+  running: boolean;
+  lastSuccessAt?: Iso;
+  lastSuccessSize?: number;
+  lastSuccessName?: string;
+  lastErrorAt?: Iso;
+  lastError?: string;
+  nextRunAt?: Iso;
+  archiveCount?: number;
+}
+
+export interface BackupView {
+  revision: number;
+  settings: BackupSettings;
+  envOverrides: {
+    target: boolean;
+    path: boolean;
+    password: boolean;
+  };
+  secretsConfigured: {
+    password: boolean;
+    sshPassword: boolean;
+    sshKey: boolean;
+    s3AccessKey: boolean;
+    s3SecretKey: boolean;
+  };
+  status: BackupStatus;
+  workDirBytes: number;
+  pendingRestore?: BackupPendingRestore;
+  lastRestore?: BackupLastRestore;
+}
+
+export interface BackupSaveBody {
+  revision: number;
+  backup: BackupSettings;
+  secrets?: {
+    password?: string;
+    sshPassword?: string;
+    sshKey?: string;
+    s3AccessKey?: string;
+    s3SecretKey?: string;
+  };
+  clearSecrets?: {
+    password?: boolean;
+    sshPassword?: boolean;
+    sshKey?: boolean;
+    s3AccessKey?: boolean;
+    s3SecretKey?: boolean;
+  };
+}
+
+export type BackupTestResult =
+  | { ok: true; message?: string; archiveCount?: number }
+  | { ok: false; error: string; needsHostTrust?: { fingerprint: string; hostKey: string } };
+
+export interface BackupInspectResult {
+  manifest: BackupManifest;
+  currentVersion: string;
+  newerVersion: boolean;
+}
+
+export interface BackupRestoreBody {
+  archiveName: string;
+  password?: string;
+  categories: BackupCategory[];
+  confirmNewerVersion?: boolean;
+}
+

@@ -2994,6 +2994,7 @@ export class RouterManager {
     const jobCutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const update = this.runtime.update.status();
     const pluginUpdates = this.runtime.pluginUpdates.sync();
+    const appUpdates = this.runtime.appUpdates.sync();
     return {
       assistants: this.store.assistants().map((assistant) => this.summary(assistant)),
       assistantTopics: this.runtime.assistantTopics.allSummaries(),
@@ -3009,6 +3010,7 @@ export class RouterManager {
       faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),
       pluginUpdates,
+      appUpdates,
     };
   }
 

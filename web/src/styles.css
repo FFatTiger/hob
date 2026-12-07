@@ -10559,6 +10559,7 @@ main.home { align-items: flex-start; }
 .app-publish-source.on { border-color: var(--accent); background: var(--field); }
 .app-publish-source-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .app-publish-source-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); font-size: var(--fs-base); font-weight: 500; color: var(--text); }
+.app-publish-source-sub { font-size: var(--fs-sm); font-weight: 400; color: var(--text2); }
 .app-publish-source-addr { font-size: var(--fs-sm); font-weight: 400; color: var(--text3); word-break: break-all; }
 .app-publish-source-desc { font-size: var(--fs-sm); color: var(--text2); line-height: 1.5; }
 .app-publish-tip { padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); background: var(--field); color: var(--text2); font-size: var(--fs-sm); line-height: 1.6; }

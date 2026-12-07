@@ -27,6 +27,7 @@ export type CatalogPluginItem = PluginCatalogView["plugins"][number];
 export function PluginPreInstallDetail({
   item,
   sourceLabel,
+  sourceSubtitle,
   error,
   busy,
   onBack,
@@ -34,6 +35,7 @@ export function PluginPreInstallDetail({
 }: {
   item: CatalogPluginItem;
   sourceLabel: string;
+  sourceSubtitle?: string;
   error?: string;
   busy?: boolean;
   onBack: () => void;
@@ -48,7 +50,9 @@ export function PluginPreInstallDetail({
   const permissions = pluginPermissions(item.manifest, item.hasProviders);
   const description = pluginDetailText(item.manifest, pluginDescription(item.manifest, item.id));
   const subtitle = unofficial
-    ? t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })
+    ? (item.source && item.source !== "official"
+      ? `${sourceLabel} · ${t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed })}`
+      : t("非官方 · 社区维护 · 我们审过的版本 {version}", { version: reviewed }))
     : `${sourceLabel} · ${t("版本 {version}", { version: item.version })}`;
 
   return (
@@ -62,6 +66,7 @@ export function PluginPreInstallDetail({
         <div className="plugin-identity-text">
           <div className="plugin-title">{name}</div>
           <div className="plugin-sub">{subtitle}</div>
+          {item.source !== "official" && sourceSubtitle ? <div className="plugin-sub">{sourceSubtitle}</div> : null}
         </div>
       </div>
       {description ? <div className="plugin-sub">{description}</div> : null}
@@ -517,7 +522,10 @@ export function AppMarketDetail({
         <div className="plugin-list">
           <div className="plugin-kv">
             <span className="k">{t("来源")}</span>
-            <span className="v">{sourceLabel}（{item.official ? t("官方仓库") : t("第三方来源")}）</span>
+            <span className="v plugin-kv-col">
+              <span>{sourceLabel}（{item.official ? t("官方仓库") : t("第三方来源")}）</span>
+              {!item.official && item.sourceSubtitle ? <span className="plugin-kv-sub">{item.sourceSubtitle}</span> : null}
+            </span>
           </div>
           <div className="plugin-kv">
             <span className="k">{t("版本")}</span>

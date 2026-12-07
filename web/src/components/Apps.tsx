@@ -680,7 +680,10 @@ export function PublishDialog({
                 <span className="app-publish-source-main">
                   <span className="app-publish-source-title">
                     <span>{official ? t("Hob 官方") : src.name}</span>
-                    <span className="app-publish-source-addr">{publishSourceAddress(src.url)}</span>
+                    {!official && src.subtitle ? <span className="app-publish-source-sub">{src.subtitle}</span> : null}
+                    {(official || publishSourceAddress(src.url) !== src.name) ? (
+                      <span className="app-publish-source-addr">{publishSourceAddress(src.url)}</span>
+                    ) : null}
                   </span>
                   <span className="app-publish-source-desc">
                     {official

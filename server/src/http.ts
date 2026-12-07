@@ -432,6 +432,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     let view: ReturnType<typeof runtime.plugins.store.view>;
     try { view = runtime.plugins.store.view(id); }
     catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [] }; }
+    if (view.plugin.source !== OFFICIAL_SOURCE && view.plugin.source !== "custom" && view.plugin.source !== "local" && view.plugin.source !== "builtin") {
+      const matchedSource = runtime.plugins.store.sources.list().find((s) => s.id === view.plugin.source);
+      if (matchedSource) {
+        view = { ...view, plugin: { ...view.plugin, sourceName: matchedSource.name } };
+      } else if (view.plugin.sourceName === "Hob 官方") {
+        view = { ...view, plugin: { ...view.plugin, sourceName: view.plugin.source } };
+      }
+    }
     const services = runtime.plugins.states(id);
     const appOnly = (tool: { _meta?: unknown }) => {
       const meta = tool._meta && typeof tool._meta === "object" && !Array.isArray(tool._meta) ? tool._meta as Record<string, unknown> : undefined;

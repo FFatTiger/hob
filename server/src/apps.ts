@@ -239,6 +239,13 @@ export class AppHost {
     const last = this.procs.get(rec.id)?.lines.at(-1);
     const address = this.address(rec);
     const visitsToday = rec.web ? this.appStats.visitsToday(rec) : 0;
+    const sources = this.runtime.plugins?.store?.sources.list();
+    const resolveSourceName = (sourceId: string, saved?: string) => {
+      if (sourceId === "official") return "Hob 官方";
+      return sources?.find((s) => s.id === sourceId)?.name ?? (saved && saved !== "Hob 官方" ? saved : sourceId);
+    };
+    const source = rec.source ? { ...rec.source, sourceName: resolveSourceName(rec.source.sourceId, rec.source.sourceName) } : undefined;
+    const published = rec.published ? { ...rec.published, sourceName: resolveSourceName(rec.published.sourceId, rec.published.sourceName) } : undefined;
     return {
       id: rec.id,
       name: rec.name,
@@ -256,8 +263,8 @@ export class AppHost {
       ...(address.url ? { url: address.url } : {}),
       ...(address.unavailable ? { unavailable: address.unavailable } : {}),
       ...(visitsToday ? { visitsToday } : {}),
-      ...(rec.source ? { source: rec.source } : {}),
-      ...(rec.published ? { published: rec.published } : {}),
+      ...(source ? { source } : {}),
+      ...(published ? { published } : {}),
     };
   }
 

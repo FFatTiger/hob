@@ -195,7 +195,9 @@ function PluginCard({ item, sourceLabel, update, onOpen, onInstall, onUpdate }: 
   </div>;
 }
 
-function sourceName(source: { id: string; name: string }) { return source.id === "official" ? t("Hob 官方") : source.name; }
+function sourceName(source: { id: string; name: string }) {
+  return source.id === "official" ? t("Hob 官方") : source.name;
+}
 function sourceAddress(address: string) {
   try {
     const url = new URL(address);
@@ -203,7 +205,7 @@ function sourceAddress(address: string) {
     return !url.pathname.endsWith(".json") && parts.length >= 2 ? parts.slice(-2).join("/") : url.hostname || address;
   } catch { return address; }
 }
-function SourceDialog({ sources, refresh, onClose }: { sources: NonNullable<PluginCatalogView["sources"]>; refresh: () => Promise<void>; onClose: () => void }) {
+export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullable<PluginCatalogView["sources"]>; refresh: () => Promise<void>; onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -219,7 +221,23 @@ function SourceDialog({ sources, refresh, onClose }: { sources: NonNullable<Plug
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
   return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<button className="hob-btn hob-btn-primary" disabled={busy || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button>}>
-    <div className="plugin-source-list">{sources.map(source => <div className="plugin-source-row" key={source.id}><span>{sourceName(source)}</span><span className="plugin-source-meta" title={source.error ?? source.url}>{sourceAddress(source.url)}{source.error ? <> · <span className="plugin-source-error">{source.error}</span></> : source.updatedAt ? ` · ${t("{time} 更新", { time: fmtWhen(source.updatedAt) })}` : ""}</span>{source.id !== "official" && <button type="button" className="hob-icon-btn" title={t("移除")} aria-label={t("移除")} onClick={() => void remove(source)}><Icon name="trash" size={16} /></button>}</div>)}</div>
+    <div className="plugin-source-list">{sources.map(source => {
+      const displayName = sourceName(source);
+      const addr = sourceAddress(source.url);
+      const addrLabel = addr !== displayName ? addr : "";
+      const when = source.updatedAt ? t("{time} 更新", { time: fmtWhen(source.updatedAt) }) : "";
+      return <div className="plugin-source-row" key={source.id}>
+        <div className="plugin-source-label">
+          <span className="plugin-source-title">{displayName}</span>
+          {source.id !== "official" && source.subtitle ? <span className="plugin-source-sub">{source.subtitle}</span> : null}
+        </div>
+        <span className="plugin-source-meta" title={source.error ?? source.url}>
+          {addrLabel}
+          {source.error ? <>{addrLabel ? " · " : ""}<span className="plugin-source-error">{source.error}</span></> : when ? <>{addrLabel ? " · " : ""}{when}</> : ""}
+        </span>
+        {source.id !== "official" && <button type="button" className="hob-icon-btn" title={t("移除")} aria-label={t("移除")} onClick={() => void remove(source)}><Icon name="trash" size={16} /></button>}
+      </div>;
+    })}</div>
     <input className="field plugin-source-input" placeholder={t("仓库地址或索引 JSON 地址")} value={url} onChange={event => { setUrl(event.target.value); setError(""); }} />
     <div className="plugin-note">{t("fork 官方仓库 FFatTiger/hob-plugins 就能建自己的源。")}</div>
     {error && <div className="badline" role="alert">{error}</div>}
@@ -350,7 +368,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     else if (result.id) openPlugins(result.id);
   };
   const landing = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow) ? <>
-    {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} description={t("安装插件后，助手可使用它的模型和工具。")} /></div>{plus}</div>}
+    {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} description={t("安装插件扩展助手的模型和工具，或安装独立运行的常驻应用。")} /></div>{plus}</div>}
     {sources.filter(source => source.error).map(source => <div className="badline" key={source.id}>{source.updatedAt ? t("「{name}」没有更新：{error}（上次更新 {time}）", { name: sourceName(source), error: source.error!, time: fmtWhen(source.updatedAt) }) : t("「{name}」读取失败：{error}", { name: sourceName(source), error: source.error! })}</div>)}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
     <div className="plugin-local-install">
@@ -402,7 +420,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   return <main className={`setpage plugins${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
     {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
     {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
-    <section className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
+    <section className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
     {sourceDialog && <SourceDialog sources={sources} refresh={refresh} onClose={() => setSourceDialog(false)} />}
   </main>;
 }

@@ -334,7 +334,7 @@ export interface PluginView {
 }
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
-export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean; git?: boolean; official?: boolean }
+export interface PluginSourceView { id: string; name: string; subtitle?: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean; git?: boolean; official?: boolean }
 export interface AppConfigFieldView {
   type: "string" | "number" | "boolean" | "file" | "directory";
   title?: string;
@@ -368,12 +368,13 @@ export interface CatalogAppItem {
   manifest: AppManifestView;
   source: string;
   sourceName: string;
+  sourceSubtitle?: string;
   official: boolean;
   installedAssistants: string[];
   error?: string;
 }
 export interface PluginCatalogView {
-  plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; error?: string }[];
+  plugins: { id: string; version: string; manifest: Record<string, unknown>; installed: boolean; hasProviders?: boolean; source?: string; sourceName?: string; sourceSubtitle?: string; error?: string }[];
   apps?: CatalogAppItem[];
   sources?: PluginSourceView[];
 }

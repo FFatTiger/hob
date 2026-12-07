@@ -132,7 +132,7 @@ export const pluginsEn = {
   "给这个{title}起个名字": "Name this {title}",
   "添加": "Add",
   "供应商": "Providers",
-  "安装插件后，助手可使用它的模型和工具。": "Install plugins so assistants can use their models and tools.",
+  "安装插件扩展助手的模型和工具，或安装独立运行的常驻应用。": "Install plugins to extend assistants with models and tools, or install standalone apps.",
   "非官方 · 社区维护": "Unofficial · Community maintained",
   "非官方 · 社区维护 · 我们审过的版本 {version}": "Unofficial · Community maintained · Reviewed version {version}",
   "带模型的社区插件采用非官方接入方式，可能触发厂商限制；安装前可点击卡片查看审核版本与权限说明。": "Community provider plugins use unofficial access and may trigger vendor limits. Click a card before installing to review the audited version and permissions.",

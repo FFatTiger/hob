@@ -300,10 +300,12 @@ describe("应用", () => {
         onClose={vi.fn()}
         initialSources={[
           { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", git: true, official: true },
-          { id: "mine", name: "我的仓库", url: "https://github.com/tester/hob-plugins", git: true },
+          { id: "mine", name: "tester/hob-plugins", subtitle: "Hob 官方", url: "https://github.com/tester/hob-plugins", git: true },
         ]}
       />,
     );
+    expect(htmlWithCustom).toContain("tester/hob-plugins");
+    expect(htmlWithCustom).toContain("app-publish-source-sub\">Hob 官方");
     expect(htmlWithCustom).toContain("直接推到这个仓库");
     expect(htmlWithCustom).not.toContain("还没有你自己的可写来源");
   });

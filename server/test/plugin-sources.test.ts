@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginStore } from "../src/plugin-store.ts";
-import { PluginSources } from "../src/plugin-sources.ts";
+import { PluginSources, sourceName } from "../src/plugin-sources.ts";
 import { searchPluginsTool } from "../src/search-plugins.ts";
 import { PluginHost } from "../src/plugin-host.ts";
 
@@ -67,7 +67,8 @@ describe("plugin sources", () => {
     const base = await http(files), home = temp();
     const sources = new PluginSources(home, undefined, "file:///missing");
     const added = await sources.add(`${base}/index.json`);
-    expect(added.name).toBe("示例源");
+    expect(added.name).toBe("127.0.0.1");
+    expect(added.subtitle).toBe("示例源");
     expect(sources.catalog().map(entry => [entry.id, Boolean(entry.error)])).toEqual([["one", false], ["two", false], ["broken", true]]);
     expect(readFileSync(join(home, "cache/plugin-sources", added.id, "one/skills/guide/SKILL.md"), "utf8")).toBe("guide");
     expect(readFileSync(join(home, "cache/plugin-sources", added.id, "two/icon.svg"), "utf8")).toBe("<svg />");
@@ -231,5 +232,73 @@ describe("plugin sources", () => {
 
     files["/index.json"] = JSON.stringify({ plugins: [], apps: [{ id: "bad", path: "../escape" }] });
     await expect(sources.refresh(added.id)).rejects.toThrow("不安全");
+  });
+
+  it("keeps Hob 官方 exclusive to official and uses repo path as display name for non-official plugins and apps", async () => {
+    expect(sourceName("https://github.com/alice/hob-plugins")).toBe("alice/hob-plugins");
+    expect(sourceName("https://github.com/alice/hob-plugins.git")).toBe("alice/hob-plugins");
+    expect(sourceName("git@github.com:alice/hob-plugins.git")).toBe("alice/hob-plugins");
+
+    const officialRepo = repository();
+    const forkRepo = temp();
+    cpSync(new URL("./fixtures/hob-plugins/", import.meta.url), forkRepo, { recursive: true });
+    writeFileSync(
+      join(forkRepo, "index.json"),
+      JSON.stringify({
+        name: "Hob 官方",
+        plugins: [{ id: "fork-tool", path: "fork-tool" }],
+        apps: [{ id: "fork-app", path: "apps/fork-app" }],
+      }),
+    );
+    mkdirSync(join(forkRepo, "fork-tool"), { recursive: true });
+    writeFileSync(join(forkRepo, "fork-tool/plugin.json"), JSON.stringify({ name: "fork-tool", version: "1.0.0" }));
+    writeFileSync(join(forkRepo, "fork-tool/mcp.json"), JSON.stringify({ mcpServers: {} }));
+    mkdirSync(join(forkRepo, "apps/fork-app"), { recursive: true });
+    writeFileSync(
+      join(forkRepo, "apps/fork-app/app.json"),
+      JSON.stringify({
+        id: "fork-app",
+        version: "1.0.0",
+        name: "Fork 应用",
+        description: "来自 fork 仓库",
+        web: true,
+        autostart: false,
+        license: "MIT",
+      }),
+    );
+    writeFileSync(join(forkRepo, "apps/fork-app/index.html"), "<h1>Fork App</h1>");
+    git(forkRepo, "init", "-q");
+    commit(forkRepo);
+
+    const home = temp();
+    const sources = new PluginSources(home, undefined, pathToFileURL(officialRepo).href);
+    await sources.open();
+
+    const forkUrl = pathToFileURL(forkRepo).href;
+    const expectedForkName = sourceName(forkUrl);
+    const added = await sources.add(forkUrl);
+    expect(added.name).toBe(expectedForkName);
+    expect(added.name).not.toBe("Hob 官方");
+    expect(added.subtitle).toBe("Hob 官方");
+
+    // Simulate legacy plugin-sources.json that had saved "Hob 官方" on a custom URL + GitHub owner/repo URL
+    const statePath = join(home, "system/plugin-sources.json");
+    const saved = JSON.parse(readFileSync(statePath, "utf8")) as { id: string; url: string; name: string; subtitle?: string }[];
+    saved.push({ id: "gh-fork", url: "https://github.com/alice/hob-plugins", name: "Hob 官方", subtitle: "Hob 官方" });
+    writeFileSync(statePath, JSON.stringify(saved, null, 2));
+    mkdirSync(join(home, "cache/plugin-sources/gh-fork"), { recursive: true });
+    cpSync(forkRepo, join(home, "cache/plugin-sources/gh-fork"), { recursive: true });
+
+    const list = sources.list();
+    expect(list.find((s) => s.id === "official")).toMatchObject({ name: "Hob 官方" });
+    expect(list.find((s) => s.id === "official")?.subtitle).toBeUndefined();
+    expect(list.find((s) => s.id === added.id)).toMatchObject({ name: expectedForkName, subtitle: "Hob 官方" });
+    expect(list.find((s) => s.id === "gh-fork")).toMatchObject({ name: "alice/hob-plugins", subtitle: "Hob 官方" });
+
+    const pluginEntry = sources.catalog().find((entry) => entry.id === "fork-tool" && entry.source === "gh-fork");
+    expect(pluginEntry).toMatchObject({ sourceName: "alice/hob-plugins", sourceSubtitle: "Hob 官方" });
+
+    const appEntry = sources.appCatalog().find((entry) => entry.id === "fork-app" && entry.source === "gh-fork");
+    expect(appEntry).toMatchObject({ sourceName: "alice/hob-plugins", sourceSubtitle: "Hob 官方" });
   });
 });

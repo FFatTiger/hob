@@ -132,7 +132,11 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
   - **Same origin**: `"apps": { "sameOrigin": true }`. Nothing else to set up, but app pages share Hob's origin, so a script in an app page can use Hob as you. Only for apps you alone use that don't show content from elsewhere.
   - Upgrading from an older compose file: without the `30149` mapping, apps open on an address the browser can't reach. The app card and Settings → Apps say so; add the line.
 - **Claude subscription**: for npm or source installs, install Claude Code, run `claude auth login`, then enable Claude subscription under **Settings → Providers**. Usage counts against your subscription quota; Hob does not read or store Claude credentials, and Claude Code keeps its own session records in `~/.claude/projects/`. Docker images don't support this.
-- **Backups and upgrades**: back up `HOB_HOME` to keep everything. Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
+- **Backups and upgrades**: configure automatic encrypted backups to a local directory (or mounted NAS), SFTP/SSH, or S3-compatible storage under **Settings → Backup** (keep the recovery kit and passphrase somewhere safe). You can also restore selectively from the UI (staged and applied on restart after a pre-restore snapshot) or offline via CLI when Hob is stopped:
+  ```bash
+  hob restore <backup-file-or-url> [--only conversations,knowledge,avatars,skills,apps,settings]
+  ```
+  Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
 
 ## Configuration
 
@@ -147,6 +151,7 @@ Startup options are environment variables (`host`, `port` and an initial `passwo
 | `HOB_DESKTOP_URL`, `HOB_DESKTOP_TOKEN` or `HOB_DESKTOP_TOKEN_FILE` | — | Cloud desktop set by the deployment; with both a URL and a token it overrides the UI setting |
 | `HOB_KIOKU_URL`, `HOB_KIOKU_API_KEY` or `HOB_KIOKU_API_KEY_FILE` | — | Kioku memory service set by the deployment (e.g. `http://127.0.0.1:18920` or `https://kioku.example.com`); with both a URL and a key it overrides the UI setting and makes it read-only |
 | `HOB_LOCAL_PI_DIR`, `HOB_LOCAL_KIOKU_CONFIG_DIR`, `HOB_LOCAL_LORE_HOME` | `~/.pi/agent`, `~/.config/kioku`, `~/.lore` | Directories read when you import from this machine in settings |
+| `HOB_BACKUP_DIR`, `HOB_BACKUP_PASSWORD` | — | Optional local backup directory and encryption passphrase; overrides the UI setting and makes it read-only |
 
 `HOB_HOME` is grouped by ownership: `system/` (config, keys, engine, memory), `assistants/<id>/` (each assistant's conversation, schedules, jobs and files), `cache/` (regenerable) and `archive/`. Hob uses only this directory: existing pi, Kioku or Lore configuration on the machine is never read automatically, only when you import it in settings (or explicitly configure deployment variables).
 

@@ -839,6 +839,17 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 - 浅色为主，深色按系统或设置切换（index.html 里的 `.dark` 变量）。
 - 不用 UI 组件库、不用 CSS 框架；React + 手写 CSS。
 
+## 定期备份与恢复（`server/src/backup*.ts`）
+
+- **备份内容与排除**：打包 `HOB_HOME` 下全部数据与 `assistants/*/apps.json`（含已归档助手）登记的每个应用目录（位于 `HOB_HOME` 之外的也会分别打进 `apps/<assistantId>/<appId>/`），并附带一份记录版本、创建时间、数据类别、文件数、原始大小与应用映射的 `manifest.json`。一律排除 `cache/`、`backup-*`、`.restore-pending/`、`assistants/*/jobs/*/work/`（但任务 `files` 里位于工作目录内的交付文件保留）、任意位置的 `node_modules/`、`.venv/`、`__pycache__/` 以及本地备份目标目录自身；`assistants/*/work/` 由设置开关控制（默认关闭，其中的应用目录不受此开关影响单独备份）。
+- **打包与加密格式**：使用系统 `tar` 打出 `.tar.gz`；默认开启加密（口令存 `secrets.json` 或由 `HOB_BACKUP_PASSWORD` 覆盖，不回显，设置页可下载包含口令、目标与恢复命令的恢复说明 `hob-recovery-kit.txt`）。加密包命名 `hob-backup-<时间>.tar.gz.enc`（不加密为 `.tar.gz`），文件结构为 `[8B magic "HOBBAK01"][1B version=1][16B salt][12B nonce][AES-256-GCM 密文][16B authTag]`，由 `scrypt`（N=16384, r=8, p=1）派生密钥，37 字节文件头作为 GCM AAD 参与认证。
+- **备份目标**：支持三种目标（一次只配一个，写入均先写临时名再改名 / S3 完成分片）：
+  - **本地目录**（含挂载的 SMB/NFS）：校验禁止设为 `HOB_HOME` 本身、内部或上级目录；可通过 `HOB_BACKUP_DIR` 环境变量覆盖目标类型和路径。
+  - **SFTP / SSH**：通过系统 `ssh` 管道流式传输并管理远端包（私钥或密码存 `secrets.json`）；首次连接需在界面确认主机指纹，随后写入临时 `known_hosts` 做严格校验，指纹变化拒绝连接。
+  - **S3 兼容存储**：使用 `fetch` + 手写 AWS SigV4 签名，支持 `PutObject`（大文件自动分片上传）、`ListObjectsV2`、`GetObject` 与 `DeleteObject`。
+- **计划、保留与通知**：按 `settings.backup.time`（默认每日本地时间 `04:00`）用 `croner` 调度；并发互斥（运行中再触发提示「正在备份」）。每次新备份成功上传后按 Borg 思路清理超出份数的旧备份（默认保留最近 7 天每日、4 周每周、6 个月每月），仅清理 `hob-backup-*`，绝不删 `hob-backup-pre-restore-*` 或无关文件。失败时经推送与主助手提醒一次（同一原因每天最多一次），恢复后提醒一次。各处 `.jsonl` 读取均容忍末尾半行截断。
+- **恢复**：运行中的 Hob 不直接覆盖在线文件。界面「设置 → 备份 → 恢复」先为当前数据生成不参与保留轮换的 `hob-backup-pre-restore-<时间>` 快照，再按用户勾选的类别（对话和任务记录、知识库、头像和形象、技能、应用、设置和密钥；备份版本更新时需二次确认）解包暂存到 `HOB_HOME/.restore-pending/`（可在重启前取消）。`boot.ts` 与 `startHob` 在加载数据与布局迁移之前执行 `applyPendingRestore`，按类别替换文件与目录、将已有应用目录挪开并记入 `system/last-restore.json`；中途失败则保留 `.restore-pending` 并阻止启动。无界面或新机器恢复走命令行 `hob restore <备份文件或 URL> [--only <类别>] [--yes]`，启动前校验 `system/hob.lock` 确认 Hob 未在运行。
+
 ## 不做（v1）
 
 多用户、事件型触发（邮件/Webhook）、表情回应、助手之间群聊、终端命令硬拦截（审批靠规矩 + ask_user）。

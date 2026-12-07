@@ -412,6 +412,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "确认继续恢复来自更新版本的备份": "I understand and want to restore from this newer version anyway",
   "选择要恢复的类别": "Choose categories to restore",
   "对话和任务记录（助手、话题、群）": "Conversations and jobs (assistants, topics, groups)",
+  "头像和形象": "Avatars and looks",
   "应用（记录加上应用目录）": "Apps (records and app directories)",
   "设置和密钥": "Settings and secrets",
   "开始恢复": "Start restore",

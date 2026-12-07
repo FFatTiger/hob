@@ -328,6 +328,8 @@ export async function installMarketApp(
         runtime.appUpdates.refresh();
         return { app: runtime.apps.summary(rec), error: started.error };
       }
+      rec.since = new Date().toISOString();
+      runtime.apps.save(rec);
     } catch (error) {
       const reason = runtime.apps.redact(rec, error instanceof Error ? error.message : String(error));
       rec.running = false;
@@ -488,6 +490,8 @@ export async function updateMarketApp(
       } catch { /* 尝试拉回旧版 */ }
       throw new Error(`新版本启动失败，已切回 ${snapshot.source.version}：${startError}`);
     }
+    rec.since = new Date().toISOString();
+    runtime.apps.save(rec);
   }
 
   pruneOldVersions(codeRoot, new Set([manifest.version, snapshot.source.version]));
@@ -535,6 +539,8 @@ export async function rollbackMarketApp(runtime: HobRuntime, id: string): Promis
   if (wasRunning) {
     const child = await runtime.apps.run(rec);
     await verifyStarted(runtime, rec, child);
+    rec.since = new Date().toISOString();
+    runtime.apps.save(rec);
   }
   runtime.appUpdates.refresh();
   return { app: runtime.apps.summary(rec) };

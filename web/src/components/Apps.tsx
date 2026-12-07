@@ -313,6 +313,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const [overwriteOpen, setOverwriteOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const [marketErr, setMarketErr] = useState<string | null>(null);
+  const [frameTick, setFrameTick] = useState(0);
   const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
@@ -326,6 +327,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     setMarketErr(null);
     try {
       await updateMarketApp(app.id, { confirmOverwrite });
+      setFrameTick((n) => n + 1);
       setOverwriteOpen(false);
     } catch (error) {
       setMarketErr(error instanceof Error ? error.message : String(error));
@@ -338,6 +340,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
     setMarketErr(null);
     try {
       await rollbackMarketApp(app.id);
+      setFrameTick((n) => n + 1);
       setRollbackOpen(false);
     } catch (error) {
       setMarketErr(error instanceof Error ? error.message : String(error));
@@ -456,7 +459,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
           <a className="hob-btn" href={app.url} target="_blank" rel="noreferrer">{t("在新窗口打开")}</a>
         </div>
       ) : (
-        <iframe sandbox="allow-scripts allow-forms allow-same-origin" title={app.name} {...(html ? { srcDoc: html } : { src: app.url })} />
+        <iframe key={`${app.id}:${app.since}:${frameTick}`} sandbox="allow-scripts allow-forms allow-same-origin" title={app.name} {...(html ? { srcDoc: html } : { src: app.url })} />
       )}
     </div>
   ) : null;
@@ -490,7 +493,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
               <Icon name="out" size={15} />{narrow ? null : <span>{t("打开")}</span>}
             </a>
           ) : null}
-          <button className="hob-btn app-open-ctl" onClick={() => void controlApp(app.id, running ? "restart" : "start")}>
+          <button className="hob-btn app-open-ctl" onClick={() => void controlApp(app.id, running ? "restart" : "start").then(() => setFrameTick((n) => n + 1))}>
             {running ? t("重启") : t("启动")}
           </button>
           <button className="hob-icon-btn" title={t("更多")} aria-label={t("更多")} onClick={(event) => menu.toggle("app", event.currentTarget)}>

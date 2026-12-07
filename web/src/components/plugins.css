@@ -161,7 +161,8 @@
 .plugin-navrow.sel .plugin-icon { background: var(--bg); }
 .plugins .setmain > .plugin-content:has(.plugin-grid) { max-width: var(--content-max); }
 .plugin-search { margin-top: var(--sp-9); }
-.hob-chips.plugin-category-filter { padding: var(--sp-6) 0 0; }
+.hob-chips.plugin-type-filter { padding: var(--sp-6) 0 0; flex-wrap: wrap; }
+.hob-chips.plugin-category-filter { padding: var(--sp-4) 0 0; }
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-5); margin-top: var(--sp-7); }
 .plugin-card { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; }
 .plugin-card.clickable { cursor: pointer; }
@@ -247,9 +248,10 @@
 .plugin-warn-head { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-md); font-weight: 500; color: var(--text); }
 .plugin-warn-head .i { color: var(--accent); flex: none; }
 .plugin-install-actions { margin-top: var(--sp-9); }
-.plugin-type-filter { margin-top: var(--sp-8); flex-wrap: wrap; }
 .plugin-kv-cmd .v { white-space: normal; word-break: break-all; }
 .plugin-kv-cmd code { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); background: var(--bg); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-sm); }
+.app-install-form > .lbl:first-child { margin-top: 0; }
+.app-install-form .field { width: 100%; box-sizing: border-box; }
 
 .plugin-step { display: flex; align-items: flex-start; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); }
 .plugin-step-ic { width: 20px; height: 20px; display: grid; place-items: center; flex: none; margin-top: var(--sp-1); color: var(--text3); }

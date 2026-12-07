@@ -464,6 +464,7 @@ export function AppMarketDetail({
         <div className="lbl" key={key}>
           <div>{label}{field.required ? " *" : ""}</div>
           <Select
+            className="field"
             aria-label={label}
             value={String(value)}
             displayLabel={String(value) || t("请选择")}
@@ -523,7 +524,7 @@ export function AppMarketDetail({
             <span className="v">{item.version}{m.minHobVersion ? ` · ${t("需要 Hob {version}+", { version: m.minHobVersion })}` : ""}</span>
           </div>
           <div className="plugin-kv">
-            <span className="k">{t("网页")}</span>
+            <span className="k">{t("运行方式")}</span>
             <span className="v">{m.web ? t("带网页") : t("后台运行")}</span>
           </div>
           <div className="plugin-kv plugin-kv-cmd">
@@ -560,36 +561,39 @@ export function AppMarketDetail({
 
       <section className="plugin-section">
         <h2>{t("安装设置")}</h2>
-        <div className="plugin-config-form">
-          <label className="lbl">
-            {t("装到哪个助手下")}
-            <select
-              className="field"
-              value={assistantId}
-              onChange={(e) => setAssistantId(e.target.value)}
-            >
-              {assistants.map((a) => {
-                const already = item.installedAssistants.includes(a.id);
-                return (
-                  <option key={a.id} value={a.id} disabled={already}>
-                    {a.name}{already ? `（${t("已安装")}）` : ""}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
-          {configEntries.map(renderField)}
-          <div className="lbl plugin-bool">
-            <div className="plugin-bool-row">
-              <span>{t("安装后立即启动")}</span>
-              <button
-                type="button"
-                role="switch"
-                aria-label={t("安装后立即启动")}
-                aria-checked={startAfter}
-                className={`tog${startAfter ? "" : " off"}`}
-                onClick={() => setStartAfter(!startAfter)}
+        <div className="plugin-connection">
+          <div className="plugin-config-form app-install-form">
+            <div className="lbl">
+              <div>{t("装到哪个助手下")}</div>
+              <Select
+                className="field"
+                aria-label={t("装到哪个助手下")}
+                value={assistantId}
+                displayLabel={assistants.find((a) => a.id === assistantId)?.name ?? t("请选择")}
+                onChange={setAssistantId}
+                options={assistants.map((a) => {
+                  const already = item.installedAssistants.includes(a.id);
+                  return {
+                    value: a.id,
+                    label: `${a.name}${already ? `（${t("已安装")}）` : ""}`,
+                    disabled: already,
+                  };
+                })}
               />
+            </div>
+            {configEntries.map(renderField)}
+            <div className="lbl plugin-bool">
+              <div className="plugin-bool-row">
+                <span>{t("安装后立即启动")}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t("安装后立即启动")}
+                  aria-checked={startAfter}
+                  className={`tog${startAfter ? "" : " off"}`}
+                  onClick={() => setStartAfter(!startAfter)}
+                />
+              </div>
             </div>
           </div>
         </div>

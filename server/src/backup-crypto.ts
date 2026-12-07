@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCb } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCb, type DecipherGCM } from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -123,7 +123,7 @@ export function decryptBackupStream(input: Readable, password: string): Readable
   void (async () => {
     let headerBuf: Buffer = Buffer.alloc(0);
     let tail: Buffer = Buffer.alloc(0);
-    let decipher: ReturnType<typeof createDecipheriv> | undefined;
+    let decipher: DecipherGCM | undefined;
 
     for await (const rawChunk of input) {
       let chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);

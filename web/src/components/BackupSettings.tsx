@@ -654,7 +654,7 @@ export function BackupSettingsSection() {
               </div>
             </div>
           </div>
-          <div className="note">{t("新备份成功上传后才会清理超出份数的旧备份，非 Hob 备份和恢复前快照不会被删除。")}</div>
+          <div className="note">{t("新备份成功上传后才会清理超出份数的旧备份，非 Hob 备份不会被删除，恢复前快照保留最近 3 份。")}</div>
         </div>
       </Group>
 

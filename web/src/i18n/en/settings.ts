@@ -429,7 +429,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "每日保留": "Daily",
   "每周保留": "Weekly",
   "每月保留": "Monthly",
-  "新备份成功上传后才会清理超出份数的旧备份，非 Hob 备份和恢复前快照不会被删除。": "Old backups are pruned only after a new backup succeeds. Non-Hob files and pre-restore snapshots are never removed.",
+  "新备份成功上传后才会清理超出份数的旧备份，非 Hob 备份不会被删除，恢复前快照保留最近 3 份。": "Old backups are pruned only after a new backup succeeds. Non-Hob files are never removed, and the 3 most recent pre-restore snapshots are kept.",
   "加密": "Encryption",
   "加密备份包": "Encrypt backup archives",
   "已开启 AES-256-GCM 加密": "AES-256-GCM encryption enabled",

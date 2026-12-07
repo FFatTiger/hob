@@ -481,7 +481,7 @@ export function buildRouterTools(
           if (router.checkJobUnchanged(assistantId, place, params.jobId, job, transcript)) {
             return ok("和你上次查看时一样，没有新的步骤。任务结束或提问时会通知你。");
           }
-          return ok(jobView({ ...job, cwd: job.cwd ?? store.workDir(job.id) }, transcript, store.approvals(), visibleSkills(runtime, job.assistantId, job.groupId ? store.group(job.groupId) : undefined), runtime.settings.settings.general.timezone, undefined, jobOrigin(job)));
+          return ok(jobView({ ...job, cwd: job.cwd ?? store.workDirPath(job.id, job.assistantId) }, transcript, store.approvals(), visibleSkills(runtime, job.assistantId, job.groupId ? store.group(job.groupId) : undefined), runtime.settings.settings.general.timezone, undefined, jobOrigin(job)));
         } catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
       },
     },

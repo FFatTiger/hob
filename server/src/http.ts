@@ -2508,7 +2508,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
     try {
-      return c.json(listJobFiles(job.cwd ?? store.workDir(job.id), c.req.query("path")));
+      return c.json(listJobFiles(job.cwd ?? store.workDirPath(job.id, job.assistantId), c.req.query("path")));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "无法读取工作目录" }, 400);
     }

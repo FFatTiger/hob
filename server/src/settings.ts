@@ -32,7 +32,19 @@ import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
-import type { BackgroundSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
+import {
+  CLEANUP_DISK_FREE_MAX,
+  CLEANUP_DISK_FREE_MIN,
+  CLEANUP_JOB_DAYS_MAX,
+  CLEANUP_JOB_DAYS_MIN,
+  CLEANUP_JOB_MAX_GB_MAX,
+  DEFAULT_CLEANUP,
+  cleanupSettings,
+  isDiskFreeMinPercent,
+  isJobWorkDays,
+  isJobWorkMaxGb,
+} from "../../shared/cleanup.ts";
+import type { BackgroundSettings, CleanupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -105,6 +117,7 @@ export function defaultSettings(timezone = systemTimezone(), models: ModelSettin
     claude: { enabled: false, plan: "pro", executable: "" },
     work: { maxJobs: 2, jobStallMinutes: 15, routerStallMinutes: 6 },
     push: { email: "" },
+    cleanup: { ...DEFAULT_CLEANUP },
   };
 }
 
@@ -257,6 +270,19 @@ function normalizeBackground(raw: unknown, base: BackgroundSettings): Background
   };
 }
 
+/** 定期清理：格式不对的项退回已有的值（手改坏文件不影响启动）。 */
+function normalizeCleanup(raw: unknown, base: CleanupSettings): CleanupSettings {
+  const input = (raw ?? {}) as Partial<CleanupSettings>;
+  return {
+    enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
+    jobWorkDays: isJobWorkDays(input.jobWorkDays) ? input.jobWorkDays : base.jobWorkDays,
+    jobWorkMaxGb: isJobWorkMaxGb(input.jobWorkMaxGb) ? input.jobWorkMaxGb : base.jobWorkMaxGb,
+    diskFreeMinPercent: isDiskFreeMinPercent(input.diskFreeMinPercent)
+      ? input.diskFreeMinPercent
+      : base.diskFreeMinPercent,
+  };
+}
+
 /** 把读到的（或补丁里的）内容规整成合法设置：不合法的项退回默认值，时区不合法直接报错。 */
 function normalize(raw: unknown, base: Settings): Settings {
   const input = (raw ?? {}) as Partial<Settings>;
@@ -308,6 +334,7 @@ function normalize(raw: unknown, base: Settings): Settings {
       routerStallMinutes: int(work.routerStallMinutes, base.work.routerStallMinutes, 1, 24 * 60),
     },
     push: { email: text(push.email, base.push.email) },
+    cleanup: normalizeCleanup(input.cleanup, cleanupSettings(base)),
     ...(Object.keys(prices).length ? { usage: { prices } } : {}),
   };
 }
@@ -496,6 +523,21 @@ export class SettingsStore {
         if (background[key] !== undefined && typeof background[key] !== "boolean") throw new Error("后台功能的开关只能是开或关。");
       }
     }
+    if (patch.cleanup !== undefined) {
+      const cleanup = patch.cleanup as unknown as Record<string, unknown>;
+      if (cleanup.enabled !== undefined && typeof cleanup.enabled !== "boolean") {
+        throw new Error("自动清理开关无效。");
+      }
+      if (cleanup.jobWorkDays !== undefined && !isJobWorkDays(cleanup.jobWorkDays)) {
+        throw new Error(`任务工作目录保留天数要填 ${CLEANUP_JOB_DAYS_MIN} 到 ${CLEANUP_JOB_DAYS_MAX} 之间的整数。`);
+      }
+      if (cleanup.jobWorkMaxGb !== undefined && !isJobWorkMaxGb(cleanup.jobWorkMaxGb)) {
+        throw new Error(`工作目录合计上限要大于 0 且不超过 ${CLEANUP_JOB_MAX_GB_MAX} GB。`);
+      }
+      if (cleanup.diskFreeMinPercent !== undefined && !isDiskFreeMinPercent(cleanup.diskFreeMinPercent)) {
+        throw new Error(`磁盘剩余下限要填 ${CLEANUP_DISK_FREE_MIN} 到 ${CLEANUP_DISK_FREE_MAX} 之间的整数。`);
+      }
+    }
     if (models.thinkingChoice !== undefined && models.thinkingChoice !== "auto" && models.thinkingChoice !== "fixed") {
       throw new Error("任务思考档选择方式无效：可选值为 auto 或 fixed。");
     }
@@ -530,6 +572,7 @@ export class SettingsStore {
         providers: current.providers,
         work: { ...current.work, ...(patch.work ?? {}) },
         push: { ...current.push, ...(patch.push ?? {}) },
+        cleanup: { ...cleanupSettings(current), ...(patch.cleanup ?? {}) },
         usage: current.usage,
       },
       current,

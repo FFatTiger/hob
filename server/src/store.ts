@@ -988,12 +988,17 @@ export class Store {
     return path;
   }
 
+  /** 只返回任务工作目录路径，不创建目录（列文件、清理扫描用）。 */
+  workDirPath(jobId: string, assistantId = "hob"): string {
+    return join(this.findJobDir(jobId) ?? join(assistantJobsDir(this.home, assistantId), jobId), "work");
+  }
+
   /**
    * 本机任务的默认工作目录：产出文件只能落在这里。
    * 建任务时 job.json 还没写，任务目录还找不到，用 assistantId 定归属（不然会落到主助手名下）。
    */
   workDir(jobId: string, assistantId = "hob"): string {
-    const path = join(this.findJobDir(jobId) ?? join(assistantJobsDir(this.home, assistantId), jobId), "work");
+    const path = this.workDirPath(jobId, assistantId);
     mkdirSync(path, { recursive: true });
     return path;
   }

@@ -995,7 +995,7 @@ export class RouterManager {
           ...new Set([
             sessionCwd,
             ownWorkDir,
-            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDir(job.id)),
+            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
           ]),
         ],
       },

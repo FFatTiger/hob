@@ -1,0 +1,366 @@
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip, createGzip } from "node:zlib";
+import type {
+  BackupAppManifestEntry,
+  BackupCategory,
+  BackupDeliverableEntry,
+  BackupManifest,
+} from "../../shared/types.ts";
+import { decryptBackupStream, encryptBackupStream, isEncryptedBackupHeader } from "./backup-crypto.ts";
+import { formatBackupFilename } from "./backup-retention.ts";
+import {
+  ALWAYS_SKIP_NAMES,
+  calculateAssistantWorkBytes,
+  categoryForHomePath,
+  discoverApps,
+  discoverDeliverables,
+  isExcludedHomePath,
+  isInside,
+  tryRealpath,
+  walkTree,
+  type AppEntry,
+  type WalkedNode,
+} from "./backup-scope.ts";
+import {
+  createTarStream,
+  extractTarToDirectory,
+  readTarEntries,
+  type TarEntryInput,
+} from "./backup-tar.ts";
+import { readCurrentVersion } from "./update-check.ts";
+
+export { calculateAssistantWorkBytes };
+
+export interface CreateBackupStreamOptions {
+  home: string;
+  encrypt: boolean;
+  password?: string;
+  includeAssistantWork: boolean;
+  excludeDirs?: string[];
+  hobVersion?: string;
+  createdAt?: Date;
+  preRestore?: boolean;
+}
+
+export interface BackupStreamHandle {
+  archiveName: string;
+  manifest: BackupManifest;
+  stream: Readable;
+}
+
+function toTarEntry(archivePath: string, node: WalkedNode): TarEntryInput {
+  if (node.kind === "symlink") {
+    return {
+      archivePath,
+      kind: "symlink",
+      mode: node.mode,
+      mtime: node.mtime,
+      linkname: readlinkSync(node.fullPath),
+    };
+  }
+  if (node.kind === "dir") {
+    return {
+      archivePath,
+      kind: "dir",
+      mode: node.mode,
+      mtime: node.mtime,
+    };
+  }
+  return {
+    archivePath,
+    kind: "file",
+    mode: node.mode,
+    mtime: node.mtime,
+    size: node.size,
+    sourcePath: node.fullPath,
+  };
+}
+
+/**
+ * 构建纯流式备份输出流：tar（USTAR+PAX，首条目为 manifest.json）-> gzip -> 可选 AES-256-GCM 加密。
+ * 全程不在 os.tmpdir() 落地临时包。
+ */
+export function createBackupStream(options: CreateBackupStreamOptions): BackupStreamHandle {
+  if (options.encrypt && !options.password) {
+    throw new Error("未设置备份口令，无法创建加密备份。");
+  }
+  const createdAt = options.createdAt ?? new Date();
+  const archiveName = formatBackupFilename(createdAt, options.encrypt, Boolean(options.preRestore));
+
+  const realExcludeDirs = (options.excludeDirs ?? []).map((dir) => tryRealpath(dir));
+  const deliverables = discoverDeliverables(options.home);
+  const apps = discoverApps(options.home);
+
+  const homeWalk = walkTree(options.home, (relPosix, _name, fullPath, realPath, isDirectory) => {
+    const resolvedReal = isDirectory ? realPath : tryRealpath(fullPath);
+    return isExcludedHomePath(relPosix, {
+      includeAssistantWork: options.includeAssistantWork,
+      excludeRealDirs: realExcludeDirs,
+      realPath: resolvedReal,
+    });
+  });
+
+  const homeMap = new Map<string, WalkedNode>();
+  for (const node of homeWalk.nodes) {
+    homeMap.set(node.relPosix, node);
+  }
+
+  let extraFileCount = 0;
+  let extraBytes = 0;
+  const manifestDeliverables: BackupDeliverableEntry[] = [];
+  for (const deliv of deliverables) {
+    const parts = deliv.relFromHome.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      const dirRel = parts.slice(0, i).join("/");
+      if (!homeMap.has(dirRel)) {
+        const dirFull = join(options.home, dirRel);
+        let mtime = createdAt;
+        let mode = 0o755;
+        try {
+          const st = statSync(dirFull);
+          mtime = st.mtime;
+          mode = st.mode & 0o777;
+        } catch { /* ignore */ }
+        homeMap.set(dirRel, {
+          relPosix: dirRel,
+          fullPath: dirFull,
+          kind: "dir",
+          mode,
+          mtime,
+          size: 0,
+        });
+      }
+    }
+    if (!homeMap.has(deliv.relFromHome)) {
+      try {
+        const st = statSync(deliv.realPath);
+        if (st.isFile()) {
+          homeMap.set(deliv.relFromHome, {
+            relPosix: deliv.relFromHome,
+            fullPath: deliv.realPath,
+            kind: "file",
+            mode: st.mode & 0o777,
+            mtime: st.mtime,
+            size: st.size,
+          });
+          extraFileCount += 1;
+          extraBytes += st.size;
+        }
+      } catch { /* ignore */ }
+    }
+    manifestDeliverables.push({
+      assistantId: deliv.assistantId,
+      jobId: deliv.jobId,
+      originalPath: deliv.realPath,
+      archivePath: `home/${deliv.relFromHome}`,
+      ...(deliv.archived ? { archived: true, archiveFolder: deliv.archiveFolder } : {}),
+    });
+  }
+
+  const sortedHomeNodes = [...homeMap.values()].sort((a, b) => a.relPosix.localeCompare(b.relPosix));
+
+  const appWalks: Array<{ app: AppEntry; archivePrefix: string; nodes: WalkedNode[] }> = [];
+  const manifestApps: BackupAppManifestEntry[] = [];
+  let appFileCount = 0;
+  let appRawBytes = 0;
+
+  for (const app of apps) {
+    if (!existsSync(app.dir)) continue;
+    let isDir = false;
+    try { isDir = statSync(app.dir).isDirectory(); } catch { isDir = false; }
+    if (!isDir) continue;
+    const walked = walkTree(app.dir, (_rel, name, fullPath, realPath, isDirectory) => {
+      if (ALWAYS_SKIP_NAMES.has(name)) return true;
+      const targetReal = isDirectory ? realPath : tryRealpath(fullPath);
+      if (realExcludeDirs.some((ex) => isInside(ex, targetReal))) return true;
+      return false;
+    });
+    const archivePrefix = `apps/${app.assistantId}/${app.id}`;
+    appWalks.push({ app, archivePrefix, nodes: walked.nodes });
+    manifestApps.push({
+      id: app.id,
+      assistantId: app.assistantId,
+      name: app.name,
+      dir: app.dir,
+      archivePrefix,
+    });
+    appFileCount += walked.fileCount;
+    appRawBytes += walked.rawBytes;
+  }
+
+  const categorySet = new Set<BackupCategory>();
+  for (const node of sortedHomeNodes) {
+    const cat = categoryForHomePath(node.relPosix);
+    if (cat) categorySet.add(cat);
+  }
+  if (manifestApps.length > 0) categorySet.add("apps");
+
+  const manifest: BackupManifest = {
+    formatVersion: 1,
+    hobVersion: options.hobVersion ?? readCurrentVersion(),
+    createdAt: createdAt.toISOString(),
+    categories: [...categorySet],
+    fileCount: homeWalk.fileCount + extraFileCount + appFileCount,
+    rawBytes: homeWalk.rawBytes + extraBytes + appRawBytes,
+    includeAssistantWork: options.includeAssistantWork,
+    apps: manifestApps,
+    ...(manifestDeliverables.length ? { deliverables: manifestDeliverables } : {}),
+  };
+
+  const manifestBuf = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  async function* tarEntries(): AsyncGenerator<TarEntryInput> {
+    yield {
+      archivePath: "manifest.json",
+      kind: "file",
+      mode: 0o644,
+      mtime: createdAt,
+      size: manifestBuf.length,
+      content: manifestBuf,
+    };
+    for (const node of sortedHomeNodes) {
+      yield toTarEntry(`home/${node.relPosix}`, node);
+    }
+    for (const walk of appWalks) {
+      for (const node of walk.nodes) {
+        yield toTarEntry(`${walk.archivePrefix}/${node.relPosix}`, node);
+      }
+    }
+  }
+
+  const tarStream = createTarStream(tarEntries());
+  const gzipStream = createGzip();
+  const out = new PassThrough();
+
+  tarStream.on("error", (err) => {
+    gzipStream.destroy(err);
+    out.destroy(err);
+  });
+  gzipStream.on("error", (err) => {
+    tarStream.destroy(err);
+    out.destroy(err);
+  });
+
+  if (options.encrypt) {
+    const encrypted = encryptBackupStream(tarStream.pipe(gzipStream), options.password!);
+    encrypted.on("error", (err) => out.destroy(err));
+    encrypted.pipe(out);
+  } else {
+    tarStream.pipe(gzipStream).pipe(out);
+  }
+
+  return { archiveName, manifest, stream: out };
+}
+
+export interface CreateBackupArchiveOptions extends CreateBackupStreamOptions {
+  outputDir: string;
+}
+
+export interface CreatedBackupArchive {
+  archivePath: string;
+  archiveName: string;
+  size: number;
+  manifest: BackupManifest;
+}
+
+/**
+ * 把备份流直接写到目标目录中的临时名再改名，不在 os.tmpdir() 落地中间文件。
+ */
+export async function createBackupArchive(options: CreateBackupArchiveOptions): Promise<CreatedBackupArchive> {
+  const { archiveName, manifest, stream } = createBackupStream(options);
+  mkdirSync(options.outputDir, { recursive: true });
+  const archivePath = join(options.outputDir, archiveName);
+  const tmpDest = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await pipeline(stream, createWriteStream(tmpDest, { mode: 0o600 }));
+    renameSync(tmpDest, archivePath);
+    const size = statSync(archivePath).size;
+    return { archivePath, archiveName, size, manifest };
+  } catch (error) {
+    rmSync(tmpDest, { force: true });
+    throw error;
+  }
+}
+
+function openGunzipTarStream(input: Readable, encrypted: boolean, password?: string): Readable {
+  const plainStream = encrypted ? decryptBackupStream(input, password ?? "") : input;
+  const gunzip = createGunzip();
+  plainStream.on("error", (err) => gunzip.destroy(err));
+  return plainStream.pipe(gunzip);
+}
+
+export async function inspectBackupStream(
+  input: Readable,
+  encrypted: boolean,
+  password?: string,
+): Promise<BackupManifest> {
+  const tarStream = openGunzipTarStream(input, encrypted, password);
+  let manifest: BackupManifest | undefined;
+  await readTarEntries(tarStream, async (meta, readContent) => {
+    if (meta.path === "manifest.json" && meta.kind === "file") {
+      const buf = (await readContent()) as Buffer;
+      const parsed = JSON.parse(buf.toString("utf8")) as Partial<BackupManifest>;
+      if (parsed.formatVersion !== 1 || typeof parsed.hobVersion !== "string" || !Array.isArray(parsed.categories)) {
+        throw new Error("备份清单（manifest.json）格式无效。");
+      }
+      manifest = parsed as BackupManifest;
+      // 注意：继续消费完整个流以让 GCM authTag 和 gzip CRC 完整校验，但不写磁盘
+    }
+  });
+  if (!manifest) {
+    throw new Error("备份包中缺少有效的 manifest.json。");
+  }
+  return manifest;
+}
+
+export async function extractBackupStream(
+  input: Readable,
+  encrypted: boolean,
+  destDir: string,
+  password?: string,
+  filter: (archivePath: string) => boolean = () => true,
+): Promise<BackupManifest> {
+  const tarStream = openGunzipTarStream(input, encrypted, password);
+  let manifest: BackupManifest | undefined;
+  await extractTarToDirectory(tarStream, destDir, (archivePath) => {
+    if (archivePath === "manifest.json") return true;
+    return filter(archivePath);
+  });
+  const manifestPath = join(destDir, "manifest.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error("备份包中缺少 manifest.json。");
+  }
+  const { readFileSync } = await import("node:fs");
+  const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<BackupManifest>;
+  if (parsed.formatVersion !== 1 || typeof parsed.hobVersion !== "string" || !Array.isArray(parsed.categories)) {
+    throw new Error("备份清单（manifest.json）格式无效。");
+  }
+  manifest = parsed as BackupManifest;
+  return manifest;
+}
+
+export async function inspectBackupArchive(archivePath: string, password?: string): Promise<BackupManifest> {
+  const encrypted = archivePath.endsWith(".enc") || isEncryptedBackupHeader(archivePath);
+  return await inspectBackupStream(createReadStream(archivePath), encrypted, password);
+}
+
+export async function extractBackupArchive(
+  archivePath: string,
+  destDir: string,
+  password?: string,
+  filter?: (archivePath: string) => boolean,
+): Promise<BackupManifest> {
+  const encrypted = archivePath.endsWith(".enc") || isEncryptedBackupHeader(archivePath);
+  return await extractBackupStream(createReadStream(archivePath), encrypted, destDir, password, filter);
+}

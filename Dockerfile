@@ -15,7 +15,7 @@ RUN npm ci --omit=dev
 FROM node:22-bookworm-slim
 # 任务是带 bash 的编码 agent：给它常用命令行工具；rg/fd 预装，引擎就不用联网下载
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep fd-find procps tini \
+  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep fd-find procps tar tini \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir /data /shared && chown node:node /data /shared
 WORKDIR /app

@@ -7,6 +7,8 @@ import type {
   AssistantSummary,
   AssistantTopicSummary,
   AppsSettings,
+  BackupArchiveInfo,
+  BackupView,
   Bootstrap,
   AvatarGenAttempt,
   AvatarGenCheck,
@@ -69,6 +71,7 @@ import type {
   WorklogEntry,
   CardRecord,
 } from "../../shared/types.ts";
+import { DEFAULT_BACKUP_SETTINGS } from "../../shared/backup.ts";
 import githubIcon from "./mock-plugins/github.svg?url";
 import gmailIcon from "./mock-plugins/gmail.svg?url";
 import emailIcon from "./mock-plugins/email.svg?url";
@@ -4397,6 +4400,51 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     );
   }
   let embeddingKeyConfigured = false;
+  let mockBackup: BackupView = {
+    revision: 1,
+    settings: {
+      ...DEFAULT_BACKUP_SETTINGS,
+      enabled: true,
+      time: "04:00",
+      encrypt: true,
+      includeAssistantWork: false,
+      targetType: "local",
+      local: { path: "/var/backups/hob" },
+    },
+    envOverrides: { target: false, path: false, password: false },
+    secretsConfigured: {
+      password: true,
+      sshPassword: false,
+      sshKey: false,
+      s3AccessKey: false,
+      s3SecretKey: false,
+    },
+    status: {
+      running: false,
+      lastSuccessAt: minsAgo(6 * 60),
+      lastSuccessSize: 18_420_000,
+      lastSuccessName: "hob-backup-2026-05-15T04-00-00-000Z.tar.gz.enc",
+      nextRunAt: "2026-05-16T04:00:00.000Z",
+      archiveCount: 7,
+    },
+    workDirBytes: 42_500_000,
+  };
+  let mockBackupArchives: BackupArchiveInfo[] = [
+    {
+      name: "hob-backup-2026-05-15T04-00-00-000Z.tar.gz.enc",
+      size: 18_420_000,
+      createdAt: "2026-05-15T04:00:00.000Z",
+      encrypted: true,
+      preRestore: false,
+    },
+    {
+      name: "hob-backup-2026-05-14T04-00-00-000Z.tar.gz.enc",
+      size: 17_950_000,
+      createdAt: "2026-05-14T04:00:00.000Z",
+      encrypted: true,
+      preRestore: false,
+    },
+  ];
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
   const assistant = (id: string) => db.assistants.find((a) => a.id === id);
@@ -5040,6 +5088,70 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (desktopMockScene() === "failed") return { ok: false, error: `无法连接 ${desktop.url}，请确认云桌面已部署并启动。` };
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
       return { ok: true, health: clone(DESKTOP_HEALTH) };
+    },
+    backup: async () => clone(mockBackup),
+    saveBackup: async (body) => {
+      mockBackup = {
+        ...mockBackup,
+        revision: mockBackup.revision + 1,
+        settings: clone(body.backup),
+        secretsConfigured: {
+          password: body.clearSecrets?.password ? false : mockBackup.secretsConfigured.password || Boolean(body.secrets?.password),
+          sshPassword: body.clearSecrets?.sshPassword ? false : mockBackup.secretsConfigured.sshPassword || Boolean(body.secrets?.sshPassword),
+          sshKey: body.clearSecrets?.sshKey ? false : mockBackup.secretsConfigured.sshKey || Boolean(body.secrets?.sshKey),
+          s3AccessKey: body.clearSecrets?.s3AccessKey ? false : mockBackup.secretsConfigured.s3AccessKey || Boolean(body.secrets?.s3AccessKey),
+          s3SecretKey: body.clearSecrets?.s3SecretKey ? false : mockBackup.secretsConfigured.s3SecretKey || Boolean(body.secrets?.s3SecretKey),
+        },
+      };
+      emit({ type: "backup" });
+      return clone(mockBackup);
+    },
+    testBackup: async () => ({ ok: true, archiveCount: mockBackupArchives.length }),
+    runBackup: async () => {
+      const name = `hob-backup-${new Date().toISOString().replace(/[:.]/g, "-")}${mockBackup.settings.encrypt ? ".tar.gz.enc" : ".tar.gz"}`;
+      const size = 18_500_000;
+      mockBackupArchives = [{ name, size, createdAt: new Date().toISOString(), encrypted: mockBackup.settings.encrypt, preRestore: false }, ...mockBackupArchives];
+      mockBackup = {
+        ...mockBackup,
+        status: { ...mockBackup.status, lastSuccessAt: new Date().toISOString(), lastSuccessSize: size, lastSuccessName: name, archiveCount: mockBackupArchives.length },
+      };
+      emit({ type: "backup" });
+      return { ok: true, archiveName: name, size, deleted: [], view: clone(mockBackup) };
+    },
+    backupRecoveryKit: async () => "Hob Recovery Kit (Demo)\nhob restore hob-backup.tar.gz.enc\n",
+    backupArchives: async () => ({ archives: clone(mockBackupArchives) }),
+    inspectBackupArchive: async (archiveName) => ({
+      manifest: {
+        formatVersion: 1,
+        hobVersion: "1.24.1",
+        createdAt: mockBackupArchives.find((a) => a.name === archiveName)?.createdAt ?? new Date().toISOString(),
+        categories: ["conversations", "knowledge", "avatars", "skills", "apps", "settings"],
+        fileCount: 328,
+        rawBytes: 48_200_000,
+        includeAssistantWork: false,
+        apps: [],
+      },
+      currentVersion: "1.24.1",
+      newerVersion: false,
+    }),
+    restoreBackup: async (body) => {
+      mockBackup = {
+        ...mockBackup,
+        pendingRestore: {
+          archiveName: body.archiveName,
+          createdAt: new Date().toISOString(),
+          stagedAt: new Date().toISOString(),
+          hobVersion: "1.24.1",
+          categories: body.categories,
+        },
+      };
+      emit({ type: "backup" });
+      return { pending: clone(mockBackup.pendingRestore!), preRestoreArchiveName: "hob-backup-pre-restore-demo.tar.gz.enc", view: clone(mockBackup) };
+    },
+    cancelBackupRestore: async () => {
+      delete mockBackup.pendingRestore;
+      emit({ type: "backup" });
+      return { view: clone(mockBackup) };
     },
     openDesktopBrowser: async () => ({ ok: true as const }),
     plugins: async () => clone({ plugins: pluginViews, migrationErrors: [], providerHost: mockHost }),

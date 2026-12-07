@@ -7,6 +7,14 @@ import type {
   AboutInfo,
   AnswerApprovalBody,
   Assistant,
+  BackupArchiveInfo,
+  BackupInspectResult,
+  BackupPendingRestore,
+  BackupRestoreBody,
+  BackupSaveBody,
+  BackupSettings,
+  BackupTestResult,
+  BackupView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -282,6 +290,15 @@ export interface HobApi {
   changePassword(old: string, next: string): Promise<void>;
   about(): Promise<AboutInfo>;
   usage(): Promise<UsageView>;
+  backup(): Promise<BackupView>;
+  saveBackup(body: BackupSaveBody): Promise<BackupView>;
+  testBackup(body?: { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] }): Promise<BackupTestResult>;
+  runBackup(): Promise<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>;
+  backupRecoveryKit(): Promise<string>;
+  backupArchives(): Promise<{ archives: BackupArchiveInfo[] }>;
+  inspectBackupArchive(archiveName: string, password?: string): Promise<BackupInspectResult>;
+  restoreBackup(body: BackupRestoreBody): Promise<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>;
+  cancelBackupRestore(): Promise<{ view: BackupView }>;
   putUsagePrice(body: UsagePricePatch): Promise<UsagePriceSaved>;
   memory(): Promise<MemoryConfig>;
   putMemory(revision: number, provider: MemoryProvider): Promise<MemoryConfig>;
@@ -487,6 +504,19 @@ export const realApi: HobApi = {
   desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
+  backup: () => req<BackupView>("/api/backup"),
+  saveBackup: (body) => req<BackupView>("/api/backup", json(body, "PUT")),
+  testBackup: (body) => req<BackupTestResult>("/api/backup/test", json(body ?? {})),
+  runBackup: () => req<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>("/api/backup/run", { method: "POST" }),
+  backupRecoveryKit: async () => {
+    const res = await fetch("/api/backup/recovery-kit", { credentials: "same-origin" });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return await res.text();
+  },
+  backupArchives: () => req<{ archives: BackupArchiveInfo[] }>("/api/backup/archives"),
+  inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("/api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
+  restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("/api/backup/restore", json(body)),
+  cancelBackupRestore: () => req<{ view: BackupView }>("/api/backup/restore", { method: "DELETE" }),
   openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),

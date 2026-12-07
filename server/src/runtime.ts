@@ -49,6 +49,7 @@ import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
 import { UsageService as UsageServiceImpl } from "./usage.ts";
 import { UpdateChecker } from "./update-check.ts";
+import { BackupService } from "./backup.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
@@ -127,6 +128,8 @@ export interface HobRuntime {
   apps: AppHost;
   /** 插件更新检查：定时拉插件源并比对已安装插件版本，定时由 main.ts 启动 */
   pluginUpdates: PluginUpdateChecker;
+  /** 定期备份与恢复（调度由 main.ts 启动） */
+  backup: BackupService;
 }
 
 export interface CreateRuntimeOptions {
@@ -306,5 +309,6 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
   // 自己登录卡挂着的时候盯着浏览器，抓用户手动登录的密码（只放内存）
   watchLoginCaptures(runtime);
+  runtime.backup = new BackupService(runtime, options.env ?? process.env);
   return runtime;
 }

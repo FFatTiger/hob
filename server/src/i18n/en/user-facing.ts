@@ -583,4 +583,8 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "没有这个页面。": "There is no such page.",
   "有访问密钥的人才能打开这个应用。": "Only people with an access key can open this app.",
   "打开": "Open",
+  "定期备份失败": "Scheduled backup failed",
+  "定期备份失败：{reason}": "Scheduled backup failed: {reason}",
+  "定期备份已恢复": "Scheduled backup recovered",
+  "备份已恢复正常（{name}）": "Scheduled backup succeeded again ({name})",
 };

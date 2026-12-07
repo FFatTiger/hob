@@ -712,8 +712,10 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
   }, [draft.text, s.nonce, variant]);
 
+  // 只在挂载以后 nonce 变了才聚焦（点引用回复、发出消息这类）；刚进入对话时 nonce 早就不是 0，直接聚焦会在手机上弹出输入法
+  const mountedNonce = useRef(s.nonce);
   useEffect(() => {
-    if (s.nonce) ta.current?.focus();
+    if (s.nonce !== mountedNonce.current) ta.current?.focus();
   }, [s.nonce]);
 
   // 截图直接粘进输入框：和「加文件」一样进附件流程，后台开始上传

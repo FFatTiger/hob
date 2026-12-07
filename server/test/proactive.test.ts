@@ -318,6 +318,30 @@ describe("忙时跳过和每天上限", () => {
     }
   });
 
+  it("用户刚在另一个助手的对话里说过话，也算在忙；和助手的顺序无关", async () => {
+    setNow("2026-11-27T01:30:00Z");
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const store = hob.runtime.store;
+      store.saveAssistant({ ...store.assistant("hob")!, id: "other", name: "园艺助手", primary: false, pinned: false });
+      // 主助手那边的话是一小时前说的，最近 15 分钟只在另一个助手那里说过
+      setNow("2026-11-27T00:30:00Z");
+      hob.faux.setResponses([text("好")]);
+      await hob.runtime.router.send("hob", { text: "早" });
+      await hob.runtime.router.waitIdle("hob");
+      setNow("2026-11-27T01:25:00Z");
+      hob.faux.setResponses([text("好")]);
+      await hob.runtime.router.send("other", { text: "这周的浇水排期排好了吗" });
+      await hob.runtime.router.waitIdle("other");
+      setNow("2026-11-27T01:30:00Z");
+      expect(hob.runtime.proactive.isBusy()).toBe(true);
+      setNow("2026-11-27T01:45:00Z");
+      expect(hob.runtime.proactive.isBusy()).toBe(false);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("回了 NO_REPLY 的一轮不占上限", async () => {
     setNow("2026-11-27T01:30:00Z");
     const hob = makeHob({}, { memory: "off" });

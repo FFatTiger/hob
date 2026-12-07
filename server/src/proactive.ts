@@ -377,8 +377,9 @@ export class ProactiveService {
         // 助手转交、委派进来的同样是用户条目，但说话的不是用户
         if (item.from) continue;
         if (item.forwardedFrom && "assistantId" in item.forwardedFrom) continue;
-        const at = Date.parse(item.at);
-        return Number.isFinite(at) && at > since;
+        // 这个对话里最近的一条用户消息：不够新就看下一个对话，不能就此下结论
+        if (Date.parse(item.at) > since) return true;
+        break;
       }
     }
     return false;

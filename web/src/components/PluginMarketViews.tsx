@@ -1,6 +1,11 @@
+import { useEffect, useState } from "react";
+import { DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t } from "../../../shared/i18n.ts";
-import type { PluginCatalogView, PluginInstallProgress, ProviderHostStatusView } from "../../../shared/types.ts";
+import type { AppConfigFieldView, AssistantSummary, CatalogAppItem, PluginCatalogView, PluginInstallProgress, ProviderHostStatusView } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
+import { PresetAppIcon } from "./AppIcon.tsx";
+import { Select } from "./Select.tsx";
+import { FileField } from "./PluginDetail.tsx";
 import {
   formatBytesMb,
   formatSourceDisplay,
@@ -326,6 +331,285 @@ export function PluginInstallView({
             {t("取消安装")}
           </button>
         )}
+      </div>
+    </div>
+  );
+}
+
+export function AppMarketIcon({ item }: { item: CatalogAppItem }) {
+  const [failed, setFailed] = useState(false);
+  const src = item.manifest?.icon
+    ? `/api/market/apps/${encodeURIComponent(item.id)}/icon?source=${encodeURIComponent(item.source)}`
+    : "";
+  if (src && !failed) {
+    return (
+      <div className="plugin-icon">
+        <img alt="" src={src} onError={() => setFailed(true)} />
+      </div>
+    );
+  }
+  return <PresetAppIcon name={DEFAULT_APP_ICON} color={appIconTint(item.id)} size={46} />;
+}
+
+export function AppMarketCard({
+  item,
+  sourceLabel,
+  onOpen,
+}: {
+  item: CatalogAppItem;
+  sourceLabel: string;
+  onOpen?: () => void;
+}) {
+  const name = item.manifest?.name || item.id;
+  const kindLabel = item.manifest?.web ? t("带网页") : t("后台运行");
+  const meta = [kindLabel, sourceLabel].filter(Boolean).join(" · ");
+  const installedCount = item.installedAssistants.length;
+  return (
+    <div
+      className={`plugin-card${onOpen ? " clickable" : ""}`}
+      role={onOpen ? "button" : undefined}
+      tabIndex={onOpen ? 0 : undefined}
+      onClick={onOpen}
+      onKeyDown={onOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); } } : undefined}
+    >
+      <div className="plugin-card-head">
+        <AppMarketIcon item={item} />
+        <div className="plugin-card-title">
+          <div className="name">{name}</div>
+          <div className="plugin-card-meta">{meta}</div>
+        </div>
+        {item.error ? null : installedCount > 0 ? (
+          <span className="plugin-state">{t("已安装")}</span>
+        ) : (
+          <button
+            type="button"
+            className="hob-btn plugin-install"
+            onClick={(event) => { event.stopPropagation(); onOpen?.(); }}
+          >
+            {t("安装")}
+          </button>
+        )}
+      </div>
+      <div className="plugin-card-desc">{item.manifest?.description || ""}</div>
+      {item.error ? <div className="badline">{item.error}</div> : null}
+      <div className="plugin-card-foot">
+        <span className="plugin-card-cats">{t("应用")} · v{item.version || "?"}</span>
+        <span className="plugin-card-unoff">{item.official ? t("官方仓库") : t("第三方来源")}</span>
+      </div>
+    </div>
+  );
+}
+
+export function AppMarketDetail({
+  item,
+  sourceLabel,
+  assistants,
+  busy,
+  error,
+  onBack,
+  onInstall,
+}: {
+  item: CatalogAppItem;
+  sourceLabel: string;
+  assistants: AssistantSummary[];
+  busy?: boolean;
+  error?: string;
+  onBack: () => void;
+  onInstall: (opts: { assistantId: string; values: Record<string, unknown>; start: boolean }) => void;
+}) {
+  const m = item.manifest;
+  const available = assistants.filter((a) => !item.installedAssistants.includes(a.id));
+  const defaultAssistant = available.find((a) => a.primary)?.id ?? available[0]?.id ?? "";
+  const [assistantId, setAssistantId] = useState(defaultAssistant);
+  const [startAfter, setStartAfter] = useState(m.autostart);
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    const initial: Record<string, unknown> = {};
+    for (const [key, field] of Object.entries(m.config ?? {})) {
+      if (field.default !== undefined && !field.sensitive) initial[key] = field.default;
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    setAssistantId(available.find((a) => a.primary)?.id ?? available[0]?.id ?? "");
+    setStartAfter(m.autostart);
+  }, [item.id, item.source]);
+
+  const configEntries = Object.entries(m.config ?? {}) as [string, AppConfigFieldView][];
+
+  const renderField = ([key, field]: [string, AppConfigFieldView]) => {
+    const value = values[key] ?? (field.sensitive ? "" : field.default ?? "");
+    const label = String(field.title ?? key);
+    if (field.type === "boolean") {
+      return (
+        <div className="lbl plugin-bool" key={key}>
+          <div className="plugin-bool-row">
+            <span>{label}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-label={label}
+              aria-checked={Boolean(value)}
+              className={`tog${value ? "" : " off"}`}
+              onClick={() => setValues({ ...values, [key]: !value })}
+            />
+          </div>
+          {field.description ? <div className="plugin-sub">{field.description}</div> : null}
+        </div>
+      );
+    }
+    if (Array.isArray(field.options)) {
+      const options = field.options.map((opt) => ({ value: String(opt), label: String(opt) }));
+      return (
+        <div className="lbl" key={key}>
+          <div>{label}{field.required ? " *" : ""}</div>
+          <Select
+            aria-label={label}
+            value={String(value)}
+            displayLabel={String(value) || t("请选择")}
+            onChange={(next) => setValues({ ...values, [key]: field.type === "number" ? Number(next) : next })}
+            options={options}
+          />
+          {field.description ? <div className="plugin-sub">{field.description}</div> : null}
+        </div>
+      );
+    }
+    return (
+      <label className="lbl" key={key}>
+        {label}{field.required ? " *" : ""}
+        {field.type === "file" ? (
+          <FileField configured={false} onChange={(text) => setValues({ ...values, [key]: text })} />
+        ) : (
+          <input
+            className="field"
+            type={field.sensitive ? "password" : field.type === "number" ? "number" : "text"}
+            min={typeof field.min === "number" ? field.min : undefined}
+            max={typeof field.max === "number" ? field.max : undefined}
+            value={String(value)}
+            onChange={(e) => setValues({ ...values, [key]: field.type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value })}
+          />
+        )}
+        {field.description ? <div className="plugin-sub">{field.description}</div> : null}
+      </label>
+    );
+  };
+
+  return (
+    <div className="plugin-content">
+      <button type="button" className="plugin-link plugin-back-link" onClick={onBack}>
+        <Icon name="left" size={15} />
+        {t("返回市场")}
+      </button>
+      <div className="plugin-identity">
+        <AppMarketIcon item={item} />
+        <div className="plugin-identity-text">
+          <div className="plugin-title">{m.name}</div>
+          <div className="plugin-sub">
+            {sourceLabel} · {item.official ? t("官方仓库") : t("第三方来源")} · {t("版本 {version}", { version: item.version })} · {m.license}
+          </div>
+        </div>
+      </div>
+      <div className="plugin-sub">{m.description}</div>
+
+      <section className="plugin-section">
+        <h2>{t("应用信息")}</h2>
+        <div className="plugin-list">
+          <div className="plugin-kv">
+            <span className="k">{t("来源")}</span>
+            <span className="v">{sourceLabel}（{item.official ? t("官方仓库") : t("第三方来源")}）</span>
+          </div>
+          <div className="plugin-kv">
+            <span className="k">{t("版本")}</span>
+            <span className="v">{item.version}{m.minHobVersion ? ` · ${t("需要 Hob {version}+", { version: m.minHobVersion })}` : ""}</span>
+          </div>
+          <div className="plugin-kv">
+            <span className="k">{t("网页")}</span>
+            <span className="v">{m.web ? t("带网页") : t("后台运行")}</span>
+          </div>
+          <div className="plugin-kv plugin-kv-cmd">
+            <span className="k">{t("启动命令")}</span>
+            <span className="v"><code>{m.run ?? t("（静态网页）")}</code></span>
+          </div>
+          {m.setup ? (
+            <div className="plugin-kv plugin-kv-cmd">
+              <span className="k">{t("准备命令（setup）")}</span>
+              <span className="v"><code>{m.setup}</code></span>
+            </div>
+          ) : null}
+          {m.homepage ? (
+            <div className="plugin-kv">
+              <span className="k">{t("主页")}</span>
+              <a className="v plugin-source-link" href={m.homepage} target="_blank" rel="noreferrer">
+                {m.homepage}
+                <Icon name="out" size={13} />
+              </a>
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="plugin-connection warn plugin-risk-banner">
+        <div className="plugin-warn-head">
+          <Icon name="alert" size={15} />
+          <span>{t("运行权限说明")}</span>
+        </div>
+        <div className="plugin-connection-detail">
+          {t("应用和 Hob 以同一个系统用户运行，能读写这台机器上 Hob 能读写的文件，并能调用所在助手的工具。只安装你信得过的来源里的应用。")}
+        </div>
+      </section>
+
+      <section className="plugin-section">
+        <h2>{t("安装设置")}</h2>
+        <div className="plugin-config-form">
+          <label className="lbl">
+            {t("装到哪个助手下")}
+            <select
+              className="field"
+              value={assistantId}
+              onChange={(e) => setAssistantId(e.target.value)}
+            >
+              {assistants.map((a) => {
+                const already = item.installedAssistants.includes(a.id);
+                return (
+                  <option key={a.id} value={a.id} disabled={already}>
+                    {a.name}{already ? `（${t("已安装")}）` : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          {configEntries.map(renderField)}
+          <div className="lbl plugin-bool">
+            <div className="plugin-bool-row">
+              <span>{t("安装后立即启动")}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-label={t("安装后立即启动")}
+                aria-checked={startAfter}
+                className={`tog${startAfter ? "" : " off"}`}
+                onClick={() => setStartAfter(!startAfter)}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {error ? <div className="badline" role="alert">{error}</div> : null}
+
+      <div className="plugin-actions plugin-install-actions">
+        <button
+          type="button"
+          className="hob-btn hob-btn-primary"
+          disabled={busy || !assistantId}
+          onClick={() => onInstall({ assistantId, values, start: startAfter })}
+        >
+          {busy ? <Icon name="spin" size={14} className="spin" /> : null}
+          {!assistantId ? t("所有助手都已安装") : t("安装")}
+        </button>
+        <button type="button" className="hob-btn" disabled={busy} onClick={onBack}>
+          {t("取消")}
+        </button>
       </div>
     </div>
   );

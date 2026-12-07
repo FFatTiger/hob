@@ -247,6 +247,9 @@
 .plugin-warn-head { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-md); font-weight: 500; color: var(--text); }
 .plugin-warn-head .i { color: var(--accent); flex: none; }
 .plugin-install-actions { margin-top: var(--sp-9); }
+.plugin-type-filter { margin-top: var(--sp-8); flex-wrap: wrap; }
+.plugin-kv-cmd .v { white-space: normal; word-break: break-all; }
+.plugin-kv-cmd code { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); background: var(--bg); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-sm); }
 
 .plugin-step { display: flex; align-items: flex-start; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); }
 .plugin-step-ic { width: 20px; height: 20px; display: grid; place-items: center; flex: none; margin-top: var(--sp-1); color: var(--text3); }

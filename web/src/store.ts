@@ -16,6 +16,7 @@ import type {
   AppLogLine,
   AppStats,
   AppSummary,
+  AppUpdate,
   AppsSettings,
   PluginModelOverridePatch,
   StarredMessage,
@@ -230,6 +231,7 @@ export interface State {
   pluginProviderTick: number;
   pluginSignIn: Record<string, PluginSignInSessionView>;
   pluginUpdates: PluginUpdate[];
+  appUpdates: AppUpdate[];
   /** 本机生成的头像角色和生成过程（设置 → 外观 → 头像系列详情页）；角色同时登记进 shared 的表，getAvatarSeries 会合并它们 */
   avatarGen: AvatarGenView;
   /** 自己做的头像（预设的在前端代码里）：火苗下挑头像用，同时登记进 shared/faces 的表 */
@@ -469,6 +471,7 @@ function initial(): State {
     pluginProviderTick: 0,
     pluginSignIn: {},
     pluginUpdates: [],
+    appUpdates: [],
     avatarGen: { generated: [], runs: [], series: [], seriesErrors: [] },
     faces: [],
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
@@ -1486,6 +1489,7 @@ async function loadBootstrap(reconnect = false) {
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
+      appUpdates: boot.appUpdates ?? [],
       avatarGen: applyAvatarGenView(boot.avatars ?? { generated: [], runs: [], series: [], seriesErrors: [] }),
       faces: applyFaces(boot.faces ?? []),
       // 登记表到了：开着的系列子页按真正的名字重算一遍标题（启动时登记表还没到，可能算成了火苗的名字）
@@ -1838,6 +1842,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });
+      break;
+    case "app-updates":
+      set({ appUpdates: ev.updates });
       break;
     case "faces":
       set({ faces: applyFaces(ev.faces) });
@@ -4197,8 +4204,38 @@ export async function setAppIcon(id: string, form: FormData): Promise<string | n
 export async function deleteApp(id: string) {
   try {
     await api.deleteApp(id);
-    set((s) => ({ apps: s.apps.filter((entry) => entry.id !== id), openAppId: s.openAppId === id ? null : s.openAppId, appStats: s.openAppId === id ? null : s.appStats }));
+    set((s) => ({
+      apps: s.apps.filter((entry) => entry.id !== id),
+      appUpdates: s.appUpdates.filter((u) => u.id !== id),
+      openAppId: s.openAppId === id ? null : s.openAppId,
+      appStats: s.openAppId === id ? null : s.appStats,
+    }));
   } catch (error) { set({ notice: t("没能删除应用：{error}", { error: errText(error) }) }); }
+}
+
+export async function installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }) {
+  const res = await api.installMarketApp(body);
+  set((s) => ({
+    apps: [...s.apps.filter((entry) => entry.id !== res.app.id), res.app],
+  }));
+  return res;
+}
+
+export async function updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }) {
+  const res = await api.updateMarketApp(id, body);
+  putApp(res.app);
+  set((s) => ({ appUpdates: s.appUpdates.filter((u) => u.id !== id) }));
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res.app;
+}
+
+export async function rollbackMarketApp(id: string) {
+  const res = await api.rollbackMarketApp(id);
+  putApp(res.app);
+  void loadAppLog(id);
+  void loadAppStats(id);
+  return res.app;
 }
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */

@@ -4760,6 +4760,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
     },
+    installMarketApp: async (body) => {
+      const app: AppSummary = {
+        id: body.appId,
+        name: body.appId,
+        summary: "演示市场应用",
+        assistantId: body.assistantId,
+        status: "running",
+        since: new Date().toISOString(),
+        autostart: true,
+        source: { sourceId: body.source ?? "official", sourceName: "Hob 官方", appId: body.appId, version: "1.0.0" },
+      };
+      appList.push(app);
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    updateMarketApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      return { app: clone(app) };
+    },
+    rollbackMarketApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      return { app: clone(app) };
+    },
     appKey: async (id) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app?.web) throw new ApiError(404, "没有这个应用");
@@ -4860,6 +4885,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
+      appUpdates: [],
       avatars: clone(db.avatars),
       faces: clone(db.faces),
     }),
@@ -5043,7 +5069,11 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     openDesktopBrowser: async () => ({ ok: true as const }),
     plugins: async () => clone({ plugins: pluginViews, migrationErrors: [], providerHost: mockHost }),
-    pluginCatalog: async () => clone({ sources: pluginSources, plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })) }),
+    pluginCatalog: async () => clone({
+      sources: pluginSources,
+      plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })),
+      apps: [],
+    }),
     refreshPluginSources: async () => ({ ok: true }),
     addPluginSource: async url => { const source = { id: `source-${pluginSources.length}`, url, name: url }; pluginSources.push(source); return clone(source); },
     deletePluginSource: async id => { const index = pluginSources.findIndex(source => source.id === id); if (index >= 0) pluginSources.splice(index, 1); return { ok: true as const }; },

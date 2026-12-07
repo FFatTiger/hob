@@ -610,7 +610,7 @@ export class AppUpdateChecker {
   }
 
   sync(): AppUpdate[] {
-    this.result = findAppUpdates(this.options.apps, options.sources);
+    this.result = findAppUpdates(this.options.apps, this.options.sources);
     return this.result;
   }
 

@@ -11,7 +11,7 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, rollbackMarketApp, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, updateMarketApp, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -215,6 +215,7 @@ function AppRow({ app }: { app: AppSummary }) {
   const s = useApp();
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
+  const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
   return (
     <button className="app-row" onClick={() => openApp(app.id)}>
       <span className="app-row-top">
@@ -225,6 +226,7 @@ function AppRow({ app }: { app: AppSummary }) {
             <Status status={app.status} />
             {app.status === "running" ? <><span aria-hidden="true">·</span><span>{upFor(app.since)}</span></> : null}
             {app.autostart ? null : <span className="app-manual">{t("手动启动")}</span>}
+            {update ? <span className="app-update-badge">{t("有新版本 {current} → {latest}", { current: update.current, latest: update.latest })}</span> : null}
           </span>
         </span>
       </span>
@@ -306,6 +308,12 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const s = useApp();
   const menu = useMenu();
   const [iconOpen, setIconOpen] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [overwriteOpen, setOverwriteOpen] = useState(false);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
+  const [marketErr, setMarketErr] = useState<string | null>(null);
+  const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
@@ -313,6 +321,61 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const running = app.status === "running";
   const copy = () => void copyText(app.url ?? "").then((ok) => setNotice(ok ? t("已复制") : t("复制失败：浏览器不允许写入剪贴板")));
   const split = Boolean(app.web) && !narrow;
+  const doUpdate = async (confirmOverwrite = false) => {
+    setUpdating(true);
+    setMarketErr(null);
+    try {
+      await updateMarketApp(app.id, { confirmOverwrite });
+      setOverwriteOpen(false);
+    } catch (error) {
+      setMarketErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setUpdating(false);
+    }
+  };
+  const doRollback = async () => {
+    setRollingBack(true);
+    setMarketErr(null);
+    try {
+      await rollbackMarketApp(app.id);
+      setRollbackOpen(false);
+    } catch (error) {
+      setMarketErr(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRollingBack(false);
+    }
+  };
+  const marketCard = (update || app.source?.updateError || marketErr) ? (
+    <div className="app-update-wrap">
+      {update ? (
+        <div className="app-update-card">
+          <div className="app-update-head">
+            <span className="app-update-title">{t("有新版本：{current} → {latest}", { current: update.current, latest: update.latest })}</span>
+            <button
+              type="button"
+              className="hob-btn hob-btn-primary hob-btn-sm"
+              disabled={updating || rollingBack}
+              onClick={() => app.source?.modified ? setOverwriteOpen(true) : void doUpdate(false)}
+            >
+              {updating ? t("正在更新…") : t("更新")}
+            </button>
+          </div>
+          {(update.runChanged || update.setupChanged) ? (
+            <div className="app-update-changes">
+              {update.runChanged ? <div>{t("新启动命令：")}<code>{update.run ?? t("（静态网页）")}</code></div> : null}
+              {update.setupChanged ? <div>{t("新准备命令：")}<code>{update.setup ?? t("（无）")}</code></div> : null}
+            </div>
+          ) : null}
+          {app.source?.modified ? (
+            <div className="app-update-warn">{t("本地改动会被新版本覆盖")}</div>
+          ) : null}
+        </div>
+      ) : null}
+      {(marketErr || app.source?.updateError) ? (
+        <div className="badline" role="alert">{marketErr ?? app.source?.updateError}</div>
+      ) : null}
+    </div>
+  ) : null;
   const facts = (
     <div className="app-facts">
       <div className="app-fact">
@@ -361,6 +424,20 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         <span className="k">{t("Hob 启动时自动运行")}</span>
         <button type="button" className={`tog${app.autostart ? "" : " off"}`} role="switch" aria-checked={app.autostart} aria-label={t("Hob 启动时自动运行")} title={app.autostart ? t("Hob 重启后会自动把它拉起来") : t("Hob 重启后是已停止，要用时在这里启动")} onClick={() => void setAppAutostart(app.id, !app.autostart)} />
       </div>
+      {app.source ? (
+        <div className="app-fact">
+          <span className="k">{t("来源")}</span>
+          <span className="v app-source-val">
+            <span>{app.source.sourceName ?? app.source.sourceId} · v{app.source.version}</span>
+            {app.source.modified ? <span className="app-public">{t("本地已改")}</span> : null}
+            {app.source.previousVersion ? (
+              <button type="button" className="hob-btn hob-btn-sm" disabled={updating || rollingBack} onClick={() => setRollbackOpen(true)}>
+                {t("回到上一个版本")}
+              </button>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
   const frame = app.web ? (
@@ -422,9 +499,9 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </span>
       </div>
       {split ? (
-        <div className="app-body split">{frame}<div className="app-side">{facts}<AppData app={app} stats={s.appStats} />{output}</div></div>
+        <div className="app-body split">{frame}<div className="app-side">{marketCard}{facts}<AppData app={app} stats={s.appStats} />{output}</div></div>
       ) : (
-        <div className="app-body">{facts}<AppData app={app} stats={s.appStats} />{frame}{output}</div>
+        <div className="app-body">{marketCard}{facts}<AppData app={app} stats={s.appStats} />{frame}{output}</div>
       )}
       {menu.menu ? createPortal(
         <div className="amenu" ref={menu.box}>
@@ -435,6 +512,34 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         document.body,
       ) : null}
       {iconOpen ? <IconDialog app={app} onClose={() => setIconOpen(false)} /> : null}
+      {overwriteOpen && update ? (
+        <DialogShell
+          label={t("覆盖本地改动")}
+          title={t("确认更新到 {version}？", { version: update.latest })}
+          onClose={() => setOverwriteOpen(false)}
+          onSubmit={(event) => { event.preventDefault(); void doUpdate(true); }}
+          actions={<>
+            <button type="button" className="hob-btn" disabled={updating} onClick={() => setOverwriteOpen(false)}>{t("取消")}</button>
+            <button type="submit" className="hob-btn hob-btn-primary" disabled={updating}>{updating ? t("正在更新…") : t("覆盖并更新")}</button>
+          </>}
+        >
+          <p className="app-dialog-note">{t("本地改动会被新版本覆盖")}</p>
+        </DialogShell>
+      ) : null}
+      {rollbackOpen && app.source?.previousVersion ? (
+        <DialogShell
+          label={t("回到上一个版本")}
+          title={t("回到 {version}？", { version: app.source.previousVersion })}
+          onClose={() => setRollbackOpen(false)}
+          onSubmit={(event) => { event.preventDefault(); void doRollback(); }}
+          actions={<>
+            <button type="button" className="hob-btn" disabled={rollingBack} onClick={() => setRollbackOpen(false)}>{t("取消")}</button>
+            <button type="submit" className="hob-btn hob-btn-primary" disabled={rollingBack}>{rollingBack ? t("正在回退…") : t("回到上一个版本")}</button>
+          </>}
+        >
+          <p className="app-dialog-note">{t("数据不会回退；新版本改过的数据，旧版本不一定读得懂。")}</p>
+        </DialogShell>
+      ) : null}
     </main>
   );
 }

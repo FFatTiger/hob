@@ -176,6 +176,9 @@ export interface HobApi {
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   /** 换图标：表单里 kind 是 emoji（text）、image（file）或 default（用默认） */
   setAppIcon(id: string, form: FormData): Promise<{ app: AppSummary }>;
+  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }): Promise<{ app: AppSummary; error?: string }>;
+  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }): Promise<{ app: AppSummary }>;
+  rollbackMarketApp(id: string): Promise<{ app: AppSummary }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -464,6 +467,9 @@ export const realApi: HobApi = {
   resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
   setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
   setAppIcon: (id, form) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/icon`, { method: "POST", body: form }),
+  installMarketApp: (body) => req<{ app: AppSummary; error?: string }>("/api/apps/install", json(body)),
+  updateMarketApp: (id, body) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/update`, json(body ?? {})),
+  rollbackMarketApp: (id) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),

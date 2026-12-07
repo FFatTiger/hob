@@ -2,17 +2,13 @@ import { spawn } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
   copyFileSync,
   createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
-  readFileSync,
-  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -21,8 +17,8 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Readable } from "node:stream";
 import type {
   BackupArchiveInfo,
   BackupS3Target,
@@ -34,8 +30,10 @@ import { parseBackupFilename } from "./backup-retention.ts";
 
 export interface BackupTarget {
   put(archiveName: string, localFilePath: string): Promise<void>;
+  putStream(archiveName: string, stream: Readable): Promise<{ size: number }>;
   list(): Promise<BackupArchiveInfo[]>;
   get(archiveName: string, localDestPath: string): Promise<void>;
+  getStream(archiveName: string): Promise<Readable>;
   delete(archiveName: string): Promise<void>;
   test(): Promise<BackupTestResult>;
 }
@@ -80,6 +78,14 @@ function resolveWithExistingAncestor(targetPath: string): string {
   return parts.length ? join(base, ...parts) : base;
 }
 
+function countStreamBytes(stream: Readable, onBytes: (n: number) => void): Readable {
+  const counter = new PassThrough();
+  stream.on("data", (chunk: Buffer) => onBytes(chunk.length));
+  stream.on("error", (err) => counter.destroy(err));
+  stream.pipe(counter);
+  return counter;
+}
+
 /**
  * 校验本地备份目录：必须是绝对路径（可含 ~/），且不能是 HOB_HOME 本身、其内部目录或它的上级目录。
  */
@@ -108,18 +114,26 @@ export function validateLocalBackupPath(rawPath: string, home: string): string {
 export function createLocalBackupTarget(rawPath: string, home: string): BackupTarget {
   const dir = validateLocalBackupPath(rawPath, home);
   return {
-    async put(archiveName, localFilePath) {
+    async putStream(archiveName, stream) {
       const name = assertSafeArchiveName(archiveName);
       mkdirSync(dir, { recursive: true });
       const part = join(dir, `${name}.part.${process.pid}.${Date.now()}`);
       const dest = join(dir, name);
+      let size = 0;
       try {
-        await pipeline(createReadStream(localFilePath), createWriteStream(part, { mode: 0o600 }));
+        await pipeline(
+          countStreamBytes(stream, (n) => { size += n; }),
+          createWriteStream(part, { mode: 0o600 }),
+        );
         renameSync(part, dest);
+        return { size };
       } catch (error) {
         rmSync(part, { force: true });
         throw error;
       }
+    },
+    async put(archiveName, localFilePath) {
+      await this.putStream(archiveName, createReadStream(localFilePath));
     },
     async list() {
       if (!existsSync(dir)) return [];
@@ -142,6 +156,12 @@ export function createLocalBackupTarget(rawPath: string, home: string): BackupTa
         }
       }
       return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+    },
+    async getStream(archiveName) {
+      const name = assertSafeArchiveName(archiveName);
+      const src = join(dir, name);
+      if (!existsSync(src)) throw new Error(`找不到备份文件：${name}`);
+      return createReadStream(src);
     },
     async get(archiveName, localDestPath) {
       const name = assertSafeArchiveName(archiveName);
@@ -303,14 +323,14 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
 
   const runSsh = async (
     remoteCommand: string,
-    io?: { stdinFile?: string; stdoutFile?: string },
+    io?: { stdinStream?: Readable; stdoutFile?: string },
   ): Promise<string> => {
     const ctx = buildSshContext();
     try {
       return await new Promise<string>((resolvePromise, reject) => {
         const child = spawn("ssh", [...ctx.args, remoteCommand], {
           env: ctx.childEnv,
-          stdio: [io?.stdinFile ? "pipe" : "ignore", "pipe", "pipe"],
+          stdio: [io?.stdinStream ? "pipe" : "ignore", "pipe", "pipe"],
         });
         const stdoutChunks: Buffer[] = [];
         const stderrChunks: Buffer[] = [];
@@ -326,16 +346,15 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
         child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
         child.on("error", (err) => reject(new Error(`执行 ssh 失败：${err.message}`)));
 
-        if (io?.stdinFile && child.stdin) {
-          const inStream = createReadStream(io.stdinFile);
-          inStream.on("error", (err) => {
+        if (io?.stdinStream && child.stdin) {
+          io.stdinStream.on("error", (err) => {
             child.kill();
             reject(err);
           });
           child.stdin.on("error", () => {
             // ssh 提前退出时忽略 EPIPE，交给 close 处理 stderr
           });
-          inStream.pipe(child.stdin);
+          io.stdinStream.pipe(child.stdin);
         }
 
         child.on("close", (code) => {
@@ -362,13 +381,19 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
   };
 
   return {
-    async put(archiveName, localFilePath) {
+    async putStream(archiveName, stream) {
       const name = assertSafeArchiveName(archiveName);
       const part = remotePath(`${name}.part.${process.pid}`);
       const dest = remotePath(name);
+      let size = 0;
+      const counted = countStreamBytes(stream, (n) => { size += n; });
       await runSsh(`mkdir -p ${shQuote(remoteDir)} && cat > ${shQuote(part)} && mv ${shQuote(part)} ${shQuote(dest)}`, {
-        stdinFile: localFilePath,
+        stdinStream: counted,
       });
+      return { size };
+    },
+    async put(archiveName, localFilePath) {
+      await this.putStream(archiveName, createReadStream(localFilePath));
     },
     async list() {
       const output = await runSsh(`mkdir -p ${shQuote(remoteDir)} && ls -la ${shQuote(remoteDir)}`);
@@ -376,7 +401,6 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
       for (const line of output.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith("total ")) continue;
-        // 典型 ls -l 行：-rw-r--r-- 1 user group 12345 Dec  7 04:00 hob-backup-...tar.gz.enc
         const parts = trimmed.split(/\s+/);
         if (parts.length < 9) continue;
         const name = parts.slice(8).join(" ");
@@ -392,6 +416,33 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
         });
       }
       return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+    },
+    async getStream(archiveName) {
+      const name = assertSafeArchiveName(archiveName);
+      const ctx = buildSshContext();
+      const child = spawn("ssh", [...ctx.args, `cat ${shQuote(remotePath(name))}`], {
+        env: ctx.childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const out = new PassThrough();
+      const stderrChunks: Buffer[] = [];
+      child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (!out.write(chunk)) {
+          child.stdout?.pause();
+          out.once("drain", () => child.stdout?.resume());
+        }
+      });
+      child.on("error", (err) => {
+        rmSync(ctx.stage, { recursive: true, force: true });
+        out.destroy(err);
+      });
+      child.on("close", (code) => {
+        rmSync(ctx.stage, { recursive: true, force: true });
+        if (code === 0) out.end();
+        else out.destroy(new Error(Buffer.concat(stderrChunks).toString("utf8").trim() || `SSH 下载失败（退出码 ${code}）。`));
+      });
+      return out;
     },
     async get(archiveName, localDestPath) {
       const name = assertSafeArchiveName(archiveName);
@@ -420,7 +471,6 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
             needsHostTrust: probed,
           };
         }
-        // 尝试用 ssh-keyscan 校验指纹（当主机真监听或提供假 ssh-keyscan 时生效；若未监听但使用测试假 ssh，则由 ssh + UserKnownHostsFile 校验）
         try {
           const probed = await probeSshHostKey(host, port, envBase);
           if (probed.fingerprint !== config.hostFingerprint) {
@@ -432,23 +482,20 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           if (msg.includes("指纹不匹配")) throw error;
-          // ssh-keyscan 未就绪或假 ssh 模式：继续由 ssh 命令本身校验并验证写删能力
         }
 
         const probeName = `.hob-backup-test-${process.pid}-${Date.now()}.tmp`;
         const probeRemote = remotePath(probeName);
-        const stage = mkdtempSync(join(tmpdir(), "hob-ssh-probe-"));
-        const probeLocal = join(stage, "probe");
         try {
-          writeFileSync(probeLocal, "hob-backup-test\n");
-          await runSsh(`mkdir -p ${shQuote(remoteDir)} && cat > ${shQuote(probeRemote)}`, { stdinFile: probeLocal });
+          await runSsh(`mkdir -p ${shQuote(remoteDir)} && cat > ${shQuote(probeRemote)}`, {
+            stdinStream: Readable.from([Buffer.from("hob-backup-test\n")]),
+          });
           const listing = await runSsh(`ls -la ${shQuote(remoteDir)}`);
           if (!listing.includes(probeName)) {
             throw new Error("写入测试文件后未能在远端目录列出。");
           }
         } finally {
           await runSsh(`rm -f ${shQuote(probeRemote)}`).catch(() => undefined);
-          rmSync(stage, { recursive: true, force: true });
         }
         const archives = await this.list();
         return { ok: true, archiveCount: archives.length };
@@ -459,7 +506,7 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
   };
 }
 
-/* ---------------- S3 兼容存储目标（fetch + SigV4） ---------------- */
+/* ---------------- S3 兼容存储目标（fetch + SigV4 + 流式分片上传） ---------------- */
 
 function sha256Hex(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
@@ -478,7 +525,7 @@ function encodeS3Path(key: string): string {
 }
 
 function formatAmzDates(date: Date): { amzDate: string; dateStamp: string } {
-  const iso = date.toISOString(); // 2026-12-07T04:00:00.000Z
+  const iso = date.toISOString();
   const dateStamp = iso.slice(0, 10).replace(/-/g, "");
   const amzDate = `${dateStamp}T${iso.slice(11, 19).replace(/:/g, "")}Z`;
   return { amzDate, dateStamp };
@@ -623,65 +670,89 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
     await signedFetch("PUT", key, [], data, { "content-type": "application/octet-stream" });
   };
 
-  const putMultipartObject = async (key: string, filePath: string, totalSize: number) => {
-    const createRes = await signedFetch("POST", key, [["uploads", ""]]);
-    const createXml = await createRes.text();
-    const uploadId = xmlTag(createXml, "UploadId");
-    if (!uploadId) throw new Error("S3 分片上传初始化失败：响应缺少 UploadId。");
+  return {
+    async putStream(archiveName, stream) {
+      const name = assertSafeArchiveName(archiveName);
+      const key = `${prefix}${name}`;
 
-    const parts: Array<{ partNumber: number; etag: string }> = [];
-    const fd = openSync(filePath, "r");
-    try {
-      let offset = 0;
-      let partNumber = 1;
-      while (offset < totalSize) {
-        const len = Math.min(partSize, totalSize - offset);
-        const buf = Buffer.allocUnsafe(len);
-        let read = 0;
-        while (read < len) {
-          const n = readSync(fd, buf, read, len - read, offset + read);
-          if (n === 0) break;
-          read += n;
+      let pendingChunks: Buffer[] = [];
+      let pendingLen = 0;
+      let totalSize = 0;
+      let uploadId: string | undefined;
+      const parts: Array<{ partNumber: number; etag: string }> = [];
+      let nextPartNumber = 1;
+
+      const flushPendingAsPart = async (buf: Buffer) => {
+        if (!uploadId) {
+          const createRes = await signedFetch("POST", key, [["uploads", ""]]);
+          const createXml = await createRes.text();
+          uploadId = xmlTag(createXml, "UploadId");
+          if (!uploadId) throw new Error("S3 分片上传初始化失败：响应缺少 UploadId。");
         }
-        const chunk = read === len ? buf : buf.subarray(0, read);
+        const partNumber = nextPartNumber++;
         const partRes = await signedFetch(
           "PUT",
           key,
           [["partNumber", String(partNumber)], ["uploadId", uploadId]],
-          chunk,
+          buf,
         );
         const etag = partRes.headers.get("etag") ?? `"part-${partNumber}"`;
         parts.push({ partNumber, etag });
-        offset += read;
-        partNumber += 1;
+      };
+
+      const takeExact = (size: number): Buffer => {
+        const merged = pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks);
+        const head = merged.subarray(0, size);
+        const rest = merged.subarray(size);
+        pendingChunks = rest.length ? [rest] : [];
+        pendingLen = rest.length;
+        return head;
+      };
+
+      try {
+        for await (const raw of stream) {
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+          if (!chunk.length) continue;
+          totalSize += chunk.length;
+          pendingChunks.push(chunk);
+          pendingLen += chunk.length;
+
+          const currentLimit = () => (uploadId ? partSize : Math.max(partSize, multipartThreshold + 1));
+          while (pendingLen >= currentLimit()) {
+            const partBuf = takeExact(partSize);
+            await flushPendingAsPart(partBuf);
+          }
+        }
+
+        const remaining = pendingLen > 0
+          ? (pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks))
+          : Buffer.alloc(0);
+
+        if (!uploadId) {
+          await putSingleObject(key, remaining);
+        } else {
+          if (remaining.length > 0) {
+            await flushPendingAsPart(remaining);
+          }
+          const completeXml = [
+            "<CompleteMultipartUpload>",
+            ...parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`),
+            "</CompleteMultipartUpload>",
+          ].join("");
+          await signedFetch("POST", key, [["uploadId", uploadId]], Buffer.from(completeXml, "utf8"), {
+            "content-type": "application/xml",
+          });
+        }
+        return { size: totalSize };
+      } catch (error) {
+        if (uploadId) {
+          await signedFetch("DELETE", key, [["uploadId", uploadId]]).catch(() => undefined);
+        }
+        throw error;
       }
-
-      const completeXml = [
-        "<CompleteMultipartUpload>",
-        ...parts.map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${p.etag}</ETag></Part>`),
-        "</CompleteMultipartUpload>",
-      ].join("");
-      await signedFetch("POST", key, [["uploadId", uploadId]], Buffer.from(completeXml, "utf8"), {
-        "content-type": "application/xml",
-      });
-    } catch (error) {
-      await signedFetch("DELETE", key, [["uploadId", uploadId]]).catch(() => undefined);
-      throw error;
-    } finally {
-      closeSync(fd);
-    }
-  };
-
-  return {
+    },
     async put(archiveName, localFilePath) {
-      const name = assertSafeArchiveName(archiveName);
-      const key = `${prefix}${name}`;
-      const size = statSync(localFilePath).size;
-      if (size <= multipartThreshold) {
-        await putSingleObject(key, readFileSync(localFilePath));
-      } else {
-        await putMultipartObject(key, localFilePath, size);
-      }
+      await this.putStream(archiveName, createReadStream(localFilePath));
     },
     async list() {
       const out: BackupArchiveInfo[] = [];
@@ -716,20 +787,21 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
       } while (continuationToken);
       return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
     },
-    async get(archiveName, localDestPath) {
+    async getStream(archiveName) {
       const name = assertSafeArchiveName(archiveName);
       const res = await signedFetch("GET", `${prefix}${name}`);
+      if (!res.body) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        return Readable.from([buf]);
+      }
+      return Readable.fromWeb(res.body as import("node:stream/web").ReadableStream);
+    },
+    async get(archiveName, localDestPath) {
+      const stream = await this.getStream(archiveName);
       mkdirSync(dirname(localDestPath), { recursive: true });
       const tmp = `${localDestPath}.${process.pid}.${Date.now()}.tmp`;
       try {
-        if (res.body) {
-          await pipeline(
-            Readable.fromWeb(res.body as import("node:stream/web").ReadableStream),
-            createWriteStream(tmp, { mode: 0o600 }),
-          );
-        } else {
-          writeFileSync(tmp, Buffer.from(await res.arrayBuffer()), { mode: 0o600 });
-        }
+        await pipeline(stream, createWriteStream(tmp, { mode: 0o600 }));
         renameSync(tmp, localDestPath);
       } catch (error) {
         rmSync(tmp, { force: true });

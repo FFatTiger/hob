@@ -1,15 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createGunzip } from "node:zlib";
 import {
   calculateAssistantWorkBytes,
   createBackupArchive,
+  createBackupStream,
   extractBackupArchive,
   inspectBackupArchive,
 } from "../src/backup-archive.ts";
 import { decryptBackupFile, encryptBackupFile } from "../src/backup-crypto.ts";
-import { formatBackupFilename, planBackupRetention } from "../src/backup-retention.ts";
+import { formatBackupFilename, planBackupRetention, planPreRestoreRetention } from "../src/backup-retention.ts";
+import { createTarStream, extractTarToDirectory } from "../src/backup-tar.ts";
 
 const tempDirs: string[] = [];
 function makeTmp(prefix = "hob-test-backup-"): string {
@@ -103,7 +107,7 @@ describe("backup-retention", () => {
     expect(plan.remove).not.toContain(preRestore);
     expect(plan.remove).not.toContain(unrelated);
     expect(plan.remove).not.toContain(otherTar);
-    expect(plan.keep).not.toContain(preRestore);
+    expect(plan.keep).toContain(preRestore);
     expect(plan.keep).not.toContain(unrelated);
 
     // 同一天较早的那份应被删掉，最新那份保留
@@ -115,6 +119,105 @@ describe("backup-retention", () => {
     // 最近 6 个月内（如 2026-07）应保留
     const july = formatBackupFilename(new Date(Date.UTC(2026, 6, 1, 4, 0, 0)), true);
     expect(plan.keep).toContain(july);
+  });
+
+  it("keeps only the 3 most recent pre-restore backups", () => {
+    const base = Date.parse("2026-12-07T04:00:00Z");
+    const preFiles = [0, 1, 2, 3, 4].map((i) =>
+      formatBackupFilename(new Date(base - i * 3600_000), true, true),
+    );
+    const plan = planPreRestoreRetention([...preFiles, "unrelated.tar.gz"]);
+    expect(plan.keep).toEqual(preFiles.slice(0, 3));
+    expect(plan.remove).toEqual(preFiles.slice(3));
+
+    const combined = planBackupRetention([...preFiles, "unrelated.tar.gz"], {
+      keepDaily: 7,
+      keepWeekly: 4,
+      keepMonthly: 6,
+    });
+    expect(combined.keep).toEqual(preFiles.slice(0, 3));
+    expect(combined.remove).toEqual(preFiles.slice(3));
+  });
+});
+
+describe("streaming tar portability and zero tmpdir usage", () => {
+  it("writes USTAR+PAX archives compatible with system tar and vice versa", async () => {
+    const dir = makeTmp();
+    const longPath = `deep/${"中文路径segment/".repeat(12)}file-with-long-name.txt`;
+    const srcFile = join(dir, "payload.txt");
+    writeFileSync(srcFile, "hello-pax-tar");
+
+    const tarPath = join(dir, "node-made.tar");
+    const outStream = createTarStream([
+      {
+        archivePath: "manifest.json",
+        kind: "file",
+        mode: 0o644,
+        mtime: new Date("2026-12-07T00:00:00Z"),
+        size: 2,
+        content: Buffer.from("{}"),
+      },
+      {
+        archivePath: longPath,
+        kind: "file",
+        mode: 0o644,
+        mtime: new Date("2026-12-07T00:00:00Z"),
+        size: Buffer.byteLength("hello-pax-tar"),
+        sourcePath: srcFile,
+      },
+    ]);
+    const chunks: Buffer[] = [];
+    for await (const c of outStream) chunks.push(c as Buffer);
+    writeFileSync(tarPath, Buffer.concat(chunks));
+
+    // 用系统 tar 解开 Node 打出的包
+    const sysExtract = join(dir, "sys-extract");
+    mkdirSync(sysExtract, { recursive: true });
+    const untar = spawnSync("tar", ["-xf", tarPath, "-C", sysExtract], { encoding: "utf8" });
+    expect(untar.status, untar.stderr).toBe(0);
+    expect(readFileSync(join(sysExtract, longPath), "utf8")).toBe("hello-pax-tar");
+
+    // 用系统 tar 打包再用 Node tar 解包
+    const sysTar = join(dir, "sys-made.tar.gz");
+    const makeSys = spawnSync("tar", ["-czf", sysTar, "-C", sysExtract, "."], { encoding: "utf8" });
+    expect(makeSys.status, makeSys.stderr).toBe(0);
+    const nodeExtract = join(dir, "node-extract");
+    const { createReadStream } = await import("node:fs");
+    await extractTarToDirectory(createReadStream(sysTar).pipe(createGunzip()), nodeExtract);
+    expect(readFileSync(join(nodeExtract, longPath), "utf8")).toBe("hello-pax-tar");
+  });
+
+  it("streams backups without creating temporary archive files in os.tmpdir()", async () => {
+    const root = makeTmp();
+    const home = join(root, "hob");
+    const targetInsideHome = join(home, "my-backups");
+    mkdirSync(join(home, "knowledge"), { recursive: true });
+    mkdirSync(targetInsideHome, { recursive: true });
+    writeFileSync(join(home, "knowledge", "big.bin"), Buffer.alloc(512 * 1024, 0x42));
+    writeFileSync(join(targetInsideHome, "old.tar.gz"), "skip");
+    const beforeTmpEntries = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith("hob-backup-")));
+
+    const { archiveName, manifest, stream } = createBackupStream({
+      home,
+      encrypt: true,
+      password: "stream-pw",
+      includeAssistantWork: false,
+      excludeDirs: [targetInsideHome],
+    });
+    expect(manifest.fileCount).toBeGreaterThan(0);
+
+    const outPath = join(root, archiveName);
+    const streamedChunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      streamedChunks.push(chunk as Buffer);
+      // 流式消费中途检查 tmpdir 里没有新增 hob-backup- 临时目录或文件
+      const midEntries = readdirSync(tmpdir()).filter((n) => n.startsWith("hob-backup-") && !beforeTmpEntries.has(n));
+      expect(midEntries).toEqual([]);
+    }
+    writeFileSync(outPath, Buffer.concat(streamedChunks));
+
+    const inspected = await inspectBackupArchive(outPath, "stream-pw");
+    expect(inspected.hobVersion).toBe(manifest.hobVersion);
   });
 });
 

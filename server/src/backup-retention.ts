@@ -3,6 +3,8 @@ import type { BackupRetentionSettings } from "../../shared/types.ts";
 const REGULAR_RE = /^hob-backup-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-(\d{3}))?(Z)?\.tar\.gz(\.enc)?$/;
 const PRE_RESTORE_RE = /^hob-backup-pre-restore-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-(\d{3}))?(Z)?\.tar\.gz(\.enc)?$/;
 
+export const PRE_RESTORE_KEEP_COUNT = 3;
+
 export interface ParsedBackupName {
   name: string;
   date: Date;
@@ -73,20 +75,27 @@ export interface RetentionPlan {
 }
 
 /**
- * Borg 风格的保留轮换：最近 keepDaily 天各留最新一份，再加 keepWeekly 周、keepMonthly 月各最新一份。
- * 只处理 `hob-backup-<时间>.tar.gz(.enc)`；`hob-backup-pre-restore-*` 与其他文件一律不删。
+ * Borg 风格的保留轮换：
+ * - 定期备份（`hob-backup-<时间>.tar.gz(.enc)`）：最近 keepDaily 天各留最新一份，再加 keepWeekly 周、keepMonthly 月各最新一份；
+ * - 恢复前备份（`hob-backup-pre-restore-*`）：单独保留最近 keepPreRestore 份（默认 3 份）；
+ * - 其他文件一律不删。
  */
 export function planBackupRetention(
   names: string[],
   retention: BackupRetentionSettings,
   timezone = "UTC",
+  keepPreRestore = PRE_RESTORE_KEEP_COUNT,
 ): RetentionPlan {
   const regular: ParsedBackupName[] = [];
+  const preRestores: ParsedBackupName[] = [];
   for (const name of names) {
     const parsed = parseBackupFilename(name);
-    if (parsed && !parsed.preRestore) regular.push(parsed);
+    if (!parsed) continue;
+    if (parsed.preRestore) preRestores.push(parsed);
+    else regular.push(parsed);
   }
   regular.sort((a, b) => b.date.getTime() - a.date.getTime() || b.name.localeCompare(a.name));
+  preRestores.sort((a, b) => b.date.getTime() - a.date.getTime() || b.name.localeCompare(a.name));
 
   const keepSet = new Set<string>();
   const keptDays = new Set<string>();
@@ -123,7 +132,28 @@ export function planBackupRetention(
     }
   }
 
-  const keep = regular.filter((item) => keepSet.has(item.name)).map((item) => item.name);
-  const remove = regular.filter((item) => !keepSet.has(item.name)).map((item) => item.name);
-  return { keep, remove };
+  const keepRegular = regular.filter((item) => keepSet.has(item.name)).map((item) => item.name);
+  const removeRegular = regular.filter((item) => !keepSet.has(item.name)).map((item) => item.name);
+
+  const keepPre = preRestores.slice(0, Math.max(0, keepPreRestore)).map((item) => item.name);
+  const removePre = preRestores.slice(Math.max(0, keepPreRestore)).map((item) => item.name);
+
+  return {
+    keep: [...keepRegular, ...keepPre],
+    remove: [...removeRegular, ...removePre],
+  };
+}
+
+/** 仅计算恢复前备份（hob-backup-pre-restore-*）需要删除的旧文件，保留最近 keepCount 份。 */
+export function planPreRestoreRetention(names: string[], keepCount = PRE_RESTORE_KEEP_COUNT): RetentionPlan {
+  const preRestores: ParsedBackupName[] = [];
+  for (const name of names) {
+    const parsed = parseBackupFilename(name);
+    if (parsed && parsed.preRestore) preRestores.push(parsed);
+  }
+  preRestores.sort((a, b) => b.date.getTime() - a.date.getTime() || b.name.localeCompare(a.name));
+  return {
+    keep: preRestores.slice(0, Math.max(0, keepCount)).map((i) => i.name),
+    remove: preRestores.slice(Math.max(0, keepCount)).map((i) => i.name),
+  };
 }

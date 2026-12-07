@@ -199,8 +199,8 @@ export interface State {
   /** 设置 → 应用：现在的方式、端口和地址（只读） */
   appsSettings: AppsSettings | null;
   appsSettingsError: string | null;
-  /** 最近一次去应用地址探测的结果；没探过是 null。探不通时应用的「打开」换成「地址打不开」 */
   appsProbe: AppsProbe | null;
+  backupTick: number;
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
   notice: string | null; // 一次性的操作失败提示
@@ -462,6 +462,7 @@ function initial(): State {
     appsSettings: null,
     appsSettingsError: null,
     appsProbe: null,
+    backupTick: 0,
     page: "main",
     pluginId: null,
     pluginPage: "installed",
@@ -946,6 +947,19 @@ export async function saveDesktop(body: { revision: number; url: string; enabled
   return view;
 }
 export const testDesktop = () => api.testDesktop();
+export const loadBackup = () => api.backup();
+export const saveBackup = async (body: import("../../shared/types.ts").BackupSaveBody) => {
+  const view = await api.saveBackup(body);
+  set({ settings: await api.settings() });
+  return view;
+};
+export const testBackup = (body?: { backup?: import("../../shared/types.ts").BackupSettings; secrets?: import("../../shared/types.ts").BackupSaveBody["secrets"] }) => api.testBackup(body);
+export const runBackup = () => api.runBackup();
+export const downloadBackupRecoveryKit = () => api.backupRecoveryKit();
+export const loadBackupArchives = () => api.backupArchives();
+export const inspectBackupArchive = (archiveName: string, password?: string) => api.inspectBackupArchive(archiveName, password);
+export const stageBackupRestore = (body: import("../../shared/types.ts").BackupRestoreBody) => api.restoreBackup(body);
+export const cancelBackupRestore = () => api.cancelBackupRestore();
 export const loadPlugins = () => api.plugins();
 export const loadPluginCatalog = () => api.pluginCatalog();
 export const installPlugin = (id: string, source?: string) => api.installPlugin(id, source);
@@ -1838,6 +1852,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });
+      break;
+    case "backup":
+      set((s) => ({ backupTick: s.backupTick + 1 }));
       break;
     case "faces":
       set({ faces: applyFaces(ev.faces) });

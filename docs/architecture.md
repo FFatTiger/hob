@@ -108,8 +108,9 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
     skills/                  本助手的技能（含 .history/、.archive/、skills.json），各话题共用
     spill/                   主对话/单聊里大工具结果的全文
     approvals.json           这个助手提的审批 Approval[]（含主对话、群和助手话题）
-    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源与非敏感配置）；进程输出只在内存里
+    apps.json                这个助手的应用 AppRecord[]（名字、目录、命令、谁能打开、访问密钥、所在会话 place、要不要随 Hob 启动、运行意图、用户或助手设过的图标、市场来源、非敏感配置与发布记录 published）；进程输出只在内存里
     app-code/<应用 id>/<版本>/  从市场安装的应用代码目录，只保留当前版本和上一个版本（用于回滚）
+    app-releases/<应用 id>/<版本>/  发布到市场前经扫描并由用户确认导出的干净代码目录（按版本保留）
     app-data/<应用 id>/      每个应用独占的持久数据目录（HOB_APP_DATA），第一次启动时建好，重启、更新、回滚和删除应用都保留
     app-icons/<应用 id>.<扩展名>  用户在界面上传的，或者助手交给 Hob 的那张图标（Hob 自己发这张图，不写进应用目录；用了默认或删掉应用时一起删）
     app-stats/<应用 id>.json  这个应用的访问和重启数据 AppDayStats[]（按天分桶，留 30 天；每分钟写一次）
@@ -198,6 +199,10 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
   - **安装布局与隔离**：同一个应用 id 在同一个助手下只能装一份，不同助手可各装一份（通过 `uniqueId` 分开路由与密钥，各有独立的 `app-code` 与 `app-data`）。安装时代码复制到 `assistants/<助手>/app-code/<应用 id>/<版本>/`，先跑 `setup`（失败停在「出错」并把输出记入应用日志），再建 `app-data/<应用 id>/`、登记 `apps.json`（含 `source: { sourceId, appId, version, ... }`）并按 `autostart` 与用户选择启动；第一次启动时在所属助手主对话落应用卡并经 `router.remember` 写入一条 `[hob-event]`。
   - **更新与回滚**：`AppUpdateChecker` 随来源刷新比对版本号，有更高版本时在列表和详情页提示并推送 `app-updates` 事件（并在 `bootstrap` 返回），同时标出新版本的 `run` / `setup` 是否变化。更新时先把新版本复制到 `app-code/<id>/<新版本>/` 并跑 `setup`，成功后再停旧进程、切换目录并启动；若 `setup` 或启动失败，自动切回旧版本并拉起旧进程，数据目录全程不动。更新成功后仅保留上一个版本的代码目录，更早的删掉；详情页提供「回到上一个版本」并提示数据不会回退。
   - **助手改动标记**：`show_app` 对市场应用列出其来源和版本；助手若通过 `start_app` 改动了该应用的 `dir` 或 `command`，记录上标 `modified: true`，后续市场更新需用户确认会覆盖本地改动。
+- **发布应用到市场**（`app-publish.ts`、`secret-scan.ts`）：
+  - **触发与目标源**：打开的应用详情页支持点击「发布到市场」或「发布新版本」（原生应用，或被助手改过的市场应用即 `!source || source.modified`）。弹窗只列出支持发布的 Git 来源（`PluginSourceView.git`），区分官方仓库（`official`：提示准备 PR）和用户自己的仓库；`POST /api/apps/:id/publish` 派发带 `Job.appPublish` 的后台任务到所属助手（带用户备注与目标源信息），任务提示词引导助手按《贡献应用指南》准备 `app.json`、`HOB_APP_DATA` 数据分离、自测并用新版本重启应用，再调 `submit_app_release`（仅 `appPublish` 任务挂载）。
+  - **校验、扫描与确认导出**：`submit_app_release` 依次校验：① `github` 插件已安装、已启用且已登录（未就绪直接停并告诉助手先装或引导登录）；② 代码根目录存在合法 `app.json` 且版本号严格高于已发布/已记录来源版本；③ 硬编码排除规则过滤文件（`HOB_APP_DATA` 子目录、`.env*`、`.git`、`node_modules`、`.venv`、`__pycache__`、`*.log`、`*.sqlite`、`*.db`、`> 5 MB` 的文件及指向代码目录外的符号链接）；④ 密钥扫描（规则与仓库 `validate-apps.mjs` 对齐，命中即硬性拒绝并返回命中位置）；⑤ 个人信息提示扫描（`HOB_HOME`、用户家目录、邮箱、内网/Tailscale IP，排除 `127.0.0.1` 等回环地址，命中记入警告但不拦截）。通过后对拟导出的文件计算快照哈希，发出 `Approval.appRelease` 确认卡展示文件清单、大小、排除统计和风险提示；用户点击「导出并发布」时再次核对全部文件哈希，若确认期间代码或 `app.json` 发生变动则直接使卡片失效（`expired`）并拒绝导出。核对通过后以原子替换写入 `assistants/<助手>/app-releases/<应用 id>/<版本>/`，再由工具按目标是自有源还是官方源返回真实可执行的 Git 提交 / 推分支 / PR 指引（只写已导出的事实与下一步命令，不编造推送结果）；用户取消则返回「用户取消了发布」。
+  - **发布记录与界面状态**：任务以 `done` 结束且确认导出成功时，读取 `report` 的可选 `url` 参数（仅 `appPublish` 任务可用，缺省时从摘要正则兜底提取 `http(s)` 链接）写入 `AppRecord.published`（随 `AppSummary.published` 下发）。详情页据此显示「已发布 <版本> 到 <来源>」链接及「发布新版本」入口。
 - **谁能打开**（`AppRecord.access`，`AppSummary.web.access` 同步）：三档。`private` 只有登录 Hob 的用户能打开；`key` 有访问密钥的人能打开；`public` 任何拿到地址的人都能打开。访问密钥（`AppRecord.key`，`randomBytes(24)` 的 base64url）在换成 `key` 时生成，换回别的档位留着，再换回来发出去的链接照样能用；「换一个密钥」让旧链接和已进来的访客全部失效。密钥不进 `AppSummary`、事件、工具返回和日志（模型的上下文会发给模型服务商），只有登录的用户从 `GET /api/apps/:id/key` 拿。
 - **访问数据**（`app-stats.ts`）：转发给应用的请求记一次请求数，应用回 5xx 或者连不上记一次出错。打开页面的请求（GET，且带 `Sec-Fetch-Dest: document`；没有这个头时看 `Accept` 里有没有 `text/html`）记一次访问；页面里的接口、图片、脚本只算请求。访客按浏览器算：第一次来时 Hob 种一个 `hob-app-vid`（随机值，一年有效，Path 和 `hob-app-<id>` 一样，转发时和 `hob-app-*` 一起在两个方向剥掉），只存它的哈希，不存 IP 和 User-Agent；登录了 Hob 的用户也算一个访客。按设置时区分天存在 `assistants/<id>/app-stats/<应用 id>.json`：每天一个桶（`visits`、`requests`、`errors`、`restarts`、访客哈希（每天最多 5000 个，满了只加次数）和这一天最后一次访问的时间），留 30 天，更早的丢掉；内存里攒着每分钟写一次，Hob 正常退出时再写一次，删除应用时文件一起删。重启次数也记在这里，按天。
   - `GET /api/apps/:id/stats`（`AppStats`）：今天、最近 7 天、最近 30 天的访问次数、访问人数（按访客哈希跨天去重）、请求数和出错数，最近一次访问，最近 14 天每天的访问次数，7 天重启次数。

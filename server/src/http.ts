@@ -2699,7 +2699,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!rec) return c.json({ error: "应用不存在" }, 404);
     const body = (await c.req.json().catch(() => null)) as { sourceId?: unknown; note?: unknown } | null;
     const sourceId = typeof body?.sourceId === "string" ? body.sourceId.trim() : "";
-    if (!sourceId) return c.json({ error: "请选择要发布到哪个市场来源" }, 400);
+    if (!sourceId) return c.json({ error: t("请选择要发布到哪个市场来源") }, 400);
     const note = typeof body?.note === "string" ? body.note : undefined;
     try {
       const job = await startAppPublishJob(runtime, rec.id, { sourceId, ...(note !== undefined ? { note } : {}) });

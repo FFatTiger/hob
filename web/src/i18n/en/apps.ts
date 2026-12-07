@@ -176,7 +176,7 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "已发布 {version} 到 {source}": "Published {version} to {source}",
   "发布到哪个来源": "Target source",
   "正在加载来源…": "Loading sources…",
-  "Hob 官方": "Hob Official",
+  "Hob 官方": "Hob official",
   "官方仓库：会先 fork 到你的账号，再开 PR 等维护者审核": "Official repository: will fork to your account and open a PR for review",
   "直接推到这个仓库": "Push directly to this repository",
   "还没有你自己的可写来源。如果要发布到自己的来源，先 fork 官方仓库 FFatTiger/hob-plugins，再到「插件 → 市场 → 来源」里把 fork 地址加为来源。": "No custom writable source yet. To publish to your own source, fork FFatTiger/hob-plugins first and add your fork URL under Plugins → Market → Sources.",

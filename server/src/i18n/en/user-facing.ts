@@ -592,4 +592,5 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "发布快照已不存在，请重新提交。": "The release snapshot no longer exists. Please resubmit.",
   "发布快照已不存在，请等待助手重新提交。": "The release snapshot no longer exists. Wait for the assistant to resubmit.",
   "应用目录读取失败，本次确认已作废。": "Could not read the app directory; this confirmation has expired.",
+  "提交应用发布确认": "Submit app release for confirmation",
 };

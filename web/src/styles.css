@@ -10555,7 +10555,7 @@ main.home { align-items: flex-start; }
 .app-published-link { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--accent); text-decoration: none; }
 .app-published-link:hover { text-decoration: underline; }
 .app-publish-sources { display: flex; flex-direction: column; gap: var(--sp-3); }
-.app-publish-source { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg); cursor: pointer; text-align: left; }
+.app-publish-source { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); border: 1px solid var(--line); background: var(--bg); cursor: pointer; text-align: left; }
 .app-publish-source.on { border-color: var(--accent); background: var(--field); }
 .app-publish-source-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .app-publish-source-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); font-size: var(--fs-base); font-weight: 500; color: var(--text); }

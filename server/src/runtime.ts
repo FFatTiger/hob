@@ -50,6 +50,8 @@ import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
 import { UsageService as UsageServiceImpl } from "./usage.ts";
 import { UpdateChecker } from "./update-check.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
+import { CleanupService } from "./cleanup.ts";
+import { hasActiveDesktopSessions } from "./desktop-tools.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { FaceStore, migrateFaces } from "./faces.ts";
@@ -127,6 +129,8 @@ export interface HobRuntime {
   apps: AppHost;
   /** 插件更新检查：定时拉插件源并比对已安装插件版本，定时由 main.ts 启动 */
   pluginUpdates: PluginUpdateChecker;
+  /** 定期清理任务工作目录、缓存、迁移备份与存储空间统计 */
+  cleanup: CleanupService;
 }
 
 export interface CreateRuntimeOptions {
@@ -304,6 +308,19 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
   plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
+  runtime.cleanup = new CleanupService({
+    home: options.home,
+    store,
+    settings,
+    bus,
+    isJobActive: (jobId) => runtime.jobs.isActive(jobId),
+    isCacheBusy: (name) => {
+      if (name === "plugin-sources") return plugins.store.sources.list().some((s) => plugins.store.sources.isRefreshing(s.id));
+      if (name === "playwright") return hasActiveDesktopSessions(runtime);
+      return false;
+    },
+    appDirs: () => runtime.apps.list().map((rec) => rec.dir),
+  });
   // 自己登录卡挂着的时候盯着浏览器，抓用户手动登录的密码（只放内存）
   watchLoginCaptures(runtime);
   return runtime;

@@ -105,6 +105,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
   runtime.update.start();
   runtime.pluginUpdates.start();
+  runtime.cleanup.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
   runtime.apps.hobPort = port;
@@ -136,6 +137,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       detachWebSockets();
       runtime.update.stop();
       runtime.pluginUpdates.stop();
+      runtime.cleanup.stop();
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       runtime.routines.stop();

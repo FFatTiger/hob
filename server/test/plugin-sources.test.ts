@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,5 +158,78 @@ describe("plugin sources", () => {
     expect(multi).toContain("来自「Hob 官方」。\n状态：");
     expect(multi.match(/来自「/g)).toHaveLength(2);
     await host.close();
+  });
+
+  it("reads apps in index.json from git and HTTP sources while remaining backwards compatible with plugins-only indices", async () => {
+    // 1. Old plugins-only git source still returns empty appCatalog without error
+    const oldRepo = repository();
+    const oldHome = temp();
+    const oldSources = new PluginSources(oldHome, undefined, pathToFileURL(oldRepo).href);
+    await oldSources.open();
+    expect(oldSources.catalog().length).toBeGreaterThan(0);
+    expect(oldSources.appCatalog()).toEqual([]);
+
+    // 2. Git source with apps/
+    const repo = repository();
+    mkdirSync(join(repo, "apps/hello-app"), { recursive: true });
+    writeFileSync(join(repo, "apps/hello-app/app.json"), JSON.stringify({
+      id: "hello-app",
+      version: "1.0.0",
+      name: "你好应用",
+      description: "测试市场应用",
+      icon: "icon.svg",
+      run: "node server.mjs",
+      web: true,
+      autostart: true,
+      license: "MIT",
+    }));
+    writeFileSync(join(repo, "apps/hello-app/icon.svg"), "<svg/>");
+    writeFileSync(join(repo, "apps/hello-app/server.mjs"), "console.log('hi');");
+    const idx = JSON.parse(readFileSync(join(repo, "index.json"), "utf8"));
+    idx.apps = [{ id: "hello-app", path: "apps/hello-app", files: ["app.json", "icon.svg", "server.mjs"] }];
+    writeFileSync(join(repo, "index.json"), JSON.stringify(idx, null, 2));
+    commit(repo);
+
+    const home = temp();
+    const sources = new PluginSources(home, undefined, pathToFileURL(repo).href);
+    await sources.open();
+    const apps = sources.appCatalog();
+    expect(apps).toHaveLength(1);
+    expect(apps[0]!.id).toBe("hello-app");
+    expect(apps[0]!.version).toBe("1.0.0");
+    expect(apps[0]!.manifest.name).toBe("你好应用");
+    expect(apps[0]!.error).toBeUndefined();
+    expect(sources.appIcon("hello-app")?.type).toContain("image/svg+xml");
+
+    // 3. HTTP JSON source with apps (with and without files array) and traversal guard
+    const files: Record<string, string | Buffer> = {
+      "/index.json": JSON.stringify({
+        name: "应用源",
+        plugins: [],
+        apps: [
+          { id: "web-note", path: "apps/web-note" },
+          { id: "bad-app", path: "apps/bad-app", files: ["app.json"] },
+        ],
+      }),
+      "/apps/web-note/app.json": JSON.stringify({
+        id: "web-note",
+        version: "0.2.0",
+        name: "静态便签",
+        description: "纯静态网页",
+        web: true,
+        autostart: false,
+        license: "MIT",
+      }),
+      "/apps/web-note/index.html": "<h1>Notes</h1>",
+      "/apps/bad-app/app.json": JSON.stringify({ id: "wrong-id" }),
+    };
+    const base = await http(files);
+    const added = await sources.add(`${base}/index.json`);
+    const httpApps = sources.appCatalog().filter((entry) => entry.source === added.id);
+    expect(httpApps.map((entry) => [entry.id, Boolean(entry.error)])).toEqual([["web-note", false], ["bad-app", true]]);
+    expect(existsSync(join(home, "cache/plugin-sources", added.id, "apps/web-note/index.html"))).toBe(true);
+
+    files["/index.json"] = JSON.stringify({ plugins: [], apps: [{ id: "bad", path: "../escape" }] });
+    await expect(sources.refresh(added.id)).rejects.toThrow("不安全");
   });
 });

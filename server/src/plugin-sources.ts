@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { getMimeType } from "hono/utils/mime";
+import { APP_ID_RE, parseAppManifest, resolveSafeAppPath, type AppManifest } from "./app-manifest.ts";
 import { pluginConfig, providerDeclarations } from "./plugin-config.ts";
 import { proxyEnvironment, type ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
@@ -20,6 +22,7 @@ const reason = (error: unknown) => error instanceof Error ? error.message : Stri
 
 export interface PluginSource { id: string; url: string; name: string; updatedAt?: string; error?: string }
 export interface SourceEntry { id: string; version: string; manifest: Obj; source: string; sourceName: string; path: string; hasProviders?: boolean; error?: string }
+export interface SourceAppEntry { id: string; version: string; manifest: AppManifest; source: string; sourceName: string; path: string; error?: string }
 
 function safePath(value: unknown): string {
   if (typeof value !== "string" || !value || value.includes("\\") || isAbsolute(value) || value.split("/").some(part => !part || part === "." || part === "..") || /[?#\x00-\x1f]/.test(value)) throw new Error("插件源包含不安全的文件路径");
@@ -136,8 +139,8 @@ export class PluginSources {
       }
       checkTree(temp);
       const index = json(join(temp, "index.json"));
-      if (!object(index) || !Array.isArray(index.plugins)) throw new Error("插件源索引无效");
-      for (const item of index.plugins) if (object(item) && item.path !== undefined) safePath(item.path);
+      if (!object(index) || !Array.isArray(index.plugins) || (index.apps !== undefined && !Array.isArray(index.apps))) throw new Error("插件源索引无效");
+      for (const item of [...index.plugins, ...(Array.isArray(index.apps) ? index.apps : [])]) if (object(item) && item.path !== undefined) safePath(item.path);
       const dir = this.dir(id);
       let moved = false;
       if (existsSync(dir)) { renameSync(dir, backup); moved = true; }
@@ -172,31 +175,54 @@ export class PluginSources {
     mkdirSync(dir, { recursive: true });
     const indexBytes = await download(address);
     const index: unknown = JSON.parse(indexBytes.toString("utf8"));
-    if (!object(index) || !Array.isArray(index.plugins)) throw new Error("插件源索引无效");
+    if (!object(index) || !Array.isArray(index.plugins) || (index.apps !== undefined && !Array.isArray(index.apps))) throw new Error("插件源索引无效");
     writeFileSync(join(dir, "index.json"), indexBytes);
-    for (const item of index.plugins) {
-      if (!object(item) || typeof item.path !== "string") continue;
-      const path = safePath(item.path);
-      const files = item.files === undefined ? ["plugin.json", "mcp.json"] : Array.isArray(item.files) ? item.files.map(safePath) : [];
-      if (!files.includes("plugin.json")) files.unshift("plugin.json");
-      if (!files.includes("mcp.json")) files.push("mcp.json");
-      for (let i = 0; i < files.length; i++) {
-        const file = safePath(files[i]);
-        const url = new URL(`${path.split("/").map(encodeURIComponent).join("/")}/${file.split("/").map(encodeURIComponent).join("/")}`, address).toString();
-        try {
-          const bytes = await download(url);
-          const target = join(dir, path, file); mkdirSync(resolve(target, ".."), { recursive: true }); writeFileSync(target, bytes);
-          if (item.files === undefined && file === "plugin.json") {
-            const manifest: unknown = JSON.parse(bytes.toString("utf8"));
-            const extensions = object(manifest) ? manifest.extensions : undefined;
-            const hob = object(extensions) ? extensions["com.hob.plugins"] : undefined;
-            if (object(hob) && typeof hob.icon === "string") files.push(safePath(hob.icon));
+    const downloadEntries = async (
+      entries: unknown[],
+      defaultFiles: string[],
+      requiredFiles: string[],
+      manifestFile: string,
+      discover: (manifest: unknown) => string[],
+    ) => {
+      for (const item of entries) {
+        if (!object(item) || typeof item.path !== "string") continue;
+        const path = safePath(item.path);
+        const files = item.files === undefined ? [...defaultFiles] : Array.isArray(item.files) ? item.files.map(safePath) : [];
+        for (const reqFile of requiredFiles) {
+          if (!files.includes(reqFile)) files.unshift(reqFile);
+        }
+        for (let i = 0; i < files.length; i++) {
+          const file = safePath(files[i]);
+          const url = new URL(`${path.split("/").map(encodeURIComponent).join("/")}/${file.split("/").map(encodeURIComponent).join("/")}`, address).toString();
+          try {
+            const bytes = await download(url);
+            const target = join(dir, path, file); mkdirSync(resolve(target, ".."), { recursive: true }); writeFileSync(target, bytes);
+            if (item.files === undefined && file === manifestFile) {
+              for (const extra of discover(JSON.parse(bytes.toString("utf8")))) {
+                const safeExtra = safePath(extra);
+                if (!files.includes(safeExtra)) files.push(safeExtra);
+              }
+            }
+          } catch (error) {
+            if (/超过|不安全/.test(reason(error))) throw error;
+            // Missing or malformed entry files are reported by catalog() / appCatalog() for this entry.
           }
-        } catch (error) {
-          if (/超过|不安全/.test(reason(error))) throw error;
-          // Missing or malformed plugin files are reported by catalog() for this entry.
         }
       }
+    };
+    await downloadEntries(index.plugins, ["plugin.json", "mcp.json"], ["mcp.json", "plugin.json"], "plugin.json", (manifest) => {
+      const extensions = object(manifest) ? manifest.extensions : undefined;
+      const hob = object(extensions) ? extensions["com.hob.plugins"] : undefined;
+      return object(hob) && typeof hob.icon === "string" ? [hob.icon] : [];
+    });
+    if (Array.isArray(index.apps)) {
+      await downloadEntries(index.apps, ["app.json"], ["app.json"], "app.json", (manifest) => {
+        if (!object(manifest)) return [];
+        const extra: string[] = [];
+        if (typeof manifest.icon === "string") extra.push(manifest.icon);
+        if (manifest.web === true && !manifest.run) extra.push("index.html");
+        return extra;
+      });
     }
   }
   catalog(): SourceEntry[] {
@@ -225,5 +251,41 @@ export class PluginSources {
       }
     }
     return entries;
+  }
+  appCatalog(): SourceAppEntry[] {
+    const entries: SourceAppEntry[] = [];
+    for (const source of this.list()) {
+      const root = this.dir(source.id);
+      if (!existsSync(join(root, "index.json"))) continue;
+      const index = json(join(root, "index.json"));
+      if (!object(index) || (index.apps !== undefined && !Array.isArray(index.apps))) throw new Error(`插件源「${source.name}」索引无效`);
+      if (!Array.isArray(index.apps)) continue;
+      for (const item of index.apps) {
+        const id = object(item) && typeof item.id === "string" ? item.id : "";
+        try {
+          if (!APP_ID_RE.test(id)) throw new Error("应用 id 无效");
+          const path = safePath(object(item) ? item.path : undefined);
+          const dir = resolve(root, path);
+          if (!dir.startsWith(root + sep)) throw new Error("应用路径无效");
+          const raw = json(join(dir, "app.json"));
+          const manifest = parseAppManifest(raw, dir);
+          if (manifest.id !== id) throw new Error(`应用清单的 id（${manifest.id}）与索引 id（${id}）不一致`);
+          entries.push({ id, version: manifest.version, manifest, source: source.id, sourceName: source.name, path: dir });
+        } catch (error) {
+          entries.push({ id, version: "", manifest: {} as AppManifest, source: source.id, sourceName: source.name, path: "", error: reason(error) });
+        }
+      }
+    }
+    return entries;
+  }
+  appIcon(id: string, sourceId?: string): { content: Buffer; type: string } | undefined {
+    const entry = this.appCatalog().find((item) => item.id === id && (!sourceId || item.source === sourceId));
+    if (!entry || entry.error || !entry.manifest.icon) return undefined;
+    try {
+      const file = resolveSafeAppPath(entry.path, entry.manifest.icon, "icon");
+      return { content: readFileSync(file), type: getMimeType(file) ?? "application/octet-stream" };
+    } catch {
+      return undefined;
+    }
   }
 }

@@ -18,9 +18,9 @@ const state = vi.hoisted(() => ({
 vi.mock("../store.ts", () => ({
   MOCK: false,
   useApp: () => state,
-  closeApp: vi.fn(), controlApp: vi.fn(), deleteApp: vi.fn(), goHome: vi.fn(), openApp: vi.fn(),
+  closeApp: vi.fn(), controlApp: vi.fn(), deleteApp: vi.fn(), getAppsListScroll: () => 0, goHome: vi.fn(), openApp: vi.fn(),
   openSettingsSection: vi.fn(), probeApps: vi.fn(),
-  setAppAccess: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(), loadAppKey: vi.fn(), resetAppKey: vi.fn(),
+  setAppAccess: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setAppsListScroll: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(), loadAppKey: vi.fn(), resetAppKey: vi.fn(),
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./SettingsParts.tsx", () => ({ SetNavHead: ({ title }: { title: string }) => <div>{title}</div> }));

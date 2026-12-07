@@ -51,6 +51,7 @@ vi.mock("../src/store.ts", () => ({
     }
   },
   backPanel: () => undefined,
+  closeApp: () => undefined,
   leaveChat: () => undefined,
   leaveTopicList: () => undefined,
   goHome: () => undefined,

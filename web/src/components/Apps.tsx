@@ -11,7 +11,7 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, useApp,
+  MOCK, closeApp, controlApp, deleteApp, getAppsListScroll, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, showAppInChat, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -133,19 +133,25 @@ function AppWhere({ app }: { app: AppSummary }) {
 /** tab：手机底部「应用」标签里那一页，没有返回键（它本身就是根页）。 */
 export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
   const s = useApp();
+  const listRef = useRef<HTMLElement>(null);
   // 列表打开时先探一下应用地址：探不通就把「打开」换成「地址打不开」
   useEffect(() => { void probeApps(); }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[role=dialog], .amenu")) return;
       if (s.openAppId) closeApp();
       else if (!tab) goHome();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [s.openAppId]);
+  }, [s.openAppId, tab]);
 
   const open = s.apps.find((app) => app.id === s.openAppId);
+  useEffect(() => {
+    if (!open && listRef.current) listRef.current.scrollTop = getAppsListScroll();
+  }, [open, s.appsFilter]);
   if (open) return <OpenedApp app={open} narrow={narrow} />;
 
   const apps = sortApps(s.apps.filter((app) => !s.appsFilter || inFilter(app, s.appsFilter, s.groups)));
@@ -202,7 +208,7 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
           </div>
         </nav>
       )}
-      <section className="apps-main">
+      <section className="apps-main" ref={listRef} onScroll={(event) => setAppsListScroll(event.currentTarget.scrollTop)}>
         {s.appsError ? <p className="apps-empty">{t("加载失败：{error}", { error: s.appsError })}</p>
           : !s.apps.length ? <p className="apps-empty">{t("还没有应用。")}</p>
           : <div className="apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}

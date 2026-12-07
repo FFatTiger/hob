@@ -32,7 +32,13 @@ import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
-import type { BackgroundSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
+import {
+  DEFAULT_BACKUP_SETTINGS,
+  isBackupClockTime,
+  isBackupRetentionCount,
+  normalizeBackupSettings,
+} from "../../shared/backup.ts";
+import type { BackgroundSettings, BackupSettings, FeedSettings, ProactiveSettings } from "../../shared/types.ts";
 import { DEFAULT_AVATAR_SERIES, isAvatarSeriesId } from "../../shared/avatar-series.ts";
 import type { Locale } from "../../shared/i18n.ts";
 
@@ -105,6 +111,7 @@ export function defaultSettings(timezone = systemTimezone(), models: ModelSettin
     claude: { enabled: false, plan: "pro", executable: "" },
     work: { maxJobs: 2, jobStallMinutes: 15, routerStallMinutes: 6 },
     push: { email: "" },
+    backup: { ...DEFAULT_BACKUP_SETTINGS },
   };
 }
 
@@ -309,6 +316,7 @@ function normalize(raw: unknown, base: Settings): Settings {
     },
     push: { email: text(push.email, base.push.email) },
     ...(Object.keys(prices).length ? { usage: { prices } } : {}),
+    backup: normalizeBackupSettings(input.backup, base.backup ?? DEFAULT_BACKUP_SETTINGS),
   };
 }
 
@@ -531,6 +539,7 @@ export class SettingsStore {
         work: { ...current.work, ...(patch.work ?? {}) },
         push: { ...current.push, ...(patch.push ?? {}) },
         usage: current.usage,
+        backup: current.backup,
       },
       current,
     );
@@ -577,6 +586,33 @@ export class SettingsStore {
     if (revision !== this.file.revision) return undefined;
     if (!Array.isArray(search)) throw new Error("联网搜索配置无效。");
     this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, search: normalizeSearch(search) } };
+    this.write();
+    return this.get();
+  }
+
+  setBackup(revision: number, backup: unknown): SettingsFile | undefined {
+    if (revision !== this.file.revision) return undefined;
+    if (!backup || typeof backup !== "object" || Array.isArray(backup)) {
+      throw new Error("备份设置无效。");
+    }
+    const raw = backup as Partial<BackupSettings>;
+    if (raw.time !== undefined && !isBackupClockTime(raw.time)) {
+      throw new Error("备份时间须写成 HH:MM（24 小时制），例如 04:00。");
+    }
+    if (raw.retention) {
+      if (
+        (raw.retention.keepDaily !== undefined && !isBackupRetentionCount(raw.retention.keepDaily)) ||
+        (raw.retention.keepWeekly !== undefined && !isBackupRetentionCount(raw.retention.keepWeekly)) ||
+        (raw.retention.keepMonthly !== undefined && !isBackupRetentionCount(raw.retention.keepMonthly))
+      ) {
+        throw new Error("保留份数须为 0–365 的整数。");
+      }
+    }
+    if (raw.sftp?.port !== undefined && (!Number.isInteger(raw.sftp.port) || raw.sftp.port < 1 || raw.sftp.port > 65535)) {
+      throw new Error("SSH 端口须为 1–65535 的整数。");
+    }
+    const next = normalizeBackupSettings(raw, this.settings.backup ?? DEFAULT_BACKUP_SETTINGS);
+    this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, backup: next } };
     this.write();
     return this.get();
   }

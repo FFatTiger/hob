@@ -1,0 +1,519 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Cron } from "croner";
+import { DEFAULT_BACKUP_SETTINGS, normalizeBackupSettings } from "../../shared/backup.ts";
+import { t } from "../../shared/i18n.ts";
+import type {
+  BackupArchiveInfo,
+  BackupLastRestore,
+  BackupPendingRestore,
+  BackupSaveBody,
+  BackupSettings,
+  BackupStatus,
+  BackupTestResult,
+  BackupView,
+} from "../../shared/types.ts";
+import { calculateAssistantWorkBytes, createBackupArchive } from "./backup-archive.ts";
+import { planBackupRetention } from "./backup-retention.ts";
+import {
+  createBackupTargetFromSettings,
+  validateLocalBackupPath,
+  type BackupTarget,
+} from "./backup-targets.ts";
+import { systemDir } from "./config.ts";
+import type { HobRuntime } from "./runtime.ts";
+import { readSecrets, writeSecret } from "./secrets.ts";
+import { readCurrentVersion } from "./update-check.ts";
+
+export const BACKUP_PASSWORD_SECRET = "backup:password";
+export const BACKUP_SSH_PASSWORD_SECRET = "backup:sshPassword";
+export const BACKUP_SSH_KEY_SECRET = "backup:sshKey";
+export const BACKUP_S3_ACCESS_KEY_SECRET = "backup:s3AccessKey";
+export const BACKUP_S3_SECRET_KEY_SECRET = "backup:s3SecretKey";
+
+const STATE_FILE = "backup-state.json";
+
+interface PersistedBackupState {
+  lastSuccessAt?: string;
+  lastSuccessSize?: number;
+  lastSuccessName?: string;
+  lastErrorAt?: string;
+  lastError?: string;
+  archiveCount?: number;
+  lastNotifiedFailure?: { reason: string; date: string; at: string };
+  hadNotifiedFailure?: boolean;
+}
+
+export interface BackupRunResult {
+  ok: boolean;
+  busy?: boolean;
+  archiveName?: string;
+  size?: number;
+  deleted?: string[];
+  error?: string;
+}
+
+function localDateKey(timezone: string, date: Date): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+export function backupCronExpression(time: string): string {
+  const [hourStr = "04", minStr = "00"] = time.split(":");
+  const hour = Number.parseInt(hourStr, 10);
+  const minute = Number.parseInt(minStr, 10);
+  return `${Number.isFinite(minute) ? minute : 0} ${Number.isFinite(hour) ? hour : 4} * * *`;
+}
+
+export function pendingRestorePlanPath(home: string): string {
+  return join(home, ".restore-pending", "plan.json");
+}
+
+export function lastRestoreRecordPath(home: string): string {
+  return join(systemDir(home), "last-restore.json");
+}
+
+export function readPendingRestore(home: string): BackupPendingRestore | undefined {
+  const file = pendingRestorePlanPath(home);
+  if (!existsSync(file)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<BackupPendingRestore>;
+    if (typeof raw.archiveName === "string" && Array.isArray(raw.categories)) {
+      return raw as BackupPendingRestore;
+    }
+  } catch {
+    // 损坏时忽略，由启动或恢复逻辑处理
+  }
+  return undefined;
+}
+
+export function readLastRestore(home: string): BackupLastRestore | undefined {
+  const file = lastRestoreRecordPath(home);
+  if (!existsSync(file)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<BackupLastRestore>;
+    if (typeof raw.archiveName === "string" && Array.isArray(raw.categories)) {
+      return raw as BackupLastRestore;
+    }
+  } catch {
+    // 忽略损坏记录
+  }
+  return undefined;
+}
+
+export class BackupService {
+  private cron?: Cron;
+  private running = false;
+
+  constructor(
+    private readonly runtime: HobRuntime,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  private get home(): string {
+    return this.runtime.home;
+  }
+
+  private get timezone(): string {
+    return this.runtime.settings.settings.general.timezone;
+  }
+
+  private get statePath(): string {
+    return join(systemDir(this.home), STATE_FILE);
+  }
+
+  private loadState(): PersistedBackupState {
+    if (!existsSync(this.statePath)) return {};
+    try {
+      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as Partial<PersistedBackupState>;
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveState(state: PersistedBackupState): void {
+    const path = this.statePath;
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
+    renameSync(tmp, path);
+  }
+
+  envOverrides(): { target: boolean; path: boolean; password: boolean } {
+    const dirOverride = Boolean(this.env.HOB_BACKUP_DIR?.trim());
+    const passwordOverride = Boolean(this.env.HOB_BACKUP_PASSWORD);
+    return {
+      target: dirOverride,
+      path: dirOverride,
+      password: passwordOverride,
+    };
+  }
+
+  effectiveSettings(): BackupSettings {
+    const saved = normalizeBackupSettings(
+      this.runtime.settings.settings.backup,
+      DEFAULT_BACKUP_SETTINGS,
+    );
+    const dirOverride = this.env.HOB_BACKUP_DIR?.trim();
+    if (dirOverride) {
+      return {
+        ...saved,
+        targetType: "local",
+        local: { path: dirOverride },
+      };
+    }
+    return saved;
+  }
+
+  encryptionPassword(): string {
+    if (this.env.HOB_BACKUP_PASSWORD) return this.env.HOB_BACKUP_PASSWORD;
+    return readSecrets(this.home)[BACKUP_PASSWORD_SECRET] ?? "";
+  }
+
+  private targetSecrets() {
+    const all = readSecrets(this.home);
+    return {
+      sshPassword: all[BACKUP_SSH_PASSWORD_SECRET] ?? "",
+      sshKey: all[BACKUP_SSH_KEY_SECRET] ?? "",
+      s3AccessKey: all[BACKUP_S3_ACCESS_KEY_SECRET] ?? "",
+      s3SecretKey: all[BACKUP_S3_SECRET_KEY_SECRET] ?? "",
+    };
+  }
+
+  buildTarget(settings: BackupSettings = this.effectiveSettings()): BackupTarget {
+    return createBackupTargetFromSettings({
+      home: this.home,
+      settings,
+      secrets: this.targetSecrets(),
+      env: this.env,
+    });
+  }
+
+  nextRunAt(): string | undefined {
+    return this.cron?.nextRun()?.toISOString();
+  }
+
+  status(): BackupStatus {
+    const state = this.loadState();
+    const nextRunAt = this.nextRunAt();
+    return {
+      running: this.running,
+      ...(state.lastSuccessAt ? { lastSuccessAt: state.lastSuccessAt } : {}),
+      ...(typeof state.lastSuccessSize === "number" ? { lastSuccessSize: state.lastSuccessSize } : {}),
+      ...(state.lastSuccessName ? { lastSuccessName: state.lastSuccessName } : {}),
+      ...(state.lastErrorAt ? { lastErrorAt: state.lastErrorAt } : {}),
+      ...(state.lastError ? { lastError: state.lastError } : {}),
+      ...(nextRunAt ? { nextRunAt } : {}),
+      ...(typeof state.archiveCount === "number" ? { archiveCount: state.archiveCount } : {}),
+    };
+  }
+
+  view(): BackupView {
+    const settingsFile = this.runtime.settings.get();
+    const effective = this.effectiveSettings();
+    const overrides = this.envOverrides();
+    const allSecrets = readSecrets(this.home);
+    const pendingRestore = readPendingRestore(this.home);
+    const lastRestore = readLastRestore(this.home);
+    return {
+      revision: settingsFile.revision,
+      settings: effective,
+      envOverrides: overrides,
+      secretsConfigured: {
+        password: Boolean(overrides.password || allSecrets[BACKUP_PASSWORD_SECRET]),
+        sshPassword: Boolean(allSecrets[BACKUP_SSH_PASSWORD_SECRET]),
+        sshKey: Boolean(allSecrets[BACKUP_SSH_KEY_SECRET]),
+        s3AccessKey: Boolean(allSecrets[BACKUP_S3_ACCESS_KEY_SECRET]),
+        s3SecretKey: Boolean(allSecrets[BACKUP_S3_SECRET_KEY_SECRET]),
+      },
+      status: this.status(),
+      workDirBytes: calculateAssistantWorkBytes(this.home),
+      ...(pendingRestore ? { pendingRestore } : {}),
+      ...(lastRestore ? { lastRestore } : {}),
+    };
+  }
+
+  start(): void {
+    this.reload();
+  }
+
+  stop(): void {
+    this.cron?.stop();
+    this.cron = undefined;
+  }
+
+  reload(): void {
+    this.cron?.stop();
+    this.cron = undefined;
+    const settings = this.effectiveSettings();
+    if (!settings.enabled) return;
+    this.cron = new Cron(
+      backupCronExpression(settings.time),
+      { timezone: this.timezone },
+      () => void this.runNow().catch((error) => console.error("定期备份失败：", error)),
+    );
+  }
+
+  saveConfig(body: BackupSaveBody): BackupView | undefined {
+    const overrides = this.envOverrides();
+    const stored = normalizeBackupSettings(this.runtime.settings.settings.backup, DEFAULT_BACKUP_SETTINGS);
+    const nextInput: BackupSettings = {
+      ...body.backup,
+      ...(overrides.target
+        ? {
+            targetType: stored.targetType,
+            local: stored.local,
+          }
+        : {}),
+    };
+    if (!overrides.target && nextInput.targetType === "local" && nextInput.local.path.trim()) {
+      nextInput.local = {
+        path: validateLocalBackupPath(nextInput.local.path, this.home),
+      };
+    }
+
+    const updated = this.runtime.settings.setBackup(body.revision, nextInput);
+    if (!updated) return undefined;
+
+    if (!overrides.password) {
+      if (body.clearSecrets?.password) writeSecret(this.home, BACKUP_PASSWORD_SECRET, "");
+      else if (body.secrets?.password) writeSecret(this.home, BACKUP_PASSWORD_SECRET, body.secrets.password);
+    }
+    if (body.clearSecrets?.sshPassword) writeSecret(this.home, BACKUP_SSH_PASSWORD_SECRET, "");
+    else if (body.secrets?.sshPassword) writeSecret(this.home, BACKUP_SSH_PASSWORD_SECRET, body.secrets.sshPassword);
+
+    if (body.clearSecrets?.sshKey) writeSecret(this.home, BACKUP_SSH_KEY_SECRET, "");
+    else if (body.secrets?.sshKey) writeSecret(this.home, BACKUP_SSH_KEY_SECRET, body.secrets.sshKey);
+
+    if (body.clearSecrets?.s3AccessKey) writeSecret(this.home, BACKUP_S3_ACCESS_KEY_SECRET, "");
+    else if (body.secrets?.s3AccessKey) writeSecret(this.home, BACKUP_S3_ACCESS_KEY_SECRET, body.secrets.s3AccessKey);
+
+    if (body.clearSecrets?.s3SecretKey) writeSecret(this.home, BACKUP_S3_SECRET_KEY_SECRET, "");
+    else if (body.secrets?.s3SecretKey) writeSecret(this.home, BACKUP_S3_SECRET_KEY_SECRET, body.secrets.s3SecretKey);
+
+    this.reload();
+    this.runtime.bus.emit({ type: "backup" });
+    return this.view();
+  }
+
+  async testConnection(overrideSettings?: BackupSettings): Promise<BackupTestResult> {
+    try {
+      const target = this.buildTarget(overrideSettings ?? this.effectiveSettings());
+      const result = await target.test();
+      if (result.ok && typeof result.archiveCount === "number") {
+        const state = this.loadState();
+        this.saveState({ ...state, archiveCount: result.archiveCount });
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async listArchives(): Promise<BackupArchiveInfo[]> {
+    const target = this.buildTarget();
+    const list = await target.list();
+    const state = this.loadState();
+    this.saveState({ ...state, archiveCount: list.length });
+    return list;
+  }
+
+  private emitBackupEvent(): void {
+    this.runtime.bus.emit({ type: "backup" });
+  }
+
+  private async notifyFailure(reason: string, at: Date): Promise<void> {
+    const state = this.loadState();
+    const today = localDateKey(this.timezone, at);
+    const prev = state.lastNotifiedFailure;
+    if (prev && prev.reason === reason && prev.date === today) return;
+
+    this.saveState({
+      ...state,
+      lastNotifiedFailure: { reason, date: today, at: at.toISOString() },
+      hadNotifiedFailure: true,
+    });
+
+    const title = t("定期备份失败");
+    void this.runtime.push
+      .send({ title, body: reason, url: "/#/settings/backup", tag: "backup" })
+      .catch(() => undefined);
+
+    const primary = this.runtime.store.assistants().find((a) => a.primary);
+    if (primary) {
+      await this.runtime.router
+        .appendNoteAndRelease(primary.id, t("定期备份失败：{reason}", { reason }))
+        .catch(() => undefined);
+    }
+  }
+
+  private async notifyRecovery(archiveName: string): Promise<void> {
+    const state = this.loadState();
+    if (!state.hadNotifiedFailure) return;
+
+    const nextState: PersistedBackupState = { ...state, hadNotifiedFailure: false };
+    delete nextState.lastNotifiedFailure;
+    this.saveState(nextState);
+
+    const body = t("备份已恢复正常（{name}）", { name: archiveName });
+    void this.runtime.push
+      .send({ title: t("定期备份已恢复"), body, url: "/#/settings/backup", tag: "backup" })
+      .catch(() => undefined);
+
+    const primary = this.runtime.store.assistants().find((a) => a.primary);
+    if (primary) {
+      await this.runtime.router
+        .appendNoteAndRelease(primary.id, body)
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * 立即执行一次备份（或恢复前备份 preRestore=true）。同一时间只允许跑一个备份。
+   */
+  async runNow(options: { preRestore?: boolean } = {}): Promise<BackupRunResult> {
+    if (this.running) {
+      return { ok: false, busy: true, error: "正在备份" };
+    }
+    this.running = true;
+    this.emitBackupEvent();
+
+    const settings = this.effectiveSettings();
+    const stageDir = mkdtempSync(join(tmpdir(), "hob-backup-run-"));
+    const startedAt = this.now();
+
+    try {
+      const password = this.encryptionPassword();
+      if (settings.encrypt && !password) {
+        throw new Error("未设置备份口令，无法开始加密备份。请先在「设置 → 备份」设置口令。");
+      }
+
+      const target = this.buildTarget(settings);
+      const excludeDirs = settings.targetType === "local" && settings.local.path.trim()
+        ? [validateLocalBackupPath(settings.local.path, this.home)]
+        : [];
+
+      const created = await createBackupArchive({
+        home: this.home,
+        outputDir: stageDir,
+        encrypt: settings.encrypt,
+        password,
+        includeAssistantWork: settings.includeAssistantWork,
+        excludeDirs,
+        createdAt: startedAt,
+        preRestore: Boolean(options.preRestore),
+      });
+
+      await target.put(created.archiveName, created.archivePath);
+
+      let deleted: string[] = [];
+      let archiveCount: number | undefined;
+      if (!options.preRestore) {
+        const listed = await target.list();
+        const plan = planBackupRetention(
+          listed.map((item) => item.name),
+          settings.retention,
+          this.timezone,
+        );
+        for (const oldName of plan.remove) {
+          await target.delete(oldName);
+        }
+        deleted = plan.remove;
+        archiveCount = listed.length - deleted.length;
+
+        const prev = this.loadState();
+        this.saveState({
+          ...prev,
+          lastSuccessAt: startedAt.toISOString(),
+          lastSuccessSize: created.size,
+          lastSuccessName: created.archiveName,
+          ...(typeof archiveCount === "number" ? { archiveCount } : {}),
+        });
+        await this.notifyRecovery(created.archiveName);
+      }
+
+      return {
+        ok: true,
+        archiveName: created.archiveName,
+        size: created.size,
+        deleted,
+      };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (!options.preRestore) {
+        const prev = this.loadState();
+        this.saveState({
+          ...prev,
+          lastErrorAt: startedAt.toISOString(),
+          lastError: reason,
+        });
+        await this.notifyFailure(reason, startedAt);
+      }
+      return { ok: false, error: reason };
+    } finally {
+      this.running = false;
+      rmSync(stageDir, { recursive: true, force: true });
+      this.emitBackupEvent();
+    }
+  }
+
+  /** 生成「恢复说明」纯文本（Emergency Recovery Kit）。 */
+  recoveryKitText(): string {
+    const settings = this.effectiveSettings();
+    const password = this.encryptionPassword();
+    const version = readCurrentVersion();
+    const lines: string[] = [
+      "============================================================",
+      "Hob 备份恢复说明（Emergency Recovery Kit）",
+      "============================================================",
+      `生成时间：${this.now().toISOString()}`,
+      `Hob 版本：${version}`,
+      `数据目录（HOB_HOME）：${this.home}`,
+      "",
+      "1. 加密口令",
+      `   是否开启加密：${settings.encrypt ? "是" : "否"}`,
+      `   备份口令：${settings.encrypt ? (password || "（尚未设置）") : "（未开启加密）"}`,
+      "   重要提示：丢了口令，加密备份就无法恢复，请将本文件妥善保存在安全位置。",
+      "",
+      "2. 备份目标",
+      `   目标类型：${settings.targetType}`,
+    ];
+    if (settings.targetType === "local") {
+      lines.push(`   本地目录：${settings.local.path || "（未配置）"}`);
+    } else if (settings.targetType === "sftp") {
+      lines.push(`   SSH 主机：${settings.sftp.user}@${settings.sftp.host}:${settings.sftp.port}`);
+      lines.push(`   远端目录：${settings.sftp.remoteDir}`);
+      lines.push(`   认证方式：${settings.sftp.auth === "key" ? "私钥" : "密码"}`);
+      if (settings.sftp.hostFingerprint) {
+        lines.push(`   主机指纹：${settings.sftp.hostFingerprint}`);
+      }
+    } else {
+      lines.push(`   S3 Endpoint：${settings.s3.endpoint}`);
+      lines.push(`   Bucket / 前缀：${settings.s3.bucket} / ${settings.s3.prefix || "（根目录）"}`);
+      lines.push(`   Region：${settings.s3.region}`);
+    }
+    lines.push(
+      "",
+      "3. 恢复方式",
+      "   方式 A（界面恢复，适合服务正常运行中）：",
+      "     打开 Hob「设置 → 备份 → 恢复」，选择备份并输入口令，勾选要恢复的类别，确认后重启 Hob 生效。",
+      "",
+      "   方式 B（命令行恢复，适合新机器或 Hob 无法启动时）：",
+      "     先停止正在运行的 Hob，然后执行：",
+      "       hob restore <备份文件路径或下载地址>",
+      "     或通过环境变量传入口令：",
+      "       HOB_BACKUP_PASSWORD='<你的口令>' HOB_HOME='<数据目录>' hob restore <备份文件路径>",
+      "     只恢复部分类别（可选 conversations,knowledge,avatars,skills,apps,settings）：",
+      "       hob restore <备份文件路径> --only conversations,settings",
+      "",
+    );
+    return lines.join("\n");
+  }
+}

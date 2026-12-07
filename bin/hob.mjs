@@ -7,6 +7,10 @@ register();
 if (process.argv[2] === "layout") {
   process.argv.splice(2, 1);
   await import("../server/src/layout-cli.ts");
+} else if (process.argv[2] === "restore") {
+  process.argv.splice(2, 1);
+  const { runRestoreCliMain } = await import("../server/src/backup-cli.ts");
+  runRestoreCliMain();
 } else {
   const { boot } = await import("../server/src/boot.ts");
   boot();

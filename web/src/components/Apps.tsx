@@ -4,14 +4,14 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { APP_ICON_PRESETS, APP_ICON_PRESET_NAMES, APP_ICON_TINTS, APP_ICON_TINT_IDS, DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
-import type { AppAccess, AppStats, AppStatus, AppSummary, GroupSummary } from "../../../shared/types.ts";
+import type { AppAccess, AppStats, AppStatus, AppSummary, GroupSummary, PluginSourceView } from "../../../shared/types.ts";
 import { appAddress, canEmbed } from "../app-url.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, openApp, openSettingsSection, probeApps, resetAppKey, rollbackMarketApp, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, updateMarketApp, useApp,
+  MOCK, closeApp, controlApp, deleteApp, goHome, loadAppKey, loadPluginCatalog, openApp, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setNotice, showAppInChat, updateMarketApp, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -308,6 +308,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const s = useApp();
   const menu = useMenu();
   const [iconOpen, setIconOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [overwriteOpen, setOverwriteOpen] = useState(false);
@@ -315,6 +316,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
   const [marketErr, setMarketErr] = useState<string | null>(null);
   const [frameTick, setFrameTick] = useState(0);
   const update = (s.appUpdates ?? []).find((u) => u.id === app.id);
+  const canPublish = !app.source || Boolean(app.source.modified);
   const assistant = s.assistants.find((a) => a.id === app.assistantId);
   const address = appAddress(app);
   const off = broken(app, s.appsProbe);
@@ -441,6 +443,28 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
           </span>
         </div>
       ) : null}
+      {(canPublish || app.published) ? (
+        <div className="app-fact">
+          <span className="k">{t("发布")}</span>
+          <span className="v app-source-val">
+            {app.published ? (
+              /^https?:\/\//i.test(app.published.url) ? (
+                <a className="app-published-link" href={app.published.url} target="_blank" rel="noreferrer">
+                  <span>{t("已发布 {version} 到 {source}", { version: app.published.version, source: app.published.sourceName ?? app.published.sourceId })}</span>
+                  <Icon name="out" size={13} />
+                </a>
+              ) : (
+                <span>{t("已发布 {version} 到 {source}", { version: app.published.version, source: app.published.sourceName ?? app.published.sourceId })}</span>
+              )
+            ) : null}
+            {canPublish ? (
+              <button type="button" className="hob-btn hob-btn-sm" onClick={() => setPublishOpen(true)}>
+                {app.published ? t("发布新版本") : t("发布到市场")}
+              </button>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
   const frame = app.web ? (
@@ -515,6 +539,7 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         document.body,
       ) : null}
       {iconOpen ? <IconDialog app={app} onClose={() => setIconOpen(false)} /> : null}
+      {publishOpen ? <PublishDialog app={app} onClose={() => setPublishOpen(false)} /> : null}
       {overwriteOpen && update ? (
         <DialogShell
           label={t("覆盖本地改动")}
@@ -544,6 +569,144 @@ function OpenedApp({ app, narrow }: { app: AppSummary; narrow: boolean }) {
         </DialogShell>
       ) : null}
     </main>
+  );
+}
+
+function publishSourceAddress(address: string): string {
+  try {
+    const url = new URL(address);
+    const parts = url.pathname.replace(/\.git\/?$/, "").split("/").filter(Boolean);
+    return !url.pathname.endsWith(".json") && parts.length >= 2 ? parts.slice(-2).join("/") : url.hostname || address;
+  } catch { return address; }
+}
+
+/** 发布应用到市场：挑一个 Git 仓库来源、可选填一句说明，提交后开后台任务整理和确认。 */
+export function PublishDialog({
+  app,
+  onClose,
+  initialSources,
+}: {
+  app: AppSummary;
+  onClose: () => void;
+  initialSources?: PluginSourceView[];
+}) {
+  const [sources, setSources] = useState<PluginSourceView[] | null>(initialSources ?? null);
+  const [sourceId, setSourceId] = useState("");
+  const [note, setNote] = useState("");
+  const [loading, setLoading] = useState(!initialSources);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSources) {
+      const git = initialSources.filter((s) => s.git !== false && !s.url.toLowerCase().endsWith(".json"));
+      const preferred = app.published?.sourceId && git.some((s) => s.id === app.published!.sourceId)
+        ? app.published.sourceId
+        : (git.find((s) => s.id !== "official") ?? git[0])?.id ?? "";
+      setSourceId(preferred);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    void loadPluginCatalog()
+      .then((catalog) => {
+        if (!alive) return;
+        const list = catalog.sources ?? [];
+        setSources(list);
+        const git = list.filter((s) => s.git !== false && !s.url.toLowerCase().endsWith(".json"));
+        const preferred = app.published?.sourceId && git.some((s) => s.id === app.published!.sourceId)
+          ? app.published.sourceId
+          : (git.find((s) => s.id !== "official") ?? git[0])?.id ?? "";
+        setSourceId(preferred);
+      })
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : String(e)); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [app.id]);
+
+  const gitSources = (sources ?? []).filter((s) => s.git !== false && !s.url.toLowerCase().endsWith(".json"));
+  const writableSources = gitSources.filter((s) => s.id !== "official");
+  const title = app.published ? t("发布新版本") : t("发布到市场");
+
+  const submit = async () => {
+    if (!sourceId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await publishApp(app.id, { sourceId, ...(note.trim() ? { note: note.trim() } : {}) });
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <DialogShell
+      label={title}
+      title={title}
+      className="app-publish-dialog"
+      onClose={onClose}
+      onSubmit={(event) => { event.preventDefault(); void submit(); }}
+      actions={<>
+        <button type="button" className="hob-btn" disabled={busy} onClick={onClose}>{t("取消")}</button>
+        <button type="submit" className="hob-btn hob-btn-primary" disabled={busy || loading || !sourceId}>
+          {busy ? t("正在启动任务…") : t("开始发布")}
+        </button>
+      </>}
+    >
+      <div className="gcreate-label">{t("发布到哪个来源")}</div>
+      {loading ? (
+        <div className="app-dialog-note">{t("正在加载来源…")}</div>
+      ) : gitSources.length === 0 ? (
+        <div className="app-publish-tip">
+          {t("没有可用的 Git 仓库来源。请先 fork 官方仓库 FFatTiger/hob-plugins，再把 fork 地址加为市场来源。")}
+        </div>
+      ) : (
+        <div className="app-publish-sources" role="radiogroup" aria-label={t("发布到哪个来源")}>
+          {gitSources.map((src) => {
+            const official = src.official || src.id === "official";
+            const selected = sourceId === src.id;
+            return (
+              <button
+                key={src.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={`app-publish-source${selected ? " on" : ""}`}
+                onClick={() => setSourceId(src.id)}
+              >
+                <span className="app-publish-source-main">
+                  <span className="app-publish-source-title">
+                    <span>{official ? t("Hob 官方") : src.name}</span>
+                    <span className="app-publish-source-addr">{publishSourceAddress(src.url)}</span>
+                  </span>
+                  <span className="app-publish-source-desc">
+                    {official
+                      ? t("官方仓库：会先 fork 到你的账号，再开 PR 等维护者审核")
+                      : t("直接推到这个仓库")}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {!loading && gitSources.length > 0 && writableSources.length === 0 ? (
+        <div className="app-publish-tip">
+          {t("还没有你自己的可写来源。如果要发布到自己的来源，先 fork 官方仓库 FFatTiger/hob-plugins，再到「插件 → 市场 → 来源」里把 fork 地址加为来源。")}
+        </div>
+      ) : null}
+      <div className="gcreate-label">{t("这次改了什么")}</div>
+      <input
+        className="field"
+        placeholder={t("选填，一句话说明这次改了什么")}
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+      />
+      {error ? <div className="gcreate-error" role="alert">{error}</div> : null}
+    </DialogShell>
   );
 }
 

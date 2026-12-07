@@ -2960,7 +2960,11 @@ export async function answer(approvalId: string, answer: AnswerApprovalBody) {
     },
   }));
   try {
-    await api.answerApproval(approvalId, answer);
+    const res = await api.answerApproval(approvalId, answer);
+    if (res && typeof res === "object") {
+      if (res.approval) set((s) => ({ approvals: { ...s.approvals, [approvalId]: res.approval! } }));
+      if (res.message) set({ notice: res.message });
+    }
     return true;
   } catch (e) {
     set({ approvals: { ...state.approvals, [approvalId]: ap }, notice: t("提交失败：{error}", { error: errText(e) }) });
@@ -4236,6 +4240,27 @@ export async function rollbackMarketApp(id: string) {
   void loadAppLog(id);
   void loadAppStats(id);
   return res.app;
+}
+
+export async function publishApp(id: string, body: { sourceId: string; note?: string }) {
+  const { job } = await api.publishApp(id, body);
+  set((s) => ({
+    jobs: { ...s.jobs, [job.id]: job },
+    page: "main",
+    openAppId: null,
+    appLog: null,
+    appStats: null,
+    appKey: null,
+  }));
+  if (job.groupId && state.groups.some((group) => group.id === job.groupId)) {
+    await selectGroup(job.groupId, true, true, true);
+  } else if (job.topicId && state.assistantTopics.some((topic) => topic.id === job.topicId)) {
+    await openAssistantTopic(job.assistantId, job.topicId, true, true);
+  } else if (state.assistants.some((assistant) => assistant.id === job.assistantId)) {
+    await select(job.assistantId, true, true, true);
+  }
+  openJob(job.id);
+  return job;
 }
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */

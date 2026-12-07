@@ -583,4 +583,13 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "没有这个页面。": "There is no such page.",
   "有访问密钥的人才能打开这个应用。": "Only people with an access key can open this app.",
   "打开": "Open",
+  "请选择要发布到哪个市场来源": "Choose which market source to publish to.",
+  "目标市场来源不存在": "Target market source not found.",
+  "只能发布到 Git 仓库类型的市场来源": "Apps can only be published to Git repository market sources.",
+  "原样从市场安装的应用不能直接发布，改过代码或参数后才可以发布。": "Unmodified market apps cannot be published directly. Modify the code or settings first.",
+  "发卡后应用目录里的文件已变动，本次确认已作废": "Files in the app directory changed after the confirmation card was sent, so this confirmation has expired.",
+  "发卡后应用目录里的文件已变动，本次确认已作废，请等待助手重新提交。": "Files in the app directory changed after the confirmation card was sent. This confirmation has expired; wait for the assistant to resubmit.",
+  "发布快照已不存在，请重新提交。": "The release snapshot no longer exists. Please resubmit.",
+  "发布快照已不存在，请等待助手重新提交。": "The release snapshot no longer exists. Wait for the assistant to resubmit.",
+  "应用目录读取失败，本次确认已作废。": "Could not read the app directory; this confirmation has expired.",
 };

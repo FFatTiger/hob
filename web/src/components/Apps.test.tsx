@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppLogLine, AppSummary, AssistantSummary, GroupSummary } from "../../../shared/types.ts";
+import type { AppLogLine, AppSummary, Approval, AssistantSummary, GroupSummary } from "../../../shared/types.ts";
 
 const state = vi.hoisted(() => ({
   assistants: [] as AssistantSummary[],
@@ -15,17 +15,23 @@ const state = vi.hoisted(() => ({
   appsProbe: null as { ok: boolean; at: string; error?: string } | null,
 }));
 
+vi.mock("react-dom", async () => {
+  const actual = await vi.importActual<typeof import("react-dom")>("react-dom");
+  return { ...actual, createPortal: (node: unknown) => node };
+});
+
 vi.mock("../store.ts", () => ({
   MOCK: false,
   useApp: () => state,
   closeApp: vi.fn(), controlApp: vi.fn(), deleteApp: vi.fn(), goHome: vi.fn(), openApp: vi.fn(),
-  openSettingsSection: vi.fn(), probeApps: vi.fn(),
+  openSettingsSection: vi.fn(), probeApps: vi.fn(), loadPluginCatalog: vi.fn(), publishApp: vi.fn(),
   setAppAccess: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(), loadAppKey: vi.fn(), resetAppKey: vi.fn(),
 }));
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 vi.mock("./SettingsParts.tsx", () => ({ SetNavHead: ({ title }: { title: string }) => <div>{title}</div> }));
 
-import { AppCard, appsInPlace, AssistantApps, Apps } from "./Apps.tsx";
+import { approvalToCardRecord } from "../approval-card.ts";
+import { AppCard, appsInPlace, AssistantApps, Apps, PublishDialog } from "./Apps.tsx";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const apps: AppSummary[] = [
@@ -48,6 +54,7 @@ const placed: AppSummary[] = [
 beforeEach(() => {
   // 浏览器里才有 location：测试里给一个 Hob 的源，用来判断应用能不能嵌
   vi.stubGlobal("location", { origin: "https://hob.example.com" });
+  vi.stubGlobal("document", { body: {} });
   state.assistants = [{ id: "hob", name: "Hob", duty: "", primary: true, createdAt: "2026-01-01" }, { id: "house", name: "家里 NAS", duty: "", primary: false, createdAt: "2026-01-01" }] as AssistantSummary[];
   state.groups = [];
   state.assistantTopics = [];
@@ -218,5 +225,121 @@ describe("应用", () => {
     expect(renderToStaticMarkup(<AppCard appId="daka" fresh={false} itemId="i1" />)).toContain("公开");
     expect(renderToStaticMarkup(<AppCard appId="notes" fresh={false} itemId="i2" />)).toContain("凭密钥");
     expect(renderToStaticMarkup(<AppCard appId="stock" fresh={false} itemId="i3" />)).not.toContain("凭密钥");
+  });
+
+  it("助手做的或改过的市场应用显示「发布到市场」；原样装的不显示；已发布的显示「发布新版本」和链接", () => {
+    state.appLog = [];
+    state.openAppId = "daka";
+    expect(renderToStaticMarkup(<Apps narrow={false} />)).toContain("发布到市场");
+
+    state.apps = [
+      ...apps,
+      {
+        id: "mkt-clean",
+        name: "原样应用",
+        summary: "",
+        assistantId: "hob",
+        status: "running",
+        since: ago(10),
+        autostart: true,
+        source: { sourceId: "official", sourceName: "Hob 官方", appId: "mkt-clean", version: "1.0.0" },
+      },
+      {
+        id: "mkt-mod",
+        name: "改过应用",
+        summary: "",
+        assistantId: "hob",
+        status: "running",
+        since: ago(10),
+        autostart: true,
+        source: { sourceId: "official", sourceName: "Hob 官方", appId: "mkt-mod", version: "1.0.0", modified: true },
+      },
+      {
+        id: "pub-app",
+        name: "已发应用",
+        summary: "",
+        assistantId: "hob",
+        status: "running",
+        since: ago(10),
+        autostart: true,
+        published: { sourceId: "custom-1", sourceName: "我的源", version: "1.2.0", url: "https://github.com/u/repo/commit/abc", at: ago(5) },
+      },
+    ];
+
+    state.openAppId = "mkt-clean";
+    expect(renderToStaticMarkup(<Apps narrow={false} />)).not.toContain("发布到市场");
+
+    state.openAppId = "mkt-mod";
+    expect(renderToStaticMarkup(<Apps narrow={false} />)).toContain("发布到市场");
+
+    state.openAppId = "pub-app";
+    const pubHtml = renderToStaticMarkup(<Apps narrow={false} />);
+    expect(pubHtml).toContain("已发布 1.2.0 到 我的源");
+    expect(pubHtml).toContain("https://github.com/u/repo/commit/abc");
+    expect(pubHtml).toContain("发布新版本");
+  });
+
+  it("发布弹窗只列 Git 来源，标出官方 PR 与直接推送，没有可写来源时给出 fork 提示", () => {
+    const htmlOnlyOfficial = renderToStaticMarkup(
+      <PublishDialog
+        app={apps[0]!}
+        onClose={vi.fn()}
+        initialSources={[
+          { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", git: true, official: true },
+          { id: "json-1", name: "只读 JSON", url: "https://example.com/index.json", git: false },
+        ]}
+      />,
+    );
+    expect(htmlOnlyOfficial).toContain("官方仓库：会先 fork 到你的账号，再开 PR 等维护者审核");
+    expect(htmlOnlyOfficial).toContain("先 fork 官方仓库");
+    expect(htmlOnlyOfficial).not.toContain("只读 JSON");
+
+    const htmlWithCustom = renderToStaticMarkup(
+      <PublishDialog
+        app={apps[0]!}
+        onClose={vi.fn()}
+        initialSources={[
+          { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", git: true, official: true },
+          { id: "mine", name: "我的仓库", url: "https://github.com/tester/hob-plugins", git: true },
+        ]}
+      />,
+    );
+    expect(htmlWithCustom).toContain("直接推到这个仓库");
+    expect(htmlWithCustom).not.toContain("还没有你自己的可写来源");
+  });
+
+  it("发布确认卡渲染应用、版本、来源、文件清单、排除项、个人信息提醒和发布/取消按钮", () => {
+    const approval: Approval = {
+      id: "q-rel-1",
+      assistantId: "hob",
+      title: "确认发布「每日打卡」v1.0.0？",
+      options: [{ key: "A", label: "发布" }, { key: "B", label: "取消" }],
+      recommended: "A",
+      status: "pending",
+      source: "job",
+      jobId: "t-1234",
+      appRelease: {
+        jobId: "t-1234",
+        appId: "daka",
+        appName: "每日打卡",
+        version: "1.0.0",
+        sourceId: "mine",
+        sourceName: "我的源",
+        files: [{ path: "app.json", size: 320 }, { path: "server.mjs", size: 2048 }],
+        totalBytes: 2368,
+        excluded: [{ category: "环境变量文件（.env*）", count: 1 }],
+        warnings: [{ kind: "email", file: "server.mjs", line: 12, label: "邮箱地址（a@b.com）" }],
+      },
+      createdAt: ago(1),
+    };
+    const record = approvalToCardRecord(approval);
+    const json = JSON.stringify(record);
+    expect(record.card.header?.title).toContain("每日打卡");
+    expect(json).toContain("app.json");
+    expect(json).toContain("server.mjs");
+    expect(json).toContain("环境变量文件");
+    expect(json).toContain("a@b.com");
+    expect(json).toContain("发布");
+    expect(json).toContain("取消");
   });
 });

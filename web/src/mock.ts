@@ -4785,6 +4785,26 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!app) throw new ApiError(404, "没有这个应用");
       return { app: clone(app) };
     },
+    publishApp: async (id, body) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const now = new Date().toISOString();
+      const job: Job = {
+        id: uid("t"),
+        assistantId: app.assistantId,
+        assistantName: db.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId,
+        title: `发布应用「${app.name}」`,
+        instruction: body.note?.trim() ? `发布「${app.name}」（${body.note.trim()}）` : `发布「${app.name}」`,
+        status: "running",
+        createdAt: now,
+        startedAt: now,
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+      };
+      db.jobs[job.id] = job;
+      emit({ type: "job", job: clone(job) });
+      return { job: clone(job) };
+    },
     appKey: async (id) => {
       const app = appList.find((entry) => entry.id === id);
       if (!app?.web) throw new ApiError(404, "没有这个应用");

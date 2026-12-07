@@ -6,6 +6,7 @@ import type {
   HistorySearchResult,
   AboutInfo,
   AnswerApprovalBody,
+  Approval,
   Assistant,
   AppLogLine,
   AppStats,
@@ -46,6 +47,7 @@ import type {
   ImageTestResult,
   Item,
   ItemsPage,
+  Job,
   JobFilesView,
   JobsPage,
   JobStatus,
@@ -179,6 +181,7 @@ export interface HobApi {
   installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }): Promise<{ app: AppSummary; error?: string }>;
   updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }): Promise<{ app: AppSummary }>;
   rollbackMarketApp(id: string): Promise<{ app: AppSummary }>;
+  publishApp(id: string, body: { sourceId: string; note?: string }): Promise<{ job: Job }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -366,7 +369,7 @@ export interface HobApi {
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
-  answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<void>;
+  answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<{ ok?: boolean; approval?: Approval; message?: string } | void>;
   answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
@@ -470,6 +473,7 @@ export const realApi: HobApi = {
   installMarketApp: (body) => req<{ app: AppSummary; error?: string }>("/api/apps/install", json(body)),
   updateMarketApp: (id, body) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/update`, json(body ?? {})),
   rollbackMarketApp: (id) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+  publishApp: (id, body) => req<{ job: Job }>(`/api/apps/${encodeURIComponent(id)}/publish`, json(body)),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
@@ -709,7 +713,7 @@ export const realApi: HobApi = {
     }),
   retryDelegation: (id) => req<void>(`/api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   answerApproval: (approvalId, answer) =>
-    req<void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
+    req<{ ok?: boolean; approval?: Approval; message?: string } | void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
   answerLoginCapture: (approvalId, answer) =>
     req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>

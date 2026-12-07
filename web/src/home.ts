@@ -385,7 +385,7 @@ export function whereOf(item: { groupId?: string; topicId?: string }, groups: Gr
 
 /** 首页能直接答完的卡：单选、不是登录卡、不是多问题、不是「谁能打开」这种确认卡。 */
 export function answerHere(approval: Approval): boolean {
-  return !approval.login && !approval.app && !approval.questions?.length && approval.options.length > 0;
+  return !approval.login && !approval.app && !approval.appRelease && !approval.questions?.length && approval.options.length > 0;
 }
 
 const TIME_POINT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/;

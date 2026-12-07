@@ -194,6 +194,107 @@ describe("backup-restore", () => {
     // 失败时必须保留 .restore-pending 方便排查
     expect(existsSync(join(home, ".restore-pending", "plan.json"))).toBe(true);
   });
+
+  it("never deletes excluded paths (assistant work, job work, node_modules, .venv, unselected apps) when restoring conversations and settings", async () => {
+    const root = makeTmp();
+    const { home, appDir } = buildSampleHome(root);
+    const outDir = join(root, "backups");
+
+    const nestedAppDir = join(home, "assistants", "hob", "work", "nested-app");
+    mkdirSync(nestedAppDir, { recursive: true });
+    writeFileSync(join(nestedAppDir, "server.js"), "nested-v1");
+    writeFileSync(
+      join(home, "assistants", "hob", "apps.json"),
+      JSON.stringify([
+        { id: "app1", name: "App1", assistantId: "hob", dir: appDir },
+        { id: "nested", name: "Nested", assistantId: "hob", dir: nestedAppDir },
+      ]),
+    );
+
+    const jobWork = join(home, "assistants", "hob", "jobs", "j1", "work");
+    mkdirSync(join(jobWork, "out"), { recursive: true });
+    const deliverable = join(jobWork, "out", "final.csv");
+    writeFileSync(deliverable, "col\nv1\n");
+    writeFileSync(join(jobWork, "temp.log"), "before-temp");
+    writeFileSync(
+      join(home, "assistants", "hob", "jobs", "j1", "job.json"),
+      JSON.stringify({ id: "j1", assistantId: "hob", files: [deliverable] }),
+    );
+
+    mkdirSync(join(home, "plugins", "p1"), { recursive: true });
+    writeFileSync(join(home, "plugins", "p1", "plugin.json"), '{"id":"p1"}');
+
+    const created = await createBackupArchive({
+      home,
+      outputDir: outDir,
+      encrypt: true,
+      password: "pw",
+      includeAssistantWork: false,
+      hobVersion: "1.24.1",
+    });
+
+    // 备份后：在被排除目录里放置新文件、修改应用目录，同时改掉被备份覆盖的对话与设置文件
+    writeFileSync(join(home, "assistants", "hob", "work", "user-repo.txt"), "keep-work");
+    writeFileSync(join(nestedAppDir, "server.js"), "nested-v2");
+    writeFileSync(join(appDir, "app.js"), "console.log('app-v2');");
+    writeFileSync(join(jobWork, "extra-scratch.log"), "keep-job-scratch");
+    mkdirSync(join(home, "assistants", "hob", "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(home, "assistants", "hob", "node_modules", "pkg", "index.js"), "keep-nm");
+    mkdirSync(join(home, "plugins", "p1", "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(home, "plugins", "p1", "node_modules", "dep", "index.js"), "keep-plugin-nm");
+    mkdirSync(join(home, "plugins", "p1", ".venv", "bin"), { recursive: true });
+    writeFileSync(join(home, "plugins", "p1", ".venv", "bin", "python"), "keep-venv");
+
+    writeFileSync(join(home, "assistants", "hob", "router.jsonl"), '{"id":"mutated"}\n');
+    writeFileSync(deliverable, "mutated-csv");
+    writeFileSync(join(home, "assistants", "hob", "extra-conv.txt"), "should-be-pruned");
+    writeFileSync(join(home, "system", "settings.json"), '{"revision":99}\n');
+    writeFileSync(join(home, "system", "extra-cfg.json"), '{"stale":true}\n');
+
+    // 仅恢复「对话」和「设置」，不勾「应用」
+    await stageRestoreFromArchive({
+      home,
+      archivePath: created.archivePath,
+      archiveName: created.archiveName,
+      password: "pw",
+      categories: ["conversations", "settings"],
+      currentVersion: "1.24.1",
+    });
+    applyPendingRestore(home);
+
+    // 被排除的目录与未勾选的应用目录必须完好保留
+    expect(readFileSync(join(home, "assistants", "hob", "work", "user-repo.txt"), "utf8")).toBe("keep-work");
+    expect(readFileSync(join(nestedAppDir, "server.js"), "utf8")).toBe("nested-v2");
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("console.log('app-v2');");
+    expect(readFileSync(join(jobWork, "extra-scratch.log"), "utf8")).toBe("keep-job-scratch");
+    expect(readFileSync(join(home, "assistants", "hob", "node_modules", "pkg", "index.js"), "utf8")).toBe("keep-nm");
+    expect(readFileSync(join(home, "plugins", "p1", "node_modules", "dep", "index.js"), "utf8")).toBe("keep-plugin-nm");
+    expect(readFileSync(join(home, "plugins", "p1", ".venv", "bin", "python"), "utf8")).toBe("keep-venv");
+
+    // 属于备份覆盖范围的文件被恢复，且未出现在备份中的被覆盖类文件被清理
+    expect(readFileSync(join(home, "assistants", "hob", "router.jsonl"), "utf8")).toBe('{"id":"msg-1"}\n');
+    expect(readFileSync(deliverable, "utf8")).toBe("col\nv1\n");
+    expect(existsSync(join(home, "assistants", "hob", "extra-conv.txt"))).toBe(false);
+    expect(readFileSync(join(home, "system", "settings.json"), "utf8")).toContain('"theme":"light"');
+    expect(existsSync(join(home, "system", "extra-cfg.json"))).toBe(false);
+
+    // 勾选「应用」恢复时，应用目录（含 work/ 内的应用）应先挪开旧目录再放回备份版
+    await stageRestoreFromArchive({
+      home,
+      archivePath: created.archivePath,
+      archiveName: created.archiveName,
+      password: "pw",
+      categories: ["apps"],
+      currentVersion: "1.24.1",
+    });
+    const appRestore = applyPendingRestore(home);
+    expect(appRestore?.displacedAppDirs?.length).toBe(2);
+    expect(readFileSync(join(nestedAppDir, "server.js"), "utf8")).toBe("nested-v1");
+    expect(readFileSync(join(appDir, "app.js"), "utf8")).toBe("console.log('app-v1');");
+    for (const moved of appRestore!.displacedAppDirs!) {
+      expect(existsSync(moved.to)).toBe(true);
+    }
+  });
 });
 
 describe("hob restore CLI", () => {

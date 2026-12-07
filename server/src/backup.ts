@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
 import { DEFAULT_BACKUP_SETTINGS, normalizeBackupSettings } from "../../shared/backup.ts";
@@ -17,13 +16,13 @@ import type {
   BackupTestResult,
   BackupView,
 } from "../../shared/types.ts";
-import { calculateAssistantWorkBytes, createBackupArchive } from "./backup-archive.ts";
+import { calculateAssistantWorkBytes, createBackupStream } from "./backup-archive.ts";
 import {
   cancelPendingRestore,
-  inspectArchiveForRestore,
+  inspectStreamForRestore,
   stageRestoreFromArchive,
 } from "./backup-restore.ts";
-import { planBackupRetention } from "./backup-retention.ts";
+import { planBackupRetention, planPreRestoreRetention } from "./backup-retention.ts";
 import {
   createBackupTargetFromSettings,
   validateLocalBackupPath,
@@ -348,16 +347,10 @@ export class BackupService {
   }
 
   async inspectArchive(archiveName: string, password?: string): Promise<BackupInspectResult> {
-    const tempDir = mkdtempSync(join(tmpdir(), "hob-backup-dl-"));
-    try {
-      const target = this.buildTarget();
-      const localPath = join(tempDir, archiveName.replace(/[^A-Za-z0-9._-]/g, "_"));
-      await target.get(archiveName, localPath);
-      const pw = password || this.encryptionPassword() || undefined;
-      return await inspectArchiveForRestore(localPath, pw);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    const target = this.buildTarget();
+    const stream = await target.getStream(archiveName);
+    const pw = password || this.encryptionPassword() || undefined;
+    return await inspectStreamForRestore(stream, archiveName.endsWith(".enc"), pw);
   }
 
   async stageRestore(body: BackupRestoreBody): Promise<{
@@ -373,36 +366,31 @@ export class BackupService {
       throw new Error("请至少选择一项要恢复的数据类别。");
     }
 
-    // 1. 先打一份「恢复前」备份放到目标上（不参与保留轮换）
+    // 1. 先打一份「恢复前」备份放到目标上（保留最近 3 份）
     const pre = await this.runNow({ preRestore: true });
     if (!pre.ok) {
       throw new Error(`创建恢复前备份失败，已取消恢复：${pre.error ?? "未知原因"}`);
     }
 
-    // 2. 从目标拉取选中的备份并暂存到 .restore-pending
-    const tempDir = mkdtempSync(join(tmpdir(), "hob-backup-stage-dl-"));
-    try {
-      const target = this.buildTarget();
-      const localPath = join(tempDir, body.archiveName.replace(/[^A-Za-z0-9._-]/g, "_"));
-      await target.get(body.archiveName, localPath);
-      const pw = body.password || this.encryptionPassword() || undefined;
-      const pending = await stageRestoreFromArchive({
-        home: this.home,
-        archivePath: localPath,
-        archiveName: body.archiveName,
-        password: pw,
-        categories,
-        confirmNewerVersion: body.confirmNewerVersion,
-      });
-      this.emitBackupEvent();
-      return {
-        pending,
-        preRestoreArchiveName: pre.archiveName,
-        view: this.view(),
-      };
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+    // 2. 流式从目标拉取选中的备份并直接解包暂存到 .restore-pending
+    const target = this.buildTarget();
+    const stream = await target.getStream(body.archiveName);
+    const pw = body.password || this.encryptionPassword() || undefined;
+    const pending = await stageRestoreFromArchive({
+      home: this.home,
+      archiveStream: stream,
+      encrypted: body.archiveName.endsWith(".enc"),
+      archiveName: body.archiveName,
+      password: pw,
+      categories,
+      confirmNewerVersion: body.confirmNewerVersion,
+    });
+    this.emitBackupEvent();
+    return {
+      pending,
+      preRestoreArchiveName: pre.archiveName,
+      view: this.view(),
+    };
   }
 
   cancelRestore(): BackupView {
@@ -480,7 +468,6 @@ export class BackupService {
     this.emitBackupEvent();
 
     const settings = this.effectiveSettings();
-    const stageDir = mkdtempSync(join(tmpdir(), "hob-backup-run-"));
     const startedAt = this.now();
 
     try {
@@ -494,9 +481,8 @@ export class BackupService {
         ? [validateLocalBackupPath(settings.local.path, this.home)]
         : [];
 
-      const created = await createBackupArchive({
+      const { archiveName, stream } = createBackupStream({
         home: this.home,
-        outputDir: stageDir,
         encrypt: settings.encrypt,
         password,
         includeAssistantWork: settings.includeAssistantWork,
@@ -505,38 +491,38 @@ export class BackupService {
         preRestore: Boolean(options.preRestore),
       });
 
-      await target.put(created.archiveName, created.archivePath);
+      const { size } = await target.putStream(archiveName, stream);
 
-      let deleted: string[] = [];
-      let archiveCount: number | undefined;
+      const listed = await target.list();
+      const plan = options.preRestore
+        ? planPreRestoreRetention(listed.map((item) => item.name))
+        : planBackupRetention(
+            listed.map((item) => item.name),
+            settings.retention,
+            this.timezone,
+          );
+      for (const oldName of plan.remove) {
+        await target.delete(oldName);
+      }
+      const deleted = plan.remove;
+
       if (!options.preRestore) {
-        const listed = await target.list();
-        const plan = planBackupRetention(
-          listed.map((item) => item.name),
-          settings.retention,
-          this.timezone,
-        );
-        for (const oldName of plan.remove) {
-          await target.delete(oldName);
-        }
-        deleted = plan.remove;
-        archiveCount = listed.length - deleted.length;
-
+        const archiveCount = listed.length - deleted.length;
         const prev = this.loadState();
         this.saveState({
           ...prev,
           lastSuccessAt: startedAt.toISOString(),
-          lastSuccessSize: created.size,
-          lastSuccessName: created.archiveName,
-          ...(typeof archiveCount === "number" ? { archiveCount } : {}),
+          lastSuccessSize: size,
+          lastSuccessName: archiveName,
+          archiveCount,
         });
-        await this.notifyRecovery(created.archiveName);
+        await this.notifyRecovery(archiveName);
       }
 
       return {
         ok: true,
-        archiveName: created.archiveName,
-        size: created.size,
+        archiveName,
+        size,
         deleted,
       };
     } catch (error) {
@@ -553,7 +539,6 @@ export class BackupService {
       return { ok: false, error: reason };
     } finally {
       this.running = false;
-      rmSync(stageDir, { recursive: true, force: true });
       this.emitBackupEvent();
     }
   }

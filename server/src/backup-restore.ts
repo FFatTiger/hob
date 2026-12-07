@@ -1,31 +1,49 @@
 import {
   cpSync,
+  createReadStream,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Readable } from "node:stream";
 import { BACKUP_CATEGORIES } from "../../shared/backup.ts";
 import type {
   BackupAppManifestEntry,
   BackupCategory,
+  BackupDeliverableEntry,
   BackupLastRestore,
   BackupManifest,
   BackupPendingRestore,
 } from "../../shared/types.ts";
 import { lastRestoreRecordPath, pendingRestorePlanPath } from "./backup.ts";
-import { extractBackupArchive, inspectBackupArchive } from "./backup-archive.ts";
+import {
+  extractBackupArchive,
+  extractBackupStream,
+  inspectBackupArchive,
+  inspectBackupStream,
+} from "./backup-archive.ts";
+import { isEncryptedBackupHeader } from "./backup-crypto.ts";
+import {
+  categoryForHomePath,
+  discoverApps,
+  isExcludedHomePath,
+  isInside,
+  isJobWorkSubpath,
+  tryRealpath,
+} from "./backup-scope.ts";
 import { systemDir } from "./config.ts";
 import { isNewerVersion, readCurrentVersion } from "./update-check.ts";
 
 interface PendingRestorePlan extends BackupPendingRestore {
+  includeAssistantWork?: boolean;
   apps: BackupAppManifestEntry[];
+  allApps?: BackupAppManifestEntry[];
+  deliverables?: BackupDeliverableEntry[];
 }
 
 export class NewerBackupVersionError extends Error {
@@ -98,84 +116,17 @@ function moveOrCopyAside(from: string, to: string): void {
   }
 }
 
-function copySelectedCategoriesFromExtract(
-  extractDir: string,
-  destDataDir: string,
-  selected: Set<BackupCategory>,
-): void {
-  const srcHome = join(extractDir, "home");
-  const dstHome = join(destDataDir, "home");
-
-  if (selected.has("knowledge") && existsSync(join(srcHome, "knowledge"))) {
-    copyTree(join(srcHome, "knowledge"), join(dstHome, "knowledge"));
-  }
-  if (selected.has("avatars") && existsSync(join(srcHome, "avatars"))) {
-    copyTree(join(srcHome, "avatars"), join(dstHome, "avatars"));
-  }
-  if (selected.has("skills")) {
-    if (existsSync(join(srcHome, "skills"))) copyTree(join(srcHome, "skills"), join(dstHome, "skills"));
-  }
-  if (selected.has("settings")) {
-    for (const rel of ["system", "rules.json", "layout.json", "plugins", "plugin-data"]) {
-      const p = join(srcHome, rel);
-      if (existsSync(p)) copyTree(p, join(dstHome, rel));
+function makeArchiveFilter(selected: Set<BackupCategory>): (archivePath: string) => boolean {
+  return (archivePath: string) => {
+    if (archivePath === "manifest.json") return true;
+    if (archivePath.startsWith("apps/")) return selected.has("apps");
+    if (archivePath.startsWith("home/")) {
+      const rel = archivePath.slice("home/".length);
+      const cat = categoryForHomePath(rel);
+      return cat !== undefined && selected.has(cat);
     }
-  }
-  if (selected.has("conversations") && existsSync(join(srcHome, "feed"))) {
-    copyTree(join(srcHome, "feed"), join(dstHome, "feed"));
-  }
-
-  // assistants/
-  const copyAssistantsTree = (relBase: string) => {
-    const srcAssistants = join(srcHome, relBase);
-    if (!existsSync(srcAssistants)) return;
-    for (const entry of readdirSync(srcAssistants, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const srcDir = join(srcAssistants, entry.name);
-      const dstDir = join(dstHome, relBase, entry.name);
-      for (const child of readdirSync(srcDir, { withFileTypes: true })) {
-        const name = child.name;
-        const childSrc = join(srcDir, name);
-        const childDst = join(dstDir, name);
-        if (name === "skills") {
-          if (selected.has("skills")) copyTree(childSrc, childDst);
-        } else if (name === "apps.json" || name === "app-icons") {
-          if (selected.has("apps")) copyTree(childSrc, childDst);
-        } else if (selected.has("conversations")) {
-          copyTree(childSrc, childDst);
-        }
-      }
-    }
+    return false;
   };
-  copyAssistantsTree("assistants");
-  copyAssistantsTree(join("archive", "assistants"));
-
-  // groups/
-  const copyGroupsTree = (relBase: string) => {
-    const srcGroups = join(srcHome, relBase);
-    if (!existsSync(srcGroups)) return;
-    for (const entry of readdirSync(srcGroups, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const srcDir = join(srcGroups, entry.name);
-      const dstDir = join(dstHome, relBase, entry.name);
-      for (const child of readdirSync(srcDir, { withFileTypes: true })) {
-        const name = child.name;
-        const childSrc = join(srcDir, name);
-        const childDst = join(dstDir, name);
-        if (name === "skills") {
-          if (selected.has("skills")) copyTree(childSrc, childDst);
-        } else if (selected.has("conversations")) {
-          copyTree(childSrc, childDst);
-        }
-      }
-    }
-  };
-  copyGroupsTree("groups");
-  copyGroupsTree(join("archive", "groups"));
-
-  if (selected.has("apps") && existsSync(join(extractDir, "apps"))) {
-    copyTree(join(extractDir, "apps"), join(destDataDir, "apps"));
-  }
 }
 
 export async function inspectArchiveForRestore(
@@ -191,9 +142,25 @@ export async function inspectArchiveForRestore(
   };
 }
 
+export async function inspectStreamForRestore(
+  stream: Readable,
+  encrypted: boolean,
+  password: string | undefined,
+  currentVersion = readCurrentVersion(),
+): Promise<{ manifest: BackupManifest; currentVersion: string; newerVersion: boolean }> {
+  const manifest = await inspectBackupStream(stream, encrypted, password);
+  return {
+    manifest,
+    currentVersion,
+    newerVersion: isNewerVersion(manifest.hobVersion, currentVersion),
+  };
+}
+
 export interface StageRestoreOptions {
   home: string;
-  archivePath: string;
+  archivePath?: string;
+  archiveStream?: Readable;
+  encrypted?: boolean;
   archiveName: string;
   password?: string;
   categories: BackupCategory[];
@@ -202,7 +169,8 @@ export interface StageRestoreOptions {
 }
 
 /**
- * 把选中的类别解包到 HOB_HOME/.restore-pending/ 并写好 plan.json 与说明文件，等待重启生效。
+ * 流式把选中的类别直接解包到 HOB_HOME/.restore-pending/data 并写好 plan.json 与说明文件，
+ * 不在 os.tmpdir() 落地整份副本。
  */
 export async function stageRestoreFromArchive(options: StageRestoreOptions): Promise<BackupPendingRestore> {
   const currentVersion = options.currentVersion ?? readCurrentVersion();
@@ -212,17 +180,31 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
   if (!validCategories.length) {
     throw new Error("请至少选择一项要恢复的数据类别。");
   }
-
-  const extractDir = mkdtempSync(join(tmpdir(), "hob-restore-extract-"));
+  const selected = new Set(validCategories);
   const stagePending = join(options.home, `.restore-pending-stage-${process.pid}-${Date.now()}`);
+  const dataDir = join(stagePending, "data");
+
   try {
-    const manifest = await extractBackupArchive(options.archivePath, extractDir, options.password);
+    mkdirSync(dataDir, { recursive: true });
+    const filter = makeArchiveFilter(selected);
+    let manifest: BackupManifest;
+    if (options.archiveStream) {
+      const encrypted = options.encrypted ?? options.archiveName.endsWith(".enc");
+      manifest = await extractBackupStream(options.archiveStream, encrypted, dataDir, options.password, filter);
+    } else if (options.archivePath) {
+      const encrypted = options.encrypted ?? (options.archivePath.endsWith(".enc") || isEncryptedBackupHeader(options.archivePath));
+      manifest = await extractBackupArchive(options.archivePath, dataDir, options.password, filter);
+      void encrypted;
+    } else {
+      throw new Error("未指定备份来源。");
+    }
+
     if (isNewerVersion(manifest.hobVersion, currentVersion) && !options.confirmNewerVersion) {
       throw new NewerBackupVersionError(manifest.hobVersion, currentVersion);
     }
 
-    mkdirSync(join(stagePending, "data"), { recursive: true });
-    copySelectedCategoriesFromExtract(extractDir, join(stagePending, "data"), new Set(validCategories));
+    // 删掉 staging data 里的 manifest.json，使 data/ 里只保留 home/ 与 apps/
+    rmSync(join(dataDir, "manifest.json"), { force: true });
 
     const stagedAt = new Date().toISOString();
     const plan: PendingRestorePlan = {
@@ -231,7 +213,10 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
       stagedAt,
       hobVersion: manifest.hobVersion,
       categories: validCategories,
+      includeAssistantWork: Boolean(manifest.includeAssistantWork),
       apps: validCategories.includes("apps") ? (manifest.apps ?? []) : [],
+      allApps: manifest.apps ?? [],
+      ...(manifest.deliverables ? { deliverables: manifest.deliverables } : {}),
     };
     writeFileSync(join(stagePending, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
     writeFileSync(
@@ -265,8 +250,6 @@ export async function stageRestoreFromArchive(options: StageRestoreOptions): Pro
   } catch (error) {
     rmSync(stagePending, { recursive: true, force: true });
     throw error;
-  } finally {
-    rmSync(extractDir, { recursive: true, force: true });
   }
 }
 
@@ -277,98 +260,126 @@ export function cancelPendingRestore(home: string): boolean {
   return true;
 }
 
-function replaceDir(src: string, dest: string): void {
-  rmSync(dest, { recursive: true, force: true });
-  if (existsSync(src)) copyTree(src, dest);
-}
-
-function replaceFile(src: string, dest: string): void {
-  rmSync(dest, { recursive: true, force: true });
-  if (existsSync(src)) copyTree(src, dest);
-}
-
-function applyAssistantSubtree(
-  srcAssistantsRoot: string,
-  destAssistantsRoot: string,
+function syncHomeWithScope(
+  srcHome: string,
+  destHome: string,
+  plan: PendingRestorePlan,
   selected: Set<BackupCategory>,
 ): void {
-  const existingIds = existsSync(destAssistantsRoot)
-    ? readdirSync(destAssistantsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
-    : [];
-  const srcIds = existsSync(srcAssistantsRoot)
-    ? readdirSync(srcAssistantsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
-    : [];
-  const allIds = new Set([...existingIds, ...srcIds]);
+  const includeAssistantWork = Boolean(plan.includeAssistantWork);
+  const deliverableSet = new Set(
+    (plan.deliverables ?? []).map((d) => d.archivePath.replace(/^home\//, "")),
+  );
 
-  for (const id of allIds) {
-    const srcDir = join(srcAssistantsRoot, id);
-    const destDir = join(destAssistantsRoot, id);
-
-    if (selected.has("conversations")) {
-      if (existsSync(destDir)) {
-        for (const child of readdirSync(destDir, { withFileTypes: true })) {
-          if (child.name === "skills" || child.name === "apps.json" || child.name === "app-icons") continue;
-          rmSync(join(destDir, child.name), { recursive: true, force: true });
-        }
+  // registered app directories are always handled exclusively by the "apps" step (never pruned/overwritten in syncHomeWithScope)
+  const protectedAppRealDirs: string[] = [];
+  {
+    const seen = new Set<string>();
+    for (const app of [...(plan.allApps ?? []), ...discoverApps(destHome)]) {
+      const real = tryRealpath(app.dir);
+      if (!seen.has(real)) {
+        seen.add(real);
+        protectedAppRealDirs.push(real);
       }
-      if (existsSync(srcDir)) {
-        for (const child of readdirSync(srcDir, { withFileTypes: true })) {
-          if (child.name === "skills" || child.name === "apps.json" || child.name === "app-icons") continue;
-          copyTree(join(srcDir, child.name), join(destDir, child.name));
-        }
-      }
-    }
-    if (selected.has("skills")) {
-      replaceDir(join(srcDir, "skills"), join(destDir, "skills"));
-    }
-    if (selected.has("apps")) {
-      replaceFile(join(srcDir, "apps.json"), join(destDir, "apps.json"));
-      replaceDir(join(srcDir, "app-icons"), join(destDir, "app-icons"));
-    }
-    if (existsSync(destDir) && readdirSync(destDir).length === 0 && !existsSync(srcDir)) {
-      rmSync(destDir, { recursive: true, force: true });
     }
   }
-}
 
-function applyGroupSubtree(
-  srcGroupsRoot: string,
-  destGroupsRoot: string,
-  selected: Set<BackupCategory>,
-): void {
-  const existingIds = existsSync(destGroupsRoot)
-    ? readdirSync(destGroupsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
-    : [];
-  const srcIds = existsSync(srcGroupsRoot)
-    ? readdirSync(srcGroupsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
-    : [];
-  const allIds = new Set([...existingIds, ...srcIds]);
+  const isProtectedAppPath = (fullPath: string): boolean => {
+    if (!protectedAppRealDirs.length) return false;
+    const real = tryRealpath(fullPath);
+    return protectedAppRealDirs.some((appReal) => isInside(appReal, real));
+  };
 
-  for (const id of allIds) {
-    const srcDir = join(srcGroupsRoot, id);
-    const destDir = join(destGroupsRoot, id);
+  const hasDeliverableDescendant = (relDir: string): boolean => {
+    const prefix = `${relDir}/`;
+    for (const rel of deliverableSet) {
+      if (rel.startsWith(prefix)) return true;
+    }
+    return false;
+  };
 
-    if (selected.has("conversations")) {
-      if (existsSync(destDir)) {
-        for (const child of readdirSync(destDir, { withFileTypes: true })) {
-          if (child.name === "skills") continue;
-          rmSync(join(destDir, child.name), { recursive: true, force: true });
+  const isSelected = (relPosix: string): boolean => {
+    const cat = categoryForHomePath(relPosix);
+    return cat !== undefined && selected.has(cat);
+  };
+
+  const isCoveredForRestore = (relPosix: string, fullPath: string): boolean => {
+    if (deliverableSet.has(relPosix)) return true;
+    if (isExcludedHomePath(relPosix, { includeAssistantWork })) return false;
+    if (isProtectedAppPath(fullPath)) return false;
+    return true;
+  };
+
+  // Pass 1：清理 destHome 里「属于本备份覆盖范围且属于本次恢复类别，但在 srcHome 中已不存在」的文件
+  // 任何被排除的路径（cache、backup-*、任务 work/、未备份的助手 work/、node_modules/.venv/__pycache__、未选中的应用目录）一律不删不动
+  const pruneDir = (destDir: string, relDir: string): void => {
+    if (!existsSync(destDir)) return;
+    for (const dirent of readdirSync(destDir, { withFileTypes: true })) {
+      const relPosix = relDir ? `${relDir}/${dirent.name}` : dirent.name;
+      const destPath = join(destDir, dirent.name);
+      const srcPath = join(srcHome, relPosix);
+
+      if (isJobWorkSubpath(relPosix)) {
+        if (dirent.isDirectory() && hasDeliverableDescendant(relPosix)) {
+          pruneDir(destPath, relPosix);
+        } else if (!dirent.isDirectory() && deliverableSet.has(relPosix) && isSelected(relPosix) && !existsSync(srcPath)) {
+          rmSync(destPath, { force: true });
+        }
+        continue;
+      }
+
+      if (!isCoveredForRestore(relPosix, destPath)) continue;
+
+      if (dirent.isDirectory()) {
+        pruneDir(destPath, relPosix);
+        if (isSelected(relPosix) && !existsSync(srcPath)) {
+          try {
+            if (readdirSync(destPath).length === 0) {
+              rmSync(destPath, { recursive: true, force: true });
+            }
+          } catch { /* ignore */ }
+        }
+      } else {
+        if (isSelected(relPosix) && !existsSync(srcPath)) {
+          rmSync(destPath, { force: true });
         }
       }
-      if (existsSync(srcDir)) {
-        for (const child of readdirSync(srcDir, { withFileTypes: true })) {
-          if (child.name === "skills") continue;
-          copyTree(join(srcDir, child.name), join(destDir, child.name));
+    }
+  };
+
+  pruneDir(destHome, "");
+
+  // Pass 2：把 srcHome 里属于选中类别且在覆盖范围内的条目写入 destHome
+  const applyDir = (srcDir: string, relDir: string): void => {
+    if (!existsSync(srcDir)) return;
+    for (const dirent of readdirSync(srcDir, { withFileTypes: true })) {
+      const relPosix = relDir ? `${relDir}/${dirent.name}` : dirent.name;
+      const srcPath = join(srcDir, dirent.name);
+      const destPath = join(destHome, relPosix);
+
+      if (dirent.isDirectory()) {
+        if (isJobWorkSubpath(relPosix)) {
+          if (hasDeliverableDescendant(relPosix)) {
+            mkdirSync(destPath, { recursive: true });
+            applyDir(srcPath, relPosix);
+          }
+          continue;
         }
+        if (!isCoveredForRestore(relPosix, destPath)) continue;
+        // 若这个目录存在选中类别或作为多类别容器（assistants / groups / archive），继续递归
+        mkdirSync(destPath, { recursive: true });
+        applyDir(srcPath, relPosix);
+      } else {
+        if (!isSelected(relPosix)) continue;
+        if (!isCoveredForRestore(relPosix, destPath)) continue;
+        mkdirSync(dirname(destPath), { recursive: true });
+        rmSync(destPath, { force: true });
+        cpSync(srcPath, destPath, { verbatimSymlinks: true, force: true });
       }
     }
-    if (selected.has("skills")) {
-      replaceDir(join(srcDir, "skills"), join(destDir, "skills"));
-    }
-    if (existsSync(destDir) && readdirSync(destDir).length === 0 && !existsSync(srcDir)) {
-      rmSync(destDir, { recursive: true, force: true });
-    }
-  }
+  };
+
+  applyDir(srcHome, "");
 }
 
 export interface ApplyPendingRestoreOptions {
@@ -377,7 +388,7 @@ export interface ApplyPendingRestoreOptions {
 }
 
 /**
- * Hob 启动最开始时调用：若存在 HOB_HOME/.restore-pending，按类别替换对应文件与目录，
+ * Hob 启动最开始时调用：若存在 HOB_HOME/.restore-pending，按类别与备份覆盖范围替换对应文件与目录，
  * 成功后删除 .restore-pending 并写系统日志记录；中途失败保留 .restore-pending 并抛错阻止启动。
  */
 export function applyPendingRestore(
@@ -410,42 +421,11 @@ export function applyPendingRestore(
   const displacedAppDirs: Array<{ from: string; to: string }> = [];
 
   try {
-    if (selected.has("settings")) {
-      options.beforeCategory?.("settings");
-      for (const dirName of ["system", "plugins", "plugin-data"]) {
-        replaceDir(join(srcHome, dirName), join(home, dirName));
-      }
-      for (const fileName of ["rules.json", "layout.json"]) {
-        replaceFile(join(srcHome, fileName), join(home, fileName));
-      }
+    for (const cat of plan.categories) {
+      if (cat !== "apps") options.beforeCategory?.(cat);
     }
 
-    if (selected.has("knowledge")) {
-      options.beforeCategory?.("knowledge");
-      replaceDir(join(srcHome, "knowledge"), join(home, "knowledge"));
-    }
-
-    if (selected.has("avatars")) {
-      options.beforeCategory?.("avatars");
-      replaceDir(join(srcHome, "avatars"), join(home, "avatars"));
-    }
-
-    if (selected.has("skills")) {
-      options.beforeCategory?.("skills");
-      replaceDir(join(srcHome, "skills"), join(home, "skills"));
-    }
-
-    if (selected.has("conversations")) {
-      options.beforeCategory?.("conversations");
-      replaceDir(join(srcHome, "feed"), join(home, "feed"));
-    }
-
-    if (selected.has("conversations") || selected.has("skills") || selected.has("apps")) {
-      applyAssistantSubtree(join(srcHome, "assistants"), join(home, "assistants"), selected);
-      applyAssistantSubtree(join(srcHome, "archive", "assistants"), join(home, "archive", "assistants"), selected);
-      applyGroupSubtree(join(srcHome, "groups"), join(home, "groups"), selected);
-      applyGroupSubtree(join(srcHome, "archive", "groups"), join(home, "archive", "groups"), selected);
-    }
+    syncHomeWithScope(srcHome, home, plan, selected);
 
     if (selected.has("apps")) {
       options.beforeCategory?.("apps");
@@ -482,3 +462,5 @@ export function applyPendingRestore(
     throw new Error(msg, { cause: error });
   }
 }
+
+export { createReadStream };

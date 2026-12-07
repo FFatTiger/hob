@@ -623,7 +623,10 @@ export class CleanupService {
     const cleanedIds = new Set<string>();
 
     const performClean = async (entry: Candidate, reason: "age" | "disk"): Promise<void> => {
-      const freed = await cleanWorkDirectory(entry.realWork, entry.job);
+      // 扫描和删除之间会让出事件循环：任务可能刚被接着做或被钉住，删之前按最新记录再判断一次
+      const fresh = this.options.store.job(entry.job.id);
+      if (!fresh || !ENDED_STATUSES.has(fresh.status) || this.options.isJobActive?.(fresh.id) || fresh.keepWork || fresh.workCleaned) return;
+      const freed = await cleanWorkDirectory(entry.realWork, fresh);
       cleanedIds.add(entry.job.id);
       cleanedItems.push({ jobId: entry.job.id, bytes: freed, reason });
       bytesFreed += freed;

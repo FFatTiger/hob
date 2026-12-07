@@ -317,13 +317,13 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
         let outStream: ReturnType<typeof createWriteStream> | undefined;
         let outPromise: Promise<void> | undefined;
 
-        if (io?.stdoutFile) {
+        if (io?.stdoutFile && child.stdout) {
           outStream = createWriteStream(io.stdoutFile, { mode: 0o600 });
           outPromise = pipeline(child.stdout, outStream);
         } else {
-          child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+          child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
         }
-        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+        child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
         child.on("error", (err) => reject(new Error(`执行 ssh 失败：${err.message}`)));
 
         if (io?.stdinFile && child.stdin) {

@@ -10,6 +10,9 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
   AboutInfo,
+  BackupRestoreBody,
+  BackupSaveBody,
+  BackupSettings,
   ClaudeCodeSettings,
   Assistant,
   HobEvent,
@@ -39,6 +42,7 @@ import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { checkDesktopUrl } from "./desktop.ts";
+import { NewerBackupVersionError } from "./backup-restore.ts";
 import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
@@ -292,6 +296,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.proactive.reload();
     runtime.feed.reload();
     runtime.homeSuggestions.reload();
+    runtime.backup.reload();
     // 关掉推荐提问：已经想好、还在输入框上方的那几句一起清掉，不等到下一轮
     if (!backgroundSettings(next.settings.general).followUp) router.clearAllSuggestions();
     return c.json(next);
@@ -364,6 +369,90 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/desktop/test", async (c) => {
     try { return c.json({ ok: true, health: await (await runtime.desktop.request("/api/health")).json() }); }
     catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
+  });
+
+  app.get("/api/backup", (c) => c.json(runtime.backup.view()));
+  app.put("/api/backup", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<BackupSaveBody>;
+    if (typeof body.revision !== "number" || !body.backup || typeof body.backup !== "object") {
+      return c.json({ error: "备份配置无效。" }, 400);
+    }
+    try {
+      const saved = runtime.backup.saveConfig(body as BackupSaveBody);
+      if (!saved) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
+      return c.json(saved);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] };
+    return c.json(await runtime.backup.testConnection(body.backup ? { backup: body.backup, secrets: body.secrets } : undefined));
+  });
+  app.post("/api/backup/run", async (c) => {
+    const res = await runtime.backup.runNow();
+    if (res.busy) return c.json({ error: res.error ?? "正在备份" }, 409);
+    if (!res.ok) return c.json({ error: res.error ?? "备份失败", view: runtime.backup.view() }, 400);
+    return c.json({ ...res, view: runtime.backup.view() });
+  });
+  app.get("/api/backup/recovery-kit", (c) => {
+    const text = runtime.backup.recoveryKitText();
+    return c.body(text, 200, {
+      "content-type": "text/plain; charset=utf-8",
+      "content-disposition": 'attachment; filename="hob-recovery-kit.txt"',
+    });
+  });
+  app.get("/api/backup/archives", async (c) => {
+    try {
+      return c.json({ archives: await runtime.backup.listArchives() });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/inspect", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { archiveName?: unknown; password?: unknown };
+    if (typeof body.archiveName !== "string" || !body.archiveName.trim()) {
+      return c.json({ error: "未指定要检查的备份文件。" }, 400);
+    }
+    try {
+      const result = await runtime.backup.inspectArchive(
+        body.archiveName.trim(),
+        typeof body.password === "string" ? body.password : undefined,
+      );
+      return c.json(result);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/restore", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<BackupRestoreBody>;
+    if (typeof body.archiveName !== "string" || !body.archiveName.trim() || !Array.isArray(body.categories)) {
+      return c.json({ error: "恢复参数无效。" }, 400);
+    }
+    try {
+      const result = await runtime.backup.stageRestore({
+        archiveName: body.archiveName.trim(),
+        password: typeof body.password === "string" ? body.password : undefined,
+        categories: body.categories,
+        confirmNewerVersion: body.confirmNewerVersion === true,
+      });
+      return c.json(result);
+    } catch (error) {
+      const status = error instanceof NewerBackupVersionError ? 409 : 400;
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : String(error),
+          ...(error instanceof NewerBackupVersionError
+            ? { newerVersion: true, backupVersion: error.backupVersion, currentVersion: error.currentVersion }
+            : {}),
+        },
+        status,
+      );
+    }
+  });
+  app.delete("/api/backup/restore", (c) => {
+    const view = runtime.backup.cancelRestore();
+    return c.json({ view });
   });
 
   app.get("/api/skills", async (c) => {

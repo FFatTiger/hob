@@ -6,6 +6,7 @@ import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
 import { createApp, crossOrigin } from "./http.ts";
 import { appsResponse } from "./apps-serve.ts";
+import { acquireHobLock, applyPendingRestore } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
@@ -63,6 +64,8 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
 /** 起一个 Hob 进程内全部服务（HTTP + Router + 任务 + 定时）。试跑和测试都走这里。 */
 export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const home = options.home ?? resolveHome();
+  // 待恢复内容必须在加载任何数据之前套用（boot.ts 调过时这里为幂等）
+  applyPendingRestore(home);
   // 从 boot.ts 进来时已经迁过（幂等）；直接从 main 起的路径也补上
   prepareHome(home);
   ensurePlaywrightCli(engineDir(home));
@@ -105,6 +108,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
   runtime.update.start();
   runtime.pluginUpdates.start();
+  runtime.backup.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
   runtime.apps.hobPort = port;
@@ -115,6 +119,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
+  const releaseHobLock = acquireHobLock(home, actualPort);
   const detachWebSockets = attachWebSockets(server, runtime);
   // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
   let appsServer: ReturnType<typeof serve> | undefined;
@@ -134,6 +139,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     port: actualPort,
     close: async () => {
       detachWebSockets();
+      runtime.backup.stop();
       runtime.update.stop();
       runtime.pluginUpdates.stop();
       runtime.desktopEvents.stop();
@@ -152,6 +158,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       await runtime.plugins.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await new Promise<void>((resolve) => (appsServer ? appsServer.close(() => resolve()) : resolve()));
+      releaseHobLock();
     },
   };
 }

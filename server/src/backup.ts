@@ -6,8 +6,11 @@ import { DEFAULT_BACKUP_SETTINGS, normalizeBackupSettings } from "../../shared/b
 import { t } from "../../shared/i18n.ts";
 import type {
   BackupArchiveInfo,
+  BackupCategory,
+  BackupInspectResult,
   BackupLastRestore,
   BackupPendingRestore,
+  BackupRestoreBody,
   BackupSaveBody,
   BackupSettings,
   BackupStatus,
@@ -15,6 +18,11 @@ import type {
   BackupView,
 } from "../../shared/types.ts";
 import { calculateAssistantWorkBytes, createBackupArchive } from "./backup-archive.ts";
+import {
+  cancelPendingRestore,
+  inspectArchiveForRestore,
+  stageRestoreFromArchive,
+} from "./backup-restore.ts";
 import { planBackupRetention } from "./backup-retention.ts";
 import {
   createBackupTargetFromSettings,
@@ -303,11 +311,33 @@ export class BackupService {
     return this.view();
   }
 
-  async testConnection(overrideSettings?: BackupSettings): Promise<BackupTestResult> {
+  async testConnection(draft?: {
+    backup?: BackupSettings;
+    secrets?: BackupSaveBody["secrets"];
+  }): Promise<BackupTestResult> {
     try {
-      const target = this.buildTarget(overrideSettings ?? this.effectiveSettings());
+      const overrides = this.envOverrides();
+      const base = this.effectiveSettings();
+      const settings: BackupSettings = draft?.backup
+        ? {
+            ...normalizeBackupSettings(draft.backup, base),
+            ...(overrides.target ? { targetType: base.targetType, local: base.local } : {}),
+          }
+        : base;
+      const savedSecrets = this.targetSecrets();
+      const target = createBackupTargetFromSettings({
+        home: this.home,
+        settings,
+        secrets: {
+          sshPassword: draft?.secrets?.sshPassword || savedSecrets.sshPassword,
+          sshKey: draft?.secrets?.sshKey || savedSecrets.sshKey,
+          s3AccessKey: draft?.secrets?.s3AccessKey || savedSecrets.s3AccessKey,
+          s3SecretKey: draft?.secrets?.s3SecretKey || savedSecrets.s3SecretKey,
+        },
+        env: this.env,
+      });
       const result = await target.test();
-      if (result.ok && typeof result.archiveCount === "number") {
+      if (result.ok && typeof result.archiveCount === "number" && !draft?.backup) {
         const state = this.loadState();
         this.saveState({ ...state, archiveCount: result.archiveCount });
       }
@@ -315,6 +345,70 @@ export class BackupService {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  async inspectArchive(archiveName: string, password?: string): Promise<BackupInspectResult> {
+    const tempDir = mkdtempSync(join(tmpdir(), "hob-backup-dl-"));
+    try {
+      const target = this.buildTarget();
+      const localPath = join(tempDir, archiveName.replace(/[^A-Za-z0-9._-]/g, "_"));
+      await target.get(archiveName, localPath);
+      const pw = password || this.encryptionPassword() || undefined;
+      return await inspectArchiveForRestore(localPath, pw);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  async stageRestore(body: BackupRestoreBody): Promise<{
+    pending: BackupPendingRestore;
+    preRestoreArchiveName?: string;
+    view: BackupView;
+  }> {
+    if (this.running) {
+      throw new Error("正在备份，请稍后再执行恢复。");
+    }
+    const categories = body.categories.filter((c): c is BackupCategory => Boolean(c));
+    if (!categories.length) {
+      throw new Error("请至少选择一项要恢复的数据类别。");
+    }
+
+    // 1. 先打一份「恢复前」备份放到目标上（不参与保留轮换）
+    const pre = await this.runNow({ preRestore: true });
+    if (!pre.ok) {
+      throw new Error(`创建恢复前备份失败，已取消恢复：${pre.error ?? "未知原因"}`);
+    }
+
+    // 2. 从目标拉取选中的备份并暂存到 .restore-pending
+    const tempDir = mkdtempSync(join(tmpdir(), "hob-backup-stage-dl-"));
+    try {
+      const target = this.buildTarget();
+      const localPath = join(tempDir, body.archiveName.replace(/[^A-Za-z0-9._-]/g, "_"));
+      await target.get(body.archiveName, localPath);
+      const pw = body.password || this.encryptionPassword() || undefined;
+      const pending = await stageRestoreFromArchive({
+        home: this.home,
+        archivePath: localPath,
+        archiveName: body.archiveName,
+        password: pw,
+        categories,
+        confirmNewerVersion: body.confirmNewerVersion,
+      });
+      this.emitBackupEvent();
+      return {
+        pending,
+        preRestoreArchiveName: pre.archiveName,
+        view: this.view(),
+      };
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  cancelRestore(): BackupView {
+    cancelPendingRestore(this.home);
+    this.emitBackupEvent();
+    return this.view();
   }
 
   async listArchives(): Promise<BackupArchiveInfo[]> {

@@ -6,6 +6,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { engineDir, resolveHome } from "./config.ts";
+import { applyPendingRestore } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
@@ -74,6 +75,13 @@ export function applyEngineEnv(env: NodeJS.ProcessEnv, home: string): LocalConfi
 /** 命令行入口：`tsx server/src/boot.ts` 和 npm 包的 `hob` 命令都走这里。 */
 export function boot(): void {
   const home = resolveHome();
+  // 待恢复内容必须在加载任何数据或迁移之前套用，失败则保留 .restore-pending 并阻止启动
+  try {
+    applyPendingRestore(home);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
   // 迁移要在设置引擎目录之前：engine / lore / memory 都在这次搬迁里换位置
   try {
     prepareHome(home);

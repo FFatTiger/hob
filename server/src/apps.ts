@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { t } from "../../shared/i18n.ts";
 import { DEFAULT_APP_ICON, appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";
-import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
+import type { AppAccess, AppIcon, AppIconChoice, AppLogLine, AppPublishedRef, AppSourceRef, AppStats, AppStatus, AppSummary, AppsMode, AppsSettings, Approval, ApprovalOption, Iso, Place } from "../../shared/types.ts";
 import { appFile, findAppIcon, ICON_EXTS, iconVersion } from "./app-icon.ts";
 import { APP_ID_RE } from "./app-manifest.ts";
 import { AppStatsStore } from "./app-stats.ts";
@@ -62,6 +62,8 @@ export interface AppRecord {
   icon?: AppIconChoice;
   /** 从市场安装时的来源与版本信息 */
   source?: AppSourceRef;
+  /** 最近一次发布到市场的记录 */
+  published?: AppPublishedRef;
   /** 非敏感配置项的值（敏感项存在 secrets.json 的 app:<id>:config:<key> 里） */
   config?: Record<string, PluginConfigValue>;
   createdAt: Iso;
@@ -255,6 +257,7 @@ export class AppHost {
       ...(address.unavailable ? { unavailable: address.unavailable } : {}),
       ...(visitsToday ? { visitsToday } : {}),
       ...(rec.source ? { source: rec.source } : {}),
+      ...(rec.published ? { published: rec.published } : {}),
     };
   }
 

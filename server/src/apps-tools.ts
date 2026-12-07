@@ -8,7 +8,7 @@ import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
 import { iconFromArg } from "./app-icon.ts";
-import { assistantFilesDir } from "./config.ts";
+import { assistantFilesDir, assistantWorkDir } from "./config.ts";
 import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
@@ -66,9 +66,15 @@ const DELETE_DESCRIPTION = "停掉并删除一个应用：它从列表里消失�
  * 应用目录：会话工作目录下面的都可以。助手没绑定工作目录时，它的工作目录（assistants/<id>/work）本来就在数据目录里，
  * 应用放在那下面是正常用法；别处的照工作目录的规矩查（不能是数据目录或它的上级）。
  */
-function appDir(raw: string, home: string, cwd: string): string {
+function appDir(raw: string, home: string, cwd: string, existing?: AppRecord, assistantId?: string): string {
   const target = resolve(cwd, expandHome(raw.trim()));
-  if (raw.trim() && existsSync(target) && statSync(target).isDirectory() && isInside(realpathSync(cwd), realpathSync(target))) return target;
+  if (raw.trim() && existsSync(target) && statSync(target).isDirectory()) {
+    const real = realpathSync(target);
+    if (isInside(realpathSync(cwd), real)) return target;
+    if (existing && existsSync(existing.dir) && isInside(realpathSync(existing.dir), real)) return target;
+    const ownerWork = assistantId ? assistantWorkDir(home, assistantId) : undefined;
+    if (ownerWork && existsSync(ownerWork) && isInside(realpathSync(ownerWork), real)) return target;
+  }
   return validateWorkspaceCwd(raw, home, { allowRelative: true, base: cwd });
 }
 
@@ -130,7 +136,7 @@ export function appTools(runtime: HobRuntime, assistantId: string, place: Place 
         if (!web && !command) throw new Error("没有网页也没有命令，应用没有东西可以跑。要么填 command，要么 web 填 true。");
         const existing = params.app !== undefined && params.app !== "" ? owned(params.app) : undefined;
         let dir: string;
-        try { dir = appDir(String(params.dir ?? ""), runtime.home, cwd); }
+        try { dir = appDir(String(params.dir ?? ""), runtime.home, cwd, existing, assistantId); }
         catch (error) { throw new Error(`应用目录不对：${errorText(error)}`); }
         if (web && !command && !existsSync(join(dir, "index.html"))) throw new Error(`静态网页的目录里没有 index.html：${dir}。首页要叫 index.html；需要后端的，填 command。`);
 

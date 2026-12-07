@@ -108,6 +108,11 @@ export function assistantAppCodeDir(home: string, assistantId: string, appId: st
   return join(assistantDir(home, assistantId), "app-code", appId);
 }
 
+/** 发布应用时按版本号导出的代码目录（HOB_HOME/assistants/<助手>/app-releases/<id>/<版本>/）。 */
+export function assistantAppReleasesDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-releases", appId);
+}
+
 /** 这个助手的任务目录。 */
 export function assistantJobsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "jobs");

@@ -39,8 +39,11 @@ function sourceName(url: string): string {
     return parsed.pathname.split("/").filter(Boolean).at(-1)?.replace(/\.git$/, "") || url;
   } catch { return url.split("/").filter(Boolean).at(-1)?.replace(/\.git$/, "") || url; }
 }
-function isJsonUrl(url: string): boolean {
+export function isJsonUrl(url: string): boolean {
   try { const parsed = new URL(url); return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.pathname.toLowerCase().endsWith(".json"); } catch { return false; }
+}
+export function isGitSourceUrl(url: string): boolean {
+  return !isJsonUrl(url);
 }
 function checkTree(root: string): void {
   let total = 0;

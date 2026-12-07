@@ -34,7 +34,8 @@ import { answerApproval, answerCard, archiveAssistant, retirePluginCards, create
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
 import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
-import { OFFICIAL_SOURCE } from "./plugin-sources.ts";
+import { startAppPublishJob } from "./app-publish.ts";
+import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
@@ -547,7 +548,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         ...(entry.error ? { error: userError(entry.error) } : {}),
       }));
       return c.json({
-        sources: store.sources.list().map(source => ({ ...source, ...(source.error ? { error: userError(source.error) } : {}), refreshing: store.sources.isRefreshing(source.id) })),
+        sources: store.sources.list().map(source => ({
+          ...source,
+          git: isGitSourceUrl(source.url),
+          official: source.id === OFFICIAL_SOURCE,
+          ...(source.error ? { error: userError(source.error) } : {}),
+          refreshing: store.sources.isRefreshing(source.id),
+        })),
         plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })),
         apps,
       });
@@ -2683,6 +2690,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!rec) return c.json({ error: "应用不存在" }, 404);
     try {
       return c.json(await rollbackMarketApp(runtime, rec.id));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/publish", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { sourceId?: unknown; note?: unknown } | null;
+    const sourceId = typeof body?.sourceId === "string" ? body.sourceId.trim() : "";
+    if (!sourceId) return c.json({ error: "请选择要发布到哪个市场来源" }, 400);
+    const note = typeof body?.note === "string" ? body.note : undefined;
+    try {
+      const job = await startAppPublishJob(runtime, rec.id, { sourceId, ...(note !== undefined ? { note } : {}) });
+      return c.json({ job });
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
     }

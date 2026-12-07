@@ -334,7 +334,7 @@ export interface PluginView {
 }
 export interface PluginAvatarSeriesView { id: string; name: string; errors: string[] }
 export interface PluginsView { plugins: PluginView[]; migrationErrors: string[]; providerHost?: ProviderHostStatusView }
-export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean }
+export interface PluginSourceView { id: string; name: string; url: string; updatedAt?: string; error?: string; refreshing?: boolean; git?: boolean; official?: boolean }
 export interface AppConfigFieldView {
   type: "string" | "number" | "boolean" | "file" | "directory";
   title?: string;
@@ -1087,6 +1087,16 @@ export type SedimentStatus =
   | { status: "empty"; reason: string }
   | { status: "failed"; reason: string };
 
+export interface JobAppPublish {
+  appId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string;
+  notes?: string;
+  exportedVersion?: string;
+  exportDir?: string;
+}
+
 export interface Job {
   id: string; // "t-" + 4 位以上
   assistantId: string;
@@ -1120,6 +1130,8 @@ export interface Job {
   startedBy?: string; // 群里派给别的成员时，派活的那个助手：结果和提问回到它，不回执行人的单聊
   /** 续做前每一轮结束时的样子（第 0 轮起）。任务详情里切换着看前几轮；对话里只留最新一轮那张卡，跟着任务实时变 */
   rounds?: JobRound[];
+  /** 发布应用到市场任务的参数与已导出信息 */
+  appPublish?: JobAppPublish;
   activity: ActivityLine[]; // 最近 200 行
 }
 
@@ -1252,6 +1264,40 @@ export interface LoginCaptureAnswer {
   provider?: string;
 }
 
+export interface AppReleaseFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface AppReleaseExcludeGroup {
+  category: string;
+  count: number;
+}
+
+export interface AppReleaseWarning {
+  kind: "hob_home" | "user_home" | "email" | "private_ip";
+  file: string;
+  line: number;
+  label: string;
+}
+
+export interface AppReleaseApproval {
+  jobId: string;
+  appId: string;
+  appName: string;
+  version: string;
+  sourceId: string;
+  sourceName: string;
+  official?: boolean;
+  notes?: string;
+  files: AppReleaseFileEntry[];
+  totalBytes: number;
+  excluded: AppReleaseExcludeGroup[];
+  warnings: AppReleaseWarning[];
+  exportDir?: string;
+  invalidReason?: string;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1275,6 +1321,7 @@ export interface Approval {
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
   login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
+  appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   createdAt: Iso;
   answeredAt?: Iso;
 }
@@ -1435,6 +1482,14 @@ export interface AppSourceRef {
   updateError?: string;
 }
 
+export interface AppPublishedRef {
+  sourceId: string;
+  sourceName?: string;
+  version: string;
+  url: string;
+  at: Iso;
+}
+
 export interface AppSummary {
   id: string;
   name: string;
@@ -1457,6 +1512,8 @@ export interface AppSummary {
   icon?: AppIcon;
   /** 从市场安装时的来源与版本信息 */
   source?: AppSourceRef;
+  /** 最近一次发布到市场的记录 */
+  published?: AppPublishedRef;
 }
 
 /**

@@ -1,7 +1,7 @@
 // 地址里的 hash 和页面的对应：#/chat/<助手 id>[/<右栏的页>]、#/group/<群 id>[/<右栏的页>]、#/settings[/<分栏>]。首页没有 hash。
 import type { PanelPage } from "./panel-stack.ts";
 
-export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "usage", "background", "push", "about"] as const;
+export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "storage", "usage", "background", "push", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed"; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null; openAppId?: string | null };

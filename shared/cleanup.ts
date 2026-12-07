@@ -18,8 +18,8 @@ export const DEFAULT_CLEANUP: CleanupSettings = {
 };
 
 /** 旧设置没有 cleanup 时补上默认值；有的话只补缺的项，认不出的值退回默认。 */
-export function cleanupSettings(settings: Pick<Settings, "cleanup">): CleanupSettings {
-  const saved = settings.cleanup as Partial<CleanupSettings> | undefined;
+export function cleanupSettings(settings?: Pick<Settings, "cleanup">): CleanupSettings {
+  const saved = settings?.cleanup as Partial<CleanupSettings> | undefined;
   if (!saved) return { ...DEFAULT_CLEANUP };
   return {
     enabled: typeof saved.enabled === "boolean" ? saved.enabled : DEFAULT_CLEANUP.enabled,

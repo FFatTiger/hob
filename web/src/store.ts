@@ -33,6 +33,7 @@ import type {
   LookPatch,
   Bootstrap,
   ClaudeCodeSettings,
+  CleanupRunResult,
   Delegation,
   Draft,
   ExportedMarkdown,
@@ -78,6 +79,7 @@ import type {
   Settings,
   SettingsFile,
   SettingsPatch,
+  StorageStats,
   ThinkingLevelMapSetting,
   TokenPrice,
   TopicConfigView,
@@ -201,6 +203,7 @@ export interface State {
   appsSettingsError: string | null;
   /** 最近一次去应用地址探测的结果；没探过是 null。探不通时应用的「打开」换成「地址打不开」 */
   appsProbe: AppsProbe | null;
+  storage: { stats: StorageStats | null; refreshing: boolean; cleaning: boolean; lastResult: CleanupRunResult | null; error: string | null };
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
   notice: string | null; // 一次性的操作失败提示
@@ -462,6 +465,7 @@ function initial(): State {
     appsSettings: null,
     appsSettingsError: null,
     appsProbe: null,
+    storage: { stats: null, refreshing: false, cleaning: false, lastResult: null, error: null },
     page: "main",
     pluginId: null,
     pluginPage: "installed",
@@ -1582,6 +1586,17 @@ function applyEventState(ev: HobEvent) {
       break;
     case "home-suggestions":
       set({ homeSuggestions: ev.items });
+      break;
+    case "storage":
+      set((s) => ({
+        storage: {
+          ...s.storage,
+          stats: ev.stats,
+          refreshing: false,
+          cleaning: Boolean(ev.stats.cleaning),
+          error: null,
+        },
+      }));
       break;
     case "rules":
       if (state.page === "settings" && state.section === "rules") void loadRules();
@@ -3260,6 +3275,22 @@ export async function stopJob(jobId: string) {
   }
 }
 
+export async function setJobKeepWork(jobId: string, keepWork: boolean): Promise<boolean> {
+  try {
+    const { job } = await api.setJobKeepWork(jobId, keepWork);
+    set((s) => ({
+      jobs: { ...s.jobs, [job.id]: job },
+      worklog: s.worklog
+        ? { ...s.worklog, jobs: s.worklog.jobs.map((item) => (item.id === job.id ? job : item)) }
+        : s.worklog,
+    }));
+    return true;
+  } catch (e) {
+    set({ notice: t("设置失败：{error}", { error: errText(e) }) });
+    return false;
+  }
+}
+
 const groupProfileRequests = new Map<string, number>();
 function refreshGroupProfiles(assistantId?: string) {
   for (const group of state.groups) if (state.groupProfiles[group.id] && (!assistantId || group.members.includes(assistantId))) void loadGroupProfile(group.id);
@@ -4087,6 +4118,56 @@ export async function loadApps() {
 export async function loadAppsSettings() {
   try { const settings = await api.appsSettings(); set({ appsSettings: settings, appsSettingsError: null }); }
   catch (error) { set({ appsSettingsError: errText(error) }); }
+}
+
+/** 设置 → 存储空间：读取缓存的占用统计（不阻塞页面）；若尚未统计过则后台开始计算。 */
+export async function loadStorage() {
+  try {
+    const view = await api.storage();
+    set((s) => ({
+      storage: {
+        ...s.storage,
+        stats: view.stats,
+        refreshing: view.refreshing,
+        cleaning: Boolean(view.stats?.cleaning),
+        error: null,
+      },
+    }));
+  } catch (error) {
+    set((s) => ({ storage: { ...s.storage, error: errText(error) } }));
+  }
+}
+
+export async function refreshStorage(): Promise<boolean> {
+  set((s) => ({ storage: { ...s.storage, refreshing: true, error: null } }));
+  try {
+    const { stats } = await api.refreshStorage();
+    set((s) => ({ storage: { ...s.storage, stats, refreshing: false, error: null } }));
+    return true;
+  } catch (error) {
+    set((s) => ({ storage: { ...s.storage, refreshing: false, error: errText(error) } }));
+    return false;
+  }
+}
+
+export async function runStorageCleanup(): Promise<CleanupRunResult | null> {
+  set((s) => ({ storage: { ...s.storage, cleaning: true, error: null } }));
+  try {
+    const { result, stats } = await api.runCleanup();
+    set((s) => ({
+      storage: {
+        ...s.storage,
+        ...(stats !== undefined ? { stats } : {}),
+        cleaning: false,
+        lastResult: result,
+        error: null,
+      },
+    }));
+    return result;
+  } catch (error) {
+    set((s) => ({ storage: { ...s.storage, cleaning: false, error: errText(error) } }));
+    return null;
+  }
 }
 
 const PROBE_TIMEOUT_MS = 6_000;

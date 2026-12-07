@@ -578,4 +578,11 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "结论": "Conclusion",
   "失败": "Failed",
   "已停止": "Stopped",
+  "工作目录已在 {date} 清理（磁盘空间不够）": "Work directory cleaned on {date} (low disk space)",
+  "工作目录已在 {date} 清理（任务结束超过 {days} 天）": {
+    one: "Work directory cleaned on {date} (ended over {days} day ago)",
+    other: "Work directory cleaned on {date} (ended over {days} days ago)",
+  },
+  "保留工作目录": "Keep work directory",
+  "设置失败：{error}": "Couldn't update setting: {error}",
 };

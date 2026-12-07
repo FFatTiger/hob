@@ -67,6 +67,9 @@ export function isExcludedHomePath(relPosix: string, options: HomeExclusionOptio
   return false;
 }
 
+/** 助手目录下归「应用」的条目：记录、图标、市场应用的代码、数据和发布导出（票 365、366）。 */
+const APP_ENTRIES = new Set(["apps.json", "app-icons", "app-code", "app-data", "app-releases"]);
+
 export function categoryForHomePath(relPosix: string): BackupCategory | undefined {
   const parts = relPosix.split("/");
   const top = parts[0];
@@ -84,13 +87,13 @@ export function categoryForHomePath(relPosix: string): BackupCategory | undefine
   }
   if (top === "assistants") {
     if (parts[2] === "skills") return "skills";
-    if (parts[2] === "apps.json" || parts[2] === "app-icons") return "apps";
+    if (APP_ENTRIES.has(parts[2] ?? "")) return "apps";
     return "conversations";
   }
   if (top === "archive") {
     if (parts[1] === "assistants") {
       if (parts[3] === "skills") return "skills";
-      if (parts[3] === "apps.json" || parts[3] === "app-icons") return "apps";
+      if (APP_ENTRIES.has(parts[3] ?? "")) return "apps";
     }
     if (parts[1] === "groups" && parts[3] === "skills") return "skills";
     return "conversations";

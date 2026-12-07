@@ -10,6 +10,8 @@ import type {
   BackupArchiveInfo,
   BackupView,
   Bootstrap,
+  CleanupRunResult,
+  StorageStats,
   AvatarGenAttempt,
   AvatarGenCheck,
   AvatarGenRun,
@@ -6908,6 +6910,93 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ] : path === "src/checks" ? [file("src/checks/logs.ts")] : [];
       const directoryCount = files.filter((entry) => entry.type === "directory").length;
       return { files, total: files.length, directoryCount, fileCount: files.length - directoryCount };
+    },
+    setJobKeepWork: async (jobId, keepWork) => {
+      const job = db.jobs[jobId];
+      if (!job) throw new ApiError(404, "任务不存在");
+      if (keepWork && job.workCleaned) throw new ApiError(400, "这个任务的工作目录已经清理过了。");
+      const next = { ...job };
+      if (keepWork) next.keepWork = true;
+      else delete next.keepWork;
+      db.jobs[jobId] = next;
+      emit({ type: "job", job: clone(next) });
+      return { job: clone(next) };
+    },
+    storage: async () => ({
+      stats: {
+        computedAt: minsAgo(3),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 118 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
+          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+        ],
+        lastCleanup: {
+          at: at(0, 9, 0),
+          trigger: "auto",
+          jobsCleaned: 2,
+          jobBytesFreed: 520 * 1024 * 1024,
+          cacheEntriesRemoved: 1,
+          cacheBytesFreed: 48 * 1024 * 1024,
+          backupsRemoved: 0,
+          backupBytesFreed: 0,
+          totalBytesFreed: 568 * 1024 * 1024,
+        },
+      } satisfies StorageStats,
+      refreshing: false,
+    }),
+    refreshStorage: async () => ({
+      stats: {
+        computedAt: new Date().toISOString(),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 118 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
+          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+        ],
+      } satisfies StorageStats,
+    }),
+    runCleanup: async () => {
+      const result: CleanupRunResult = {
+        at: new Date().toISOString(),
+        trigger: "manual",
+        jobsCleaned: 3,
+        jobBytesFreed: 1.4 * 1024 * 1024 * 1024,
+        cacheEntriesRemoved: 2,
+        cacheBytesFreed: 140 * 1024 * 1024,
+        backupsRemoved: 1,
+        backupBytesFreed: 180 * 1024 * 1024,
+        totalBytesFreed: Math.round(1.72 * 1024 * 1024 * 1024),
+      };
+      const stats: StorageStats = {
+        computedAt: new Date().toISOString(),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 120 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "jobWork", bytes: 2.8 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "cache", bytes: 500 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 0, autoClean: true },
+          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+        ],
+        lastCleanup: result,
+      };
+      return { result, stats };
     },
     push: async () => pushView(),
     subscribePush: async (subscription: PushSubscriptionJson, label: string) => {

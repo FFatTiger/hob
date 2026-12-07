@@ -27,6 +27,7 @@ import type {
   Bootstrap,
   ClaudeCodeSettings,
   ClaudeCodeView,
+  CleanupRunResult,
   DiscoveredModels,
   Draft,
   DesktopScreenUser,
@@ -54,6 +55,7 @@ import type {
   ImageTestResult,
   Item,
   ItemsPage,
+  Job,
   JobFilesView,
   JobsPage,
   JobStatus,
@@ -91,6 +93,7 @@ import type {
   SendMessageBody,
   SettingsFile,
   SettingsPatch,
+  StorageStats,
   TopicConfigView,
   UsagePricePatch,
   UsagePriceSaved,
@@ -391,6 +394,10 @@ export interface HobApi {
   runRoutine(routineId: string): Promise<RoutineTick | undefined>;
   replyJob(jobId: string, text: string): Promise<void>;
   stopJob(jobId: string): Promise<void>;
+  setJobKeepWork(jobId: string, keepWork: boolean): Promise<{ job: Job }>;
+  storage(): Promise<{ stats: StorageStats | null; refreshing: boolean }>;
+  refreshStorage(): Promise<{ stats: StorageStats }>;
+  runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
@@ -755,6 +762,10 @@ export const realApi: HobApi = {
     req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
   replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
+  setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),
+  storage: () => req<{ stats: StorageStats | null; refreshing: boolean }>("/api/storage"),
+  refreshStorage: () => req<{ stats: StorageStats }>("/api/storage/refresh", { method: "POST" }),
+  runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("/api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`/api/jobs/${encodeURIComponent(jobId)}/transcript`),
   jobs: (query = {}) => {
     const params = new URLSearchParams();

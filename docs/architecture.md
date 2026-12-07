@@ -849,6 +849,31 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - **S3 兼容存储**：使用 `fetch` + 手写 AWS SigV4 签名，支持 `PutObject`（大文件流式分片上传）、`ListObjectsV2`、`GetObject` 与 `DeleteObject`。
 - **计划、保留与通知**：按 `settings.backup.time`（默认每日本地时间 `04:00`）用 `croner` 调度；并发互斥（运行中再触发提示「正在备份」）。每次新备份成功上传后按 Borg 思路清理超出份数的旧备份（默认保留最近 7 天每日、4 周每周、6 个月每月），`hob-backup-pre-restore-*` 单独保留最近 3 份，其他非 Hob 文件一律不删。失败时经推送与主助手提醒一次（同一原因每天最多一次），恢复后提醒一次。各处 `.jsonl` 读取均容忍末尾半行截断。
 - **恢复**：运行中的 Hob 不直接覆盖在线文件。界面「设置 → 备份 → 恢复」先为当前数据生成 `hob-backup-pre-restore-<时间>` 快照（保留最近 3 份），再按用户勾选的类别（对话和任务记录、知识库、头像和形象、技能、应用、设置和密钥；备份版本更新时需二次确认）流式解包暂存到 `HOB_HOME/.restore-pending/`（可在重启前取消）。`boot.ts` 与 `startHob` 在加载数据与布局迁移之前执行 `applyPendingRestore`，共用打包时的同一套排除规则（`server/src/backup-scope.ts`）与 manifest 记录的 `includeAssistantWork`，只清理与替换属于备份覆盖范围的条目，绝不删掉 `cache/`、`backup-*`、`assistants/*/jobs/*/work/`、未备份的 `assistants/*/work/`、`node_modules/`、`.venv/`、`__pycache__/` 或未选中的应用目录；勾选「应用」时先将原应用目录挪开再恢复并记入 `system/last-restore.json`；中途失败则保留 `.restore-pending` 并阻止启动。无界面或新机器恢复走命令行 `hob restore <备份文件或 URL> [--only <类别>] [--yes]`，启动前校验 `system/hob.lock` 确认 Hob 未在运行。
+## 清理（`server/src/cleanup.ts`）
+
+定期清理与存储空间统计在后台运行，由 `CleanupService` 统一负责：Hob 启动后 5 分钟运行一次，之后每小时按 `croner` 触发（`0 * * * *`）；一次只运行一趟，每次清理结束在日志里记录删了哪些任务工作目录、各自释放的大小和原因。删除操作逐个执行并在间隙让出事件循环，不在任务结束那一刻同步删目录。
+
+- **任务工作目录删什么、留什么**：
+  - 只删 Hob 为任务建的默认工作目录（`store.workDirPath(jobId, assistantId)`，即 `assistants/<id>/jobs/<任务>/work` 或已归档助手下的对应目录）；删前通过 `lstatSync` 和 `realpathSync` 双重校验，必须确实落在受控的 `work` 路径下，对不上或本身为符号链接时跳过并记日志；工作目录里面的符号链接只解除链接本身，绝不跟随删除目标。
+  - 任务指定了外部 `cwd`（用户或助手自己的目录）时，那个外部目录永远不碰，只清理它自己的默认 `work/` 目录。
+  - 保留 `job.json`、各轮报告（`report.md`、`report.round-*.md`）、步骤输出（`steps/`）、`worker.jsonl` 会话文件，以及 `job.files` / `reportPath`（含各轮 `rounds`）里位于工作目录内的交付文件；只删工作目录内其余的中间产物，删后在任务记录写下 `workCleaned: { at, reason: "age" | "disk", bytes }`。
+- **怎么算到期与水位**：
+  - 到期：任务进入结束状态（`done` / `failed` / `stuck` / `stopped`）之后超过保留天数（`settings.cleanup.jobWorkDays`，默认 7 天，范围 1–90）；任务被接着做又结束一次后，按新的 `endedAt` 重新计时。
+  - 水位兜底：每次扫描在按时间清理之后检查两条水位——所有任务工作目录合计超过 `jobWorkMaxGb`（默认 20 GB），或 `HOB_HOME` 所在磁盘剩余空间低于 `diskFreeMinPercent`（默认 10%）；任意一条超限时，忽略保留天数，按 `endedAt` 从早到晚清理未受保护的任务，直到两条都回到线以下。
+- **永远不删（钉住与保护）**：
+  - 未结束（`queued` / `running` / `waiting`）或正在执行技能沉淀/收尾的任务；
+  - 用户在任务详情打开「保留工作目录」开关钉住的任务（`job.keepWork: true`，已清理的任务不再显示这个开关）；
+  - 工作目录内包含任意助手 `apps.json` 里登记的应用 `dir` 的任务；
+  - 助手工作目录（`assistants/*/work`）、对话记录与知识库都不参与自动清理。
+- **接着做时怎么处理**：
+  - 工作目录被清理过的任务再次通过 `reply_job` 或界面「继续输入」接着做时（`jobs.ts` `reply`），先清除 `workCleaned` 并重新建好空的默认工作目录（若里面原本留有交付文件则继续保留），同时在发给 worker 的消息开头写明：「这个任务的工作目录在 X月X日 清理过，之前下载、解包、编译的中间文件已经没了，交付文件还在。需要的东西重新获取。」
+  - 读取任务工作目录接口（`GET /api/jobs/:id/files`）、`check_job` 与 `router.ts` 权限根路径计算改用只读 `store.workDirPath`，避免查看已清理任务时重新把空 `work/` 目录建出来。
+- **缓存与迁移备份**：
+  - `HOB_HOME/cache/` 下的每个一级条目按递归最新修改时间判断，超过 30 天未动即删；删完后合计仍超过 5 GB 时，按最新修改时间从旧到新继续清理直到回到 5 GB 以下（活跃刷新中的 `plugin-sources`、活跃桌面会话的 `playwright` 跳过）。
+  - 只有 `layout.json` 确认已到 v2 布局（`isCurrentLayout`）、目录名为 `backup-v1-*` 且包含 `.hob-backup.json` 标记、并且标记里的 `createdAt` 超过 30 天的迁移备份才会被删除；迁移未完成或无标记的备份（含 `backup-*`）一律保留，只计入存储占用。
+- **存储空间页面与接口**：
+  - 设置 → 存储空间（`#/settings/storage`）展示磁盘总量/剩余、8 类占用明细（任务工作目录、助手工作目录、应用、对话记录、知识库、缓存、迁移备份、其他）及各类是否自动清理、清理配置项、`lastCleanup` 结果与「立即清理」「刷新」操作；占用统计在后台异步计算并缓存到 `system/storage-stats.json`，打开页面直接读缓存，不阻塞页面。
+  - HTTP 接口：`GET /api/storage`、`POST /api/storage/refresh`、`POST /api/storage/cleanup`、`PUT /api/jobs/:id/keep-work`。
 
 ## 不做（v1）
 

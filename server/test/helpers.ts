@@ -111,6 +111,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     providers: options.providers ?? [],
     models: options.settings?.models ? { ...seedModels, ...options.settings.models } : seedModels,
     work: { ...settings.work, ...(options.settings?.work ?? {}) },
+    ...(options.settings?.cleanup ? { cleanup: { ...settings.cleanup, ...options.settings.cleanup } } : {}),
   };
   mkdirSync(join(home, "system"), { recursive: true });
   writeFileSync(join(home, "system", "config.json"), JSON.stringify(config));
@@ -149,6 +150,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       stopLoginCaptures(runtime);
+      runtime.cleanup.stop();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
       void runtime.memory.close(100);

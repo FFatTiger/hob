@@ -1079,6 +1079,10 @@ export interface Job {
   startedBy?: string; // 群里派给别的成员时，派活的那个助手：结果和提问回到它，不回执行人的单聊
   /** 续做前每一轮结束时的样子（第 0 轮起）。任务详情里切换着看前几轮；对话里只留最新一轮那张卡，跟着任务实时变 */
   rounds?: JobRound[];
+  /** 用户钉住，定期清理时保留工作目录（含水位兜底） */
+  keepWork?: boolean;
+  /** 工作目录已被定期清理过 */
+  workCleaned?: { at: Iso; reason: "age" | "disk"; bytes: number };
   activity: ActivityLine[]; // 最近 200 行
 }
 
@@ -1718,6 +1722,52 @@ export interface PushSettings {
   email: string;
 }
 
+/** 设置 → 存储空间：定期清理配置。 */
+export interface CleanupSettings {
+  enabled: boolean; // 自动清理开关，默认开
+  jobWorkDays: number; // 任务工作目录保留天数（1–90，默认 7）
+  jobWorkMaxGb: number; // 工作目录合计上限（GB，默认 20）
+  diskFreeMinPercent: number; // 磁盘剩余下限（%，默认 10）
+}
+
+export type StorageCategoryKey =
+  | "jobWork"
+  | "assistantWork"
+  | "apps"
+  | "conversations"
+  | "knowledge"
+  | "cache"
+  | "backups"
+  | "other";
+
+export interface StorageCategory {
+  key: StorageCategoryKey;
+  bytes: number;
+  autoClean: boolean;
+}
+
+export interface CleanupRunResult {
+  at: Iso;
+  trigger: "manual" | "auto";
+  jobsCleaned: number;
+  jobBytesFreed: number;
+  cacheEntriesRemoved: number;
+  cacheBytesFreed: number;
+  backupsRemoved: number;
+  backupBytesFreed: number;
+  totalBytesFreed: number;
+}
+
+export interface StorageStats {
+  computedAt: Iso;
+  diskTotalBytes: number;
+  diskFreeBytes: number;
+  diskError?: string;
+  categories: StorageCategory[];
+  lastCleanup?: CleanupRunResult;
+  cleaning?: boolean;
+}
+
 /** 每百万 token 的单价（美元），四项。 */
 export interface TokenPrice {
   input: number;
@@ -1808,6 +1858,8 @@ export interface Settings {
   skills?: { disabled: string[] };
   work: WorkSettings;
   push: PushSettings;
+  /** 定期清理；缺省用默认值（见 shared/cleanup.ts） */
+  cleanup?: CleanupSettings;
   /** 知识库二期：向量模型（Key 在 secrets.json 的 embedding）；缺省 = 关闭，只按关键词查 */
   knowledge?: { embedding: EmbeddingSettings };
   /** 消耗：按模型改过的单价；没改过的模型用 models.dev 的价格 */
@@ -1871,6 +1923,7 @@ export interface SettingsPatch {
   skills?: { disabled: string[] };
   work?: Partial<WorkSettings>;
   push?: Partial<PushSettings>;
+  cleanup?: Partial<CleanupSettings>;
 }
 
 /** 一台订阅了推送的设备（密钥只存服务端，不回给页面）。 */
@@ -2030,7 +2083,8 @@ export type HobEvent =
   | { type: "avatar-gen"; run?: AvatarGenRun; generated?: GeneratedAvatarCharacter[]; series?: AvatarSeries[]; seriesErrors?: AvatarSeriesError[]; notice?: string } // 头像生成的过程有变化（run），本机生成的图增减（换整份 generated），登记表变了（series / seriesErrors / notice，换整份）
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
   | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
-  | { type: "backup" }; // 备份状态或待恢复状态变化
+  | { type: "backup" } // 备份状态或待恢复状态变化
+  | { type: "storage"; stats: StorageStats }; // 存储空间占用或定期清理结果变化
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

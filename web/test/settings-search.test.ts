@@ -25,6 +25,8 @@ describe("设置搜索", () => {
     expect(firstMatchingSetting(sectionGroups(), "kioku")).toBe("memory");
     expect(firstMatchingSetting(sectionGroups(), "设备授权")).toBe("memory");
     expect(firstMatchingSetting(sectionGroups(), "导入本地记忆")).toBe("memory");
+    expect(firstMatchingSetting(sectionGroups(), "立即清理")).toBe("storage");
+    expect(firstMatchingSetting(sectionGroups(), "任务工作目录")).toBe("storage");
   });
 
   it("多个匹配时给出第一个匹配的分区", () => {

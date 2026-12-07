@@ -10775,3 +10775,29 @@ main.home { align-items: flex-start; }
   .backup-retention-grid,
   .backup-two-col { grid-template-columns: 1fr; }
 }
+/* 设置 → 存储空间 */
+.storage-summary { padding: var(--sp-6); }
+.storage-summary-head { display: flex; align-items: center; gap: var(--sp-6); }
+.storage-summary-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.storage-disk-title { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-4); font-size: var(--fs-base); font-weight: 500; }
+.storage-disk-total { font-size: var(--fs-sm); color: var(--text2); font-weight: 400; font-variant-numeric: tabular-nums; }
+.storage-bar { height: 6px; border-radius: 999px; background: var(--bg); overflow: hidden; }
+.storage-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.storage-stamp { font-size: var(--fs-xs); color: var(--text3); }
+.storage-bytes { font-variant-numeric: tabular-nums; font-weight: 500; color: var(--text); }
+.storage-bytes.auto { color: var(--text2); }
+.storage-ctl { display: flex; align-items: center; gap: var(--sp-3); flex: none; }
+.storage-ctl .note { margin: 0; }
+.storage-num { width: 84px; flex: none; }
+.storage-num input { text-align: right; font-variant-numeric: tabular-nums; }
+.storage-actions { display: flex; align-items: center; gap: var(--sp-5); flex-wrap: wrap; }
+@media (max-width: 767px) {
+  .storage-summary-head { flex-direction: column; align-items: stretch; }
+  .storage-summary-head > .hob-btn { align-self: flex-start; }
+}
+
+/* 任务详情：工作目录清理状态与保留开关 */
+.jd-work-section { margin-top: var(--sp-9); display: flex; flex-direction: column; gap: var(--sp-3); }
+.jd-work-section .jd-directory { margin-top: 0; }
+.jd-work-cleaned { font-size: var(--fs-md); color: var(--text3); padding: var(--sp-2) 0; }
+.jd-keep-work { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); font-size: var(--fs-md); color: var(--text2); padding: var(--sp-2) 0; }

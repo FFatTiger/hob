@@ -131,6 +131,7 @@ import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubB
 import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
 import { AppsSettingsSection } from "./AppsSettings.tsx";
 import { BackupSettingsSection } from "./BackupSettings.tsx";
+import { StorageSettingsSection } from "./StorageSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
 import { SeriesDesign } from "./SeriesDesign.tsx";
@@ -391,6 +392,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <WorkSection />
         ) : current === "backup" ? (
           <BackupSettingsSection />
+        ) : current === "storage" ? (
+          <StorageSettingsSection />
         ) : current === "usage" ? (
           <UsageSection />
         ) : current === "background" ? (

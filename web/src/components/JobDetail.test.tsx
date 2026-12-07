@@ -2,14 +2,28 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { JobStatus, JobStep } from "../../../shared/types.ts";
 
-const state = vi.hoisted(() => ({ status: "done" as string, sediment: undefined as undefined | { status: "running" }, steps: undefined as JobStep[] | undefined }));
+const state = vi.hoisted(() => ({
+  status: "done" as string,
+  sediment: undefined as undefined | { status: "running" },
+  steps: undefined as JobStep[] | undefined,
+  keepWork: undefined as boolean | undefined,
+  workCleaned: undefined as Job["workCleaned"],
+}));
 vi.mock("../store.ts", () => ({
-  backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
+  backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), setJobKeepWork: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
   loadWorklog: vi.fn(), moreWorklog: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(),
   replyJob: vi.fn(), select: vi.fn(), selectGroup: vi.fn(), stopJob: vi.fn(),
   useApp: () => ({
     page: "main", panelStack: [{ kind: "job", id: "t-1" }],
-    jobs: { "t-1": { id: "t-1", assistantId: "hob", title: "测试任务", instruction: "测试", status: state.status, sediment: state.sediment, summary: "报告内容", files: ["/work/结果.md"], createdAt: "2026-11-04T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] } },
+    jobs: {
+      "t-1": {
+        id: "t-1", assistantId: "hob", title: "测试任务", instruction: "测试",
+        status: state.status, sediment: state.sediment, summary: "报告内容", files: ["/work/结果.md"],
+        createdAt: "2026-11-04T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 }, activity: [],
+        ...(state.keepWork !== undefined ? { keepWork: state.keepWork } : {}),
+        ...(state.workCleaned ? { workCleaned: state.workCleaned } : {}),
+      },
+    },
     steps: { "t-1": state.steps }, assistants: [], worklog: null,
   }),
 }));
@@ -67,5 +81,25 @@ describe("任务详情回复", () => {
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(html).toContain("结果.md");
     expect(html).not.toContain("源码.ts");
+  });
+  it("未清理任务显示保留工作目录开关，已清理任务显示清理原因且隐藏开关", () => {
+    state.status = "done";
+    state.workCleaned = undefined;
+    state.keepWork = true;
+    const uncleanedHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(uncleanedHtml).toContain("保留工作目录");
+    expect(uncleanedHtml).toContain('aria-pressed="true"');
+
+    state.keepWork = undefined;
+    state.workCleaned = { at: "2026-11-10T08:00:00.000Z", reason: "age", bytes: 4096 };
+    const ageHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(ageHtml).toContain("工作目录已在 11月10日 清理（任务结束超过 7 天）");
+    expect(ageHtml).not.toContain("保留工作目录");
+
+    state.workCleaned = { at: "2026-11-12T08:00:00.000Z", reason: "disk", bytes: 4096 };
+    const diskHtml = renderToStaticMarkup(<JobOverlay />);
+    expect(diskHtml).toContain("工作目录已在 11月12日 清理（磁盘空间不够）");
+    expect(diskHtml).not.toContain("保留工作目录");
+    state.workCleaned = undefined;
   });
 });

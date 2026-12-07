@@ -297,6 +297,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.feed.reload();
     runtime.homeSuggestions.reload();
     runtime.backup.reload();
+    runtime.cleanup.reload();
     // 关掉推荐提问：已经想好、还在输入框上方的那几句一起清掉，不等到下一轮
     if (!backgroundSettings(next.settings.general).followUp) router.clearAllSuggestions();
     return c.json(next);
@@ -2435,6 +2436,29 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ ok: true });
   });
 
+  app.put("/api/jobs/:id/keep-work", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { keepWork?: unknown };
+    if (typeof body.keepWork !== "boolean") return c.json({ error: "keepWork 要填 true 或 false" }, 400);
+    try {
+      return c.json({ job: jobs.setKeepWork(c.req.param("id"), body.keepWork) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: message }, message.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  app.get("/api/storage", (c) => c.json(runtime.cleanup.storageView()));
+
+  app.post("/api/storage/refresh", async (c) => {
+    return c.json({ stats: await runtime.cleanup.refreshStats() });
+  });
+
+  app.post("/api/storage/cleanup", async (c) => {
+    const result = await runtime.cleanup.runCleanup("manual");
+    const { stats } = runtime.cleanup.storageView();
+    return c.json({ result, stats });
+  });
+
   app.get("/api/knowledge", async (c) => {
     const limit = Number(c.req.query("limit"));
     const exact = c.req.query("exact") === "1" || c.req.query("exact") === "true";
@@ -2597,7 +2621,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
     try {
-      return c.json(listJobFiles(job.cwd ?? store.workDir(job.id), c.req.query("path")));
+      return c.json(listJobFiles(job.cwd ?? store.workDirPath(job.id, job.assistantId), c.req.query("path")));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "无法读取工作目录" }, 400);
     }

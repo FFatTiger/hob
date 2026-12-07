@@ -6,7 +6,7 @@ import type { SettingsSection } from "./route.ts";
 export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
   { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
-  { id: "workspace", items: ["skills", "desktop", "apps", "work", "backup"] },
+  { id: "workspace", items: ["skills", "desktop", "apps", "work", "storage", "backup"] },
   { id: "usage", items: ["usage", "background", "about"] },
 ];
 
@@ -35,6 +35,7 @@ export function sectionLabel(id: SettingsSection): string {
     case "apps": return t("应用");
     case "work": return t("任务");
     case "backup": return t("备份");
+    case "storage": return t("存储空间");
     case "usage": return t("消耗");
     case "background": return t("后台功能");
     case "push": return t("通知");
@@ -59,6 +60,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "apps": return "apps";
     case "work": return "tasks";
     case "backup": return "backup";
+    case "storage": return "storage";
     case "usage": return "chart";
     case "background": return "spark";
     case "about": return "info";
@@ -101,6 +103,8 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
     case "backup":
       return [t("备份"), t("定期备份"), t("加密"), t("备份口令"), t("备份目标"), t("本地目录"), t("SFTP / SSH"), t("S3 兼容存储"), t("恢复"), t("恢复说明"), "backup restore encrypt s3 sftp ssh retention"].join(" ");
+    case "storage":
+      return [t("存储空间"), t("任务工作目录"), t("助手工作目录"), t("自动清理"), t("保留天数"), t("工作目录合计上限"), t("磁盘剩余下限"), t("立即清理"), "storage disk cleanup cache backups"].join(" ");
     case "usage":
       return [t("消耗"), t("请求"), t("输入 token"), t("输出 token"), t("花费"), t("单价"), t("缓存命中"), "usage token cost"].join(" ");
     case "background":

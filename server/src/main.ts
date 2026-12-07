@@ -109,6 +109,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   runtime.update.start();
   runtime.pluginUpdates.start();
   runtime.backup.start();
+  runtime.cleanup.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
   runtime.apps.hobPort = port;
@@ -142,6 +143,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime.backup.stop();
       runtime.update.stop();
       runtime.pluginUpdates.stop();
+      runtime.cleanup.stop();
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       runtime.routines.stop();

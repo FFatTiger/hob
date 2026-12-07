@@ -41,7 +41,7 @@ import { backgroundSettings } from "../../shared/background.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { briefModelError, showPath } from "./text.ts";
-import { monthDayTimeText } from "./time.ts";
+import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool } from "./worker-tools.ts";
 import { scriptToolList } from "./script-tools.ts";
@@ -1048,7 +1048,8 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
     if (ENDED.includes(job.status)) {
-      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, ...rest } = job;
+      const cleanedAt = job.workCleaned?.at;
+      const { endedAt, statusReason, durationMs, summary, files, reportPath, sediment, workCleaned: _workCleaned, ...rest } = job;
       const previous = job.rounds ?? [];
       // 这一轮的报告另存一份：下一轮写报告会覆盖原文件。原文件不在了就不存，不让续做因此失败
       const savedReport = reportPath && existsSync(reportPath) ? join(dirname(reportPath), `report.round-${previous.length + 1}.md`) : undefined;
@@ -1066,7 +1067,11 @@ export class JobManager {
         this.store.saveJob(job);
         throw error;
       }
-      this.followUps.set(jobId, `${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
+      if (cleanedAt) this.store.workDir(jobId, job.assistantId);
+      const cleanedNote = cleanedAt
+        ? `这个任务的工作目录在 ${monthDayText(this.runtime.settings.settings.general.timezone, new Date(cleanedAt))} 清理过，之前下载、解包、编译的中间文件已经没了，交付文件还在。需要的东西重新获取。\n\n`
+        : "";
+      this.followUps.set(jobId, `${cleanedNote}${interrupted ? `上一轮回顾停了，${reviewedSkillsText(interrupted)}\n` : ""}${source === "router" ? `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」` : "用户"}接着说（${monthDayTimeText(this.runtime.settings.settings.general.timezone)}）：${text}`);
       this.bus.emit({ type: "job", job: queued });
       this.publishBusy(queued);
       this.queue.push(jobId);
@@ -1097,6 +1102,27 @@ export class JobManager {
       worker.queued = worker.queued.filter((item) => item !== step);
       throw error;
     }
+  }
+
+  isActive(jobId: string): boolean {
+    return this.workers.has(jobId) || this.finishing.has(jobId) || this.sediments.has(jobId);
+  }
+
+  /** 钉住或取消钉住任务工作目录；已清理过的任务不能再打开。 */
+  setKeepWork(jobId: string, keepWork: boolean): Job {
+    const job = this.store.job(jobId);
+    if (!job) throw new Error("任务不存在");
+    if (keepWork && job.workCleaned) throw new Error("这个任务的工作目录已经清理过了。");
+    const { keepWork: _prev, ...rest } = job;
+    const next: Job = keepWork ? { ...rest, keepWork: true } : rest;
+    this.store.saveJob(next);
+    const worker = this.workers.get(jobId);
+    if (worker) {
+      const { keepWork: _wPrev, ...wRest } = worker.job;
+      worker.job = keepWork ? { ...wRest, keepWork: true } : wRest;
+    }
+    this.bus.emit({ type: "job", job: next });
+    return next;
   }
 
   private setSediment(jobId: string, sediment?: SedimentStatus): void {

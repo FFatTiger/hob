@@ -78,6 +78,7 @@ const I = {
   apps: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/>',
   book: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H8a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H4.5A1.5 1.5 0 0 1 3 15.5Z"/><path d="M21 5.5A1.5 1.5 0 0 0 19.5 4H16a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h4.5a1.5 1.5 0 0 0 1.5-1.5Z"/>',
   tasks: '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/>',
+  storage: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M14 7.5h3M14 16.5h3"/>',
   chart: '<path d="M6 19v-5.5M12 19V5M18 19v-9"/>',
   backup: '<ellipse cx="12" cy="6.5" rx="7.5" ry="2.8"/><path d="M4.5 6.5v5.5c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V6.5"/><path d="M4.5 12v5.5c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V12"/>',
   // GitHub 的猫头标记是实心的，单给这一条覆盖描边

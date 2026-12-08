@@ -43,11 +43,16 @@ export interface FollowUpTurn {
   text: string;
   /** 群聊里显式携带的发言人名称；单聊省略时按 role 回退为「用户 / 助手」。 */
   speaker?: string;
+  /** 最近一次压缩产生的背景摘要（裁剪时优先保留在最前面）。 */
+  summary?: true;
 }
 
 type SessionEntryLike = {
+  id?: string;
   type?: string;
   customType?: string;
+  summary?: unknown;
+  firstKeptEntryId?: unknown;
   data?: unknown;
   message?: { role?: string; content?: unknown };
 };
@@ -82,11 +87,37 @@ function userText(data: Record<string, unknown>): string {
   return parts.filter(Boolean).join("\n");
 }
 
-/** 把 Router 会话中的稳定消息转换成推荐模型看到的固定文字。 */
+/** 把 Router 会话中最近一次压缩以来的消息转换成推荐模型看到的固定文字。 */
 export function routerHistory(entries: readonly SessionEntryLike[]): FollowUpTurn[] {
   const turns: FollowUpTurn[] = [];
-  const hasCustomUser = entries.some((entry) => entry.type === "custom" && entry.customType === "hob.user");
-  for (const entry of entries) {
+  const lastCompact = entries.findLastIndex((entry) => entry.type === "compaction");
+  let active: readonly SessionEntryLike[] = entries;
+  if (lastCompact >= 0) {
+    const compaction = entries[lastCompact]!;
+    const summary = typeof compaction.summary === "string" ? compaction.summary.trim() : "";
+    if (summary) turns.push({ role: "assistant", speaker: "前情摘要", summary: true, text: summary });
+    const firstKeptId = typeof compaction.firstKeptEntryId === "string" ? compaction.firstKeptEntryId : undefined;
+    active = entries.slice(lastCompact + 1);
+    if (firstKeptId && firstKeptId !== compaction.id) {
+      const keptIdx = entries.slice(0, lastCompact).findIndex((entry) => entry.id === firstKeptId);
+      if (keptIdx >= 0) {
+        let start = keptIdx;
+        // hob.user 写在紧邻的 message(user) 之前；firstKeptEntryId 指到 message(user) 时一并带回 hob.user
+        if (
+          entries[keptIdx]?.type === "message" &&
+          entries[keptIdx]?.message?.role === "user" &&
+          keptIdx > 0 &&
+          entries[keptIdx - 1]?.type === "custom" &&
+          entries[keptIdx - 1]?.customType === "hob.user"
+        ) {
+          start = keptIdx - 1;
+        }
+        active = [...entries.slice(start, lastCompact), ...entries.slice(lastCompact + 1)];
+      }
+    }
+  }
+  const hasCustomUser = active.some((entry) => entry.type === "custom" && entry.customType === "hob.user");
+  for (const entry of active) {
     if (entry.type === "custom" && entry.customType === "hob.user") {
       const data = entry.data && typeof entry.data === "object" ? entry.data as Record<string, unknown> : {};
       const text = userText(data);
@@ -160,14 +191,34 @@ export function groupLine(item: GroupItem, nameOf: (speaker: string) => string =
   return body ? `${speakerName(item.speaker, nameOf)}：${body}` : "";
 }
 
-/** 把群时间线中的消息转换成推荐模型看到的固定文字：按发言人区分 user / assistant 并显式保留发言人名称。 */
-export function groupHistory(items: readonly GroupItem[], nameOf: (speaker: string) => string = (speaker) => speaker === "user" ? "用户" : speaker): FollowUpTurn[] {
-  return items.flatMap((item) => {
+/** 把群时间线中的消息转换成推荐模型看到的固定文字：按发言人区分 user / assistant 并显式保留发言人名称；给 maxChars 时从末尾往前取够即停。 */
+export function groupHistory(
+  items: readonly GroupItem[],
+  nameOf: (speaker: string) => string = (speaker) => speaker === "user" ? "用户" : speaker,
+  maxChars?: number,
+): FollowUpTurn[] {
+  if (maxChars === undefined) {
+    return items.flatMap((item) => {
+      const text = groupBody(item);
+      if (!text) return [];
+      const role = item.speaker === "user" ? ("user" as const) : ("assistant" as const);
+      return [{ role, speaker: speakerName(item.speaker, nameOf), text }];
+    });
+  }
+  const out: FollowUpTurn[] = [];
+  let used = 0;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]!;
     const text = groupBody(item);
-    if (!text) return [];
+    if (!text) continue;
     const role = item.speaker === "user" ? ("user" as const) : ("assistant" as const);
-    return [{ role, speaker: speakerName(item.speaker, nameOf), text }];
-  });
+    const turn: FollowUpTurn = { role, speaker: speakerName(item.speaker, nameOf), text };
+    const cost = charCount(formatTurn(turn)) + (out.length > 0 ? 1 : 0);
+    if (out.length > 0 && used + cost > maxChars) break;
+    out.unshift(turn);
+    used += cost;
+  }
+  return out;
 }
 
 function formatTurn(turn: FollowUpTurn): string {
@@ -179,15 +230,69 @@ export function historyText(turns: readonly FollowUpTurn[]): string {
   return turns.map(formatTurn).join("\n");
 }
 
-function estimatedTokens(text: string): number {
-  return Math.ceil([...text].length / 4);
+/** 推荐提问最多带的对话总字数（直接按字数控制，避免中文按字符/4 估算低估）。 */
+export const MAX_FOLLOW_UP_HISTORY_CHARS = 6_000;
+const MAX_SUMMARY_CHARS = 1_500;
+
+function charCount(text: string): number {
+  return [...text].length;
 }
 
-/** 超过窗口一半时，从前面整块丢掉最老的一半消息。 */
-export function trimHistory(turns: readonly FollowUpTurn[], contextWindow: number): FollowUpTurn[] {
-  const total = estimatedTokens(historyText(turns));
-  if (!Number.isFinite(contextWindow) || contextWindow <= 0 || total <= contextWindow / 2) return [...turns];
-  return turns.slice(Math.ceil(turns.length / 2));
+function turnLabel(turn: FollowUpTurn): string {
+  return turn.speaker ?? (turn.role === "user" ? "用户" : "助手");
+}
+
+function clipHead(turn: FollowUpTurn, maxFormattedChars: number): FollowUpTurn | undefined {
+  const prefixLen = charCount(`${turnLabel(turn)}：`);
+  const avail = maxFormattedChars - prefixLen;
+  if (avail <= 1) return undefined;
+  const chars = [...turn.text];
+  if (chars.length <= avail) return turn;
+  return { ...turn, text: `${chars.slice(0, avail - 1).join("")}…` };
+}
+
+function clipTail(turn: FollowUpTurn, maxFormattedChars: number): FollowUpTurn | undefined {
+  const prefixLen = charCount(`${turnLabel(turn)}：`);
+  const avail = maxFormattedChars - prefixLen;
+  if (avail <= 1) return undefined;
+  const chars = [...turn.text];
+  if (chars.length <= avail) return turn;
+  return { ...turn, text: `…${chars.slice(-(avail - 1)).join("")}` };
+}
+
+/** 按字数从末尾往前保留最近几轮；若开头有压缩摘要，保留在最前面作背景。 */
+export function trimHistory(turns: readonly FollowUpTurn[], contextWindow: number, maxChars: number = MAX_FOLLOW_UP_HISTORY_CHARS): FollowUpTurn[] {
+  const windowCap = Number.isFinite(contextWindow) && contextWindow > 0 ? Math.floor(contextWindow / 2) : Infinity;
+  const budget = Math.max(0, Math.min(maxChars, windowCap));
+  if (!turns.length || budget <= 0) return [];
+
+  let keptSummary: FollowUpTurn | undefined;
+  let rest = turns;
+  let remaining = budget;
+  if (turns[0]?.summary) {
+    rest = turns.slice(1);
+    const summaryCap = rest.length ? Math.min(MAX_SUMMARY_CHARS, Math.floor(budget / 3)) : budget;
+    keptSummary = clipHead(turns[0], summaryCap);
+    if (keptSummary) remaining = Math.max(0, budget - charCount(formatTurn(keptSummary)) - (rest.length ? 1 : 0));
+  }
+
+  const tail: FollowUpTurn[] = [];
+  let used = 0;
+  for (let i = rest.length - 1; i >= 0; i -= 1) {
+    const turn = rest[i]!;
+    const cost = charCount(formatTurn(turn)) + (tail.length > 0 ? 1 : 0);
+    if (used + cost <= remaining) {
+      tail.unshift(turn);
+      used += cost;
+    } else {
+      if (tail.length === 0) {
+        const clipped = clipTail(turn, remaining);
+        if (clipped) tail.unshift(clipped);
+      }
+      break;
+    }
+  }
+  return keptSummary ? [keptSummary, ...tail] : tail;
 }
 
 function assistantMessage(text: string, model: Model<any>): Message {
@@ -219,7 +324,7 @@ export function followUpContext(systemPrompt: string, turns: readonly FollowUpTu
       ...trimmed.map((turn) => turn.role === "user"
         ? { role: "user" as const, content: formatTurn(turn), timestamp: 0 }
         : assistantMessage(formatTurn(turn), model)),
-      { role: "user", content: closingRequest(trimmed), timestamp: 0 },
+      { role: "user", content: closingRequest(turns), timestamp: 0 },
     ],
   };
 }

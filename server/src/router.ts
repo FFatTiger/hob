@@ -56,7 +56,7 @@ import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.t
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
 import { TOPIC_CLOSED } from "./groups.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
-import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
+import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
@@ -2952,7 +2952,7 @@ export class RouterManager {
       if (!pick) return;
       const model = await this.runtime.pi.model(pick.ref);
       const turns = place?.groupId
-        ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker)
+        ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker, MAX_FOLLOW_UP_HISTORY_CHARS)
         : routerHistory(this.entries(assistantId, place));
       const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns, { home: this.runtime.home, assistantId });
       if ((this.suggestionEpoch.get(key) ?? 0) !== epoch || !suggestions.length) return;

@@ -701,6 +701,7 @@ describe("webdav backup target", () => {
       expect(testRes).toEqual({
         ok: true,
         archiveCount: 0,
+        uploadMode: "chunked",
         message: "支持流式上传",
       });
       expect(dav.dirs.has("/dav/nested/")).toBe(true);
@@ -764,6 +765,7 @@ describe("webdav backup target", () => {
         expect(testRes).toEqual({
           ok: true,
           archiveCount: 0,
+          uploadMode: "buffered",
           message: "需要先写临时文件，备份时会临时占用一份包大小的磁盘",
         });
 

@@ -288,7 +288,12 @@ describe("backup HTTP API", () => {
       body: JSON.stringify({ backup: nextBackup, secrets: { webdavPassword: "wd-secret" } }),
     });
     expect(draftTestRes.status).toBe(200);
-    expect(await draftTestRes.json()).toEqual({ ok: true, archiveCount: 0, message: "支持流式上传" });
+    expect(await draftTestRes.json()).toEqual({
+      ok: true,
+      archiveCount: 0,
+      uploadMode: "chunked",
+      message: "支持流式上传",
+    });
 
     // 保存设置与密码，不回显密码
     const putRes = await app.request("/api/backup", {

@@ -2412,7 +2412,7 @@ export interface BackupSaveBody {
 }
 
 export type BackupTestResult =
-  | { ok: true; message?: string; archiveCount?: number }
+  | { ok: true; message?: string; uploadMode?: "chunked" | "buffered"; archiveCount?: number }
   | {
       ok: false;
       error: string;

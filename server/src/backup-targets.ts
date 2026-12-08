@@ -1687,6 +1687,7 @@ export function createWebdavBackupTarget(options: WebdavTargetOptions): BackupTa
         return {
           ok: true,
           archiveCount: archives.length,
+          uploadMode: supportsChunked ? "chunked" : "buffered",
           message: supportsChunked
             ? "支持流式上传"
             : "需要先写临时文件，备份时会临时占用一份包大小的磁盘",

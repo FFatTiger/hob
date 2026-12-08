@@ -42,6 +42,12 @@ function categoryLabel(cat: BackupCategory): string {
   }
 }
 
+function formatTestMessage(result: Extract<BackupTestResult, { ok: true }>): string | undefined {
+  if (result.uploadMode === "chunked") return t("支持流式上传");
+  if (result.uploadMode === "buffered") return t("需要先写临时文件，备份时会临时占用一份包大小的磁盘");
+  return result.message;
+}
+
 export function BackupSettingsSection() {
   const { backupTick } = useApp();
   const [view, setView] = useState<BackupView | null>(null);
@@ -1048,10 +1054,13 @@ export function BackupSettingsSection() {
                 {testResult && !( !testResult.ok && (testResult.needsHostTrust || testResult.needsCertTrust) ) ? (
                   <span className={testResult.ok ? "okline" : "badline"} role="status">
                     {testResult.ok
-                      ? `${t("连接成功（{count} 份备份）", {
-                          count: testResult.archiveCount ?? 0,
-                          n: testResult.archiveCount ?? 0,
-                        })}${testResult.message ? ` · ${t(testResult.message)}` : ""}`
+                      ? (() => {
+                          const detail = formatTestMessage(testResult);
+                          return `${t("连接成功（{count} 份备份）", {
+                            count: testResult.archiveCount ?? 0,
+                            n: testResult.archiveCount ?? 0,
+                          })}${detail ? ` · ${detail}` : ""}`;
+                        })()
                       : testResult.error}
                   </span>
                 ) : null}

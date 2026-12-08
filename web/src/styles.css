@@ -7815,6 +7815,8 @@ button.screen,
 /* 成员头像叠成一簇：群主占中间上方，两个成员在下面两角；一个人居中，两个人并排；描边跟着所在的底色走。 */
 .gav {
   position: relative;
+  /* 成员头像各带 z-index 叠放，关在群头像自己的层里，不然滚动时会盖住右栏的粘性标题 */
+  isolation: isolate;
   flex: none;
   width: var(--gs);
   height: var(--gs);

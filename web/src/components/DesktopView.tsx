@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon } from "../icons.tsx";
+import { desktopMockScene } from "../mock.ts";
 import { MOCK, subscribeConnection, subscribeEvents, useApp } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
 import { startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
@@ -162,14 +163,11 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     setControl({ taken: false, mine: false });
     mine.current = false;
     if (MOCK) {
-      void import("../mock.ts").then(({ desktopMockScene }) => {
-        if (!active) return;
-        if (desktopMockScene() === "failed") {
-          setPhase("lost");
-          setError(t("无法连接云桌面，请确认云桌面已部署并启动。"));
-        } else { setPhase("ready"); if (takeOver) setControl({ taken: true, mine: true }); }
-      });
-      return () => { active = false; };
+      if (desktopMockScene() === "failed") {
+        setPhase("lost");
+        setError(t("无法连接云桌面，请确认云桌面已部署并启动。"));
+      } else { setPhase("ready"); if (takeOver) setControl({ taken: true, mine: true }); }
+      return;
     }
     const release = () => fetch("/api/desktop/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client: id, screen, action: "release" }) }).catch(() => undefined);
     const refresh = async () => {

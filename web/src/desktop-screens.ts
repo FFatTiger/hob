@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DesktopScreen, DesktopScreenUser } from "../../shared/types.ts";
+import { desktopMockScene } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";
@@ -102,18 +103,14 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
   const [snapshot, setSnapshot] = useState<DesktopScreensSnapshot>(() => shared);
   useEffect(() => {
     if (MOCK) {
-      let active = true;
-      void import("./mock.ts").then(({ desktopMockScene }) => {
-        if (!active) return;
-        if (desktopMockScene() === "ready" || desktopMockScene() === "deployed") {
-          setSnapshot({
-            screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
-            profiles: { hob: "hob" },
-            users: { hob: [{ assistantId: "hob", place: {} }] },
-            connected: true,
-          });
-        }
-      });
+      if (desktopMockScene() === "ready" || desktopMockScene() === "deployed") {
+        setSnapshot({
+          screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+          profiles: { hob: "hob" },
+          users: { hob: [{ assistantId: "hob", place: {} }] },
+          connected: true,
+        });
+      }
       // 演示和验收用：页面里发 hob-mock-desktop 事件（detail 是在不在运行，或完整快照），模拟云桌面状态变化
       const onMock = (event: Event) => {
         const detail = (event as CustomEvent).detail;
@@ -136,7 +133,7 @@ export function useDesktopScreens(): DesktopScreensSnapshot {
         });
       };
       window.addEventListener("hob-mock-desktop", onMock);
-      return () => { active = false; window.removeEventListener("hob-mock-desktop", onMock); };
+      return () => window.removeEventListener("hob-mock-desktop", onMock);
     }
     return subscribeDesktopScreens(setSnapshot);
   }, []);

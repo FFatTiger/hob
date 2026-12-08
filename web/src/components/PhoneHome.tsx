@@ -4,14 +4,14 @@
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
 import { useRef } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
-import { homeFeed, homeSuggestions } from "../home.ts";
+import { hasConfiguredChatModel, homeFeed, homeSuggestions } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { openJob, openRoutine, select, send, useApp } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
-import { AskCard, HomeSec, HomeTiles, LiveRow, type HomeTile } from "./HomeBits.tsx";
+import { AskCard, HomeModelCard, HomeSec, HomeTiles, LiveRow, type HomeTile } from "./HomeBits.tsx";
 
 type Part = "asks" | "live" | "today";
 
@@ -22,6 +22,7 @@ export function PhoneHome() {
   const data = homeFeed(s, now);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
   const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   // 一句话发给某个助手：进它的主对话再发，和电脑首页的胶囊同一条路
@@ -44,26 +45,30 @@ export function PhoneHome() {
 
       <HomeTiles tiles={tiles} />
 
-      {primary ? (
-        <button className="ph-say" onClick={() => void select(primary.id)}>
-          <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />
-          <span>{t("有事跟{assistant}说", { assistant: sendName(primary.name) })}</span>
-          <Icon name="send" size={16} />
-        </button>
-      ) : null}
-      {suggestions.length ? (
-        <div className="ph-sug">
-          {suggestions.map((item) => {
-            const owner = s.assistants.find((a) => a.id === item.assistantId);
-            return (
-              <button key={`${item.assistantId}:${item.text}`} className="sg" data-assistant={item.assistantId} onClick={() => say(item.assistantId, item.text)}>
-                <Avatar assistantId={item.assistantId} sprite={owner?.sprite ?? "hob"} size={18} />
-                <span>{item.text}</span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      {ready ? (
+        <>
+          {primary ? (
+            <button className="ph-say" onClick={() => void select(primary.id)}>
+              <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />
+              <span>{t("有事跟{assistant}说", { assistant: sendName(primary.name) })}</span>
+              <Icon name="send" size={16} />
+            </button>
+          ) : null}
+          {suggestions.length ? (
+            <div className="ph-sug">
+              {suggestions.map((item) => {
+                const owner = s.assistants.find((a) => a.id === item.assistantId);
+                return (
+                  <button key={`${item.assistantId}:${item.text}`} className="sg" data-assistant={item.assistantId} onClick={() => say(item.assistantId, item.text)}>
+                    <Avatar assistantId={item.assistantId} sprite={owner?.sprite ?? "hob"} size={18} />
+                    <span>{item.text}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </>
+      ) : <HomeModelCard />}
 
       {data.asks.length ? (
         <HomeSec part="asks" title={t("等你处理")} count={data.asks.length}>

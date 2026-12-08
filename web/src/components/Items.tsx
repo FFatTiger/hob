@@ -35,6 +35,7 @@ import {
   jumpToDelegation,
   jumpToHandback,
   openAssistantTopic,
+  openAddProvider,
   openFilePreview,
   openLoginDesktop,
   openLivePreview,
@@ -992,6 +993,7 @@ function ItemView({
     if (item.icon === "routine" && isRoutineDueNote(item.text, item.routineId)) {
       return <div className={`sys routine-note${fresh ? " enter-fade" : ""}`} data-item-id={item.id}><Icon name="clock" size={14} /><span>{item.text.replace(/，检查到：[\s\S]*$/u, "")}</span></div>;
     }
+    const openSetup = !item.handbackId && !item.targetGroupId && !item.targetTopicId && item.icon === "info" && item.text.includes("尚未配置模型");
     const openTarget = !item.handbackId && !(item.icon === "skill" && item.path)
       ? item.targetGroupId
         ? () => void openNoteGroup(item.targetGroupId!)
@@ -1003,7 +1005,7 @@ function ItemView({
     if (item.detail) return <NoteWithDetail icon={item.icon} text={item.text} detail={item.detail} fresh={fresh} itemId={item.id} onOpenTarget={openTarget} />;
     return (
       <div className={`sys${fresh ? " enter-fade" : ""}`} id={item.handbackId ? `handback-${item.handbackId}` : undefined} data-item-id={item.id}>
-        {openTarget ? <button className="sys-group" onClick={openTarget}>{item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}{item.text}</button> : <>
+        {openTarget ? <button className="sys-group" onClick={openTarget}>{item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}{item.text}</button> : openSetup ? <button type="button" className="sys-group sys-setup" onClick={() => openAddProvider()}><Icon name={NOTE_ICON[item.icon]} size={14} /><span>{item.text}</span></button> : <>
           {item.icon !== "split" ? <Icon name={NOTE_ICON[item.icon]} size={14} /> : null}
           {item.handbackId ? <button onClick={() => void jumpToHandback("hob", item.handbackId!, true)}>{item.text}</button> : item.icon === "skill" && item.path ? <button onClick={() => openFilePreview(item.path!)}>{item.text}</button> : item.icon === "memory" ? <span className="sys-memory" title={item.text}>{item.text.replace(/[:：,，;；、]+\s*$/u, "")}</span> : item.text}
         </>}

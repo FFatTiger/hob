@@ -203,6 +203,8 @@ export interface State {
   appReturnSheet: boolean; // 手机从右栏「应用」页签进应用时记下右栏是否展开
   appFromTab: boolean; // 手机从底部「应用」标签进应用时记下，返回回到标签页
   settingsReturn: { openAppId: string | null; appReturn: PanelPage[] | null; appReturnSheet: boolean; appFromTab: boolean } | null; // 从应用页跳到设置→应用时记下上一级
+  settingsOrigin: { kind: "home" } | { kind: "chat" } | { kind: "page"; page: Exclude<State["page"], "main" | "settings"> } | null; // 进设置前所在的页面：配好第一个模型时直接回去
+  hasAssistantReply: boolean; // 是否收到过至少一条非流式助手回复：第一次收到后才弹通知提示
   appLog: AppLogLine[] | null; // 打开着的应用最近的输出；null 是还没取到
   /** 打开着的应用的访问和运行数据；null 是还没取到 */
   appStats: AppStats | null;
@@ -477,6 +479,8 @@ function initial(): State {
     appReturnSheet: false,
     appFromTab: false,
     settingsReturn: null,
+    settingsOrigin: null,
+    hasAssistantReply: false,
     appLog: null,
     appStats: null,
     appKey: null,
@@ -1720,6 +1724,7 @@ function applyEventState(ev: HobEvent) {
       });
       break;
     case "item": {
+      if (ev.item.kind === "assistant" && !ev.item.streaming && !state.hasAssistantReply) set({ hasAssistantReply: true });
       const key = assistantSessionKey(ev.assistantId, ev.topicId);
       const list = state.items[key];
       if (!list) break;
@@ -1729,6 +1734,7 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({
         items: { ...s.items, [key]: mergeItems(list, ev.item) },
         ...(mine ? { pending: { ...s.pending, [key]: outbox.filter((p) => p !== mine) } } : {}),
+        ...(ev.item.kind === "assistant" && !ev.item.streaming ? { hasAssistantReply: true } : {}),
       }));
       break;
     }
@@ -1830,6 +1836,7 @@ function applyEventState(ev: HobEvent) {
       });
       break;
     case "group-item": {
+      if (ev.item.kind === "assistant" && !ev.item.streaming && !state.hasAssistantReply) set({ hasAssistantReply: true });
       const list = state.groupItems[ev.groupId];
       if (!list) break;
       const key = `group:${ev.groupId}`;
@@ -1839,6 +1846,7 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({
         groupItems: { ...s.groupItems, [ev.groupId]: mergeItems(list, ev.item) as GroupItem[] },
         ...(mine ? { pending: { ...s.pending, [key]: outbox.filter((p) => p !== mine) } } : {}),
+        ...(ev.item.kind === "assistant" && !ev.item.streaming ? { hasAssistantReply: true } : {}),
       }));
       break;
     }
@@ -2352,7 +2360,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2637,6 +2645,7 @@ async function loadItems(id: string, topicId?: string | null) {
       drafts: mergePage(s.drafts, page.drafts),
       cards: mergePage(s.cards, page.cards ?? []),
       delegations: mergePage(s.delegations, page.delegations ?? []),
+      ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
     for (const event of events) applyEvent(event);
   } catch (e) {
@@ -2668,6 +2677,7 @@ export function loadOlderItems(id: string, retry = false, topicId?: string | nul
           jobs: { ...index(page.jobs), ...s.jobs }, approvals: { ...index(page.approvals), ...s.approvals },
           cards: { ...index(page.cards ?? []), ...s.cards },
           drafts: { ...index(page.drafts), ...s.drafts }, delegations: { ...index(page.delegations ?? []), ...s.delegations },
+          ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
     } catch (e) {
@@ -2704,6 +2714,7 @@ async function loadGroupItems(id: string) {
       jobs: mergePage(s.jobs, page.jobs),
       approvals: mergePage(s.approvals, page.approvals),
       cards: mergePage(s.cards, page.cards ?? []),
+      ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
     for (const event of events) applyEvent(event);
   } catch (e) {
@@ -2733,6 +2744,7 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> { 
           jobs: { ...index(page.jobs), ...s.jobs },
           approvals: { ...index(page.approvals), ...s.approvals },
           cards: { ...index(page.cards ?? []), ...s.cards },
+          ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
     } catch (e) {
@@ -4515,16 +4527,60 @@ export async function jumpToItem(assistantId: string, itemId: string) {
   });
 }
 
+function captureSettingsOrigin(): State["settingsOrigin"] {
+  if (state.page === "settings") return state.settingsOrigin;
+  if (state.page === "main") {
+    if (state.sel || state.gsel) return { kind: "chat" };
+    return { kind: "home" };
+  }
+  return { kind: "page", page: state.page };
+}
+
 export function openSettings() {
-  set({ page: "settings", section: null, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+  const settingsOrigin = captureSettingsOrigin();
+  set({ page: "settings", section: null, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, settingsOrigin });
+}
+
+/** 从首页或对话报错直接打开「添加服务商」表单。 */
+export function openAddProvider() {
+  const settingsOrigin = captureSettingsOrigin();
+  set({
+    page: "settings",
+    section: "providers",
+    sub: { kind: "addProvider", title: t("添加服务商") },
+    settingsAnchor: null,
+    sheet: false,
+    panelStack: [],
+    scrollTarget: null,
+    ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
+    settingsReturn: null,
+    settingsOrigin,
+  });
+}
+
+/** 配好第一个可用模型后直接回到来之前的页面（首页或对话）。 */
+export function finishFirstModelSetup() {
+  const origin = state.settingsOrigin;
+  if (origin?.kind === "chat" && (state.sel || state.gsel)) {
+    set({ page: "main", section: null, sub: null, settingsAnchor: null, settingsReturn: null, settingsOrigin: null });
+    return;
+  }
+  if (origin?.kind === "page") {
+    set({ page: origin.page, section: null, sub: null, settingsAnchor: null, settingsReturn: null, settingsOrigin: null });
+    return;
+  }
+  goHome();
+  if (isNarrow()) set({ mtab: "home" });
 }
 
 /** 从别的页跳到设置里的某一页（比如应用地址打不开时去设置 → 应用）。 */
 export function openSettingsSection(section: SettingsSection) {
+  const settingsOrigin = captureSettingsOrigin();
   const settingsReturn = state.page === "apps"
     ? { openAppId: state.openAppId, appReturn: state.appReturn, appReturnSheet: state.appReturnSheet, appFromTab: state.appFromTab }
     : null;
-  set({ page: "settings", section, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn });
+  set({ page: "settings", section, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn, settingsOrigin });
 }
 
 export function closeSettings() {

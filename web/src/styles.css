@@ -1731,6 +1731,13 @@ svg.i {
   align-items: center;
   gap: var(--sp-6);
 }
+.hello.setup-stay {
+  margin: var(--sp-7) 0 var(--sp-4);
+  padding: 0;
+}
+.hello.setup-stay .setup {
+  margin-top: 0;
+}
 .col {
   width: 100%;
   max-width: 724px;
@@ -1776,6 +1783,11 @@ svg.i {
 }
 @media (hover: hover) {
   .sys-group:hover { color: var(--text); }
+}
+.sys-setup {
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .sys-memory {
   max-width: min(360px, calc(100vw - 80px));
@@ -4131,14 +4143,14 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 .push-prompt {
   position: fixed;
-  top: calc(14px + env(safe-area-inset-top, 0px));
-  left: 50%;
-  transform: translateX(-50%);
+  right: 20px;
+  bottom: 84px;
   z-index: var(--z-toast);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-7);
-  width: min(620px, calc(100vw - 28px));
+  gap: var(--sp-4) var(--sp-7);
+  width: min(400px, calc(100vw - 40px));
   padding: var(--sp-5) var(--sp-6) var(--sp-5) var(--sp-7);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -4148,7 +4160,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   animation: enter-fade var(--t-mid) var(--ease-in);
 }
 .push-prompt-main {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
   font-size: var(--fs-md);
   line-height: 1.45;
@@ -4160,20 +4172,23 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 .push-prompt-actions .hob-btn { padding: 0 var(--sp-5); }
 .push-prompt-error {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 15px;
-  right: 15px;
-  padding: var(--sp-3) var(--sp-5);
-  border-radius: var(--r-md);
-  background: var(--card);
+  flex-basis: 100%;
   color: var(--danger, #d93f2f);
   font-size: var(--fs-sm);
   line-height: 1.45;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
-@media (max-width: 520px) {
-  .push-prompt { align-items: flex-start; flex-direction: column; gap: var(--sp-4); padding: var(--sp-6) var(--sp-6); }
+@media (max-width: 767px) {
+  .push-prompt {
+    left: 14px;
+    right: 14px;
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding: var(--sp-6);
+  }
+  .push-prompt-main { flex-basis: auto; }
   .push-prompt-actions { width: 100%; }
   .push-prompt-actions .hob-btn { flex: 1; }
 }
@@ -9088,7 +9103,26 @@ main.home { align-items: flex-start; }
 
 /* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，卡片是浅灰分组 */
 /* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
-.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-sug, .hs-tiles) { max-width: 720px; }
+.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles) { max-width: 720px; }
+.home-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-7);
+  width: 100%;
+  padding: var(--sp-8) var(--sp-9);
+  border-radius: 22px;
+  background: var(--field);
+}
+.home-setup-t {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  color: var(--text);
+}
+.home-setup .hob-btn {
+  flex: none;
+  white-space: nowrap;
+}
 .hboard { width: 100%; margin-top: 28px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px 32px; align-items: start; text-align: left; }
 .hboard.single { grid-template-columns: minmax(0, 720px); justify-content: center; }
 .hcol { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
@@ -9907,6 +9941,10 @@ main.home { align-items: flex-start; }
 /* 三个数字：一行三格；方块本身和电脑端共用 .hs-tile，这里只管和上面日期的距离 */
 .ph .hs-tiles { margin-top: var(--sp-8); }
 /* 有事跟助手说：整行一颗胶囊，左边小头像，右边发送图标；点了进主助手的对话 */
+.ph .home-setup {
+  margin-top: var(--sp-7);
+  padding: var(--sp-7) var(--sp-8);
+}
 .ph-say {
   display: flex;
   align-items: center;

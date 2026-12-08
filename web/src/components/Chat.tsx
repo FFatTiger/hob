@@ -10,6 +10,7 @@ import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
 import { Avatar } from "../sprites.tsx";
+import { hasConfiguredChatModel } from "../home.ts";
 import { applyMention, filterMembers, groupSuggestionPrefix, isImeCompositionEvent, mentionAt, stepPick } from "../mention.ts";
 import {
   assistantSessionKey,
@@ -22,6 +23,7 @@ import {
   groupSpeaking,
   leaveChat,
   loadOlderGroupItems,
+  openAddProvider,
   openSettings,
   openSheet,
   removeAttachment,
@@ -421,13 +423,26 @@ export function examples(): string[] {
   return [t("查看这台电脑的磁盘和内存占用"), t("每天早上 9 点给我一份科技新闻简报"), t("把附件里的会议记录整理成要点")];
 }
 
+function SetupModelCard() {
+  return (
+    <div className="setup">
+      <div>{t("开始使用前，请先添加模型服务商并选择模型。")}</div>
+      <button
+        className="hob-btn hob-btn-primary"
+        onClick={() => openAddProvider()}
+      >
+        {t("前往设置")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * 还没有任何消息时：说明这个助手做什么。还没配模型就先引导去设置，否则发出去只会得到一行报错。
  */
 function EmptyChat({ a }: { a: AssistantSummary }) {
   const s = useApp();
-  const models = s.settings.settings.models;
-  const ready = models.roster.length > 0 && models.conversation.ref !== "";
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   return (
     <div className="hello">
       <Avatar assistantId={a.id} sprite={a.sprite} size={88} free motion="home" />
@@ -455,18 +470,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
           </div>
         ) : null
       ) : (
-        <div className="setup">
-          <div>{t("开始使用前，请先添加模型服务商并选择模型。")}</div>
-          <button
-            className="hob-btn hob-btn-primary"
-            onClick={() => {
-              openSettings();
-              setSection("providers");
-            }}
-          >
-            {t("前往设置")}
-          </button>
-        </div>
+        <SetupModelCard />
       )}
     </div>
   );
@@ -582,11 +586,13 @@ function ConversationBody({ className, scrollRef, onScroll, state, scrollId, thi
   const s = useApp();
   const assistants = s.assistants;
   const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   return <>
     <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty ? " mid" : ""}`}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
       {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
+      {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
       {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = composerDraft(s).text.length > 0;

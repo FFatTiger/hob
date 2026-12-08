@@ -145,6 +145,16 @@ describe("对话卡片出处", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("未配模型的提示行渲染为可点击按钮", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    try {
+      const at = "2026-01-01T00:00:00Z";
+      const missing: Item = { kind: "note", id: "nm1", at, icon: "info", text: "尚未配置模型。请在「设置 → 服务商」中添加服务商，再到「设置 → 模型」选择模型" };
+      const html = renderToStaticMarkup(<ItemList items={[missing]} />);
+      expect(html).toMatch(/<button type="button" class="sys-group sys-setup"[^>]*>[\s\S]*?尚未配置模型/);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("定时任务到执行时间那一行：新记录按 routineId 认，老记录按文字认，检查到的内容不显示", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     try {

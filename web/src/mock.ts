@@ -4425,11 +4425,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     status: {
       running: false,
-      lastSuccessAt: minsAgo(6 * 60),
-      lastSuccessSize: 18_420_000,
-      lastSuccessName: "hob-backup-2026-05-15T04-00-00-000Z.tar.gz.enc",
-      nextRunAt: "2026-05-16T04:00:00.000Z",
-      archiveCount: 7,
+      lastErrorAt: minsAgo(48 * 60),
+      lastError: "未设置备份口令，无法开始加密备份。请先在「设置 → 备份」设置口令。",
     },
     workDirBytes: 42_500_000,
   };
@@ -5155,11 +5152,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           throw new Error("填好备份目标和口令后才能开启");
         }
       }
+      const becameEnabled = !mockBackup.settings.enabled && body.backup.enabled;
+      const nowIso = new Date().toISOString();
+      const [hh = "04", mm = "00"] = body.backup.time.split(":");
+      const nextRun = new Date();
+      nextRun.setHours(Number(hh), Number(mm), 0, 0);
+      if (nextRun.getTime() <= Date.now()) nextRun.setDate(nextRun.getDate() + 1);
       mockBackup = {
         ...mockBackup,
         revision: mockBackup.revision + 1,
         settings: clone(body.backup),
         secretsConfigured: nextSecretsConfigured,
+        status: {
+          ...mockBackup.status,
+          lastConfigChangedAt: nowIso,
+          ...(becameEnabled ? { lastEnabledAt: nowIso } : {}),
+          ...(body.backup.enabled ? { nextRunAt: nextRun.toISOString() } : { nextRunAt: undefined }),
+        },
       };
       emit({ type: "backup" });
       return clone(mockBackup);

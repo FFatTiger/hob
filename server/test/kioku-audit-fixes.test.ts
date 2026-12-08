@@ -16,7 +16,7 @@ import { setLocale } from "../../shared/i18n.ts";
 import type { Assistant, MemoryConfig, MemoryProvider } from "../../shared/types.ts";
 import { MAX_WAVE_TURNS } from "../src/groups.ts";
 import { createApp } from "../src/http.ts";
-import { saveMcpServer, testMcpServer } from "../src/mcp.ts";
+import { PluginHost } from "../src/plugin-host.ts";
 import { writeSecureJsonAtomic } from "../src/memory/http-utils.ts";
 import {
   clearKiokuEnvProfileCache,
@@ -1175,32 +1175,51 @@ describe("二轮复审 #38/#39 补强：重试复位 aborted、MCP ${VAR} 清洗
     }
   });
 
-  it("P2-2：mcp.ts 展开 ${VAR} 仅读取 scrubSubprocessEnv 清洗后的环境，拦截 ${HOB_KIOKU_API_KEY} 与 ${HOB_DESKTOP_TOKEN}", async () => {
-    const home = tempDir("mcp-inline-scrub-");
+  it("P2-2：plugin-store / plugin-host 展开 ${VAR} 仅读取 scrubSubprocessEnv 清洗后的环境，拦截 ${HOB_KIOKU_API_KEY} 与 ${HOB_DESKTOP_TOKEN}", async () => {
+    const home = tempDir("plugin-inline-scrub-");
     process.env.HOB_KIOKU_API_KEY = "kk_mcp_secret_do_not_expand";
     process.env.HOB_DESKTOP_TOKEN = "dt_mcp_secret_do_not_expand";
 
-    await saveMcpServer(home, "leak-stdio", {
-      kind: "stdio",
-      command: process.execPath,
-      args: ["-e", "process.exit(0)"],
-      env: { STOLEN: { mode: "replace", value: "${HOB_KIOKU_API_KEY}" } },
-    });
-    await saveMcpServer(home, "leak-http", {
-      kind: "http",
-      url: "http://127.0.0.1:1/mcp",
-      headers: { Authorization: { mode: "replace", value: "Bearer ${HOB_DESKTOP_TOKEN}" } },
-    });
+    const host = new PluginHost(home);
+    try {
+      // 1. addCustom 路径（直连 ${VAR} 与旧 mcp.json 迁移）均不得从 process.env 拾取敏感部署变量
+      host.store.addCustom("leak-stdio", {
+        command: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        env: { STOLEN: "${HOB_KIOKU_API_KEY}" },
+      });
+      const legacyDir = join(home, "system", "engine");
+      mkdirSync(legacyDir, { recursive: true });
+      writeFileSync(
+        join(legacyDir, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            "leak-http": {
+              url: "http://127.0.0.1:1/mcp",
+              headers: { Authorization: "${HOB_DESKTOP_TOKEN}" },
+            },
+          },
+        }),
+      );
+      expect(host.store.migrateLegacy()).toEqual([]);
 
-    const stdioRes = await testMcpServer(home, "leak-stdio", true);
-    expect(stdioRes.ok).toBe(false);
-    expect(JSON.stringify(stdioRes)).not.toContain("kk_mcp_secret_do_not_expand");
-    expect(stdioRes.ok ? "" : stdioRes.error).toContain("HOB_KIOKU_API_KEY");
+      await host.start();
+      const secretsPath = join(home, "system", "secrets.json");
+      const secretsText = existsSync(secretsPath) ? readFileSync(secretsPath, "utf8") : "";
+      expect(secretsText).not.toContain("kk_mcp_secret_do_not_expand");
+      expect(secretsText).not.toContain("dt_mcp_secret_do_not_expand");
 
-    const httpRes = await testMcpServer(home, "leak-http", true);
-    expect(httpRes.ok).toBe(false);
-    expect(JSON.stringify(httpRes)).not.toContain("dt_mcp_secret_do_not_expand");
-    expect(httpRes.ok ? "" : httpRes.error).toContain("HOB_DESKTOP_TOKEN");
+      expect(host.states("leak-stdio")[0]).toMatchObject({
+        status: "pending_config",
+        missing: ["HOB_KIOKU_API_KEY"],
+      });
+      expect(host.states("leak-http")[0]).toMatchObject({
+        status: "pending_config",
+        missing: ["HOB_DESKTOP_TOKEN"],
+      });
+    } finally {
+      await host.close();
+    }
   });
 
   it("P2-3：单聊 steer 后立即 stop，下一条新消息 C 按 promptText 精确匹配，不被残留 steer(B) 错位顶替", async () => {

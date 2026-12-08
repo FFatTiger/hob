@@ -1,18 +1,11 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCb, type DecipherGCM } from "node:crypto";
 import {
   closeSync,
-  createReadStream,
-  createWriteStream,
-  mkdirSync,
   openSync,
   readSync,
-  renameSync,
-  rmSync,
   statSync,
 } from "node:fs";
-import { dirname } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 
 export const BACKUP_CRYPTO_MAGIC = Buffer.from("HOBBAK01", "ascii");
 export const BACKUP_CRYPTO_VERSION = 1;
@@ -179,47 +172,4 @@ export function decryptBackupStream(input: Readable, password: string): Readable
   });
 
   return out;
-}
-
-/**
- * 使用 scrypt + AES-256-GCM 流式加密备份文件。
- */
-export async function encryptBackupFile(inputPath: string, outputPath: string, password: string): Promise<void> {
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const tmpPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await pipeline(
-      encryptBackupStream(createReadStream(inputPath), password),
-      createWriteStream(tmpPath, { mode: 0o600 }),
-    );
-    renameSync(tmpPath, outputPath);
-  } catch (error) {
-    rmSync(tmpPath, { force: true });
-    throw error;
-  }
-}
-
-/**
- * 解密 Hob 加密备份文件。校验 magic、版本、header AAD 与 GCM authTag。
- */
-export async function decryptBackupFile(inputPath: string, outputPath: string, password: string): Promise<void> {
-  if (!password) throw new Error("该备份已加密，请提供备份口令。");
-  const stat = statSync(inputPath);
-  if (stat.size < HEADER_LEN + TAG_LEN) {
-    throw new Error("备份文件已损坏或不是有效的 Hob 加密备份。");
-  }
-  mkdirSync(dirname(outputPath), { recursive: true });
-  const tmpPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await pipeline(
-      decryptBackupStream(createReadStream(inputPath), password),
-      createWriteStream(tmpPath, { mode: 0o600 }),
-    );
-    renameSync(tmpPath, outputPath);
-  } catch (error) {
-    rmSync(tmpPath, { force: true });
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes("格式无效") || msg.includes("不支持") || msg.includes("已损坏")) throw error;
-    throw new Error("解密失败：口令错误或备份文件已被篡改。", { cause: error });
-  }
 }

@@ -1,6 +1,5 @@
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage } from "node:http";
-import type { serve } from "@hono/node-server";
 import type { Duplex } from "node:stream";
 import type { HobRuntime } from "./runtime.ts";
 import { validCookie } from "./http.ts";
@@ -180,16 +179,4 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
     handle,
     close: () => { for (const client of wss.clients) client.terminate(); wss.close(); },
   };
-}
-
-export function attachDesktopWebSocket(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const endpoint = createDesktopUpgrade(runtime);
-  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    let pathname = "";
-    try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { return; }
-    if (pathname !== "/api/desktop/vnc") return;
-    endpoint.handle(req, socket, head);
-  };
-  server.on("upgrade", upgrade);
-  return () => { server.off("upgrade", upgrade); endpoint.close(); };
 }

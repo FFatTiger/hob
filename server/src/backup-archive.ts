@@ -1,16 +1,11 @@
 import {
   createReadStream,
-  createWriteStream,
   existsSync,
-  mkdirSync,
   readlinkSync,
-  renameSync,
-  rmSync,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { BACKUP_CATEGORIES } from "../../shared/backup.ts";
 import type {
@@ -334,36 +329,6 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
   }
 
   return { archiveName, manifest, stream: out };
-}
-
-export interface CreateBackupArchiveOptions extends CreateBackupStreamOptions {
-  outputDir: string;
-}
-
-export interface CreatedBackupArchive {
-  archivePath: string;
-  archiveName: string;
-  size: number;
-  manifest: BackupManifest;
-}
-
-/**
- * 把备份流直接写到目标目录中的临时名再改名，不在 os.tmpdir() 落地中间文件。
- */
-export async function createBackupArchive(options: CreateBackupArchiveOptions): Promise<CreatedBackupArchive> {
-  const { archiveName, manifest, stream } = createBackupStream(options);
-  mkdirSync(options.outputDir, { recursive: true });
-  const archivePath = join(options.outputDir, archiveName);
-  const tmpDest = `${archivePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await pipeline(stream, createWriteStream(tmpDest, { mode: 0o600 }));
-    renameSync(tmpDest, archivePath);
-    const size = statSync(archivePath).size;
-    return { archivePath, archiveName, size, manifest };
-  } catch (error) {
-    rmSync(tmpDest, { force: true });
-    throw error;
-  }
 }
 
 function openGunzipTarStream(input: Readable, encrypted: boolean, password?: string): Readable {

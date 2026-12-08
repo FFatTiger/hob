@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HobEvent } from "../../shared/types.ts";
 import { runCli } from "../src/cli.ts";
 import { createCliClient, normalizeConnectHost, readLocalConfigSnapshot, type CliClient } from "../src/cli-client.ts";
-import { buildWaybarPayload, createNotifySendNotifier, NotificationTracker, type DesktopNotification, type StatusSummary } from "../src/cli-status.ts";
+import { displayWidth, stripAnsi } from "../src/cli-sprite.ts";
+import { buildWaybarPayload, createNotifySendNotifier, formatStatusText, NotificationTracker, type DesktopNotification, type StatusSummary } from "../src/cli-status.ts";
 import { LAYOUT_VERSION, layoutFile, writeConfig } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
@@ -127,10 +128,16 @@ describe("hob CLI 入口、status、doctor 与 Linux 桌面联动", () => {
     });
     expect(codeText).toBe(0);
     const rendered = textOut.join("");
+    expect(rendered).toContain("╭─");
     expect(rendered).toContain("运行中");
+    expect(rendered).toContain("进行中的任务 (1)");
     expect(rendered).toContain("检查构建日志");
+    expect(rendered).toContain("待确认 (1)");
     expect(rendered).toContain("允许部署到测试环境吗？");
     expect(rendered).toContain("█");
+    const renderedLines = rendered.trimEnd().split("\n");
+    expect(renderedLines.every((line) => /^[╭│├╰]/.test(line))).toBe(true);
+    expect(renderedLines.every((line) => displayWidth(line) <= 74)).toBe(true);
   });
 
   it("在服务离线时优雅降级并读取本地 HOB_HOME 概况", async () => {
@@ -345,17 +352,37 @@ describe("hob CLI 入口、status、doctor 与 Linux 桌面联动", () => {
       fetchImpl: spyFetch,
       env: {},
     });
-    expect(seenHeaders.length).toBeGreaterThanOrEqual(3);
-    expect(seenHeaders.every((entry) => entry.cookie === undefined)).toBe(true);
-
-    seenHeaders.length = 0;
-    await runCli(["doctor", "--home", hob.home, "--url", `http://localhost:${hob.runtime.config.port}`, "--json"], {
+    // 本机通配地址但异端口或异协议时不附带 Cookie
+    await runCli(["doctor", "--home", hob.home, "--url", `http://0.0.0.0:${hob.runtime.config.port + 1}`, "--json"], {
       stdout: () => undefined,
       stderr: () => undefined,
       fetchImpl: spyFetch,
       env: {},
     });
-    expect(seenHeaders[0]?.cookie).toMatch(/^hob=[0-9a-f]+\.[0-9a-f]+$/);
+    await runCli(["doctor", "--home", hob.home, "--url", `https://0.0.0.0:${hob.runtime.config.port}`, "--json"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl: spyFetch,
+      env: {},
+    });
+    expect(seenHeaders.length).toBeGreaterThanOrEqual(5);
+    expect(seenHeaders.every((entry) => entry.cookie === undefined)).toBe(true);
+
+    // 同协议、同端口下的 localhost 与本机通配地址（0.0.0.0 / [::]）附带本地签发 Cookie
+    for (const allowedUrl of [
+      `http://localhost:${hob.runtime.config.port}`,
+      `http://0.0.0.0:${hob.runtime.config.port}`,
+      `http://[::]:${hob.runtime.config.port}`,
+    ]) {
+      seenHeaders.length = 0;
+      await runCli(["doctor", "--home", hob.home, "--url", allowedUrl, "--json"], {
+        stdout: () => undefined,
+        stderr: () => undefined,
+        fetchImpl: spyFetch,
+        env: {},
+      });
+      expect(seenHeaders[0]?.cookie).toMatch(/^hob=[0-9a-f]+\.[0-9a-f]+$/);
+    }
 
     const err: string[] = [];
     expect(await runCli(["status", "--url", "ftp://example.com"], { stdout: () => undefined, stderr: (s) => err.push(s) })).toBe(1);
@@ -428,5 +455,59 @@ describe("hob CLI 入口、status、doctor 与 Linux 桌面联动", () => {
       body: "旧审批",
       urgency: "normal",
     });
+  });
+
+  it("formatStatusText 在彩色、窄屏、离线与监听模式下保持等宽卡片对齐与分区结构", () => {
+    const base: StatusSummary = {
+      running: true,
+      version: "1.24.1",
+      url: "http://127.0.0.1:30148",
+      home: "/tmp/hob-card-layout-test",
+      layoutVersion: 2,
+      assistant: { id: "dev", name: "开发", sprite: "server:green", busy: true },
+      assistants: { total: 4, busy: 1, unread: 2 },
+      approvals: {
+        pending: 1,
+        items: [{ id: "apr-1", assistantId: "hob", assistantName: "Hob", title: "允许部署到生产环境并重启服务吗？" }],
+      },
+      jobs: {
+        running: 1,
+        queued: 1,
+        waiting: 0,
+        done: 5,
+        problem: 0,
+        active: [
+          { id: "t-1", assistantId: "dev", assistantName: "开发", title: "执行完整的回归测试套件并汇总结果", status: "running", step: "vitest run" },
+        ],
+      },
+      apps: { running: 2, failed: 0, total: 2 },
+    };
+
+    const coloredWatch = formatStatusText(base, { color: true, watching: true, columns: 64 });
+    const lines = coloredWatch.trimEnd().split("\n");
+    expect(lines.every((line) => /^[╭│├╰]/.test(stripAnsi(line)))).toBe(true);
+    expect(lines.every((line) => displayWidth(line) <= 64)).toBe(true);
+    const plain = stripAnsi(coloredWatch);
+    expect(plain).toContain("Hob v1.24.1 · 开发");
+    expect(plain).toContain("进行中的任务 (1)");
+    expect(plain).toContain("待确认 (1)");
+    expect(plain).toContain("实时监听中 · 按 Ctrl+C 退出");
+
+    const offline = formatStatusText(
+      {
+        ...base,
+        running: false,
+        approvals: { pending: 0, items: [] },
+        jobs: { running: 0, queued: 0, waiting: 0, done: 0, problem: 0, active: [] },
+        apps: { running: 0, failed: 0, total: 0 },
+        error: "端口未监听（服务未启动）",
+      },
+      { color: false },
+    );
+    const offlineLines = offline.trimEnd().split("\n");
+    expect(offlineLines.every((line) => /^[╭│├╰]/.test(line))).toBe(true);
+    expect(offlineLines.every((line) => displayWidth(line) <= 74)).toBe(true);
+    expect(offline).toContain("未运行");
+    expect(offline).toContain("端口未监听（服务未启动）");
   });
 });

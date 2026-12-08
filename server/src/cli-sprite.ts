@@ -152,6 +152,42 @@ export function renderTerminalFlame(options: RenderFlameOptions = {}): string[] 
   return out;
 }
 
+/** 在文本右侧按终端显示列宽补齐空格。 */
+export function padDisplayEnd(text: string, targetWidth: number): string {
+  const gap = targetWidth - displayWidth(text);
+  return gap > 0 ? `${text}${" ".repeat(gap)}` : text;
+}
+
+/** 按终端显示列宽截断文本（保留 ANSI 颜色并在截断时重置，超出以 … 结尾）。 */
+export function truncateDisplay(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return "";
+  if (displayWidth(text) <= maxWidth) return text;
+  if (maxWidth === 1) return "…";
+  let out = "";
+  let width = 0;
+  let hasAnsi = false;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\x1b" && text[i + 1] === "[") {
+      const end = text.indexOf("m", i + 2);
+      if (end !== -1) {
+        out += text.slice(i, end + 1);
+        hasAnsi = true;
+        i = end + 1;
+        continue;
+      }
+    }
+    const cp = text.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const chWidth = displayWidth(ch);
+    if (width + chWidth > maxWidth - 1) break;
+    out += ch;
+    width += chWidth;
+    i += ch.length;
+  }
+  return hasAnsi ? `${out}\x1b[0m…` : `${out}…`;
+}
+
 /** 将左侧像素图与右侧文本行水平拼排。 */
 export function sideBySide(left: readonly string[], right: readonly string[], gap = 3): string[] {
   const leftWidth = left.reduce((max, line) => Math.max(max, displayWidth(line)), 0);

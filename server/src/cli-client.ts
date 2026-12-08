@@ -70,7 +70,7 @@ function effectivePort(url: URL): string {
   return url.port || (url.protocol === "https:" ? "443" : "80");
 }
 
-/** 仅允许向与本地配置同源（同协议、同端口、同主机或同端口回环地址）的目标发送本地 cookieSecret 签发的 Cookie，避免 --url 指向远端或本机其他端口时泄露凭据。 */
+/** 仅允许向与本地配置同源（同协议、同端口、同主机或同端口回环/本机通配地址）的目标发送本地 cookieSecret 签发的 Cookie，避免 --url 指向远端、异协议或本机其他端口时泄露凭据。 */
 export function canUseLocalCookie(targetUrl: string, localConfig: LocalConfigSnapshot): boolean {
   let target: URL;
   let local: URL;
@@ -82,8 +82,8 @@ export function canUseLocalCookie(targetUrl: string, localConfig: LocalConfigSna
   }
   if (target.protocol !== "http:" && target.protocol !== "https:") return false;
   if (target.protocol !== local.protocol || effectivePort(target) !== effectivePort(local)) return false;
-  const host = target.hostname.toLowerCase();
-  const localHost = local.hostname.toLowerCase();
+  const host = normalizeConnectHost(target.hostname.toLowerCase());
+  const localHost = normalizeConnectHost(local.hostname.toLowerCase());
   if (host === localHost) return true;
   return LOOPBACK_HOSTS.has(host) && LOOPBACK_HOSTS.has(localHost);
 }

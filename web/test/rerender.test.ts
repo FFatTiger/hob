@@ -41,10 +41,10 @@ describe("首页只订阅自己用的那几项", () => {
   it("挑出来的值没变就不重画，变了才重画", async () => {
     await fixture();
     expect((await renders()).picked).toBe(1);
-    await go("search", "写");
+    await go("search", "assistants");
     await page.waitForFunction(() => (window as unknown as Probe).__renders.picked === 2);
-    // 同一个值再 set 一次：state 换了新对象，挑出来的还是「写」，不该再画一遍
-    await go("search", "写");
+    // 同一个值再 set 一次：state 换了新对象，挑出来的还是「assistants」，不该再画一遍
+    await go("search", "assistants");
     await page.waitForTimeout(100);
     expect((await renders()).picked).toBe(2);
   }, BROWSER_TEST_TIMEOUT);
@@ -57,8 +57,8 @@ describe("首页只订阅自己用的那几项", () => {
     expect(await where()).toEqual({ mobile: "list", gsel: null });
     await page.waitForTimeout(100);
     expect((await renders()).home).toBe(1);
-    // 对照：搜索词变了，首页这一片真的重画，说明上面的计数不是死的
-    await go("search", "写");
+    // 对照：筛选条件变了，首页这一片真的重画，说明上面的计数不是死的
+    await go("search", "assistants");
     await page.waitForFunction(() => (window as unknown as Probe).__renders.home === 2);
   }, BROWSER_TEST_TIMEOUT);
 });

@@ -147,7 +147,6 @@ export const EN: Record<string, TranslationEntry> = {
   "每 {n} 分钟": "Every {n} min",
   "每小时整点": "Every hour on the hour",
   "{point}（一次）": "{point} (once)",
-  "没有设置时间": "No time set",
   "今天 {time}": "Today {time}",
   "昨天 {time}": "Yesterday {time}",
   "明天 {time}": "Tomorrow {time}",

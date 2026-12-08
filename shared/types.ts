@@ -2245,7 +2245,7 @@ export interface AnswerApprovalBody {
 
 /* ---------------- 定期备份与恢复 ---------------- */
 
-export type BackupTargetType = "local" | "sftp" | "s3";
+export type BackupTargetType = "local" | "sftp" | "s3" | "webdav";
 
 export type BackupCategory =
   | "conversations"
@@ -2278,6 +2278,13 @@ export interface BackupS3Target {
   region: string;
 }
 
+export interface BackupWebdavTarget {
+  url: string;
+  user: string;
+  /** 用户确认过的自签名证书 SHA-256 指纹 */
+  certFingerprint?: string;
+}
+
 export interface BackupRetentionSettings {
   keepDaily: number;
   keepWeekly: number;
@@ -2296,6 +2303,7 @@ export interface BackupSettings {
   local: BackupLocalTarget;
   sftp: BackupSftpTarget;
   s3: BackupS3Target;
+  webdav: BackupWebdavTarget;
   retention: BackupRetentionSettings;
 }
 
@@ -2377,6 +2385,7 @@ export interface BackupView {
     sshKey: boolean;
     s3AccessKey: boolean;
     s3SecretKey: boolean;
+    webdavPassword: boolean;
   };
   status: BackupStatus;
   workDirBytes: number;
@@ -2393,6 +2402,7 @@ export interface BackupSaveBody {
     sshKey?: string;
     s3AccessKey?: string;
     s3SecretKey?: string;
+    webdavPassword?: string;
   };
   clearSecrets?: {
     password?: boolean;
@@ -2400,12 +2410,18 @@ export interface BackupSaveBody {
     sshKey?: boolean;
     s3AccessKey?: boolean;
     s3SecretKey?: boolean;
+    webdavPassword?: boolean;
   };
 }
 
 export type BackupTestResult =
-  | { ok: true; message?: string; archiveCount?: number }
-  | { ok: false; error: string; needsHostTrust?: { fingerprint: string; hostKey: string } };
+  | { ok: true; message?: string; uploadMode?: "chunked" | "buffered"; archiveCount?: number }
+  | {
+      ok: false;
+      error: string;
+      needsHostTrust?: { fingerprint: string; hostKey: string };
+      needsCertTrust?: { fingerprint: string };
+    };
 
 export interface BackupInspectResult {
   manifest: BackupManifest;

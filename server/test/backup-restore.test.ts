@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -365,5 +366,126 @@ describe("hob restore CLI", () => {
     expect(urlRes?.categories).toEqual(["conversations"]);
     expect(readFileSync(join(home, "assistants", "hob", "router.jsonl"), "utf8")).toBe('{"id":"msg-1"}\n');
     expect(readdirSync(dirname(home)).length).toBeGreaterThan(0);
+  });
+
+  it("downloads and restores from an authenticated HTTPS WebDAV URL with --cert-fingerprint", async () => {
+    const root = makeTmp();
+    const { home } = buildSampleHome(root);
+    const outDir = join(root, "backups");
+
+    const created = await createBackupArchive({
+      home,
+      outputDir: outDir,
+      encrypt: true,
+      password: "cli-password",
+      includeAssistantWork: false,
+      hobVersion: "1.24.1",
+    });
+    const archiveBytes = readFileSync(created.archivePath);
+
+    const keyPath = join(root, "webdav-key.pem");
+    const certPath = join(root, "webdav-cert.pem");
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+    ]);
+    const fpOut = execFileSync("openssl", ["x509", "-in", certPath, "-noout", "-fingerprint", "-sha256"], {
+      encoding: "utf8",
+    });
+    const fingerprint = fpOut.split("=")[1]!.trim();
+
+    const server = createHttpsServer(
+      { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      (req, res) => {
+        const expected = `Basic ${Buffer.from("alice:webdav-secret").toString("base64")}`;
+        if (req.headers.authorization !== expected) {
+          res.writeHead(401, { "www-authenticate": 'Basic realm="webdav"' });
+          res.end("Unauthorized");
+          return;
+        }
+        if (req.url === `/dav/${created.archiveName}`) {
+          res.writeHead(200, { "content-length": String(archiveBytes.length) });
+          res.end(archiveBytes);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => {
+      server.close();
+    });
+    const port = (server.address() as { port: number }).port;
+
+    // 1. 使用 HOB_WEBDAV_PASSWORD + --cert-fingerprint 恢复 knowledge
+    writeFileSync(join(home, "knowledge", "doc.md"), "mutated-before-webdav-cli");
+    const rec = await runRestoreCli(
+      [
+        `https://alice@127.0.0.1:${port}/dav/${created.archiveName}`,
+        "--only",
+        "knowledge",
+        "--cert-fingerprint",
+        fingerprint,
+      ],
+      {
+        ...process.env,
+        HOB_HOME: home,
+        HOB_BACKUP_PASSWORD: "cli-password",
+        HOB_WEBDAV_PASSWORD: "webdav-secret",
+      },
+      { log: () => undefined },
+    );
+    expect(rec?.categories).toEqual(["knowledge"]);
+    expect(readFileSync(join(home, "knowledge", "doc.md"), "utf8")).toBe("knowledge-v1");
+
+    // 2. 未设 HOB_WEBDAV_PASSWORD 时交互询问 WebDAV 密码
+    writeFileSync(join(home, "knowledge", "doc.md"), "mutated-again");
+    await runRestoreCli(
+      [
+        `https://alice@127.0.0.1:${port}/dav/${created.archiveName}`,
+        "--only",
+        "knowledge",
+        "--cert-fingerprint",
+        fingerprint,
+      ],
+      { ...process.env, HOB_HOME: home, HOB_BACKUP_PASSWORD: "cli-password", HOB_WEBDAV_PASSWORD: "" },
+      {
+        promptSecret: async () => "webdav-secret",
+        log: () => undefined,
+      },
+    );
+    expect(readFileSync(join(home, "knowledge", "doc.md"), "utf8")).toBe("knowledge-v1");
+
+    // 3. 密码错误时报错
+    await expect(
+      runRestoreCli(
+        [
+          `https://alice@127.0.0.1:${port}/dav/${created.archiveName}`,
+          "--only",
+          "knowledge",
+          "--cert-fingerprint",
+          fingerprint,
+        ],
+        {
+          ...process.env,
+          HOB_HOME: home,
+          HOB_BACKUP_PASSWORD: "cli-password",
+          HOB_WEBDAV_PASSWORD: "wrong-password",
+        },
+        { log: () => undefined },
+      ),
+    ).rejects.toThrow(/用户名或密码不对/);
   });
 });

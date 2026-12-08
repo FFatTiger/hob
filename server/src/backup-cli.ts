@@ -14,6 +14,7 @@ import {
   inspectArchiveForRestore,
   stageRestoreFromArchive,
 } from "./backup-restore.ts";
+import { fetchWebdavStream, normalizeCertFingerprint } from "./backup-targets.ts";
 import { resolveHome } from "./config.ts";
 import { prepareHome } from "./layout.ts";
 
@@ -27,16 +28,18 @@ const CATEGORY_LABELS: Record<BackupCategory, string> = {
 };
 
 const USAGE = [
-  "用法：hob restore <备份文件或 URL> [--only <类别列表>] [--yes]",
+  "用法：hob restore <备份文件或 URL> [--only <类别列表>] [--cert-fingerprint <sha256>] [--yes]",
   "",
   "可选参数：",
-  `  --only <列表>   只恢复指定类别，逗号分隔（可选：${BACKUP_CATEGORIES.join(",")}）`,
-  "  --yes, -y       备份版本更新时不二次确认直接继续",
-  "  --help, -h      显示帮助",
+  `  --only <列表>               只恢复指定类别，逗号分隔（可选：${BACKUP_CATEGORIES.join(",")}）`,
+  "  --cert-fingerprint <sha256> 信任指定的 HTTPS 自签名证书 SHA-256 指纹",
+  "  --yes, -y                   备份版本更新时不二次确认直接继续",
+  "  --help, -h                  显示帮助",
   "",
   "环境变量：",
   "  HOB_HOME             数据目录（默认 ~/.hob）",
   "  HOB_BACKUP_PASSWORD  加密备份口令（未设置时交互输入）",
+  "  HOB_WEBDAV_PASSWORD  URL 带用户名时的 WebDAV 密码（未设置时交互输入）",
 ].join("\n");
 
 export interface CliIo {
@@ -102,12 +105,14 @@ export function parseRestoreArgs(argv: string[]): {
   help: boolean;
   source?: string;
   only?: BackupCategory[];
+  certFingerprint?: string;
   yes: boolean;
 } {
   let help = false;
   let yes = false;
   let source: string | undefined;
   let only: BackupCategory[] | undefined;
+  let certFingerprint: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
@@ -126,6 +131,14 @@ export function parseRestoreArgs(argv: string[]): {
         }
       }
       only = list as BackupCategory[];
+    } else if (arg === "--cert-fingerprint" || arg.startsWith("--cert-fingerprint=")) {
+      const raw = arg === "--cert-fingerprint"
+        ? argv[++i]
+        : arg.slice("--cert-fingerprint=".length);
+      if (!raw || normalizeCertFingerprint(raw).length !== 64) {
+        throw new Error("--cert-fingerprint 需要提供有效的 SHA-256 指纹。");
+      }
+      certFingerprint = raw.trim();
     } else if (arg.startsWith("-")) {
       throw new Error(`未知参数：${arg}`);
     } else if (!source) {
@@ -134,7 +147,7 @@ export function parseRestoreArgs(argv: string[]): {
       throw new Error(`多余的参数：${arg}`);
     }
   }
-  return { help, source, only, yes };
+  return { help, source, only, certFingerprint, yes };
 }
 
 export async function runRestoreCli(
@@ -166,16 +179,47 @@ export async function runRestoreCli(
       const url = new URL(parsed.source);
       archiveName = basename(url.pathname) || "hob-backup.tar.gz.enc";
       archivePath = join(tempDir, archiveName);
-      log(`正在下载备份：${parsed.source}`);
-      const res = await (io.fetchImpl ?? globalThis.fetch)(parsed.source);
-      if (!res.ok) throw new Error(`下载备份失败：HTTP ${res.status}`);
-      if (res.body) {
-        await pipeline(
-          Readable.fromWeb(res.body as import("node:stream/web").ReadableStream),
-          createWriteStream(archivePath, { mode: 0o600 }),
-        );
+
+      const urlUser = url.username ? decodeURIComponent(url.username) : "";
+      const urlPass = url.password ? decodeURIComponent(url.password) : "";
+      let webdavPassword = urlPass;
+      if (urlUser) {
+        if (env.HOB_WEBDAV_PASSWORD) {
+          webdavPassword = env.HOB_WEBDAV_PASSWORD;
+        } else if (!webdavPassword) {
+          const promptSecret = io.promptSecret ?? defaultPromptSecret;
+          webdavPassword = await promptSecret(`请输入 ${urlUser} 的 WebDAV 密码：`);
+        }
+      }
+
+      const cleanUrl = new URL(url.toString());
+      cleanUrl.username = "";
+      cleanUrl.password = "";
+      log(`正在下载备份：${cleanUrl.toString()}`);
+
+      if (io.fetchImpl && !parsed.certFingerprint) {
+        const headers: Record<string, string> = {};
+        if (urlUser) {
+          headers.Authorization = `Basic ${Buffer.from(`${urlUser}:${webdavPassword}`, "utf8").toString("base64")}`;
+        }
+        const res = await io.fetchImpl(cleanUrl.toString(), { headers });
+        if (res.status === 401) throw new Error("下载备份失败：用户名或密码不对（HTTP 401）。");
+        if (!res.ok) throw new Error(`下载备份失败：HTTP ${res.status}`);
+        if (res.body) {
+          await pipeline(
+            Readable.fromWeb(res.body as import("node:stream/web").ReadableStream),
+            createWriteStream(archivePath, { mode: 0o600 }),
+          );
+        } else {
+          throw new Error("下载备份失败：响应为空。");
+        }
       } else {
-        throw new Error("下载备份失败：响应为空。");
+        const stream = await fetchWebdavStream({
+          url: cleanUrl.toString(),
+          ...(urlUser ? { username: urlUser, password: webdavPassword } : {}),
+          ...(parsed.certFingerprint ? { certFingerprint: parsed.certFingerprint } : {}),
+        });
+        await pipeline(stream, createWriteStream(archivePath, { mode: 0o600 }));
       }
     } else {
       archivePath = resolve(parsed.source);

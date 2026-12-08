@@ -15,16 +15,21 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import * as http from "node:http";
+import * as https from "node:https";
+import { isIP, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { connect as tlsConnect, type PeerCertificate } from "node:tls";
 import type {
   BackupArchiveInfo,
   BackupS3Target,
   BackupSettings,
   BackupSftpTarget,
   BackupTestResult,
+  BackupWebdavTarget,
 } from "../../shared/types.ts";
 import { parseBackupFilename } from "./backup-retention.ts";
 
@@ -838,6 +843,876 @@ export function createS3BackupTarget(options: S3TargetOptions): BackupTarget {
   };
 }
 
+/* ---------------- WebDAV 目标（node:http / node:https，RFC 4918） ---------------- */
+
+const WEBDAV_MAX_REDIRECTS = 5;
+const WEBDAV_DEFAULT_TIMEOUT_MS = 120_000;
+const WEBDAV_PROPFIND_BODY = Buffer.from(
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<D:propfind xmlns:D="DAV:">',
+    "  <D:prop>",
+    "    <D:getcontentlength/>",
+    "    <D:getlastmodified/>",
+    "    <D:resourcetype/>",
+    "  </D:prop>",
+    "</D:propfind>",
+  ].join("\n"),
+  "utf8",
+);
+
+const TLS_CERT_ERROR_CODES = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+]);
+
+export function normalizeCertFingerprint(raw: string): string {
+  return raw.trim().replace(/^sha256:/i, "").replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+}
+
+export function formatCertFingerprint(raw: string): string {
+  const hex = normalizeCertFingerprint(raw);
+  if (hex.length !== 64) return raw.trim();
+  return hex.toUpperCase().match(/.{2}/g)!.join(":");
+}
+
+function unbracketIpv6(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+function certFingerprintFromPeer(cert: PeerCertificate): string {
+  if (cert.fingerprint256) return formatCertFingerprint(cert.fingerprint256);
+  if (cert.raw) {
+    return formatCertFingerprint(createHash("sha256").update(cert.raw).digest("hex"));
+  }
+  return "";
+}
+
+function isUntrustedCertError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" && TLS_CERT_ERROR_CODES.has(code);
+}
+
+export async function probeTlsCertFingerprint(targetUrl: URL, timeoutMs = 15_000): Promise<string> {
+  const port = targetUrl.port ? Number(targetUrl.port) : 443;
+  const host = unbracketIpv6(targetUrl.hostname);
+  return await new Promise<string>((resolve, reject) => {
+    const sock = tlsConnect({
+      host,
+      port,
+      ...(isIP(host) === 0 ? { servername: host } : {}),
+      rejectUnauthorized: false,
+    });
+    const timer = setTimeout(() => {
+      sock.destroy(new Error("获取服务器证书超时。"));
+    }, timeoutMs);
+    const cleanup = () => clearTimeout(timer);
+    sock.once("error", (err) => {
+      cleanup();
+      reject(err);
+    });
+    sock.once("secureConnect", () => {
+      cleanup();
+      try {
+        const cert = sock.getPeerCertificate(false);
+        const fp = certFingerprintFromPeer(cert);
+        sock.end();
+        if (!fp) reject(new Error("未能读取服务器证书指纹。"));
+        else resolve(fp);
+      } catch (err) {
+        sock.destroy();
+        reject(err);
+      }
+    });
+  });
+}
+
+class PinnedCertAgent extends https.Agent {
+  constructor(private readonly expectedNormalizedHex: string) {
+    super({ keepAlive: false });
+  }
+
+  override createConnection(
+    options: http.ClientRequestArgs,
+    callback?: (err: Error | null, stream: Duplex) => void,
+  ): Duplex | null | undefined {
+    const host = unbracketIpv6(String(options.host ?? options.hostname ?? ""));
+    const port = Number(options.port) || 443;
+    const sock = tlsConnect({
+      host,
+      port,
+      ...(isIP(host) === 0 ? { servername: host } : {}),
+      rejectUnauthorized: false,
+    });
+    const onErr = (err: Error) => {
+      sock.off("secureConnect", onSecure);
+      callback?.(err, sock);
+    };
+    const onSecure = () => {
+      sock.off("error", onErr);
+      try {
+        const cert = sock.getPeerCertificate(false);
+        const actualFp = certFingerprintFromPeer(cert);
+        const actualHex = normalizeCertFingerprint(actualFp);
+        if (!actualHex || actualHex !== this.expectedNormalizedHex) {
+          const expectedDisplay = formatCertFingerprint(this.expectedNormalizedHex);
+          const err = new Error(
+            `WebDAV 服务器证书指纹不匹配（期望 ${expectedDisplay}，实际 ${actualFp || "未知"}），已拒绝连接。`,
+          );
+          sock.on("error", () => {});
+          sock.destroy();
+          callback?.(err, sock);
+          return;
+        }
+        callback?.(null, sock);
+      } catch (err) {
+        sock.on("error", () => {});
+        sock.destroy();
+        callback?.(err instanceof Error ? err : new Error(String(err)), sock);
+      }
+    };
+    sock.once("error", onErr);
+    sock.once("secureConnect", onSecure);
+    return undefined;
+  }
+}
+
+export interface WebdavPropfindEntry {
+  name: string;
+  hrefPath: string;
+  isCollection: boolean;
+  size: number;
+  lastModified?: string;
+}
+
+function davXmlTag(block: string, localName: string): string | undefined {
+  const re = new RegExp(
+    `<(?:[A-Za-z0-9_-]+:)?${localName}(?:\\s[^>]*(?<!/))?>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${localName}>`,
+    "i",
+  );
+  const match = re.exec(block);
+  return match ? decodeXmlEntities(match[1]!.trim()) : undefined;
+}
+
+function safeDecodeUriPath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function extractHrefPathname(hrefRaw: string): string {
+  const trimmed = hrefRaw.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    try {
+      return safeDecodeUriPath(new URL(trimmed).pathname);
+    } catch {
+      // 回退到按路径字符串解析
+    }
+  }
+  const withoutQuery = trimmed.split("?")[0]!.split("#")[0]!;
+  return safeDecodeUriPath(withoutQuery);
+}
+
+export function parseWebdavPropfind(xml: string, baseDirPathname: string): WebdavPropfindEntry[] {
+  const decodedBase = safeDecodeUriPath(baseDirPathname).replace(/\/+$/, "") || "/";
+  const basePrefix = decodedBase === "/" ? "/" : `${decodedBase}/`;
+  const out: WebdavPropfindEntry[] = [];
+  const respRe = /<(?:[A-Za-z0-9_-]+:)?response(?:\s[^>]*(?<!\/))?>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?response>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = respRe.exec(xml)) !== null) {
+    const block = match[1]!;
+    const hrefRaw = davXmlTag(block, "href");
+    if (!hrefRaw) continue;
+    const hrefPath = extractHrefPathname(hrefRaw);
+    const trimmedPath = hrefPath.replace(/\/+$/, "") || "/";
+    if (trimmedPath === decodedBase) continue;
+
+    const resourceType = davXmlTag(block, "resourcetype") ?? "";
+    const isCollection =
+      hrefPath.endsWith("/") ||
+      /<(?:[A-Za-z0-9_-]+:)?collection\b/i.test(resourceType);
+
+    const name = trimmedPath.startsWith(basePrefix)
+      ? trimmedPath.slice(basePrefix.length)
+      : (trimmedPath.split("/").pop() ?? "");
+    if (!name || name.includes("/")) continue;
+
+    const rawLen = davXmlTag(block, "getcontentlength");
+    const size = rawLen !== undefined && rawLen !== "" ? Number(rawLen) : 0;
+    const lastModified = davXmlTag(block, "getlastmodified");
+
+    out.push({
+      name,
+      hrefPath,
+      isCollection,
+      size: Number.isFinite(size) ? size : 0,
+      ...(lastModified ? { lastModified } : {}),
+    });
+  }
+  return out;
+}
+
+function webdavStatusError(step: string, status: number, statusMessage?: string): Error {
+  if (status === 401) return new Error(`${step}失败：用户名或密码不对（HTTP 401）。`);
+  if (status === 403) return new Error(`${step}失败：没有写入权限（HTTP 403）。`);
+  if (status === 507) return new Error(`${step}失败：远端空间不够（HTTP 507）。`);
+  if (status === 404) return new Error(`${step}失败：远端路径不存在（HTTP 404）。`);
+  const detail = statusMessage ? ` ${statusMessage}` : "";
+  return new Error(`${step}失败（HTTP ${status}${detail}）。`);
+}
+
+type WebdavBody =
+  | { kind: "buffer"; data: Buffer }
+  | { kind: "file"; path: string; size: number }
+  | { kind: "chunked"; stream: Readable };
+
+interface WebdavRequestOptions {
+  step: string;
+  method: string;
+  url: URL;
+  headers?: Record<string, string>;
+  body?: WebdavBody;
+  authHeader?: string;
+  certFingerprint?: string;
+  timeoutMs?: number;
+  responseMode?: "buffer" | "stream";
+}
+
+type WebdavResponseResult =
+  | { mode: "buffer"; status: number; statusMessage?: string; headers: http.IncomingHttpHeaders; body: Buffer }
+  | { mode: "stream"; status: number; statusMessage?: string; headers: http.IncomingHttpHeaders; stream: Readable };
+
+async function sendWebdavOnce(opts: {
+  method: string;
+  url: URL;
+  headers: Record<string, string>;
+  body?: WebdavBody;
+  certFingerprint?: string;
+  timeoutMs: number;
+  responseMode: "buffer" | "stream";
+}): Promise<WebdavResponseResult> {
+  const isHttps = opts.url.protocol === "https:";
+  const expectedHex = opts.certFingerprint ? normalizeCertFingerprint(opts.certFingerprint) : "";
+  if (opts.certFingerprint && expectedHex.length !== 64) {
+    throw new Error("WebDAV 证书指纹格式无效，应为 SHA-256 十六进制字符串。");
+  }
+  const agent = isHttps
+    ? (expectedHex ? new PinnedCertAgent(expectedHex) : false)
+    : false;
+
+  const reqHeaders: Record<string, string> = { ...opts.headers };
+  if (opts.body?.kind === "buffer") {
+    reqHeaders["Content-Length"] = String(opts.body.data.length);
+  } else if (opts.body?.kind === "file") {
+    reqHeaders["Content-Length"] = String(opts.body.size);
+  } else if (opts.body?.kind === "chunked") {
+    reqHeaders["Transfer-Encoding"] = "chunked";
+  }
+
+  return await new Promise<WebdavResponseResult>((resolve, reject) => {
+    let settled = false;
+    let sourceStream: Readable | undefined;
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      sourceStream?.destroy();
+      reject(err);
+    };
+
+    const reqOpts: https.RequestOptions = {
+      method: opts.method,
+      hostname: unbracketIpv6(opts.url.hostname),
+      port: opts.url.port ? Number(opts.url.port) : (isHttps ? 443 : 80),
+      path: `${opts.url.pathname}${opts.url.search}`,
+      headers: reqHeaders,
+      agent,
+    };
+
+    const transport = isHttps ? https : http;
+    const req = transport.request(reqOpts, (res) => {
+      const status = res.statusCode ?? 0;
+      const statusMessage = res.statusMessage;
+      const isRedirect = status === 301 || status === 302 || status === 307 || status === 308;
+
+      if (opts.body?.kind === "chunked" && status >= 300) {
+        // 服务器提前返回错误（如 411/501/401）时停止继续推流
+        sourceStream?.unpipe(req);
+        sourceStream?.destroy();
+      }
+
+      if (opts.responseMode === "stream" && !isRedirect && status >= 200 && status < 300) {
+        req.setTimeout(0);
+        res.setTimeout(opts.timeoutMs, () => {
+          res.destroy(new Error("WebDAV 读取响应超时。"));
+        });
+        settled = true;
+        resolve({ mode: "stream", status, statusMessage, headers: res.headers, stream: res });
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => {
+        if (!isRedirect) chunks.push(chunk);
+      });
+      res.on("error", (err) => finishErr(err));
+      res.on("end", () => {
+        req.setTimeout(0);
+        if (settled) return;
+        settled = true;
+        resolve({
+          mode: "buffer",
+          status,
+          statusMessage,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+    });
+
+    req.setTimeout(opts.timeoutMs, () => {
+      req.destroy(new Error("WebDAV 请求超时。"));
+    });
+
+    req.on("error", (err) => {
+      finishErr(err);
+    });
+
+    if (opts.body?.kind === "buffer") {
+      req.end(opts.body.data);
+    } else if (opts.body?.kind === "file") {
+      sourceStream = createReadStream(opts.body.path);
+      sourceStream.on("error", (err) => {
+        req.destroy(err);
+        finishErr(err);
+      });
+      sourceStream.pipe(req);
+    } else if (opts.body?.kind === "chunked") {
+      sourceStream = opts.body.stream;
+      sourceStream.on("error", (err) => {
+        req.destroy(err);
+        finishErr(err);
+      });
+      sourceStream.pipe(req);
+    } else {
+      req.end();
+    }
+  });
+}
+
+async function requestWebdav(opts: WebdavRequestOptions): Promise<WebdavResponseResult> {
+  const timeoutMs = opts.timeoutMs ?? WEBDAV_DEFAULT_TIMEOUT_MS;
+  const responseMode = opts.responseMode ?? "buffer";
+  let currentUrl = new URL(opts.url.toString());
+
+  for (let redirects = 0; ; redirects += 1) {
+    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (opts.authHeader) {
+      headers.Authorization = opts.authHeader;
+    }
+
+    const res = await sendWebdavOnce({
+      method: opts.method,
+      url: currentUrl,
+      headers,
+      body: opts.body,
+      certFingerprint: opts.certFingerprint,
+      timeoutMs,
+      responseMode,
+    });
+
+    const isRedirect =
+      res.status === 301 || res.status === 302 || res.status === 307 || res.status === 308;
+    if (!isRedirect) return res;
+
+    const location = res.headers.location;
+    if (!location || typeof location !== "string") {
+      throw new Error(`${opts.step}失败：服务器返回重定向（HTTP ${res.status}），但缺少 Location 头。`);
+    }
+    const nextUrl = new URL(location, currentUrl);
+    if (nextUrl.host.toLowerCase() !== currentUrl.host.toLowerCase()) {
+      throw new Error(
+        `${opts.step}失败：WebDAV 拒绝跨主机重定向（${currentUrl.host} -> ${nextUrl.host}），避免泄露认证信息。`,
+      );
+    }
+    if (currentUrl.protocol === "https:" && nextUrl.protocol === "http:") {
+      throw new Error(`${opts.step}失败：WebDAV 拒绝从 HTTPS 降级重定向到 HTTP（${nextUrl.toString()}）。`);
+    }
+    if (redirects >= WEBDAV_MAX_REDIRECTS) {
+      throw new Error(`${opts.step}失败：WebDAV 重定向次数过多（超过 ${WEBDAV_MAX_REDIRECTS} 次）。`);
+    }
+    if (opts.body?.kind === "chunked") {
+      throw new Error(`${opts.step}失败：流式上传遇到重定向（HTTP ${res.status}），请填写最终的 WebDAV 目录地址。`);
+    }
+    currentUrl = nextUrl;
+  }
+}
+
+export async function fetchWebdavStream(options: {
+  url: string;
+  username?: string;
+  password?: string;
+  certFingerprint?: string;
+  timeoutMs?: number;
+}): Promise<Readable> {
+  const parsed = new URL(options.url);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("下载地址必须以 http:// 或 https:// 开头。");
+  }
+  const cleanUrl = new URL(parsed.toString());
+  const user = options.username ?? (parsed.username ? decodeURIComponent(parsed.username) : "");
+  const pass = options.password ?? (parsed.password ? decodeURIComponent(parsed.password) : "");
+  cleanUrl.username = "";
+  cleanUrl.password = "";
+
+  const authHeader =
+    user !== "" || pass !== ""
+      ? `Basic ${Buffer.from(`${user}:${pass}`, "utf8").toString("base64")}`
+      : undefined;
+
+  const res = await requestWebdav({
+    step: "下载备份",
+    method: "GET",
+    url: cleanUrl,
+    authHeader,
+    certFingerprint: options.certFingerprint,
+    timeoutMs: options.timeoutMs,
+    responseMode: "stream",
+  });
+  if (res.mode !== "stream") {
+    throw webdavStatusError("下载备份", res.status, res.statusMessage);
+  }
+  return res.stream;
+}
+
+export interface WebdavTargetOptions {
+  config: BackupWebdavTarget;
+  password?: string;
+  tempDir?: string;
+  timeoutMs?: number;
+}
+
+export function createWebdavBackupTarget(options: WebdavTargetOptions): BackupTarget {
+  const { config } = options;
+  const rawUrl = config.url.trim();
+  if (!rawUrl) throw new Error("请填写 WebDAV 地址。");
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error(`WebDAV 地址格式无效：${rawUrl}`);
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error("WebDAV 地址必须以 http:// 或 https:// 开头。");
+  }
+  const user = config.user.trim();
+  if (/[\r\n\0]/.test(user)) throw new Error("WebDAV 用户名格式无效。");
+
+  const password = options.password ?? "";
+  const certFingerprint = config.certFingerprint?.trim() || undefined;
+  if (certFingerprint && normalizeCertFingerprint(certFingerprint).length !== 64) {
+    throw new Error("WebDAV 证书指纹格式无效，请清除后重新测试连接并确认。");
+  }
+
+  const baseUrl = new URL(parsedUrl.toString());
+  baseUrl.username = "";
+  baseUrl.password = "";
+  baseUrl.search = "";
+  baseUrl.hash = "";
+  baseUrl.pathname = baseUrl.pathname.endsWith("/") ? baseUrl.pathname : `${baseUrl.pathname}/`;
+
+  const authHeader =
+    user !== "" || password !== ""
+      ? `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`
+      : undefined;
+  const tempDir = options.tempDir ?? tmpdir();
+  const timeoutMs = options.timeoutMs ?? WEBDAV_DEFAULT_TIMEOUT_MS;
+
+  const dirUrlForPath = (pathname: string): URL => {
+    const u = new URL(baseUrl.toString());
+    u.pathname = pathname.endsWith("/") ? pathname : `${pathname}/`;
+    return u;
+  };
+
+  const itemUrl = (name: string): URL => {
+    const u = new URL(baseUrl.toString());
+    u.pathname = `${baseUrl.pathname}${encodeURIComponent(name)}`;
+    return u;
+  };
+
+  const sendBuf = async (
+    step: string,
+    method: string,
+    url: URL,
+    headers?: Record<string, string>,
+    body?: WebdavBody,
+  ) => {
+    const res = await requestWebdav({
+      step,
+      method,
+      url,
+      headers,
+      body,
+      authHeader,
+      certFingerprint,
+      timeoutMs,
+      responseMode: "buffer",
+    });
+    if (res.mode !== "buffer") {
+      throw new Error(`${step}失败：意外的流式响应。`);
+    }
+    return res;
+  };
+
+  const ensureRemoteDir = async (): Promise<void> => {
+    const rootRes = await sendBuf("检查远端目录", "PROPFIND", baseUrl, {
+      Depth: "0",
+      "Content-Type": "application/xml; charset=utf-8",
+    }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+
+    if (rootRes.status === 200 || rootRes.status === 207) return;
+    if (rootRes.status !== 404) {
+      throw webdavStatusError("检查远端目录", rootRes.status, rootRes.statusMessage);
+    }
+
+    const segments = baseUrl.pathname.split("/").filter(Boolean);
+    let existingIndex = 0;
+    for (let i = segments.length - 1; i >= 1; i -= 1) {
+      const ancestor = dirUrlForPath(`/${segments.slice(0, i).join("/")}/`);
+      const res = await sendBuf("检查远端目录", "PROPFIND", ancestor, {
+        Depth: "0",
+        "Content-Type": "application/xml; charset=utf-8",
+      }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+      if (res.status === 200 || res.status === 207) {
+        existingIndex = i;
+        break;
+      }
+      if (res.status === 401 || res.status === 507) {
+        throw webdavStatusError("检查远端目录", res.status, res.statusMessage);
+      }
+      if (res.status === 403 || res.status === 405) {
+        existingIndex = i;
+        break;
+      }
+    }
+
+    for (let j = existingIndex + 1; j <= segments.length; j += 1) {
+      const colUrl = dirUrlForPath(`/${segments.slice(0, j).join("/")}/`);
+      const mkRes = await sendBuf("创建远端目录", "MKCOL", colUrl);
+      if (mkRes.status === 200 || mkRes.status === 201 || mkRes.status === 204 || mkRes.status === 405) {
+        continue;
+      }
+      throw webdavStatusError("创建远端目录", mkRes.status, mkRes.statusMessage);
+    }
+  };
+
+  const propfindItemSize = async (name: string): Promise<number | null> => {
+    const res = await sendBuf("核对上传文件大小", "PROPFIND", itemUrl(name), {
+      Depth: "0",
+      "Content-Type": "application/xml; charset=utf-8",
+    }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+    if (res.status === 200 || res.status === 207) {
+      const entries = parseWebdavPropfind(res.body.toString("utf8"), baseUrl.pathname);
+      const found = entries.find((e) => e.name === name);
+      if (found) return found.size;
+    }
+    const dirRes = await sendBuf("核对上传文件大小", "PROPFIND", baseUrl, {
+      Depth: "1",
+      "Content-Type": "application/xml; charset=utf-8",
+    }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+    if (dirRes.status === 200 || dirRes.status === 207) {
+      const entries = parseWebdavPropfind(dirRes.body.toString("utf8"), baseUrl.pathname);
+      const found = entries.find((e) => e.name === name);
+      if (found) return found.size;
+    }
+    return null;
+  };
+
+  const moveRemote = async (fromName: string, toName: string): Promise<void> => {
+    const res = await sendBuf("重命名远端文件", "MOVE", itemUrl(fromName), {
+      Destination: itemUrl(toName).toString(),
+      Overwrite: "T",
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw webdavStatusError("重命名远端文件", res.status, res.statusMessage);
+    }
+  };
+
+  const deleteRemote = async (name: string, step = "删除备份"): Promise<void> => {
+    const res = await sendBuf(step, "DELETE", itemUrl(name));
+    if (res.status === 404) return;
+    if (res.status < 200 || res.status >= 300) {
+      throw webdavStatusError(step, res.status, res.statusMessage);
+    }
+  };
+
+  const deleteRemoteQuietly = async (name: string): Promise<void> => {
+    await deleteRemote(name).catch(() => undefined);
+  };
+
+  const probeChunkedUpload = async (): Promise<boolean> => {
+    const probeName = `.hob-webdav-probe-${process.pid}-${Date.now()}.tmp`;
+    const probeData = Buffer.from("hob-webdav-probe\n", "utf8");
+    try {
+      const putRes = await sendBuf(
+        "探测流式上传",
+        "PUT",
+        itemUrl(probeName),
+        { "Content-Type": "application/octet-stream" },
+        { kind: "chunked", stream: Readable.from([probeData]) },
+      );
+      if (putRes.status === 411 || putRes.status === 501) {
+        return false;
+      }
+      if (putRes.status < 200 || putRes.status >= 300) {
+        throw webdavStatusError("探测流式上传", putRes.status, putRes.statusMessage);
+      }
+      const remoteSize = await propfindItemSize(probeName);
+      return remoteSize === probeData.length;
+    } finally {
+      await deleteRemoteQuietly(probeName);
+    }
+  };
+
+  return {
+    async putStream(archiveName, stream) {
+      const name = assertSafeArchiveName(archiveName);
+      const partName = `${name}.part`;
+      let tmpFile: string | undefined;
+      try {
+        await ensureRemoteDir();
+        const chunkedOk = await probeChunkedUpload();
+        if (chunkedOk) {
+          let size = 0;
+          const counted = countStreamBytes(stream, (n) => { size += n; });
+          const res = await sendBuf(
+            "上传备份",
+            "PUT",
+            itemUrl(partName),
+            { "Content-Type": "application/octet-stream" },
+            { kind: "chunked", stream: counted },
+          );
+          if (res.status < 200 || res.status >= 300) {
+            throw webdavStatusError("上传备份", res.status, res.statusMessage);
+          }
+          await moveRemote(partName, name);
+          return { size };
+        }
+
+        mkdirSync(tempDir, { recursive: true });
+        tmpFile = join(tempDir, `.hob-webdav-upload-${process.pid}-${Date.now()}.tmp`);
+        let size = 0;
+        await pipeline(
+          countStreamBytes(stream, (n) => { size += n; }),
+          createWriteStream(tmpFile, { mode: 0o600 }),
+        );
+        const fileSize = statSync(tmpFile).size;
+        const res = await sendBuf(
+          "上传备份",
+          "PUT",
+          itemUrl(partName),
+          { "Content-Type": "application/octet-stream" },
+          { kind: "file", path: tmpFile, size: fileSize },
+        );
+        if (res.status < 200 || res.status >= 300) {
+          throw webdavStatusError("上传备份", res.status, res.statusMessage);
+        }
+        await moveRemote(partName, name);
+        return { size };
+      } catch (error) {
+        stream.destroy();
+        await deleteRemoteQuietly(partName);
+        throw error;
+      } finally {
+        if (tmpFile) rmSync(tmpFile, { force: true });
+      }
+    },
+
+    async put(archiveName, localFilePath) {
+      const name = assertSafeArchiveName(archiveName);
+      const partName = `${name}.part`;
+      const fileSize = statSync(localFilePath).size;
+      try {
+        await ensureRemoteDir();
+        const res = await sendBuf(
+          "上传备份",
+          "PUT",
+          itemUrl(partName),
+          { "Content-Type": "application/octet-stream" },
+          { kind: "file", path: localFilePath, size: fileSize },
+        );
+        if (res.status < 200 || res.status >= 300) {
+          throw webdavStatusError("上传备份", res.status, res.statusMessage);
+        }
+        await moveRemote(partName, name);
+      } catch (error) {
+        await deleteRemoteQuietly(partName);
+        throw error;
+      }
+    },
+
+    async list() {
+      const res = await sendBuf("列出备份", "PROPFIND", baseUrl, {
+        Depth: "1",
+        "Content-Type": "application/xml; charset=utf-8",
+      }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+      if (res.status === 404) return [];
+      if (res.status < 200 || res.status >= 300) {
+        throw webdavStatusError("列出备份", res.status, res.statusMessage);
+      }
+      const entries = parseWebdavPropfind(res.body.toString("utf8"), baseUrl.pathname);
+      const out: BackupArchiveInfo[] = [];
+      for (const entry of entries) {
+        if (entry.isCollection) continue;
+        const parsed = parseBackupFilename(entry.name);
+        if (!parsed) continue;
+        out.push({
+          name: entry.name,
+          size: entry.size,
+          createdAt: parsed.date.toISOString(),
+          encrypted: parsed.encrypted,
+          preRestore: parsed.preRestore,
+        });
+      }
+      return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+    },
+
+    async getStream(archiveName) {
+      const name = assertSafeArchiveName(archiveName);
+      const res = await requestWebdav({
+        step: "下载备份",
+        method: "GET",
+        url: itemUrl(name),
+        authHeader,
+        certFingerprint,
+        timeoutMs,
+        responseMode: "stream",
+      });
+      if (res.mode !== "stream") {
+        throw webdavStatusError("下载备份", res.status, res.statusMessage);
+      }
+      return res.stream;
+    },
+
+    async get(archiveName, localDestPath) {
+      const stream = await this.getStream(archiveName);
+      mkdirSync(dirname(localDestPath), { recursive: true });
+      const tmp = `${localDestPath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await pipeline(stream, createWriteStream(tmp, { mode: 0o600 }));
+        renameSync(tmp, localDestPath);
+      } catch (error) {
+        rmSync(tmp, { force: true });
+        throw error;
+      }
+    },
+
+    async delete(archiveName) {
+      const name = assertSafeArchiveName(archiveName);
+      if (!parseBackupFilename(name)) throw new Error(`只能删除 Hob 备份文件：${name}`);
+      await deleteRemote(name, "删除备份");
+    },
+
+    async test() {
+      const probeName = `.hob-backup-test-${process.pid}-${Date.now()}.tmp`;
+      const partName = `${probeName}.part`;
+      const payload = Buffer.from("hob-backup-test\n", "utf8");
+      try {
+        await ensureRemoteDir();
+
+        let supportsChunked = false;
+        const chunkedRes = await sendBuf(
+          "写入测试文件",
+          "PUT",
+          itemUrl(partName),
+          { "Content-Type": "application/octet-stream" },
+          { kind: "chunked", stream: Readable.from([payload]) },
+        );
+        if (chunkedRes.status === 411 || chunkedRes.status === 501) {
+          supportsChunked = false;
+        } else if (chunkedRes.status < 200 || chunkedRes.status >= 300) {
+          throw webdavStatusError("写入测试文件", chunkedRes.status, chunkedRes.statusMessage);
+        } else {
+          const remoteSize = await propfindItemSize(partName);
+          supportsChunked = remoteSize === payload.length;
+        }
+
+        if (!supportsChunked) {
+          const bufRes = await sendBuf(
+            "写入测试文件",
+            "PUT",
+            itemUrl(partName),
+            { "Content-Type": "application/octet-stream" },
+            { kind: "buffer", data: payload },
+          );
+          if (bufRes.status < 200 || bufRes.status >= 300) {
+            throw webdavStatusError("写入测试文件", bufRes.status, bufRes.statusMessage);
+          }
+        }
+
+        try {
+          await moveRemote(partName, probeName);
+          const listRes = await sendBuf("列出测试文件", "PROPFIND", baseUrl, {
+            Depth: "1",
+            "Content-Type": "application/xml; charset=utf-8",
+          }, { kind: "buffer", data: WEBDAV_PROPFIND_BODY });
+          if (listRes.status < 200 || listRes.status >= 300) {
+            throw webdavStatusError("列出测试文件", listRes.status, listRes.statusMessage);
+          }
+          const entries = parseWebdavPropfind(listRes.body.toString("utf8"), baseUrl.pathname);
+          if (!entries.some((e) => e.name === probeName)) {
+            throw new Error("列出测试文件失败：写入测试文件后未能在 WebDAV 目录列表中找到。");
+          }
+          const delRes = await sendBuf("删除测试文件", "DELETE", itemUrl(probeName));
+          if (delRes.status !== 404 && (delRes.status < 200 || delRes.status >= 300)) {
+            throw webdavStatusError("删除测试文件", delRes.status, delRes.statusMessage);
+          }
+        } finally {
+          await deleteRemoteQuietly(partName);
+          await deleteRemoteQuietly(probeName);
+        }
+
+        const archives = await this.list();
+        return {
+          ok: true,
+          archiveCount: archives.length,
+          uploadMode: supportsChunked ? "chunked" : "buffered",
+          message: supportsChunked
+            ? "支持流式上传"
+            : "需要先写临时文件，备份时会临时占用一份包大小的磁盘",
+        };
+      } catch (error) {
+        await deleteRemoteQuietly(partName);
+        await deleteRemoteQuietly(probeName);
+        if (!certFingerprint && baseUrl.protocol === "https:" && isUntrustedCertError(error)) {
+          try {
+            const fingerprint = await probeTlsCertFingerprint(baseUrl, Math.min(timeoutMs, 15_000));
+            return {
+              ok: false,
+              error: `需要确认服务器证书指纹：${fingerprint}`,
+              needsCertTrust: { fingerprint },
+            };
+          } catch {
+            // 探测指纹失败时返回原始 TLS 错误
+          }
+        }
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  };
+}
+
 export function createBackupTargetFromSettings(options: {
   home: string;
   settings: BackupSettings;
@@ -846,6 +1721,7 @@ export function createBackupTargetFromSettings(options: {
     sshKey?: string;
     s3AccessKey?: string;
     s3SecretKey?: string;
+    webdavPassword?: string;
   };
   env?: NodeJS.ProcessEnv;
 }): BackupTarget {
@@ -859,6 +1735,13 @@ export function createBackupTargetFromSettings(options: {
       password: secrets.sshPassword,
       privateKey: secrets.sshKey,
       env,
+    });
+  }
+  if (settings.targetType === "webdav") {
+    return createWebdavBackupTarget({
+      config: settings.webdav,
+      password: secrets.webdavPassword ?? "",
+      tempDir: join(home, "cache"),
     });
   }
   return createS3BackupTarget({

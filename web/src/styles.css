@@ -4908,6 +4908,10 @@ button:not(:disabled):active {
   font-size: var(--fs-md);
   color: var(--text2);
 }
+.sline.mono {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
 .srow {
   display: flex;
   flex-direction: column;

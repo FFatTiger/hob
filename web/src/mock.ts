@@ -4420,6 +4420,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       sshKey: false,
       s3AccessKey: false,
       s3SecretKey: false,
+      webdavPassword: false,
     },
     status: {
       running: false,
@@ -5149,6 +5150,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           sshKey: body.clearSecrets?.sshKey ? false : mockBackup.secretsConfigured.sshKey || Boolean(body.secrets?.sshKey),
           s3AccessKey: body.clearSecrets?.s3AccessKey ? false : mockBackup.secretsConfigured.s3AccessKey || Boolean(body.secrets?.s3AccessKey),
           s3SecretKey: body.clearSecrets?.s3SecretKey ? false : mockBackup.secretsConfigured.s3SecretKey || Boolean(body.secrets?.s3SecretKey),
+          webdavPassword: body.clearSecrets?.webdavPassword ? false : mockBackup.secretsConfigured.webdavPassword || Boolean(body.secrets?.webdavPassword),
         },
       };
       emit({ type: "backup" });

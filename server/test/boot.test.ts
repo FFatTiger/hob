@@ -1,8 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { applyEngineEnv } from "../src/boot.ts";
+import { formatStartupMessage, type HobServer } from "../src/main.ts";
 import { call, makeHob, text } from "./helpers.ts";
 
 function tempHome(): string {
@@ -154,5 +157,53 @@ describe("启动时把环境指向 HOB_HOME", () => {
     } finally {
       hob.close();
     }
+  });
+});
+
+describe("命令行参数与启动日志", () => {
+  it("hob --help / -h / --version 退出 0 且不创建 HOB_HOME", () => {
+    const base = mkdtempSync(join(tmpdir(), "hob-cli-"));
+    const nonexistentHome = join(base, "never-created-hob");
+    const binPath = fileURLToPath(new URL("../../bin/hob.mjs", import.meta.url));
+    const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")) as { version: string };
+    try {
+      for (const flag of ["--help", "-h"]) {
+        const res = spawnSync(process.execPath, [binPath, flag], {
+          env: { ...process.env, HOB_HOME: nonexistentHome },
+          encoding: "utf8",
+        });
+        expect(res.status, flag).toBe(0);
+        expect(res.stdout).toContain("layout");
+        expect(res.stdout).toContain("restore");
+        expect(res.stdout).toContain("HOB_APPS_PORT");
+        expect(res.stdout).toContain("HOB_APPS_URL");
+        expect(res.stdout).toContain("HOB_APPS_SAME_ORIGIN");
+        expect(existsSync(nonexistentHome)).toBe(false);
+      }
+
+      const ver = spawnSync(process.execPath, [binPath, "--version"], {
+        env: { ...process.env, HOB_HOME: nonexistentHome },
+        encoding: "utf8",
+      });
+      expect(ver.status).toBe(0);
+      expect(ver.stdout.trim()).toContain(pkg.version);
+      expect(existsSync(nonexistentHome)).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("启动日志在开启应用端口时打出应用端口", () => {
+    const fakeServer = (appsPort: number | false) => ({
+      port: 31100,
+      runtime: {
+        home: "/tmp/hob-home",
+        config: { host: "127.0.0.1" },
+        apps: { appsPort },
+      },
+    }) as unknown as HobServer;
+
+    expect(formatStartupMessage(fakeServer(31101))).toBe("Hob 在 http://127.0.0.1:31100，应用端口 31101（数据目录 /tmp/hob-home）");
+    expect(formatStartupMessage(fakeServer(false))).toBe("Hob 在 http://127.0.0.1:31100（数据目录 /tmp/hob-home）");
   });
 });

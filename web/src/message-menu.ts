@@ -38,11 +38,3 @@ export function menuPosition(bubble: Pick<DOMRect, "top" | "bottom" | "left" | "
     maxHeight,
   };
 }
-
-export type MenuAction = { type: "open"; id: string } | { type: "close" } | { type: "outside"; inside: boolean };
-
-export function messageMenu(state: string | null, action: MenuAction): string | null {
-  if (action.type === "open") return action.id;
-  if (action.type === "outside" && action.inside) return state;
-  return null;
-}

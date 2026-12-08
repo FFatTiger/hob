@@ -859,10 +859,6 @@ export function setExtraAvatarSeries(list: readonly AvatarSeries[]): void {
   extraSeries = list;
 }
 
-export function extraAvatarSeries(): readonly AvatarSeries[] {
-  return extraSeries;
-}
-
 /** 全部登记过的系列（含还在设计中的）：自带的在前。 */
 export function registeredAvatarSeries(): AvatarSeries[] {
   return [...BUILTIN_AVATAR_SERIES, ...extraSeries];
@@ -892,10 +888,6 @@ let generatedCharacters: readonly GeneratedAvatarCharacter[] = [];
 /** 本机生成出来的角色（服务端从 HOB_HOME/avatars 读出来；前端从 bootstrap 和 avatar-gen 事件拿）。改了就换整份。 */
 export function setGeneratedAvatarCharacters(list: readonly GeneratedAvatarCharacter[]): void {
   generatedCharacters = list;
-}
-
-export function generatedAvatarCharacters(): readonly GeneratedAvatarCharacter[] {
-  return generatedCharacters;
 }
 
 /** 一个生成出来的图换算成系列里的图（带 face）。id 和系列里已有的撞上就不要：内置的优先。 */

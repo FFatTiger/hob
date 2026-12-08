@@ -76,16 +76,6 @@ function attachShared() {
   if (liveConnected()) void refreshShared();
 }
 
-/** 测试用：重置共享快照状态。 */
-export function resetDesktopScreensForTest(): void {
-  stopSubscriptions?.();
-  shared = EMPTY;
-  version = 0;
-  latest = 0;
-  epoch = 0;
-  listeners.clear();
-}
-
 /** 订阅共享的云桌面快照：多处订阅只共用全局唯一实时连接与同一份快照。 */
 export function subscribeDesktopScreens(listener: (snapshot: DesktopScreensSnapshot) => void): () => void {
   const sync = () => listener(shared);

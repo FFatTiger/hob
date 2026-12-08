@@ -3,7 +3,8 @@
 // 记的是整份渲染数据（行、调色板、圆底、画框偏移、眼睛底色和眼睛步长），也就是 Avatar 画出来的全部东西。
 import { describe, expect, it } from "vitest";
 import { FLAME_SERIES, renderAvatar } from "../../shared/avatar-series.ts";
-import { COLOR_IDS, PROPS, PROP_IDS, spriteId, type ColorId, type PropId } from "../../shared/sprites.ts";
+import { faceSprite } from "../../shared/faces.ts";
+import { COLOR_IDS, PROPS, PROP_IDS, type ColorId, type PropId } from "../../shared/sprites.ts";
 import type { CustomProp, Face } from "../../shared/types.ts";
 
 /** 每件道具的默认色，外加一个和它隔开三种的颜色：两件不同道具撞上同一个颜色时也画得对。 */
@@ -36,7 +37,7 @@ describe("火苗的渲染数据，改动前后逐字节一样", () => {
   it("每件道具、两种颜色", () => {
     for (const prop of PROP_IDS) {
       for (const color of twoColors(prop)) {
-        const sprite = spriteId(prop, color);
+        const sprite = faceSprite(prop, color);
         expect(renderAvatar({ series: FLAME_SERIES, sprite })).toMatchSnapshot(sprite);
       }
     }

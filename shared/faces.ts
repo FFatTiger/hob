@@ -76,11 +76,6 @@ export function newFaceId(taken: readonly string[] = allFaces().map((face) => fa
   }
 }
 
-/** 头像的显示名；认不出的 id 就用 id 本身。 */
-export function faceNameOf(id: string | undefined): string {
-  return faceById(id)?.name ?? id ?? "";
-}
-
 const EMPTY_HAND: PropOverlay = { dx: PROPS.hob.dx, art: PROPS.hob.art, pal: PROPS.hob.pal };
 
 /**
@@ -104,9 +99,4 @@ export function faceSprite(faceId: string, color: ColorId): string {
   const face = faceById(faceId);
   const preset = face?.preset && Object.hasOwn(PROPS, faceId) ? PROPS[faceId as PropId].color : undefined;
   return preset === color ? faceId : `${faceId}:${color}`;
-}
-
-/** 头像自带的标志物（预设头像从 PROPS 的 emblem 来，自定义头像看文件里写的）。 */
-export function faceEmblem(face: Face | undefined): string | undefined {
-  return face?.emblem;
 }

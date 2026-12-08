@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { allFaces, faceById, faceSprite, PRESET_FACES, setCustomFaces } from "../../shared/faces.ts";
 import { lookOf } from "../../shared/look.ts";
-import { parseSprite, PROP_IDS, PROPS, spriteId, validateCustomProp } from "../../shared/sprites.ts";
+import { parseSprite, PROP_IDS, PROPS, validateCustomProp } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { updateAssistant } from "../src/actions.ts";
 import { FaceStore, migrateFaces } from "../src/faces.ts";
@@ -250,6 +250,6 @@ describe("标志物写在头像上", () => {
 describe("头像和自画的那件东西", () => {
   it("校验自画的那件东西还是同一套规则（头像里的 flame 用它校验）", () => {
     expect(validateCustomProp(PAINT).ok).toBe(true);
-    expect(spriteId("page", "purple")).toBe("page");
+    expect(faceSprite("page", "purple")).toBe("page");
   });
 });

@@ -238,7 +238,9 @@ export function StorageBackupSettingsSection() {
     return () => {
       live = false;
     };
-  }, [s.backupTick]);
+  }, [s.backupTick, s.settings.revision]);
+
+  const effectiveRevision = view ? Math.max(view.revision, s.settings.revision) : s.settings.revision;
 
   const envTarget = view?.envOverrides.target ?? false;
   const envPath = view?.envOverrides.path ?? false;
@@ -303,7 +305,7 @@ export function StorageBackupSettingsSection() {
       setSaveError(null);
       try {
         const next = await saveBackup({
-          revision: view.revision,
+          revision: effectiveRevision,
           backup: { ...view.settings, enabled: false },
         });
         applyView(next, false);
@@ -333,7 +335,7 @@ export function StorageBackupSettingsSection() {
     setSaveError(null);
     try {
       const next = await saveBackup({
-        revision: view.revision,
+        revision: effectiveRevision,
         backup: { ...draft, enabled: true },
         secrets: secretInputs(),
       });
@@ -379,7 +381,7 @@ export function StorageBackupSettingsSection() {
     setSaveError(null);
     try {
       const next = await saveBackup({
-        revision: view.revision,
+        revision: effectiveRevision,
         backup: nextBackup,
       });
       applyView(next, false);
@@ -412,7 +414,7 @@ export function StorageBackupSettingsSection() {
     setSaveError(null);
     try {
       const next = await saveBackup({
-        revision: view.revision,
+        revision: effectiveRevision,
         backup: targetDraft,
         secrets: secretInputs(),
       });

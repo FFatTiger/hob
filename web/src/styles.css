@@ -10836,7 +10836,7 @@ main.home { align-items: flex-start; }
 .sb-table { overflow: hidden; }
 .sb-thead {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) 88px minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) 104px minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-4);
   padding: var(--sp-4) var(--sp-6);
@@ -10845,7 +10845,7 @@ main.home { align-items: flex-start; }
   color: var(--text2);
   border-bottom: 1px solid color-mix(in srgb, var(--text) var(--tint-2), transparent);
 }
-.sb-th-size { text-align: right; }
+.sb-th-size { text-align: right; padding-right: var(--sp-5); }
 .sb-row {
   padding: var(--sp-5) var(--sp-6);
   border-bottom: 1px solid color-mix(in srgb, var(--text) var(--tint-1), transparent);
@@ -10853,14 +10853,14 @@ main.home { align-items: flex-start; }
 .sb-row:last-child { border-bottom: 0; }
 .sb-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) 88px minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) 104px minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
   gap: var(--sp-4);
 }
 .sb-main { display: contents; }
 .sb-toggles { display: contents; }
 .sb-cat { font-size: var(--fs-base); font-weight: 500; color: var(--text); min-width: 0; line-height: 22px; }
-.sb-size { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text2); text-align: right; white-space: nowrap; line-height: 22px; }
+.sb-size { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text2); text-align: right; white-space: nowrap; line-height: 22px; padding-right: var(--sp-5); }
 .sb-cell { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .sb-cell-ctl { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .sb-mobile-col { display: none; font-size: var(--fs-xs); color: var(--text3); }
@@ -10921,6 +10921,7 @@ main.home { align-items: flex-start; }
   .sb-row { padding: var(--sp-5) var(--sp-6); }
   .sb-grid { display: flex; flex-direction: column; gap: var(--sp-4); }
   .sb-main { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-4); width: 100%; }
+  .sb-size { padding-right: 0; }
   .sb-toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-5); width: 100%; }
   .sb-mobile-col { display: block; }
 }

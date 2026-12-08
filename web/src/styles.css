@@ -96,7 +96,8 @@ button.hob-row { cursor: pointer; }
 /* 分组卡里的输入框：用页面底色，才和灰底分得开；和页面上的输入框同一个圆角和高度 */
 .hob-group .field { background: var(--bg); }
 /* 分组卡里的按钮同理：默认灰底会跟卡片融在一起，用页面底色 */
-.hob-group .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) { background: var(--bg); }
+.hob-group .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger),
+.group-card .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) { background: var(--bg); }
 /* 只读的「正在关注」清单：动态页按助手分组，右栏只列当前助手 */
 .watch-groups { display: flex; flex-direction: column; gap: var(--sp-8); }
 .watch-group { display: flex; flex-direction: column; gap: var(--sp-4); }

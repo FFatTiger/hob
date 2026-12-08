@@ -4963,6 +4963,7 @@ button:not(:disabled):active {
 .formcard .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
 .sfoot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-5);
   margin-top: var(--sp-10);
@@ -5571,6 +5572,8 @@ button:not(:disabled):active {
 .rules-card .rule-add-form { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) 0; }
 .rules-card .rule-add-form .rule-input { width: 0; }
 .setting-row { padding-left: var(--sp-2); padding-right: var(--sp-2); }
+.claude-compact { cursor: default; padding: var(--sp-5) var(--sp-6); }
+.claude-compact .hob-btn:not(.hob-btn-primary) { background: var(--bg); }
 .providers-list > * + *::before { display: none; }
 .providers-list .note { margin-top: 0; }
 .provider-status-ok { color: var(--ok); font-size: var(--fs-sm); white-space: nowrap; }

@@ -14,10 +14,11 @@ import {
 import { targetOfPushUrl } from "../../shared/push-target.ts";
 
 describe("首次通知提示", () => {
-  const base = { supported: true, subscribed: false, permission: "default" as NotificationPermission, dismissed: false };
+  const base = { supported: true, subscribed: false, permission: "default" as NotificationPermission, dismissed: false, hasReply: true };
 
-  it("只在支持推送、没有订阅、未拒绝且没有点过不用了时出现", () => {
+  it("只在支持推送、没有订阅、未拒绝、未关闭且已收到过助手回复时出现", () => {
     expect(canShowPushPrompt(base)).toBe(true);
+    expect(canShowPushPrompt({ ...base, hasReply: false })).toBe(false);
     expect(canShowPushPrompt({ ...base, supported: false })).toBe(false);
     expect(canShowPushPrompt({ ...base, subscribed: true })).toBe(false);
     expect(canShowPushPrompt({ ...base, permission: "denied" })).toBe(false);
@@ -38,7 +39,7 @@ describe("推送环境", () => {
 
     expect(pushSupportIssue()).toBe("insecure-context");
     expect(pushSupported()).toBe(false);
-    expect(canShowPushPrompt({ supported: pushSupported(), subscribed: false, permission: "default", dismissed: false })).toBe(false);
+    expect(canShowPushPrompt({ supported: pushSupported(), subscribed: false, permission: "default", dismissed: false, hasReply: true })).toBe(false);
     expect(await subscribePush("APv_EA")).toEqual({ error: "推送需要 HTTPS，请使用 HTTPS 访问 Hob。" });
   });
 

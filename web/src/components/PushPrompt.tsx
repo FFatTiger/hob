@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { canShowPushPrompt, currentSubscription, PUSH_PROMPT_DISMISSED, pushSupported } from "../push.ts";
-import { connectPush } from "../store.ts";
+import { connectPush, useAppSelect } from "../store.ts";
 
 export function PushPrompt() {
+  const hasReply = useAppSelect((s) => s.hasAssistantReply);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!pushSupported()) return;
+    if (!hasReply || !pushSupported()) {
+      setVisible(false);
+      return;
+    }
     const dismissed = localStorage.getItem(PUSH_PROMPT_DISMISSED) === "1";
     if (dismissed || Notification.permission === "denied") return;
     let active = true;
@@ -20,10 +24,11 @@ export function PushPrompt() {
         subscribed: Boolean(subscription),
         permission: Notification.permission,
         dismissed,
+        hasReply,
       }));
     }).catch(() => undefined);
     return () => { active = false; };
-  }, []);
+  }, [hasReply]);
 
   if (!visible) return null;
 

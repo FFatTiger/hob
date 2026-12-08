@@ -10,10 +10,11 @@ export interface PushPromptConditions {
   subscribed: boolean;
   permission: NotificationPermission;
   dismissed: boolean;
+  hasReply: boolean;
 }
 
 export function canShowPushPrompt(conditions: PushPromptConditions): boolean {
-  return conditions.supported && !conditions.subscribed && conditions.permission !== "denied" && !conditions.dismissed;
+  return conditions.supported && !conditions.subscribed && conditions.permission !== "denied" && !conditions.dismissed && conditions.hasReply;
 }
 
 /** 设备名：设置页靠它区分几台设备，只看 UA 里的显眼标记，不做指纹。 */

@@ -2,6 +2,7 @@ import type { TranslationEntry } from "../../../../shared/i18n-en.ts";
 /** English translations for the desktop home: greeting summary, the assistant switch on the box, and the modules under it. */
 export const homeEn: Record<string, TranslationEntry> = {
   "编辑首页": "Edit home",
+  "添加一个模型": "Add a model",
   "发给哪个助手": "Send to",
   "有事跟{assistant}说": "Tell {assistant} what you need",
   "动态": "Feed",

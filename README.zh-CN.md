@@ -141,6 +141,7 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
   hob restore <备份文件或 URL> [--only conversations,knowledge,avatars,skills,apps,settings]
   ```
   从 1.5 之前的版本升级会自动迁移数据目录并留一份完整备份，细节和回退方法见 [1.5.0 发版说明](https://github.com/FFatTiger/hob/releases/tag/v1.5.0)；Docker 里回退用 `docker compose run --rm hob node bin/hob.mjs layout --restore`（先停掉 Hob）。
+- **命令行**：`hob status` 看各个助手在做什么、待你确认的事和应用状态（`--watch` 持续刷新，`--format waybar` 给状态栏用，`--notify` 在 Linux 上弹桌面通知）；`hob doctor` 检查 Node、数据目录和本机工具。`hob --help` 列出所有命令和常用环境变量。systemd 用户级服务模板在 `deploy/hob.service`。
 
 ## 配置
 

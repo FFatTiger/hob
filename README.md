@@ -143,6 +143,7 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
   HOB_WEBDAV_PASSWORD='...' hob restore https://alice@cloud.example.com/dav/hob-backup.tar.gz.enc --cert-fingerprint <sha256>
   ```
   Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
+- **Command line**: `hob status` shows what your assistants are doing, pending approvals and apps (`--watch` keeps it live, `--format waybar` feeds a status bar, `--notify` sends desktop notifications on Linux); `hob doctor` checks Node, the data directory and local tools. `hob --help` lists every command and the common environment variables. A systemd user unit template is in `deploy/hob.service`.
 
 ## Configuration
 

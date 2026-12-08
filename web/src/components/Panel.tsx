@@ -96,6 +96,7 @@ import { AttrAction, AttrEditor, AttrRow, AttrText, AttrToggle, PickRow, firstLi
 import { DesktopWakeTracker } from "../desktop-wake.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon } from "./status-meta.tsx";
 import { GroupCluster, membersOf } from "./Groups.tsx";
+import { FeedWatchList } from "./FeedWatchList.tsx";
 import { PlaceJobs, TopicClose } from "./Topics.tsx";
 import { topicsOf } from "../topics.ts";
 import { isFollowUpRoutine } from "../../../shared/proactive.ts";
@@ -150,7 +151,7 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
   const desktop = useDesktopScreens();
   const focus = !mobile && kind === "now" && (Boolean(panelLogin(s)) || s.nowWide) && panelDesk(s.panelStack, s.sel, s.gsel, s.groups, desktop, s.tsel ? { topicId: s.tsel } : undefined, Boolean(!s.gsel && !s.tsel && selectedAssistant?.topics)).awake;
   useEffect(() => setRootScrolled(false), [s.sel, s.gsel, s.tsel]);
-  const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : panel.kind === "assistantField" ? assistantFieldTitle(panel.field) : panel.kind === "assistantPick" ? assistantPickTitle(panel.field) : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? (group ? t("群信息") : member ? t("助手信息") : assistantTopic ? t("话题信息") : t("助手信息")) : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
+  const title = panel.kind === "routine" ? s.routines.find((r) => r.id === panel.id)?.name ?? t("定时任务") : panel.kind === "assistantField" ? assistantFieldTitle(panel.field) : panel.kind === "assistantPick" ? assistantPickTitle(panel.field) : kind === "newRoutine" ? t("新建定时任务") : kind === "routines" ? t("定时任务") : kind === "watch" ? t("关注") : kind === "skills" ? t("技能") : kind === "knowledge" ? t("知识库") : kind === "rules" || kind === "topicRules" ? t("规则") : kind === "topicModels" ? t("模型") : kind === "now" ? (group ? t("群信息") : member ? t("助手信息") : assistantTopic ? t("话题信息") : t("助手信息")) : kind === "groupSettings" ? t("编辑群") : t("编辑助手");
   return (
     <aside className={`panel${focus ? " desktop-focus" : ""}`} onScroll={(event) => { if (kind === "now") { const card = event.currentTarget.querySelector(".sidebar-card"); const head = event.currentTarget.querySelector(".phead"); setRootScrolled(!!card && !!head && card.getBoundingClientRect().bottom <= head.getBoundingClientRect().bottom); } }}>
       {!focus && !(page === null && s.panelStack.length > 1) ? <PanelHead className="phead" root={kind === "now" && !member} close={false} title={<span className="t">{kind === "now" && !group && !focus && rootScrolled && selectedAssistant ? <span className="sidebar-head-identity"><Avatar assistantId={selectedAssistant.id} sprite={selectedAssistant.sprite} size={24} />{selectedAssistant.name}</span> : title}</span>}>
@@ -172,7 +173,7 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
           <AssistantFieldPage field={panel.field} />
         ) : panel.kind === "assistantPick" ? (
           <AssistantPickPage field={panel.field} />
-        ) : kind === "routines" ? <RoutineList groupId={groupScope} topicId={topicScope} /> : kind === "skills" ? <AssistantSkills aid={groupScope ?? panelAssistant(s.panelStack, s.sel)} /> : kind === "knowledge" ? <AssistantKnowledge aid={panelAssistant(s.panelStack, s.sel)} /> : kind === "rules" ? <AssistantRules aid={groupScope ?? panelAssistant(s.panelStack, s.sel)} group={!!groupScope} /> : kind === "topicRules" ? <TopicRules groupId={groupScope} assistantId={groupScope ? undefined : panelAssistant(s.panelStack, s.sel)} topicId={groupScope ? undefined : topicScope} /> : kind === "topicModels" ? <TopicModels groupId={groupScope} assistantId={groupScope ? undefined : panelAssistant(s.panelStack, s.sel)} topicId={groupScope ? undefined : topicScope} /> : group && !focus ? (
+        ) : kind === "routines" ? <RoutineList groupId={groupScope} topicId={topicScope} /> : kind === "watch" ? <AssistantWatch aid={panelAssistant(s.panelStack, s.sel)} /> : kind === "skills" ? <AssistantSkills aid={groupScope ?? panelAssistant(s.panelStack, s.sel)} /> : kind === "knowledge" ? <AssistantKnowledge aid={panelAssistant(s.panelStack, s.sel)} /> : kind === "rules" ? <AssistantRules aid={groupScope ?? panelAssistant(s.panelStack, s.sel)} group={!!groupScope} /> : kind === "topicRules" ? <TopicRules groupId={groupScope} assistantId={groupScope ? undefined : panelAssistant(s.panelStack, s.sel)} topicId={groupScope ? undefined : topicScope} /> : kind === "topicModels" ? <TopicModels groupId={groupScope} assistantId={groupScope ? undefined : panelAssistant(s.panelStack, s.sel)} topicId={groupScope ? undefined : topicScope} /> : group && !focus ? (
           group.parentId ? <><GroupPanel mobile={mobile} g={s.groups.find((g) => g.id === group.parentId) ?? group} topic={group} /><TopicClose topic={group} /></> : <GroupPanel mobile={mobile} g={group} />
         ) : (
           <>
@@ -734,6 +735,16 @@ function routineDetail(r: Routine, s: ReturnType<typeof useApp>) {
   const assistantTopic = !r.groupId && r.topicId ? (s.assistantTopics ?? []).find((item) => item.id === r.topicId && item.assistantId === r.assistantId) : undefined;
   const topicName = topic?.parentId ? topic.name : assistantTopic?.name;
   return <>{isFollowUpRoutine(r) ? `${t("跟进")} · ` : ""}{r.active ? <>{cronText(r.schedules[0] ?? "")}{r.check ? r.checks?.failing ? <> · <span className="rt-bad">{t("检查失败")}</span></> : ` · ${t("检查 {total} 次 · 触发 {hits} 次", { total: r.checks?.total ?? 0, hits: r.checks?.hits ?? 0 })}` : r.runs[0] ? <> · {t("上次")} {r.runs[0].status === "handed" ? t("交给群主") : <StatusTag meta={JOB_STATUS[r.runs[0].status]} />} {fmtWhen(r.runs[0].at)}</> : null}</> : stoppedText(r) ?? t("已暂停")}{topicName ? ` · ${t("发到话题「{name}」", { name: topicName })}` : ""}</>;
+}
+
+function AssistantWatch({ aid }: { aid: string }) {
+  const s = useApp();
+  return (
+    <>
+      <div className="note">{t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。")}</div>
+      <FeedWatchList view={s.feedWatch} error={s.feedWatchError} assistantId={aid} />
+    </>
+  );
 }
 
 function RoutineList({ groupId, topicId }: { groupId?: string; topicId?: string }) {

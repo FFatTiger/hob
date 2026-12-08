@@ -16,6 +16,8 @@ const { app, listeners } = vi.hoisted(() => ({
     appReturn: null as { kind: string; id?: string }[] | null,
     appReturnSheet: false,
     appFromTab: false,
+    feedWatchOpen: false,
+    feedFromTab: false,
     settingsReturn: null as { openAppId: string | null; appReturn: { kind: string; id?: string }[] | null; appReturnSheet: boolean; appFromTab: boolean } | null,
   },
   listeners: [] as (() => void)[],
@@ -30,9 +32,13 @@ vi.mock("../src/store.ts", () => ({
     else if (app.appFromTab) change({ page: "main", openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false });
     else change({ openAppId: null });
   },
+  closeFeedWatch: () => {
+    if (app.feedFromTab) change({ page: "main", feedWatchOpen: false, feedFromTab: false });
+    else change({ feedWatchOpen: false });
+  },
   leaveChat: () => change({ mobile: app.gsel ? "topics" : "list" }),
   leaveTopicList: () => change({ mobile: "list", gsel: null }),
-  goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, settingsReturn: null }),
+  goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, feedWatchOpen: false, feedFromTab: false, settingsReturn: null }),
   closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined,
   closeSettings: () => change({ page: "main", mobile: "list", section: null, settingsReturn: null }),
   closeSheet: () => change({ sheet: false }),

@@ -8,7 +8,7 @@ vi.mock("../src/store.ts", () => ({
   getState: () => app,
   subscribe: () => () => undefined,
   leaveChat: () => { app.mobile = "list"; },
-  backPanel: () => undefined, closeApp: () => undefined, leaveTopicList: () => undefined, goHome: () => undefined,
+  backPanel: () => undefined, closeApp: () => undefined, closeFeedWatch: () => undefined, leaveTopicList: () => undefined, goHome: () => undefined,
   closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined, closeSettings: () => undefined, closeSheet: () => undefined, closeSub: () => undefined, setMobile: () => undefined, setSection: () => undefined,
 }));
 

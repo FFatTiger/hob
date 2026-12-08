@@ -13,7 +13,6 @@ import type {
   DesktopView,
   EmbeddingSettings,
   FeedSettings,
-  FeedWatchView,
   ImageKeyView,
   ImageSettings,
   MemoryConfig,
@@ -104,6 +103,7 @@ import {
   loadPush,
   importProviders,
   MOCK,
+  openFeedWatch,
   openJobs,
   openPlugins,
   removeProvider,
@@ -2305,51 +2305,6 @@ function WorkSection() {
 }
 
 /**
- * 设置 → 后台功能 → 动态里的「正在关注」：只读，按助手分组。
- * 每一项写清类型、目标、为什么盯，以及最近查到的新东西或报错。
- */
-function FeedWatchList({ view, error }: { view: FeedWatchView | null; error: string | null }) {
-  const kindText = (kind: FeedWatchView["groups"][number]["items"][number]["kind"]): string => {
-    if (kind === "github") return t("GitHub 仓库");
-    if (kind === "rss") return t("RSS");
-    if (kind === "page") return t("网页更新");
-    return t("搜索词");
-  };
-  return (
-    <div className="watch-list">
-      <div className="watch-title">{t("正在关注")}</div>
-      <div className="note">{t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。")}</div>
-      {error ? <div className="hm-note">{t("关注清单加载失败：{error}", { error })}</div> : null}
-      {!error && !view ? <div className="note">{t("正在读取关注清单…")}</div> : null}
-      {view && !view.groups.length ? <div className="note">{t("还没有关注清单。助手下一轮会按聊过的事列出来。")}</div> : null}
-      {view?.groups.map((group) => (
-        <div className="watch-group" key={group.assistantId}>
-          <div className="watch-head">{group.assistantName}</div>
-          {group.items.map((item) => (
-            <div className="watch-item" key={item.id}>
-              <span className={`watch-kind kind-${item.kind}`}>{kindText(item.kind)}</span>
-              <div className="watch-main">
-                <div className="watch-target">{item.target}</div>
-                <div className="watch-why">{item.why}</div>
-                <div className={`watch-status${item.error ? " watch-status-error" : ""}`}>
-                  {item.error
-                    ? t("上次没查到：{error}", { error: item.error })
-                    : item.foundAt
-                      ? t("最近查到新东西：{time}", { time: fmtWhen(item.foundAt) })
-                      : item.checkedAt
-                        ? t("一直没查到新东西")
-                        : t("还没查过")}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/**
  * 设置 → 后台功能：不用用户开口、自己调用模型的功能都在这一个列表里，一行一个开关。
  * 动态和主动联系开着时，行下面展开它们原来的细项；每行右边写最近 7 天花了多少（没有就不写）。
  */
@@ -2362,8 +2317,6 @@ function BackgroundSection() {
   const feed = feedSettings(general);
   const avatarAuto = general.avatarAutoGenerate !== false;
   const [usage, setUsage] = useState<UsageView | null>(null);
-  const [watch, setWatch] = useState<FeedWatchView | null>(null);
-  const [watchError, setWatchError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -2375,28 +2328,9 @@ function BackgroundSection() {
     };
   }, []);
 
-  // 动态开着时读一次只读清单；关掉就不显示，也不去请求
   useEffect(() => {
-    let live = true;
-    setWatchError(null);
-    if (!feed.enabled) {
-      setWatch(null);
-      return () => {
-        live = false;
-      };
-    }
-    void loadFeedWatch().then((result) => {
-      if (!live) return;
-      if (result.ok) setWatch(result.view);
-      else {
-        setWatch(null);
-        setWatchError(result.error);
-      }
-    });
-    return () => {
-      live = false;
-    };
-  }, [feed.enabled]);
+    void loadFeedWatch();
+  }, []);
 
   const saveBackground = (next: Partial<BackgroundSettings>) => void feedback.save({ general: { background: { ...background, ...next } } });
   const saveProactive = (next: ProactiveSettings) => void feedback.save({ general: { proactive: next } });
@@ -2500,7 +2434,30 @@ function BackgroundSection() {
                 t("清单里的搜索词按这个次数平均分到一天里轮流查，安静时段不搜。GitHub、RSS 和网页直接去对方网站查，不算在里面。"),
               )
             : null}
-          {feed.enabled ? <FeedWatchList view={watch} error={watchError} /> : null}
+          {(() => {
+            if (s.feedWatchError) {
+              return (
+                <div className="hob-row" key="feed-watch" data-feed-watch="">
+                  <div className="rmain"><div className="rprov">{t("关注清单加载失败：{error}", { error: s.feedWatchError })}</div></div>
+                </div>
+              );
+            }
+            if (!s.feedWatch) return null;
+            const total = s.feedWatch.groups.reduce((sum, group) => sum + group.items.length, 0);
+            if (!total) {
+              return (
+                <div className="hob-row" key="feed-watch" data-feed-watch="">
+                  <div className="rmain"><div className="rprov">{t("还没有关注的东西，助手会在对话里帮你列")}</div></div>
+                </div>
+              );
+            }
+            return (
+              <button type="button" className="hob-row" key="feed-watch" data-feed-watch="" onClick={openFeedWatch}>
+                <div className="rmain"><div className="rname">{t("正在关注 {n} 项，在动态页查看", { n: total })}</div></div>
+                <Icon name="chev" size={15} className="hob-row-chevron" />
+              </button>
+            );
+          })()}
 
           {featureRow(
             "proactive",

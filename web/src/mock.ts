@@ -4739,7 +4739,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           assistantId: "travel",
           assistantName: L("旅行助手", "Travel"),
           items: [
-            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: L("网页 15 秒内没有响应", "The page did not respond within 15 seconds") },
+            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
           ],
         },
       ],

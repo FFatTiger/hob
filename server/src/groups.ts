@@ -493,7 +493,10 @@ export class GroupManager {
     const targetPlace = handover.fromTopicId ? { topicId: handover.fromTopicId } : undefined;
     const resultFiles = filterSafeFiles(handover.resultFiles, this.runtime.home);
     void this.runtime.router.handoverResult(handover.by, tid, result, targetPlace, handover.at, resultFiles.length ? resultFiles : undefined).then((received) => {
-      if (!received) return;
+      if (!received) {
+        console.error(`话题的结论投递未完成（topic=${tid}, by=${handover.by}），保留待投递状态`);
+        return;
+      }
       const current = this.store.group(tid);
       if (!current?.handover || current.handover.deliveredAt || current.handover.result !== result) return;
       this.store.saveGroup({ ...current, handover: { ...current.handover, deliveredAt: new Date().toISOString() } });

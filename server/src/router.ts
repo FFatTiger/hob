@@ -844,38 +844,50 @@ export class RouterManager {
       assertAssistantTopic(this.store, assistantId, normalized.topicId);
     }
     const key = sessionKey(assistantId, normalized);
-    let state = this.routers.get(key);
-    if (!state) {
-      state = {
-        key,
-        assistantId,
-        place: normalized,
-        running: 0,
-        lastEventAt: Date.now(),
-        stalled: false,
-        turnDispatched: false,
-        turnWorkDone: false,
-        turnUserInitiated: false,
-        turnBypassBusy: false,
-        turnDelegation: false,
-        compactEpoch: 0,
-      };
-      this.routers.set(key, state);
-    }
-    if (state.session) {
-      await this.compactIfIdle(state);
-      return state;
-    }
-    state.opening ??= this.openSession(state, assistant).catch((error: unknown) => {
-      state!.opening = undefined;
-      if (state!.desktop && !state!.session) {
-        void state!.desktop.dispose();
-        state!.desktop = undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let state = this.routers.get(key);
+      if (state?.disposed) {
+        this.routers.delete(key);
+        state = undefined;
       }
-      throw error;
-    });
-    await state.opening;
-    return state;
+      if (!state) {
+        state = {
+          key,
+          assistantId,
+          place: normalized,
+          running: 0,
+          lastEventAt: Date.now(),
+          stalled: false,
+          turnDispatched: false,
+          turnWorkDone: false,
+          turnUserInitiated: false,
+          turnBypassBusy: false,
+          turnDelegation: false,
+          compactEpoch: 0,
+        };
+        this.routers.set(key, state);
+      }
+      if (state.session && state.manager) {
+        await this.compactIfIdle(state);
+        if (state.session && state.manager && this.routers.get(key) === state && !state.disposed) {
+          return state;
+        }
+        continue;
+      }
+      state.opening ??= this.openSession(state, assistant).catch((error: unknown) => {
+        state!.opening = undefined;
+        if (state!.desktop && !state!.session) {
+          void state!.desktop.dispose();
+          state!.desktop = undefined;
+        }
+        throw error;
+      });
+      await state.opening;
+      if (state.session && state.manager && this.routers.get(key) === state && !state.disposed) {
+        return state;
+      }
+    }
+    throw new Error(`无法打开会话：${key}`);
   }
 
   /** 这个会话的文件：群会话在 groups/<gid>/members/ 下，助手话题在 topics/<tid>/router.jsonl，单聊还是 router.jsonl。 */
@@ -1774,7 +1786,6 @@ export class RouterManager {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const aborted =
-          this.disposed ||
           state.disposed ||
           !state.session ||
           state.session !== session ||
@@ -2069,9 +2080,12 @@ export class RouterManager {
     const fallback = place?.groupId ? undefined : place;
     try {
       await this.ensure(assistantId, fallback);
-      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch(() => undefined);
+      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch((error) => {
+        console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
+      });
       return true;
-    } catch {
+    } catch (error) {
+      console.error(`事件投递失败（无法打开会话 ${sessionKey(assistantId, fallback)}）：`, error);
       return false;
     }
   }
@@ -2158,10 +2172,23 @@ export class RouterManager {
     onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
     const assistantId = state.assistantId;
-    const session = state.session;
-    // 会话已经被丢掉（助手归档等）：这条事件没处可送
-    if (!session) {
+    if (!state.session || !state.manager) {
+      if (state.disposed || this.routers.get(state.key) !== state || !this.store.assistant(assistantId)) {
+        state.running = Math.max(0, state.running - 1);
+        console.error(`事件投递失败：会话已丢弃或助手不存在（${state.key}）`);
+        return false;
+      }
+      try {
+        await this.ensure(assistantId, state.place);
+      } catch (error) {
+        state.running = Math.max(0, state.running - 1);
+        console.error(`事件投递失败（无法打开会话 ${state.key}）：`, error);
+        return false;
+      }
+    }
+    if (!state.session) {
       state.running = Math.max(0, state.running - 1);
+      console.error(`事件投递失败：会话未打开（${state.key}）`);
       return false;
     }
     try {
@@ -2182,6 +2209,14 @@ export class RouterManager {
             this.automaticMemoryRecall(state, knowledgeQuery),
           ]);
       const memoryInitial = knowledgeQuery !== undefined ? this.peekMemoryInitialContext(state) : "";
+      if (!state.session && !state.disposed && this.routers.get(state.key) === state && this.store.assistant(assistantId)) {
+        await this.ensure(assistantId, state.place);
+      }
+      const session = state.session;
+      if (!session) {
+        console.error(`事件投递失败：等待期间会话已关闭（${state.key}）`);
+        return false;
+      }
       await this.refreshTools(state);
       await this.applyConversationModel(state);
       const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${memoryInitial}${knowledge}${memoryRecall}`;
@@ -2219,8 +2254,8 @@ export class RouterManager {
   }
   async delegationResult(assistantId: string, id: string, text: string, urgent = false, place?: Place, files?: string[]): Promise<boolean> {
     const target = placeOf(place);
-    const state = await this.ensure(assistantId, target);
-    const received = () => state.manager!.getEntries().some((entry) => entry.type === "custom_message" && entry.customType === EVENT_TYPE && (entry.details as EventDetails | undefined)?.returnedDelegationId === id);
+    const received = () => this.entries(assistantId, target).some((entry) => entry.type === "custom_message" && entry.customType === EVENT_TYPE && (entry.details as EventDetails | undefined)?.returnedDelegationId === id);
+    await this.ensure(assistantId, target);
     if (received()) return true;
     if (target.topicId) {
       const delegation = this.store.delegation(id);
@@ -2238,19 +2273,23 @@ export class RouterManager {
       undefined,
       target,
     );
-    return success && received();
+    const delivered = received();
+    if (!delivered) {
+      console.error(`转交结果未能写入会话（assistant=${assistantId}, delegation=${id}${target.topicId ? `, topic=${target.topicId}` : ""}, push=${success}）`);
+    }
+    return success && delivered;
   }
 
   /** 将交给群的话题的结论送回发起助手的会话（主对话或话题）；会话条目是去重依据。 */
   async handoverResult(assistantId: string, topicId: string, text: string, place?: Place, handoverAt?: string, files?: string[]): Promise<boolean> {
     const target = placeOf(place);
-    const state = await this.ensure(assistantId, target);
-    const received = () => state.manager!.getEntries().some((entry) => {
+    const received = () => this.entries(assistantId, target).some((entry) => {
       if (entry.type !== "custom_message" || entry.customType !== EVENT_TYPE) return false;
       const details = entry.details as EventDetails | undefined;
       if (details?.handoverTopicId !== topicId) return false;
       return handoverAt ? details.handoverAt === handoverAt : true;
     });
+    await this.ensure(assistantId, target);
     if (received()) return true;
     if (target.topicId) {
       const groupTopic = this.store.group(topicId);
@@ -2274,12 +2313,16 @@ export class RouterManager {
       const latest = this.store.delegation(resumedId);
       const moved = (latest?.toTopicId || undefined) !== (target.topicId || undefined);
       if (!moved && !latest?.turnFinished) {
-        if (state.currentDelegationId === resumedId) this.clearCurrentDelegation(assistantId, target);
+        if (this.currentDelegation(assistantId, target) === resumedId) this.clearCurrentDelegation(assistantId, target);
         this.runtime.delegations.turnEnded(resumedId, "目标助手处理失败或转交被中断", true);
       }
     }
     // 接手助手当轮报错时，已写入会话的结论仍然送达了。
-    return received();
+    const delivered = received();
+    if (!delivered) {
+      console.error(`话题结论未能写入会话（assistant=${assistantId}, topic=${topicId}${target.topicId ? `, targetTopic=${target.topicId}` : ""}）`);
+    }
+    return delivered;
   }
 
   /** 当前会话/话题里是否还有未收口的后台任务、未结转交或未关闭的交群话题。 */
@@ -2519,8 +2562,9 @@ export class RouterManager {
   async remember(assistantId: string, text: string, place?: Place): Promise<void> {
     const gid = this.groupFor(assistantId, place)?.id;
     const target = gid ? { groupId: gid } : place?.groupId ? undefined : place;
-    const state = await this.ensure(assistantId, target);
+    let state = await this.ensure(assistantId, target);
     await this.waitForCompaction(state);
+    if (!state.session) state = await this.ensure(assistantId, target);
     await state.session!.sendCustomMessage({ customType: CONTEXT_TYPE, content: `${nowBlock(this.runtime, assistantId, target)}\n\n[hob-event] ${text}`, display: false }, { triggerTurn: false });
   }
 
@@ -2626,6 +2670,9 @@ export class RouterManager {
       ]);
       await previousDelivery;
       await this.waitForCompaction(state);
+      if (!state.session && !state.disposed && this.routers.get(state.key) === state && this.store.assistant(state.assistantId)) {
+        await this.ensure(state.assistantId, state.place);
+      }
       if (state.memoryBootRefresh) await state.memoryBootRefresh;
       const memoryInitial = this.peekMemoryInitialContext(state);
       const promptText = `${text}${memoryInitial}${knowledge}${memoryRecall}`;

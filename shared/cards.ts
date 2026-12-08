@@ -273,6 +273,8 @@ export interface CardActionResult {
   action: Record<string, unknown>;
   buttonText?: string;
   fields?: Record<string, unknown>;
+  /** 控件原始值（如选项 value、自定义输入）；旧数据没有时回退用 fields 匹配。 */
+  values?: Record<string, unknown>;
 }
 
 export interface CardActionRequest {

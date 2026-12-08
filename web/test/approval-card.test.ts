@@ -167,8 +167,9 @@ describe("approvalToCard & approvalToCardRecord", () => {
       questions: [
         { title: "渠道", options: [{ key: "A", label: "邮件" }, { key: "B", label: "群消息" }], recommended: "A" },
         { title: "发送日期", options: [], input: "date" },
+        { title: "范围", options: [{ key: "A", label: "全员" }, { key: "B", label: "核心群" }] },
       ],
-      answers: [{ key: "B" }, { text: "2026-12-01" }],
+      answers: [{ key: "B" }, { text: "2026-12-01" }, { text: "只发研发群" }],
       answerText: "上午优先",
       status: "answered",
       source: "router",
@@ -178,7 +179,14 @@ describe("approvalToCard & approvalToCardRecord", () => {
     expect(answeredMulti.result?.fields).toEqual({
       q0: "群消息",
       q1: "2026-12-01",
+      q2: "只发研发群",
       补充: "上午优先",
+    });
+    expect(answeredMulti.result?.values).toEqual({
+      q0: "B",
+      q1: "2026-12-01",
+      q2: CUSTOM_OPTION_VALUE,
+      q2__custom: "只发研发群",
     });
   });
 

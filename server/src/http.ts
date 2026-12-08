@@ -508,15 +508,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/plugins/:id/logins", async c => {
     try {
       const id = c.req.param("id");
-      const body = await c.req.json().catch(() => null) as { id?: unknown; service?: unknown; name?: unknown; uris?: unknown; username?: unknown; password?: unknown; folder?: unknown; notes?: unknown } | null;
+      const body = await c.req.json().catch(() => null) as { id?: unknown; service?: unknown; name?: unknown; uris?: unknown; username?: unknown; password?: unknown; folder?: unknown; totp?: unknown; notes?: unknown } | null;
       if (typeof body?.name !== "string" || !Array.isArray(body.uris) || body.uris.some(uri => typeof uri !== "string") || typeof body.username !== "string" || typeof body.password !== "string") throw new Error("登录信息格式无效");
       if (body.id !== undefined && typeof body.id !== "string") throw new Error("登录 id 无效");
       if (body.service !== undefined && typeof body.service !== "string") throw new Error("插件服务无效");
       if (body.folder !== undefined && typeof body.folder !== "string") throw new Error("文件夹无效");
+      if (body.totp !== undefined && typeof body.totp !== "string") throw new Error("两步验证密钥无效");
       if (body.notes !== undefined && typeof body.notes !== "string") throw new Error("备注无效");
       const provider = runtime.plugins.credentialProvidersForPlugin(id, "save").find(item => !body.service || item.service === body.service);
       if (!provider) throw new Error("这个插件没有可用的密码保存工具");
-      const result = await runtime.plugins.callCredential(provider, { ...(body.id ? { id: body.id } : {}), name: body.name, uris: body.uris, username: body.username, password: body.password, ...(body.folder !== undefined ? { folder: body.folder } : {}), ...(body.notes !== undefined ? { notes: body.notes } : {}) });
+      const result = await runtime.plugins.callCredential(provider, { ...(body.id ? { id: body.id } : {}), name: body.name, uris: body.uris, username: body.username, password: body.password, ...(body.folder !== undefined ? { folder: body.folder } : {}), ...(body.totp !== undefined ? { totp: body.totp } : {}), ...(body.notes !== undefined ? { notes: body.notes } : {}) });
       return c.json(result);
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });

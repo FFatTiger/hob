@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("../store.ts", () => ({ deletePluginLogin: vi.fn(), loadPluginLoginSecret: vi.fn(), savePluginLogin: vi.fn() }));
-import { PluginLogins, parseLoginCsv } from "./PluginLogins.tsx";
+import { LoginEditForm, PluginLogins, buildEditSavePayload, buildImportSavePayload, parseLoginCsv } from "./PluginLogins.tsx";
 
 describe("password vault CSV import", () => {
   it("renders the enabled status, gray folder text, and import action", () => {
@@ -38,5 +38,26 @@ describe("password vault CSV import", () => {
 
   it("handles quoted commas and skips rows without a password", () => {
     expect(parseLoginCsv("name,url,username,password\n\"带,逗号\",https://example.test,user,secret\n空密码,https://empty.test,user,")).toEqual([{ name: "带,逗号", uri: "https://example.test", username: "user", password: "secret" }]);
+  });
+
+  it("parses login_totp and totp columns and forwards non-empty values on import", () => {
+    const bitwarden = parseLoginCsv("name,login_uri,login_username,login_password,login_totp\n论坛,https://forum.example,lin@example.com,secret,JBSWY3DPEHPK3PXP");
+    expect(bitwarden).toEqual([{ name: "论坛", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "JBSWY3DPEHPK3PXP" }]);
+    expect(buildImportSavePayload("vault", bitwarden[0]!)).toEqual({ service: "vault", name: "论坛", uris: ["https://forum.example"], username: "lin@example.com", password: "secret", totp: "JBSWY3DPEHPK3PXP" });
+
+    const generic = parseLoginCsv("name,url,username,password,totp\n文档,https://docs.example,writer@example.com,doc-secret,KRSXG5CTMVRXEZLU\n无验证,https://plain.example,user,plain-secret,");
+    expect(generic).toEqual([
+      { name: "文档", uri: "https://docs.example", username: "writer@example.com", password: "doc-secret", totp: "KRSXG5CTMVRXEZLU" },
+      { name: "无验证", uri: "https://plain.example", username: "user", password: "plain-secret" },
+    ]);
+    expect(buildImportSavePayload("vault", generic[1]!)).not.toHaveProperty("totp");
+  });
+
+  it("renders the totp field in edit form and passes totp (including empty string to clear) on save", () => {
+    const html = renderToStaticMarkup(<LoginEditForm edit={{ id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "JBSWY3DPEHPK3PXP", notes: "" }} onChange={() => undefined} onSave={() => undefined} onCancel={() => undefined} />);
+    expect(html).toContain("两步验证密钥");
+    expect(html).toContain('type="password"');
+    expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "KRSXG5CTMVRXEZLU", notes: "备注" })).toMatchObject({ id: "l1", service: "vault", totp: "KRSXG5CTMVRXEZLU" });
+    expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "", notes: "" })).toMatchObject({ id: "l1", service: "vault", totp: "" });
   });
 });

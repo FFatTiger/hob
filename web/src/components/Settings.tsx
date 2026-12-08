@@ -1505,6 +1505,7 @@ function ProviderForm({
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
   const [confirmModel, setConfirmModel] = useState<string | null>(null);
   const [manualModel, setManualModel] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [draft, setDraft] = useState<ProviderDraft>(initial);
   const [rosterBusy, setRosterBusy] = useState(false);
   const [rosterNotice, setRosterNotice] = useState<string | null>(null);
@@ -1653,7 +1654,19 @@ function ProviderForm({
           <BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.kind === "custom" ? draft.name : builtinName(draft.id))} />
           <span className="rmain"><span className="rname">{model.name || model.id}</span><span className="rprov">{summary}</span></span>
         </button>
-        {rosterControl(model)}
+        {draft.kind === "custom" && draft.isNew ? (
+          <span className="ctl">
+            <button
+              type="button"
+              className="tog"
+              title={t("从模型列表移除")}
+              aria-label={t("加入模型")}
+              aria-pressed={true}
+              disabled={busy}
+              onClick={() => toggleFound(model)}
+            />
+          </span>
+        ) : rosterControl(model)}
       </div>
       {open ? <div className="provider-model-content">
         {editable ? <ModelParamsEditor id={model.id} params={model} busy={busy} onEdit={(patch) => editModel(model.id, patch)} /> : <div className="note">{summary || t("暂无能力信息")}</div>}
@@ -1727,8 +1740,19 @@ function ProviderForm({
       : draft.isNew
         ? t("添加兼容接口")
         : draft.name || t("兼容接口");
-  // 新兼容接口未填名称时还没有标识，不显示占位字
-  const idText = draft.kind === "builtin" ? draft.id : draft.id || slugOf(draft.name);
+  // 新兼容接口默认按名称自动生成标识，先不在头部显示；编辑已有服务商时照旧显示
+  const idText = draft.kind === "builtin" ? draft.id : !draft.isNew ? draft.id : "";
+  const addedById = new Map((draft.kind === "custom" ? draft.models : []).map((item) => [item.id, item]));
+  const foundIds = new Set(found.map((item) => item.id));
+  const customModelList = draft.kind === "custom"
+    ? [
+        ...found.map((item) => {
+          const added = addedById.get(item.id);
+          return added ? { kind: "added" as const, model: added } : { kind: "found" as const, model: item };
+        }),
+        ...draft.models.filter((item) => !foundIds.has(item.id)).map((model) => ({ kind: "added" as const, model })),
+      ]
+    : [];
 
   return (
     <>
@@ -1778,19 +1802,6 @@ function ProviderForm({
                 disabled={busy}
               />
             </div>
-            {draft.isNew ? (
-              <>
-                <div className="lbl sub">{t("标识")}</div>
-                <div className="field">
-                  <input
-                    value={draft.id}
-                    placeholder={slugOf(draft.name) || "my-proxy"}
-                    onChange={(e) => patch({ id: e.target.value })}
-                    disabled={busy}
-                  />
-                </div>
-              </>
-            ) : null}
             <div className="lbl sub">{t("协议")}</div>
             <div className="ctl">
               <Select className="grow" value={draft.api} onChange={(value) => patch({ api: value as ProviderApi })} disabled={busy} options={PROVIDER_APIS.map((item) => ({ value: item.key, label: providerApiLabel(item.key) }))} />
@@ -1826,24 +1837,61 @@ function ProviderForm({
             </div>
           </Group>
 
-          {found.length ? (
-            <Group>
-              <div className="lbl">{t("接口上的模型")}</div>
-              <div className="group-card providers-list settings-card">
-                {found.map((model) => {
-                  const on = draft.models.some((item) => item.id === model.id);
-                  return <div className="hob-row setting-row" key={model.id}><BrandIcon size={28} brand={modelBrand(model.id, model.name, draft.id, draft.name)} /><span className="rmain">{model.name ?? model.id}</span><button className="hob-btn" onClick={() => toggleFound(model)} disabled={busy || on}>{on ? t("已添加") : t("添加")}</button></div>;
-                })}
-              </div>
-            </Group>
-          ) : null}
-
           <Group>
             <div className="provider-model-title"><div className="lbl">{t("模型")}</div><span className="sp" /><button className="hob-btn" onClick={() => void runDiscover()} disabled={busy || !draft.baseUrl.trim()}>{busy ? t("正在获取…") : t("获取模型列表")}</button><button className="hob-btn" onClick={() => setManualModel(!manualModel)}>{t("手动添加")}</button></div>
             {discoverError ? <div className="badline" role="status">{discoverError}</div> : null}
-            {draft.models.length ? <div className="group-card provider-models">{draft.models.map((model) => modelRow(model, true))}</div> : <Empty>{t("尚未添加模型")}</Empty>}
             {manualModel ? <ManualModel disabled={busy} onAdd={addModel} /> : null}
+            {customModelList.length ? (
+              <div className="group-card provider-models">
+                {customModelList.map((entry) => entry.kind === "added" ? modelRow(entry.model, true) : (
+                  <div className="provider-model" key={entry.model.id}>
+                    <div className="provider-model-head">
+                      <div className="provider-model-label unadded">
+                        <BrandIcon size={28} brand={modelBrand(entry.model.id, entry.model.name, draft.id, draft.name)} />
+                        <span className="rmain"><span className="rname">{entry.model.name || entry.model.id}</span></span>
+                      </div>
+                      <span className="ctl">
+                        <button
+                          type="button"
+                          className="tog off"
+                          title={t("添加到服务商")}
+                          aria-label={draft.isNew ? t("加入模型") : t("添加到服务商")}
+                          aria-pressed={false}
+                          disabled={busy}
+                          onClick={() => toggleFound(entry.model)}
+                        />
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : !manualModel ? <Empty>{t("尚未添加模型")}</Empty> : null}
           </Group>
+
+          {draft.isNew ? (
+            <Group>
+              <Disclosure
+                className="provider-more-disclosure"
+                label={t("更多")}
+                open={moreOpen}
+                onToggle={() => setMoreOpen(!moreOpen)}
+              >
+                {moreOpen ? (
+                  <div className="formcard provider-more-card">
+                    <div className="lbl sub">{t("标识")}</div>
+                    <div className="field">
+                      <input
+                        value={draft.id}
+                        placeholder={slugOf(draft.name) || "my-proxy"}
+                        onChange={(e) => patch({ id: e.target.value })}
+                        disabled={busy}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </Disclosure>
+            </Group>
+          ) : null}
 
           <ProviderFoot busy={busy} error={error} dirty={dirty} showUnsaved={!draft.isNew} onCancel={closeSub} onSave={() => void commit()} />
         </>

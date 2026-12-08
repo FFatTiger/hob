@@ -5592,11 +5592,14 @@ button:not(:disabled):active {
 .provider-model-head > .note, .provider-model-head > .ctl { flex: none; margin: 0; white-space: nowrap; }
 .provider-model-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-4) var(--sp-5); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .provider-model-label .rmain { min-width: 0; }
+.provider-model-label.unadded { cursor: default; color: var(--text2); }
 .provider-model-label .rname { display: block; }
 .provider-model-label .rprov { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) { .provider-model:not(.open) .provider-model-head:hover { background: color-mix(in srgb, var(--text) var(--tint-1), transparent); } }
 .provider-model.open { background: color-mix(in srgb, var(--text) var(--tint-2), var(--field)); }
 .provider-model-content { padding: 0 var(--sp-6) var(--sp-5) 48px; }
+.provider-more-disclosure.open > .disclosure-row { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.provider-more-card { border-top-left-radius: 0; border-top-right-radius: 0; padding-top: var(--sp-2); }
 .provider-model-content .mline { min-height: 42px; }
 .provider-model-content .field { background: var(--bg); }
 .provider-model-ctx { width: 140px; flex: none; }

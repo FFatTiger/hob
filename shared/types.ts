@@ -822,8 +822,8 @@ export interface Group {
   members: string[]; // assistantId，含群主，顺序就是成员列表的顺序
   /** 用户没点名的消息谁来回应：缺省为 owner（群主回应）；all 为全员依次回应。话题继承群，可单独覆盖。 */
   replyMode?: GroupReplyMode;
-  models?: { conversation?: ModelPick; work?: ModelPick }; // 本群模型默认值
-  memberModels?: Record<string, { work?: ModelPick }>; // 各成员在本群的任务模型覆盖（老数据里的 conversation 读时忽略、写时去掉）
+  models?: { default?: ModelPick; readonly conversation?: ModelPick; readonly work?: ModelPick }; // 本群成员默认模型（conversation/work 仅供读取旧数据）
+  memberModels?: Record<string, { model?: ModelPick; readonly work?: ModelPick }>; // 各成员在本群的模型覆盖（work 仅供读取旧数据）
   overrides?: TopicOverrides; // 只有群话题有：话题自己改过的配置
   /** 首页助手/群列表的固定顺序：小的在前；没排过的按最近活跃排。 */
   listOrder?: number;
@@ -866,8 +866,8 @@ export type TodoArchiveWhy = "done" | "cleared" | "topicClosed" | "stale";
 
 /** 话题自己改过的配置。没写的项跟随上级（群或助手），上级改了跟着变。 */
 export interface TopicOverrides {
-  models?: { conversation?: ModelPick; work?: ModelPick };
-  memberModels?: Record<string, { work?: ModelPick }>; // 只有群话题有；成员只单设任务模型
+  models?: { default?: ModelPick; conversation?: ModelPick; work?: ModelPick }; // 群话题只用 default（conversation/work 供读旧数据与助手话题）
+  memberModels?: Record<string, { model?: ModelPick; readonly work?: ModelPick }>; // 只有群话题有；成员只单设一个模型（work 仅供读取旧数据）
   replyMode?: GroupReplyMode; // 只有群话题有
 }
 
@@ -886,16 +886,20 @@ export interface EffectiveRule extends Rule {
 
 export type InheritedGroupModel = { source: "member" | "topic" | "group" | "assistant" | "global"; pick: ModelPick };
 export type GroupMemberModel = { source: "topicMember" | InheritedGroupModel["source"]; pick: ModelPick; inherited: InheritedGroupModel };
+export type GroupDefaultModel =
+  | { source: "topic"; pick: ModelPick; inherited?: { source: "group"; pick: ModelPick } }
+  | { source: "group"; pick: ModelPick }
+  | { source: "eachMember" };
 export interface GroupProfile {
   group: Group;
   rules: EffectiveRule[];
   hiddenRules?: Rule[];
   replyMode?: { value: GroupReplyMode; source: "topic" | "group" };
-  models?: Record<"conversation" | "work", GroupMemberModel>;
-  memberModels: Record<string, Record<"conversation" | "work", GroupMemberModel>>;
+  defaultModel?: GroupDefaultModel;
+  memberModels: Record<string, GroupMemberModel>;
 }
 
-/** 话题的配置视图：两种话题同形，群话题多 memberModels（成员只有任务模型可改，对话模型只读显示）和 replyMode。 */
+/** 助手话题的配置视图：保留对话模型和任务模型两项。 */
 export interface TopicConfigView {
   rules: EffectiveRule[];
   hiddenRules: Rule[];

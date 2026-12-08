@@ -75,11 +75,29 @@ describe("动态存储", () => {
     }
   });
 
+  it("一天的条数按醒着的时段摊开：早上发不完，傍晚还有份额", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => pageResponse()));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      withFeed(hob, { dailyLimit: 5 });
+      const morning = new Date("2026-11-27T00:30:00Z"); // 上海 08:30，醒着的第 3 格
+      expect(hob.runtime.feed.remainingToday(morning)).toBe(1);
+      expect((await hob.runtime.feed.addPost("hob", "早上一条", undefined, morning)).ok).toBe(true);
+      const later = await hob.runtime.feed.addPost("hob", "早上第二条", undefined, new Date(morning.getTime() + 31 * 60_000));
+      expect(later.ok).toBe(false);
+      if (!later.ok) expect(later.blocked).toBe("interval");
+      const evening = new Date("2026-11-27T13:45:00Z"); // 上海 21:45，最后一格
+      expect(hob.runtime.feed.remainingToday(evening)).toBe(4);
+    } finally {
+      hob.close();
+    }
+  });
+
   it("发满、重复网址、网址打不开都挡下并说原因", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => pageResponse()));
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-11-27T01:30:00Z");
+      const now = new Date("2026-11-27T11:30:00Z");
       withFeed(hob, { dailyLimit: 3 });
       expect((await hob.runtime.feed.addPost("hob", "一", undefined, now)).ok).toBe(true);
       expect((await hob.runtime.feed.addPost("hob", "二", undefined, new Date(now.getTime() + 30 * 60_000))).ok).toBe(true);
@@ -89,7 +107,7 @@ describe("动态存储", () => {
       if (!full.ok) expect(full.reason).toContain("已经发满 3 条");
 
       // 换一天，重复网址挡下；中间隔过 30 分钟
-      const tomorrow = new Date("2026-11-28T01:30:00Z");
+      const tomorrow = new Date("2026-11-28T11:30:00Z");
       expect((await hob.runtime.feed.addPost("hob", "有链接", "https://example.test/route", tomorrow)).ok).toBe(true);
       const again = await hob.runtime.feed.addPost("hob", "同一个网址", "https://example.test/route#part", new Date(tomorrow.getTime() + 31 * 60_000));
       expect(again.ok).toBe(false);
@@ -202,7 +220,7 @@ describe("post_feed 工具", () => {
     const hob = makeHob({}, { memory: "off" });
     vi.useFakeTimers();
     try {
-      const now = new Date("2026-11-27T01:30:00Z");
+      const now = new Date("2026-11-27T11:30:00Z");
       vi.setSystemTime(now);
       withFeed(hob, { dailyLimit: 3 });
       const tool = hob.runtime.feed.postFeedTool("hob");

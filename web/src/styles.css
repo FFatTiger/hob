@@ -10970,3 +10970,201 @@ main.home { align-items: flex-start; }
 .jd-work-section .jd-directory { margin-top: 0; }
 .jd-work-cleaned { font-size: var(--fs-md); color: var(--text3); padding: var(--sp-2) 0; }
 .jd-keep-work { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); font-size: var(--fs-md); color: var(--text2); padding: var(--sp-2) 0; }
+
+/* 统一空状态、出错状态、加载骨架 */
+.hob-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.hob-state.page {
+  padding: 56px var(--sp-8);
+  gap: var(--sp-5);
+}
+.hob-state.compact {
+  padding: var(--sp-9) var(--sp-6);
+  gap: var(--sp-4);
+}
+.hob-state-ic {
+  display: inline-grid;
+  place-items: center;
+  color: var(--text3);
+}
+.hob-state-ic.error {
+  color: var(--danger);
+}
+.hob-state.page .hob-state-title {
+  max-width: 360px;
+  font-size: var(--fs-lg);
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text2);
+}
+.hob-state.compact .hob-state-title {
+  max-width: 280px;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  color: var(--text2);
+}
+.hob-error-state .hob-state-title {
+  color: var(--text);
+}
+.hob-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-1);
+}
+.hob-state-link {
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-md);
+  color: var(--text2);
+  background: transparent;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .hob-state-link:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+}
+
+@keyframes hob-sk-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+.hob-sk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-4) 0;
+}
+.hob-sk.compact {
+  padding: var(--sp-3) 0;
+  gap: var(--sp-4);
+}
+.hob-sk-group {
+  border-radius: var(--r-lg);
+  background: var(--field);
+  padding: var(--sp-5) var(--sp-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+.hob-sk-bar,
+.hob-sk-circle,
+.hob-sk-square,
+.hob-sk-bubble {
+  background: color-mix(in srgb, var(--text) var(--tint-2), transparent);
+  animation: hob-sk-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hob-sk-bar,
+  .hob-sk-circle,
+  .hob-sk-square,
+  .hob-sk-bubble {
+    animation: none;
+  }
+}
+.hob-sk-bar {
+  display: block;
+  height: 12px;
+  border-radius: var(--r-sm);
+}
+.hob-sk-bar.w-25 { width: 25%; }
+.hob-sk-bar.w-30 { width: 30%; }
+.hob-sk-bar.w-35 { width: 35%; }
+.hob-sk-bar.w-40 { width: 40%; }
+.hob-sk-bar.w-45 { width: 45%; }
+.hob-sk-bar.w-50 { width: 50%; }
+.hob-sk-bar.w-55 { width: 55%; }
+.hob-sk-bar.w-60 { width: 60%; }
+.hob-sk-bar.w-70 { width: 70%; }
+.hob-sk-bar.w-90 { width: 90%; }
+.hob-sk-circle {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+.hob-sk-circle.sm {
+  width: 28px;
+  height: 28px;
+}
+.hob-sk-square {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-md);
+}
+.hob-sk-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.hob-sk-lrow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+}
+.hob-sk-drow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+}
+.hob-sk-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-6);
+}
+@media (max-width: 767px) {
+  .hob-sk-cards {
+    grid-template-columns: 1fr;
+  }
+}
+.hob-sk-card {
+  border-radius: var(--r-lg);
+  background: var(--field);
+  padding: var(--sp-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.hob-sk-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+}
+.hob-sk-chat {
+  gap: var(--sp-7);
+  padding: var(--sp-6) 0;
+}
+.hob-sk-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-5);
+}
+.hob-sk-msg.mine {
+  justify-content: flex-end;
+}
+.hob-sk-bubble-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  flex: 1;
+  max-width: 72%;
+}
+.hob-sk-bubble {
+  height: 36px;
+  border-radius: var(--r-lg);
+}
+.hob-sk-bubble.wide { width: 85%; }
+.hob-sk-bubble.mid { width: 58%; height: 22px; }
+.hob-sk-bubble.short { width: 42%; max-width: 220px; }

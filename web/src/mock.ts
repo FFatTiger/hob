@@ -3502,6 +3502,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
     { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
   ];
+  const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
   for (const plugin of [github, gmail, email, vault, custom]) plugin.plugin.assistants = ["hob", "page"];
   const isProviderScene = scene.startsWith("provider-");
   const mockHost: import("../../shared/types.ts").ProviderHostStatusView = {
@@ -5081,9 +5082,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     removePluginLoginAuto: async (id, host, username) => { const p = mockPlugin(id); p.autoLogins = (p.autoLogins ?? []).filter(entry => entry.host !== host || entry.username !== username); return clone(p); },
     pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
-    pluginLoginSecret: async (_id, loginId) => ({ username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret" }),
-    savePluginLogin: async (id, body) => { const p = mockPlugin(id); if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder, ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); else mockVaultLogins.push({ id: body.id ?? `vault-${mockVaultLogins.length + 1}`, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: Boolean(body.totp) }); } return { id: body.id ?? `mock-${p.plugin.id}` }; },
-    deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); return { ok: true as const }; },
+    pluginLoginSecret: async (_id, loginId) => { const totp = mockVaultTotps.get(loginId); return { username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret", ...(totp ? { totp } : {}) }; },
+    savePluginLogin: async (id, body) => { const p = mockPlugin(id); const savedId = body.id ?? `vault-${mockVaultLogins.length + 1}`; if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder, ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); else mockVaultLogins.push({ id: savedId, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: Boolean(body.totp) }); if (body.totp !== undefined) { if (body.totp) mockVaultTotps.set(existing?.id ?? savedId, body.totp); else mockVaultTotps.delete(existing?.id ?? savedId); } } return { id: body.id ?? (id === "vault" ? savedId : `mock-${p.plugin.id}`) }; },
+    deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); mockVaultTotps.delete(loginId); return { ok: true as const }; },
     pluginProviderHost: async () => clone({ status: "running" as const, bunVersion: "1.4.2", bunInstalled: true, pid: 41234, idleMs: 600_000 }),
     approvePlugin: async (id) => {
       const p = mockPlugin(id);

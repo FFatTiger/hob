@@ -298,6 +298,8 @@ export class FeedService {
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, records.map((record) => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""));
     renameSync(tmp, file);
+    // 动态页入口和右栏「关注 N」都显示这份清单：助手改了清单或巡查结果变了，打开着的页面跟着重拉
+    this.runtime.bus.emit({ type: "feed-watch" });
   }
 
   /** 首页要的那些：新的在前，带上收藏和未读。 */

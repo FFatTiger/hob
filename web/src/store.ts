@@ -1626,6 +1626,8 @@ function applyEventState(ev: HobEvent) {
       break;
     case "feed":
       void loadFeed();
+      break;
+    case "feed-watch":
       void loadFeedWatch();
       break;
     case "home-suggestions":

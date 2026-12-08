@@ -2176,6 +2176,7 @@ export interface Bootstrap {
 export type HobEvent =
   | { type: "stars" }
   | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
+  | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
   | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]>; connected?: boolean }

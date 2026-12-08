@@ -90,7 +90,7 @@ describe("CardView", () => {
     expect(html).toContain('value="lin"');
     expect(html).toContain('value="••••••"');
     expect(html).toContain('type="password"');
-    expect(html).toContain("hc-btn-chosen");
+    expect(html).not.toContain('type="submit"');
     expect(html).not.toContain("hc-result-list");
   });
 
@@ -157,7 +157,7 @@ describe("CardView", () => {
     expect(html).toContain("预发");
     expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?生产<\/button>/);
     expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?通知<\/button>/);
-    expect(html).toMatch(/<button type="submit" class="hob-btn hob-btn-primary hc-btn-chosen" disabled=""[^>]*>.*?提交<\/button>/);
+    expect(html).not.toContain('type="submit"');
     expect(html).toMatch(/<button type="button" class="hob-btn hob-btn-danger" disabled="">拒绝<\/button>/);
   });
 
@@ -204,7 +204,7 @@ describe("CardView", () => {
     expect(html).toContain("读写");
     expect(html).not.toContain("hob-chip on");
     expect(html).not.toContain("hc-btn-chosen");
-    expect(html).toMatch(/<button type="submit"[^>]*disabled=""/);
+    expect(html).not.toContain('type="submit"');
     expect(html).toMatch(/<button type="button"[^>]*disabled=""/);
   });
 

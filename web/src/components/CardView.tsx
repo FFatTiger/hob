@@ -508,7 +508,9 @@ function CardElementList({ elements, values, unmatchedValues, setValue, errors, 
   for (let index = 0; index < elements.length;) {
     if (elements[index]?.tag === "button") {
       const buttons: any[] = [];
-      while (elements[index]?.tag === "button") buttons.push(elements[index++]);
+      // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点
+      while (elements[index]?.tag === "button") { const button = elements[index++]; if (!(isDone && button.form_action_type === "submit")) buttons.push(button); }
+      if (!buttons.length) continue;
       // 三个以上、或字多到一行放不下的按钮：竖着排成一列，不让它们折成参差的两行
       const textLength = buttons.reduce((sum, element) => sum + String(typeof element.text === "string" ? element.text : element.text?.content ?? "").length, 0);
       result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
@@ -585,6 +587,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   // 整块可点的容器才有手型光标；只是拿它拼一行的（两行字 + 右侧小字）没有 behaviors，不像能点
   if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
   if (element.tag === "button") {
+    if (isDone && element.form_action_type === "submit") return null;
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
     const chosen = isDone && chosenButton === element;
     return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
@@ -597,7 +600,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     const hint = element.hint ? cardText(element.hint) : "";
     return <Wrapper className={`hc-field${errors[field] ? " has-error" : ""}`}>
       <span className="hc-label">
-        <span>{cardLabel(element)}{element.required ? <b>*</b> : null}</span>
+        <span>{cardLabel(element)}{element.required && !isDone ? <b>*</b> : null}</span>
         {element.min_length !== undefined ? <span className="hc-aside">{t("至少 {count} 位", { count: element.min_length })}</span> : element.tag === "multi_select_static" ? <span className="hc-aside">{t("可多选")}</span> : null}
       </span>
       {hint ? <span className="hc-hint">{hint}</span> : null}

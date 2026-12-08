@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 import { fileIcon } from "../src/file-icons.ts";
 import { numericColumns } from "../src/csv-columns.ts";
 
@@ -54,7 +55,7 @@ describe("Markdown 预览表格自适应", () => {
     const address = server.httpServer!.address();
     if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
     base = `http://127.0.0.1:${address.port}`;
-    browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+    browser = await launchTestBrowser();
   }, BROWSER_TEST_TIMEOUT);
 
   afterAll(async () => {

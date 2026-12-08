@@ -210,7 +210,7 @@ export class PluginHost {
   onToolsChanged?: (assistantIds?: string[]) => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
-  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
+  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root: join(this.store.home, "plugins", id), plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
@@ -491,7 +491,7 @@ export class PluginHost {
   private scheduleRetry(connection: Connection): void {
     const { service } = connection;
     if (connection.stopped || service.stopped || this.closed || connection.retry) return;
-    const delay = Math.min(1000 * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
+    const delay = Math.min(this.retryBaseDelayMs * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
     connection.retryCount = (connection.retryCount ?? 0) + 1;
     connection.retry = setTimeout(() => {
       connection.retry = undefined;

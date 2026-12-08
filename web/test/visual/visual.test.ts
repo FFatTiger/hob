@@ -15,7 +15,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
-const CHROME = process.env.HOB_TEST_CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((path) => existsSync(path));
+import { findChromeExecutable } from "../chrome.ts";
+
+const CHROME = findChromeExecutable();
 /** `npm run test:visual -- --update` 重拍基准图；配置里把命令行的 --update 转成这个环境变量。 */
 const UPDATE = process.env.HOB_VISUAL_UPDATE === "1";
 const SHOTS = fileURLToPath(new URL("./__screenshots__/", import.meta.url));

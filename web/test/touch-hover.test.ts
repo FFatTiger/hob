@@ -2,7 +2,8 @@
 // 不用悬停——触屏和鼠标都一样。这里看真页面：手机上切到「动态」标签，电脑上点竖栏「动态」。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };
@@ -34,7 +35,7 @@ beforeAll(async () => {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   base = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   const context = await browser.newContext({ viewport: PHONE, hasTouch: true, locale: "zh-CN" });
   phone = await context.newPage();
   phone.setDefaultTimeout(60_000);

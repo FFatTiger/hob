@@ -105,7 +105,8 @@ export class RfbClientFilter {
   }
 }
 
-export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeTimeoutMs?: number }): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+  const handshakeTimeoutMs = options?.handshakeTimeoutMs ?? VNC_HANDSHAKE_TIMEOUT_MS;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576 });
   const handle = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pendingError = () => undefined;
@@ -140,7 +141,7 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
       upstream.terminate();
       reject("502 Bad Gateway");
     };
-    const deadline = setTimeout(failed, VNC_HANDSHAKE_TIMEOUT_MS);
+    const deadline = setTimeout(failed, handshakeTimeoutMs);
     deadline.unref();
     // 一直挂着：settled 之后它什么都不做，只是不让上游的错误变成未处理异常
     upstream.on("error", failed);

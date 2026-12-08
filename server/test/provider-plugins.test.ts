@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1234,7 +1235,15 @@ export async function P() {
     }
     expect(new Set(pids).size).toBe(3);
     expect(pids.map(alive)).toEqual([false, false, true]);
-    expect(readlinkSync(`/proc/${pids[2]}/cwd`)).not.toContain(join(home, "system"));
+    const childCwd = process.platform === "darwin"
+      ? execFileSync("lsof", ["-a", "-p", String(pids[2]), "-d", "cwd", "-Fn"], { encoding: "utf8" })
+        .split("\n")
+        .find((line) => line.startsWith("n"))
+        ?.slice(1) ?? ""
+      : readlinkSync(`/proc/${pids[2]}/cwd`);
+    expect(childCwd).not.toBe("");
+    expect(childCwd).not.toContain(join(realpathSync(home), "system"));
+    expect(childCwd).not.toContain(join(home, "system"));
     specs[2].packages[0].version = "2.0.0";
     await host.syncIfRunning();
     const versionPid = host.statusView().pid!;

@@ -33,8 +33,8 @@ export interface HobServer {
 }
 
 /** 统一分发 WebSocket 升级：未知路径一律回 404 并销毁 socket，避免泄漏或客户端 RST 拖垮进程。 */
-export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const desktop = createDesktopUpgrade(runtime);
+export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobRuntime, options?: { desktopHandshakeTimeoutMs?: number }): () => void {
+  const desktop = createDesktopUpgrade(runtime, { handshakeTimeoutMs: options?.desktopHandshakeTimeoutMs });
   const events = createEventsUpgrade(runtime);
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // 握手不受 CORS 管：别的网站的页面不能借浏览器的 cookie 连上来

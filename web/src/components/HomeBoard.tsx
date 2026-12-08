@@ -203,7 +203,6 @@ export function FeedPage({ full = false, standalone = false }: { full?: boolean;
           <h1>{t("动态")}</h1>
           {fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}
         </header>
-        <p className="feed-sub">{t("助手按你聊过的事找来的内容")}</p>
         {watchTotal > 0 ? (
           <button type="button" className="feed-watch-entry" onClick={openFeedWatch}>
             <Icon name="eye" size={15} />

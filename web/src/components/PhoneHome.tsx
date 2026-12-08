@@ -43,10 +43,9 @@ export function PhoneHome() {
         <p>{date}</p>
       </header>
 
-      <HomeTiles tiles={tiles} />
-
       {ready ? (
         <>
+          <HomeTiles tiles={tiles} />
           {primary ? (
             <button className="ph-say" onClick={() => void select(primary.id)}>
               <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />
@@ -105,10 +104,6 @@ export function PhoneHome() {
             ))}
           </div>
         </HomeSec>
-      ) : null}
-
-      {!data.asks.length && !data.live.length && !data.routines.length && !data.done.length ? (
-        <p className="ph-quiet">{t("现在没有要你处理的事")}</p>
       ) : null}
     </main>
   );

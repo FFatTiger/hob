@@ -50,11 +50,12 @@ describe("动态一整页", () => {
     expect(html).toContain("没看过");
   });
 
-  it("没有动态时说实话，不用空卡片占位", () => {
+  it("没有动态时说实话，不用空卡片占位，不显示副标题说明句", () => {
     feed.posts = [];
     const html = renderToStaticMarkup(<FeedPage />);
     expect(html).toContain("还没有动态");
     expect(html).not.toContain("hf-text");
+    expect(html).not.toContain("助手按你聊过的事找来的内容");
   });
 });
 

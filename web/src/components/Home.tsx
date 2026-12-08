@@ -122,9 +122,9 @@ export function Home() {
               </div>
             </div>
             <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
+            <HomeTiles tiles={tiles} />
           </>
         ) : <HomeModelCard />}
-        <HomeTiles tiles={tiles} />
         <HomeBoard editing={editing} />
       </div>
     </main>

@@ -16,13 +16,17 @@ describe("CLI 终端像素小火苗渲染", () => {
     expect(plain.join("\n")).toContain("█");
   });
 
-  it("为带道具的助手（如 shield / server:green）叠加 16x16 道具并输出 8 行", () => {
+  it("为带道具的助手（如 shield / server:green）叠加 16x16 道具并裁齐顶部空行", () => {
     const shield = renderTerminalFlame({ sprite: "shield", color: true });
-    expect(shield).toHaveLength(8);
+    // shield 道具在底部，顶部 4 行无像素，裁齐后为 6 行且首行非空
+    expect(shield).toHaveLength(6);
+    expect(stripAnsi(shield[0]!).trim().length).toBeGreaterThan(0);
     for (const line of shield) expect(displayWidth(line)).toBe(16);
 
     const greenServer = renderTerminalFlame({ sprite: "server:green", color: true });
-    expect(greenServer).toHaveLength(8);
+    // server 道具从第 2 行开始，顶部 2 行无像素，裁齐后为 7 行且首行非空
+    expect(greenServer).toHaveLength(7);
+    expect(stripAnsi(greenServer[0]!).trim().length).toBeGreaterThan(0);
     // green 配色外焰 #2fbf71 -> 47;191;113
     expect(greenServer.some((line) => line.includes("47;191;113"))).toBe(true);
   });

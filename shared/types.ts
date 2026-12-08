@@ -1430,6 +1430,8 @@ export interface FeedWatchItem {
   foundAt?: Iso;
   /** 最近一次巡查失败的原因；成功后清掉 */
   error?: string;
+  /** 最近一次巡查失败的时间；成功后清掉 */
+  failedAt?: Iso;
 }
 
 /** 设置 → 后台功能 → 动态里「正在关注」的一组：一个助手和它的清单。 */

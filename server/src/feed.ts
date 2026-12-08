@@ -16,6 +16,7 @@ import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
 import { newId } from "./ids.ts";
 import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
+import { failureReason } from "./failure-reason.ts";
 import {
   CANDIDATE_DAYS,
   WATCH_MAX_ITEMS,
@@ -453,6 +454,7 @@ export class FeedService {
       ...(item.checkedAt ? { checkedAt: item.checkedAt } : {}),
       ...(item.foundAt ? { foundAt: item.foundAt } : {}),
       ...(item.error ? { error: item.error } : {}),
+      ...(item.failedAt ? { failedAt: item.failedAt } : {}),
     };
   }
 
@@ -709,7 +711,7 @@ export class FeedService {
       const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
       if (!current) return;
       // 出错不动 checkedAt（第一次成功时仍按基线记），记下失败时间，等下一个间隔再试
-      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error), failedAt: now.toISOString() });
+      this.replaceWatchItem(assistantId, { ...current, error: failureReason(error), failedAt: now.toISOString() });
     }
   }
 
@@ -727,9 +729,7 @@ export class FeedService {
     if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
     if (item.kind === "page") {
       // 直接请求这个网页，不走 Exa、Tavily 这类抓取服务：巡查一天要查很多次，走服务商会一直花它们的额度
-      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS)).catch((error: unknown) => {
-        throw new Error(error instanceof Error && error.name === "TimeoutError" ? `网页 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。` : error instanceof Error ? error.message : String(error));
-      });
+      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
       // 指纹去掉空白；变化的那一段用原文，读起来才是句子
       const text = page.text.trim();
       const fingerprint = pageFingerprint(page.text);
@@ -767,9 +767,6 @@ export class FeedService {
       if (!response.ok) throw new Error(`订阅返回 ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。`);
       const xml = (await response.text()).slice(0, RSS_MAX_BYTES);
       return parseFeed(xml, url);
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw new Error(`订阅 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。`);
-      throw error;
     } finally {
       clearTimeout(timer);
     }

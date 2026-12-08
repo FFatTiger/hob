@@ -5,14 +5,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
-import { homeFeed, homeSuggestions, type HomeModuleId, type HomeSuggestion } from "../home.ts";
+import { hasConfiguredChatModel, homeFeed, homeSuggestions, type HomeModuleId, type HomeSuggestion } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
 import { openRoutine, select, send, useApp } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { HomeBoard } from "./HomeBoard.tsx";
-import { HomeTiles, type HomeTile } from "./HomeBits.tsx";
+import { HomeModelCard, HomeTiles, type HomeTile } from "./HomeBits.tsx";
 import { Select } from "./Select.tsx";
 
 export function greeting(hour = new Date().getHours()): string {
@@ -75,6 +75,7 @@ export function Home() {
     .sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)) || Number(Boolean(a.hidden)) - Number(Boolean(b.hidden)))
     .map((a) => ({ value: a.id, label: a.name, meta: a.duty, icon: <Avatar assistantId={a.id} sprite={a.sprite} size={20} /> }));
   const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
+  const ready = hasConfiguredChatModel(s.settings?.settings?.models);
 
   return (
     <main className={`home${editing ? " editing" : ""}`}>
@@ -88,38 +89,42 @@ export function Home() {
             {editing ? t("完成") : <><Icon name="edit" size={14} />{t("编辑首页")}</>}
           </button>
         </div>
-        <div className="comp home-ask">
-          <div className="comp-main">
-            {target ? (
-              <Select
-                className="home-who"
-                value={target.id}
-                onChange={(id) => { setTo(id); input.current?.focus(); }}
-                options={options}
-                aria-label={t("发给哪个助手")}
-              />
-            ) : null}
-            <textarea
-              ref={input}
-              className="ta"
-              rows={1}
-              value={text}
-              placeholder={target?.primary ? t("有事跟{assistant}说，它来安排", { assistant: sendName(target.name) }) : t("有事跟{assistant}说", { assistant: sendName(target?.name ?? "Hob") })}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-            />
-            <button className="sendbtn" title={t("发送")} disabled={!text.trim()} onClick={submit}>
-              <Icon name="send" size={17} />
-            </button>
-          </div>
-        </div>
-        <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
-        <HomeTiles tiles={tiles} />
+        {ready ? (
+          <>
+            <div className="comp home-ask">
+              <div className="comp-main">
+                {target ? (
+                  <Select
+                    className="home-who"
+                    value={target.id}
+                    onChange={(id) => { setTo(id); input.current?.focus(); }}
+                    options={options}
+                    aria-label={t("发给哪个助手")}
+                  />
+                ) : null}
+                <textarea
+                  ref={input}
+                  className="ta"
+                  rows={1}
+                  value={text}
+                  placeholder={target?.primary ? t("有事跟{assistant}说，它来安排", { assistant: sendName(target.name) }) : t("有事跟{assistant}说", { assistant: sendName(target?.name ?? "Hob") })}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      submit();
+                    }
+                  }}
+                />
+                <button className="sendbtn" title={t("发送")} disabled={!text.trim()} onClick={submit}>
+                  <Icon name="send" size={17} />
+                </button>
+              </div>
+            </div>
+            <HomeSuggest items={suggestions} assistants={s.assistants} onSend={(item) => ask(item.assistantId, item.text)} />
+            <HomeTiles tiles={tiles} />
+          </>
+        ) : <HomeModelCard />}
         <HomeBoard editing={editing} />
       </div>
     </main>

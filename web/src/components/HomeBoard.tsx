@@ -10,11 +10,15 @@ import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type Home
 import { Icon } from "../icons.tsx";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
-import { chatFeed, loadHomeLayout, openApp, openApps, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
+import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, starFeed, useApp } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { FeedWatchList } from "./FeedWatchList.tsx";
 import { AskCard, HomeSec, LiveRow } from "./HomeBits.tsx";
 import { Masonry } from "./Masonry.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 
 const NAMES: Record<HomeModuleId, () => string> = {
   asks: () => t("等你处理"),
@@ -175,27 +179,105 @@ function FeedRow({ post, page }: { post: FeedPost; page?: boolean }) {
  * 「动态」：电脑上是竖栏「动态」那一整页（full：竖栏固定在最左，内容占满右边），手机上是底部「动态」标签。
  * 一条一张卡片，操作常驻在每张卡片底下，不用悬停；电脑的宽屏上两列错落排（一列到底会空出一大片），从左到右按时间先后。
  */
-export function FeedPage({ full = false }: { full?: boolean }) {
+export function FeedPage({ full = false, standalone = false }: { full?: boolean; standalone?: boolean }) {
   const s = useApp();
   // 和卡片上的点一样：这一趟打开时是新的，看过了也还算在「n 条新的」里
   const freshIds = useRef(new Set<string>());
   for (const post of s.feed) if (post.unread) freshIds.current.add(post.id);
   const fresh = s.feed.filter((post) => freshIds.current.has(post.id)).length;
+  const watchItems = (s.feedWatch?.groups ?? []).flatMap((group) => group.items);
+  const watchTotal = watchItems.length;
+  const watchFailing = watchItems.filter((item) => Boolean(item.error)).length;
   return (
-    <main className={`feedpage${full ? " setpage" : ""}`}>
+    <main className={`feedpage${full ? " setpage" : ""}${standalone && !full ? " setpage narrow" : ""}`}>
+      {standalone && !full ? (
+        <div className="sethead">
+          <button type="button" className="hob-icon-btn" title={t("返回")} aria-label={t("返回")} onClick={() => goHome()}>
+            <Icon name="left" size={17} />
+          </button>
+          <span className="t">{t("动态")}</span>
+        </div>
+      ) : null}
       <div className="feed-in">
         <header className="feed-head">
           <h1>{t("动态")}</h1>
           {fresh ? <span className="hf-fresh">{t("{n} 条新的", { n: fresh })}</span> : null}
         </header>
-        <p className="feed-sub">{t("助手按你聊过的事找来的内容")}</p>
-        {s.feedError ? <p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p> : null}
-        {s.feed.length ? (
+        {watchTotal > 0 ? (
+          <button type="button" className="feed-watch-entry" onClick={openFeedWatch}>
+            <Icon name="eye" size={15} />
+            <span className="feed-watch-entry-text">
+              {t("正在关注 · {n} 项", { n: watchTotal })}
+              {watchFailing > 0 ? <span className="feed-watch-warn">{t("，其中 {m} 项最近查不到", { m: watchFailing })}</span> : null}
+            </span>
+            <Icon name="chev" size={15} className="feed-watch-chev" />
+          </button>
+        ) : null}
+        {s.feedError && s.feed.length ? <ErrorState size="compact" title={t("动态加载失败")} error={s.feedError} onRetry={() => void loadFeed()} /> : null}
+        {s.feedError && !s.feed.length ? (
+          <ErrorState title={t("动态加载失败")} error={s.feedError} onRetry={() => void loadFeed()} />
+        ) : s.feedLoaded === false ? (
+          <DelayedSkeleton kind="cards" count={4} />
+        ) : s.feed.length ? (
           <Masonry className="feed-list" gap={16}>
             {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
           </Masonry>
-        ) : s.feedError ? null : <p className="feed-empty">{t("还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。")}</p>}
+        ) : (
+          <EmptyState
+            icon="spark"
+            title={t("还没有动态")}
+            action={{ label: t("去和 Hob 聊聊"), onClick: () => { goHome(); void select("hob"); } }}
+          />
+        )}
       </div>
+    </main>
+  );
+}
+
+/** 动态页下面的一层：完整的只读关注清单，按助手分组；桌面可点上方「动态」返回，手机有顶栏返回。 */
+export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
+  const s = useApp();
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[role=dialog], .amenu")) return;
+      closeFeedWatch();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const note = t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。");
+  return (
+    <main className={`feedpage setpage feed-watch-page${narrow ? " narrow" : ""}`}>
+      {narrow ? (
+        <>
+          <div className="sethead">
+            <button type="button" className="hob-icon-btn" title={t("返回")} aria-label={t("返回")} onClick={closeFeedWatch}>
+              <Icon name="left" size={17} />
+            </button>
+            <span className="t">{t("正在关注")}</span>
+          </div>
+          <div className="setmain">
+            <div className="feed-watch-body">
+              <p className="feed-sub">{note}</p>
+              <FeedWatchList view={s.feedWatch} error={s.feedWatchError} onRetry={() => void loadFeedWatch()} onEmptyAction={() => { goHome(); void select("hob"); }} />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="feed-in">
+          <button type="button" className="subback" onClick={closeFeedWatch}>
+            <Icon name="left" size={15} />
+            {t("动态")}
+          </button>
+          <header className="feed-head">
+            <h1>{t("正在关注")}</h1>
+          </header>
+          <p className="feed-sub">{note}</p>
+          <FeedWatchList view={s.feedWatch} error={s.feedWatchError} onRetry={() => void loadFeedWatch()} onEmptyAction={() => { goHome(); void select("hob"); }} />
+        </div>
+      )}
     </main>
   );
 }

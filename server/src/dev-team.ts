@@ -77,7 +77,7 @@ export function migrateProductOwnerDuty(store: Store): void {
   }
 }
 
-/** 自带的 Hacker：和 Hob 一起置顶，安全和逆向的事找它。补充提示词随包带在 hacker-instructions.md，建的时候原样写进去。 */
+/** 自带的 Hacker：安全和逆向的事找它。补充提示词随包带在 hacker-instructions.md，建的时候原样写进去。 */
 export const HACKER = {
   id: "hacker",
   name: "Hacker",
@@ -101,7 +101,7 @@ export function seedHacker(store: Store, locale: Locale): void {
       sprite: HACKER.sprite,
       instructions: readFileSync(new URL("./hacker-instructions.md", import.meta.url), "utf8").trim(),
       primary: false,
-      pinned: true,
+      pinned: false,
       hidden: false,
       notify: true,
       createdAt: new Date().toISOString(),

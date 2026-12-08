@@ -2,7 +2,7 @@
 import { Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { HomeSections } from "../src/components/HomeSections.tsx";
-import { applyEvent, getState, leaveChat, leaveTopicList, setQuery, useAppSelect } from "../src/store.ts";
+import { applyEvent, getState, leaveChat, leaveTopicList, setHomeFilter, useAppSelect } from "../src/store.ts";
 import type { State } from "../src/store.ts";
 
 const renders = { home: 0, picked: 0 };
@@ -12,9 +12,9 @@ api.__where = () => ({ mobile: getState().mobile, gsel: getState().gsel });
 
 /** 只挑一个值出来：同一个值再 set 一次不该重画，值变了才重画。 */
 function Picked() {
-  const query = useAppSelect((s: State) => s.query);
+  const homeFilter = useAppSelect((s: State) => s.homeFilter);
   renders.picked++;
-  return <output id="picked">{query}</output>;
+  return <output id="picked">{homeFilter}</output>;
 }
 
 api.__go = (what, value = "") => {
@@ -24,7 +24,7 @@ api.__go = (what, value = "") => {
     leaveTopicList();
     return;
   }
-  setQuery(value);
+  setHomeFilter((value as State["homeFilter"]) || "assistants");
 };
 
 // 首页上有几行真实的助手和群，回归时连行里的订阅一起看

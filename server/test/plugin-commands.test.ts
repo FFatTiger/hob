@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,8 +138,8 @@ describe("plugin commands (extensions.com.hob.plugins.bin & _meta['hob/command']
       const lines = (result.outcome === "hit" ? result.output : "").trim().split("\n");
       const entries = lines[0]!.split(delimiter);
       const hobBin = join(engineDir(hob.home), "bin");
-      const capBin = join(hob.home, "plugins", "cap-plugin", "bin");
-      const secondBin = join(hob.home, "plugins", "second-plugin", "bin");
+      const capBin = realpathSync(join(hob.home, "plugins", "cap-plugin", "bin"));
+      const secondBin = realpathSync(join(hob.home, "plugins", "second-plugin", "bin"));
       expect(entries[0]).toBe(hobBin);
       expect(entries[1]).toBe(capBin);
       expect(entries[2]).toBe(secondBin);

@@ -15,6 +15,58 @@ import { createRuntime, type HobRuntime } from "../src/runtime.ts";
 import { stopLoginCaptures } from "../src/login-capture.ts";
 import { defaultSettings } from "../src/settings.ts";
 
+const TEST_PASSWORD_HASH = hashPassword("test");
+
+const STATIC_MODELS_DEV = {
+  anthropic: {
+    id: "anthropic",
+    models: {
+      "claude-sonnet-4-5": {
+        id: "claude-sonnet-4-5",
+        cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+        limit: { context: 200_000, output: 64_000 },
+      },
+    },
+  },
+  openai: {
+    id: "openai",
+    models: {
+      "gpt-4o": {
+        id: "gpt-4o",
+        cost: { input: 2.5, output: 10, cache_read: 1.25, cache_write: 0 },
+        limit: { context: 128_000, output: 16_384 },
+      },
+    },
+  },
+};
+
+function requestUrl(input: string | URL | Request): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+const defaultTestFetch: typeof fetch = async (input, init) => {
+  const url = requestUrl(input);
+  if (url === "https://models.dev/api.json") {
+    return new Response(JSON.stringify(STATIC_MODELS_DEV), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Unexpected external fetch in test (invalid URL): ${url}`);
+  }
+  const host = parsed.hostname;
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") {
+    return globalThis.fetch(input, init);
+  }
+  throw new Error(`Unexpected external fetch in test: ${url}`);
+};
+
 export function seedPluginSource(home: string): void {
   const destination = join(home, "cache/plugin-sources/official");
   mkdirSync(destination, { recursive: true });
@@ -89,7 +141,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     if (definition.thinkingLevelMap) faux.models[index].thinkingLevelMap = definition.thinkingLevelMap;
   });
   const config: HobConfig = {
-    passwordHash: hashPassword("test"),
+    passwordHash: TEST_PASSWORD_HASH,
     cookieSecret: "cookie-secret",
     host: "127.0.0.1",
     port: 30148,
@@ -111,6 +163,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     providers: options.providers ?? [],
     models: options.settings?.models ? { ...seedModels, ...options.settings.models } : seedModels,
     work: { ...settings.work, ...(options.settings?.work ?? {}) },
+    ...(options.settings?.cleanup ? { cleanup: { ...settings.cleanup, ...options.settings.cleanup } } : {}),
   };
   mkdirSync(join(home, "system"), { recursive: true });
   writeFileSync(join(home, "system", "config.json"), JSON.stringify(config));
@@ -128,7 +181,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     home,
     engineDir: join(home, "system", "engine"),
     nativeProviders: [faux.provider],
-    ...(options.retry ? { retry: options.retry } : {}),
+    retry: options.retry ?? { maxRetries: 1, baseDelayMs: 5 },
   });
   const runtime = createRuntime({
     home,
@@ -137,7 +190,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
     pi,
     ...(options.pushSender ? { pushSender: options.pushSender } : {}),
     ...(options.pushDefer ? { pushDefer: options.pushDefer } : {}),
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    fetchImpl: options.fetchImpl ?? defaultTestFetch,
     ...(options.env ? { env: options.env } : {}),
   });
   runtime.assistantLook.autoWrite = options.assistantLook === true;
@@ -149,6 +202,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       stopLoginCaptures(runtime);
+      runtime.cleanup.stop();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();
       void runtime.memory.close(100);

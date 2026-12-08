@@ -6,7 +6,7 @@ import type { SettingsSection } from "./route.ts";
 export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
   { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
-  { id: "workspace", items: ["skills", "desktop", "apps", "work"] },
+  { id: "workspace", items: ["skills", "desktop", "apps", "work", "storage"] },
   { id: "usage", items: ["usage", "background", "about"] },
 ];
 
@@ -34,6 +34,7 @@ export function sectionLabel(id: SettingsSection): string {
     case "desktop": return t("云桌面");
     case "apps": return t("应用");
     case "work": return t("任务");
+    case "storage": return t("存储与备份");
     case "usage": return t("消耗");
     case "background": return t("后台功能");
     case "push": return t("通知");
@@ -57,6 +58,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "desktop": return "monitor";
     case "apps": return "apps";
     case "work": return "tasks";
+    case "storage": return "storage";
     case "usage": return "chart";
     case "background": return "spark";
     case "about": return "info";
@@ -97,6 +99,14 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("应用"), t("应用端口"), t("对外地址"), t("独立端口"), t("另一个域名"), t("子域名"), t("同源"), t("反向代理"), t("能不能连上"), "apps port domain subdomain reverse proxy"].join(" ");
     case "work":
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
+    case "storage":
+      return [
+        t("存储与备份"), t("存储空间"), t("磁盘"), t("占用"), t("对话和任务记录"), t("知识库"), t("头像和形象"), t("技能"), t("应用"), t("设置和密钥"),
+        t("助手工作目录"), t("任务工作目录"), t("缓存"), t("迁移留下的旧备份"), t("自动清理"), t("保留天数"), t("工作目录合计上限"), t("磁盘剩余下限"), t("立即清理"),
+        t("备份"), t("设置备份"), t("修改设置"), t("定时备份"), t("加密"), t("备份口令"), t("备份目标"), t("本地目录"), t("SFTP / SSH"), t("S3 兼容存储"), "WebDAV",
+        t("恢复"), t("从备份文件恢复"), t("恢复说明"), t("立即备份"),
+        "storage disk cleanup cache backups backup restore encrypt s3 sftp ssh webdav retention",
+      ].join(" ");
     case "usage":
       return [t("消耗"), t("请求"), t("输入 token"), t("输出 token"), t("花费"), t("单价"), t("缓存命中"), "usage token cost"].join(" ");
     case "background":

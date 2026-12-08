@@ -17,10 +17,10 @@ async function signIn(app: ReturnType<typeof createApp>): Promise<string> {
 
 import {
   FOLLOW_UP_SYSTEM_PROMPT,
+  MAX_FOLLOW_UP_HISTORY_CHARS,
   followUpContext,
   generateFollowUpSuggestions,
   groupHistory,
-  groupLine,
   historyText,
   parseSuggestions,
   routerHistory,
@@ -45,7 +45,6 @@ describe("follow-up suggestion history", () => {
     const user = { kind: "user", id: "g-0", at: "", speaker: "user", text: "帮我看一下清单" } as GroupItem;
     const item = { kind: "assistant", id: "g-1", at: "", speaker: "ops", text: "清单已经列好。" } as GroupItem;
     const file = { kind: "file", id: "g-2", at: "", speaker: "ops", path: "/tmp/list.md", name: "list.md" } as GroupItem;
-    expect(groupLine(item, (speaker) => speaker === "ops" ? "服务器" : "用户")).toBe("服务器：清单已经列好。");
     const turns = groupHistory([user, item, file], (speaker) => speaker === "ops" ? "服务器" : "用户");
     expect(turns).toEqual([
       { role: "user", speaker: "用户", text: "帮我看一下清单" },
@@ -66,10 +65,70 @@ describe("follow-up suggestion history", () => {
     expect(singleCtx.messages[1]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "助手：结论：可以上线。" }] });
   });
 
-  it("drops the oldest half when the history is over half the model window", () => {
+  it("trims from the tail by character budget and handles long Chinese messages without underestimating", () => {
     const turns = Array.from({ length: 6 }, (_, i) => ({ role: "user" as const, text: `${i}`.repeat(80) }));
-    expect(trimHistory(turns, 40).map((turn) => turn.text[0])).toEqual(["3", "4", "5"]);
-    expect(trimHistory(turns, 1).map((turn) => turn.text[0])).toEqual(["3", "4", "5"]);
+    // 每个格式化条目 83 字，contextWindow=600 -> 预算 300 字，只保留末尾 3 条（3*83+2=251 <= 300）
+    expect(trimHistory(turns, 600).map((turn) => turn.text[0])).toEqual(["3", "4", "5"]);
+    // 预算小于单条时截断最后一条而不超量
+    const clipped = trimHistory(turns, 40);
+    expect(clipped).toHaveLength(1);
+    expect([...historyText(clipped)].length).toBeLessThanOrEqual(20);
+    // 中文长消息：不再按 /4 估算，总字数严格不超过窗口上限的一半
+    const longChinese = [
+      { role: "user" as const, text: "甲".repeat(3_000) },
+      { role: "assistant" as const, text: "乙".repeat(3_000) },
+    ];
+    const model = { api: "openai-completions", provider: "fake", id: "mini", contextWindow: 4_000 } as Model<any>;
+    const ctx = followUpContext(FOLLOW_UP_SYSTEM_PROMPT, longChinese, model);
+    const historyChars = ctx.messages.slice(0, -1).reduce((sum, m) => sum + [...(typeof m.content === "string" ? m.content : (m.content[0] as { text: string }).text)].length, 0);
+    expect(historyChars).toBeLessThanOrEqual(2_000);
+    expect(historyChars).toBeGreaterThan(0);
+  });
+
+  it("starts from the latest compaction with summary at front and omits hundreds of earlier turns", () => {
+    const entries: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 300; i += 1) {
+      entries.push({ id: `u-${i}`, type: "custom", customType: "hob.user", data: { text: `旧消息-${i}` } });
+      entries.push({ id: `mu-${i}`, type: "message", message: { role: "user", content: `旧消息-${i}` } });
+      entries.push({ id: `a-${i}`, type: "message", message: { role: "assistant", content: [{ type: "text", text: `旧回复-${i}` }] } });
+    }
+    entries.push({ id: "u-kept", type: "custom", customType: "hob.user", data: { text: "压缩前保留的问题" } });
+    entries.push({ id: "mu-kept", type: "message", message: { role: "user", content: "压缩前保留的问题" } });
+    entries.push({ id: "a-kept", type: "message", message: { role: "assistant", content: [{ type: "text", text: "压缩前保留的回答" }] } });
+    entries.push({ id: "c-1", type: "compaction", summary: "之前讨论了旅行路线和预算方案", firstKeptEntryId: "mu-kept" });
+    entries.push({ id: "u-after", type: "custom", customType: "hob.user", data: { text: "那第三天改去奈良" } });
+    entries.push({ id: "mu-after", type: "message", message: { role: "user", content: "那第三天改去奈良" } });
+    entries.push({ id: "a-after", type: "message", message: { role: "assistant", content: [{ type: "text", text: "好的，已把第三天改成奈良。" }] } });
+
+    const history = routerHistory(entries as never);
+    expect(history[0]).toEqual({ role: "assistant", speaker: "前情摘要", summary: true, text: "之前讨论了旅行路线和预算方案" });
+    expect(history.map((turn) => turn.text)).toEqual([
+      "之前讨论了旅行路线和预算方案",
+      "压缩前保留的问题",
+      "压缩前保留的回答",
+      "那第三天改去奈良",
+      "好的，已把第三天改成奈良。",
+    ]);
+    const joined = historyText(history);
+    expect(joined).not.toContain("旧消息-0");
+    expect(joined).not.toContain("旧消息-299");
+  });
+
+  it("keeps only the tail of a long group timeline", () => {
+    const items = Array.from({ length: 120 }, (_, i) => ({
+      kind: i % 2 === 0 ? "user" : "assistant",
+      id: `g-${i}`,
+      at: "",
+      speaker: i % 2 === 0 ? "user" : "ops",
+      text: `群消息-${String(i).padStart(3, "0")}-${"文".repeat(180)}`,
+    })) as GroupItem[];
+    const model = { api: "openai-completions", provider: "fake", id: "mini", contextWindow: 200_000 } as Model<any>;
+    const turns = groupHistory(items, (s) => s === "user" ? "用户" : "运维", MAX_FOLLOW_UP_HISTORY_CHARS);
+    const ctx = followUpContext(FOLLOW_UP_SYSTEM_PROMPT, turns, model);
+    const sent = ctx.messages.slice(0, -1).map((m) => (typeof m.content === "string" ? m.content : (m.content[0] as { text: string }).text));
+    expect(sent.join("\n").length).toBeLessThanOrEqual(MAX_FOLLOW_UP_HISTORY_CHARS);
+    expect(sent.join("\n")).not.toContain("群消息-000");
+    expect(sent.at(-1)).toContain("群消息-119");
   });
 });
 

@@ -24,8 +24,9 @@ vi.mock("./store.ts", () => ({
 }));
 vi.mock("react-dom", async (importOriginal) => ({ ...(await importOriginal<typeof import("react-dom")>()), createPortal: (node: unknown) => node }));
 
-import { topicFace, topicGroups, topicPreview, groupSidebarFor, partitionTopics } from "../src/topics.ts";
+import { topicFace, topicGroups, topicPreview, spokenPreview, groupSidebarFor, partitionTopics } from "../src/topics.ts";
 import { ClosedTopic, GroupSidebar, NewTopicDialog, PlaceJobs, TopicClose, TopicRow, membersLine } from "./components/Topics.tsx";
+import { groupPreview } from "./components/Groups.tsx";
 import { TopicCard } from "./components/Items.tsx";
 
 const at = (h: number, m = 0) => new Date(2026, 10, 8, h, m).toISOString();
@@ -132,15 +133,26 @@ describe("话题的数据", () => {
   });
 
   it("头像取最后一条是助手说的那位，否则取群主", () => {
+    const reopened: GroupSummary = { ...doing, last: { at: at(9), text: "该话题已重新打开" } };
     expect(topicFace(doing)).toBe("dev");
     expect(topicFace({ ...doing, last: { at: at(9), speaker: "user", text: "我说的" } })).toBe("po");
+    expect(topicFace(reopened)).toBe("po");
+    expect(topicFace({ ...doing, last: { at: at(9), speaker: "system", text: "该话题已重新打开" } })).toBe("po");
     expect(topicFace({ ...doing, last: undefined })).toBe("po");
   });
 
-  it("预览：关了的先写关闭时留的结论", () => {
+  it("预览：关了的先写关闭时留的结论，系统消息不带发言人前缀", () => {
     expect(topicPreview(closedDone, assistants)).toBe("4 条完成标准都过了，已上线");
     expect(topicPreview({ ...closedDone, closeNote: undefined }, assistants)).toBe("产品负责人：已上线");
     expect(topicPreview(doing, assistants)).toBe("开发：收到，在做了");
+    expect(topicPreview({ ...doing, last: { at: at(9), text: "该话题已重新打开" } }, assistants)).toBe("该话题已重新打开");
+    expect(topicPreview({ ...doing, last: { at: at(9), speaker: "system", text: "该话题已重新打开" } }, assistants)).toBe("该话题已重新打开");
+    expect(spokenPreview({ ...doing, last: { at: at(9), text: "该话题已重新打开" } }, assistants)).toBe("该话题已重新打开");
+    expect(spokenPreview({ ...doing, last: { at: at(9), speaker: "system", text: "该话题已重新打开" } }, assistants)).toBe("该话题已重新打开");
+    expect(groupPreview({ ...host, last: { at: at(8), text: "已创建群「敏捷团队」" } }, assistants)).toBe("已创建群「敏捷团队」");
+    expect(groupPreview({ ...host, last: { at: at(8), speaker: "system", text: "已创建群「敏捷团队」" } }, assistants)).toBe("已创建群「敏捷团队」");
+    expect(groupPreview({ ...host, lastTopic: "排障", last: { at: at(9), text: "该话题已重新打开" } }, assistants)).toBe("「排障」该话题已重新打开");
+    expect(groupPreview({ ...host, last: { at: at(9), speaker: "user", text: "看下" } }, assistants)).toBe("你：看下");
   });
 
   it("左栏进不进二级页：选中话题时是它所属的群，返回首页时不是", () => {

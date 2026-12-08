@@ -2,6 +2,7 @@
 // 每条路径都看网页上真的填对了（提交后页面显示的结果），再在整个 HOB_HOME、推给前端的事件和日志里搜不到密码。
 // 没有 Chrome（找不到 google-chrome，也没设 HOB_TEST_CHROME）就整组跳过。
 import { spawn, type ChildProcess } from "node:child_process";
+import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,13 @@ import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 import { startFakeDesktopd } from "./fixtures/fake-desktopd.mjs";
 import { startFakeSites } from "./fixtures/fake-sites.mjs";
 
-const chromePath = process.env.HOB_TEST_CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((path) => existsSync(path));
+const chromePath = process.env.HOB_TEST_CHROME ?? [
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+].find((path) => existsSync(path));
 const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org", "journal.example.org"];
 const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257", journal: "JournalCard#257", journalNew: "JournalCard#258", twoStep: "TwoStep#257", captureRetry: "CaptureRetry#257" };
 const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
@@ -48,6 +55,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   let chrome: ChildProcess | undefined;
   let desktopd: Awaited<ReturnType<typeof startFakeDesktopd>>;
   let sites: Awaited<ReturnType<typeof startFakeSites>>;
+  let sitesProxy: HttpServer | undefined;
   let harness: Browser;
   let page: Page;
   let tmp: string;
@@ -116,6 +124,19 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     failPath = join(tmp, "fail-at.txt");
     const [sitesPort, cdpPort, desktopPort] = await Promise.all([freePort(), freePort(), freePort()]);
     sites = await startFakeSites({ port: sitesPort, expected: { forum: { username: "lin@example.com", password: PASSWORDS.forum }, community: { username: "reader@example.net", password: PASSWORDS.community }, books: { username: "lin@example.com", password: PASSWORDS.book }, accounts: { username: "lin@example.com", password: PASSWORDS.accounts } } });
+    const hostSet = new Set(HOSTS);
+    sitesProxy = createHttpServer((req, res) => {
+      const target = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+      if (!hostSet.has(target.hostname)) { res.writeHead(404); res.end(); return; }
+      const upstream = httpRequest({ host: "127.0.0.1", port: sitesPort, method: req.method, path: `${target.pathname}${target.search}`, headers: req.headers }, (upRes) => {
+        res.writeHead(upRes.statusCode ?? 500, upRes.headers);
+        upRes.pipe(res);
+      });
+      upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      req.pipe(upstream);
+    });
+    await new Promise<void>((resolve, reject) => sitesProxy!.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const proxyPort = (sitesProxy.address() as { port: number }).port;
     writeFileSync(vaultPath, `${JSON.stringify({
       folders: [{ id: "folder-forum", name: "论坛账号" }],
       items: [
@@ -126,7 +147,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
         { id: "login-accounts", type: 1, name: "Example 统一登录", login: { username: "lin@example.com", password: PASSWORDS.accounts, uris: [{ uri: "https://accounts.example.org/" }] } },
       ],
     }, null, 2)}\n`);
-    chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} 127.0.0.1:${sitesPort}`).join(", ")}`, "about:blank"], { stdio: "ignore", detached: true });
+    chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--proxy-server=http://127.0.0.1:${proxyPort}`, "--proxy-bypass-list=<-loopback>", "about:blank"], { stdio: "ignore", detached: true });
     // waitFor 只认同步的判断（异步函数返回的 Promise 恒为真），等 Chrome 的调试口要自己轮询
     for (const started = Date.now(); !(await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then((response) => response.ok, () => false));) {
       if (Date.now() - started > 15_000) throw new Error("Chrome 调试口 15 秒没起来");
@@ -158,6 +179,10 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     hob?.close();
     await desktopd?.close();
     await sites?.close();
+    if (sitesProxy) {
+      sitesProxy.closeAllConnections();
+      await new Promise<void>((resolve) => sitesProxy!.close(() => resolve()));
+    }
     // 自己起的 Chrome 整个进程组一起停（渲染进程还会往 profile 里写一会儿），临时目录删不干净也不算测试失败
     if (chrome && chrome.pid) {
       const exited = new Promise((resolve) => chrome!.once("exit", resolve));

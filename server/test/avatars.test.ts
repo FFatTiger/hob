@@ -5,11 +5,10 @@ import {
   parseSprite,
   PROP_IDS,
   PROPS,
-  spriteId,
   validateCustomProp,
 } from "../../shared/sprites.ts";
 import { FLAME_SERIES, renderAvatar, type RenderedPixelAvatar } from "../../shared/avatar-series.ts";
-import { faceById, setCustomFaces } from "../../shared/faces.ts";
+import { faceById, faceSprite, setCustomFaces } from "../../shared/faces.ts";
 import type { Assistant, Draft, Face } from "../../shared/types.ts";
 import { createFromDraft } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
@@ -51,8 +50,8 @@ describe("头像数据", () => {
     expect(parseSprite("custom")).toEqual({ face: "custom", color: "orange" });
     expect(parseSprite("custom:teal")).toEqual({ face: "custom", color: "teal" });
     expect(parseSprite("custom:bogus")).toBeUndefined();
-    expect(spriteId("wifi", PROPS.wifi.color)).toBe("wifi");
-    expect(spriteId("wifi", "green")).toBe("wifi:green");
+    expect(faceSprite("wifi", PROPS.wifi.color)).toBe("wifi");
+    expect(faceSprite("wifi", "green")).toBe("wifi:green");
     for (const bad of ["img:img-abc123.png", "nope", "wifi:nocolor", "wifi:green:x", "", "constructor", "toString:green", "__proto__", "f-ABC123", "f-abc12"]) {
       expect(parseSprite(bad)).toBeUndefined();
     }
@@ -62,7 +61,7 @@ describe("头像数据", () => {
     const eyes = FLAME.join("").split("e").length - 1;
     for (const prop of PROP_IDS) {
       for (const color of COLOR_IDS) {
-        const art = flameArt(spriteId(prop, color));
+        const art = flameArt(faceSprite(prop, color));
         expect(art.rows).toHaveLength(16);
         for (const row of art.rows) {
           expect(row).toHaveLength(16);

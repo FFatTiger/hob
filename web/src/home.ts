@@ -2,11 +2,17 @@
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type Routine } from "../../shared/types.ts";
+import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
 import { parseCron } from "./util.ts";
+
+/** 是否已经配置了可用的对话模型；未传模型设置（局部单测 mock）时按已配处理。 */
+export function hasConfiguredChatModel(models: ModelSettings | undefined): boolean {
+  if (!models) return true;
+  return models.roster.length > 0 && models.conversation.ref.trim() !== "";
+}
 
 /** 最近任务最多列几条，其余去任务记录看。 */
 export const RECENT = 5;
@@ -385,7 +391,7 @@ export function whereOf(item: { groupId?: string; topicId?: string }, groups: Gr
 
 /** 首页能直接答完的卡：单选、不是登录卡、不是多问题、不是「谁能打开」这种确认卡。 */
 export function answerHere(approval: Approval): boolean {
-  return !approval.login && !approval.app && !approval.questions?.length && approval.options.length > 0;
+  return !approval.login && !approval.app && !approval.appRelease && !approval.questions?.length && approval.options.length > 0;
 }
 
 const TIME_POINT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/;
@@ -449,15 +455,6 @@ export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
   const apps = (s.apps ?? []).filter((app) => app.status === "running");
   const empty = !asks.length && !live.length && !done.length && !routines.length && !apps.length;
   return { asks, live, done, routines, apps, empty };
-}
-
-/** 结果的第一句：任务没交文件时，首页只写这一句。 */
-export function firstLine(text: string | undefined, max = 86): string {
-  const clean = plainText(text ?? "").replace(/\s+/g, " ").trim();
-  if (!clean) return "";
-  const end = clean.search(/[。！？!?；;]/);
-  const sentence = end >= 0 ? clean.slice(0, end + 1) : clean;
-  return sentence.length > max ? `${sentence.slice(0, max)}…` : sentence;
 }
 
 /** 推荐里的一句：说给哪个助手、说什么。 */

@@ -1,5 +1,5 @@
 // HOB_HOME/system/secrets.json：密钥只写不读回界面，文件 0600，原子写。
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { systemDir } from "./config.ts";
 
@@ -39,9 +39,4 @@ export function writeSecret(home: string, key: string, value: string): void {
   if (!Object.keys(all).length) {
     chmodSync(path, 0o600);
   }
-}
-
-/** 测试用：把文件删掉。 */
-export function clearSecrets(home: string): void {
-  rmSync(file(home), { force: true });
 }

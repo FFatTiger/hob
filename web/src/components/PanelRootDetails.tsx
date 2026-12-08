@@ -1,7 +1,10 @@
 import { t } from "../../../shared/i18n.ts";
 import { byStarted } from "../home.ts";
 import { panelAssistant } from "../panel-stack.ts";
-import { DelayedText, Empty } from "./Empty.tsx";
+import { DelayedText } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { fileIcon } from "../file-icons.ts";
 import { Icon } from "../icons.tsx";
@@ -9,7 +12,7 @@ import { jobStatusIcon } from "./status-meta.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { appsInPlace, AssistantApps } from "./Apps.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
-import { assistantSessionKey, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openPlugins, openSidebarPage, useApp } from "../store.ts";
+import { assistantSessionKey, focusComposer, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openKnowledge, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
@@ -58,6 +61,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   // 这个会话里的应用（按创建它的会话分）：有才多一栏
   const appsHere = appsInPlace(s.apps ?? [], { assistantId: aid, groupId, topicId }, s.groups ?? []);
   const hasApps = appsHere.length > 0;
+  const watchCount = !groupId && !isAssistantTopic ? (s.feedWatch?.groups.find((group) => group.assistantId === aid)?.items.length ?? 0) : 0;
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -79,6 +83,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   return <>
     {part !== "tabs" ? <div className="group-card sidebar-info">
       <button onClick={() => openSidebarPage("routines", groupId, topicId)}><Icon name="clock" size={15} /><span>{t("定时任务")}</span><small>{routineSummary(routines, s.settings.settings.general.timezone)}</small><b>›</b></button>
+      {watchCount > 0 ? <button onClick={() => openSidebarPage("watch")}><Icon name="eye" size={15} /><span>{t("关注")}</span><small>{t("{n} 项", { n: watchCount })}</small><b>›</b></button> : null}
       {desktopRow}
       <button onClick={() => openSidebarPage("skills", skillsId)}><Icon name="book" size={15} /><span>{t("技能")}</span><small>{skills?.error ? t("加载失败") : !skills?.loaded ? <DelayedText key={skillsId} text={t("正在加载…")} /> : isTopic ? (skills.skills.length ? `${t("本群共用")} · ${values.skills}` : t("本群共用")) : isAssistantTopic ? (skills.skills.length ? `${t("跟随助手")} · ${values.skills}` : t("跟随助手")) : values.skills}</small><b>›</b></button>
       {!groupId && !isAssistantTopic ? <button onClick={() => openPlugins()}><Icon name="plugin" size={15} /><span>{t("插件")}</span><b>›</b></button> : null}
@@ -109,9 +114,24 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
     <div className="sidebar-tabs"><div className="seg" style={{ "--seg-count": tabs.length, "--seg-index": tabs.findIndex((item) => item.key === tab) } as React.CSSProperties}>{tabs.map(({ key, label }) => <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}</div></div>
     <div key={tab} className="sidebar-tab-content"><div className="group-card sidebar-list">
       {tab === "apps" ? <AssistantApps apps={appsHere} showAssistant={Boolean(groupId)} /> : tab === "jobs" ? jobs.map((job) => <div className={`srow${jobsReady.current && freshJobs.has(job.id) ? " enter" : ""}`} key={job.id}><div className="srowclip"><DetailRow leading={jobStatusIcon(job.status, 16)} title={<>{job.routineId ? "⏱ " : ""}{job.title}</>} detail={`${groupId ? `${s.assistants.find((item) => item.id === job.assistantId)?.name ?? job.assistantName ?? job.assistantId} · ` : topicLabel(job.topicId)}${fmtWhen(job.startedAt ?? job.createdAt)}${job.status === "running" || job.status === "waiting" ? ` · ${t("已进行 {time}", { time: fmtElapsed(job.startedAt ?? job.createdAt) })}` : job.durationMs !== undefined ? ` · ${t("用时 {duration}", { duration: fmtDuration(job.durationMs) })}` : ""}`} onClick={() => openJob(job.id)} /></div></div>) : ([ [t("本周"), groups.week], [t("更早"), groups.older] ] as const).map(([label, items]) => items.length ? <div key={label}><div className="sidebar-group-label">{label}</div>{items.map((entry) => <DetailRow key={entry.id} leading={<Icon name={fileIcon(entry.name)} size={18} />} title={entry.name} detail={`${topicLabel(entry.source?.topicId)}${fmtBytes(entry.size)} · ${fmtWhen(entry.updatedAt)}`} onClick={() => openFilePreview(entry.path, entry.name)} />)}</div> : null)}
-      {tab !== "apps" && page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? <Empty>{tab === "jobs" ? t("分派的任务会显示在这里") : t("还没有产出文件")}</Empty> : null}
-      {page?.error ? <div className="badline">{t("加载失败：{error}", { error: page.error })} <button onClick={() => void (tab === "jobs" ? loadSidebarJobs(aid, page.failedMore, topicId) : loadSidebarFiles(aid, page.failedMore, topicId))}>{t("重试")}</button></div> : null}
-      {tab !== "apps" && ((!page?.loaded && !page?.error) || page?.loadingMore) ? <LoadingRow /> : null}
+      {tab !== "apps" && page?.loaded && !(tab === "jobs" ? jobs.length : files.length) && !page.error ? (
+        <EmptyState
+          size="compact"
+          icon={tab === "jobs" ? "tasks" : "folder"}
+          title={tab === "jobs" ? t("还没有任务") : t("还没有产出文件")}
+          action={tab === "jobs" ? { label: t("去对话分派"), onClick: focusComposer } : { label: t("去知识库"), onClick: openKnowledge }}
+        />
+      ) : null}
+      {page?.error ? (
+        <ErrorState
+          size="compact"
+          title={tab === "jobs" ? t("任务加载失败") : t("文件加载失败")}
+          error={page.error}
+          onRetry={() => void (tab === "jobs" ? loadSidebarJobs(aid, page.failedMore, topicId) : loadSidebarFiles(aid, page.failedMore, topicId))}
+        />
+      ) : null}
+      {tab !== "apps" && !page?.loaded && !page?.error ? <DelayedSkeleton kind="list" compact count={3} /> : null}
+      {tab !== "apps" && page?.loaded && page?.loadingMore && !page?.error ? <LoadingRow /> : null}
       {page?.hasMore && !page.error ? <div ref={sentinel} /> : null}
     </div></div></> : null}
   </>;

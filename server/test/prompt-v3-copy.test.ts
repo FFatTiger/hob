@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { assistantJobResultEvent, sedimentMessage } from "../src/jobs.ts";
-import { saveAssistantSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { registerAskTool, registerImageTool, registerReportTool } from "../src/worker-tools.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
@@ -43,9 +43,17 @@ describe.skipIf(!doc)("第三版逐字对照", () => {
       const router = buildSystemPrompt(store, "hob", options);
       expect(router.slice(router.indexOf("你的回复显示在聊天气泡里"), router.indexOf("## 技能")).trim()).toBe(core);
       const workerSource = section("## 二、任务的系统提示词\n\n```\n", "\n```\n");
-      // 定稿写的是没指定 cwd 的那句；指定了 cwd 的说法见 prompt.test.ts
-      const workerCore = workerSource.split("技能是做某一类事的做法。要做的事对得上哪份")[0]!.trim().replaceAll("{助手}", "Hob").replace("{目录}", homedir());
-      expect(buildWorkerPrompt(store, "t", options).startsWith(workerCore)).toBe(true);
+      // 定稿写的是没指定 cwd 的那句（371 已把工作目录行挪到系统提示词最后）
+      const movedCwdLine = `工作目录：${homedir()}。产出放在这里；读取不限目录。`;
+      const workerCore = workerSource
+        .split("技能是做某一类事的做法。要做的事对得上哪份")[0]!
+        .trim()
+        .replaceAll("{助手}", "Hob")
+        .replace("{目录}", homedir())
+        .replace(`\n${movedCwdLine}`, "");
+      const workerPrompt = buildWorkerPrompt(store, "t", options);
+      expect(workerPrompt.startsWith(workerCore)).toBe(true);
+      expect(workerPrompt.endsWith(`\n\n${movedCwdLine}`)).toBe(true);
       // 任务带着技能时那句，和定稿一字不差
       const taskSkillLine = workerSource.split("\n").find((item) => item.startsWith("技能是做某一类事的做法。要做的事对得上哪份"))!;
       expect(buildWorkerPrompt(store, "t", { ...options, taskSkills: true })).toContain(strip(taskSkillLine).replace("{助手}", "Hob"));
@@ -94,7 +102,7 @@ describe.skipIf(!doc)("第三版逐字对照", () => {
       const job = { id: "t-copy", assistantId: "hob", title: "整理报告", instruction: "", status: "done" as const, createdAt: "", stats: { reads: 0, commands: 0, edits: 0 }, activity: [], summary: "好了" };
       hob.runtime.store.saveJob(job);
       expect(assistantJobResultEvent(hob.home, job).split("\n")[2]).toBe(base);
-      saveAssistantSkill(hob.home, "hob", { name: "report-guide", title: "报告整理", description: "整理报告", content: "步骤" }, job.id);
+      saveSkill(assistantSkillsDir(hob.home, "hob"), { name: "report-guide", title: "报告整理", description: "整理报告", content: "步骤" }, job.id);
       expect(assistantJobResultEvent(hob.home, job).split("\n")[2]).toBe(base);
       // 用到了技能：也提醒，并且写出标题
       const usedJob = { ...job, id: "t-copy-2", skillsUsed: ["report-guide"] };

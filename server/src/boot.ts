@@ -3,9 +3,11 @@
 // 引擎里有模块在加载时就算好目录（`utils/tools-manager.js` 的 TOOLS_DIR、`utils/shell.js`
 // 的 PATH 前缀都来自 `getAgentDir()`），靠传参管不到，只能先改环境变量。所以这个文件
 // 只能静态导入 node 内置模块和不碰引擎的小工具，main.ts 必须动态导入。
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { engineDir, resolveHome } from "./config.ts";
+import { applyPendingRestore } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
@@ -74,6 +76,13 @@ export function applyEngineEnv(env: NodeJS.ProcessEnv, home: string): LocalConfi
 /** 命令行入口：`tsx server/src/boot.ts` 和 npm 包的 `hob` 命令都走这里。 */
 export function boot(): void {
   const home = resolveHome();
+  // 待恢复内容必须在加载任何数据或迁移之前套用，失败则保留 .restore-pending 并阻止启动
+  try {
+    applyPendingRestore(home);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
   // 迁移要在设置引擎目录之前：engine / lore / memory 都在这次搬迁里换位置
   try {
     prepareHome(home);
@@ -84,9 +93,10 @@ export function boot(): void {
   applyEngineEnv(process.env, home);
   ensurePlaywrightCli(engineDir(home));
   import("./main.ts")
-    .then(({ startHob, attachShutdownSignals }) => startHob({ home }).then((server) => ({ server, attachShutdownSignals })))
-    .then(({ server, attachShutdownSignals }) => {
-      console.log(`Hob 在 http://${server.runtime.config.host}:${server.port}（数据目录 ${server.runtime.home}）`);
+    .then(({ startHob, attachShutdownSignals, formatStartupMessage }) =>
+      startHob({ home }).then((server) => ({ server, attachShutdownSignals, formatStartupMessage })))
+    .then(({ server, attachShutdownSignals, formatStartupMessage }) => {
+      console.log(formatStartupMessage(server));
       attachShutdownSignals(server);
     })
     .catch((error: unknown) => {

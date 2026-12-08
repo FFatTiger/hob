@@ -167,7 +167,7 @@ describe("群", () => {
       await waitFor(() => hob.runtime.groups.items(group.id).items.some((item) => item.kind === "note" && item.text.includes("未能回复")));
       expect(assistantItems(hob, group.id)).toEqual([]);
       const note = hob.runtime.groups.items(group.id).items.find((item) => item.kind === "note" && item.text.includes("未能回复"));
-      expect(note?.text).toMatch(/^未能回复：模型调用失败（.+）。可重新发送。$/);
+      expect(note?.text).toMatch(/^未能回复：.+ 调用失败（.+）。可重新发送。$/);
       expect(note).toMatchObject({ speaker: "hob" });
     } finally { hob.close(); }
   });
@@ -713,6 +713,76 @@ describe("群", () => {
       expect((await app.request(`/api/groups/g-nope/items`, { headers: { cookie } })).status).toBe(404);
       expect((await app.request(`/api/groups/${group.id}/archive`, { method: "POST", headers: { cookie } })).status).toBe(200);
       expect(hob.runtime.store.group(group.id)).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("groups.list() 不扫描 store.jobs()，且 running / queued / waiting 任务都会让群显示忙", async () => {
+    const { hob, group } = setup();
+    try {
+      const other = hob.runtime.groups.create({ name: "空闲群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const jobsSpy = vi.spyOn(hob.runtime.store, "jobs");
+      for (const status of ["running", "queued", "waiting"] as const) {
+        hob.runtime.store.saveJob({
+          id: `t-${status}`,
+          assistantId: status === "queued" ? "write" : "ops",
+          title: status,
+          instruction: "测试",
+          status,
+          createdAt: new Date().toISOString(),
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+          groupId: group.id,
+        });
+        const listed = hob.runtime.groups.list();
+        expect(listed.find((item) => item.id === group.id)?.busy).toContain(status === "queued" ? "write" : "ops");
+        expect(listed.find((item) => item.id === other.id)?.busy).toEqual([]);
+        hob.runtime.store.saveJob({
+          id: `t-${status}`,
+          assistantId: status === "queued" ? "write" : "ops",
+          title: status,
+          instruction: "测试",
+          status: "done",
+          createdAt: new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+          groupId: group.id,
+        });
+      }
+      expect(hob.runtime.groups.list().find((item) => item.id === group.id)?.busy).toEqual([]);
+      expect(jobsSpy).not.toHaveBeenCalled();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("群和话题摘要里的系统消息不带 speaker，用户和助手消息照常带", async () => {
+    const { hob, group } = setup();
+    try {
+      // 刚创建时的系统 note
+      const initial = hob.runtime.groups.summary(group.id);
+      expect(initial.last?.text).toBe(`已创建群「${group.name}」`);
+      expect(initial.last?.speaker).toBeUndefined();
+
+      // 助手提示仍然保留 speaker
+      hob.runtime.groups.note(group.id, "hob", "普通提示");
+      expect(hob.runtime.groups.summary(group.id).last).toMatchObject({ speaker: "hob", text: "普通提示" });
+
+      // 归档成员触发的系统消息也不带 speaker
+      await archiveAssistant(hob.runtime, "ops");
+      const afterArchive = hob.runtime.groups.summary(group.id);
+      expect(afterArchive.last?.speaker).toBeUndefined();
+      expect(afterArchive.last?.text).toContain("已归档");
+
+      // 话题自动重开写入的系统消息也不带 speaker
+      const topic = hob.runtime.groups.createTopic(group.id, "排障", "hob");
+      hob.runtime.groups.closeByUser(topic.id, "先暂停");
+      hob.runtime.groups.reopenForResult(topic.id, "任务完成，话题已重新打开");
+      const topicSummary = hob.runtime.groups.summary(topic.id);
+      expect(topicSummary.last?.speaker).toBeUndefined();
+      expect(topicSummary.last?.text).toBe("任务完成，话题已重新打开");
     } finally {
       hob.close();
     }

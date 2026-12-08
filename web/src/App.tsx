@@ -19,7 +19,7 @@ import { Apps } from "./components/Apps.tsx";
 import { Rail, Sidebar } from "./components/Sidebar.tsx";
 import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } from "./components/Topics.tsx";
 import { Home } from "./components/Home.tsx";
-import { FeedPage } from "./components/HomeBoard.tsx";
+import { FeedPage, FeedWatchPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
@@ -301,7 +301,7 @@ function AppShell() {
     </button>
   ) : null;
 
-  const pushPrompt = <PushPrompt />;
+  const pushPrompt = <PushPrompt narrow={narrow} />;
   const commandPalette = <CommandPalette />;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
@@ -326,6 +326,15 @@ function AppShell() {
   const rail = narrow ? null : <Rail fixed />;
   if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
   if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "feed") {
+    return (
+      <>
+        {rail}
+        {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
+        {toast}{pushPrompt}{loginOverlay}{commandPalette}
+      </>
+    );
+  }
   if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {
@@ -389,11 +398,6 @@ function AppShell() {
         {commandPalette}
       </>
     );
-  }
-
-  // 动态是整页：竖栏固定在最左，不算对话列表也不算右栏（像应用页）
-  if (s.page === "feed") {
-    return <>{rail}<FeedPage full />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
   }
 
   return (

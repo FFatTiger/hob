@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { listAssistantSkills, saveAssistantSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, listAssistantSkills, saveSkill } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 

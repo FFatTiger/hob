@@ -8,6 +8,10 @@ const arg = process.argv[2];
 if (arg === "layout") {
   process.argv.splice(2, 1);
   await import("../server/src/layout-cli.ts");
+} else if (arg === "restore") {
+  process.argv.splice(2, 1);
+  const { runRestoreCliMain } = await import("../server/src/backup-cli.ts");
+  runRestoreCliMain();
 } else if (arg !== undefined) {
   // 只读 CLI 子命令与帮助/版本选项独立延迟加载，不触发服务端和引擎初始化。
   const { runCli } = await import("../server/src/cli.ts");

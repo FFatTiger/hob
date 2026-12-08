@@ -1,6 +1,5 @@
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage } from "node:http";
-import type { serve } from "@hono/node-server";
 import type { Duplex } from "node:stream";
 import type { HobEvent } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -58,16 +57,4 @@ export function createEventsUpgrade(runtime: HobRuntime): UpgradeEndpoint {
     handle,
     close: () => { for (const client of wss.clients) client.terminate(); wss.close(); },
   };
-}
-
-export function attachEventsWebSocket(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const endpoint = createEventsUpgrade(runtime);
-  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    let pathname = "";
-    try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { return; }
-    if (pathname !== "/api/events/ws") return;
-    endpoint.handle(req, socket, head);
-  };
-  server.on("upgrade", upgrade);
-  return () => { server.off("upgrade", upgrade); endpoint.close(); };
 }

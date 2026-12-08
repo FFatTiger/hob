@@ -63,8 +63,11 @@ describe("自带的敏捷团队", () => {
         ownerId: "po",
         members: DEV_TEAM_ROLES.map((role) => role.id),
       });
-      // 建群那条系统 note 照常写
+      // 建群那条系统 note 照常写，且群摘要不含 system 发言人
       expect(hob.runtime.groups.items(group.id).items[0]).toMatchObject({ kind: "note", text: "已创建群「敏捷团队」" });
+      const summary = hob.runtime.groups.summary(group.id);
+      expect(summary.last?.text).toBe("已创建群「敏捷团队」");
+      expect(summary.last?.speaker).toBeUndefined();
       // 标记写在系统目录：只建一次
       expect(JSON.parse(readFileSync(join(hob.home, "system", "seeded.json"), "utf8"))).toMatchObject({ devTeam: true });
     } finally {
@@ -156,14 +159,15 @@ describe("自带的敏捷团队", () => {
 });
 
 describe("自带的 Hacker", () => {
-  it("首次启动建出 Hacker，和 Hob 一起置顶", () => {
+  it("首次启动建出 Hacker，默认只置顶 Hob", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      expect(hob.runtime.store.assistant("hacker")).toMatchObject({ name: "Hacker", duty: HACKER.duty, dutyLong: HACKER.dutyLong, sprite: "shield", pinned: true, hidden: false, primary: false });
+      expect(hob.runtime.store.assistant("hacker")).toMatchObject({ name: "Hacker", duty: HACKER.duty, dutyLong: HACKER.dutyLong, sprite: "shield", pinned: false, hidden: false, primary: false });
       // 补充提示词照随包的文件原样写进去（只比相等，不把原文打进测试输出）
       const instructions = readFileSync(new URL("../src/hacker-instructions.md", import.meta.url), "utf8").trim();
       expect(instructions.length > 0 && hob.runtime.store.assistant("hacker")?.instructions === instructions).toBe(true);
-      expect(hob.runtime.store.assistants().filter((assistant) => assistant.pinned).map((assistant) => assistant.id).sort()).toEqual(["hacker", "hob"]);
+      expect(hob.runtime.store.assistants().filter((assistant) => assistant.pinned).map((assistant) => assistant.id)).toEqual(["hob"]);
+      expect(hob.runtime.store.assistants().filter((assistant) => !assistant.hidden).map((assistant) => assistant.id)).toEqual(["hob", "hacker"]);
       expect(JSON.parse(readFileSync(join(hob.home, "system", "seeded.json"), "utf8"))).toMatchObject({ devTeam: true, hacker: true });
     } finally {
       hob.close();
@@ -203,6 +207,23 @@ describe("自带的 Hacker", () => {
       }
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("已有用户置顶状态不受影响（手动置顶 Hacker 后重启仍保留）", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const hacker = hob.runtime.store.assistant("hacker");
+      expect(hacker).toBeDefined();
+      hob.runtime.store.saveAssistant({ ...hacker!, pinned: true });
+      const again = restart(hob);
+      try {
+        expect(again.store.assistant("hacker")?.pinned).toBe(true);
+      } finally {
+        again.router.disposeAll();
+      }
+    } finally {
+      hob.close();
     }
   });
 });

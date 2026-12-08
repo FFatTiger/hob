@@ -1,6 +1,8 @@
 // 关注清单在动态服务里的行为：巡查基线、去重、安静时段攒着、判断会话、30 分钟间隔、每日两上限、候选过期。
 // 网络全部是假的：RSS 用假的 fetch，网页用 WebSearch.prototype.fetch 的桩，不连真实网站。
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { dirname } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { feedSettings } from "../../shared/feed.ts";
@@ -37,7 +39,7 @@ describe("关注清单格式和替换", () => {
     vi.stubGlobal("fetch", vi.fn(async () => feedResponse(rss([{ title: "旧条目", link: "https://example.test/a", guid: "a" }]))));
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       const first = hob.runtime.feed.setWatch("hob", [
         { kind: "rss", target: "https://example.test/feed.xml", why: "用户说「等这个项目的更新」" },
       ], now);
@@ -97,7 +99,7 @@ describe("巡查", () => {
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
     try {
-      const start = new Date("2026-12-03T02:00:00Z");
+      const start = new Date("2026-12-03T12:00:00Z");
       hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在用这个项目" }], start);
       await hob.runtime.feed.patrol(start);
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -133,7 +135,7 @@ describe("巡查", () => {
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
     try {
-      const start = new Date("2026-12-03T02:00:00Z");
+      const start = new Date("2026-12-03T12:00:00Z");
       hob.runtime.feed.setWatch("hob", [
         { kind: "github", target: "acme/tool", why: "用户在等新版" },
         { kind: "page", target: "https://example.test/notice", why: "用户在等公告" },
@@ -160,7 +162,7 @@ describe("巡查", () => {
   });
 
   it("安静时段攒着；结束后的第一拍判断、不起每日一轮；下一拍才轮到每日一轮", async () => {
-    const start = new Date("2026-12-03T02:00:00Z");
+    const start = new Date("2026-12-03T12:00:00Z");
     const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
@@ -200,7 +202,7 @@ describe("巡查", () => {
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
     try {
-      const start = new Date("2026-12-03T02:00:00Z");
+      const start = new Date("2026-12-03T12:00:00Z");
       hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在等" }], start);
       await hob.runtime.feed.patrol(start);
       const failed = hob.runtime.feed.watchItems("hob")[0]!;
@@ -231,7 +233,7 @@ describe("巡查", () => {
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       await userSaid(hob, "hob", "想看看的项目");
       hob.runtime.feed.setWatch("hob", [{ kind: "rss", target: "https://example.test/feed.xml", why: "用户在等" }], now);
       const judge = vi.spyOn(hob.runtime.feed, "runJudge");
@@ -275,7 +277,7 @@ describe("发的时间", () => {
   it("所有助手合计两条动态至少隔 30 分钟；到点放行", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       expect((await hob.runtime.feed.addPost("hob", "第一条", undefined, now)).ok).toBe(true);
       const early = await hob.runtime.feed.addPost("hob", "太近", undefined, new Date(now.getTime() + 29 * 60_000));
       expect(early.ok).toBe(false);
@@ -292,7 +294,7 @@ describe("发的时间", () => {
 
   it("每日一轮的 post_feed 一次最多发 2 条", async () => {
     vi.useFakeTimers();
-    const now = new Date("2026-12-03T02:00:00Z");
+    const now = new Date("2026-12-03T12:00:00Z");
     vi.setSystemTime(now);
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -314,7 +316,7 @@ describe("发的时间", () => {
 
   it("同一轮里接着发的第二条不受 30 分钟间隔限制", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-03T02:00:00Z"));
+    vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
     const hob = makeHob({}, { memory: "off" });
     try {
       const tool = hob.runtime.feed.postFeedTool("hob", { maxPosts: 2 });
@@ -331,7 +333,7 @@ describe("发的时间", () => {
   });
 
   it("离上一条不到 30 分钟：这一拍不起判断，也不起每日一轮、不记成今天轮过", async () => {
-    const start = new Date("2026-12-03T02:00:00Z"); // 上海 10:00
+    const start = new Date("2026-12-03T12:00:00Z"); // 上海 20:00
     const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));
     vi.stubGlobal("fetch", fetchMock);
     const hob = makeHob({}, { memory: "off" });
@@ -367,7 +369,7 @@ describe("发的时间", () => {
   it("每日一轮的会话把 post_feed 的上限带成 2", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       hob.runtime.settings.setSearch(hob.runtime.settings.get().revision, [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:9" }]);
       const open = vi.spyOn(hob.runtime.pi, "open").mockResolvedValue({ session: { prompt: async () => undefined, dispose: () => undefined } } as never);
       const tool = vi.spyOn(hob.runtime.feed, "postFeedTool");
@@ -384,7 +386,7 @@ describe("判断会话的事实", () => {
   it("带上这一批、为什么盯它、今天别的助手的动态和最近 24 小时主动联系说过的话", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       const base = hob.runtime.store.assistant("hob")!;
       const tutor: Assistant = { ...base, id: "tutor", name: "课程助手", duty: "课程安排", primary: false, pinned: false, hidden: false };
       hob.runtime.store.saveAssistant(tutor);
@@ -416,7 +418,7 @@ describe("判断会话的事实", () => {
   it("判断前先把现在可用的模型列表拉一遍；拉不到就不起会话", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
-      const now = new Date("2026-12-03T02:00:00Z");
+      const now = new Date("2026-12-03T12:00:00Z");
       const assistant = hob.runtime.store.assistant("hob")!;
       const get = vi.spyOn(hob.runtime.models, "get").mockResolvedValue([]);
       const open = vi.spyOn(hob.runtime.pi, "open");
@@ -506,6 +508,57 @@ describe("搜索预算", () => {
       expect(search).toHaveBeenCalledTimes(2);
     } finally {
       hob.close();
+    }
+  });
+});
+
+describe("关注项巡查失败原因", () => {
+  it("本地未监听端口、马上断开的连接和 404 都记下具体原因和 failedAt，不是 fetch failed", async () => {
+    const probe = createNetServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const addr = probe.address();
+    const closedPort = typeof addr === "object" && addr ? addr.port : 0;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const dropServer = createNetServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => dropServer.listen(0, "127.0.0.1", resolve));
+    const dropAddr = dropServer.address();
+    const dropPort = typeof dropAddr === "object" && dropAddr ? dropAddr.port : 0;
+
+    const notFoundServer = createServer((_req, res) => {
+      res.statusCode = 404;
+      res.end("missing");
+    });
+    await new Promise<void>((resolve) => notFoundServer.listen(0, "127.0.0.1", resolve));
+    const nfAddr = notFoundServer.address();
+    const nfPort = typeof nfAddr === "object" && nfAddr ? nfAddr.port : 0;
+
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T12:00:00Z");
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "rss", target: `http://127.0.0.1:${closedPort}/feed.xml`, why: "未监听端口" },
+        { kind: "page", target: `http://127.0.0.1:${dropPort}/notice`, why: "立即断开连接" },
+        { kind: "rss", target: `http://127.0.0.1:${nfPort}/feed.xml`, why: "页面已删" },
+      ], now);
+      await hob.runtime.feed.patrol(now);
+
+      const view = hob.runtime.feed.watchView();
+      const items = view.groups[0]!.items;
+      expect(items[0]!.error).not.toBe("fetch failed");
+      expect(items[0]!.error).toContain("ECONNREFUSED");
+      expect(items[0]!.failedAt).toBe(now.toISOString());
+
+      expect(items[1]!.error).not.toBe("fetch failed");
+      expect(items[1]!.error).toMatch(/UND_ERR_SOCKET|ECONNRESET|other side closed/i);
+      expect(items[1]!.failedAt).toBe(now.toISOString());
+
+      expect(items[2]!.error).toContain("404");
+      expect(items[2]!.failedAt).toBe(now.toISOString());
+    } finally {
+      hob.close();
+      await new Promise<void>((resolve) => dropServer.close(() => resolve()));
+      await new Promise<void>((resolve) => notFoundServer.close(() => resolve()));
     }
   });
 });

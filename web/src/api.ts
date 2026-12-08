@@ -6,7 +6,16 @@ import type {
   HistorySearchResult,
   AboutInfo,
   AnswerApprovalBody,
+  Approval,
   Assistant,
+  BackupArchiveInfo,
+  BackupInspectResult,
+  BackupPendingRestore,
+  BackupRestoreBody,
+  BackupSaveBody,
+  BackupSettings,
+  BackupTestResult,
+  BackupView,
   AppLogLine,
   AppStats,
   AppSummary,
@@ -19,6 +28,7 @@ import type {
   Bootstrap,
   ClaudeCodeSettings,
   ClaudeCodeView,
+  CleanupRunResult,
   DiscoveredModels,
   Draft,
   DesktopScreenUser,
@@ -46,6 +56,7 @@ import type {
   ImageTestResult,
   Item,
   ItemsPage,
+  Job,
   JobFilesView,
   JobsPage,
   JobStatus,
@@ -83,6 +94,7 @@ import type {
   SendMessageBody,
   SettingsFile,
   SettingsPatch,
+  StorageStats,
   TopicConfigView,
   UsagePricePatch,
   UsagePriceSaved,
@@ -176,6 +188,10 @@ export interface HobApi {
   setAppAutostart(id: string, on: boolean): Promise<{ app: AppSummary }>;
   /** 换图标：表单里 kind 是 emoji（text）、image（file）或 default（用默认） */
   setAppIcon(id: string, form: FormData): Promise<{ app: AppSummary }>;
+  installMarketApp(body: { appId: string; source?: string; assistantId: string; values?: Record<string, unknown>; start?: boolean }): Promise<{ app: AppSummary; error?: string }>;
+  updateMarketApp(id: string, body?: { confirmOverwrite?: boolean; values?: Record<string, unknown> }): Promise<{ app: AppSummary }>;
+  rollbackMarketApp(id: string): Promise<{ app: AppSummary }>;
+  publishApp(id: string, body: { sourceId: string; note?: string }): Promise<{ job: Job }>;
   deleteApp(id: string): Promise<{ ok: true }>;
   searchHistory(query: string): Promise<HistorySearchResult>;
   knowledge(query?: KnowledgeQuery): Promise<KnowledgePage>;
@@ -282,6 +298,15 @@ export interface HobApi {
   changePassword(old: string, next: string): Promise<void>;
   about(): Promise<AboutInfo>;
   usage(): Promise<UsageView>;
+  backup(): Promise<BackupView>;
+  saveBackup(body: BackupSaveBody): Promise<BackupView>;
+  testBackup(body?: { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] }): Promise<BackupTestResult>;
+  runBackup(): Promise<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>;
+  backupRecoveryKit(): Promise<string>;
+  backupArchives(): Promise<{ archives: BackupArchiveInfo[] }>;
+  inspectBackupArchive(archiveName: string, password?: string): Promise<BackupInspectResult>;
+  restoreBackup(body: BackupRestoreBody): Promise<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>;
+  cancelBackupRestore(): Promise<{ view: BackupView }>;
   putUsagePrice(body: UsagePricePatch): Promise<UsagePriceSaved>;
   memory(): Promise<MemoryConfig>;
   putMemory(revision: number, provider: MemoryProvider): Promise<MemoryConfig>;
@@ -363,7 +388,7 @@ export interface HobApi {
   archiveAssistant(assistantId: string): Promise<void>;
   deleteRule(assistantId: string, ruleId: string): Promise<void>;
   retryDelegation(id: string): Promise<void>;
-  answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<void>;
+  answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<{ ok?: boolean; approval?: Approval; message?: string } | void>;
   answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
@@ -374,6 +399,10 @@ export interface HobApi {
   runRoutine(routineId: string): Promise<RoutineTick | undefined>;
   replyJob(jobId: string, text: string): Promise<void>;
   stopJob(jobId: string): Promise<void>;
+  setJobKeepWork(jobId: string, keepWork: boolean): Promise<{ job: Job }>;
+  storage(): Promise<{ stats: StorageStats | null; refreshing: boolean }>;
+  refreshStorage(): Promise<{ stats: StorageStats }>;
+  runCleanup(): Promise<{ result: CleanupRunResult; stats: StorageStats | null }>;
   transcript(jobId: string): Promise<JobTranscript>;
   jobs(query?: { assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; status?: JobStatus; before?: string; limit?: number }): Promise<JobsPage>;
   upload(file: File, target: { assistantId?: string; groupId?: string }): Promise<string>;
@@ -386,8 +415,8 @@ export interface HobApi {
   resetGroupRule(groupId: string, ruleId: string): Promise<void>;
   groups(): Promise<GroupSummary[]>;
   createGroup(body: { name: string; purpose: string; ownerId: string; members: string[]; replyMode?: import("../../shared/types.ts").GroupReplyMode; cwd?: string }): Promise<Group>;
-  patchGroup(groupId: string, patch: { rule?: { id?: string; text: string }; name?: string; purpose?: string; replyMode?: import("../../shared/types.ts").GroupReplyMode | null; listOrder?: number; pinned?: boolean; models?: { conversation?: import("../../shared/types.ts").ModelPick | null; work?: import("../../shared/types.ts").ModelPick | null }; ownerId?: string; members?: string[] }): Promise<Group>;
-  patchGroupMemberModels(groupId: string, assistantId: string, patch: { work?: import("../../shared/types.ts").ModelPick | null }): Promise<Group>;
+  patchGroup(groupId: string, patch: { rule?: { id?: string; text: string }; name?: string; purpose?: string; replyMode?: import("../../shared/types.ts").GroupReplyMode | null; listOrder?: number; pinned?: boolean; models?: { default?: import("../../shared/types.ts").ModelPick | null }; ownerId?: string; members?: string[] }): Promise<Group>;
+  patchGroupMemberModels(groupId: string, assistantId: string, patch: { model?: import("../../shared/types.ts").ModelPick | null }): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
   /** 在群里开一个话题 */
   createTopic(groupId: string, body: { title: string; cwd?: string }): Promise<Group>;
@@ -464,6 +493,10 @@ export const realApi: HobApi = {
   resetAppKey: (id) => req<{ key: string; url?: string }>(`/api/apps/${encodeURIComponent(id)}/key/reset`, { method: "POST" }),
   setAppAutostart: (id, on) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/autostart`, json({ autostart: on }, "PUT")),
   setAppIcon: (id, form) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/icon`, { method: "POST", body: form }),
+  installMarketApp: (body) => req<{ app: AppSummary; error?: string }>("/api/apps/install", json(body)),
+  updateMarketApp: (id, body) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/update`, json(body ?? {})),
+  rollbackMarketApp: (id) => req<{ app: AppSummary }>(`/api/apps/${encodeURIComponent(id)}/rollback`, { method: "POST" }),
+  publishApp: (id, body) => req<{ job: Job }>(`/api/apps/${encodeURIComponent(id)}/publish`, json(body)),
   deleteApp: (id) => req<{ ok: true }>(`/api/apps/${encodeURIComponent(id)}`, { method: "DELETE" }),
   searchHistory: (query) => req<HistorySearchResult>(`/api/history/search?query=${encodeURIComponent(query)}`),
   putProvider: (id, body) => req<ProvidersView>(`/api/providers/${encodeURIComponent(id)}`, json(body, "PUT")),
@@ -487,6 +520,19 @@ export const realApi: HobApi = {
   desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
+  backup: () => req<BackupView>("/api/backup"),
+  saveBackup: (body) => req<BackupView>("/api/backup", json(body, "PUT")),
+  testBackup: (body) => req<BackupTestResult>("/api/backup/test", json(body ?? {})),
+  runBackup: () => req<{ ok: boolean; archiveName?: string; size?: number; deleted?: string[]; error?: string; view: BackupView }>("/api/backup/run", { method: "POST" }),
+  backupRecoveryKit: async () => {
+    const res = await fetch("/api/backup/recovery-kit", { credentials: "same-origin" });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return await res.text();
+  },
+  backupArchives: () => req<{ archives: BackupArchiveInfo[] }>("/api/backup/archives"),
+  inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("/api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
+  restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("/api/backup/restore", json(body)),
+  cancelBackupRestore: () => req<{ view: BackupView }>("/api/backup/restore", { method: "DELETE" }),
   openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
@@ -703,7 +749,7 @@ export const realApi: HobApi = {
     }),
   retryDelegation: (id) => req<void>(`/api/delegations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   answerApproval: (approvalId, answer) =>
-    req<void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
+    req<{ ok?: boolean; approval?: Approval; message?: string } | void>(`/api/approvals/${encodeURIComponent(approvalId)}`, json(answer)),
   answerLoginCapture: (approvalId, answer) =>
     req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
@@ -725,6 +771,10 @@ export const realApi: HobApi = {
     req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
   replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
+  setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),
+  storage: () => req<{ stats: StorageStats | null; refreshing: boolean }>("/api/storage"),
+  refreshStorage: () => req<{ stats: StorageStats }>("/api/storage/refresh", { method: "POST" }),
+  runCleanup: () => req<{ result: CleanupRunResult; stats: StorageStats | null }>("/api/storage/cleanup", { method: "POST" }),
   transcript: (jobId) => req<JobTranscript>(`/api/jobs/${encodeURIComponent(jobId)}/transcript`),
   jobs: (query = {}) => {
     const params = new URLSearchParams();

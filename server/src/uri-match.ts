@@ -80,11 +80,6 @@ export function portOfUrl(parsed: URL): string {
   return parsed.port || DEFAULT_PORTS[parsed.protocol] || "";
 }
 
-export function portOf(value: string): string | undefined {
-  const parsed = parseUrl(value);
-  return parsed ? portOfUrl(parsed) : undefined;
-}
-
 export function hostPortOf(value: string): string | undefined {
   const parsed = parseUrl(value);
   if (!parsed) return undefined;

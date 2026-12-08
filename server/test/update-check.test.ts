@@ -3,6 +3,7 @@ import { setLocale } from "../../shared/i18n.ts";
 import type { AboutInfo, Bootstrap, HobEvent, UpdateCheck } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { isNewerVersion, parseVersion, UPDATE_SOURCE, UpdateChecker } from "../src/update-check.ts";
+import { failureReason } from "../src/failure-reason.ts";
 import { makeHob } from "./helpers.ts";
 
 afterEach(() => {
@@ -171,5 +172,34 @@ describe("UpdateChecker", () => {
     } finally {
       hob.close();
     }
+  });
+});
+
+describe("failureReason", () => {
+  it("fetch failed 带 cause 时取错误码和说明，超时写请求超时，普通错误照旧", () => {
+    const withCode = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" }),
+    });
+    expect(failureReason(withCode)).toBe("CERT_HAS_EXPIRED: certificate has expired");
+
+    const codeInMsg = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    });
+    expect(failureReason(codeInMsg)).toBe("read ECONNRESET");
+
+    const aggregate = new TypeError("fetch failed", {
+      cause: Object.assign(new AggregateError([Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9999"), { code: "ECONNREFUSED" })], ""), { code: "ECONNREFUSED" }),
+    });
+    expect(failureReason(aggregate)).toBe("connect ECONNREFUSED 127.0.0.1:9999");
+
+    const timeout = new Error("timed out");
+    timeout.name = "TimeoutError";
+    expect(failureReason(timeout)).toBe("请求超时");
+
+    const aborted = new Error("aborted");
+    aborted.name = "AbortError";
+    expect(failureReason(aborted)).toBe("请求超时");
+
+    expect(failureReason(new Error("HTTP 404 Not Found"))).toBe("HTTP 404 Not Found");
   });
 });

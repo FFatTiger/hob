@@ -8,7 +8,6 @@ import { createServer } from "vite";
 import { WebSocket } from "ws";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
-import { attachEventsWebSocket } from "../src/events-ws.ts";
 import { attachWebSockets } from "../src/main.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -32,7 +31,7 @@ describe("实时事件 WebSocket (/api/events/ws)", () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
-    const detach = attachEventsWebSocket(server, hob.runtime);
+    const detach = attachWebSockets(server, hob.runtime);
     await once(server, "listening");
     const port = (server.address() as AddressInfo).port;
     const base = `http://127.0.0.1:${port}`;
@@ -105,7 +104,7 @@ describe("实时事件 WebSocket (/api/events/ws)", () => {
     const hob = makeHob();
     const app = createApp(hob.runtime, { home: hob.home });
     const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
-    const detach = attachEventsWebSocket(server, hob.runtime);
+    const detach = attachWebSockets(server, hob.runtime);
     await once(server, "listening");
     const cacheDir = mkdtempSync(join(tmpdir(), "hob-events-ws-vite-"));
     const previousPort = process.env.HOB_PORT;

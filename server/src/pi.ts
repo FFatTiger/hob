@@ -47,6 +47,8 @@ export interface PiHostOptions {
 
 export interface OpenSessionOptions {
   file: string;
+  /** 已经打开的 SessionManager；传入时不再重复读盘打开同一份会话文件。 */
+  sessionManager?: SessionManager;
   cwd: string;
   model: string;
   thinking: ThinkingLevel;
@@ -165,14 +167,6 @@ function emptyLoader(systemPrompt: () => string, agentsFiles: Array<{ path: stri
     extendResources: () => {},
     reload: async () => {},
   };
-}
-
-/** 记忆插件互斥断言 + 适配器声明的工具过滤与快照去抖（委托 memoryRegistry）。 */
-export function filterMemoryExtensions(
-  result: LoadExtensionsResult,
-  provider: MemoryProvider,
-): LoadExtensionsResult {
-  return memoryRegistry.filterExtensions(result, provider);
 }
 
 const DEFAULT_TURN_FACT_MIN_ELAPSED_MS = 90_000;
@@ -383,6 +377,29 @@ export class PiHost {
   }
 
   /**
+   * 同一模型在常规对话触发阈值自动压缩失败后，不再每轮重复白试；换模型或压缩成功后再恢复。
+   */
+  private compactionThresholdGuardExtension(): ExtensionFactory {
+    let failedThresholdModel: string | undefined;
+    const modelKey = (model: Model<any> | undefined) => (model ? `${model.provider}/${model.id}` : "");
+    return (pi) => {
+      pi.on("session_before_compact", async (event, ctx) => {
+        if (event.reason === "threshold" && failedThresholdModel && failedThresholdModel === modelKey(ctx.model)) {
+          return { cancel: true };
+        }
+      });
+      pi.on("session_compact_failed", async (event, ctx) => {
+        if (event.reason === "threshold" && !event.aborted) {
+          failedThresholdModel = modelKey(ctx.model);
+        }
+      });
+      pi.on("session_compact", async () => {
+        failedThresholdModel = undefined;
+      });
+    };
+  }
+
+  /**
    * 会话用的资源：只加载当前记忆提供者的那个捆绑插件。
    * 别的工具装的扩展、技能、提示词、主题一份都不加载（`noExtensions` 只放我们给的路径）。
    */
@@ -437,6 +454,7 @@ export class PiHost {
           });
         }) satisfies ExtensionFactory] : []),
         ...(options.turnProgressFact ? [turnProgressFactExtension(options.turnProgressFact, this.memory)] : []),
+        this.compactionThresholdGuardExtension(),
       ],
       extensionsOverride: (result) => this.memory.filterExtensions(result, provider, home),
     });
@@ -471,7 +489,7 @@ export class PiHost {
   async open(options: OpenSessionOptions): Promise<OpenedSession> {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
-    const manager = SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
     const provider = options.memory ?? "off";
@@ -504,18 +522,25 @@ export class PiHost {
         set(tools) { descriptor.set!.call(agentState, limitToolCalls(tools, stall.milliseconds)); },
       });
       agentState.tools = agentState.tools;
-      const originalStream = session.agent.streamFunction;
-      const retryStream = retryStalledModel(originalStream, stall.milliseconds, stall.onRetry);
-      session.agent.streamFunction = (model, context, request) => request?.sessionId === session.agent.sessionId
-        ? retryStream(model, context, request)
-        : originalStream(model, context, request);
-      // 保留 SDK 对运行时鉴权的标记：压缩摘要不应预解析凭据再传回同一运行时。
-      // 1.5.2 的公开入口没有导出这个标记函数，只能使用固定版本的内部文件。
-      const sdkPackage = requireFromHere.resolve.paths("@earendil-works/pi-coding-agent")?.map(path => join(path, "@earendil-works/pi-coding-agent/package.json")).find(existsSync);
-      if (!sdkPackage) throw new Error("找不到引擎包。");
-      const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);
-      markRuntimeStreamFunction(session.agent.streamFunction, await this.runtime());
     }
+    const originalStream = session.agent.streamFunction;
+    const retryStream = options.stall ? retryStalledModel(originalStream, options.stall.milliseconds, options.stall.onRetry) : originalStream;
+    session.agent.streamFunction = (reqModel, context, request) => {
+      if (request?.sessionId === session.agent.sessionId) {
+        return retryStream(reqModel, context, request);
+      }
+      // 压缩与分支摘要不沿用会话的思考档，避免思考占用模型输出上限导致摘要写不完。
+      const cleanRequest = session.isCompacting && request?.reasoning !== undefined
+        ? { ...request, reasoning: undefined }
+        : request;
+      return originalStream(reqModel, context, cleanRequest);
+    };
+    // 保留 SDK 对运行时鉴权的标记：压缩摘要不应预解析凭据再传回同一运行时。
+    // 1.5.2 的公开入口没有导出这个标记函数，只能使用固定版本的内部文件。
+    const sdkPackage = requireFromHere.resolve.paths("@earendil-works/pi-coding-agent")?.map(path => join(path, "@earendil-works/pi-coding-agent/package.json")).find(existsSync);
+    if (!sdkPackage) throw new Error("找不到引擎包。");
+    const { markRuntimeStreamFunction } = await import(pathToFileURL(join(dirname(sdkPackage), "dist/core/agent-session.js")).href);
+    markRuntimeStreamFunction(session.agent.streamFunction, await this.runtime());
     // resources_discover 由 bindExtensions 触发；需要扩展绑定的记忆插件与按需工具走统一入口
     if (extSpec?.bindExtensions) {
       adapter?.skillsCapability?.clearCachedPaths(this);

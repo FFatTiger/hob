@@ -139,7 +139,7 @@ export const APPS_PROMPT_LINES = [
   "应用是 Hob 一直替用户跑着的程序：退出了会重新拉起，Hob 重启后接着跑，用户看得到它的状态和输出，出错停下时你会收到消息。带网页的，用户从固定地址打开，手机上可以加到主屏幕；不带网页的在后台一直干活。",
   "应用常常是从你替用户办的事里长出来的：他把一件事长期交给你，要办好它，你不在对话里时也得有程序在跑，这个程序就做成应用；之后他的想法变了、要添新能力，就在它上面接着改。要在这一轮或这次任务之后接着跑的程序都放进应用；在命令里放到后台的进程不归 Hob 管，用户看不见，死了、重启了都没人知道。只为手上这一步服务的进程照常在命令里跑，用完关掉。",
   "它和定时任务的分别在于谁干活：定时任务到点叫醒你，每次由你判断；应用是程序自己一直干，遇到它定不了的事才用 tools.$handoff 交给你。",
-  "应用是在你不在场时替用户办事的，做好先自己试一遍，确认它真的在照预期干活，再告诉用户现在有什么在替他跑、怎么用。数据存在应用目录里，重启不会丢；改了代码用 start_app 重启。出错停下时，是程序的问题就修好再启动，修不好或者要用户拿主意就告诉他。只看一次的内容用回复、文件或页面；用户不再需要的应用，问过再删。",
+  "应用是在你不在场时替用户办事的，做好先自己试一遍，确认它真的在照预期干活，再告诉用户现在有什么在替他跑、怎么用。数据写到环境变量 HOB_APP_DATA 指向的目录里，重启和更新都不会丢，代码目录里只放代码；改了代码用 start_app 重启。出错停下时，是程序的问题就修好再启动，修不好或者要用户拿主意就告诉他。只看一次的内容用回复、文件或页面；用户不再需要的应用，问过再删。",
   "应用默认只有登录 Hob 的用户能打开。要让别人打开，用 start_app 的 access 请用户确认：给几个认识的人用选 key（带密钥的链接才打得开），任何人都能打开选 public。两种都会让 Hob 以外的人看到里面的内容。",
 ];
 
@@ -436,7 +436,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const workingLine = job.cwd && ownDir !== job.cwd
     ? `工作目录：${job.cwd}：你的命令默认在这里运行，改动直接落在这里。任务自己的目录是 ${ownDir}：要另拉一份代码隔离着执行，或者放临时文件和中间产物，用它。读取不限目录。`
     : `工作目录：${job.cwd ?? homedir()}。产出放在这里；读取不限目录。`;
-  const lines = [`你是「${name}」派出的后台任务，在自己的会话里完成交给你的任务。`, workingLine, `交给你的消息是「${name}」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。`,
+  const lines = [`你是「${name}」派出的后台任务，在自己的会话里完成交给你的任务。`, `交给你的消息是「${name}」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。`,
     ...(typeof assistant?.instructions === "string" && assistant.instructions.trim() ? ["", `## 「${name}」的补充提示词`, `用户给「${name}」写了下面这份补充提示词。里面关于怎么做事、做出来的东西什么样的要求，你执行任务时照着做；关于怎么跟用户说话的部分归「${name}」自己，你的结果是交给它的。`, "", assistant.instructions] : []),
     ...(userReadsEnglish(settings) ? [ENGLISH_WORKER_LINE] : []),
     "", `完成后调用 report。结果交给「${name}」，由它决定怎么告诉用户，所以 result 要写完整：结论、数据、链接和文件路径都写进去，要给用户看的文件放进 files。之后「${name}」或用户可能还会接着补充、纠正、追问，都会发到这个会话里，接着完成再 report。`,
@@ -466,5 +466,6 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const memory = settings.memoryPromptLines ?? memoryRegistry.promptLines(settings.memory);
   if (memory.length) lines.push("", ...memory);
   if (settings.memoryBoot) lines.push("", settings.memoryBoot);
+  lines.push("", workingLine);
   return lines.join("\n");
 }

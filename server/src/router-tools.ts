@@ -364,7 +364,7 @@ export function buildRouterTools(
     return `${ref}${!groupId && ref === defaultModel ? "（默认）" : ""}${note ? ` · ${note}` : ""} · 思考档 ${levels}`;
   });
   const modelText = modelList.length ? modelList.join("\n") : "（现在没有可用的模型）";
-  // 群里不填模型时用的是接活那位成员在这里的任务模型，各人不同：逐个写清
+  // 群里不填模型时用的是接活那位成员在这里的模型，各人不同：逐个写清
   const memberModelText = groupId
     ? (store.group(groupId)?.members ?? []).flatMap((id) => {
       const member = store.assistant(id);
@@ -481,7 +481,7 @@ export function buildRouterTools(
           if (router.checkJobUnchanged(assistantId, place, params.jobId, job, transcript)) {
             return ok("和你上次查看时一样，没有新的步骤。任务结束或提问时会通知你。");
           }
-          return ok(jobView({ ...job, cwd: job.cwd ?? store.workDir(job.id) }, transcript, store.approvals(), visibleSkills(runtime, job.assistantId, job.groupId ? store.group(job.groupId) : undefined), runtime.settings.settings.general.timezone, undefined, jobOrigin(job)));
+          return ok(jobView({ ...job, cwd: job.cwd ?? store.workDirPath(job.id, job.assistantId) }, transcript, store.approvals(), visibleSkills(runtime, job.assistantId, job.groupId ? store.group(job.groupId) : undefined), runtime.settings.settings.general.timezone, undefined, jobOrigin(job)));
         } catch (error) { return fail(error instanceof Error ? error.message : String(error)); }
       },
     },
@@ -574,7 +574,7 @@ export function buildRouterTools(
         expect_minutes: Type.Optional(Type.Number({ description: "可选，预计多少分钟能交结果。超过了会通知你；不填按 10 分钟。" })),
         model: Type.Optional(Type.String({
           description: groupId
-            ? `可选。不填就用接活成员在这里的任务模型：\n${memberModelText}\n能填的模型，智能、成本、速度 0–100，越高越智能、越贵、越快：\n${modelText}`
+            ? `可选。不填就用接活成员在这里的模型：\n${memberModelText}\n能填的模型，智能、成本、速度 0–100，越高越智能、越贵、越快：\n${modelText}`
             : `可选，不填用默认。智能、成本、速度 0–100，越高越智能、越贵、越快：\n${modelText}`,
         })),
         ...(modelSettings.thinkingChoice === "fixed" ? {} : {
@@ -608,7 +608,7 @@ export function buildRouterTools(
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
-          const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的任务模型`}）。` : "";
+          const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
           if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}结果会回到这里。`);
           if (job.after?.length) {
             const titles = job.after.map((id) => `「${store.job(id)?.title ?? id}」`).join("、");

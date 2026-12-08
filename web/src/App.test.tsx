@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   phase: "ready", page: "main", mobile: "chat", sel: "hob", sheet: false,
+  hasAssistantReply: false,
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
   livePages: {}, collapsed: true, nowWide: false,
   settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
@@ -16,6 +17,7 @@ vi.mock("./store.ts", () => ({
   loadSideWidth: () => undefined,
   saveSideWidth: vi.fn(),
   useApp: () => state,
+  useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
   backPanel: () => { state.panelStack.pop(); }, closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
   fileUrl: (path: string) => path,
   photoUrl: (path: string) => path,

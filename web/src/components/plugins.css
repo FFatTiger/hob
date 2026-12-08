@@ -1,18 +1,19 @@
 .plugins .setnav .navrow { width: 100%; }
-.plugin-head-actions { display: flex; gap: var(--sp-2); }
 /* 本地安装（上传插件 zip） */
-.plugin-local-install { display: flex; align-items: center; gap: var(--sp-6); flex-wrap: wrap; }
-.plugin-local-install .plugin-note { margin-top: 0; }
+.plugin-local-install { display: flex; align-items: center; gap: var(--sp-6); flex-wrap: wrap; margin-top: var(--sp-6); }
+.plugin-head-actions { display: flex; gap: var(--sp-2); }
 /* 插件带的头像系列：合格的可点进画廊详情，不合格的写清哪里不对 */
 .plugin-tool .plugin-tool-link { display: inline-flex; align-items: center; gap: var(--sp-2); font: inherit; color: var(--text); cursor: pointer; }
 .plugin-tool .plugin-tool-link:hover { color: var(--accent); }
 .plugin-tool .plugin-tool-name { font-size: var(--fs-md); }
 .plugin-series-errors { display: block; margin-top: var(--sp-1); color: var(--danger, #d93f2f); font-size: var(--fs-sm); }
-.plugin-market-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
+.plugin-market-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
 .plugin-source-filter { margin-top: var(--sp-8); flex-wrap: wrap; }
 .plugin-source-list { padding: var(--sp-3); background: var(--field); border-radius: var(--r-lg); }
 .plugin-source-row { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-5); }
-.plugin-source-row > span:first-child { flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-source-label { flex: 0 1 auto; max-width: 48%; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plugin-source-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-source-sub { font-size: var(--fs-sm); color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-source-meta { flex: 1; min-width: 0; margin-left: auto; color: var(--text3); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .plugin-source-error { color: var(--danger); }
 .plugin-source-input { width: 100%; box-sizing: border-box; margin-top: var(--sp-9); }
@@ -161,7 +162,8 @@
 .plugin-navrow.sel .plugin-icon { background: var(--bg); }
 .plugins .setmain > .plugin-content:has(.plugin-grid) { max-width: var(--content-max); }
 .plugin-search { margin-top: var(--sp-9); }
-.hob-chips.plugin-category-filter { padding: var(--sp-6) 0 0; }
+.hob-chips.plugin-type-filter { padding: var(--sp-6) 0 0; flex-wrap: wrap; }
+.hob-chips.plugin-category-filter { padding: var(--sp-4) 0 0; }
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-5); margin-top: var(--sp-7); }
 .plugin-card { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; padding: var(--sp-8); border-radius: var(--r-lg); background: var(--field); text-align: left; }
 .plugin-card.clickable { cursor: pointer; }
@@ -179,6 +181,7 @@
 .plugin-empty { margin-top: var(--sp-8); }
 @media (hover: hover) { .plugin-card.clickable:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); } }
 @media (max-width: 767px) {
+  .plugin-local-install { margin-top: 0; margin-bottom: var(--sp-6); }
   .plugin-search { margin-top: 0; }
   .plugin-grid { grid-template-columns: 1fr; gap: var(--sp-4); }
   .plugin-card { gap: var(--sp-4); padding: var(--sp-7); }
@@ -236,6 +239,8 @@
 .plugin-kv { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); font-size: var(--fs-md); }
 .plugin-kv .k { color: var(--text2); flex: none; }
 .plugin-kv .v { color: var(--text); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-2); }
+.plugin-kv .v.plugin-kv-col { flex-direction: column; align-items: flex-end; gap: 2px; white-space: normal; }
+.plugin-kv-sub { font-size: var(--fs-sm); color: var(--text3); }
 .plugin-source-link { text-decoration: none; }
 .plugin-source-link:hover { text-decoration: underline; }
 .plugin-cap { display: flex; align-items: flex-start; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); }
@@ -247,6 +252,10 @@
 .plugin-warn-head { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-md); font-weight: 500; color: var(--text); }
 .plugin-warn-head .i { color: var(--accent); flex: none; }
 .plugin-install-actions { margin-top: var(--sp-9); }
+.plugin-kv-cmd .v { white-space: normal; word-break: break-all; }
+.plugin-kv-cmd code { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); background: var(--bg); padding: var(--sp-1) var(--sp-3); border-radius: var(--r-sm); }
+.app-install-form > .lbl:first-child { margin-top: 0; }
+.app-install-form .field { width: 100%; box-sizing: border-box; }
 
 .plugin-step { display: flex; align-items: flex-start; gap: var(--sp-5); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); }
 .plugin-step-ic { width: 20px; height: 20px; display: grid; place-items: center; flex: none; margin-top: var(--sp-1); color: var(--text3); }

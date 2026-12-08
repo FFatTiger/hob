@@ -77,6 +77,8 @@ vi.mock("../store.ts", () => ({
   openKnowledge: vi.fn(),
   openPlugins: vi.fn(),
   openSettings: vi.fn(),
+  openSettingsSection: vi.fn(),
+  focusComposer: vi.fn(),
   openStars: vi.fn(),
   openAssistant: vi.fn(),
   openAssistantTopic: vi.fn(),

@@ -1,7 +1,10 @@
 // 任务详情（桌面右侧宽抽屉 / 手机全屏）和任务记录（全部任务）。
-import { t } from "../../../shared/i18n.ts";
+import { t, currentLocale } from "../../../shared/i18n.ts";
+import { cleanupSettings } from "../../../shared/cleanup.ts";
 import { Select } from "./Select.tsx";
-import { DelayedText, Empty } from "./Empty.tsx";
+import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -22,6 +25,7 @@ import {
   select,
   selectGroup,
   sedimentJob,
+  setJobKeepWork,
   togglePreviewFull,
   stopJob,
   useApp,
@@ -153,7 +157,7 @@ function JobDetail({ id, round, jumpApprovalId }: { id: string; round?: number; 
     return (
       <div className="jdbody">
         <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close />
-        <Empty>{t("无法读取这个任务。")}</Empty>
+        <ErrorState size="compact" title={t("无法读取这个任务")} onRetry={() => void loadWorklog()} />
       </div>
     );
   }
@@ -285,7 +289,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       {part.instruction ? <><div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div><div className="jd-instruction"><Brief text={part.instruction} /></div></> : null}
       <div className="lbl">{t("执行过程")}</div>
       <div className="jd-timeline">
-        {timeline === undefined ? <Empty><DelayedText text={t("正在读取执行过程…")} /></Empty> : timeline.rows.length || timeline.thinking ? <>
+        {timeline === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : timeline.rows.length || timeline.thinking ? <>
           {collapsed!.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
           {collapsed!.remaining ? (
             <Disclosure
@@ -299,10 +303,10 @@ function RoundBodyView({ part, last, index }: RoundProps) {
             </Disclosure>
           ) : null}
           {timeline.thinking ? <ThinkingLive text={timeline.thinking} /> : null}
-        </> : <Empty>{t("还没有执行步骤。")}</Empty>}
+        </> : <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />}
       </div>
       {sediment || part.job.sediment ? <><div className="lbl">{t("沉淀技能")}{part.job.sediment ? ` · ${sedimentText(part.job.sediment)}` : ""}</div><div className="jd-timeline">{sediment?.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}{sediment?.thinking ? <ThinkingLive text={sediment.thinking} /> : null}</div></> : null}
-      {last ? <Directory jobId={part.job.id} /> : null}
+      {last ? <WorkSection job={part.job} /> : null}
     </>
   );
 }
@@ -572,6 +576,51 @@ function OutputFile({ path }: { path: string }) {
   return <button className="jd-file-row" onClick={() => openFilePreview(path)}><Icon name={fileIcon(path)} size={18} /><span>{path.split("/").pop()}</span>{error ? <small title={error}>{t("大小读取失败")}</small> : size !== undefined ? <small>{fmtBytes(size)}</small> : null}</button>;
 }
 
+function formatCleanDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const locale = currentLocale() === "en" ? "en-US" : "zh-CN";
+  return new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(date);
+}
+
+function WorkSection({ job }: { job: Job }) {
+  const s = useApp();
+  const [busy, setBusy] = useState(false);
+  const days = cleanupSettings(s.settings?.settings).jobWorkDays;
+
+  const toggleKeep = async () => {
+    if (busy) return;
+    setBusy(true);
+    await setJobKeepWork(job.id, !job.keepWork);
+    setBusy(false);
+  };
+
+  return (
+    <div className="jd-work-section">
+      <Directory jobId={job.id} />
+      {job.workCleaned ? (
+        <div className="jd-work-cleaned">
+          {job.workCleaned.reason === "disk"
+            ? t("工作目录已在 {date} 清理（磁盘空间不够）", { date: formatCleanDate(job.workCleaned.at) })
+            : t("工作目录已在 {date} 清理（任务结束超过 {days} 天）", { date: formatCleanDate(job.workCleaned.at), days })}
+        </div>
+      ) : (
+        <div className="jd-keep-work">
+          <span>{t("保留工作目录")}</span>
+          <button
+            type="button"
+            className={`tog${job.keepWork ? "" : " off"}`}
+            aria-label={t("保留工作目录")}
+            aria-pressed={Boolean(job.keepWork)}
+            disabled={busy}
+            onClick={() => void toggleKeep()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Directory({ jobId }: { jobId: string }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<JobFilesView>();
@@ -641,8 +690,10 @@ function WorklogPage() {
         {log ? <span className="dim">{t("{n} 个", { n: log.jobs.length })}</span> : null}
       </div>
 
-      {log === null ? (
-        <Empty><DelayedText text={t("正在读取任务记录…")} /></Empty>
+      {log === null || (log.loading && !log.jobs.length) ? (
+        <DelayedSkeleton kind="list" count={5} />
+      ) : log.error && !log.jobs.length ? (
+        <ErrorState size="compact" title={t("无法加载任务记录")} error={log.error} onRetry={() => void loadWorklog({ assistantId, status })} />
       ) : log.jobs.length ? (
         <div className="jd-rows">
           {log.jobs.map((row) => {
@@ -667,8 +718,10 @@ function WorklogPage() {
             );
           })}
         </div>
+      ) : assistantId || status ? (
+        <FilterEmpty size="compact" onReset={() => void loadWorklog({ assistantId: null, status: null })} />
       ) : (
-        <Empty>{t("没有符合条件的任务。")}</Empty>
+        <EmptyState size="compact" icon="tasks" title={t("还没有任务记录")} />
       )}
 
       {log?.hasMore ? (

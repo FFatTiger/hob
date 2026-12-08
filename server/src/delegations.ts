@@ -223,7 +223,10 @@ export class DelegationManager {
     const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
     const files = record.status === "takenOver" ? undefined : filterSafeFiles(record.resultFiles, this.runtime.home);
     void this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, ...(files?.length ? [files] : [])).then((received) => {
-      if (!received) return;
+      if (!received) {
+        console.error(`转交结果投递未完成（delegation=${record.id}, from=${record.from}），保留待投递状态`);
+        return;
+      }
       const current = this.runtime.store.internalDelegation(record.id);
       if (!current || current.reportedAt || current.pendingResult !== record.pendingResult) return;
       const { pendingResult: _pending, ...rest } = current;
@@ -268,7 +271,7 @@ export class DelegationManager {
           );
         }
         await this.runtime.router.event(record.from, `转交给「${name}」的事因服务重启中断`, { urgent: true }, fromPlace);
-      })().catch(() => undefined);
+      })().catch((error) => console.error("中断转交通知投递失败：", error));
     }
   }
 }

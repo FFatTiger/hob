@@ -98,6 +98,21 @@ export function assistantAppIconsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "app-icons");
 }
 
+/** 每个应用独占的数据目录（HOB_APP_DATA）：重启、更新和回滚都保留。 */
+export function assistantAppDataDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-data", appId);
+}
+
+/** 从市场安装的应用代码目录（下面按版本号分目录，只保留当前版和上一个版本）。 */
+export function assistantAppCodeDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-code", appId);
+}
+
+/** 发布应用时按版本号导出的代码目录（HOB_HOME/assistants/<助手>/app-releases/<id>/<版本>/）。 */
+export function assistantAppReleasesDir(home: string, assistantId: string, appId: string): string {
+  return join(assistantDir(home, assistantId), "app-releases", appId);
+}
+
 /** 这个助手的任务目录。 */
 export function assistantJobsDir(home: string, id: string): string {
   return join(assistantDir(home, id), "jobs");
@@ -241,7 +256,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
       : "";
   if (!passwordHash) {
     throw new Error(
-      `没有设置密码：请在 ${file} 里填 password（会转成哈希），或启动时设置 HOB_PASSWORD。`,
+      `没有设置密码：第一次启动请运行：\n  HOB_PASSWORD='你的密码' hob\n也可以在 ${file} 里填 password（启动后会转成哈希）。`,
     );
   }
   const needWrite = !isPasswordHash(storedHash) || !stored.cookieSecret || hasLegacyModelKeys(home);

@@ -1,11 +1,11 @@
 // 头像表（shared/faces.ts）和服务端的存盘、迁移：预设头像从 PROPS 生成，自己做的存在 avatars/faces/<id>.json；
 // 启动时把留在助手身上的自画道具和标志物搬过来（只跑一次、迁之前备份）。
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { allFaces, faceById, faceSprite, PRESET_FACES, setCustomFaces } from "../../shared/faces.ts";
 import { lookOf } from "../../shared/look.ts";
-import { parseSprite, PROP_IDS, PROPS, spriteId, validateCustomProp } from "../../shared/sprites.ts";
+import { parseSprite, PROP_IDS, PROPS, validateCustomProp } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { updateAssistant } from "../src/actions.ts";
 import { FaceStore, migrateFaces } from "../src/faces.ts";
@@ -170,6 +170,20 @@ describe("迁移：把助手身上的头像数据搬到头像表", () => {
       hob.close();
     }
   });
+
+  it("全新目录没有旧数据时，不建 backup-v1-faces-* 备份目录", () => {
+    const hob = makeHob();
+    try {
+      expect(readdirSync(hob.home).filter((name) => name.startsWith("backup-v1-"))).toEqual([]);
+      rmSync(join(hob.home, "system", "faces-migrated.json"), { force: true });
+      const result = migrateFaces(hob.home, hob.runtime.store, hob.runtime.faces);
+      expect(result).toEqual({ status: "migrated", created: 0, changed: 0 });
+      expect(readdirSync(hob.home).filter((name) => name.startsWith("backup-v1-"))).toEqual([]);
+    } finally {
+      setCustomFaces([]);
+      hob.close();
+    }
+  });
 });
 
 describe("标志物写在头像上", () => {
@@ -250,6 +264,6 @@ describe("标志物写在头像上", () => {
 describe("头像和自画的那件东西", () => {
   it("校验自画的那件东西还是同一套规则（头像里的 flame 用它校验）", () => {
     expect(validateCustomProp(PAINT).ok).toBe(true);
-    expect(spriteId("page", "purple")).toBe("page");
+    expect(faceSprite("page", "purple")).toBe("page");
   });
 });

@@ -145,6 +145,13 @@ export class KiokuMemoryAdapter implements MemoryProviderAdapter {
     return kiokuPromptLines(canWrite);
   }
 
+  async readPromptMemory(): Promise<string | undefined> {
+    if (!this.service || this.unconfigured()) return undefined;
+    const boot = await this.service.fetchBoot({});
+    const text = boot.stable.trim();
+    return text ? text.slice(0, 8_000) : undefined;
+  }
+
   allowedToolPatterns(): string[] {
     return ["kioku_*"];
   }

@@ -178,6 +178,7 @@ export function toolTitle(
     case "report": return t("提交结果");
     case "save_skill": return `${t("保存技能：{title}", { title: oneLine(String(args.title ?? ""), 60) })}`;
     case "ask_user": return `${t("询问用户：{title}", { title: oneLine(String(args.title ?? ""), 60) })}`;
+    case "submit_app_release": return t("提交应用发布确认");
     case "overview": return t("查看最近 {hours} 小时的记录", { hours: Number(args.sinceHours ?? 24) });
     case "generate_image": return t("生成图片：{prompt}", { prompt: oneLine(String(args.prompt ?? ""), 60) });
     case "web_search": return t("联网搜索：{query}", { query: oneLine(String(args.query ?? ""), 60) });

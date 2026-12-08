@@ -18,6 +18,7 @@ import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { candidateId, fillCandidate, fillLoginPage, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
+import { answerAppReleaseApproval } from "./app-publish.ts";
 import { setTopicRule } from "./topic-config.ts";
 
 export interface ActionResult {
@@ -588,6 +589,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
   if (!approval) return { status: 404, body: { error: "审批不存在" } };
   if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
   if (approval.app) return runtime.apps.answerAccess(approval, input.key);
+  if (approval.appRelease) return answerAppReleaseApproval(runtime, approval, input.key);
   if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
   if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
   if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);

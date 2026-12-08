@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_LAYOUT, LAYOUT_IDS, applyLayout, isLayout, layoutAttr, layoutOf, readStoredLayout, storeLayout } from "../src/layout.ts";
+import { DEFAULT_LAYOUT, LAYOUT_IDS, applyLayout, isLayout, layoutAttr, readStoredLayout, storeLayout } from "../src/layout.ts";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
@@ -35,8 +35,8 @@ describe("界面样式", () => {
     expect(LAYOUT_IDS).toEqual(["rounded", "flat"]);
     expect(layoutAttr("rounded")).toBeNull();
     expect(layoutAttr("flat")).toBe("flat");
-    expect(layoutOf(undefined)).toBe("rounded");
-    expect(layoutOf("square")).toBe("rounded");
+    expect(isLayout(undefined)).toBe(false);
+    expect(isLayout("square")).toBe(false);
     expect(isLayout("flat")).toBe(true);
     expect(isLayout("rounded ")).toBe(false);
   });
@@ -61,7 +61,7 @@ describe("界面样式", () => {
     vi.stubGlobal("localStorage", { getItem: () => { throw new Error("隐私模式"); }, setItem: () => { throw new Error("存不下"); } });
     expect(readStoredLayout()).toBeNull();
     expect(() => storeLayout("flat")).not.toThrow();
-    expect(() => applyLayout(layoutOf(undefined))).not.toThrow();
+    expect(() => applyLayout(readStoredLayout() ?? DEFAULT_LAYOUT)).not.toThrow();
   });
 
   it("设置里换样式立刻生效并记在这台浏览器", async () => {

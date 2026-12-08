@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { CardRecord } from "../../../shared/types.ts";
+import type { Approval, CardRecord } from "../../../shared/types.ts";
 
 vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => true) }));
 
+import { approvalToCardRecord } from "../approval-card.ts";
 import { CardView } from "./CardView.tsx";
 
 const record: CardRecord = {
@@ -75,17 +76,212 @@ describe("CardView", () => {
     const html = renderToStaticMarkup(<CardView record={processing} fresh={false} itemId="item-card" />);
     expect(html).toContain('disabled=""');
   });
-  it("renders a locked result with toast and field error state", () => {
+  it("renders a locked result with toast while keeping full form and sensitive masking", () => {
     const done: CardRecord = {
       ...record,
       status: "done",
       feedback: { toast: { type: "success", content: "已保存" } },
-      result: { action: { tag: "button" }, buttonText: "保存", fields: { user: "lin" } },
+      result: { action: { tag: "button" }, buttonText: "保存", fields: { user: "lin", secret: "••••••" } },
     };
     const html = renderToStaticMarkup(<CardView record={done} fresh={false} itemId="item-card" />);
+    expect(html).toContain("hc-disabled");
     expect(html).toContain("已保存");
-    expect(html).toContain("lin");
-    expect(html).toContain("hc-result-list");
+    expect(html).toContain("密码不会进入聊天");
+    expect(html).toContain('value="lin"');
+    expect(html).toContain('value="••••••"');
+    expect(html).toContain('type="password"');
+    expect(html).not.toContain('type="submit"');
+    expect(html).not.toContain("hc-result-list");
+  });
+
+  it("keeps markdown, collapsible panels, form values, and masked sensitive fields after submit", () => {
+    const richCard: CardRecord = {
+      id: "c-rich",
+      owner: { type: "plugin", pluginId: "ops", assistantId: "hob" },
+      plugin: { service: "ops", pluginName: "运维台", elicitation: true },
+      status: "done",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "变更发布确认", subtitle: "核对配置后提交" },
+        body: {
+          elements: [
+            { tag: "markdown", content: "### 变更说明\n\n本次只更新 **接口网关**。" },
+            {
+              tag: "collapsible_panel",
+              header: { title: "影响范围详情" },
+              expanded: false,
+              elements: [{ tag: "markdown", content: "涉及节点 `gw-01`、`gw-02`。" }],
+            },
+            {
+              tag: "form",
+              name: "deploy",
+              elements: [
+                {
+                  tag: "select_static",
+                  name: "env",
+                  label: "目标环境",
+                  options: [{ text: "预发", value: "staging" }, { text: "生产", value: "prod" }],
+                },
+                {
+                  tag: "multi_select_static",
+                  name: "tags",
+                  label: "标记",
+                  options: [{ text: "灰度", value: "canary" }, { text: "通知", value: "notify" }],
+                },
+                { tag: "input", name: "note", label: "发布备注" },
+                { tag: "input", name: "token", label: "审批口令", input_type: "password" },
+                { tag: "button", text: "提交", type: "primary_filled", form_action_type: "submit" },
+              ],
+            },
+            { tag: "button", text: "拒绝", type: "danger", behaviors: [{ type: "callback", value: { elicitation_action: "decline" } }] },
+          ],
+        },
+      },
+      result: {
+        action: { tag: "button" },
+        buttonText: "提交",
+        fields: { env: "生产", tags: ["通知"], note: "晚间窗口发布", token: "••••••" },
+        values: { env: "prod", tags: ["notify"], note: "晚间窗口发布", token: "••••••" },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={richCard} fresh={false} bare />);
+    expect(html).toContain("hc-disabled");
+    expect(html).toContain("变更说明");
+    expect(html).toContain("接口网关");
+    expect(html).toContain("影响范围详情");
+    expect(html).toContain("gw-01");
+    expect(html).toContain('value="晚间窗口发布"');
+    expect(html).toContain('value="••••••"');
+    expect(html).toContain('type="password"');
+    expect(html).toContain("预发");
+    expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?生产<\/button>/);
+    expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?通知<\/button>/);
+    expect(html).not.toContain('type="submit"');
+    expect(html).toMatch(/<button type="button" class="hob-btn hob-btn-danger" disabled="">拒绝<\/button>/);
+  });
+
+  it("keeps body and unselected options with an ended tag on expired/retired cards", () => {
+    const expiredCard: CardRecord = {
+      id: "c-expired",
+      owner: { type: "plugin", pluginId: "github", assistantId: "hob" },
+      plugin: { service: "demo", pluginName: "GitHub", elicitation: true },
+      status: "done",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      feedback: { unavailable: "这项确认已失效，请让助手重新发起。" },
+      card: {
+        schema: "2.0",
+        header: { title: "授权确认" },
+        body: {
+          elements: [
+            { tag: "markdown", content: "确认后将拉取最新仓库列表。" },
+            {
+              tag: "form",
+              name: "auth",
+              elements: [
+                {
+                  tag: "select_static",
+                  name: "scope",
+                  label: "权限范围",
+                  initial_option: "read",
+                  options: [{ text: "只读", value: "read" }, { text: "读写", value: "write" }],
+                },
+                { tag: "button", text: "允许", type: "primary_filled", form_action_type: "submit" },
+              ],
+            },
+            { tag: "button", text: "取消", type: "default" },
+          ],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={expiredCard} fresh={false} bare />);
+    expect(html).toContain("hc-disabled");
+    expect(html).toContain("hc-ended-tag");
+    expect(html).toContain("已结束");
+    expect(html).toContain("这项确认已失效，请让助手重新发起。");
+    expect(html).toContain("确认后将拉取最新仓库列表。");
+    expect(html).toContain("只读");
+    expect(html).toContain("读写");
+    expect(html).not.toContain("hob-chip on");
+    expect(html).not.toContain("hc-btn-chosen");
+    expect(html).not.toContain('type="submit"');
+    expect(html).toMatch(/<button type="button"[^>]*disabled=""/);
+  });
+
+  it("renders legacy done cards without result.values by matching labels or falling back to answer text", () => {
+    const legacyCard: CardRecord = {
+      id: "c-legacy",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "done",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "旧版结果" },
+        body: {
+          elements: [
+            {
+              tag: "form",
+              name: "legacy",
+              elements: [
+                {
+                  tag: "select_static",
+                  name: "env",
+                  label: "环境",
+                  options: [{ text: "开发", value: "dev" }, { text: "生产", value: "prod" }],
+                },
+                {
+                  tag: "select_static",
+                  name: "region",
+                  label: "区域",
+                  options: [{ text: "华东", value: "east" }, { text: "华南", value: "south" }],
+                },
+                { tag: "button", text: "提交", type: "primary_filled", form_action_type: "submit" },
+              ],
+            },
+          ],
+        },
+      },
+      result: {
+        action: { tag: "button" },
+        buttonText: "提交",
+        fields: { env: "生产", region: "已下线的旧区域", 旧字段: "保留文字" },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={legacyCard} fresh={false} bare />);
+    expect(html).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?生产<\/button>/);
+    expect(html).toContain("hc-fallback-answer");
+    expect(html).toContain("已下线的旧区域");
+    expect(html).toContain("旧字段");
+    expect(html).toContain("保留文字");
+  });
+
+  it("keeps single-question approval markdown detail, all options, recommended mark, and ended tag", () => {
+    const base: Approval = {
+      id: "q-single",
+      assistantId: "hob",
+      title: "清理旧构建缓存吗？",
+      detail: "清理后会释放 **4 GB** 空间。",
+      options: [
+        { key: "A", label: "清理" },
+        { key: "B", label: "保留" },
+      ],
+      recommended: "A",
+      status: "pending",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const answered = renderToStaticMarkup(<CardView record={approvalToCardRecord({ ...base, status: "answered", chosen: "B" })} fresh={false} bare />);
+    expect(answered).toContain("清理后会释放 <strong>4 GB</strong> 空间。");
+    expect(answered).toMatch(/<button[^>]*class="hob-btn hob-btn-primary" disabled="">清理<\/button>/);
+    expect(answered).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen" disabled=""[^>]*>.*?保留<\/button>/);
+
+    const expired = renderToStaticMarkup(<CardView record={approvalToCardRecord({ ...base, status: "expired" })} fresh={false} bare />);
+    expect(expired).toContain("清理后会释放 <strong>4 GB</strong> 空间。");
+    expect(expired).toContain("清理");
+    expect(expired).toContain("保留");
+    expect(expired).toContain("hc-ended-tag");
+    expect(expired).toContain("已结束");
+    expect(expired).not.toContain("hc-btn-chosen");
   });
 
   it("renders all options for select_static up to 5 options and uses dropdown only above 5", () => {

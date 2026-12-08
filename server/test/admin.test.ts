@@ -5,7 +5,10 @@ import type { Store } from "../src/store.ts";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant, Group } from "../../shared/types.ts";
-import { saveAssistantSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { buildRouterTools } from "../src/router-tools.ts";
 import { ADMIN_LINE, MEMBER_ADMIN_LINE, buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { updateAssistant } from "../src/actions.ts";
@@ -341,7 +344,7 @@ describe("助手说明", () => {
     const assistant = { id: "hob", name: "Hob", duty: "主助手", primary: true };
     const store = { assistant: () => assistant, rules: () => [], globalRules: () => [], routines: () => [], assistants: () => [assistant], groups: () => [] } as unknown as Store;
     const prompt = buildSystemPrompt(store, "hob", { timezone: "UTC", aboutYou: { name: "", language: "", notes: "" }, memory: "off" });
-    expect(createHash("sha256").update(prompt).digest("hex")).toBe("17faa8f336563028b6dcbcbf41dec32f994aa3304f0e242e3ed966978bcd61e4");
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe("b615428a82f68e70e53de2093e096bf600322c8a4dc8403ff98aa7089e11fcdd");
   });
   it("创建、查看、替换和清空说明，长文本在重启迁移后保留", async () => {
     const { hob } = setup();

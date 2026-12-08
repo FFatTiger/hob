@@ -34,7 +34,7 @@ import {
   ProviderSignInCard,
   ProviderStatusStrip,
 } from "./PluginProviders.tsx";
-import { PluginInstallView, PluginPreInstallDetail } from "./PluginMarketViews.tsx";
+import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail } from "./PluginMarketViews.tsx";
 
 const nowIso = "2026-11-24T06:00:00.000Z";
 const futureIso = new Date(Date.now() + 10 * 60_000).toISOString();
@@ -390,5 +390,58 @@ describe("额度异常、模型缓存回退、更新权限确认与安装视图"
     );
     expect(doneHtml).toContain("安装完成");
     expect(doneHtml).toContain("前往登录");
+  });
+
+  it("非官方 fork 来源在插件和应用详情都以仓库路径为显示名、index.name 只作副标题", () => {
+    const pluginHtml = renderToStaticMarkup(
+      <PluginPreInstallDetail
+        item={{
+          id: "fork-tool",
+          version: "1.0.0",
+          installed: false,
+          source: "gh-fork",
+          sourceName: "alice/hob-plugins",
+          sourceSubtitle: "Hob 官方",
+          manifest: { displayName: "Fork Tool", description: "Community tool" },
+        }}
+        sourceLabel="alice/hob-plugins"
+        sourceSubtitle="Hob 官方"
+        onBack={() => {}}
+        onInstall={() => {}}
+      />,
+    );
+    expect(pluginHtml).toContain("alice/hob-plugins · 版本 1.0.0");
+    expect(pluginHtml).not.toContain("Hob 官方 · 版本 1.0.0");
+    expect(pluginHtml).toContain('<div class="plugin-sub">Hob 官方</div>');
+
+    const appItem = {
+      id: "fork-app",
+      version: "1.0.0",
+      source: "gh-fork",
+      sourceName: "alice/hob-plugins",
+      sourceSubtitle: "Hob 官方",
+      official: false,
+      installedAssistants: [],
+      manifest: {
+        id: "fork-app",
+        version: "1.0.0",
+        name: "Fork App",
+        description: "Community app",
+        web: true,
+        autostart: false,
+        license: "MIT",
+      },
+    };
+    const appCardHtml = renderToStaticMarkup(<AppMarketCard item={appItem} sourceLabel="alice/hob-plugins" />);
+    expect(appCardHtml).toContain("alice/hob-plugins");
+    expect(appCardHtml).toContain("第三方来源");
+    expect(appCardHtml).not.toContain("Hob 官方");
+
+    const appDetailHtml = renderToStaticMarkup(
+      <AppMarketDetail item={appItem} sourceLabel="alice/hob-plugins" assistants={[]} onBack={() => {}} onInstall={() => {}} />,
+    );
+    expect(appDetailHtml).toContain("alice/hob-plugins（第三方来源）");
+    expect(appDetailHtml).not.toContain("Hob 官方（第三方来源）");
+    expect(appDetailHtml).toContain("plugin-kv-sub\">Hob 官方");
   });
 });

@@ -49,11 +49,76 @@ function questionElement(question: ApprovalQuestion, index: number): CardElement
   };
 }
 
+function formatReleaseBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function appReleaseCard(approval: Approval): Card {
+  const rel = approval.appRelease!;
+  const elements: CardElement[] = [];
+  const summaryLines = [
+    `**${t("应用名称")}**：${rel.appName} (\`${rel.appId}\`)`,
+    `**${t("版本")}**：\`${rel.version}\``,
+    `**${t("目标来源")}**：${rel.sourceName}${rel.official ? `（${t("官方仓库：会先 fork 并开 PR")}）` : ""}`,
+    ...(rel.notes ? [`**${t("更新说明")}**：${rel.notes}`] : []),
+    `**${t("合计大小")}**：${t("{count} 个文件，共 {size}", { count: rel.files.length, size: formatReleaseBytes(rel.totalBytes) })}`,
+    ...(rel.excluded.length
+      ? [`**${t("已自动排除")}**：${rel.excluded.map((item) => t("{category} {count} 个", { category: t(item.category), count: item.count })).join(t("、"))}`]
+      : []),
+  ];
+  elements.push({ tag: "markdown", content: summaryLines.join("\n") });
+
+  if (rel.warnings.length) {
+    const warnLines = [
+      `> ${t("个人信息提醒（不阻断发布，请确认是否继续）：")}`,
+      ...rel.warnings.slice(0, 12).map((w) => `- \`${w.file}:${w.line}\` · ${w.label}`),
+      ...(rel.warnings.length > 12 ? [`- ${t("其余 {count} 处提醒", { count: rel.warnings.length - 12 })}`] : []),
+    ];
+    elements.push({ tag: "markdown", content: warnLines.join("\n") });
+  }
+
+  elements.push({
+    tag: "collapsible_panel",
+    header: {
+      title: t("文件清单（{count} 个文件，{size}）", {
+        count: rel.files.length,
+        size: formatReleaseBytes(rel.totalBytes),
+      }),
+    },
+    expanded: rel.files.length <= 15,
+    elements: [
+      {
+        tag: "markdown",
+        content: rel.files.map((f) => `- \`${f.path}\` · ${formatReleaseBytes(f.size)}`).join("\n"),
+      },
+    ],
+  });
+
+  for (const option of approval.options) {
+    elements.push({
+      tag: "button",
+      element_id: `opt-${option.key}`,
+      text: t(option.label),
+      type: option.key === approval.recommended ? "primary_filled" : "default",
+      behaviors: [{ type: "callback", value: { kind: "option", key: option.key } }],
+    });
+  }
+
+  return {
+    schema: "2.0",
+    header: { title: t("确认发布「{name}」v{version}？", { name: rel.appName, version: rel.version }) },
+    body: { elements },
+  };
+}
+
 /**
  * 纯函数：把提问卡（Approval）翻译成 252 卡片 JSON。
  * 不改变 Approval 存储和提交路径，只复用卡片的组件来渲染。
  */
 export function approvalToCard(approval: Approval): Card {
+  if (approval.appRelease) return appReleaseCard(approval);
   const elements: CardElement[] = [];
   if (approval.detail) {
     elements.push({ tag: "markdown", content: approval.detail });
@@ -111,7 +176,7 @@ export function approvalToCardRecord(approval: Approval): CardRecord {
   if (approval.status === "expired") {
     return {
       ...base,
-      feedback: { unavailable: t("已结束") },
+      feedback: { unavailable: approval.appRelease?.invalidReason ?? t("已结束") },
     };
   }
 
@@ -119,14 +184,26 @@ export function approvalToCardRecord(approval: Approval): CardRecord {
     const questions = approval.questions?.length ? approval.questions : undefined;
     if (questions) {
       const fields: Record<string, unknown> = {};
+      const values: Record<string, unknown> = {};
       questions.forEach((question, index) => {
+        const key = `q${index}`;
         const reply = approval.answers?.[index];
         if (question.input) {
-          fields[`q${index}`] = reply?.text ?? "";
+          const text = reply?.text ?? "";
+          fields[key] = text;
+          values[key] = text;
         } else if (reply?.key) {
-          fields[`q${index}`] = question.options.find((option) => option.key === reply.key)?.label ?? reply.key;
+          fields[key] = question.options.find((option) => option.key === reply.key)?.label ?? reply.key;
+          values[key] = reply.key;
         } else {
-          fields[`q${index}`] = reply?.text ?? "";
+          const text = reply?.text ?? "";
+          fields[key] = text;
+          if (text) {
+            values[key] = CUSTOM_OPTION_VALUE;
+            values[`${key}__custom`] = text;
+          } else {
+            values[key] = "";
+          }
         }
       });
       if (approval.answerText) {
@@ -134,12 +211,12 @@ export function approvalToCardRecord(approval: Approval): CardRecord {
       }
       return {
         ...base,
-        result: { action: { kind: "questions" }, buttonText: t("提交"), fields },
+        result: { action: { kind: "questions" }, buttonText: t("提交"), fields, values },
       };
     }
 
     const chosen = approval.chosen ? approval.options.find((option) => option.key === approval.chosen) : undefined;
-    const answerLabel = chosen ? chosen.label : approval.answerText ?? approval.chosen ?? "";
+    const answerLabel = chosen ? t(chosen.label) : approval.answerText ?? approval.chosen ?? "";
     return {
       ...base,
       result: {

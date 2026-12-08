@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import "../src/i18n/en/index.ts";
 import { filterSettings, firstMatchingSetting, sectionGroups, settingsEscapeAction } from "../src/settings-nav.ts";
+import { parseRoute } from "../src/route.ts";
 
 afterEach(() => setLocale("zh-CN"));
 
@@ -25,6 +26,15 @@ describe("设置搜索", () => {
     expect(firstMatchingSetting(sectionGroups(), "kioku")).toBe("memory");
     expect(firstMatchingSetting(sectionGroups(), "设备授权")).toBe("memory");
     expect(firstMatchingSetting(sectionGroups(), "导入本地记忆")).toBe("memory");
+    expect(firstMatchingSetting(sectionGroups(), "立即清理")).toBe("storage");
+    expect(firstMatchingSetting(sectionGroups(), "任务工作目录")).toBe("storage");
+    expect(firstMatchingSetting(sectionGroups(), "存储空间")).toBe("storage");
+    expect(firstMatchingSetting(sectionGroups(), "备份")).toBe("storage");
+    expect(firstMatchingSetting(sectionGroups(), "WebDAV")).toBe("storage");
+    expect(parseRoute("#/settings/backup").section).toBe("storage");
+    expect(parseRoute("#/settings/backup").settingsAnchor).toBe("backup");
+    expect(parseRoute("#/settings/storage").section).toBe("storage");
+    expect(parseRoute("#/settings/storage").settingsAnchor).toBe("storage");
   });
 
   it("多个匹配时给出第一个匹配的分区", () => {

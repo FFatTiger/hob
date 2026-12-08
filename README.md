@@ -47,7 +47,7 @@ Assistants and plugins can send structured cards right inside a conversation—t
 
 Put several assistants in a group and they work as a team: the group owner takes messages that don't name anyone (or, if you switch the group to everyone replies, the owner goes first and the other members follow in turn), `@` calls a specific member, and each member can use different models in that group. The owner handles the group's schedules and decides what to do when one fires.
 
-For a larger piece of work, the group owner opens a topic and the team works through it there. When something takes several steps, the assistant keeps a to-do list: each item is just what to do and where it stands, and the assistant updates it as it starts and finishes items, so you can see the progress above the input box and on the job card. Whether to keep a list, and how to split it, is the assistant's judgement. New installations come with an agile team group with product, architecture, development, testing and release members, and a Hacker assistant for security research and reverse engineering, pinned next to Hob.
+For a larger piece of work, the group owner opens a topic and the team works through it there. When something takes several steps, the assistant keeps a to-do list: each item is just what to do and where it stands, and the assistant updates it as it starts and finishes items, so you can see the progress above the input box and on the job card. Whether to keep a list, and how to split it, is the assistant's judgement. New installations come with an agile team group with product, architecture, development, testing and release members, and a Hacker assistant for security research and reverse engineering.
 
 ![A group topic: to-do progress and the members' job cards](docs/screenshots/en/chat.png)
 
@@ -106,7 +106,11 @@ To try it without installing, run `HOB_PASSWORD='choose-a-password' npx hob-bot`
 
 ```bash
 curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
-echo "HOB_PASSWORD=choose-a-password" > .env
+cat <<'EOF' > .env
+HOB_PASSWORD=choose-a-password
+# Optional: timezone for schedules (defaults to UTC)
+# TZ=Asia/Shanghai
+EOF
 docker compose up -d
 ```
 
@@ -132,7 +136,14 @@ Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` 
   - **Same origin**: `"apps": { "sameOrigin": true }`. Nothing else to set up, but app pages share Hob's origin, so a script in an app page can use Hob as you. Only for apps you alone use that don't show content from elsewhere.
   - Upgrading from an older compose file: without the `30149` mapping, apps open on an address the browser can't reach. The app card and Settings → Apps say so; add the line.
 - **Claude subscription**: for npm or source installs, install Claude Code, run `claude auth login`, then enable Claude subscription under **Settings → Providers**. Usage counts against your subscription quota; Hob does not read or store Claude credentials, and Claude Code keeps its own session records in `~/.claude/projects/`. Docker images don't support this.
-- **Backups and upgrades**: back up `HOB_HOME` to keep everything. Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
+- **Backups and upgrades**: scheduled backups are off by default; under **Settings → Storage & backup**, fill in a destination—a local directory (or mounted NAS), SFTP/SSH, S3-compatible storage, or WebDAV (including Nextcloud/NAS with self-signed HTTPS certificate pinning)—and a passphrase (keep the recovery kit and passphrase somewhere safe) before turning on daily encrypted backups, and choose which data categories to include. You can also restore selectively from the UI (staged and applied on restart after a pre-restore snapshot) or offline via CLI when Hob is stopped:
+  ```bash
+  hob restore <backup-file-or-url> [--only conversations,knowledge,avatars,skills,apps,settings]
+  # Authenticated WebDAV URL (reads HOB_WEBDAV_PASSWORD or prompts) and optional pinned self-signed cert:
+  HOB_WEBDAV_PASSWORD='...' hob restore https://alice@cloud.example.com/dav/hob-backup.tar.gz.enc --cert-fingerprint <sha256>
+  ```
+  Upgrading from a version before 1.5 migrates the data directory automatically and keeps a full backup; see the [1.5.0 release notes](https://github.com/FFatTiger/hob/releases/tag/v1.5.0) for details and rollback. With Docker, roll back with `docker compose run --rm hob node bin/hob.mjs layout --restore` after stopping Hob.
+- **Command line**: `hob status` shows what your assistants are doing, pending approvals and apps (`--watch` keeps it live, `--format waybar` feeds a status bar, `--notify` sends desktop notifications on Linux); `hob doctor` checks Node, the data directory and local tools. `hob --help` lists every command and the common environment variables. A systemd user unit template is in `deploy/hob.service`.
 
 ## Configuration
 
@@ -144,9 +155,13 @@ Startup options are environment variables (`host`, `port` and an initial `passwo
 | `HOB_PORT` | `30148` | HTTP port |
 | `HOB_HOST` | `127.0.0.1` | Listen address |
 | `HOB_PASSWORD` | — | Sign-in password, needed only on the first start |
+| `HOB_APPS_PORT` | `HOB_PORT + 1` (`30149`) | Separate HTTP port for apps; set to `off` to disable |
+| `HOB_APPS_URL` | — | External URL for apps (e.g. `https://apps.example.com` or `https://{app}.apps.example.com`) |
+| `HOB_APPS_SAME_ORIGIN` | `false` | Set to `1` or `true` to serve apps under `/apps/<id>/` on Hob's own origin |
 | `HOB_DESKTOP_URL`, `HOB_DESKTOP_TOKEN` or `HOB_DESKTOP_TOKEN_FILE` | — | Cloud desktop set by the deployment; with both a URL and a token it overrides the UI setting |
 | `HOB_KIOKU_URL`, `HOB_KIOKU_API_KEY` or `HOB_KIOKU_API_KEY_FILE` | — | Kioku memory service set by the deployment (e.g. `http://127.0.0.1:18920` or `https://kioku.example.com`); with both a URL and a key it overrides the UI setting and makes it read-only |
 | `HOB_LOCAL_PI_DIR`, `HOB_LOCAL_KIOKU_CONFIG_DIR`, `HOB_LOCAL_LORE_HOME` | `~/.pi/agent`, `~/.config/kioku`, `~/.lore` | Directories read when you import from this machine in settings |
+| `HOB_BACKUP_DIR`, `HOB_BACKUP_PASSWORD` | — | Optional local backup directory and encryption passphrase; overrides the UI setting and makes it read-only |
 
 `HOB_HOME` is grouped by ownership: `system/` (config, keys, engine, memory), `assistants/<id>/` (each assistant's conversation, schedules, jobs and files), `cache/` (regenerable) and `archive/`. Hob uses only this directory: existing pi, Kioku or Lore configuration on the machine is never read automatically, only when you import it in settings (or explicitly configure deployment variables).
 

@@ -7,6 +7,7 @@ import type { ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-cod
 import type {
   CustomProviderSettings,
   DiscoveredModels,
+  ModelInfo,
   ModelThinkingView,
   ProviderApi,
   ProviderImportView,
@@ -14,11 +15,13 @@ import type {
   ProviderSettings,
   ProviderView,
   ProvidersView,
+  RosterEntry,
   ThinkingLevelMapSetting,
 } from "../../shared/types.ts";
 import { listProviderImports, localPiDir, type ProviderImportCandidate } from "./imports.ts";
+import { guessModelScores } from "../../shared/model-note.ts";
 import { thinkingPlan } from "../../shared/thinking.ts";
-import type { ModelCatalog } from "./models.ts";
+import { fitThinking, type ModelCatalog } from "./models.ts";
 import type { PiHost } from "./pi.ts";
 import type { ProviderPluginManager } from "./provider-plugins.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
@@ -416,7 +419,50 @@ export class ProviderService {
     this.settings.setProvider(next);
     if (key) writeSecret(this.options.home, providerKeyName(next.id), key);
     await this.apply();
+    await this.seedInitialRoster(next);
     return this.view();
+  }
+
+  /** 还没有任何可用模型时，把刚保存的服务商模型自动加进可用模型，并补上未设置的默认对话/任务模型。 */
+  private async seedInitialRoster(provider: ProviderSettings): Promise<void> {
+    const current = this.settings.get();
+    const prev = current.settings.models;
+    const catalogModels = await this.options.catalog.get();
+    const availableRefs = new Set(catalogModels.map((model) => model.ref));
+    if (prev.roster.some((entry) => availableRefs.has(entry.ref))) return;
+    const byId = new Map(catalogModels.filter((model) => model.provider === provider.id).map((model) => [model.id, model]));
+    let picked: ModelInfo[] = [];
+    if (provider.kind === "custom") {
+      picked = provider.models.map((model) => byId.get(model.id)).filter((model): model is ModelInfo => Boolean(model));
+    } else {
+      const runtime = await this.options.pi.runtime();
+      const first = this.modelsOf(provider, runtime)
+        .map((model) => byId.get(model.id))
+        .find((model): model is ModelInfo => Boolean(model));
+      if (first) picked = [first];
+    }
+    if (!picked.length) return;
+    const existingRefs = new Set(prev.roster.map((entry) => entry.ref));
+    const added: RosterEntry[] = picked
+      .filter((info) => !existingRefs.has(info.ref))
+      .map((info) => ({
+        ref: info.ref,
+        note: "",
+        scores: guessModelScores(info),
+        scoresConfirmed: false,
+        ...(info.reasoning ? { thinking: fitThinking(info.thinkingLevels, "medium") } : {}),
+      }));
+    if (!added.length) return;
+    const roster = [...prev.roster, ...added];
+    const firstRef = added[0]!.ref;
+    const hasAvailable = (ref: string) => Boolean(ref) && availableRefs.has(ref);
+    this.settings.patch(current.revision, {
+      models: {
+        roster,
+        conversation: hasAvailable(prev.conversation.ref) ? prev.conversation : { ref: firstRef, thinking: prev.conversation.thinking },
+        work: hasAvailable(prev.work.ref) ? prev.work : { ref: firstRef, thinking: prev.work.thinking },
+      },
+    });
   }
 
   /** 本机已有配置里能导入的服务商（只读来源文件，不带 Key 明文）。 */

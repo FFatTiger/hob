@@ -21,7 +21,7 @@ import {
   type VectorAvatarSeries,
 } from "../../shared/avatar-series.ts";
 import { avatarStyleById } from "../../shared/avatar-styles.ts";
-import { COLORS, COLOR_IDS, PROP_IDS, spriteId } from "../../shared/sprites.ts";
+import { COLORS, COLOR_IDS, PROP_IDS } from "../../shared/sprites.ts";
 import type { Assistant, CustomProp } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { buildRouterTools } from "../src/router-tools.ts";

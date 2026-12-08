@@ -46,20 +46,6 @@ export function normalizeNoProxy(value: unknown, fallback = DEFAULT_NO_PROXY): s
   return typeof value === "string" ? value.trim() : fallback;
 }
 
-/** Mask only proxy credentials so the address remains useful in the settings page. */
-export function maskProxy(value: string): string {
-  if (!value) return "";
-  try {
-    const parsed = new URL(value);
-    if (!parsed.username && !parsed.password) return value;
-    parsed.username = parsed.username ? "***" : "";
-    parsed.password = parsed.password ? "***" : "";
-    return parsed.toString();
-  } catch {
-    return value;
-  }
-}
-
 let previousDispatcher: ReturnType<typeof getGlobalDispatcher> | undefined;
 let proxyAgent: EnvHttpProxyAgent | undefined;
 

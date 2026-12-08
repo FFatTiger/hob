@@ -137,6 +137,27 @@ export function profileDeclaration(manifest: unknown): PluginProfilesDeclaration
   return { ...(typeof hob.profiles.title === "string" && hob.profiles.title ? { title: hob.profiles.title } : {}) };
 }
 
+/** 解析并校验配置声明（插件 userConfig 和应用 config 共用）。 */
+export function parseConfigSchema(raw: unknown, label = "userConfig"): PluginConfig {
+  if (!isRecord(raw)) throw new Error(`${label} 必须是对象`);
+  const config: PluginConfig = Object.create(null);
+  for (const [key, value] of Object.entries(raw)) {
+    if (!keyPattern.test(key) || !isRecord(value)) throw new Error(`${label}.${key} 无效`);
+    for (const field of Object.keys(value)) if (!fields.has(field)) throw new Error(`${label}.${key} 不认识字段 ${field}`);
+    if (!["string", "number", "boolean", "file", "directory"].includes(String(value.type))) throw new Error(`${label}.${key}.type 无效`);
+    for (const field of ["title", "description"]) if (value[field] !== undefined && typeof value[field] !== "string") throw new Error(`${label}.${key}.${field} 必须是字符串`);
+    for (const field of ["required", "multiple", "sensitive"]) if (value[field] !== undefined && typeof value[field] !== "boolean") throw new Error(`${label}.${key}.${field} 必须是布尔值`);
+    for (const field of ["min", "max"]) if (value[field] !== undefined && (typeof value[field] !== "number" || !Number.isFinite(value[field]))) throw new Error(`${label}.${key}.${field} 必须是数字`);
+    if (typeof value.min === "number" && typeof value.max === "number" && value.min > value.max) throw new Error(`${label}.${key} 的 min 大于 max`);
+    const itemType = value.type === "number" ? "number" : value.type === "boolean" ? "boolean" : "string";
+    const validItem = (item: unknown) => typeof item === itemType && (typeof item !== "number" || Number.isFinite(item));
+    if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every(validItem))) throw new Error(`${label}.${key}.options 无效`);
+    if (value.default !== undefined && !(value.multiple ? Array.isArray(value.default) && value.default.every(validItem) : validItem(value.default))) throw new Error(`${label}.${key}.default 无效`);
+    config[key] = value as unknown as PluginConfigField;
+  }
+  return config;
+}
+
 /** 校验声明，并从允许的位置收集旧格式环境变量引用。 */
 export function pluginConfig(manifest: unknown, mcp: unknown): PluginConfig {
   if (!isRecord(manifest)) throw new Error("插件清单必须是对象");
@@ -149,25 +170,10 @@ export function pluginConfig(manifest: unknown, mcp: unknown): PluginConfig {
     if (typeof server.singleConnection !== "boolean") throw new Error(`mcpServers.${name}.singleConnection 必须是布尔值`);
   }
   const raw = manifest.userConfig ?? {};
-  if (!isRecord(raw)) throw new Error("userConfig 必须是对象");
   binDeclaration(manifest);
   const profiles = profileDeclaration(manifest);
   if (profiles && isRecord(resolvedMcp.mcpServers) && Object.values(resolvedMcp.mcpServers).some(server => isRecord(server) && server.oauth !== undefined)) throw new Error("支持多个 profile 的插件暂时不能用 OAuth 登录");
-  const config: PluginConfig = Object.create(null);
-  for (const [key, value] of Object.entries(raw)) {
-    if (!keyPattern.test(key) || !isRecord(value)) throw new Error(`userConfig.${key} 无效`);
-    for (const field of Object.keys(value)) if (!fields.has(field)) throw new Error(`userConfig.${key} 不认识字段 ${field}`);
-    if (!["string", "number", "boolean", "file", "directory"].includes(String(value.type))) throw new Error(`userConfig.${key}.type 无效`);
-    for (const field of ["title", "description"]) if (value[field] !== undefined && typeof value[field] !== "string") throw new Error(`userConfig.${key}.${field} 必须是字符串`);
-    for (const field of ["required", "multiple", "sensitive"]) if (value[field] !== undefined && typeof value[field] !== "boolean") throw new Error(`userConfig.${key}.${field} 必须是布尔值`);
-    for (const field of ["min", "max"]) if (value[field] !== undefined && (typeof value[field] !== "number" || !Number.isFinite(value[field]))) throw new Error(`userConfig.${key}.${field} 必须是数字`);
-    if (typeof value.min === "number" && typeof value.max === "number" && value.min > value.max) throw new Error(`userConfig.${key} 的 min 大于 max`);
-    const itemType = value.type === "number" ? "number" : value.type === "boolean" ? "boolean" : "string";
-    const validItem = (item: unknown) => typeof item === itemType && (typeof item !== "number" || Number.isFinite(item));
-    if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every(validItem))) throw new Error(`userConfig.${key}.options 无效`);
-    if (value.default !== undefined && !(value.multiple ? Array.isArray(value.default) && value.default.every(validItem) : validItem(value.default))) throw new Error(`userConfig.${key}.default 无效`);
-    config[key] = value as unknown as PluginConfigField;
-  }
+  const config = parseConfigSchema(raw, "userConfig");
   forEachTemplate(resolvedMcp, (text, location) => {
     for (const match of text.matchAll(reference)) {
       const [, builtin, path, explicit, key] = match;

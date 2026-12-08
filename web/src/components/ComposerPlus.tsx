@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
+import { readGroupDefaultModel } from "../../../shared/group-models.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, ModelInfo, ModelPick, ModelSettings, TopicConfigView } from "../../../shared/types.ts";
 import { Icon } from "../icons.tsx";
 import { BrandIcon, brandForRef } from "../brand-icons.tsx";
@@ -20,7 +21,7 @@ import {
 } from "../store.ts";
 import { useMenu } from "./use-menu.ts";
 
-type Role = "conversation" | "work";
+type Role = "conversation" | "work" | "default";
 
 export interface ComposerModelOps {
   patchGroup: typeof patchGroup;
@@ -44,8 +45,11 @@ export function composerModelHelper(params: {
   const isAssistantTopic = Boolean(!g && a && topic);
   const nameOf = (ref: string) => models?.find((model) => model.ref === ref)?.name ?? ref;
   const own = (role: Role): ModelPick | undefined => {
-    if (isGroupTopic) return g!.overrides !== undefined ? g!.overrides.models?.[role] : g!.models?.[role];
-    if (g) return g.models?.[role];
+    if (role === "default") {
+      if (isGroupTopic) return g!.overrides !== undefined ? readGroupDefaultModel(g!.overrides.models) : readGroupDefaultModel(g!.models);
+      if (g) return readGroupDefaultModel(g.models);
+      return undefined;
+    }
     if (isAssistantTopic) {
       const effective = topicConfig?.models?.[role];
       if (effective) return effective.source === "topic" ? effective.pick : undefined;
@@ -54,8 +58,10 @@ export function composerModelHelper(params: {
     return a?.models?.[role];
   };
   const inheritedRef = (role: Role): string => {
-    if (isGroupTopic) return parentGroup?.models?.[role]?.ref ?? "";
-    if (g) return "";
+    if (role === "default") {
+      if (isGroupTopic) return readGroupDefaultModel(parentGroup?.models)?.ref ?? "";
+      return "";
+    }
     if (isAssistantTopic) {
       const inherited = topicConfig?.models?.[role]?.inherited;
       if (inherited) return inherited.pick.ref;
@@ -64,11 +70,13 @@ export function composerModelHelper(params: {
     return settings[role].ref;
   };
   const follow = (role: Role): string => {
-    if (isGroupTopic) {
-      const ref = parentGroup?.models?.[role]?.ref;
-      return ref ? t("跟随群 · {model}", { model: nameOf(ref) }) : t("跟随群");
+    if (role === "default") {
+      if (isGroupTopic) {
+        const ref = readGroupDefaultModel(parentGroup?.models)?.ref;
+        return ref ? t("跟随群 · {model}", { model: nameOf(ref) }) : t("跟随各成员");
+      }
+      return t("跟随各成员");
     }
-    if (g) return t("跟随各成员");
     if (isAssistantTopic) {
       const inherited = topicConfig?.models?.[role]?.inherited;
       if (inherited) {
@@ -83,35 +91,36 @@ export function composerModelHelper(params: {
   };
   const current = (role: Role): string => {
     const pick = own(role);
-    if (pick) return nameOf(pick.ref);
+    if (pick) return isGroupTopic ? t("本话题 · {model}", { model: nameOf(pick.ref) }) : nameOf(pick.ref);
     if (g || isAssistantTopic) return follow(role);
-    return nameOf(settings[role].ref);
+    return nameOf(settings[role as "conversation" | "work"].ref);
   };
   const currentRef = (role: Role): string => own(role)?.ref ?? inheritedRef(role);
   const save = async (role: Role, ref: string, ops: ComposerModelOps): Promise<void> => {
     const before = own(role);
     if (ref === (before?.ref ?? "")) return;
-    const inheritedThinking = isAssistantTopic
-      ? topicConfig?.models?.[role]?.inherited.pick.thinking
-      : isGroupTopic
-        ? parentGroup?.models?.[role]?.thinking
+    const inheritedThinking = role === "default"
+      ? (isGroupTopic ? readGroupDefaultModel(parentGroup?.models)?.thinking : undefined)
+      : isAssistantTopic
+        ? topicConfig?.models?.[role]?.inherited.pick.thinking
         : undefined;
+    const fallbackThinking = role === "default" ? settings.conversation.thinking : settings[role].thinking;
     const pick = ref
       ? {
           ref,
           thinking: fitThinking(
             models?.find((model) => model.ref === ref),
-            settings.roster.find((entry) => entry.ref === ref)?.thinking ?? before?.thinking ?? inheritedThinking ?? settings[role].thinking,
+            settings.roster.find((entry) => entry.ref === ref)?.thinking ?? before?.thinking ?? inheritedThinking ?? fallbackThinking,
           ),
         }
       : null;
     if (g) {
-      const failure = await ops.patchGroup(g.id, { models: { [role]: pick } });
+      const failure = await ops.patchGroup(g.id, { models: { default: pick } });
       if (failure) ops.setNotice(t("保存失败：{error}", { error: failure }));
       else if (isGroupTopic) void ops.loadGroupProfile(g.id);
       return;
     }
-    if (!a) return;
+    if (!a || role === "default") return;
     if (isAssistantTopic) {
       const failure = await ops.patchAssistantTopicConfig(a.id, topic!.id, { models: { [role]: pick } });
       if (failure) ops.setNotice(t("保存失败：{error}", { error: failure }));
@@ -156,7 +165,9 @@ export function ComposerPlus({
   const switchable = Boolean(models && roster.length > 1 && (g || a));
 
   const parentGroup = isGroupTopic ? s.groups.find((item) => item.id === g!.parentId) : undefined;
-  const roles = [["conversation", "mem", t("对话模型")], ["work", "term", t("任务模型")]] as const;
+  const roles = g
+    ? ([["default", "layers", t("成员默认模型")]] as const)
+    : ([["conversation", "mem", t("对话模型")], ["work", "term", t("任务模型")]] as const);
   const { nameOf, own, inheritedRef, follow, current, currentRef, save } = composerModelHelper({
     g,
     a,
@@ -199,7 +210,7 @@ export function ComposerPlus({
             <button role="menuitem" onClick={pickPhotos}><span className="pm-ic"><Icon name="image" size={19} /></span><span>{t("照片")}</span></button>
             <button role="menuitem" onClick={pickFiles}><span className="pm-ic"><Icon name="file" size={19} /></span><span>{t("文件")}</span></button>
             {roles.map(([role, icon, label]) => (
-              <button key={role} role="menuitem" onClick={() => setPage(role)}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small><BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} />{current(role)}</small><Icon name="chev" size={15} /></button>
+              <button key={role} role="menuitem" onClick={() => setPage(role)}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small>{currentRef(role) ? <BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} /> : null}<span>{current(role)}</span></small><Icon name="chev" size={15} /></button>
             ))}
           </> : <>
             <button className="pm-back" onClick={() => setPage("main")}><span className="pm-ic"><Icon name="left" size={19} /></span><span>{roles.find(([role]) => role === page)![2]}</span></button>

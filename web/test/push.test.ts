@@ -6,6 +6,7 @@ import {
   closeReadShownNotifications,
   closeShownNotificationsOf,
   deviceLabel,
+  isInChatView,
   pushSupportIssue,
   pushSupported,
   sameKey,
@@ -14,18 +15,40 @@ import {
 import { targetOfPushUrl } from "../../shared/push-target.ts";
 
 describe("首次通知提示", () => {
-  const base = { supported: true, subscribed: false, permission: "default" as NotificationPermission, dismissed: false };
+  const base = {
+    supported: true,
+    subscribed: false,
+    permission: "default" as NotificationPermission,
+    dismissed: false,
+    hasReply: true,
+    inChat: true,
+    sessionDismissed: false,
+  };
 
-  it("只在支持推送、没有订阅、未拒绝且没有点过不用了时出现", () => {
+  it("只在支持推送、没有订阅、未拒绝、未关闭、在对话页且本次未收起、已收到过助手回复时出现", () => {
     expect(canShowPushPrompt(base)).toBe(true);
+    expect(canShowPushPrompt({ ...base, hasReply: false })).toBe(false);
     expect(canShowPushPrompt({ ...base, supported: false })).toBe(false);
     expect(canShowPushPrompt({ ...base, subscribed: true })).toBe(false);
     expect(canShowPushPrompt({ ...base, permission: "denied" })).toBe(false);
     expect(canShowPushPrompt({ ...base, dismissed: true })).toBe(false);
+    expect(canShowPushPrompt({ ...base, inChat: false })).toBe(false);
+    expect(canShowPushPrompt({ ...base, sessionDismissed: true })).toBe(false);
   });
 
   it("权限已经允许但浏览器里还没有订阅时仍提示打开", () => {
     expect(canShowPushPrompt({ ...base, permission: "granted" })).toBe(true);
+  });
+
+  it("判断当前是否停留在对话页（单聊、群、话题）", () => {
+    expect(isInChatView({ page: "main", sel: "hob", gsel: null, mobile: "chat" }, false)).toBe(true);
+    expect(isInChatView({ page: "main", sel: null, gsel: "g1", mobile: "chat" }, false)).toBe(true);
+    expect(isInChatView({ page: "main", sel: null, gsel: null, mobile: "list" }, false)).toBe(false);
+    expect(isInChatView({ page: "apps", sel: "hob", gsel: null, mobile: "chat" }, false)).toBe(false);
+    expect(isInChatView({ page: "plugins", sel: "hob", gsel: null, mobile: "chat" }, false)).toBe(false);
+    expect(isInChatView({ page: "main", sel: "hob", gsel: null, mobile: "chat" }, true)).toBe(true);
+    expect(isInChatView({ page: "main", sel: "hob", gsel: null, mobile: "list" }, true)).toBe(false);
+    expect(isInChatView({ page: "main", sel: null, gsel: "g1", mobile: "topics" }, true)).toBe(false);
   });
 });
 
@@ -38,7 +61,7 @@ describe("推送环境", () => {
 
     expect(pushSupportIssue()).toBe("insecure-context");
     expect(pushSupported()).toBe(false);
-    expect(canShowPushPrompt({ supported: pushSupported(), subscribed: false, permission: "default", dismissed: false })).toBe(false);
+    expect(canShowPushPrompt({ supported: pushSupported(), subscribed: false, permission: "default", dismissed: false, hasReply: true })).toBe(false);
     expect(await subscribePush("APv_EA")).toEqual({ error: "推送需要 HTTPS，请使用 HTTPS 访问 Hob。" });
   });
 

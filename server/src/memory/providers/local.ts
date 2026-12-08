@@ -12,7 +12,8 @@ import type { MemoryExtensionSpec, MemoryProviderAdapter, MemoryToolInfo } from 
 export const LOCAL_MEMORY_MAX_BYTES = 2 * 1024 * 1024;
 const LOCAL_MEMORY_STAMP_RE =
   /^<!-- (?:(last updated: )?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})|HANDOFF (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})) \[([^\]\r\n]+)\] -->$/;
-const MEMORY_SNAPSHOT_HEADER = /(\n\n## Memory\n\()Snapshot [^\n.]* at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\. /;
+const MEMORY_SNAPSHOT_BOILERPLATE =
+  /((?:^|\n\n)## Memory\n)(?:\(Snapshot [^\n]*\)\n)?(?:The following memory files have been loaded[^\n]*\n(?:- [^\n]*\n)*\n?)?/;
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
 
 export interface ParsedLocalMemoryEntry {
@@ -26,9 +27,9 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** 去掉 pi-memory 注入头里会变的快照原因和秒级时间戳，保留后面的指引和记忆正文。 */
+/** 去掉 pi-memory 注入的动态快照头与过时英文说明（含已过滤的 memory_search 提示），只留记忆正文。 */
 export function stabilizeMemorySnapshot(text: string): string {
-  return text.replace(MEMORY_SNAPSHOT_HEADER, "$1");
+  return text.replace(MEMORY_SNAPSHOT_BOILERPLATE, "$1");
 }
 
 function deriveEntryTitle(content: string): string {
@@ -309,6 +310,14 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
     return [...LOCAL_PROMPT_LINES];
   }
 
+  async readPromptMemory(home: string): Promise<string | undefined> {
+    const file = join(memoryDir(home), "MEMORY.md");
+    if (isSymlinkPath(memoryDir(home)) || isSymlinkPath(file) || !existsSync(file)) return undefined;
+    const raw = readUtf8BoundedLines(file, 32 * 1024);
+    const text = raw?.trim();
+    return text ? text.slice(0, 8_000) : undefined;
+  }
+
   allowedToolPatterns(): string[] {
     return ["memory_*", "scratchpad"];
   }
@@ -321,6 +330,7 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
       // pi-memory 没带 qmd，memory_search 只会报错，在注册前过滤掉
       filterTool: (toolName) => toolName !== "memory_search",
       stabilizePrompt: stabilizeMemorySnapshot,
+      freezePromptInSession: true,
     };
   }
 

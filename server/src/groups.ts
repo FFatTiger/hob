@@ -34,8 +34,6 @@ export const RELAY_NOTE = "群内转交次数过多，已在此暂停。";
 export const RESTART_NOTE = "服务已重启，本轮已中断。";
 /** 话题关了以后发消息：话题关了不能再发，能重新打开。 */
 export const TOPIC_CLOSED = "这个话题已关闭，重新打开后才能发消息";
-/** 用户关闭话题时没写说明就记这句；助手关闭时由调用方给出说明。 */
-export const CLOSED_TOPIC_REASON = "你关闭了这个话题";
 /** 群主在话题里收到的交接说明。 */
 export function handoverEvent(from: string): string {
   return `这个话题是 ${from} 交给这个群的，上面是 ${from} 写的交接说明。有成品文件要交回时，先用 send_file 发到本话题。完成后用 close_topic 写结论，结论和已交付的文件会转给 ${from}，由它告诉用户。`;
@@ -135,11 +133,6 @@ function sentFiles(item: GroupItem): string[] {
   return item.kind === "image" && item.status === "done" && item.path ? [item.path] : [];
 }
 
-/** 来由的文字：用户消息取原文；定时记录取到点时交给群主的全文，老数据没有 request 就取记录那一行。 */
-export function requestText(item: RequestItem): string {
-  return item.kind === "user" ? item.text : item.request ?? item.text;
-}
-
 export interface CreateGroupInput {
   name?: unknown;
   purpose?: unknown;
@@ -205,7 +198,9 @@ export class GroupManager {
     const activity = this.runtime.router.groupActivity(group.id);
     let last: GroupSummary["last"];
     for (const item of items) {
-      if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") last = { at: item.at, speaker: item.speaker, text: item.text };
+      if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") {
+        last = item.speaker === SYSTEM ? { at: item.at, text: item.text } : { at: item.at, speaker: item.speaker, text: item.text };
+      }
     }
     return {
       ...group,
@@ -231,13 +226,10 @@ export class GroupManager {
     return this.topicsOf(gid).filter((topic) => !topic.closedAt);
   }
 
-  /** 正在这个群里说话、或者在这个群里有任务在跑的成员。 */
+  /** 正在这个群里说话、或者在这个群里有任务在跑/排队/等确认的成员。 */
   private busyOf(gid: string): string[] {
     const busy = new Set(this.runtime.router.busyMembers(gid));
-    for (const job of this.store.jobs()) {
-      if (job.groupId !== gid) continue;
-      if (job.status === "running" || job.status === "queued" || job.status === "waiting") busy.add(job.assistantId);
-    }
+    for (const assistantId of this.runtime.jobs?.activeMembersForGroup(gid) ?? []) busy.add(assistantId);
     return [...busy];
   }
 
@@ -493,7 +485,10 @@ export class GroupManager {
     const targetPlace = handover.fromTopicId ? { topicId: handover.fromTopicId } : undefined;
     const resultFiles = filterSafeFiles(handover.resultFiles, this.runtime.home);
     void this.runtime.router.handoverResult(handover.by, tid, result, targetPlace, handover.at, resultFiles.length ? resultFiles : undefined).then((received) => {
-      if (!received) return;
+      if (!received) {
+        console.error(`话题的结论投递未完成（topic=${tid}, by=${handover.by}），保留待投递状态`);
+        return;
+      }
       const current = this.store.group(tid);
       if (!current?.handover || current.handover.deliveredAt || current.handover.result !== result) return;
       this.store.saveGroup({ ...current, handover: { ...current.handover, deliveredAt: new Date().toISOString() } });
@@ -562,48 +557,50 @@ export class GroupManager {
     return next;
   }
 
-  /** 保存群或话题的模型覆盖：话题写进 overrides.models，群写进 group.models。 */
+  /** 保存群或话题的成员默认模型覆盖：话题写进 overrides.models.default，群写进 group.models.default。 */
   async updateModels(gid: string, patch: unknown): Promise<Group> {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("模型设置无效");
+    const body = patch as Record<string, unknown>;
+    if (!("default" in body) || "conversation" in body || "work" in body) throw new Error("模型设置无效");
     await this.runtime.models.get();
     const selected = this.group(gid);
-    const parsed = this.parseModelInputs(patch as Record<string, unknown>, ["conversation", "work"]);
+    const parsed = this.parseModelInput(body.default);
     if (selected.parentId) {
-      patchOverrides(this.store.groupTopicConfigHost(selected.id), { models: parsed });
+      patchOverrides(this.store.groupTopicConfigHost(selected.id), {
+        models: { default: parsed, conversation: null, work: null },
+      });
       for (const id of selected.members) this.runtime.router.releaseGroupMemberSessions(id, [selected.id]);
       this.publish(selected.id);
       return this.group(selected.id);
     }
-    const models = this.applyModelInputs(selected.models, parsed);
-    const next = { ...selected, models };
+    const next = { ...selected };
+    if (parsed) next.models = { default: parsed };
+    else delete next.models;
     this.store.saveGroup(next);
     const ids = [selected.id, ...this.topicsOf(selected.id).map((topic) => topic.id)];
     for (const id of selected.members) this.runtime.router.releaseGroupMemberSessions(id, ids);
     for (const id of ids) this.publish(id);
-    return next;
+    return this.group(selected.id);
   }
 
-  /** 保存一个成员在群或话题的任务模型覆盖（成员层不再单设对话模型）。 */
+  /** 保存一个成员在群或话题的模型覆盖：话题写进 overrides.memberModels，群写进 group.memberModels。 */
   async updateMemberModels(gid: string, assistantId: string, patch: Record<string, unknown>): Promise<Group> {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("模型设置无效");
-    if ("conversation" in patch) throw new Error("成员只能单设任务模型，对话模型在群设置里改");
+    if (!("model" in patch) || "conversation" in patch || "work" in patch) throw new Error("模型设置无效");
     await this.runtime.models.get();
     const selected = this.group(gid);
     if (!selected.members.includes(assistantId)) throw new Error("助手不是这个群的成员");
-    const parsed = this.parseModelInputs(patch, ["work"]);
+    const parsed = this.parseModelInput(patch.model);
     if (selected.parentId) {
-      if ("work" in parsed) {
-        patchOverrides(this.store.groupTopicConfigHost(selected.id), {
-          memberModels: { [assistantId]: { work: parsed.work ?? null } },
-        });
-      }
+      patchOverrides(this.store.groupTopicConfigHost(selected.id), {
+        memberModels: { [assistantId]: parsed ? { model: parsed } : null },
+      });
       this.runtime.router.releaseGroupMemberSessions(assistantId, [selected.id]);
       this.publish(selected.id);
       return this.group(selected.id);
     }
-    const models = this.applyModelInputs(selected.memberModels?.[assistantId], parsed);
     const memberModels = { ...selected.memberModels };
-    if (models.work) memberModels[assistantId] = { work: models.work };
+    if (parsed) memberModels[assistantId] = { model: parsed };
     else delete memberModels[assistantId];
     const next = { ...selected, memberModels };
     this.store.saveGroup(next);
@@ -613,34 +610,11 @@ export class GroupManager {
     return this.group(selected.id);
   }
 
-  private parseModelInputs(
-    patch: Record<string, unknown>,
-    keys: readonly ("conversation" | "work")[],
-  ): { conversation?: ModelPick | null; work?: ModelPick | null } {
-    const out: { conversation?: ModelPick | null; work?: ModelPick | null } = {};
-    for (const key of keys) {
-      if (!(key in patch)) continue;
-      if (patch[key] === null) out[key] = null;
-      else {
-        const checked = checkAssistantModels({ models: { [key]: patch[key] } as never }, this.runtime.settings.settings.models.roster, this.runtime.models).models?.[key];
-        if (!checked) throw new Error("模型设置无效");
-        out[key] = checked;
-      }
-    }
-    return out;
-  }
-
-  private applyModelInputs(
-    current: Group["models"],
-    parsed: { conversation?: ModelPick | null; work?: ModelPick | null },
-  ): NonNullable<Group["models"]> {
-    const models = { ...current };
-    for (const key of ["conversation", "work"] as const) {
-      if (!(key in parsed)) continue;
-      if (parsed[key] === null) delete models[key];
-      else if (parsed[key]) models[key] = parsed[key]!;
-    }
-    return models;
+  private parseModelInput(raw: unknown): ModelPick | null {
+    if (raw === null) return null;
+    const checked = checkAssistantModels({ models: { work: raw } as never }, this.runtime.settings.settings.models.roster, this.runtime.models).models?.work;
+    if (!checked) throw new Error("模型设置无效");
+    return checked;
   }
 
   /** 话题只能改名、回应方式、覆盖层模型和置顶：成员、群主、负责什么跟着所属的群。 */

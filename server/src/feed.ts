@@ -16,6 +16,7 @@ import { WebSearch, searchTools, webFetchTool } from "./search.ts";
 import { agoText, nowText } from "./time.ts";
 import { newId } from "./ids.ts";
 import { fetchViaGenericHtml } from "@juicesharp/rpiv-web-tools/providers/fetch-helpers.ts";
+import { failureReason } from "./failure-reason.ts";
 import {
   CANDIDATE_DAYS,
   WATCH_MAX_ITEMS,
@@ -297,6 +298,8 @@ export class FeedService {
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, records.map((record) => JSON.stringify(record)).join("\n") + (records.length ? "\n" : ""));
     renameSync(tmp, file);
+    // 动态页入口和右栏「关注 N」都显示这份清单：助手改了清单或巡查结果变了，打开着的页面跟着重拉
+    this.runtime.bus.emit({ type: "feed-watch" });
   }
 
   /** 首页要的那些：新的在前，带上收藏和未读。 */
@@ -363,8 +366,30 @@ export class FeedService {
     return this.records().filter((record) => localDate(this.timezone, new Date(record.at)) === today).length;
   }
 
+  /**
+   * 现在还能发几条：一天的上限按醒着的时段摊开，到现在为止最多发到对应的比例（向上取整，醒来的第一拍就能发一条）。
+   * 不摊开的话，安静时段一结束各助手的每日一轮就会把一天的配额用光，白天巡查到的新东西一条也发不出去。
+   */
   remainingToday(now: Date = new Date()): number {
-    return Math.max(0, this.settings().dailyLimit - this.postedToday(now));
+    const limit = this.settings().dailyLimit;
+    const posted = this.postedToday(now);
+    const due = Math.ceil(limit * this.awakeShare(now));
+    return Math.max(0, Math.min(limit, due) - posted);
+  }
+
+  /** 今天醒着的 15 分钟格子里，到现在已经过去的比例；全天都是安静时段时为 0。 */
+  private awakeShare(now: Date): number {
+    const [hour, minute] = localClock(this.timezone, now).split(":").map(Number);
+    const midnight = now.getTime() - ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
+    let total = 0;
+    let elapsed = 0;
+    for (let slot = 0; slot < 96; slot += 1) {
+      const at = new Date(midnight + slot * WATCH_BEAT_MS);
+      if (this.runtime.proactive.isQuiet(at)) continue;
+      total += 1;
+      if (at.getTime() <= now.getTime()) elapsed += 1;
+    }
+    return total ? elapsed / total : 0;
   }
 
   private state(): FeedState {
@@ -453,6 +478,7 @@ export class FeedService {
       ...(item.checkedAt ? { checkedAt: item.checkedAt } : {}),
       ...(item.foundAt ? { foundAt: item.foundAt } : {}),
       ...(item.error ? { error: item.error } : {}),
+      ...(item.failedAt ? { failedAt: item.failedAt } : {}),
     };
   }
 
@@ -643,18 +669,7 @@ export class FeedService {
    */
   searchAllowance(now: Date = new Date()): number {
     if (this.runtime.proactive.isQuiet(now)) return 0;
-    const [hour, minute] = localClock(this.timezone, now).split(":").map(Number);
-    const midnight = now.getTime() - ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
-    let total = 0;
-    let elapsed = 0;
-    for (let slot = 0; slot < 96; slot += 1) {
-      const at = new Date(midnight + slot * WATCH_BEAT_MS);
-      if (this.runtime.proactive.isQuiet(at)) continue;
-      total += 1;
-      if (at.getTime() <= now.getTime()) elapsed += 1;
-    }
-    if (!total) return 0;
-    const due = Math.floor((this.settings().searchBudget * elapsed) / total);
+    const due = Math.floor(this.settings().searchBudget * this.awakeShare(now));
     return Math.max(0, due - this.searchesToday(now));
   }
 
@@ -709,7 +724,7 @@ export class FeedService {
       const current = this.watchItems(assistantId).find((entry) => entry.id === item.id);
       if (!current) return;
       // 出错不动 checkedAt（第一次成功时仍按基线记），记下失败时间，等下一个间隔再试
-      this.replaceWatchItem(assistantId, { ...current, error: error instanceof Error ? error.message : String(error), failedAt: now.toISOString() });
+      this.replaceWatchItem(assistantId, { ...current, error: failureReason(error), failedAt: now.toISOString() });
     }
   }
 
@@ -727,9 +742,7 @@ export class FeedService {
     if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
     if (item.kind === "page") {
       // 直接请求这个网页，不走 Exa、Tavily 这类抓取服务：巡查一天要查很多次，走服务商会一直花它们的额度
-      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS)).catch((error: unknown) => {
-        throw new Error(error instanceof Error && error.name === "TimeoutError" ? `网页 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。` : error instanceof Error ? error.message : String(error));
-      });
+      const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
       // 指纹去掉空白；变化的那一段用原文，读起来才是句子
       const text = page.text.trim();
       const fingerprint = pageFingerprint(page.text);
@@ -767,9 +780,6 @@ export class FeedService {
       if (!response.ok) throw new Error(`订阅返回 ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。`);
       const xml = (await response.text()).slice(0, RSS_MAX_BYTES);
       return parseFeed(xml, url);
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw new Error(`订阅 ${FETCH_TIMEOUT_MS / 1000} 秒内没有响应。`);
-      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -816,13 +826,14 @@ export class FeedService {
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
     try {
+      const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}-judge.jsonl`),
         cwd: dir,
         model: picked.ref,
         thinking: picked.thinking,
-        memory: this.runtime.settings.memory().provider as "off" | "local" | "kioku" | "lore",
-        systemPrompt: () => this.judgeSystemPrompt(assistant),
+        memory: "off",
+        systemPrompt: () => this.judgeSystemPrompt(assistant, memory),
         tools: tools.map((tool) => tool.name),
         customTools: tools,
       });
@@ -874,17 +885,17 @@ export class FeedService {
   }
 
   /** 每日一轮的系统提示词：动态这一轮，加上关注清单那一段和这个助手的身份、职责、用户信息、规则、记忆。 */
-  systemPrompt(assistant: Assistant): string {
-    return [FEED_PROMPT, "", WATCH_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  systemPrompt(assistant: Assistant, memory?: string): string {
+    return [FEED_PROMPT, "", WATCH_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
   /** 判断会话的系统提示词：票里的判断说明，后面接和每日一轮一样的身份、职责、用户信息、规则、记忆。 */
-  judgeSystemPrompt(assistant: Assistant): string {
-    return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  judgeSystemPrompt(assistant: Assistant, memory?: string): string {
+    return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
-  /** 两个会话共用的一段：身份、职责、用户信息、规则、本地记忆。 */
-  private profilePrompt(assistant: Assistant): string[] {
+  /** 两个会话共用的一段：身份、职责、用户信息、规则、记忆。 */
+  private profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
     const general = this.runtime.settings.settings.general;
     const lines = [`你是「${assistant.name}」，职责：${assistant.duty}。`];
     if (assistant.dutyLong?.trim()) lines.push(`详细职责：${assistant.dutyLong.trim()}`);
@@ -896,9 +907,15 @@ export class FeedService {
     if (about.length) lines.push("", "用户：", ...about.map((line) => `- ${line}`));
     const rules = [...this.runtime.store.globalRules(), ...this.runtime.store.rules(assistant.id)];
     if (rules.length) lines.push("", "用户定的规则：", ...rules.map((rule) => `- ${rule.text}`));
-    const memory = this.memoryText();
+    const memory = preloadedMemory !== undefined ? (preloadedMemory || undefined) : this.memoryText();
     if (memory) lines.push("", "记忆里记着的（用户以前的偏好、决定和约定）：", memory);
     return lines;
+  }
+
+  private async loadMemoryText(): Promise<string> {
+    const loaded = await this.runtime.memory.readPromptMemory();
+    if (loaded !== undefined) return loaded;
+    return this.memoryText() ?? "";
   }
 
   private memoryText(): string | undefined {
@@ -1050,7 +1067,9 @@ export class FeedService {
     if (!body) return { ok: false, reason: "正文是空的。写两三句到五六句，说清是什么、为什么跟用户有关。" };
     const settings = this.settings();
     if (!settings.enabled) return { ok: false, reason: "用户关掉了动态，这一轮不要发。" };
-    if (this.remainingToday(now) <= 0) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
+    if (this.postedToday(now) >= settings.dailyLimit) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
+    // 上限按醒着的时段摊开：这个时段的份额用完了，留到后面再发，这一批不算判断过
+    if (this.remainingToday(now) <= 0) return { ok: false, reason: "今天的条数按时段摊开，这个时段的份额已经用完。这一批留到下次判断，这一轮不要再发了。", blocked: "interval" };
     // 所有助手合计，两条动态之间至少隔 30 分钟；同一轮里接着发的第二条不算（一轮的条数另有上限）
     const latest = this.latestPostAt();
     if (!options.sameSession && latest && now.getTime() - latest < POST_INTERVAL_MS) {
@@ -1181,13 +1200,14 @@ export class FeedService {
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
     try {
+      const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}.jsonl`),
         cwd: dir,
         model: picked.model.ref,
         thinking: picked.model.thinking,
-        memory: this.runtime.settings.memory().provider as "off" | "local" | "lore",
-        systemPrompt: () => this.systemPrompt(assistant),
+        memory: "off",
+        systemPrompt: () => this.systemPrompt(assistant, memory),
         tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],
         customTools: [...tools, this.postFeedTool(assistant.id, { maxPosts: DAILY_ROUND_POSTS }), this.setWatchTool(assistant.id)],
       });

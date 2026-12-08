@@ -15,7 +15,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
-const CHROME = process.env.HOB_TEST_CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((path) => existsSync(path));
+import { findChromeExecutable } from "../chrome.ts";
+
+const CHROME = findChromeExecutable();
 /** `npm run test:visual -- --update` 重拍基准图；配置里把命令行的 --update 转成这个环境变量。 */
 const UPDATE = process.env.HOB_VISUAL_UPDATE === "1";
 const SHOTS = fileURLToPath(new URL("./__screenshots__/", import.meta.url));
@@ -67,9 +69,9 @@ const VIEWS: View[] = [
   { id: "profile", scene: "readme-profile", hash: "#/chat/page/assistant", size: MOBILE, ready: "aside.panel" },
   { id: "settings", scene: "s1", hash: "#/settings", size: DESKTOP, ready: ".setpage.settings-page" },
   { id: "settings", scene: "s1", hash: "#/settings", size: MOBILE, ready: ".setpage.settings-page" },
-  // 票 361：后台功能里的动态行展开后，多了按助手分组的只读关注清单
-  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: DESKTOP, ready: ".watch-list" },
-  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: MOBILE, ready: ".watch-list" },
+  // 票 370：关注清单从设置挪到了动态页和助手信息，这里只留一行入口
+  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: DESKTOP, ready: "[data-feed-watch]" },
+  { id: "settings-background", scene: "s1", hash: "#/settings/background", size: MOBILE, ready: "[data-feed-watch]" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: DESKTOP, ready: ".setpage.plugins" },
   { id: "plugins", scene: "readme-plugins", hash: "#/plugins", size: MOBILE, ready: ".setpage.plugins" },
   { id: "knowledge", scene: "readme-knowledge", hash: "#/knowledge", size: DESKTOP, ready: ".setpage.knowledge" },

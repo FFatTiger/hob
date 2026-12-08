@@ -49,6 +49,15 @@ type RelayConnection = {
 
 const jobConnections = new WeakMap<HobRuntime, Map<string, Map<DesktopToolSession, { title: string; user: DesktopScreenUser }>>>();
 
+export function hasActiveDesktopSessions(runtime: HobRuntime): boolean {
+  const map = jobConnections.get(runtime);
+  if (!map) return false;
+  for (const sessions of map.values()) {
+    if (sessions.size > 0) return true;
+  }
+  return false;
+}
+
 export interface DesktopToolUser {
   jobId?: string;
   place?: Place;

@@ -1,4 +1,4 @@
-import { validateMcpEntry, mcpConfigPath } from "./mcp.ts";
+import { validateMcpServerConfig } from "@earendil-works/pi-mcp";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,8 @@ import { PluginSources, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
-import { systemDir } from "./config.ts";
+import { engineDir, systemDir } from "./config.ts";
+import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
 import { t } from "../../shared/i18n.ts";
 
@@ -46,6 +47,45 @@ const secretPrefix = (id: string) => `plugin:${id}:config:`;
 const profileSecretPrefix = (id: string, profileId: string) => `plugin:${id}:profile:${profileId}:config:`;
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 const object = (value: unknown): value is Obj => value !== null && typeof value === "object" && !Array.isArray(value);
+const mcpConfigPath = (home: string): string => join(engineDir(home), "mcp.json");
+
+function validateMcpEntry(
+  name: string,
+  value: unknown,
+): { valid: true; entry: { enabled: boolean; toolExposure?: Record<string, string> } } | { valid: false; reason: string } {
+  if (name.length > 64) return { valid: false, reason: "名称只能用字母、数字、_ 和 -，最长 64 字符" };
+  const checked = validateMcpServerConfig(name, value);
+  if (checked.kind === "invalid") return { valid: false, reason: checked.error };
+  const entry = checked.config;
+  if (entry.command !== undefined && entry.url !== undefined) return { valid: false, reason: "command 和 url 不能同时出现" };
+  if (checked.kind === "stdio" && !checked.config.command.trim()) return { valid: false, reason: "command 必须是一个可执行文件（不是整条 shell 命令）" };
+  if (checked.kind === "stdio" && checked.config.cwd !== undefined && !checked.config.cwd.trim()) return { valid: false, reason: "cwd 必须是非空字符串" };
+  if (checked.kind === "http") {
+    try {
+      if (new URL(checked.config.url).pathname.replace(/\/+$/, "").endsWith("/sse")) {
+        return { valid: false, reason: "SSE 传输不受支持：请使用 streamable HTTP 地址（通常是 /mcp 结尾）" };
+      }
+    } catch { /* validateMcpServerConfig already checked url */ }
+  }
+  if (entry.timeout !== undefined && (!Number.isSafeInteger(entry.timeout) || entry.timeout > 86_400)) {
+    return { valid: false, reason: "timeout 必须是正整数（秒）" };
+  }
+  if (entry.description !== undefined && entry.description.length > 300) return { valid: false, reason: "说明最多 300 字" };
+  if (entry.exposure !== undefined && entry.exposure !== "direct" && entry.exposure !== "deferred") {
+    return { valid: false, reason: "提供方式只支持 direct（直接提供）或 deferred（按需搜索）" };
+  }
+  if (entry.singleConnection !== undefined && typeof entry.singleConnection !== "boolean") {
+    return { valid: false, reason: "singleConnection 必须是布尔值" };
+  }
+  let toolExposure: Record<string, string> | undefined;
+  if (entry.toolExposure !== undefined) {
+    if (!object(entry.toolExposure) || Object.values(entry.toolExposure).some((item) => typeof item !== "string")) {
+      return { valid: false, reason: "toolExposure 必须是字符串到字符串的对象" };
+    }
+    toolExposure = entry.toolExposure as Record<string, string>;
+  }
+  return { valid: true, entry: { enabled: entry.enabled !== false, toolExposure } };
+}
 /** 只带数据的插件（声明了头像系列、或只带模型供应商）可以没有 mcp.json，当成没有服务。 */
 const mcpOrEmpty = (dir: string, manifest: unknown): Obj => {
   const mcpPath = join(dir, "mcp.json");
@@ -421,7 +461,8 @@ export class PluginStore {
     const manifest = { name: id, version: "1.0.0", userConfig: config };
     const mcp = { mcpServers: { [id]: entry } };
     const definitions = pluginConfig(manifest, mcp);
-    if (!legacyMcp) for (const [name, field] of Object.entries(definitions)) if (field.sensitive && values[name] === undefined && process.env[name] !== undefined) values[name] = process.env[name]!;
+    const scrubbedEnv = scrubSubprocessEnv(process.env);
+    if (!legacyMcp) for (const [name, field] of Object.entries(definitions)) if (field.sensitive && values[name] === undefined && scrubbedEnv[name] !== undefined) values[name] = scrubbedEnv[name]!;
     const plugin: InstalledPlugin = { id, version: "1.0.0", source: "custom", enabled: valid.entry.enabled, tools, config: {}, ...(legacyMcp ? { legacyMcp: true } : {}), ...(secretCommands.length ? { secretCommands } : {}) };
     const dir = this.dir(id);
     if (existsSync(dir)) throw new Error(`插件目录 ${id} 已存在`);
@@ -560,11 +601,12 @@ export class PluginStore {
     const { config, manifest } = this.files(id);
     const declarations = object(manifest.userConfig) ? manifest.userConfig : {};
     const secrets = readSecrets(this.home);
+    const scrubbedEnv = plugin.legacyMcp ? scrubSubprocessEnv(process.env) : undefined;
     const values: Record<string, PluginConfigValue> = Object.create(null);
     for (const [key, value] of Object.entries(plugin.config ?? {})) if (Object.hasOwn(config, key) && !config[key].sensitive) values[key] = value;
     for (const [key, field] of Object.entries(config)) {
       if (plugin.legacyMcp && !Object.hasOwn(declarations, key)) {
-        if (process.env[key] !== undefined) values[key] = process.env[key]!;
+        if (scrubbedEnv?.[key] !== undefined) values[key] = scrubbedEnv[key]!;
         continue;
       }
       if (!field.sensitive) continue;

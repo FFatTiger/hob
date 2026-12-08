@@ -6,6 +6,7 @@ import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
 import { createApp, crossOrigin } from "./http.ts";
 import { appsResponse } from "./apps-serve.ts";
+import { acquireHobLock, applyPendingRestore } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
@@ -32,8 +33,8 @@ export interface HobServer {
 }
 
 /** 统一分发 WebSocket 升级：未知路径一律回 404 并销毁 socket，避免泄漏或客户端 RST 拖垮进程。 */
-export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const desktop = createDesktopUpgrade(runtime);
+export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobRuntime, options?: { desktopHandshakeTimeoutMs?: number }): () => void {
+  const desktop = createDesktopUpgrade(runtime, { handshakeTimeoutMs: options?.desktopHandshakeTimeoutMs });
   const events = createEventsUpgrade(runtime);
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // 握手不受 CORS 管：别的网站的页面不能借浏览器的 cookie 连上来
@@ -63,6 +64,8 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
 /** 起一个 Hob 进程内全部服务（HTTP + Router + 任务 + 定时）。试跑和测试都走这里。 */
 export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const home = options.home ?? resolveHome();
+  // 待恢复内容必须在加载任何数据之前套用（boot.ts 调过时这里为幂等）
+  applyPendingRestore(home);
   // 从 boot.ts 进来时已经迁过（幂等）；直接从 main 起的路径也补上
   prepareHome(home);
   ensurePlaywrightCli(engineDir(home));
@@ -78,6 +81,11 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     pi,
     ...(legacyModels ? { legacyModels } : {}),
   });
+  // 配置错要在启动插件、定时这些后台工作之前报，不然抛错以后它们还在跑
+  runtime.apps.hobPort = port;
+  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
+  const appsPort = runtime.apps.appsPort;
+  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
 
   seedBuiltinVault(runtime.plugins.store, id => retirePluginCards(runtime, id));
   seedDefaultPlugins(runtime.plugins.store);
@@ -105,16 +113,15 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
   runtime.update.start();
   runtime.pluginUpdates.start();
+  runtime.backup.start();
+  runtime.cleanup.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
-  runtime.apps.hobPort = port;
-  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
-  const appsPort = runtime.apps.appsPort;
-  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
   const server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
   const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
+  const releaseHobLock = acquireHobLock(home, actualPort);
   const detachWebSockets = attachWebSockets(server, runtime);
   // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
   let appsServer: ReturnType<typeof serve> | undefined;
@@ -134,8 +141,10 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     port: actualPort,
     close: async () => {
       detachWebSockets();
+      runtime.backup.stop();
       runtime.update.stop();
       runtime.pluginUpdates.stop();
+      runtime.cleanup.stop();
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       runtime.routines.stop();
@@ -152,8 +161,15 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       await runtime.plugins.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await new Promise<void>((resolve) => (appsServer ? appsServer.close(() => resolve()) : resolve()));
+      releaseHobLock();
     },
   };
+}
+
+export function formatStartupMessage(server: HobServer): string {
+  const appsPort = server.runtime.apps.appsPort;
+  const appsPart = appsPort !== false && appsPort > 0 ? `，应用端口 ${appsPort}` : "";
+  return `Hob 在 http://${server.runtime.config.host}:${server.port}${appsPart}（数据目录 ${server.runtime.home}）`;
 }
 
 /** 收到退出信号时执行优雅关机，记录仍在运行的对话回合并退出。 */
@@ -176,7 +192,7 @@ const isMain = process.argv[1]?.endsWith("main.ts") || process.argv[1]?.endsWith
 if (isMain) {
   startHob()
     .then((server) => {
-      console.log(`Hob 在 http://${server.runtime.config.host}:${server.port}（数据目录 ${server.runtime.home}）`);
+      console.log(formatStartupMessage(server));
       attachShutdownSignals(server);
     })
     .catch((error: unknown) => {

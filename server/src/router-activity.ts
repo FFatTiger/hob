@@ -24,6 +24,7 @@ export function activityLabel(
     case "reply_job": labelText = t("补充任务要求"); break;
     case "stop_job": labelText = t("停止任务"); break;
     case "ask_user": labelText = t("准备提问"); break;
+    case "submit_app_release": labelText = t("提交应用发布确认"); break;
     case "login": labelText = withValue(t("登录"), value("site")); break;
     case "set_rule": case "remove_rule": labelText = t("编辑规则"); break;
     case "create_routine": case "update_routine": case "delete_routine": labelText = withValue(t("设置定时任务"), value("name")); break;

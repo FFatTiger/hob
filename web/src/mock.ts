@@ -7,7 +7,11 @@ import type {
   AssistantSummary,
   AssistantTopicSummary,
   AppsSettings,
+  BackupArchiveInfo,
+  BackupView,
   Bootstrap,
+  CleanupRunResult,
+  StorageStats,
   AvatarGenAttempt,
   AvatarGenCheck,
   AvatarGenRun,
@@ -19,6 +23,7 @@ import type {
   EffectiveRule,
   Face,
   Group,
+  GroupDefaultModel,
   GroupItem,
   GroupItemsPage,
   GroupMemberModel,
@@ -45,6 +50,7 @@ import type {
   MemoryProvider,
   ModelPick,
   Profile,
+  RosterEntry,
   Routine,
   RoutineRun,
   Rule,
@@ -69,6 +75,7 @@ import type {
   WorklogEntry,
   CardRecord,
 } from "../../shared/types.ts";
+import { DEFAULT_BACKUP_SETTINGS, missingBackupFields } from "../../shared/backup.ts";
 import githubIcon from "./mock-plugins/github.svg?url";
 import gmailIcon from "./mock-plugins/gmail.svg?url";
 import emailIcon from "./mock-plugins/email.svg?url";
@@ -85,8 +92,10 @@ import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/typ
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type FeedPost, type HobApi } from "./api.ts";
 import { currentLocale } from "../../shared/i18n.ts";
+import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
+import { guessModelScores } from "../../shared/model-note.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
@@ -101,7 +110,7 @@ import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.25.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.26.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -160,7 +169,11 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
   | "proactive" | "proactive-mobile" | "proactive-routines"
   // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的
-  | "home-empty" | "home-asks";
+  | "home-empty" | "home-asks"
+  // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
+  | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
+  | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
+  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -312,6 +325,15 @@ export const SCENE_UI: Record<
   "cast-review": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "cast-base": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "cast-lineup": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "cards-380-single-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-single-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-single-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 const uid = (() => {
@@ -395,12 +417,16 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   });
   // 后台功能：最近 7 天各有几次调用，量比对话小；设置 → 后台功能每行写最近 7 天的花费，消耗页按来源分开
   const background: { source: UsageRow["source"]; assistantId: string; model: number; base: number }[] = [
+    { source: "sediment", assistantId: "page", model: 0, base: 1 },
+    { source: "routine", assistantId: "hob", model: 1, base: 2 },
+    { source: "compaction", assistantId: "hob", model: 2, base: 1 },
     { source: "feed", assistantId: "hob", model: 0, base: 2 },
     { source: "proactive", assistantId: "hob", model: 1, base: 1 },
     { source: "follow-up", assistantId: "hob", model: 2, base: 6 },
     { source: "home", assistantId: "hob", model: 2, base: 4 },
     { source: "topic-name", assistantId: "page", model: 2, base: 1 },
     { source: "look", assistantId: "page", model: 2, base: 1 },
+    { source: "avatar-cast", assistantId: "hob", model: 0, base: 1 },
   ];
   days.slice(-7).forEach((day, index) => {
     for (const item of background) {
@@ -434,7 +460,7 @@ export function desktopMockScene(): DesktopScene {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.24.1",
+  version: "1.25.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
 };
@@ -2734,6 +2760,144 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene.startsWith("cards-380-")) {
+    const hob = assistants.find((item) => item.id === "hob")!;
+    hob.busy = false;
+    const stateKind = scene.endsWith("-answered") ? "answered" : scene.endsWith("-expired") ? "expired" : "pending";
+    if (scene.startsWith("cards-380-single-")) {
+      approvals["ap-380-single"] = {
+        id: "ap-380-single",
+        assistantId: "hob",
+        title: "归档去年项目的临时导出包吗？",
+        detail: "共有 3 个构建产物包（合计 4.2 GB），当前线上版本不再引用；清理后下次回滚需重新打包。",
+        options: [
+          { key: "A", label: "立即清理" },
+          { key: "B", label: "先压缩归档" },
+          { key: "C", label: "以后「归档旧构建包」直接执行", always: true },
+        ],
+        recommended: "A",
+        ruleText: "归档旧构建包",
+        status: stateKind,
+        ...(stateKind === "answered" ? { chosen: "B", answeredAt: minsAgo(1) } : {}),
+        source: "router",
+        createdAt: minsAgo(3),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-su", at: minsAgo(4), text: "看下构建目录还剩多少旧产物，处理前跟我说一声。" },
+        { kind: "question", id: "c380-sq", at: minsAgo(3), approvalId: "ap-380-single" },
+      ];
+    } else if (scene.startsWith("cards-380-multi-")) {
+      approvals["ap-380-multi"] = {
+        id: "ap-380-multi",
+        assistantId: "hob",
+        title: "确定社区读书会的三项安排",
+        detail: "定完后我一次生成报名表单和场地预约草稿。",
+        options: [],
+        questions: [
+          {
+            title: "活动形式怎么安排？",
+            why: "决定需要预留线上会议室还是线下场地。",
+            options: [
+              { key: "A", label: "线下沙龙（含茶歇）" },
+              { key: "B", label: "线上语音分享" },
+            ],
+            recommended: "A",
+          },
+          {
+            title: "活动日期",
+            options: [],
+            input: "date",
+            placeholder: "选择日期",
+          },
+          {
+            title: "预计人数",
+            options: [],
+            input: "number",
+            placeholder: "填数字",
+          },
+        ],
+        status: stateKind,
+        ...(stateKind === "answered"
+          ? {
+            answers: [{ text: "线下为主，同步开一段录播" }, { text: "2026-06-14" }, { text: "24" }],
+            answeredAt: minsAgo(1),
+          }
+          : {}),
+        source: "router",
+        createdAt: minsAgo(3),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-mu", at: minsAgo(4), text: "周末我想办一场社区读书会，先帮我把要定的事列出来。" },
+        { kind: "question", id: "c380-mq", at: minsAgo(3), approvalId: "ap-380-multi" },
+      ];
+    } else if (scene.startsWith("cards-380-form-")) {
+      cards["c380-form"] = {
+        id: "c380-form",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: stateKind === "pending" ? "open" : "done",
+        createdAt: minsAgo(3),
+        ...(stateKind === "answered" ? { updatedAt: minsAgo(1) } : {}),
+        ...(stateKind === "expired" ? { feedback: { unavailable: "已结束" }, updatedAt: minsAgo(1) } : {}),
+        card: {
+          schema: "2.0",
+          header: { title: "会议室与设备预订", subtitle: "季度复盘会前资源核对" },
+          body: {
+            elements: [
+              { tag: "markdown", content: "当前可用时段为 **周四下午 14:00–17:00**，请在提交前核对参会人数。" },
+              {
+                tag: "collapsible_panel",
+                header: { title: "查看各会议室设备清单" },
+                expanded: false,
+                elements: [{ tag: "markdown", content: "- **A101**：6 人桌，4K 投屏\n- **B203**：12 人桌，双屏视频会议系统" }],
+              },
+              {
+                tag: "form",
+                name: "room_booking",
+                elements: [
+                  { tag: "input", name: "topic", label: "会议主题", placeholder: "输入会议主题", required: true },
+                  {
+                    tag: "select_static",
+                    name: "room",
+                    label: "会议室",
+                    options: [
+                      { text: "A101（6 人）", value: "a101" },
+                      { text: "B203（12 人）", value: "b203" },
+                    ],
+                    initial_option: "a101",
+                  },
+                  {
+                    tag: "multi_select_static",
+                    name: "gear",
+                    label: "附加设备",
+                    options: [
+                      { text: "白板", value: "whiteboard" },
+                      { text: "无线麦", value: "mic" },
+                      { text: "录屏盒", value: "recorder" },
+                    ],
+                  },
+                  { tag: "button", text: "提交预订", type: "primary_filled", form_action_type: "submit" },
+                ],
+              },
+            ],
+          },
+        },
+        ...(stateKind === "answered"
+          ? {
+            result: {
+              action: { tag: "button" },
+              buttonText: "提交预订",
+              fields: { topic: "研发季度复盘", room: "b203", gear: ["whiteboard", "recorder"] },
+            },
+          }
+          : {}),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-fu", at: minsAgo(4), text: "帮我订周四下午开复盘会的会议室。" },
+        { kind: "card", id: "c380-fc", at: minsAgo(3), cardId: "c380-form" },
+      ];
+    }
+  }
+
   return {
     assistants,
     groups,
@@ -3355,7 +3519,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -4237,8 +4401,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
 
     const parentGroup = db.groups.find((item) => item.id === "g-dev")!;
     parentGroup.members = ["po", "dev", "qa", "arch"];
-    parentGroup.models = { conversation: { ref: longClaude, thinking: "medium" }, work: { ref: longCodex, thinking: "high" } };
-    parentGroup.memberModels = { dev: { work: { ref: longGemini, thinking: "high" } } };
+    parentGroup.models = { default: { ref: longClaude, thinking: "medium" } };
+    parentGroup.memberModels = { dev: { model: { ref: longGemini, thinking: "high" } } };
     parentGroup.replyMode = "owner";
     parentGroup.busy = ["qa"];
 
@@ -4250,12 +4414,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       replyMode: "all",
       overrides: {
         replyMode: "all",
-        models: { conversation: { ref: longGemini, thinking: "high" } },
-        memberModels: { po: { work: { ref: longClaude, thinking: "high" } } },
+        models: { default: { ref: longGemini, thinking: "high" } },
+        memberModels: { po: { model: { ref: longClaude, thinking: "high" } } },
       },
       memberModels: {
         ...parentGroup.memberModels,
-        po: { work: { ref: longClaude, thinking: "high" } },
+        po: { model: { ref: longClaude, thinking: "high" } },
       },
       busy: ["dev"],
       unread: 0,
@@ -4398,6 +4562,50 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     );
   }
   let embeddingKeyConfigured = false;
+  let mockBackup: BackupView = {
+    revision: 1,
+    settings: {
+      ...DEFAULT_BACKUP_SETTINGS,
+      enabled: false,
+      time: "04:00",
+      encrypt: true,
+      includeAssistantWork: false,
+      includeJobWork: false,
+      targetType: "local",
+      local: { path: "" },
+    },
+    envOverrides: { target: false, path: false, password: false },
+    secretsConfigured: {
+      password: false,
+      sshPassword: false,
+      sshKey: false,
+      s3AccessKey: false,
+      s3SecretKey: false,
+      webdavPassword: false,
+    },
+    status: {
+      running: false,
+      lastErrorAt: minsAgo(48 * 60),
+      lastError: "未设置备份口令，无法开始加密备份。请先在「设置 → 备份」设置口令。",
+    },
+    workDirBytes: 42_500_000,
+  };
+  let mockBackupArchives: BackupArchiveInfo[] = [
+    {
+      name: "hob-backup-2026-05-15T04-00-00-000Z.tar.gz.enc",
+      size: 18_420_000,
+      createdAt: "2026-05-15T04:00:00.000Z",
+      encrypted: true,
+      preRestore: false,
+    },
+    {
+      name: "hob-backup-2026-05-14T04-00-00-000Z.tar.gz.enc",
+      size: 17_950_000,
+      createdAt: "2026-05-14T04:00:00.000Z",
+      encrypted: true,
+      preRestore: false,
+    },
+  ];
   const listeners = new Set<(ev: HobEvent) => void>();
   const emit = (ev: HobEvent) => listeners.forEach((l) => l(ev));
   const assistant = (id: string) => db.assistants.find((a) => a.id === id);
@@ -4690,7 +4898,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           assistantId: "travel",
           assistantName: L("旅行助手", "Travel"),
           items: [
-            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: L("网页 15 秒内没有响应", "The page did not respond within 15 seconds") },
+            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
           ],
         },
       ],
@@ -4760,6 +4968,51 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       } else throw new ApiError(400, "kind 要填 preset、image 或 default。");
       emit({ type: "app", app: clone(app) });
       return { app: clone(app) };
+    },
+    installMarketApp: async (body) => {
+      const app: AppSummary = {
+        id: body.appId,
+        name: body.appId,
+        summary: "演示市场应用",
+        assistantId: body.assistantId,
+        status: "running",
+        since: new Date().toISOString(),
+        autostart: true,
+        source: { sourceId: body.source ?? "official", sourceName: "Hob 官方", appId: body.appId, version: "1.0.0" },
+      };
+      appList.push(app);
+      emit({ type: "app", app: clone(app) });
+      return { app: clone(app) };
+    },
+    updateMarketApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      return { app: clone(app) };
+    },
+    rollbackMarketApp: async (id) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      return { app: clone(app) };
+    },
+    publishApp: async (id, body) => {
+      const app = appList.find((entry) => entry.id === id);
+      if (!app) throw new ApiError(404, "没有这个应用");
+      const now = new Date().toISOString();
+      const job: Job = {
+        id: uid("t"),
+        assistantId: app.assistantId,
+        assistantName: db.assistants.find((a) => a.id === app.assistantId)?.name ?? app.assistantId,
+        title: `发布应用「${app.name}」`,
+        instruction: body.note?.trim() ? `发布「${app.name}」（${body.note.trim()}）` : `发布「${app.name}」`,
+        status: "running",
+        createdAt: now,
+        startedAt: now,
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+      };
+      db.jobs[job.id] = job;
+      emit({ type: "job", job: clone(job) });
+      return { job: clone(job) };
     },
     appKey: async (id) => {
       const app = appList.find((entry) => entry.id === id);
@@ -4861,6 +5114,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       homeSuggestions: clone(homeSuggestions),
       update: clone(mockUpdate),
       pluginUpdates: mockPluginUpdates(),
+      appUpdates: [],
       avatars: clone(db.avatars),
       faces: clone(db.faces),
     }),
@@ -4922,11 +5176,32 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const next = { ...input, id } as unknown as ProviderSettings;
       delete (next as { key?: string }).key;
       const providers = db.settings.settings.providers.filter((provider) => provider.id !== id);
+      if (input.key) keys.add(id);
+      const prevModels = db.settings.settings.models;
+      let nextModels = prevModels;
+      if (prevModels.roster.length === 0) {
+        const available = mockThinking(next, prevModels.thinking);
+        const picked = next.kind === "custom" ? available : available.slice(0, 1);
+        if (picked.length > 0 && (next.kind === "custom" || keys.has(id))) {
+          const added: RosterEntry[] = picked.map((item) => ({
+            ref: item.ref,
+            note: "",
+            scores: guessModelScores({ id: item.id, name: item.name, reasoning: item.reasoning }),
+            scoresConfirmed: false,
+          }));
+          const firstRef = added[0]!.ref;
+          nextModels = {
+            ...prevModels,
+            roster: added,
+            conversation: prevModels.conversation.ref ? prevModels.conversation : { ref: firstRef, thinking: prevModels.conversation.thinking },
+            work: prevModels.work.ref ? prevModels.work : { ref: firstRef, thinking: prevModels.work.thinking },
+          };
+        }
+      }
       db.settings = {
         revision: db.settings.revision + 1,
-        settings: { ...db.settings.settings, providers: [...providers, next] },
+        settings: { ...db.settings.settings, providers: [...providers, next], models: nextModels },
       };
-      if (input.key) keys.add(id);
       return providersView();
     },
     deleteProvider: async (id: string) => {
@@ -5042,9 +5317,101 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
       return { ok: true, health: clone(DESKTOP_HEALTH) };
     },
+    backup: async () => clone(mockBackup),
+    saveBackup: async (body) => {
+      const nextSecretsConfigured = {
+        password: body.clearSecrets?.password ? false : mockBackup.secretsConfigured.password || Boolean(body.secrets?.password),
+        sshPassword: body.clearSecrets?.sshPassword ? false : mockBackup.secretsConfigured.sshPassword || Boolean(body.secrets?.sshPassword),
+        sshKey: body.clearSecrets?.sshKey ? false : mockBackup.secretsConfigured.sshKey || Boolean(body.secrets?.sshKey),
+        s3AccessKey: body.clearSecrets?.s3AccessKey ? false : mockBackup.secretsConfigured.s3AccessKey || Boolean(body.secrets?.s3AccessKey),
+        s3SecretKey: body.clearSecrets?.s3SecretKey ? false : mockBackup.secretsConfigured.s3SecretKey || Boolean(body.secrets?.s3SecretKey),
+        webdavPassword: body.clearSecrets?.webdavPassword ? false : mockBackup.secretsConfigured.webdavPassword || Boolean(body.secrets?.webdavPassword),
+      };
+      if (body.backup.enabled) {
+        const missing = missingBackupFields(body.backup, nextSecretsConfigured);
+        if (missing.length > 0) {
+          throw new Error("填好备份目标和口令后才能开启");
+        }
+      }
+      const becameEnabled = !mockBackup.settings.enabled && body.backup.enabled;
+      const nowIso = new Date().toISOString();
+      const [hh = "04", mm = "00"] = body.backup.time.split(":");
+      const nextRun = new Date();
+      nextRun.setHours(Number(hh), Number(mm), 0, 0);
+      if (nextRun.getTime() <= Date.now()) nextRun.setDate(nextRun.getDate() + 1);
+      db.settings = {
+        revision: db.settings.revision + 1,
+        settings: { ...db.settings.settings, backup: clone(body.backup) },
+      };
+      mockBackup = {
+        ...mockBackup,
+        revision: db.settings.revision,
+        settings: clone(body.backup),
+        secretsConfigured: nextSecretsConfigured,
+        status: {
+          ...mockBackup.status,
+          lastConfigChangedAt: nowIso,
+          ...(becameEnabled ? { lastEnabledAt: nowIso } : {}),
+          ...(body.backup.enabled ? { nextRunAt: nextRun.toISOString() } : { nextRunAt: undefined }),
+        },
+      };
+      emit({ type: "backup" });
+      return clone(mockBackup);
+    },
+    testBackup: async () => ({ ok: true, archiveCount: mockBackupArchives.length }),
+    runBackup: async () => {
+      const name = `hob-backup-${new Date().toISOString().replace(/[:.]/g, "-")}${mockBackup.settings.encrypt ? ".tar.gz.enc" : ".tar.gz"}`;
+      const size = 18_500_000;
+      mockBackupArchives = [{ name, size, createdAt: new Date().toISOString(), encrypted: mockBackup.settings.encrypt, preRestore: false }, ...mockBackupArchives];
+      mockBackup = {
+        ...mockBackup,
+        status: { ...mockBackup.status, lastSuccessAt: new Date().toISOString(), lastSuccessSize: size, lastSuccessName: name, archiveCount: mockBackupArchives.length },
+      };
+      emit({ type: "backup" });
+      return { ok: true, archiveName: name, size, deleted: [], view: clone(mockBackup) };
+    },
+    backupRecoveryKit: async () => "Hob Recovery Kit (Demo)\nhob restore hob-backup.tar.gz.enc\n",
+    backupArchives: async () => ({ archives: clone(mockBackupArchives) }),
+    inspectBackupArchive: async (archiveName) => ({
+      manifest: {
+        formatVersion: 1,
+        hobVersion: "1.24.1",
+        createdAt: mockBackupArchives.find((a) => a.name === archiveName)?.createdAt ?? new Date().toISOString(),
+        categories: ["conversations", "knowledge", "avatars", "skills", "apps", "settings"],
+        fileCount: 328,
+        rawBytes: 48_200_000,
+        includeAssistantWork: false,
+        apps: [],
+      },
+      currentVersion: "1.24.1",
+      newerVersion: false,
+    }),
+    restoreBackup: async (body) => {
+      mockBackup = {
+        ...mockBackup,
+        pendingRestore: {
+          archiveName: body.archiveName,
+          createdAt: new Date().toISOString(),
+          stagedAt: new Date().toISOString(),
+          hobVersion: "1.24.1",
+          categories: body.categories,
+        },
+      };
+      emit({ type: "backup" });
+      return { pending: clone(mockBackup.pendingRestore!), preRestoreArchiveName: "hob-backup-pre-restore-demo.tar.gz.enc", view: clone(mockBackup) };
+    },
+    cancelBackupRestore: async () => {
+      delete mockBackup.pendingRestore;
+      emit({ type: "backup" });
+      return { view: clone(mockBackup) };
+    },
     openDesktopBrowser: async () => ({ ok: true as const }),
     plugins: async () => clone({ plugins: pluginViews, migrationErrors: [], providerHost: mockHost }),
-    pluginCatalog: async () => clone({ sources: pluginSources, plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })) }),
+    pluginCatalog: async () => clone({
+      sources: pluginSources,
+      plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })),
+      apps: [],
+    }),
     refreshPluginSources: async () => ({ ok: true }),
     addPluginSource: async url => { const source = { id: `source-${pluginSources.length}`, url, name: url }; pluginSources.push(source); return clone(source); },
     deletePluginSource: async id => { const index = pluginSources.findIndex(source => source.id === id); if (index >= 0) pluginSources.splice(index, 1); return { ok: true as const }; },
@@ -5307,8 +5674,28 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           usage: db.settings.settings.usage,
           work: { ...db.settings.settings.work, ...(patch.work ?? {}) },
           push: { ...db.settings.settings.push, ...(patch.push ?? {}) },
+          ...(db.settings.settings.desktop ? { desktop: db.settings.settings.desktop } : {}),
+          ...(db.settings.settings.claude ? { claude: db.settings.settings.claude } : {}),
+          ...(db.settings.settings.knowledge ? { knowledge: db.settings.settings.knowledge } : {}),
+          ...(db.settings.settings.backup ? { backup: db.settings.settings.backup } : {}),
+          ...(patch.cleanup || db.settings.settings.cleanup
+            ? {
+                cleanup: {
+                  enabled: false,
+                  jobWorkDays: 7,
+                  jobWorkMaxGb: 20,
+                  diskFreeMinPercent: 10,
+                  jobWork: true,
+                  cache: true,
+                  migrationBackups: true,
+                  ...(db.settings.settings.cleanup ?? {}),
+                  ...(patch.cleanup ?? {}),
+                },
+              }
+            : {}),
         },
       };
+      mockBackup = { ...mockBackup, revision: db.settings.revision };
       return clone(db.settings);
     },
     changePassword: async (old) => {
@@ -5905,46 +6292,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const isTopic = Boolean(selected.parentId);
       const ov: TopicOverrides = isTopic ? (selected.overrides ?? {}) : {};
       const models = db.settings.settings.models;
-      const defaultModel = (key: "conversation" | "work"): GroupMemberModel => {
-        const topicPick = isTopic ? ov.models?.[key] : undefined;
-        const groupPick = group.models?.[key];
-        const inheritedPick = groupPick ?? models[key];
-        const inheritedSource: InheritedGroupModel["source"] = groupPick ? "group" : "global";
-        const pick = topicPick ?? inheritedPick;
-        const source: GroupMemberModel["source"] = topicPick ? "topic" : inheritedSource;
-        return { source, pick, inherited: isTopic ? { source: inheritedSource, pick: inheritedPick } : { source: "global", pick: models[key] } };
-      };
+      const groupDef = readGroupDefaultModel(group.models);
+      const topicDef = isTopic ? readGroupDefaultModel(ov.models) : undefined;
+      const defaultModel: GroupDefaultModel = topicDef
+        ? { source: "topic", pick: topicDef, ...(groupDef ? { inherited: { source: "group", pick: groupDef } } : {}) }
+        : groupDef
+          ? { source: "group", pick: groupDef }
+          : { source: "eachMember" };
       const memberModels = Object.fromEntries(group.members.map((aid) => {
         const member = db.assistants.find((a) => a.id === aid);
-        const convCandidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
-          ...(isTopic ? ([["topic", ov.models?.conversation]] as const) : []),
-          ["group", group.models?.conversation],
+        const candidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
+          ...(isTopic ? ([["topicMember", readGroupMemberModel(ov.memberModels?.[aid])]] as const) : []),
+          ["member", readGroupMemberModel(group.memberModels?.[aid])],
+          ...(isTopic ? ([["topic", topicDef]] as const) : []),
+          ["group", groupDef],
           ["assistant", member?.models?.conversation],
           ["global", models.conversation],
         ];
-        const convHit = convCandidates.find(([, pick]) => Boolean(pick))!;
-        const conversation: GroupMemberModel = {
-          source: convHit[0],
-          pick: convHit[1]!,
-          inherited: { source: convHit[0] as InheritedGroupModel["source"], pick: convHit[1]! },
+        const hit = candidates.find(([, pick]) => Boolean(pick))!;
+        const inheritedHit = candidates.slice(1).find(([, pick]) => Boolean(pick))!;
+        const resolved: GroupMemberModel = {
+          source: hit[0],
+          pick: hit[1]!,
+          inherited: { source: (inheritedHit[0] === "topicMember" ? "global" : inheritedHit[0]) as InheritedGroupModel["source"], pick: inheritedHit[1]! },
         };
-
-        const workCandidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
-          ...(isTopic ? ([["topicMember", ov.memberModels?.[aid]?.work]] as const) : []),
-          ["member", group.memberModels?.[aid]?.work],
-          ...(isTopic ? ([["topic", ov.models?.work]] as const) : []),
-          ["group", group.models?.work],
-          ["assistant", member?.models?.work],
-          ["global", models.work],
-        ];
-        const workHit = workCandidates.find(([, pick]) => Boolean(pick))!;
-        const workInheritedHit = workCandidates.slice(1).find(([, pick]) => Boolean(pick))!;
-        const work: GroupMemberModel = {
-          source: workHit[0],
-          pick: workHit[1]!,
-          inherited: { source: workInheritedHit[0] as InheritedGroupModel["source"], pick: workInheritedHit[1]! },
-        };
-        return [aid, { conversation, work }];
+        return [aid, resolved];
       }));
       const parentRules = groupRules[group.id] ?? [];
       const rov = isTopic ? ruleOverridesOf(selected.id) : undefined;
@@ -5965,7 +6337,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         rules,
         hiddenRules,
         replyMode: { value: selected.replyMode ?? "owner", source: isTopic && ov.replyMode !== undefined ? "topic" as const : "group" as const },
-        models: { conversation: defaultModel("conversation"), work: defaultModel("work") },
+        defaultModel,
         memberModels,
       });
     },
@@ -6156,23 +6528,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (patch.models !== undefined) {
         if (group.parentId) {
           const ov: TopicOverrides = { ...group.overrides };
-          const models = { ...ov.models };
-          for (const key of ["conversation", "work"] as const) {
-            if (patch.models[key] === null) delete models[key];
-            else if (patch.models[key]) models[key] = patch.models[key];
-          }
-          if (models.conversation || models.work) ov.models = models;
-          else delete ov.models;
+          if (patch.models.default === null) delete ov.models;
+          else if (patch.models.default) ov.models = { default: patch.models.default };
           group.overrides = ov;
           const parent = db.groups.find((g) => g.id === group.parentId);
-          group.models = { ...parent?.models, ...ov.models };
+          group.models = ov.models ?? parent?.models;
         } else {
-          const models = { ...group.models };
-          for (const key of ["conversation", "work"] as const) {
-            if (patch.models[key] === null) delete models[key];
-            else if (patch.models[key]) models[key] = patch.models[key];
-          }
-          group.models = models;
+          if (patch.models.default === null) delete group.models;
+          else if (patch.models.default) group.models = { default: patch.models.default };
         }
       }
       if (patch.name !== undefined) group.name = patch.name.trim() || group.name;
@@ -6200,7 +6563,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return clone(group);
     },
     patchGroupMemberModels: async (groupId, assistantId, patch) => {
-      if ("conversation" in patch) throw new ApiError(400, "成员只能单设任务模型，对话模型在群设置里改");
+      if (!("model" in patch) || "conversation" in patch || "work" in patch) throw new ApiError(400, "模型设置无效");
       const selected = db.groups.find((g) => g.id === groupId);
       if (!selected) throw new ApiError(404, "群不存在。");
       const group = selected.parentId ? db.groups.find((g) => g.id === selected.parentId) : selected;
@@ -6209,8 +6572,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (selected.parentId) {
         const ov: TopicOverrides = { ...selected.overrides };
         const memberModels = { ...ov.memberModels };
-        if (patch.work === null) delete memberModels[assistantId];
-        else if (patch.work) memberModels[assistantId] = { work: patch.work };
+        if (patch.model === null) delete memberModels[assistantId];
+        else if (patch.model) memberModels[assistantId] = { model: patch.model };
         if (Object.keys(memberModels).length) ov.memberModels = memberModels;
         else delete ov.memberModels;
         selected.overrides = ov;
@@ -6218,12 +6581,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         emitGroup(selected.id);
         return clone(selected);
       }
-      const models = { ...group.memberModels?.[assistantId] };
-      if (patch.work === null) delete models.work;
-      else if (patch.work) models.work = patch.work;
       const memberModels = { ...group.memberModels };
-      if (models.work) memberModels[assistantId] = { work: models.work };
-      else delete memberModels[assistantId];
+      if (patch.model === null) delete memberModels[assistantId];
+      else if (patch.model) memberModels[assistantId] = { model: patch.model };
       group.memberModels = memberModels;
       for (const topic of db.groups.filter((g) => g.parentId === group.id)) {
         topic.memberModels = { ...group.memberModels, ...topic.overrides?.memberModels };
@@ -6797,6 +7157,102 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       ] : path === "src/checks" ? [file("src/checks/logs.ts")] : [];
       const directoryCount = files.filter((entry) => entry.type === "directory").length;
       return { files, total: files.length, directoryCount, fileCount: files.length - directoryCount };
+    },
+    setJobKeepWork: async (jobId, keepWork) => {
+      const job = db.jobs[jobId];
+      if (!job) throw new ApiError(404, "任务不存在");
+      if (keepWork && job.workCleaned) throw new ApiError(400, "这个任务的工作目录已经清理过了。");
+      const next = { ...job };
+      if (keepWork) next.keepWork = true;
+      else delete next.keepWork;
+      db.jobs[jobId] = next;
+      emit({ type: "job", job: clone(next) });
+      return { job: clone(next) };
+    },
+    storage: async () => ({
+      stats: {
+        computedAt: minsAgo(3),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 118 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
+        ],
+        lastCleanup: {
+          at: at(0, 9, 0),
+          trigger: "auto",
+          jobsCleaned: 2,
+          jobBytesFreed: 520 * 1024 * 1024,
+          cacheEntriesRemoved: 1,
+          cacheBytesFreed: 48 * 1024 * 1024,
+          backupsRemoved: 0,
+          backupBytesFreed: 0,
+          totalBytesFreed: 568 * 1024 * 1024,
+        },
+      } satisfies StorageStats,
+      refreshing: false,
+    }),
+    refreshStorage: async () => ({
+      stats: {
+        computedAt: new Date().toISOString(),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 118 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
+        ],
+      } satisfies StorageStats,
+    }),
+    runCleanup: async () => {
+      const result: CleanupRunResult = {
+        at: new Date().toISOString(),
+        trigger: "manual",
+        jobsCleaned: 3,
+        jobBytesFreed: 1.4 * 1024 * 1024 * 1024,
+        cacheEntriesRemoved: 2,
+        cacheBytesFreed: 140 * 1024 * 1024,
+        backupsRemoved: 1,
+        backupBytesFreed: 180 * 1024 * 1024,
+        totalBytesFreed: Math.round(1.72 * 1024 * 1024 * 1024),
+      };
+      const stats: StorageStats = {
+        computedAt: new Date().toISOString(),
+        diskTotalBytes: 256 * 1024 * 1024 * 1024,
+        diskFreeBytes: 120 * 1024 * 1024 * 1024,
+        categories: [
+          { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
+          { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 2.8 * 1024 * 1024 * 1024, autoClean: true },
+          { key: "cache", bytes: 500 * 1024 * 1024, autoClean: true },
+          { key: "backups", bytes: 0, autoClean: true },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
+        ],
+        lastCleanup: result,
+      };
+      return { result, stats };
     },
     push: async () => pushView(),
     subscribePush: async (subscription: PushSubscriptionJson, label: string) => {

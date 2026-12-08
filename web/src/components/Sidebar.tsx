@@ -61,24 +61,9 @@ export function Sidebar() {
   );
 }
 
-/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页用它（手机标签栏放不下这几项）。 */
-export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
-  const s = useApp();
-  const updateVersion = availableVersion(s.update);
-  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
-  return (
-    <>
-      <button role="menuitem" onClick={() => onPick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
-      <button role="menuitem" onClick={() => onPick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
-      <button role="menuitem" onClick={() => onPick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
-      <button role="menuitem" onClick={() => onPick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
-    </>
-  );
-}
-
 /**
  * 最左边的一条竖栏：首页、动态、应用、收藏、知识库、插件，最底下设置。首页这一栏里就是对话：对话列表在左，选中的对话在右。
- * 这些整页打开时竖栏还在（fixed），整页让出它的宽度。手机标签栏放不下的几项在「我」页里（MeMenu）。
+ * 这些整页打开时竖栏还在（fixed），整页让出它的宽度。手机标签栏放不下的几项在「我」页里。
  */
 export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
@@ -89,6 +74,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const waiting = Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length;
   const updateVersion = availableVersion(s.update);
   const pluginUpdateCount = (s.pluginUpdates ?? []).length;
+  const appUpdateCount = (s.appUpdates ?? []).length;
   const item = (cls: string, on: boolean, icon: IconName, label: string, run: () => void, badge?: { count: number; needs?: boolean } | "dot") => (
     <button type="button" className={`rail-i ${cls}${on ? " on" : ""}`} onClick={run} aria-current={on ? "page" : undefined}>
       <span className="rail-ic">
@@ -102,7 +88,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
     <nav className={`rail${fixed ? " fixed" : ""}`} aria-label={t("导航")}>
       {item("side-home", home, "home", t("首页"), () => goHome(), waiting ? { count: waiting, needs: true } : undefined)}
       {item("side-feed", s.page === "feed", "spark", t("动态"), openFeed, fresh ? { count: fresh } : undefined)}
-      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps)}
+      {item("rail-apps", s.page === "apps", "apps", t("应用"), openApps, appUpdateCount ? "dot" : undefined)}
       {item("rail-stars", s.page === "stars", "star", t("收藏"), openStars)}
       {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
       {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}

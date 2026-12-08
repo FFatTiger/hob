@@ -49,7 +49,11 @@ import { Store as StoreImpl } from "./store.ts";
 import { UsagePrices as UsagePricesImpl } from "./usage-prices.ts";
 import { UsageService as UsageServiceImpl } from "./usage.ts";
 import { UpdateChecker } from "./update-check.ts";
+import { BackupService } from "./backup.ts";
 import { PluginUpdateChecker } from "./plugin-updates.ts";
+import { CleanupService } from "./cleanup.ts";
+import { hasActiveDesktopSessions } from "./desktop-tools.ts";
+import { AppUpdateChecker } from "./app-market.ts";
 import { applyNetworkProxy } from "./network-proxy.ts";
 import { AvatarStore } from "./avatars.ts";
 import { FaceStore, migrateFaces } from "./faces.ts";
@@ -127,6 +131,12 @@ export interface HobRuntime {
   apps: AppHost;
   /** 插件更新检查：定时拉插件源并比对已安装插件版本，定时由 main.ts 启动 */
   pluginUpdates: PluginUpdateChecker;
+  /** 定期备份与恢复（调度由 main.ts 启动） */
+  backup: BackupService;
+  /** 定期清理任务工作目录、缓存、迁移备份与存储空间统计 */
+  cleanup: CleanupService;
+  /** 市场应用更新检查：随来源刷新比对已安装市场应用版本 */
+  appUpdates: AppUpdateChecker;
 }
 
 export interface CreateRuntimeOptions {
@@ -248,7 +258,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
   runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));
-  plugins.onToolsChanged = () => runtime.router.releaseSessions();
+  plugins.onToolsChanged = (assistantIds) => runtime.router.releaseSessions(assistantIds);
   plugins.settleCard = (cardId, settlement) => settlePluginCard(runtime, cardId, settlement);
   runtime.groups = new GroupManagerImpl(runtime);
   runtime.assistantTopics = new AssistantTopicManagerImpl(runtime);
@@ -302,9 +312,31 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store: plugins.store,
     onChange: (updates) => bus.emit({ type: "plugin-updates", updates }),
   });
+  runtime.appUpdates = new AppUpdateChecker({
+    apps: runtime.apps,
+    sources: plugins.store.sources,
+    onChange: (updates) => bus.emit({ type: "app-updates", updates }),
+  });
   plugins.store.onChanged = () => runtime.pluginUpdates.refresh();
-  plugins.store.sources.onChanged = () => runtime.pluginUpdates.refresh();
+  plugins.store.sources.onChanged = () => {
+    runtime.pluginUpdates.refresh();
+    runtime.appUpdates.refresh();
+  };
+  runtime.cleanup = new CleanupService({
+    home: options.home,
+    store,
+    settings,
+    bus,
+    isJobActive: (jobId) => runtime.jobs.isActive(jobId),
+    isCacheBusy: (name) => {
+      if (name === "plugin-sources") return plugins.store.sources.list().some((s) => plugins.store.sources.isRefreshing(s.id));
+      if (name === "playwright") return hasActiveDesktopSessions(runtime);
+      return false;
+    },
+    appDirs: () => runtime.apps.list().map((rec) => rec.dir),
+  });
   // 自己登录卡挂着的时候盯着浏览器，抓用户手动登录的密码（只放内存）
   watchLoginCaptures(runtime);
+  runtime.backup = new BackupService(runtime, options.env ?? process.env);
   return runtime;
 }

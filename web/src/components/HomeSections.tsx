@@ -17,7 +17,7 @@ import { cronText, fmtElapsed, fmtList } from "../util.ts";
 import { useAssistantMenu } from "./AssistantMenu.tsx";
 import { useRowToPin, type PinDragTarget } from "./PinDrag.ts";
 import { JOB_STATUS, StatusTag, jobStatusMeta } from "./status-meta.tsx";
-import { Empty } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
 import { activityParts } from "./Panel.tsx";
 import { GroupRow } from "./Groups.tsx";
 
@@ -317,10 +317,10 @@ function Face({ owner, size, moving }: { owner: AssistantSummary | undefined; si
 }
 
 /** 空的那一组显示提示。 */
-function Slot({ title, text }: { title: string; text: string }) {
+function Slot({ title, text, icon }: { title: string; text: string; icon: "user" | "tasks" | "clock" }) {
   return (
     <Section title={title}>
-      <Empty>{text}</Empty>
+      <EmptyState size="compact" icon={icon} title={text} />
     </Section>
   );
 }
@@ -438,12 +438,12 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
       ) : null}
 
       {g.empty ? (
-        filter === "assistants" ? <Slot title={t("助手")} text={t("助手会显示在这里")} />
-          : filter === "jobs" ? <Slot title={t("任务")} text={t("分派的任务会显示在这里")} />
-            : filter === "routines" ? <Slot title={t("定时任务")} text={t("定时任务会显示在这里")} />
+        filter === "assistants" ? <Slot title={t("助手")} icon="user" text={t("助手会显示在这里")} />
+          : filter === "jobs" ? <Slot title={t("任务")} icon="tasks" text={t("分派的任务会显示在这里")} />
+            : filter === "routines" ? <Slot title={t("定时任务")} icon="clock" text={t("定时任务会显示在这里")} />
               : <>
-                <Slot title={t("任务")} text={t("分派的任务会显示在这里")} />
-                <Slot title={t("定时任务")} text={t("定时任务会显示在这里")} />
+                <Slot title={t("任务")} icon="tasks" text={t("分派的任务会显示在这里")} />
+                <Slot title={t("定时任务")} icon="clock" text={t("定时任务会显示在这里")} />
               </>
       ) : null}
     </>

@@ -85,7 +85,7 @@ function isTCall(node: ts.Node | undefined): node is ts.CallExpression {
  * shared/sprites.ts 是道具表：颜色的名字（代表色）显示时再翻；道具的 label、物件名是给模型和画头像用的数据，不翻。
  * shared/app-icons.ts 是预设图标表：label 是界面上的用途名（换图标时鼠标停上去看到），显示时再翻。
  */
-const DYNAMIC_FILES = ["server/src/store.ts", "server/src/dev-team.ts", "shared/thinking.ts", "shared/model-note.ts", "shared/sprites.ts", "shared/app-icons.ts", "web/src/components/status-meta.tsx", "web/src/components/Todos.tsx", "web/src/sprites.tsx", "server/src/cron-text.ts", "web/src/util.ts", "server/src/user-facing.ts"];
+const DYNAMIC_FILES = ["server/src/store.ts", "server/src/dev-team.ts", "shared/thinking.ts", "shared/model-note.ts", "shared/sprites.ts", "shared/app-icons.ts", "web/src/components/status-meta.tsx", "web/src/components/Todos.tsx", "web/src/sprites.tsx", "server/src/cron-text.ts", "web/src/util.ts", "server/src/user-facing.ts", "server/src/app-publish.ts"];
 
 /** 不该翻的中文：逐条写原因。 */
 const KEEP_CHINESE: Record<string, string> = {
@@ -98,6 +98,7 @@ const KEEP_CHINESE: Record<string, string> = {
   空闲: "助手状态的数据值，用来比较，显示时再翻",
   已完成: "子任务状态的数据值，用来比较，显示时再翻",
   "只允许读 Hob 自己的文件": "判断文件是否在允许范围内的错误匹配文本，不能翻译",
+  尚未配置模型: "识别服务端未配模型错误提示的匹配前缀，不能翻译",
   等你确认: "助手状态的数据值，用来比较，显示时再翻",
   等你处理: "助手状态的数据值，用来比较，显示时再翻",
   等待读取: "任务步骤的数据值，用来比较，显示时再翻",

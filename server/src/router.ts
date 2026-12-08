@@ -1,8 +1,7 @@
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
@@ -51,12 +50,12 @@ import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle } from "./cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { textOfContent } from "./transcript.ts";
-import { briefModelError } from "./text.ts";
+import { modelCallFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
 import { TOPIC_CLOSED } from "./groups.ts";
 import { assertAssistantTopic, TopicError } from "./assistant-topics.ts";
-import { generateFollowUpSuggestions, groupHistory, routerHistory } from "./follow-up.ts";
+import { generateFollowUpSuggestions, groupHistory, MAX_FOLLOW_UP_HISTORY_CHARS, routerHistory } from "./follow-up.ts";
 import { backgroundSettings } from "../../shared/background.ts";
 
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
@@ -76,6 +75,8 @@ export const EVENT_TYPE = "hob.event";
 const CONTEXT_TYPE = "hob.context";
 /** 内部重启恢复标记（不进上下文、不显示在界面），防止非续跑会话在多次重启时重复写提示行。 */
 const RESTART_TYPE = "hob.restart";
+/** 闲置整理失败标记（不进上下文、不显示在界面），防止同一轮同一模型每 10 分钟重复白试。 */
+const COMPACTION_FAILED_TYPE = "hob.compaction.failed";
 const SHUTDOWN_TURNS_FILE = "interrupted-turns.json";
 
 /** 执行成功后会通过 pi 的 terminate 直接结束本轮的工具（最后停在它们的 toolResult 属于正常结束）。 */
@@ -147,8 +148,6 @@ export interface TurnOutcome {
   bypassBusy: boolean;
   delegation: boolean;
 }
-
-const ACTIVE_JOB_STATUSES = new Set<JobStatus>(["running", "queued", "waiting"]);
 
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
@@ -233,11 +232,15 @@ interface RouterState {
   compactionPromise?: Promise<void>;
   /** 最近一次成功整理对应的回合结束时间；真实会话重启后由 compaction 条目判断 */
   compactedTurnAt?: number;
+  /** 最近一次失败的闲置整理（同一轮、同一模型不反复重试） */
+  compactionFailed?: { turnAt: number; model?: string; reason: string };
   stallTimer?: NodeJS.Timeout;
   /** 这一轮已经被叫停（没响应，或用户按了停止）：之后的报错不再写「没能回复」 */
   stalled: boolean;
   /** 这一轮最后一条模型回复是出错（连重试也放弃了）：这一轮收尾时写成一行给用户看 */
   turnError?: string;
+  /** 这一轮出错时用的模型显示名 */
+  turnErrorModel?: string;
   /** 这一轮最后一条可见回复，用于完成通知正文 */
   turnLastText?: string;
   /** 这一轮最后一段以 NO_REPLY 收尾：助手决定不出声，没有新内容给用户看，不推「做完了」 */
@@ -368,6 +371,62 @@ function parseEntryTimestamp(iso: unknown, fallbackMs?: unknown): number | undef
   }
   if (typeof fallbackMs === "number" && Number.isFinite(fallbackMs) && fallbackMs > 0) return fallbackMs;
   return undefined;
+}
+
+const IDLE_TAIL_WINDOWS = [64 * 1024, 512 * 1024, 4 * 1024 * 1024];
+
+function entryUsageTokens(usage: unknown): number {
+  if (!usage || typeof usage !== "object") return 0;
+  const u = usage as { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  return u.totalTokens || (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+}
+
+/**
+ * 打开会话前从文件末尾快速判断该会话是否可能满足闲置压缩条件（距最后一条助手消息 >= 6h、
+ * 之后没有紧跟着压缩条目、且最后一次有效模型调用的 token 数超过阈值）。
+ */
+function needsIdleCompactionFromTail(file: string, now: number): boolean {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat || stat.size === 0 || now - stat.mtimeMs < IDLE_COMPACTION_IDLE_MS) return false;
+  for (const windowBytes of IDLE_TAIL_WINDOWS) {
+    const start = Math.max(0, stat.size - windowBytes);
+    const len = stat.size - start;
+    const buf = Buffer.allocUnsafe(len);
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, buf, 0, len, start);
+    } finally {
+      closeSync(fd);
+    }
+    const lines = buf.toString("utf8").split("\n");
+    const firstComplete = start > 0 ? 1 : 0;
+    let sawAssistantAt: number | undefined;
+    for (let i = lines.length - 1; i >= firstComplete; i--) {
+      const line = lines[i]!.trim();
+      if (!line) continue;
+      let entry: { type?: string; timestamp?: string; message?: { role?: string; timestamp?: number; stopReason?: string; usage?: unknown } };
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry.type === "compaction") {
+        // 压缩条目之后没有任何有效助手用量，说明不需要再压缩
+        return false;
+      }
+      if (entry.type !== "message" || entry.message?.role !== "assistant") continue;
+      if (sawAssistantAt === undefined) {
+        const endedAt = parseEntryTimestamp(entry.timestamp, entry.message.timestamp);
+        if (endedAt === undefined || now - endedAt < IDLE_COMPACTION_IDLE_MS) return false;
+        sawAssistantAt = endedAt;
+      }
+      if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") continue;
+      const tokens = entryUsageTokens(entry.message.usage);
+      if (tokens > 0) return tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
+    }
+    if (start === 0) return false;
+  }
+  return true;
 }
 
 function openExistingSessionManager(file: string, cwd: string): SessionManager | undefined {
@@ -840,38 +899,50 @@ export class RouterManager {
       assertAssistantTopic(this.store, assistantId, normalized.topicId);
     }
     const key = sessionKey(assistantId, normalized);
-    let state = this.routers.get(key);
-    if (!state) {
-      state = {
-        key,
-        assistantId,
-        place: normalized,
-        running: 0,
-        lastEventAt: Date.now(),
-        stalled: false,
-        turnDispatched: false,
-        turnWorkDone: false,
-        turnUserInitiated: false,
-        turnBypassBusy: false,
-        turnDelegation: false,
-        compactEpoch: 0,
-      };
-      this.routers.set(key, state);
-    }
-    if (state.session) {
-      await this.compactIfIdle(state);
-      return state;
-    }
-    state.opening ??= this.openSession(state, assistant).catch((error: unknown) => {
-      state!.opening = undefined;
-      if (state!.desktop && !state!.session) {
-        void state!.desktop.dispose();
-        state!.desktop = undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let state = this.routers.get(key);
+      if (state?.disposed) {
+        this.routers.delete(key);
+        state = undefined;
       }
-      throw error;
-    });
-    await state.opening;
-    return state;
+      if (!state) {
+        state = {
+          key,
+          assistantId,
+          place: normalized,
+          running: 0,
+          lastEventAt: Date.now(),
+          stalled: false,
+          turnDispatched: false,
+          turnWorkDone: false,
+          turnUserInitiated: false,
+          turnBypassBusy: false,
+          turnDelegation: false,
+          compactEpoch: 0,
+        };
+        this.routers.set(key, state);
+      }
+      if (state.session && state.manager) {
+        await this.compactIfIdle(state);
+        if (state.session && state.manager && this.routers.get(key) === state && !state.disposed) {
+          return state;
+        }
+        continue;
+      }
+      state.opening ??= this.openSession(state, assistant).catch((error: unknown) => {
+        state!.opening = undefined;
+        if (state!.desktop && !state!.session) {
+          void state!.desktop.dispose();
+          state!.desktop = undefined;
+        }
+        throw error;
+      });
+      await state.opening;
+      if (state.session && state.manager && this.routers.get(key) === state && !state.disposed) {
+        return state;
+      }
+    }
+    throw new Error(`无法打开会话：${key}`);
   }
 
   /** 这个会话的文件：群会话在 groups/<gid>/members/ 下，助手话题在 topics/<tid>/router.jsonl，单聊还是 router.jsonl。 */
@@ -953,8 +1024,9 @@ export class RouterManager {
       }
     }
     const file = this.sessionFile(state.assistantId, place);
-    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数
-    state.compactEpoch = countCompactions(readEntries(file));
+    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数，并把这份 SessionManager 交给 pi.open 复用，避免同一文件读两遍
+    const existingManager = openExistingSessionManager(file, sessionCwd);
+    state.compactEpoch = existingManager ? countCompactions(existingManager.getEntries()) : 0;
     const memoryProvider = this.runtime.settings.memory().provider;
     state.memoryBoundCwd = workspacePrompt ? sessionCwd : undefined;
     const openMemoryCtx = this.memoryContext(state);
@@ -985,6 +1057,7 @@ export class RouterManager {
     const groupId = place.groupId;
     const opened = await this.runtime.pi.open({
       file,
+      ...(existingManager ? { sessionManager: existingManager } : {}),
       spillDir: groupId ? join(dirname(file), `${assistant.id}-spill`) : join(dirname(file), "spill"),
       turnProgressFact: {},
       cwd: sessionCwd,
@@ -995,7 +1068,7 @@ export class RouterManager {
           ...new Set([
             sessionCwd,
             ownWorkDir,
-            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDir(job.id)),
+            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
           ]),
         ],
       },
@@ -1236,9 +1309,15 @@ export class RouterManager {
         const assistant = this.store.assistant(state.assistantId);
         void this.note(state, "info", t("{assistant} 无响应，已停止，可重新发送", { assistant: assistant?.name ?? state.assistantId }));
       }
-      state.turnError = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage)
-        ? message.errorMessage ?? "模型服务出错"
-        : undefined;
+      const failed = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage);
+      state.turnError = failed ? message.errorMessage ?? "模型服务出错" : undefined;
+      if (failed) {
+        const sessionModel = state.session?.model;
+        const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
+        state.turnErrorModel = (ref ? this.runtime.models.find(ref)?.name : undefined) ?? sessionModel?.name ?? (message.model || undefined);
+      } else {
+        state.turnErrorModel = undefined;
+      }
     }
     // 整轮结束（包括重试）：模型一直没答成就明说一句，用户和下一轮都看得到；
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
@@ -1281,7 +1360,11 @@ export class RouterManager {
     if (event.type === "compaction_start" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在整理前面的对话…") });
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
-      if (!event.aborted) void this.scheduleMemoryCompactionRefresh(state);
+      if (!event.aborted && event.errorMessage) {
+        if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${event.errorMessage}`);
+      } else if (!event.aborted) {
+        void this.scheduleMemoryCompactionRefresh(state);
+      }
     }
     if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted"].includes(event.message.stopReason))) this.setActivity(state, null);
     // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示
@@ -1507,6 +1590,7 @@ export class RouterManager {
   private armStall(state: RouterState): void {
     state.stalled = false;
     state.turnError = undefined;
+    state.turnErrorModel = undefined;
     if (state.running === 1 && !state.session?.isStreaming) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     this.progress(state);
   }
@@ -1587,8 +1671,10 @@ export class RouterManager {
    * 记忆提供者或能派的模型换了：空闲的 Router 立刻释放，下一轮从 router.jsonl 重新打开
    * （上下文还在，插件和 start_job 的模型说明按新设置来）；正在回复的等这一轮跑完再释放。
    */
-  releaseSessions(): void {
+  releaseSessions(assistantIds?: readonly string[]): void {
+    const targets = assistantIds ? new Set(assistantIds) : undefined;
     for (const state of this.routers.values()) {
+      if (targets && !targets.has(state.assistantId)) continue;
       state.releaseAfterTurn = true;
       this.maybeRelease(state);
     }
@@ -1678,13 +1764,16 @@ export class RouterManager {
     return Number.isFinite(endedAt) ? endedAt : undefined;
   }
 
+  private hasIdleWorkFor(assistantId: string, place?: Place): boolean {
+    const normalized = placeOf(place);
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
+    const topicId = normalized.topicId || undefined;
+    if (!normalized.groupId && this.store.delegations().some((record) => record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
+    return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), normalized) && (normalized.groupId !== undefined || approval.assistantId === assistantId));
+  }
+
   private hasIdleWork(state: RouterState): boolean {
-    const active = new Set(["running", "queued", "waiting"]);
-    const jobs = this.store.jobs().some((job) => samePlace(placeOf(job), state.place) && active.has(job.status) && (state.place.groupId !== undefined || job.assistantId === state.assistantId));
-    if (jobs) return true;
-    const topicId = state.place.topicId || undefined;
-    if (!state.place.groupId && this.store.delegations().some((record) => record.from === state.assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
-    return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), state.place) && (state.place.groupId !== undefined || approval.assistantId === state.assistantId));
+    return this.hasIdleWorkFor(state.assistantId, state.place);
   }
 
   private alreadyCompactedAfterLastTurn(state: RouterState): boolean {
@@ -1696,10 +1785,46 @@ export class RouterManager {
     return !!compaction && Date.parse(compaction.timestamp) >= assistantAt;
   }
 
+  private currentModelRef(state: RouterState): string | undefined {
+    const model = state.session?.model;
+    return model ? `${model.provider}/${model.id}` : undefined;
+  }
+
+  private lastCompactionFailure(state: RouterState): { turnAt?: number; model?: string } | undefined {
+    const entry = state.manager?.getEntries().findLast(
+      (item) => item.type === "custom" && item.customType === COMPACTION_FAILED_TYPE,
+    );
+    if (!entry || entry.type !== "custom" || !entry.data || typeof entry.data !== "object") return undefined;
+    const data = entry.data as { turnAt?: unknown; model?: unknown };
+    return {
+      ...(typeof data.turnAt === "number" && Number.isFinite(data.turnAt) ? { turnAt: data.turnAt } : {}),
+      ...(typeof data.model === "string" ? { model: data.model } : {}),
+    };
+  }
+
+  private alreadyFailedIdleCompaction(state: RouterState, endedAt: number): boolean {
+    const model = this.currentModelRef(state);
+    const inMemory = state.compactionFailed;
+    if (inMemory && inMemory.turnAt === endedAt && (!inMemory.model || !model || inMemory.model === model)) {
+      return true;
+    }
+    const persisted = this.lastCompactionFailure(state);
+    return Boolean(persisted && persisted.turnAt === endedAt && (!persisted.model || !model || persisted.model === model));
+  }
+
   private canCompactIdle(state: RouterState, now: number): boolean {
     if (!state.session || state.running > 0 || state.session.isStreaming || state.session.isCompacting || state.compactionPromise) return false;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
-    if (endedAt === undefined || now - endedAt < IDLE_COMPACTION_IDLE_MS || state.compactedTurnAt === endedAt || this.hasIdleWork(state) || this.alreadyCompactedAfterLastTurn(state)) return false;
+    if (
+      endedAt === undefined ||
+      now - endedAt < IDLE_COMPACTION_IDLE_MS ||
+      state.compactedTurnAt === endedAt ||
+      this.hasIdleWork(state) ||
+      this.alreadyCompactedAfterLastTurn(state) ||
+      this.alreadyFailedIdleCompaction(state, endedAt)
+    ) {
+      return false;
+    }
     const tokens = state.session.getContextUsage()?.tokens;
     return tokens !== null && tokens !== undefined && tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
   }
@@ -1708,12 +1833,16 @@ export class RouterManager {
     if (!this.canCompactIdle(state, now)) return;
     const session = state.session!;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
+    const modelRef = this.currentModelRef(state);
+    let ran = false;
     const run = (async () => {
+      ran = true;
       try {
         const compactionsBefore = countCompactions(state.manager?.getEntries() ?? []);
         const epochBefore = state.compactEpoch;
         await session.compact();
         if (endedAt !== undefined) state.compactedTurnAt = endedAt;
+        state.compactionFailed = undefined;
         const compactionsAfter = countCompactions(state.manager?.getEntries() ?? []);
         // 仅当会话文件里实际新增了 compaction 条目时才推进代数并刷新记忆 Boot，避免中止时虚增 compactEpoch
         if (compactionsAfter > compactionsBefore) {
@@ -1724,6 +1853,21 @@ export class RouterManager {
           }
         }
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const aborted =
+          state.disposed ||
+          !state.session ||
+          state.session !== session ||
+          /aborted|cancelled/i.test(message);
+        if (!aborted && endedAt !== undefined) {
+          state.compactionFailed = { turnAt: endedAt, ...(modelRef ? { model: modelRef } : {}), reason: message };
+          state.manager?.appendCustomEntry(COMPACTION_FAILED_TYPE, {
+            turnAt: endedAt,
+            ...(modelRef ? { model: modelRef } : {}),
+            reason: message,
+            at: new Date().toISOString(),
+          });
+        }
         console.error(`闲置会话整理失败：${state.key}`, error);
       }
     })();
@@ -1733,22 +1877,28 @@ export class RouterManager {
     } finally {
       if (state.compactionPromise === run) state.compactionPromise = undefined;
       this.maybeRelease(state);
-      this.touch(state);
+      if (ran) this.touch(state);
     }
   }
 
   /**
-   * 定时检查所有会话。会话空闲 30 分钟就从内存里放掉了，闲置满 6 小时的几乎都不在内存里，
-   * 所以按会话文件找：文件够久没动的打开查一次（openSession 里走同一条判定），同一个版本的文件只查一次。
+   * 定时检查所有未关闭的会话。会话空闲 30 分钟就从内存里放掉了，闲置满 6 小时的几乎都不在内存里：
+   * 先从会话文件末尾确认最后一次模型调用过线且未刚压缩，真正需要压缩时才打开，压完立即关闭释放。
    * 一个一个来：整理要调一次模型，不同时压好几个。
    */
   async compactIdleSessions(now = Date.now()): Promise<void> {
     const sessions: { assistantId: string; place?: Place }[] = [
       ...this.store.assistants().flatMap((assistant) => [
         { assistantId: assistant.id },
-        ...this.store.assistantTopics(assistant.id).map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
+        ...this.store
+          .assistantTopics(assistant.id)
+          .filter((topic) => !topic.closedAt)
+          .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
       ]),
-      ...this.store.groups().flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
+      ...this.store
+        .groups()
+        .filter((group) => !group.closedAt)
+        .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
     ];
     for (const { assistantId, place } of sessions) {
       const key = sessionKey(assistantId, place);
@@ -1760,8 +1910,25 @@ export class RouterManager {
       const file = this.sessionFile(assistantId, place);
       const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
       if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
+      if (this.hasIdleWorkFor(assistantId, place)) continue;
+      if (!needsIdleCompactionFromTail(file, now)) {
+        this.idleChecked.set(key, changedAt);
+        continue;
+      }
       this.idleChecked.set(key, changedAt);
-      await this.ensure(assistantId, place).catch((error) => console.error(`闲置会话检查失败：${key}`, error));
+      const opened = await this.ensure(assistantId, place).catch((error) => {
+        console.error(`闲置会话检查失败：${key}`, error);
+        return undefined;
+      });
+      if (!opened) continue;
+      await this.compactIfIdle(opened, now);
+      const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
+      opened.releaseAfterTurn = true;
+      this.maybeRelease(opened);
+      if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
+        this.routers.delete(key);
+      }
     }
   }
 
@@ -2005,9 +2172,12 @@ export class RouterManager {
     const fallback = place?.groupId ? undefined : place;
     try {
       await this.ensure(assistantId, fallback);
-      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch(() => undefined);
+      void this.pushEvent(assistantId, text, details, undefined, fallback, onOutcome).catch((error) => {
+        console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
+      });
       return true;
-    } catch {
+    } catch (error) {
+      console.error(`事件投递失败（无法打开会话 ${sessionKey(assistantId, fallback)}）：`, error);
       return false;
     }
   }
@@ -2094,10 +2264,23 @@ export class RouterManager {
     onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
     const assistantId = state.assistantId;
-    const session = state.session;
-    // 会话已经被丢掉（助手归档等）：这条事件没处可送
-    if (!session) {
+    if (!state.session || !state.manager) {
+      if (state.disposed || this.routers.get(state.key) !== state || !this.store.assistant(assistantId)) {
+        state.running = Math.max(0, state.running - 1);
+        console.error(`事件投递失败：会话已丢弃或助手不存在（${state.key}）`);
+        return false;
+      }
+      try {
+        await this.ensure(assistantId, state.place);
+      } catch (error) {
+        state.running = Math.max(0, state.running - 1);
+        console.error(`事件投递失败（无法打开会话 ${state.key}）：`, error);
+        return false;
+      }
+    }
+    if (!state.session) {
       state.running = Math.max(0, state.running - 1);
+      console.error(`事件投递失败：会话未打开（${state.key}）`);
       return false;
     }
     try {
@@ -2118,6 +2301,14 @@ export class RouterManager {
             this.automaticMemoryRecall(state, knowledgeQuery),
           ]);
       const memoryInitial = knowledgeQuery !== undefined ? this.peekMemoryInitialContext(state) : "";
+      if (!state.session && !state.disposed && this.routers.get(state.key) === state && this.store.assistant(assistantId)) {
+        await this.ensure(assistantId, state.place);
+      }
+      const session = state.session;
+      if (!session) {
+        console.error(`事件投递失败：等待期间会话已关闭（${state.key}）`);
+        return false;
+      }
       await this.refreshTools(state);
       await this.applyConversationModel(state);
       const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${memoryInitial}${knowledge}${memoryRecall}`;
@@ -2155,8 +2346,8 @@ export class RouterManager {
   }
   async delegationResult(assistantId: string, id: string, text: string, urgent = false, place?: Place, files?: string[]): Promise<boolean> {
     const target = placeOf(place);
-    const state = await this.ensure(assistantId, target);
-    const received = () => state.manager!.getEntries().some((entry) => entry.type === "custom_message" && entry.customType === EVENT_TYPE && (entry.details as EventDetails | undefined)?.returnedDelegationId === id);
+    const received = () => this.entries(assistantId, target).some((entry) => entry.type === "custom_message" && entry.customType === EVENT_TYPE && (entry.details as EventDetails | undefined)?.returnedDelegationId === id);
+    await this.ensure(assistantId, target);
     if (received()) return true;
     if (target.topicId) {
       const delegation = this.store.delegation(id);
@@ -2174,19 +2365,23 @@ export class RouterManager {
       undefined,
       target,
     );
-    return success && received();
+    const delivered = received();
+    if (!delivered) {
+      console.error(`转交结果未能写入会话（assistant=${assistantId}, delegation=${id}${target.topicId ? `, topic=${target.topicId}` : ""}, push=${success}）`);
+    }
+    return success && delivered;
   }
 
   /** 将交给群的话题的结论送回发起助手的会话（主对话或话题）；会话条目是去重依据。 */
   async handoverResult(assistantId: string, topicId: string, text: string, place?: Place, handoverAt?: string, files?: string[]): Promise<boolean> {
     const target = placeOf(place);
-    const state = await this.ensure(assistantId, target);
-    const received = () => state.manager!.getEntries().some((entry) => {
+    const received = () => this.entries(assistantId, target).some((entry) => {
       if (entry.type !== "custom_message" || entry.customType !== EVENT_TYPE) return false;
       const details = entry.details as EventDetails | undefined;
       if (details?.handoverTopicId !== topicId) return false;
       return handoverAt ? details.handoverAt === handoverAt : true;
     });
+    await this.ensure(assistantId, target);
     if (received()) return true;
     if (target.topicId) {
       const groupTopic = this.store.group(topicId);
@@ -2210,21 +2405,22 @@ export class RouterManager {
       const latest = this.store.delegation(resumedId);
       const moved = (latest?.toTopicId || undefined) !== (target.topicId || undefined);
       if (!moved && !latest?.turnFinished) {
-        if (state.currentDelegationId === resumedId) this.clearCurrentDelegation(assistantId, target);
+        if (this.currentDelegation(assistantId, target) === resumedId) this.clearCurrentDelegation(assistantId, target);
         this.runtime.delegations.turnEnded(resumedId, "目标助手处理失败或转交被中断", true);
       }
     }
     // 接手助手当轮报错时，已写入会话的结论仍然送达了。
-    return received();
+    const delivered = received();
+    if (!delivered) {
+      console.error(`话题结论未能写入会话（assistant=${assistantId}, topic=${topicId}${target.topicId ? `, targetTopic=${target.topicId}` : ""}）`);
+    }
+    return delivered;
   }
 
   /** 当前会话/话题里是否还有未收口的后台任务、未结转交或未关闭的交群话题。 */
   hasPendingWork(assistantId: string, place?: Place): boolean {
     const normalized = placeOf(place);
-    const activeJobs = this.store
-      .jobs()
-      .some((job) => samePlace(placeOf(job), normalized) && ACTIVE_JOB_STATUSES.has(job.status) && (normalized.groupId !== undefined || job.assistantId === assistantId));
-    if (activeJobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
     if (normalized.groupId !== undefined) return false;
     const topicId = normalized.topicId || undefined;
     const openDelegations = this.store
@@ -2330,9 +2526,11 @@ export class RouterManager {
    */
   private async reportTurnFailure(state: RouterState): Promise<void> {
     const error = state.turnError;
+    const modelName = state.turnErrorModel;
     state.turnError = undefined;
+    state.turnErrorModel = undefined;
     if (!error || state.stalled) return;
-    const text = t("未能回复：模型调用失败（{error}）。可重新发送。", { error: briefModelError(error) });
+    const text = modelCallFailureText(error, modelName, true);
     await this.note(state, "info", text);
     // 单聊里这一行是卡片，不进模型上下文：另记一句，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
     if (!state.place.groupId) await this.remember(state.assistantId, text, state.place).catch(() => undefined);
@@ -2455,8 +2653,9 @@ export class RouterManager {
   async remember(assistantId: string, text: string, place?: Place): Promise<void> {
     const gid = this.groupFor(assistantId, place)?.id;
     const target = gid ? { groupId: gid } : place?.groupId ? undefined : place;
-    const state = await this.ensure(assistantId, target);
+    let state = await this.ensure(assistantId, target);
     await this.waitForCompaction(state);
+    if (!state.session) state = await this.ensure(assistantId, target);
     await state.session!.sendCustomMessage({ customType: CONTEXT_TYPE, content: `${nowBlock(this.runtime, assistantId, target)}\n\n[hob-event] ${text}`, display: false }, { triggerTurn: false });
   }
 
@@ -2562,6 +2761,9 @@ export class RouterManager {
       ]);
       await previousDelivery;
       await this.waitForCompaction(state);
+      if (!state.session && !state.disposed && this.routers.get(state.key) === state && this.store.assistant(state.assistantId)) {
+        await this.ensure(state.assistantId, state.place);
+      }
       if (state.memoryBootRefresh) await state.memoryBootRefresh;
       const memoryInitial = this.peekMemoryInitialContext(state);
       const promptText = `${text}${memoryInitial}${knowledge}${memoryRecall}`;
@@ -2952,7 +3154,7 @@ export class RouterManager {
       if (!pick) return;
       const model = await this.runtime.pi.model(pick.ref);
       const turns = place?.groupId
-        ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker)
+        ? groupHistory(this.store.groupItems(place.groupId), (speaker) => speaker === "user" ? "用户" : this.store.assistant(speaker)?.name ?? speaker, MAX_FOLLOW_UP_HISTORY_CHARS)
         : routerHistory(this.entries(assistantId, place));
       const suggestions = await generateFollowUpSuggestions(await this.runtime.pi.runtime(), model, turns, { home: this.runtime.home, assistantId });
       if ((this.suggestionEpoch.get(key) ?? 0) !== epoch || !suggestions.length) return;
@@ -2994,6 +3196,7 @@ export class RouterManager {
     const jobCutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const update = this.runtime.update.status();
     const pluginUpdates = this.runtime.pluginUpdates.sync();
+    const appUpdates = this.runtime.appUpdates.sync();
     return {
       assistants: this.store.assistants().map((assistant) => this.summary(assistant)),
       assistantTopics: this.runtime.assistantTopics.allSummaries(),
@@ -3009,6 +3212,7 @@ export class RouterManager {
       faces: [...this.runtime.faces.list()],
       ...(update ? { update } : {}),
       pluginUpdates,
+      appUpdates,
     };
   }
 

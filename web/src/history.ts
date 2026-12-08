@@ -5,6 +5,8 @@
 import {
   applyRoute,
   backPanel,
+  closeApp,
+  closeFeedWatch,
   closeImageViewer,
   closeKnowledge,
   closePlugins,
@@ -24,7 +26,26 @@ import {
 import { routeHash } from "./route.ts";
 import { isNarrow } from "./theme.ts";
 
-type Layer = "plugins" | "pluginDetail" | "stars" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
+type Layer = "plugins" | "pluginDetail" | "stars" | "apps" | "app" | "feed" | "feedWatch" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
+
+function pushChatLayers(s: State, out: Layer[], sheet = s.sheet, panelStack = s.panelStack ?? []) {
+  if ((s.gsel || (s.sel && s.assistants?.some((a) => a.id === s.sel && Boolean(a.topics)))) && s.mobile !== "list") out.push("topics");
+  if (s.mobile === "chat" && (s.sel || s.gsel)) out.push("chat");
+  if (sheet) out.push("sheet");
+  for (const _page of panelStack) out.push("panelPage");
+}
+
+function pushAppLayers(s: State, out: Layer[], ctx: { openAppId?: string | null; appReturn?: State["appReturn"]; appReturnSheet?: boolean; appFromTab?: boolean }) {
+  if (ctx.appReturn) {
+    pushChatLayers(s, out, ctx.appReturnSheet ?? false, ctx.appReturn);
+    if (ctx.openAppId) out.push("app");
+  } else if (ctx.appFromTab) {
+    if (ctx.openAppId) out.push("app");
+  } else {
+    out.push("apps");
+    if (ctx.openAppId) out.push("app");
+  }
+}
 
 /** 当前从底到顶叠着哪几层。 */
 export function layers(s: State, narrow: boolean): Layer[] {
@@ -37,14 +58,21 @@ export function layers(s: State, narrow: boolean): Layer[] {
     out.push("knowledge");
   } else if (s.page === "stars") {
     out.push("stars");
+  } else if (s.page === "feed") {
+    if (!s.feedFromTab) out.push("feed");
+    if (s.feedWatchOpen) out.push("feedWatch");
+  } else if (s.page === "apps") {
+    pushAppLayers(s, out, s);
   } else if (s.page === "settings") {
-    out.push("settings");
+    if (s.settingsReturn) {
+      pushAppLayers(s, out, s.settingsReturn);
+    } else {
+      out.push("settings");
+    }
     if (s.section) out.push("section");
     if (s.sub) out.push("sub");
   } else {
-    if ((s.gsel || (s.sel && s.assistants?.some((a) => a.id === s.sel && Boolean(a.topics)))) && s.mobile !== "list") out.push("topics");
-    if (s.mobile === "chat" && (s.sel || s.gsel)) out.push("chat");
-    if (s.sheet) out.push("sheet");
+    pushChatLayers(s, out, s.sheet, []);
   }
   for (const _page of s.panelStack) out.push("panelPage");
   if (s.viewer) out.push("viewer");
@@ -55,6 +83,10 @@ const CLOSE: Record<Layer, () => void> = {
   plugins: closePlugins,
   pluginDetail: () => openPlugins(),
   stars: goHome,
+  apps: goHome,
+  app: closeApp,
+  feed: goHome,
+  feedWatch: closeFeedWatch,
   panelPage: backPanel,
   viewer: closeImageViewer,
   sheet: closeSheet,
@@ -85,10 +117,11 @@ export function startHistory(narrow: () => boolean = isNarrow) {
   // 手机上一打开就在对话里（从通知点进来）：第一条历史记成首页，等首帧画完再压对话这一条。
   // iPhone 侧滑会跳过脚本在没有点按时压的历史，只有第一条一定回得去，所以它得是首页；
   // 侧滑时 WebKit 也可能按这条的地址重新加载，地址是首页才回到首页
+  let active = true;
   let booting = narrow() && layers(getState(), true).length > 0;
   history.replaceState({ hobDepth: 0 }, "", booting ? location.pathname + search() : url());
   lastDesktopUrl = url();
-  if (booting) requestAnimationFrame(() => requestAnimationFrame(() => { booting = false; sync(); }));
+  if (booting) requestAnimationFrame(() => requestAnimationFrame(() => { if (!active) return; booting = false; sync(); }));
 
   const sync = () => {
     // 退历史（history.go）是异步的，等它落地再改地址，免得改到正要离开的那条
@@ -128,7 +161,7 @@ export function startHistory(narrow: () => boolean = isNarrow) {
     if (url() !== location.pathname + location.search + location.hash) history.replaceState(history.state, "", url());
   };
 
-  window.addEventListener("popstate", (event) => {
+  const onPop = (event: PopStateEvent) => {
     if (skipPops > 0) {
       skipPops--;
       sync();
@@ -155,14 +188,20 @@ export function startHistory(narrow: () => boolean = isNarrow) {
     }
     popping = false;
     sync();
-  });
+  };
+  window.addEventListener("popstate", onPop);
 
   // 一次点击里的几次状态变化（收右栏、换对话、开任务）合成一次再对历史
   let queued = false;
-  subscribe(() => {
+  const unsub = subscribe(() => {
     if (queued) return;
     queued = true;
-    queueMicrotask(() => { queued = false; sync(); });
+    queueMicrotask(() => { queued = false; if (active) sync(); });
   });
   sync();
+  return () => {
+    active = false;
+    window.removeEventListener("popstate", onPop);
+    unsub();
+  };
 }

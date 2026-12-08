@@ -10,6 +10,9 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type {
   AboutInfo,
+  BackupRestoreBody,
+  BackupSaveBody,
+  BackupSettings,
   ClaudeCodeSettings,
   Assistant,
   HobEvent,
@@ -33,12 +36,16 @@ import type {
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
+import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
+import { startAppPublishJob } from "./app-publish.ts";
+import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
 import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { checkDesktopUrl } from "./desktop.ts";
+import { NewerBackupVersionError } from "./backup-restore.ts";
 import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
@@ -272,6 +279,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     const hadLocale = runtime.settings.settings.general.locale !== undefined;
+    const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
     let next;
     try {
       next = runtime.settings.patch(body.revision, patch);
@@ -279,6 +287,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
+    if (patch.cleanup !== undefined) {
+      const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
+      runtime.cleanup.noteSettingsChanged({ becameEnabled: !prevCleanupEnabled && nextCleanupEnabled });
+    }
     if (next.settings.general.locale) setLocale(next.settings.general.locale);
     if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
     if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
@@ -292,6 +304,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.proactive.reload();
     runtime.feed.reload();
     runtime.homeSuggestions.reload();
+    runtime.backup.reload();
+    runtime.cleanup.reload();
     // 关掉推荐提问：已经想好、还在输入框上方的那几句一起清掉，不等到下一轮
     if (!backgroundSettings(next.settings.general).followUp) router.clearAllSuggestions();
     return c.json(next);
@@ -366,6 +380,90 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
   });
 
+  app.get("/api/backup", (c) => c.json(runtime.backup.view()));
+  app.put("/api/backup", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<BackupSaveBody>;
+    if (typeof body.revision !== "number" || !body.backup || typeof body.backup !== "object") {
+      return c.json({ error: "备份配置无效。" }, 400);
+    }
+    try {
+      const saved = runtime.backup.saveConfig(body as BackupSaveBody);
+      if (!saved) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
+      return c.json(saved);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] };
+    return c.json(await runtime.backup.testConnection(body.backup ? { backup: body.backup, secrets: body.secrets } : undefined));
+  });
+  app.post("/api/backup/run", async (c) => {
+    const res = await runtime.backup.runNow();
+    if (res.busy) return c.json({ error: res.error ?? "正在备份" }, 409);
+    if (!res.ok) return c.json({ error: res.error ?? "备份失败", view: runtime.backup.view() }, 400);
+    return c.json({ ...res, view: runtime.backup.view() });
+  });
+  app.get("/api/backup/recovery-kit", (c) => {
+    const text = runtime.backup.recoveryKitText();
+    return c.body(text, 200, {
+      "content-type": "text/plain; charset=utf-8",
+      "content-disposition": 'attachment; filename="hob-recovery-kit.txt"',
+    });
+  });
+  app.get("/api/backup/archives", async (c) => {
+    try {
+      return c.json({ archives: await runtime.backup.listArchives() });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/inspect", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { archiveName?: unknown; password?: unknown };
+    if (typeof body.archiveName !== "string" || !body.archiveName.trim()) {
+      return c.json({ error: "未指定要检查的备份文件。" }, 400);
+    }
+    try {
+      const result = await runtime.backup.inspectArchive(
+        body.archiveName.trim(),
+        typeof body.password === "string" ? body.password : undefined,
+      );
+      return c.json(result);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+  app.post("/api/backup/restore", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<BackupRestoreBody>;
+    if (typeof body.archiveName !== "string" || !body.archiveName.trim() || !Array.isArray(body.categories)) {
+      return c.json({ error: "恢复参数无效。" }, 400);
+    }
+    try {
+      const result = await runtime.backup.stageRestore({
+        archiveName: body.archiveName.trim(),
+        password: typeof body.password === "string" ? body.password : undefined,
+        categories: body.categories,
+        confirmNewerVersion: body.confirmNewerVersion === true,
+      });
+      return c.json(result);
+    } catch (error) {
+      const status = error instanceof NewerBackupVersionError ? 409 : 400;
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : String(error),
+          ...(error instanceof NewerBackupVersionError
+            ? { newerVersion: true, backupVersion: error.backupVersion, currentVersion: error.currentVersion }
+            : {}),
+        },
+        status,
+      );
+    }
+  });
+  app.delete("/api/backup/restore", (c) => {
+    const view = runtime.backup.cancelRestore();
+    return c.json({ view });
+  });
+
   app.get("/api/skills", async (c) => {
     const memory = runtime.settings.memory();
     const skillsCap = runtime.memory.activeSkillsCapability(memory.provider);
@@ -429,6 +527,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     let view: ReturnType<typeof runtime.plugins.store.view>;
     try { view = runtime.plugins.store.view(id); }
     catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [] }; }
+    if (view.plugin.source !== OFFICIAL_SOURCE && view.plugin.source !== "custom" && view.plugin.source !== "local" && view.plugin.source !== "builtin") {
+      const matchedSource = runtime.plugins.store.sources.list().find((s) => s.id === view.plugin.source);
+      if (matchedSource) {
+        view = { ...view, plugin: { ...view.plugin, sourceName: matchedSource.name } };
+      } else if (view.plugin.sourceName === "Hob 官方") {
+        view = { ...view, plugin: { ...view.plugin, sourceName: view.plugin.source } };
+      }
+    }
     const services = runtime.plugins.states(id);
     const appOnly = (tool: { _meta?: unknown }) => {
       const meta = tool._meta && typeof tool._meta === "object" && !Array.isArray(tool._meta) ? tool._meta as Record<string, unknown> : undefined;
@@ -536,8 +642,42 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const store = runtime.plugins.store;
       await store.sources.open();
       const installed = store.list();
-      return c.json({ sources: store.sources.list().map(source => ({ ...source, ...(source.error ? { error: userError(source.error) } : {}), refreshing: store.sources.isRefreshing(source.id) })), plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })) });
+      const installedApps = runtime.apps.list();
+      const apps = store.sources.appCatalog().map(({ path: _path, ...entry }) => ({
+        ...entry,
+        official: entry.source === OFFICIAL_SOURCE,
+        installedAssistants: installedApps
+          .filter((rec) => rec.source?.appId === entry.id || rec.id === entry.id)
+          .map((rec) => rec.assistantId),
+        ...(entry.error ? { error: userError(entry.error) } : {}),
+      }));
+      return c.json({
+        sources: store.sources.list().map(source => ({
+          ...source,
+          git: isGitSourceUrl(source.url),
+          official: source.id === OFFICIAL_SOURCE,
+          ...(source.error ? { error: userError(source.error) } : {}),
+          refreshing: store.sources.isRefreshing(source.id),
+        })),
+        plugins: store.catalog().map(({ path: _path, ...p }) => ({ ...p, ...(p.error ? { error: userError(p.error) } : {}), installed: installed.some(item => item.id === p.id && item.source === p.source) })),
+        apps,
+      });
     } catch (error) { return c.json({ error: pluginError(error) }, 500); }
+  });
+  app.get("/api/market/apps/:id/icon", (c) => {
+    try {
+      const icon = runtime.plugins.store.sources.appIcon(c.req.param("id"), c.req.query("source"));
+      if (!icon) return c.notFound();
+      return new Response(new Uint8Array(icon.content), {
+        headers: {
+          "Content-Type": icon.type,
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        },
+      });
+    } catch {
+      return c.notFound();
+    }
   });
   app.post("/api/plugins/sources", async c => {
     const body = await c.req.json().catch(() => null) as { url?: unknown } | null;
@@ -1948,26 +2088,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const memberModels = Object.fromEntries(parent.members.flatMap((id) => {
       const assistant = store.assistant(id);
       if (!assistant) return [];
-      return [[id, {
-        conversation: groupModelPick(assistant, parent, runtime.models, settings, "conversation", overrides),
-        work: groupModelPick(assistant, parent, runtime.models, settings, "work", overrides),
-      }]];
+      return [[id, groupModelPick(assistant, parent, runtime.models, settings, overrides)]];
     }));
     const hiddenRules = isTopic ? topicHiddenRules(store.groupParentRules(parent.id), store.groupRuleOverrides(selected.id)) : [];
     const replyMode = {
       value: selected.replyMode ?? ("owner" as const),
       source: isTopic && selected.overrides?.replyMode !== undefined ? ("topic" as const) : ("group" as const),
     };
-    const models = {
-      conversation: groupDefaultModelPick(parent, overrides, runtime.models, settings, "conversation"),
-      work: groupDefaultModelPick(parent, overrides, runtime.models, settings, "work"),
-    };
+    const defaultModel = groupDefaultModelPick(parent, overrides, runtime.models, settings);
     return c.json({
       group: selected,
       rules: store.groupRules(selected.id),
       hiddenRules,
       replyMode,
-      models,
+      defaultModel,
       memberModels,
     });
   });
@@ -2347,6 +2481,34 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ ok: true });
   });
 
+  app.put("/api/jobs/:id/keep-work", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { keepWork?: unknown };
+    if (typeof body.keepWork !== "boolean") return c.json({ error: "keepWork 要填 true 或 false" }, 400);
+    try {
+      return c.json({ job: jobs.setKeepWork(c.req.param("id"), body.keepWork) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: message }, message.includes("不存在") ? 404 : 400);
+    }
+  });
+
+  app.get("/api/storage", (c) => c.json(runtime.cleanup.storageView()));
+
+  app.post("/api/storage/refresh", async (c) => {
+    return c.json({ stats: await runtime.cleanup.refreshStats() });
+  });
+
+  app.post("/api/storage/cleanup", async (c) => {
+    try {
+      const result = await runtime.cleanup.runCleanup("manual");
+      const { stats } = runtime.cleanup.storageView();
+      return c.json({ result, stats });
+    } catch (error) {
+      const { stats } = runtime.cleanup.storageView();
+      return c.json({ error: error instanceof Error ? error.message : String(error), stats }, 400);
+    }
+  });
+
   app.get("/api/knowledge", async (c) => {
     const limit = Number(c.req.query("limit"));
     const exact = c.req.query("exact") === "1" || c.req.query("exact") === "true";
@@ -2509,7 +2671,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const job = store.job(c.req.param("id"));
     if (!job) return c.json({ error: "任务不存在" }, 404);
     try {
-      return c.json(listJobFiles(job.cwd ?? store.workDir(job.id), c.req.query("path")));
+      return c.json(listJobFiles(job.cwd ?? store.workDirPath(job.id, job.assistantId), c.req.query("path")));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : "无法读取工作目录" }, 400);
     }
@@ -2623,10 +2785,60 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     runtime.apps.resetKey(rec);
     return c.json({ key: rec.key!, url: runtime.apps.keyUrl(rec) });
   });
+  app.post("/api/apps/install", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { appId?: unknown; source?: unknown; assistantId?: unknown; values?: unknown; start?: unknown } | null;
+    try {
+      const appId = typeof body?.appId === "string" ? body.appId.trim() : "";
+      const assistantId = typeof body?.assistantId === "string" ? body.assistantId.trim() : "";
+      if (!appId) throw new Error("缺少 appId");
+      if (!assistantId) throw new Error("请选择要装到哪个助手下");
+      const source = typeof body?.source === "string" && body.source.trim() ? body.source.trim() : undefined;
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      const start = typeof body?.start === "boolean" ? body.start : undefined;
+      return c.json(await installMarketApp(runtime, { appId, source, assistantId, values, start }));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/update", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { confirmOverwrite?: unknown; values?: unknown };
+    try {
+      const values = body?.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, unknown>) : undefined;
+      return c.json(await updateMarketApp(runtime, rec.id, { confirmOverwrite: body?.confirmOverwrite === true, values }));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/rollback", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    try {
+      return c.json(await rollbackMarketApp(runtime, rec.id));
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
+  app.post("/api/apps/:id/publish", async (c) => {
+    const rec = appOrNotFound(c);
+    if (!rec) return c.json({ error: "应用不存在" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { sourceId?: unknown; note?: unknown } | null;
+    const sourceId = typeof body?.sourceId === "string" ? body.sourceId.trim() : "";
+    if (!sourceId) return c.json({ error: t("请选择要发布到哪个市场来源") }, 400);
+    const note = typeof body?.note === "string" ? body.note : undefined;
+    try {
+      const job = await startAppPublishJob(runtime, rec.id, { sourceId, ...(note !== undefined ? { note } : {}) });
+      return c.json({ job });
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, 400);
+    }
+  });
   app.delete("/api/apps/:id", (c) => {
     const rec = appOrNotFound(c);
     if (!rec) return c.json({ error: "应用不存在" }, 404);
     runtime.apps.remove(rec);
+    runtime.appUpdates.refresh();
     return c.json({ ok: true });
   });
 

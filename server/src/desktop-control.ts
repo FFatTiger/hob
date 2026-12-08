@@ -1,6 +1,5 @@
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage } from "node:http";
-import type { serve } from "@hono/node-server";
 import type { Duplex } from "node:stream";
 import type { HobRuntime } from "./runtime.ts";
 import { validCookie } from "./http.ts";
@@ -106,7 +105,8 @@ export class RfbClientFilter {
   }
 }
 
-export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeTimeoutMs?: number }): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+  const handshakeTimeoutMs = options?.handshakeTimeoutMs ?? VNC_HANDSHAKE_TIMEOUT_MS;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576 });
   const handle = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pendingError = () => undefined;
@@ -141,7 +141,7 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
       upstream.terminate();
       reject("502 Bad Gateway");
     };
-    const deadline = setTimeout(failed, VNC_HANDSHAKE_TIMEOUT_MS);
+    const deadline = setTimeout(failed, handshakeTimeoutMs);
     deadline.unref();
     // 一直挂着：settled 之后它什么都不做，只是不让上游的错误变成未处理异常
     upstream.on("error", failed);
@@ -180,16 +180,4 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
     handle,
     close: () => { for (const client of wss.clients) client.terminate(); wss.close(); },
   };
-}
-
-export function attachDesktopWebSocket(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const endpoint = createDesktopUpgrade(runtime);
-  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    let pathname = "";
-    try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { return; }
-    if (pathname !== "/api/desktop/vnc") return;
-    endpoint.handle(req, socket, head);
-  };
-  server.on("upgrade", upgrade);
-  return () => { server.off("upgrade", upgrade); endpoint.close(); };
 }

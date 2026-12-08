@@ -20,11 +20,6 @@ export function isLayout(value: unknown): value is Layout {
   return typeof value === "string" && (LAYOUT_IDS as readonly string[]).includes(value);
 }
 
-/** 没存过、或者存的值坏了，都按默认的圆角走。 */
-export function layoutOf(value: unknown): Layout {
-  return isLayout(value) ? value : DEFAULT_LAYOUT;
-}
-
 /** 圆角是默认样式，页面上不用挂 data-layout；平铺才挂。 */
 export function layoutAttr(id: Layout): string | null {
   return id === DEFAULT_LAYOUT ? null : id;

@@ -589,6 +589,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
   const rawValues = isObject(input.form_value) ? input.form_value : {};
   const content: McpElicitationContent = {};
   const displayFields: Record<string, unknown> = {};
+  const cardValues: Record<string, unknown> = {};
   const errors: Record<string, string> = {};
 
   for (const field of parsed.fields) {
@@ -596,7 +597,9 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
     if (field.kind === "boolean") {
       const value = typeof raw === "boolean" ? raw : field.default ?? false;
       content[field.name] = value;
-      displayFields[field.name] = field.sensitive ? MASKED : value;
+      const shown = field.sensitive ? MASKED : value;
+      displayFields[field.name] = shown;
+      cardValues[field.name] = shown;
       continue;
     }
 
@@ -632,7 +635,9 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
         continue;
       }
       content[field.name] = parsedNum;
-      displayFields[field.name] = field.sensitive ? MASKED : parsedNum;
+      const shown = field.sensitive ? MASKED : parsedNum;
+      displayFields[field.name] = shown;
+      cardValues[field.name] = shown;
       continue;
     }
 
@@ -644,7 +649,8 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
         continue;
       }
       content[field.name] = selected;
-      displayFields[field.name] = option.label;
+      displayFields[field.name] = field.sensitive ? MASKED : option.label;
+      cardValues[field.name] = field.sensitive ? MASKED : selected;
       continue;
     }
 
@@ -665,6 +671,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
       }
       content[field.name] = selected;
       displayFields[field.name] = field.sensitive ? MASKED : selected.map((item) => optionMap.get(item) ?? item);
+      cardValues[field.name] = field.sensitive ? MASKED : selected;
       continue;
     }
 
@@ -679,10 +686,13 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
       continue;
     }
     content[field.name] = text;
-    displayFields[field.name] = field.sensitive ? MASKED : text;
+    const shown = field.sensitive ? MASKED : text;
+    displayFields[field.name] = shown;
+    cardValues[field.name] = shown;
   }
 
   if (Object.keys(errors).length) return { ok: false, errors };
+  const hasDistinctValues = Object.keys(cardValues).some((key) => JSON.stringify(cardValues[key]) !== JSON.stringify(displayFields[key]));
   return {
     ok: true,
     mcpResult: { action: "accept", content },
@@ -690,6 +700,7 @@ export function resolveElicitationAction(parsed: ParsedMcpElicitation, input: Ca
       action: input.action,
       buttonText: input.button_text || t("已提交"),
       fields: displayFields,
+      ...(hasDistinctValues ? { values: cardValues } : {}),
     },
   };
 }

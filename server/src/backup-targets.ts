@@ -20,7 +20,7 @@ import * as https from "node:https";
 import { isIP, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { connect as tlsConnect, type PeerCertificate } from "node:tls";
 import type {
@@ -943,8 +943,8 @@ class PinnedCertAgent extends https.Agent {
 
   override createConnection(
     options: http.ClientRequestArgs,
-    callback?: (err: Error | null, socket: Socket) => void,
-  ): Socket {
+    callback?: (err: Error | null, stream: Duplex) => void,
+  ): Duplex | null | undefined {
     const host = unbracketIpv6(String(options.host ?? options.hostname ?? ""));
     const port = Number(options.port) || 443;
     const sock = tlsConnect({
@@ -968,19 +968,21 @@ class PinnedCertAgent extends https.Agent {
           const err = new Error(
             `WebDAV 服务器证书指纹不匹配（期望 ${expectedDisplay}，实际 ${actualFp || "未知"}），已拒绝连接。`,
           );
+          sock.on("error", () => {});
           sock.destroy();
           callback?.(err, sock);
           return;
         }
         callback?.(null, sock);
       } catch (err) {
+        sock.on("error", () => {});
         sock.destroy();
         callback?.(err instanceof Error ? err : new Error(String(err)), sock);
       }
     };
     sock.once("error", onErr);
     sock.once("secureConnect", onSecure);
-    return sock;
+    return undefined;
   }
 }
 

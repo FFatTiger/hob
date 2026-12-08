@@ -221,8 +221,7 @@ vi.mock("../store.ts", () => ({
 vi.mock("./CommandPalette.tsx", () => ({ cmdkShortcut: () => "⌘K", triggerCommandPalette: vi.fn() }));
 vi.mock("./Usage.tsx", () => ({ UsageSection: () => null }));
 vi.mock("./AppsSettings.tsx", () => ({ AppsSettingsSection: () => null }));
-vi.mock("./BackupSettings.tsx", () => ({ BackupSettingsSection: () => null }));
-vi.mock("./StorageSettings.tsx", () => ({ StorageSettingsSection: () => null }));
+vi.mock("./StorageBackupSettings.tsx", () => ({ StorageBackupSettingsSection: () => null }));
 vi.mock("./AvatarPicker.tsx", () => ({ AvatarPicker: () => null }));
 vi.mock("./SeriesDetail.tsx", () => ({ SeriesDetail: () => null }));
 vi.mock("./SeriesDesign.tsx", () => ({ SeriesDesign: () => null }));

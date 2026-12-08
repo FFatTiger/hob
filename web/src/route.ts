@@ -1,7 +1,7 @@
 // 地址里的 hash 和页面的对应：#/chat/<助手 id>[/<右栏的页>]、#/group/<群 id>[/<右栏的页>]、#/settings[/<分栏>]。首页没有 hash。
 import type { PanelPage } from "./panel-stack.ts";
 
-export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "storage", "backup", "usage", "background", "push", "about"] as const;
+export const SETTINGS_SECTIONS = ["general", "appearance", "rules", "providers", "models", "memory", "image", "knowledge", "search", "skills", "desktop", "apps", "work", "storage", "usage", "background", "push", "about"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 type RouteState = { page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed"; feedWatchOpen?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; section: SettingsSection | null; sel: string | null; gsel?: string | null; tsel?: string | null; mobile: "list" | "topics" | "chat"; panelStack?: PanelPage[]; sub?: { kind: string; id?: string } | null; openAppId?: string | null };
@@ -61,7 +61,8 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
   }
   if (kind === "settings") {
     if (value === "mcp") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: "installed" };
-    const section = SETTINGS_SECTIONS.find((s) => s === value) ?? null;
+    const mapped = value === "backup" ? "storage" : value;
+    const section = SETTINGS_SECTIONS.find((s) => s === mapped) ?? null;
     if (section === "appearance" && panel === "series") {
       const avatarSeries = decode(panelArg);
       return { sel: null, settings: true, section, avatarSeries: avatarSeries || null };

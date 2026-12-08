@@ -17,16 +17,17 @@ describe("群资源", () => {
     const group = (await api.groupProfile("g-dev")).group;
     const member = group.members[0]!;
     const pick = { ref: "demo/model", thinking: "high" as const };
-    await api.patchGroup("g-dev", { models: { conversation: pick, work: pick } });
-    expect((await api.groupProfile("g-dev")).memberModels[member]?.conversation).toEqual({ source: "group", pick, inherited: { source: "group", pick } });
-    expect((await api.groupProfile("g-dev")).memberModels[member]?.work).toEqual({ source: "group", pick, inherited: { source: "group", pick } });
+    await api.patchGroup("g-dev", { models: { default: pick } });
+    expect((await api.groupProfile("g-dev")).defaultModel).toEqual({ source: "group", pick });
+    expect((await api.groupProfile("g-dev")).memberModels[member]).toEqual({ source: "group", pick, inherited: { source: "group", pick } });
     const override = { ref: "demo/override", thinking: "high" as const };
-    await expect(api.patchGroupMemberModels("g-dev", member, { conversation: override } as never)).rejects.toThrow("成员只能单设任务模型");
-    await api.patchGroupMemberModels("g-dev", member, { work: override });
-    expect((await api.groupProfile("g-dev")).memberModels[member]?.work).toEqual({ source: "member", pick: override, inherited: { source: "group", pick } });
-    await api.patchGroupMemberModels("g-dev", member, { work: null });
-    await api.patchGroup("g-dev", { models: { conversation: null, work: null } });
-    expect(["assistant", "global"]).toContain((await api.groupProfile("g-dev")).memberModels[member]?.work.source);
+    await expect(api.patchGroupMemberModels("g-dev", member, { conversation: override } as never)).rejects.toThrow("模型设置无效");
+    await api.patchGroupMemberModels("g-dev", member, { model: override });
+    expect((await api.groupProfile("g-dev")).memberModels[member]).toEqual({ source: "member", pick: override, inherited: { source: "group", pick } });
+    await api.patchGroupMemberModels("g-dev", member, { model: null });
+    await api.patchGroup("g-dev", { models: { default: null } });
+    expect((await api.groupProfile("g-dev")).defaultModel).toEqual({ source: "eachMember" });
+    expect(["assistant", "global"]).toContain((await api.groupProfile("g-dev")).memberModels[member]?.source);
   });
 
   it("继承模型文字按服务端来源显示", () => {

@@ -137,14 +137,14 @@ describe("issue 269 step 3 component fixes", () => {
       setNotice: vi.fn(),
     };
 
-    // 1. 群话题：读话题层覆盖、写 patchGroup(topic.id)、跟随发 null
+    // 1. 群话题：读话题层覆盖、写 patchGroup(topic.id, { models: { default } })、跟随发 null
     const parentGroup: GroupSummary = {
       id: "g-1",
       name: "交付群",
       purpose: "协作",
       ownerId: "planner",
       members: ["planner"],
-      models: { conversation: { ref: "p/m-group", thinking: "off" } },
+      models: { default: { ref: "p/m-group", thinking: "off" } },
       createdAt: "2026-11-26T00:00:00Z",
       unread: 0,
       busy: [],
@@ -154,21 +154,27 @@ describe("issue 269 step 3 component fixes", () => {
       id: "gt-1",
       parentId: "g-1",
       name: "发版排查",
-      models: { conversation: { ref: "p/m-topic", thinking: "off" } },
-      overrides: { models: { conversation: { ref: "p/m-topic", thinking: "off" } } },
+      models: { default: { ref: "p/m-topic", thinking: "off" } },
+      overrides: { models: { default: { ref: "p/m-topic", thinking: "off" } } },
     };
 
     const gHelper = composerModelHelper({ g: groupTopic, parentGroup, models, settings });
-    expect(gHelper.own("conversation")?.ref).toBe("p/m-topic");
-    expect(gHelper.current("conversation")).toBe("TopicModel");
-    expect(gHelper.follow("conversation")).toBe("跟随群 · GroupModel");
+    expect(gHelper.own("default")?.ref).toBe("p/m-topic");
+    expect(gHelper.current("default")).toBe("本话题 · TopicModel");
+    expect(gHelper.follow("default")).toBe("跟随群 · GroupModel");
 
-    await gHelper.save("conversation", "p/m-next", ops);
-    expect(ops.patchGroup).toHaveBeenCalledWith("gt-1", { models: { conversation: { ref: "p/m-next", thinking: "off" } } });
+    await gHelper.save("default", "p/m-next", ops);
+    expect(ops.patchGroup).toHaveBeenCalledWith("gt-1", { models: { default: { ref: "p/m-next", thinking: "off" } } });
     expect(ops.loadGroupProfile).toHaveBeenCalledWith("gt-1");
 
-    await gHelper.save("conversation", "", ops);
-    expect(ops.patchGroup).toHaveBeenLastCalledWith("gt-1", { models: { conversation: null } });
+    await gHelper.save("default", "", ops);
+    expect(ops.patchGroup).toHaveBeenLastCalledWith("gt-1", { models: { default: null } });
+
+    // 1b. 群综合与无默认时：跟随写「跟随各成员」
+    const bareGroup: GroupSummary = { ...parentGroup, models: undefined };
+    const bareTopic: GroupSummary = { ...groupTopic, models: undefined, overrides: {} };
+    expect(composerModelHelper({ g: bareGroup, models, settings }).current("default")).toBe("跟随各成员");
+    expect(composerModelHelper({ g: bareTopic, parentGroup: bareGroup, models, settings }).current("default")).toBe("跟随各成员");
 
     // 2. 助手话题：读 assistantTopicConfigs、写 patchAssistantTopicConfig、跟随发 null
     const assistant: AssistantSummary = {

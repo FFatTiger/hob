@@ -23,6 +23,7 @@ import type {
   EffectiveRule,
   Face,
   Group,
+  GroupDefaultModel,
   GroupItem,
   GroupItemsPage,
   GroupMemberModel,
@@ -91,6 +92,7 @@ import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/typ
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type FeedPost, type HobApi } from "./api.ts";
 import { currentLocale } from "../../shared/i18n.ts";
+import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
 import { guessModelScores } from "../../shared/model-note.ts";
@@ -4247,8 +4249,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
 
     const parentGroup = db.groups.find((item) => item.id === "g-dev")!;
     parentGroup.members = ["po", "dev", "qa", "arch"];
-    parentGroup.models = { conversation: { ref: longClaude, thinking: "medium" }, work: { ref: longCodex, thinking: "high" } };
-    parentGroup.memberModels = { dev: { work: { ref: longGemini, thinking: "high" } } };
+    parentGroup.models = { default: { ref: longClaude, thinking: "medium" } };
+    parentGroup.memberModels = { dev: { model: { ref: longGemini, thinking: "high" } } };
     parentGroup.replyMode = "owner";
     parentGroup.busy = ["qa"];
 
@@ -4260,12 +4262,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       replyMode: "all",
       overrides: {
         replyMode: "all",
-        models: { conversation: { ref: longGemini, thinking: "high" } },
-        memberModels: { po: { work: { ref: longClaude, thinking: "high" } } },
+        models: { default: { ref: longGemini, thinking: "high" } },
+        memberModels: { po: { model: { ref: longClaude, thinking: "high" } } },
       },
       memberModels: {
         ...parentGroup.memberModels,
-        po: { work: { ref: longClaude, thinking: "high" } },
+        po: { model: { ref: longClaude, thinking: "high" } },
       },
       busy: ["dev"],
       unread: 0,
@@ -6138,46 +6140,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const isTopic = Boolean(selected.parentId);
       const ov: TopicOverrides = isTopic ? (selected.overrides ?? {}) : {};
       const models = db.settings.settings.models;
-      const defaultModel = (key: "conversation" | "work"): GroupMemberModel => {
-        const topicPick = isTopic ? ov.models?.[key] : undefined;
-        const groupPick = group.models?.[key];
-        const inheritedPick = groupPick ?? models[key];
-        const inheritedSource: InheritedGroupModel["source"] = groupPick ? "group" : "global";
-        const pick = topicPick ?? inheritedPick;
-        const source: GroupMemberModel["source"] = topicPick ? "topic" : inheritedSource;
-        return { source, pick, inherited: isTopic ? { source: inheritedSource, pick: inheritedPick } : { source: "global", pick: models[key] } };
-      };
+      const groupDef = readGroupDefaultModel(group.models);
+      const topicDef = isTopic ? readGroupDefaultModel(ov.models) : undefined;
+      const defaultModel: GroupDefaultModel = topicDef
+        ? { source: "topic", pick: topicDef, ...(groupDef ? { inherited: { source: "group", pick: groupDef } } : {}) }
+        : groupDef
+          ? { source: "group", pick: groupDef }
+          : { source: "eachMember" };
       const memberModels = Object.fromEntries(group.members.map((aid) => {
         const member = db.assistants.find((a) => a.id === aid);
-        const convCandidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
-          ...(isTopic ? ([["topic", ov.models?.conversation]] as const) : []),
-          ["group", group.models?.conversation],
+        const candidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
+          ...(isTopic ? ([["topicMember", readGroupMemberModel(ov.memberModels?.[aid])]] as const) : []),
+          ["member", readGroupMemberModel(group.memberModels?.[aid])],
+          ...(isTopic ? ([["topic", topicDef]] as const) : []),
+          ["group", groupDef],
           ["assistant", member?.models?.conversation],
           ["global", models.conversation],
         ];
-        const convHit = convCandidates.find(([, pick]) => Boolean(pick))!;
-        const conversation: GroupMemberModel = {
-          source: convHit[0],
-          pick: convHit[1]!,
-          inherited: { source: convHit[0] as InheritedGroupModel["source"], pick: convHit[1]! },
+        const hit = candidates.find(([, pick]) => Boolean(pick))!;
+        const inheritedHit = candidates.slice(1).find(([, pick]) => Boolean(pick))!;
+        const resolved: GroupMemberModel = {
+          source: hit[0],
+          pick: hit[1]!,
+          inherited: { source: (inheritedHit[0] === "topicMember" ? "global" : inheritedHit[0]) as InheritedGroupModel["source"], pick: inheritedHit[1]! },
         };
-
-        const workCandidates: readonly (readonly [GroupMemberModel["source"], ModelPick | undefined])[] = [
-          ...(isTopic ? ([["topicMember", ov.memberModels?.[aid]?.work]] as const) : []),
-          ["member", group.memberModels?.[aid]?.work],
-          ...(isTopic ? ([["topic", ov.models?.work]] as const) : []),
-          ["group", group.models?.work],
-          ["assistant", member?.models?.work],
-          ["global", models.work],
-        ];
-        const workHit = workCandidates.find(([, pick]) => Boolean(pick))!;
-        const workInheritedHit = workCandidates.slice(1).find(([, pick]) => Boolean(pick))!;
-        const work: GroupMemberModel = {
-          source: workHit[0],
-          pick: workHit[1]!,
-          inherited: { source: workInheritedHit[0] as InheritedGroupModel["source"], pick: workInheritedHit[1]! },
-        };
-        return [aid, { conversation, work }];
+        return [aid, resolved];
       }));
       const parentRules = groupRules[group.id] ?? [];
       const rov = isTopic ? ruleOverridesOf(selected.id) : undefined;
@@ -6198,7 +6185,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         rules,
         hiddenRules,
         replyMode: { value: selected.replyMode ?? "owner", source: isTopic && ov.replyMode !== undefined ? "topic" as const : "group" as const },
-        models: { conversation: defaultModel("conversation"), work: defaultModel("work") },
+        defaultModel,
         memberModels,
       });
     },
@@ -6389,23 +6376,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (patch.models !== undefined) {
         if (group.parentId) {
           const ov: TopicOverrides = { ...group.overrides };
-          const models = { ...ov.models };
-          for (const key of ["conversation", "work"] as const) {
-            if (patch.models[key] === null) delete models[key];
-            else if (patch.models[key]) models[key] = patch.models[key];
-          }
-          if (models.conversation || models.work) ov.models = models;
-          else delete ov.models;
+          if (patch.models.default === null) delete ov.models;
+          else if (patch.models.default) ov.models = { default: patch.models.default };
           group.overrides = ov;
           const parent = db.groups.find((g) => g.id === group.parentId);
-          group.models = { ...parent?.models, ...ov.models };
+          group.models = ov.models ?? parent?.models;
         } else {
-          const models = { ...group.models };
-          for (const key of ["conversation", "work"] as const) {
-            if (patch.models[key] === null) delete models[key];
-            else if (patch.models[key]) models[key] = patch.models[key];
-          }
-          group.models = models;
+          if (patch.models.default === null) delete group.models;
+          else if (patch.models.default) group.models = { default: patch.models.default };
         }
       }
       if (patch.name !== undefined) group.name = patch.name.trim() || group.name;
@@ -6433,7 +6411,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return clone(group);
     },
     patchGroupMemberModels: async (groupId, assistantId, patch) => {
-      if ("conversation" in patch) throw new ApiError(400, "成员只能单设任务模型，对话模型在群设置里改");
+      if (!("model" in patch) || "conversation" in patch || "work" in patch) throw new ApiError(400, "模型设置无效");
       const selected = db.groups.find((g) => g.id === groupId);
       if (!selected) throw new ApiError(404, "群不存在。");
       const group = selected.parentId ? db.groups.find((g) => g.id === selected.parentId) : selected;
@@ -6442,8 +6420,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (selected.parentId) {
         const ov: TopicOverrides = { ...selected.overrides };
         const memberModels = { ...ov.memberModels };
-        if (patch.work === null) delete memberModels[assistantId];
-        else if (patch.work) memberModels[assistantId] = { work: patch.work };
+        if (patch.model === null) delete memberModels[assistantId];
+        else if (patch.model) memberModels[assistantId] = { model: patch.model };
         if (Object.keys(memberModels).length) ov.memberModels = memberModels;
         else delete ov.memberModels;
         selected.overrides = ov;
@@ -6451,12 +6429,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         emitGroup(selected.id);
         return clone(selected);
       }
-      const models = { ...group.memberModels?.[assistantId] };
-      if (patch.work === null) delete models.work;
-      else if (patch.work) models.work = patch.work;
       const memberModels = { ...group.memberModels };
-      if (models.work) memberModels[assistantId] = { work: models.work };
-      else delete memberModels[assistantId];
+      if (patch.model === null) delete memberModels[assistantId];
+      else if (patch.model) memberModels[assistantId] = { model: patch.model };
       group.memberModels = memberModels;
       for (const topic of db.groups.filter((g) => g.parentId === group.id)) {
         topic.memberModels = { ...group.memberModels, ...topic.overrides?.memberModels };

@@ -1673,12 +1673,15 @@ function ProviderForm({
             ...(existing?.kind === "custom" && existing.extra ? { extra: existing.extra } : {}),
             ...(draft.key.trim() ? { key: draft.key.trim() } : {}),
           };
-    const id = draft.kind === "custom" && draft.isNew ? draft.id.trim() || slugOf(draft.name) : draft.id;
-    if (!id) {
-      setBusy(false);
-      setError(t("保存失败：请填写标识。模型引用使用该标识，只能包含小写字母、数字、点和短横线，例如 my-proxy。"));
-      return;
-    }
+    const fallbackId = (name: string) => {
+      const base = slugOf(name) || "proxy";
+      if (!configured.has(base)) return base;
+      for (let i = 2; ; i++) {
+        const candidate = `${base}-${i}`;
+        if (!configured.has(candidate)) return candidate;
+      }
+    };
+    const id = draft.kind === "custom" && draft.isNew ? (draft.id.trim() || fallbackId(draft.name)) : draft.id;
     if (draft.isNew && configured.has(id)) {
       setBusy(false);
       setError(t("该服务商标识已存在，请使用其他标识。"));

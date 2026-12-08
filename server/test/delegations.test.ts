@@ -580,3 +580,98 @@ describe("交回 Hob", () => {
     } finally { hob.close(); }
   });
 });
+
+describe("转交与交回结果在会话释放/未打开时的投递", () => {
+  it("转交期间原会话被标记释放（pushEvent 结束触发 close 置空 manager）时，delegationResult 不再报 getEntries 错并正常记为已送达", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+    try {
+      const primary = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...primary, id: "ops", name: "核对", primary: false });
+
+      hob.faux.setResponses([text("核对完成"), text("收到核对结果")]);
+      const delegation = await hob.runtime.delegations.start("hob", "ops", "请核对清单");
+      // 模拟配置或权限变更触发 releaseSessions：原会话在转交结果那一轮结束时立即释放，state.manager 被置空
+      hob.runtime.router.releaseSession("hob");
+
+      await waitFor(() => Boolean(hob.runtime.store.delegation(delegation.id)?.reportedAt));
+      expect(hob.runtime.store.delegation(delegation.id)?.reportedAt).toBeDefined();
+      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "assistant", text: "收到核对结果" }));
+    } finally { hob.close(); }
+  });
+
+  it("原会话尚未打开或已被回收时，delegationResult 自动打开会话送达并记下 reportedAt", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+    try {
+      const primary = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...primary, topics: true });
+      hob.runtime.store.saveAssistant({ ...primary, id: "ops", name: "核对", primary: false });
+      const { topic } = await hob.runtime.assistantTopics.create("hob", { title: "核对话题" });
+
+      // 话题会话从未打开（相当于服务重启后尚未激活），存在一条待投递结果的委派
+      hob.runtime.store.saveDelegation({
+        id: "dg-cold",
+        from: "hob",
+        fromTopicId: topic.id,
+        to: "ops",
+        text: "核对",
+        status: "done",
+        createdAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(),
+        turnFinished: true,
+        jobIds: [],
+        pendingResult: "转交给「核对」的事已结束：已核对完成",
+      });
+      await hob.runtime.assistantTopics.close("hob", topic.id, "先关掉");
+
+      hob.faux.setResponses([text("已收到核对结论")]);
+      hob.runtime.delegations.recover();
+      await waitFor(() => Boolean(hob.runtime.store.delegation("dg-cold")?.reportedAt));
+      expect(hob.runtime.store.assistantTopic("hob", topic.id)?.closedAt).toBeUndefined();
+      expect(hob.runtime.router.items("hob", {}, { topicId: topic.id }).items).toContainEqual(expect.objectContaining({ kind: "assistant", text: "已收到核对结论" }));
+    } finally { hob.close(); }
+  });
+
+  it("群话题结论送回期间原会话被释放（manager 置空）时，handoverResult 不报 getEntries 错并返回已送达", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+    try {
+      const primary = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...primary, id: "ops", name: "核对", primary: false });
+      const group = hob.runtime.groups.create({ name: "核对群", purpose: "核对", ownerId: "ops", members: ["hob", "ops"] });
+      const { topic } = hob.runtime.groups.handOver(group.id, "核对", "hob", { text: "请核对", files: [] });
+
+      await hob.runtime.router.ensure("hob");
+      hob.runtime.router.releaseSession("hob");
+      hob.faux.setResponses([text("收到群结论")]);
+
+      const ok = await hob.runtime.router.handoverResult("hob", topic.id, "结论：一切正常");
+      expect(ok).toBe(true);
+      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "assistant", text: "收到群结论" }));
+    } finally { hob.close(); }
+  });
+
+  it("排在队列里的事件在真正发送前若会话被释放关闭，pushEventNow 重新打开会话送达而不是丢掉", async () => {
+    const hob = makeHob({}, { memory: "off", tokensPerSecond: -1 });
+    try {
+      await hob.runtime.router.ensure("hob");
+      const routerAny = hob.runtime.router as unknown as {
+        routers: Map<string, { session?: unknown; manager?: unknown }>;
+        close: (s: unknown) => void;
+        pushEventNow: (s: unknown, text: string, details: unknown) => Promise<boolean>;
+      };
+      const state = routerAny.routers.get("hob")!;
+      const origPushEventNow = routerAny.pushEventNow.bind(hob.runtime.router);
+      vi.spyOn(routerAny, "pushEventNow").mockImplementationOnce(async (s, msg, details) => {
+        // 模拟排到队头进入 pushEventNow 时会话刚好被关闭释放
+        routerAny.close(s);
+        expect(state.session).toBeUndefined();
+        expect(state.manager).toBeUndefined();
+        return origPushEventNow(s, msg, details);
+      });
+
+      hob.faux.setResponses([text("重开后收到事件")]);
+      const ok = await hob.runtime.router.delegationResult("hob", "dg-reopen", "转交结果到了");
+      expect(ok).toBe(true);
+      expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "assistant", text: "重开后收到事件" }));
+    } finally { hob.close(); }
+  });
+});

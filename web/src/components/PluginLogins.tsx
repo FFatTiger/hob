@@ -37,7 +37,7 @@ export function buildImportSavePayload(service: string, row: ImportRow) {
   };
 }
 
-export function LoginEditForm({ edit, onChange, onSave, onCancel }: { edit: LoginEdit; onChange: (next: LoginEdit) => void; onSave: () => void; onCancel: () => void }) {
+export function LoginEditForm({ edit, canSave = true, onChange, onSave, onCancel }: { edit: LoginEdit; canSave?: boolean; onChange: (next: LoginEdit) => void; onSave: () => void; onCancel: () => void }) {
   return <div className="plugin-login-edit">
     <label className="lbl">{t("名称")}<input className="field" value={edit.name} onChange={event => onChange({ ...edit, name: event.target.value })} /></label>
     <label className="lbl">{t("文件夹")}<input className="field" value={edit.folder} onChange={event => onChange({ ...edit, folder: event.target.value })} /></label>
@@ -46,8 +46,19 @@ export function LoginEditForm({ edit, onChange, onSave, onCancel }: { edit: Logi
     <label className="lbl">{t("密码")}<input className="field" type="password" value={edit.password} onChange={event => onChange({ ...edit, password: event.target.value })} /></label>
     <label className="lbl">{t("两步验证密钥")}<input className="field" type="password" value={edit.totp} onChange={event => onChange({ ...edit, totp: event.target.value })} /></label>
     <label className="lbl">{t("备注")}<textarea className="field" rows={2} value={edit.notes} onChange={event => onChange({ ...edit, notes: event.target.value })} /></label>
-    <div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" onClick={onSave}>{t("保存")}</button><button className="hob-btn" type="button" onClick={onCancel}>{t("取消")}</button></div>
+    <div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" disabled={!canSave} onClick={onSave}>{t("保存")}</button><button className="hob-btn" type="button" onClick={onCancel}>{t("取消")}</button></div>
   </div>;
+}
+
+export async function fetchEditSecret(
+  loadSecret: () => Promise<{ password: string; totp?: string; notes?: string }>,
+): Promise<{ ok: true; value: { password: string; totp: string; notes: string } } | { ok: false; error: string }> {
+  try {
+    const value = await loadSecret();
+    return { ok: true, value: { password: value.password, totp: value.totp ?? "", notes: value.notes ?? "" } };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function host(uri: string): string {
@@ -103,6 +114,8 @@ function duplicate(row: ImportRow, logins: PluginLoginView[]): boolean {
 export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: { id: string; data: LoginData; canSave: boolean; canDelete: boolean; browse: boolean; reload: () => Promise<void> }) {
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<LoginEdit | null>(null);
+  const [editSecretReady, setEditSecretReady] = useState(false);
+  const activeEditId = useRef<string | null>(null);
   const [secretId, setSecretId] = useState<string | null>(null);
   const [passwords, setPasswords] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
@@ -142,17 +155,29 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
   };
   const beginEdit = async (login: PluginLoginView) => {
     menu.close();
+    activeEditId.current = login.id;
+    setEditSecretReady(false);
     setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "", totp: "", notes: "" });
-    try {
-      const value = await loadPluginLoginSecret(id, login.id, data.service);
-      setEdit(current => current?.id === login.id ? { ...current, password: value.password, totp: value.totp ?? "", notes: value.notes ?? "" } : current);
-    } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
+    const result = await fetchEditSecret(() => loadPluginLoginSecret(id, login.id, data.service));
+    if (activeEditId.current !== login.id) return;
+    if (result.ok) {
+      setEdit(current => current?.id === login.id ? { ...current, ...result.value } : current);
+      setEditSecretReady(true);
+    } else {
+      setEditSecretReady(false);
+      showNotice(result.error);
+    }
+  };
+  const cancelEdit = () => {
+    activeEditId.current = null;
+    setEditSecretReady(false);
+    setEdit(null);
   };
   const saveEdit = async () => {
-    if (!edit) return;
+    if (!edit || !editSecretReady) return;
     try {
       await savePluginLogin(id, buildEditSavePayload(data.service, edit));
-      setEdit(null); await reload(); showNotice(t("已保存"));
+      cancelEdit(); await reload(); showNotice(t("已保存"));
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
   };
   const remove = async (login: PluginLoginView) => {
@@ -191,7 +216,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
         {login.folder ? <span className="plugin-login-folder">{login.folder}</span> : null}
         <button className="hob-icon-btn" type="button" title={t("更多")} aria-label={t("更多")} onClick={event => menu.toggle(login.id, event.currentTarget)}><Icon name="more" size={16} /></button>
       </div>
-      {edit?.id === login.id ? <LoginEditForm edit={edit} onChange={setEdit} onSave={() => void saveEdit()} onCancel={() => setEdit(null)} /> : null}
+      {edit?.id === login.id ? <LoginEditForm edit={edit} canSave={editSecretReady} onChange={setEdit} onSave={() => void saveEdit()} onCancel={cancelEdit} /> : null}
     </div>;
   };
   const menuLogin = menu.menu ? data.logins.find(login => login.id === menu.menu?.id) : undefined;

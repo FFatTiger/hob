@@ -51,6 +51,7 @@ export function BackupSettingsSection() {
   const [sshKey, setSshKey] = useState("");
   const [s3AccessKey, setS3AccessKey] = useState("");
   const [s3SecretKey, setS3SecretKey] = useState("");
+  const [webdavPassword, setWebdavPassword] = useState("");
 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -109,6 +110,7 @@ export function BackupSettingsSection() {
     ...(sshKey ? { sshKey } : {}),
     ...(s3AccessKey ? { s3AccessKey } : {}),
     ...(s3SecretKey ? { s3SecretKey } : {}),
+    ...(webdavPassword ? { webdavPassword } : {}),
   });
 
   async function onSave(overrideDraft?: BackupSettings) {
@@ -128,6 +130,7 @@ export function BackupSettingsSection() {
       setSshKey("");
       setS3AccessKey("");
       setS3SecretKey("");
+      setWebdavPassword("");
       setSaved(true);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
@@ -154,6 +157,23 @@ export function BackupSettingsSection() {
     const nextDraft: BackupSettings = {
       ...draft,
       sftp: { ...draft.sftp, hostFingerprint: fingerprint, hostKey },
+    };
+    setDraft(nextDraft);
+    setTestResult(null);
+    await onSave(nextDraft);
+    setBusy(true);
+    try {
+      const result = await testBackup({ backup: nextDraft, secrets: secretInputs() });
+      setTestResult(result);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTrustCertFingerprint(fingerprint: string) {
+    const nextDraft: BackupSettings = {
+      ...draft,
+      webdav: { ...draft.webdav, certFingerprint: fingerprint },
     };
     setDraft(nextDraft);
     setTestResult(null);
@@ -710,6 +730,7 @@ export function BackupSettingsSection() {
             { key: "local", label: t("本地目录") },
             { key: "sftp", label: t("SFTP / SSH") },
             { key: "s3", label: t("S3 兼容存储") },
+            { key: "webdav", label: "WebDAV" },
           ]}
         />
         {envTarget ? <div className="note">{t("备份目标与路径由环境变量设置")}</div> : null}
@@ -863,7 +884,7 @@ export function BackupSettingsSection() {
                 </div>
               ) : null}
             </>
-          ) : (
+          ) : draft.targetType === "s3" ? (
             <>
               <div className="lbl">Endpoint</div>
               <div className="field">
@@ -934,6 +955,86 @@ export function BackupSettingsSection() {
                 </div>
               </div>
             </>
+          ) : (
+            <>
+              <div className="lbl">{t("WebDAV 地址")}</div>
+              <div className="field">
+                <input
+                  value={draft.webdav.url}
+                  disabled={!view || busy}
+                  onChange={(e) => setDraft({ ...draft, webdav: { ...draft.webdav, url: e.target.value } })}
+                  placeholder="https://cloud.example.com/remote.php/dav/files/alice/hob-backups/"
+                />
+              </div>
+              {/^http:\/\//i.test(draft.webdav.url.trim()) ? (
+                <div className="app-warn" style={{ marginTop: "8px" }}>
+                  {t("密码和备份包会明文传输，只在可信的内网里用")}
+                </div>
+              ) : null}
+              <div className="backup-two-col" style={{ marginTop: "10px" }}>
+                <div>
+                  <div className="lbl sub">{t("用户名")}</div>
+                  <div className="field">
+                    <input
+                      value={draft.webdav.user}
+                      disabled={!view || busy}
+                      onChange={(e) => setDraft({ ...draft, webdav: { ...draft.webdav, user: e.target.value } })}
+                      placeholder="alice"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="lbl sub">{t("密码")}</div>
+                  <div className="field">
+                    <input
+                      type="password"
+                      value={webdavPassword}
+                      disabled={!view || busy}
+                      onChange={(e) => setWebdavPassword(e.target.value)}
+                      placeholder={view?.secretsConfigured.webdavPassword ? t("已保存，留空不变") : t("输入 WebDAV 密码")}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="lbl">{t("证书指纹")}</div>
+              {draft.webdav.certFingerprint ? (
+                <div className="ctl">
+                  <span className="sline mono">{draft.webdav.certFingerprint}</span>
+                  <button
+                    type="button"
+                    className="hob-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        webdav: { ...draft.webdav, certFingerprint: undefined },
+                      })
+                    }
+                  >
+                    {t("清除指纹")}
+                  </button>
+                </div>
+              ) : (
+                <div className="note">
+                  {t("使用自签名 HTTPS 证书时，点击「测试连接」获取并确认证书指纹；之后指纹变化将拒绝连接。")}
+                </div>
+              )}
+              {testResult && !testResult.ok && testResult.needsCertTrust ? (
+                <div className="app-warn" style={{ marginTop: "10px" }}>
+                  <div>{t("检测到未受信任的证书指纹：{fingerprint}", { fingerprint: testResult.needsCertTrust.fingerprint })}</div>
+                  <div className="ctl" style={{ marginTop: "8px" }}>
+                    <button
+                      type="button"
+                      className="hob-btn hob-btn-primary"
+                      disabled={busy}
+                      onClick={() => void onTrustCertFingerprint(testResult.needsCertTrust!.fingerprint)}
+                    >
+                      {t("确认并信任此指纹")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </>
           )}
 
           <SaveRow
@@ -944,10 +1045,13 @@ export function BackupSettingsSection() {
                 <button type="button" className="hob-btn" disabled={!view || busy} onClick={() => void onTest()}>
                   {t("测试连接")}
                 </button>
-                {testResult && !( !testResult.ok && testResult.needsHostTrust ) ? (
+                {testResult && !( !testResult.ok && (testResult.needsHostTrust || testResult.needsCertTrust) ) ? (
                   <span className={testResult.ok ? "okline" : "badline"} role="status">
                     {testResult.ok
-                      ? t("连接成功（{count} 份备份）", { count: testResult.archiveCount ?? 0 })
+                      ? `${t("连接成功（{count} 份备份）", {
+                          count: testResult.archiveCount ?? 0,
+                          n: testResult.archiveCount ?? 0,
+                        })}${testResult.message ? ` · ${t(testResult.message)}` : ""}`
                       : testResult.error}
                   </span>
                 ) : null}

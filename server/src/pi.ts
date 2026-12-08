@@ -167,14 +167,6 @@ function emptyLoader(systemPrompt: () => string, agentsFiles: Array<{ path: stri
   };
 }
 
-/** 记忆插件互斥断言 + 适配器声明的工具过滤与快照去抖（委托 memoryRegistry）。 */
-export function filterMemoryExtensions(
-  result: LoadExtensionsResult,
-  provider: MemoryProvider,
-): LoadExtensionsResult {
-  return memoryRegistry.filterExtensions(result, provider);
-}
-
 const DEFAULT_TURN_FACT_MIN_ELAPSED_MS = 90_000;
 const DEFAULT_TURN_FACT_MIN_CALLS = 4;
 const DEFAULT_TURN_FACT_REPEAT_MS = 90_000;

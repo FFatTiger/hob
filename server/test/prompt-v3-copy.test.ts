@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { assistantJobResultEvent, sedimentMessage } from "../src/jobs.ts";
-import { saveAssistantSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { registerAskTool, registerImageTool, registerReportTool } from "../src/worker-tools.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
@@ -94,7 +94,7 @@ describe.skipIf(!doc)("第三版逐字对照", () => {
       const job = { id: "t-copy", assistantId: "hob", title: "整理报告", instruction: "", status: "done" as const, createdAt: "", stats: { reads: 0, commands: 0, edits: 0 }, activity: [], summary: "好了" };
       hob.runtime.store.saveJob(job);
       expect(assistantJobResultEvent(hob.home, job).split("\n")[2]).toBe(base);
-      saveAssistantSkill(hob.home, "hob", { name: "report-guide", title: "报告整理", description: "整理报告", content: "步骤" }, job.id);
+      saveSkill(assistantSkillsDir(hob.home, "hob"), { name: "report-guide", title: "报告整理", description: "整理报告", content: "步骤" }, job.id);
       expect(assistantJobResultEvent(hob.home, job).split("\n")[2]).toBe(base);
       // 用到了技能：也提醒，并且写出标题
       const usedJob = { ...job, id: "t-copy-2", skillsUsed: ["report-guide"] };

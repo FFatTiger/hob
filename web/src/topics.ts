@@ -4,11 +4,6 @@ import { t } from "../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary } from "../../shared/types.ts";
 import { plainText } from "../../shared/plain-text.ts";
 
-/** 群和话题都在这个列表里：没有 parentId 的才是群。 */
-export function rootGroups(groups: GroupSummary[]): GroupSummary[] {
-  return groups.filter((g) => !g.parentId);
-}
-
 export function topicsOf(groups: GroupSummary[], groupId: string | null | undefined): GroupSummary[] {
   return groupId ? groups.filter((g) => g.parentId === groupId) : [];
 }

@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { createBackupArchive } from "../src/backup-archive.ts";
+import { createBackupStream } from "../src/backup-archive.ts";
+
+async function writeBackupArchive(options: Parameters<typeof createBackupStream>[0] & { outputDir: string }) {
+  const { archiveName, manifest, stream } = createBackupStream(options);
+  mkdirSync(options.outputDir, { recursive: true });
+  const archivePath = join(options.outputDir, archiveName);
+  await pipeline(stream, createWriteStream(archivePath, { mode: 0o600 }));
+  return { archivePath, archiveName, manifest };
+}
 import { runRestoreCli } from "../src/backup-cli.ts";
 import {
   acquireHobLock,
@@ -62,7 +71,7 @@ describe("backup-restore", () => {
     const { home, appDir } = buildSampleHome(root);
     const outDir = join(root, "backups");
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: true,
@@ -110,7 +119,7 @@ describe("backup-restore", () => {
     const { home, appDir } = buildSampleHome(root);
     const outDir = join(root, "backups");
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: false,
@@ -157,7 +166,7 @@ describe("backup-restore", () => {
     const { home } = buildSampleHome(root);
     const outDir = join(root, "backups");
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: false,
@@ -225,7 +234,7 @@ describe("backup-restore", () => {
     mkdirSync(join(home, "plugins", "p1"), { recursive: true });
     writeFileSync(join(home, "plugins", "p1", "plugin.json"), '{"id":"p1"}');
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: true,
@@ -304,7 +313,7 @@ describe("hob restore CLI", () => {
     const { home } = buildSampleHome(root);
     const outDir = join(root, "backups");
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: true,
@@ -373,7 +382,7 @@ describe("hob restore CLI", () => {
     const { home } = buildSampleHome(root);
     const outDir = join(root, "backups");
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: outDir,
       encrypt: true,

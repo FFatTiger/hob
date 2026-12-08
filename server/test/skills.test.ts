@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { importSkills, listImportSkills, skillViews, visibleSkills, loadedVisibleSkills } from "../src/skills.ts";
 import { archiveSkill } from "../src/assistant-skills.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
-import { saveLoreConnection, testLoreConnection } from "../src/memory.ts";
+import { saveLoreConnection, testLoreConnection } from "../src/memory/providers/lore.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
 

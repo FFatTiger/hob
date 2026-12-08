@@ -451,15 +451,6 @@ export function homeFeed(s: HomeFeedSource, now = Date.now()): HomeFeed {
   return { asks, live, done, routines, apps, empty };
 }
 
-/** 结果的第一句：任务没交文件时，首页只写这一句。 */
-export function firstLine(text: string | undefined, max = 86): string {
-  const clean = plainText(text ?? "").replace(/\s+/g, " ").trim();
-  if (!clean) return "";
-  const end = clean.search(/[。！？!?；;]/);
-  const sentence = end >= 0 ? clean.slice(0, end + 1) : clean;
-  return sentence.length > max ? `${sentence.slice(0, max)}…` : sentence;
-}
-
 /** 推荐里的一句：说给哪个助手、说什么。 */
 export type { HomeSuggestion };
 

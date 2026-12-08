@@ -97,8 +97,7 @@ it("切走后上传失败，回到原对话发送时用原文件重试", async (
   expect(api.sendMessage).toHaveBeenCalledWith("hob", { text: "", files: ["/hob/notes.txt"] });
 });
 
-it("归档会话移除它的草稿，退出登录清理其余草稿", async () => {
-  vi.spyOn(api, "logout").mockResolvedValue();
+it("归档会话移除它的草稿", async () => {
   await store.selectGroup("team");
   store.setText("群草稿");
   await store.select("hob");
@@ -107,7 +106,7 @@ it("归档会话移除它的草稿，退出登录清理其余草稿", async () =
   expect(store.composerDraft(store.getState()).text).toBe("助手草稿");
   await store.selectGroup("team");
   expect(store.composerDraft(store.getState()).text).toBe("");
-  await store.logout();
+  store.applyEvent({ type: "assistant_removed", id: "hob" });
   await store.select("hob");
   expect(store.composerDraft(store.getState()).text).toBe("");
 });

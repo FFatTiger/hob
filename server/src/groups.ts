@@ -34,8 +34,6 @@ export const RELAY_NOTE = "群内转交次数过多，已在此暂停。";
 export const RESTART_NOTE = "服务已重启，本轮已中断。";
 /** 话题关了以后发消息：话题关了不能再发，能重新打开。 */
 export const TOPIC_CLOSED = "这个话题已关闭，重新打开后才能发消息";
-/** 用户关闭话题时没写说明就记这句；助手关闭时由调用方给出说明。 */
-export const CLOSED_TOPIC_REASON = "你关闭了这个话题";
 /** 群主在话题里收到的交接说明。 */
 export function handoverEvent(from: string): string {
   return `这个话题是 ${from} 交给这个群的，上面是 ${from} 写的交接说明。有成品文件要交回时，先用 send_file 发到本话题。完成后用 close_topic 写结论，结论和已交付的文件会转给 ${from}，由它告诉用户。`;
@@ -133,11 +131,6 @@ function isRequestItem(item: GroupItem | undefined): item is RequestItem {
 function sentFiles(item: GroupItem): string[] {
   if (item.kind === "file" && item.path) return [item.path];
   return item.kind === "image" && item.status === "done" && item.path ? [item.path] : [];
-}
-
-/** 来由的文字：用户消息取原文；定时记录取到点时交给群主的全文，老数据没有 request 就取记录那一行。 */
-export function requestText(item: RequestItem): string {
-  return item.kind === "user" ? item.text : item.request ?? item.text;
 }
 
 export interface CreateGroupInput {

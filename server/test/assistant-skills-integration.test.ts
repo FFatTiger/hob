@@ -6,7 +6,10 @@ import { createApp } from "../src/http.ts";
 import { assistantJobResultEvent } from "../src/jobs.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { activityLabel } from "../src/router-activity.ts";
-import { combinedSkills, groupSkillsDir, listAssistantSkills, saveAssistantSkill, saveSkill, setAssistantSkillEnabled, usableAssistantSkills } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, combinedSkills, groupSkillsDir, listAssistantSkills, saveSkill, setAssistantSkillEnabled, usableAssistantSkills } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
 import { deleteSkill } from "../src/delete-skill.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";

@@ -6,7 +6,6 @@ import {
   ANIMALS_PIXEL_SERIES,
   allAvatarSeries,
   characterForFace,
-  generatedAvatarCharacters,
   getAvatarSeries,
   mergeGeneratedCharacters,
   setGeneratedAvatarCharacters,
@@ -89,8 +88,8 @@ describe("一张图记着它是哪个头像的", () => {
     setGeneratedAvatarCharacters([generated()]);
     expect(getAvatarSeries("animals-pixel").characters.some((c) => c.id === "gen-abc123")).toBe(true);
     expect(getAvatarSeries("animals-flat").characters.some((c) => c.id === "gen-abc123")).toBe(false);
-    expect(generatedAvatarCharacters()).toHaveLength(1);
     setGeneratedAvatarCharacters([]);
+    expect(getAvatarSeries("animals-pixel").characters.some((c) => c.id === "gen-abc123")).toBe(false);
   });
 
   it("两个助手指向同一个头像：在每一套里都是同一张图", () => {
@@ -108,10 +107,10 @@ describe("生成的图存在 HOB_HOME", () => {
     try {
       const store = hob.runtime.avatars;
       expect(store.list()).toEqual([]);
-      expect(generatedAvatarCharacters()).toEqual([]);
+      expect(getAvatarSeries("animals-pixel").characters.some((c) => c.id.startsWith("gen-"))).toBe(false);
       store.save(generated());
       expect(existsSync(join(hob.home, "avatars", "animals-pixel", "gen-abc123.json"))).toBe(true);
-      expect(generatedAvatarCharacters()).toHaveLength(1);
+      expect(getAvatarSeries("animals-pixel").characters.filter((c) => c.id.startsWith("gen-"))).toHaveLength(1);
       expect(new AvatarStore(hob.home).load()).toEqual([generated()]);
 
       // 同一个头像、同一个系列再画一张：旧的 json 删掉，只留新的

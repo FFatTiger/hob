@@ -154,12 +154,6 @@ export function assistantHistory(items: readonly Item[], name: string): FollowUp
   });
 }
 
-/** 把群时间线中的一条消息写成一句稳定事实。 */
-export function groupLine(item: GroupItem, nameOf: (speaker: string) => string = (speaker) => speaker === "user" ? "用户" : speaker): string {
-  const body = groupBody(item);
-  return body ? `${speakerName(item.speaker, nameOf)}：${body}` : "";
-}
-
 /** 把群时间线中的消息转换成推荐模型看到的固定文字：按发言人区分 user / assistant 并显式保留发言人名称。 */
 export function groupHistory(items: readonly GroupItem[], nameOf: (speaker: string) => string = (speaker) => speaker === "user" ? "用户" : speaker): FollowUpTurn[] {
   return items.flatMap((item) => {

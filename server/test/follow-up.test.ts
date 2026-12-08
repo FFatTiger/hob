@@ -20,7 +20,6 @@ import {
   followUpContext,
   generateFollowUpSuggestions,
   groupHistory,
-  groupLine,
   historyText,
   parseSuggestions,
   routerHistory,
@@ -45,7 +44,6 @@ describe("follow-up suggestion history", () => {
     const user = { kind: "user", id: "g-0", at: "", speaker: "user", text: "帮我看一下清单" } as GroupItem;
     const item = { kind: "assistant", id: "g-1", at: "", speaker: "ops", text: "清单已经列好。" } as GroupItem;
     const file = { kind: "file", id: "g-2", at: "", speaker: "ops", path: "/tmp/list.md", name: "list.md" } as GroupItem;
-    expect(groupLine(item, (speaker) => speaker === "ops" ? "服务器" : "用户")).toBe("服务器：清单已经列好。");
     const turns = groupHistory([user, item, file], (speaker) => speaker === "ops" ? "服务器" : "用户");
     expect(turns).toEqual([
       { role: "user", speaker: "用户", text: "帮我看一下清单" },

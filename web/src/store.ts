@@ -1013,7 +1013,6 @@ export const deletePluginProfile = (id: string, profileId: string) => api.delete
 export const savePluginProfileConfig = (id: string, profileId: string, values: Record<string, unknown>) => api.savePluginProfileConfig(id, profileId, values);
 export const startPluginOAuth = (id: string, service: string) => api.startPluginOAuth(id, service);
 export const disconnectPluginOAuth = (id: string, service: string) => api.disconnectPluginOAuth(id, service);
-export const loadPluginToolLoginStatus = (id: string, service?: string) => api.pluginLoginStatus(id, service);
 export const startPluginToolLogin = (id: string, service?: string) => api.startPluginToolLogin(id, service);
 export const pollPluginToolLogin = (id: string, service?: string) => api.pollPluginToolLogin(id, service);
 export const logoutPluginToolLogin = (id: string, service?: string) => api.logoutPluginToolLogin(id, service);
@@ -1029,7 +1028,6 @@ export const deletePlugin = async (id: string) => {
   set((s) => ({ pluginUpdates: s.pluginUpdates.filter((u) => u.id !== id) }));
   return result;
 };
-export const loadPluginProviderHost = () => api.pluginProviderHost();
 export const approvePlugin = (id: string) => api.approvePlugin(id);
 export const loadPluginProviders = (id: string, load = false) => api.pluginProviders(id, load);
 export const refreshPluginModels = (id: string, providerId: string, accountId?: string) => api.refreshPluginModels(id, providerId, accountId);
@@ -1482,19 +1480,6 @@ export async function login(password: string) {
     const target = new URL(next);
     if (target.origin === window.location?.origin) window.location.replace(target.href);
   } catch { /* 不合法的 next 就留在首页 */ }
-}
-
-export async function logout() {
-  stopEvents?.();
-  stopEvents = null;
-  lastReportedVisibility = null;
-  emitConnection("down");
-  try {
-    await api.logout();
-  } catch {
-    /* 后端没有退出接口时也要能把界面退回登录页 */
-  }
-  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, homeSuggestions: [], cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), scrollTarget: null });
 }
 
 let groupRetry: ReturnType<typeof setTimeout> | undefined;
@@ -3152,14 +3137,6 @@ export async function createDraft(id: string, options?: { topics?: boolean }) {
   }
 }
 
-export async function dismissDraft(id: string) {
-  try {
-    await api.dismissDraft(id);
-  } catch (e) {
-    set({ notice: t("撤销失败：{error}", { error: errText(e) }) });
-  }
-}
-
 /** 归档助手：列表由 assistant_removed 事件更新，正看着它的切到主助手。 */
 export async function archiveAssistant(id: string) {
   try {
@@ -4633,10 +4610,6 @@ export function expandPanel() {
 export function togglePanel() {
   if (state.collapsed) expandPanel();
   else collapsePanel();
-}
-
-export function setQuery(query: string) {
-  set({ query });
 }
 
 export function setHomeFilter(homeFilter: State["homeFilter"]) {

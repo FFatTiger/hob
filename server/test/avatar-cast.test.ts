@@ -13,7 +13,8 @@ import {
   type AvatarSeries,
   type ImageAvatarSeries,
 } from "../../shared/avatar-series.ts";
-import { PROPS, SPRITE_SIZE, spriteId } from "../../shared/sprites.ts";
+import { faceSprite } from "../../shared/faces.ts";
+import { PROPS, SPRITE_SIZE } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 
 /** 改成「角色表 + 画风」拼出来之前，三套自带动物系列的数据（2026-11-29 从代码里导出的）。 */
@@ -139,8 +140,8 @@ describe("按角色表画的系列", () => {
     // 火苗：每个头像都有图，就是火苗本体
     expect(characterForFace(FLAME_SERIES, "server")?.id).toBe(FLAME_SERIES.characters[0]!.id);
 
-    const rendered = renderAvatar({ series: partial, sprite: spriteId("server", "green") });
-    expect(rendered).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: spriteId("server", "green") }));
+    const rendered = renderAvatar({ series: partial, sprite: faceSprite("server", "green") });
+    expect(rendered).toEqual(renderAvatar({ series: FLAME_SERIES, sprite: faceSprite("server", "green") }));
     expect(renderAvatar({ series: partial, sprite: "page" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/cat.webp" });
     expect(renderAvatar({ series: ANIMALS_FLAT_SERIES, sprite: "server" })).toMatchObject({ kind: "image", src: "/avatars/animals-flat/penguin.webp" });
     expect(renderAvatar({ series: FLAME_SERIES, sprite: "page" })).toMatchObject({ kind: "pixel", size: SPRITE_SIZE });

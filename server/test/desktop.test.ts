@@ -7,7 +7,8 @@ import { pointerEventLength } from "../../desktop/desktopd/pointer-event.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DesktopControl, RfbClientFilter, VNC_HANDSHAKE_TIMEOUT_MS, attachDesktopWebSocket } from "../src/desktop-control.ts";
+import { DesktopControl, RfbClientFilter, VNC_HANDSHAKE_TIMEOUT_MS } from "../src/desktop-control.ts";
+import { attachWebSockets } from "../src/main.ts";
 import { filledSecretsFor, redactSecrets, rememberFilledSecret } from "../src/desktop-tools.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
@@ -210,7 +211,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const base = `ws://127.0.0.1:${(proxy.address() as AddressInfo).port}/api/desktop/vnc?screen=hob&client=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`;
     let client: WebSocket | undefined;
@@ -259,7 +260,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const url = (client: string) => `ws://127.0.0.1:${(proxy.address() as AddressInfo).port}/api/desktop/vnc?screen=hob&client=${client}`;
     const clients: WebSocket[] = [];
@@ -333,7 +334,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const waiting = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const gaveUp = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -382,7 +383,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     try {
       const cookie = await loginCookie(hob);
@@ -415,7 +416,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     try {
       const cookie = await loginCookie(hob);

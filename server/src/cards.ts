@@ -1,7 +1,6 @@
 import type {
   Card,
   CardActionResult,
-  CardBehavior,
   CardElement,
   CardText,
   CardValidationMode,
@@ -356,15 +355,4 @@ export function cardComponentSummary(card: Card): string {
 
 export function cardHistoryLine(card: Card): string {
   return `（卡片「${cardTitle(card) || "未命名卡片"}」：${cardSummary(card) || cardComponentSummary(card)}）`;
-}
-
-export function cardHasCallback(card: Card): boolean {
-  const visit = (element: CardElement): boolean => {
-    const behaviors: CardBehavior[] = "behaviors" in element && Array.isArray(element.behaviors) ? element.behaviors : [];
-    if (behaviors.some((behavior) => behavior.type === "callback")) return true;
-    if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") return element.elements.some(visit);
-    if (element.tag === "column_set") return element.columns.some((column) => column.elements.some(visit));
-    return false;
-  };
-  return card.body.elements.some(visit);
 }

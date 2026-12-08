@@ -4,7 +4,6 @@ import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 export const TAR_BLOCK_SIZE = 512;
-export const DEFAULT_PRE_RESTORE_KEEP = 3;
 
 export interface TarEntryInput {
   archivePath: string;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppSummary, Approval, AssistantSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { addModule, DEFAULT_HOME_LAYOUT, firstLine, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
+import { addModule, DEFAULT_HOME_LAYOUT, hiddenModules, homeFeed, homeLayout, homeSuggestions, moveModule, nextToday, placeText, removeModule } from "../src/home.ts";
 
 // 用本地时间造时间点：首页按当地时区算「今天」，测试也一样
 const NOW = new Date(2026, 10, 2, 12, 0, 0);
@@ -142,13 +142,6 @@ describe("首页四块的取数", () => {
 });
 
 describe("首页上写给用户的那几句", () => {
-  it("没有文件时写结果的第一句，太长就截断", () => {
-    expect(firstLine("第一句。第二句。")).toBe("第一句。");
-    expect(firstLine("没有句号的一句话")).toBe("没有句号的一句话");
-    expect(firstLine("")).toBe("");
-    expect(firstLine("长".repeat(120))).toHaveLength(87);
-  });
-
   it("推荐：首页推荐在前，再补各助手最近一轮的推荐提问（一个助手一句、最近说过话的在前）；不再按职责拼「帮我看看」", () => {
     const say = (at: string) => ({ text: "", at });
     const list = [

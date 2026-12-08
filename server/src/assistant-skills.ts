@@ -88,26 +88,12 @@ function description(file: string): string {
   if (!value) throw new Error("技能说明缺失");
   return value;
 }
-export function readAssistantSkillBody(path: string): string {
-  return bodyOf(readFileSync(path, "utf8"));
-}
-
-/** SKILL.md 的正文（frontmatter 之后的部分）。 */
-function bodyOf(text: string): string {
-  const end = text.indexOf("\n---\n");
-  if (!text.startsWith("---\n") || end < 0) throw new Error("技能 frontmatter 无效");
-  return text.slice(end + 5).replace(/^\n/, "");
-}
 
 /** SKILL.md 的正文换掉，frontmatter 原样留着。 */
 function withBody(text: string, body: string): string {
   const end = text.indexOf("\n---\n");
   if (!text.startsWith("---\n") || end < 0) throw new Error("技能 frontmatter 无效");
   return `${text.slice(0, end + 5)}\n${body}`;
-}
-
-export function skillInstruction(titles: string[], instruction: string): string {
-  return `按技能${titles.map((title) => `「${title}」`).join("")}做（先读${titles.length === 1 ? "它" : "它们"}的 SKILL.md）。\n${instruction}`;
 }
 
 function readSkill(dir: string, name: string, data: Metadata): AssistantSkill {
@@ -211,9 +197,6 @@ export function saveSkill(dir: string, input: SkillInput, jobId?: string, replac
   saveMetadata(dir, all);
   return listSkills(dir).find((skill) => skill.name === input.name)!;
 }
-export function saveAssistantSkill(home: string, assistantId: string, input: SkillInput, jobId?: string, replaceFiles = false, options?: { overwriteVersion?: boolean }): AssistantSkill {
-  return saveSkill(assistantSkillsDir(home, assistantId), input, jobId, replaceFiles, options);
-}
 export function setSkillEnabled(dir: string, name: string, enabled: boolean): AssistantSkill {
   pathName(name);
   const all = metadata(dir);
@@ -238,26 +221,6 @@ export function archiveSkill(dir: string, name: string): void {
   delete all[name];
   saveMetadata(dir, all);
 }
-export function archiveAssistantSkill(home: string, assistantId: string, name: string): void {
-  archiveSkill(assistantSkillsDir(home, assistantId), name);
-}
-/** 换范围：连同版本历史一起搬过去，索引跟着搬；目标那档已经有同名的就报错。 */
-export function moveSkill(fromDir: string, toDir: string, name: string, conflict: string): void {
-  pathName(name);
-  if (resolve(fromDir) === resolve(toDir)) return;
-  const from = metadata(fromDir), to = metadata(toDir);
-  const data = from[name];
-  if (!data) throw new Error("技能不存在");
-  if (to[name]) throw new Error(conflict);
-  safeTree(join(fromDir, name));
-  safeTree(join(toDir, name));
-  mkdirSync(toDir, { recursive: true });
-  renameSync(join(fromDir, name), join(toDir, name));
-  to[name] = data;
-  delete from[name];
-  saveMetadata(toDir, to);
-  saveMetadata(fromDir, from);
-}
 export function recordSkillUse(dir: string, name: string): void {
   pathName(name);
   const all = metadata(dir);
@@ -265,9 +228,6 @@ export function recordSkillUse(dir: string, name: string): void {
   all[name].uses++;
   all[name].lastUsedAt = new Date().toISOString();
   saveMetadata(dir, all);
-}
-export function recordAssistantSkillUse(home: string, assistantId: string, name: string): void {
-  recordSkillUse(assistantSkillsDir(home, assistantId), name);
 }
 export function rollbackSkill(dir: string, name: string): AssistantSkill {
   pathName(name);

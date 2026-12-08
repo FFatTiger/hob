@@ -1,18 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionsFor, menuPosition, messageMenu, moveSwipe, swipeReply, type SwipeState } from "../src/message-menu.ts";
-
-describe("消息长按菜单", () => {
-  it("打开、切换和关闭", () => {
-    expect(messageMenu(null, { type: "open", id: "a" })).toBe("a");
-    expect(messageMenu("a", { type: "open", id: "b" })).toBe("b");
-    expect(messageMenu("a", { type: "close" })).toBeNull();
-  });
-
-  it("点击菜单内部保留，点击外部关闭", () => {
-    expect(messageMenu("a", { type: "outside", inside: true })).toBe("a");
-    expect(messageMenu("a", { type: "outside", inside: false })).toBeNull();
-  });
-});
+import { actionsFor, menuPosition, moveSwipe, swipeReply, type SwipeState } from "../src/message-menu.ts";
 
 describe("长按菜单定位", () => {
   const area = { top: 50, bottom: 750, left: 0, right: 390 };

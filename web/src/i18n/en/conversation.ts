@@ -482,7 +482,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "无法加载档案：{error}": "Couldn't load the profile: {error}",
   "提交失败：{error}": "Couldn't submit: {error}",
   "创建助手失败：{error}": "Couldn't create the assistant: {error}",
-  "撤销失败：{error}": "Couldn't discard the draft: {error}",
   "归档失败：{error}": "Couldn't archive the assistant: {error}",
   "重新转交失败：{error}": "Couldn't retry the delegation: {error}",
   "未找到对应的转交消息": "Couldn't find the delegation message",

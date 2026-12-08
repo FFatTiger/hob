@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PALETTE, PALETTE_IDS, PALETTE_SWATCHES, isPalette, paletteAttr, paletteOf } from "../src/palette.ts";
+import { PALETTE_IDS, PALETTE_SWATCHES, isPalette, paletteAttr } from "../src/palette.ts";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 
@@ -28,11 +28,11 @@ describe("配色主题", () => {
     for (const id of PALETTE_IDS.filter((entry) => entry !== "default")) expect(paletteAttr(id)).toBe(id);
   });
 
-  it("存坏了或老设置没有这一项，都退回默认", () => {
-    expect(paletteOf(undefined)).toBe(DEFAULT_PALETTE);
-    expect(paletteOf("purple-nope")).toBe(DEFAULT_PALETTE);
-    expect(paletteOf(42)).toBe(DEFAULT_PALETTE);
-    expect(paletteOf("ocean")).toBe("ocean");
+  it("非法配色 id 不通过 isPalette 校验", () => {
+    expect(isPalette(undefined)).toBe(false);
+    expect(isPalette("purple-nope")).toBe(false);
+    expect(isPalette(42)).toBe(false);
+    expect(isPalette("ocean")).toBe(true);
     expect(isPalette("rose")).toBe(true);
     expect(isPalette("default ")).toBe(false);
   });

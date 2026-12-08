@@ -31,18 +31,6 @@ export function monthDayTimeText(timezone: string, at: Date = new Date()): strin
   return `${monthDayText(timezone, at)} ${clock}`;
 }
 
-/** "11-08 09:41"：配置时区下的月日和时刻（待办列表用）。 */
-export function monthDayClockText(timezone: string, at: Date = new Date()): string {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: timezone,
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(at);
-}
-
 /**
  * 多久以前：「刚刚」「3 分钟前」「5 小时前」「昨天」「3 天前」。给模型看的相对时间。
  * 天数按配置时区的日历日算，上海 0 点前后才算跨天。

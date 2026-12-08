@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import { JobManager, assistantJobResultEvent, jobResultEvent } from "../src/jobs.ts";
-import { saveAssistantSkill, saveSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1], jobId?: string) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput, jobId);
 import { visibleSkills } from "../src/skills.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";

@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http.ts";
-import { groupSkillsDir, listSkills, saveAssistantSkill, saveSkill, setSkillEnabled } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, groupSkillsDir, listSkills, saveSkill, setSkillEnabled } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { deleteSkill } from "../src/delete-skill.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { call, makeHob, text } from "./helpers.ts";

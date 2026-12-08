@@ -6,7 +6,7 @@ import type { Approval, Assistant, Group, GroupItem, GroupSummary, Job } from ".
 import { createApp } from "../src/http.ts";
 import { buildSystemPrompt, PROJECT_RECALL_LINE, TOPIC_OPEN_LINE, topicPromptLine, topicSection } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { CLOSED_TOPIC_REASON, TOPIC_CLOSED, requestText } from "../src/groups.ts";
+import { TOPIC_CLOSED } from "../src/groups.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
 const ISO = "2026-11-08T02:00:00.000Z";

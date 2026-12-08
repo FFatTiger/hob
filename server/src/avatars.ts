@@ -14,11 +14,6 @@ const CHARACTER_ID = /^gen-[a-z0-9]{6,}$/;
 const SERIES_DIR = /^[A-Za-z0-9_-]+$/;
 const SERIES_ID = /^[A-Za-z0-9_-]+(?:\/[a-z0-9-]+)?$/;
 
-/** 系列.id 合法的形式（自带的、user-…、<插件 id>/<系列 id>）；目录里的名字按它反推。 */
-export function isAvatarSeriesDirName(name: string): boolean {
-  return SERIES_DIR.test(name);
-}
-
 export function seriesIdOfDir(dirName: string): string {
   return dirName.replace("__", "/");
 }

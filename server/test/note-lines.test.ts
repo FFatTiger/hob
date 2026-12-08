@@ -3,7 +3,10 @@ import { join } from "node:path";
 import type { Job } from "../../shared/types.ts";
 import { describe, expect, it } from "vitest";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { groupSkillsDir, saveAssistantSkill, saveSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, groupSkillsDir, saveSkill } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { call, makeHob, text } from "./helpers.ts";
 
 const NEW_SKILL = `---\nname: new-skill\ndescription: 新的一类事\nmetadata:\n  title: 新技能\n---\n\n步骤\n`;

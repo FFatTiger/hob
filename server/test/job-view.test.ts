@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Job, JobStep } from "../../shared/types.ts";
 import { jobProcessLines, jobView } from "../src/job-view.ts";
-import { listAssistantSkills, saveAssistantSkill, setAssistantSkillEnabled } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, listAssistantSkills, saveSkill, setAssistantSkillEnabled } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { buildRouterTools } from "../src/router-tools.ts";
 import { makeHob } from "./helpers.ts";
 

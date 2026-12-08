@@ -914,7 +914,7 @@ export interface TopicConfigView {
 
 /** 左栏里的一行群，或者群里的一个话题。 */
 export interface GroupSummary extends Group {
-  last?: { at: Iso; speaker: string | "user"; text: string }; // 左栏预览「服务器：…」
+  last?: { at: Iso; speaker?: string | "user"; text: string }; // 左栏预览「发言人：…」（系统消息无发言人）
   unread: number;
   busy: string[]; // 正在这个群（话题）里说话、或者有任务在跑的成员
   todos?: TodoItem[]; // 这个会话（综合、话题）的待办，按做的先后

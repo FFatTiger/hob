@@ -63,8 +63,11 @@ describe("自带的敏捷团队", () => {
         ownerId: "po",
         members: DEV_TEAM_ROLES.map((role) => role.id),
       });
-      // 建群那条系统 note 照常写
+      // 建群那条系统 note 照常写，且群摘要不含 system 发言人
       expect(hob.runtime.groups.items(group.id).items[0]).toMatchObject({ kind: "note", text: "已创建群「敏捷团队」" });
+      const summary = hob.runtime.groups.summary(group.id);
+      expect(summary.last?.text).toBe("已创建群「敏捷团队」");
+      expect(summary.last?.speaker).toBeUndefined();
       // 标记写在系统目录：只建一次
       expect(JSON.parse(readFileSync(join(hob.home, "system", "seeded.json"), "utf8"))).toMatchObject({ devTeam: true });
     } finally {

@@ -78,31 +78,33 @@ export function assistantTopicGroups(topics: AssistantTopicSummary[], assistantI
 }
 
 /**
- * 话题行的头像：最后一条是助手说的就是那位，否则用群主（用户最后说的、群里没人说话时），
+ * 话题行的头像：最后一条是助手说的就是那位，否则用群主（用户最后说的、系统消息、群里没人说话时），
  * 读的人一眼看出这件事归谁。
  */
 export function topicFace<T extends { last?: { speaker?: string | "user" }; ownerId?: string }>(g: T): string | undefined {
-  if (g.last && g.last.speaker !== "user") return g.last.speaker;
+  if (g.last && g.last.speaker && g.last.speaker !== "user" && g.last.speaker !== "system") return g.last.speaker;
   return g.ownerId;
 }
 
-/** 话题行的预览：关了的先写关闭时留的结论，没有就用最后一条。 */
+/** 话题行的预览：关了的先写关闭时留的结论，没有就用最后一条（系统消息不带发言人前缀）。 */
 export function topicPreview<T extends { last?: { speaker?: string | "user"; text: string }; closedAt?: string; closeNote?: string; purpose?: string }>(
   g: T,
   assistants: AssistantSummary[],
 ): string {
+  const speaker = g.last?.speaker && g.last.speaker !== "system" ? g.last.speaker : undefined;
   const last = g.last
-    ? (g.last.speaker
-        ? `${t("{name}：", { name: g.last.speaker === "user" ? t("你") : (assistants.find((a) => a.id === g.last!.speaker)?.name ?? g.last.speaker) })}${plainText(g.last.text)}`
+    ? (speaker
+        ? `${t("{name}：", { name: speaker === "user" ? t("你") : (assistants.find((a) => a.id === speaker)?.name ?? speaker) })}${plainText(g.last.text)}`
         : plainText(g.last.text))
     : "";
   if (g.closedAt) return g.closeNote?.trim() || last || g.purpose || "";
   return last || g.purpose || "";
 }
 
-/** 话题卡的第三行：谁说了什么，「发言人：内容」；没有发言就是负责什么。 */
+/** 话题卡的第三行：谁说了什么，「发言人：内容」（系统消息不带前缀）；没有发言就是负责什么。 */
 export function spokenPreview(g: GroupSummary, assistants: AssistantSummary[]): string {
   if (!g.last) return g.purpose;
+  if (!g.last.speaker || g.last.speaker === "system") return plainText(g.last.text);
   const speaker = g.last.speaker === "user" ? t("你") : (assistants.find((a) => a.id === g.last!.speaker)?.name ?? g.last.speaker);
   return `${t("{name}：", { name: speaker })}${plainText(g.last.text)}`;
 }

@@ -148,8 +148,6 @@ export interface TurnOutcome {
   delegation: boolean;
 }
 
-const ACTIVE_JOB_STATUSES = new Set<JobStatus>(["running", "queued", "waiting"]);
-
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
 /** 这些工具在出审批/登录卡并结束本轮时已独立推送专用通知，本轮收尾不再重复推。 */
@@ -1679,9 +1677,7 @@ export class RouterManager {
   }
 
   private hasIdleWork(state: RouterState): boolean {
-    const active = new Set(["running", "queued", "waiting"]);
-    const jobs = this.store.jobs().some((job) => samePlace(placeOf(job), state.place) && active.has(job.status) && (state.place.groupId !== undefined || job.assistantId === state.assistantId));
-    if (jobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(state.assistantId, state.place)) return true;
     const topicId = state.place.topicId || undefined;
     if (!state.place.groupId && this.store.delegations().some((record) => record.from === state.assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
     return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), state.place) && (state.place.groupId !== undefined || approval.assistantId === state.assistantId));
@@ -2221,10 +2217,7 @@ export class RouterManager {
   /** 当前会话/话题里是否还有未收口的后台任务、未结转交或未关闭的交群话题。 */
   hasPendingWork(assistantId: string, place?: Place): boolean {
     const normalized = placeOf(place);
-    const activeJobs = this.store
-      .jobs()
-      .some((job) => samePlace(placeOf(job), normalized) && ACTIVE_JOB_STATUSES.has(job.status) && (normalized.groupId !== undefined || job.assistantId === assistantId));
-    if (activeJobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
     if (normalized.groupId !== undefined) return false;
     const topicId = normalized.topicId || undefined;
     const openDelegations = this.store

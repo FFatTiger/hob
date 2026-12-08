@@ -231,13 +231,10 @@ export class GroupManager {
     return this.topicsOf(gid).filter((topic) => !topic.closedAt);
   }
 
-  /** 正在这个群里说话、或者在这个群里有任务在跑的成员。 */
+  /** 正在这个群里说话、或者在这个群里有任务在跑/排队/等确认的成员。 */
   private busyOf(gid: string): string[] {
     const busy = new Set(this.runtime.router.busyMembers(gid));
-    for (const job of this.store.jobs()) {
-      if (job.groupId !== gid) continue;
-      if (job.status === "running" || job.status === "queued" || job.status === "waiting") busy.add(job.assistantId);
-    }
+    for (const assistantId of this.runtime.jobs?.activeMembersForGroup(gid) ?? []) busy.add(assistantId);
     return [...busy];
   }
 

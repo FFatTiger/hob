@@ -161,6 +161,8 @@ export function openHandedOverTopics(store: { groups?: () => Group[] }, assistan
 export class Store {
   /** jobId → 任务目录（含归档助手目录里的） */
   private jobIndex: Map<string, string> | null = null;
+  /** 任务保存后的回调，供 JobManager 同步维护内存活动任务表。 */
+  onJobChange?: (job: Job) => void;
 
   constructor(
     readonly home: string,
@@ -965,6 +967,7 @@ export class Store {
     writeJsonAtomic(join(dir, "job.json"), job);
     this.jobIndex ??= new Map();
     this.jobIndex.set(job.id, dir);
+    this.onJobChange?.(job);
   }
 
   writeReport(jobId: string, text: string): string {

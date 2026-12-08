@@ -717,4 +717,44 @@ describe("群", () => {
       hob.close();
     }
   });
+
+  it("groups.list() 不扫描 store.jobs()，且 running / queued / waiting 任务都会让群显示忙", async () => {
+    const { hob, group } = setup();
+    try {
+      const other = hob.runtime.groups.create({ name: "空闲群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      const jobsSpy = vi.spyOn(hob.runtime.store, "jobs");
+      for (const status of ["running", "queued", "waiting"] as const) {
+        hob.runtime.store.saveJob({
+          id: `t-${status}`,
+          assistantId: status === "queued" ? "write" : "ops",
+          title: status,
+          instruction: "测试",
+          status,
+          createdAt: new Date().toISOString(),
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+          groupId: group.id,
+        });
+        const listed = hob.runtime.groups.list();
+        expect(listed.find((item) => item.id === group.id)?.busy).toContain(status === "queued" ? "write" : "ops");
+        expect(listed.find((item) => item.id === other.id)?.busy).toEqual([]);
+        hob.runtime.store.saveJob({
+          id: `t-${status}`,
+          assistantId: status === "queued" ? "write" : "ops",
+          title: status,
+          instruction: "测试",
+          status: "done",
+          createdAt: new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+          groupId: group.id,
+        });
+      }
+      expect(hob.runtime.groups.list().find((item) => item.id === group.id)?.busy).toEqual([]);
+      expect(jobsSpy).not.toHaveBeenCalled();
+    } finally {
+      hob.close();
+    }
+  });
 });

@@ -258,6 +258,7 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 /** 后台任务：一个 Job = 一个隔离的 Worker 会话，结束必须 report。 */
 export class JobManager {
   private workers = new Map<string, WorkerState>();
+  private active = new Map<string, Job>();
   private queue: string[] = [];
   private followUps = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
@@ -267,7 +268,35 @@ export class JobManager {
   /** 测试中将模型和工具的时限调到毫秒级。 */
   stallOverrideMs?: number;
 
-  constructor(private readonly runtime: HobRuntime) {}
+  constructor(private readonly runtime: HobRuntime) {
+    this.runtime.store.onJobChange = (job) => this.trackJob(job);
+  }
+
+  private trackJob(job: Job): void {
+    if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
+      this.active.set(job.id, job);
+    } else {
+      this.active.delete(job.id);
+    }
+  }
+
+  /** 正在跑、排队或等确认的群成员（纯内存查询，不扫磁盘）。 */
+  activeMembersForGroup(groupId: string): string[] {
+    const members = new Set<string>();
+    for (const job of this.active.values()) {
+      if (job.groupId === groupId) members.add(job.assistantId);
+    }
+    return [...members];
+  }
+
+  /** 指定会话或话题里是否有正在跑、排队或等确认的任务（纯内存查询，不扫磁盘）。 */
+  hasActiveForPlace(assistantId: string, place?: Place): boolean {
+    const normalized = placeOf(place);
+    for (const job of this.active.values()) {
+      if (samePlace(placeOf(job), normalized) && (normalized.groupId !== undefined || job.assistantId === assistantId)) return true;
+    }
+    return false;
+  }
 
   private get store() {
     return this.runtime.store;
@@ -459,7 +488,11 @@ export class JobManager {
 
   /** 并发名额：settings 的 maxJobs（改完立即生效，排队里的会接着启动）。 */
   private runningCount(): number {
-    return this.store.jobs().filter((job) => job.status === "running" || job.status === "waiting").length;
+    let count = 0;
+    for (const job of this.active.values()) {
+      if (job.status === "running" || job.status === "waiting") count += 1;
+    }
+    return count;
   }
 
   pump(): void {
@@ -489,7 +522,7 @@ export class JobManager {
   /** 前置没做成：等它的任务结束为受阻，链上后面的一层一层跟着停，每层都按结果事件通知派它的助手。 */
   private async blockDependents(job: Job): Promise<void> {
     if (job.status === "done") return;
-    for (const dependent of this.store.jobs().filter((item) => item.status === "queued" && item.after?.includes(job.id))) {
+    for (const dependent of [...this.active.values()].filter((item) => item.status === "queued" && item.after?.includes(job.id))) {
       await this.finish(dependent.id, "stuck", undefined, `前置任务「${job.title}」未完成`);
     }
   }
@@ -1437,7 +1470,7 @@ export class JobManager {
       approval.status === "pending" && approval.source === "router" && approval.assistantId === assistantId && samePlace(placeOf(approval), place),
     );
     if (hasUserCard) return;
-    const waiting = this.store.jobs().filter((job) => {
+    const waiting = [...this.active.values()].filter((job) => {
       if (job.status !== "waiting") return false;
       if (!samePlace(placeOf(job), place)) return false;
       return place?.groupId !== undefined ? (job.startedBy ?? job.assistantId) === assistantId : job.assistantId === assistantId;
@@ -1593,10 +1626,7 @@ export class JobManager {
   async waitIdle(timeoutMs = 15_000): Promise<void> {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
-      const active = this.store
-        .jobs()
-        .filter((job) => job.status === "running" || job.status === "queued" || job.status === "waiting");
-      if (!active.length && !this.finishing.size && !this.sediments.size) return;
+      if (!this.active.size && !this.finishing.size && !this.sediments.size) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }

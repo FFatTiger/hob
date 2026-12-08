@@ -167,7 +167,7 @@ describe("群", () => {
       await waitFor(() => hob.runtime.groups.items(group.id).items.some((item) => item.kind === "note" && item.text.includes("未能回复")));
       expect(assistantItems(hob, group.id)).toEqual([]);
       const note = hob.runtime.groups.items(group.id).items.find((item) => item.kind === "note" && item.text.includes("未能回复"));
-      expect(note?.text).toMatch(/^未能回复：模型调用失败（.+）。可重新发送。$/);
+      expect(note?.text).toMatch(/^未能回复：.+ 调用失败（.+）。可重新发送。$/);
       expect(note).toMatchObject({ speaker: "hob" });
     } finally { hob.close(); }
   });

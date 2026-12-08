@@ -557,48 +557,50 @@ export class GroupManager {
     return next;
   }
 
-  /** 保存群或话题的模型覆盖：话题写进 overrides.models，群写进 group.models。 */
+  /** 保存群或话题的成员默认模型覆盖：话题写进 overrides.models.default，群写进 group.models.default。 */
   async updateModels(gid: string, patch: unknown): Promise<Group> {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("模型设置无效");
+    const body = patch as Record<string, unknown>;
+    if (!("default" in body) || "conversation" in body || "work" in body) throw new Error("模型设置无效");
     await this.runtime.models.get();
     const selected = this.group(gid);
-    const parsed = this.parseModelInputs(patch as Record<string, unknown>, ["conversation", "work"]);
+    const parsed = this.parseModelInput(body.default);
     if (selected.parentId) {
-      patchOverrides(this.store.groupTopicConfigHost(selected.id), { models: parsed });
+      patchOverrides(this.store.groupTopicConfigHost(selected.id), {
+        models: { default: parsed, conversation: null, work: null },
+      });
       for (const id of selected.members) this.runtime.router.releaseGroupMemberSessions(id, [selected.id]);
       this.publish(selected.id);
       return this.group(selected.id);
     }
-    const models = this.applyModelInputs(selected.models, parsed);
-    const next = { ...selected, models };
+    const next = { ...selected };
+    if (parsed) next.models = { default: parsed };
+    else delete next.models;
     this.store.saveGroup(next);
     const ids = [selected.id, ...this.topicsOf(selected.id).map((topic) => topic.id)];
     for (const id of selected.members) this.runtime.router.releaseGroupMemberSessions(id, ids);
     for (const id of ids) this.publish(id);
-    return next;
+    return this.group(selected.id);
   }
 
-  /** 保存一个成员在群或话题的任务模型覆盖（成员层不再单设对话模型）。 */
+  /** 保存一个成员在群或话题的模型覆盖：话题写进 overrides.memberModels，群写进 group.memberModels。 */
   async updateMemberModels(gid: string, assistantId: string, patch: Record<string, unknown>): Promise<Group> {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("模型设置无效");
-    if ("conversation" in patch) throw new Error("成员只能单设任务模型，对话模型在群设置里改");
+    if (!("model" in patch) || "conversation" in patch || "work" in patch) throw new Error("模型设置无效");
     await this.runtime.models.get();
     const selected = this.group(gid);
     if (!selected.members.includes(assistantId)) throw new Error("助手不是这个群的成员");
-    const parsed = this.parseModelInputs(patch, ["work"]);
+    const parsed = this.parseModelInput(patch.model);
     if (selected.parentId) {
-      if ("work" in parsed) {
-        patchOverrides(this.store.groupTopicConfigHost(selected.id), {
-          memberModels: { [assistantId]: { work: parsed.work ?? null } },
-        });
-      }
+      patchOverrides(this.store.groupTopicConfigHost(selected.id), {
+        memberModels: { [assistantId]: parsed ? { model: parsed } : null },
+      });
       this.runtime.router.releaseGroupMemberSessions(assistantId, [selected.id]);
       this.publish(selected.id);
       return this.group(selected.id);
     }
-    const models = this.applyModelInputs(selected.memberModels?.[assistantId], parsed);
     const memberModels = { ...selected.memberModels };
-    if (models.work) memberModels[assistantId] = { work: models.work };
+    if (parsed) memberModels[assistantId] = { model: parsed };
     else delete memberModels[assistantId];
     const next = { ...selected, memberModels };
     this.store.saveGroup(next);
@@ -608,34 +610,11 @@ export class GroupManager {
     return this.group(selected.id);
   }
 
-  private parseModelInputs(
-    patch: Record<string, unknown>,
-    keys: readonly ("conversation" | "work")[],
-  ): { conversation?: ModelPick | null; work?: ModelPick | null } {
-    const out: { conversation?: ModelPick | null; work?: ModelPick | null } = {};
-    for (const key of keys) {
-      if (!(key in patch)) continue;
-      if (patch[key] === null) out[key] = null;
-      else {
-        const checked = checkAssistantModels({ models: { [key]: patch[key] } as never }, this.runtime.settings.settings.models.roster, this.runtime.models).models?.[key];
-        if (!checked) throw new Error("模型设置无效");
-        out[key] = checked;
-      }
-    }
-    return out;
-  }
-
-  private applyModelInputs(
-    current: Group["models"],
-    parsed: { conversation?: ModelPick | null; work?: ModelPick | null },
-  ): NonNullable<Group["models"]> {
-    const models = { ...current };
-    for (const key of ["conversation", "work"] as const) {
-      if (!(key in parsed)) continue;
-      if (parsed[key] === null) delete models[key];
-      else if (parsed[key]) models[key] = parsed[key]!;
-    }
-    return models;
+  private parseModelInput(raw: unknown): ModelPick | null {
+    if (raw === null) return null;
+    const checked = checkAssistantModels({ models: { work: raw } as never }, this.runtime.settings.settings.models.roster, this.runtime.models).models?.work;
+    if (!checked) throw new Error("模型设置无效");
+    return checked;
   }
 
   /** 话题只能改名、回应方式、覆盖层模型和置顶：成员、群主、负责什么跟着所属的群。 */

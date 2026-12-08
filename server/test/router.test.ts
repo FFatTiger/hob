@@ -1025,7 +1025,7 @@ describe("Router", () => {
       await hob.runtime.router.event("hob", "任务「查资料」已完成：结果在这里");
       await hob.runtime.router.waitIdle("hob");
       const notes = hob.runtime.router.items("hob").items.filter((item) => item.kind === "note");
-      expect(notes.at(-1)).toMatchObject({ kind: "note", text: expect.stringMatching(/^未能回复：模型调用失败（模型服务返回 400：request exceeds client API key limits）。可重新发送。$/) });
+      expect(notes.at(-1)).toMatchObject({ kind: "note", text: expect.stringMatching(/^未能回复：faux-1 调用失败（模型服务返回 400：request exceeds client API key limits）。可重新发送。$/) });
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(push).toHaveBeenCalledWith(expect.objectContaining({ title: "Hob", body: expect.stringContaining("执行失败") }), "assistant:hob", expect.anything());
     } finally {

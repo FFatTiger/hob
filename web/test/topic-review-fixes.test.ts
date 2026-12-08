@@ -295,17 +295,15 @@ describe("issue 269 step 3 frontend store & target fixes", () => {
     expect("call-2" in after.livePages).toBe(true);
   });
 
-  it("报告 17：英文词条按 docs/copy.md 统一使用 job model 与 schedules", () => {
+  it("报告 17：英文词条按 docs/copy.md 统一使用 model 与 schedules", () => {
     expect(conversationEn["这个话题有 {n} 个定时任务，关闭后暂停，重新打开时恢复"]).toBe(
       "This topic has {n} schedules. They pause when it's closed and resume when it's reopened.",
     );
-    expect(conversationEn["{name}的任务模型"]).toBe("{name}'s job model");
-    expect(conversationEn["成员任务模型"]).toBe("Member job models");
-    expect(conversationEn["成员只能单设任务模型，对话模型在群设置里改"]).toBe(
-      "Members can only have their own job model. Change the chat model in group settings.",
-    );
-    expect(userFacingEn["成员只能单设任务模型，对话模型在群设置里改"]).toBe(
-      "Members can only have their own job model. Change the chat model in group settings.",
+    expect(conversationEn["{name}的模型"]).toBe("{name}'s model");
+    expect(conversationEn["成员模型"]).toBe("Member models");
+    expect(conversationEn["成员默认模型"]).toBe("Default member model");
+    expect(userFacingEn["未能回复：{detail}。可重新发送。"]).toBe(
+      "No reply: {detail}. Send again to retry.",
     );
   });
 

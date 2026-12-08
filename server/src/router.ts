@@ -951,8 +951,9 @@ export class RouterManager {
       }
     }
     const file = this.sessionFile(state.assistantId, place);
-    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数
-    state.compactEpoch = countCompactions(readEntries(file));
+    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数，并把这份 SessionManager 交给 pi.open 复用，避免同一文件读两遍
+    const existingManager = openExistingSessionManager(file, sessionCwd);
+    state.compactEpoch = existingManager ? countCompactions(existingManager.getEntries()) : 0;
     const memoryProvider = this.runtime.settings.memory().provider;
     state.memoryBoundCwd = workspacePrompt ? sessionCwd : undefined;
     const openMemoryCtx = this.memoryContext(state);
@@ -983,6 +984,7 @@ export class RouterManager {
     const groupId = place.groupId;
     const opened = await this.runtime.pi.open({
       file,
+      ...(existingManager ? { sessionManager: existingManager } : {}),
       spillDir: groupId ? join(dirname(file), `${assistant.id}-spill`) : join(dirname(file), "spill"),
       turnProgressFact: {},
       cwd: sessionCwd,

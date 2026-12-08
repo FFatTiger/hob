@@ -210,7 +210,7 @@ export function ComposerPlus({
             <button role="menuitem" onClick={pickPhotos}><span className="pm-ic"><Icon name="image" size={19} /></span><span>{t("照片")}</span></button>
             <button role="menuitem" onClick={pickFiles}><span className="pm-ic"><Icon name="file" size={19} /></span><span>{t("文件")}</span></button>
             {roles.map(([role, icon, label]) => (
-              <button key={role} role="menuitem" onClick={() => setPage(role)}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small>{currentRef(role) ? <BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} /> : null}{current(role)}</small><Icon name="chev" size={15} /></button>
+              <button key={role} role="menuitem" onClick={() => setPage(role)}><span className="pm-ic"><Icon name={icon} size={19} /></span><span>{label}</span><small>{currentRef(role) ? <BrandIcon plain size={16} brand={brandForRef(currentRef(role), models ?? [], s.settings.settings.providers)} /> : null}<span>{current(role)}</span></small><Icon name="chev" size={15} /></button>
             ))}
           </> : <>
             <button className="pm-back" onClick={() => setPage("main")}><span className="pm-ic"><Icon name="left" size={19} /></span><span>{roles.find(([role]) => role === page)![2]}</span></button>

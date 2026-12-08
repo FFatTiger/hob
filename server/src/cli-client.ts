@@ -162,6 +162,7 @@ export interface CliClientOptions {
 export interface CliClient {
   url: string;
   getJson: <T>(pathname: string) => Promise<T>;
+  postJson: <T>(pathname: string, body?: unknown) => Promise<T>;
   ping: () => Promise<{ ok: true } | { ok: false; status?: number; error: string }>;
   fetchLiveStatus: () => Promise<LiveStatusData>;
   subscribeEvents: (handlers: {
@@ -195,25 +196,35 @@ export function createCliClient(options: CliClientOptions): CliClient {
     options.cookie ? { cookie: `hob=${options.cookie}` } : {}
   );
 
-  const getJson = async <T>(pathname: string): Promise<T> => {
+  const requestJson = async <T>(method: "GET" | "POST", pathname: string, body?: unknown): Promise<T> => {
+    const reqHeaders: Record<string, string> = { ...headers() };
+    const init: RequestInit = {
+      method,
+      headers: reqHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    if (body !== undefined) {
+      reqHeaders["content-type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
     let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}${pathname}`, {
-        headers: headers(),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      response = await fetchImpl(`${baseUrl}${pathname}`, init);
     } catch (error) {
       throw new Error(describeNetworkError(error), { cause: error });
     }
     if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: unknown } | null;
-      const detail = typeof body?.error === "string" && body.error ? body.error : `HTTP ${response.status}`;
+      const parsed = await response.json().catch(() => null) as { error?: unknown } | null;
+      const detail = typeof parsed?.error === "string" && parsed.error ? parsed.error : `HTTP ${response.status}`;
       const error = new Error(detail) as Error & { status?: number };
       error.status = response.status;
       throw error;
     }
     return await response.json() as T;
   };
+
+  const getJson = async <T>(pathname: string): Promise<T> => requestJson<T>("GET", pathname);
+  const postJson = async <T>(pathname: string, body?: unknown): Promise<T> => requestJson<T>("POST", pathname, body);
 
   const ping = async (): Promise<{ ok: true } | { ok: false; status?: number; error: string }> => {
     try {
@@ -290,5 +301,5 @@ export function createCliClient(options: CliClientOptions): CliClient {
     };
   };
 
-  return { url: baseUrl, getJson, ping, fetchLiveStatus, subscribeEvents };
+  return { url: baseUrl, getJson, postJson, ping, fetchLiveStatus, subscribeEvents };
 }

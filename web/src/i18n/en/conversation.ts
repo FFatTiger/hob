@@ -91,8 +91,6 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "把附件里的会议记录整理成要点": "Turn the attached meeting notes into key points",
   "我是{assistant}，你的主助手": "I'm {assistant}, your main assistant",
   "我是{assistant}": "I'm {assistant}",
-  "请先配置模型": "Configure a model first",
-  "前往设置": "Open settings",
   "正在思考…": "Thinking…",
   "{name} 正在思考…": "{name} is thinking…",
   "{name}：{label}": "{name}: {label}",

@@ -167,7 +167,7 @@ describe("首次使用引导卡片", () => {
 
   it("对话页没配模型时发消息后，报错可点击且前往设置卡片仍保留", () => {
     const emptyHtml = renderToStaticMarkup(<Chat />);
-    expect(emptyHtml).toContain("前往设置");
+    expect(emptyHtml).toContain("添加服务商");
 
     state.items = {
       hob: [
@@ -176,7 +176,7 @@ describe("首次使用引导卡片", () => {
       ],
     };
     const afterSendHtml = renderToStaticMarkup(<Chat />);
-    expect(afterSendHtml).toContain("前往设置");
+    expect(afterSendHtml).toContain("添加服务商");
     expect(afterSendHtml).toContain("setup-stay");
     expect(afterSendHtml).toMatch(/<button type="button" class="sys-group sys-setup"[^>]*>[\s\S]*?尚未配置模型/);
 
@@ -186,7 +186,7 @@ describe("首次使用引导卡片", () => {
       work: { ref: "my-proxy/gpt-1", thinking: "high" },
     };
     const readyHtml = renderToStaticMarkup(<Chat />);
-    expect(readyHtml).not.toContain("前往设置");
+    expect(readyHtml).not.toContain("class=\"setup\"");
     expect(readyHtml).not.toContain("setup-stay");
   });
 });

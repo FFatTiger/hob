@@ -984,10 +984,7 @@ function ProvidersSection() {
   if (!view) {
     return (
       <>
-        <PageHead
-          title={t("服务商")}
-          desc={t("模型服务商与 API Key。内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。API Key 只保存在本机，保存后不再显示。")}
-        />
+        <PageHead title={t("服务商")} />
         {loadError ? (
           <ErrorState title={t("服务商加载失败")} error={loadError} onRetry={reload} />
         ) : (

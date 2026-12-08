@@ -434,12 +434,12 @@ export function examples(): string[] {
 function SetupModelCard() {
   return (
     <div className="setup">
-      <div>{t("开始使用前，请先添加模型服务商并选择模型。")}</div>
+      <div>{t("添加一个模型")}</div>
       <button
         className="hob-btn hob-btn-primary"
         onClick={() => openAddProvider()}
       >
-        {t("前往设置")}
+        {t("添加服务商")}
       </button>
     </div>
   );

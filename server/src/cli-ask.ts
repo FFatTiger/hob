@@ -1,0 +1,348 @@
+// hob ask：在终端与助手直接对话，支持 Linux 标准输入管道与实时流式输出。
+import type { AssistantSummary, Bootstrap, HobEvent, Item } from "../../shared/types.ts";
+import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
+import { createStyler, supportsColor } from "./cli-sprite.ts";
+
+/** 从管道读入的上下文最大字符数，避免意外灌入超大文件撑爆对话上下文。 */
+export const MAX_STDIN_CHARS = 64_000;
+
+export interface AskResult {
+  assistantId: string;
+  assistantName: string;
+  sentItemId: string;
+  reply: string;
+  jobs: string[];
+  approvals: string[];
+  waited: boolean;
+  timedOut?: boolean;
+}
+
+export interface RunAskOptions {
+  home: string;
+  url?: string;
+  assistant?: string;
+  message: string;
+  stdinText?: string;
+  readStdin?: () => Promise<string>;
+  raw: boolean;
+  json: boolean;
+  noWait: boolean;
+  timeoutSec: number;
+  color?: boolean;
+  env?: NodeJS.ProcessEnv;
+  isTTY?: boolean;
+  stdinIsTTY?: boolean;
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+  fetchImpl?: typeof fetch;
+  clientFactory?: (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }) => CliClient;
+  signal?: AbortSignal;
+}
+
+/** 合并命令行消息与管道输入；仅有管道输入时直接发送管道文本，两者皆有时以代码块附上上下文。 */
+export function composeAskPrompt(message: string, stdinText?: string): { text: string; truncated: boolean } {
+  const prompt = message.trim();
+  const rawPipe = (stdinText ?? "").replace(/\r\n/g, "\n").trim();
+  if (!rawPipe) return { text: prompt, truncated: false };
+
+  const truncated = rawPipe.length > MAX_STDIN_CHARS;
+  const body = truncated ? `${rawPipe.slice(0, MAX_STDIN_CHARS)}\n…（内容已截断，共 ${rawPipe.length} 字符）` : rawPipe;
+  if (!prompt) return { text: body, truncated };
+  return { text: `${prompt}\n\n\`\`\`\n${body}\n\`\`\``, truncated };
+}
+
+async function readDefaultStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
+  if (!query?.trim()) {
+    return assistants.find((item) => item.id === "hob") ?? assistants[0];
+  }
+  const needle = query.trim().toLowerCase();
+  return assistants.find((item) => item.id.toLowerCase() === needle || item.name.toLowerCase() === needle);
+}
+
+export async function runAsk(options: RunAskOptions): Promise<number> {
+  const env = options.env ?? process.env;
+  const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY);
+  const stdinIsTTY = options.stdinIsTTY ?? Boolean(process.stdin.isTTY);
+  const color = options.color ?? supportsColor(env, isTTY);
+  const s = createStyler(color);
+
+  let pipeText = options.stdinText;
+  if (pipeText === undefined && !stdinIsTTY) {
+    pipeText = await (options.readStdin ?? readDefaultStdin)();
+  }
+
+  const composed = composeAskPrompt(options.message, pipeText);
+  if (!composed.text) {
+    options.stderr("缺少消息内容。用法：hob ask \"你的问题\"，或通过管道输入内容。\n");
+    return 1;
+  }
+  if (composed.truncated && !options.json) {
+    options.stderr(s.muted(`提示：管道输入超过 ${MAX_STDIN_CHARS} 字符，已自动截断。\n`));
+  }
+
+  const localConfig = readLocalConfigSnapshot(options.home, env);
+  const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
+  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
+  const client = (options.clientFactory ?? createCliClient)({
+    url: targetUrl,
+    cookie,
+    fetchImpl: options.fetchImpl,
+  });
+
+  let bootstrap: Bootstrap;
+  try {
+    bootstrap = await client.getJson<Bootstrap>("/api/bootstrap");
+  } catch (error) {
+    options.stderr(`无法连接 Hob 服务（${targetUrl}）：${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
+
+  const assistant = resolveAssistant(bootstrap.assistants, options.assistant);
+  if (!assistant) {
+    options.stderr(`未找到助手「${options.assistant ?? "hob"}」。运行 hob status 查看可用助手。\n`);
+    return 1;
+  }
+
+  // 记录发送前已存在的条目 id，过滤掉上一轮因 setTimeout(0) 滞后广播的旧落盘条目。
+  const existingItemIds = new Set<string>();
+  try {
+    const history = await client.getJson<{ items?: Item[] }>(`/api/assistants/${encodeURIComponent(assistant.id)}/items`);
+    for (const entry of history.items ?? []) existingItemIds.add(entry.id);
+  } catch {
+    // 历史接口不可用时退回按时间戳过滤
+  }
+
+  const sendMessage = async (): Promise<Item> => {
+    const res = await client.postJson<{ item: Item }>(`/api/assistants/${encodeURIComponent(assistant.id)}/messages`, {
+      text: composed.text,
+    });
+    return res.item;
+  };
+
+  if (options.noWait) {
+    try {
+      const sent = await sendMessage();
+      if (options.json) {
+        const result: AskResult = {
+          assistantId: assistant.id,
+          assistantName: assistant.name,
+          sentItemId: sent.id,
+          reply: "",
+          jobs: [],
+          approvals: [],
+          waited: false,
+        };
+        options.stdout(`${JSON.stringify(result)}\n`);
+      } else if (!options.raw) {
+        options.stdout(`${s.ok("已发送")}给 ${s.bold(assistant.name)}（消息 ${sent.id}）。\n`);
+      }
+      return 0;
+    } catch (error) {
+      options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
+
+  // 先建立实时事件订阅再发送消息，避免丢失早期流式分片。
+  return await new Promise<number>((resolve) => {
+    let settled = false;
+    let sentItemId = "";
+    let sentItemAt = "";
+    let turnStarted = false;
+    let sawTurnActivity = false;
+    const seenStreamingIds = new Set<string>();
+    let currentDeltaText = "";
+    let streamedText = "";
+    let printedHeader = false;
+    const jobs: string[] = [];
+    const approvals: string[] = [];
+
+    const printHeaderOnce = () => {
+      if (printedHeader || options.raw || options.json) return;
+      printedHeader = true;
+      options.stdout(`${s.bold(assistant.name)} ${s.dim("·")} `);
+    };
+
+    const appendReply = (chunk: string) => {
+      if (!chunk) return;
+      streamedText += chunk;
+      if (!options.json) {
+        printHeaderOnce();
+        options.stdout(chunk);
+      }
+    };
+
+    let sent = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (code: number, timedOut = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+      if (connectTimer) clearTimeout(connectTimer);
+      unsubscribe();
+      process.off("SIGINT", onInterrupt);
+      process.off("SIGTERM", onInterrupt);
+      options.signal?.removeEventListener("abort", onAbort);
+
+      if (options.json) {
+        const result: AskResult = {
+          assistantId: assistant.id,
+          assistantName: assistant.name,
+          sentItemId,
+          reply: streamedText,
+          jobs,
+          approvals,
+          waited: true,
+          ...(timedOut ? { timedOut: true } : {}),
+        };
+        options.stdout(`${JSON.stringify(result)}\n`);
+      } else if (streamedText && !streamedText.endsWith("\n")) {
+        options.stdout("\n");
+      }
+      resolve(code);
+    };
+
+    const onInterrupt = () => {
+      void client.postJson(`/api/assistants/${encodeURIComponent(assistant.id)}/stop`).catch(() => undefined);
+      if (!options.json && !options.raw) options.stderr(`\n${s.muted("已中断本次对话。")}\n`);
+      finish(130);
+    };
+
+    const onAbort = () => finish(130);
+
+    const timeoutMs = Math.max(5, options.timeoutSec) * 1000;
+    const timeoutHandle = setTimeout(() => {
+      if (!options.json) options.stderr(`\n${s.danger(`等待回复超时（${options.timeoutSec} 秒）。`)}\n`);
+      finish(1, true);
+    }, timeoutMs);
+
+    const handleEvent = (event: HobEvent) => {
+      if (settled) return;
+
+      // 识别本轮发出的用户消息，过滤掉上一轮可能滞后到达的收尾事件。
+      if (event.type === "item" && event.assistantId === assistant.id && !event.topicId && event.item.kind === "user") {
+        if ((sentItemId && event.item.id === sentItemId) || event.item.text === composed.text) {
+          turnStarted = true;
+          sentItemAt = event.item.at;
+          currentDeltaText = "";
+        }
+        return;
+      }
+
+      if (!turnStarted) return;
+
+      if (event.type === "router-activity" && event.assistantId === assistant.id && !event.topicId) {
+        if (event.activity) {
+          sawTurnActivity = true;
+          if (!options.raw && !options.json) {
+            options.stderr(`${s.dim(`[${assistant.name}] ${event.activity.label}`)}\n`);
+          }
+        }
+        return;
+      }
+
+      if (event.type === "delta" && event.assistantId === assistant.id && !event.topicId) {
+        if (existingItemIds.has(event.itemId)) return;
+        sawTurnActivity = true;
+        seenStreamingIds.add(event.itemId);
+        currentDeltaText += event.text;
+        appendReply(event.text);
+        return;
+      }
+
+      if (event.type === "item" && event.assistantId === assistant.id && !event.topicId) {
+        const item = event.item;
+        if (existingItemIds.has(item.id)) return;
+        if (item.kind === "assistant") {
+          if (item.streaming) {
+            sawTurnActivity = true;
+            seenStreamingIds.add(item.id);
+            // 流式占位条目的正文通过后续 delta 增量送达，避免重复输出。
+            return;
+          }
+          if (!seenStreamingIds.has(item.id) && sentItemAt && item.at < sentItemAt) return;
+          sawTurnActivity = true;
+          if (item.text) {
+            if (currentDeltaText && item.text.startsWith(currentDeltaText)) {
+              appendReply(item.text.slice(currentDeltaText.length));
+            } else if (item.text !== currentDeltaText && !streamedText.endsWith(item.text)) {
+              appendReply(streamedText ? `\n${item.text}` : item.text);
+            }
+          }
+          currentDeltaText = "";
+          return;
+        }
+        if (item.kind === "job") {
+          sawTurnActivity = true;
+          if (!jobs.includes(item.jobId)) {
+            jobs.push(item.jobId);
+            if (!options.raw && !options.json) {
+              options.stderr(`${s.live("●")} 已分派后台任务 ${item.jobId}（运行 hob status --watch 查看进度）\n`);
+            }
+          }
+          return;
+        }
+        if (item.kind === "question") {
+          sawTurnActivity = true;
+          if (!approvals.includes(item.approvalId)) {
+            approvals.push(item.approvalId);
+            if (!options.raw && !options.json) {
+              options.stderr(`${s.accent("?")} 助手发起待确认审批 ${item.approvalId}（运行 hob approve 回复）\n`);
+            }
+          }
+          return;
+        }
+      }
+
+      if (event.type === "assistant" && event.assistant.id === assistant.id) {
+        if (event.assistant.busy) {
+          sawTurnActivity = true;
+        } else if (sawTurnActivity) {
+          finish(0);
+        }
+      }
+    };
+
+    const triggerSend = () => {
+      if (sent || settled) return;
+      sent = true;
+      if (connectTimer) clearTimeout(connectTimer);
+      void sendMessage()
+        .then((item) => {
+          sentItemId = item.id;
+          if (!sentItemAt) sentItemAt = item.at;
+          turnStarted = true;
+        })
+        .catch((error) => {
+          options.stderr(`发送消息失败：${error instanceof Error ? error.message : String(error)}\n`);
+          finish(1);
+        });
+    };
+
+    connectTimer = setTimeout(() => {
+      if (!sent && !settled) {
+        options.stderr(`${s.danger("无法建立与 Hob 服务的实时连接。")}\n`);
+        finish(1);
+      }
+    }, 5_000);
+    connectTimer.unref?.();
+
+    const unsubscribe = client.subscribeEvents({
+      onOpen: triggerSend,
+      onEvent: handleEvent,
+    });
+    if (options.signal?.aborted) { finish(130); return; }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    process.once("SIGINT", onInterrupt);
+    process.once("SIGTERM", onInterrupt);
+  });
+}

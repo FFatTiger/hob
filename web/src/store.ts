@@ -98,7 +98,7 @@ import { clearFresh, flashItem, markFresh } from "./motion.ts";
 import { isSentAs, localPath, pendingItem, type Attachment, type PendingMessage } from "./outbox.ts";
 import { isImagePath } from "../../shared/media.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
-import { createMock, SCENE_UI, type SceneId } from "./mock.ts";
+import type { SCENE_UI, SceneId } from "./mock.ts";
 import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
@@ -301,7 +301,8 @@ export interface State {
 const params = new URLSearchParams(location.search);
 export const MOCK = params.get("mock") === "1";
 const sceneParam = params.get("scene") as SceneId | null;
-const scene: SceneId = sceneParam && sceneParam in SCENE_UI ? sceneParam : "s1";
+type SceneUi = (typeof SCENE_UI)[SceneId];
+let mockUi: SceneUi | undefined;
 const THEME_KEY = "hob.theme";
 const LOCALE_KEY = "hob.locale";
 const HOME_FILTER_KEY = "hob.home.filter";
@@ -384,8 +385,8 @@ const urlLocale = urlParams.get("lang") === "en" ? "en" : urlParams.get("lang") 
 const initialLocale = urlLocale ?? storedLocale() ?? localeFromBrowser(navigator.languages);
 setSharedLocale(initialLocale);
 if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = initialLocale;
-// 演示数据也按界面语言出：mock 要在定好语言以后才建
-const api: HobApi = MOCK ? createMock(scene) : realApi;
+// 正常模式直连真实后端；演示模式在 start() 里按需动态加载 mock.ts
+let api: HobApi = realApi;
 
 const GROUP_PREFS_KEY = "hob.groups.local";
 
@@ -435,8 +436,63 @@ export function settingsSubOf(seriesId: string | null | undefined): SettingsSub 
   return { kind: "avatarSeries", id: seriesId, title: avatarName(getAvatarSeries(seriesId)) };
 }
 
+function applyBootOverrides(target: State): void {
+  // ?view=feed：演示直接停在动态。电脑上是竖栏「动态」那一整页，手机上是底部「动态」标签。
+  if (params.get("view") === "feed") {
+    target.mtab = "feed";
+    if (!isNarrow()) target.page = "feed";
+  }
+  const aParam = params.get("a");
+  if (aParam) target.sel = aParam;
+  if (bootRoute.group) {
+    target.gsel = bootRoute.group;
+    target.sel = null;
+    target.tsel = null;
+    target.newTopic = null;
+    target.sideHome = false;
+  }
+  if (bootRoute.sel) {
+    target.sel = bootRoute.sel;
+    target.tsel = bootRoute.topic ?? null;
+    target.newTopic = null;
+  }
+  if (bootRoute.panel) target.panelStack = [bootRoute.panel];
+  if (bootRoute.plugins) {
+    target.page = "plugins";
+    target.pluginId = bootRoute.pluginId ?? null;
+    target.pluginPage = bootRoute.pluginPage ?? "installed";
+  }
+  if (bootRoute.stars) target.page = "stars";
+  if (bootRoute.knowledge) target.page = "knowledge";
+  if (bootRoute.apps) {
+    target.page = "apps";
+    target.openAppId = bootRoute.appId ?? null;
+  }
+  if (bootRoute.feed) {
+    if (isNarrow()) {
+      target.mtab = "feed";
+      if (bootRoute.feedWatch) {
+        target.page = "feed";
+        target.feedWatchOpen = true;
+        target.feedFromTab = true;
+      }
+    } else {
+      target.page = "feed";
+      target.feedWatchOpen = Boolean(bootRoute.feedWatch);
+    }
+  }
+  if (bootRoute.settings) {
+    target.page = "settings";
+    target.section = bootRoute.section;
+    target.sub = settingsSubOf(bootRoute.avatarSeries);
+  }
+  const pParam = params.get("panel");
+  if (pParam) { const panel = parsePanel(pParam); target.panelStack = panel.kind === "now" ? [] : [panel]; }
+  if (params.get("collapsed") === "1") target.collapsed = true;
+  if (themeFromUrl) target.theme = "dark";
+}
+
 function initial(): State {
-  const ui = SCENE_UI[MOCK ? scene : "s1"];
   const state: State = {
     phase: "loading",
     error: null,
@@ -542,74 +598,32 @@ function initial(): State {
     deskTake: null,
     scrollTarget: null,
   };
-  if (MOCK) {
-    state.sel = ui.gsel ? null : ui.sel;
-    state.gsel = ui.gsel ?? null;
-    state.tsel = ui.tsel ?? null;
-    state.newTopic = ui.newTopic ? { title: "", cwd: "" } : null;
-    state.sideHome = ui.sideHome ?? !ui.gsel;
-    const panel = parsePanel(ui.panel);
-    state.panelStack = panel.kind === "now" ? [] : [panel];
-    state.collapsed = ui.collapsed;
-    state.mobile = ui.mobile;
-    state.theme = ui.dark ? "dark" : "light";
-    const key = pendingKeyOf(state);
-    if (key && ui.text) state.composerDrafts.set(key, { ...EMPTY_COMPOSER, text: ui.text });
-  }
-  // ?view=feed：演示直接停在动态。电脑上是竖栏「动态」那一整页，手机上是底部「动态」标签。
-  if (params.get("view") === "feed") {
-    state.mtab = "feed";
-    if (!isNarrow()) state.page = "feed";
-  }
-  const aParam = params.get("a");
-  if (aParam) state.sel = aParam;
-  if (bootRoute.group) {
-    state.gsel = bootRoute.group;
-    state.sel = null;
-    state.tsel = null;
-    state.newTopic = null;
-    state.sideHome = false;
-  }
-  if (bootRoute.sel) {
-    state.sel = bootRoute.sel;
-    state.tsel = bootRoute.topic ?? null;
-    state.newTopic = null;
-  }
-  if (bootRoute.panel) state.panelStack = [bootRoute.panel];
-  if (bootRoute.plugins) {
-    state.page = "plugins";
-    state.pluginId = bootRoute.pluginId ?? null;
-    state.pluginPage = bootRoute.pluginPage ?? "installed";
-  }
-  if (bootRoute.stars) state.page = "stars";
-  if (bootRoute.knowledge) state.page = "knowledge";
-  if (bootRoute.apps) {
-    state.page = "apps";
-    state.openAppId = bootRoute.appId ?? null;
-  }
-  if (bootRoute.feed) {
-    if (isNarrow()) {
-      state.mtab = "feed";
-      if (bootRoute.feedWatch) {
-        state.page = "feed";
-        state.feedWatchOpen = true;
-        state.feedFromTab = true;
-      }
-    } else {
-      state.page = "feed";
-      state.feedWatchOpen = Boolean(bootRoute.feedWatch);
-    }
-  }
-  if (bootRoute.settings) {
-    state.page = "settings";
-    state.section = bootRoute.section;
-    state.sub = settingsSubOf(bootRoute.avatarSeries);
-  }
-  const pParam = params.get("panel");
-  if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
-  if (params.get("collapsed") === "1") state.collapsed = true;
-  if (themeFromUrl) state.theme = "dark";
+  applyBootOverrides(state);
   return state;
+}
+
+function applyMockSceneUi(ui: SceneUi): void {
+  const next: State = {
+    ...state,
+    composerDrafts: new Map(state.composerDrafts),
+    sel: ui.gsel ? null : ui.sel,
+    gsel: ui.gsel ?? null,
+    tsel: ui.tsel ?? null,
+    newTopic: ui.newTopic ? { title: "", cwd: "" } : null,
+    sideHome: ui.sideHome ?? !ui.gsel,
+    panelStack: (() => {
+      const panel = parsePanel(ui.panel);
+      return panel.kind === "now" ? [] : [panel];
+    })(),
+    collapsed: ui.collapsed,
+    mobile: ui.mobile,
+    theme: ui.dark ? "dark" : "light",
+  };
+  const key = pendingKeyOf(next);
+  if (key && ui.text) next.composerDrafts.set(key, { ...EMPTY_COMPOSER, text: ui.text });
+  applyBootOverrides(next);
+  state = next;
+  listeners.forEach((l) => l());
 }
 
 let state: State = initial();
@@ -617,7 +631,7 @@ let state: State = initial();
 /** 启动时要不要直接进对话页：手机默认停在列表，只有 URL/场景指定了才进对话。 */
 function mobileWantsChat(): boolean {
   if (bootRoute.sel) return true;
-  if (MOCK) return SCENE_UI[scene].mobile === "chat";
+  if (MOCK) return mockUi?.mobile === "chat";
   return !!params.get("a") || !isNarrow();
 }
 let themeExplicit = MOCK || themeFromUrl || storedTheme() !== null;
@@ -1434,13 +1448,20 @@ function emitConnection(status: ConnectionStatus): void {
 export async function start() {
   if (started) return;
   started = true;
-  applyLook(state.theme, state.palette);
   if (MOCK) {
-    if (scene === "boot") return;
+    const mod = await import("./mock.ts");
+    const activeScene: SceneId = sceneParam && sceneParam in mod.SCENE_UI ? sceneParam : "s1";
+    const ui = mod.SCENE_UI[activeScene];
+    mockUi = ui;
+    applyMockSceneUi(ui);
+    applyLook(state.theme, state.palette);
+    if (activeScene === "boot") return;
+    api = mod.createMock(activeScene);
     await loadBootstrap();
-    if (scene === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
+    if (activeScene === "read-receipt-chat" && params.get("play") === "1") playReceiptDemo();
     return;
   }
+  applyLook(state.theme, state.palette);
   try {
     await api.me();
   } catch (e) {
@@ -1591,13 +1612,13 @@ async function loadBootstrap(reconnect = false) {
     else if (state.gsel && state.groups.some((g) => g.id === state.gsel)) await selectGroup(state.gsel, true, false, Boolean(bootRoute.group));
     // 没指定对话就停在首页
     else if (state.page === "main" && sel && state.sel) {
-      const keepPanel = Boolean(bootRoute.panel) || (MOCK && SCENE_UI[scene].panel !== "now");
+      const keepPanel = Boolean(bootRoute.panel) || (MOCK && mockUi?.panel !== "now");
       if (state.tsel && state.assistantTopics.some((t) => t.id === state.tsel && t.assistantId === sel)) {
         await openAssistantTopic(sel, state.tsel, mobileWantsChat(), keepPanel);
       } else if (state.newTopic) {
         openNewAssistantTopic(sel);
       } else {
-        await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || (MOCK && SCENE_UI[scene].mobile === "chat"));
+        await select(sel, mobileWantsChat(), keepPanel, Boolean(bootRoute.sel) || (MOCK && mockUi?.mobile === "chat"));
       }
     }
     if (state.page === "knowledge") void loadKnowledge();

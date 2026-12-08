@@ -43,6 +43,8 @@ import {
   loadOlderItems,
   openFilePreview,
   photoUrl,
+  retryLoadGroupItems,
+  retryLoadItems,
   useApp,
   type ScrollTarget,
 } from "../store.ts";
@@ -54,6 +56,8 @@ import { GroupCluster, membersOf } from "./Groups.tsx";
 import { ClosedTopic } from "./Topics.tsx";
 import { TodoStrip, type RunningJob } from "./Todos.tsx";
 import { DelayedText } from "./Empty.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
+import { ErrorState } from "./ErrorState.tsx";
 import { ComposerPlus } from "./ComposerPlus.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 
@@ -65,8 +69,12 @@ export function conversationState(s: ReturnType<typeof useApp>) {
   const sessionKey = a && !isNewTopic ? assistantSessionKey(a.id, topic?.id ?? s.tsel) : null;
   const items = g ? groupChatItems(s, g.id) : isNewTopic ? [] : chatItems(s, s.sel, topic?.id ?? s.tsel);
   const loaded = g ? s.groupItems[g.id] !== undefined : isNewTopic ? true : sessionKey ? s.items[sessionKey] !== undefined : false;
+  const gp = g ? s.groupPages?.[g.id] : undefined;
+  const ip = sessionKey ? s.itemPages?.[sessionKey] : undefined;
+  const loading = Boolean((g ? gp?.initLoading : ip?.initLoading) && !loaded);
+  const error = !loaded ? (g ? gp?.initError ?? null : ip?.initError ?? null) : null;
   const busy = g ? g.busy.length > 0 : isNewTopic ? false : topic ? topic.busy : Boolean(a?.busy);
-  return { g, a, topic, isNewTopic, items, loaded, busy, empty: Boolean((g || a) && loaded && items.length === 0 && !busy), thinking: busy && !isStreamingTail(items) };
+  return { g, a, topic, isNewTopic, items, loaded, loading, error, busy, empty: Boolean((g || a) && loaded && items.length === 0 && !busy && !error), thinking: busy && !isStreamingTail(items) };
 }
 
 /** 忙、但字还没出来时显示当前活动。 */
@@ -432,11 +440,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
     <div className="hello">
       <Avatar assistantId={a.id} sprite={a.sprite} size={88} free motion="home" />
       <div className="t">{a.primary ? t("我是{assistant}，你的主助手", { assistant: sendName(a.name, false) }) : t("我是{assistant}", { assistant: sendName(a.name, false) })}</div>
-      <div className="d">
-        {a.primary
-          ? t("交给我的任务，我会分派给后台任务执行，完成、受阻或需要你确认时再告诉你；也可以让我定时执行。同类任务较多时，我会建议创建专属助手。")
-          : t("负责{duty}。", { duty: a.duty })}
-      </div>
+      {!a.primary && a.duty ? <div className="d">{a.duty}</div> : null}
       {ready ? (
         a.primary ? (
           <div className="ex">
@@ -456,7 +460,7 @@ function EmptyChat({ a }: { a: AssistantSummary }) {
         ) : null
       ) : (
         <div className="setup">
-          <div>{t("开始使用前，请先添加模型服务商并选择模型。")}</div>
+          <div>{t("请先配置模型")}</div>
           <button
             className="hob-btn hob-btn-primary"
             onClick={() => {
@@ -508,7 +512,7 @@ function EmptyGroup({ g }: { g: GroupSummary }) {
     <div className="hello">
       <GroupCluster g={g} assistants={s.assistants} size={88} />
       <div className="t">{g.name}</div>
-      <div className="d">{g.parentId ? t("这件事的讨论、提问和进展都放在这个话题里。") : g.purpose}</div>
+      <div className="d">{t("@ 一个成员点名")}</div>
     </div>
   );
 }
@@ -578,15 +582,27 @@ function chatKey(sel: string | null, gen: number | undefined): string {
 }
 
 function ConversationBody({ className, scrollRef, onScroll, state, scrollId, think, stick, mobile = false }: { className: string; scrollRef: React.RefObject<HTMLDivElement | null>; onScroll: React.UIEventHandler<HTMLDivElement>; state: ReturnType<typeof conversationState>; scrollId: string | null; think: ReturnType<typeof useLeave>; stick: { atBottom: boolean; toBottom: () => void }; mobile?: boolean }) {
-  const { g, a, topic, isNewTopic, items, empty, busy } = state;
+  const { g, a, topic, isNewTopic, items, loaded, loading, error, empty, busy } = state;
   const s = useApp();
   const assistants = s.assistants;
   const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
+  const failed = Boolean(!loaded && error);
   return <>
-    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty ? " mid" : ""}`}>
+    <div className={className} ref={scrollRef} onScroll={onScroll}><div className={`col${empty || failed ? " mid" : ""}`}>
       {g?.parentId ? <div className="topic-open-line">{openLine(g, assistants)}</div> : topic ? <div className="topic-open-line">{openLine(topic, assistants, true)}</div> : null}
       {!isNewTopic ? <OlderStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
-      {isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
+      {failed ? (
+        <ErrorState
+          title={g ? t("无法加载群消息") : t("无法加载对话")}
+          error={error}
+          onRetry={() => {
+            if (g) void retryLoadGroupItems(g.id);
+            else if (a) void retryLoadItems(a.id, topic?.id ?? s.tsel);
+          }}
+        />
+      ) : !loaded && loading ? (
+        <DelayedSkeleton kind="chat" />
+      ) : isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
       {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
       <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = composerDraft(s).text.length > 0;
@@ -605,14 +621,14 @@ function EmptyTopic({ topic }: { topic: AssistantTopicSummary }) {
     <div className="hello">
       {a ? <Avatar assistantId={a.id} sprite={a.sprite} size={88} free motion="home" /> : null}
       <div className="t">{topic.name}</div>
-      <div className="d">{t("这件事的讨论、提问和进展都放在这个话题里。")}</div>
     </div>
   );
 }
 
 export function Chat() {
   const s = useApp();
-  const { g, a, topic, isNewTopic, items, loaded, busy, empty, thinking } = conversationState(s);
+  const chatState = conversationState(s);
+  const { g, a, topic, isNewTopic, items, busy, thinking } = chatState;
   const parent = g?.parentId ? groupById(s, g.parentId) : undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
   const sessionKey = a && !isNewTopic ? assistantSessionKey(a.id, topic?.id ?? s.tsel) : null;
@@ -640,7 +656,7 @@ export function Chat() {
           </div>
         ) : null}
       </div>
-      <ConversationBody className="msgs" scrollRef={scrollRef} onScroll={onScroll} state={{ g, a, topic, isNewTopic, items, loaded, busy, empty, thinking }} scrollId={scrollId} think={think} stick={stick} />
+      <ConversationBody className="msgs" scrollRef={scrollRef} onScroll={onScroll} state={chatState} scrollId={scrollId} think={think} stick={stick} />
       {g?.closedAt || topic?.closedAt ? <ClosedTopic g={(g ?? topic)!} /> : <Composer todos={g ? g.todos : isNewTopic ? undefined : topic ? topic.todos : a?.todos} jobs={isNewTopic ? [] : runningJobs(s, items)} />}
     </main>
   );
@@ -868,7 +884,8 @@ export function Composer({ variant = "desktop", todos, jobs }: { variant?: "desk
 /** 手机上点助手行后切到对话页。 */
 export function ChatPage() {
   const s = useApp();
-  const { g, a, topic, isNewTopic, items, loaded, busy, empty, thinking } = conversationState(s);
+  const chatState = conversationState(s);
+  const { g, a, topic, isNewTopic, items, busy, thinking } = chatState;
   const parent = g?.parentId ? groupById(s, g.parentId) : undefined;
   const think = useLeave(thinking, 180);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -896,7 +913,7 @@ export function ChatPage() {
           </button>
         </div>
       </div>
-      <ConversationBody className="mmsgs" scrollRef={scrollRef} onScroll={onScroll} state={{ g, a, topic, isNewTopic, items, loaded, busy, empty, thinking }} scrollId={scrollId} think={think} stick={stick} mobile />
+      <ConversationBody className="mmsgs" scrollRef={scrollRef} onScroll={onScroll} state={chatState} scrollId={scrollId} think={think} stick={stick} mobile />
       {g?.closedAt || topic?.closedAt ? <ClosedTopic g={(g ?? topic)!} /> : <Composer variant="mobile" todos={g ? g.todos : isNewTopic ? undefined : topic ? topic.todos : a?.todos} jobs={isNewTopic ? [] : runningJobs(s, items)} />}
     </>
   );

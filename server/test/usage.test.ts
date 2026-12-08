@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Assistant, Job, UsageView } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
-import { makeHob, type TestHob } from "./helpers.ts";
+import { IMAGE_KEY_SECRET } from "../src/image.ts";
+import { writeSecret } from "../src/secrets.ts";
+import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
 const PRICES = {
   anthropic: { id: "anthropic", models: { "claude-sonnet-4-5": { id: "claude-sonnet-4-5", cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 } } } },
@@ -130,7 +132,7 @@ describe("消耗统计", () => {
     }
   });
 
-  it("沉淀会话开头抄的任务会话不重复算，只算沉淀那段", async () => {
+  it("沉淀会话开头抄的任务会话不重复算，只算沉淀那段且来源为 sediment", async () => {
     const hob = makeHob({}, { fetchImpl: fakePrices() });
     try {
       addJob(hob, "t-1", "hob");
@@ -138,9 +140,13 @@ describe("消耗统计", () => {
       const first = assistantLine("2026-11-06T03:00:00.000Z", { input: 5000, output: 500 });
       writeSession(join(dir, "worker.jsonl"), [first]);
       writeSession(join(dir, "sediment", `${Date.parse("2026-11-06T04:00:00.000Z")}.jsonl`), [first, assistantLine("2026-11-06T04:01:00.000Z", { input: 800, output: 80 })]);
-      const rows = (await hob.runtime.usage.view()).rows.filter((row) => row.source === "job");
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ requests: 2, input: 5800, output: 580 });
+      const view = await hob.runtime.usage.view();
+      const jobRows = view.rows.filter((row) => row.source === "job");
+      const sedimentRows = view.rows.filter((row) => row.source === "sediment");
+      expect(jobRows).toHaveLength(1);
+      expect(jobRows[0]).toMatchObject({ requests: 1, input: 5000, output: 500 });
+      expect(sedimentRows).toHaveLength(1);
+      expect(sedimentRows[0]).toMatchObject({ requests: 1, input: 800, output: 80 });
     } finally {
       hob.close();
     }
@@ -221,6 +227,80 @@ describe("消耗统计", () => {
       const patched = await app.request("/api/settings", { method: "PUT", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ revision: current.revision, patch: { work: { maxJobs: 3 } } }) });
       expect(patched.status).toBe(200);
       expect(hob.runtime.settings.settings.usage?.prices["gpt-x"]).toEqual(price);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("压缩条目（含增量追加）、定时唤醒与头像构思各自按对应来源统计", async () => {
+    const hob = makeHob({}, { fetchImpl: fakePrices() });
+    try {
+      const routerFile = join(hob.home, "assistants", "hob", "router.jsonl");
+      const routineEvent = (at: string) => `${JSON.stringify({
+        type: "custom_message",
+        customType: "hob.event",
+        id: `ev-${at}`,
+        timestamp: at,
+        details: { routine: { id: "rt-1", name: "晨报" }, routineTrigger: { id: "rt-1", name: "晨报" } },
+      })}\n`;
+      const userLine = (at: string) => `${JSON.stringify({
+        type: "custom",
+        customType: "hob.user",
+        id: `u-${at}`,
+        timestamp: at,
+        data: { text: "继续聊" },
+      })}\n`;
+      const compactionLine = (at: string, usage: Record<string, number>) => `${JSON.stringify({
+        type: "compaction",
+        id: `cmp-${at}`,
+        timestamp: at,
+        summary: "摘要",
+        firstKeptEntryId: "m-1",
+        tokensBefore: 12000,
+        usage: { type: "usage", ...usage },
+      })}\n`;
+
+      writeSession(routerFile, [
+        `${JSON.stringify({ type: "model_change", id: "mc-1", timestamp: "2026-11-06T01:00:00.000Z", provider: "anthropic", modelId: "claude-sonnet-4-5" })}\n`,
+        routineEvent("2026-11-06T01:05:00.000Z"),
+        assistantLine("2026-11-06T01:05:10.000Z", { input: 1200, output: 120 }),
+        userLine("2026-11-06T02:00:00.000Z"),
+        assistantLine("2026-11-06T02:00:10.000Z", { input: 600, output: 60 }),
+      ]);
+
+      const firstView = await hob.runtime.usage.view();
+      expect(firstView.rows.find((row) => row.source === "routine")).toMatchObject({ requests: 1, input: 1200, output: 120 });
+      expect(firstView.rows.find((row) => row.source === "chat")).toMatchObject({ requests: 1, input: 600, output: 60 });
+
+      // 增量追加一条 compaction 条目：能延续上一轮的模型并记成 compaction 来源
+      appendFileSync(routerFile, compactionLine("2026-11-06T08:00:00.000Z", { input: 4000, output: 300, cacheRead: 1000, cacheWrite: 0 }));
+      const secondView = await hob.runtime.usage.view();
+      expect(secondView.rows.find((row) => row.source === "compaction")).toMatchObject({
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        requests: 1,
+        input: 4000,
+        output: 300,
+        cacheRead: 1000,
+      });
+
+      // 新建头像系列构思选角：记录进 background-usage.jsonl，来源为 avatar-cast
+      hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: "http://127.0.0.1:1/v1", model: "fake-img" });
+      writeSecret(hob.home, IMAGE_KEY_SECRET, "test-key");
+      const assistantsCount = hob.runtime.store.assistants().length;
+      const castLines = Array.from({ length: assistantsCount }, (_, i) => `${i + 1}|角色${i + 1}|small robot ${i + 1}|waving`).join("\n");
+      hob.faux.setResponses([text(castLines)]);
+      const started = hob.runtime.avatarDesign.start({ description: "小机器人世界", style: "flat" });
+      expect(started.error).toBeUndefined();
+      await waitFor(() => Boolean(hob.runtime.avatarDesign.draft()?.design && !hob.runtime.avatarDesign.draft()?.design?.casting), 10_000);
+      expect(hob.runtime.avatarDesign.draft()?.design?.error).toBeUndefined();
+      expect(hob.runtime.avatarDesign.draft()?.design?.roles).toBeDefined();
+
+      const thirdView = await hob.runtime.usage.view();
+      expect(thirdView.rows.find((row) => row.source === "avatar-cast")).toMatchObject({
+        assistantId: "hob",
+        requests: 1,
+      });
     } finally {
       hob.close();
     }

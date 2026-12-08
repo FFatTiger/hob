@@ -1,4 +1,5 @@
 import { exec as execCallback } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -212,7 +213,15 @@ export class PluginHost {
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
   constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
-    return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root: join(this.store.home, "plugins", id), plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
+    const rawPluginRoot = join(this.store.home, "plugins", id);
+    let plugin_root = rawPluginRoot;
+    try {
+      // macOS 的 /var/folders、/tmp 或用户软链的 HOB_HOME 下，让 Node ESM 脚本的 process.argv[1] 与 import.meta.url 一致
+      plugin_root = realpathSync(rawPluginRoot);
+    } catch {
+      // 单元测试或目录未创建时退回原路径
+    }
+    return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root, plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
   private pluginKeepAlive(id: string): boolean {
     try {

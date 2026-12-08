@@ -436,7 +436,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const workingLine = job.cwd && ownDir !== job.cwd
     ? `工作目录：${job.cwd}：你的命令默认在这里运行，改动直接落在这里。任务自己的目录是 ${ownDir}：要另拉一份代码隔离着执行，或者放临时文件和中间产物，用它。读取不限目录。`
     : `工作目录：${job.cwd ?? homedir()}。产出放在这里；读取不限目录。`;
-  const lines = [`你是「${name}」派出的后台任务，在自己的会话里完成交给你的任务。`, workingLine, `交给你的消息是「${name}」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。`,
+  const lines = [`你是「${name}」派出的后台任务，在自己的会话里完成交给你的任务。`, `交给你的消息是「${name}」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。`,
     ...(typeof assistant?.instructions === "string" && assistant.instructions.trim() ? ["", `## 「${name}」的补充提示词`, `用户给「${name}」写了下面这份补充提示词。里面关于怎么做事、做出来的东西什么样的要求，你执行任务时照着做；关于怎么跟用户说话的部分归「${name}」自己，你的结果是交给它的。`, "", assistant.instructions] : []),
     ...(userReadsEnglish(settings) ? [ENGLISH_WORKER_LINE] : []),
     "", `完成后调用 report。结果交给「${name}」，由它决定怎么告诉用户，所以 result 要写完整：结论、数据、链接和文件路径都写进去，要给用户看的文件放进 files。之后「${name}」或用户可能还会接着补充、纠正、追问，都会发到这个会话里，接着完成再 report。`,
@@ -466,5 +466,6 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   const memory = settings.memoryPromptLines ?? memoryRegistry.promptLines(settings.memory);
   if (memory.length) lines.push("", ...memory);
   if (settings.memoryBoot) lines.push("", settings.memoryBoot);
+  lines.push("", workingLine);
   return lines.join("\n");
 }

@@ -8,7 +8,7 @@ import type { UsageSource } from "../../shared/types.ts";
 import { systemDir } from "./config.ts";
 
 /** 记在这个文件里的来源：都是单独调 completeSimple 的。 */
-export type BackgroundUsageSource = Extract<UsageSource, "follow-up" | "home" | "topic-name" | "look">;
+export type BackgroundUsageSource = Extract<UsageSource, "follow-up" | "home" | "topic-name" | "look" | "avatar-cast">;
 
 export interface BackgroundUsageRecord {
   at: string;

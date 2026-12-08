@@ -1,10 +1,12 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BUNDLED_PLUGINS, defaultPluginsRoot, seedDefaultPlugins } from "../src/dev-team.ts";
+import { PluginHost } from "../src/plugin-host.ts";
 import { OFFICIAL_SOURCE } from "../src/plugin-sources.ts";
+import { findPluginUpdates } from "../src/plugin-updates.ts";
 import { makeHob } from "./helpers.ts";
 
 describe("default bundled plugins", () => {
@@ -113,6 +115,42 @@ describe("default bundled plugins", () => {
     } finally {
       rmSync(bundle, { recursive: true, force: true });
       hob.close();
+    }
+  });
+
+  it("starts bundled github plugin via symlinked HOB_HOME in signed-out state instead of error", async () => {
+    const base = mkdtempSync(join(tmpdir(), "hob-github-symlink-"));
+    const realHome = join(base, "real-home");
+    const linkHome = join(base, "link-home");
+    mkdirSync(realHome, { recursive: true });
+    symlinkSync(realHome, linkHome);
+    const prevHome = process.env.HOME;
+    const prevGhConfigDir = process.env.GH_CONFIG_DIR;
+    process.env.HOME = join(base, "empty-home");
+    process.env.GH_CONFIG_DIR = join(base, "empty-gh");
+    const host = new PluginHost(linkHome);
+    try {
+      seedDefaultPlugins(host.store);
+      await host.start();
+      const states = host.states("github");
+      expect(states).toHaveLength(1);
+      expect(states[0]?.status).toBe("connected");
+      expect(states[0]?.error).toBeUndefined();
+      expect(states[0]?.login?.status).toMatchObject({ signedIn: false });
+
+      // Aligning with the official catalog version means no update dot on fresh install
+      const officialDir = join(linkHome, "cache", "plugin-sources", "official");
+      mkdirSync(join(officialDir, "github"), { recursive: true });
+      cpSync(join(defaultPluginsRoot(), "github"), join(officialDir, "github"), { recursive: true });
+      writeFileSync(join(officialDir, "index.json"), JSON.stringify({ plugins: [{ id: "github", path: "github" }] }));
+      expect(findPluginUpdates(host.store)).toEqual([]);
+    } finally {
+      await host.close();
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevGhConfigDir === undefined) delete process.env.GH_CONFIG_DIR;
+      else process.env.GH_CONFIG_DIR = prevGhConfigDir;
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });

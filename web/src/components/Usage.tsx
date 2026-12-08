@@ -552,7 +552,7 @@ function UsagePage({ view }: { view: UsageView }) {
             );
           }) : <Empty>{t("这段时间没有用量")}</Empty>}
         </div>
-        <div className="note">{t("对话和任务从会话文件统计；动态、主动联系、推荐提问、首页推荐、话题起名和头像标志物各自记下自己调模型用的量。")}</div>
+        <div className="note">{t("对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；推荐提问、首页推荐、话题起名、头像标志物和头像构思各自记下自己调模型用的量。")}</div>
       </Group>
 
       <Group>

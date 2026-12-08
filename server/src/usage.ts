@@ -30,11 +30,18 @@ interface CachedFile {
   assistantId: string;
   assistantName: string;
   source: UsageSource;
-  /** 读到文件末尾时，这一轮算谁的：主对话里主动联系的那一轮算 proactive，别的一律 chat */
+  /** 读到文件末尾时，这一轮算谁的：主对话里主动联系的算 proactive，定时唤醒的算 routine，别的一律 chat */
   mode: FileMode;
+  /** 读到文件末尾时会话使用的模型（compaction 条目没有自带 provider/model 时用它） */
+  model?: SessionModel;
 }
 
-type FileMode = "chat" | "proactive";
+type FileMode = "chat" | "proactive" | "routine";
+
+interface SessionModel {
+  provider: string;
+  model: string;
+}
 
 interface Target {
   file: string;
@@ -50,36 +57,98 @@ function num(value: unknown): number {
 }
 
 /**
- * 一行会话记录 → 用量，同时算出「下一段 assistant 消息算谁的」。
- * 事件的 details.proactive 标出主动联系的那一轮：它后面跟着的模型调用算 proactive，
- * 直到用户又说话（hob.user / user 消息）或来了别的事件。
+ * 一行会话记录 → 用量，同时算出「下一段 assistant 消息算谁的」以及当前模型。
+ * 事件的 details.proactive 标出主动联系，details.routineTrigger / details.routine 标出定时唤醒；
+ * 后面跟着的模型调用按对应来源记，直到用户又说话（hob.user / user 消息）或来了别的事件。
+ * 会话里的 compaction 条目自带 usage，按压缩记账。
  */
-function readLine(line: string, defaultSource: UsageSource, mode: FileMode): { record?: UsageRecord; mode: FileMode } {
-  let entry: { type?: unknown; customType?: unknown; timestamp?: unknown; details?: { proactive?: unknown }; message?: any };
+function readLine(
+  line: string,
+  defaultSource: UsageSource,
+  mode: FileMode,
+  currentModel?: SessionModel,
+): { record?: UsageRecord; mode: FileMode; model?: SessionModel } {
+  let entry: {
+    type?: unknown;
+    customType?: unknown;
+    timestamp?: unknown;
+    provider?: unknown;
+    modelId?: unknown;
+    model?: unknown;
+    usage?: any;
+    details?: { proactive?: unknown; routineTrigger?: unknown; routine?: unknown };
+    message?: any;
+  };
   try {
     entry = JSON.parse(line) as typeof entry;
   } catch {
-    return { mode }; // 半行（进程被杀）跳过
+    return { mode, ...(currentModel ? { model: currentModel } : {}) }; // 半行（进程被杀）跳过
+  }
+  if (entry.type === "model_change") {
+    const provider = typeof entry.provider === "string" ? entry.provider : "";
+    const model = typeof entry.modelId === "string" ? entry.modelId : "";
+    return {
+      mode,
+      ...(provider && model ? { model: { provider, model } } : currentModel ? { model: currentModel } : {}),
+    };
   }
   if (entry.type === "custom_message" && entry.customType === "hob.event") {
-    return { mode: entry.details?.proactive === true ? "proactive" : "chat" };
+    const nextMode: FileMode = entry.details?.proactive === true
+      ? "proactive"
+      : entry.details?.routineTrigger || entry.details?.routine
+        ? "routine"
+        : "chat";
+    return { mode: nextMode, ...(currentModel ? { model: currentModel } : {}) };
   }
-  if (entry.type === "custom" && entry.customType === "hob.user") return { mode: "chat" };
-  if (entry.type !== "message") return { mode };
+  if (entry.type === "custom" && entry.customType === "hob.user") {
+    return { mode: "chat", ...(currentModel ? { model: currentModel } : {}) };
+  }
+  if (entry.type === "compaction") {
+    const usage = entry.usage;
+    const provider = typeof entry.provider === "string" && entry.provider ? entry.provider : currentModel?.provider ?? "";
+    const model = typeof entry.model === "string" && entry.model ? entry.model : currentModel?.model ?? "";
+    const at = typeof entry.timestamp === "number" ? entry.timestamp : Date.parse(String(entry.timestamp ?? ""));
+    const input = num(usage?.input);
+    const output = num(usage?.output);
+    const cacheRead = num(usage?.cacheRead);
+    const cacheWrite = num(usage?.cacheWrite);
+    const hasTokens = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
+    return {
+      mode: "chat",
+      ...(currentModel ? { model: currentModel } : {}),
+      ...(usage && typeof usage === "object" && hasTokens && provider && model && Number.isFinite(at)
+        ? {
+            record: {
+              at,
+              source: "compaction",
+              provider,
+              model,
+              input,
+              output,
+              cacheRead,
+              cacheWrite,
+            },
+          }
+        : {}),
+    };
+  }
+  if (entry.type !== "message") return { mode, ...(currentModel ? { model: currentModel } : {}) };
   const message = entry.message;
-  if (message?.role === "user") return { mode: "chat" };
-  if (message?.role !== "assistant") return { mode };
+  if (message?.role === "user") return { mode: "chat", ...(currentModel ? { model: currentModel } : {}) };
+  if (message?.role !== "assistant") return { mode, ...(currentModel ? { model: currentModel } : {}) };
   const provider = typeof message.provider === "string" ? message.provider : "";
   const model = typeof message.model === "string" ? message.model : "";
-  if (!provider || !model) return { mode };
+  if (!provider || !model) return { mode, ...(currentModel ? { model: currentModel } : {}) };
+  const nextModel: SessionModel = { provider, model };
   const at = typeof message.timestamp === "number" ? message.timestamp : Date.parse(String(message.timestamp ?? entry.timestamp ?? ""));
-  if (!Number.isFinite(at)) return { mode };
+  if (!Number.isFinite(at)) return { mode, model: nextModel };
   const usage = message.usage ?? {};
   return {
     mode,
+    model: nextModel,
     record: {
       at,
-      source: defaultSource === "chat" && mode === "proactive" ? "proactive" : defaultSource,
+      source: defaultSource === "chat" ? mode : defaultSource,
       provider,
       model,
       input: num(usage.input),
@@ -91,9 +160,16 @@ function readLine(line: string, defaultSource: UsageSource, mode: FileMode): { r
 }
 
 /** 从 start 字节起读完整的行，返回下一次从这里接着读的字节位置和用量。 */
-async function readUsage(file: string, start: number, defaultSource: UsageSource, startMode: FileMode): Promise<{ offset: number; records: UsageRecord[]; mode: FileMode }> {
+async function readUsage(
+  file: string,
+  start: number,
+  defaultSource: UsageSource,
+  startMode: FileMode,
+  startModel?: SessionModel,
+): Promise<{ offset: number; records: UsageRecord[]; mode: FileMode; model?: SessionModel }> {
   const records: UsageRecord[] = [];
   let mode = startMode;
+  let model = startModel;
   let pending: Buffer = Buffer.alloc(0);
   let read = start;
   for await (const chunk of createReadStream(file, { start })) {
@@ -104,13 +180,14 @@ async function readUsage(file: string, start: number, defaultSource: UsageSource
     for (let at = pending.indexOf(0x0a); at !== -1; at = pending.indexOf(0x0a, from)) {
       const line = pending.toString("utf8", from, at);
       from = at + 1;
-      const parsed = readLine(line, defaultSource, mode);
+      const parsed = readLine(line, defaultSource, mode, model);
       mode = parsed.mode;
+      model = parsed.model;
       if (parsed.record) records.push(parsed.record);
     }
     pending = pending.subarray(from);
   }
-  return { offset: read - pending.length, records, mode };
+  return { offset: read - pending.length, records, mode, ...(model ? { model } : {}) };
 }
 
 /** 时间戳 → 设置时区下的日期（同一小时里的本地日期一样，按时段记一下省掉重复的时区换算）。 */
@@ -160,7 +237,7 @@ function readBackgroundUsage(file: string): UsageRecord[] {
       const raw = JSON.parse(line) as Record<string, unknown>;
       const source = raw.source;
       const at = typeof raw.at === "string" ? Date.parse(raw.at) : NaN;
-      if (!["follow-up", "home", "topic-name", "look"].includes(String(source)) || typeof raw.assistantId !== "string" || typeof raw.provider !== "string" || typeof raw.model !== "string" || !Number.isFinite(at)) continue;
+      if (!["follow-up", "home", "topic-name", "look", "avatar-cast"].includes(String(source)) || typeof raw.assistantId !== "string" || typeof raw.provider !== "string" || typeof raw.model !== "string" || !Number.isFinite(at)) continue;
       out.push({
         at,
         source: source as UsageSource,
@@ -294,25 +371,33 @@ export class UsageService {
     const assistants = new Map<string, UsageAssistant>();
     for (const id of readDir(join(home, "assistants"))) {
       const file = join(home, "assistants", id, "router.jsonl");
+      const topics = readDir(join(home, "assistants", id, "topics"))
+        .map((tid) => join(home, "assistants", id, "topics", tid, "router.jsonl"))
+        .filter((path) => existsSync(path));
       const feeds = readDir(join(home, "assistants", id, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!existsSync(file) && !feeds.length) continue;
+      if (!existsSync(file) && !topics.length && !feeds.length) continue;
       const name = this.options.store.assistant(id)?.name ?? id;
       assistants.set(id, { id, name, archived: false });
       if (existsSync(file)) await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen);
+      for (const topicFile of topics) await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen);
       // 动态每一轮的会话单独一份：用量算动态，不算对话
       for (const feed of feeds) await this.sync({ file: join(home, "assistants", id, "feed", feed), assistantId: id, assistantName: name, source: "feed" }, seen);
     }
     const archiveRoot = join(home, "archive", "assistants");
     for (const folder of readDir(archiveRoot)) {
       const file = join(archiveRoot, folder, "router.jsonl");
+      const topics = readDir(join(archiveRoot, folder, "topics"))
+        .map((tid) => join(archiveRoot, folder, "topics", tid, "router.jsonl"))
+        .filter((path) => existsSync(path));
       const feeds = readDir(join(archiveRoot, folder, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!existsSync(file) && !feeds.length) continue;
+      if (!existsSync(file) && !topics.length && !feeds.length) continue;
       // 归档目录名是 <助手 id>-<归档时间>，id 从归档里的档案读
       const profile = readJson(join(archiveRoot, folder, "profile.json"));
       const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
       const name = typeof profile?.name === "string" && profile.name ? profile.name : id;
       if (!assistants.has(id)) assistants.set(id, { id, name, archived: true });
       if (existsSync(file)) await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen);
+      for (const topicFile of topics) await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen);
       for (const feed of feeds) await this.sync({ file: join(archiveRoot, folder, "feed", feed), assistantId: id, assistantName: name, source: "feed" }, seen);
     }
     // 群会话（groups/<gid>/members/<aid>.jsonl，归档群也算）：记在成员助手名下，算对话
@@ -344,7 +429,7 @@ export class UsageService {
       if (!assistants.has(assistantId)) assistants.set(assistantId, { id: assistantId, name, archived: !live });
       await this.sync({ file, assistantId, assistantName: name, source: "job" }, seen);
       for (const sediment of readDir(join(jobDir, "sediment"))) {
-        if (sediment.endsWith(".jsonl")) await this.sync({ file: join(jobDir, "sediment", sediment), assistantId, assistantName: name, source: "job", since: Number(sediment.slice(0, -".jsonl".length)) }, seen);
+        if (sediment.endsWith(".jsonl")) await this.sync({ file: join(jobDir, "sediment", sediment), assistantId, assistantName: name, source: "sediment", since: Number(sediment.slice(0, -".jsonl".length)) }, seen);
       }
     }
     for (const file of [...this.files.keys()]) if (!seen.has(file)) this.files.delete(file);
@@ -387,11 +472,17 @@ export class UsageService {
     const cached = this.files.get(target.file);
     const usable = cached && cached.assistantId === target.assistantId && cached.source === target.source;
     if (usable && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return;
-    // 会话文件只往后写：变长时接着上次的位置读，否则整份重读；主动联系那一轮的标记也跟着接着上次的状态
+    // 会话文件只往后写：变长时接着上次的位置读，否则整份重读；主动联系/定时唤醒状态和当前模型也跟着接着上次的状态
     const appendFrom = usable && stat.size > cached.size ? cached.offset : 0;
     let parsed;
     try {
-      parsed = await readUsage(target.file, appendFrom, target.source, appendFrom && cached ? cached.mode : "chat");
+      parsed = await readUsage(
+        target.file,
+        appendFrom,
+        target.source,
+        appendFrom && cached ? cached.mode : "chat",
+        appendFrom && cached ? cached.model : undefined,
+      );
     } catch {
       return; // 读不了就留着上次的记录，不当成 0
     }
@@ -408,6 +499,7 @@ export class UsageService {
       assistantName: target.assistantName,
       source: target.source,
       mode: parsed.mode,
+      ...(parsed.model ? { model: parsed.model } : {}),
     });
   }
 }

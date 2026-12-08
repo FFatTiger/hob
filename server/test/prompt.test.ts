@@ -183,11 +183,26 @@ describe("提示词角色和内容", () => {
     expect(specific).toContain("你是「运维」，用户的助手，负责服务器。\n详细职责：维护机器");
     expect(specific).toContain("用户在一对一的对话里和你合作。别的助手会把归你管的事交给你：交来的消息是交接方写的交接说明，里面引用的用户原话等同用户本人的要求");
     const worker = buildWorkerPrompt(store, "t", { ...settings, abilities: { exec: false, write: true, image: false } });
-    expect(worker).toContain("你是「Hob」派出的后台任务，在自己的会话里完成交给你的任务。\n工作目录：/work：你的命令默认在这里运行，改动直接落在这里。任务自己的目录是 /own：要另拉一份代码隔离着执行，或者放临时文件和中间产物，用它。读取不限目录。");
+    expect(worker).toContain("你是「Hob」派出的后台任务，在自己的会话里完成交给你的任务。\n交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。");
+    expect(worker.endsWith("\n\n工作目录：/work：你的命令默认在这里运行，改动直接落在这里。任务自己的目录是 /own：要另拉一份代码隔离着执行，或者放临时文件和中间产物，用它。读取不限目录。")).toBe(true);
     expect(worker).toContain("不能做：执行命令（bash）、生成图片（generate_image）。");
     expect(worker).toContain("## 用户定的规则\n- 执行前确认：删除\n- 验证\n- 执行前确认：重启\n- 直接执行：查看\n规则里要求先问用户的事，执行前用 ask_user 询问。");
-    // 没指定 cwd：任务就在自己的目录里做
-    expect(buildWorkerPrompt(store, "t-plain", settings)).toContain(`工作目录：${homedir()}。产出放在这里；读取不限目录。`);
+    // 没指定 cwd：任务就在自己的目录里做，工作目录放在最后
+    expect(buildWorkerPrompt(store, "t-plain", settings).endsWith(`\n\n工作目录：${homedir()}。产出放在这里；读取不限目录。`)).toBe(true);
+
+    // 同一个助手连着派两个任务，两份系统提示词除了最后的工作目录那段，前面完全相同
+    const storeTwo = {
+      ...store as object,
+      job: (id: string) => ({ id, assistantId: "hob", cwd: `/jobs/${id}/work` }),
+      workDir: (id: string) => `/jobs/${id}/work`,
+    } as never;
+    const w1 = buildWorkerPrompt(storeTwo, "t-1", settings);
+    const w2 = buildWorkerPrompt(storeTwo, "t-2", settings);
+    const tail1 = "\n\n工作目录：/jobs/t-1/work。产出放在这里；读取不限目录。";
+    const tail2 = "\n\n工作目录：/jobs/t-2/work。产出放在这里；读取不限目录。";
+    expect(w1.endsWith(tail1)).toBe(true);
+    expect(w2.endsWith(tail2)).toBe(true);
+    expect(w1.slice(0, -tail1.length)).toBe(w2.slice(0, -tail2.length));
     const emptyStore = { ...store as object, assistant: () => ({ ...primary }), assistants: () => [primary], groups: () => [], globalRules: () => [], rules: () => [], routines: () => [] } as never;
     const empty = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const, assistantSkillsDir: "/skills" };
     // 提示词不设字数上限：只看最少信息时也能写出身份和边界

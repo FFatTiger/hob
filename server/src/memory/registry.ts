@@ -220,14 +220,55 @@ export class MemoryRegistry {
         }
         if (changed) next = { ...next, tools };
       }
-      if (spec?.stabilizePrompt && next.handlers?.has("before_agent_start")) {
+      if ((spec?.stabilizePrompt || spec?.freezePromptInSession) && next.handlers?.has("before_agent_start")) {
         const stabilize = spec.stabilizePrompt;
+        const freeze = Boolean(spec.freezePromptInSession);
         const handlers = new Map(next.handlers);
-        const wrapped = (handlers.get("before_agent_start") ?? []).map((handler) => async (event: any, ctx: any) => {
-          const out = (await handler(event, ctx)) as { systemPrompt?: unknown; [key: string]: unknown } | undefined;
-          return out && typeof out.systemPrompt === "string" ? { ...out, systemPrompt: stabilize(out.systemPrompt) } : out;
+        const resets: Array<() => void> = [];
+        const wrapped = (handlers.get("before_agent_start") ?? []).map((handler) => {
+          let frozenSuffix: string | undefined;
+          resets.push(() => {
+            frozenSuffix = undefined;
+          });
+          return async (event: any, ctx: any) => {
+            const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
+            const out = (await handler(event, ctx)) as { systemPrompt?: unknown; [key: string]: unknown } | undefined;
+            if (!freeze) {
+              if (!out || typeof out.systemPrompt !== "string" || !stabilize) return out;
+              return { ...out, systemPrompt: stabilize(out.systemPrompt) };
+            }
+            if (frozenSuffix === undefined) {
+              if (!out || typeof out.systemPrompt !== "string") {
+                frozenSuffix = "";
+                return out;
+              }
+              const rawSuffix = out.systemPrompt.startsWith(basePrompt)
+                ? out.systemPrompt.slice(basePrompt.length)
+                : out.systemPrompt;
+              frozenSuffix = stabilize ? stabilize(rawSuffix) : rawSuffix;
+              return {
+                ...out,
+                systemPrompt: out.systemPrompt.startsWith(basePrompt) ? basePrompt + frozenSuffix : frozenSuffix,
+              };
+            }
+            if (!frozenSuffix) {
+              if (!out) return undefined;
+              const { systemPrompt: _ignored, ...rest } = out;
+              return Object.keys(rest).length ? rest : undefined;
+            }
+            return { ...(out ?? {}), systemPrompt: basePrompt + frozenSuffix };
+          };
         });
         handlers.set("before_agent_start", wrapped);
+        if (freeze) {
+          const compactHandlers = handlers.get("session_compact") ?? [];
+          handlers.set("session_compact", [
+            ...compactHandlers,
+            async () => {
+              for (const reset of resets) reset();
+            },
+          ]);
+        }
         next = { ...next, handlers };
       }
       return next;
@@ -311,6 +352,10 @@ export class MemoryManager extends MemoryRegistry {
 
   override promptLines(provider?: MemoryProvider, options?: { canWrite?: boolean }): string[] {
     return this.adapters.get(provider ?? this.getProvider())?.promptLines(options) ?? [];
+  }
+
+  async readPromptMemory(): Promise<string | undefined> {
+    return await this.activeAdapter()?.readPromptMemory?.(this.home);
   }
 
   async getCustomTools(ctx: MemoryTurnContext): Promise<ToolDefinition<any, any>[]> {

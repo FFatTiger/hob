@@ -757,4 +757,34 @@ describe("群", () => {
       hob.close();
     }
   });
+
+  it("群和话题摘要里的系统消息不带 speaker，用户和助手消息照常带", async () => {
+    const { hob, group } = setup();
+    try {
+      // 刚创建时的系统 note
+      const initial = hob.runtime.groups.summary(group.id);
+      expect(initial.last?.text).toBe(`已创建群「${group.name}」`);
+      expect(initial.last?.speaker).toBeUndefined();
+
+      // 助手提示仍然保留 speaker
+      hob.runtime.groups.note(group.id, "hob", "普通提示");
+      expect(hob.runtime.groups.summary(group.id).last).toMatchObject({ speaker: "hob", text: "普通提示" });
+
+      // 归档成员触发的系统消息也不带 speaker
+      await archiveAssistant(hob.runtime, "ops");
+      const afterArchive = hob.runtime.groups.summary(group.id);
+      expect(afterArchive.last?.speaker).toBeUndefined();
+      expect(afterArchive.last?.text).toContain("已归档");
+
+      // 话题自动重开写入的系统消息也不带 speaker
+      const topic = hob.runtime.groups.createTopic(group.id, "排障", "hob");
+      hob.runtime.groups.closeByUser(topic.id, "先暂停");
+      hob.runtime.groups.reopenForResult(topic.id, "任务完成，话题已重新打开");
+      const topicSummary = hob.runtime.groups.summary(topic.id);
+      expect(topicSummary.last?.speaker).toBeUndefined();
+      expect(topicSummary.last?.text).toBe("任务完成，话题已重新打开");
+    } finally {
+      hob.close();
+    }
+  });
 });

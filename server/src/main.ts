@@ -165,6 +165,12 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   };
 }
 
+export function formatStartupMessage(server: HobServer): string {
+  const appsPort = server.runtime.apps.appsPort;
+  const appsPart = appsPort !== false && appsPort > 0 ? `，应用端口 ${appsPort}` : "";
+  return `Hob 在 http://${server.runtime.config.host}:${server.port}${appsPart}（数据目录 ${server.runtime.home}）`;
+}
+
 /** 收到退出信号时执行优雅关机，记录仍在运行的对话回合并退出。 */
 export function attachShutdownSignals(server: HobServer): () => void {
   let closing = false;
@@ -185,7 +191,7 @@ const isMain = process.argv[1]?.endsWith("main.ts") || process.argv[1]?.endsWith
 if (isMain) {
   startHob()
     .then((server) => {
-      console.log(`Hob 在 http://${server.runtime.config.host}:${server.port}（数据目录 ${server.runtime.home}）`);
+      console.log(formatStartupMessage(server));
       attachShutdownSignals(server);
     })
     .catch((error: unknown) => {

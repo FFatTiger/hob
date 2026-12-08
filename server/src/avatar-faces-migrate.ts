@@ -130,6 +130,35 @@ function castKeyOf(series: { id: string; cast?: string }): string {
   return series.cast ?? series.id;
 }
 
+function hasLegacyCastingFile(home: string): boolean {
+  const root = join(avatarsDir(home), "casts");
+  if (!existsSync(root)) return false;
+  for (const dir of readdirSync(root, { withFileTypes: true })) {
+    if (dir.isDirectory() && existsSync(join(root, dir.name, "casting.json"))) return true;
+  }
+  return false;
+}
+
+function userSeriesNeedsMigration(avatars: AvatarStore): boolean {
+  for (const seriesId of avatars.userSeriesDirs()) {
+    const raw = readJson<Record<string, unknown>>(avatars.seriesFile(seriesId));
+    if (!isObject(raw)) continue;
+    const characters = Array.isArray(raw.characters) ? (raw.characters as Record<string, unknown>[]) : [];
+    if (raw.supportsProps !== true) {
+      for (const character of characters) {
+        if (isObject(character) && !(typeof character.face === "string" && character.face)) return true;
+      }
+    }
+    const design = isObject(raw.design) ? raw.design : undefined;
+    if (design && Array.isArray(design.roles)) {
+      for (const row of design.roles) {
+        if (isObject(row) && !(typeof row.face === "string" && row.face)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * 迁一次：图按头像存、助手只指向头像、选角结果删掉。迁完以后当前这一套里每个助手显示的还是原来那张图。
  * 规则（票里定的）：
@@ -144,10 +173,14 @@ function castKeyOf(series: { id: string; cast?: string }): string {
 export function migrateFacePictures(home: string, store: Store, faces: FaceStore, avatars: AvatarStore, currentSeriesId: string): FacePicturesMigrationResult {
   const marker = join(systemDir(home), MIGRATION_MARKER);
   if (existsSync(marker)) return { status: "skipped", faces: 0, pictures: 0, assistants: 0, series: 0 };
-  const backupDir = backup(home, store);
-  const assistants = store.assistants();
   const casting = legacyCastingRows(home);
   const pictures = legacyPictures(home);
+  if (casting.size === 0 && !hasLegacyCastingFile(home) && pictures.length === 0 && !userSeriesNeedsMigration(avatars)) {
+    writeJsonAtomic(marker, { version: 1, migratedAt: new Date().toISOString(), faces: 0, pictures: 0, assistants: 0, series: 0 });
+    return { status: "migrated", faces: 0, pictures: 0, assistants: 0, series: 0 };
+  }
+  const backupDir = backup(home, store);
+  const assistants = store.assistants();
   let faceCount = 0;
 
   // 哪些生成图被选角行指着

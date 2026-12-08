@@ -12,6 +12,6 @@ if (process.argv[2] === "layout") {
   const { runRestoreCliMain } = await import("../server/src/backup-cli.ts");
   runRestoreCliMain();
 } else {
-  const { boot } = await import("../server/src/boot.ts");
-  boot();
+  const { runCli } = await import("../server/src/boot.ts");
+  runCli(process.argv.slice(2));
 }

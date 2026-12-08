@@ -49,6 +49,7 @@ import type {
   MemoryProvider,
   ModelPick,
   Profile,
+  RosterEntry,
   Routine,
   RoutineRun,
   Rule,
@@ -92,6 +93,7 @@ import { ApiError, type FeedPost, type HobApi } from "./api.ts";
 import { currentLocale } from "../../shared/i18n.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
+import { guessModelScores } from "../../shared/model-note.ts";
 import { normalizeThinkingMap, thinkingPlan } from "../../shared/thinking.ts";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import { ANIMALS_PIXEL_SERIES, contrastRatio, eyeBackgroundOf, eyeReach, isAvatarSeriesId, type AvatarCastDesign, type AvatarSeries, type GeneratedAvatarCharacter, type PixelAvatarCharacter } from "../../shared/avatar-series.ts";
@@ -5016,11 +5018,32 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const next = { ...input, id } as unknown as ProviderSettings;
       delete (next as { key?: string }).key;
       const providers = db.settings.settings.providers.filter((provider) => provider.id !== id);
+      if (input.key) keys.add(id);
+      const prevModels = db.settings.settings.models;
+      let nextModels = prevModels;
+      if (prevModels.roster.length === 0) {
+        const available = mockThinking(next, prevModels.thinking);
+        const picked = next.kind === "custom" ? available : available.slice(0, 1);
+        if (picked.length > 0 && (next.kind === "custom" || keys.has(id))) {
+          const added: RosterEntry[] = picked.map((item) => ({
+            ref: item.ref,
+            note: "",
+            scores: guessModelScores({ id: item.id, name: item.name, reasoning: item.reasoning }),
+            scoresConfirmed: false,
+          }));
+          const firstRef = added[0]!.ref;
+          nextModels = {
+            ...prevModels,
+            roster: added,
+            conversation: prevModels.conversation.ref ? prevModels.conversation : { ref: firstRef, thinking: prevModels.conversation.thinking },
+            work: prevModels.work.ref ? prevModels.work : { ref: firstRef, thinking: prevModels.work.thinking },
+          };
+        }
+      }
       db.settings = {
         revision: db.settings.revision + 1,
-        settings: { ...db.settings.settings, providers: [...providers, next] },
+        settings: { ...db.settings.settings, providers: [...providers, next], models: nextModels },
       };
-      if (input.key) keys.add(id);
       return providersView();
     },
     deleteProvider: async (id: string) => {

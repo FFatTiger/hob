@@ -1,8 +1,7 @@
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
@@ -147,8 +146,6 @@ export interface TurnOutcome {
   bypassBusy: boolean;
   delegation: boolean;
 }
-
-const ACTIVE_JOB_STATUSES = new Set<JobStatus>(["running", "queued", "waiting"]);
 
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
@@ -368,6 +365,62 @@ function parseEntryTimestamp(iso: unknown, fallbackMs?: unknown): number | undef
   }
   if (typeof fallbackMs === "number" && Number.isFinite(fallbackMs) && fallbackMs > 0) return fallbackMs;
   return undefined;
+}
+
+const IDLE_TAIL_WINDOWS = [64 * 1024, 512 * 1024, 4 * 1024 * 1024];
+
+function entryUsageTokens(usage: unknown): number {
+  if (!usage || typeof usage !== "object") return 0;
+  const u = usage as { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  return u.totalTokens || (u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+}
+
+/**
+ * 打开会话前从文件末尾快速判断该会话是否可能满足闲置压缩条件（距最后一条助手消息 >= 6h、
+ * 之后没有紧跟着压缩条目、且最后一次有效模型调用的 token 数超过阈值）。
+ */
+function needsIdleCompactionFromTail(file: string, now: number): boolean {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat || stat.size === 0 || now - stat.mtimeMs < IDLE_COMPACTION_IDLE_MS) return false;
+  for (const windowBytes of IDLE_TAIL_WINDOWS) {
+    const start = Math.max(0, stat.size - windowBytes);
+    const len = stat.size - start;
+    const buf = Buffer.allocUnsafe(len);
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, buf, 0, len, start);
+    } finally {
+      closeSync(fd);
+    }
+    const lines = buf.toString("utf8").split("\n");
+    const firstComplete = start > 0 ? 1 : 0;
+    let sawAssistantAt: number | undefined;
+    for (let i = lines.length - 1; i >= firstComplete; i--) {
+      const line = lines[i]!.trim();
+      if (!line) continue;
+      let entry: { type?: string; timestamp?: string; message?: { role?: string; timestamp?: number; stopReason?: string; usage?: unknown } };
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry.type === "compaction") {
+        // 压缩条目之后没有任何有效助手用量，说明不需要再压缩
+        return false;
+      }
+      if (entry.type !== "message" || entry.message?.role !== "assistant") continue;
+      if (sawAssistantAt === undefined) {
+        const endedAt = parseEntryTimestamp(entry.timestamp, entry.message.timestamp);
+        if (endedAt === undefined || now - endedAt < IDLE_COMPACTION_IDLE_MS) return false;
+        sawAssistantAt = endedAt;
+      }
+      if (entry.message.stopReason === "aborted" || entry.message.stopReason === "error") continue;
+      const tokens = entryUsageTokens(entry.message.usage);
+      if (tokens > 0) return tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
+    }
+    if (start === 0) return false;
+  }
+  return true;
 }
 
 function openExistingSessionManager(file: string, cwd: string): SessionManager | undefined {
@@ -953,8 +1006,9 @@ export class RouterManager {
       }
     }
     const file = this.sessionFile(state.assistantId, place);
-    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数
-    state.compactEpoch = countCompactions(readEntries(file));
+    // 在调用 onSessionOpen / getCustomTools 之前先从既有会话文件恢复真实压缩代数，并把这份 SessionManager 交给 pi.open 复用，避免同一文件读两遍
+    const existingManager = openExistingSessionManager(file, sessionCwd);
+    state.compactEpoch = existingManager ? countCompactions(existingManager.getEntries()) : 0;
     const memoryProvider = this.runtime.settings.memory().provider;
     state.memoryBoundCwd = workspacePrompt ? sessionCwd : undefined;
     const openMemoryCtx = this.memoryContext(state);
@@ -985,6 +1039,7 @@ export class RouterManager {
     const groupId = place.groupId;
     const opened = await this.runtime.pi.open({
       file,
+      ...(existingManager ? { sessionManager: existingManager } : {}),
       spillDir: groupId ? join(dirname(file), `${assistant.id}-spill`) : join(dirname(file), "spill"),
       turnProgressFact: {},
       cwd: sessionCwd,
@@ -1587,8 +1642,10 @@ export class RouterManager {
    * 记忆提供者或能派的模型换了：空闲的 Router 立刻释放，下一轮从 router.jsonl 重新打开
    * （上下文还在，插件和 start_job 的模型说明按新设置来）；正在回复的等这一轮跑完再释放。
    */
-  releaseSessions(): void {
+  releaseSessions(assistantIds?: readonly string[]): void {
+    const targets = assistantIds ? new Set(assistantIds) : undefined;
     for (const state of this.routers.values()) {
+      if (targets && !targets.has(state.assistantId)) continue;
       state.releaseAfterTurn = true;
       this.maybeRelease(state);
     }
@@ -1678,13 +1735,16 @@ export class RouterManager {
     return Number.isFinite(endedAt) ? endedAt : undefined;
   }
 
+  private hasIdleWorkFor(assistantId: string, place?: Place): boolean {
+    const normalized = placeOf(place);
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
+    const topicId = normalized.topicId || undefined;
+    if (!normalized.groupId && this.store.delegations().some((record) => record.from === assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
+    return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), normalized) && (normalized.groupId !== undefined || approval.assistantId === assistantId));
+  }
+
   private hasIdleWork(state: RouterState): boolean {
-    const active = new Set(["running", "queued", "waiting"]);
-    const jobs = this.store.jobs().some((job) => samePlace(placeOf(job), state.place) && active.has(job.status) && (state.place.groupId !== undefined || job.assistantId === state.assistantId));
-    if (jobs) return true;
-    const topicId = state.place.topicId || undefined;
-    if (!state.place.groupId && this.store.delegations().some((record) => record.from === state.assistantId && (record.fromTopicId || undefined) === topicId && !record.reportedAt && (record.status === "running" || record.status === "waiting"))) return true;
-    return this.store.approvals().some((approval) => approval.status === "pending" && samePlace(placeOf(approval), state.place) && (state.place.groupId !== undefined || approval.assistantId === state.assistantId));
+    return this.hasIdleWorkFor(state.assistantId, state.place);
   }
 
   private alreadyCompactedAfterLastTurn(state: RouterState): boolean {
@@ -1738,17 +1798,23 @@ export class RouterManager {
   }
 
   /**
-   * 定时检查所有会话。会话空闲 30 分钟就从内存里放掉了，闲置满 6 小时的几乎都不在内存里，
-   * 所以按会话文件找：文件够久没动的打开查一次（openSession 里走同一条判定），同一个版本的文件只查一次。
+   * 定时检查所有未关闭的会话。会话空闲 30 分钟就从内存里放掉了，闲置满 6 小时的几乎都不在内存里：
+   * 先从会话文件末尾确认最后一次模型调用过线且未刚压缩，真正需要压缩时才打开，压完立即关闭释放。
    * 一个一个来：整理要调一次模型，不同时压好几个。
    */
   async compactIdleSessions(now = Date.now()): Promise<void> {
     const sessions: { assistantId: string; place?: Place }[] = [
       ...this.store.assistants().flatMap((assistant) => [
         { assistantId: assistant.id },
-        ...this.store.assistantTopics(assistant.id).map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
+        ...this.store
+          .assistantTopics(assistant.id)
+          .filter((topic) => !topic.closedAt)
+          .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
       ]),
-      ...this.store.groups().flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
+      ...this.store
+        .groups()
+        .filter((group) => !group.closedAt)
+        .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
     ];
     for (const { assistantId, place } of sessions) {
       const key = sessionKey(assistantId, place);
@@ -1760,8 +1826,25 @@ export class RouterManager {
       const file = this.sessionFile(assistantId, place);
       const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
       if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
+      if (this.hasIdleWorkFor(assistantId, place)) continue;
+      if (!needsIdleCompactionFromTail(file, now)) {
+        this.idleChecked.set(key, changedAt);
+        continue;
+      }
       this.idleChecked.set(key, changedAt);
-      await this.ensure(assistantId, place).catch((error) => console.error(`闲置会话检查失败：${key}`, error));
+      const opened = await this.ensure(assistantId, place).catch((error) => {
+        console.error(`闲置会话检查失败：${key}`, error);
+        return undefined;
+      });
+      if (!opened) continue;
+      await this.compactIfIdle(opened, now);
+      const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+      if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
+      opened.releaseAfterTurn = true;
+      this.maybeRelease(opened);
+      if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
+        this.routers.delete(key);
+      }
     }
   }
 
@@ -2221,10 +2304,7 @@ export class RouterManager {
   /** 当前会话/话题里是否还有未收口的后台任务、未结转交或未关闭的交群话题。 */
   hasPendingWork(assistantId: string, place?: Place): boolean {
     const normalized = placeOf(place);
-    const activeJobs = this.store
-      .jobs()
-      .some((job) => samePlace(placeOf(job), normalized) && ACTIVE_JOB_STATUSES.has(job.status) && (normalized.groupId !== undefined || job.assistantId === assistantId));
-    if (activeJobs) return true;
+    if (this.runtime.jobs?.hasActiveForPlace(assistantId, normalized)) return true;
     if (normalized.groupId !== undefined) return false;
     const topicId = normalized.topicId || undefined;
     const openDelegations = this.store

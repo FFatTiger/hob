@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 
 // 首页重画几次（票 188）：手机上从群里回到列表，首页那一大片不该跟着重画
 interface Probe {
@@ -17,7 +18,7 @@ const BROWSER_TEST_TIMEOUT = 90_000;
 beforeAll(async () => {
   server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
   // 全仓库并行时浏览器和约 155 个 Vitest worker 竞争 CPU，模块渲染可能超过 15 秒。
   page.setDefaultTimeout(60_000);
@@ -41,10 +42,10 @@ describe("首页只订阅自己用的那几项", () => {
   it("挑出来的值没变就不重画，变了才重画", async () => {
     await fixture();
     expect((await renders()).picked).toBe(1);
-    await go("search", "写");
+    await go("search", "assistants");
     await page.waitForFunction(() => (window as unknown as Probe).__renders.picked === 2);
-    // 同一个值再 set 一次：state 换了新对象，挑出来的还是「写」，不该再画一遍
-    await go("search", "写");
+    // 同一个值再 set 一次：state 换了新对象，挑出来的还是「assistants」，不该再画一遍
+    await go("search", "assistants");
     await page.waitForTimeout(100);
     expect((await renders()).picked).toBe(2);
   }, BROWSER_TEST_TIMEOUT);
@@ -57,8 +58,8 @@ describe("首页只订阅自己用的那几项", () => {
     expect(await where()).toEqual({ mobile: "list", gsel: null });
     await page.waitForTimeout(100);
     expect((await renders()).home).toBe(1);
-    // 对照：搜索词变了，首页这一片真的重画，说明上面的计数不是死的
-    await go("search", "写");
+    // 对照：筛选条件变了，首页这一片真的重画，说明上面的计数不是死的（上一条用例已经切到「助手」并存进了本地，这里换一个）
+    await go("search", "jobs");
     await page.waitForFunction(() => (window as unknown as Probe).__renders.home === 2);
   }, BROWSER_TEST_TIMEOUT);
 });

@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { archiveAssistantSkill, listAssistantSkills, recordAssistantSkillUse, rollbackAssistantSkill, saveAssistantSkill, setAssistantSkillEnabled } from "../src/assistant-skills.ts";
+import { archiveSkill, assistantSkillsDir, listAssistantSkills, recordSkillUse, rollbackAssistantSkill, saveSkill, setAssistantSkillEnabled } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (dir: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1], ...rest: [string?, boolean?, Parameters<typeof saveSkill>[4]?]) =>
+  saveSkill(assistantSkillsDir(dir, assistantId), skillInput, ...rest);
 
 const homes: string[] = [];
 function home() { const dir = mkdtempSync(join(tmpdir(), "hob-assistant-skills-")); homes.push(dir); return dir; }
@@ -46,11 +49,12 @@ describe("助手技能存储", () => {
   it("记录用量、停用和归档", () => {
     const dir = home();
     saveAssistantSkill(dir, "hob", input);
-    recordAssistantSkillUse(dir, "hob", input.name);
+    const skillsDir = assistantSkillsDir(dir, "hob");
+    recordSkillUse(skillsDir, input.name);
     const skill = setAssistantSkillEnabled(dir, "hob", input.name, false);
     expect(skill).toMatchObject({ uses: 1, enabled: false });
     expect(skill.lastUsedAt).toBeTruthy();
-    archiveAssistantSkill(dir, "hob", input.name);
+    archiveSkill(skillsDir, input.name);
     expect(listAssistantSkills(dir, "hob")).toEqual([]);
     expect(readdirSync(join(dir, "assistants/hob/skills/.archive"))).toHaveLength(1);
   });

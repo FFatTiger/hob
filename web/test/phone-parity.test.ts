@@ -3,7 +3,8 @@
 // 浮层那两条要真的看画出来的像素：气泡本身还在消息流里，只量 DOM 位置看不出有没有被盖住。
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 
 // 开发服务器第一次编译页面、开浏览器都慢，放开到 90 秒
 vi.setConfig({ testTimeout: 90_000 });
@@ -24,7 +25,7 @@ beforeAll(async () => {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   base = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   context = await browser.newContext({ viewport: PHONE, deviceScaleFactor: 2, hasTouch: true, locale: "zh-CN" });
   page = await context.newPage();
   page.setDefaultTimeout(60_000);
@@ -46,7 +47,12 @@ afterAll(async () => {
   await server?.close();
 });
 
-const wait = (ms = 400) => page.waitForTimeout(ms);
+const nextFrame = () => page.evaluate(async () => {
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  const finite = document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+  await Promise.all(finite.map((a) => a.finished.catch(() => {})));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+});
 
 let seq = 0;
 
@@ -56,7 +62,7 @@ async function open(path: string) {
   await page.goto(`${base}/${before}&_=${++seq}${hash ? `#${hash}` : ""}`, { waitUntil: "load" });
   // 设置、收藏、应用、知识库在手机上是整页（.setpage）；对话和列表在手机壳里（.mapp）
   await page.waitForSelector(".mapp, .setpage");
-  await wait(900);
+  await nextFrame();
 }
 
 /** 点第一个看得见的匹配元素（两层壳里同名按钮各有一份）。 */
@@ -67,7 +73,7 @@ async function tap(selector: string, text?: string) {
   for (let i = 0; i < count; i++) {
     if (await loc.nth(i).isVisible().catch(() => false)) {
       await loc.nth(i).click();
-      await wait();
+      await nextFrame();
       return;
     }
   }
@@ -164,16 +170,14 @@ describe("应用页和收藏页的来源筛选", () => {
     const target = chips.nth(1);
     const name = (await target.textContent())!;
     await target.click();
-    await wait();
+    await expect.poll(() => target.getAttribute("class")).toContain("on");
     const filtered = await page.locator(".app-row").count();
     expect(filtered).toBeLessThan(all);
-    expect(await target.getAttribute("class")).toContain("on");
     // 每行都来自这个来源
     const rows = await page.locator(".app-row").allInnerTexts();
     expect(rows.length).toBe(filtered);
     await chips.first().click();
-    await wait();
-    expect(await page.locator(".app-row").count()).toBe(all);
+    await expect.poll(() => page.locator(".app-row").count()).toBe(all);
     expect(name.length).toBeGreaterThan(0);
   });
 
@@ -184,11 +188,10 @@ describe("应用页和收藏页的来源筛选", () => {
     expect(await chips.count()).toBeGreaterThan(1);
     const all = await page.locator(".star-row").count();
     await chips.nth(1).click();
-    await wait();
+    await expect.poll(() => chips.nth(1).getAttribute("class")).toContain("on");
     const filtered = await page.locator(".star-row").count();
     expect(filtered).toBeGreaterThan(0);
     expect(filtered).toBeLessThan(all);
-    expect(await chips.nth(1).getAttribute("class")).toContain("on");
   });
 });
 
@@ -213,7 +216,7 @@ describe("对话页浮着的头部和输入框", () => {
       return null;
     });
     expect(found, "演示数据里滚不到「气泡压在输入框下面」的位置").not.toBeNull();
-    await wait(200);
+    await nextFrame();
     // 找位置的时候已经滚过了，再量一次输入框下沿（滚动不影响它的位置）
     const pillBottom = await page.evaluate(() => document.querySelector(".mcomp")!.getBoundingClientRect().bottom);
     const min = await darkest({ x: 0, y: Math.round(pillBottom + 4), width: PHONE.width, height: Math.max(4, PHONE.height - Math.round(pillBottom) - 10) });
@@ -275,7 +278,8 @@ describe("知识库分类", () => {
     }
     // 滑到最后，最后一颗完整露出来
     await page.evaluate(() => { const nav = document.querySelector<HTMLElement>(".knowledge-categories")!; nav.scrollLeft = nav.scrollWidth; });
-    await wait(300);
+    await page.waitForFunction(() => document.querySelector<HTMLElement>(".knowledge-categories")!.scrollLeft > 0);
+    await nextFrame();
     const last = await page.evaluate(() => {
       const nav = document.querySelector<HTMLElement>(".knowledge-categories")!;
       const chips = [...nav.querySelectorAll<HTMLElement>(".hob-chip")];

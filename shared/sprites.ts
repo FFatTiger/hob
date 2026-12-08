@@ -599,11 +599,6 @@ export function validateCustomProp(input: unknown): { ok: true; prop: CustomProp
   return { ok: true, prop: { art: art as string[], pal: pal as Record<string, string>, dx } };
 }
 
-/** 组回 sprite：颜色就是这位预设头像的默认色就只写头像 id。 */
-export function spriteId(face: PropId, color: ColorId): string {
-  return color === PROPS[face].color ? face : `${face}:${color}`;
-}
-
 /**
  * 一个头像在火苗里手上叠的那一层（由 shared/faces.ts 的 faceOverlay 取）。
  * dx 是整幅画往右挪几格（火苗在格子左边，东西画在头顶或手边），art 逐行盖上去，pal 是它自己的颜色。

@@ -1,19 +1,40 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import {
   calculateAssistantWorkBytes,
-  createBackupArchive,
   createBackupStream,
   extractBackupArchive,
   inspectBackupArchive,
 } from "../src/backup-archive.ts";
-import { decryptBackupFile, encryptBackupFile } from "../src/backup-crypto.ts";
+import { decryptBackupStream, encryptBackupStream } from "../src/backup-crypto.ts";
 import { formatBackupFilename, planBackupRetention, planPreRestoreRetention } from "../src/backup-retention.ts";
 import { createTarStream, extractTarToDirectory } from "../src/backup-tar.ts";
+
+async function encryptBytes(payload: Buffer, password: string): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of encryptBackupStream(Readable.from([payload]), password)) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function decryptBytes(encrypted: Buffer, password: string): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of decryptBackupStream(Readable.from([encrypted]), password)) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function writeBackupArchive(options: Parameters<typeof createBackupStream>[0] & { outputDir: string }) {
+  const { archiveName, manifest, stream } = createBackupStream(options);
+  mkdirSync(options.outputDir, { recursive: true });
+  const archivePath = join(options.outputDir, archiveName);
+  await pipeline(stream, createWriteStream(archivePath, { mode: 0o600 }));
+  return { archivePath, archiveName, manifest };
+}
 
 const tempDirs: string[] = [];
 function makeTmp(prefix = "hob-test-backup-"): string {
@@ -29,54 +50,33 @@ afterEach(() => {
 });
 
 describe("backup-crypto", () => {
-  it("encrypts and decrypts a file with scrypt + AES-256-GCM", async () => {
-    const dir = makeTmp();
-    const plain = join(dir, "plain.bin");
-    const enc = join(dir, "out.tar.gz.enc");
-    const dec = join(dir, "dec.bin");
+  it("encrypts and decrypts a stream with scrypt + AES-256-GCM", async () => {
     const payload = Buffer.from("hello-hob-backup-" + "x".repeat(64 * 1024));
-    writeFileSync(plain, payload);
 
-    await encryptBackupFile(plain, enc, "secret-passphrase");
-    expect(readFileSync(enc).subarray(0, 8).toString("ascii")).toBe("HOBBAK01");
+    const enc = await encryptBytes(payload, "secret-passphrase");
+    expect(enc.subarray(0, 8).toString("ascii")).toBe("HOBBAK01");
 
-    await decryptBackupFile(enc, dec, "secret-passphrase");
-    expect(readFileSync(dec)).toEqual(payload);
+    const dec = await decryptBytes(enc, "secret-passphrase");
+    expect(dec).toEqual(payload);
   });
 
   it("rejects wrong password with a clear error", async () => {
-    const dir = makeTmp();
-    const plain = join(dir, "plain.txt");
-    const enc = join(dir, "out.enc");
-    const dec = join(dir, "dec.txt");
-    writeFileSync(plain, "top-secret");
-    await encryptBackupFile(plain, enc, "right-password");
-
-    await expect(decryptBackupFile(enc, dec, "wrong-password")).rejects.toThrow(/口令错误|解密失败/);
-    expect(existsSync(dec)).toBe(false);
+    const enc = await encryptBytes(Buffer.from("top-secret"), "right-password");
+    await expect(decryptBytes(enc, "wrong-password")).rejects.toThrow(/口令错误|解密失败/);
   });
 
   it("fails GCM authentication if header or ciphertext is tampered", async () => {
-    const dir = makeTmp();
-    const plain = join(dir, "plain.txt");
-    const enc = join(dir, "out.enc");
-    const dec = join(dir, "dec.txt");
-    writeFileSync(plain, "important-data");
-    await encryptBackupFile(plain, enc, "pw-123");
+    const enc = await encryptBytes(Buffer.from("important-data"), "pw-123");
 
     // 篡改 header 中的 salt/iv 字节（索引 12 在 37 字节头部内）
-    const bytes = Buffer.from(readFileSync(enc));
-    bytes[12] ^= 0xff;
-    const tamperedHeader = join(dir, "tampered-header.enc");
-    writeFileSync(tamperedHeader, bytes);
-    await expect(decryptBackupFile(tamperedHeader, dec, "pw-123")).rejects.toThrow(/解密失败/);
+    const tamperedHeader = Buffer.from(enc);
+    tamperedHeader[12] ^= 0xff;
+    await expect(decryptBytes(tamperedHeader, "pw-123")).rejects.toThrow(/解密失败/);
 
     // 篡改密文字节
-    const bytes2 = Buffer.from(readFileSync(enc));
-    bytes2[40] ^= 0x01;
-    const tamperedBody = join(dir, "tampered-body.enc");
-    writeFileSync(tamperedBody, bytes2);
-    await expect(decryptBackupFile(tamperedBody, dec, "pw-123")).rejects.toThrow(/解密失败/);
+    const tamperedBody = Buffer.from(enc);
+    tamperedBody[40] ^= 0x01;
+    await expect(decryptBytes(tamperedBody, "pw-123")).rejects.toThrow(/解密失败/);
   });
 });
 
@@ -284,7 +284,7 @@ describe("backup-archive exclusions and manifest", () => {
 
     expect(calculateAssistantWorkBytes(home)).toBe("work-scratch".length + "nested-app".length);
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: targetInsideHome,
       encrypt: true,
@@ -329,7 +329,7 @@ describe("backup-archive exclusions and manifest", () => {
   it("includes assistant work directories when includeAssistantWork is true", async () => {
     const { root, home, targetInsideHome } = setupSampleHome();
 
-    const created = await createBackupArchive({
+    const created = await writeBackupArchive({
       home,
       outputDir: join(root, "out"),
       encrypt: false,
@@ -349,7 +349,7 @@ describe("backup-archive exclusions and manifest", () => {
     mkdirSync(join(home, "assistants", "hob", "jobs", "j1", "work", "node_modules", "dep"), { recursive: true });
     writeFileSync(join(home, "assistants", "hob", "jobs", "j1", "work", "node_modules", "dep", "x.js"), "skip-me");
 
-    const onlyConv = await createBackupArchive({
+    const onlyConv = await writeBackupArchive({
       home,
       outputDir: join(root, "out-conv"),
       encrypt: false,
@@ -370,7 +370,7 @@ describe("backup-archive exclusions and manifest", () => {
     expect(existsSync(join(extConv, "home", "assistants", "hob", "jobs", "j1", "work", "temp.log"))).toBe(false);
 
     // 勾选任务工作目录后，工作目录进入备份但仍排除 node_modules
-    const withJobWork = await createBackupArchive({
+    const withJobWork = await writeBackupArchive({
       home,
       outputDir: join(root, "out-jobwork"),
       encrypt: false,
@@ -385,7 +385,7 @@ describe("backup-archive exclusions and manifest", () => {
     expect(existsSync(join(extJobWork, "home", "assistants", "hob", "jobs", "j1", "work", "node_modules"))).toBe(false);
 
     // 一类都没选时照常跑，只备「其他」
-    const onlyOther = await createBackupArchive({
+    const onlyOther = await writeBackupArchive({
       home,
       outputDir: join(root, "out-empty"),
       encrypt: false,

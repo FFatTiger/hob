@@ -5,7 +5,10 @@ import type { Store } from "../src/store.ts";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Assistant, Group } from "../../shared/types.ts";
-import { saveAssistantSkill } from "../src/assistant-skills.ts";
+import { assistantSkillsDir, saveSkill } from "../src/assistant-skills.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 import { buildRouterTools } from "../src/router-tools.ts";
 import { ADMIN_LINE, MEMBER_ADMIN_LINE, buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { updateAssistant } from "../src/actions.ts";

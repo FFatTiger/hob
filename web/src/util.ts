@@ -176,10 +176,4 @@ export function cronText(cron: string, locale?: Locale): string {
   return cron;
 }
 
-export function cronListText(schedules: string[], locale?: Locale): string {
-  const list = schedules.filter(Boolean);
-  if (!list.length) return t("没有设置时间", {}, locale);
-  return list.map((item) => cronText(item, locale)).join((locale ?? currentLocale()) === "en" ? ", " : "、");
-}
-
 export { WEEK };

@@ -61,24 +61,9 @@ export function Sidebar() {
   );
 }
 
-/** 「我」菜单：收藏、知识库、插件、设置；手机「我」页用它（手机标签栏放不下这几项）。 */
-export function MeMenu({ onPick }: { onPick: (run: () => void) => void }) {
-  const s = useApp();
-  const updateVersion = availableVersion(s.update);
-  const pluginUpdateCount = (s.pluginUpdates ?? []).length;
-  return (
-    <>
-      <button role="menuitem" onClick={() => onPick(openStars)}><span className="pm-ic"><Icon name="star" size={18} /></span><span>{t("收藏")}</span></button>
-      <button role="menuitem" onClick={() => onPick(openKnowledge)}><span className="pm-ic"><Icon name="archive" size={18} /></span><span>{t("知识库")}</span></button>
-      <button role="menuitem" onClick={() => onPick(() => openPlugins())}><span className="pm-ic"><Icon name="plugin" size={18} /></span><span>{t("插件")}{pluginUpdateCount ? <UpdateDot label={t("{n} 个插件有新版本", { n: pluginUpdateCount })} /> : null}</span></button>
-      <button role="menuitem" onClick={() => onPick(openSettings)}><span className="pm-ic"><Icon name="gear" size={18} /></span><span>{t("设置")}{updateVersion ? <UpdateDot version={updateVersion} /> : null}</span></button>
-    </>
-  );
-}
-
 /**
  * 最左边的一条竖栏：首页、动态、应用、收藏、知识库、插件，最底下设置。首页这一栏里就是对话：对话列表在左，选中的对话在右。
- * 这些整页打开时竖栏还在（fixed），整页让出它的宽度。手机标签栏放不下的几项在「我」页里（MeMenu）。
+ * 这些整页打开时竖栏还在（fixed），整页让出它的宽度。手机标签栏放不下的几项在「我」页里。
  */
 export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();

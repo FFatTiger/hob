@@ -8,7 +8,7 @@ import { waitFor } from "./helpers.ts";
 
 it("retries failed connections with backoff until the service recovers, and stops on disable", async () => {
   const home = mkdtempSync(join(tmpdir(), "hob-plugin-retry-"));
-  const host = new PluginHost(home);
+  const host = new PluginHost(home, undefined, undefined, undefined, 30);
   let attempts = 0;
   let unavailable = true;
   const server = createServer((req, res) => {
@@ -26,20 +26,21 @@ it("retries failed connections with backoff until the service recovers, and stop
     });
   });
   try {
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(31803, "127.0.0.1", resolve); });
-    host.store.addCustom("sample", { url: "http://127.0.0.1:31803/mcp" });
+    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+    const port = (server.address() as { port: number }).port;
+    host.store.addCustom("sample", { url: `http://127.0.0.1:${port}/mcp` });
     await host.start();
     expect(host.states("sample")[0].status).toBe("error");
-    await waitFor(() => attempts >= 2, 6000);
+    await waitFor(() => attempts >= 2, 2000);
     unavailable = false;
-    await waitFor(() => host.states("sample")[0].status === "connected", 8000);
+    await waitFor(() => host.states("sample")[0].status === "connected", 2000);
     expect(attempts).toBeGreaterThanOrEqual(3);
     unavailable = true;
     await host.reload("sample");
     const before = attempts;
     host.store.patch("sample", { enabled: false });
     await host.reload("sample");
-    await new Promise(resolve => setTimeout(resolve, 1300));
+    await new Promise(resolve => setTimeout(resolve, 200));
     expect(attempts).toBe(before);
   } finally {
     await host.close();

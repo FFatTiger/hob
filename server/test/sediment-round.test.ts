@@ -36,9 +36,19 @@ describe("回顾是原任务的又一轮", () => {
     try {
       const cwd = join(hob.home, "work"); mkdirSync(cwd); draft(cwd);
       hob.runtime.store.saveJob(doneJob(cwd));
-      hob.faux.setResponses([call("save_skill", { name: "record-check", from: "record-check" }), call("bash", { command: "sleep 10" }), call("report", { outcome: "done", result: "续做完成" }), text("完成")]);
+      const startedFile = join(hob.home, "bash-started");
+      hob.faux.setResponses([
+        call("save_skill", { name: "record-check", from: "record-check" }),
+        call("bash", { command: `exec ${JSON.stringify(process.execPath)} -e 'require("node:fs").writeFileSync(${JSON.stringify(startedFile)}, "1"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => {}, 1500)'` }),
+        call("report", { outcome: "done", result: "续做完成" }),
+        text("完成"),
+      ]);
       hob.runtime.jobs.startSediment("t-sed");
-      await waitFor(() => hob.runtime.store.job("t-sed")?.sediment?.status === "running" && !!(hob.runtime.store.job("t-sed")?.sediment as { saved?: unknown[] }).saved?.length);
+      await waitFor(() =>
+        hob.runtime.store.job("t-sed")?.sediment?.status === "running" &&
+        !!(hob.runtime.store.job("t-sed")?.sediment as { saved?: unknown[] }).saved?.length &&
+        existsSync(startedFile),
+      );
       const saved = await hob.runtime.jobs.reply("t-sed", "再核对一次", "router");
       expect(saved).toMatchObject([{ name: "record-check", title: "记录整理", version: 1 }]);
       await hob.runtime.jobs.waitIdle();

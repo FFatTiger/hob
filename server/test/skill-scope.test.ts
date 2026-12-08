@@ -7,8 +7,12 @@ import { buildRouterTools } from "../src/router-tools.ts";
 import { assistantJobResultEvent, sedimentHint } from "../src/jobs.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { generalSkillsDir, skillViews, syncGeneralIndex, visibleSkills } from "../src/skills.ts";
-import { archiveSkill, groupSkillsDir, listSkills, moveSkill, rollbackSkill, saveAssistantSkill, saveSkill, setSkillEnabled, skillIndex } from "../src/assistant-skills.ts";
+import { saveSkillDirectory } from "../src/save-skill.ts";
+import { archiveSkill, assistantSkillsDir, groupSkillsDir, listSkills, rollbackSkill, saveSkill, setSkillEnabled, skillIndex } from "../src/assistant-skills.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
+
+const saveAssistantSkill = (home: string, assistantId: string, skillInput: Parameters<typeof saveSkill>[1]) =>
+  saveSkill(assistantSkillsDir(home, assistantId), skillInput);
 
 const hobSkill = { name: "weekly-report", title: "每周周报", description: "每周五写周报", content: "按项目分组写" };
 
@@ -274,9 +278,9 @@ describe("新建在哪、换范围", () => {
       saveSkill(generalSkillsDir(hob.home), hobSkill);
       const routine = hob.runtime.routines.create({ assistantId: "hob", name: "周报", instruction: "写周报", schedules: ["0 9 * * *"], skill: hobSkill.name } as never);
       expect(routine).not.toHaveProperty("skill");
-      expect(() => moveSkill(join(hob.home, "assistants", "hob", "skills"), generalSkillsDir(hob.home), hobSkill.name, "已有名为 weekly-report 的通用技能")).toThrow("已有名为 weekly-report 的通用技能");
+      expect(() => saveSkillDirectory(hob.runtime, "hob", undefined, hob.home, { name: hobSkill.name, general: true }, { kind: "user" })).toThrow(`目标范围里已经有叫 ${hobSkill.name} 的技能`);
       archiveSkill(generalSkillsDir(hob.home), hobSkill.name);
-      moveSkill(join(hob.home, "assistants", "hob", "skills"), generalSkillsDir(hob.home), hobSkill.name, "冲突");
+      saveSkillDirectory(hob.runtime, "hob", undefined, hob.home, { name: hobSkill.name, general: true }, { kind: "user" });
       expect(visibleSkills(hob.runtime, "hob").map((skill) => skill.name)).toContain(hobSkill.name);
       expect(hob.runtime.store.routine(routine.id)).not.toHaveProperty("skill");
     } finally { hob.close(); }

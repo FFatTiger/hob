@@ -33,7 +33,7 @@ function panelHash(page: PanelPage): string {
 }
 
 /** 地址里的 hash：刷新时据此回到原来那页。设置里的子页只有头像系列详情和设计页进了地址（#/settings/appearance/series/<系列 id 或 new>），前进后退才能回到它。 */
-export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; knowledge?: boolean; stars?: boolean; feed?: boolean; feedWatch?: boolean; apps?: boolean; appId?: string | null; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
+export function parseRoute(hash: string): { sel: string | null; topic?: string; group?: string; settings: boolean; section: SettingsSection | null; settingsAnchor?: "backup" | "storage"; knowledge?: boolean; stars?: boolean; feed?: boolean; feedWatch?: boolean; apps?: boolean; appId?: string | null; plugins?: boolean; pluginId?: string | null; pluginPage?: "installed" | "market" | "new"; panel?: PanelPage; avatarSeries?: string | null } {
   const [kind, arg, panel, panelArg, subPanel, subPanelArg] = hash.replace(/^#\/?/, "").split("/");
   const value = decode(arg);
   if (kind === "plugins") {
@@ -63,12 +63,15 @@ export function parseRoute(hash: string): { sel: string | null; topic?: string; 
     if (value === "mcp") return { sel: null, settings: false, section: null, plugins: true, pluginId: null, pluginPage: "installed" };
     const mapped = value === "backup" ? "storage" : value;
     const section = SETTINGS_SECTIONS.find((s) => s === mapped) ?? null;
+    const settingsAnchor = value === "backup" ? "backup" : value === "storage" ? "storage" : undefined;
     if (section === "appearance" && panel === "series") {
       const avatarSeries = decode(panelArg);
       return { sel: null, settings: true, section, avatarSeries: avatarSeries || null };
     }
     const settingsPanel = section ? parsePanel(panel, decode(panelArg)) : undefined;
-    return settingsPanel ? { sel: null, settings: true, section, panel: settingsPanel } : { sel: null, settings: true, section };
+    return settingsPanel
+      ? { sel: null, settings: true, section, ...(settingsAnchor ? { settingsAnchor } : {}), panel: settingsPanel }
+      : { sel: null, settings: true, section, ...(settingsAnchor ? { settingsAnchor } : {}) };
   }
   return { sel: null, settings: false, section: null };
 }

@@ -101,10 +101,10 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
     case "storage":
       return [
-        t("存储与备份"), t("存储空间"), t("磁盘"), t("数据表"), t("对话和任务记录"), t("知识库"), t("头像和形象"), t("技能"), t("应用"), t("设置和密钥"),
+        t("存储与备份"), t("存储空间"), t("磁盘"), t("占用"), t("对话和任务记录"), t("知识库"), t("头像和形象"), t("技能"), t("应用"), t("设置和密钥"),
         t("助手工作目录"), t("任务工作目录"), t("缓存"), t("迁移留下的旧备份"), t("自动清理"), t("保留天数"), t("工作目录合计上限"), t("磁盘剩余下限"), t("立即清理"),
-        t("备份"), t("定期备份"), t("定时备份"), t("加密"), t("备份口令"), t("备份目标"), t("本地目录"), t("SFTP / SSH"), t("S3 兼容存储"), "WebDAV",
-        t("恢复"), t("恢复说明"), t("立即备份"),
+        t("备份"), t("设置备份"), t("修改设置"), t("定时备份"), t("加密"), t("备份口令"), t("备份目标"), t("本地目录"), t("SFTP / SSH"), t("S3 兼容存储"), "WebDAV",
+        t("恢复"), t("从备份文件恢复"), t("恢复说明"), t("立即备份"),
         "storage disk cleanup cache backups backup restore encrypt s3 sftp ssh webdav retention",
       ].join(" ");
     case "usage":

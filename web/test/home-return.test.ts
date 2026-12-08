@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 
 type Frame = { id: string; y: number }[];
 type Scenario = "unread" | "replied" | "replying" | "visibility";
@@ -21,7 +22,7 @@ beforeAll(async () => {
   server = await createServer({ cacheDir, server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   await server.transformRequest("/test/home-return-fixture.tsx");
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
   page.setDefaultTimeout(90_000);
 });
@@ -46,8 +47,16 @@ function signature(frame: Frame): string {
 describe("手机从对话返回首页时列表位置", () => {
   // 并发全量测试时首次加载页面可能较慢，断言仍只观察返回后的两秒。
   it.each<Scenario>(["unread", "replied", "replying", "visibility"])("%s：返回前已收到的状态在返回后两秒内保持稳定", async (scenario) => {
+    await page.clock.install();
     await fixture();
-    const result = await page.evaluate((name) => (window as unknown as { __homeReturn: Probe }).__homeReturn.run(name), scenario);
+    let done = false;
+    const runPromise = page
+      .evaluate((name) => (window as unknown as { __homeReturn: Probe }).__homeReturn.run(name), scenario)
+      .finally(() => { done = true; });
+    while (!done) {
+      await page.clock.runFor(100);
+    }
+    const result = await runPromise;
     const positions = [result.beforeReturn, ...result.frames].map(signature);
     expect(new Set(positions).size).toBe(1);
     expect(result.beforeReturn.map((row) => row.id)).toEqual(["recent", "done", "quiet"]);

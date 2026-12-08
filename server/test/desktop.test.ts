@@ -7,7 +7,8 @@ import { pointerEventLength } from "../../desktop/desktopd/pointer-event.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DesktopControl, RfbClientFilter, VNC_HANDSHAKE_TIMEOUT_MS, attachDesktopWebSocket } from "../src/desktop-control.ts";
+import { DesktopControl, RfbClientFilter, VNC_HANDSHAKE_TIMEOUT_MS } from "../src/desktop-control.ts";
+import { attachWebSockets } from "../src/main.ts";
 import { filledSecretsFor, redactSecrets, rememberFilledSecret } from "../src/desktop-tools.ts";
 import { createApp } from "../src/http.ts";
 import { makeHob } from "./helpers.ts";
@@ -210,7 +211,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const base = `ws://127.0.0.1:${(proxy.address() as AddressInfo).port}/api/desktop/vnc?screen=hob&client=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`;
     let client: WebSocket | undefined;
@@ -259,7 +260,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const url = (client: string) => `ws://127.0.0.1:${(proxy.address() as AddressInfo).port}/api/desktop/vnc?screen=hob&client=${client}`;
     const clients: WebSocket[] = [];
@@ -324,7 +325,7 @@ describe("云桌面配置", () => {
       if (mode === "trickle") {
         const partial = Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nX-Slow: ${"a".repeat(200)}`);
         let index = 0;
-        const tick = setInterval(() => { if (!socket.destroyed) socket.write(partial.subarray(index, ++index)); }, 200);
+        const tick = setInterval(() => { if (!socket.destroyed) socket.write(partial.subarray(index, ++index)); }, 20);
         socket.on("close", () => clearInterval(tick));
       }
       socket.on("close", () => held.delete(socket));
@@ -333,7 +334,8 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const timeoutMs = 150;
+    const detach = attachWebSockets(proxy, hob.runtime, { desktopHandshakeTimeoutMs: timeoutMs });
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     const waiting = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const gaveUp = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -346,16 +348,16 @@ describe("云桌面配置", () => {
       // 另一个浏览器等不及先走了：它那一侧的断开代理察觉不到，也要在总时限时一起清掉
       const quitter = new WebSocket(url(gaveUp), { headers: { cookie } });
       quitter.on("error", () => {});
-      setTimeout(() => quitter.terminate(), 200);
+      setTimeout(() => quitter.terminate(), 30);
       const status = await new Promise<number | string>((resolve) => {
-        const deadline = setTimeout(() => resolve("still pending"), VNC_HANDSHAKE_TIMEOUT_MS + 3_000);
+        const deadline = setTimeout(() => resolve("still pending"), timeoutMs + 2_000);
         client.once("unexpected-response", (_request, response) => { clearTimeout(deadline); response.resume(); resolve(response.statusCode ?? 0); });
         client.once("open", () => { clearTimeout(deadline); resolve("opened"); });
       });
       const elapsed = Date.now() - started;
       expect(status).toBe(502);
-      expect(elapsed).toBeGreaterThanOrEqual(VNC_HANDSHAKE_TIMEOUT_MS - 200);
-      expect(elapsed).toBeLessThan(VNC_HANDSHAKE_TIMEOUT_MS + 2_000);
+      expect(elapsed).toBeGreaterThanOrEqual(timeoutMs - 40);
+      expect(elapsed).toBeLessThan(timeoutMs + 1_500);
       // 到云桌面的两条连接、两个浏览器在代理这边的连接都关掉，没有留下等不到头的握手
       await vi.waitFor(() => expect(held.size).toBe(0), { timeout: 2_000 });
       await vi.waitFor(async () => expect(await connections(upstream)).toBe(0), { timeout: 2_000 });
@@ -382,7 +384,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     try {
       const cookie = await loginCookie(hob);
@@ -415,7 +417,7 @@ describe("云桌面配置", () => {
     hob.runtime.settings.setDesktop(1, { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, enabled: true });
     writeSecret(hob.home, "desktop:token", "test-token");
     const proxy = createServer();
-    const detach = attachDesktopWebSocket(proxy, hob.runtime);
+    const detach = attachWebSockets(proxy, hob.runtime);
     proxy.listen(0, "127.0.0.1"); await once(proxy, "listening");
     try {
       const cookie = await loginCookie(hob);

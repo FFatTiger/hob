@@ -47,6 +47,8 @@ export interface PiHostOptions {
 
 export interface OpenSessionOptions {
   file: string;
+  /** 已经打开的 SessionManager；传入时不再重复读盘打开同一份会话文件。 */
+  sessionManager?: SessionManager;
   cwd: string;
   model: string;
   thinking: ThinkingLevel;
@@ -165,14 +167,6 @@ function emptyLoader(systemPrompt: () => string, agentsFiles: Array<{ path: stri
     extendResources: () => {},
     reload: async () => {},
   };
-}
-
-/** 记忆插件互斥断言 + 适配器声明的工具过滤与快照去抖（委托 memoryRegistry）。 */
-export function filterMemoryExtensions(
-  result: LoadExtensionsResult,
-  provider: MemoryProvider,
-): LoadExtensionsResult {
-  return memoryRegistry.filterExtensions(result, provider);
 }
 
 const DEFAULT_TURN_FACT_MIN_ELAPSED_MS = 90_000;
@@ -471,7 +465,7 @@ export class PiHost {
   async open(options: OpenSessionOptions): Promise<OpenedSession> {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
-    const manager = SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
     const provider = options.memory ?? "off";

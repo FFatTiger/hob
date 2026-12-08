@@ -1,7 +1,6 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopScreen, HobEvent } from "../../shared/types.ts";
 import type { DesktopScreensSnapshot } from "../src/desktop-screens.ts";
-import { t } from "../../shared/i18n.ts";
 
 class FakeWebSocket {
   static readonly CONNECTING = 0;
@@ -93,8 +92,9 @@ vi.mock("../src/theme.ts", () => ({
 let apiMod: typeof import("../src/api.ts");
 let store: typeof import("../src/store.ts");
 let desktopScreens: typeof import("../src/desktop-screens.ts");
+let t: typeof import("../../shared/i18n.ts").t;
 
-beforeAll(async () => {
+beforeEach(async () => {
   vi.stubGlobal("WebSocket", FakeWebSocket);
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("location", { protocol: "http:", host: "192.168.100.50:30148", search: "", hash: "" });
@@ -102,6 +102,7 @@ beforeAll(async () => {
   vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener: () => undefined }), innerWidth: 1280 });
   vi.stubGlobal("document", { visibilityState: "visible", addEventListener: () => undefined, documentElement: { classList: { toggle: () => undefined }, style: {} } });
 
+  ({ t } = await import("../../shared/i18n.ts"));
   apiMod = await import("../src/api.ts");
   store = await import("../src/store.ts");
   desktopScreens = await import("../src/desktop-screens.ts");
@@ -114,6 +115,8 @@ afterEach(() => {
   mocks.desktopScreensCount = 0;
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetModules();
 });
 
 describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", () => {
@@ -314,7 +317,6 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
 
     unsubControl();
     for (const unsub of unsubs) unsub();
-    await store.logout();
   });
 
   it("一个订阅者出错不拦住其他订阅者，重连后照样补拉并重新上报可见性", async () => {
@@ -354,7 +356,6 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
     expect(consoleError).toHaveBeenCalled();
 
     for (const unsub of unsubs) unsub();
-    await store.logout();
   });
 
   it("快照请求晚回来：先发的不覆盖后发的，断线前发出的不把屏幕填回去", async () => {
@@ -402,7 +403,6 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
     expect(snap.screens).toEqual(running);
 
     unsub();
-    await store.logout();
   });
 
   it("正看着某个对话时断线重连，强制重新上报可见性和当前查看目标", async () => {
@@ -433,7 +433,6 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
     expect(snap.users).toEqual({});
 
     unsub();
-    await store.logout();
   });
 });
 
@@ -441,7 +440,6 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
 function mockStoreApi() {
   vi.spyOn(apiMod.realApi, "me").mockResolvedValue({} as never);
   vi.spyOn(apiMod.realApi, "login").mockResolvedValue(undefined as never);
-  vi.spyOn(apiMod.realApi, "logout").mockResolvedValue(undefined as never);
   const bootstrap = vi.spyOn(apiMod.realApi, "bootstrap").mockResolvedValue({
     assistants: [{ id: "a-fjl7", name: "测试", primary: true }],
     jobs: [],

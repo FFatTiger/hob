@@ -35,11 +35,6 @@ export function isPalette(value: unknown): value is Palette {
   return typeof value === "string" && (PALETTE_IDS as readonly string[]).includes(value);
 }
 
-/** 没存过、或者存的值坏了，都按默认配色走。 */
-export function paletteOf(value: unknown): Palette {
-  return isPalette(value) ? value : DEFAULT_PALETTE;
-}
-
 /** 默认配色就是 styles.css 里原有的 :root / .dark，页面上不用挂 data-palette。 */
 export function paletteAttr(id: Palette): string | null {
   return id === DEFAULT_PALETTE ? null : id;

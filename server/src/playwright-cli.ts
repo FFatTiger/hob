@@ -85,8 +85,6 @@ await program();
   chmodSync(target, 0o755);
 }
 
-export const playwrightCliModulePath = PLAYWRIGHT_CLI_MODULE;
-
 /** Close only this Hob session's CLI daemons, including named sessions from other working directories. */
 export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
   if (!existsSync(join(cacheDir, "ms-playwright", "daemon"))) return;

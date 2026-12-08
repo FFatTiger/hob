@@ -707,4 +707,86 @@ describe("定期清理与存储空间", () => {
       hob.close();
     }
   });
+
+  it("hides cleanup lastError when disabled, succeeded later, settings modified, or re-enabled", async () => {
+    const hob = makeHob();
+    try {
+      let now = Date.parse("2026-12-07T04:00:00Z");
+      const cleanup = new CleanupService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        now: () => now,
+        diskStats: () => ({ totalBytes: 100 * GB, freeBytes: 80 * GB }),
+        log: () => {},
+      });
+
+      await cleanup.refreshStats();
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { cleanup: { enabled: true } });
+      cleanup.noteSettingsChanged({ becameEnabled: true });
+
+      now += 60_000;
+      writeFileSync(
+        join(hob.home, "system", "storage-stats.json"),
+        JSON.stringify({
+          ...(await cleanup.refreshStats()),
+          lastErrorAt: new Date(now).toISOString(),
+          lastError: "清理时磁盘只读",
+        }),
+      );
+      const cleanup2 = new CleanupService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        now: () => now,
+        diskStats: () => ({ totalBytes: 100 * GB, freeBytes: 80 * GB }),
+        log: () => {},
+      });
+      expect(cleanup2.storageView().stats?.lastError).toBe("清理时磁盘只读");
+
+      // 关掉清理后不显示
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { cleanup: { enabled: false } });
+      expect(cleanup2.storageView().stats?.lastError).toBeUndefined();
+
+      // 重新打开后仍不显示旧报错
+      now += 60_000;
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { cleanup: { enabled: true } });
+      cleanup2.noteSettingsChanged({ becameEnabled: true });
+      expect(cleanup2.storageView().stats?.lastError).toBeUndefined();
+
+      // 新报错之后若成功清理一次，旧报错也不显示
+      now += 60_000;
+      const cleanup3 = new CleanupService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        now: () => now,
+        diskStats: () => ({ totalBytes: 100 * GB, freeBytes: 80 * GB }),
+        log: () => {},
+      });
+      writeFileSync(
+        join(hob.home, "system", "storage-stats.json"),
+        JSON.stringify({
+          ...(await cleanup3.refreshStats()),
+          lastErrorAt: new Date(now).toISOString(),
+          lastError: "临时错误",
+        }),
+      );
+      const cleanup4 = new CleanupService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        now: () => now,
+        diskStats: () => ({ totalBytes: 100 * GB, freeBytes: 80 * GB }),
+        log: () => {},
+      });
+      expect(cleanup4.storageView().stats?.lastError).toBe("临时错误");
+
+      now += 60_000;
+      await cleanup4.runCleanup("manual");
+      expect(cleanup4.storageView().stats?.lastError).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
 });

@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
-import { saveLoreConnection } from "../src/memory.ts";
+import { saveLoreConnection } from "../src/memory/providers/lore.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { makeHob } from "./helpers.ts";
 

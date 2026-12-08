@@ -258,7 +258,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
   runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));
-  plugins.onToolsChanged = () => runtime.router.releaseSessions();
+  plugins.onToolsChanged = (assistantIds) => runtime.router.releaseSessions(assistantIds);
   plugins.settleCard = (cardId, settlement) => settlePluginCard(runtime, cardId, settlement);
   runtime.groups = new GroupManagerImpl(runtime);
   runtime.assistantTopics = new AssistantTopicManagerImpl(runtime);

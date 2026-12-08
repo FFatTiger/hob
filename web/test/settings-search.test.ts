@@ -32,7 +32,9 @@ describe("设置搜索", () => {
     expect(firstMatchingSetting(sectionGroups(), "备份")).toBe("storage");
     expect(firstMatchingSetting(sectionGroups(), "WebDAV")).toBe("storage");
     expect(parseRoute("#/settings/backup").section).toBe("storage");
+    expect(parseRoute("#/settings/backup").settingsAnchor).toBe("backup");
     expect(parseRoute("#/settings/storage").section).toBe("storage");
+    expect(parseRoute("#/settings/storage").settingsAnchor).toBe("storage");
   });
 
   it("多个匹配时给出第一个匹配的分区", () => {

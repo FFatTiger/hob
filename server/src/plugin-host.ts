@@ -207,10 +207,10 @@ export class PluginHost {
   private closed = false;
   migrationErrors: string[] = [];
   memory: MemoryRegistry = memoryRegistry;
-  onToolsChanged?: () => void;
+  onToolsChanged?: (assistantIds?: string[]) => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
-  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
+  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root: join(this.store.home, "plugins", id), plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
@@ -309,6 +309,10 @@ export class PluginHost {
     const roles = (Object.keys(loginToolsIn(service.state.tools)) as PluginLoginRole[]);
     service.state.login = { roles, status };
   }
+  private notifyToolsChanged(pluginId: string): void {
+    const plugin = this.store.list().find((item) => item.id === pluginId);
+    this.onToolsChanged?.(plugin?.assistants ? [...plugin.assistants] : undefined);
+  }
   // 登录、退出会改变插件能给出的工具（没登录时可能只有登录工具），重新列一次
   private async relistTools(service: Service): Promise<void> {
     const client = service.primary?.client;
@@ -317,7 +321,7 @@ export class PluginHost {
       const tools = await client.listTools();
       if (service.primary?.client !== client || JSON.stringify(tools) === JSON.stringify(service.state.tools)) return;
       service.state.tools = tools;
-      this.onToolsChanged?.();
+      this.notifyToolsChanged(service.pluginId);
     } catch { /* 列不出来就保留原来的工具，下次重连再列 */ }
   }
   private async refreshLoginStatus(pluginId: string, service: string, fallbackSignedIn: boolean): Promise<PluginToolLoginStatus | undefined> {
@@ -487,7 +491,7 @@ export class PluginHost {
   private scheduleRetry(connection: Connection): void {
     const { service } = connection;
     if (connection.stopped || service.stopped || this.closed || connection.retry) return;
-    const delay = Math.min(1000 * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
+    const delay = Math.min(this.retryBaseDelayMs * 2 ** Math.min(connection.retryCount ?? 0, 5), 30_000);
     connection.retryCount = (connection.retryCount ?? 0) + 1;
     connection.retry = setTimeout(() => {
       connection.retry = undefined;
@@ -567,9 +571,7 @@ export class PluginHost {
     }
     service.state.status = "error";
     service.state.error = "MCP 连接已断开";
-    service.state.tools = [];
     delete service.state.login;
-    this.onToolsChanged?.();
     this.scheduleRetry(connection);
   }
   private makeTransport(service: Service, parsed: Extract<McpServerConfigResult, { kind: "stdio" | "http" }>): StdioTransport | StreamableHttpTransport {
@@ -624,8 +626,10 @@ export class PluginHost {
     const { service } = connection;
     const state = service.state;
     if (connection.stopped || service.stopped || this.closed) return;
-    // 闲置后重新拉起：工具列表照旧时不算工具变化
-    const wake = state.status === "idle" ? JSON.stringify(state.tools) : undefined;
+    // 连接前记下工具列表和是否处于未登录态；只有助手可见工具清单真的变了才通知会话
+    const prevTools = JSON.stringify(state.tools);
+    // 断线（error）时工具不再给新开的会话，重连上以后也要通知，那段时间开的会话才拿得到工具
+    const wasUnexposed = state.status === "needs_login" || state.status === "needs_relogin" || state.status === "error";
     state.status = "connecting"; delete state.error;
     const parsed = validateMcpServerConfig(service.name, service.raw);
     if (parsed.kind === "invalid") { state.status = "error"; state.error = this.redact(service.pluginId, parsed.error); this.scheduleRetry(connection); return; }
@@ -665,11 +669,14 @@ export class PluginHost {
       if (state.oauth?.declared && !hadCredentials) {
         state.status = "needs_login"; state.error = undefined;
         await this.closeClient(connection);
+        if (!wasUnexposed && prevTools !== "[]") this.notifyToolsChanged(service.pluginId);
       } else {
         state.status = "connected";
         this.armIdle(connection);
+        if (JSON.stringify(tools) !== prevTools || (wasUnexposed && tools.length > 0)) {
+          this.notifyToolsChanged(service.pluginId);
+        }
       }
-      if (wake === undefined || state.status !== "connected" || JSON.stringify(tools) !== wake) this.onToolsChanged?.();
     } catch (error) {
       if (connection.stopped || this.closed) return;
       const authError = error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError || (error instanceof McpHttpError && (error.status === 401 || error.status === 403));
@@ -930,7 +937,6 @@ export class PluginHost {
       const message = authError
         ? `${name} ${hadCredentials ? "需要重新登录" : "还没登录"}：请用户到「插件 → ${name}」点「${hadCredentials ? "重新连接" : "连接"}」。服务返回：${reason}`
         : reason;
-      if (slot.state.status !== "connected") this.onToolsChanged?.();
       throw new Error(message, { cause: error });
     } finally {
       timer.stop();
@@ -947,8 +953,10 @@ export class PluginHost {
   async stopPlugin(id: string): Promise<void> {
     this.cancelElicitationsForPlugin(id, t("这项确认已失效，请让助手重新发起。"));
     const closing: Promise<void>[] = [];
+    let hadTools = false;
     for (const [key, service] of this.services) {
       if (service.pluginId !== id) continue;
+      if (service.state.tools.length > 0 && ["connected", "idle", "connecting"].includes(service.state.status)) hadTools = true;
       service.stopped = true;
       this.services.delete(key);
       for (const connection of [...service.conns]) {
@@ -961,7 +969,7 @@ export class PluginHost {
         }
       }
     }
-    if (closing.length) this.onToolsChanged?.();
+    if (!this.closed && hadTools) this.notifyToolsChanged(id);
     await Promise.all(closing);
     this.redactionValues.delete(id);
   }

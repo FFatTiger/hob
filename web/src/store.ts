@@ -250,6 +250,7 @@ export interface State {
   knowledge: { category: string; q: string; kind: KnowledgeGroup | ""; assistantId: string; entries: (KnowledgeEntry & { snippet?: string })[]; collections: KnowledgeCollection[]; collectionsLoaded: boolean; hasMore: boolean; loading: boolean; error: string | null };
   section: SettingsSection | null; // 设置页当前分栏；null = 手机上的列表（桌面当通用看）
   sub: SettingsSub | null; // 分栏里再进一层（模型详情、添加模型）；null = 分栏本身
+  settingsAnchor: "backup" | "storage" | null; // #/settings/backup 或 #/settings/storage 的锚点定位
   items: Record<string, Item[]>;
   itemGen: Record<string, number>; // 每次重新拉这段对话 +1，聊天区据此判断“整批换了”而不是“新到一条”
   itemPages: Record<string, { hasMore: boolean; loading: boolean; error: string | null }>;
@@ -497,6 +498,7 @@ function initial(): State {
     knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [], collections: [], collectionsLoaded: false, hasMore: false, loading: false, error: null },
     section: null,
     sub: null,
+    settingsAnchor: null,
     items: {},
     itemGen: {},
     itemPages: {},
@@ -604,6 +606,7 @@ function initial(): State {
     state.page = "settings";
     state.section = bootRoute.section;
     state.sub = settingsSubOf(bootRoute.avatarSeries);
+    state.settingsAnchor = bootRoute.settingsAnchor ?? null;
   }
   const pParam = params.get("panel");
   if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
@@ -1013,7 +1016,6 @@ export const deletePluginProfile = (id: string, profileId: string) => api.delete
 export const savePluginProfileConfig = (id: string, profileId: string, values: Record<string, unknown>) => api.savePluginProfileConfig(id, profileId, values);
 export const startPluginOAuth = (id: string, service: string) => api.startPluginOAuth(id, service);
 export const disconnectPluginOAuth = (id: string, service: string) => api.disconnectPluginOAuth(id, service);
-export const loadPluginToolLoginStatus = (id: string, service?: string) => api.pluginLoginStatus(id, service);
 export const startPluginToolLogin = (id: string, service?: string) => api.startPluginToolLogin(id, service);
 export const pollPluginToolLogin = (id: string, service?: string) => api.pollPluginToolLogin(id, service);
 export const logoutPluginToolLogin = (id: string, service?: string) => api.logoutPluginToolLogin(id, service);
@@ -1029,7 +1031,6 @@ export const deletePlugin = async (id: string) => {
   set((s) => ({ pluginUpdates: s.pluginUpdates.filter((u) => u.id !== id) }));
   return result;
 };
-export const loadPluginProviderHost = () => api.pluginProviderHost();
 export const approvePlugin = (id: string) => api.approvePlugin(id);
 export const loadPluginProviders = (id: string, load = false) => api.pluginProviders(id, load);
 export const refreshPluginModels = (id: string, providerId: string, accountId?: string) => api.refreshPluginModels(id, providerId, accountId);
@@ -1482,19 +1483,6 @@ export async function login(password: string) {
     const target = new URL(next);
     if (target.origin === window.location?.origin) window.location.replace(target.href);
   } catch { /* 不合法的 next 就留在首页 */ }
-}
-
-export async function logout() {
-  stopEvents?.();
-  stopEvents = null;
-  lastReportedVisibility = null;
-  emitConnection("down");
-  try {
-    await api.logout();
-  } catch {
-    /* 后端没有退出接口时也要能把界面退回登录页 */
-  }
-  set({ phase: "login", assistants: [], assistantTopics: [], items: {}, profiles: {}, assistantTopicConfigs: {}, assistantSkills: {}, jobs: {}, routines: [], approvals: {}, drafts: {}, homeSuggestions: [], cards: {}, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, composerDrafts: new Map(), scrollTarget: null });
 }
 
 let groupRetry: ReturnType<typeof setTimeout> | undefined;
@@ -2364,7 +2352,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, settingsAnchor: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2426,7 +2414,7 @@ export function applyRoute(hash: string) {
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), settingsAnchor: route.settingsAnchor ?? null, sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -3149,14 +3137,6 @@ export async function createDraft(id: string, options?: { topics?: boolean }) {
     await api.createDraft(id, options);
   } catch (e) {
     set({ notice: t("创建助手失败：{error}", { error: errText(e) }) });
-  }
-}
-
-export async function dismissDraft(id: string) {
-  try {
-    await api.dismissDraft(id);
-  } catch (e) {
-    set({ notice: t("撤销失败：{error}", { error: errText(e) }) });
   }
 }
 
@@ -4536,7 +4516,7 @@ export async function jumpToItem(assistantId: string, itemId: string) {
 }
 
 export function openSettings() {
-  set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
+  set({ page: "settings", section: null, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 
 /** 从别的页跳到设置里的某一页（比如应用地址打不开时去设置 → 应用）。 */
@@ -4544,7 +4524,7 @@ export function openSettingsSection(section: SettingsSection) {
   const settingsReturn = state.page === "apps"
     ? { openAppId: state.openAppId, appReturn: state.appReturn, appReturnSheet: state.appReturnSheet, appFromTab: state.appFromTab }
     : null;
-  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn });
+  set({ page: "settings", section, sub: null, settingsAnchor: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn });
 }
 
 export function closeSettings() {
@@ -4577,7 +4557,11 @@ export function setSection(section: SettingsSection | null) {
     }
     return;
   }
-  set({ section, sub: null, settingsReturn: null });
+  set({ section, sub: null, settingsAnchor: null, settingsReturn: null });
+}
+
+export function clearSettingsAnchor() {
+  if (state.settingsAnchor !== null) set({ settingsAnchor: null });
 }
 
 export function openSub(sub: SettingsSub) {
@@ -4633,10 +4617,6 @@ export function expandPanel() {
 export function togglePanel() {
   if (state.collapsed) expandPanel();
   else collapsePanel();
-}
-
-export function setQuery(query: string) {
-  set({ query });
 }
 
 export function setHomeFilter(homeFilter: State["homeFilter"]) {

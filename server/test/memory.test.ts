@@ -4,22 +4,41 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/http.ts";
 import {
-  filterMemoryExtensions,
   PiHost,
   bundledPluginEntry,
   stabilizeMemorySnapshot,
 } from "../src/pi.ts";
+import { isPlainHttpAllowedHost } from "../src/memory/http-utils.ts";
 import {
-  isPlainHttpAllowedHost,
   loreConnection,
-  memoryPromptLines,
-  resolveMemoryProvider,
   saveLoreConnection,
   testLoreConnection,
-} from "../src/memory.ts";
+} from "../src/memory/providers/lore.ts";
+import { memoryRegistry, MemoryRegistry } from "../src/memory/registry.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import type { MemoryProvider } from "../../shared/types.ts";
 import { call, makeHob, text } from "./helpers.ts";
+
+function resolveMemoryProvider(
+  explicit: MemoryProvider | undefined,
+  loreConfigured: boolean,
+  kiokuConfigured = false,
+  kiokuDeployed = false,
+): MemoryProvider {
+  const registry = new MemoryRegistry(
+    memoryRegistry.list().map((adapter) => ({
+      ...adapter,
+      isConfigured: () =>
+        adapter.id === "lore"
+          ? loreConfigured
+          : adapter.id === "kioku"
+            ? kiokuConfigured
+            : adapter.isConfigured(""),
+      isDeployed: () => (adapter.id === "kioku" ? kiokuDeployed : false),
+    })),
+  );
+  return registry.resolveProvider(explicit, "");
+}
 
 function tempHome(): string {
   return mkdtempSync(join(tmpdir(), "hob-lore-test-"));
@@ -171,8 +190,8 @@ describe("插件加载", () => {
         extensions: [{ path: "/x/pi-memory", tools: new Map([["memory_write", {}]]) }],
         errors: [],
         runtime: {},
-      } as unknown as Parameters<typeof filterMemoryExtensions>[0];
-      expect(() => filterMemoryExtensions(withBundled, "kioku")).toThrow(/不一致/);
+      } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
+      expect(() => memoryRegistry.filterExtensions(withBundled, "kioku")).toThrow(/不一致/);
     } finally {
       hob.close();
     }
@@ -206,15 +225,15 @@ describe("插件加载", () => {
       ],
       errors: [],
       runtime: {},
-    } as unknown as Parameters<typeof filterMemoryExtensions>[0];
-    expect(() => filterMemoryExtensions(result, "local")).toThrow(/互斥/);
+    } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
+    expect(() => memoryRegistry.filterExtensions(result, "local")).toThrow(/互斥/);
     // 加载到的插件和当前提供者不一致也报错
     const single = {
       extensions: [{ path: "/x/lore", tools: new Map([["lore_search", {}]]) }],
       errors: [],
       runtime: {},
-    } as unknown as Parameters<typeof filterMemoryExtensions>[0];
-    expect(() => filterMemoryExtensions(single, "local")).toThrow(/不一致/);
+    } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
+    expect(() => memoryRegistry.filterExtensions(single, "local")).toThrow(/不一致/);
   });
 
   it("捆绑插件的入口来自包 manifest", () => {
@@ -238,7 +257,7 @@ describe("插件加载", () => {
     expect(stabilizeMemorySnapshot(first)).not.toContain("Snapshot before_agent_start");
     expect(stabilizeMemorySnapshot(first)).not.toContain("06:02:19");
 
-    // 经 filterMemoryExtensions 包装后，before_agent_start 返回的 systemPrompt 同样稳定且不改动 base
+    // 经 memoryRegistry.filterExtensions 包装后，before_agent_start 返回的 systemPrompt 同样稳定且不改动 base
     const result = {
       extensions: [{
         path: "/x/pi-memory",
@@ -251,8 +270,8 @@ describe("插件加载", () => {
       }],
       errors: [],
       runtime: {},
-    } as unknown as Parameters<typeof filterMemoryExtensions>[0];
-    const filtered = filterMemoryExtensions(result, "local");
+    } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
+    const filtered = memoryRegistry.filterExtensions(result, "local");
     const handler = filtered.extensions[0].handlers.get("before_agent_start")![0];
     const out = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
     expect(out.systemPrompt).toBe(stabilizeMemorySnapshot(first));
@@ -386,23 +405,23 @@ describe("测试连接", () => {
 
 describe("提示词的「记忆」一节", () => {
   it("本地 / Kioku / Lore / 关闭四种提供者", () => {
-    expect(memoryPromptLines("local")).toEqual([
+    expect(memoryRegistry.promptLines("local")).toEqual([
       "## 记忆",
       "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_read 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
     ]);
-    const kiokuWritable = memoryPromptLines("kioku");
+    const kiokuWritable = memoryRegistry.promptLines("kioku");
     expect(kiokuWritable[0]).toBe("## 记忆");
     expect(kiokuWritable[1]).toContain("kioku_search");
     expect(kiokuWritable[1]).toContain("kioku_create");
     expect(kiokuWritable[1]).not.toContain("kioku run");
 
-    const kiokuReadOnly = memoryPromptLines("kioku", { canWrite: false });
+    const kiokuReadOnly = memoryRegistry.promptLines("kioku", { canWrite: false });
     expect(kiokuReadOnly[1]).toContain("只读");
     expect(kiokuReadOnly[1]).not.toContain("kioku_create");
     expect(kiokuReadOnly[1]).not.toContain("kioku run");
 
-    expect(memoryPromptLines("lore")[1]).toContain("用户过去的偏好、决定和约定，先去 Lore 查");
-    expect(memoryPromptLines("off")).toEqual([]);
+    expect(memoryRegistry.promptLines("lore")[1]).toContain("用户过去的偏好、决定和约定，先去 Lore 查");
+    expect(memoryRegistry.promptLines("off")).toEqual([]);
   });
 
   it("关闭时提示词里不出记忆和补充说明小节", () => {

@@ -366,8 +366,30 @@ export class FeedService {
     return this.records().filter((record) => localDate(this.timezone, new Date(record.at)) === today).length;
   }
 
+  /**
+   * 现在还能发几条：一天的上限按醒着的时段摊开，到现在为止最多发到对应的比例（向上取整，醒来的第一拍就能发一条）。
+   * 不摊开的话，安静时段一结束各助手的每日一轮就会把一天的配额用光，白天巡查到的新东西一条也发不出去。
+   */
   remainingToday(now: Date = new Date()): number {
-    return Math.max(0, this.settings().dailyLimit - this.postedToday(now));
+    const limit = this.settings().dailyLimit;
+    const posted = this.postedToday(now);
+    const due = Math.ceil(limit * this.awakeShare(now));
+    return Math.max(0, Math.min(limit, due) - posted);
+  }
+
+  /** 今天醒着的 15 分钟格子里，到现在已经过去的比例；全天都是安静时段时为 0。 */
+  private awakeShare(now: Date): number {
+    const [hour, minute] = localClock(this.timezone, now).split(":").map(Number);
+    const midnight = now.getTime() - ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
+    let total = 0;
+    let elapsed = 0;
+    for (let slot = 0; slot < 96; slot += 1) {
+      const at = new Date(midnight + slot * WATCH_BEAT_MS);
+      if (this.runtime.proactive.isQuiet(at)) continue;
+      total += 1;
+      if (at.getTime() <= now.getTime()) elapsed += 1;
+    }
+    return total ? elapsed / total : 0;
   }
 
   private state(): FeedState {
@@ -647,18 +669,7 @@ export class FeedService {
    */
   searchAllowance(now: Date = new Date()): number {
     if (this.runtime.proactive.isQuiet(now)) return 0;
-    const [hour, minute] = localClock(this.timezone, now).split(":").map(Number);
-    const midnight = now.getTime() - ((hour ?? 0) * 60 + (minute ?? 0)) * 60_000 - now.getUTCSeconds() * 1000 - now.getUTCMilliseconds();
-    let total = 0;
-    let elapsed = 0;
-    for (let slot = 0; slot < 96; slot += 1) {
-      const at = new Date(midnight + slot * WATCH_BEAT_MS);
-      if (this.runtime.proactive.isQuiet(at)) continue;
-      total += 1;
-      if (at.getTime() <= now.getTime()) elapsed += 1;
-    }
-    if (!total) return 0;
-    const due = Math.floor((this.settings().searchBudget * elapsed) / total);
+    const due = Math.floor(this.settings().searchBudget * this.awakeShare(now));
     return Math.max(0, due - this.searchesToday(now));
   }
 
@@ -1056,7 +1067,9 @@ export class FeedService {
     if (!body) return { ok: false, reason: "正文是空的。写两三句到五六句，说清是什么、为什么跟用户有关。" };
     const settings = this.settings();
     if (!settings.enabled) return { ok: false, reason: "用户关掉了动态，这一轮不要发。" };
-    if (this.remainingToday(now) <= 0) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
+    if (this.postedToday(now) >= settings.dailyLimit) return { ok: false, reason: `今天已经发满 ${settings.dailyLimit} 条，这一轮不要再发了。`, blocked: "daily" };
+    // 上限按醒着的时段摊开：这个时段的份额用完了，留到后面再发，这一批不算判断过
+    if (this.remainingToday(now) <= 0) return { ok: false, reason: "今天的条数按时段摊开，这个时段的份额已经用完。这一批留到下次判断，这一轮不要再发了。", blocked: "interval" };
     // 所有助手合计，两条动态之间至少隔 30 分钟；同一轮里接着发的第二条不算（一轮的条数另有上限）
     const latest = this.latestPostAt();
     if (!options.sameSession && latest && now.getTime() - latest < POST_INTERVAL_MS) {

@@ -165,7 +165,11 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
   | "proactive" | "proactive-mobile" | "proactive-routines"
   // 337：电脑首页（输入框下面的四块），一个空状态、一个问题多到要折起来的
-  | "home-empty" | "home-asks";
+  | "home-empty" | "home-asks"
+  // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
+  | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
+  | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
+  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -317,6 +321,15 @@ export const SCENE_UI: Record<
   "cast-review": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "cast-base": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
   "cast-lineup": { sel: null, panel: "now", collapsed: false, dark: false, mobile: "list" },
+  "cards-380-single-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-single-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-single-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-multi-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-pending": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
 const uid = (() => {
@@ -2743,6 +2756,144 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene.startsWith("cards-380-")) {
+    const hob = assistants.find((item) => item.id === "hob")!;
+    hob.busy = false;
+    const stateKind = scene.endsWith("-answered") ? "answered" : scene.endsWith("-expired") ? "expired" : "pending";
+    if (scene.startsWith("cards-380-single-")) {
+      approvals["ap-380-single"] = {
+        id: "ap-380-single",
+        assistantId: "hob",
+        title: "归档去年项目的临时导出包吗？",
+        detail: "共有 3 个构建产物包（合计 4.2 GB），当前线上版本不再引用；清理后下次回滚需重新打包。",
+        options: [
+          { key: "A", label: "立即清理" },
+          { key: "B", label: "先压缩归档" },
+          { key: "C", label: "以后「归档旧构建包」直接执行", always: true },
+        ],
+        recommended: "A",
+        ruleText: "归档旧构建包",
+        status: stateKind,
+        ...(stateKind === "answered" ? { chosen: "B", answeredAt: minsAgo(1) } : {}),
+        source: "router",
+        createdAt: minsAgo(3),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-su", at: minsAgo(4), text: "看下构建目录还剩多少旧产物，处理前跟我说一声。" },
+        { kind: "question", id: "c380-sq", at: minsAgo(3), approvalId: "ap-380-single" },
+      ];
+    } else if (scene.startsWith("cards-380-multi-")) {
+      approvals["ap-380-multi"] = {
+        id: "ap-380-multi",
+        assistantId: "hob",
+        title: "确定社区读书会的三项安排",
+        detail: "定完后我一次生成报名表单和场地预约草稿。",
+        options: [],
+        questions: [
+          {
+            title: "活动形式怎么安排？",
+            why: "决定需要预留线上会议室还是线下场地。",
+            options: [
+              { key: "A", label: "线下沙龙（含茶歇）" },
+              { key: "B", label: "线上语音分享" },
+            ],
+            recommended: "A",
+          },
+          {
+            title: "活动日期",
+            options: [],
+            input: "date",
+            placeholder: "选择日期",
+          },
+          {
+            title: "预计人数",
+            options: [],
+            input: "number",
+            placeholder: "填数字",
+          },
+        ],
+        status: stateKind,
+        ...(stateKind === "answered"
+          ? {
+            answers: [{ text: "线下为主，同步开一段录播" }, { text: "2026-06-14" }, { text: "24" }],
+            answeredAt: minsAgo(1),
+          }
+          : {}),
+        source: "router",
+        createdAt: minsAgo(3),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-mu", at: minsAgo(4), text: "周末我想办一场社区读书会，先帮我把要定的事列出来。" },
+        { kind: "question", id: "c380-mq", at: minsAgo(3), approvalId: "ap-380-multi" },
+      ];
+    } else if (scene.startsWith("cards-380-form-")) {
+      cards["c380-form"] = {
+        id: "c380-form",
+        owner: { type: "assistant", assistantId: "hob" },
+        status: stateKind === "pending" ? "open" : "done",
+        createdAt: minsAgo(3),
+        ...(stateKind === "answered" ? { updatedAt: minsAgo(1) } : {}),
+        ...(stateKind === "expired" ? { feedback: { unavailable: "已结束" }, updatedAt: minsAgo(1) } : {}),
+        card: {
+          schema: "2.0",
+          header: { title: "会议室与设备预订", subtitle: "季度复盘会前资源核对" },
+          body: {
+            elements: [
+              { tag: "markdown", content: "当前可用时段为 **周四下午 14:00–17:00**，请在提交前核对参会人数。" },
+              {
+                tag: "collapsible_panel",
+                header: { title: "查看各会议室设备清单" },
+                expanded: false,
+                elements: [{ tag: "markdown", content: "- **A101**：6 人桌，4K 投屏\n- **B203**：12 人桌，双屏视频会议系统" }],
+              },
+              {
+                tag: "form",
+                name: "room_booking",
+                elements: [
+                  { tag: "input", name: "topic", label: "会议主题", placeholder: "输入会议主题", required: true },
+                  {
+                    tag: "select_static",
+                    name: "room",
+                    label: "会议室",
+                    options: [
+                      { text: "A101（6 人）", value: "a101" },
+                      { text: "B203（12 人）", value: "b203" },
+                    ],
+                    initial_option: "a101",
+                  },
+                  {
+                    tag: "multi_select_static",
+                    name: "gear",
+                    label: "附加设备",
+                    options: [
+                      { text: "白板", value: "whiteboard" },
+                      { text: "无线麦", value: "mic" },
+                      { text: "录屏盒", value: "recorder" },
+                    ],
+                  },
+                  { tag: "button", text: "提交预订", type: "primary_filled", form_action_type: "submit" },
+                ],
+              },
+            ],
+          },
+        },
+        ...(stateKind === "answered"
+          ? {
+            result: {
+              action: { tag: "button" },
+              buttonText: "提交预订",
+              fields: { topic: "研发季度复盘", room: "b203", gear: ["whiteboard", "recorder"] },
+            },
+          }
+          : {}),
+      };
+      items.hob = [
+        { kind: "user", id: "c380-fu", at: minsAgo(4), text: "帮我订周四下午开复盘会的会议室。" },
+        { kind: "card", id: "c380-fc", at: minsAgo(3), cardId: "c380-form" },
+      ];
+    }
+  }
+
   return {
     assistants,
     groups,
@@ -3364,7 +3515,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

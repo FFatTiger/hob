@@ -81,6 +81,11 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     pi,
     ...(legacyModels ? { legacyModels } : {}),
   });
+  // 配置错要在启动插件、定时这些后台工作之前报，不然抛错以后它们还在跑
+  runtime.apps.hobPort = port;
+  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
+  const appsPort = runtime.apps.appsPort;
+  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
 
   seedBuiltinVault(runtime.plugins.store, id => retirePluginCards(runtime, id));
   seedDefaultPlugins(runtime.plugins.store);
@@ -112,10 +117,6 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   runtime.cleanup.start();
 
   const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
-  runtime.apps.hobPort = port;
-  // 应用端口：不写就是 Hob 端口 + 1；和 Hob 端口相同是配置错，直接不启动
-  const appsPort = runtime.apps.appsPort;
-  if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
   const server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));

@@ -89,6 +89,8 @@ vi.mock("../store.ts", () => ({
   openSidebarPage: state.openSidebarPage,
   openFilePreview: vi.fn(),
   openKnowledge: vi.fn(),
+  openSettingsSection: vi.fn(),
+  focusComposer: vi.fn(),
   jumpToDelegation: vi.fn(),
   setNotice: vi.fn(),
   addRule: vi.fn(async () => null),

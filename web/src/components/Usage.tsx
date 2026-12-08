@@ -1,8 +1,10 @@
 // 设置 → 消耗：从会话文件统计的请求、token 和估算花费（数据来源见 docs/architecture.md“消耗”）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
-import { DelayedText, Empty } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
 import { Group, PageHead, Seg } from "./SettingsParts.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { loadUsage, saveUsagePrice, useApp } from "../store.ts";
 import { usageRowCost, usageSourceLabel, USAGE_SOURCES } from "../usage-view.ts";
 import { fmtWhen } from "../util.ts";
@@ -131,6 +133,14 @@ export function UsageSection() {
   const [view, setView] = useState<UsageView | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const reload = () => {
+    setError(null);
+    void loadUsage().then((result) => {
+      if (result.ok) { setView(result.view); setError(null); }
+      else setError(result.error);
+    });
+  };
+
   useEffect(() => {
     let alive = true;
     void loadUsage().then((result) => {
@@ -143,15 +153,23 @@ export function UsageSection() {
     };
   }, []);
 
+  const head = <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />;
   if (error) {
     return (
       <>
-        <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />
-        <div className="badline" role="status">{error}</div>
+        {head}
+        <ErrorState title={t("消耗统计加载失败")} error={error} onRetry={reload} />
       </>
     );
   }
-  if (!view) return <Empty><DelayedText text={t("正在统计会话用量…")} /></Empty>;
+  if (!view) {
+    return (
+      <>
+        {head}
+        <DelayedSkeleton kind="detail" />
+      </>
+    );
+  }
   return <UsagePage view={view} />;
 }
 
@@ -532,7 +550,7 @@ function UsagePage({ view }: { view: UsageView }) {
                 ) : null}
               </div>
             );
-          }) : <Empty>{t("这段时间没有用量")}</Empty>}
+          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
         </div>
         <div className="note">{t("点击单价可改为自定义价格；修改过的标记为「自定」，可恢复默认。")}</div>
       </Group>
@@ -550,7 +568,7 @@ function UsagePage({ view }: { view: UsageView }) {
                 <div className="u-num strong">{usageMoney(row.cost)}</div>
               </div>
             );
-          }) : <Empty>{t("这段时间没有用量")}</Empty>}
+          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
         </div>
         <div className="note">{t("对话和任务从会话文件统计；动态、主动联系、推荐提问、首页推荐、话题起名和头像标志物各自记下自己调模型用的量。")}</div>
       </Group>
@@ -575,7 +593,7 @@ function UsagePage({ view }: { view: UsageView }) {
                 <div className="u-num strong">{usageMoney(row.cost)}</div>
               </div>
             );
-          }) : <Empty>{t("这段时间没有用量")}</Empty>}
+          }) : <EmptyState size="compact" icon="chart" title={t("这段时间没有用量")} />}
         </div>
       </Group>
     </>

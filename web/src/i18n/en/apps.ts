@@ -73,9 +73,9 @@ export const appsEn: Record<string, string | { one: string; other: string }> = {
   "应用和 Hob 不在同一个站点，嵌在这里浏览器会拦掉登录状态。": "The app and Hob are on different sites, so the browser blocks its sign-in state when it is embedded here.",
   
   "应用从哪个地址提供。在启动配置里改，改完重启 Hob；这里只显示，改不了。": "Where apps are served from. Change it in the startup configuration and restart Hob; this page only shows the current setup.",
-  "读取应用设置失败：{error}": "Couldn't read the app settings: {error}",
+  "读取应用设置失败": "Couldn't read the app settings",
+  "应用设置加载失败": "Couldn't load app settings",
   "现在的方式": "Current mode",
-  "正在读取…": "Loading…",
   "应用端口": "App port",
   "不开": "Off",
   "对外地址": "Public address",

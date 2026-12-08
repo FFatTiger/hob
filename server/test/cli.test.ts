@@ -312,4 +312,121 @@ describe("hob CLI 入口、status、doctor 与 Linux 桌面联动", () => {
     expect(await running).toBe(0);
     expect(unsub).toHaveBeenCalledTimes(1);
   });
+
+  it("指向远端或非同端口 --url 时不发送本地签发的 hob Cookie，仅同源地址附带，并拒绝非法 --url", async () => {
+    const hob = makeHob();
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+
+    const seenHeaders: Array<{ url: string; cookie?: string }> = [];
+    const spyFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({ url, cookie: headers.get("cookie") ?? undefined });
+      return new Response(JSON.stringify({ error: "未登录" }), { status: 401, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    await runCli(["status", "--home", hob.home, "--url", "https://remote.example.com", "--json"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl: spyFetch,
+      env: {},
+    });
+    await runCli(["doctor", "--home", hob.home, "--url", "https://remote.example.com", "--json"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl: spyFetch,
+      env: {},
+    });
+    // 本机不同端口也不附带本地签发 Cookie
+    await runCli(["doctor", "--home", hob.home, "--url", `http://127.0.0.1:${hob.runtime.config.port + 1}`, "--json"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl: spyFetch,
+      env: {},
+    });
+    expect(seenHeaders.length).toBeGreaterThanOrEqual(3);
+    expect(seenHeaders.every((entry) => entry.cookie === undefined)).toBe(true);
+
+    seenHeaders.length = 0;
+    await runCli(["doctor", "--home", hob.home, "--url", `http://localhost:${hob.runtime.config.port}`, "--json"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl: spyFetch,
+      env: {},
+    });
+    expect(seenHeaders[0]?.cookie).toMatch(/^hob=[0-9a-f]+\.[0-9a-f]+$/);
+
+    const err: string[] = [];
+    expect(await runCli(["status", "--url", "ftp://example.com"], { stdout: () => undefined, stderr: (s) => err.push(s) })).toBe(1);
+    expect(err.join("")).toContain("参数无效");
+  });
+
+  it("hob doctor 按真实的 SettingsFile 结构（settings.providers / models.*.ref）检查模型配置", async () => {
+    const hob = makeHob();
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+    writeFileSync(layoutFile(hob.home), JSON.stringify({ version: LAYOUT_VERSION }));
+    writeFileSync(
+      join(hob.home, "system", "settings.json"),
+      JSON.stringify({
+        revision: 1,
+        settings: {
+          providers: [{ id: "openai", name: "OpenAI", api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
+          models: {
+            roster: [{ ref: "openai/gpt-5", note: "" }],
+            conversation: { ref: "openai/gpt-5", thinking: "low" },
+            work: { ref: "openai/gpt-5", thinking: "high" },
+          },
+        },
+      }),
+    );
+
+    const app = createApp(hob.runtime, { home: hob.home });
+    const out: string[] = [];
+    const code = await runCli(["doctor", "--home", hob.home, "--json"], {
+      stdout: (s) => out.push(s),
+      stderr: () => undefined,
+      fetchImpl: makeAppFetch(app),
+      platform: "linux",
+      nodeVersion: "v22.12.0",
+      hasCommand: () => true,
+    });
+    expect(code).toBe(0);
+    const report = JSON.parse(out.join("")) as { checks: Array<{ id: string; level: string; message: string }> };
+    const modelCheck = report.checks.find((c) => c.id === "models");
+    expect(modelCheck?.level).toBe("ok");
+    expect(modelCheck?.message).toContain("已配置 1 个服务商");
+  });
+
+  it("NotificationTracker.seed 重连时清理已不存在的 approval 去重键并保留仍待处理的键", () => {
+    const tracker = new NotificationTracker();
+    const names = new Map([["hob", "Hob"]]);
+    const mkApproval = (id: string, title: string) => ({
+      id,
+      assistantId: "hob",
+      title,
+      options: [{ key: "A", label: "允许" }],
+      status: "pending" as const,
+      source: "router" as const,
+      createdAt: new Date().toISOString(),
+    });
+    const mkLive = (approvals: ReturnType<typeof mkApproval>[]) => ({
+      bootstrap: { assistants: [], groups: [], jobs: [], approvals, routines: [], faces: [] },
+      apps: [],
+    }) as unknown as Parameters<NotificationTracker["seed"]>[0];
+
+    tracker.seed(mkLive([mkApproval("apr-old", "旧审批"), mkApproval("apr-keep", "保留审批")]));
+    // 重连后的快照里 apr-old 已处理消失，apr-keep 仍为 pending
+    tracker.seed(mkLive([mkApproval("apr-keep", "保留审批")]));
+
+    // 仍待处理的 apr-keep 不会重复触发通知
+    expect(tracker.fromEvent({ type: "approval", approval: mkApproval("apr-keep", "保留审批") }, names)).toBeUndefined();
+    // 已从快照消失的 apr-old 不再残留在去重集合里
+    expect(tracker.fromEvent({ type: "approval", approval: mkApproval("apr-old", "旧审批") }, names)).toEqual({
+      title: "Hob · Hob等待确认",
+      body: "旧审批",
+      urgency: "normal",
+    });
+  });
 });

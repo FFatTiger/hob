@@ -49,6 +49,51 @@ export function signLocalCookie(cookieSecret: string): string {
   return `${token}.${sig}`;
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** 校验用户传入的服务地址：仅接受合法的 http(s) URL。 */
+export function validateServiceUrl(rawUrl: string): string | undefined {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "服务地址不能为空";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return `服务地址必须使用 http:// 或 https:// 协议：${trimmed}`;
+    }
+    return undefined;
+  } catch {
+    return `服务地址格式无效：${trimmed}`;
+  }
+}
+
+function effectivePort(url: URL): string {
+  return url.port || (url.protocol === "https:" ? "443" : "80");
+}
+
+/** 仅允许向与本地配置同源（同协议、同端口、同主机或同端口回环地址）的目标发送本地 cookieSecret 签发的 Cookie，避免 --url 指向远端或本机其他端口时泄露凭据。 */
+export function canUseLocalCookie(targetUrl: string, localConfig: LocalConfigSnapshot): boolean {
+  let target: URL;
+  let local: URL;
+  try {
+    target = new URL(targetUrl);
+    local = new URL(localConfig.url);
+  } catch {
+    return false;
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") return false;
+  if (target.protocol !== local.protocol || effectivePort(target) !== effectivePort(local)) return false;
+  const host = target.hostname.toLowerCase();
+  const localHost = local.hostname.toLowerCase();
+  if (host === localHost) return true;
+  return LOOPBACK_HOSTS.has(host) && LOOPBACK_HOSTS.has(localHost);
+}
+
+export function resolveLocalAuthCookie(targetUrl: string, localConfig: LocalConfigSnapshot): string | undefined {
+  if (!localConfig.cookieSecret) return undefined;
+  if (!canUseLocalCookie(targetUrl, localConfig)) return undefined;
+  return signLocalCookie(localConfig.cookieSecret);
+}
+
 /** 只读检查 HOB_HOME/system/config.json，绝不创建目录或修改文件。 */
 export function readLocalConfigSnapshot(home: string, env: NodeJS.ProcessEnv = process.env): LocalConfigSnapshot {
   const configPath = join(systemDir(home), "config.json");
@@ -228,8 +273,8 @@ export function createCliClient(options: CliClientOptions): CliClient {
         // 断线逻辑统一由 close 处理
       });
       socket.on("close", () => {
-        handlers.onClose?.();
         if (closed) return;
+        handlers.onClose?.();
         const delay = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
         attempt += 1;
         timer = setTimeout(connect, delay);

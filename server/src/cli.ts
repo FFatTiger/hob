@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runDoctor, type RunDoctorOptions } from "./cli-doctor.ts";
 import { runStatus, type Notifier, type StatusFormat } from "./cli-status.ts";
-import type { CliClient } from "./cli-client.ts";
+import { validateServiceUrl, type CliClient } from "./cli-client.ts";
 import { expandHome, resolveHome } from "./config.ts";
 
 export interface CliRuntimeIo {
@@ -169,6 +169,14 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
       format = "json";
     }
 
+    if (values.url !== undefined) {
+      const urlError = validateServiceUrl(values.url);
+      if (urlError) {
+        stderr(`参数无效：${urlError}\n`);
+        return 1;
+      }
+    }
+
     const notify = Boolean(values.notify);
     const watch = Boolean(values.watch) || notify;
     return await runStatus({
@@ -222,6 +230,14 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
     if (values.help) {
       stdout(formatDoctorHelp());
       return 0;
+    }
+
+    if (values.url !== undefined) {
+      const urlError = validateServiceUrl(values.url);
+      if (urlError) {
+        stderr(`参数无效：${urlError}\n`);
+        return 1;
+      }
     }
 
     return await runDoctor({

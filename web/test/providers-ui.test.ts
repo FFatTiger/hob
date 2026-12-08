@@ -86,6 +86,8 @@ describe("服务商详情", () => {
 
     // 点进添加兼容接口：保存按钮在模型区块下面
     await page.getByRole("button", { name: "添加服务商" }).click();
+    expect(await page.getByText("提供完整的模型目录").count()).toBe(0);
+    expect(await page.getByText("填写服务地址、协议与模型").count()).toBe(0);
     await page.getByRole("button", { name: /兼容接口/ }).click();
     const formOrder = await page.evaluate(() => {
       const modelsLbl = [...document.querySelectorAll(".setmain .lbl")].find((el) => el.textContent?.trim() === "模型");
@@ -100,6 +102,57 @@ describe("服务商详情", () => {
     expect(formOrder.modelsTop).toBeGreaterThan(0);
     expect(formOrder.saveTop).toBeGreaterThan(formOrder.modelsTop);
     expect(formOrder.saveInsideFormCard).toBe(false);
+  }, 90_000);
+
+  it("添加兼容接口只有一块模型列表，开关能加能去，新建隐藏标识、保存按名称生成、编辑时显示标识", async () => {
+    await page.goto("http://127.0.0.1:31861/?mock=1&lang=zh-CN#/settings/providers");
+    await page.getByRole("button", { name: "添加服务商" }).click();
+    await page.getByRole("button", { name: /兼容接口/ }).click();
+
+    // 新建时不显示标识，更多收起着
+    expect(await page.locator(".provider-heading").innerText()).not.toContain("标识");
+    expect(await page.locator(".setmain .formcard input").count()).toBe(3);
+    expect(await page.locator(".provider-more-card").count()).toBe(0);
+
+    const inputs = page.locator(".setmain .formcard input");
+    await inputs.nth(0).fill("My Demo Proxy");
+    await inputs.nth(1).fill("http://127.0.0.1:8080/v1");
+    await inputs.nth(2).fill("sk-demo");
+    expect(await page.locator(".provider-heading").innerText()).not.toContain("标识");
+
+    // 获取模型列表后只有一块模型列表（「接口上的模型」不再单独出现）
+    await page.getByRole("button", { name: "获取模型列表" }).click();
+    await expect.poll(() => page.locator(".provider-model").count()).toBe(3);
+    expect(await page.getByText("接口上的模型").count()).toBe(0);
+
+    // 开关能加能去
+    const firstSwitch = page.locator(".provider-model").first().getByRole("button", { name: "加入模型" });
+    expect(await firstSwitch.getAttribute("aria-pressed")).toBe("false");
+    await firstSwitch.click();
+    await expect.poll(() => firstSwitch.getAttribute("aria-pressed")).toBe("true");
+    await firstSwitch.click();
+    await expect.poll(() => firstSwitch.getAttribute("aria-pressed")).toBe("false");
+    await firstSwitch.click();
+    await expect.poll(() => firstSwitch.getAttribute("aria-pressed")).toBe("true");
+
+    // 手动添加在同一块里
+    await page.getByRole("button", { name: "手动添加" }).click();
+    await page.getByPlaceholder("手动填写模型 ID，如 gpt-4o-mini").fill("custom-model");
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await expect.poll(() => page.locator(".provider-model").count()).toBe(4);
+
+    // 展开「更多」可以看到可选的标识输入框（不填则保存时按名称生成）
+    await page.getByRole("button", { name: "更多" }).click();
+    await page.waitForSelector(".provider-more-card");
+    expect(await page.locator(".provider-more-card input").getAttribute("placeholder")).toBe("my-demo-proxy");
+
+    // 保存后回到列表，再点进编辑可以看到按名称生成的标识，且获取模型仍在一块里
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.getByRole("button", { name: /My Demo Proxy/ }).click();
+    expect(await page.locator(".provider-heading").innerText()).toContain("标识 my-demo-proxy");
+    await page.getByRole("button", { name: "获取模型列表" }).click();
+    await expect.poll(() => page.locator(".provider-model").count()).toBe(4);
+    expect(await page.getByText("接口上的模型").count()).toBe(0);
   }, 90_000);
 
   it("只有一个可用模型时不标「请确认用途」，多个时才标", async () => {

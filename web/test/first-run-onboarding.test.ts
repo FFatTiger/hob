@@ -169,30 +169,36 @@ describe("全新安装首次配模型端到端", () => {
       await page.locator('input[type="password"]').fill("testpass");
       await page.getByRole("button", { name: "登录" }).click();
 
-      // 1. 未配模型时，首页显示「添加一个模型」卡片，没有输入框、推荐和通知弹窗
+      // 1. 未配模型时，首页显示「添加一个模型」卡片，没有输入框、推荐、统计卡和通知弹窗
       await page.waitForSelector(".home-setup");
       expect(await page.locator(".home-setup-t").innerText()).toBe("添加一个模型");
       expect(await page.locator(".home-ask").count()).toBe(0);
       expect(await page.locator(".home-sug").count()).toBe(0);
+      expect(await page.locator(".hs-tiles").count()).toBe(0);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 
-      // 2. 点卡片主按钮直接打开添加服务商表单
+      // 2. 点卡片主按钮直接打开添加服务商表单（无多余说明句，新建不显示标识）
       await page.locator(".home-setup button").click();
       await page.getByRole("button", { name: /兼容接口/ }).click();
+      expect(await page.locator(".provider-heading").innerText()).not.toContain("标识");
       const inputs = page.locator(".setmain .formcard input");
       await inputs.nth(0).fill("本地演示");
-      await inputs.nth(2).fill(fakeOpenAi.url);
-      await inputs.nth(3).fill("sk-demo");
+      await inputs.nth(1).fill(fakeOpenAi.url);
+      await inputs.nth(2).fill("sk-demo");
 
-      // 获取模型并添加
+      // 获取模型并拨动开关添加（只有一块模型列表）
       await page.getByRole("button", { name: "获取模型列表" }).click();
-      await page.getByRole("button", { name: "添加", exact: true }).first().click();
+      expect(await page.getByText("接口上的模型").count()).toBe(0);
+      const modelSwitch = page.locator(".provider-model").first().getByRole("button", { name: "加入模型" });
+      await modelSwitch.click();
+      await expect.poll(() => modelSwitch.getAttribute("aria-pressed")).toBe("true");
       await expect.poll(() => page.locator(".provider-model").count()).toBe(1);
 
-      // 保存后自动回到首页，卡片消失、输入框回来，此时仍未收到回复，不弹通知
+      // 保存后自动回到首页，卡片消失、输入框与统计卡回来，此时仍未收到回复，不弹通知
       await page.getByRole("button", { name: "保存", exact: true }).click();
       await page.waitForSelector("main.home .home-ask");
       expect(await page.locator(".home-setup").count()).toBe(0);
+      expect(await page.locator(".hs-tiles").count()).toBe(1);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 
       // 3. 在首页发第一句话 → 进对话 → 收到回复后通知弹窗才出现，且不遮挡页面标题
@@ -212,6 +218,16 @@ describe("全新安装首次配模型端到端", () => {
       expect(box.prompt).toBeTruthy();
       expect(box.head).toBeTruthy();
       expect(box.prompt!.top).toBeGreaterThan(box.head!.bottom);
+
+      // 4. 离开对话切到应用页后通知弹窗收起；同一次打开再回到对话页不再出现
+      await page.locator(".rail button", { hasText: "应用" }).click();
+      await page.waitForSelector(".apps-page");
+      expect(await page.locator(".push-prompt").count()).toBe(0);
+
+      await page.locator(".rail button", { hasText: "首页" }).click();
+      await page.locator(".sidepane.home .pin").filter({ hasText: "Hob" }).first().click();
+      await page.waitForSelector("main.chat");
+      expect(await page.locator(".push-prompt").count()).toBe(0);
     } finally {
       await context.close();
     }
@@ -262,9 +278,11 @@ describe("全新安装首次配模型端到端", () => {
       await page.locator('input[type="password"]').fill("testpass");
       await page.getByRole("button", { name: "登录" }).click();
 
-      // 手机首页显示「添加一个模型」卡片，无输入入口和通知弹窗
+      // 手机首页显示「添加一个模型」卡片，无输入入口、统计卡、空提示语和通知弹窗
       await page.waitForSelector("main.ph .home-setup");
       expect(await page.locator(".ph-say").count()).toBe(0);
+      expect(await page.locator(".hs-tiles").count()).toBe(0);
+      expect(await page.locator(".ph-quiet").count()).toBe(0);
       expect(await page.locator(".push-prompt").count()).toBe(0);
 
       // 切到对话页，发一条消息：报错可点，前往设置卡片不消失
@@ -281,37 +299,37 @@ describe("全新安装首次配模型端到端", () => {
       await page.getByRole("button", { name: /兼容接口/ }).click();
       const inputs = page.locator(".setmain .formcard input");
       await inputs.nth(0).fill("手机代理");
-      await inputs.nth(2).fill(fakeOpenAi.url);
-      await inputs.nth(3).fill("sk-mobile");
+      await inputs.nth(1).fill(fakeOpenAi.url);
+      await inputs.nth(2).fill("sk-mobile");
       await page.getByRole("button", { name: "获取模型列表" }).click();
-      await page.getByRole("button", { name: "添加", exact: true }).first().click();
+      await page.locator(".provider-model").first().getByRole("button", { name: "加入模型" }).click();
       await page.getByRole("button", { name: "保存", exact: true }).click();
 
       await page.waitForSelector(".mpane.chat .mmsgs");
       expect(await page.locator(".mpane.chat .setup").count()).toBe(0);
 
-      // 再发一句，收到回复后才出现通知弹窗，且不压住顶部标题和回到首页后的首屏内容
+      // 再发一句，收到回复后才出现通知弹窗，且不压住顶部标题；离开对话回到首页后通知收起、统计卡出现
       await page.locator(".mcomp textarea").fill("现在应该通了");
       await page.locator(".mcomp .sendbtn").click();
       await expect.poll(() => page.locator(".mpane.chat .hov .b").allInnerTexts(), { timeout: 30_000 }).toEqual(
         expect.arrayContaining([expect.stringContaining("你好，我已经准备好协助你了。")]),
       );
       await page.waitForSelector(".push-prompt");
+      const chatBox = await page.evaluate(() => {
+        const prompt = document.querySelector(".push-prompt")?.getBoundingClientRect();
+        const head = document.querySelector(".chead.mobile")?.getBoundingClientRect();
+        return { prompt, head };
+      });
+      expect(chatBox.prompt).toBeTruthy();
+      expect(chatBox.head).toBeTruthy();
+      expect(chatBox.prompt!.top).toBeGreaterThan(chatBox.head!.bottom);
+
       await page.locator(".chead.mobile .chead-btn.left").click();
       await page.locator(".mtab", { hasText: "首页" }).click();
       await page.waitForSelector("main.ph .ph-say");
-
-      const mobileBox = await page.evaluate(() => {
-        const prompt = document.querySelector(".push-prompt")?.getBoundingClientRect();
-        const say = document.querySelector("main.ph .ph-say")?.getBoundingClientRect();
-        const head = document.querySelector("main.ph .ph-head")?.getBoundingClientRect();
-        return { prompt, say, head };
-      });
-      expect(mobileBox.prompt).toBeTruthy();
-      expect(mobileBox.head).toBeTruthy();
-      expect(mobileBox.say).toBeTruthy();
-      expect(mobileBox.prompt!.top).toBeGreaterThan(mobileBox.head!.bottom);
-      expect(mobileBox.prompt!.top).toBeGreaterThan(mobileBox.say!.bottom);
+      expect(await page.locator("main.ph .hs-tiles").count()).toBe(1);
+      expect(await page.locator(".ph-quiet").count()).toBe(0);
+      expect(await page.locator(".push-prompt").count()).toBe(0);
     } finally {
       await context.close();
       await mobileVite.close();

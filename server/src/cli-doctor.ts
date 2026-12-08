@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createCliClient, readLocalConfigSnapshot, signLocalCookie, type CliClient } from "./cli-client.ts";
+import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 import { LAYOUT_VERSION, layoutFile, systemDir } from "./config.ts";
 
@@ -135,6 +135,7 @@ function checkPermissions(home: string, platform: NodeJS.Platform): DoctorCheck 
   ];
 
   const tooOpen: string[] = [];
+  const chmodHints: string[] = [];
   let checked = 0;
   for (const target of targets) {
     if (!existsSync(target.path)) continue;
@@ -143,6 +144,7 @@ function checkPermissions(home: string, platform: NodeJS.Platform): DoctorCheck 
     // 组或其他用户有任何权限位即视为过宽
     if ((mode & 0o077) !== 0) {
       tooOpen.push(`${target.name} (${mode.toString(8).padStart(4, "0")})`);
+      chmodHints.push(`chmod ${target.expected.toString(8)} "${target.path}"`);
     }
   }
 
@@ -152,7 +154,7 @@ function checkPermissions(home: string, platform: NodeJS.Platform): DoctorCheck 
       label: "敏感文件权限",
       level: "warn",
       message: `以下路径权限过宽：${tooOpen.join("、")}`,
-      hint: `建议收紧权限：chmod 700 "${home}" && chmod 600 "${join(systemDir(home), "config.json")}"`,
+      hint: `建议收紧权限：${chmodHints.join(" && ")}`,
     };
   }
   return {
@@ -175,14 +177,29 @@ function checkModelConfig(home: string): DoctorCheck {
     };
   }
   try {
-    const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+      settings?: {
+        providers?: unknown;
+        models?: {
+          conversation?: { ref?: unknown; provider?: unknown; model?: unknown };
+          work?: { ref?: unknown; provider?: unknown; model?: unknown };
+        };
+      };
       providers?: unknown;
-      models?: { conversation?: { provider?: unknown; model?: unknown }; work?: { provider?: unknown; model?: unknown } };
+      models?: {
+        conversation?: { ref?: unknown; provider?: unknown; model?: unknown };
+        work?: { ref?: unknown; provider?: unknown; model?: unknown };
+      };
     };
-    const providers = Array.isArray(raw.providers) ? raw.providers : [];
-    const hasChat = Boolean(raw.models?.conversation?.provider && raw.models?.conversation?.model);
-    const hasWork = Boolean(raw.models?.work?.provider && raw.models?.work?.model);
-    if (providers.length === 0) {
+    const doc = parsed.settings && typeof parsed.settings === "object" ? parsed.settings : parsed;
+    const providers = Array.isArray(doc.providers) ? doc.providers : [];
+    const hasPick = (pick?: { ref?: unknown; provider?: unknown; model?: unknown }) => Boolean(
+      (typeof pick?.ref === "string" && pick.ref.trim().length > 0)
+      || (typeof pick?.provider === "string" && pick.provider.trim().length > 0 && typeof pick?.model === "string" && pick.model.trim().length > 0),
+    );
+    const hasChat = hasPick(doc.models?.conversation);
+    const hasWork = hasPick(doc.models?.work);
+    if (providers.length === 0 && !hasChat && !hasWork) {
       return {
         id: "models",
         label: "服务商与模型",
@@ -192,11 +209,13 @@ function checkModelConfig(home: string): DoctorCheck {
       };
     }
     if (!hasChat || !hasWork) {
+      const missingLabel = !hasChat && !hasWork ? "对话与任务模型" : !hasChat ? "对话模型" : "任务模型";
+      const prefix = providers.length > 0 ? `已配置 ${providers.length} 个服务商，但` : "";
       return {
         id: "models",
         label: "服务商与模型",
         level: "warn",
-        message: `已配置 ${providers.length} 个服务商，但默认${!hasChat ? "对话模型" : "任务模型"}尚未选定`,
+        message: `${prefix}默认${missingLabel}尚未选定`,
         hint: "请在「设置 → 模型」中选择默认对话与任务模型。",
       };
     }
@@ -204,7 +223,9 @@ function checkModelConfig(home: string): DoctorCheck {
       id: "models",
       label: "服务商与模型",
       level: "ok",
-      message: `已配置 ${providers.length} 个服务商，默认对话与任务模型已就绪`,
+      message: providers.length > 0
+        ? `已配置 ${providers.length} 个服务商，默认对话与任务模型已就绪`
+        : "默认对话与任务模型已就绪",
     };
   } catch (error) {
     return {
@@ -269,7 +290,7 @@ export async function collectDoctorReport(options: Omit<RunDoctorOptions, "json"
     });
   }
 
-  const cookie = localConfig.cookieSecret ? signLocalCookie(localConfig.cookieSecret) : undefined;
+  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
   const client = (options.clientFactory ?? createCliClient)({
     url: targetUrl,
     cookie,

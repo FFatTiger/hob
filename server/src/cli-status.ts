@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AppSummary, Approval, AssistantSummary, HobEvent, Job } from "../../shared/types.ts";
-import { createCliClient, readLocalConfigSnapshot, signLocalCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
+import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
 import { createStyler, renderTerminalFlame, sideBySide, supportsColor } from "./cli-sprite.ts";
 import { layoutFile } from "./config.ts";
 
@@ -329,9 +329,11 @@ export class NotificationTracker {
   private readonly seenJobStates = new Map<string, Job["status"]>();
 
   seed(data: LiveStatusData): void {
+    this.seenApprovals.clear();
     for (const approval of data.bootstrap.approvals) {
       if (approval.status === "pending") this.seenApprovals.add(approval.id);
     }
+    this.seenJobStates.clear();
     for (const job of data.bootstrap.jobs) {
       this.seenJobStates.set(job.id, job.status);
     }
@@ -463,7 +465,7 @@ export async function runStatus(options: RunStatusOptions): Promise<number> {
   const color = options.color ?? supportsColor(env, isTTY);
   const localConfig = readLocalConfigSnapshot(options.home, env);
   const targetUrl = (options.url ?? localConfig.url).replace(/\/+$/, "");
-  const cookie = localConfig.cookieSecret ? signLocalCookie(localConfig.cookieSecret) : undefined;
+  const cookie = resolveLocalAuthCookie(targetUrl, localConfig);
   const factory = options.clientFactory ?? createCliClient;
   const client = factory({ url: targetUrl, cookie, fetchImpl: options.fetchImpl });
 

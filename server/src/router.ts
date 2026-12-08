@@ -1642,8 +1642,10 @@ export class RouterManager {
    * 记忆提供者或能派的模型换了：空闲的 Router 立刻释放，下一轮从 router.jsonl 重新打开
    * （上下文还在，插件和 start_job 的模型说明按新设置来）；正在回复的等这一轮跑完再释放。
    */
-  releaseSessions(): void {
+  releaseSessions(assistantIds?: readonly string[]): void {
+    const targets = assistantIds ? new Set(assistantIds) : undefined;
     for (const state of this.routers.values()) {
+      if (targets && !targets.has(state.assistantId)) continue;
       state.releaseAfterTurn = true;
       this.maybeRelease(state);
     }

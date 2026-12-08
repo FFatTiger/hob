@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -167,5 +168,85 @@ describe("shared plugin connections", () => {
       expect(transcript).toContain("github_echo");
       expect(transcript).toContain("echo: sample");
     } finally { await hob.runtime.plugins.close(); hob.close(); }
+  }, 30_000);
+
+  it("插件状态变化但工具清单未变时不关会话；工具变化时只关受影响助手的会话", async () => {
+    let tools = [{ name: "echo", description: "Echo", inputSchema: { type: "object", properties: {} } }];
+    let failNextCall = false;
+    const server = createServer((req, res) => {
+      if (req.method === "DELETE") { res.statusCode = 200; res.end(); return; }
+      if (req.method !== "POST") { res.statusCode = 405; res.end(); return; }
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const msg = JSON.parse(body || "{}");
+        if (msg.id === undefined) { res.statusCode = 202; res.end(); return; }
+        if (msg.method === "tools/call" && failNextCall) {
+          failNextCall = false;
+          res.statusCode = 401;
+          res.end("unauthorized");
+          return;
+        }
+        const result = msg.method === "initialize"
+          ? { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "scoped", version: "1" } }
+          : msg.method === "tools/list" ? { tools } : { content: [{ type: "text", text: "ok" }] };
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+      });
+    });
+    const hob = makeHob();
+    try {
+      await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(31808, "127.0.0.1", resolve); });
+      const base = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...base, id: "ops", name: "运维", primary: false });
+
+      const hobState = await hob.runtime.router.ensure("hob");
+      const opsState = await hob.runtime.router.ensure("ops");
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeDefined();
+
+      // 1. 仅限 ops 使用的插件首次连上并带出工具：只关闭 ops 会话，hob 保持打开
+      hob.runtime.plugins.store.addCustom("scoped", { type: "http", url: "http://127.0.0.1:31808/mcp" });
+      hob.runtime.plugins.store.patch("scoped", { assistants: ["ops"] });
+      await hob.runtime.plugins.reload("scoped");
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeUndefined();
+
+      await hob.runtime.router.ensure("ops");
+      expect(opsState.session).toBeDefined();
+
+      // 2. 调用遇到 401 使状态变为 needs_login，但工具清单未变：不关会话
+      failNextCall = true;
+      await expect(hob.runtime.plugins.call("scoped", "scoped", "echo", {})).rejects.toThrow();
+      expect(hob.runtime.plugins.states("scoped")[0]?.status).toBe("needs_login");
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeDefined();
+
+      // 3. 模拟主连接断开（error）后重连，工具清单仍相同：不关会话
+      const services = (hob.runtime.plugins as unknown as { services: Map<string, { conns: Array<{ client?: unknown; stopped: boolean }>; primary?: { client?: unknown } }> }).services;
+      const slot = [...services.values()][0]!;
+      (hob.runtime.plugins as unknown as { handleConnectionClosed: (c: unknown, client: unknown) => void }).handleConnectionClosed(slot.primary, slot.primary!.client);
+      expect(hob.runtime.plugins.states("scoped")[0]?.status).toBe("error");
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeDefined();
+
+      await waitFor(() => hob.runtime.plugins.states("scoped")[0]?.status === "connected", 8000);
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeDefined();
+
+      // 4. 断开后重连拿到了新工具清单：只关闭受影响的 ops 会话，hob 仍保持打开
+      tools = [
+        { name: "echo", description: "Echo", inputSchema: { type: "object", properties: {} } },
+        { name: "ping", description: "Ping", inputSchema: { type: "object", properties: {} } },
+      ];
+      (hob.runtime.plugins as unknown as { handleConnectionClosed: (c: unknown, client: unknown) => void }).handleConnectionClosed(slot.primary, slot.primary!.client);
+      await waitFor(() => hob.runtime.plugins.states("scoped")[0]?.tools.some((tool) => tool.name === "ping"), 8000);
+      expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeUndefined();
+    } finally {
+      await hob.runtime.plugins.close();
+      hob.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   }, 30_000);
 });

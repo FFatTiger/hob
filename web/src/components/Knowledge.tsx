@@ -1,5 +1,8 @@
 import { Select } from "./Select.tsx";
-import { Empty } from "./Empty.tsx";
+import { DelayedText, Empty } from "./Empty.tsx";
+import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { useEffect, useRef, useState } from "react";
 import { useMenu } from "./use-menu.ts";
 import { createPortal } from "react-dom";
@@ -308,12 +311,9 @@ function EntryRow({ entry, collections, assistants, selected, category }: { entr
   );
 }
 
-function EntryList({ knowledge, assistants, previewPath, upload }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; previewPath?: string; upload: (files: File[]) => void }) {
+function EntryList({ knowledge, assistants, previewPath, upload, onUploadClick }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; previewPath?: string; upload: (files: File[]) => void; onUploadClick: () => void }) {
   const collection = knowledge.collections.some((c) => c.id === knowledge.category);
-  const empty = knowledge.category === "output" && !knowledge.q
-    ? t("还没有助手产出。助手交给你的文件、图片和页面会自动收在这里。")
-    : knowledge.category === "chat" && !knowledge.q ? t("还没有对话上传的文件。")
-      : knowledge.q ? t("没有找到匹配的资料。") : t("这里还没有资料。");
+  const filtered = Boolean(knowledge.q || knowledge.kind || knowledge.assistantId);
   return (
     <div
       className="knowledge-list"
@@ -324,15 +324,30 @@ function EntryList({ knowledge, assistants, previewPath, upload }: { knowledge: 
         if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) void loadKnowledge(true);
       }}
     >
-      {knowledge.error ? (
-        <Empty large action={{ label: t("重试"), onClick: () => void loadKnowledge() }}>{t("加载失败：{error}", { error: knowledge.error })}</Empty>
-      ) : !knowledge.entries.length && !knowledge.loading ? <Empty large>{empty}</Empty> : null}
+      {knowledge.error && !knowledge.entries.length ? (
+        <ErrorState title={t("知识库加载失败")} error={knowledge.error} onRetry={() => void loadKnowledge()} />
+      ) : knowledge.loading && !knowledge.entries.length ? (
+        <DelayedSkeleton kind="list" count={5} />
+      ) : !knowledge.entries.length ? (
+        filtered ? (
+          <FilterEmpty onReset={() => setKnowledgeFilter({ q: "", kind: "", assistantId: "" })} />
+        ) : knowledge.category === "output" ? (
+          <EmptyState icon="doc" title={t("还没有助手产出")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
+        ) : knowledge.category === "chat" ? (
+          <EmptyState icon="doc" title={t("还没有对话上传的文件")} action={{ label: t("去对话看看"), onClick: closeKnowledge }} />
+        ) : (
+          <EmptyState icon="archive" title={t("还没有资料")} action={{ label: t("上传文件"), onClick: onUploadClick }} />
+        )
+      ) : null}
       {knowledge.entries.length ? <div className="hob-group knowledge-rows">
         {knowledge.entries.map((entry) => (
           <EntryRow key={entry.id} entry={entry} collections={knowledge.collections} assistants={assistants} selected={entry.path === previewPath} category={knowledge.category} />
         ))}
       </div> : null}
-      {knowledge.loading ? <Empty large>{t("正在加载…")}</Empty> : null}
+      {knowledge.error && knowledge.entries.length ? (
+        <ErrorState size="compact" title={t("知识库加载失败")} error={knowledge.error} onRetry={() => void loadKnowledge()} />
+      ) : null}
+      {knowledge.loading && knowledge.entries.length ? <Empty large><DelayedText text={t("正在加载…")} /></Empty> : null}
       {knowledge.hasMore && !knowledge.loading ? <button className="knowledge-more" onClick={() => void loadKnowledge(true)}>{t("加载更多")}</button> : null}
     </div>
   );
@@ -363,10 +378,26 @@ export function Knowledge({ narrow, leaving }: { narrow: boolean; leaving: boole
   const top = s.panelStack.at(-1);
   const preview = top?.kind === "file" ? top : null;
   const [uploading, setUploading] = useState(false);
+  const emptyUploadInput = useRef<HTMLInputElement>(null);
   const upload = (files: File[]) => {
     if (!files.length || uploading) return;
     setUploading(true);
-    void uploadKnowledge(knowledge.category, files).finally(() => setUploading(false));
+    const inCollection = knowledge.collections.some((c) => c.id === knowledge.category);
+    const run = async () => {
+      if (inCollection) {
+        await uploadKnowledge(knowledge.category, files);
+        return;
+      }
+      const existing = knowledge.collections[0];
+      if (existing) {
+        setKnowledgeFilter({ category: existing.id });
+        await uploadKnowledge(existing.id, files);
+        return;
+      }
+      const created = await createKnowledgeCollection(t("默认知识库"), true);
+      if (created) await uploadKnowledge(created.id, files);
+    };
+    void run().finally(() => setUploading(false));
   };
   useEffect(() => {
     if (s.page !== "knowledge" || preview) return;
@@ -385,8 +416,9 @@ export function Knowledge({ narrow, leaving }: { narrow: boolean; leaving: boole
       <Categories collections={knowledge.collections} selected={knowledge.category} narrow={narrow} />
       <section className="knowledge-main">
         <Filters knowledge={knowledge} assistants={s.assistants} uploading={uploading} upload={upload} />
+        <input ref={emptyUploadInput} type="file" multiple hidden onChange={(e) => { upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         {knowledge.collections.find((c) => c.id === knowledge.category) ? <CollectionStatus collection={knowledge.collections.find((c) => c.id === knowledge.category)!} collections={knowledge.collections} assistants={s.assistants} embedding={s.settings.settings.knowledge?.embedding.source === "openai"} /> : null}
-        <EntryList knowledge={knowledge} assistants={s.assistants} previewPath={preview?.path} upload={upload} />
+        <EntryList knowledge={knowledge} assistants={s.assistants} previewPath={preview?.path} upload={upload} onUploadClick={() => emptyUploadInput.current?.click()} />
       </section>
       {!narrow && preview ? <aside className="knowledge-preview"><FilePreviewOverlay embedded /></aside> : null}
     </main>

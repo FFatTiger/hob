@@ -9,8 +9,11 @@ import { Icon, type IconName } from "../icons.tsx";
 import { fmtWhen } from "../util.ts";
 import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
 import { PluginDetail } from "./PluginDetail.tsx";
 import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
 import "./plugins.css";
 
@@ -252,6 +255,9 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const s = useApp();
   const [view, setView] = useState<PluginsView | null>(null);
   const [catalog, setCatalog] = useState<PluginCatalogView | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [viewError, setViewError] = useState("");
+  const [catalogError, setCatalogError] = useState("");
   const [error, setError] = useState("");
   const [sourceDialog, setSourceDialog] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -263,12 +269,22 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const [installing, setInstalling] = useState<{ item: CatalogPluginItem; done: boolean; error?: string } | null>(null);
   const [installBusy, setInstallBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const refresh = async () => { const [nextView, nextCatalog] = await Promise.all([loadPlugins(), loadPluginCatalog()]); setView(nextView); setCatalog(nextCatalog); };
+  const refresh = async () => {
+    setLoading(true);
+    setViewError("");
+    setCatalogError("");
+    const [viewRes, catalogRes] = await Promise.allSettled([loadPlugins(), loadPluginCatalog()]);
+    if (viewRes.status === "fulfilled") setView(viewRes.value);
+    else setViewError(viewRes.reason instanceof Error ? viewRes.reason.message : String(viewRes.reason));
+    if (catalogRes.status === "fulfilled") setCatalog(catalogRes.value);
+    else setCatalogError(catalogRes.reason instanceof Error ? catalogRes.reason.message : String(catalogRes.reason));
+    setLoading(false);
+  };
   const run = (action: () => Promise<unknown>) => {
     void (async () => { try { setError(""); await action(); await refresh(); } catch (errorValue) { setError(errorValue instanceof Error ? errorValue.message : String(errorValue)); } })();
   };
   const pluginUpdatesKey = (s.pluginUpdates ?? []).map((u) => `${u.source}:${u.id}:${u.latest}`).join(",");
-  useEffect(() => { void refresh().catch((errorValue) => setError(errorValue instanceof Error ? errorValue.message : String(errorValue))); }, [s.pluginProviderTick, pluginUpdatesKey]);
+  useEffect(() => { void refresh(); }, [s.pluginProviderTick, pluginUpdatesKey]);
   useEffect(() => {
     if (!catalog?.plugins.length || installing) return;
     const entries = Object.values(s.pluginInstall);
@@ -384,24 +400,41 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     </div>
     {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`hob-chip${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}
     {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}`} onClick={() => setSourceFilter("all")}>{t("全部来源")}</button>{sources.map(source => <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}`} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}</button>)}</div>}
-    <div className="plugin-grid">
-      {shown.map((item, index) => {
-        const installedVersion = view?.plugins.find(plugin => plugin.plugin.id === item.id && plugin.plugin.source === item.source)?.plugin.version;
-        const update = Boolean(item.installed && !item.error && installedVersion && newerPluginVersion(item.version, installedVersion));
-        const sourceLabel = item.source === "builtin" ? t("Hob 自带") : sources.length > 1 ? sourceName({ id: item.source ?? "", name: item.sourceName ?? "" }) : undefined;
-        return <PluginCard key={`plugin:${item.source}:${item.id}:${index}`} item={item} sourceLabel={sourceLabel} update={update} onOpen={item.error ? undefined : item.installed ? () => openPlugins(item.id) : () => { setError(""); setMarketAppDetail(null); setMarketDetail(item); }} onInstall={() => void startInstall(item)} onUpdate={() => run(() => updatePlugin(item.id))} />;
-      })}
-      {shownApps.map((item, index) => (
-        <AppMarketCard
-          key={`app:${item.source}:${item.id}:${index}`}
-          item={item}
-          sourceLabel={sourceName({ id: item.source, name: item.sourceName })}
-          onOpen={item.error ? undefined : () => { setError(""); setMarketDetail(null); setMarketAppDetail(item); }}
+    {!catalog && loading ? (
+      <DelayedSkeleton kind="cards" count={4} />
+    ) : !catalog && (catalogError || error) ? (
+      <ErrorState title={t("插件市场加载失败")} error={catalogError || error} onRetry={() => void refresh()} />
+    ) : catalog && !shown.length && !shownApps.length ? (
+      (query.trim() || sourceFilter !== "all" || typeFilter !== "all" || category !== "all") ? (
+        <FilterEmpty onReset={() => { setQuery(""); setSourceFilter("all"); setTypeFilter("all"); setCategory("all"); }} />
+      ) : (
+        <EmptyState
+          icon="plugin"
+          title={t("还没有可安装的插件")}
+          action={{ label: t("检查更新"), onClick: () => { setChecking(true); run(() => refreshPluginSources().finally(() => setChecking(false))); } }}
         />
-      ))}
-    </div>
-    {hasProviderCards ? <div className="plugin-note">{t("带模型的社区插件采用非官方接入方式，可能触发厂商限制；安装前可点击卡片查看审核版本与权限说明。")}</div> : null}
-    {catalog && !shown.length && !shownApps.length && <div className="plugin-note plugin-empty">{query.trim() ? t("没有找到「{query}」相关的内容。", { query: query.trim() }) : t("这个分类还没有内容。")}</div>}
+      )
+    ) : (
+      <>
+        <div className="plugin-grid">
+          {shown.map((item, index) => {
+            const installedVersion = view?.plugins.find(plugin => plugin.plugin.id === item.id && plugin.plugin.source === item.source)?.plugin.version;
+            const update = Boolean(item.installed && !item.error && installedVersion && newerPluginVersion(item.version, installedVersion));
+            const sourceLabel = item.source === "builtin" ? t("Hob 自带") : sources.length > 1 ? sourceName({ id: item.source ?? "", name: item.sourceName ?? "" }) : undefined;
+            return <PluginCard key={`plugin:${item.source}:${item.id}:${index}`} item={item} sourceLabel={sourceLabel} update={update} onOpen={item.error ? undefined : item.installed ? () => openPlugins(item.id) : () => { setError(""); setMarketAppDetail(null); setMarketDetail(item); }} onInstall={() => void startInstall(item)} onUpdate={() => run(() => updatePlugin(item.id))} />;
+          })}
+          {shownApps.map((item, index) => (
+            <AppMarketCard
+              key={`app:${item.source}:${item.id}:${index}`}
+              item={item}
+              sourceLabel={sourceName({ id: item.source, name: item.sourceName })}
+              onOpen={item.error ? undefined : () => { setError(""); setMarketDetail(null); setMarketAppDetail(item); }}
+            />
+          ))}
+        </div>
+        {hasProviderCards ? <div className="plugin-note">{t("带模型的社区插件采用非官方接入方式，可能触发厂商限制；安装前可点击卡片查看审核版本与权限说明。")}</div> : null}
+      </>
+    )}
   </> : s.pluginPage === "new" ? <>
     <PluginHeading title={t("添加自定义 MCP")} description={t("连接自定义工具服务。")} />
     {error && <div className="badline" role="alert">{error}</div>}
@@ -409,8 +442,23 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   </> : <>
     {!narrow && <PluginHeading title={t("插件")} description={t("连接常用工具，让助手在工作中使用。")} />}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
-    <div className="plugin-list plugin-installed-list">{installed.map((item) => <PluginRow key={item.plugin.id} id={item.plugin.id} manifest={item.manifest} badge={pluginOverallStatus(item)} installed updateVersion={pluginUpdateVersion(item, catalog, s.pluginUpdates)} onOpen={() => openPlugins(item.plugin.id)} />)}</div>
-    <div className="plugin-note">{t("需要处理的排在前面。停用的插件显示「已停用」。")}</div>
+    {!view && loading ? (
+      <DelayedSkeleton kind="list" count={4} />
+    ) : !view && viewError ? (
+      <ErrorState title={t("插件列表加载失败")} error={viewError} onRetry={() => void refresh()} />
+    ) : view && !installed.length ? (
+      <EmptyState
+        icon="plugin"
+        title={t("还没有安装插件")}
+        action={{ label: t("去市场看看"), onClick: () => openPlugins(null, "market") }}
+        secondaryAction={{ label: t("添加自定义 MCP"), onClick: () => openPlugins(null, "new") }}
+      />
+    ) : (
+      <>
+        <div className="plugin-list plugin-installed-list">{installed.map((item) => <PluginRow key={item.plugin.id} id={item.plugin.id} manifest={item.manifest} badge={pluginOverallStatus(item)} installed updateVersion={pluginUpdateVersion(item, catalog, s.pluginUpdates)} onOpen={() => openPlugins(item.plugin.id)} />)}</div>
+        <div className="plugin-note">{t("需要处理的排在前面。停用的插件显示「已停用」。")}</div>
+      </>
+    )}
     {available.length ? <section className="plugin-market-more">
       <div className="plugin-section-head"><span>{t("市场里还有")}</span><button className="plugin-link" onClick={() => openPlugins(null, "market")}>{t("去市场")} <Icon name="chev" size={14} /></button></div>
       <div className="plugin-list">{available.map((item, index) => <PluginRow key={`${item.source}:${item.id}:${index}`} id={item.id} manifest={item.manifest} source={item.source} onOpen={() => { setError(""); setMarketDetail(item); }} action={{ label: t("安装"), onClick: () => void startInstall(item) }} />)}</div>

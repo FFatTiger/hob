@@ -5,7 +5,9 @@ import { Avatar } from "../sprites.tsx";
 import { Icon } from "../icons.tsx";
 import { MOCK, deletePlugin, deletePluginProfile, disconnectPluginOAuth, loadPluginCatalog, loadPluginLogins, loadPlugins, logoutPluginToolLogin, openAvatarSeries, openPlugins, patchPlugin, pollPluginToolLogin, removePluginLoginAuto, savePluginConfig, savePluginProfileConfig, startPluginOAuth, startPluginToolLogin, updatePlugin, updatePluginProfile, addPluginProfile, useApp } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
+import { ErrorState, humanizeError } from "./ErrorState.tsx";
 import { Select } from "./Select.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
 import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./Plugins.tsx";
 import { DeviceCodeLoginCard } from "./DeviceCodeCard.tsx";
@@ -258,7 +260,24 @@ export function PluginDetail({ id }: { id: string }) {
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
-  if (!item) return <div className="plugin-content"><div className="badline">{error}</div></div>;
+  if (!item) {
+    return (
+      <div className="plugin-content">
+        {error ? (
+          <ErrorState
+            title={t("插件详情加载失败")}
+            error={error}
+            onRetry={() => {
+              setError("");
+              void refresh().catch((e) => setError(e instanceof Error ? e.message : String(e)));
+            }}
+          />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </div>
+    );
+  }
 
   const hasList = item.credentialRoles?.includes("list") ?? false;
   const credentialConnected = hasList && loginData !== null;
@@ -453,7 +472,7 @@ export function PluginDetail({ id }: { id: string }) {
           {statusBlock}
           {serviceStatus === "pending_config" ? <div className="plugin-connection-detail">{missingText || t("请填写配置后保存，服务会自动连接。")} </div> : null}
           {serviceStatus === "needs_login" || serviceStatus === "needs_relogin" ? <div className="plugin-connection-detail">{service?.error ?? t("完成登录后，助手才能使用这个插件。")}</div> : null}
-          {serviceStatus === "error" ? <><div className="plugin-connection-detail">{t("服务返回的原话：")}</div><div className="plugin-connection-error">{service?.error ?? t("没有返回具体原因")}</div></> : null}
+          {serviceStatus === "error" ? <div className="plugin-connection-detail">{humanizeError(service?.error ?? t("没有返回具体原因"))}</div> : null}
           {toolLoginReady && toolLogin && toolLoginSignedIn ? (
             <ToolPluginLoginRow
               status={toolLogin.status}

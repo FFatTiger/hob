@@ -11,14 +11,17 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, getAppsListScroll, goHome, loadAppKey, loadPluginCatalog, openApp, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, showAppInChat, updateMarketApp, useApp,
+  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { AppIcon, PresetAppIcon } from "./AppIcon.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
 import { SetNavHead } from "./SettingsParts.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { useMenu } from "./use-menu.ts";
 
 /** Hob 自己的源：判断应用能不能嵌在这里时用。 */
@@ -209,9 +212,31 @@ export function Apps({ narrow, tab }: { narrow: boolean; tab?: boolean }) {
         </nav>
       )}
       <section className="apps-main" ref={listRef} onScroll={(event) => setAppsListScroll(event.currentTarget.scrollTop)}>
-        {s.appsError ? <p className="apps-empty">{t("加载失败：{error}", { error: s.appsError })}</p>
-          : !s.apps.length ? <p className="apps-empty">{t("还没有应用。")}</p>
-          : <div className="apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>}
+        {s.appsError && !s.apps.length ? (
+          <ErrorState title={t("应用加载失败")} error={s.appsError} onRetry={() => void loadApps()} />
+        ) : s.appsLoaded === false ? (
+          <DelayedSkeleton kind="cards" count={4} />
+        ) : !s.apps.length ? (
+          <EmptyState
+            icon="apps"
+            title={t("还没有应用")}
+            action={{
+              label: t("让 Hob 做一个"),
+              onClick: () => {
+                goHome();
+                void select("hob").then(() => {
+                  setText(t("帮我做一个应用："));
+                  focusComposer();
+                });
+              },
+            }}
+            secondaryAction={{ label: t("浏览市场"), onClick: () => openPlugins(null, "market") }}
+          />
+        ) : !apps.length ? (
+          <FilterEmpty onReset={() => setAppsFilter(null)} />
+        ) : (
+          <div className="apps-list">{apps.map((app) => <AppRow key={app.id} app={app} />)}</div>
+        )}
       </section>
     </main>
   );

@@ -1,7 +1,11 @@
 // 应用（票 326）：应用列表和打开的应用。
 export const appsEn: Record<string, string | { one: string; other: string }> = {
   "应用": "Apps",
-  "还没有应用。": "No apps yet.",
+  "还没有应用": "No apps yet",
+  "应用加载失败": "Couldn't load apps",
+  "让 Hob 做一个": "Ask Hob to build one",
+  "帮我做一个应用：": "Build an app for me: ",
+  "浏览市场": "Browse marketplace",
   "应用已删除": "App deleted",
   "公开": "Public",
   "凭密钥": "Access key",

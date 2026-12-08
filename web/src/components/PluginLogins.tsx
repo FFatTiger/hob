@@ -7,8 +7,48 @@ import { deletePluginLogin, loadPluginLoginSecret, savePluginLogin } from "../st
 import { useMenu } from "./use-menu.ts";
 
 export interface LoginData { service: string; logins: PluginLoginView[]; folders: string[] }
-interface LoginEdit { id: string; name: string; folder: string; uri: string; username: string; password: string; notes: string }
-interface ImportRow { name: string; uri: string; username: string; password: string; folder?: string; notes?: string }
+export interface LoginEdit { id: string; name: string; folder: string; uri: string; username: string; password: string; totp: string; notes: string }
+interface ImportRow { name: string; uri: string; username: string; password: string; folder?: string; totp?: string; notes?: string }
+
+export function buildEditSavePayload(service: string, edit: LoginEdit) {
+  return {
+    id: edit.id,
+    service,
+    name: edit.name,
+    uris: edit.uri ? [edit.uri] : [],
+    username: edit.username,
+    password: edit.password,
+    folder: edit.folder,
+    totp: edit.totp,
+    notes: edit.notes,
+  };
+}
+
+export function buildImportSavePayload(service: string, row: ImportRow) {
+  return {
+    service,
+    name: row.name,
+    uris: row.uri ? [row.uri] : [],
+    username: row.username,
+    password: row.password,
+    ...(row.folder ? { folder: row.folder } : {}),
+    ...(row.totp ? { totp: row.totp } : {}),
+    ...(row.notes ? { notes: row.notes } : {}),
+  };
+}
+
+export function LoginEditForm({ edit, onChange, onSave, onCancel }: { edit: LoginEdit; onChange: (next: LoginEdit) => void; onSave: () => void; onCancel: () => void }) {
+  return <div className="plugin-login-edit">
+    <label className="lbl">{t("名称")}<input className="field" value={edit.name} onChange={event => onChange({ ...edit, name: event.target.value })} /></label>
+    <label className="lbl">{t("文件夹")}<input className="field" value={edit.folder} onChange={event => onChange({ ...edit, folder: event.target.value })} /></label>
+    <label className="lbl">{t("网址")}<input className="field" value={edit.uri} onChange={event => onChange({ ...edit, uri: event.target.value })} /></label>
+    <label className="lbl">{t("用户名")}<input className="field" value={edit.username} onChange={event => onChange({ ...edit, username: event.target.value })} /></label>
+    <label className="lbl">{t("密码")}<input className="field" type="password" value={edit.password} onChange={event => onChange({ ...edit, password: event.target.value })} /></label>
+    <label className="lbl">{t("两步验证密钥")}<input className="field" type="password" value={edit.totp} onChange={event => onChange({ ...edit, totp: event.target.value })} /></label>
+    <label className="lbl">{t("备注")}<textarea className="field" rows={2} value={edit.notes} onChange={event => onChange({ ...edit, notes: event.target.value })} /></label>
+    <div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" onClick={onSave}>{t("保存")}</button><button className="hob-btn" type="button" onClick={onCancel}>{t("取消")}</button></div>
+  </div>;
+}
 
 function host(uri: string): string {
   try { return new URL(uri).host || uri; } catch { return uri; }
@@ -45,11 +85,12 @@ export function parseLoginCsv(text: string): ImportRow[] {
   const username = index("login_username", "username");
   const password = index("login_password", "password");
   const folder = index("folder");
+  const totp = index("login_totp", "totp");
   const notes = index("notes", "note");
   if (name < 0 || uri < 0 || username < 0 || password < 0) return [];
   return rows.flatMap(row => {
     const value = (at: number) => at >= 0 ? String(row[at] ?? "").trim() : "";
-    const result = { name: value(name), uri: value(uri), username: value(username), password: value(password), ...(folder >= 0 && value(folder) ? { folder: value(folder) } : {}), ...(notes >= 0 && value(notes) ? { notes: value(notes) } : {}) };
+    const result = { name: value(name), uri: value(uri), username: value(username), password: value(password), ...(folder >= 0 && value(folder) ? { folder: value(folder) } : {}), ...(totp >= 0 && value(totp) ? { totp: value(totp) } : {}), ...(notes >= 0 && value(notes) ? { notes: value(notes) } : {}) };
     return result.name && result.password ? [result] : [];
   });
 }
@@ -101,16 +142,16 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
   };
   const beginEdit = async (login: PluginLoginView) => {
     menu.close();
-    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "", notes: "" });
+    setEdit({ id: login.id, name: login.name, folder: login.folder ?? "", uri: login.uris[0] ?? "", username: login.username, password: "", totp: "", notes: "" });
     try {
       const value = await loadPluginLoginSecret(id, login.id, data.service);
-      setEdit(current => current?.id === login.id ? { ...current, password: value.password, notes: value.notes ?? "" } : current);
+      setEdit(current => current?.id === login.id ? { ...current, password: value.password, totp: value.totp ?? "", notes: value.notes ?? "" } : current);
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
   };
   const saveEdit = async () => {
     if (!edit) return;
     try {
-      await savePluginLogin(id, { id: edit.id, service: data.service, name: edit.name, uris: edit.uri ? [edit.uri] : [], username: edit.username, password: edit.password, folder: edit.folder, notes: edit.notes });
+      await savePluginLogin(id, buildEditSavePayload(data.service, edit));
       setEdit(null); await reload(); showNotice(t("已保存"));
     } catch (error) { showNotice(error instanceof Error ? error.message : String(error)); }
   };
@@ -133,7 +174,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
       let saved = 0;
       for (const row of imported) {
         if (duplicate(row, data.logins)) continue;
-        await savePluginLogin(id, { service: data.service, name: row.name, uris: row.uri ? [row.uri] : [], username: row.username, password: row.password, ...(row.folder ? { folder: row.folder } : {}), ...(row.notes ? { notes: row.notes } : {}) });
+        await savePluginLogin(id, buildImportSavePayload(data.service, row));
         saved++;
       }
       setImported(null); await reload(); showNotice(t("导入了 {n} 条", { n: saved }));
@@ -150,15 +191,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
         {login.folder ? <span className="plugin-login-folder">{login.folder}</span> : null}
         <button className="hob-icon-btn" type="button" title={t("更多")} aria-label={t("更多")} onClick={event => menu.toggle(login.id, event.currentTarget)}><Icon name="more" size={16} /></button>
       </div>
-      {edit?.id === login.id ? <div className="plugin-login-edit">
-        <label className="lbl">{t("名称")}<input className="field" value={edit.name} onChange={event => setEdit({ ...edit, name: event.target.value })} /></label>
-        <label className="lbl">{t("文件夹")}<input className="field" value={edit.folder} onChange={event => setEdit({ ...edit, folder: event.target.value })} /></label>
-        <label className="lbl">{t("网址")}<input className="field" value={edit.uri} onChange={event => setEdit({ ...edit, uri: event.target.value })} /></label>
-        <label className="lbl">{t("用户名")}<input className="field" value={edit.username} onChange={event => setEdit({ ...edit, username: event.target.value })} /></label>
-        <label className="lbl">{t("密码")}<input className="field" type="password" value={edit.password} onChange={event => setEdit({ ...edit, password: event.target.value })} /></label>
-        <label className="lbl">{t("备注")}<textarea className="field" rows={2} value={edit.notes} onChange={event => setEdit({ ...edit, notes: event.target.value })} /></label>
-        <div className="plugin-actions"><button className="hob-btn hob-btn-primary" type="button" onClick={() => void saveEdit()}>{t("保存")}</button><button className="hob-btn" type="button" onClick={() => setEdit(null)}>{t("取消")}</button></div>
-      </div> : null}
+      {edit?.id === login.id ? <LoginEditForm edit={edit} onChange={setEdit} onSave={() => void saveEdit()} onCancel={() => setEdit(null)} /> : null}
     </div>;
   };
   const menuLogin = menu.menu ? data.logins.find(login => login.id === menu.menu?.id) : undefined;

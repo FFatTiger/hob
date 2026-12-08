@@ -62,6 +62,58 @@ describe("built-in encrypted password vault", () => {
     expect((await host.callCredential(secret, { id: saved.id })).notes).toBeUndefined();
   });
 
+  it("supports optional totp create, preserve, update, and clear without exposing it in list", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    await host.start();
+    const save = host.credentialProvidersForPlugin("vault", "save")[0]!;
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+    const base = { name: "Example 论坛", uris: ["https://forum.example.test"], username: "person@example.test" };
+    const saved = await host.callCredential(save, { ...base, password: "vault-password", totp: "JBSWY3DPEHPK3PXP" });
+    expect(await host.callCredential(secret, { id: saved.id })).toEqual({ username: "person@example.test", password: "vault-password", totp: "JBSWY3DPEHPK3PXP" });
+    const listed = await host.callCredential(list, {});
+    expect(listed.logins).toMatchObject([{ id: saved.id, hasPassword: true, hasTotp: true }]);
+    expect(JSON.stringify(listed)).not.toContain("JBSWY3DPEHPK3PXP");
+
+    // 省略 totp 保留已有值
+    await host.callCredential(save, { ...base, id: saved.id, password: "new-password" });
+    expect((await host.callCredential(secret, { id: saved.id })).totp).toBe("JBSWY3DPEHPK3PXP");
+
+    // 传新值覆盖
+    await host.callCredential(save, { ...base, id: saved.id, password: "new-password", totp: "KRSXG5CTMVRXEZLU" });
+    expect((await host.callCredential(secret, { id: saved.id })).totp).toBe("KRSXG5CTMVRXEZLU");
+
+    // 传空字符串清空已有值
+    await host.callCredential(save, { ...base, id: saved.id, password: "new-password", totp: "" });
+    expect((await host.callCredential(secret, { id: saved.id })).totp).toBeUndefined();
+    expect((await host.callCredential(list, {})).logins).toMatchObject([{ id: saved.id, hasTotp: false }]);
+  });
+
+  it("save_login card has an optional totp field, saves it, and hides the secret in the result card", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    await host.start();
+    const service = host.credentialProvidersForPlugin("vault", "save")[0]!.service;
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+    const card = await host.call("vault", service, "save_login", { name: "示例站", url: "https://example.test", username: "person" });
+    const shown = JSON.stringify((card as { _meta?: Record<string, unknown> })._meta?.["hob/card"]);
+    expect(shown).toContain('"name":"totp"');
+    expect(shown).toContain('"input_type":"password"');
+    const submitted = await host.call("vault", service, "save_login_submit", { card_id: "card-1", action: { name: "save", form_value: { name: "示例站", url: "https://example.test", username: "person", password: "card-password", totp: "JBSWY3DPEHPK3PXP", folder: "__no_folder__", notes: "" } } });
+    const submittedCard = JSON.stringify((submitted as { _meta?: Record<string, unknown> })._meta?.["hob/card"]);
+    expect(submittedCard).toContain("两步验证");
+    expect(submittedCard).toContain("已填写");
+    expect(submittedCard).not.toContain("JBSWY3DPEHPK3PXP");
+    const [login] = (await host.callCredential(list, {})).logins as { id: string; hasTotp: boolean }[];
+    expect(login?.hasTotp).toBe(true);
+    expect(JSON.stringify(await host.callCredential(list, {}))).not.toContain("JBSWY3DPEHPK3PXP");
+    expect(await host.callCredential(secret, { id: login!.id })).toMatchObject({ username: "person", password: "card-password", totp: "JBSWY3DPEHPK3PXP" });
+  });
+
   it("save_login card has an optional notes field and saves what the user wrote", async () => {
     const hob = makeHob(); hobs.push(hob);
     const host = hob.runtime.plugins;
@@ -100,6 +152,26 @@ describe("built-in encrypted password vault", () => {
     expect(await secret.json()).toEqual({ username: "person@example.test", password: "api-secret", notes: "恢复码 5678" });
     const listedAgain = await app.request("/api/plugins/vault/logins", { headers });
     expect(JSON.stringify(await listedAgain.json())).not.toContain("恢复码");
+
+    const badTotp = await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret", totp: 123 }) });
+    expect(badTotp.status).toBe(400);
+
+    const withTotp = await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ id, service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret", totp: "JBSWY3DPEHPK3PXP" }) });
+    expect(withTotp.status).toBe(200);
+    expect(await (await app.request("/api/plugins/vault/logins/secret", { method: "POST", headers, body: JSON.stringify({ service: "vault", id }) })).json()).toEqual({ username: "person@example.test", password: "api-secret", totp: "JBSWY3DPEHPK3PXP", notes: "恢复码 5678" });
+    const listWithTotp = await (await app.request("/api/plugins/vault/logins", { headers })).json();
+    expect(listWithTotp.logins).toMatchObject([{ id, hasTotp: true }]);
+    expect(JSON.stringify(listWithTotp)).not.toContain("JBSWY3DPEHPK3PXP");
+
+    // 省略 totp 时保留已有值
+    await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ id, service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret" }) });
+    expect(await (await app.request("/api/plugins/vault/logins/secret", { method: "POST", headers, body: JSON.stringify({ service: "vault", id }) })).json()).toMatchObject({ totp: "JBSWY3DPEHPK3PXP" });
+
+    // 传空字符串清空 totp
+    await app.request("/api/plugins/vault/logins", { method: "POST", headers, body: JSON.stringify({ id, service: "vault", name: "网站", uris: ["https://example.test"], username: "person@example.test", password: "api-secret", totp: "" }) });
+    expect((await (await app.request("/api/plugins/vault/logins/secret", { method: "POST", headers, body: JSON.stringify({ service: "vault", id }) })).json()).totp).toBeUndefined();
+    expect((await (await app.request("/api/plugins/vault/logins", { headers })).json()).logins).toMatchObject([{ id, hasTotp: false }]);
+
     const removed = await app.request(`/api/plugins/vault/logins/${id}?service=vault`, { method: "DELETE", headers });
     expect(removed.status).toBe(200);
   });

@@ -1696,7 +1696,7 @@ export function StorageBackupSettingsSection() {
                 <label className="sb-cleanup-check">
                   <input
                     type="checkbox"
-                    aria-label={t("任务工作目录自动清理")}
+                    aria-label={t("{name}自动清理", { name: categoryLabel("jobWork") })}
                     checked={cleanup.jobWork}
                     disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ jobWork: !cleanup.jobWork })}
@@ -1781,7 +1781,7 @@ export function StorageBackupSettingsSection() {
                 <label className="sb-cleanup-check">
                   <input
                     type="checkbox"
-                    aria-label={t("缓存自动清理")}
+                    aria-label={t("{name}自动清理", { name: categoryLabel("cache") })}
                     checked={cleanup.cache}
                     disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ cache: !cleanup.cache })}
@@ -1805,7 +1805,7 @@ export function StorageBackupSettingsSection() {
                 <label className="sb-cleanup-check">
                   <input
                     type="checkbox"
-                    aria-label={t("迁移留下的旧备份自动清理")}
+                    aria-label={t("{name}自动清理", { name: categoryLabel("backups") })}
                     checked={cleanup.migrationBackups}
                     disabled={cleanupSaving}
                     onChange={() => void updateCleanup({ migrationBackups: !cleanup.migrationBackups })}

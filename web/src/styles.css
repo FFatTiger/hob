@@ -10868,7 +10868,7 @@ main.home { align-items: flex-start; }
 .sb-scope-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .sb-scope-name { font-size: var(--fs-base); color: var(--text); }
 .sb-scope-sub { font-size: var(--fs-xs); color: var(--text2); line-height: 1.45; }
-.sb-scope-size { flex: none; font-size: var(--fs-sm); color: var(--text2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.formcard .plist > label > span.sb-scope-size { flex: none; font-size: var(--fs-sm); color: var(--text2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .sb-cleanup-master { padding: var(--sp-6) var(--sp-7); align-items: center; gap: var(--sp-5); }
 .sb-cleanup-list {
@@ -10896,6 +10896,7 @@ main.home { align-items: flex-start; }
   gap: var(--sp-4);
 }
 .sb-cleanup-params .field { background: var(--field); }
+.sb-cleanup-params .storage-ctl .note { min-width: 28px; }
 .sb-param-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); }
 .sb-param-label { font-size: var(--fs-md); color: var(--text2); min-width: 0; }
 .sb-row-warn {

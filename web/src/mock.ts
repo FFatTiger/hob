@@ -5158,9 +5158,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const nextRun = new Date();
       nextRun.setHours(Number(hh), Number(mm), 0, 0);
       if (nextRun.getTime() <= Date.now()) nextRun.setDate(nextRun.getDate() + 1);
+      db.settings = {
+        revision: db.settings.revision + 1,
+        settings: { ...db.settings.settings, backup: clone(body.backup) },
+      };
       mockBackup = {
         ...mockBackup,
-        revision: mockBackup.revision + 1,
+        revision: db.settings.revision,
         settings: clone(body.backup),
         secretsConfigured: nextSecretsConfigured,
         status: {
@@ -5489,8 +5493,28 @@ export function createMock(scene: SceneId = "s1"): HobApi {
           usage: db.settings.settings.usage,
           work: { ...db.settings.settings.work, ...(patch.work ?? {}) },
           push: { ...db.settings.settings.push, ...(patch.push ?? {}) },
+          ...(db.settings.settings.desktop ? { desktop: db.settings.settings.desktop } : {}),
+          ...(db.settings.settings.claude ? { claude: db.settings.settings.claude } : {}),
+          ...(db.settings.settings.knowledge ? { knowledge: db.settings.settings.knowledge } : {}),
+          ...(db.settings.settings.backup ? { backup: db.settings.settings.backup } : {}),
+          ...(patch.cleanup || db.settings.settings.cleanup
+            ? {
+                cleanup: {
+                  enabled: false,
+                  jobWorkDays: 7,
+                  jobWorkMaxGb: 20,
+                  diskFreeMinPercent: 10,
+                  jobWork: true,
+                  cache: true,
+                  migrationBackups: true,
+                  ...(db.settings.settings.cleanup ?? {}),
+                  ...(patch.cleanup ?? {}),
+                },
+              }
+            : {}),
         },
       };
+      mockBackup = { ...mockBackup, revision: db.settings.revision };
       return clone(db.settings);
     },
     changePassword: async (old) => {

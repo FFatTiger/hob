@@ -38,6 +38,7 @@ export const BACKUP_SSH_PASSWORD_SECRET = "backup:sshPassword";
 export const BACKUP_SSH_KEY_SECRET = "backup:sshKey";
 export const BACKUP_S3_ACCESS_KEY_SECRET = "backup:s3AccessKey";
 export const BACKUP_S3_SECRET_KEY_SECRET = "backup:s3SecretKey";
+export const BACKUP_WEBDAV_PASSWORD_SECRET = "backup:webdavPassword";
 
 const STATE_FILE = "backup-state.json";
 
@@ -191,6 +192,7 @@ export class BackupService {
       sshKey: all[BACKUP_SSH_KEY_SECRET] ?? "",
       s3AccessKey: all[BACKUP_S3_ACCESS_KEY_SECRET] ?? "",
       s3SecretKey: all[BACKUP_S3_SECRET_KEY_SECRET] ?? "",
+      webdavPassword: all[BACKUP_WEBDAV_PASSWORD_SECRET] ?? "",
     };
   }
 
@@ -239,6 +241,7 @@ export class BackupService {
         sshKey: Boolean(allSecrets[BACKUP_SSH_KEY_SECRET]),
         s3AccessKey: Boolean(allSecrets[BACKUP_S3_ACCESS_KEY_SECRET]),
         s3SecretKey: Boolean(allSecrets[BACKUP_S3_SECRET_KEY_SECRET]),
+        webdavPassword: Boolean(allSecrets[BACKUP_WEBDAV_PASSWORD_SECRET]),
       },
       status: this.status(),
       workDirBytes: calculateAssistantWorkBytes(this.home),
@@ -305,6 +308,9 @@ export class BackupService {
     if (body.clearSecrets?.s3SecretKey) writeSecret(this.home, BACKUP_S3_SECRET_KEY_SECRET, "");
     else if (body.secrets?.s3SecretKey) writeSecret(this.home, BACKUP_S3_SECRET_KEY_SECRET, body.secrets.s3SecretKey);
 
+    if (body.clearSecrets?.webdavPassword) writeSecret(this.home, BACKUP_WEBDAV_PASSWORD_SECRET, "");
+    else if (body.secrets?.webdavPassword) writeSecret(this.home, BACKUP_WEBDAV_PASSWORD_SECRET, body.secrets.webdavPassword);
+
     this.reload();
     this.runtime.bus.emit({ type: "backup" });
     return this.view();
@@ -332,6 +338,7 @@ export class BackupService {
           sshKey: draft?.secrets?.sshKey || savedSecrets.sshKey,
           s3AccessKey: draft?.secrets?.s3AccessKey || savedSecrets.s3AccessKey,
           s3SecretKey: draft?.secrets?.s3SecretKey || savedSecrets.s3SecretKey,
+          webdavPassword: draft?.secrets?.webdavPassword || savedSecrets.webdavPassword,
         },
         env: this.env,
       });
@@ -572,6 +579,12 @@ export class BackupService {
       lines.push(`   认证方式：${settings.sftp.auth === "key" ? "私钥" : "密码"}`);
       if (settings.sftp.hostFingerprint) {
         lines.push(`   主机指纹：${settings.sftp.hostFingerprint}`);
+      }
+    } else if (settings.targetType === "webdav") {
+      lines.push(`   WebDAV 地址：${settings.webdav.url || "（未配置）"}`);
+      lines.push(`   用户名：${settings.webdav.user || "（未配置）"}`);
+      if (settings.webdav.certFingerprint) {
+        lines.push(`   证书指纹：${settings.webdav.certFingerprint}`);
       }
     } else {
       lines.push(`   S3 Endpoint：${settings.s3.endpoint}`);

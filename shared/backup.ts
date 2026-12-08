@@ -24,6 +24,7 @@ export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
   local: { path: "" },
   sftp: { host: "", port: 22, user: "", remoteDir: "", auth: "key" },
   s3: { endpoint: "", bucket: "", prefix: "hob-backups/", region: "us-east-1" },
+  webdav: { url: "", user: "" },
   retention: { ...DEFAULT_BACKUP_RETENTION },
 };
 
@@ -40,10 +41,15 @@ export function normalizeBackupSettings(raw: unknown, base: BackupSettings = DEF
   const local = (input.local && typeof input.local === "object" ? input.local : {}) as Partial<BackupSettings["local"]>;
   const sftp = (input.sftp && typeof input.sftp === "object" ? input.sftp : {}) as Partial<BackupSettings["sftp"]>;
   const s3 = (input.s3 && typeof input.s3 === "object" ? input.s3 : {}) as Partial<BackupSettings["s3"]>;
+  const webdav = (input.webdav && typeof input.webdav === "object" ? input.webdav : {}) as Partial<BackupSettings["webdav"]>;
   const retention = (input.retention && typeof input.retention === "object" ? input.retention : {}) as Partial<BackupRetentionSettings>;
-  const targetType = input.targetType === "local" || input.targetType === "sftp" || input.targetType === "s3"
-    ? input.targetType
-    : base.targetType;
+  const targetType =
+    input.targetType === "local" ||
+    input.targetType === "sftp" ||
+    input.targetType === "s3" ||
+    input.targetType === "webdav"
+      ? input.targetType
+      : base.targetType;
   const auth = sftp.auth === "key" || sftp.auth === "password" ? sftp.auth : base.sftp.auth;
   const port = typeof sftp.port === "number" && Number.isInteger(sftp.port) && sftp.port >= 1 && sftp.port <= 65535
     ? sftp.port
@@ -76,6 +82,13 @@ export function normalizeBackupSettings(raw: unknown, base: BackupSettings = DEF
       bucket: typeof s3.bucket === "string" ? s3.bucket.trim() : base.s3.bucket,
       prefix: typeof s3.prefix === "string" ? s3.prefix.trim() : base.s3.prefix,
       region: typeof s3.region === "string" && s3.region.trim() ? s3.region.trim() : base.s3.region,
+    },
+    webdav: {
+      url: typeof webdav.url === "string" ? webdav.url.trim() : base.webdav.url,
+      user: typeof webdav.user === "string" ? webdav.user.trim() : base.webdav.user,
+      ...(typeof webdav.certFingerprint === "string" && webdav.certFingerprint.trim()
+        ? { certFingerprint: webdav.certFingerprint.trim() }
+        : {}),
     },
     retention: {
       keepDaily: isBackupRetentionCount(retention.keepDaily) ? retention.keepDaily : base.retention.keepDaily,

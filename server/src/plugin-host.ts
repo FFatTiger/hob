@@ -628,7 +628,8 @@ export class PluginHost {
     if (connection.stopped || service.stopped || this.closed) return;
     // 连接前记下工具列表和是否处于未登录态；只有助手可见工具清单真的变了才通知会话
     const prevTools = JSON.stringify(state.tools);
-    const wasUnexposed = state.status === "needs_login" || state.status === "needs_relogin";
+    // 断线（error）时工具不再给新开的会话，重连上以后也要通知，那段时间开的会话才拿得到工具
+    const wasUnexposed = state.status === "needs_login" || state.status === "needs_relogin" || state.status === "error";
     state.status = "connecting"; delete state.error;
     const parsed = validateMcpServerConfig(service.name, service.raw);
     if (parsed.kind === "invalid") { state.status = "error"; state.error = this.redact(service.pluginId, parsed.error); this.scheduleRetry(connection); return; }

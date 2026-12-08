@@ -222,7 +222,7 @@ describe("shared plugin connections", () => {
       expect(hobState.session).toBeDefined();
       expect(opsState.session).toBeDefined();
 
-      // 3. 模拟主连接断开（error）后重连，工具清单仍相同：不关会话
+      // 3. 模拟主连接断开（error）：断开时不关会话；重连上以后只关受影响的 ops（断线期间新开的会话拿不到工具，要重新打开），hob 不动
       const services = (hob.runtime.plugins as unknown as { services: Map<string, { conns: Array<{ client?: unknown; stopped: boolean }>; primary?: { client?: unknown } }> }).services;
       const slot = [...services.values()][0]!;
       (hob.runtime.plugins as unknown as { handleConnectionClosed: (c: unknown, client: unknown) => void }).handleConnectionClosed(slot.primary, slot.primary!.client);
@@ -232,6 +232,8 @@ describe("shared plugin connections", () => {
 
       await waitFor(() => hob.runtime.plugins.states("scoped")[0]?.status === "connected", 8000);
       expect(hobState.session).toBeDefined();
+      expect(opsState.session).toBeUndefined();
+      await hob.runtime.router.ensure("ops");
       expect(opsState.session).toBeDefined();
 
       // 4. 断开后重连拿到了新工具清单：只关闭受影响的 ops 会话，hob 仍保持打开

@@ -10029,7 +10029,6 @@ main.home { align-items: flex-start; }
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: var(--sp-6) var(--sp-7) var(--sp-7); box-sizing: border-box; }
-.b.q.hc-disabled { opacity: .88; }
 .hc-head { display: flex; align-items: flex-start; gap: var(--sp-4); }
 .hc-head > .qt { flex: 1; min-width: 0; }
 .hc-ended-tag { flex: none; margin-left: auto; }
@@ -10132,13 +10131,13 @@ main.home { align-items: flex-start; }
 .hc-fallback-answer { margin-top: var(--sp-2); color: var(--text); font-size: var(--fs-md); font-weight: 500; }
 /* 结束后没选的按钮一律淡成同一种样子：推荐的主按钮不能比用户选的那个还显眼 */
 .b.q.hc-disabled .hob-btn:not(.hc-btn-chosen):disabled { background: transparent; color: var(--text3); box-shadow: none; opacity: 1; }
-/* 选中的那项用正文色加勾，不用强调色：结束的卡只是记录，不该比正在等你回答的卡还亮 */
-.b.q.hc-disabled .hob-btn.hc-btn-chosen:disabled,
+/* 选中的那项照用作答时的已选样式（胶囊实心、选项行浅底），只是不能再点；按钮本来没有已选态，用选项行那种浅底加勾 */
 .hc.hc-disabled .hob-chip.on:disabled,
-.hc.hc-disabled .hc-option-row.active:disabled {
+.hc.hc-disabled .hc-option-row.active:disabled { opacity: 1; cursor: default; }
+.b.q.hc-disabled .hob-btn.hc-btn-chosen:disabled {
   opacity: 1;
   cursor: default;
-  background: color-mix(in srgb, var(--text) 7%, transparent);
+  background: color-mix(in srgb, var(--text) var(--tint-2), transparent);
   color: var(--text);
   box-shadow: none;
   font-weight: 500;

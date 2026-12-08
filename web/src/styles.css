@@ -10129,6 +10129,8 @@ main.home { align-items: flex-start; }
 .hc-custom-input { margin-top: var(--sp-2); }
 .hc-custom-readonly { white-space: pre-wrap; word-break: break-word; }
 .hc-fallback-answer { margin-top: var(--sp-2); color: var(--accent); font-size: var(--fs-md); font-weight: 500; }
+/* 结束后没选的按钮一律淡成同一种样子：推荐的主按钮不能比用户选的那个还显眼 */
+.b.q.hc-disabled .hob-btn:not(.hc-btn-chosen):disabled { background: transparent; color: var(--text3); box-shadow: none; opacity: 1; }
 .b.q.hc-disabled .hob-btn.hc-btn-chosen:disabled {
   opacity: 1;
   background: color-mix(in srgb, var(--accent) 14%, var(--card));

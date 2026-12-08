@@ -387,4 +387,20 @@ describe("群话题的定时归话题（P2）", () => {
       expect(hob.runtime.routines.nextRuns(upcoming.id).filter(Boolean)).toHaveLength(1);
     } finally { hob.close(); }
   });
+
+  it("start() 不重复读取未迁移的定时任务", () => {
+    const hob = makeHob();
+    try {
+      hob.runtime.routines.create({ assistantId: "hob", name: "定时 A", instruction: "检查 A", schedules: ["0 9 * * *"] });
+      hob.runtime.routines.create({ assistantId: "hob", name: "定时 B", instruction: "检查 B", schedules: ["0 10 * * *"] });
+      hob.runtime.routines.create({ assistantId: "hob", name: "定时 C", instruction: "检查 C", schedules: ["0 11 * * *"] });
+      hob.runtime.routines.stop();
+
+      const routinesSpy = vi.spyOn(hob.runtime.store, "routines");
+      const routineSpy = vi.spyOn(hob.runtime.store, "routine");
+      hob.runtime.routines.start();
+      expect(routinesSpy).toHaveBeenCalledTimes(1);
+      expect(routineSpy).not.toHaveBeenCalled();
+    } finally { hob.close(); }
+  });
 });

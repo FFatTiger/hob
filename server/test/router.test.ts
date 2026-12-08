@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Item, Job } from "../../shared/types.ts";
 import { answerApproval, createFromDraft } from "../src/actions.ts";
 import { seedModels } from "../src/settings.ts";
@@ -1066,5 +1067,34 @@ describe("Router", () => {
     expect(briefModelError('my-proxy API error (429): {"message":"request exceeds client API key limits","type":"rate_limit_error"}')).toBe(
       "模型服务返回 429：request exceeds client API key limits",
     );
+  });
+
+  it("openSession 只读一遍既有会话文件，且在 memory.onSessionOpen 前恢复 compactEpoch", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const file = hob.runtime.store.routerFile("hob");
+      mkdirSync(join(hob.home, "assistants", "hob"), { recursive: true });
+      writeFileSync(
+        file,
+        [
+          JSON.stringify({ type: "session", version: 3, id: "s1", timestamp: "2026-11-01T00:00:00.000Z", cwd: hob.home }),
+          JSON.stringify({ type: "compaction", id: "c1", parentId: null, timestamp: "2026-11-01T00:01:00.000Z", summary: "s1", firstKeptEntryId: "c1", tokensBefore: 1000 }),
+          JSON.stringify({ type: "compaction", id: "c2", parentId: "c1", timestamp: "2026-11-01T00:02:00.000Z", summary: "s2", firstKeptEntryId: "c2", tokensBefore: 1000 }),
+        ].join("\n") + "\n",
+      );
+
+      let seenSessionId = "";
+      vi.spyOn(hob.runtime.memory, "onSessionOpen").mockImplementation(async (ctx) => {
+        seenSessionId = ctx.sessionId;
+        return undefined;
+      });
+      const smOpen = vi.spyOn(SessionManager, "open");
+      const state = await hob.runtime.router.ensure("hob");
+      expect(seenSessionId).toBe("hob:dm:hob:e2");
+      expect(state.compactEpoch).toBe(2);
+      expect(smOpen.mock.calls.filter(([openedFile]) => openedFile === file)).toHaveLength(1);
+    } finally {
+      hob.close();
+    }
   });
 });

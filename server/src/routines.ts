@@ -90,8 +90,11 @@ export class RoutineScheduler {
   start(): void {
     for (const routine of this.runtime.store.routines()) {
       const group = routine.groupId ? this.runtime.store.group(routine.groupId) : undefined;
-      if (group && routine.assistantId !== group.ownerId) this.transfer(routine, group.ownerId);
-      const current = this.runtime.store.routine(routine.id) ?? routine;
+      let current = routine;
+      if (group && routine.assistantId !== group.ownerId) {
+        this.transfer(routine, group.ownerId);
+        current = this.runtime.store.routine(routine.id) ?? routine;
+      }
       const assistantTopic = !group && current.topicId
         ? this.runtime.store.assistantTopic(current.assistantId, current.topicId)
         : undefined;

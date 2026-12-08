@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Marked } from "marked";
 import { hasCode, hasMath, isHighlightLoaded, loadHighlight, loadMath, renderInlineMarkdown, renderMarkdown, splitTables } from "../src/markdown.ts";
 
 describe("renderMarkdown", () => {
@@ -209,5 +210,26 @@ describe("renderMarkdown", () => {
     expect(mentioned).toContain('<span class="at">@Alice</span>');
     expect(mentioned).toContain('<code class="hljs">');
     expect(mentioned.split("<pre>")[1]).not.toContain('class="at"');
+  });
+
+  it("hasMath 对没有公式定界符的长文本不调用 lexer，有公式的照常判对", () => {
+    const lexer = vi.spyOn(Marked.prototype, "lexer");
+    try {
+      const longPlain = ("这是一段很长的流式回复正文，包含 **加粗**、`行内代码` 和列表。\n- 项目一\n- 项目二\n").repeat(80);
+      expect(hasMath(longPlain)).toBe(false);
+      expect(lexer).not.toHaveBeenCalled();
+
+      expect(hasMath("普通句子里有括号 (a+b) 和方括号 [c]，没有公式")).toBe(false);
+      expect(lexer).not.toHaveBeenCalled();
+
+      expect(hasMath("公式是 $a^2 + b^2 = c^2$")).toBe(true);
+      expect(hasMath("块公式：$$\\int_0^1 x\\,dx$$")).toBe(true);
+      expect(hasMath("行内括号公式 \\(E = mc^2\\)")).toBe(true);
+      expect(hasMath("\\[x + y = z\\]")).toBe(true);
+      expect(hasMath("价格 $10 和 $20，不是公式")).toBe(false);
+      expect(lexer).toHaveBeenCalled();
+    } finally {
+      lexer.mockRestore();
+    }
   });
 });

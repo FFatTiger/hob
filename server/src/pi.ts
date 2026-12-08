@@ -47,6 +47,8 @@ export interface PiHostOptions {
 
 export interface OpenSessionOptions {
   file: string;
+  /** 已经打开的 SessionManager；传入时不再重复读盘打开同一份会话文件。 */
+  sessionManager?: SessionManager;
   cwd: string;
   model: string;
   thinking: ThinkingLevel;
@@ -463,7 +465,7 @@ export class PiHost {
   async open(options: OpenSessionOptions): Promise<OpenedSession> {
     mkdirSync(dirname(options.file), { recursive: true });
     const model = await this.model(options.model);
-    const manager = SessionManager.open(options.file, dirname(options.file), options.cwd);
+    const manager = options.sessionManager ?? SessionManager.open(options.file, dirname(options.file), options.cwd);
     const settingsManager = SettingsManager.inMemory({ cacheWarming: "streaming", compaction: { enabled: true }, retry: { enabled: true, ...(this.options.retry ?? {}) } });
     const resourceLoader = await this.resourceLoader(options, settingsManager);
     const provider = options.memory ?? "off";

@@ -17,9 +17,6 @@ export type TodoStatus = TodoItem["status"];
 
 const STATUSES: TodoStatus[] = ["todo", "doing", "done"];
 
-/** 还没结束的任务状态。 */
-const ACTIVE = new Set(["running", "queued", "waiting"]);
-
 /**
  * 几轮没更新提醒一句。
  * ponytail: 8 是经验值（Claude Code 是 10 轮、Cline 是 6 次请求），要按评测调。
@@ -177,7 +174,7 @@ function publishTodos(runtime: HobRuntime, assistantId: string, place?: Place): 
 
 /** 这个会话里还有没有在跑的任务。 */
 function busyHere(runtime: HobRuntime, assistantId: string, place?: Place): boolean {
-  return runtime.store.jobs().some((job) => samePlace(placeOf(job), place) && ACTIVE.has(job.status) && (place?.groupId !== undefined || job.assistantId === assistantId));
+  return runtime.jobs?.hasActiveForPlace(assistantId, place) ?? false;
 }
 
 /**

@@ -73,7 +73,7 @@ import type {
   WorklogEntry,
   CardRecord,
 } from "../../shared/types.ts";
-import { DEFAULT_BACKUP_SETTINGS } from "../../shared/backup.ts";
+import { DEFAULT_BACKUP_SETTINGS, missingBackupFields } from "../../shared/backup.ts";
 import githubIcon from "./mock-plugins/github.svg?url";
 import gmailIcon from "./mock-plugins/gmail.svg?url";
 import emailIcon from "./mock-plugins/email.svg?url";
@@ -4406,16 +4406,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     revision: 1,
     settings: {
       ...DEFAULT_BACKUP_SETTINGS,
-      enabled: true,
+      enabled: false,
       time: "04:00",
       encrypt: true,
       includeAssistantWork: false,
+      includeJobWork: false,
       targetType: "local",
-      local: { path: "/var/backups/hob" },
+      local: { path: "" },
     },
     envOverrides: { target: false, path: false, password: false },
     secretsConfigured: {
-      password: true,
+      password: false,
       sshPassword: false,
       sshKey: false,
       s3AccessKey: false,
@@ -5140,18 +5141,25 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     backup: async () => clone(mockBackup),
     saveBackup: async (body) => {
+      const nextSecretsConfigured = {
+        password: body.clearSecrets?.password ? false : mockBackup.secretsConfigured.password || Boolean(body.secrets?.password),
+        sshPassword: body.clearSecrets?.sshPassword ? false : mockBackup.secretsConfigured.sshPassword || Boolean(body.secrets?.sshPassword),
+        sshKey: body.clearSecrets?.sshKey ? false : mockBackup.secretsConfigured.sshKey || Boolean(body.secrets?.sshKey),
+        s3AccessKey: body.clearSecrets?.s3AccessKey ? false : mockBackup.secretsConfigured.s3AccessKey || Boolean(body.secrets?.s3AccessKey),
+        s3SecretKey: body.clearSecrets?.s3SecretKey ? false : mockBackup.secretsConfigured.s3SecretKey || Boolean(body.secrets?.s3SecretKey),
+        webdavPassword: body.clearSecrets?.webdavPassword ? false : mockBackup.secretsConfigured.webdavPassword || Boolean(body.secrets?.webdavPassword),
+      };
+      if (body.backup.enabled) {
+        const missing = missingBackupFields(body.backup, nextSecretsConfigured);
+        if (missing.length > 0) {
+          throw new Error("填好备份目标和口令后才能开启");
+        }
+      }
       mockBackup = {
         ...mockBackup,
         revision: mockBackup.revision + 1,
         settings: clone(body.backup),
-        secretsConfigured: {
-          password: body.clearSecrets?.password ? false : mockBackup.secretsConfigured.password || Boolean(body.secrets?.password),
-          sshPassword: body.clearSecrets?.sshPassword ? false : mockBackup.secretsConfigured.sshPassword || Boolean(body.secrets?.sshPassword),
-          sshKey: body.clearSecrets?.sshKey ? false : mockBackup.secretsConfigured.sshKey || Boolean(body.secrets?.sshKey),
-          s3AccessKey: body.clearSecrets?.s3AccessKey ? false : mockBackup.secretsConfigured.s3AccessKey || Boolean(body.secrets?.s3AccessKey),
-          s3SecretKey: body.clearSecrets?.s3SecretKey ? false : mockBackup.secretsConfigured.s3SecretKey || Boolean(body.secrets?.s3SecretKey),
-          webdavPassword: body.clearSecrets?.webdavPassword ? false : mockBackup.secretsConfigured.webdavPassword || Boolean(body.secrets?.webdavPassword),
-        },
+        secretsConfigured: nextSecretsConfigured,
       };
       emit({ type: "backup" });
       return clone(mockBackup);
@@ -6980,14 +6988,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         diskTotalBytes: 256 * 1024 * 1024 * 1024,
         diskFreeBytes: 118 * 1024 * 1024 * 1024,
         categories: [
-          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
-          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
-          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
           { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
           { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
           { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
           { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
-          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
         ],
         lastCleanup: {
           at: at(0, 9, 0),
@@ -7009,14 +7020,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         diskTotalBytes: 256 * 1024 * 1024 * 1024,
         diskFreeBytes: 118 * 1024 * 1024 * 1024,
         categories: [
-          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
-          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
-          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
           { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
           { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 4.2 * 1024 * 1024 * 1024, autoClean: true },
           { key: "cache", bytes: 640 * 1024 * 1024, autoClean: true },
           { key: "backups", bytes: 180 * 1024 * 1024, autoClean: true },
-          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
         ],
       } satisfies StorageStats,
     }),
@@ -7037,14 +7051,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         diskTotalBytes: 256 * 1024 * 1024 * 1024,
         diskFreeBytes: 120 * 1024 * 1024 * 1024,
         categories: [
-          { key: "jobWork", bytes: 2.8 * 1024 * 1024 * 1024, autoClean: true },
-          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
-          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
           { key: "conversations", bytes: 86 * 1024 * 1024, autoClean: false },
           { key: "knowledge", bytes: 410 * 1024 * 1024, autoClean: false },
+          { key: "avatars", bytes: 18 * 1024 * 1024, autoClean: false },
+          { key: "skills", bytes: 12 * 1024 * 1024, autoClean: false },
+          { key: "apps", bytes: 320 * 1024 * 1024, autoClean: false },
+          { key: "settings", bytes: 24 * 1024 * 1024, autoClean: false },
+          { key: "assistantWork", bytes: 1.8 * 1024 * 1024 * 1024, autoClean: false },
+          { key: "jobWork", bytes: 2.8 * 1024 * 1024 * 1024, autoClean: true },
           { key: "cache", bytes: 500 * 1024 * 1024, autoClean: true },
           { key: "backups", bytes: 0, autoClean: true },
-          { key: "other", bytes: 95 * 1024 * 1024, autoClean: false },
+          { key: "other", bytes: 41 * 1024 * 1024, autoClean: false },
         ],
         lastCleanup: result,
       };

@@ -11,10 +11,13 @@ export const CLEANUP_CACHE_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 export const CLEANUP_BACKUP_DAYS = 30;
 
 export const DEFAULT_CLEANUP: CleanupSettings = {
-  enabled: true,
+  enabled: false,
   jobWorkDays: 7,
   jobWorkMaxGb: 20,
   diskFreeMinPercent: 10,
+  jobWork: true,
+  cache: true,
+  migrationBackups: true,
 };
 
 /** 旧设置没有 cleanup 时补上默认值；有的话只补缺的项，认不出的值退回默认。 */
@@ -28,6 +31,11 @@ export function cleanupSettings(settings?: Pick<Settings, "cleanup">): CleanupSe
     diskFreeMinPercent: isDiskFreeMinPercent(saved.diskFreeMinPercent)
       ? saved.diskFreeMinPercent
       : DEFAULT_CLEANUP.diskFreeMinPercent,
+    jobWork: typeof saved.jobWork === "boolean" ? saved.jobWork : DEFAULT_CLEANUP.jobWork,
+    cache: typeof saved.cache === "boolean" ? saved.cache : DEFAULT_CLEANUP.cache,
+    migrationBackups: typeof saved.migrationBackups === "boolean"
+      ? saved.migrationBackups
+      : DEFAULT_CLEANUP.migrationBackups,
   };
 }
 

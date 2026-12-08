@@ -1838,20 +1838,26 @@ export interface PushSettings {
   email: string;
 }
 
-/** 设置 → 存储空间：定期清理配置。 */
+/** 设置 → 存储与备份：定期清理配置。 */
 export interface CleanupSettings {
-  enabled: boolean; // 自动清理开关，默认开
+  enabled: boolean; // 自动清理开关，默认关
   jobWorkDays: number; // 任务工作目录保留天数（1–90，默认 7）
   jobWorkMaxGb: number; // 工作目录合计上限（GB，默认 20）
   diskFreeMinPercent: number; // 磁盘剩余下限（%，默认 10）
+  jobWork: boolean; // 清理任务工作目录（默认开）
+  cache: boolean; // 清理缓存（默认开）
+  migrationBackups: boolean; // 清理迁移留下的旧备份（默认开）
 }
 
 export type StorageCategoryKey =
-  | "jobWork"
-  | "assistantWork"
-  | "apps"
   | "conversations"
   | "knowledge"
+  | "avatars"
+  | "skills"
+  | "apps"
+  | "settings"
+  | "assistantWork"
+  | "jobWork"
   | "cache"
   | "backups"
   | "other";
@@ -2297,8 +2303,12 @@ export interface BackupSettings {
   time: string;
   /** 是否加密备份包（默认开） */
   encrypt: boolean;
+  /** 要备份的数据类别（默认六类全选；"其他"始终备份） */
+  categories: BackupCategory[];
   /** 是否包含 assistants/asterisk/work（默认关） */
   includeAssistantWork: boolean;
+  /** 是否包含任务工作目录（默认关；任务交付的文件随对话和任务记录始终备份） */
+  includeJobWork: boolean;
   targetType: BackupTargetType;
   local: BackupLocalTarget;
   sftp: BackupSftpTarget;
@@ -2332,6 +2342,7 @@ export interface BackupManifest {
   fileCount: number;
   rawBytes: number;
   includeAssistantWork: boolean;
+  includeJobWork?: boolean;
   apps: BackupAppManifestEntry[];
   deliverables?: BackupDeliverableEntry[];
 }

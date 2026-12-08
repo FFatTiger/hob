@@ -46,6 +46,27 @@ describe("backup HTTP API", () => {
     expect(getRes.status).toBe(200);
     const initial = (await getRes.json()) as BackupView;
     expect(initial.secretsConfigured.password).toBe(false);
+    expect(initial.settings.enabled).toBe(false);
+
+    // enabled: true 但缺少目标和口令时应 400 并返回缺什么
+    const badPut = await app.request("/api/backup", {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        revision: initial.revision,
+        backup: {
+          ...DEFAULT_BACKUP_SETTINGS,
+          enabled: true,
+          encrypt: true,
+          targetType: "local",
+          local: { path: "" },
+        },
+      }),
+    });
+    expect(badPut.status).toBe(400);
+    const badBody = (await badPut.json()) as { error: string };
+    expect(badBody.error).toContain("本地目录");
+    expect(badBody.error).toContain("备份口令");
 
     // 写入配置和口令
     const putRes = await app.request("/api/backup", {

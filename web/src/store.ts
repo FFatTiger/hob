@@ -4254,6 +4254,7 @@ export async function loadStorage() {
         error: null,
       },
     }));
+    if (!view.stats) void refreshStorage();
   } catch (error) {
     set((s) => ({ storage: { ...s.storage, error: errText(error) } }));
   }

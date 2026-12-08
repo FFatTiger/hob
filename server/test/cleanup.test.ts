@@ -526,6 +526,9 @@ describe("定期清理与存储空间", () => {
         jobWorkDays: 14,
         jobWorkMaxGb: 50,
         diskFreeMinPercent: 15,
+        jobWork: true,
+        cache: true,
+        migrationBackups: true,
       });
 
       // 自动清理关闭时 runAuto 不执行，但手动 POST /api/storage/cleanup 会执行
@@ -573,11 +576,14 @@ describe("定期清理与存储空间", () => {
       expect(storageRes.status).toBe(200);
       const storageBody = await storageRes.json() as { stats: { categories: { key: string }[] } | null };
       expect(storageBody.stats?.categories.map((c) => c.key)).toEqual([
-        "jobWork",
-        "assistantWork",
-        "apps",
         "conversations",
         "knowledge",
+        "avatars",
+        "skills",
+        "apps",
+        "settings",
+        "assistantWork",
+        "jobWork",
         "cache",
         "backups",
         "other",
@@ -585,6 +591,118 @@ describe("定期清理与存储空间", () => {
 
       const refreshRes = await app.request("/api/storage/refresh", { method: "POST", headers });
       expect(refreshRes.status).toBe(200);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("默认值关、保留旧设置 enabled=true、按类别开关清理（含水位保护）且统计分类与 categoryForHomePath 一致", async () => {
+    const hob = makeHob();
+    try {
+      expect(DEFAULT_CLEANUP.enabled).toBe(false);
+      expect(cleanupSettings(hob.runtime.settings.settings)).toEqual({
+        enabled: false,
+        jobWorkDays: 7,
+        jobWorkMaxGb: 20,
+        diskFreeMinPercent: 10,
+        jobWork: true,
+        cache: true,
+        migrationBackups: true,
+      });
+
+      // 已存了 enabled: true 的旧 settings.json 照旧保持开启
+      const legacyHome = mkdtempSync(join(tmpdir(), "hob-cleanup-legacy-"));
+      try {
+        mkdirSync(join(legacyHome, "system"), { recursive: true });
+        writeFileSync(
+          join(legacyHome, "system", "settings.json"),
+          JSON.stringify({ revision: 2, settings: { cleanup: { enabled: true } } }),
+        );
+        const { SettingsStore } = await import("../src/settings.ts");
+        const legacyStore = new SettingsStore(legacyHome);
+        expect(cleanupSettings(legacyStore.settings).enabled).toBe(true);
+        expect(cleanupSettings(legacyStore.settings).jobWork).toBe(true);
+        expect(cleanupSettings(legacyStore.settings).cache).toBe(true);
+        expect(cleanupSettings(legacyStore.settings).migrationBackups).toBe(true);
+      } finally {
+        rmSync(legacyHome, { recursive: true, force: true });
+      }
+
+      // 准备超期任务工作目录（且设超小水位）、超期缓存、超期迁移备份
+      const now = Date.now();
+      const job = makeEndedJob(hob, "t-cat-off", {
+        endedAt: new Date(now - 20 * DAY_MS).toISOString(),
+      });
+      writeFileSync(join(job.cwd!, "big.bin"), Buffer.alloc(1024));
+
+      const cacheDir = join(hob.home, "cache", "old-cache");
+      mkdirSync(cacheDir, { recursive: true });
+      const oldFile = join(cacheDir, "item.bin");
+      writeFileSync(oldFile, "old-cache-data");
+      const oldTime = new Date(now - 40 * DAY_MS);
+      utimesSync(oldFile, oldTime, oldTime);
+      utimesSync(cacheDir, oldTime, oldTime);
+
+      writeFileSync(join(hob.home, "layout.json"), JSON.stringify({ version: 2 }));
+      const oldMig = join(hob.home, "backup-v1-20260101");
+      mkdirSync(oldMig, { recursive: true });
+      writeFileSync(join(oldMig, "legacy.dat"), "legacy-data");
+      writeFileSync(
+        join(oldMig, ".hob-backup.json"),
+        JSON.stringify({ version: 1, createdAt: new Date(now - 40 * DAY_MS).toISOString(), files: 1 }),
+      );
+
+      // 三类清理开关全部关掉；即使水位超限（diskFreeMinPercent=90、freeBytes=1%）也不清理
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, {
+        cleanup: {
+          enabled: true,
+          jobWorkDays: 1,
+          jobWorkMaxGb: 0.0000001,
+          diskFreeMinPercent: 90,
+          jobWork: false,
+          cache: false,
+          migrationBackups: false,
+        },
+      });
+
+      const cleanup = new CleanupService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        now: () => now,
+        diskStats: () => ({ totalBytes: 100 * GB, freeBytes: 1 * GB }),
+        log: () => {},
+      });
+
+      const skippedRes = await cleanup.runCleanup("auto");
+      expect(skippedRes.jobsCleaned).toBe(0);
+      expect(skippedRes.cacheEntriesRemoved).toBe(0);
+      expect(skippedRes.backupsRemoved).toBe(0);
+      expect(existsSync(join(job.cwd!, "big.bin"))).toBe(true);
+      expect(existsSync(oldFile)).toBe(true);
+      expect(existsSync(oldMig)).toBe(true);
+
+      // 统计分类与 categoryForHomePath 一致（覆盖 avatars, skills, knowledge, conversations, settings, apps, other）
+      const beforeStats = await cleanup.computeStorageStats();
+      const beforeMap = Object.fromEntries(beforeStats.categories.map((c) => [c.key, c.bytes]));
+      mkdirSync(join(hob.home, "avatars"), { recursive: true });
+      writeFileSync(join(hob.home, "avatars", "f.png"), "12345");
+      mkdirSync(join(hob.home, "skills", "s1"), { recursive: true });
+      writeFileSync(join(hob.home, "skills", "s1", "SKILL.md"), "123456");
+      mkdirSync(join(hob.home, "knowledge"), { recursive: true });
+      writeFileSync(join(hob.home, "knowledge", "k.md"), "1234567");
+      writeFileSync(join(hob.home, "custom-other.bin"), "12345678");
+
+      const stats = await cleanup.computeStorageStats();
+      const map = Object.fromEntries(stats.categories.map((c) => [c.key, c.bytes]));
+      expect(map.avatars - beforeMap.avatars).toBe(5);
+      expect(map.skills - beforeMap.skills).toBe(6);
+      expect(map.knowledge - beforeMap.knowledge).toBe(7);
+      expect(map.other - beforeMap.other).toBe(8);
+      expect(map.jobWork).toBe(1024);
+      expect(map.cache).toBe("old-cache-data".length);
+      expect(map.backups).toBeGreaterThan(0);
+      expect(map.settings).toBeGreaterThan(0);
     } finally {
       hob.close();
     }

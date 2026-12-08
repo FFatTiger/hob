@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { BackupCategory } from "../../shared/types.ts";
+import type { BackupCategory, StorageCategoryKey } from "../../shared/types.ts";
 
 export const ALWAYS_SKIP_NAMES = new Set(["node_modules", ".venv", "__pycache__"]);
 export const ROOT_SKIP_NAMES = new Set(["cache", ".restore-pending"]);
@@ -39,6 +39,7 @@ export function isAssistantWorkSubpath(relPosix: string): boolean {
 
 export interface HomeExclusionOptions {
   includeAssistantWork: boolean;
+  includeJobWork?: boolean;
   excludeRealDirs?: string[];
   realPath?: string;
 }
@@ -61,7 +62,7 @@ export function isExcludedHomePath(relPosix: string, options: HomeExclusionOptio
     return true;
   }
 
-  if (isJobWorkSubpath(relPosix)) return true;
+  if (isJobWorkSubpath(relPosix)) return !options.includeJobWork;
   if (!options.includeAssistantWork && isAssistantWorkSubpath(relPosix)) return true;
 
   return false;
@@ -94,11 +95,26 @@ export function categoryForHomePath(relPosix: string): BackupCategory | undefine
     if (parts[1] === "assistants") {
       if (parts[3] === "skills") return "skills";
       if (APP_ENTRIES.has(parts[3] ?? "")) return "apps";
+      return "conversations";
     }
-    if (parts[1] === "groups" && parts[3] === "skills") return "skills";
-    return "conversations";
+    if (parts[1] === "groups") {
+      if (parts[3] === "skills") return "skills";
+      return "conversations";
+    }
+    return undefined;
   }
-  return "conversations";
+  return undefined;
+}
+
+/** 存储占用统计分类：与备份共用 categoryForHomePath，另外区分缓存、迁移备份、助手工作目录与任务工作目录。 */
+export function storageCategoryForHomePath(relPosix: string): StorageCategoryKey {
+  const parts = relPosix.split("/").filter(Boolean);
+  const top = parts[0];
+  if (top === "cache") return "cache";
+  if (top?.startsWith("backup-")) return "backups";
+  if (isJobWorkSubpath(relPosix)) return "jobWork";
+  if (isAssistantWorkSubpath(relPosix)) return "assistantWork";
+  return categoryForHomePath(relPosix) ?? "other";
 }
 
 export interface AppEntry {

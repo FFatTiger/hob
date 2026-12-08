@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cron } from "croner";
-import { DEFAULT_BACKUP_SETTINGS, normalizeBackupSettings } from "../../shared/backup.ts";
+import {
+  BACKUP_CATEGORIES,
+  DEFAULT_BACKUP_SETTINGS,
+  missingBackupFields,
+  normalizeBackupSettings,
+  type BackupMissingField,
+} from "../../shared/backup.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
   BackupArchiveInfo,
@@ -112,6 +118,23 @@ export function readLastRestore(home: string): BackupLastRestore | undefined {
     // 忽略损坏记录
   }
   return undefined;
+}
+
+function missingFieldLabel(field: BackupMissingField): string {
+  switch (field) {
+    case "password": return "备份口令";
+    case "localPath": return "本地目录";
+    case "sftpHost": return "SSH 主机";
+    case "sftpUser": return "SSH 用户名";
+    case "sftpRemoteDir": return "远端目录";
+    case "sftpKey": return "SSH 私钥";
+    case "sftpPassword": return "SSH 密码";
+    case "s3Endpoint": return "S3 Endpoint";
+    case "s3Bucket": return "S3 Bucket";
+    case "s3AccessKey": return "S3 Access Key";
+    case "s3SecretKey": return "S3 Secret Key";
+    case "webdavUrl": return "WebDAV 地址";
+  }
 }
 
 export class BackupService {
@@ -272,6 +295,7 @@ export class BackupService {
   }
 
   saveConfig(body: BackupSaveBody): BackupView | undefined {
+    if (body.revision !== this.runtime.settings.get().revision) return undefined;
     const overrides = this.envOverrides();
     const stored = normalizeBackupSettings(this.runtime.settings.settings.backup, DEFAULT_BACKUP_SETTINGS);
     const nextInput: BackupSettings = {
@@ -287,6 +311,48 @@ export class BackupService {
       nextInput.local = {
         path: validateLocalBackupPath(nextInput.local.path, this.home),
       };
+    }
+
+    const normalized = normalizeBackupSettings(nextInput, stored);
+    if (normalized.enabled) {
+      const allSecrets = readSecrets(this.home);
+      const effectiveSetting = overrides.target
+        ? {
+            ...normalized,
+            targetType: "local" as const,
+            local: { path: this.env.HOB_BACKUP_DIR?.trim() ?? "" },
+          }
+        : normalized;
+      const resolveSecret = (key: string, nextVal: string | undefined, cleared: boolean | undefined) => {
+        if (cleared) return "";
+        if (nextVal) return nextVal;
+        return allSecrets[key] ?? "";
+      };
+      const sshPassword = resolveSecret(BACKUP_SSH_PASSWORD_SECRET, body.secrets?.sshPassword, body.clearSecrets?.sshPassword);
+      const sshKey = resolveSecret(BACKUP_SSH_KEY_SECRET, body.secrets?.sshKey, body.clearSecrets?.sshKey);
+      const s3AccessKey = resolveSecret(BACKUP_S3_ACCESS_KEY_SECRET, body.secrets?.s3AccessKey, body.clearSecrets?.s3AccessKey);
+      const s3SecretKey = resolveSecret(BACKUP_S3_SECRET_KEY_SECRET, body.secrets?.s3SecretKey, body.clearSecrets?.s3SecretKey);
+      const webdavPassword = resolveSecret(BACKUP_WEBDAV_PASSWORD_SECRET, body.secrets?.webdavPassword, body.clearSecrets?.webdavPassword);
+      const password = overrides.password
+        ? (this.env.HOB_BACKUP_PASSWORD ?? "")
+        : resolveSecret(BACKUP_PASSWORD_SECRET, body.secrets?.password, body.clearSecrets?.password);
+
+      const missing = missingBackupFields(effectiveSetting, {
+        password: Boolean(password),
+        sshPassword: Boolean(sshPassword),
+        sshKey: Boolean(sshKey),
+        s3AccessKey: Boolean(s3AccessKey),
+        s3SecretKey: Boolean(s3SecretKey),
+      });
+      if (missing.length > 0) {
+        throw new Error(`无法开启定时备份，请先填写：${missing.map(missingFieldLabel).join("、")}`);
+      }
+      createBackupTargetFromSettings({
+        home: this.home,
+        settings: effectiveSetting,
+        secrets: { sshPassword, sshKey, s3AccessKey, s3SecretKey, webdavPassword },
+        env: this.env,
+      });
     }
 
     const updated = this.runtime.settings.setBackup(body.revision, nextInput);
@@ -480,7 +546,7 @@ export class BackupService {
     try {
       const password = this.encryptionPassword();
       if (settings.encrypt && !password) {
-        throw new Error("未设置备份口令，无法开始加密备份。请先在「设置 → 备份」设置口令。");
+        throw new Error("未设置备份口令，无法开始加密备份。请先在「设置 → 存储与备份」设置口令。");
       }
 
       const target = this.buildTarget(settings);
@@ -492,7 +558,9 @@ export class BackupService {
         home: this.home,
         encrypt: settings.encrypt,
         password,
+        categories: options.preRestore ? [...BACKUP_CATEGORIES] : settings.categories,
         includeAssistantWork: settings.includeAssistantWork,
+        includeJobWork: options.preRestore ? false : settings.includeJobWork,
         excludeDirs,
         createdAt: startedAt,
         preRestore: Boolean(options.preRestore),
@@ -595,7 +663,7 @@ export class BackupService {
       "",
       "3. 恢复方式",
       "   方式 A（界面恢复，适合服务正常运行中）：",
-      "     打开 Hob「设置 → 备份 → 恢复」，选择备份并输入口令，勾选要恢复的类别，确认后重启 Hob 生效。",
+      "     打开 Hob「设置 → 存储与备份 → 恢复」，选择备份并输入口令，勾选要恢复的类别，确认后重启 Hob 生效。",
       "",
       "   方式 B（命令行恢复，适合新机器或 Hob 无法启动时）：",
       "     先停止正在运行的 Hob，然后执行：",

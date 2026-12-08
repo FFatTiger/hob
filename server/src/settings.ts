@@ -287,6 +287,11 @@ function normalizeCleanup(raw: unknown, base: CleanupSettings): CleanupSettings 
     diskFreeMinPercent: isDiskFreeMinPercent(input.diskFreeMinPercent)
       ? input.diskFreeMinPercent
       : base.diskFreeMinPercent,
+    jobWork: typeof input.jobWork === "boolean" ? input.jobWork : base.jobWork,
+    cache: typeof input.cache === "boolean" ? input.cache : base.cache,
+    migrationBackups: typeof input.migrationBackups === "boolean"
+      ? input.migrationBackups
+      : base.migrationBackups,
   };
 }
 

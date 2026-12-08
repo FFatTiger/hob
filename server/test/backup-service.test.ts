@@ -9,6 +9,7 @@ import { BackupService } from "../src/backup.ts";
 import { formatBackupFilename } from "../src/backup-retention.ts";
 import { searchHistory } from "../src/history.ts";
 import type { PushSender } from "../src/push.ts";
+import { SettingsStore } from "../src/settings.ts";
 import { deriveSteps } from "../src/transcript.ts";
 import { makeHob, type TestHob } from "./helpers.ts";
 
@@ -74,7 +75,7 @@ describe("BackupService", () => {
       revision: hob.runtime.settings.get().revision,
       backup: {
         ...DEFAULT_BACKUP_SETTINGS,
-        enabled: true,
+        enabled: false,
         encrypt: true,
         targetType: "local",
         local: { path: backupDir },
@@ -180,6 +181,49 @@ describe("BackupService", () => {
     expect(view.status.archiveCount).toBe(2);
     expect(view.status.nextRunAt).toBeTruthy();
     svc.stop();
+  });
+
+  it("defaults enabled to false on new install while preserving stored enabled=true, and rejects enabling without target or password", () => {
+    const hob = makeTestHob();
+    const initialView = hob.runtime.backup.view();
+    expect(initialView.settings.enabled).toBe(false);
+    expect(initialView.settings.encrypt).toBe(true);
+    expect(initialView.settings.includeJobWork).toBe(false);
+    expect(initialView.settings.categories).toEqual(["conversations", "knowledge", "avatars", "skills", "apps", "settings"]);
+
+    // 已有 settings.json 里存了 enabled: true 时照旧保留，不迁移
+    const existingHome = makeTmp("hob-bk-existing-");
+    mkdirSync(join(existingHome, "system"), { recursive: true });
+    writeFileSync(
+      join(existingHome, "system", "settings.json"),
+      JSON.stringify({ revision: 3, settings: { backup: { enabled: true } } }),
+    );
+    const existingStore = new SettingsStore(existingHome);
+    expect(existingStore.settings.backup?.enabled).toBe(true);
+    expect(existingStore.settings.backup?.categories).toEqual(["conversations", "knowledge", "avatars", "skills", "apps", "settings"]);
+
+    // enabled: true 但缺目标或口令时保存失败，并返回缺什么
+    expect(() =>
+      hob.runtime.backup.saveConfig({
+        revision: hob.runtime.settings.get().revision,
+        backup: { ...DEFAULT_BACKUP_SETTINGS, enabled: true, encrypt: true, targetType: "local", local: { path: "" } },
+      }),
+    ).toThrow(/本地目录.*备份口令|备份口令.*本地目录/);
+
+    const backupDir = makeTmp("hob-bk-valid-");
+    expect(() =>
+      hob.runtime.backup.saveConfig({
+        revision: hob.runtime.settings.get().revision,
+        backup: { ...DEFAULT_BACKUP_SETTINGS, enabled: true, encrypt: true, targetType: "local", local: { path: backupDir } },
+      }),
+    ).toThrow(/备份口令/);
+
+    expect(() =>
+      hob.runtime.backup.saveConfig({
+        revision: hob.runtime.settings.get().revision,
+        backup: { ...DEFAULT_BACKUP_SETTINGS, enabled: true, encrypt: false, targetType: "s3", s3: { endpoint: "", bucket: "", prefix: "", region: "us-east-1" } },
+      }),
+    ).toThrow(/S3 Endpoint/);
   });
 });
 

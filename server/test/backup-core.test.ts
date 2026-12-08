@@ -342,4 +342,64 @@ describe("backup-archive exclusions and manifest", () => {
     expect(existsSync(join(extracted, "home", "assistants", "hob", "work", "scratch.txt"))).toBe(true);
     expect(existsSync(join(extracted, "home", "assistants", "hob", "work", "node_modules"))).toBe(false);
   });
+
+  it("backs up only selected categories plus other, and includes jobWork when enabled", async () => {
+    const { root, home, targetInsideHome } = setupSampleHome();
+    writeFileSync(join(home, "custom-note.txt"), "keep-other");
+    mkdirSync(join(home, "assistants", "hob", "jobs", "j1", "work", "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(home, "assistants", "hob", "jobs", "j1", "work", "node_modules", "dep", "x.js"), "skip-me");
+
+    const onlyConv = await createBackupArchive({
+      home,
+      outputDir: join(root, "out-conv"),
+      encrypt: false,
+      categories: ["conversations"],
+      includeAssistantWork: false,
+      includeJobWork: false,
+      excludeDirs: [targetInsideHome],
+    });
+    const manifestConv = await inspectBackupArchive(onlyConv.archivePath);
+    expect(manifestConv.categories).toEqual(["conversations"]);
+
+    const extConv = join(root, "ext-conv");
+    await extractBackupArchive(onlyConv.archivePath, extConv);
+    expect(existsSync(join(extConv, "home", "assistants", "hob", "router.jsonl"))).toBe(true);
+    expect(existsSync(join(extConv, "home", "custom-note.txt"))).toBe(true);
+    expect(existsSync(join(extConv, "home", "knowledge"))).toBe(false);
+    expect(existsSync(join(extConv, "home", "avatars"))).toBe(false);
+    expect(existsSync(join(extConv, "home", "assistants", "hob", "jobs", "j1", "work", "temp.log"))).toBe(false);
+
+    // 勾选任务工作目录后，工作目录进入备份但仍排除 node_modules
+    const withJobWork = await createBackupArchive({
+      home,
+      outputDir: join(root, "out-jobwork"),
+      encrypt: false,
+      categories: ["conversations"],
+      includeAssistantWork: false,
+      includeJobWork: true,
+      excludeDirs: [targetInsideHome],
+    });
+    const extJobWork = join(root, "ext-jobwork");
+    await extractBackupArchive(withJobWork.archivePath, extJobWork);
+    expect(existsSync(join(extJobWork, "home", "assistants", "hob", "jobs", "j1", "work", "temp.log"))).toBe(true);
+    expect(existsSync(join(extJobWork, "home", "assistants", "hob", "jobs", "j1", "work", "node_modules"))).toBe(false);
+
+    // 一类都没选时照常跑，只备「其他」
+    const onlyOther = await createBackupArchive({
+      home,
+      outputDir: join(root, "out-empty"),
+      encrypt: false,
+      categories: [],
+      includeAssistantWork: false,
+      includeJobWork: false,
+      excludeDirs: [targetInsideHome],
+    });
+    const manifestOther = await inspectBackupArchive(onlyOther.archivePath);
+    expect(manifestOther.categories).toEqual([]);
+    const extOther = join(root, "ext-empty");
+    await extractBackupArchive(onlyOther.archivePath, extOther);
+    expect(existsSync(join(extOther, "home", "custom-note.txt"))).toBe(true);
+    expect(existsSync(join(extOther, "home", "knowledge"))).toBe(false);
+    expect(existsSync(join(extOther, "home", "assistants"))).toBe(false);
+  });
 });

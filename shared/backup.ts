@@ -16,10 +16,12 @@ export const DEFAULT_BACKUP_RETENTION: BackupRetentionSettings = {
 };
 
 export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
-  enabled: true,
+  enabled: false,
   time: "04:00",
   encrypt: true,
+  categories: [...BACKUP_CATEGORIES],
   includeAssistantWork: false,
+  includeJobWork: false,
   targetType: "local",
   local: { path: "" },
   sftp: { host: "", port: 22, user: "", remoteDir: "", auth: "key" },
@@ -27,6 +29,53 @@ export const DEFAULT_BACKUP_SETTINGS: BackupSettings = {
   webdav: { url: "", user: "" },
   retention: { ...DEFAULT_BACKUP_RETENTION },
 };
+
+export type BackupMissingField =
+  | "password"
+  | "localPath"
+  | "sftpHost"
+  | "sftpUser"
+  | "sftpRemoteDir"
+  | "sftpKey"
+  | "sftpPassword"
+  | "s3Endpoint"
+  | "s3Bucket"
+  | "s3AccessKey"
+  | "s3SecretKey"
+  | "webdavUrl";
+
+export function missingBackupFields(
+  settings: BackupSettings,
+  secrets: {
+    password?: boolean;
+    sshPassword?: boolean;
+    sshKey?: boolean;
+    s3AccessKey?: boolean;
+    s3SecretKey?: boolean;
+  },
+): BackupMissingField[] {
+  const missing: BackupMissingField[] = [];
+  if (settings.targetType === "local") {
+    if (!settings.local.path.trim()) missing.push("localPath");
+  } else if (settings.targetType === "sftp") {
+    if (!settings.sftp.host.trim()) missing.push("sftpHost");
+    if (!settings.sftp.user.trim()) missing.push("sftpUser");
+    if (!settings.sftp.remoteDir.trim()) missing.push("sftpRemoteDir");
+    if (settings.sftp.auth === "key" && !secrets.sshKey) missing.push("sftpKey");
+    if (settings.sftp.auth === "password" && !secrets.sshPassword) missing.push("sftpPassword");
+  } else if (settings.targetType === "s3") {
+    if (!settings.s3.endpoint.trim()) missing.push("s3Endpoint");
+    if (!settings.s3.bucket.trim()) missing.push("s3Bucket");
+    if (!secrets.s3AccessKey) missing.push("s3AccessKey");
+    if (!secrets.s3SecretKey) missing.push("s3SecretKey");
+  } else if (settings.targetType === "webdav") {
+    if (!settings.webdav.url.trim()) missing.push("webdavUrl");
+  }
+  if (settings.encrypt && !secrets.password) {
+    missing.push("password");
+  }
+  return missing;
+}
 
 export function isBackupClockTime(value: unknown): value is string {
   return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value.trim());
@@ -54,12 +103,17 @@ export function normalizeBackupSettings(raw: unknown, base: BackupSettings = DEF
   const port = typeof sftp.port === "number" && Number.isInteger(sftp.port) && sftp.port >= 1 && sftp.port <= 65535
     ? sftp.port
     : base.sftp.port;
+  const categories = Array.isArray(input.categories)
+    ? [...new Set(input.categories.filter((c): c is BackupCategory => BACKUP_CATEGORIES.includes(c)))]
+    : [...base.categories];
 
   return {
     enabled: typeof input.enabled === "boolean" ? input.enabled : base.enabled,
     time: isBackupClockTime(input.time) ? input.time.trim() : base.time,
     encrypt: typeof input.encrypt === "boolean" ? input.encrypt : base.encrypt,
+    categories,
     includeAssistantWork: typeof input.includeAssistantWork === "boolean" ? input.includeAssistantWork : base.includeAssistantWork,
+    includeJobWork: typeof input.includeJobWork === "boolean" ? input.includeJobWork : base.includeJobWork,
     targetType,
     local: {
       path: typeof local.path === "string" ? local.path.trim() : base.local.path,

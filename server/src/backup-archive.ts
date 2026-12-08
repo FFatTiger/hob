@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
+import { BACKUP_CATEGORIES } from "../../shared/backup.ts";
 import type {
   BackupAppManifestEntry,
   BackupCategory,
@@ -26,8 +27,10 @@ import {
   categoryForHomePath,
   discoverApps,
   discoverDeliverables,
+  isAssistantWorkSubpath,
   isExcludedHomePath,
   isInside,
+  isJobWorkSubpath,
   tryRealpath,
   walkTree,
   type AppEntry,
@@ -47,7 +50,9 @@ export interface CreateBackupStreamOptions {
   home: string;
   encrypt: boolean;
   password?: string;
+  categories?: BackupCategory[];
   includeAssistantWork: boolean;
+  includeJobWork?: boolean;
   excludeDirs?: string[];
   hobVersion?: string;
   createdAt?: Date;
@@ -100,49 +105,85 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
   const archiveName = formatBackupFilename(createdAt, options.encrypt, Boolean(options.preRestore));
 
   const realExcludeDirs = (options.excludeDirs ?? []).map((dir) => tryRealpath(dir));
-  const deliverables = discoverDeliverables(options.home);
-  const apps = discoverApps(options.home);
+  const selected = new Set<BackupCategory>(options.categories ?? BACKUP_CATEGORIES);
+  const includeJobWork = Boolean(options.includeJobWork);
+  const deliverables = (selected.has("conversations") || includeJobWork)
+    ? discoverDeliverables(options.home)
+    : [];
+  const apps = selected.has("apps") ? discoverApps(options.home) : [];
 
   const homeWalk = walkTree(options.home, (relPosix, _name, fullPath, realPath, isDirectory) => {
     const resolvedReal = isDirectory ? realPath : tryRealpath(fullPath);
     return isExcludedHomePath(relPosix, {
       includeAssistantWork: options.includeAssistantWork,
+      includeJobWork,
       excludeRealDirs: realExcludeDirs,
       realPath: resolvedReal,
     });
   });
 
+  const shouldKeepHomeFile = (relPosix: string): boolean => {
+    if (isJobWorkSubpath(relPosix)) return includeJobWork;
+    if (isAssistantWorkSubpath(relPosix)) return options.includeAssistantWork;
+    const cat = categoryForHomePath(relPosix);
+    return cat === undefined || selected.has(cat);
+  };
+
+  const dirMeta = new Map<string, WalkedNode>();
+  const walkedFileDirs = new Set<string>();
   const homeMap = new Map<string, WalkedNode>();
   for (const node of homeWalk.nodes) {
-    homeMap.set(node.relPosix, node);
+    if (node.kind === "dir") {
+      dirMeta.set(node.relPosix, node);
+      continue;
+    }
+    const parts = node.relPosix.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      walkedFileDirs.add(parts.slice(0, i).join("/"));
+    }
+    if (shouldKeepHomeFile(node.relPosix)) {
+      homeMap.set(node.relPosix, node);
+    }
   }
 
-  let extraFileCount = 0;
-  let extraBytes = 0;
-  const manifestDeliverables: BackupDeliverableEntry[] = [];
-  for (const deliv of deliverables) {
-    const parts = deliv.relFromHome.split("/");
+  const ensureParentDirs = (relPosix: string) => {
+    const parts = relPosix.split("/");
     for (let i = 1; i < parts.length; i += 1) {
       const dirRel = parts.slice(0, i).join("/");
-      if (!homeMap.has(dirRel)) {
-        const dirFull = join(options.home, dirRel);
-        let mtime = createdAt;
-        let mode = 0o755;
-        try {
-          const st = statSync(dirFull);
-          mtime = st.mtime;
-          mode = st.mode & 0o777;
-        } catch { /* ignore */ }
-        homeMap.set(dirRel, {
-          relPosix: dirRel,
-          fullPath: dirFull,
-          kind: "dir",
-          mode,
-          mtime,
-          size: 0,
-        });
+      if (homeMap.has(dirRel)) continue;
+      const existing = dirMeta.get(dirRel);
+      if (existing) {
+        homeMap.set(dirRel, existing);
+        continue;
       }
+      const dirFull = join(options.home, dirRel);
+      let mtime = createdAt;
+      let mode = 0o755;
+      try {
+        const st = statSync(dirFull);
+        mtime = st.mtime;
+        mode = st.mode & 0o777;
+      } catch { /* ignore */ }
+      homeMap.set(dirRel, {
+        relPosix: dirRel,
+        fullPath: dirFull,
+        kind: "dir",
+        mode,
+        mtime,
+        size: 0,
+      });
     }
+  };
+
+  for (const relPosix of [...homeMap.keys()]) {
+    ensureParentDirs(relPosix);
+  }
+
+  const deliverableRelSet = new Set<string>();
+  const manifestDeliverables: BackupDeliverableEntry[] = [];
+  for (const deliv of deliverables) {
+    ensureParentDirs(deliv.relFromHome);
+    deliverableRelSet.add(deliv.relFromHome);
     if (!homeMap.has(deliv.relFromHome)) {
       try {
         const st = statSync(deliv.realPath);
@@ -155,8 +196,6 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
             mtime: st.mtime,
             size: st.size,
           });
-          extraFileCount += 1;
-          extraBytes += st.size;
         }
       } catch { /* ignore */ }
     }
@@ -167,6 +206,23 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
       archivePath: `home/${deliv.relFromHome}`,
       ...(deliv.archived ? { archived: true, archiveFolder: deliv.archiveFolder } : {}),
     });
+  }
+
+  // 保留原本就为空且属于选中范围的目录（多类别容器目录仅在包含已保留子项时才保留）
+  const isContainerDir = (relPosix: string): boolean => {
+    const parts = relPosix.split("/");
+    if (parts[0] === "assistants" && (parts.length <= 2 || (parts[2] === "jobs" && parts.length <= 4))) return true;
+    if (parts[0] === "groups" && parts.length <= 2) return true;
+    if (parts[0] === "archive" && (parts.length <= 3 || (parts[1] === "assistants" && parts[3] === "jobs" && parts.length <= 5))) return true;
+    return false;
+  };
+  for (const [dirRel, node] of dirMeta) {
+    if (homeMap.has(dirRel)) continue;
+    if (walkedFileDirs.has(dirRel) || isContainerDir(dirRel)) continue;
+    if (shouldKeepHomeFile(dirRel)) {
+      ensureParentDirs(dirRel);
+      homeMap.set(dirRel, node);
+    }
   }
 
   const sortedHomeNodes = [...homeMap.values()].sort((a, b) => a.relPosix.localeCompare(b.relPosix));
@@ -201,20 +257,37 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
   }
 
   const categorySet = new Set<BackupCategory>();
+  let homeFileCount = 0;
+  let homeRawBytes = 0;
   for (const node of sortedHomeNodes) {
+    if (node.kind !== "dir") {
+      homeFileCount += 1;
+      homeRawBytes += node.size;
+    }
+    if (isJobWorkSubpath(node.relPosix)) {
+      if (selected.has("conversations") && deliverableRelSet.has(node.relPosix)) {
+        categorySet.add("conversations");
+      }
+      continue;
+    }
+    if (isAssistantWorkSubpath(node.relPosix)) {
+      if (selected.has("conversations")) categorySet.add("conversations");
+      continue;
+    }
     const cat = categoryForHomePath(node.relPosix);
-    if (cat) categorySet.add(cat);
+    if (cat && selected.has(cat)) categorySet.add(cat);
   }
-  if (manifestApps.length > 0) categorySet.add("apps");
+  if (manifestApps.length > 0 && selected.has("apps")) categorySet.add("apps");
 
   const manifest: BackupManifest = {
     formatVersion: 1,
     hobVersion: options.hobVersion ?? readCurrentVersion(),
     createdAt: createdAt.toISOString(),
     categories: [...categorySet],
-    fileCount: homeWalk.fileCount + extraFileCount + appFileCount,
-    rawBytes: homeWalk.rawBytes + extraBytes + appRawBytes,
+    fileCount: homeFileCount + appFileCount,
+    rawBytes: homeRawBytes + appRawBytes,
     includeAssistantWork: options.includeAssistantWork,
+    ...(includeJobWork ? { includeJobWork: true } : {}),
     apps: manifestApps,
     ...(manifestDeliverables.length ? { deliverables: manifestDeliverables } : {}),
   };

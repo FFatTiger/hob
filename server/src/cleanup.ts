@@ -11,7 +11,6 @@ import {
   statfsSync,
   unlinkSync,
   writeFileSync,
-  type Dirent,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { Cron } from "croner";
@@ -29,6 +28,7 @@ import type {
   StorageCategoryKey,
   StorageStats,
 } from "../../shared/types.ts";
+import { normalizePosix, storageCategoryForHomePath } from "./backup-scope.ts";
 import { archiveAssistantsDir, assistantAppsPath, systemDir } from "./config.ts";
 import { isCurrentLayout } from "./layout.ts";
 import type { Bus } from "./bus.ts";
@@ -379,6 +379,20 @@ function fmtMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const EXPECTED_STORAGE_KEYS: readonly StorageCategoryKey[] = [
+  "conversations",
+  "knowledge",
+  "avatars",
+  "skills",
+  "apps",
+  "settings",
+  "assistantWork",
+  "jobWork",
+  "cache",
+  "backups",
+  "other",
+];
+
 export class CleanupService {
   private startupTimer?: ReturnType<typeof setTimeout>;
   private cron?: Cron;
@@ -413,7 +427,13 @@ export class CleanupService {
   private loadCachedStats(): StorageStats | undefined {
     try {
       const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as StorageStats;
-      if (raw && typeof raw === "object" && typeof raw.computedAt === "string" && Array.isArray(raw.categories)) {
+      if (
+        raw
+        && typeof raw === "object"
+        && typeof raw.computedAt === "string"
+        && Array.isArray(raw.categories)
+        && EXPECTED_STORAGE_KEYS.every((k) => raw.categories.some((c) => c?.key === k))
+      ) {
         return { ...raw, cleaning: false };
       }
     } catch {
@@ -525,9 +545,15 @@ export class CleanupService {
     const settings = cleanupSettings(this.options.settings.settings);
     const realHome = safeRealpath(resolve(this.home)) ?? resolve(this.home);
 
-    const jobResult = await this.cleanJobWorks(realHome, settings, nowMs, nowIso);
-    const cacheResult = await this.cleanCache(realHome, nowMs);
-    const backupResult = await this.cleanBackups(realHome, nowMs);
+    const jobResult = settings.jobWork
+      ? await this.cleanJobWorks(realHome, settings, nowMs, nowIso)
+      : { items: [], bytesFreed: 0 };
+    const cacheResult = settings.cache
+      ? await this.cleanCache(realHome, nowMs)
+      : { removed: 0, bytesFreed: 0 };
+    const backupResult = settings.migrationBackups
+      ? await this.cleanBackups(realHome, nowMs)
+      : { removed: 0, bytesFreed: 0 };
 
     const totalBytesFreed =
       jobResult.bytesFreed + cacheResult.bytesFreed + backupResult.bytesFreed;
@@ -803,205 +829,57 @@ export class CleanupService {
     return { removed, bytesFreed };
   }
 
-  /** 统计 HOB_HOME 各类占用和外部应用目录占用。 */
+  /** 统计 HOB_HOME 各类占用和外部应用目录占用（分类与 backup-scope.ts 的 categoryForHomePath 一致）。 */
   async computeStorageStats(lastCleanupOverride?: CleanupRunResult): Promise<StorageStats> {
     const totals: Record<StorageCategoryKey, number> = {
-      jobWork: 0,
-      assistantWork: 0,
-      apps: 0,
       conversations: 0,
       knowledge: 0,
+      avatars: 0,
+      skills: 0,
+      apps: 0,
+      settings: 0,
+      assistantWork: 0,
+      jobWork: 0,
       cache: 0,
       backups: 0,
       other: 0,
     };
 
     const realHome = safeRealpath(resolve(this.home)) ?? resolve(this.home);
+    const stack: Array<{ dir: string; relDir: string }> = [{ dir: realHome, relDir: "" }];
+    let visited = 0;
 
-    const classifyAssistantDir = async (dir: string): Promise<void> => {
+    while (stack.length) {
+      const current = stack.pop()!;
       let entries;
       try {
-        entries = readdirSync(dir, { withFileTypes: true });
+        entries = readdirSync(current.dir, { withFileTypes: true });
       } catch {
-        return;
+        continue;
       }
       for (const entry of entries) {
-        const full = join(dir, entry.name);
-        if (entry.isSymbolicLink() || entry.isFile()) {
-          const m = await measureEntry(full);
-          if (entry.name === "router.jsonl") totals.conversations += m.bytes;
-          else totals.other += m.bytes;
+        const full = join(current.dir, entry.name);
+        const relPosix = current.relDir ? `${current.relDir}/${normalizePosix(entry.name)}` : normalizePosix(entry.name);
+        let st;
+        try {
+          st = lstatSync(full);
+        } catch {
           continue;
         }
-        if (!entry.isDirectory()) continue;
-        if (entry.name === "work") {
-          totals.assistantWork += (await measureEntry(full)).bytes;
-        } else if (entry.name === "feed") {
-          totals.conversations += (await measureEntry(full)).bytes;
-        } else if (entry.name === "topics") {
-          await classifyTopicsDir(full);
-        } else if (entry.name === "jobs") {
-          await classifyJobsDir(full);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          const cat = storageCategoryForHomePath(relPosix);
+          totals[cat] += st.size;
         } else {
-          totals.other += (await measureEntry(full)).bytes;
+          stack.push({ dir: full, relDir: relPosix });
         }
-      }
-    };
-
-    const classifyTopicsDir = async (topicsDir: string): Promise<void> => {
-      let entries;
-      try {
-        entries = readdirSync(topicsDir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const topic of entries) {
-        const topicPath = join(topicsDir, topic.name);
-        if (!topic.isDirectory() || topic.isSymbolicLink()) {
-          totals.other += (await measureEntry(topicPath)).bytes;
-          continue;
-        }
-        let sub;
-        try {
-          sub = readdirSync(topicPath, { withFileTypes: true });
-        } catch {
-          continue;
-        }
-        for (const item of sub) {
-          const full = join(topicPath, item.name);
-          const m = await measureEntry(full);
-          if (item.name === "router.jsonl") totals.conversations += m.bytes;
-          else totals.other += m.bytes;
-        }
-      }
-    };
-
-    const classifyJobsDir = async (jobsDir: string): Promise<void> => {
-      let entries;
-      try {
-        entries = readdirSync(jobsDir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const jobEntry of entries) {
-        const jobPath = join(jobsDir, jobEntry.name);
-        if (!jobEntry.isDirectory() || jobEntry.isSymbolicLink()) {
-          totals.other += (await measureEntry(jobPath)).bytes;
-          continue;
-        }
-        let sub;
-        try {
-          sub = readdirSync(jobPath, { withFileTypes: true });
-        } catch {
-          continue;
-        }
-        for (const item of sub) {
-          const full = join(jobPath, item.name);
-          if (item.name === "work" && item.isDirectory() && !item.isSymbolicLink()) {
-            totals.jobWork += (await measureEntry(full)).bytes;
-          } else if (item.name === "worker.jsonl" || item.name === "steps") {
-            totals.conversations += (await measureEntry(full)).bytes;
-          } else {
-            totals.other += (await measureEntry(full)).bytes;
-          }
-        }
-      }
-    };
-
-    const classifyGroupDir = async (dir: string): Promise<void> => {
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const full = join(dir, entry.name);
-        if (entry.name === "timeline.jsonl" || entry.name === "members") {
-          totals.conversations += (await measureEntry(full)).bytes;
-        } else if (entry.name === "topics" && entry.isDirectory() && !entry.isSymbolicLink()) {
-          let topics;
-          try {
-            topics = readdirSync(full, { withFileTypes: true });
-          } catch {
-            continue;
-          }
-          for (const topic of topics) {
-            const tp = join(full, topic.name);
-            if (topic.isDirectory() && !topic.isSymbolicLink()) await classifyGroupDir(tp);
-            else totals.other += (await measureEntry(tp)).bytes;
-          }
-        } else {
-          totals.other += (await measureEntry(full)).bytes;
-        }
-      }
-    };
-
-    let rootEntries: Dirent[] = [];
-    try {
-      rootEntries = readdirSync(realHome, { withFileTypes: true });
-    } catch {
-      rootEntries = [];
-    }
-
-    for (const entry of rootEntries) {
-      const full = join(realHome, entry.name);
-      if (entry.name === "cache") {
-        totals.cache += (await measureEntry(full)).bytes;
-      } else if (entry.name === "knowledge") {
-        totals.knowledge += (await measureEntry(full)).bytes;
-      } else if (entry.name.startsWith("backup-")) {
-        totals.backups += (await measureEntry(full)).bytes;
-      } else if (entry.name === "assistants" && entry.isDirectory() && !entry.isSymbolicLink()) {
-        try {
-          for (const child of readdirSync(full, { withFileTypes: true })) {
-            const p = join(full, child.name);
-            if (child.isDirectory() && !child.isSymbolicLink()) await classifyAssistantDir(p);
-            else totals.other += (await measureEntry(p)).bytes;
-          }
-        } catch {
-          // ignore
-        }
-      } else if (entry.name === "groups" && entry.isDirectory() && !entry.isSymbolicLink()) {
-        try {
-          for (const child of readdirSync(full, { withFileTypes: true })) {
-            const p = join(full, child.name);
-            if (child.isDirectory() && !child.isSymbolicLink()) await classifyGroupDir(p);
-            else totals.other += (await measureEntry(p)).bytes;
-          }
-        } catch {
-          // ignore
-        }
-      } else if (entry.name === "archive" && entry.isDirectory() && !entry.isSymbolicLink()) {
-        try {
-          for (const sub of readdirSync(full, { withFileTypes: true })) {
-            const subPath = join(full, sub.name);
-            if (sub.name === "assistants" && sub.isDirectory() && !sub.isSymbolicLink()) {
-              for (const child of readdirSync(subPath, { withFileTypes: true })) {
-                const p = join(subPath, child.name);
-                if (child.isDirectory() && !child.isSymbolicLink()) await classifyAssistantDir(p);
-                else totals.other += (await measureEntry(p)).bytes;
-              }
-            } else if (sub.name === "groups" && sub.isDirectory() && !sub.isSymbolicLink()) {
-              for (const child of readdirSync(subPath, { withFileTypes: true })) {
-                const p = join(subPath, child.name);
-                if (child.isDirectory() && !child.isSymbolicLink()) await classifyGroupDir(p);
-                else totals.other += (await measureEntry(p)).bytes;
-              }
-            } else {
-              totals.other += (await measureEntry(subPath)).bytes;
-            }
-          }
-        } catch {
-          // ignore
-        }
-      } else {
-        totals.other += (await measureEntry(full)).bytes;
+        visited += 1;
+        if (visited % YIELD_EVERY === 0) await yieldLoop();
       }
     }
 
-    // 应用目录合计（去重嵌套目录）
+    // 外部应用目录合计（去掉已落入 HOB_HOME 的目录避免与 app-code 等重复统计，并去重嵌套目录）
     const appRoots = this.protectedAppDirs()
+      .filter((dir) => !isSameOrInside(realHome, dir))
       .sort((a, b) => a.length - b.length)
       .filter((dir, index, arr) => !arr.slice(0, index).some((parent) => isSameOrInside(parent, dir)));
     for (const dir of appRoots) {
@@ -1020,11 +898,14 @@ export class CleanupService {
     }
 
     const categories: StorageCategory[] = [
-      { key: "jobWork", bytes: totals.jobWork, autoClean: true },
-      { key: "assistantWork", bytes: totals.assistantWork, autoClean: false },
-      { key: "apps", bytes: totals.apps, autoClean: false },
       { key: "conversations", bytes: totals.conversations, autoClean: false },
       { key: "knowledge", bytes: totals.knowledge, autoClean: false },
+      { key: "avatars", bytes: totals.avatars, autoClean: false },
+      { key: "skills", bytes: totals.skills, autoClean: false },
+      { key: "apps", bytes: totals.apps, autoClean: false },
+      { key: "settings", bytes: totals.settings, autoClean: false },
+      { key: "assistantWork", bytes: totals.assistantWork, autoClean: false },
+      { key: "jobWork", bytes: totals.jobWork, autoClean: true },
       { key: "cache", bytes: totals.cache, autoClean: true },
       { key: "backups", bytes: totals.backups, autoClean: true },
       { key: "other", bytes: totals.other, autoClean: false },

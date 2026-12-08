@@ -47,8 +47,16 @@ function signature(frame: Frame): string {
 describe("手机从对话返回首页时列表位置", () => {
   // 并发全量测试时首次加载页面可能较慢，断言仍只观察返回后的两秒。
   it.each<Scenario>(["unread", "replied", "replying", "visibility"])("%s：返回前已收到的状态在返回后两秒内保持稳定", async (scenario) => {
+    await page.clock.install();
     await fixture();
-    const result = await page.evaluate((name) => (window as unknown as { __homeReturn: Probe }).__homeReturn.run(name), scenario);
+    let done = false;
+    const runPromise = page
+      .evaluate((name) => (window as unknown as { __homeReturn: Probe }).__homeReturn.run(name), scenario)
+      .finally(() => { done = true; });
+    while (!done) {
+      await page.clock.runFor(100);
+    }
+    const result = await runPromise;
     const positions = [result.beforeReturn, ...result.frames].map(signature);
     expect(new Set(positions).size).toBe(1);
     expect(result.beforeReturn.map((row) => row.id)).toEqual(["recent", "done", "quiet"]);

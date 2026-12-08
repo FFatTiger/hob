@@ -106,7 +106,8 @@ export class RfbClientFilter {
   }
 }
 
-export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeTimeoutMs?: number }): { handle: (req: IncomingMessage, socket: Duplex, head: Buffer) => void; close: () => void } {
+  const handshakeTimeoutMs = options?.handshakeTimeoutMs ?? VNC_HANDSHAKE_TIMEOUT_MS;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576 });
   const handle = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pendingError = () => undefined;
@@ -141,7 +142,7 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
       upstream.terminate();
       reject("502 Bad Gateway");
     };
-    const deadline = setTimeout(failed, VNC_HANDSHAKE_TIMEOUT_MS);
+    const deadline = setTimeout(failed, handshakeTimeoutMs);
     deadline.unref();
     // 一直挂着：settled 之后它什么都不做，只是不让上游的错误变成未处理异常
     upstream.on("error", failed);
@@ -182,8 +183,8 @@ export function createDesktopUpgrade(runtime: HobRuntime): { handle: (req: Incom
   };
 }
 
-export function attachDesktopWebSocket(server: ReturnType<typeof serve>, runtime: HobRuntime): () => void {
-  const endpoint = createDesktopUpgrade(runtime);
+export function attachDesktopWebSocket(server: ReturnType<typeof serve>, runtime: HobRuntime, options?: { handshakeTimeoutMs?: number }): () => void {
+  const endpoint = createDesktopUpgrade(runtime, options);
   const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     let pathname = "";
     try { pathname = new URL(req.url ?? "/", "http://localhost").pathname; } catch { return; }

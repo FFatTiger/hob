@@ -353,10 +353,11 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     const turns = captured.slice(start);
     expect(turns).toHaveLength(4);
 
-    // 确认 pi-memory 确实注入了记忆且去掉了会变的快照原因/时间戳，保留了正文条目时间标记
+    // 确认 pi-memory 确实注入了记忆且去掉了会变的快照原因/时间戳及英文说明，保留了正文条目时间标记
     const sys1 = extractSystemText(turns[0].body.system);
     expect(sys1).toContain("## Memory");
-    expect(sys1).toContain("(Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)");
+    expect(sys1).not.toContain("Use memory_search");
+    expect(sys1).not.toContain("The following memory files have been loaded");
     expect(sys1).toContain(memoryEntry);
     expect(sys1).not.toMatch(/Snapshot [^\n.]* at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
 

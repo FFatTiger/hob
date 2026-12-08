@@ -38,6 +38,8 @@ export interface MemoryExtensionSpec {
   env?: Record<string, string>;
   filterTool?: (toolName: string) => boolean;
   stabilizePrompt?: (text: string) => string;
+  /** 同一会话内冻住首轮注入的记忆快照，直到会话重开或压缩后再重取。 */
+  freezePromptInSession?: boolean;
   bindExtensions?: boolean;
 }
 

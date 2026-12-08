@@ -1,0 +1,315 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HobEvent } from "../../shared/types.ts";
+import { runCli } from "../src/cli.ts";
+import { createCliClient, normalizeConnectHost, readLocalConfigSnapshot, type CliClient } from "../src/cli-client.ts";
+import { buildWaybarPayload, createNotifySendNotifier, NotificationTracker, type DesktopNotification, type StatusSummary } from "../src/cli-status.ts";
+import { LAYOUT_VERSION, layoutFile, writeConfig } from "../src/config.ts";
+import { createApp } from "../src/http.ts";
+import { makeHob } from "./helpers.ts";
+
+const hobs: ReturnType<typeof makeHob>[] = [];
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const hob of hobs.splice(0)) hob.close();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeAppFetch(app: ReturnType<typeof createApp>): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+    return await app.request(`${url.pathname}${url.search}`, init);
+  }) as typeof fetch;
+}
+
+describe("hob CLI 入口、status、doctor 与 Linux 桌面联动", () => {
+  it("支持 --help、--version、子命令帮助并对非法命令返回退出码 1", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(await runCli(["--help"], { stdout: (s) => out.push(s), stderr: (s) => err.push(s) })).toBe(0);
+    expect(out.join("")).toContain("hob status");
+    expect(out.join("")).toContain("hob doctor");
+
+    out.length = 0;
+    expect(await runCli(["--version"], { stdout: (s) => out.push(s), stderr: (s) => err.push(s) })).toBe(0);
+    expect(out.join("").trim()).toMatch(/^hob \d+\.\d+\.\d+/);
+
+    out.length = 0;
+    expect(await runCli(["status", "--help"], { stdout: (s) => out.push(s), stderr: (s) => err.push(s) })).toBe(0);
+    expect(out.join("")).toContain("--format");
+    expect(out.join("")).toContain("--notify");
+
+    err.length = 0;
+    expect(await runCli(["unknown-cmd"], { stdout: () => undefined, stderr: (s) => err.push(s) })).toBe(1);
+    expect(err.join("")).toContain("未知命令");
+
+    err.length = 0;
+    expect(await runCli(["status", "--format", "xml"], { stdout: () => undefined, stderr: (s) => err.push(s) })).toBe(1);
+    expect(err.join("")).toContain("不支持的输出格式");
+  });
+
+  it("规范化通配监听地址为本机可连接地址", () => {
+    expect(normalizeConnectHost("0.0.0.0")).toBe("127.0.0.1");
+    expect(normalizeConnectHost("*")).toBe("127.0.0.1");
+    expect(normalizeConnectHost("::")).toBe("[::1]");
+    expect(normalizeConnectHost("127.0.0.1")).toBe("127.0.0.1");
+    expect(normalizeConnectHost("hob.local")).toBe("hob.local");
+  });
+
+  it("用 HOB_HOME/system/config.json 的 cookieSecret 签发内存 Cookie 免密读取 status", async () => {
+    const hob = makeHob();
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+    writeFileSync(layoutFile(hob.home), JSON.stringify({ version: LAYOUT_VERSION }));
+    hob.runtime.store.saveApproval({
+      id: "apr-1",
+      assistantId: "hob",
+      title: "允许部署到测试环境吗？",
+      options: [{ key: "A", label: "允许" }, { key: "B", label: "拒绝" }],
+      status: "pending",
+      source: "router",
+      createdAt: new Date().toISOString(),
+    });
+    hob.runtime.store.saveJob({
+      id: "t-cli1",
+      assistantId: "hob",
+      assistantName: "Hob",
+      title: "检查构建日志",
+      instruction: "检查最新构建",
+      status: "running",
+      createdAt: new Date().toISOString(),
+      stats: { reads: 1, commands: 1, edits: 0 },
+      activity: [{ at: new Date().toISOString(), verb: "跑", text: "npm test" }],
+    });
+
+    const app = createApp(hob.runtime, { home: hob.home });
+    const fetchImpl = makeAppFetch(app);
+
+    // 验证 JSON 模式
+    const jsonOut: string[] = [];
+    const codeJson = await runCli(["status", "--home", hob.home, "--json"], {
+      stdout: (s) => jsonOut.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      isTTY: false,
+    });
+    expect(codeJson).toBe(0);
+    const summary = JSON.parse(jsonOut.join("")) as StatusSummary;
+    expect(summary.running).toBe(true);
+    expect(summary.approvals.pending).toBe(1);
+    expect(summary.jobs.running).toBe(1);
+    expect(summary.jobs.active[0]?.step).toBe("npm test");
+
+    // 验证 Waybar 格式（有待确认审批时 class 为 waiting）
+    const waybarOut: string[] = [];
+    const codeWaybar = await runCli(["status", "--home", hob.home, "--format", "waybar"], {
+      stdout: (s) => waybarOut.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      isTTY: false,
+    });
+    expect(codeWaybar).toBe(0);
+    const waybar = JSON.parse(waybarOut.join("")) as { text: string; tooltip: string; class: string };
+    expect(waybar.class).toBe("waiting");
+    expect(waybar.text).toContain("1?");
+    expect(waybar.tooltip).toContain("允许部署到测试环境吗？");
+
+    // 验证文本看板模式（含像素火苗、任务和审批）
+    const textOut: string[] = [];
+    const codeText = await runCli(["status", "--home", hob.home, "--no-color"], {
+      stdout: (s) => textOut.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      isTTY: false,
+    });
+    expect(codeText).toBe(0);
+    const rendered = textOut.join("");
+    expect(rendered).toContain("运行中");
+    expect(rendered).toContain("检查构建日志");
+    expect(rendered).toContain("允许部署到测试环境吗？");
+    expect(rendered).toContain("█");
+  });
+
+  it("在服务离线时优雅降级并读取本地 HOB_HOME 概况", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hob-cli-offline-"));
+    tempDirs.push(dir);
+    mkdirSync(join(dir, "assistants", "hob"), { recursive: true });
+    writeFileSync(layoutFile(dir), JSON.stringify({ version: LAYOUT_VERSION }));
+    writeFileSync(join(dir, "assistants", "hob", "profile.json"), JSON.stringify({ id: "hob", name: "Hob", sprite: "hob" }));
+
+    const failFetch = (async () => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
+    const out: string[] = [];
+    const code = await runCli(["status", "--home", dir, "--json"], {
+      stdout: (s) => out.push(s),
+      stderr: () => undefined,
+      fetchImpl: failFetch,
+    });
+    expect(code).toBe(0);
+    const parsed = JSON.parse(out.join("")) as StatusSummary;
+    expect(parsed.running).toBe(false);
+    expect(parsed.assistants.total).toBe(1);
+    expect(parsed.layoutVersion).toBe(LAYOUT_VERSION);
+    expect(buildWaybarPayload(parsed).class).toBe("offline");
+  });
+
+  it("hob doctor 正确检查环境并在 Node 版本过低时返回退出码 1", async () => {
+    const hob = makeHob();
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+    writeFileSync(layoutFile(hob.home), JSON.stringify({ version: LAYOUT_VERSION }));
+    const app = createApp(hob.runtime, { home: hob.home });
+    const fetchImpl = makeAppFetch(app);
+
+    const okOut: string[] = [];
+    const okCode = await runCli(["doctor", "--home", hob.home, "--json"], {
+      stdout: (s) => okOut.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      platform: "linux",
+      nodeVersion: "v22.12.0",
+      hasCommand: () => true,
+    });
+    expect(okCode).toBe(0);
+    const okReport = JSON.parse(okOut.join("")) as { ok: boolean; checks: Array<{ id: string; level: string }> };
+    expect(okReport.ok).toBe(true);
+    expect(okReport.checks.find((c) => c.id === "service")?.level).toBe("ok");
+
+    const failOut: string[] = [];
+    const failCode = await runCli(["doctor", "--home", hob.home, "--no-color"], {
+      stdout: (s) => failOut.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      platform: "linux",
+      nodeVersion: "v20.11.0",
+      hasCommand: () => false,
+    });
+    expect(failCode).toBe(1);
+    expect(failOut.join("")).toContain("[错误] Node.js 版本");
+    expect(failOut.join("")).toContain("notify-send");
+  });
+
+  it("只读读取配置文件时不会在不存在的目录写入文件", () => {
+    const missing = join(tmpdir(), `hob-cli-missing-${Date.now()}`);
+    const snap = readLocalConfigSnapshot(missing, { HOB_HOST: "0.0.0.0", HOB_PORT: "31000" });
+    expect(snap.exists).toBe(false);
+    expect(snap.connectHost).toBe("127.0.0.1");
+    expect(snap.url).toBe("http://127.0.0.1:31000");
+  });
+
+  it("NotificationTracker 去重并按事件生成通知，且 notify-send 使用 execFile 安全传参", async () => {
+    const tracker = new NotificationTracker();
+    const names = new Map([["hob", "Hob"], ["dev", "开发"]]);
+    const approvalEvent: HobEvent = {
+      type: "approval",
+      approval: {
+        id: "a1",
+        assistantId: "hob",
+        title: "允许重启服务？",
+        options: [{ key: "A", label: "允许" }],
+        status: "pending",
+        source: "router",
+        createdAt: new Date().toISOString(),
+      },
+    };
+    const first = tracker.fromEvent(approvalEvent, names);
+    expect(first).toEqual({ title: "Hob · Hob等待确认", body: "允许重启服务？", urgency: "normal" });
+    // 重复事件不重复弹窗
+    expect(tracker.fromEvent(approvalEvent, names)).toBeUndefined();
+
+    const failedJob: HobEvent = {
+      type: "job",
+      job: {
+        id: "t-1",
+        assistantId: "dev",
+        assistantName: "开发",
+        title: "执行集成测试",
+        instruction: "run",
+        status: "failed",
+        statusReason: "端口被占用",
+        createdAt: new Date().toISOString(),
+        stats: { reads: 0, commands: 1, edits: 0 },
+        activity: [],
+      },
+    };
+    expect(tracker.fromEvent(failedJob, names)).toEqual({
+      title: "Hob · 开发的任务失败",
+      body: "执行集成测试：端口被占用",
+      urgency: "critical",
+    });
+    expect(tracker.fromEvent(failedJob, names)).toBeUndefined();
+
+    const calls: Array<{ file: string; args: readonly string[] }> = [];
+    const fakeExecFile = ((file: string, args: readonly string[], _opts: unknown, cb: (err: Error | null) => void) => {
+      calls.push({ file, args });
+      cb(null);
+    }) as unknown as typeof import("node:child_process").execFile;
+
+    const notifier = createNotifySendNotifier(fakeExecFile);
+    const res = await notifier({ title: "Hob · 待确认", body: "$(rm -rf /); `id`", urgency: "normal" });
+    expect(res).toEqual({ ok: true });
+    expect(calls[0]?.file).toBe("notify-send");
+    expect(calls[0]?.args).toEqual(["--app-name=Hob", "--urgency=normal", "--", "Hob · 待确认", "$(rm -rf /); `id`"]);
+  });
+
+  it("status --watch --notify 订阅实时事件、流式刷新并触发桌面通知", async () => {
+    const hob = makeHob();
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+    const app = createApp(hob.runtime, { home: hob.home });
+    const fetchImpl = makeAppFetch(app);
+
+    let emitEvent: ((event: HobEvent) => void) | undefined;
+    const unsub = vi.fn();
+    const clientFactory = (opts: { url: string; cookie?: string; fetchImpl?: typeof fetch }): CliClient => {
+      const real = createCliClient(opts);
+      return {
+        ...real,
+        subscribeEvents: (handlers) => {
+          emitEvent = handlers.onEvent;
+          return unsub;
+        },
+      };
+    };
+
+    const notices: DesktopNotification[] = [];
+    const out: string[] = [];
+    const ac = new AbortController();
+
+    const running = runCli(["status", "--home", hob.home, "--format", "waybar", "--watch", "--notify"], {
+      stdout: (s) => out.push(s),
+      stderr: () => undefined,
+      fetchImpl,
+      clientFactory,
+      notifier: async (n) => { notices.push(n); return { ok: true }; },
+      signal: ac.signal,
+    });
+
+    await vi.waitFor(() => expect(emitEvent).toBeDefined());
+    expect(JSON.parse(out[0]!).class).toBe("idle");
+
+    emitEvent!({
+      type: "approval",
+      approval: {
+        id: "apr-live",
+        assistantId: "hob",
+        title: "确认发布新版本？",
+        options: [{ key: "A", label: "确认" }],
+        status: "pending",
+        source: "router",
+        createdAt: new Date().toISOString(),
+      },
+    });
+
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    expect(notices[0]?.body).toBe("确认发布新版本？");
+    await vi.waitFor(() => expect(out.length).toBeGreaterThanOrEqual(2));
+    expect(JSON.parse(out.at(-1)!).class).toBe("waiting");
+
+    ac.abort();
+    expect(await running).toBe(0);
+    expect(unsub).toHaveBeenCalledTimes(1);
+  });
+});

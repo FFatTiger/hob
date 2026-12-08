@@ -10,12 +10,15 @@ import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type Home
 import { Icon } from "../icons.tsx";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
-import { chatFeed, closeFeedWatch, goHome, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, starFeed, useApp } from "../store.ts";
+import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, starFeed, useApp } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
 import { FeedWatchList } from "./FeedWatchList.tsx";
 import { AskCard, HomeSec, LiveRow } from "./HomeBits.tsx";
 import { Masonry } from "./Masonry.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 
 const NAMES: Record<HomeModuleId, () => string> = {
   asks: () => t("等你处理"),
@@ -211,12 +214,22 @@ export function FeedPage({ full = false, standalone = false }: { full?: boolean;
             <Icon name="chev" size={15} className="feed-watch-chev" />
           </button>
         ) : null}
-        {s.feedError ? <p className="hm-note">{t("动态加载失败：{error}", { error: s.feedError })}</p> : null}
-        {s.feed.length ? (
+        {s.feedError && s.feed.length ? <ErrorState size="compact" title={t("动态加载失败")} error={s.feedError} onRetry={() => void loadFeed()} /> : null}
+        {s.feedError && !s.feed.length ? (
+          <ErrorState title={t("动态加载失败")} error={s.feedError} onRetry={() => void loadFeed()} />
+        ) : s.feedLoaded === false ? (
+          <DelayedSkeleton kind="cards" count={4} />
+        ) : s.feed.length ? (
           <Masonry className="feed-list" gap={16}>
             {s.feed.map((post) => <div className="feed-card" key={post.id}><FeedRow post={post} page /></div>)}
           </Masonry>
-        ) : s.feedError ? null : <p className="feed-empty">{t("还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。")}</p>}
+        ) : (
+          <EmptyState
+            icon="spark"
+            title={t("还没有动态")}
+            action={{ label: t("去和 Hob 聊聊"), onClick: () => { goHome(); void select("hob"); } }}
+          />
+        )}
       </div>
     </main>
   );
@@ -249,7 +262,7 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
           <div className="setmain">
             <div className="feed-watch-body">
               <p className="feed-sub">{note}</p>
-              <FeedWatchList view={s.feedWatch} error={s.feedWatchError} />
+              <FeedWatchList view={s.feedWatch} error={s.feedWatchError} onRetry={() => void loadFeedWatch()} onEmptyAction={() => { goHome(); void select("hob"); }} />
             </div>
           </div>
         </>
@@ -263,7 +276,7 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
             <h1>{t("正在关注")}</h1>
           </header>
           <p className="feed-sub">{note}</p>
-          <FeedWatchList view={s.feedWatch} error={s.feedWatchError} />
+          <FeedWatchList view={s.feedWatch} error={s.feedWatchError} onRetry={() => void loadFeedWatch()} onEmptyAction={() => { goHome(); void select("hob"); }} />
         </div>
       )}
     </main>

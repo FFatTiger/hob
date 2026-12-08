@@ -5,8 +5,10 @@ import { t } from "../../../shared/i18n.ts";
 import type { AppsMode, AppsSettings } from "../../../shared/types.ts";
 import { copyText } from "../clipboard.ts";
 import { Icon } from "../icons.tsx";
-import { probeApps, setNotice, useApp } from "../store.ts";
+import { loadAppsSettings, probeApps, setNotice, useApp } from "../store.ts";
+import { ErrorState } from "./ErrorState.tsx";
 import { Group, PageHead } from "./SettingsParts.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 
 const MODE_LABEL: Record<AppsMode, () => string> = {
   port: () => t("独立端口"),
@@ -110,58 +112,66 @@ export function AppsSettingsSection() {
     <>
       <PageHead title={t("应用")} desc={t("应用从哪个地址提供。在启动配置里改，改完重启 Hob；这里只显示，改不了。")} />
 
-      {s.appsSettingsError ? <div className="badline" role="status">{t("读取应用设置失败：{error}", { error: s.appsSettingsError })}</div> : null}
+      {s.appsSettingsError && info ? <ErrorState size="compact" title={t("读取应用设置失败")} error={s.appsSettingsError} onRetry={() => void loadAppsSettings()} /> : null}
 
-      <Group>
-        <div className="group-card settings-card">
-          <div className="mline">
-            <span className="k">{t("现在的方式")}</span>
-            <span className="vals">{mode ? MODE_LABEL[mode]() : t("正在读取…")}</span>
-          </div>
-          <div className="mline">
-            <span className="k">{t("应用端口")}</span>
-            <span className="vals app-addr">{info?.port ? String(info.port) : t("不开")}</span>
-          </div>
-          <div className="mline">
-            <span className="k">{t("对外地址")}</span>
-            <span className="vals app-addr app-addr-long">{info?.url ?? t("还没算出来")}</span>
-          </div>
-        </div>
-        {info?.unavailable ? <div className="app-why">{info.unavailable}</div> : null}
-        {info?.portError ? <div className="app-why">{t("应用端口没能打开：{error}", { error: info.portError })}</div> : null}
-      </Group>
-
-      <Group>
-        <div className="lbl">{t("能不能连上")}</div>
-        {!info ? <div className="note">{t("正在读取…")}</div> : !info.probe ? (
-          <div className="note">{t("还没有带网页的应用，有了应用以后才能检测。")}</div>
-        ) : (
-          <>
+      {s.appsSettingsError && !info ? (
+        <ErrorState title={t("应用设置加载失败")} error={s.appsSettingsError} onRetry={() => void loadAppsSettings()} />
+      ) : !info ? (
+        <DelayedSkeleton kind="detail" />
+      ) : (
+        <>
+          <Group>
             <div className="group-card settings-card">
               <div className="mline">
-                <span className="k">{t("检测结果")}</span>
-                <span className="vals">
-                  <span className={`app-probe ${probe ? (probe.ok ? "ok" : "bad") : ""}`}>
-                    <i aria-hidden="true" />{probe === null ? t("正在检测…") : probe.ok ? t("能连上") : t("连不上")}
-                  </span>
-                  <button className="hob-btn" onClick={() => void probeApps()}>{t("重新检测")}</button>
-                </span>
+                <span className="k">{t("现在的方式")}</span>
+                <span className="vals">{mode ? MODE_LABEL[mode]() : "—"}</span>
               </div>
               <div className="mline">
-                <span className="k">{t("探测地址")}</span>
-                <span className="vals app-addr app-addr-long">{info.probe}</span>
+                <span className="k">{t("应用端口")}</span>
+                <span className="vals app-addr">{info.port ? String(info.port) : t("不开")}</span>
+              </div>
+              <div className="mline">
+                <span className="k">{t("对外地址")}</span>
+                <span className="vals app-addr app-addr-long">{info.url ?? t("还没算出来")}</span>
               </div>
             </div>
-            {probe && !probe.ok ? (
+            {info.unavailable ? <div className="app-why">{info.unavailable}</div> : null}
+            {info.portError ? <div className="app-why">{t("应用端口没能打开：{error}", { error: info.portError })}</div> : null}
+          </Group>
+
+          <Group>
+            <div className="lbl">{t("能不能连上")}</div>
+            {!info.probe ? (
+              <div className="note">{t("还没有带网页的应用，有了应用以后才能检测。")}</div>
+            ) : (
               <>
-                <div className="note">{t("浏览器到不了应用地址：{error}", { error: probe.error ?? t("未知原因") })}</div>
-                <ul className="app-reasons">{causes(info).map((cause) => <li key={cause}>{cause}</li>)}</ul>
+                <div className="group-card settings-card">
+                  <div className="mline">
+                    <span className="k">{t("检测结果")}</span>
+                    <span className="vals">
+                      <span className={`app-probe ${probe ? (probe.ok ? "ok" : "bad") : ""}`}>
+                        <i aria-hidden="true" />{probe === null ? t("正在检测…") : probe.ok ? t("能连上") : t("连不上")}
+                      </span>
+                      <button className="hob-btn" onClick={() => void probeApps()}>{t("重新检测")}</button>
+                    </span>
+                  </div>
+                  <div className="mline">
+                    <span className="k">{t("探测地址")}</span>
+                    <span className="vals app-addr app-addr-long">{info.probe}</span>
+                  </div>
+                </div>
+                {probe && !probe.ok ? (
+                  <>
+                    <div className="note">{t("浏览器到不了应用地址：{error}", { error: probe.error ?? t("未知原因") })}</div>
+                    <ul className="app-reasons">{causes(info).map((cause) => <li key={cause}>{cause}</li>)}</ul>
+                  </>
+                ) : null}
+                <div className="note">{t("这里只看浏览器能不能连上应用的地址；应用本身在不在运行，看应用页。")}</div>
               </>
-            ) : null}
-            <div className="note">{t("这里只看浏览器能不能连上应用的地址；应用本身在不在运行，看应用页。")}</div>
-          </>
-        )}
-      </Group>
+            )}
+          </Group>
+        </>
+      )}
 
       <Group>
         <div className="lbl">{t("四种方式")}</div>

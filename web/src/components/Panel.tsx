@@ -3,6 +3,9 @@ import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import { Select } from "./Select.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 import { DelayedText, Empty } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
@@ -56,6 +59,7 @@ import {
   openJobs,
   openNewRoutine,
   openRoutine,
+  openSettingsSection,
   openSidebarPage,
   patchAssistant,
   patchAssistantTopicConfig,
@@ -752,17 +756,17 @@ function RoutineList({ groupId, topicId }: { groupId?: string; topicId?: string 
   const target = groupId ? s.groups.find((g) => g.id === groupId) : undefined;
   const isTopic = Boolean(target?.parentId);
   const routines = s.routines.filter((r) => groupId ? (isTopic ? r.groupId === groupId : r.groupId === groupId || s.groups.some((g) => g.id === r.groupId && g.parentId === groupId)) : r.assistantId === panelAssistant(s.panelStack, s.sel) && !r.groupId && (!topicId || r.topicId === topicId));
-  return routines.length ? <div className="group-card sidebar-card-group card-rows">{routines.map((r) => <DetailRow key={r.id} leading={<Icon name={r.active ? "clock" : "pause"} size={18} />} title={r.name} detail={routineDetail(r, s)} onClick={() => openRoutine(r.id)} />)}</div> : <Empty>{isTopic || topicId ? t("这个话题还没有定时任务") : groupId ? t("这个群还没有定时任务") : t("这个助手还没有定时任务")}</Empty>;
+  return routines.length ? <div className="group-card sidebar-card-group card-rows">{routines.map((r) => <DetailRow key={r.id} leading={<Icon name={r.active ? "clock" : "pause"} size={18} />} title={r.name} detail={routineDetail(r, s)} onClick={() => openRoutine(r.id)} />)}</div> : <EmptyState size="compact" icon="clock" title={isTopic || topicId ? t("这个话题还没有定时任务") : groupId ? t("这个群还没有定时任务") : t("这个助手还没有定时任务")} action={{ label: t("新建定时任务"), onClick: openNewRoutine }} />;
 }
 
 function AssistantRules({ aid, group = false }: { aid: string; group?: boolean }) {
   const s = useApp();
   const rules = group ? s.groupProfiles[aid]?.value?.rules ?? [] : s.profiles[aid]?.rules ?? [];
   useEffect(() => { if (group) void loadGroupProfile(aid); }, [aid, group]);
-  if (group && s.groupProfiles[aid]?.error) return <div className="badline">{t("加载失败：{error}", { error: s.groupProfiles[aid].error })} <button onClick={() => void loadGroupProfile(aid)}>{t("重试")}</button></div>;
+  if (group && s.groupProfiles[aid]?.error) return <ErrorState size="compact" title={t("规则加载失败")} error={s.groupProfiles[aid].error} onRetry={() => void loadGroupProfile(aid)} />;
   return <>
     <div className="note">{t("每条写清要怎么做、什么情况下先向你确认。")}{group ? ` ${t("本群默认，没单独改过的话题都会用。")}` : ""}</div>
-    {!rules.length ? <Empty>{t("还没有规则")}</Empty> : null}
+    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("还没有规则")} /> : null}
     <div className="group-card sidebar-card-group card-rows">{rules.map((rule) => <RuleRow key={rule.id} aid={aid} rule={rule} />)}<RuleCreator aid={aid} /></div>
   </>;
 }
@@ -777,7 +781,7 @@ function TopicRules({ groupId, assistantId, topicId }: { groupId?: string; assis
     else if (assistantId && topicId) void loadAssistantTopicConfig(assistantId, topicId);
   }, [groupId, assistantId, topicId]);
   if (isGroup ? !groupId : !assistantId || !topicId) return null;
-  if (resolved?.error) return <div className="badline">{t("加载失败：{error}", { error: resolved.error })} <button onClick={() => void (isGroup ? loadGroupProfile(groupId!) : loadAssistantTopicConfig(assistantId!, topicId!))}>{t("重试")}</button></div>;
+  if (resolved?.error) return <ErrorState size="compact" title={t("规则加载失败")} error={resolved.error} onRetry={() => void (isGroup ? loadGroupProfile(groupId!) : loadAssistantTopicConfig(assistantId!, topicId!))} />;
   if (!resolved?.value) return <SidebarLoading />;
   const rules = resolved.value.rules;
   const hidden = resolved.value.hiddenRules ?? [];
@@ -789,7 +793,7 @@ function TopicRules({ groupId, assistantId, topicId }: { groupId?: string; assis
   const onResetRule = (id: string) => isGroup ? void resetGroupRule(groupId!, id) : void resetAssistantTopicRule(assistantId!, topicId!, id);
   return <>
     <div className="note">{t("每条写清要怎么做、什么情况下先向你确认。")} {t("只在本话题生效")}</div>
-    {!rules.length ? <Empty>{t("还没有规则")}</Empty> : null}
+    {!rules.length ? <EmptyState size="compact" icon="rule" title={t("还没有规则")} /> : null}
     <div className="group-card sidebar-card-group card-rows">
       {rules.map((rule) => (
         <RuleRow
@@ -842,7 +846,7 @@ function TopicModels({ groupId, assistantId, topicId }: { groupId?: string; assi
   }, [groupId, assistantId, topicId]);
   if (isGroup ? (!groupTopic || !parent) : (!assistant || !assistantTopic)) return <Empty>{t("这个话题已不存在")}</Empty>;
   const resolved = isGroup ? s.groupProfiles[groupId!] : s.assistantTopicConfigs?.[configKey];
-  if (resolved?.error) return <div className="badline">{t("加载失败：{error}", { error: resolved.error })} <button onClick={() => void (isGroup ? loadGroupProfile(groupId!) : loadAssistantTopicConfig(assistantId!, topicId!))}>{t("重试")}</button></div>;
+  if (resolved?.error) return <ErrorState size="compact" title={t("加载失败")} error={resolved.error} onRetry={() => void (isGroup ? loadGroupProfile(groupId!) : loadAssistantTopicConfig(assistantId!, topicId!))} />;
   if (!resolved?.value) return <SidebarLoading />;
   const profile = resolved.value;
   const settings = s.settings.settings.models;
@@ -1540,7 +1544,7 @@ function AssistantAbilities({ aid }: { aid: string }) {
 }
 
 function SidebarLoading() {
-  return <div className="sidebar-loading" role="status"><DelayedText text={t("正在加载…")} /></div>;
+  return <DelayedSkeleton kind="list" compact count={3} />;
 }
 
 function AssistantKnowledge({ aid }: { aid: string }) {
@@ -1549,8 +1553,8 @@ function AssistantKnowledge({ aid }: { aid: string }) {
   useEffect(() => { void loadKnowledge(); }, []);
   const ids = (s.profiles[aid]?.assistant.knowledge ?? []).filter((id) => s.knowledge.collections.some((collection) => collection.id === id));
   return <><PanelSaveStatus message={feedback.message} />
-    {s.knowledge.error ? <div className="badline">{t("加载失败：{error}", { error: s.knowledge.error })} <button onClick={() => void loadKnowledge()}>{t("重试")}</button></div> : null}
-    {!s.knowledge.collectionsLoaded ? s.knowledge.error ? null : <SidebarLoading /> : s.knowledge.collections.length ? <div className="group-card sidebar-card-group card-rows">{s.knowledge.collections.map((collection) => <div className="ctl" key={collection.id}><span>{collection.name}</span><span className="sp" /><button className={`tog${ids.includes(collection.id) ? "" : " off"}`} aria-label={collection.name} aria-pressed={ids.includes(collection.id)} disabled={feedback.busy} onClick={() => void feedback.save({ knowledge: ids.includes(collection.id) ? ids.filter((id) => id !== collection.id) : [...ids, collection.id] })} /></div>)}</div> : <Empty action={{ label: t("去知识库"), onClick: openKnowledge }}>{t("还没有知识库")}</Empty>}
+    {s.knowledge.error ? <ErrorState size="compact" title={t("加载失败")} error={s.knowledge.error} onRetry={() => void loadKnowledge()} /> : null}
+    {!s.knowledge.collectionsLoaded ? s.knowledge.error ? null : <SidebarLoading /> : s.knowledge.collections.length ? <div className="group-card sidebar-card-group card-rows">{s.knowledge.collections.map((collection) => <div className="ctl" key={collection.id}><span>{collection.name}</span><span className="sp" /><button className={`tog${ids.includes(collection.id) ? "" : " off"}`} aria-label={collection.name} aria-pressed={ids.includes(collection.id)} disabled={feedback.busy} onClick={() => void feedback.save({ knowledge: ids.includes(collection.id) ? ids.filter((id) => id !== collection.id) : [...ids, collection.id] })} /></div>)}</div> : <EmptyState size="compact" icon="archive" title={t("还没有知识库")} action={{ label: t("去知识库"), onClick: openKnowledge }} />}
   </>;
 }
 
@@ -1560,12 +1564,12 @@ function AssistantSkills({ aid }: { aid: string }) {
   const menu = useMenu();
   useEffect(() => { if (!state?.loading) void loadAssistantSkills(aid); }, [aid]);
   const selected = state?.skills.find((skill) => skill.name === menu.menu?.id);
-  return <>{state?.error ? <div className="badline">{t("加载失败：{error}", { error: state.error })} <button onClick={() => void loadAssistantSkills(aid)}>{t("重试")}</button></div> : null}
+  return <>{state?.error ? <ErrorState size="compact" title={t("加载失败")} error={state.error} onRetry={() => void loadAssistantSkills(aid)} /> : null}
     {!state?.loaded ? state?.error ? null : <SidebarLoading /> : state.skills.length ? <div className="group-card sidebar-card-group card-rows">{state.skills.map((skill) => <div className="hob-row assistant-skill" key={skill.name}>
       <button className="assistant-skill-info" onClick={() => openFilePreview(skill.path)} title={`${skill.description} · ${skillUsage(skill)}`}><strong>{skill.title}</strong><span>{skill.description} · {skillUsage(skill)}{skillOriginText(skill, app) ? ` · ${skillOriginText(skill, app)}` : ""}</span></button>
       <button className={`tog${skill.enabled ? "" : " off"}`} aria-label={skill.title} aria-pressed={skill.enabled} onClick={() => void changeAssistantSkill(aid, skill.name, skill.enabled ? "disable" : "enable")} />
       <button className="knowledge-dots" aria-label={t("{name}的操作", { name: skill.title })} onClick={(e) => menu.toggle(skill.name, e.currentTarget)}><Icon name="more" size={18} /></button>
-    </div>)}</div> : <Empty>{t("还没有技能。助手会把完成的任务沉淀成技能，你也可以在任务详情中点击「沉淀成技能」。")}</Empty>}
+    </div>)}</div> : <EmptyState size="compact" icon="book" title={t("还没有技能")} action={{ label: t("查看技能设置"), onClick: () => openSettingsSection("skills") }} />}
     {selected && menu.menu && createPortal(<div className="amenu knowledge-popup" ref={menu.box}>
       <button onClick={() => { menu.close(); openFilePreview(selected.path); }}>{t("查看")}</button>
       {selected.version > 1 ? <button onClick={() => { menu.close(); void changeAssistantSkill(aid, selected.name, "rollback"); }}>{t("回退到上一版")}</button> : null}

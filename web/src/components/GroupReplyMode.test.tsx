@@ -90,6 +90,7 @@ vi.mock("../store.ts", () => ({
   openFilePreview: vi.fn(),
   openKnowledge: vi.fn(),
   openSettings: vi.fn(),
+  openSettingsSection: vi.fn(),
   jumpToDelegation: vi.fn(),
   setNotice: vi.fn(),
   setText: vi.fn(),

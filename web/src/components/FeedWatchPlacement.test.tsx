@@ -159,6 +159,8 @@ vi.mock("../store.ts", () => ({
   openAssistantPick: vi.fn(),
   openNewRoutine: vi.fn(),
   openRoutine: vi.fn(),
+  openSettingsSection: vi.fn(),
+  focusComposer: vi.fn(),
   openJob: vi.fn(),
   openJobs: vi.fn(),
   openFilePreview: vi.fn(),

@@ -2,7 +2,9 @@
 import { t, currentLocale } from "../../../shared/i18n.ts";
 import { cleanupSettings } from "../../../shared/cleanup.ts";
 import { Select } from "./Select.tsx";
-import { DelayedText, Empty } from "./Empty.tsx";
+import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { Suspense, lazy, memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Job, JobFilesView, JobStatus, JobStep, ModelInfo } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -155,7 +157,7 @@ function JobDetail({ id, round, jumpApprovalId }: { id: string; round?: number; 
     return (
       <div className="jdbody">
         <PanelHead className="jdhead" title={<span className="t">{t("任务")}</span>} close />
-        <Empty>{t("无法读取这个任务。")}</Empty>
+        <ErrorState size="compact" title={t("无法读取这个任务")} onRetry={() => void loadWorklog()} />
       </div>
     );
   }
@@ -287,7 +289,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
       {part.instruction ? <><div className="lbl">{index === 0 ? t("任务内容") : t("这一轮的要求")}</div><div className="jd-instruction"><Brief text={part.instruction} /></div></> : null}
       <div className="lbl">{t("执行过程")}</div>
       <div className="jd-timeline">
-        {timeline === undefined ? <Empty><DelayedText text={t("正在读取执行过程…")} /></Empty> : timeline.rows.length || timeline.thinking ? <>
+        {timeline === undefined ? <DelayedSkeleton kind="list" compact count={4} /> : timeline.rows.length || timeline.thinking ? <>
           {collapsed!.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}
           {collapsed!.remaining ? (
             <Disclosure
@@ -301,7 +303,7 @@ function RoundBodyView({ part, last, index }: RoundProps) {
             </Disclosure>
           ) : null}
           {timeline.thinking ? <ThinkingLive text={timeline.thinking} /> : null}
-        </> : <Empty>{t("还没有执行步骤。")}</Empty>}
+        </> : <EmptyState size="compact" icon="tasks" title={t("还没有执行步骤")} />}
       </div>
       {sediment || part.job.sediment ? <><div className="lbl">{t("沉淀技能")}{part.job.sediment ? ` · ${sedimentText(part.job.sediment)}` : ""}</div><div className="jd-timeline">{sediment?.rows.map((step) => <Step key={step.id} step={step} cwd={part.job.cwd} />)}{sediment?.thinking ? <ThinkingLive text={sediment.thinking} /> : null}</div></> : null}
       {last ? <WorkSection job={part.job} /> : null}
@@ -688,8 +690,10 @@ function WorklogPage() {
         {log ? <span className="dim">{t("{n} 个", { n: log.jobs.length })}</span> : null}
       </div>
 
-      {log === null ? (
-        <Empty><DelayedText text={t("正在读取任务记录…")} /></Empty>
+      {log === null || (log.loading && !log.jobs.length) ? (
+        <DelayedSkeleton kind="list" count={5} />
+      ) : log.error && !log.jobs.length ? (
+        <ErrorState size="compact" title={t("无法加载任务记录")} error={log.error} onRetry={() => void loadWorklog({ assistantId, status })} />
       ) : log.jobs.length ? (
         <div className="jd-rows">
           {log.jobs.map((row) => {
@@ -714,8 +718,10 @@ function WorklogPage() {
             );
           })}
         </div>
+      ) : assistantId || status ? (
+        <FilterEmpty size="compact" onReset={() => void loadWorklog({ assistantId: null, status: null })} />
       ) : (
-        <Empty>{t("没有符合条件的任务。")}</Empty>
+        <EmptyState size="compact" icon="tasks" title={t("还没有任务记录")} />
       )}
 
       {log?.hasMore ? (

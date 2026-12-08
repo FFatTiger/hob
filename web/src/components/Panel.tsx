@@ -366,7 +366,7 @@ function GroupPanel({ g, topic, mobile }: { g: GroupSummary; topic?: GroupSummar
                 disabled={!resolved?.value}
                 value={isOwnOverride ? effective.pick.ref : ""}
                 displayIcon={resolved?.value && effective ? <BrandIcon size={16} brand={brandForRef(effective.pick.ref, view?.models, s.settings.settings.providers)} /> : undefined}
-                displayLabel={resolved?.error ? t("加载失败") : !resolved?.value ? t("正在加载…") : isOwnOverride ? shownName : (follow?.text ?? shownName)}
+                displayLabel={resolved?.error ? t("加载失败") : !resolved?.value ? t("正在加载…") : shownName}
                 onChange={(ref) => {
                   const thinking = fitThinking(
                     view?.models.find((model) => model.ref === ref),

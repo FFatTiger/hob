@@ -274,12 +274,12 @@ describe("P3 群话题右栏与成员行", () => {
     // 成员行下拉显示生效模型与跟随来源，跟随项带 following 类与来源 title
     expect(html).toContain('aria-label="产品统筹的模型"');
     expect(html).toContain('title="跟随本群 · p/group-work"');
-    expect(html).toContain("<span>跟随本群 · p/group-work</span>");
+    expect(html).toContain("<span>p/group-work</span>");
     expect(html).toContain('aria-label="全栈开发的模型"');
     expect(html).toContain('title="p/member-work"');
     expect(html).toContain('aria-label="质量测试的模型"');
     expect(html).toContain('title="跟随助手 · p/global-work"');
-    expect(html).toContain("<span>跟随助手 · p/global-work</span>");
+    expect(html).toContain("<span>p/global-work</span>");
 
     // 综合没有话题模型入口行，底部只有「结束这个群」
     expect(html).not.toContain("<span>模型</span>");
@@ -292,7 +292,7 @@ describe("P3 群话题右栏与成员行", () => {
     const html = renderToStaticMarkup(<Panel page={null} />);
     expect(html).toContain("<span>模型</span><small>本话题 · p/topic-work</small>");
     expect(html).toContain('title="跟随本话题默认 · p/topic-work"');
-    expect(html).toContain("<span>跟随本话题默认 · p/topic-work</span>");
+    expect(html).toContain("<span>p/topic-work</span>");
     expect(html).toContain('title="p/topic-member-work"');
     expect(html).toContain('title="跟随全局 · p/global-work"');
     expect(html).toContain("成员随群");

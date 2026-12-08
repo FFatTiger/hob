@@ -314,6 +314,56 @@ export class LoreMemoryAdapter implements MemoryProviderAdapter {
     return [...LORE_PROMPT_LINES];
   }
 
+  async readPromptMemory(home: string): Promise<string | undefined> {
+    const cfg = readLoreConfig(home);
+    if (!cfg.baseUrl || !cfg.apiToken) return undefined;
+    const fetchFn = (this.fetchImpl ?? fetch) as typeof fetch;
+    const headers = { authorization: `Bearer ${cfg.apiToken}`, "content-type": "application/json" };
+    try {
+      const res = await fetchFn(`${cfg.baseUrl}/api/lifecycle/event?client_type=pi`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          protocol_version: "lore.lifecycle.v1",
+          runtime: { runtime_id: "pi", runtime_family: "pi", plugin_version: LORE_PLUGIN_VERSION },
+          event: { name: "session.start", native_name: "session_start" },
+          normalized: { session_id: "hob-feed" },
+          project: { dir_name: "feed", repo_name: null },
+        }),
+        signal: AbortSignal.timeout(LORE_TEST_TIMEOUT_MS),
+      });
+      if (res.ok) {
+        const data = jsonOrNull(await res.text().catch(() => ""));
+        if (isRecord(data) && isRecord(data.host_output) && data.host_output.mode === "return_value" && isRecord(data.host_output.value)) {
+          const append = typeof data.host_output.value.systemPromptAppend === "string" ? data.host_output.value.systemPromptAppend.trim() : "";
+          if (append) return append.slice(0, 8_000);
+        }
+      }
+      const bootRes = await fetchFn(`${cfg.baseUrl}/api/browse/boot?client_type=pi`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${cfg.apiToken}` },
+        signal: AbortSignal.timeout(LORE_TEST_TIMEOUT_MS),
+      });
+      if (!bootRes.ok) return undefined;
+      const boot = jsonOrNull(await bootRes.text().catch(() => ""));
+      if (!isRecord(boot)) return undefined;
+      const core = Array.isArray(boot.core_memories) ? boot.core_memories : [];
+      const recent = Array.isArray(boot.recent_memories) ? boot.recent_memories : [];
+      const lines: string[] = [];
+      for (const item of [...core, ...recent]) {
+        if (!isRecord(item)) continue;
+        const uri = typeof item.uri === "string" ? item.uri : "";
+        const content = typeof item.content === "string" ? item.content.trim() : "";
+        if (!content) continue;
+        lines.push(uri ? `### ${uri}\n${content}` : content);
+      }
+      const text = lines.join("\n\n").trim();
+      return text ? text.slice(0, 8_000) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   allowedToolPatterns(): string[] {
     return [...LORE_ALLOWED_TOOL_PATTERNS];
   }

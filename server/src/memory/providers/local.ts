@@ -309,6 +309,14 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
     return [...LOCAL_PROMPT_LINES];
   }
 
+  async readPromptMemory(home: string): Promise<string | undefined> {
+    const file = join(memoryDir(home), "MEMORY.md");
+    if (isSymlinkPath(memoryDir(home)) || isSymlinkPath(file) || !existsSync(file)) return undefined;
+    const raw = readUtf8BoundedLines(file, 32 * 1024);
+    const text = raw?.trim();
+    return text ? text.slice(0, 8_000) : undefined;
+  }
+
   allowedToolPatterns(): string[] {
     return ["memory_*", "scratchpad"];
   }

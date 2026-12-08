@@ -313,6 +313,10 @@ export class MemoryManager extends MemoryRegistry {
     return this.adapters.get(provider ?? this.getProvider())?.promptLines(options) ?? [];
   }
 
+  async readPromptMemory(): Promise<string | undefined> {
+    return await this.activeAdapter()?.readPromptMemory?.(this.home);
+  }
+
   async getCustomTools(ctx: MemoryTurnContext): Promise<ToolDefinition<any, any>[]> {
     return (await this.activeAdapter()?.getCustomTools?.(ctx)) ?? [];
   }

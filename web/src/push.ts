@@ -11,10 +11,25 @@ export interface PushPromptConditions {
   permission: NotificationPermission;
   dismissed: boolean;
   hasReply: boolean;
+  inChat?: boolean;
+  sessionDismissed?: boolean;
 }
 
 export function canShowPushPrompt(conditions: PushPromptConditions): boolean {
-  return conditions.supported && !conditions.subscribed && conditions.permission !== "denied" && !conditions.dismissed && conditions.hasReply;
+  return (
+    conditions.supported &&
+    !conditions.subscribed &&
+    conditions.permission !== "denied" &&
+    !conditions.dismissed &&
+    !conditions.sessionDismissed &&
+    conditions.hasReply &&
+    conditions.inChat !== false
+  );
+}
+
+/** 当前是否停留在单聊、群或话题对话页（电脑看 sel/gsel，手机还要在 chat 页）。 */
+export function isInChatView(view: { page: string; sel: string | null; gsel: string | null; mobile?: string }, narrow: boolean): boolean {
+  return view.page === "main" && Boolean(view.sel || view.gsel) && (!narrow || view.mobile === "chat");
 }
 
 /** 设备名：设置页靠它区分几台设备，只看 UA 里的显眼标记，不做指纹。 */

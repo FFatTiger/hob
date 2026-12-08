@@ -140,6 +140,7 @@ describe("首次使用引导卡片", () => {
     expect(emptyDesktop).toContain("添加服务商");
     expect(emptyDesktop).not.toContain("home-ask");
     expect(emptyDesktop).not.toContain("home-sug");
+    expect(emptyDesktop).not.toContain("hs-tiles");
 
     const emptyPhone = renderToStaticMarkup(<PhoneHome />);
     expect(emptyPhone).toContain("home-setup");
@@ -147,6 +148,8 @@ describe("首次使用引导卡片", () => {
     expect(emptyPhone).toContain("添加服务商");
     expect(emptyPhone).not.toContain("ph-say");
     expect(emptyPhone).not.toContain("ph-sug");
+    expect(emptyPhone).not.toContain("hs-tiles");
+    expect(emptyPhone).not.toContain("现在没有要你处理的事");
 
     state.models = {
       roster: [{ ref: "my-proxy/gpt-1", note: "" }],
@@ -158,11 +161,14 @@ describe("首次使用引导卡片", () => {
     expect(readyDesktop).not.toContain("home-setup");
     expect(readyDesktop).toContain("home-ask");
     expect(readyDesktop).toContain("home-sug");
+    expect(readyDesktop).toContain("hs-tiles");
 
     const readyPhone = renderToStaticMarkup(<PhoneHome />);
     expect(readyPhone).not.toContain("home-setup");
     expect(readyPhone).toContain("ph-say");
     expect(readyPhone).toContain("ph-sug");
+    expect(readyPhone).toContain("hs-tiles");
+    expect(readyPhone).not.toContain("现在没有要你处理的事");
   });
 
   it("对话页没配模型时发消息后，报错可点击且前往设置卡片仍保留", () => {

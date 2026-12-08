@@ -1,34 +1,55 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { canShowPushPrompt, currentSubscription, PUSH_PROMPT_DISMISSED, pushSupported } from "../push.ts";
+import { canShowPushPrompt, currentSubscription, isInChatView, PUSH_PROMPT_DISMISSED, pushSupported } from "../push.ts";
 import { connectPush, useAppSelect } from "../store.ts";
 
-export function PushPrompt() {
+let shownInSession = false;
+let dismissedInSession = false;
+
+export function resetPushPromptSession() {
+  shownInSession = false;
+  dismissedInSession = false;
+}
+
+export function PushPrompt({ narrow = false }: { narrow?: boolean }) {
   const hasReply = useAppSelect((s) => s.hasAssistantReply);
+  const inChat = useAppSelect((s) => isInChatView(s, narrow));
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!hasReply || !pushSupported()) {
+    if (!inChat) {
+      if (shownInSession) dismissedInSession = true;
+      setVisible(false);
+      return;
+    }
+    if (!hasReply || dismissedInSession || !pushSupported()) {
       setVisible(false);
       return;
     }
     const dismissed = localStorage.getItem(PUSH_PROMPT_DISMISSED) === "1";
-    if (dismissed || Notification.permission === "denied") return;
+    if (dismissed || Notification.permission === "denied") {
+      setVisible(false);
+      return;
+    }
     let active = true;
     void currentSubscription().then((subscription) => {
       if (!active) return;
-      setVisible(canShowPushPrompt({
+      const show = canShowPushPrompt({
         supported: true,
         subscribed: Boolean(subscription),
         permission: Notification.permission,
         dismissed,
         hasReply,
-      }));
+        inChat,
+        sessionDismissed: dismissedInSession,
+      });
+      if (show) shownInSession = true;
+      setVisible(show);
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [hasReply]);
+  }, [hasReply, inChat]);
 
   if (!visible) return null;
 

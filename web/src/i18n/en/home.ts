@@ -11,7 +11,6 @@ export const homeEn: Record<string, TranslationEntry> = {
   "助手要你回答的问题，可以直接点选项回答": "Questions your assistants need answered. Pick an option right here.",
   "进行中的任务，和它此刻在做的那一步": "Jobs in progress and the step each one is on",
   "今天完成的任务和接下来的定时任务": "Jobs done today and the schedules still to run",
-  "助手按你聊过的事找来的内容": "Things your assistants found based on what you talked about",
   "助手替你运行着的应用": "Apps your assistants keep running for you",
   "去回答": "Answer",
   "准备中": "Getting ready",

@@ -1887,6 +1887,10 @@ export interface StorageStats {
   diskError?: string;
   categories: StorageCategory[];
   lastCleanup?: CleanupRunResult;
+  lastError?: string;
+  lastErrorAt?: Iso;
+  lastConfigChangedAt?: Iso;
+  lastEnabledAt?: Iso;
   cleaning?: boolean;
 }
 
@@ -2378,6 +2382,8 @@ export interface BackupStatus {
   lastSuccessName?: string;
   lastErrorAt?: Iso;
   lastError?: string;
+  lastConfigChangedAt?: Iso;
+  lastEnabledAt?: Iso;
   nextRunAt?: Iso;
   archiveCount?: number;
 }

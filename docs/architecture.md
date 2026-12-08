@@ -889,7 +889,11 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
   - `cleanup.cache` 开启时，`HOB_HOME/cache/` 下的每个一级条目按递归最新修改时间判断，超过 30 天未动即删；删完后合计仍超过 5 GB 时，按最新修改时间从旧到新继续清理直到回到 5 GB 以下（活跃刷新中的 `plugin-sources`、活跃桌面会话的 `playwright` 跳过）。
   - `cleanup.migrationBackups` 开启时，只有 `layout.json` 确认已到 v2 布局（`isCurrentLayout`）、目录名为 `backup-v1-*` 且包含 `.hob-backup.json` 标记、并且标记里的 `createdAt` 超过 30 天的迁移备份才会被删除；迁移未完成或无标记的备份（含 `backup-*`）一律保留，只计入存储占用。
 - **存储与备份页面与接口**：
-  - 设置 → 存储与备份（`#/settings/storage`，旧地址 `#/settings/backup` 同页打开）合并原来的存储空间与备份页：展示磁盘总量/剩余、与 `server/src/backup-scope.ts` 的 `categoryForHomePath` 同源的 11 类占用明细（对话和任务记录、知识库、头像和形象、技能、应用、设置和密钥、助手工作目录、任务工作目录、缓存、迁移留下的旧备份、其他）及各自的「备份」/「自动清理」开关（任务工作目录开启自动清理而未同时开启定时备份和该行备份时在行下给出留底提示，仅提示不拦截）、定时备份总开关与配置/状态/恢复、清理配置项、`lastCleanup` 结果与「立即清理」「刷新」操作；占用统计在后台异步计算并缓存到 `system/storage-stats.json`，打开页面直接读缓存，不阻塞页面。
+  - 设置 → 存储与备份（`#/settings/storage` 定位到占用块，旧地址 `#/settings/backup` 同页打开并定位到备份块）按「占用、备份、自动清理」三块排开：
+    1. **占用**：展示磁盘总量/剩余、进度条、「X 分钟前统计」和刷新，以及按大小从大到小排列的各类数据占用清单（只读，无开关；与 `server/src/backup-scope.ts` 的 `categoryForHomePath` / `storageCategoryForHomePath` 同源，不到总量 1% 的小类并入最后一行「其他」；占用统计在后台异步计算并缓存到 `system/storage-stats.json`，打开页面直接读缓存，不阻塞页面）。
+    2. **备份**：未设置好目标或口令时仅显示说明、「设置备份」和次要入口「从备份文件恢复」；展开表单依次配置目标、加密与口令、备份时间与保留策略、以及仅列可选类别的「备份哪些」（不含缓存、迁移旧备份与其他）。设置好后展示一句摘要和总开关（「已暂停」时不显示定时计划），配合「立即备份」「恢复」「修改设置」（备份档案数放在「恢复」内）。
+    3. **自动清理**：总开关打开后才显示任务工作目录、缓存、迁移留下的旧备份三项勾选与各自规则/占用（保留天数、工作目录上限和磁盘剩余下限放在任务工作目录项下；勾选任务工作目录却未纳入备份时给出提示并支持一键跳到备份设置），末尾放「立即清理」与 `lastCleanup` 结果。
+    4. **报错显示**：备份与清理的 `lastError` 仅在总开关开启且 `lastErrorAt` 晚于最近一次成功、最近一次修改设置（`lastConfigChangedAt`）和最近一次打开总开关（`lastEnabledAt`）时显示。
   - HTTP 接口：`GET /api/storage`、`POST /api/storage/refresh`、`POST /api/storage/cleanup`、`PUT /api/jobs/:id/keep-work`、`GET/PUT /api/backup`、`POST /api/backup/{test,run,inspect,restore}`、`DELETE /api/backup/restore`、`GET /api/backup/{recovery-kit,archives}`。
 
 ## 不做（v1）

@@ -20,6 +20,7 @@ import {
   CLEANUP_CACHE_MAX_BYTES,
   cleanupSettings,
 } from "../../shared/cleanup.ts";
+import { isRecentFailureActive } from "../../shared/backup.ts";
 import type {
   CleanupRunResult,
   Job,
@@ -399,6 +400,7 @@ export class CleanupService {
   private cleanupPromise?: Promise<CleanupRunResult>;
   private statsPromise?: Promise<StorageStats>;
   private cachedStats?: StorageStats;
+  private meta: Pick<StorageStats, "lastError" | "lastErrorAt" | "lastConfigChangedAt" | "lastEnabledAt"> = {};
 
   constructor(private readonly options: CleanupServiceOptions) {
     this.cachedStats = this.loadCachedStats();
@@ -426,15 +428,23 @@ export class CleanupService {
 
   private loadCachedStats(): StorageStats | undefined {
     try {
-      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as StorageStats;
+      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as Partial<StorageStats>;
+      if (raw && typeof raw === "object") {
+        this.meta = {
+          ...(typeof raw.lastError === "string" ? { lastError: raw.lastError } : {}),
+          ...(typeof raw.lastErrorAt === "string" ? { lastErrorAt: raw.lastErrorAt } : {}),
+          ...(typeof raw.lastConfigChangedAt === "string" ? { lastConfigChangedAt: raw.lastConfigChangedAt } : {}),
+          ...(typeof raw.lastEnabledAt === "string" ? { lastEnabledAt: raw.lastEnabledAt } : {}),
+        };
+      }
       if (
         raw
         && typeof raw === "object"
         && typeof raw.computedAt === "string"
         && Array.isArray(raw.categories)
-        && EXPECTED_STORAGE_KEYS.every((k) => raw.categories.some((c) => c?.key === k))
+        && EXPECTED_STORAGE_KEYS.every((k) => raw.categories!.some((c) => c?.key === k))
       ) {
-        return { ...raw, cleaning: false };
+        return { ...(raw as StorageStats), cleaning: false };
       }
     } catch {
       // 不存在或损坏时重新算
@@ -443,12 +453,53 @@ export class CleanupService {
   }
 
   private saveCachedStats(stats: StorageStats): void {
-    const clean: StorageStats = { ...stats, cleaning: false };
+    const clean: StorageStats = { ...this.meta, ...stats, cleaning: false };
     this.cachedStats = clean;
     try {
       writeJsonAtomic(this.statePath, clean);
     } catch (error) {
       console.error("保存存储空间统计缓存失败：", error);
+    }
+  }
+
+  private withFilteredError(stats: StorageStats): StorageStats {
+    const enabled = cleanupSettings(this.options.settings.settings).enabled;
+    const showError = isRecentFailureActive({
+      enabled,
+      lastError: stats.lastError,
+      lastErrorAt: stats.lastErrorAt,
+      lastSuccessAt: stats.lastCleanup?.at,
+      lastConfigChangedAt: stats.lastConfigChangedAt,
+      lastEnabledAt: stats.lastEnabledAt,
+    });
+    const out: StorageStats = {
+      ...stats,
+      cleaning: Boolean(this.cleanupPromise),
+    };
+    if (!showError) {
+      delete out.lastError;
+      delete out.lastErrorAt;
+    }
+    return out;
+  }
+
+  noteSettingsChanged(options: { becameEnabled: boolean }): void {
+    const nowIso = new Date(this.now()).toISOString();
+    this.meta = {
+      ...this.meta,
+      lastConfigChangedAt: nowIso,
+      ...(options.becameEnabled ? { lastEnabledAt: nowIso } : {}),
+    };
+    if (this.cachedStats) {
+      const next = { ...this.cachedStats, ...this.meta };
+      this.saveCachedStats(next);
+      this.options.bus?.emit({ type: "storage", stats: this.withFilteredError(next) });
+    } else {
+      try {
+        writeJsonAtomic(this.statePath, this.meta);
+      } catch (error) {
+        console.error("保存清理配置时间失败：", error);
+      }
     }
   }
 
@@ -501,7 +552,7 @@ export class CleanupService {
       void this.refreshStats().catch((error) => console.error("后台统计存储空间失败：", error));
     }
     return {
-      stats: this.cachedStats ? { ...this.cachedStats, cleaning: Boolean(this.cleanupPromise) } : null,
+      stats: this.cachedStats ? this.withFilteredError(this.cachedStats) : null,
       refreshing: Boolean(this.statsPromise),
     };
   }
@@ -513,7 +564,7 @@ export class CleanupService {
     });
     const stats = await this.statsPromise;
     this.saveCachedStats(stats);
-    const out = { ...stats, cleaning: Boolean(this.cleanupPromise) };
+    const out = this.withFilteredError(stats);
     this.options.bus?.emit({ type: "storage", stats: out });
     return out;
   }
@@ -530,13 +581,35 @@ export class CleanupService {
       this.cleanupPromise = undefined;
     });
     if (this.cachedStats) {
-      this.options.bus?.emit({ type: "storage", stats: { ...this.cachedStats, cleaning: true } });
+      this.options.bus?.emit({ type: "storage", stats: this.withFilteredError(this.cachedStats) });
     }
-    const result = await this.cleanupPromise;
-    const stats = await this.computeStorageStats(result);
-    this.saveCachedStats(stats);
-    this.options.bus?.emit({ type: "storage", stats });
-    return result;
+    try {
+      const result = await this.cleanupPromise;
+      const stats = await this.computeStorageStats(result);
+      this.saveCachedStats(stats);
+      const out = this.withFilteredError(stats);
+      this.options.bus?.emit({ type: "storage", stats: out });
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.meta = {
+        ...this.meta,
+        lastError: reason,
+        lastErrorAt: new Date(this.now()).toISOString(),
+      };
+      if (this.cachedStats) {
+        const next = { ...this.cachedStats, ...this.meta };
+        this.saveCachedStats(next);
+        this.options.bus?.emit({ type: "storage", stats: this.withFilteredError(next) });
+      } else {
+        try {
+          writeJsonAtomic(this.statePath, this.meta);
+        } catch {
+          // 忽略写错误
+        }
+      }
+      throw error;
+    }
   }
 
   private async executeCleanup(trigger: "manual" | "auto"): Promise<CleanupRunResult> {
@@ -919,6 +992,7 @@ export class CleanupService {
       ...(diskError ? { diskError } : {}),
       categories,
       ...(lastCleanup ? { lastCleanup } : {}),
+      ...this.meta,
       cleaning: Boolean(this.cleanupPromise),
     };
   }

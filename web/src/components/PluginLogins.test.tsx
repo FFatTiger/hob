@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { createMock } from "../mock.ts";
 vi.mock("../store.ts", () => ({ deletePluginLogin: vi.fn(), loadPluginLoginSecret: vi.fn(), savePluginLogin: vi.fn() }));
 import { LoginEditForm, PluginLogins, buildEditSavePayload, buildImportSavePayload, parseLoginCsv } from "./PluginLogins.tsx";
 
@@ -59,5 +60,15 @@ describe("password vault CSV import", () => {
     expect(html).toContain('type="password"');
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "KRSXG5CTMVRXEZLU", notes: "备注" })).toMatchObject({ id: "l1", service: "vault", totp: "KRSXG5CTMVRXEZLU" });
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "", notes: "" })).toMatchObject({ id: "l1", service: "vault", totp: "" });
+  });
+
+  it("loads mock totp secret for vault-forum without echoing it in the login list", async () => {
+    const mock = createMock();
+    const listed = await mock.pluginLogins("vault");
+    const forum = listed.logins.find(login => login.id === "vault-forum");
+    expect(forum?.hasTotp).toBe(true);
+    const secret = await mock.pluginLoginSecret("vault", "vault-forum");
+    expect(secret.totp).toBeTruthy();
+    expect(JSON.stringify(listed)).not.toContain(secret.totp!);
   });
 });

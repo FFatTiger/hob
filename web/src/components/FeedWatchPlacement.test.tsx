@@ -52,7 +52,7 @@ const state = vi.hoisted(() => ({
     { id: "travel", name: "旅行助手", duty: "旅行", sprite: "bird", primary: false, topics: true, createdAt: "2026-01-01", unread: 0, busy: false },
   ] as any[],
   assistantTopics: [
-    { id: "tp-1", assistantId: "travel", name: "川西行程", createdAt: "2026-01-01", updatedAt: "2026-01-01", unread: 0, busy: false },
+    { id: "tp-1", assistantId: "travel", name: "川西行程", createdAt: "2026-01-01", unread: 0, busy: false },
   ] as AssistantTopicSummary[],
   groups: [
     { id: "g-1", name: "家里设备", purpose: "维护", ownerId: "hob", members: ["hob", "coin"], createdAt: "2026-01-01", unread: 0, busy: [] },

@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatBackupFilename } from "../src/backup-retention.ts";
+import { Readable } from "node:stream";
+import { DEFAULT_BACKUP_SETTINGS } from "../../shared/backup.ts";
+import { formatBackupFilename, planBackupRetention } from "../src/backup-retention.ts";
 import {
   createLocalBackupTarget,
   createS3BackupTarget,
   createSftpBackupTarget,
+  createWebdavBackupTarget,
+  parseWebdavPropfind,
   sshFingerprintFromKey,
   validateLocalBackupPath,
 } from "../src/backup-targets.ts";
@@ -376,5 +382,582 @@ describe("s3 backup target with fake SigV4 server", () => {
     await target.delete(smallName);
     const afterDelete = await target.list();
     expect(afterDelete.map((i) => i.name)).toEqual([largeName]);
+  });
+});
+
+describe("webdav backup target", () => {
+  interface FakeWebdavOptions {
+    auth?: { user: string; password: string };
+    rejectChunkedStatus?: 411 | 501;
+    storeEmptyOnChunked?: boolean;
+    forceStatus?: { method?: string; pathIncludes?: string; status: number };
+    redirectRule?: (reqUrl: URL) => { status: number; location: string } | undefined;
+    initialDirs?: string[];
+    tls?: { key: Buffer; cert: Buffer };
+    propfindPrefix?: "D:" | "d:" | "";
+    propfindAbsoluteHref?: boolean;
+  }
+
+  function generateSelfSignedCert(dir: string, label: string): { key: Buffer; cert: Buffer; fingerprint: string } {
+    const keyPath = join(dir, `${label}-key.pem`);
+    const certPath = join(dir, `${label}-cert.pem`);
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      `/CN=127.0.0.1`,
+    ]);
+    const key = readFileSync(keyPath);
+    const cert = readFileSync(certPath);
+    const fpOut = execFileSync("openssl", ["x509", "-in", certPath, "-noout", "-fingerprint", "-sha256"], {
+      encoding: "utf8",
+    });
+    const fingerprint = fpOut.split("=")[1]!.trim();
+    return { key, cert, fingerprint };
+  }
+
+  async function startFakeWebdav(opts: FakeWebdavOptions = {}) {
+    const dirs = new Set<string>(["/", ...(opts.initialDirs ?? [])]);
+    const files = new Map<string, { data: Buffer; mtime: string }>();
+    const ops: Array<{ method: string; path: string; chunked: boolean; hasContentLength: boolean }> = [];
+    const snapshotsAtPut: Array<{ path: string; existingFiles: string[] }> = [];
+
+    const normDir = (p: string) => {
+      const clean = decodeURIComponent(p).replace(/\/+$/, "");
+      return clean ? `${clean}/` : "/";
+    };
+    const parentDir = (p: string) => {
+      const idx = p.replace(/\/+$/, "").lastIndexOf("/");
+      return idx <= 0 ? "/" : `${p.slice(0, idx)}/`;
+    };
+
+    const handle = async (req: IncomingMessage, res: ServerResponse) => {
+      const scheme = opts.tls ? "https" : "http";
+      const reqUrl = new URL(req.url ?? "/", `${scheme}://${req.headers.host}`);
+      const reqPath = decodeURIComponent(reqUrl.pathname);
+
+      if (opts.auth) {
+        const expected = `Basic ${Buffer.from(`${opts.auth.user}:${opts.auth.password}`).toString("base64")}`;
+        if (req.headers.authorization !== expected) {
+          res.writeHead(401, { "www-authenticate": 'Basic realm="webdav"' });
+          res.end("Unauthorized");
+          return;
+        }
+      }
+
+      const redir = opts.redirectRule?.(reqUrl);
+      if (redir) {
+        res.writeHead(redir.status, { location: redir.location });
+        res.end();
+        return;
+      }
+
+      if (
+        opts.forceStatus &&
+        (!opts.forceStatus.method || opts.forceStatus.method === req.method) &&
+        (!opts.forceStatus.pathIncludes || reqPath.includes(opts.forceStatus.pathIncludes))
+      ) {
+        res.writeHead(opts.forceStatus.status);
+        res.end();
+        return;
+      }
+
+      const isChunked =
+        String(req.headers["transfer-encoding"] ?? "").toLowerCase().includes("chunked") &&
+        req.headers["content-length"] === undefined;
+
+      if (req.method === "PUT" && isChunked && opts.rejectChunkedStatus) {
+        ops.push({ method: "PUT", path: reqPath, chunked: true, hasContentLength: false });
+        res.writeHead(opts.rejectChunkedStatus);
+        res.end();
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = Buffer.concat(chunks);
+
+      ops.push({
+        method: req.method ?? "GET",
+        path: reqPath,
+        chunked: isChunked,
+        hasContentLength: req.headers["content-length"] !== undefined,
+      });
+
+      if (req.method === "MKCOL") {
+        const d = normDir(reqPath);
+        if (dirs.has(d)) {
+          res.writeHead(405);
+          res.end();
+          return;
+        }
+        if (!dirs.has(parentDir(d))) {
+          res.writeHead(409);
+          res.end();
+          return;
+        }
+        dirs.add(d);
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+
+      if (req.method === "PROPFIND") {
+        const depth = String(req.headers.depth ?? "1");
+        const prefix = opts.propfindPrefix ?? "D:";
+        const tag = (n: string) => `${prefix}${n}`;
+        const nsAttr = prefix === "" ? ' xmlns="DAV:"' : ` xmlns:${prefix.slice(0, -1)}="DAV:"`;
+        const fmtHref = (p: string) => {
+          const encoded = p
+            .split("/")
+            .map((seg) => encodeURIComponent(seg))
+            .join("/");
+          return opts.propfindAbsoluteHref ? `${scheme}://${req.headers.host}${encoded}` : encoded;
+        };
+        const makeResp = (href: string, isDir: boolean, size: number, mtime: string) =>
+          `<${tag("response")}><${tag("href")}>${href}</${tag("href")}><${tag("propstat")}><${tag("prop")}>` +
+          `<${tag("resourcetype")}>${isDir ? `<${tag("collection")}/>` : ""}</${tag("resourcetype")}>` +
+          (isDir ? "" : `<${tag("getcontentlength")}>${size}</${tag("getcontentlength")}><${tag("getlastmodified")}>${mtime}</${tag("getlastmodified")}>`) +
+          `</${tag("prop")}><${tag("status")}>HTTP/1.1 200 OK</${tag("status")}></${tag("propstat")}></${tag("response")}>`;
+
+        const d = normDir(reqPath);
+        if (dirs.has(d)) {
+          const items: string[] = [makeResp(fmtHref(d), true, 0, new Date().toUTCString())];
+          if (depth !== "0") {
+            for (const sub of dirs) {
+              if (sub !== d && parentDir(sub) === d) {
+                items.push(makeResp(fmtHref(sub), true, 0, new Date().toUTCString()));
+              }
+            }
+            for (const [fpath, meta] of files.entries()) {
+              if (parentDir(fpath) === d) {
+                items.push(makeResp(fmtHref(fpath), false, meta.data.length, meta.mtime));
+              }
+            }
+          }
+          res.writeHead(207, { "content-type": "application/xml; charset=utf-8" });
+          res.end(`<${tag("multistatus")}${nsAttr}>${items.join("")}</${tag("multistatus")}>`);
+          return;
+        }
+        const f = files.get(reqPath);
+        if (f) {
+          res.writeHead(207, { "content-type": "application/xml; charset=utf-8" });
+          res.end(
+            `<${tag("multistatus")}${nsAttr}>${makeResp(fmtHref(reqPath), false, f.data.length, f.mtime)}</${tag("multistatus")}>`,
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+
+      if (req.method === "PUT") {
+        if (!dirs.has(parentDir(reqPath))) {
+          res.writeHead(409);
+          res.end();
+          return;
+        }
+        const stored = isChunked && opts.storeEmptyOnChunked ? Buffer.alloc(0) : body;
+        files.set(reqPath, { data: stored, mtime: new Date().toUTCString() });
+        snapshotsAtPut.push({ path: reqPath, existingFiles: [...files.keys()] });
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+
+      if (req.method === "MOVE") {
+        const destHeader = String(req.headers.destination ?? "");
+        if (!destHeader) {
+          res.writeHead(400);
+          res.end();
+          return;
+        }
+        const destPath = decodeURIComponent(new URL(destHeader).pathname);
+        const src = files.get(reqPath);
+        if (!src) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (files.has(destPath) && String(req.headers.overwrite ?? "T").toUpperCase() === "F") {
+          res.writeHead(412);
+          res.end();
+          return;
+        }
+        files.set(destPath, src);
+        files.delete(reqPath);
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+
+      if (req.method === "GET") {
+        const f = files.get(reqPath);
+        if (!f) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-length": String(f.data.length) });
+        res.end(f.data);
+        return;
+      }
+
+      if (req.method === "DELETE") {
+        if (files.delete(reqPath) || dirs.delete(normDir(reqPath))) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+
+      res.writeHead(405);
+      res.end();
+    };
+
+    const server: import("node:http").Server | HttpsServer = opts.tls
+      ? createHttpsServer({ key: opts.tls.key, cert: opts.tls.cert }, (req, res) => void handle(req, res))
+      : createServer((req, res) => void handle(req, res));
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address() as { port: number };
+    const baseUrl = `${opts.tls ? "https" : "http"}://127.0.0.1:${addr.port}`;
+
+    return {
+      baseUrl,
+      dirs,
+      files,
+      ops,
+      snapshotsAtPut,
+      server,
+      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+  }
+
+  it("parses PROPFIND XML across D:, d:, default namespaces, absolute hrefs, and URL-encoded paths", () => {
+    const baseDir = "/remote.php/dav/files/alice/hob backups/";
+    const archive1 = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+    const archive2 = formatBackupFilename(new Date("2026-12-06T04:00:00Z"), false);
+    const xml = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<D:multistatus xmlns:D="DAV:">',
+      `  <D:response><D:href>/remote.php/dav/files/alice/hob%20backups/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>`,
+      `  <D:response><D:href>https://cloud.example.com/remote.php/dav/files/alice/hob%20backups/${archive1}</D:href><D:propstat><D:prop><D:getcontentlength>4096</D:getcontentlength><D:getlastmodified>Mon, 07 Dec 2026 04:00:00 GMT</D:getlastmodified></D:prop></D:propstat></D:response>`,
+      `  <d:response xmlns:d="DAV:"><d:href>/remote.php/dav/files/alice/hob%20backups/${archive2}</d:href><d:propstat><d:prop><d:getcontentlength>2048</d:getcontentlength><d:getlastmodified>Sun, 06 Dec 2026 04:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response>`,
+      `  <response xmlns="DAV:"><href>/remote.php/dav/files/alice/hob%20backups/${archive1}.part</href><propstat><prop><getcontentlength>100</getcontentlength></prop></propstat></response>`,
+      `  <response xmlns="DAV:"><href>/remote.php/dav/files/alice/hob%20backups/notes%20%E4%B8%AD%E6%96%87.txt</href><propstat><prop><getcontentlength>55</getcontentlength></prop></propstat></response>`,
+      "</D:multistatus>",
+    ].join("\n");
+
+    const entries = parseWebdavPropfind(xml, baseDir);
+    expect(entries.map((e) => e.name)).toEqual([
+      archive1,
+      archive2,
+      `${archive1}.part`,
+      "notes 中文.txt",
+    ]);
+    expect(entries[0]).toMatchObject({
+      name: archive1,
+      size: 4096,
+      lastModified: "Mon, 07 Dec 2026 04:00:00 GMT",
+      isCollection: false,
+    });
+    expect(entries[1]?.size).toBe(2048);
+  });
+
+  it("creates missing dirs via MKCOL, uploads via .part + MOVE, lists, downloads, and deletes", async () => {
+    const dav = await startFakeWebdav({
+      auth: { user: "alice", password: "secret" },
+      initialDirs: ["/dav/"],
+      propfindPrefix: "d:",
+      propfindAbsoluteHref: true,
+    });
+    try {
+      const root = makeTmp();
+      const target = createWebdavBackupTarget({
+        config: { url: `${dav.baseUrl}/dav/nested/hob-backups/`, user: "alice" },
+        password: "secret",
+        tempDir: join(root, "cache"),
+      });
+
+      // 目标目录尚不存在时，list 返回空列表
+      expect(await target.list()).toEqual([]);
+
+      // test() 自动逐级 MKCOL 创建目录，并确认支持流式上传
+      const testRes = await target.test();
+      expect(testRes).toEqual({
+        ok: true,
+        archiveCount: 0,
+        message: "支持流式上传",
+      });
+      expect(dav.dirs.has("/dav/nested/")).toBe(true);
+      expect(dav.dirs.has("/dav/nested/hob-backups/")).toBe(true);
+
+      // 放一个无关文件和一个 .part 残留文件，list() 和轮换都不应动它们
+      dav.files.set("/dav/nested/hob-backups/keep-me.txt", { data: Buffer.from("unrelated"), mtime: "Mon, 07 Dec 2026 00:00:00 GMT" });
+      dav.files.set("/dav/nested/hob-backups/hob-backup-2026-12-01T04-00-00-000Z.tar.gz.enc.part", {
+        data: Buffer.from("half"),
+        mtime: "Mon, 07 Dec 2026 00:00:00 GMT",
+      });
+
+      const archiveName = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+      const payload = Buffer.from("webdav-streaming-archive-payload");
+      const putRes = await target.putStream(archiveName, Readable.from([payload]));
+      expect(putRes.size).toBe(payload.length);
+
+      // 上传时先写 .part，此时正式名还不存在；MOVE 后只有正式名
+      const putSnapshot = dav.snapshotsAtPut.find((s) => s.path === `/dav/nested/hob-backups/${archiveName}.part`);
+      expect(putSnapshot).toBeDefined();
+      expect(putSnapshot?.existingFiles).not.toContain(`/dav/nested/hob-backups/${archiveName}`);
+      expect(dav.files.has(`/dav/nested/hob-backups/${archiveName}`)).toBe(true);
+      expect(dav.files.has(`/dav/nested/hob-backups/${archiveName}.part`)).toBe(false);
+      expect(dav.ops.some((o) => o.method === "MOVE" && o.path.endsWith(`${archiveName}.part`))).toBe(true);
+
+      const listed = await target.list();
+      expect(listed.map((i) => i.name)).toEqual([archiveName]);
+      expect(listed[0]?.size).toBe(payload.length);
+
+      const downloaded = join(root, "dl.enc");
+      await target.get(archiveName, downloaded);
+      expect(readFileSync(downloaded)).toEqual(payload);
+
+      await target.delete(archiveName);
+      expect(await target.list()).toEqual([]);
+      expect(dav.files.has("/dav/nested/hob-backups/keep-me.txt")).toBe(true);
+    } finally {
+      await dav.close();
+    }
+  });
+
+  it("falls back to temp file with Content-Length when server rejects chunked (411/501) or stores empty file, and cleans up temp file", async () => {
+    for (const mode of [
+      { label: "411", opts: { rejectChunkedStatus: 411 as const } },
+      { label: "501", opts: { rejectChunkedStatus: 501 as const } },
+      { label: "empty-on-chunked", opts: { storeEmptyOnChunked: true } },
+    ]) {
+      const dav = await startFakeWebdav({
+        initialDirs: ["/dav/"],
+        ...mode.opts,
+      });
+      try {
+        const root = makeTmp(`hob-webdav-fallback-${mode.label}-`);
+        const cacheDir = join(root, "cache");
+        const target = createWebdavBackupTarget({
+          config: { url: `${dav.baseUrl}/dav/`, user: "" },
+          tempDir: cacheDir,
+        });
+
+        const testRes = await target.test();
+        expect(testRes).toEqual({
+          ok: true,
+          archiveCount: 0,
+          message: "需要先写临时文件，备份时会临时占用一份包大小的磁盘",
+        });
+
+        const archiveName = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+        const payload = Buffer.from(`buffered-payload-${mode.label}`);
+        const res = await target.putStream(archiveName, Readable.from([payload]));
+        expect(res.size).toBe(payload.length);
+
+        const archivePut = dav.ops.find(
+          (o) => o.method === "PUT" && o.path === `/dav/${archiveName}.part`,
+        );
+        expect(archivePut?.chunked).toBe(false);
+        expect(archivePut?.hasContentLength).toBe(true);
+        expect(dav.files.get(`/dav/${archiveName}`)?.data).toEqual(payload);
+        // 临时文件传完后应已删除
+        expect(existsSync(cacheDir) ? readdirSync(cacheDir) : []).toEqual([]);
+      } finally {
+        await dav.close();
+      }
+    }
+  });
+
+  it("reports clear errors for 401, 403, 507 and rejects cross-host redirects", async () => {
+    // 401 用户名或密码不对
+    const authDav = await startFakeWebdav({
+      auth: { user: "alice", password: "correct" },
+      initialDirs: ["/dav/"],
+    });
+    try {
+      const target = createWebdavBackupTarget({
+        config: { url: `${authDav.baseUrl}/dav/`, user: "alice" },
+        password: "wrong",
+      });
+      const res = await target.test();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain("用户名或密码不对");
+      await expect(target.list()).rejects.toThrow(/用户名或密码不对/);
+    } finally {
+      await authDav.close();
+    }
+
+    // 403 没有写入权限
+    const forbidDav = await startFakeWebdav({
+      initialDirs: ["/dav/"],
+      forceStatus: { method: "PUT", status: 403 },
+    });
+    try {
+      const target = createWebdavBackupTarget({
+        config: { url: `${forbidDav.baseUrl}/dav/`, user: "alice" },
+        password: "pw",
+      });
+      const res = await target.test();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain("没有写入权限");
+    } finally {
+      await forbidDav.close();
+    }
+
+    // 507 远端空间不够
+    const fullDav = await startFakeWebdav({
+      initialDirs: ["/dav/"],
+      forceStatus: { method: "PUT", status: 507 },
+    });
+    try {
+      const target = createWebdavBackupTarget({
+        config: { url: `${fullDav.baseUrl}/dav/`, user: "alice" },
+        password: "pw",
+      });
+      const res = await target.test();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain("远端空间不够");
+    } finally {
+      await fullDav.close();
+    }
+
+    // 同主机重定向放行，跨主机重定向拒绝
+    const redirDav = await startFakeWebdav({
+      initialDirs: ["/dav/", "/dav/v2/"],
+      redirectRule: (u) => {
+        if (u.pathname.startsWith("/old/")) {
+          return { status: 308, location: u.pathname.replace("/old/", "/dav/v2/") };
+        }
+        if (u.pathname.startsWith("/cross/")) {
+          return { status: 302, location: "http://other-host.example.test/dav/" };
+        }
+        return undefined;
+      },
+    });
+    try {
+      const sameHost = createWebdavBackupTarget({
+        config: { url: `${redirDav.baseUrl}/old/`, user: "alice" },
+        password: "pw",
+      });
+      expect(await sameHost.list()).toEqual([]);
+
+      const crossHost = createWebdavBackupTarget({
+        config: { url: `${redirDav.baseUrl}/cross/`, user: "alice" },
+        password: "pw",
+      });
+      await expect(crossHost.list()).rejects.toThrow(/跨主机重定向/);
+    } finally {
+      await redirDav.close();
+    }
+  });
+
+  it("handles self-signed HTTPS certificates: probes fingerprint, accepts pinned cert, and rejects cert change", async () => {
+    const certDir = makeTmp("hob-webdav-certs-");
+    const certA = generateSelfSignedCert(certDir, "cert-a");
+    const certB = generateSelfSignedCert(certDir, "cert-b");
+
+    const davA = await startFakeWebdav({
+      auth: { user: "nas", password: "pw" },
+      initialDirs: ["/dav/"],
+      tls: { key: certA.key, cert: certA.cert },
+    });
+    try {
+      const untrusted = createWebdavBackupTarget({
+        config: { url: `${davA.baseUrl}/dav/`, user: "nas" },
+        password: "pw",
+      });
+      const first = await untrusted.test();
+      expect(first.ok).toBe(false);
+      if (!first.ok) {
+        expect(first.needsCertTrust?.fingerprint).toBe(certA.fingerprint);
+      }
+      await expect(untrusted.list()).rejects.toThrow();
+
+      // 存入确认的指纹后可以正常测试连接与上传下载
+      const trusted = createWebdavBackupTarget({
+        config: { url: `${davA.baseUrl}/dav/`, user: "nas", certFingerprint: certA.fingerprint },
+        password: "pw",
+        tempDir: join(certDir, "cache"),
+      });
+      const okRes = await trusted.test();
+      expect(okRes.ok).toBe(true);
+      const archiveName = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+      await trusted.putStream(archiveName, Readable.from([Buffer.from("tls-archive")]));
+      expect((await trusted.list()).map((i) => i.name)).toEqual([archiveName]);
+    } finally {
+      await davA.close();
+    }
+
+    // 服务器换了一张新证书 certB，旧指纹应被拒绝
+    const davB = await startFakeWebdav({
+      auth: { user: "nas", password: "pw" },
+      initialDirs: ["/dav/"],
+      tls: { key: certB.key, cert: certB.cert },
+    });
+    try {
+      const pinnedToA = createWebdavBackupTarget({
+        config: { url: `${davB.baseUrl}/dav/`, user: "nas", certFingerprint: certA.fingerprint },
+        password: "pw",
+      });
+      const mismatchRes = await pinnedToA.test();
+      expect(mismatchRes.ok).toBe(false);
+      if (!mismatchRes.ok) {
+        expect(mismatchRes.error).toContain("证书指纹不匹配");
+      }
+      await expect(pinnedToA.list()).rejects.toThrow(/证书指纹不匹配/);
+    } finally {
+      await davB.close();
+    }
+  });
+
+  it("rotates retention on WebDAV target and only deletes hob-backup-* files", async () => {
+    const dav = await startFakeWebdav({ initialDirs: ["/dav/"] });
+    try {
+      const target = createWebdavBackupTarget({
+        config: { url: `${dav.baseUrl}/dav/`, user: "" },
+      });
+      const d1Old = formatBackupFilename(new Date("2026-12-07T01:00:00Z"), true);
+      const d1New = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+      const d2 = formatBackupFilename(new Date("2026-12-06T04:00:00Z"), true);
+      for (const name of [d1Old, d1New, d2]) {
+        await target.putStream(name, Readable.from([Buffer.from(name)]));
+      }
+      dav.files.set("/dav/custom-notes.txt", { data: Buffer.from("keep"), mtime: "Mon, 07 Dec 2026 04:00:00 GMT" });
+      dav.files.set(`/dav/${d1New}.part`, { data: Buffer.from("part"), mtime: "Mon, 07 Dec 2026 04:00:00 GMT" });
+
+      const listed = await target.list();
+      const plan = planBackupRetention(
+        listed.map((i) => i.name),
+        { ...DEFAULT_BACKUP_SETTINGS.retention, keepDaily: 1, keepWeekly: 0, keepMonthly: 0 },
+        "UTC",
+      );
+      for (const rmName of plan.remove) {
+        await target.delete(rmName);
+      }
+
+      expect((await target.list()).map((i) => i.name)).toEqual([d1New]);
+      expect(dav.files.has("/dav/custom-notes.txt")).toBe(true);
+      expect(dav.files.has(`/dav/${d1New}.part`)).toBe(true);
+    } finally {
+      await dav.close();
+    }
   });
 });

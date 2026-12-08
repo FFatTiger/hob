@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_BACKUP_SETTINGS } from "../../shared/backup.ts";
@@ -199,5 +200,115 @@ describe("backup HTTP API", () => {
     expect(readFileSync(join(home, "knowledge", "note.txt"), "utf8")).toBe("before-backup");
     expect(existsSync(join(home, ".restore-pending"))).toBe(false);
     expect(server2.runtime.backup.view().lastRestore?.archiveName).toBe(run.archiveName);
+  });
+
+  it("saves webdav settings and webdavPassword secret without echoing password", async () => {
+    const hob = makeHob();
+    cleanups.push(() => hob.close());
+
+    const files = new Map<string, Buffer>();
+    const server = createServer(async (req, res) => {
+      if (req.headers.authorization !== `Basic ${Buffer.from("alice:wd-secret").toString("base64")}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      const path = new URL(req.url ?? "/", `http://${req.headers.host}`).pathname;
+
+      if (req.method === "PROPFIND") {
+        if (path === "/dav" || path === "/dav/") {
+          const items = [...files.entries()]
+            .map(([p, b]) => `<D:response><D:href>${p}</D:href><D:propstat><D:prop><D:getcontentlength>${b.length}</D:getcontentlength></D:prop></D:propstat></D:response>`)
+            .join("");
+          res.writeHead(207, { "content-type": "application/xml" });
+          res.end(`<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href></D:response>${items}</D:multistatus>`);
+          return;
+        }
+        const f = files.get(path);
+        if (f) {
+          res.writeHead(207, { "content-type": "application/xml" });
+          res.end(`<D:multistatus xmlns:D="DAV:"><D:response><D:href>${path}</D:href><D:propstat><D:prop><D:getcontentlength>${f.length}</D:getcontentlength></D:prop></D:propstat></D:response></D:multistatus>`);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT") {
+        files.set(path, body);
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === "MOVE") {
+        const dest = new URL(String(req.headers.destination)).pathname;
+        const src = files.get(path);
+        if (!src) { res.writeHead(404); res.end(); return; }
+        files.set(dest, src);
+        files.delete(path);
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === "DELETE") {
+        files.delete(path);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => server.close());
+    const port = (server.address() as { port: number }).port;
+
+    const app = createApp(hob.runtime, { home: hob.home });
+    const loginRes = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "test" }),
+    });
+    const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    const initial = (await (await app.request("/api/backup", { headers: { cookie } })).json()) as BackupView;
+    const nextBackup = {
+      ...DEFAULT_BACKUP_SETTINGS,
+      targetType: "webdav" as const,
+      webdav: { url: `http://127.0.0.1:${port}/dav/`, user: "alice" },
+    };
+
+    // 草稿测试连接（未保存前带 secrets.webdavPassword）
+    const draftTestRes = await app.request("/api/backup/test", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ backup: nextBackup, secrets: { webdavPassword: "wd-secret" } }),
+    });
+    expect(draftTestRes.status).toBe(200);
+    expect(await draftTestRes.json()).toEqual({ ok: true, archiveCount: 0, message: "支持流式上传" });
+
+    // 保存设置与密码，不回显密码
+    const putRes = await app.request("/api/backup", {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        revision: initial.revision,
+        backup: nextBackup,
+        secrets: { webdavPassword: "wd-secret" },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const saved = (await putRes.json()) as BackupView;
+    expect(saved.settings.targetType).toBe("webdav");
+    expect(saved.secretsConfigured.webdavPassword).toBe(true);
+    expect(JSON.stringify(saved)).not.toContain("wd-secret");
+
+    // 恢复说明包含 WebDAV 信息
+    const kit = await (await app.request("/api/backup/recovery-kit", { headers: { cookie } })).text();
+    expect(kit).toContain(`http://127.0.0.1:${port}/dav/`);
+    expect(kit).toContain("alice");
   });
 });

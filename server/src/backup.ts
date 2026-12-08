@@ -4,6 +4,7 @@ import { Cron } from "croner";
 import {
   BACKUP_CATEGORIES,
   DEFAULT_BACKUP_SETTINGS,
+  isRecentFailureActive,
   missingBackupFields,
   normalizeBackupSettings,
   type BackupMissingField,
@@ -54,6 +55,8 @@ interface PersistedBackupState {
   lastSuccessName?: string;
   lastErrorAt?: string;
   lastError?: string;
+  lastConfigChangedAt?: string;
+  lastEnabledAt?: string;
   archiveCount?: number;
   lastNotifiedFailure?: { reason: string; date: string; at: string };
   hadNotifiedFailure?: boolean;
@@ -234,14 +237,25 @@ export class BackupService {
 
   status(): BackupStatus {
     const state = this.loadState();
+    const settings = this.effectiveSettings();
     const nextRunAt = this.nextRunAt();
+    const showError = isRecentFailureActive({
+      enabled: settings.enabled,
+      lastError: state.lastError,
+      lastErrorAt: state.lastErrorAt,
+      lastSuccessAt: state.lastSuccessAt,
+      lastConfigChangedAt: state.lastConfigChangedAt,
+      lastEnabledAt: state.lastEnabledAt,
+    });
     return {
       running: this.running,
       ...(state.lastSuccessAt ? { lastSuccessAt: state.lastSuccessAt } : {}),
       ...(typeof state.lastSuccessSize === "number" ? { lastSuccessSize: state.lastSuccessSize } : {}),
       ...(state.lastSuccessName ? { lastSuccessName: state.lastSuccessName } : {}),
-      ...(state.lastErrorAt ? { lastErrorAt: state.lastErrorAt } : {}),
-      ...(state.lastError ? { lastError: state.lastError } : {}),
+      ...(showError && state.lastErrorAt ? { lastErrorAt: state.lastErrorAt } : {}),
+      ...(showError && state.lastError ? { lastError: state.lastError } : {}),
+      ...(state.lastConfigChangedAt ? { lastConfigChangedAt: state.lastConfigChangedAt } : {}),
+      ...(state.lastEnabledAt ? { lastEnabledAt: state.lastEnabledAt } : {}),
       ...(nextRunAt ? { nextRunAt } : {}),
       ...(typeof state.archiveCount === "number" ? { archiveCount: state.archiveCount } : {}),
     };
@@ -376,6 +390,15 @@ export class BackupService {
 
     if (body.clearSecrets?.webdavPassword) writeSecret(this.home, BACKUP_WEBDAV_PASSWORD_SECRET, "");
     else if (body.secrets?.webdavPassword) writeSecret(this.home, BACKUP_WEBDAV_PASSWORD_SECRET, body.secrets.webdavPassword);
+
+    const prevState = this.loadState();
+    const nowIso = this.now().toISOString();
+    const becameEnabled = !stored.enabled && normalized.enabled;
+    this.saveState({
+      ...prevState,
+      lastConfigChangedAt: nowIso,
+      ...(becameEnabled ? { lastEnabledAt: nowIso } : {}),
+    });
 
     this.reload();
     this.runtime.bus.emit({ type: "backup" });

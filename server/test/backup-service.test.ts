@@ -225,6 +225,112 @@ describe("BackupService", () => {
       }),
     ).toThrow(/S3 Endpoint/);
   });
+
+  it("hides lastError when disabled, succeeded later, settings modified, or re-enabled", async () => {
+    const hob = makeTestHob();
+    const backupDir = makeTmp("hob-bk-err-");
+    let currentMs = Date.parse("2026-12-07T04:00:00Z");
+    const svc = new BackupService(hob.runtime, {}, () => new Date(currentMs));
+
+    // 先开启但故意缺少口令并执行一次，产生 lastError
+    svc.saveConfig({
+      revision: hob.runtime.settings.get().revision,
+      backup: {
+        ...DEFAULT_BACKUP_SETTINGS,
+        enabled: false,
+        encrypt: true,
+        targetType: "local",
+        local: { path: backupDir },
+      },
+    });
+    const failed = await svc.runNow();
+    expect(failed.ok).toBe(false);
+
+    // 备份关着时 status 不暴露 lastError
+    expect(svc.view().status.lastError).toBeUndefined();
+
+    // 写入一个已开启配置后立即失败的新状态：此时应当显示
+    currentMs += 60_000;
+    svc.saveConfig({
+      revision: hob.runtime.settings.get().revision,
+      backup: {
+        ...DEFAULT_BACKUP_SETTINGS,
+        enabled: true,
+        encrypt: false,
+        targetType: "local",
+        local: { path: backupDir },
+      },
+    });
+    // 模拟一次启用后的运行失败
+    const stateFile = join(hob.home, "system", "backup-state.json");
+    currentMs += 60_000;
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(stateFile, "utf8")),
+        lastErrorAt: new Date(currentMs).toISOString(),
+        lastError: "目标目录写入失败",
+      }),
+    );
+    expect(svc.view().status.lastError).toBe("目标目录写入失败");
+
+    // 改了设置之后，旧报错不再显示
+    currentMs += 60_000;
+    svc.saveConfig({
+      revision: hob.runtime.settings.get().revision,
+      backup: {
+        ...DEFAULT_BACKUP_SETTINGS,
+        enabled: true,
+        encrypt: false,
+        time: "05:00",
+        targetType: "local",
+        local: { path: backupDir },
+      },
+    });
+    expect(svc.view().status.lastError).toBeUndefined();
+
+    // 再次产生失败，然后关闭再重新打开：关闭和重开后都不再显示旧报错
+    currentMs += 60_000;
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(stateFile, "utf8")),
+        lastErrorAt: new Date(currentMs).toISOString(),
+        lastError: "又一次失败",
+      }),
+    );
+    expect(svc.view().status.lastError).toBe("又一次失败");
+
+    currentMs += 60_000;
+    svc.saveConfig({
+      revision: hob.runtime.settings.get().revision,
+      backup: {
+        ...DEFAULT_BACKUP_SETTINGS,
+        enabled: false,
+        encrypt: false,
+        time: "05:00",
+        targetType: "local",
+        local: { path: backupDir },
+      },
+    });
+    expect(svc.view().status.lastError).toBeUndefined();
+
+    currentMs += 60_000;
+    svc.saveConfig({
+      revision: hob.runtime.settings.get().revision,
+      backup: {
+        ...DEFAULT_BACKUP_SETTINGS,
+        enabled: true,
+        encrypt: false,
+        time: "05:00",
+        targetType: "local",
+        local: { path: backupDir },
+      },
+    });
+    expect(svc.view().status.lastError).toBeUndefined();
+
+    svc.stop();
+  });
 });
 
 describe("jsonl truncated last-line resilience", () => {

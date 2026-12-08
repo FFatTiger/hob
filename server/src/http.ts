@@ -279,6 +279,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     const hadLocale = runtime.settings.settings.general.locale !== undefined;
+    const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
     let next;
     try {
       next = runtime.settings.patch(body.revision, patch);
@@ -286,6 +287,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
     if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
+    if (patch.cleanup !== undefined) {
+      const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
+      runtime.cleanup.noteSettingsChanged({ becameEnabled: !prevCleanupEnabled && nextCleanupEnabled });
+    }
     if (next.settings.general.locale) setLocale(next.settings.general.locale);
     if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
     if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
@@ -2499,9 +2504,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/storage/cleanup", async (c) => {
-    const result = await runtime.cleanup.runCleanup("manual");
-    const { stats } = runtime.cleanup.storageView();
-    return c.json({ result, stats });
+    try {
+      const result = await runtime.cleanup.runCleanup("manual");
+      const { stats } = runtime.cleanup.storageView();
+      return c.json({ result, stats });
+    } catch (error) {
+      const { stats } = runtime.cleanup.storageView();
+      return c.json({ error: error instanceof Error ? error.message : String(error), stats }, 400);
+    }
   });
 
   app.get("/api/knowledge", async (c) => {

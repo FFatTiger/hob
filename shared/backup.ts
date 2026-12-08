@@ -163,3 +163,23 @@ export function formatBackupBytes(bytes: number): string {
   }
   return index === 0 ? `${Math.round(value)} B` : `${value.toFixed(value >= 100 ? 0 : value >= 10 ? 1 : 2)} ${units[index]}`;
 }
+
+/** 失败记录只在总开关开着，且比最近一次成功、最近一次改设置、最近一次开开关都更晚时才有效。 */
+export function isRecentFailureActive(params: {
+  enabled: boolean;
+  lastError?: string;
+  lastErrorAt?: string;
+  lastSuccessAt?: string;
+  lastConfigChangedAt?: string;
+  lastEnabledAt?: string;
+}): boolean {
+  if (!params.enabled || !params.lastError) return false;
+  const errMs = Date.parse(params.lastErrorAt ?? "");
+  if (!Number.isFinite(errMs)) return false;
+  for (const boundary of [params.lastSuccessAt, params.lastConfigChangedAt, params.lastEnabledAt]) {
+    if (!boundary) continue;
+    const ms = Date.parse(boundary);
+    if (Number.isFinite(ms) && errMs <= ms) return false;
+  }
+  return true;
+}

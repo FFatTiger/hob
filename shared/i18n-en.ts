@@ -83,7 +83,6 @@ export const EN: Record<string, TranslationEntry> = {
   "正在验证…": "Checking…",
   "已保存": "Saved",
   "保存失败，请重试。": "Couldn't save. Try again.",
-  "现在没有要你处理的事": "Nothing needs your attention right now",
   "有事跟{assistant}说，它来安排": "Tell {assistant} what you need and it will arrange it",
   "夜深了": "It's late",
   "早上好": "Good morning",

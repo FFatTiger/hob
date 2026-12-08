@@ -10019,13 +10019,6 @@ main.home { align-items: flex-start; }
   padding: 0 var(--sp-8);
   scroll-padding-inline: 18px;
 }
-.ph-quiet {
-  margin-top: 38px;
-  padding: 0 var(--sp-2);
-  color: var(--text3);
-  font-size: var(--fs-base);
-  line-height: 1.6;
-}
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: var(--sp-6) var(--sp-7) var(--sp-7); box-sizing: border-box; }

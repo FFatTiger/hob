@@ -1,14 +1,13 @@
 .plugins .setnav .navrow { width: 100%; }
-.plugin-head-actions { display: flex; gap: var(--sp-2); }
 /* 本地安装（上传插件 zip） */
-.plugin-local-install { display: flex; align-items: center; gap: var(--sp-6); flex-wrap: wrap; }
-.plugin-local-install .plugin-note { margin-top: 0; }
+.plugin-local-install { display: flex; align-items: center; gap: var(--sp-6); flex-wrap: wrap; margin-top: var(--sp-6); }
+.plugin-head-actions { display: flex; gap: var(--sp-2); }
 /* 插件带的头像系列：合格的可点进画廊详情，不合格的写清哪里不对 */
 .plugin-tool .plugin-tool-link { display: inline-flex; align-items: center; gap: var(--sp-2); font: inherit; color: var(--text); cursor: pointer; }
 .plugin-tool .plugin-tool-link:hover { color: var(--accent); }
 .plugin-tool .plugin-tool-name { font-size: var(--fs-md); }
 .plugin-series-errors { display: block; margin-top: var(--sp-1); color: var(--danger, #d93f2f); font-size: var(--fs-sm); }
-.plugin-market-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
+.plugin-market-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
 .plugin-source-filter { margin-top: var(--sp-8); flex-wrap: wrap; }
 .plugin-source-list { padding: var(--sp-3); background: var(--field); border-radius: var(--r-lg); }
 .plugin-source-row { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-5); }
@@ -182,6 +181,7 @@
 .plugin-empty { margin-top: var(--sp-8); }
 @media (hover: hover) { .plugin-card.clickable:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--field)); } }
 @media (max-width: 767px) {
+  .plugin-local-install { margin-top: 0; margin-bottom: var(--sp-6); }
   .plugin-search { margin-top: 0; }
   .plugin-grid { grid-template-columns: 1fr; gap: var(--sp-4); }
   .plugin-card { gap: var(--sp-4); padding: var(--sp-7); }

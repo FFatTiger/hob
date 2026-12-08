@@ -247,8 +247,8 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
   </DialogShell>;
 }
 
-function PluginHeading({ title, description }: { title: string; description: string }) {
-  return <><div className="plugin-title">{title}</div><div className="plugin-sub">{description}</div></>;
+function PluginHeading({ title, description }: { title: string; description?: string }) {
+  return <><div className="plugin-title">{title}</div>{description ? <div className="plugin-sub">{description}</div> : null}</>;
 }
 
 export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean }) {
@@ -384,13 +384,12 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     else if (result.id) openPlugins(result.id);
   };
   const landing = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow) ? <>
-    {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} description={t("安装插件扩展助手的模型和工具，或安装独立运行的常驻应用。")} /></div>{plus}</div>}
+    {!narrow && <div className="plugin-market-heading"><div><PluginHeading title={t("市场")} /></div>{plus}</div>}
     {sources.filter(source => source.error).map(source => <div className="badline" key={source.id}>{source.updatedAt ? t("「{name}」没有更新：{error}（上次更新 {time}）", { name: sourceName(source), error: source.error!, time: fmtWhen(source.updatedAt) }) : t("「{name}」读取失败：{error}", { name: sourceName(source), error: source.error! })}</div>)}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
     <div className="plugin-local-install">
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
-      <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("本地安装插件")}</button>
-      <span className="plugin-note">{t("上传一个插件目录打成的 zip（比如别人导出的头像）。只解压和校验，不运行里面的任何东西。")}</span>
+      <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("从 zip 安装插件")}</button>
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => setQuery(event.target.value)} /></label>
     <div className="hob-chips plugin-type-filter" role="tablist" aria-label={t("市场类型")}>
@@ -436,11 +435,11 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       </>
     )}
   </> : s.pluginPage === "new" ? <>
-    <PluginHeading title={t("添加自定义 MCP")} description={t("连接自定义工具服务。")} />
+    <PluginHeading title={t("添加自定义 MCP")} />
     {error && <div className="badline" role="alert">{error}</div>}
     <CustomPluginForm run={run} />
   </> : <>
-    {!narrow && <PluginHeading title={t("插件")} description={t("连接常用工具，让助手在工作中使用。")} />}
+    {!narrow && <PluginHeading title={t("插件")} />}
     {error && <div className="badline" role="alert">{error}</div>}{view?.migrationErrors.map((message) => <div className="badline" key={message}>{message}</div>)}
     {!view && loading ? (
       <DelayedSkeleton kind="list" count={4} />
@@ -454,10 +453,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
         secondaryAction={{ label: t("添加自定义 MCP"), onClick: () => openPlugins(null, "new") }}
       />
     ) : (
-      <>
-        <div className="plugin-list plugin-installed-list">{installed.map((item) => <PluginRow key={item.plugin.id} id={item.plugin.id} manifest={item.manifest} badge={pluginOverallStatus(item)} installed updateVersion={pluginUpdateVersion(item, catalog, s.pluginUpdates)} onOpen={() => openPlugins(item.plugin.id)} />)}</div>
-        <div className="plugin-note">{t("需要处理的排在前面。停用的插件显示「已停用」。")}</div>
-      </>
+      <div className="plugin-list plugin-installed-list">{installed.map((item) => <PluginRow key={item.plugin.id} id={item.plugin.id} manifest={item.manifest} badge={pluginOverallStatus(item)} installed updateVersion={pluginUpdateVersion(item, catalog, s.pluginUpdates)} onOpen={() => openPlugins(item.plugin.id)} />)}</div>
     )}
     {available.length ? <section className="plugin-market-more">
       <div className="plugin-section-head"><span>{t("市场里还有")}</span><button className="plugin-link" onClick={() => openPlugins(null, "market")}>{t("去市场")} <Icon name="chev" size={14} /></button></div>

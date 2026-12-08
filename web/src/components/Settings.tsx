@@ -1295,22 +1295,18 @@ function AddProvider({
         <SubBack label={t("服务商")} />
         <PageHead title={t("添加服务商")} />
         <Group>
-          <div className="group-card settings-card">
-            <button className="hob-row model-row" onClick={() => setKind("builtin")}>
-              <span className="mtop">
-                <span className="mname">{t("内置服务商")}</span>
-                <span className="sp" />
-                <Icon name="chev" size={14} />
-              </span>
-              <span className="mprev">{t("提供完整的模型目录，填写 API Key 即可。")}</span>
+          <div className="group-card settings-card providers-list">
+            <button className="hob-row setting-row" onClick={() => setKind("builtin")}>
+              <span className="hob-row-ic"><Icon name="layers" size={17} /></span>
+              <span className="hob-row-main"><strong>{t("内置服务商")}</strong></span>
+              <span className="hob-row-value">{available.length ? t("{n} 家可选", { n: available.length }) : t("已全部添加")}</span>
+              <Icon name="chev" size={15} className="hob-row-chevron" />
             </button>
-            <button className="hob-row model-row" onClick={() => setKind("custom")}>
-              <span className="mtop">
-                <span className="mname">{t("兼容接口")}</span>
-                <span className="sp" />
-                <Icon name="chev" size={14} />
-              </span>
-              <span className="mprev">{t("填写服务地址、协议与模型；模型列表可从接口获取。")}</span>
+            <button className="hob-row setting-row" onClick={() => setKind("custom")}>
+              <span className="hob-row-ic"><Icon name="globe" size={17} /></span>
+              <span className="hob-row-main"><strong>{t("兼容接口")}</strong></span>
+              <span className="hob-row-value">OpenAI / Anthropic / Google</span>
+              <Icon name="chev" size={15} className="hob-row-chevron" />
             </button>
           </div>
         </Group>
@@ -1320,7 +1316,7 @@ function AddProvider({
 
   if (kind === "builtin" && builtinId === null) {
     return <><button className="subback" onClick={() => setKind(null)}><Icon name="left" size={15} />{t("添加服务商")}</button>
-      <PageHead title={t("选择内置服务商")} desc={t("选择服务商后填写 API Key。")} />
+      <PageHead title={t("选择内置服务商")} />
       <Group><div className="group-card settings-card">{available.length ? available.map((item) => <button className="hob-row setting-row" key={item.id} onClick={() => setBuiltinId(item.id)}><BrandIcon brand={providerBrand(item.id, item.name)} /><span className="rmain"><span className="rname">{item.name}</span><span className="rprov">{t("内置服务商")}</span></span><Icon name="chev" size={14} /></button>) : <Empty>{t("所有内置服务商均已添加。")}</Empty>}</div></Group>
     </>;
   }
@@ -1670,7 +1666,7 @@ function ProviderForm({
   const builtinModelList = (id: string) => {
     const models = view.models[id] ?? [];
     if (!models.length) return null;
-    return <><div className="lbl">{t("模型")}</div><div className="group-card provider-models">{models.map((model) => modelRow(model, false))}</div><div className="note">{t("模型由服务商提供。会推理的模型可以改每个思考档发给服务商的字符。")}</div></>;
+    return <><div className="lbl">{t("模型")}</div><div className="group-card provider-models">{models.map((model) => modelRow(model, false))}</div></>;
   };
 
   const commit = async () => {

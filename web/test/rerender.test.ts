@@ -58,8 +58,8 @@ describe("首页只订阅自己用的那几项", () => {
     expect(await where()).toEqual({ mobile: "list", gsel: null });
     await page.waitForTimeout(100);
     expect((await renders()).home).toBe(1);
-    // 对照：筛选条件变了，首页这一片真的重画，说明上面的计数不是死的
-    await go("search", "assistants");
+    // 对照：筛选条件变了，首页这一片真的重画，说明上面的计数不是死的（上一条用例已经切到「助手」并存进了本地，这里换一个）
+    await go("search", "jobs");
     await page.waitForFunction(() => (window as unknown as Probe).__renders.home === 2);
   }, BROWSER_TEST_TIMEOUT);
 });

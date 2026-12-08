@@ -256,7 +256,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
       : "";
   if (!passwordHash) {
     throw new Error(
-      `没有设置密码：请在 ${file} 里填 password（会转成哈希），或启动时设置 HOB_PASSWORD。`,
+      `没有设置密码：第一次启动请运行：\n  HOB_PASSWORD='你的密码' hob\n也可以在 ${file} 里填 password（启动后会转成哈希）。`,
     );
   }
   const needWrite = !isPasswordHash(storedHash) || !stored.cookieSecret || hasLegacyModelKeys(home);

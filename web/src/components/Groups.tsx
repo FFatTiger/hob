@@ -44,12 +44,14 @@ export function GroupCluster({ g, assistants, size, mark }: { g: GroupSummary; a
   );
 }
 
-/** 左栏那行的预览：学 TG 写成「发言人：内容」。 */
+/** 左栏那行的预览：学 TG 写成「发言人：内容」（系统消息没有发言人）。 */
 export function groupPreview(g: GroupRowData | GroupSummary, assistants: AssistantSummary[]): string {
   if (!g.last) return g.purpose;
-  const speaker = g.last.speaker === "user" ? t("你") : (assistants.find((a) => a.id === g.last!.speaker)?.name ?? g.last.speaker);
   const where = "lastTopic" in g && g.lastTopic ? t("「{topic}」", { topic: g.lastTopic }) : "";
-  return `${where}${speaker}${t("：")}${plainText(g.last.text)}`;
+  const text = plainText(g.last.text);
+  if (!g.last.speaker || g.last.speaker === "system") return `${where}${text}`;
+  const speaker = g.last.speaker === "user" ? t("你") : (assistants.find((a) => a.id === g.last!.speaker)?.name ?? g.last.speaker);
+  return `${where}${speaker}${t("：")}${text}`;
 }
 
 /** 首页那行群头像上的标记：有话题等你回答优先，其次有人在忙。 */

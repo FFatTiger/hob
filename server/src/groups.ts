@@ -198,7 +198,9 @@ export class GroupManager {
     const activity = this.runtime.router.groupActivity(group.id);
     let last: GroupSummary["last"];
     for (const item of items) {
-      if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") last = { at: item.at, speaker: item.speaker, text: item.text };
+      if (item.kind === "assistant" || item.kind === "user" || item.kind === "note") {
+        last = item.speaker === SYSTEM ? { at: item.at, text: item.text } : { at: item.at, speaker: item.speaker, text: item.text };
+      }
     }
     return {
       ...group,

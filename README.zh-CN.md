@@ -47,7 +47,7 @@
 
 把几个助手拉进一个群，就是一个小团队：不点名时由群主接话（也可以设成全员回应：群主先回，其他成员依次轮到），`@` 可以点名某个成员，每个成员在这个群里可以用不同的模型。群的定时任务由群主统筹，到点后由群主决定开话题、派给谁。
 
-较大的事可以开一个话题，几个人在里面接力。手上的事要分几步，助手会列一份待办：每项只有「做什么」和「做到哪儿」，开始一项、做完一项就更新，你在输入框上面和任务卡上就看得到做到哪了。列不列、怎么拆，由助手按这件事判断。新装时自带一个敏捷团队群，有产品、架构、开发、测试和发布五个成员；还有一个做安全研究和逆向分析的 Hacker，和 Hob 一起置顶。
+较大的事可以开一个话题，几个人在里面接力。手上的事要分几步，助手会列一份待办：每项只有「做什么」和「做到哪儿」，开始一项、做完一项就更新，你在输入框上面和任务卡上就看得到做到哪了。列不列、怎么拆，由助手按这件事判断。新装时自带一个敏捷团队群，有产品、架构、开发、测试和发布五个成员；还有一个做安全研究和逆向分析的 Hacker。
 
 ![群里的一个话题：待办的进度和成员的任务卡](docs/screenshots/chat.png)
 
@@ -106,7 +106,11 @@ HOB_PASSWORD='设一个密码' hob
 
 ```bash
 curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
-echo "HOB_PASSWORD=设一个密码" > .env
+cat <<'EOF' > .env
+HOB_PASSWORD=设一个密码
+# 可选：定时任务使用的时区（默认为 UTC）
+# TZ=Asia/Shanghai
+EOF
 docker compose up -d
 ```
 
@@ -148,6 +152,9 @@ Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
 | `HOB_PORT` | `30148` | 端口 |
 | `HOB_HOST` | `127.0.0.1` | 监听地址 |
 | `HOB_PASSWORD` | — | 登录密码，只在第一次启动时需要 |
+| `HOB_APPS_PORT` | `HOB_PORT + 1`（`30149`） | 应用使用的独立 HTTP 端口；设为 `off` 关闭 |
+| `HOB_APPS_URL` | — | 应用的外部访问地址（如 `https://apps.example.com` 或 `https://{app}.apps.example.com`） |
+| `HOB_APPS_SAME_ORIGIN` | `false` | 设为 `1` 或 `true` 时，在 Hob 同源的 `/apps/<id>/` 下提供应用 |
 | `HOB_DESKTOP_URL`、`HOB_DESKTOP_TOKEN` 或 `HOB_DESKTOP_TOKEN_FILE` | — | 由部署指定云桌面，地址和令牌都有时覆盖界面里的设置 |
 | `HOB_KIOKU_URL`、`HOB_KIOKU_API_KEY` 或 `HOB_KIOKU_API_KEY_FILE` | — | 由部署指定 Kioku 记忆服务（如 `http://127.0.0.1:18920` 或 `https://kioku.example.com`）；地址和密钥都有时覆盖界面设置并切为只读 |
 | `HOB_LOCAL_PI_DIR`、`HOB_LOCAL_KIOKU_CONFIG_DIR`、`HOB_LOCAL_LORE_HOME` | `~/.pi/agent`、`~/.config/kioku`、`~/.lore` | 在设置里「从本机导入」时读取的目录 |

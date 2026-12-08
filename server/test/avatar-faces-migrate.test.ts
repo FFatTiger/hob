@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { characterForFace, getAvatarSeries } from "../../shared/avatar-series.ts";
@@ -239,6 +239,19 @@ describe("迁到按头像取图", () => {
       const second = migrate(hob, "flame");
       expect(second.status).toBe("skipped");
       expect(hob.runtime.faces.list().length).toBe(before);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("全新目录没有旧图、旧选角和旧系列时，不建 backup-v1-face-pictures-* 备份目录", () => {
+    const hob = makeHob();
+    try {
+      expect(readdirSync(hob.home).filter((name) => name.startsWith("backup-v1-"))).toEqual([]);
+      rmSync(join(systemDir(hob.home), "faces-pictures-migrated.json"), { force: true });
+      const result = migrate(hob, "flame");
+      expect(result).toEqual({ status: "migrated", faces: 0, pictures: 0, assistants: 0, series: 0 });
+      expect(readdirSync(hob.home).filter((name) => name.startsWith("backup-v1-"))).toEqual([]);
     } finally {
       hob.close();
     }

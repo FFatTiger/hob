@@ -47,7 +47,7 @@ Assistants and plugins can send structured cards right inside a conversation—t
 
 Put several assistants in a group and they work as a team: the group owner takes messages that don't name anyone (or, if you switch the group to everyone replies, the owner goes first and the other members follow in turn), `@` calls a specific member, and each member can use different models in that group. The owner handles the group's schedules and decides what to do when one fires.
 
-For a larger piece of work, the group owner opens a topic and the team works through it there. When something takes several steps, the assistant keeps a to-do list: each item is just what to do and where it stands, and the assistant updates it as it starts and finishes items, so you can see the progress above the input box and on the job card. Whether to keep a list, and how to split it, is the assistant's judgement. New installations come with an agile team group with product, architecture, development, testing and release members, and a Hacker assistant for security research and reverse engineering, pinned next to Hob.
+For a larger piece of work, the group owner opens a topic and the team works through it there. When something takes several steps, the assistant keeps a to-do list: each item is just what to do and where it stands, and the assistant updates it as it starts and finishes items, so you can see the progress above the input box and on the job card. Whether to keep a list, and how to split it, is the assistant's judgement. New installations come with an agile team group with product, architecture, development, testing and release members, and a Hacker assistant for security research and reverse engineering.
 
 ![A group topic: to-do progress and the members' job cards](docs/screenshots/en/chat.png)
 
@@ -106,7 +106,11 @@ To try it without installing, run `HOB_PASSWORD='choose-a-password' npx hob-bot`
 
 ```bash
 curl -O https://raw.githubusercontent.com/FFatTiger/hob/main/compose.yaml
-echo "HOB_PASSWORD=choose-a-password" > .env
+cat <<'EOF' > .env
+HOB_PASSWORD=choose-a-password
+# Optional: timezone for schedules (defaults to UTC)
+# TZ=Asia/Shanghai
+EOF
 docker compose up -d
 ```
 
@@ -150,6 +154,9 @@ Startup options are environment variables (`host`, `port` and an initial `passwo
 | `HOB_PORT` | `30148` | HTTP port |
 | `HOB_HOST` | `127.0.0.1` | Listen address |
 | `HOB_PASSWORD` | — | Sign-in password, needed only on the first start |
+| `HOB_APPS_PORT` | `HOB_PORT + 1` (`30149`) | Separate HTTP port for apps; set to `off` to disable |
+| `HOB_APPS_URL` | — | External URL for apps (e.g. `https://apps.example.com` or `https://{app}.apps.example.com`) |
+| `HOB_APPS_SAME_ORIGIN` | `false` | Set to `1` or `true` to serve apps under `/apps/<id>/` on Hob's own origin |
 | `HOB_DESKTOP_URL`, `HOB_DESKTOP_TOKEN` or `HOB_DESKTOP_TOKEN_FILE` | — | Cloud desktop set by the deployment; with both a URL and a token it overrides the UI setting |
 | `HOB_KIOKU_URL`, `HOB_KIOKU_API_KEY` or `HOB_KIOKU_API_KEY_FILE` | — | Kioku memory service set by the deployment (e.g. `http://127.0.0.1:18920` or `https://kioku.example.com`); with both a URL and a key it overrides the UI setting and makes it read-only |
 | `HOB_LOCAL_PI_DIR`, `HOB_LOCAL_KIOKU_CONFIG_DIR`, `HOB_LOCAL_LORE_HOME` | `~/.pi/agent`, `~/.config/kioku`, `~/.lore` | Directories read when you import from this machine in settings |

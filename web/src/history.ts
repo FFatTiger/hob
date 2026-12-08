@@ -6,6 +6,7 @@ import {
   applyRoute,
   backPanel,
   closeApp,
+  closeFeedWatch,
   closeImageViewer,
   closeKnowledge,
   closePlugins,
@@ -25,7 +26,7 @@ import {
 import { routeHash } from "./route.ts";
 import { isNarrow } from "./theme.ts";
 
-type Layer = "plugins" | "pluginDetail" | "stars" | "apps" | "app" | "feed" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
+type Layer = "plugins" | "pluginDetail" | "stars" | "apps" | "app" | "feed" | "feedWatch" | "chat" | "topics" | "sheet" | "knowledge" | "settings" | "section" | "sub" | "panelPage" | "viewer";
 
 function pushChatLayers(s: State, out: Layer[], sheet = s.sheet, panelStack = s.panelStack ?? []) {
   if ((s.gsel || (s.sel && s.assistants?.some((a) => a.id === s.sel && Boolean(a.topics)))) && s.mobile !== "list") out.push("topics");
@@ -58,7 +59,8 @@ export function layers(s: State, narrow: boolean): Layer[] {
   } else if (s.page === "stars") {
     out.push("stars");
   } else if (s.page === "feed") {
-    out.push("feed");
+    if (!s.feedFromTab) out.push("feed");
+    if (s.feedWatchOpen) out.push("feedWatch");
   } else if (s.page === "apps") {
     pushAppLayers(s, out, s);
   } else if (s.page === "settings") {
@@ -84,6 +86,7 @@ const CLOSE: Record<Layer, () => void> = {
   apps: goHome,
   app: closeApp,
   feed: goHome,
+  feedWatch: closeFeedWatch,
   panelPage: backPanel,
   viewer: closeImageViewer,
   sheet: closeSheet,

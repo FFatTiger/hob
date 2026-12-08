@@ -1430,6 +1430,8 @@ export interface FeedWatchItem {
   foundAt?: Iso;
   /** 最近一次巡查失败的原因；成功后清掉 */
   error?: string;
+  /** 最近一次巡查失败的时间；成功后清掉 */
+  failedAt?: Iso;
 }
 
 /** 设置 → 后台功能 → 动态里「正在关注」的一组：一个助手和它的清单。 */
@@ -2174,6 +2176,7 @@ export interface Bootstrap {
 export type HobEvent =
   | { type: "stars" }
   | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
+  | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
   | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]>; connected?: boolean }

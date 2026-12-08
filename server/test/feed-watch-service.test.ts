@@ -1,6 +1,8 @@
 // 关注清单在动态服务里的行为：巡查基线、去重、安静时段攒着、判断会话、30 分钟间隔、每日两上限、候选过期。
 // 网络全部是假的：RSS 用假的 fetch，网页用 WebSearch.prototype.fetch 的桩，不连真实网站。
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { dirname } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { feedSettings } from "../../shared/feed.ts";
@@ -506,6 +508,57 @@ describe("搜索预算", () => {
       expect(search).toHaveBeenCalledTimes(2);
     } finally {
       hob.close();
+    }
+  });
+});
+
+describe("关注项巡查失败原因", () => {
+  it("本地未监听端口、马上断开的连接和 404 都记下具体原因和 failedAt，不是 fetch failed", async () => {
+    const probe = createNetServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const addr = probe.address();
+    const closedPort = typeof addr === "object" && addr ? addr.port : 0;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const dropServer = createNetServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => dropServer.listen(0, "127.0.0.1", resolve));
+    const dropAddr = dropServer.address();
+    const dropPort = typeof dropAddr === "object" && dropAddr ? dropAddr.port : 0;
+
+    const notFoundServer = createServer((_req, res) => {
+      res.statusCode = 404;
+      res.end("missing");
+    });
+    await new Promise<void>((resolve) => notFoundServer.listen(0, "127.0.0.1", resolve));
+    const nfAddr = notFoundServer.address();
+    const nfPort = typeof nfAddr === "object" && nfAddr ? nfAddr.port : 0;
+
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const now = new Date("2026-12-03T02:00:00Z");
+      hob.runtime.feed.setWatch("hob", [
+        { kind: "rss", target: `http://127.0.0.1:${closedPort}/feed.xml`, why: "未监听端口" },
+        { kind: "page", target: `http://127.0.0.1:${dropPort}/notice`, why: "立即断开连接" },
+        { kind: "rss", target: `http://127.0.0.1:${nfPort}/feed.xml`, why: "页面已删" },
+      ], now);
+      await hob.runtime.feed.patrol(now);
+
+      const view = hob.runtime.feed.watchView();
+      const items = view.groups[0]!.items;
+      expect(items[0]!.error).not.toBe("fetch failed");
+      expect(items[0]!.error).toContain("ECONNREFUSED");
+      expect(items[0]!.failedAt).toBe(now.toISOString());
+
+      expect(items[1]!.error).not.toBe("fetch failed");
+      expect(items[1]!.error).toMatch(/UND_ERR_SOCKET|ECONNRESET|other side closed/i);
+      expect(items[1]!.failedAt).toBe(now.toISOString());
+
+      expect(items[2]!.error).toContain("404");
+      expect(items[2]!.failedAt).toBe(now.toISOString());
+    } finally {
+      hob.close();
+      await new Promise<void>((resolve) => dropServer.close(() => resolve()));
+      await new Promise<void>((resolve) => notFoundServer.close(() => resolve()));
     }
   });
 });

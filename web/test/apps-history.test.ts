@@ -448,4 +448,53 @@ describe("应用页返回路径全覆盖（真实 store + history）", () => {
     expect(store.getState().page).toBe("apps");
     expect(loc.hash).toBe("#/apps");
   });
+
+  it("票 370：动态页关注清单与助手信息关注子面板在手机和桌面端返回路径正确", async () => {
+    // 手机：动态标签 -> 关注清单 -> 侧滑回到动态标签
+    store.openFeed();
+    await flush();
+    expect(store.getState()).toMatchObject({ page: "main", mtab: "feed" });
+    store.openFeedWatch();
+    await flush();
+    expect(store.getState()).toMatchObject({ page: "feed", mtab: "feed", feedWatchOpen: true, feedFromTab: true });
+    expect(loc.hash).toBe("#/feed/watch");
+    expect(hist.layers(store.getState(), true)).toEqual(["feedWatch"]);
+    await swipeBack();
+    expect(store.getState()).toMatchObject({ page: "main", mtab: "feed", feedWatchOpen: false, feedFromTab: false });
+    expect(loc.hash).toBe("");
+
+    // 手机：从助手信息打开关注子面板 -> 侧滑回到助手信息
+    await store.select("hob");
+    store.openSheet();
+    await flush();
+    store.openSidebarPage("watch");
+    await flush();
+    expect(store.getState().panelStack).toEqual([{ kind: "watch" }]);
+    await swipeBack();
+    expect(store.getState()).toMatchObject({ page: "main", sel: "hob", mobile: "chat", sheet: true, panelStack: [] });
+
+    // 桌面：#/feed -> #/feed/watch 后退回 #/feed、前进回 #/feed/watch；#/chat/hob/watch 后退回 #/chat/hob
+    await resetMode(false);
+    store.openFeed();
+    await flush();
+    expect(loc.hash).toBe("#/feed");
+    store.openFeedWatch();
+    await flush();
+    expect(loc.hash).toBe("#/feed/watch");
+    await swipeBack();
+    expect(store.getState()).toMatchObject({ page: "feed", feedWatchOpen: false });
+    expect(loc.hash).toBe("#/feed");
+    await browserForward();
+    expect(store.getState()).toMatchObject({ page: "feed", feedWatchOpen: true });
+    expect(loc.hash).toBe("#/feed/watch");
+
+    await store.select("hob");
+    await flush();
+    store.openSidebarPage("watch");
+    await flush();
+    expect(loc.hash).toBe("#/chat/hob/watch");
+    await swipeBack();
+    expect(store.getState().panelStack).toEqual([]);
+    expect(loc.hash).toBe("#/chat/hob");
+  });
 });

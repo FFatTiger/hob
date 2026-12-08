@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { t } from "../../shared/i18n.ts";
 import type { UpdateCheck } from "../../shared/types.ts";
+import { failureReason } from "./failure-reason.ts";
 
 export const UPDATE_SOURCE = "https://registry.npmjs.org/hob-bot/latest";
 export const UPDATE_INTERVAL_MS = 6 * 3600 * 1000;
@@ -30,16 +31,6 @@ export function isNewerVersion(remote: string, current: string): boolean {
 export function readCurrentVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
   return pkg.version ?? "0.0.0";
-}
-
-function failureReason(error: unknown): string {
-  if (error instanceof Error) {
-    if (error.name === "TimeoutError" || error.name === "AbortError") return t("请求超时");
-    const cause = error.cause;
-    if (error.message === "fetch failed" && cause instanceof Error && cause.message) return cause.message;
-    return error.message;
-  }
-  return String(error);
 }
 
 function sameResult(a: UpdateCheck | undefined, b: UpdateCheck): boolean {

@@ -58,6 +58,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   // 这个会话里的应用（按创建它的会话分）：有才多一栏
   const appsHere = appsInPlace(s.apps ?? [], { assistantId: aid, groupId, topicId }, s.groups ?? []);
   const hasApps = appsHere.length > 0;
+  const watchCount = !groupId && !isAssistantTopic ? (s.feedWatch?.groups.find((group) => group.assistantId === aid)?.items.length ?? 0) : 0;
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -79,6 +80,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   return <>
     {part !== "tabs" ? <div className="group-card sidebar-info">
       <button onClick={() => openSidebarPage("routines", groupId, topicId)}><Icon name="clock" size={15} /><span>{t("定时任务")}</span><small>{routineSummary(routines, s.settings.settings.general.timezone)}</small><b>›</b></button>
+      {watchCount > 0 ? <button onClick={() => openSidebarPage("watch")}><Icon name="eye" size={15} /><span>{t("关注")}</span><small>{t("{n} 项", { n: watchCount })}</small><b>›</b></button> : null}
       {desktopRow}
       <button onClick={() => openSidebarPage("skills", skillsId)}><Icon name="book" size={15} /><span>{t("技能")}</span><small>{skills?.error ? t("加载失败") : !skills?.loaded ? <DelayedText key={skillsId} text={t("正在加载…")} /> : isTopic ? (skills.skills.length ? `${t("本群共用")} · ${values.skills}` : t("本群共用")) : isAssistantTopic ? (skills.skills.length ? `${t("跟随助手")} · ${values.skills}` : t("跟随助手")) : values.skills}</small><b>›</b></button>
       {!groupId && !isAssistantTopic ? <button onClick={() => openPlugins()}><Icon name="plugin" size={15} /><span>{t("插件")}</span><b>›</b></button> : null}

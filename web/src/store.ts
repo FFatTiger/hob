@@ -190,6 +190,11 @@ export interface State {
   feed: FeedPost[];
   /** 动态拉不到时的原因；首页那一块照实说，不用空列表冒充没有内容 */
   feedError: string | null;
+  /** 动态页和右栏共用的只读关注清单 */
+  feedWatch: FeedWatchView | null;
+  feedWatchError: string | null;
+  feedWatchOpen: boolean; // 动态页下面打开了完整关注清单
+  feedFromTab: boolean; // 手机从底部「动态」标签打开关注清单，返回回到标签页
   apps: AppSummary[];
   appsError: string | null;
   appsFilter: string | null; // 按哪个助手或群筛（id）；null 是全部
@@ -459,6 +464,10 @@ function initial(): State {
     starsError: null,
     feed: [],
     feedError: null,
+    feedWatch: null,
+    feedWatchError: null,
+    feedWatchOpen: false,
+    feedFromTab: false,
     apps: [],
     appsError: null,
     appsFilter: null,
@@ -579,8 +588,17 @@ function initial(): State {
     state.openAppId = bootRoute.appId ?? null;
   }
   if (bootRoute.feed) {
-    if (isNarrow()) state.mtab = "feed";
-    else state.page = "feed";
+    if (isNarrow()) {
+      state.mtab = "feed";
+      if (bootRoute.feedWatch) {
+        state.page = "feed";
+        state.feedWatchOpen = true;
+        state.feedFromTab = true;
+      }
+    } else {
+      state.page = "feed";
+      state.feedWatchOpen = Boolean(bootRoute.feedWatch);
+    }
   }
   if (bootRoute.settings) {
     state.page = "settings";
@@ -1557,6 +1575,7 @@ async function loadBootstrap(reconnect = false) {
     // 启动就把应用拉下来：对话里的应用卡、右栏「应用」页签都靠这份列表，不拉的话刷新后卡片会显示成「应用已删除」
     void loadApps();
     void loadFeed();
+    void loadFeedWatch();
     const sel =
       state.sel && boot.assistants.some((a) => a.id === state.sel)
         ? state.sel
@@ -1607,6 +1626,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "feed":
       void loadFeed();
+      break;
+    case "feed-watch":
+      void loadFeedWatch();
       break;
     case "home-suggestions":
       set({ homeSuggestions: ev.items });
@@ -2305,6 +2327,7 @@ export async function selectGroup(id: string, nav = true, keepStack = false, for
     ...(s.gsel !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
     ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
   if (group && group.unread > 0 && !opensTopics) {
@@ -2341,7 +2364,7 @@ export async function openNoteGroup(id: string) {
 /** 回首页：对话、右栏的页、弹层、设置和知识库一次全收起（左侧栏的返回、设置和知识库的返回、竖栏的首页键都走这里）。 */
 export function goHome() {
   for (const page of state.panelStack) if (page.kind === "file" && page.liveId) closedLivePages.add(page.liveId);
-  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+  set({ page: "main", sel: null, gsel: null, tsel: null, newTopic: null, newTopicBusy: false, newTopicError: null, sideHome: true, panelStack: [], sheet: false, viewer: null, mobile: "list", scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 
 function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | null) {
@@ -2349,6 +2372,7 @@ function loadRoutePanelData(panel: PanelPage | undefined, assistantId: string | 
   if (panel.kind === "job") void loadTranscript(panel.id);
   else if (panel.kind === "jobs" && (!state.worklog || state.worklog.assistantId !== assistantId)) void loadWorklog({ assistantId, status: null });
   else if (panel.kind === "member") void loadProfile(panel.id);
+  else if (panel.kind === "watch") void loadFeedWatch();
 }
 
 /** 桌面浏览器后退 / 前进时按地址 hash 还原页面状态。 */
@@ -2370,6 +2394,7 @@ export function applyRoute(hash: string) {
       newTopicBusy: false,
       newTopicError: null,
       ...CLEAR_APP_STATE,
+      ...CLEAR_FEED_STATE,
       settingsReturn: null,
     });
     return;
@@ -2389,18 +2414,19 @@ export function applyRoute(hash: string) {
     if (route.appId && (!appsLoaded || state.apps.some((entry) => entry.id === route.appId))) {
       openApp(route.appId);
     } else {
-      set({ page: "apps", ...CLEAR_APP_STATE, panelStack: [], sheet: false, scrollTarget: null });
+      set({ page: "apps", ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, panelStack: [], sheet: false, scrollTarget: null });
       void loadApps();
     }
     return;
   }
   if (route.feed) {
-    openFeed();
+    if (route.feedWatch) openFeedWatch();
+    else openFeed();
     return;
   }
   if (route.settings) {
     const panelStack = route.panel ? [route.panel] : [];
-    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
+    set({ page: "settings", section: route.section, sub: settingsSubOf(route.avatarSeries), sheet: false, panelStack, viewer: null, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
     loadRoutePanelData(route.panel, null);
     return;
   }
@@ -2472,6 +2498,7 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
     ...(previous !== id && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: (opensTopics ? "topics" : "chat") as MobilePage, ...(!keepStack ? { sheet: false } : {}) } : {}),
     ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
   if (a && a.unread > 0 && !opensTopics) {
@@ -2504,6 +2531,7 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
     ...(previous !== nextKey && !keepStack ? { worklog: null } : {}),
     ...(nav ? { mobile: "chat" as const, ...(!keepStack ? { sheet: false } : {}) } : {}),
     ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
   if (topic && topic.unread > 0) {
@@ -2534,6 +2562,7 @@ export function openNewAssistantTopic(aid: string) {
     sheet: false,
     scrollTarget: null,
     ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
   void loadProfile(aid);
@@ -3194,6 +3223,7 @@ async function jumpToConversationTarget(options: {
     scrollTarget: { key, ...(itemId ? { itemId } : {}), ...(domId ? { domId } : {}), ready: false, nonce },
     page: "main",
     ...CLEAR_APP_STATE,
+    ...CLEAR_FEED_STATE,
     settingsReturn: null,
     ...(clearPanels ? { panelStack: [] } : {}),
     ...(sameConv && loaded ? { mobile: "chat" as MobilePage, ...(clearPanels ? { sheet: false } : {}) } : {}),
@@ -3989,8 +4019,9 @@ export function openAssistantPick(field: AssistantPick) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "assistantPick", field }) }));
 }
 
-export function openSidebarPage(kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels", groupId?: string, topicId?: string) {
+export function openSidebarPage(kind: "routines" | "skills" | "knowledge" | "rules" | "topicRules" | "topicModels" | "watch", groupId?: string, topicId?: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind, groupId, ...(topicId ? { topicId } : {}) }) }));
+  if (kind === "watch") void loadFeedWatch();
 }
 
 async function loadSidebarPage(kind: "sidebarJobs" | "sidebarFiles", assistantId: string, more: boolean, topicId?: string) {
@@ -4116,7 +4147,7 @@ export async function toggleStar(conversation: ConversationRef, itemId: string) 
 
 export function searchHistory(query: string) { return api.searchHistory(query); }
 
-export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null }); void loadStars(); }
+export function openStars() { set({ page: "stars", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null }); void loadStars(); }
 
 /* ---------------- 应用 ---------------- */
 
@@ -4131,10 +4162,17 @@ export async function loadFeed() {
   catch (error) { set({ feed: [], feedError: errText(error) }); }
 }
 
-/** 设置页只读的「正在关注」：直接返回，放组件自己的 state 里。 */
+/** 动态页和右栏共用的只读关注清单。 */
 export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView } | { ok: false; error: string }> {
-  try { return { ok: true, view: await api.feedWatch() }; }
-  catch (error) { return { ok: false, error: errText(error) }; }
+  try {
+    const view = await api.feedWatch();
+    set({ feedWatch: view, feedWatchError: null });
+    return { ok: true, view };
+  } catch (error) {
+    const message = errText(error);
+    set({ feedWatch: null, feedWatchError: message });
+    return { ok: false, error: message };
+  }
 }
 
 /** 标「不感兴趣」或撤销：先改本地，服务端回什么再对齐。 */
@@ -4173,6 +4211,11 @@ const CLEAR_APP_STATE = {
   appLog: null,
   appStats: null,
   appKey: null,
+} as const;
+
+const CLEAR_FEED_STATE = {
+  feedWatchOpen: false,
+  feedFromTab: false,
 } as const;
 
 let appsLoaded = false;
@@ -4278,7 +4321,7 @@ export async function probeApps() {
 
 export function openApps() {
   appsListScroll = 0;
-  set({ page: "apps", ...CLEAR_APP_STATE, settingsReturn: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null, appsFilter: null, panelStack: [], sheet: false, scrollTarget: null });
   void loadApps();
 }
 
@@ -4288,7 +4331,7 @@ export function openApp(id: string, fromChat = false) {
   const appReturn = fromMainChat ? state.panelStack : null;
   const appReturnSheet = fromMainChat ? state.sheet : false;
   const appFromTab = !fromChat && state.page === "main" && state.mobile === "list" && isNarrow() && state.mtab === "apps";
-  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, settingsReturn: null, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
+  set({ page: "apps", openAppId: id, appReturn, appReturnSheet, appFromTab, ...CLEAR_FEED_STATE, settingsReturn: null, appLog: null, appStats: null, appKey: null, panelStack: [], sheet: false, scrollTarget: null });
   if (!state.apps.length) void loadApps();
   void loadAppLog(id);
   void loadAppStats(id);
@@ -4424,7 +4467,7 @@ export async function publishApp(id: string, body: { sourceId: string; note?: st
 
 /** 「在对话里查看」：回到创建它的那个会话里启动它的那条消息（群里的去群，话题里的去话题）；没有那条就打开负责的助手。 */
 export async function showAppInChat(app: AppSummary) {
-  set({ page: "main", ...CLEAR_APP_STATE, settingsReturn: null });
+  set({ page: "main", ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
   const where: ConversationRef = app.place?.groupId
     ? { kind: "group", id: app.place.groupId }
     : app.place?.topicId ? { kind: "topic", id: app.place.topicId } : { kind: "assistant", id: app.assistantId };
@@ -4474,11 +4517,11 @@ export async function jumpToCurrentItem(itemId: string) {
 }
 
 export function openPlugins(pluginId: string | null = null, pluginPage: PluginPage = "installed") {
-  set({ page: "plugins", pluginId, pluginPage: pluginId ? "installed" : pluginPage, panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+  set({ page: "plugins", pluginId, pluginPage: pluginId ? "installed" : pluginPage, panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 export function closePlugins() { goHome(); }
 export function openKnowledge() {
-  set({ page: "knowledge", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+  set({ page: "knowledge", panelStack: [], sheet: false, scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
   void loadKnowledge();
 }
 export function closeKnowledge() { goHome(); }
@@ -4492,7 +4535,7 @@ export async function jumpToItem(assistantId: string, itemId: string) {
 }
 
 export function openSettings() {
-  set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn: null });
+  set({ page: "settings", section: null, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 
 /** 从别的页跳到设置里的某一页（比如应用地址打不开时去设置 → 应用）。 */
@@ -4500,7 +4543,7 @@ export function openSettingsSection(section: SettingsSection) {
   const settingsReturn = state.page === "apps"
     ? { openAppId: state.openAppId, appReturn: state.appReturn, appReturnSheet: state.appReturnSheet, appFromTab: state.appFromTab }
     : null;
-  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, settingsReturn });
+  set({ page: "settings", section, sub: null, sheet: false, panelStack: [], scrollTarget: null, ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn });
 }
 
 export function closeSettings() {
@@ -4543,7 +4586,7 @@ export function openSub(sub: SettingsSub) {
 /** 从画廊进某个系列的详情页：外观分栏下的子页，地址也跟着变（前进后退能回来）。 */
 export function openAvatarSeries(id: string) {
   const sub = settingsSubOf(id);
-  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [], ...CLEAR_APP_STATE, settingsReturn: null });
+  if (sub) set({ page: "settings", section: "appearance", sub, sheet: false, panelStack: [], ...CLEAR_APP_STATE, ...CLEAR_FEED_STATE, settingsReturn: null });
 }
 
 export function closeSub() {
@@ -4624,13 +4667,37 @@ export function leaveTopicList() {
 export function openFeed() {
   goHome();
   if (isNarrow()) set({ mtab: "feed" });
-  else set({ page: "feed" });
+  else set({ page: "feed", ...CLEAR_FEED_STATE });
+  void loadFeedWatch();
+}
+
+/** 打开动态页下面的关注清单层；手机上从底部动态标签或设置进来时都标上 feedFromTab，返回回到手机动态标签页。 */
+export function openFeedWatch() {
+  const fromTab = isNarrow();
+  goHome();
+  set({
+    ...(fromTab ? { mtab: "feed" as const } : {}),
+    page: "feed",
+    feedWatchOpen: true,
+    feedFromTab: fromTab,
+  });
+  void loadFeedWatch();
+}
+
+/** 从关注清单层返回动态页。 */
+export function closeFeedWatch() {
+  if (state.feedFromTab) {
+    set({ page: "main", ...CLEAR_FEED_STATE });
+    return;
+  }
+  set({ feedWatchOpen: false });
 }
 
 /** 手机底部标签栏切到哪一页。 */
 export function setMobileTab(mtab: MobileTab) {
   set({ mtab });
   if (mtab === "apps") void loadApps();
+  if (mtab === "feed") void loadFeedWatch();
 }
 
 export function openSheet() {

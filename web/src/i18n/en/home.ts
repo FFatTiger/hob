@@ -37,4 +37,6 @@ export const homeEn: Record<string, TranslationEntry> = {
   "还没有动态。助手每天会按你聊过的事找一轮，找到了发在这里。": "Nothing here yet. Each day your assistants look for things related to what you talked about and post what they find here.",
   "标签栏": "Tab bar",
   "导航": "Navigation",
+  "正在关注 · {n} 项": { one: "Following · {n} item", other: "Following · {n} items" },
+  "，其中 {m} 项最近查不到": { one: ", {m} recently unreachable", other: ", {m} recently unreachable" },
 };

@@ -16,6 +16,8 @@ const { app, listeners } = vi.hoisted(() => ({
     appReturn: null as { kind: string; id?: string }[] | null,
     appReturnSheet: false,
     appFromTab: false,
+    feedWatchOpen: false,
+    feedFromTab: false,
     settingsReturn: null as { openAppId: string | null; appReturn: { kind: string; id?: string }[] | null; appReturnSheet: boolean; appFromTab: boolean } | null,
   },
   listeners: [] as (() => void)[],
@@ -30,9 +32,13 @@ vi.mock("../src/store.ts", () => ({
     else if (app.appFromTab) change({ page: "main", openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false });
     else change({ openAppId: null });
   },
+  closeFeedWatch: () => {
+    if (app.feedFromTab) change({ page: "main", feedWatchOpen: false, feedFromTab: false });
+    else change({ feedWatchOpen: false });
+  },
   leaveChat: () => change({ mobile: app.gsel ? "topics" : "list" }),
   leaveTopicList: () => change({ mobile: "list", gsel: null }),
-  goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, settingsReturn: null }),
+  goHome: () => change({ page: "main", mobile: "list", gsel: null, sel: null, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, feedWatchOpen: false, feedFromTab: false, settingsReturn: null }),
   closeImageViewer: () => undefined, closeKnowledge: () => undefined, closePlugins: () => undefined, openPlugins: () => undefined,
   closeSettings: () => change({ page: "main", mobile: "list", section: null, settingsReturn: null }),
   closeSheet: () => change({ sheet: false }),
@@ -158,5 +164,40 @@ describe("手机历史", () => {
     pop();
     await Promise.resolve();
     expect(app).toMatchObject({ page: "main", mobile: "list", openAppId: null });
+  });
+
+  it("票 370：手机从动态页进关注清单，侧滑回到动态页；从助手信息进关注子面板，侧滑回到助手信息", async () => {
+    // 1. 手机底部「动态」标签进关注清单 -> 侧滑回到动态页
+    change({ page: "main", mobile: "list", sel: null, gsel: null, panelStack: [], sheet: false, openAppId: null, appReturn: null, appReturnSheet: false, appFromTab: false, feedWatchOpen: false, feedFromTab: false, settingsReturn: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    change({ page: "feed", feedWatchOpen: true, feedFromTab: true });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1]);
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", feedWatchOpen: false, feedFromTab: false });
+
+    // 2. page === "feed" 进关注清单 -> 侧滑回到动态页
+    change({ page: "feed", feedWatchOpen: false, feedFromTab: false });
+    await Promise.resolve();
+    change({ page: "feed", feedWatchOpen: true, feedFromTab: false });
+    await Promise.resolve();
+    expect(entries.slice(0, index + 1).map((e) => e.hobDepth)).toEqual([0, 1, 2]);
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "feed", feedWatchOpen: false });
+
+    // 3. 对话 -> 助手信息 -> 关注子面板 -> 侧滑回到助手信息
+    change({ page: "main", sel: "hob", mobile: "chat", sheet: true, panelStack: [] });
+    await Promise.resolve();
+    change({ panelStack: [{ kind: "watch" }] });
+    await Promise.resolve();
+    index--;
+    pop();
+    await Promise.resolve();
+    expect(app).toMatchObject({ page: "main", sel: "hob", mobile: "chat", sheet: true, panelStack: [] });
   });
 });

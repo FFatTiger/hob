@@ -7,6 +7,7 @@ import type {
   RuleOverrides,
   TopicOverrides,
 } from "../../shared/types.ts";
+import { readGroupMemberModel } from "../../shared/group-models.ts";
 import { newId } from "./ids.ts";
 
 /** 适配器：由群话题或助手话题提供读写上级规则和覆盖层的方法。 */
@@ -19,8 +20,8 @@ export interface TopicConfigHost {
 }
 
 export interface OverridesPatch {
-  models?: { conversation?: ModelPick | null; work?: ModelPick | null };
-  memberModels?: Record<string, { work?: ModelPick | null } | null>;
+  models?: { default?: ModelPick | null; conversation?: ModelPick | null; work?: ModelPick | null };
+  memberModels?: Record<string, { model?: ModelPick | null; work?: ModelPick | null } | null>;
   replyMode?: GroupReplyMode | null;
 }
 
@@ -150,41 +151,43 @@ export function hiddenRules(parent: Rule[], overrides: RuleOverrides): Rule[] {
 }
 
 export interface LayerableConfig {
-  models?: { conversation?: ModelPick; work?: ModelPick };
-  memberModels?: Record<string, { work?: ModelPick }>;
+  models?: { default?: ModelPick; readonly conversation?: ModelPick; readonly work?: ModelPick };
+  memberModels?: Record<string, { model?: ModelPick; readonly work?: ModelPick }>;
   replyMode?: GroupReplyMode;
 }
 
 /** 把话题自己的 overrides 逐项叠在上级配置之上；不修改入参对象。 */
 export function layerOverrides<T extends LayerableConfig>(parent: T, overrides: TopicOverrides): T {
-  const hasModels = Boolean(
-    parent.models?.conversation ||
-      parent.models?.work ||
-      overrides.models?.conversation ||
-      overrides.models?.work,
-  );
-  const models = hasModels
-    ? {
-        ...(parent.models?.conversation ? { conversation: parent.models.conversation } : {}),
-        ...(parent.models?.work ? { work: parent.models.work } : {}),
-        ...(overrides.models?.conversation ? { conversation: overrides.models.conversation } : {}),
-        ...(overrides.models?.work ? { work: overrides.models.work } : {}),
-      }
-    : undefined;
+  const models: NonNullable<TopicOverrides["models"]> = {};
+  if (parent.models?.default) models.default = parent.models.default;
+  if (parent.models?.conversation) models.conversation = parent.models.conversation;
+  if (parent.models?.work) models.work = parent.models.work;
+  if (overrides.models?.default) models.default = overrides.models.default;
+  if (overrides.models?.conversation) {
+    models.conversation = overrides.models.conversation;
+    if (!overrides.models.default) delete models.default;
+  }
+  if (overrides.models?.work) {
+    models.work = overrides.models.work;
+    if (!overrides.models.default && !overrides.models.conversation) delete models.default;
+  }
+  const hasModels = Boolean(models.default || models.conversation || models.work);
 
-  const memberModels: Record<string, { work?: ModelPick }> = {};
+  const memberModels: Record<string, { model?: ModelPick }> = {};
   for (const [aid, entry] of Object.entries(parent.memberModels ?? {})) {
-    if (entry?.work) memberModels[aid] = { work: entry.work };
+    const pick = readGroupMemberModel(entry);
+    if (pick) memberModels[aid] = { model: pick };
   }
   for (const [aid, entry] of Object.entries(overrides.memberModels ?? {})) {
-    if (entry?.work) memberModels[aid] = { work: entry.work };
+    const pick = readGroupMemberModel(entry);
+    if (pick) memberModels[aid] = { model: pick };
   }
   const hasMemberModels = Object.keys(memberModels).length > 0;
 
   const replyMode = overrides.replyMode ?? parent.replyMode;
 
   const out: LayerableConfig = { ...parent };
-  if (models) out.models = models;
+  if (hasModels) out.models = models;
   else delete out.models;
   if (hasMemberModels) out.memberModels = memberModels;
   else delete out.memberModels;
@@ -307,25 +310,30 @@ export function patchOverrides(host: TopicConfigHost, patch: OverridesPatch): To
 
   if (patch.models !== undefined) {
     const models = { ...next.models };
-    for (const key of ["conversation", "work"] as const) {
+    for (const key of ["default", "conversation", "work"] as const) {
       if (!(key in patch.models)) continue;
       if (patch.models[key] === null) delete models[key];
       else if (patch.models[key] !== undefined) models[key] = patch.models[key]!;
     }
-    if (models.conversation || models.work) next.models = models;
+    if (models.default || models.conversation || models.work) next.models = models;
     else delete next.models;
   }
 
   if (patch.memberModels !== undefined) {
-    const memberModels = { ...next.memberModels };
+    const memberModels: NonNullable<TopicOverrides["memberModels"]> = {};
+    for (const [aid, entry] of Object.entries(next.memberModels ?? {})) {
+      const pick = readGroupMemberModel(entry);
+      if (pick) memberModels[aid] = { model: pick };
+    }
     for (const [aid, entry] of Object.entries(patch.memberModels)) {
       if (entry === null) {
         delete memberModels[aid];
         continue;
       }
-      if (!entry || !("work" in entry)) continue;
-      if (entry.work === null) delete memberModels[aid];
-      else if (entry.work !== undefined) memberModels[aid] = { work: entry.work };
+      if (!entry || (!("model" in entry) && !("work" in entry))) continue;
+      const val = "model" in entry ? entry.model : entry.work;
+      if (val === null) delete memberModels[aid];
+      else if (val !== undefined) memberModels[aid] = { model: val };
     }
     if (Object.keys(memberModels).length) next.memberModels = memberModels;
     else delete next.memberModels;

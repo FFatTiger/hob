@@ -1,4 +1,5 @@
 import { isAbsolute, relative } from "node:path";
+import { t } from "../../shared/i18n.ts";
 
 /** 左栏头像下的小字：去掉多余空白，超过 max 个字符按 Unicode 码点截断（不劈开代理对，不补省略号）。 */
 export function clampDuty(value: string, max = 8): string {
@@ -20,4 +21,14 @@ export function briefModelError(raw: string | undefined): string {
   const detail = raw.match(/"message"\s*:\s*"([^"]+)"/)?.[1] ?? raw.replace(/\s+/g, " ");
   const short = detail.length > 120 ? `${detail.slice(0, 119)}…` : detail;
   return code ? `模型服务返回 ${code}：${short}` : short;
+}
+
+/** 拼出模型调用失败的用户提示：带模型名（有的话）和简短原因；forReply 为 true 时用于对话里「未能回复：…」。 */
+export function modelCallFailureText(raw: string | undefined, modelName?: string, forReply = false): string {
+  const error = briefModelError(raw);
+  const name = modelName?.trim();
+  const detail = name
+    ? t("{model} 调用失败（{error}）", { model: name, error })
+    : t("模型调用失败（{error}）", { error });
+  return forReply ? t("未能回复：{detail}。可重新发送。", { detail }) : detail;
 }

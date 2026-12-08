@@ -2087,26 +2087,20 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const memberModels = Object.fromEntries(parent.members.flatMap((id) => {
       const assistant = store.assistant(id);
       if (!assistant) return [];
-      return [[id, {
-        conversation: groupModelPick(assistant, parent, runtime.models, settings, "conversation", overrides),
-        work: groupModelPick(assistant, parent, runtime.models, settings, "work", overrides),
-      }]];
+      return [[id, groupModelPick(assistant, parent, runtime.models, settings, overrides)]];
     }));
     const hiddenRules = isTopic ? topicHiddenRules(store.groupParentRules(parent.id), store.groupRuleOverrides(selected.id)) : [];
     const replyMode = {
       value: selected.replyMode ?? ("owner" as const),
       source: isTopic && selected.overrides?.replyMode !== undefined ? ("topic" as const) : ("group" as const),
     };
-    const models = {
-      conversation: groupDefaultModelPick(parent, overrides, runtime.models, settings, "conversation"),
-      work: groupDefaultModelPick(parent, overrides, runtime.models, settings, "work"),
-    };
+    const defaultModel = groupDefaultModelPick(parent, overrides, runtime.models, settings);
     return c.json({
       group: selected,
       rules: store.groupRules(selected.id),
       hiddenRules,
       replyMode,
-      models,
+      defaultModel,
       memberModels,
     });
   });

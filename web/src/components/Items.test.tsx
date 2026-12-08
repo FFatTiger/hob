@@ -62,7 +62,7 @@ describe("对话卡片出处", () => {
     vi.unstubAllGlobals();
   });
 
-  it("一张卡问几个问题：用卡片组件渲染，待答的默认选推荐，答过和过期按卡片状态锁住", () => {
+  it("一张卡问几个问题：用卡片组件渲染，待答的默认选推荐，答过和过期保留全部题目和选项", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     const questions: ApprovalQuestion[] = [
       { title: "筛选放在哪？", why: "决定改哪个页面。", options: [{ key: "A", label: "导出对话框" }, { key: "B", label: "页面上" }], recommended: "A" },
@@ -91,17 +91,253 @@ describe("对话卡片出处", () => {
       ask({ status: "answered", answers: [{ key: "B" }, { text: "按季度给" }], answerText: "先按这个做" }),
     );
     expect(answered).toContain("hc-disabled");
-    expect(answered).toContain("hc-result-list");
-    expect(answered).toContain("页面上");
+    // 两道题的题干、说明和所有选项都还在
+    expect(answered).toContain("筛选放在哪？");
+    expect(answered).toContain("决定改哪个页面。");
+    expect(answered).toContain("导出对话框");
+    expect(answered).toContain("当前月");
+    expect(answered).toContain("最近三月");
+    expect(answered).toMatch(/<button[^>]*class="hob-chip on"[^>]*disabled=""[^>]*>.*?页面上<\/button>/);
+    expect(answered).toContain("hc-custom-readonly");
     expect(answered).toContain("按季度给");
     expect(answered).toContain("先按这个做");
     expect(answered).not.toContain("补充说明（可选）");
 
     const expired = html(ask({ status: "expired" }));
     expect(expired).toContain("hc-disabled");
+    expect(expired).toContain("hc-ended-tag");
     expect(expired).toContain("已结束");
+    expect(expired).toContain("筛选放在哪？");
+    expect(expired).toContain("导出对话框");
+    expect(expired).toContain("当前月");
+    expect(expired).not.toContain("hob-chip on");
+    expect(expired).not.toContain("hc-btn-chosen");
     expect(expired).not.toContain("补充说明（可选）");
     state.approvals = {};
+    vi.unstubAllGlobals();
+  });
+
+  it("单问题卡答完和过期后保留正文、推荐标记和全部选项，并标出选中或自己写的内容", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const ask = (patch: Partial<Approval>): Approval => ({
+      id: "q-single",
+      assistantId: "hob",
+      title: "清理旧构建缓存吗？",
+      detail: "清理后释放 4 GB 空间。",
+      options: [
+        { key: "A", label: "清理" },
+        { key: "B", label: "保留" },
+      ],
+      recommended: "A",
+      status: "pending",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      ...patch,
+    });
+    const html = (approval: Approval) => {
+      state.approvals = { "q-single": approval };
+      return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "qs", at: "2026-01-01T00:00:00Z", approvalId: "q-single" }]} />);
+    };
+
+    const answeredB = html(ask({ status: "answered", chosen: "B" }));
+    expect(answeredB).toContain("清理旧构建缓存吗？");
+    expect(answeredB).toContain("清理");
+    expect(answeredB).toContain("保留");
+    // 推荐标记（primary_filled）照旧留在 A 上，同时 B 标出已选
+    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hob-btn-primary" disabled="">清理<\/button>/);
+    expect(answeredB).toMatch(/<button[^>]*class="hob-btn hc-btn-chosen" disabled=""[^>]*>.*?保留<\/button>/);
+
+    const answeredCustom = html(ask({ status: "answered", answerText: "先只清上周的" }));
+    expect(answeredCustom).toContain("清理");
+    expect(answeredCustom).toContain("保留");
+    expect(answeredCustom).not.toContain("hc-btn-chosen");
+    expect(answeredCustom).toContain("先只清上周的");
+
+    const expired = html(ask({ status: "expired" }));
+    expect(expired).toContain("清理旧构建缓存吗？");
+    expect(expired).toContain("清理");
+    expect(expired).toContain("保留");
+    expect(expired).toContain("hc-ended-tag");
+    expect(expired).toContain("已结束");
+    expect(expired).not.toContain("hc-btn-chosen");
+
+    const expiredRelease = html({
+      ...ask({ status: "expired" }),
+      title: "确认发布「记账本」v1.0.0？",
+      appRelease: {
+        jobId: "j-1",
+        appId: "ledger",
+        appName: "记账本",
+        version: "1.0.0",
+        sourceId: "official",
+        sourceName: "官方",
+        files: [{ path: "app.json", size: 120 }],
+        totalBytes: 120,
+        excluded: [],
+        warnings: [],
+        invalidReason: "文件已变动，请重新打包",
+      },
+    });
+    expect(expiredRelease).toContain("hc-ended-tag");
+    expect(expiredRelease).toContain("文件已变动，请重新打包");
+    state.approvals = {};
+    vi.unstubAllGlobals();
+  });
+
+  it("登录填写卡在填好、拒绝、结束以后保留说明、网站、账号和结果", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const renderApproval = (approval: Approval) => {
+      state.approvals = { [approval.id]: approval };
+      return renderToStaticMarkup(<ItemList items={[{ kind: "question", id: `i-${approval.id}`, at: "2026-01-01T00:00:00Z", approvalId: approval.id }]} />);
+    };
+
+    const fillLoginBase: Approval = {
+      id: "q-fill-login",
+      assistantId: "hob",
+      title: "在 forum.example.net 登录",
+      detail: "Hob 从 密码库 取出密码直接填进登录页。",
+      options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许" }],
+      status: "pending",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      login: {
+        site: "Example 论坛",
+        reason: "查看私信",
+        fillLogin: {
+          host: "forum.example.net",
+          state: "pending",
+          candidates: [
+            { provider: "vault", providerName: "密码库", id: "v1", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "b1", name: "Example 论坛", username: "reader@example.net", uris: ["https://forum.example.net"] },
+          ],
+        },
+      },
+    };
+    const fillLoginFilled = renderApproval({
+      ...fillLoginBase,
+      status: "answered",
+      chosen: "B",
+      login: {
+        ...fillLoginBase.login!,
+        fillLogin: { ...fillLoginBase.login!.fillLogin!, state: "filled", chosenId: "vault:v1", result: "已登录 · 这次允许" },
+      },
+    });
+    expect(fillLoginFilled).toContain("Hob 从 密码库 取出密码直接填进登录页。");
+    expect(fillLoginFilled).toContain("forum.example.net");
+    expect(fillLoginFilled).toContain("lin@example.com");
+    expect(fillLoginFilled).toContain("reader@example.net");
+    expect(fillLoginFilled).toContain("已登录 · 这次允许");
+    expect(fillLoginFilled).toContain("hc-btn-chosen");
+
+    const fillLoginExpired = renderApproval({ ...fillLoginBase, status: "expired" });
+    expect(fillLoginExpired).toContain("hc-ended-tag");
+    expect(fillLoginExpired).toContain("已结束");
+    expect(fillLoginExpired).toContain("forum.example.net");
+    expect(fillLoginExpired).toContain("lin@example.com");
+    expect(fillLoginExpired).not.toContain("opt chosen");
+
+    const entryBase: Approval = {
+      id: "q-entry",
+      assistantId: "hob",
+      title: "在 shop.example.org 登录",
+      options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }],
+      status: "pending",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      login: {
+        site: "Example 商店",
+        reason: "查询订单",
+        entry: {
+          host: "shop.example.org",
+          account: "buyer@example.org",
+          providers: [{ provider: "vault", providerName: "密码库" }],
+          state: "pending",
+        },
+      },
+    };
+    const entryFilled = renderApproval({
+      ...entryBase,
+      status: "answered",
+      chosen: "B",
+      login: {
+        ...entryBase.login!,
+        entry: { ...entryBase.login!.entry!, provider: "vault", username: "buyer@example.org", state: "filled", result: "已填好" },
+      },
+    });
+    expect(entryFilled).toContain("密码管理器里还没有这个网站的账号");
+    expect(entryFilled).toContain("shop.example.org");
+    expect(entryFilled).toContain("buyer@example.org");
+    expect(entryFilled).toContain('value="••••••"');
+    expect(entryFilled).toContain("已存进密码库并填好");
+
+    const entryRejected = renderApproval({
+      ...entryBase,
+      status: "answered",
+      chosen: "A",
+      login: { ...entryBase.login!, entry: { ...entryBase.login!.entry!, state: "rejected" } },
+    });
+    expect(entryRejected).toContain("shop.example.org");
+    expect(entryRejected).toContain("buyer@example.org");
+    expect(entryRejected).toContain("没有登录");
+
+    const entryExpired = renderApproval({ ...entryBase, status: "expired" });
+    expect(entryExpired).toContain("hc-ended-tag");
+    expect(entryExpired).toContain("shop.example.org");
+    expect(entryExpired).toContain("buyer@example.org");
+
+    const newPwdRejected = renderApproval({
+      id: "q-newpwd",
+      assistantId: "hob",
+      title: "在 account.example.org 注册账号",
+      detail: "生成高强度密码并保存到 密码库。",
+      options: [{ key: "A", label: "不允许" }, { key: "B", label: "生成并填写" }],
+      status: "answered",
+      chosen: "A",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      login: {
+        site: "Example 账号",
+        reason: "注册",
+        fillNewPassword: {
+          host: "account.example.org",
+          pageUrl: "https://account.example.org/register",
+          username: "newuser@example.org",
+          mode: "register",
+          provider: "vault",
+          providerName: "密码库",
+          length: 16,
+          characters: ["lowercase", "uppercase", "numbers"],
+          name: "Example",
+          origin: "https://account.example.org",
+          folders: ["常用"],
+          state: "rejected",
+        },
+      },
+    });
+    expect(newPwdRejected).toContain("生成高强度密码并保存到 密码库。");
+    expect(newPwdRejected).toContain("account.example.org");
+    expect(newPwdRejected).toContain("newuser@example.org");
+    expect(newPwdRejected).toContain("已拒绝");
+
+    const loginCardExpired = renderApproval({
+      id: "q-logincard",
+      assistantId: "hob",
+      title: "需要登录：sso.example.org",
+      options: [{ key: "A", label: "已完成" }],
+      status: "expired",
+      source: "router",
+      createdAt: "2026-01-01T00:00:00Z",
+      login: { site: "sso.example.org", reason: "需要扫码登录" },
+    });
+    expect(loginCardExpired).toContain("hc-ended-tag");
+    expect(loginCardExpired).toContain("已结束");
+    expect(loginCardExpired).toContain("sso.example.org");
+    expect(loginCardExpired).toContain("需要扫码登录");
+    expect(loginCardExpired).toContain("去登录");
+    expect(loginCardExpired).toMatch(/<button[^>]*disabled=""[^>]*>.*?去登录<\/button>/);
+
+    state.approvals = {};
+    vi.unstubAllGlobals();
   });
 
   it("自己登录卡抓到登录以后多出一块：主机名、用户名、备注和存到哪；已有条目时是更新密码", () => {

@@ -184,14 +184,26 @@ export function approvalToCardRecord(approval: Approval): CardRecord {
     const questions = approval.questions?.length ? approval.questions : undefined;
     if (questions) {
       const fields: Record<string, unknown> = {};
+      const values: Record<string, unknown> = {};
       questions.forEach((question, index) => {
+        const key = `q${index}`;
         const reply = approval.answers?.[index];
         if (question.input) {
-          fields[`q${index}`] = reply?.text ?? "";
+          const text = reply?.text ?? "";
+          fields[key] = text;
+          values[key] = text;
         } else if (reply?.key) {
-          fields[`q${index}`] = question.options.find((option) => option.key === reply.key)?.label ?? reply.key;
+          fields[key] = question.options.find((option) => option.key === reply.key)?.label ?? reply.key;
+          values[key] = reply.key;
         } else {
-          fields[`q${index}`] = reply?.text ?? "";
+          const text = reply?.text ?? "";
+          fields[key] = text;
+          if (text) {
+            values[key] = CUSTOM_OPTION_VALUE;
+            values[`${key}__custom`] = text;
+          } else {
+            values[key] = "";
+          }
         }
       });
       if (approval.answerText) {
@@ -199,7 +211,7 @@ export function approvalToCardRecord(approval: Approval): CardRecord {
       }
       return {
         ...base,
-        result: { action: { kind: "questions" }, buttonText: t("提交"), fields },
+        result: { action: { kind: "questions" }, buttonText: t("提交"), fields, values },
       };
     }
 

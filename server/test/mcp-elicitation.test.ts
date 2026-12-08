@@ -148,6 +148,8 @@ describe("mcp elicitation parser and card builder", () => {
       });
       expect(valid.cardResult.fields?.token).toBe("••••••");
       expect(valid.cardResult.fields?.env).toBe("生产");
+      expect(valid.cardResult.values?.env).toBe("prod");
+      expect(valid.cardResult.values?.token).toBe("••••••");
     }
   });
 

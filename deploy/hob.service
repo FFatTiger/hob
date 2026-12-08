@@ -1,0 +1,31 @@
+# Linux systemd 用户级服务模板：
+# 1. 复制到 ~/.config/systemd/user/hob.service，按实际安装路径调整 ExecStart 与 WorkingDirectory
+# 2. 首次启动前请先用 `HOB_PASSWORD='你的密码' hob` 完成初始化，或在下方 EnvironmentFile 中提供配置
+# 3. 启用并启动：
+#      systemctl --user daemon-reload
+#      systemctl --user enable --now hob
+# 4. 退出登录后保持后台运行（需管理员执行一次）：
+#      loginctl enable-linger $USER
+# 5. 查看日志与状态：
+#      journalctl --user -u hob -f
+#      hob status
+
+[Unit]
+Description=Hob self-hosted personal assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 全局 npm 安装可直接使用 hob；源码部署可改为 ExecStart=/usr/bin/env npm start 并设置 WorkingDirectory
+ExecStart=/usr/bin/env hob
+Environment=HOB_HOST=127.0.0.1
+Environment=HOB_PORT=30148
+# 如需覆盖数据目录或其他环境变量，可取消注释并创建对应文件（权限建议 0600）：
+# EnvironmentFile=%h/.config/hob/env
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

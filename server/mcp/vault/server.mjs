@@ -13,7 +13,7 @@ const NO_FOLDER = "__no_folder__";
 const emptyObject = z.object({});
 const secretInput = z.object({ id: z.string() });
 const generateInput = z.object({ length: z.number(), lowercase: z.boolean(), uppercase: z.boolean(), numbers: z.boolean(), symbols: z.boolean() });
-const saveInput = z.object({ id: z.string().optional(), name: z.string(), uris: z.array(z.string()), username: z.string(), password: z.string(), folder: z.string().optional(), notes: z.string().optional() });
+const saveInput = z.object({ id: z.string().optional(), name: z.string(), uris: z.array(z.string()), username: z.string(), password: z.string(), folder: z.string().optional(), totp: z.string().optional(), notes: z.string().optional() });
 const saveFormInput = z.object({ card_id: z.string(), action: z.any() });
 
 const initialVault = () => ({ folders: [], items: [] });
@@ -103,13 +103,18 @@ function findItem(vault, id) {
   if (!item) throw new Error("密码库里没有这个登录");
   return item;
 }
-function saveCredential({ id, name, uris, username, password, folder, notes } = {}) {
+function saveCredential({ id, name, uris, username, password, folder, totp, notes } = {}) {
   const vault = readVault();
   const existing = id ? findItem(vault, id) : undefined;
   const selected = folder === undefined ? undefined : ensureFolder(vault, folder);
   const folderId = folder === undefined ? existing?.folderId : selected?.id;
-  // notes 不给（undefined）就保留原来的；给了（包括空字符串）就换成新的
+  // totp / notes 不给（undefined）就保留原来的；给了空字符串就清空，给非空值就更新
   const login = { ...(existing?.login || {}), username: username || "", password, uris: (Array.isArray(uris) ? uris : []).map(uri => ({ uri })), ...(notes !== undefined ? { notes: String(notes) } : {}) };
+  if (totp !== undefined) {
+    const value = String(totp);
+    if (value) login.totp = value;
+    else delete login.totp;
+  }
   const item = existing || { id: randomBytes(12).toString("hex"), type: 1, login: {} };
   item.name = name;
   item.login = login;
@@ -148,6 +153,7 @@ function loginLabel(login, separator = "、") { const values = []; if (login.has
 function savedCard(values, folder, status) {
   const row = (label, value) => ({ tag: "column_set", background_style: "light", columns: [{ weight: 1, elements: [{ tag: "div", text: label }] }, { weight: 5, elements: [{ tag: "div", text: value }] }] });
   const elements = [row("名称", valueOf(values, "name")), row("网址", valueOf(values, "url") || "（没填）"), row("用户名", valueOf(values, "username") || "（没填）"), row("密码", valueOf(values, "password") ? "已填写" : "未填写")];
+  if (valueOf(values, "totp")) elements.push(row("两步验证", "已填写"));
   if (valueOf(values, "notes")) elements.push(row("备注", valueOf(values, "notes")));
   elements.push({ tag: "div", icon: "check", text: status || (folder ? `已保存到「${folder}」` : "已保存") });
   return { header: { title: "保存登录信息" }, body: { elements } };
@@ -160,6 +166,7 @@ function saveLoginCard({ name, url, username, folder, notes } = {}) {
     { tag: "input", name: "url", label: "网址", default_value: url || "", input_type: "text" },
     { tag: "input", name: "username", label: "用户名", default_value: username || "", input_type: "text" },
     { tag: "input", name: "password", label: "密码", input_type: "password", generate: true, required: true },
+    { tag: "input", name: "totp", label: "两步验证密钥", input_type: "password" },
     { tag: "input", name: "notes", label: "备注", default_value: notes || "", input_type: "multiline_text" },
     { tag: "button", name: "cancel", text: "取消", type: "default" },
     { tag: "button", name: "save", text: "保存", type: "primary_filled", form_action_type: "submit" },
@@ -183,18 +190,24 @@ server.registerTool("list_logins", {
   return textResult(lines.join("\n"));
 });
 server.registerTool("save_login", {
-  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、备注。密码由用户在卡片里填或点「生成」，直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",
+  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、可选的两步验证密钥、备注。密码和两步验证密钥由用户在卡片里填写（密码也可点「生成」），直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",
   inputSchema: z.object({ name: z.string().optional(), url: z.string().optional(), username: z.string().optional(), folder: z.string().optional(), notes: z.string().optional() }),
 }, async values => textResult("保存登录的卡片已显示给用户，用户填好保存后会告诉你结果。", { "hob/card": saveLoginCard(values) }));
 server.registerTool("save_login_submit", { description: "保存登录卡片的回调。", inputSchema: saveFormInput, _meta: { ui: { visibility: ["app"] } } }, async ({ action }) => {
   const values = formValue(action); const button = action?.name || action?.value?.name || action?.value?.action;
   if (button === "cancel") return textResult("用户取消了保存登录。", { "hob/card": savedCard(values, undefined, "已取消") });
   const password = valueOf(values, "password");
+  const totp = valueOf(values, "totp");
   try {
     if (duplicate(values)) return { content: [], _meta: { "hob/errors": { name: "密码库里已经有这一条了" } } };
-    const result = saveCredential({ name: valueOf(values, "name"), uris: valueOf(values, "url") ? [valueOf(values, "url")] : [], username: valueOf(values, "username"), password, folder: folderOf(values), notes: valueOf(values, "notes") });
+    const result = saveCredential({ name: valueOf(values, "name"), uris: valueOf(values, "url") ? [valueOf(values, "url")] : [], username: valueOf(values, "username"), password, folder: folderOf(values), ...(totp ? { totp } : {}), notes: valueOf(values, "notes") });
     return textResult(`用户在密码库存好了登录：${valueOf(values, "name")}（${valueOf(values, "username")}），文件夹「${result.folder || ""}」。`, { "hob/card": savedCard(values, result.folder) });
-  } catch (error) { return { content: [], _meta: { "hob/toast": { type: "error", content: String(error?.message || error).replaceAll(password, "[已隐藏]") } } }; }
+  } catch (error) {
+    let message = String(error?.message || error);
+    if (password) message = message.replaceAll(password, "[已隐藏]");
+    if (totp) message = message.replaceAll(totp, "[已隐藏]");
+    return { content: [], _meta: { "hob/toast": { type: "error", content: message } } };
+  }
 });
 server.registerTool("credentials_list", { inputSchema: emptyObject, _meta: appOnly("list") }, async () => emptyResult({ logins: listLogins() }));
 server.registerTool("credentials_secret", { inputSchema: secretInput, _meta: appOnly("secret") }, async ({ id }) => emptyResult(getSecret(id)));

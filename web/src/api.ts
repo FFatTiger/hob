@@ -270,7 +270,7 @@ export interface HobApi {
   removePluginLoginAuto(id: string, host: string, username: string): Promise<PluginView>;
   pluginLogins(id: string, service?: string): Promise<PluginLoginsView>;
   pluginLoginSecret(id: string, loginId: string, service?: string): Promise<{ username: string; password: string; totp?: string; notes?: string }>;
-  savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string; notes?: string }): Promise<{ id: string; folder?: string }>;
+  savePluginLogin(id: string, body: { id?: string; service?: string; name: string; uris: string[]; username: string; password: string; folder?: string; totp?: string; notes?: string }): Promise<{ id: string; folder?: string }>;
   deletePluginLogin(id: string, loginId: string, service?: string): Promise<{ ok: true }>;
   pluginProviderHost(): Promise<ProviderHostStatusView>;
   approvePlugin(id: string): Promise<PluginView>;

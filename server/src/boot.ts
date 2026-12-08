@@ -73,56 +73,6 @@ export function applyEngineEnv(env: NodeJS.ProcessEnv, home: string): LocalConfi
   };
 }
 
-export function cliVersion(): string {
-  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
-  return `hob ${pkg.version ?? "unknown"}`;
-}
-
-export function formatCliHelp(): string {
-  return [
-    "用法：",
-    "  hob",
-    "  hob layout [--dry-run | --restore]",
-    "  hob restore <备份文件或 URL> [选项]",
-    "",
-    "选项：",
-    "  --help, -h            显示帮助",
-    "  --version             显示版本号",
-    "",
-    "子命令：",
-    "  layout                检查或恢复 HOB_HOME v2 布局迁移",
-    "  restore               从备份归档恢复数据（支持 --help 查看参数）",
-    "",
-    "常用环境变量：",
-    "  HOB_HOME              数据目录（默认 ~/.hob）",
-    "  HOB_PORT              HTTP 监听端口（默认 30148）",
-    "  HOB_HOST              监听地址（默认 127.0.0.1）",
-    "  HOB_PASSWORD          首次启动登录密码",
-    "  HOB_APPS_PORT         应用独立端口（默认 HOB_PORT + 1，填 off 关闭）",
-    "  HOB_APPS_URL          应用对外地址（如 https://apps.example.com 或 https://{app}.apps.example.com）",
-    "  HOB_APPS_SAME_ORIGIN  设为 1 或 true 时应用挂在 Hob 同源 /apps/<id>/ 下",
-    "  HOB_DESKTOP_URL       云桌面地址（配合 HOB_DESKTOP_TOKEN 或 HOB_DESKTOP_TOKEN_FILE）",
-    "  HOB_KIOKU_URL         Kioku 记忆服务地址（配合 HOB_KIOKU_API_KEY 或 HOB_KIOKU_API_KEY_FILE）",
-    "  HOB_BACKUP_DIR        部署指定的本地备份目录（可配合 HOB_BACKUP_PASSWORD）",
-    "",
-    "首次启动示例：",
-    "  HOB_PASSWORD='你的密码' hob",
-  ].join("\n");
-}
-
-/** 处理命令行参数：--help / -h / --version 只打印后直接返回，不创建 HOB_HOME、不启动服务。 */
-export function runCli(args: string[] = process.argv.slice(2)): void {
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(formatCliHelp());
-    return;
-  }
-  if (args.includes("--version")) {
-    console.log(cliVersion());
-    return;
-  }
-  boot();
-}
-
 /** 命令行入口：`tsx server/src/boot.ts` 和 npm 包的 `hob` 命令都走这里。 */
 export function boot(): void {
   const home = resolveHome();
@@ -156,4 +106,4 @@ export function boot(): void {
 }
 
 const isMain = process.argv[1]?.endsWith("boot.ts") || process.argv[1]?.endsWith("boot.js");
-if (isMain) runCli();
+if (isMain) boot();

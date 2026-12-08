@@ -112,19 +112,19 @@ describe("话题配置覆盖层纯函数（topic-config）", () => {
     });
     const layered = layerOverrides(parent, box.getOverrides());
     expect(layered.models).toEqual({ conversation: t1, work: p2 });
-    expect(layered.memberModels).toEqual({ a: { work: tm1 } });
+    expect(layered.memberModels).toEqual({ a: { model: tm1 } });
     expect(layered.replyMode).toBe("all");
 
     // 传入 null 恢复跟随
     const after = patchOverrides(box.host, {
       models: { conversation: null },
-      memberModels: { a: { work: null } },
+      memberModels: { a: { model: null } },
       replyMode: null,
     });
     expect(after).toEqual({});
     const reverted = layerOverrides(parent, after);
     expect(reverted.models).toEqual({ conversation: p1, work: p2 });
-    expect(reverted.memberModels).toEqual({ a: { work: m1 } });
+    expect(reverted.memberModels).toEqual({ a: { model: m1 } });
     expect(reverted.replyMode).toBe("owner");
   });
 });
@@ -163,40 +163,24 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
       writeFileSync(groupJsonPath, JSON.stringify(rawGroup, null, 2));
 
       const topic = hob.runtime.groups.createTopic(group.id, "具体功能", "user");
-      await hob.runtime.groups.updateModels(topic.id, { conversation: pick("topic"), work: pick("topic") });
-      await hob.runtime.groups.updateMemberModels(topic.id, "hob", { work: pick("topicMember") });
+      await hob.runtime.groups.updateModels(topic.id, { default: pick("topic") });
+      await hob.runtime.groups.updateMemberModels(topic.id, "hob", { model: pick("topicMember") });
       await hob.runtime.models.get();
 
       const parent = hob.runtime.store.group(group.id)!;
-      const stackedTopic = hob.runtime.store.group(topic.id)!;
       const settings = hob.runtime.settings.settings.models;
       const currentHob = hob.runtime.store.assistant("hob")!;
 
-      // 对话模型：跳过 member，topic > group > assistant > global
-      expect(groupModelPick(currentHob, parent, hob.runtime.models, settings, "conversation")).toMatchObject({
-        source: "group",
-        pick: pick("group"),
-      });
-      expect(groupModelPick(currentHob, parent, hob.runtime.models, settings, "conversation", stackedTopic.overrides)).toMatchObject({
-        source: "topic",
-        pick: pick("topic"),
-      });
-      await hob.runtime.groups.updateModels(topic.id, { conversation: null });
-      expect(groupModelPick(currentHob, parent, hob.runtime.models, settings, "conversation", hob.runtime.store.group(topic.id)!.overrides)).toMatchObject({
-        source: "group",
-        pick: pick("group"),
-      });
-
-      // 任务模型 6 层顺序：topicMember > member > topic > group > assistant > global
+      // 单一 6 层顺序：topicMember > member > topic > group > assistant > global
       const step = (ov?: TopicOverrides, g: Group = parent, a = currentHob) =>
-        groupModelPick(a, g, hob.runtime.models, settings, "work", ov);
+        groupModelPick(a, g, hob.runtime.models, settings, ov);
 
       expect(step(hob.runtime.store.group(topic.id)!.overrides)).toEqual({
         source: "topicMember",
         pick: pick("topicMember"),
         inherited: { source: "member", pick: pick("member") },
       });
-      await hob.runtime.groups.updateMemberModels(topic.id, "hob", { work: null });
+      await hob.runtime.groups.updateMemberModels(topic.id, "hob", { model: null });
       expect(step(hob.runtime.store.group(topic.id)!.overrides)).toEqual({
         source: "member",
         pick: pick("member"),
@@ -210,7 +194,7 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
         pick: pick("topic"),
         inherited: { source: "topic", pick: pick("topic") },
       });
-      await hob.runtime.groups.updateModels(topic.id, { work: null });
+      await hob.runtime.groups.updateModels(topic.id, { default: null });
       expect(step(hob.runtime.store.group(topic.id)!.overrides, withoutMember)).toEqual({
         source: "group",
         pick: pick("group"),
@@ -228,10 +212,11 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
         inherited: { source: "global", pick: pick("global") },
       });
 
-      // saveGroup 写群文件时清掉 memberModels 中残留的 conversation，只剩空的整项删掉、work 保留
+      // saveGroup 写群文件时规整成新形状：models.default 与 memberModels.hob.model
       hob.runtime.store.saveGroup(parent);
       const savedRaw = JSON.parse(readFileSync(groupJsonPath, "utf8")) as Record<string, any>;
-      expect(savedRaw.memberModels).toEqual({ hob: { work: pick("member") } });
+      expect(savedRaw.models).toEqual({ default: pick("group") });
+      expect(savedRaw.memberModels).toEqual({ hob: { model: pick("member") } });
     } finally {
       hob.close();
     }
@@ -253,25 +238,25 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
       const follow = hob.runtime.groups.createTopic(group.id, "跟随的话题", "user");
       const pinned = hob.runtime.groups.createTopic(group.id, "覆盖的话题", "user");
 
-      await hob.runtime.groups.updateModels(pinned.id, { conversation: pick("eyes"), work: pick("eyes") });
+      await hob.runtime.groups.updateModels(pinned.id, { default: pick("eyes") });
       hob.runtime.groups.update(pinned.id, { replyMode: "all" });
 
       // 上级修改 replyMode、models、memberModels
       hob.runtime.groups.update(group.id, { replyMode: "all" });
-      await hob.runtime.groups.updateModels(group.id, { conversation: pick("smart"), work: pick("smart") });
-      await hob.runtime.groups.updateMemberModels(group.id, "hob", { work: pick("fast") });
+      await hob.runtime.groups.updateModels(group.id, { default: pick("smart") });
+      await hob.runtime.groups.updateMemberModels(group.id, "hob", { model: pick("fast") });
 
       const followView = hob.runtime.store.group(follow.id)!;
       expect(followView.replyMode).toBe("all");
-      expect(followView.models).toEqual({ conversation: pick("smart"), work: pick("smart") });
-      expect(followView.memberModels).toEqual({ hob: { work: pick("fast") } });
+      expect(followView.models).toEqual({ default: pick("smart") });
+      expect(followView.memberModels).toEqual({ hob: { model: pick("fast") } });
       expect(followView.overrides).toEqual({});
 
       const pinnedView = hob.runtime.store.group(pinned.id)!;
       expect(pinnedView.replyMode).toBe("all");
-      expect(pinnedView.models).toEqual({ conversation: pick("eyes"), work: pick("eyes") });
+      expect(pinnedView.models).toEqual({ default: pick("eyes") });
       // memberModels 没在 pinned 单独改过，所以依然跟随群的 memberModels
-      expect(pinnedView.memberModels).toEqual({ hob: { work: pick("fast") } });
+      expect(pinnedView.memberModels).toEqual({ hob: { model: pick("fast") } });
 
       // 群改回 owner，pinned 因为显式设过 replyMode=all 所以不变，follow 跟着变
       hob.runtime.groups.update(group.id, { replyMode: "owner" });
@@ -295,13 +280,13 @@ describe("群话题模型顺序、老数据与 saveGroup 不固化", () => {
     try {
       const pick = { ref: "hob-faux/smart", thinking: "off" as const };
       const group = hob.runtime.groups.create({ name: "群", purpose: "测试", ownerId: "hob", members: ["hob"], replyMode: "all" });
-      await hob.runtime.groups.updateModels(group.id, { conversation: pick, work: pick });
-      await hob.runtime.groups.updateMemberModels(group.id, "hob", { work: pick });
+      await hob.runtime.groups.updateModels(group.id, { default: pick });
+      await hob.runtime.groups.updateMemberModels(group.id, "hob", { model: pick });
 
       const topic = hob.runtime.groups.createTopic(group.id, "原名", "user");
       // 视图上已经叠好了继承值
       expect(topic.replyMode).toBe("all");
-      expect(topic.models?.conversation).toEqual(pick);
+      expect(topic.models?.default).toEqual(pick);
 
       // 改话题名、关闭、重开
       hob.runtime.groups.update(topic.id, { name: "改后的名字" });
@@ -414,13 +399,13 @@ describe("群话题配置 HTTP 接口、工具与提示词", () => {
 
       // 话题覆盖 models 和 replyMode
       const smart = { ref: "hob-faux/smart", thinking: "off" };
-      expect((await req(`/api/groups/${topic.id}`, "PATCH", { models: { conversation: smart }, replyMode: "all" })).status).toBe(200);
+      expect((await req(`/api/groups/${topic.id}`, "PATCH", { models: { default: smart }, replyMode: "all" })).status).toBe(200);
 
       const profileRes = await req(`/api/groups/${topic.id}/profile`);
       expect(profileRes.status).toBe(200);
       const profile = (await profileRes.json()) as import("../../shared/types.ts").GroupProfile;
       expect(profile.replyMode).toEqual({ value: "all", source: "topic" });
-      expect(profile.models?.conversation).toMatchObject({ source: "topic", pick: smart });
+      expect(profile.defaultModel).toMatchObject({ source: "topic", pick: smart });
       expect(profile.rules).toMatchObject([
         { id: parentRuleId, text: "本话题上线直接发布", from: "parent", changed: true },
         { id: ownRuleId, text: "只在这个话题直接发图", from: "topic" },
@@ -449,10 +434,10 @@ describe("群话题配置 HTTP 接口、工具与提示词", () => {
       expect(afterReset.hiddenRules).toEqual([]);
 
       // models 与 replyMode 传 null 恢复跟随
-      expect((await req(`/api/groups/${topic.id}`, "PATCH", { models: { conversation: null }, replyMode: null })).status).toBe(200);
+      expect((await req(`/api/groups/${topic.id}`, "PATCH", { models: { default: null }, replyMode: null })).status).toBe(200);
       const reverted = (await (await req(`/api/groups/${topic.id}/profile`)).json()) as import("../../shared/types.ts").GroupProfile;
       expect(reverted.replyMode).toEqual({ value: "owner", source: "group" });
-      expect(reverted.models?.conversation.source).toBe("global");
+      expect(reverted.defaultModel).toEqual({ source: "eachMember" });
     } finally {
       hob.close();
     }

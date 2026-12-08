@@ -25,7 +25,7 @@ describe("群成员模型回归", () => {
       hob.faux.setResponses([response(first, seen), response("第二轮完成", seen)]);
       await hob.runtime.groups.send(group.id, { text: "开始" });
       await waitFor(() => seen.length === 1 && hob.runtime.router.isBusy("hob", { groupId: group.id }));
-      await hob.runtime.groups.updateModels(group.id, { conversation: pick("smart") });
+      await hob.runtime.groups.updateModels(group.id, { default: pick("smart") });
       expect(hob.runtime.router.isBusy("hob", { groupId: group.id })).toBe(true);
       await waitFor(() => hob.runtime.groups.items(group.id).items.some((item) => item.kind === "assistant" && !item.streaming && item.text === first));
       await hob.runtime.router.waitIdle("hob", 15_000, { groupId: group.id });
@@ -47,12 +47,12 @@ describe("群成员模型回归", () => {
       });
       const seen: string[] = [];
       hob.faux.setResponses([response("正在执行".repeat(20), seen), call("report", { outcome: "done", result: "完成" }), text("完成"), call("report", { outcome: "done", result: "完成" }), text("完成")]);
-      await hob.runtime.groups.updateMemberModels(group.id, "hob", { work: pick("smart") });
+      await hob.runtime.groups.updateMemberModels(group.id, "hob", { model: pick("smart") });
       const running = await hob.runtime.jobs.start("hob", { title: "运行", instruction: "测试", groupId: group.id });
       await waitFor(() => seen.length > 0 && hob.runtime.store.job(running.id)?.status === "running");
       const queued = await hob.runtime.jobs.start("hob", { title: "排队", instruction: "测试", groupId: group.id });
       expect(hob.runtime.store.job(queued.id)?.status).toBe("queued");
-      await hob.runtime.groups.updateMemberModels(group.id, "hob", { work: pick("eyes") });
+      await hob.runtime.groups.updateMemberModels(group.id, "hob", { model: pick("eyes") });
       expect(hob.runtime.store.job(running.id)?.model).toBe("hob-faux/smart");
       expect(hob.runtime.store.job(queued.id)?.model).toBe("hob-faux/smart");
       await hob.runtime.jobs.waitIdle();
@@ -75,7 +75,7 @@ describe("群成员模型回归", () => {
       const open = hob.runtime.pi.open.bind(hob.runtime.pi);
       vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => { opened.push(options as any); return open(options); });
       for (const model of ["smart", "eyes"]) {
-        await hob.runtime.groups.updateMemberModels(group.id, "hob", { work: pick(model) });
+        await hob.runtime.groups.updateMemberModels(group.id, "hob", { model: pick(model) });
         await hob.runtime.router.ensure("hob", { groupId: group.id });
         const start = opened.at(-1)!.customTools.find((tool) => tool.name === "start_job")!;
         expect(start.parameters.properties.model.description).toContain(`（hob，你自己）：hob-faux/${model}`);

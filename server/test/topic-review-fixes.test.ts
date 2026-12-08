@@ -77,15 +77,15 @@ describe("issue 269 step 2 server review fixes", () => {
       });
       const topic = hob.runtime.groups.createTopic(group.id, "灰度排查", "user");
 
-      await hob.runtime.groups.updateMemberModels(topic.id, "ops", { work: { ref: "hob-faux/faux-1", thinking: "off" } });
-      await hob.runtime.groups.updateMemberModels(topic.id, "qa", { work: { ref: "hob-faux/faux-1", thinking: "off" } });
-      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.ops?.work?.ref).toBe("hob-faux/faux-1");
-      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.qa?.work?.ref).toBe("hob-faux/faux-1");
+      await hob.runtime.groups.updateMemberModels(topic.id, "ops", { model: { ref: "hob-faux/faux-1", thinking: "off" } });
+      await hob.runtime.groups.updateMemberModels(topic.id, "qa", { model: { ref: "hob-faux/faux-1", thinking: "off" } });
+      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.ops?.model?.ref).toBe("hob-faux/faux-1");
+      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.qa?.model?.ref).toBe("hob-faux/faux-1");
 
       // 移除 ops
       hob.runtime.groups.update(group.id, { members: ["hob", "qa"] });
       expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.ops).toBeUndefined();
-      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.qa?.work?.ref).toBe("hob-faux/faux-1");
+      expect(hob.runtime.store.group(topic.id)?.overrides?.memberModels?.qa?.model?.ref).toBe("hob-faux/faux-1");
 
       // 重新加回 ops，旧覆盖不再出现
       hob.runtime.groups.update(group.id, { members: ["hob", "qa", "ops"] });

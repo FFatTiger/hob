@@ -4,6 +4,7 @@ import type {
   Assistant,
   AssistantTopic,
   Group,
+  GroupDefaultModel,
   GroupMemberModel,
   InheritedGroupModel,
   ModelInfo,
@@ -17,6 +18,7 @@ import type {
   TopicConfigView,
   TopicOverrides,
 } from "../../shared/types.ts";
+import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { contextText, guessModelScores, scoreSummary } from "../../shared/model-note.ts";
 import {
   THINKING_LEVELS,
@@ -151,28 +153,20 @@ export function groupModelPick(
   group: Group | undefined,
   catalog: ModelCatalog,
   settings: ModelSettings,
-  key: "conversation" | "work",
   overrides?: TopicOverrides,
 ): GroupMemberModel {
   const ov = overrides ?? group?.overrides;
   const isTopic = Boolean(group?.parentId || overrides !== undefined);
   type Candidate = readonly [GroupMemberModel["source"], ModelPick | undefined];
-  const candidates: readonly Candidate[] =
-    key === "conversation"
-      ? [
-          ...(isTopic ? ([["topic", ov?.models?.conversation]] as const) : []),
-          ["group", group?.models?.conversation],
-          ["assistant", assistant.models?.conversation],
-          ["global", settings.conversation],
-        ]
-      : [
-          ...(isTopic ? ([["topicMember", ov?.memberModels?.[assistant.id]?.work]] as const) : []),
-          ["member", group?.memberModels?.[assistant.id]?.work],
-          ...(isTopic ? ([["topic", ov?.models?.work]] as const) : []),
-          ["group", group?.models?.work],
-          ["assistant", assistant.models?.work],
-          ["global", settings.work],
-        ];
+  const candidates: readonly Candidate[] = [
+    ...(isTopic ? ([["topicMember", readGroupMemberModel(ov?.memberModels?.[assistant.id])]] as const) : []),
+    ["member", readGroupMemberModel(group?.memberModels?.[assistant.id])],
+    ...(isTopic ? ([["topic", readGroupDefaultModel(ov?.models)]] as const) : []),
+    ["group", readGroupDefaultModel(group?.models)],
+    ["assistant", assistant.models?.conversation],
+    ["global", settings.conversation],
+  ];
+  const allowed = allowedRefs(settings.roster, assistant);
 
   const choose = (start: number): { source: GroupMemberModel["source"]; pick: ModelPick } => {
     const found = candidates
@@ -181,21 +175,18 @@ export function groupModelPick(
         ([, pick]) =>
           pick &&
           catalog.find(pick.ref) &&
-          (key !== "work" || allowedRefs(settings.roster, assistant).includes(pick.ref)),
+          allowed.includes(pick.ref),
       );
     const source = found?.[0] ?? "global";
-    let pick = found?.[1] ?? settings[key];
-    if (key === "work") {
-      try {
-        const effective = { ...assistant, models: { ...assistant.models, work: pick } };
-        pick = jobModel({ settings, assistant: effective, catalog }).model;
-      } catch { /* 没有可用模型时保留设置里的值供界面显示 */ }
-    }
+    let pick = found?.[1] ?? settings.conversation;
+    try {
+      const effective = { ...assistant, models: { ...assistant.models, work: pick } };
+      pick = jobModel({ settings, assistant: effective, catalog }).model;
+    } catch { /* 没有可用模型时保留设置里的值供界面显示 */ }
     return { source, pick };
   };
   const chosen = choose(0);
-  // 成员这一层只设任务模型；对话模型没有成员覆盖层，inherited 与实际值一致
-  const inherited = key === "conversation" ? chosen : choose(1);
+  const inherited = choose(1);
   return {
     ...chosen,
     inherited: {
@@ -205,39 +196,35 @@ export function groupModelPick(
   };
 }
 
-/** 群/话题默认层的模型解析（用于 GroupProfile.models 展示话题默认及其继承来源）。 */
+/** 群/话题默认层的模型解析（用于 GroupProfile.defaultModel 展示成员默认模型及其继承来源）。 */
 export function groupDefaultModelPick(
   group: Group,
   overrides: TopicOverrides | undefined,
   catalog: ModelCatalog,
-  settings: ModelSettings,
-  key: "conversation" | "work",
-): GroupMemberModel {
+  _settings: ModelSettings,
+): GroupDefaultModel {
   const ov = overrides ?? group.overrides;
   const isTopic = Boolean(group.parentId || overrides !== undefined);
-  type Candidate = readonly [InheritedGroupModel["source"], ModelPick | undefined];
-  const candidates: readonly Candidate[] = [
-    ...(isTopic ? ([["topic", ov?.models?.[key]]] as const) : []),
-    ["group", group.models?.[key]],
-    ["global", settings[key]],
-  ];
-  const choose = (start: number): { source: InheritedGroupModel["source"]; pick: ModelPick } => {
-    const found = candidates.slice(start).find(([, pick]) => pick && catalog.find(pick.ref));
-    const source = found?.[0] ?? "global";
-    const raw = found?.[1] ?? settings[key];
+  const fit = (raw: ModelPick | undefined): ModelPick | undefined => {
+    if (!raw) return undefined;
     const info = catalog.find(raw.ref);
-    const pick = info ? { ref: raw.ref, thinking: fitThinking(thinkingLevelsOf(info), raw.thinking) } : raw;
-    return { source, pick };
+    if (!info) return undefined;
+    return { ref: raw.ref, thinking: fitThinking(thinkingLevelsOf(info), raw.thinking) };
   };
-  const chosen = choose(0);
-  const inherited = choose(1);
-  return {
-    ...chosen,
-    inherited: { source: inherited.source, pick: inherited.pick },
-  };
+  const groupPick = fit(readGroupDefaultModel(group.models));
+  const topicPick = isTopic ? fit(readGroupDefaultModel(ov?.models)) : undefined;
+  if (topicPick) {
+    return {
+      source: "topic",
+      pick: topicPick,
+      ...(groupPick ? { inherited: { source: "group", pick: groupPick } } : {}),
+    };
+  }
+  if (groupPick) return { source: "group", pick: groupPick };
+  return { source: "eachMember" };
 }
 
-/** 本群覆盖有效时只影响这次选模，不改助手档案。 */
+/** 本群覆盖有效时只影响这次选模，不改助手档案；成员在群里对话和任务用同一个模型。 */
 export function assistantInGroup(
   assistant: Assistant,
   group: Group | undefined,
@@ -248,9 +235,8 @@ export function assistantInGroup(
   if (!group) return assistant;
   const base = parent ?? group;
   const overrides = parent || group.parentId ? (group.overrides ?? {}) : undefined;
-  const conversation = groupModelPick(assistant, base, catalog, settings, "conversation", overrides).pick;
-  const work = groupModelPick(assistant, base, catalog, settings, "work", overrides).pick;
-  return { ...assistant, models: { ...assistant.models, conversation, work } };
+  const pick = groupModelPick(assistant, base, catalog, settings, overrides).pick;
+  return { ...assistant, models: { ...assistant.models, conversation: pick, work: pick } };
 }
 
 /** 助手话题的模型解析：topic → assistant → global 逐键叠加，返回生效值与继承来源。 */

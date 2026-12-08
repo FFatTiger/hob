@@ -136,7 +136,7 @@ function setupFixture() {
     name: "性能优化话题",
     busy: ["dev"],
     replyMode: "all",
-    overrides: { replyMode: "all", models: { work: { ref: "p/topic-work", thinking: "high" } }, memberModels: { dev: { work: { ref: "p/topic-member-work", thinking: "high" } } } },
+    overrides: { replyMode: "all", models: { default: { ref: "p/topic-work", thinking: "high" } }, memberModels: { dev: { model: { ref: "p/topic-member-work", thinking: "high" } } } },
   };
   const t2: GroupSummary = {
     ...g,
@@ -176,23 +176,11 @@ function setupFixture() {
         ],
         hiddenRules: [],
         replyMode: { value: "owner", source: "group" },
-        models: {
-          conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-          work: { source: "group", pick: { ref: "p/group-work", thinking: "high" }, inherited: { source: "global", pick: { ref: "p/global-work", thinking: "high" } } },
-        },
+        defaultModel: { source: "group", pick: { ref: "p/group-work", thinking: "high" } },
         memberModels: {
-          po: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "group", pick: { ref: "p/group-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
-          },
-          dev: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "member", pick: { ref: "p/member-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
-          },
-          qa: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "assistant", pick: { ref: "p/global-work", thinking: "high" }, inherited: { source: "assistant", pick: { ref: "p/global-work", thinking: "high" } } },
-          },
+          po: { source: "group", pick: { ref: "p/group-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
+          dev: { source: "member", pick: { ref: "p/member-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
+          qa: { source: "assistant", pick: { ref: "p/global-work", thinking: "high" }, inherited: { source: "assistant", pick: { ref: "p/global-work", thinking: "high" } } },
         },
       },
     },
@@ -205,23 +193,11 @@ function setupFixture() {
         ],
         hiddenRules: [{ id: "r-p2", text: "只读命令直接执行", changedAt: "2026-01-01T00:00:00Z" }],
         replyMode: { value: "all", source: "topic" },
-        models: {
-          conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-          work: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
-        },
+        defaultModel: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" }, inherited: { source: "group", pick: { ref: "p/group-work", thinking: "high" } } },
         memberModels: {
-          po: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" }, inherited: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" } } },
-          },
-          dev: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "topicMember", pick: { ref: "p/topic-member-work", thinking: "high" }, inherited: { source: "member", pick: { ref: "p/member-work", thinking: "high" } } },
-          },
-          qa: {
-            conversation: { source: "global", pick: { ref: "p/global-chat", thinking: "low" }, inherited: { source: "global", pick: { ref: "p/global-chat", thinking: "low" } } },
-            work: { source: "global", pick: { ref: "p/global-work", thinking: "high" }, inherited: { source: "global", pick: { ref: "p/global-work", thinking: "high" } } },
-          },
+          po: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" }, inherited: { source: "topic", pick: { ref: "p/topic-work", thinking: "high" } } },
+          dev: { source: "topicMember", pick: { ref: "p/topic-member-work", thinking: "high" }, inherited: { source: "member", pick: { ref: "p/member-work", thinking: "high" } } },
+          qa: { source: "global", pick: { ref: "p/global-work", thinking: "high" }, inherited: { source: "global", pick: { ref: "p/global-work", thinking: "high" } } },
         },
       },
     },
@@ -250,8 +226,8 @@ describe("P3 群话题右栏与成员行", () => {
     expect(html).toContain("<span>技能</span><small>本群共用 · 1 个</small>");
     // 规则：合成后的 2 条
     expect(html).toContain("<span>规则</span><small>2 条</small>");
-    // 模型入口：有话题覆盖显示本话题
-    expect(html).toContain("<span>模型</span><small>本话题</small>");
+    // 模型入口：显示实际生效的默认模型
+    expect(html).toContain("<span>模型</span><small>本话题 · p/topic-work</small>");
     // 没点名时：本话题 · 全员回应
     expect(html).toContain("<span>没点名时</span><small>本话题 · 全员回应</small>");
 
@@ -295,13 +271,15 @@ describe("P3 群话题右栏与成员行", () => {
     expect(html.match(/class="gm-dot"/g)).toHaveLength(3);
     expect(html).not.toContain(">空闲<");
 
-    // 成员行下拉显示生效模型，跟随项带 following 类与来源 title
-    expect(html).toContain('aria-label="产品统筹的任务模型"');
+    // 成员行下拉显示生效模型与跟随来源，跟随项带 following 类与来源 title
+    expect(html).toContain('aria-label="产品统筹的模型"');
     expect(html).toContain('title="跟随本群 · p/group-work"');
-    expect(html).toContain('aria-label="全栈开发的任务模型"');
+    expect(html).toContain("<span>p/group-work</span>");
+    expect(html).toContain('aria-label="全栈开发的模型"');
     expect(html).toContain('title="p/member-work"');
-    expect(html).toContain('aria-label="质量测试的任务模型"');
+    expect(html).toContain('aria-label="质量测试的模型"');
     expect(html).toContain('title="跟随助手 · p/global-work"');
+    expect(html).toContain("<span>p/global-work</span>");
 
     // 综合没有话题模型入口行，底部只有「结束这个群」
     expect(html).not.toContain("<span>模型</span>");
@@ -312,7 +290,9 @@ describe("P3 群话题右栏与成员行", () => {
   it("话题内成员行：topicMember 不带 following、跟随项分别标出来源", () => {
     state.gsel = "t-1";
     const html = renderToStaticMarkup(<Panel page={null} />);
+    expect(html).toContain("<span>模型</span><small>本话题 · p/topic-work</small>");
     expect(html).toContain('title="跟随本话题默认 · p/topic-work"');
+    expect(html).toContain("<span>p/topic-work</span>");
     expect(html).toContain('title="p/topic-member-work"');
     expect(html).toContain('title="跟随全局 · p/global-work"');
     expect(html).toContain("成员随群");
@@ -346,17 +326,38 @@ describe("P3 群话题右栏与成员行", () => {
     expect(html).toContain("本群默认，没单独改过的话题都会用。");
   });
 
-  it("话题模型页显示话题默认（对话/任务）和各成员任务模型的来源与恢复跟随", () => {
+  it("话题模型页显示话题默认（成员默认模型）和各成员模型的来源与恢复跟随", () => {
     state.gsel = "t-1";
     const html = renderToStaticMarkup(<Panel page={{ kind: "topicModels", groupId: "t-1" }} />);
     expect(html).toContain("话题默认");
-    expect(html).toContain("跟随全局 · p/global-chat");
+    expect(html).toContain("成员默认模型");
+    expect(html).not.toContain("对话模型");
+    expect(html).not.toContain("默认任务模型");
     expect(html).toContain("本话题 · p/topic-work");
-    expect(html).toContain("成员任务模型");
+    expect(html).toContain("成员模型");
     expect(html).toContain("跟随本话题默认 · p/topic-work");
     expect(html).toContain("本话题 · p/topic-member-work");
     expect(html).toContain("跟随全局 · p/global-work");
-    expect(html).toContain("成员只能单设任务模型，对话模型在群设置里改");
+    expect(html).not.toContain("成员只能单设任务模型，对话模型在群设置里改");
     expect(html.match(/恢复跟随/g)).toHaveLength(2);
+  });
+
+  it("群设置页显示单一的成员默认模型及未设时「跟随各成员」", () => {
+    state.gsel = "g-1";
+    const html = renderToStaticMarkup(<Panel page={{ kind: "groupSettings", id: "g-1" } as any} />);
+    expect(html).toContain("成员默认模型");
+    expect(html).not.toContain("对话模型");
+    expect(html).not.toContain("默认任务模型");
+
+    // 都没设时写「跟随各成员」
+    state.groups[0] = { ...state.groups[0]!, models: undefined };
+    const unsetHtml = renderToStaticMarkup(<Panel page={{ kind: "groupSettings", id: "g-1" } as any} />);
+    expect(unsetHtml).toContain("跟随各成员");
+    state.gsel = "t-1";
+    state.groupProfiles["t-1"]!.value!.defaultModel = { source: "eachMember" };
+    const topicUnsetHtml = renderToStaticMarkup(<Panel page={{ kind: "topicModels", groupId: "t-1" }} />);
+    expect(topicUnsetHtml).toContain("跟随各成员");
+    const topicRowUnsetHtml = renderToStaticMarkup(<Panel page={null} />);
+    expect(topicRowUnsetHtml).toContain("<span>模型</span><small>跟随各成员</small>");
   });
 });

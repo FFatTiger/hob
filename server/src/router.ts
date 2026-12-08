@@ -50,7 +50,7 @@ import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle } from "./cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { textOfContent } from "./transcript.ts";
-import { briefModelError } from "./text.ts";
+import { modelCallFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
 import { TOPIC_CLOSED } from "./groups.ts";
@@ -239,6 +239,8 @@ interface RouterState {
   stalled: boolean;
   /** 这一轮最后一条模型回复是出错（连重试也放弃了）：这一轮收尾时写成一行给用户看 */
   turnError?: string;
+  /** 这一轮出错时用的模型显示名 */
+  turnErrorModel?: string;
   /** 这一轮最后一条可见回复，用于完成通知正文 */
   turnLastText?: string;
   /** 这一轮最后一段以 NO_REPLY 收尾：助手决定不出声，没有新内容给用户看，不推「做完了」 */
@@ -1307,9 +1309,15 @@ export class RouterManager {
         const assistant = this.store.assistant(state.assistantId);
         void this.note(state, "info", t("{assistant} 无响应，已停止，可重新发送", { assistant: assistant?.name ?? state.assistantId }));
       }
-      state.turnError = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage)
-        ? message.errorMessage ?? "模型服务出错"
-        : undefined;
+      const failed = message.stopReason === "error" || (message.stopReason === "aborted" && !!message.errorMessage);
+      state.turnError = failed ? message.errorMessage ?? "模型服务出错" : undefined;
+      if (failed) {
+        const sessionModel = state.session?.model;
+        const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
+        state.turnErrorModel = (ref ? this.runtime.models.find(ref)?.name : undefined) ?? sessionModel?.name ?? (message.model || undefined);
+      } else {
+        state.turnErrorModel = undefined;
+      }
     }
     // 整轮结束（包括重试）：模型一直没答成就明说一句，用户和下一轮都看得到；
     // 答成了的这一轮，手上没活的待办在这里收起（出错的那一轮留到下一轮）
@@ -1582,6 +1590,7 @@ export class RouterManager {
   private armStall(state: RouterState): void {
     state.stalled = false;
     state.turnError = undefined;
+    state.turnErrorModel = undefined;
     if (state.running === 1 && !state.session?.isStreaming) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
     this.progress(state);
   }
@@ -2517,9 +2526,11 @@ export class RouterManager {
    */
   private async reportTurnFailure(state: RouterState): Promise<void> {
     const error = state.turnError;
+    const modelName = state.turnErrorModel;
     state.turnError = undefined;
+    state.turnErrorModel = undefined;
     if (!error || state.stalled) return;
-    const text = t("未能回复：模型调用失败（{error}）。可重新发送。", { error: briefModelError(error) });
+    const text = modelCallFailureText(error, modelName, true);
     await this.note(state, "info", text);
     // 单聊里这一行是卡片，不进模型上下文：另记一句，下一轮它知道上一轮没有回出去。群里那行本来就在时间线上
     if (!state.place.groupId) await this.remember(state.assistantId, text, state.place).catch(() => undefined);

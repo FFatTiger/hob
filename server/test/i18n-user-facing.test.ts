@@ -89,7 +89,7 @@ describe("server user-facing translations", () => {
     } finally { hob.close(); }
   });
 
-  it("translates member conversation-model error when locale is English", async () => {
+  it("translates member invalid-model error when locale is English", async () => {
     const hob = makeHob({}, { settings: { general: { locale: "en" } } });
     try {
       const group = hob.runtime.groups.create({ name: "Ops", purpose: "Operations", ownerId: "hob", members: ["hob"] });
@@ -106,7 +106,7 @@ describe("server user-facing translations", () => {
         body: JSON.stringify({ conversation: { ref: "faux/smart", thinking: "low" } }),
       });
       expect(response.status).toBe(400);
-      expect(await response.json()).toEqual({ error: "Members can only have their own job model. Change the chat model in group settings." });
+      expect(await response.json()).toEqual({ error: "Invalid model settings." });
     } finally {
       hob.close();
     }

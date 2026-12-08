@@ -9251,12 +9251,13 @@ main.home { align-items: flex-start; }
   .hadd-item:hover { background: var(--sel); }
 }
 /* 输入框加号的菜单：和输入框同一种磨砂底，大圆角；每行左边一个圆形图标底，模型一行右边写当前模型，点进去是模型列表 */
-.plus-menu { position: fixed; z-index: var(--z-menu); width: min(300px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: var(--sp-5); border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 0 0 0.5px var(--line), 0 16px 48px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-in); }
+.plus-menu { position: fixed; z-index: var(--z-menu); width: min(340px, calc(100vw - 24px)); display: flex; flex-direction: column; max-height: min(70vh, 520px); padding: var(--sp-5); border-radius: 26px; background: color-mix(in srgb, var(--card) 86%, transparent); -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); box-shadow: 0 0 0 0.5px var(--line), 0 16px 48px var(--composer-shadow), 0 2px 8px var(--composer-shadow); transform-origin: bottom left; animation: popup-in var(--t-mid) var(--ease-in); }
 .plus-menu button { display: flex; align-items: center; gap: var(--sp-6); width: 100%; min-height: 48px; padding: var(--sp-3) var(--sp-6) var(--sp-3) var(--sp-3); border-radius: var(--r-xl); background: transparent; color: var(--text); font-size: var(--fs-lg); text-align: left; }
 .plus-menu button[role="menuitemradio"] { padding-left: var(--sp-7); }
-.plus-menu button > span:not(.pm-ic) { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.plus-menu button > small { flex: none; display: flex; align-items: center; gap: var(--sp-2); max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text3); font-size: var(--fs-md); }
-.plus-menu button > .brand-icon { flex: none !important; }
+.plus-menu button > span:not(.pm-ic) { flex: 1 0 auto; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plus-menu button > small { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); max-width: 46%; overflow: hidden; color: var(--text3); font-size: var(--fs-md); }
+.plus-menu button > small > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plus-menu button .brand-icon { flex: none !important; }
 .plus-menu button > svg { flex: none; color: var(--text3); }
 .plus-menu button[aria-checked="true"] > svg { color: var(--text); }
 .plus-menu .pm-ic { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--text) var(--tint-2), transparent); color: var(--text); }

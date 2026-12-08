@@ -25,6 +25,7 @@ import {
   normalizeRules,
   type TopicConfigHost,
 } from "./topic-config.ts";
+import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import type { Locale } from "../../shared/i18n.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
@@ -575,22 +576,31 @@ export class Store {
 
   /**
    * 存一个群。话题只写自己的字段和 overrides 原值，不把视图上叠好的 replyMode/models/memberModels 固化回去；
-   * 写群文件时顺手去掉 memberModels 里残留的 conversation 键。旧 workflow 若已经存在，原样保留。
+   * 写群文件时顺手把 models/memberModels 规整成新形状（models.default / memberModels[*].model）。旧 workflow 若已经存在，原样保留。
    */
   saveGroup(group: Group): void {
+    const cleanModels = (raw: unknown): { default?: ModelPick } | undefined => {
+      const pick = readGroupDefaultModel(raw);
+      return pick ? { default: pick } : undefined;
+    };
+    const cleanMemberModels = (raw: unknown): Record<string, { model?: ModelPick }> | undefined => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+      const cleaned: Record<string, { model?: ModelPick }> = {};
+      for (const [aid, entry] of Object.entries(raw)) {
+        const pick = readGroupMemberModel(entry);
+        if (pick) cleaned[aid] = { model: pick };
+      }
+      return Object.keys(cleaned).length ? cleaned : undefined;
+    };
     const path = join(groupDir(this.home, group.id), "group.json");
     if (!group.parentId) {
       const out = { ...group };
-      if (out.memberModels) {
-        const cleaned: Record<string, { work?: ModelPick }> = {};
-        for (const [aid, entry] of Object.entries(out.memberModels)) {
-          if (entry && typeof entry === "object" && "work" in entry && entry.work) {
-            cleaned[aid] = { work: entry.work };
-          }
-        }
-        if (Object.keys(cleaned).length) out.memberModels = cleaned;
-        else delete out.memberModels;
-      }
+      const models = cleanModels(out.models);
+      if (models) out.models = models;
+      else delete out.models;
+      const memberModels = cleanMemberModels(out.memberModels);
+      if (memberModels) out.memberModels = memberModels;
+      else delete out.memberModels;
       writeJsonAtomic(path, out);
       return;
     }
@@ -602,13 +612,20 @@ export class Store {
       : group.replyMode === "owner" || group.replyMode === "all"
         ? group.replyMode
         : undefined;
-    const overrides =
+    const rawOverrides =
       group.overrides ??
       (existing && Object.prototype.hasOwnProperty.call(existing, "overrides")
         ? (existing.overrides as TopicOverrides)
         : legacyReplyMode
           ? { replyMode: legacyReplyMode }
           : {});
+    const overrides: TopicOverrides = {
+      ...(rawOverrides.replyMode !== undefined ? { replyMode: rawOverrides.replyMode } : {}),
+    };
+    const ovModels = cleanModels(rawOverrides.models);
+    if (ovModels) overrides.models = ovModels;
+    const ovMemberModels = cleanMemberModels(rawOverrides.memberModels);
+    if (ovMemberModels) overrides.memberModels = ovMemberModels;
     writeJsonAtomic(path, {
       id: group.id,
       parentId: group.parentId,

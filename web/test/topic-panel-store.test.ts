@@ -38,21 +38,21 @@ describe("P3 store 过滤与写层", () => {
     const pickGroup = { ref: "p/group-member", thinking: "high" as const };
     const pickTopic = { ref: "p/topic-member", thinking: "high" as const };
     const group = { id: "g-layer", name: "群", purpose: "", ownerId: "po", members: ["po", "dev"], createdAt: "2026-01-01", unread: 0, busy: [] };
-    const topic = { ...group, id: "t-layer", parentId: "g-layer", name: "话题", overrides: { memberModels: { dev: { work: pickTopic } } }, memberModels: { dev: { work: pickTopic } } };
+    const topic = { ...group, id: "t-layer", parentId: "g-layer", name: "话题", overrides: { memberModels: { dev: { model: pickTopic } } }, memberModels: { dev: { model: pickTopic } } };
     Object.assign(store.getState(), { groups: [group, topic] });
 
     const patchSpy = vi.spyOn(realApi, "patchGroupMemberModels")
-      .mockResolvedValueOnce({ ...topic, overrides: { memberModels: { dev: { work: pickTopic }, po: { work: pickTopic } } }, memberModels: { dev: { work: pickTopic }, po: { work: pickTopic } } })
-      .mockResolvedValueOnce({ ...group, memberModels: { po: { work: pickGroup } } });
+      .mockResolvedValueOnce({ ...topic, overrides: { memberModels: { dev: { model: pickTopic }, po: { model: pickTopic } } }, memberModels: { dev: { model: pickTopic }, po: { model: pickTopic } } })
+      .mockResolvedValueOnce({ ...group, memberModels: { po: { model: pickGroup } } });
 
-    await store.patchGroupMemberModels("t-layer", "po", { work: pickTopic });
-    expect(patchSpy).toHaveBeenNthCalledWith(1, "t-layer", "po", { work: pickTopic });
-    expect(store.getState().groups.find((g) => g.id === "t-layer")?.overrides?.memberModels?.po?.work).toEqual(pickTopic);
+    await store.patchGroupMemberModels("t-layer", "po", { model: pickTopic });
+    expect(patchSpy).toHaveBeenNthCalledWith(1, "t-layer", "po", { model: pickTopic });
+    expect(store.getState().groups.find((g) => g.id === "t-layer")?.overrides?.memberModels?.po?.model).toEqual(pickTopic);
 
-    await store.patchGroupMemberModels("g-layer", "po", { work: pickGroup });
-    expect(patchSpy).toHaveBeenNthCalledWith(2, "g-layer", "po", { work: pickGroup });
+    await store.patchGroupMemberModels("g-layer", "po", { model: pickGroup });
+    expect(patchSpy).toHaveBeenNthCalledWith(2, "g-layer", "po", { model: pickGroup });
     // 综合改完不覆盖子话题自己的 dev 覆盖
-    expect(store.getState().groups.find((g) => g.id === "t-layer")?.memberModels?.dev?.work).toEqual(pickTopic);
+    expect(store.getState().groups.find((g) => g.id === "t-layer")?.memberModels?.dev?.model).toEqual(pickTopic);
 
     patchSpy.mockRestore();
   });

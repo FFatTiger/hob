@@ -42,7 +42,7 @@ import { combinedSkills, recordSkillUse, usableAssistantSkills } from "./assista
 import { backgroundSettings } from "../../shared/background.ts";
 import { jobReopenNote, type EventDetails, type JobReopenKind } from "./router.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { briefModelError, showPath } from "./text.ts";
+import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
 import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
@@ -141,6 +141,7 @@ interface WorkerState {
   lastText?: string;
   /** 这一轮最后一条模型回复是出错（连重试也放弃了）：没交结果时，原因要写它，不写「没交代」 */
   turnError?: string;
+  turnErrorModel?: string;
   askedFollowUp: boolean;
   lastActivityAt: number;
   pausedMs: number;
@@ -776,9 +777,15 @@ export class JobManager {
         const text = textOfContent(event.message.content).trim();
         if (text) worker.lastText = text;
         // 调模型失败（重试成功的话下一条会把它清掉）：没交结果时代码要说这个原因，不说「没交代」
-        worker.turnError = event.message.stopReason === "error" || (event.message.stopReason === "aborted" && !!event.message.errorMessage)
-          ? event.message.errorMessage ?? "模型服务出错"
-          : undefined;
+        const failed = event.message.stopReason === "error" || (event.message.stopReason === "aborted" && !!event.message.errorMessage);
+        worker.turnError = failed ? event.message.errorMessage ?? "模型服务出错" : undefined;
+        if (failed) {
+          const sessionModel = worker.session?.model;
+          const ref = sessionModel ? `${sessionModel.provider}/${sessionModel.id}` : worker.job.model;
+          worker.turnErrorModel = (ref ? this.runtime.models.find(ref)?.name : undefined) ?? sessionModel?.name ?? (worker.job.model || undefined);
+        } else {
+          worker.turnErrorModel = undefined;
+        }
         worker.lastActivityAt = Date.now();
         this.recordSteps(running.id, event.message);
         this.addUsage(running.id, event.message);
@@ -925,7 +932,7 @@ export class JobManager {
       return;
     }
     if (worker.askedFollowUp) {
-      await this.finish(worker.job.id, worker.turnError ? "failed" : "stuck", undefined, worker.turnError ? t("调用模型失败（{error}）", { error: briefModelError(worker.turnError) }) : "未提交结果");
+      await this.finish(worker.job.id, worker.turnError ? "failed" : "stuck", undefined, worker.turnError ? modelCallFailureText(worker.turnError, worker.turnErrorModel) : "未提交结果");
       return;
     }
     worker.askedFollowUp = true;

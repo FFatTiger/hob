@@ -1,10 +1,11 @@
 // hob status：终端像素小火苗看板、结构化 JSON、Waybar 状态栏、实时监听与 Linux 原生桌面通知。
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppSummary, Approval, AssistantSummary, HobEvent, Job } from "../../shared/types.ts";
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
-import { createStyler, renderTerminalFlame, sideBySide, supportsColor } from "./cli-sprite.ts";
+import { createStyler, displayWidth, padDisplayEnd, renderTerminalFlame, supportsColor, truncateDisplay } from "./cli-sprite.ts";
 import { layoutFile } from "./config.ts";
 
 export type StatusFormat = "text" | "json" | "waybar";
@@ -245,82 +246,169 @@ export function buildWaybarPayload(summary: StatusSummary): WaybarPayload {
   return { text, tooltip: tooltipLines.join("\n"), class: cls };
 }
 
+function shortenHomePath(path: string): string {
+  const home = homedir();
+  if (path === home) return "~";
+  if (path.startsWith(`${home}/`)) return `~${path.slice(home.length)}`;
+  return path;
+}
+
+function clampCardWidth(columns?: number): number {
+  if (!columns || !Number.isFinite(columns)) return 74;
+  return Math.max(60, Math.min(78, Math.floor(columns)));
+}
+
 export function formatStatusText(summary: StatusSummary, options: {
   color: boolean;
   faces?: LiveStatusData["bootstrap"]["faces"];
   watching?: boolean;
+  columns?: number;
 }): string {
   const s = createStyler(options.color);
-  const flame = renderTerminalFlame({
+  const border = (text: string) => s.muted(text);
+  const cardWidth = clampCardWidth(options.columns);
+  const innerWidth = cardWidth - 2;
+  const contentWidth = innerWidth - 2;
+
+  const rawFlame = renderTerminalFlame({
     sprite: summary.assistant?.sprite ?? "hob",
     faces: options.faces,
     color: options.color,
   });
+  let start = 0;
+  let end = rawFlame.length;
+  while (start < end && rawFlame[start]!.trim() === "") start += 1;
+  while (end > start && rawFlame[end - 1]!.trim() === "") end -= 1;
+  const flame = start < end ? rawFlame.slice(start, end) : rawFlame;
+  const flameWidth = flame.reduce((max, line) => Math.max(max, displayWidth(line)), 0);
 
-  const stateBadge = summary.running ? s.ok("运行中") : s.muted("未运行");
-  const layoutText = summary.layoutVersion ? ` (v${summary.layoutVersion})` : "";
   const titleSuffix = summary.assistant && summary.assistant.id !== "hob"
     ? ` · ${summary.assistant.name}`
     : "";
+  const headerLeftPlain = truncateDisplay(`Hob v${summary.version}${titleSuffix}`, Math.max(16, innerWidth - 18));
+  const headerLeft = s.bold(headerLeftPlain);
+  const stateBadge = summary.running
+    ? `${s.ok("●")} ${s.ok("运行中")}`
+    : `${s.muted("○")} ${s.muted("未运行")}`;
+
+  const topFill = Math.max(2, innerWidth - displayWidth(headerLeft) - displayWidth(stateBadge) - 5);
+  const topBorder = `${border("╭─")} ${headerLeft} ${border("─".repeat(topFill))} ${stateBadge}`;
+
+  const sectionBorder = (title: string) => {
+    const label = s.bold(truncateDisplay(title, Math.max(8, innerWidth - 6)));
+    return `${border("├─")} ${label}`;
+  };
+
+  const boxRow = (content: string) => `${border("│")} ${truncateDisplay(content, contentWidth)}`;
+
+  const labelWidth = 6;
+  const kvGap = 2;
+  const heroGap = 3;
+  const valueWidth = Math.max(16, contentWidth - flameWidth - heroGap - labelWidth - kvGap);
+  const kv = (label: string, value: string) => `${s.muted(padDisplayEnd(label, labelWidth))}${" ".repeat(kvGap)}${value}`;
+
+  const layoutText = summary.layoutVersion ? ` (v${summary.layoutVersion})` : "";
+  const homeDisplay = `${shortenHomePath(summary.home)}${layoutText}`;
 
   const info: string[] = [
-    `${s.bold(`Hob v${summary.version}${titleSuffix}`)} ${s.dim("·")} ${stateBadge}`,
-    `${s.muted("地址")}      ${summary.url}`,
-    `${s.muted("数据目录")}  ${summary.home}${layoutText}`,
+    kv("地址", truncateDisplay(summary.url, valueWidth)),
+    kv("目录", truncateDisplay(homeDisplay, valueWidth)),
   ];
 
   if (summary.running) {
-    const busyText = summary.assistants.busy > 0 ? s.live(`${summary.assistants.busy} 个进行中`) : s.muted("全部空闲");
-    const unreadText = summary.assistants.unread > 0 ? ` · ${s.ok(`${summary.assistants.unread} 条未读`)}` : "";
-    info.push(`${s.muted("助手")}      ${summary.assistants.total} 个（${busyText}${unreadText}）`);
+    const assistantParts = [
+      `${summary.assistants.total} 个`,
+      summary.assistants.busy > 0 ? s.live(`${summary.assistants.busy} 进行中`) : s.muted("全部空闲"),
+      ...(summary.assistants.unread > 0 ? [s.ok(`${summary.assistants.unread} 未读`)] : []),
+    ];
+    info.push(kv("助手", assistantParts.join(s.dim(" · "))));
 
-    const approvalText = summary.approvals.pending > 0
-      ? s.accent(`${summary.approvals.pending} 项待确认`)
-      : s.muted("0 项待确认");
     const problemCount = summary.jobs.problem + summary.apps.failed;
-    const problemText = problemCount > 0 ? ` · ${s.danger(`${problemCount} 项受阻或失败`)}` : "";
-    info.push(`${s.muted("待处理")}    ${approvalText}${problemText}`);
+    const approvalParts = [
+      summary.approvals.pending > 0 ? s.accent(`${summary.approvals.pending} 项`) : s.muted("0 项"),
+      ...(problemCount > 0 ? [s.danger(`${problemCount} 项受阻或失败`)] : []),
+    ];
+    info.push(kv("待确认", approvalParts.join(s.dim(" · "))));
 
     const jobParts = [
-      summary.jobs.running > 0 ? s.live(`${summary.jobs.running} 个进行中`) : "0 个进行中",
-      ...(summary.jobs.queued > 0 ? [`${summary.jobs.queued} 个排队中`] : []),
-      `${summary.jobs.done} 个近期已完成`,
+      summary.jobs.running > 0 ? s.live(`${summary.jobs.running} 进行中`) : s.muted("0 进行中"),
+      ...(summary.jobs.queued > 0 ? [`${summary.jobs.queued} 排队中`] : []),
+      ...(summary.jobs.waiting > 0 ? [s.accent(`${summary.jobs.waiting} 等待中`)] : []),
+      `${summary.jobs.done} 已完成`,
     ];
-    const appText = summary.apps.total > 0
-      ? `   ${s.muted("应用")}  ${summary.apps.running}/${summary.apps.total} 个运行中`
-      : "";
-    info.push(`${s.muted("任务")}      ${jobParts.join(" · ")}${appText}`);
+    info.push(kv("任务", jobParts.join(s.dim(" · "))));
+
+    if (summary.apps.total > 0) {
+      const appStatus = summary.apps.failed > 0
+        ? `${summary.apps.running}/${summary.apps.total} 运行中${s.dim(" · ")}${s.danger(`${summary.apps.failed} 失败`)}`
+        : `${summary.apps.running}/${summary.apps.total} 运行中`;
+      info.push(kv("应用", appStatus));
+    } else if (summary.desktop?.enabled) {
+      info.push(kv("云桌面", summary.desktop.configured ? s.ok("已配置") : s.accent("待配置")));
+    } else {
+      info.push(kv("应用", s.muted("0 个")));
+    }
   } else {
-    info.push(`${s.muted("本地助手")}  ${summary.assistants.total} 个`);
-    if (summary.error) info.push(`${s.muted("连接结果")}  ${s.danger(summary.error)}`);
-    info.push(`${s.muted("启动提示")}  运行 hob 启动服务，或运行 hob doctor 检查环境`);
+    info.push(kv("助手", `${summary.assistants.total} 个${s.dim("（本地档案）")}`));
+    if (summary.error) {
+      info.push(kv("状态", s.danger(truncateDisplay(summary.error, valueWidth))));
+    }
+    info.push(kv("提示", s.dim(truncateDisplay("运行 hob 启动服务，或 hob doctor 检查环境", valueWidth))));
   }
 
-  const sections: string[] = [sideBySide(flame, info, 3).join("\n")];
+  const heroRows = Math.max(flame.length, info.length);
+  const flameOffset = Math.floor((heroRows - flame.length) / 2);
+  const infoOffset = Math.floor((heroRows - info.length) / 2);
+  const lines: string[] = [topBorder];
+
+  for (let i = 0; i < heroRows; i++) {
+    const f = flame[i - flameOffset] ?? "";
+    const r = info[i - infoOffset] ?? "";
+    const leftCell = padDisplayEnd(f, flameWidth);
+    const rowContent = r ? `${leftCell}${" ".repeat(heroGap)}${r}` : leftCell;
+    lines.push(boxRow(rowContent));
+  }
 
   if (summary.jobs.active.length) {
-    const lines = [s.bold("进行中的任务")];
+    lines.push(sectionBorder(`进行中的任务 (${summary.jobs.active.length})`));
     for (const job of summary.jobs.active) {
       const marker = job.status === "waiting" ? s.accent("?") : job.status === "queued" ? s.muted("○") : s.live("●");
-      const step = job.step ? ` ${s.dim(`· ${job.step}`)}` : "";
-      lines.push(`  ${marker} [${job.assistantName}] ${job.title}${step}`);
+      const tag = `[${job.assistantName}]`;
+      const prefixPlainWidth = 1 + 1 + 1 + displayWidth(tag) + 1; // " ● [name] "
+      const bodyBudget = Math.max(12, contentWidth - prefixPlainWidth);
+      let body: string;
+      if (job.step) {
+        const titleBudget = Math.max(10, Math.floor(bodyBudget * 0.62));
+        const titleText = truncateDisplay(job.title, titleBudget);
+        const stepBudget = bodyBudget - displayWidth(titleText) - 3;
+        body = stepBudget >= 4
+          ? `${titleText} ${s.dim(`· ${truncateDisplay(job.step, stepBudget)}`)}`
+          : truncateDisplay(job.title, bodyBudget);
+      } else {
+        body = truncateDisplay(job.title, bodyBudget);
+      }
+      lines.push(boxRow(` ${marker} ${s.muted(tag)} ${body}`));
     }
-    sections.push(lines.join("\n"));
   }
 
   if (summary.approvals.items.length) {
-    const lines = [s.bold("待确认")];
+    lines.push(sectionBorder(`待确认 (${summary.approvals.pending})`));
     for (const approval of summary.approvals.items) {
-      lines.push(`  ${s.accent("?")} [${approval.assistantName}] ${approval.title}`);
+      const tag = `[${approval.assistantName}]`;
+      const prefixPlainWidth = 1 + 1 + 1 + displayWidth(tag) + 1;
+      const titleBudget = Math.max(12, contentWidth - prefixPlainWidth);
+      lines.push(boxRow(` ${s.accent("?")} ${s.muted(tag)} ${truncateDisplay(approval.title, titleBudget)}`));
     }
-    sections.push(lines.join("\n"));
   }
 
   if (options.watching) {
-    sections.push(s.dim("实时监听中，按 Ctrl+C 退出。"));
+    const footer = `${s.live("●")} ${s.dim("实时监听中 · 按 Ctrl+C 退出")}`;
+    lines.push(`${border("╰─")} ${footer}`);
+  } else {
+    lines.push(`${border("╰")}${border("─".repeat(Math.min(innerWidth, 64)))}`);
   }
 
-  return `${sections.join("\n\n")}\n`;
+  return `${lines.join("\n")}\n`;
 }
 
 /** 跟踪已发送过的通知键，避免实时重连或重复事件导致重复弹窗。 */
@@ -453,10 +541,16 @@ function renderOutput(summary: StatusSummary, options: {
   color: boolean;
   faces?: LiveStatusData["bootstrap"]["faces"];
   watching: boolean;
+  columns?: number;
 }): string {
   if (options.format === "json") return `${JSON.stringify(summary)}\n`;
   if (options.format === "waybar") return `${JSON.stringify(buildWaybarPayload(summary))}\n`;
-  return formatStatusText(summary, { color: options.color, faces: options.faces, watching: options.watching });
+  return formatStatusText(summary, {
+    color: options.color,
+    faces: options.faces,
+    watching: options.watching,
+    columns: options.columns,
+  });
 }
 
 export async function runStatus(options: RunStatusOptions): Promise<number> {
@@ -489,6 +583,7 @@ export async function runStatus(options: RunStatusOptions): Promise<number> {
       color,
       faces: live?.bootstrap.faces,
       watching,
+      columns: isTTY ? process.stdout.columns : undefined,
     });
     if (watching && options.format === "text" && isTTY) {
       options.stdout(`\x1b[2J\x1b[H${rendered}`);

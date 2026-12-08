@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createStyler, displayWidth, renderTerminalFlame, sideBySide, stripAnsi, supportsColor } from "../src/cli-sprite.ts";
+import { createStyler, displayWidth, padDisplayEnd, renderTerminalFlame, sideBySide, stripAnsi, supportsColor, truncateDisplay } from "../src/cli-sprite.ts";
 
 describe("CLI 终端像素小火苗渲染", () => {
   it("将主助手 12x12 火苗渲染为 6 行 12 列并支持 TrueColor", () => {
@@ -70,5 +70,17 @@ describe("CLI 终端像素小火苗渲染", () => {
     expect(stripAnsi(lines[0]!)).toBe("▀█  第一行");
     expect(stripAnsi(lines[1]!)).toBe("██  第二行");
     expect(stripAnsi(lines[2]!)).toBe("    第三行");
+  });
+
+  it("按显示列宽补齐与截断中英文及 ANSI 文本", () => {
+    const s = createStyler(true);
+    expect(displayWidth(padDisplayEnd("地址", 6))).toBe(6);
+    expect(padDisplayEnd("待确认", 6)).toBe("待确认");
+    expect(truncateDisplay("检查构建日志并汇总失败用例", 11)).toBe("检查构建日…");
+    const styled = s.live("进行中 123456");
+    const cut = truncateDisplay(styled, 9);
+    expect(displayWidth(cut)).toBeLessThanOrEqual(9);
+    expect(cut.endsWith("\x1b[0m…")).toBe(true);
+    expect(stripAnsi(cut)).toBe("进行中 1…");
   });
 });

@@ -40,7 +40,10 @@ export function hasCode(text: string): boolean {
   return /^[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+#.-]+/m.test(text);
 }
 
+const MAYBE_MATH_RE = /\$|\\\(|\\\[/;
+
 export function hasMath(text: string): boolean {
+  if (!MAYBE_MATH_RE.test(text)) return false;
   let found = false;
   markdown.walkTokens(markdown.lexer(text), (token) => {
     if (token.type === "inlineMath" || token.type === "displayMath") found = true;

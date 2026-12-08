@@ -9986,8 +9986,11 @@ main.home { align-items: flex-start; }
 
 /* 通用卡片：内容由服务端声明，样式由 Hob 统一提供 */
 .hc { width: 548px; max-width: 100%; flex: 0 1 548px; padding: var(--sp-6) var(--sp-7) var(--sp-7); box-sizing: border-box; }
-.hc.hc-disabled { opacity: .88; }
-.hc > .qt { font-size: 17px; font-weight: 600; line-height: 1.4; }
+.b.q.hc-disabled { opacity: .88; }
+.hc-head { display: flex; align-items: flex-start; gap: var(--sp-4); }
+.hc-head > .qt { flex: 1; min-width: 0; }
+.hc-ended-tag { flex: none; margin-left: auto; }
+.hc > .qt, .hc > .hc-head > .qt { font-size: 17px; font-weight: 600; line-height: 1.4; }
 .hc > .qs { font-size: var(--fs-base); line-height: 1.58; color: var(--text2); margin-top: var(--sp-3); }
 .hc > .qs strong { color: var(--text); }
 .hc > .qs code { font-size: var(--fs-sm); }
@@ -10082,6 +10085,50 @@ main.home { align-items: flex-start; }
 .hc-option-custom.active { color: var(--text); }
 .hc-option-custom-label { display: inline-flex; align-items: center; gap: var(--sp-3); }
 .hc-custom-input { margin-top: var(--sp-2); }
+.hc-custom-readonly { white-space: pre-wrap; word-break: break-word; }
+.hc-fallback-answer { margin-top: var(--sp-2); color: var(--accent); font-size: var(--fs-md); font-weight: 500; }
+.b.q.hc-disabled .hob-btn.hc-btn-chosen:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.b.q.hc-disabled .hob-btn.hob-btn-danger.hc-btn-chosen:disabled {
+  background: color-mix(in srgb, var(--danger) 14%, var(--card));
+  color: var(--danger);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.hc.hc-disabled .hob-chip:not(.on):disabled { opacity: .45; cursor: default; }
+.hc.hc-disabled .hob-chip.on:disabled {
+  opacity: 1;
+  cursor: default;
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+  font-weight: 500;
+}
+.hc.hc-disabled .hc-option-row:not(.active):disabled { opacity: .48; color: var(--text2); cursor: default; }
+.hc.hc-disabled .hc-option-row.active:disabled {
+  opacity: 1;
+  cursor: default;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 500;
+}
+.hc.hc-disabled .hc-input:disabled,
+.hc.hc-disabled .hc-select-button:disabled,
+.b.q.hc-disabled .qfill-input:disabled,
+.b.q.hc-disabled .qfill-select:disabled {
+  color: var(--text);
+  -webkit-text-fill-color: var(--text);
+  cursor: default;
+}
+.hc.hc-disabled .hc-date-native:disabled { cursor: default; }
+.hc.hc-disabled .hc-checker input:disabled:checked { background: var(--accent); }
+.b.q.hc-disabled .opt:disabled { cursor: default; }
+.b.q.hc-disabled .opt:not(.chosen):disabled { opacity: .45; }
+.b.q.hc-disabled .opt.chosen:disabled { opacity: 1; color: var(--accent); font-weight: 500; }
+.b.q.hc-disabled .opt.chosen:disabled .ck { color: var(--accent); }
 .hc-input, .hc-select, .hc-select-button { width: 100%; min-height: 38px; border: 0; border-radius: var(--r-md); padding: var(--sp-4) var(--sp-6); background: var(--card); color: var(--text); font: inherit; font-size: var(--fs-base); line-height: 1.5; outline: none; }
 .hc-select-button { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); text-align: left; }
 .hc-select-button .i { color: var(--text2); }

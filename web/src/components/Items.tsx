@@ -526,8 +526,8 @@ function SelfLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
 }
 
 /** 「我自己登录」的文字按钮：放按钮行最左边，右边仍是原来的按钮 */
-function SelfLoginButton({ approvalId }: { approvalId: string }) {
-  return <button className="hob-btn hob-btn-ghost qfill-self" onClick={() => void switchLoginSelf(approvalId)}>{t("我自己登录")}</button>;
+function SelfLoginButton({ approvalId, disabled = false, chosen = false }: { approvalId: string; disabled?: boolean; chosen?: boolean }) {
+  return <button className={`hob-btn hob-btn-ghost qfill-self${chosen ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosen ? true : undefined} onClick={() => void switchLoginSelf(approvalId)}>{chosen ? <Icon name="check" size={14} /> : null}{t("我自己登录")}</button>;
 }
 
 function passwordCharacterText(characters: string[]): string {
@@ -541,22 +541,32 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
   const fill = approval.login!.fillNewPassword!;
   const [folder, setFolder] = useState(fill.folder ?? "");
   const pending = approval.status === "pending" && fill.state === "pending";
+  const expired = approval.status === "expired";
+  const disabled = !pending;
   const done = fill.state === "filled";
   const websiteMatch = fill.mode === "register" ? t("和注册页一致") : t("和保存的网址一致");
   const submit = (key: ApprovalOption["key"]) => void answer(approval.id, { key, ...(fill.mode === "register" ? { folder } : {}) });
+  const chosenA = !expired && approval.status === "answered" && approval.chosen === "A";
+  const chosenB = !expired && approval.status === "answered" && approval.chosen === "B";
   return (
-    <div className={`b q qfill${fresh ? " enter" : ""}`}>
+    <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{fill.mode === "register" ? t("Hob · 注册新账号") : t("Hob · 修改密码")}</div>
-      <div className="qt">{approval.title}</div>
-      {pending ? <div className="qs">{approval.detail}</div> : null}
+      <div className="hc-head">
+        <div className="qt">{approval.title}</div>
+        {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+      </div>
+      {approval.detail ? <div className="qs">{approval.detail}</div> : null}
       <div className="qfill-group">
-        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span>{pending ? <span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span> : null}</div>
+        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span></div>
         <div className="qfill-row"><span className="qfill-label">{t("用户名")}</span><span className="qfill-value">{fill.username}</span></div>
         <div className="qfill-row"><span className="qfill-label">{t("密码")}</span><span className="qfill-value">{t("{provider} 生成", { provider: fill.providerName })}</span><span className="qfill-provider">{t("{length} 位 · {characters}", { length: fill.length, characters: passwordCharacterText(fill.characters) })}</span></div>
-        {fill.mode === "register" && pending ? <div className="qfill-row"><span className="qfill-label">{t("存到")}</span><span className="qfill-selectwrap"><select className="qfill-select" value={folder} onChange={(event) => setFolder(event.target.value)}><option value="">{t("不放进文件夹")}</option>{fill.folders.map((item) => <option key={item} value={item}>{item}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
+        {fill.mode === "register" ? <div className="qfill-row"><span className="qfill-label">{t("存到")}</span><span className="qfill-selectwrap"><select className="qfill-select" disabled={disabled} value={disabled ? (fill.folder ?? "") : folder} onChange={(event) => setFolder(event.target.value)}><option value="">{t("不放进文件夹")}</option>{fill.folders.map((item) => <option key={item} value={item}>{item}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
       </div>
       {fill.state === "failed" ? <div className="qfill-result bad">{fill.result}</div> : done ? <div className="qfill-result"><Icon name="check" size={15} />{fill.result}</div> : fill.state === "rejected" ? <div className="qfill-result">{t("已拒绝")}</div> : null}
-      {pending ? <div className="qfoot qacts"><button className="hob-btn" onClick={() => submit("A")}>{t("不允许")}</button><button className="hob-btn hob-btn-primary" onClick={() => submit("B")}>{t("生成并填写")}</button></div> : null}
+      <div className="qfoot qacts">
+        <button className={`hob-btn${chosenA ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenA ? true : undefined} onClick={() => submit("A")}>{chosenA ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
+        <button className={`hob-btn hob-btn-primary${chosenB ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenB ? true : undefined} onClick={() => submit("B")}>{chosenB ? <Icon name="check" size={14} /> : null}{t("生成并填写")}</button>
+      </div>
     </div>
   );
 }
@@ -565,20 +575,28 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
   const fill = approval.login!.fillLogin!;
   // 先调完所有 hook 再按状态换成自己登录卡：同一张卡点了「我自己登录」会就地换样子，hook 数不能变
   const [selected, setSelected] = useState(fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : ""));
-  if (approval.status === "pending" && fill.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
+  if (approval.status !== "answered" && fill.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
   const chosen = fill.candidates.find((candidate) => `${candidate.provider}:${candidate.id}` === (fill.chosenId ?? selected)) ?? fill.candidates[0];
   const pending = approval.status === "pending" && fill.state !== "mismatch";
+  const expired = approval.status === "expired";
+  const disabled = approval.status !== "pending";
   const status = fill.state === "failed" ? fill.result : fill.state === "rejected" ? t("已拒绝") : fill.state === "self" ? t("已选择自己登录") : fill.state === "filled" ? fill.result : undefined;
   const providerNames = [...new Set(fill.candidates.map((candidate) => candidate.providerName))].join(t("、"));
   const savedHosts = [...new Set(fill.candidates.flatMap((candidate) => candidate.uris.map((entry) => {
     const uri = typeof entry === "string" ? entry : entry.uri;
     try { return new URL(uri).host || uri; } catch { return uri; }
   })))];
+  const activeCandidateId = expired ? "" : disabled ? (fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : "")) : selected;
+  const chosenSelf = !expired && approval.status === "answered" && fill.state === "self";
+  const chosenKey = !expired && approval.status === "answered" && fill.state !== "self" ? approval.chosen : undefined;
   return (
-    <div className={`b q qfill${fresh ? " enter" : ""}`}>
+    <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{t("Hob · 填写登录")}</div>
-      <div className="qt">{approval.title}</div>
-      {pending ? <div className="qs">{approval.detail}</div> : null}
+      <div className="hc-head">
+        <div className="qt">{approval.title}</div>
+        {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+      </div>
+      {approval.detail ? <div className="qs">{approval.detail}</div> : null}
       {fill.state === "mismatch" ? (
         <>
           <div className="qfill-group">
@@ -590,12 +608,17 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       ) : (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span>{pending ? <span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span> : null}</div>
-            {chosen && !(pending && fill.candidates.length > 1) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><span className="qfill-value">{chosen.username}</span><span className="qfill-provider">{chosen.providerName}{chosen.folder ? ` · ${chosen.folder}` : ""}</span></div> : null}
+            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div>
+            {chosen && (fill.candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><span className="qfill-value">{chosen.username}</span><span className="qfill-provider">{chosen.providerName}{chosen.folder ? ` · ${chosen.folder}` : ""}</span></div> : null}
           </div>
-          {pending && fill.candidates.length > 1 ? <div className="opts qfill-options">{fill.candidates.map((candidate) => { const id = `${candidate.provider}:${candidate.id}`; return <button className={`opt${selected === id ? " chosen" : ""}`} key={id} onClick={() => setSelected(id)}><span className="key">{candidate.username.slice(0, 1).toUpperCase()}</span><span className="olabel">{candidate.username}{candidate.folder ? ` · ${candidate.folder}` : ""}</span>{selected === id ? <span className="ck"><Icon name="check" size={16} /></span> : null}</button>; })}</div> : null}
+          {fill.candidates.length > 1 ? <div className="opts qfill-options">{fill.candidates.map((candidate) => { const id = `${candidate.provider}:${candidate.id}`; const active = activeCandidateId === id; return <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={id} onClick={() => setSelected(id)}><span className="key">{candidate.username.slice(0, 1).toUpperCase()}</span><span className="olabel">{candidate.username}{candidate.folder ? ` · ${candidate.folder}` : ""}</span>{active ? <span className="ck"><Icon name="check" size={16} /></span> : null}</button>; })}</div> : null}
           {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" ? null : <Icon name="check" size={15} />}{status}</div> : null}
-          {pending ? <div className="qfoot qacts"><SelfLoginButton approvalId={approval.id} /><button className="hob-btn" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button><button className="hob-btn" disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{t("这次允许")}</button><button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button></div> : null}
+          <div className="qfoot qacts">
+            <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />
+            <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
+            <button className={`hob-btn${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("这次允许")}</button>
+            <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>
+          </div>
         </>
       )}
     </div>
@@ -604,20 +627,24 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
 
 function LoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const login = approval.login!;
+  const pending = approval.status === "pending";
   const done = approval.status === "answered";
+  const expired = approval.status === "expired";
   return (
-    <div className={`b q qlogin${fresh ? " enter" : ""}`}>
-      <div className="qt">{approval.title}</div>
+    <div className={`b q qlogin${!pending ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
+      <div className="hc-head">
+        <div className="qt">{approval.title}</div>
+        {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+      </div>
       <div className="qs">{t("网站：{site}", { site: login.site })}</div>
       <div className="qs">{login.reason}</div>
-      {login.capture && approval.status === "pending" && login.capture.state !== "dismissed" ? <LoginCaptureBlock approval={approval} /> : null}
-      {approval.status === "expired" ? <div className="opts"><div className="opt">{t("已结束")}</div></div> : done ? <div className="opts"><div className="opt chosen"><Icon name="check" size={15} />{t("已完成")}</div></div> : (
-        <div className="qfoot qacts">
-          <button className="hob-btn hob-btn-primary" onClick={() => openLoginDesktop(approval.id, approval.assistantId)}>
-            <Icon name="pointer" size={14} />{t("去登录")}
-          </button>
-        </div>
-      )}
+      {login.capture && login.capture.state !== "dismissed" && (pending || login.capture.state === "saved") ? <LoginCaptureBlock approval={approval} /> : null}
+      {done ? <div className="qfill-result"><Icon name="check" size={15} />{t("已完成")}</div> : null}
+      <div className="qfoot qacts">
+        <button className={`hob-btn hob-btn-primary${done ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={done ? true : undefined} onClick={() => openLoginDesktop(approval.id, approval.assistantId)}>
+          <Icon name={done ? "check" : "pointer"} size={14} />{t("去登录")}
+        </button>
+      </div>
     </div>
   );
 }
@@ -672,8 +699,10 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
   const [notes, setNotes] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  if (approval.status === "pending" && entry.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
+  if (approval.status !== "answered" && entry.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
   const pending = approval.status === "pending";
+  const expired = approval.status === "expired";
+  const disabled = !pending;
   const providerName = entry.providers.find((item) => item.provider === provider)?.providerName ?? entry.providers[0]?.providerName ?? "";
   const savedName = entry.providers.find((item) => item.provider === entry.provider)?.providerName ?? providerName;
   const account = entry.username ?? entry.account;
@@ -688,27 +717,33 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
     if (!ok) return;
     setPassword("");
   };
+  const chosenSelf = !expired && approval.status === "answered" && entry.state === "self";
+  const chosenKey = !expired && approval.status === "answered" && entry.state !== "self" ? approval.chosen : undefined;
+  const storedPasswordValue = entry.state === "filled" || entry.state === "failed" ? "••••••" : "";
   return (
-    <div className={`b q qfill${fresh ? " enter" : ""}`}>
+    <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{t("Hob · 填写登录")}</div>
-      <div className="qt">{approval.title}</div>
-      {pending ? <div className="qs">{t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进{provider}再填进登录页，助手看不到。", { provider: providerName })}</div> : null}
+      <div className="hc-head">
+        <div className="qt">{approval.title}</div>
+        {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+      </div>
+      <div className="qs">{t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进{provider}再填进登录页，助手看不到。", { provider: disabled && entry.provider ? savedName : providerName })}</div>
       <div className="qfill-group">
         <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{entry.host}</span></div>
-        {pending ? (
-          <>
-            <form className="qfill-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-              <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`entry-user-${approval.id}`} className="qfill-input" placeholder={t("用户名或邮箱")} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
-              <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-pass-${approval.id}`}>{t("密码")}</label><span className="qfill-inputwrap"><input id={`entry-pass-${approval.id}`} className="qfill-input" placeholder={t("这个网站的密码")} type={show ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /><button type="button" className="qfill-toggle" aria-label={show ? t("隐藏密码") : t("显示密码")} title={show ? t("隐藏密码") : t("显示密码")} onClick={() => setShow(!show)}><Icon name={show ? "eyeoff" : "eye"} size={15} /></button></span></div>
-              <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-notes-${approval.id}`}>{t("备注")}</label><span className="qfill-inputwrap"><textarea id={`entry-notes-${approval.id}`} className="qfill-input qfill-notes" rows={2} placeholder={t("选填")} value={notes} onChange={(event) => setNotes(event.target.value)} /></span></div>
-              {entry.providers.length > 1 ? <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-provider-${approval.id}`}>{t("存到")}</label><span className="qfill-selectwrap"><select id={`entry-provider-${approval.id}`} className="qfill-select" value={provider} onChange={(event) => setProvider(event.target.value)}>{entry.providers.map((item) => <option key={item.provider} value={item.provider}>{item.providerName}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
-            </form>
-          </>
-        ) : account ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><span className="qfill-value">{account}</span><span className="qfill-provider">{savedName}</span></div> : null}
+        <form className="qfill-form" onSubmit={(event) => { event.preventDefault(); if (!disabled) void submit(); }}>
+          <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`entry-user-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("用户名或邮箱")} value={disabled ? (account ?? username) : username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
+          <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-pass-${approval.id}`}>{t("密码")}</label><span className="qfill-inputwrap"><input id={`entry-pass-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("这个网站的密码")} type={!disabled && show ? "text" : "password"} value={disabled ? storedPasswordValue : password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /><button type="button" className="qfill-toggle" disabled={disabled} aria-label={show ? t("隐藏密码") : t("显示密码")} title={show ? t("隐藏密码") : t("显示密码")} onClick={() => setShow(!show)}><Icon name={show ? "eyeoff" : "eye"} size={15} /></button></span></div>
+          <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-notes-${approval.id}`}>{t("备注")}</label><span className="qfill-inputwrap"><textarea id={`entry-notes-${approval.id}`} className="qfill-input qfill-notes" disabled={disabled} rows={2} placeholder={t("选填")} value={notes} onChange={(event) => setNotes(event.target.value)} /></span></div>
+          {entry.providers.length > 1 ? <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-provider-${approval.id}`}>{t("存到")}</label><span className="qfill-selectwrap"><select id={`entry-provider-${approval.id}`} className="qfill-select" disabled={disabled} value={disabled ? (entry.provider ?? provider) : provider} onChange={(event) => setProvider(event.target.value)}>{entry.providers.map((item) => <option key={item.provider} value={item.provider}>{item.providerName}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
+        </form>
       </div>
       {entry.error ? <div className="qfill-entry-error">{entry.error}</div> : null}
       {status ? <div className={`qfill-result${entry.state === "failed" ? " bad" : ""}`}>{["filled", "self"].includes(entry.state ?? "") ? <Icon name="check" size={15} /> : null}{status}</div> : null}
-      {pending ? <div className="qfoot qacts"><SelfLoginButton approvalId={approval.id} /><button className="hob-btn" onClick={() => void answer(approval.id, { key: "A" })}>{t("不登录")}</button><button className="hob-btn hob-btn-primary" disabled={!ready || busy} onClick={() => void submit()}>{t("保存并登录")}</button></div> : null}
+      <div className="qfoot qacts">
+        <SelfLoginButton approvalId={approval.id} disabled={disabled} chosen={chosenSelf} />
+        <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A" })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不登录")}</button>
+        <button className={`hob-btn hob-btn-primary${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={disabled || !ready || busy} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void submit()}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("保存并登录")}</button>
+      </div>
     </div>
   );
 }

@@ -10,6 +10,8 @@ import { Disclosure } from "./Disclosure.tsx";
 import { useMenu } from "./use-menu.ts";
 import { Icon } from "../icons.tsx";
 
+const MASKED_VALUE = "••••••";
+
 function cardText(value: unknown): string {
   if (typeof value === "string") return value;
   if (value && typeof value === "object" && !Array.isArray(value) && "content" in value) return cardText((value as { content?: unknown }).content);
@@ -49,6 +51,185 @@ function initialValues(card: CardRecord["card"]): Record<string, unknown> {
   };
   visit(card.body.elements);
   return values;
+}
+
+/** 没答就结束的卡：保留输入默认值，清空所有选择和开关，保证任何选项都不选中。 */
+function expiredValues(card: CardRecord["card"]): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  const visit = (elements: any[]) => {
+    for (const element of elements) {
+      if (typeof element.name === "string" && element.tag === "input" && element.default_value !== undefined) {
+        values[element.name] = element.default_value;
+      }
+      visit(cardElementChildren(element));
+    }
+  };
+  visit(card.body.elements);
+  return values;
+}
+
+type CardDoneDisplay = {
+  ended: boolean;
+  values: Record<string, unknown>;
+  unmatchedValues: Record<string, unknown>;
+  extraFields: [string, unknown][];
+  chosenButton?: any;
+  unmatchedButtonText?: string;
+};
+
+function buttonCallbackValue(element: any): Record<string, unknown> | undefined {
+  if (!Array.isArray(element?.behaviors)) return undefined;
+  const callback = element.behaviors.find((behavior: any) => behavior?.type === "callback" && behavior.value && typeof behavior.value === "object");
+  return callback?.value;
+}
+
+function buttonMatchesResult(element: any, result: NonNullable<CardRecord["result"]>): boolean {
+  if (Array.isArray(element?.behaviors) && element.behaviors.some((behavior: any) => behavior?.type === "open_url")) return false;
+  const action = result.action ?? {};
+  const callbackValue = buttonCallbackValue(element);
+  if (callbackValue && Object.keys(callbackValue).length > 0) {
+    const matchesCallback = Object.entries(callbackValue).every(([key, value]) => action[key] === value);
+    if (matchesCallback) {
+      if (element.form_action_type === "submit" && result.buttonText && result.buttonText !== cardText(element.text)) return false;
+      return true;
+    }
+    if (element.form_action_type === "submit" && action.tag === "form" && result.fields !== undefined) {
+      return !action.elicitation_action || action.elicitation_action === callbackValue.elicitation_action;
+    }
+    return false;
+  }
+  if (typeof element.element_id === "string" && action.element_id === element.element_id) return true;
+  const text = cardText(element.text);
+  if (element.form_action_type === "submit") {
+    if (action.tag !== "button" && action.tag !== "form" && action.kind !== "questions") return false;
+    return !result.buttonText || result.buttonText === text;
+  }
+  return action.tag === "button" && Boolean(result.buttonText) && result.buttonText === text;
+}
+
+function findChosenButton(elements: any[], result: NonNullable<CardRecord["result"]>): any | undefined {
+  for (const element of elements) {
+    if (element?.tag === "button" && buttonMatchesResult(element, result)) return element;
+    const nested = findChosenButton(cardElementChildren(element), result);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function resolveOptionValue(options: any[], raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const text = String(raw);
+  const byValue = options.find((option: any) => option.value === text);
+  if (byValue) return byValue.value;
+  const byLabel = options.find((option: any) => cardText(option.text) === text);
+  if (byLabel) return byLabel.value;
+  return undefined;
+}
+
+function resolveCardDoneState(card: CardRecord["card"], result?: CardRecord["result"]): CardDoneDisplay {
+  if (!result) {
+    return {
+      ended: true,
+      values: expiredValues(card),
+      unmatchedValues: {},
+      extraFields: [],
+    };
+  }
+  const values: Record<string, unknown> = {};
+  const unmatchedValues: Record<string, unknown> = {};
+  const consumedFieldKeys = new Set<string>();
+  const fieldsObj = result.fields ?? {};
+  const valuesObj = result.values ?? {};
+  const rawLookup = { ...fieldsObj, ...valuesObj };
+  const labelByName = new Map<string, string>();
+
+  const visit = (elements: any[]) => {
+    for (const element of elements) {
+      if (typeof element.name === "string") {
+        const name = element.name;
+        const label = cardLabel(element);
+        if (label) labelByName.set(name, label);
+        let hasRaw = false;
+        let raw: unknown;
+        if (Object.prototype.hasOwnProperty.call(valuesObj, name)) {
+          hasRaw = true;
+          raw = valuesObj[name];
+          consumedFieldKeys.add(name);
+        } else if (Object.prototype.hasOwnProperty.call(fieldsObj, name)) {
+          hasRaw = true;
+          raw = fieldsObj[name];
+          consumedFieldKeys.add(name);
+        } else if (label && Object.prototype.hasOwnProperty.call(fieldsObj, label)) {
+          hasRaw = true;
+          raw = fieldsObj[label];
+          consumedFieldKeys.add(label);
+        }
+        consumedFieldKeys.add(`${name}__custom`);
+
+        if (hasRaw) {
+          if (element.tag === "select_static" || element.tag === "overflow") {
+            const options = element.options ?? [];
+            if (raw === CUSTOM_OPTION_VALUE) {
+              values[name] = CUSTOM_OPTION_VALUE;
+              values[`${name}__custom`] = rawLookup[`${name}__custom`] ?? "";
+            } else {
+              const matched = resolveOptionValue(options, raw);
+              if (matched !== undefined) {
+                values[name] = matched;
+              } else if (raw !== undefined && raw !== null && raw !== "") {
+                if (element.tag === "select_static" && element.allow_custom && String(raw) !== MASKED_VALUE) {
+                  values[name] = CUSTOM_OPTION_VALUE;
+                  values[`${name}__custom`] = String(raw);
+                } else {
+                  unmatchedValues[name] = raw;
+                }
+              }
+            }
+          } else if (element.tag === "multi_select_static") {
+            const options = element.options ?? [];
+            if (Array.isArray(raw)) {
+              const matchedList: string[] = [];
+              const missingList: unknown[] = [];
+              for (const item of raw) {
+                const matched = resolveOptionValue(options, item);
+                if (matched !== undefined) matchedList.push(matched);
+                else if (item !== undefined && item !== null && item !== "") missingList.push(item);
+              }
+              values[name] = matchedList;
+              if (missingList.length) unmatchedValues[name] = missingList;
+            } else if (raw !== undefined && raw !== null && raw !== "") {
+              const matched = resolveOptionValue(options, raw);
+              if (matched !== undefined) values[name] = [matched];
+              else unmatchedValues[name] = raw;
+            }
+          } else if (element.tag === "checker") {
+            if (typeof raw === "boolean") values[name] = raw;
+            else if (raw === "true" || raw === "false") values[name] = raw === "true";
+            else if (raw !== undefined && raw !== null && raw !== "") unmatchedValues[name] = raw;
+          } else if (raw !== undefined && raw !== null) {
+            values[name] = raw;
+          }
+        }
+      }
+      visit(cardElementChildren(element));
+    }
+  };
+  visit(card.body.elements);
+
+  const extraFields: [string, unknown][] = Object.entries(fieldsObj)
+    .filter(([key]) => !consumedFieldKeys.has(key))
+    .map(([key, value]) => [labelByName.get(key) ?? key, value]);
+
+  const chosenButton = findChosenButton(card.body.elements, result);
+  const unmatchedButtonText = !chosenButton && result.buttonText ? result.buttonText : undefined;
+  return {
+    ended: false,
+    values,
+    unmatchedValues,
+    extraFields,
+    chosenButton,
+    unmatchedButtonText,
+  };
 }
 
 function hasPassword(card: CardRecord["card"]): boolean {
@@ -162,15 +343,19 @@ function formatDateValue(value: string): string {
   return new Intl.DateTimeFormat(lang, { month: "short", day: "numeric", weekday: "short" }).format(date);
 }
 
-function CardMenuField({ element, value, onChange, disabled }: { element: any; value: unknown; onChange: (value: unknown) => void; disabled: boolean }) {
+function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { element: any; value: unknown; fallbackValue?: unknown; onChange: (value: unknown) => void; disabled: boolean }) {
   const menu = useMenu();
   const multi = element.tag === "multi_select_static";
   const options = element.options ?? [];
   const selected: string[] | string = multi ? (Array.isArray(value) ? value.map(String) : []) : String(value ?? "");
   const labels = (Array.isArray(selected) ? selected : [selected]).map((item: string) => cardText(options.find((option: any) => option.value === item)?.text)).filter(Boolean);
-  const label = labels.length ? <span>{labels.join("、")}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("请选择")}</span>;
+  const fallbackText = fallbackValue !== undefined && fallbackValue !== null && fallbackValue !== ""
+    ? (Array.isArray(fallbackValue) ? fallbackValue.join("、") : String(fallbackValue))
+    : "";
+  const displayText = labels.length ? labels.join("、") : fallbackText;
+  const label = displayText ? <span>{displayText}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("请选择")}</span>;
   return <>
-    <button type="button" className="hc-select-button" disabled={disabled} aria-expanded={menu.menu?.id === element.name} onClick={(event) => menu.toggle(element.name || element.tag, event.currentTarget)}>{label}<Icon name="down" size={15} /></button>
+    <button type="button" className={`hc-select-button${disabled && displayText ? " has-value" : ""}`} disabled={disabled} aria-expanded={menu.menu?.id === element.name} onClick={(event) => menu.toggle(element.name || element.tag, event.currentTarget)}>{label}<Icon name="down" size={15} /></button>
     {menu.menu ? createPortal(<div className="amenu hc-card-menu" ref={menu.box} role="menu">
       {options.map((option: any) => {
         const active = Array.isArray(selected) ? selected.includes(option.value) : selected === option.value;
@@ -187,12 +372,12 @@ function CardDateControl({ element, value, onChange, disabled }: { element: any;
   const text = value === undefined ? "" : String(value);
   const formatted = formatDateValue(text);
   // 透明的原生日期框盖住整格：电脑上点文字区只会聚焦，要点它看不见的日历小图标才弹出，所以点哪里都直接打开选择器
-  return <span className="hc-date">{formatted ? <span>{formatted}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("选择日期")}</span>}<Icon name="cal" size={15} /><input aria-label={cardLabel(element)} className="hc-date-native" type="date" disabled={disabled} value={text} onClick={(event) => { try { event.currentTarget.showPicker(); } catch { /* 不支持或不在用户操作里：退回浏览器默认 */ } }} onChange={(event) => onChange(event.target.value)} /></span>;
+  return <span className="hc-date">{formatted ? <span>{formatted}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("选择日期")}</span>}<Icon name="cal" size={15} /><input aria-label={cardLabel(element)} className="hc-date-native" type="date" disabled={disabled} value={text} onClick={(event) => { if (disabled) return; try { event.currentTarget.showPicker(); } catch { /* 不支持或不在用户操作里：退回浏览器默认 */ } }} onChange={(event) => onChange(event.target.value)} /></span>;
 }
 
-function CardTableValue({ value }: { value: unknown }) {
+function CardTableValue({ value, disabled }: { value: unknown; disabled?: boolean }) {
   const [checked, setChecked] = useState(typeof value === "boolean" ? value : false);
-  if (typeof value === "boolean") return <button type="button" className={`hc-table-switch${checked ? " on" : ""}`} role="switch" aria-checked={checked} onClick={() => setChecked((current) => !current)}><span /></button>;
+  if (typeof value === "boolean") return <button type="button" className={`hc-table-switch${checked ? " on" : ""}`} role="switch" aria-checked={checked} disabled={disabled} onClick={() => setChecked((current) => !current)}><span /></button>;
   if (value === undefined || value === null || value === "") return <span className="hc-empty">—</span>;
   return <span>{String(value)}</span>;
 }
@@ -207,53 +392,68 @@ function generatedPassword(): string {
 function CardInputControl({
   element,
   value,
+  unmatchedValue,
   onChange,
   disabled,
+  isDone,
   onCommit,
   customValue,
   onCustomChange,
 }: {
   element: any;
   value: unknown;
+  unmatchedValue?: unknown;
   onChange: (value: unknown) => void;
   disabled: boolean;
+  isDone: boolean;
   onCommit?: () => void;
   customValue?: unknown;
   onCustomChange?: (value: string) => void;
 }) {
   const [show, setShow] = useState(false);
   const text = value === undefined ? "" : String(value);
-  if (element.tag === "checker") return <label className="hc-checker"><span>{cardLabel(element)}</span><input type="checkbox" checked={Boolean(value ?? element.checked)} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
+  const fallbackDisplay = unmatchedValue !== undefined && unmatchedValue !== null && unmatchedValue !== ""
+    ? <div className="hc-result hc-fallback-answer"><Icon name="check" size={14} /><span>{Array.isArray(unmatchedValue) ? unmatchedValue.join("、") : String(unmatchedValue)}</span></div>
+    : null;
+  if (element.tag === "checker") {
+    if (unmatchedValue !== undefined && unmatchedValue !== null && unmatchedValue !== "") {
+      return <div className="hc-checker"><span>{cardLabel(element)}</span><span className="hc-empty">{String(unmatchedValue)}</span></div>;
+    }
+    return <label className="hc-checker"><span>{cardLabel(element)}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
+  }
   if (element.tag === "select_static") {
     const options = element.options ?? [];
     if (element.display === "dropdown" || (element.display !== "chips" && options.length > 5)) {
-      return <CardMenuField element={element} value={value} onChange={onChange} disabled={disabled} />;
+      return <CardMenuField element={element} value={value} fallbackValue={value === CUSTOM_OPTION_VALUE ? customValue : unmatchedValue} onChange={onChange} disabled={disabled} />;
     }
     const short = element.display === "chips" || options.every((option: any) => cardText(option.text).length <= 8);
     const selected = String(value ?? "");
     const allowCustom = Boolean(element.allow_custom);
     const customSelected = allowCustom && selected === CUSTOM_OPTION_VALUE;
     const customInput = customSelected ? (
-      <input
-        className="hc-input hc-custom-input"
-        type="text"
-        disabled={disabled}
-        autoFocus
-        placeholder={cardText(element.custom_placeholder) || t("自己写这个问题的答案")}
-        value={customValue === undefined ? "" : String(customValue)}
-        onChange={(event) => onCustomChange?.(event.target.value)}
-      />
+      disabled
+        ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>
+        : <input
+            className="hc-input hc-custom-input"
+            type="text"
+            disabled={disabled}
+            autoFocus
+            placeholder={cardText(element.custom_placeholder) || t("自己写这个问题的答案")}
+            value={customValue === undefined ? "" : String(customValue)}
+            onChange={(event) => onCustomChange?.(event.target.value)}
+          />
     ) : null;
     if (short) {
       return <>
         <div className="hc-options">
           {options.map((option: any) => {
             const active = selected === option.value;
-            return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{cardText(option.text)}</button>;
+            return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{isDone && active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>;
           })}
-          {allowCustom ? <button type="button" className={`hob-chip${customSelected ? " on" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name="edit" size={12} />{t("自己写")}</button> : null}
+          {allowCustom ? <button type="button" className={`hob-chip${customSelected ? " on" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name={isDone && customSelected ? "check" : "edit"} size={12} />{t("自己写")}</button> : null}
         </div>
         {customInput}
+        {fallbackDisplay}
       </>;
     }
     return <>
@@ -265,6 +465,7 @@ function CardInputControl({
         {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span>{customSelected ? <Icon name="check" size={15} /> : null}</button> : null}
       </div>
       {customInput}
+      {fallbackDisplay}
     </>;
   }
   if (element.tag === "multi_select_static") {
@@ -272,17 +473,26 @@ function CardInputControl({
     const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 8 && options.every((option: any) => cardText(option.text).length <= 8));
     if (compact) {
       const selected = Array.isArray(value) ? value.map(String) : [];
-      return <div className="hc-options">{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>;
+      return <>
+        <div className="hc-options">{options.map((option: any) => { const active = selected.includes(option.value); return <button type="button" className={`hob-chip${active ? " on" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(active ? selected.filter((item) => item !== option.value) : [...selected, option.value])} key={option.value}>{active ? <Icon name="check" size={13} /> : null}{cardText(option.text)}</button>; })}</div>
+        {fallbackDisplay}
+      </>;
     }
-    return <CardMenuField element={element} value={value} onChange={onChange} disabled={disabled} />;
+    return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} />;
   }
-  if (element.tag === "overflow") return <CardMenuField element={element} value={value} onChange={onChange} disabled={disabled} />;
-  if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) return element.tag === "date_picker" ? <CardDateControl element={element} value={value} onChange={onChange} disabled={disabled} /> : <input className="hc-input" type={element.tag === "picker_time" ? "time" : "datetime-local"} disabled={disabled} value={text} onChange={(event) => onChange(event.target.value)} />;
-  if (element.input_type === "number") return <span className="hc-number"><button type="button" disabled={disabled || (element.min !== undefined && Number(value || 0) <= element.min)} onClick={() => onChange(Math.max(element.min ?? -Infinity, Number(value || 0) - 1))}>−</button><input className="hc-input" disabled={disabled} type="number" step="any" placeholder={cardText(element.placeholder)} value={text} min={element.min} max={element.max} onChange={(event) => onChange(event.target.value === "" ? "" : Number(event.target.value))} /><button type="button" disabled={disabled || (element.max !== undefined && Number(value || 0) >= element.max)} onClick={() => onChange(Math.min(element.max ?? Infinity, Number(value || 0) + 1))}>＋</button></span>;
+  if (element.tag === "overflow") return <CardMenuField element={element} value={value} fallbackValue={unmatchedValue} onChange={onChange} disabled={disabled} />;
+  if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
+    if (disabled && text === MASKED_VALUE) return <input className="hc-input" type="text" disabled value={MASKED_VALUE} />;
+    return element.tag === "date_picker" ? <CardDateControl element={element} value={value} onChange={onChange} disabled={disabled} /> : <input className="hc-input" type={element.tag === "picker_time" ? "time" : "datetime-local"} disabled={disabled} value={text} onChange={(event) => onChange(event.target.value)} />;
+  }
+  if (element.input_type === "number") {
+    if (disabled && text !== "" && !Number.isFinite(Number(text))) return <input className="hc-input" type="text" disabled value={text} />;
+    return <span className="hc-number"><button type="button" disabled={disabled || (element.min !== undefined && Number(value || 0) <= element.min)} onClick={() => onChange(Math.max(element.min ?? -Infinity, Number(value || 0) - 1))}>−</button><input className="hc-input" disabled={disabled} type="number" step="any" placeholder={cardText(element.placeholder)} value={text} min={element.min} max={element.max} onChange={(event) => onChange(event.target.value === "" ? "" : Number(event.target.value))} /><button type="button" disabled={disabled || (element.max !== undefined && Number(value || 0) >= element.max)} onClick={() => onChange(Math.min(element.max ?? Infinity, Number(value || 0) + 1))}>＋</button></span>;
+  }
   if (element.input_type === "multiline_text") return <textarea className="hc-input hc-area" disabled={disabled} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} />;
   if (element.tag === "input" && element.name === "to" && text.includes("<") && text.endsWith(">")) return <div className="hc-input hc-recipient"><span>{text}</span><Icon name="close" size={13} /></div>;
   const password = element.input_type === "password";
-  const field = <span className="hc-input-wrap"><input className="hc-input" disabled={disabled} type={password && !show ? "password" : "text"} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} onBlur={onCommit} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && onCommit) { event.preventDefault(); onCommit(); } }} />{password ? <button type="button" className="hc-eye" disabled={disabled} aria-label={t("显示密码")} onClick={() => setShow((current) => !current)}><Icon name="eye" size={16} /></button> : null}</span>;
+  const field = <span className="hc-input-wrap"><input className="hc-input" disabled={disabled} type={password && (disabled || !show) ? "password" : "text"} value={text} placeholder={cardText(element.placeholder)} maxLength={element.max_length} onChange={(event) => onChange(event.target.value)} onBlur={onCommit} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && onCommit) { event.preventDefault(); onCommit(); } }} />{password ? <button type="button" className="hc-eye" disabled={disabled} aria-label={t("显示密码")} onClick={() => setShow((current) => !current)}><Icon name="eye" size={16} /></button> : null}</span>;
   // 「生成」是输入框旁边独立的按钮（效果图 1），不在输入框里面
   if (password && element.generate) return <span className="hc-input-row">{field}<button type="button" className="hc-generate" disabled={disabled} onClick={() => onChange(generatedPassword())}><Icon name="dice" size={15} />{t("生成")}</button></span>;
   return field;
@@ -293,7 +503,7 @@ const isRow = (element: any) => element?.tag === "interactive_container" || (ele
 
 type Submit = (element?: any, formElements?: any[], directValue?: unknown) => void;
 
-function CardElementList({ elements, values, setValue, errors, disabled, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const result: ReactNode[] = [];
   for (let index = 0; index < elements.length;) {
     if (elements[index]?.tag === "button") {
@@ -301,17 +511,17 @@ function CardElementList({ elements, values, setValue, errors, disabled, submit,
       while (elements[index]?.tag === "button") buttons.push(elements[index++]);
       // 三个以上、或字多到一行放不下的按钮：竖着排成一列，不让它们折成参差的两行
       const textLength = buttons.reduce((sum, element) => sum + String(typeof element.text === "string" ? element.text : element.text?.content ?? "").length, 0);
-      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     if (isRow(elements[index])) {
       const rows: any[] = [];
       while (isRow(elements[index]) || elements[index]?.tag === "collapsible_panel") rows.push(elements[index++]);
-      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     const element = elements[index++];
-    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
+    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
   }
   return <>{result}</>;
 }
@@ -325,7 +535,7 @@ function actionFor(element: any, value?: unknown): Record<string, unknown> {
   const callback = Array.isArray(element.behaviors)
     ? element.behaviors.find((behavior: any) => behavior?.type === "callback" && behavior.value && typeof behavior.value === "object")?.value
     : undefined;
-  const action: Record<string, unknown> = { ...(callback ?? {}), tag: element.tag, ...(element.name ? { name: element.name } : {}) };
+  const action: Record<string, unknown> = { ...(callback ?? {}), tag: element.tag, ...(element.name ? { name: element.name } : {}), ...(element.element_id ? { element_id: element.element_id } : {}) };
   if (element.tag === "checker") action.checked = Boolean(value);
   else if (["select_static", "date_picker", "picker_time", "picker_datetime", "overflow"].includes(element.tag)) action.option = value;
   else if (element.tag === "multi_select_static") action.options = Array.isArray(value) ? value : [];
@@ -333,7 +543,7 @@ function actionFor(element: any, value?: unknown): Record<string, unknown> {
   return action;
 }
 
-function CardElementView({ element, values, setValue, errors, disabled, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const field = typeof element.name === "string" ? element.name : undefined;
   const interactive = ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag);
   const inForm = Boolean(formElements);
@@ -346,7 +556,7 @@ function CardElementView({ element, values, setValue, errors, disabled, submit, 
   }
   if (element.tag === "hr") return <hr className="hc-hr" />;
   if (element.tag === "img") return <img className="hc-img" src={element.src} alt={cardText(element.alt)} />;
-  if (element.tag === "table") return <div className="hc-table-wrap"><table className="hc-table"><thead><tr>{(element.columns ?? []).map((column: any) => <th key={column.name}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{(element.rows ?? []).map((row: any, index: number) => <tr key={index}>{(element.columns ?? []).map((column: any) => <td key={column.name}><CardTableValue value={row[column.name]} /></td>)}</tr>)}</tbody></table></div>;
+  if (element.tag === "table") return <div className="hc-table-wrap"><table className="hc-table"><thead><tr>{(element.columns ?? []).map((column: any) => <th key={column.name}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{(element.rows ?? []).map((row: any, index: number) => <tr key={index}>{(element.columns ?? []).map((column: any) => <td key={column.name}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
   if (element.tag === "form") {
     const children: any[] = element.elements ?? [];
     const incomplete = Boolean(disableIncompleteSubmit && !isFormComplete(children, values));
@@ -362,21 +572,22 @@ function CardElementView({ element, values, setValue, errors, disabled, submit, 
       return (
         <form className="hc-form hc-inline-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}>
           <div className="hc-inline-input">
-            <CardInputControl element={inputEl} value={values[inputName]} onChange={(value) => setValue(inputName, value)} disabled={disabled} />
+            <CardInputControl element={inputEl} value={values[inputName]} unmatchedValue={unmatchedValues[inputName]} onChange={(value) => setValue(inputName, value)} disabled={disabled} isDone={isDone} />
           </div>
-          <CardElementView element={btnEl} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
+          <CardElementView element={btnEl} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
         </form>
       );
     }
-    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
+    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
   }
-  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
-  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
+  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
+  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
   // 整块可点的容器才有手型光标；只是拿它拼一行的（两行字 + 右侧小字）没有 behaviors，不像能点
-  if (element.tag === "interactive_container") return <div className={`hc-interactive${element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => element.behaviors?.find((behavior: any) => behavior.type === "open_url") && openUrl(element.behaviors.find((behavior: any) => behavior.type === "open_url").default_url)}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} setValue={setValue} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
+  if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
   if (element.tag === "button") {
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
-    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}`} disabled={buttonDisabled} onClick={(event) => { event.preventDefault(); const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{cardText(element.text)}</button>;
+    const chosen = isDone && chosenButton === element;
+    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
   }
   if (interactive && field) {
     const change = (value: unknown) => { setValue(field, value); if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value); };
@@ -393,8 +604,10 @@ function CardElementView({ element, values, setValue, errors, disabled, submit, 
       <CardInputControl
         element={element}
         value={values[field]}
+        unmatchedValue={unmatchedValues[field]}
         onChange={change}
         disabled={disabled}
+        isDone={isDone}
         onCommit={commit}
         customValue={values[`${field}__custom`]}
         onCustomChange={(value) => setValue(`${field}__custom`, value)}
@@ -446,7 +659,11 @@ export function CardView({
   useEffect(() => { setErrors(record.feedback?.errors ?? {}); }, [record.feedback?.errors]);
   const title = cardText(record.card.header?.title) || t("未命名卡片");
   const subtitle = cardText(record.card.header?.subtitle);
-  const disabled = busy || record.status === "done" || Boolean(record.processing);
+  const isDone = record.status === "done";
+  const disabled = busy || isDone || Boolean(record.processing);
+  const doneState = isDone ? resolveCardDoneState(record.card, record.result) : undefined;
+  const displayValues = doneState ? doneState.values : values;
+  const unmatchedValues = doneState ? doneState.unmatchedValues : {};
   const openUrl = (url: string) => { if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener"); };
   const submit: Submit = async (element, formElements, directValue) => {
     if (disabled) return;
@@ -467,12 +684,21 @@ export function CardView({
     setBusy(false);
   };
   const elements = record.card.body.elements;
+  const unavailable = record.feedback?.unavailable;
+  const showTopUnavailable = !isDone && Boolean(unavailable);
+  const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
   const body = <div className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
     {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : null}
-    <div className="qt">{title}</div>
+    <div className="hc-head">
+      <div className="qt">{title}</div>
+      {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
+    </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
-    {record.feedback?.unavailable ? <div className="hc-unavailable">{record.feedback.unavailable}</div> : null}
-    {record.status === "done" ? <CardResult record={record} /> : <div className="hc-elements"><CardElementList elements={elements} values={values} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>}
+    {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
+    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    {doneState?.extraFields.length ? <div className="hc-result-list">{doneState.extraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
+    {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}
+    {showEndedReason ? <div className="hc-unavailable">{unavailable}</div> : null}
     {record.feedback?.toast ? <div className={`hc-toast ${record.feedback.toast.type}`}>{record.feedback.toast.content}</div> : null}
     {busy ? <div className="hc-loading"><Icon name="spin" className="spin" size={14} />{t("处理中…")}</div> : null}
   </div>;

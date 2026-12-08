@@ -301,7 +301,7 @@ function AppShell() {
     </button>
   ) : null;
 
-  const pushPrompt = <PushPrompt />;
+  const pushPrompt = <PushPrompt narrow={narrow} />;
   const commandPalette = <CommandPalette />;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管

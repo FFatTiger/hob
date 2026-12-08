@@ -43,10 +43,9 @@ export function PhoneHome() {
         <p>{date}</p>
       </header>
 
-      <HomeTiles tiles={tiles} />
-
       {ready ? (
         <>
+          <HomeTiles tiles={tiles} />
           {primary ? (
             <button className="ph-say" onClick={() => void select(primary.id)}>
               <Avatar assistantId={primary.id} sprite={primary.sprite} size={26} />

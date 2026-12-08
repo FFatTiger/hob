@@ -76,6 +76,8 @@ export const EVENT_TYPE = "hob.event";
 const CONTEXT_TYPE = "hob.context";
 /** 内部重启恢复标记（不进上下文、不显示在界面），防止非续跑会话在多次重启时重复写提示行。 */
 const RESTART_TYPE = "hob.restart";
+/** 闲置整理失败标记（不进上下文、不显示在界面），防止同一轮同一模型每 10 分钟重复白试。 */
+const COMPACTION_FAILED_TYPE = "hob.compaction.failed";
 const SHUTDOWN_TURNS_FILE = "interrupted-turns.json";
 
 /** 执行成功后会通过 pi 的 terminate 直接结束本轮的工具（最后停在它们的 toolResult 属于正常结束）。 */
@@ -233,6 +235,8 @@ interface RouterState {
   compactionPromise?: Promise<void>;
   /** 最近一次成功整理对应的回合结束时间；真实会话重启后由 compaction 条目判断 */
   compactedTurnAt?: number;
+  /** 最近一次失败的闲置整理（同一轮、同一模型不反复重试） */
+  compactionFailed?: { turnAt: number; model?: string; reason: string };
   stallTimer?: NodeJS.Timeout;
   /** 这一轮已经被叫停（没响应，或用户按了停止）：之后的报错不再写「没能回复」 */
   stalled: boolean;
@@ -1281,7 +1285,11 @@ export class RouterManager {
     if (event.type === "compaction_start" && state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在整理前面的对话…") });
     if (event.type === "compaction_end") {
       if (state.running > 0) this.setActivity(state, { state: "thinking", label: t("正在思考…") });
-      if (!event.aborted) void this.scheduleMemoryCompactionRefresh(state);
+      if (!event.aborted && event.errorMessage) {
+        if (event.reason !== "manual") console.error(`会话整理失败（${event.reason}）：${state.key} ${event.errorMessage}`);
+      } else if (!event.aborted) {
+        void this.scheduleMemoryCompactionRefresh(state);
+      }
     }
     if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant" && ["error", "aborted"].includes(event.message.stopReason))) this.setActivity(state, null);
     // 一轮结束：有副作用的调用里没办成、后来也没办成的，各留一行提示
@@ -1696,10 +1704,46 @@ export class RouterManager {
     return !!compaction && Date.parse(compaction.timestamp) >= assistantAt;
   }
 
+  private currentModelRef(state: RouterState): string | undefined {
+    const model = state.session?.model;
+    return model ? `${model.provider}/${model.id}` : undefined;
+  }
+
+  private lastCompactionFailure(state: RouterState): { turnAt?: number; model?: string } | undefined {
+    const entry = state.manager?.getEntries().findLast(
+      (item) => item.type === "custom" && item.customType === COMPACTION_FAILED_TYPE,
+    );
+    if (!entry || entry.type !== "custom" || !entry.data || typeof entry.data !== "object") return undefined;
+    const data = entry.data as { turnAt?: unknown; model?: unknown };
+    return {
+      ...(typeof data.turnAt === "number" && Number.isFinite(data.turnAt) ? { turnAt: data.turnAt } : {}),
+      ...(typeof data.model === "string" ? { model: data.model } : {}),
+    };
+  }
+
+  private alreadyFailedIdleCompaction(state: RouterState, endedAt: number): boolean {
+    const model = this.currentModelRef(state);
+    const inMemory = state.compactionFailed;
+    if (inMemory && inMemory.turnAt === endedAt && (!inMemory.model || !model || inMemory.model === model)) {
+      return true;
+    }
+    const persisted = this.lastCompactionFailure(state);
+    return Boolean(persisted && persisted.turnAt === endedAt && (!persisted.model || !model || persisted.model === model));
+  }
+
   private canCompactIdle(state: RouterState, now: number): boolean {
     if (!state.session || state.running > 0 || state.session.isStreaming || state.session.isCompacting || state.compactionPromise) return false;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
-    if (endedAt === undefined || now - endedAt < IDLE_COMPACTION_IDLE_MS || state.compactedTurnAt === endedAt || this.hasIdleWork(state) || this.alreadyCompactedAfterLastTurn(state)) return false;
+    if (
+      endedAt === undefined ||
+      now - endedAt < IDLE_COMPACTION_IDLE_MS ||
+      state.compactedTurnAt === endedAt ||
+      this.hasIdleWork(state) ||
+      this.alreadyCompactedAfterLastTurn(state) ||
+      this.alreadyFailedIdleCompaction(state, endedAt)
+    ) {
+      return false;
+    }
     const tokens = state.session.getContextUsage()?.tokens;
     return tokens !== null && tokens !== undefined && tokens > IDLE_COMPACTION_TOKEN_THRESHOLD;
   }
@@ -1708,12 +1752,16 @@ export class RouterManager {
     if (!this.canCompactIdle(state, now)) return;
     const session = state.session!;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
+    const modelRef = this.currentModelRef(state);
+    let ran = false;
     const run = (async () => {
+      ran = true;
       try {
         const compactionsBefore = countCompactions(state.manager?.getEntries() ?? []);
         const epochBefore = state.compactEpoch;
         await session.compact();
         if (endedAt !== undefined) state.compactedTurnAt = endedAt;
+        state.compactionFailed = undefined;
         const compactionsAfter = countCompactions(state.manager?.getEntries() ?? []);
         // 仅当会话文件里实际新增了 compaction 条目时才推进代数并刷新记忆 Boot，避免中止时虚增 compactEpoch
         if (compactionsAfter > compactionsBefore) {
@@ -1724,6 +1772,22 @@ export class RouterManager {
           }
         }
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const aborted =
+          this.disposed ||
+          state.disposed ||
+          !state.session ||
+          state.session !== session ||
+          /aborted|cancelled/i.test(message);
+        if (!aborted && endedAt !== undefined) {
+          state.compactionFailed = { turnAt: endedAt, ...(modelRef ? { model: modelRef } : {}), reason: message };
+          state.manager?.appendCustomEntry(COMPACTION_FAILED_TYPE, {
+            turnAt: endedAt,
+            ...(modelRef ? { model: modelRef } : {}),
+            reason: message,
+            at: new Date().toISOString(),
+          });
+        }
         console.error(`闲置会话整理失败：${state.key}`, error);
       }
     })();
@@ -1733,7 +1797,7 @@ export class RouterManager {
     } finally {
       if (state.compactionPromise === run) state.compactionPromise = undefined;
       this.maybeRelease(state);
-      this.touch(state);
+      if (ran) this.touch(state);
     }
   }
 

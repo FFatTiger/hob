@@ -190,7 +190,7 @@ server.registerTool("list_logins", {
   return textResult(lines.join("\n"));
 });
 server.registerTool("save_login", {
-  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、备注。密码由用户在卡片里填或点「生成」，直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",
+  description: "出一张卡片，让用户把一个登录存进密码库：名称、文件夹、网址、用户名、密码、可选的两步验证密钥、备注。密码和两步验证密钥由用户在卡片里填写（密码也可点「生成」），直接交给密码库，不经过你。参数都是预填到卡片上的值，可以不填；notes 是这个账号用来做什么的，用户也能改。用户保存或取消后会告诉你结果。",
   inputSchema: z.object({ name: z.string().optional(), url: z.string().optional(), username: z.string().optional(), folder: z.string().optional(), notes: z.string().optional() }),
 }, async values => textResult("保存登录的卡片已显示给用户，用户填好保存后会告诉你结果。", { "hob/card": saveLoginCard(values) }));
 server.registerTool("save_login_submit", { description: "保存登录卡片的回调。", inputSchema: saveFormInput, _meta: { ui: { visibility: ["app"] } } }, async ({ action }) => {

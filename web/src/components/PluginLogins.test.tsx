@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMock } from "../mock.ts";
 vi.mock("../store.ts", () => ({ deletePluginLogin: vi.fn(), loadPluginLoginSecret: vi.fn(), savePluginLogin: vi.fn() }));
-import { LoginEditForm, PluginLogins, buildEditSavePayload, buildImportSavePayload, parseLoginCsv } from "./PluginLogins.tsx";
+import { LoginEditForm, PluginLogins, buildEditSavePayload, buildImportSavePayload, fetchEditSecret, parseLoginCsv } from "./PluginLogins.tsx";
 
 describe("password vault CSV import", () => {
   it("renders the enabled status, gray folder text, and import action", () => {
@@ -54,12 +54,24 @@ describe("password vault CSV import", () => {
     expect(buildImportSavePayload("vault", generic[1]!)).not.toHaveProperty("totp");
   });
 
-  it("renders the totp field in edit form and passes totp (including empty string to clear) on save", () => {
+  it("renders the totp field in edit form as password type and passes totp (including empty string to clear) on save", () => {
     const html = renderToStaticMarkup(<LoginEditForm edit={{ id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "JBSWY3DPEHPK3PXP", notes: "" }} onChange={() => undefined} onSave={() => undefined} onCancel={() => undefined} />);
-    expect(html).toContain("两步验证密钥");
-    expect(html).toContain('type="password"');
+    expect(html).toMatch(/<label[^>]*>两步验证密钥<input[^>]*type="password"[^>]*><\/label>/);
+    expect(html).not.toMatch(/<button[^>]*disabled[^>]*>保存<\/button>/);
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "KRSXG5CTMVRXEZLU", notes: "备注" })).toMatchObject({ id: "l1", service: "vault", totp: "KRSXG5CTMVRXEZLU" });
     expect(buildEditSavePayload("vault", { id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "secret", totp: "", notes: "" })).toMatchObject({ id: "l1", service: "vault", totp: "" });
+  });
+
+  it("disables saving in edit form until secret loads and reports failure without enabling save", async () => {
+    const blockedHtml = renderToStaticMarkup(<LoginEditForm edit={{ id: "l1", name: "论坛", folder: "工作", uri: "https://forum.example", username: "lin@example.com", password: "", totp: "", notes: "" }} canSave={false} onChange={() => undefined} onSave={() => undefined} onCancel={() => undefined} />);
+    expect(blockedHtml).toMatch(/<button[^>]*disabled[^>]*>保存<\/button>/);
+    expect(blockedHtml).not.toMatch(/<button[^>]*disabled[^>]*>取消<\/button>/);
+
+    const failed = await fetchEditSecret(async () => { throw new Error("读取密钥失败"); });
+    expect(failed).toEqual({ ok: false, error: "读取密钥失败" });
+
+    const loaded = await fetchEditSecret(async () => ({ password: "secret", totp: "JBSWY3DPEHPK3PXP", notes: "备注" }));
+    expect(loaded).toEqual({ ok: true, value: { password: "secret", totp: "JBSWY3DPEHPK3PXP", notes: "备注" } });
   });
 
   it("loads mock totp secret for vault-forum without echoing it in the login list", async () => {

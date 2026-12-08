@@ -10900,14 +10900,24 @@ main.home { align-items: flex-start; }
 .sb-param-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); }
 .sb-param-label { font-size: var(--fs-md); color: var(--text2); min-width: 0; }
 .sb-row-warn {
-  margin: var(--sp-4) 0 0 26px;
-  padding: var(--sp-4) var(--sp-5);
-  border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
-  color: var(--text);
+  margin: var(--sp-3) 0 0 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--accent);
   font-size: var(--fs-sm);
-  line-height: 1.55;
+  font-weight: 500;
+  cursor: pointer;
 }
+.sb-cleanup-foot {
+  border-top: 1px solid color-mix(in srgb, var(--text) var(--tint-2), transparent);
+  padding: var(--sp-5) var(--sp-7);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  flex-wrap: wrap;
+}
+.sb-cleanup-foot .note { margin: 0; }
 .sb-inline-link {
   color: var(--accent);
   font-weight: 500;

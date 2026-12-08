@@ -176,12 +176,6 @@ function missingFieldError(field: BackupMissingField): string {
   }
 }
 
-function computedAgoText(iso: string): string {
-  const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60_000));
-  if (mins < 1) return t("刚刚统计");
-  return t("{n} 分钟前统计", { n: mins });
-}
-
 function fmtAgo(iso: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return fmtWhen(iso);
@@ -469,7 +463,7 @@ export function StorageBackupSettingsSection() {
     setCleanupSaving(true);
     const ok = await saveSettings({ cleanup: { ...cleanup, ...patch } });
     setCleanupSaving(false);
-    setCleanupSaveMessage(ok ? t("已保存") : getState().notice ?? t("保存失败，请重试。"));
+    setCleanupSaveMessage(ok ? "" : getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
 
@@ -1183,7 +1177,7 @@ export function StorageBackupSettingsSection() {
             />
           </div>
           {renderFieldError("password")}
-          <div className="note">{t("丢了口令，备份就无法恢复。请把口令另外存一份。")}</div>
+          <div className="note">{t("口令丢了，备份就无法恢复。")}</div>
           {view?.secretsConfigured.password || password.trim() ? (
             <div className="ctl" style={{ marginTop: "8px" }}>
               <button type="button" className="hob-btn" disabled={busy} onClick={() => void onDownloadKit()}>
@@ -1207,7 +1201,6 @@ export function StorageBackupSettingsSection() {
           />
         </div>
       </div>
-      <div className="note">{t("按通用设置里的时区计算（默认凌晨 04:00）。")}</div>
 
       <div className="lbl">{t("保留策略")}</div>
       <div className="backup-retention-grid">
@@ -1269,9 +1262,6 @@ export function StorageBackupSettingsSection() {
           </div>
         </div>
       </div>
-      <div className="note">
-        {t("新备份成功上传后才会清理超出份数的旧备份，非 Hob 备份不会被删除，恢复前快照保留最近 3 份。")}
-      </div>
 
       {/* 4. 备份哪些 */}
       <div className="lbl">{t("备份哪些")}</div>
@@ -1298,9 +1288,6 @@ export function StorageBackupSettingsSection() {
               />
               <span className="sb-scope-main">
                 <span className="sb-scope-name">{categoryLabel(key)}</span>
-                {key === "jobWork" ? (
-                  <span className="sb-scope-sub">{t("任务交付的文件始终备份")}</span>
-                ) : null}
               </span>
               {typeof bytes === "number" ? (
                 <span className="sb-scope-size">{fmtBytes(bytes)}</span>
@@ -1348,7 +1335,7 @@ export function StorageBackupSettingsSection() {
       {!targetReady ? (
         <>
           <div className="note">
-            {t("还没有设置备份目标。请先设置备份目标（如本地目录、SFTP、S3 或 WebDAV），或在新机器上使用命令行 hob restore 恢复。")}
+            {t("还没有设置备份目标。")}
           </div>
           <div className="ctl" style={{ marginTop: "10px" }}>
             <button type="button" className="hob-btn" onClick={openBackupForm}>
@@ -1454,7 +1441,7 @@ export function StorageBackupSettingsSection() {
                     ))}
                   </div>
                   <div className="note">
-                    {t("开始恢复前会先为当前数据生成一份恢复前备份，随后将选中内容暂存，重启 Hob 后生效。")}
+                    {t("重启 Hob 后生效。")}
                   </div>
                   {restoreError ? <div className="badline" role="status">{restoreError}</div> : null}
                   <div className="sfoot">
@@ -1479,10 +1466,7 @@ export function StorageBackupSettingsSection() {
 
   return (
     <>
-      <PageHead
-        title={t("存储与备份")}
-        desc={t("查看各类数据占用的磁盘空间，并设置按计划备份和自动清理。")}
-      />
+      <PageHead title={t("存储与备份")} />
 
       {storageError ? <div className="badline" role="status">{storageError}</div> : null}
       {loadError ? <div className="badline" role="status">{t("读取备份设置失败：{error}", { error: loadError })}</div> : null}
@@ -1498,7 +1482,6 @@ export function StorageBackupSettingsSection() {
               ) : stats.diskError ? (
                 <>
                   <div className="badline">{t("无法读取磁盘容量：{error}", { error: stats.diskError })}</div>
-                  <div className="storage-stamp">{computedAgoText(stats.computedAt)}</div>
                 </>
               ) : (
                 <>
@@ -1511,7 +1494,6 @@ export function StorageBackupSettingsSection() {
                   <div className="storage-bar" aria-hidden="true">
                     <span className="storage-bar-fill" style={{ width: `${usedRatio}%` }} />
                   </div>
-                  <div className="storage-stamp">{computedAgoText(stats.computedAt)}</div>
                 </>
               )}
             </div>
@@ -1585,9 +1567,6 @@ export function StorageBackupSettingsSection() {
           <>
             {!backupFormOpen ? (
               <div className="hob-group sb-backup-empty">
-                <div className="sline">
-                  {t("将对话、知识库、头像、技能、应用和设置定期备份到本地目录或云端存储，默认关闭。")}
-                </div>
                 <div className="sb-backup-empty-actions">
                   <button type="button" className="hob-btn hob-btn-primary" onClick={openBackupForm}>
                     {t("设置备份")}
@@ -1674,9 +1653,6 @@ export function StorageBackupSettingsSection() {
           <div className="hob-row sb-cleanup-master">
             <div className="rmain">
               <div className="rname">{t("自动清理")}</div>
-              <div className="rprov">
-                {t("启动 5 分钟后运行一次，之后每小时检查。只清理任务工作目录、缓存和迁移留下的旧备份；永远不删对话记录、知识库和助手工作目录。")}
-              </div>
             </div>
             <button
               type="button"
@@ -1706,12 +1682,9 @@ export function StorageBackupSettingsSection() {
                       <span className="sb-cleanup-title">{t("任务工作目录")}</span>
                       {stats ? (
                         <span className="sb-cleanup-size">
-                          {t("当前占用 {size}", { size: fmtBytes(bytesByKey.get("jobWork") ?? 0) })}
+                          {fmtBytes(bytesByKey.get("jobWork") ?? 0)}
                         </span>
                       ) : null}
-                    </span>
-                    <span className="sb-cleanup-rule">
-                      {t("任务结束满 {days} 天后删", { days: cleanup.jobWorkDays })}
                     </span>
                   </span>
                 </label>
@@ -1764,13 +1737,10 @@ export function StorageBackupSettingsSection() {
                     </div>
 
                     {showJobWorkWarning ? (
-                      <div className="sb-row-warn" role="note">
-                        {t("清理后这些文件就找不回来了。要留底，先在上面")}
-                        <button type="button" className="sb-inline-link" onClick={jumpToBackup}>
-                          {t("设置备份")}
-                        </button>
-                        {t("，并勾选任务工作目录。")}
-                      </div>
+                      <button type="button" className="sb-row-warn" onClick={jumpToBackup}>
+                        <Icon name="alert" size={14} />
+                        {t("未备份")}
+                      </button>
                     ) : null}
                   </>
                 ) : null}
@@ -1791,7 +1761,7 @@ export function StorageBackupSettingsSection() {
                       <span className="sb-cleanup-title">{t("缓存")}</span>
                       {stats ? (
                         <span className="sb-cleanup-size">
-                          {t("当前占用 {size}", { size: fmtBytes(bytesByKey.get("cache") ?? 0) })}
+                          {fmtBytes(bytesByKey.get("cache") ?? 0)}
                         </span>
                       ) : null}
                     </span>
@@ -1815,7 +1785,7 @@ export function StorageBackupSettingsSection() {
                       <span className="sb-cleanup-title">{t("迁移留下的旧备份")}</span>
                       {stats ? (
                         <span className="sb-cleanup-size">
-                          {t("当前占用 {size}", { size: fmtBytes(bytesByKey.get("backups") ?? 0) })}
+                          {fmtBytes(bytesByKey.get("backups") ?? 0)}
                         </span>
                       ) : null}
                     </span>
@@ -1825,6 +1795,26 @@ export function StorageBackupSettingsSection() {
               </div>
             </div>
           ) : null}
+          <div className="sb-cleanup-foot">
+            <button
+              type="button"
+              className="hob-btn"
+              disabled={cleaning}
+              onClick={() => void runStorageCleanup()}
+            >
+              {cleaning ? t("正在清理…") : t("立即清理")}
+            </button>
+            {lastResult ? (
+              <span className="okline">{cleanupSummaryText(lastResult)}</span>
+            ) : stats?.lastCleanup ? (
+              <span className="note">
+                {t("上次清理：{when} · {summary}", {
+                  when: fmtWhen(stats.lastCleanup.at),
+                  summary: cleanupSummaryText(stats.lastCleanup),
+                })}
+              </span>
+            ) : null}
+          </div>
         </div>
         {cleanupSaveMessage ? <SaveMessage message={cleanupSaveMessage} /> : null}
         {showCleanupError ? (
@@ -1833,30 +1823,6 @@ export function StorageBackupSettingsSection() {
             {stats!.lastErrorAt ? `（${fmtWhen(stats!.lastErrorAt)}）` : ""}
           </div>
         ) : null}
-
-        <div className="storage-actions" style={{ marginTop: "var(--sp-4)" }}>
-          <button
-            type="button"
-            className="hob-btn hob-btn-primary"
-            disabled={cleaning}
-            onClick={() => void runStorageCleanup()}
-          >
-            {cleaning ? t("正在清理…") : t("立即清理")}
-          </button>
-          {lastResult ? (
-            <span className="okline">{cleanupSummaryText(lastResult)}</span>
-          ) : null}
-        </div>
-        {stats?.lastCleanup ? (
-          <div className="note" style={{ marginTop: "var(--sp-2)" }}>
-            {t("上次清理：{when} · {summary}", {
-              when: fmtWhen(stats.lastCleanup.at),
-              summary: cleanupSummaryText(stats.lastCleanup),
-            })}
-          </div>
-        ) : (
-          <div className="note" style={{ marginTop: "var(--sp-2)" }}>{t("还没有清理记录。")}</div>
-        )}
       </Group>
     </>
   );

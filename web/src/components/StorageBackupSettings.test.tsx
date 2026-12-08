@@ -460,7 +460,6 @@ describe("StorageBackupSettingsSection", () => {
     const scopeList = dom.container.find((el) => el.className.includes("sb-scope-list"))!;
     expect(scopeList.textContent).toContain("对话和任务记录");
     expect(scopeList.textContent).toContain("任务工作目录");
-    expect(scopeList.textContent).toContain("任务交付的文件始终备份");
     expect(scopeList.textContent).not.toContain("缓存");
     expect(scopeList.textContent).not.toContain("迁移留下的旧备份");
     expect(scopeList.textContent).not.toContain("其他");
@@ -538,11 +537,10 @@ describe("StorageBackupSettingsSection", () => {
     await dom.render(createElement(StorageBackupSettingsSection));
     expect(dom.container.textContent).toContain("30 天没用过的删");
     expect(dom.container.textContent).toContain("迁移完成 30 天后删");
-    expect(dom.container.textContent).toContain("清理后这些文件就找不回来了。要留底，先在上面设置备份，并勾选任务工作目录。");
+    const jumpBtn = dom.container.find((el) => el.className.includes("sb-row-warn"))!;
+    expect(jumpBtn.textContent).toBe("未备份");
 
-    // 点击提示中的「设置备份」跳转并展开备份表单，勾选任务工作目录并保存 -> 提示消失
-    const warnBox = dom.container.find((el) => el.className.includes("sb-row-warn"))!;
-    const jumpBtn = warnBox.find((el) => el.tagName === "BUTTON" && el.textContent === "设置备份")!;
+    // 点「未备份」跳到备份并展开表单，勾选任务工作目录并保存 -> 提示消失
     await dom.click(jumpBtn);
 
     const jobBackupCheck = dom.byAria("任务工作目录备份");
@@ -551,7 +549,7 @@ describe("StorageBackupSettingsSection", () => {
     await dom.click(saveBtn);
 
     expect(currentView.settings.includeJobWork).toBe(true);
-    expect(dom.container.textContent).not.toContain("清理后这些文件就找不回来了");
+    expect(dom.container.find((el) => el.className.includes("sb-row-warn"))).toBeFalsy();
 
     await dom.unmount();
   });

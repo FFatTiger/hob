@@ -2,11 +2,17 @@
 // components/HomeSections.tsx。这里只算数据，不碰界面，好单测。
 import { t } from "../../shared/i18n.ts";
 import { plainText } from "../../shared/plain-text.ts";
-import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type Routine } from "../../shared/types.ts";
+import { HOME_SUGGESTIONS_MAX, type AppSummary, type Approval, type AssistantSummary, type AssistantTopicSummary, type Delegation, type GroupSummary, type HomeSuggestion, type Job, type ModelSettings, type Routine } from "../../shared/types.ts";
 import type { GroupPrefs } from "./store.ts";
 import { topicsOf } from "./topics.ts";
 import { assistantStatus } from "./sidebar-data.ts";
 import { parseCron } from "./util.ts";
+
+/** 是否已经配置了可用的对话模型；未传模型设置（局部单测 mock）时按已配处理。 */
+export function hasConfiguredChatModel(models: ModelSettings | undefined): boolean {
+  if (!models) return true;
+  return models.roster.length > 0 && models.conversation.ref.trim() !== "";
+}
 
 /** 最近任务最多列几条，其余去任务记录看。 */
 export const RECENT = 5;

@@ -7,10 +7,22 @@ import type { ActivityLine, Approval, AssistantTopicSummary, GroupSummary, Job }
 import { answerHere, whereOf } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { answer, jumpToApproval, useApp } from "../store.ts";
+import { answer, jumpToApproval, openAddProvider, useApp } from "../store.ts";
 import { fmtElapsed, fmtWhen } from "../util.ts";
 import { openJobRow } from "./HomeSections.tsx";
 import { activityParts } from "./Panel.tsx";
+
+/** 还没有可用的对话模型时，代替首页输入框和推荐胶囊的一张卡片：只有一个标题和一个主按钮。 */
+export function HomeModelCard() {
+  return (
+    <div className="home-setup">
+      <div className="home-setup-t">{t("添加一个模型")}</div>
+      <button type="button" className="hob-btn hob-btn-primary" onClick={() => openAddProvider()}>
+        {t("添加服务商")}
+      </button>
+    </div>
+  );
+}
 
 /** 一格数字：上面一个数（或钟点），下面一行小字。没有可去的地方就不给点，但整格不变淡。 */
 export interface HomeTile {

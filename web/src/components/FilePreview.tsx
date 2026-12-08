@@ -12,6 +12,8 @@ import { closeImageViewer, closePanelPages, fetchFileMeta, fileUrl, localImage, 
 import { PanelHead } from "./PanelHead.tsx";
 import { ImageViewer } from "./ImageViewer.tsx";
 import { DelayedText } from "./Empty.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { fmtBytes, fmtWhen } from "../util.ts";
 import { Markdown } from "./Markdown.tsx";
 import { matchKnowledgeText } from "../knowledge-highlight.ts";
@@ -81,6 +83,7 @@ function LivePreview({ page }: { page: PageLive }) {
 /** 点开一个文件：先拉元数据，按 kind 选展示方式。 */
 function FilePreview({ path, title, find, page }: { path: string; title?: string; find?: string; page?: number }) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -99,7 +102,7 @@ function FilePreview({ path, title, find, page }: { path: string; title?: string
     return () => {
       live = false;
     };
-  }, [path]);
+  }, [path, retryKey]);
 
   const meta = load.state === "ok" ? load.meta : null;
   const name = title ?? meta?.name ?? path.split("/").pop() ?? path;
@@ -108,21 +111,20 @@ function FilePreview({ path, title, find, page }: { path: string; title?: string
       <Head name={name} meta={meta} path={path} />
       <div className="fp-body">
         {load.state === "loading" ? (
-          <div className="fp-center dim"><DelayedText text={t("正在读取文件信息…")} /></div>
+          <DelayedSkeleton kind="detail" />
         ) : load.state === "error" ? (
           <div className="fp-center">
-            <div className="fp-nofile">
-              <Icon name="doc" size={22} />
-              <div>{load.outside ? t("这个文件不在 Hob 的数据目录或任务的工作目录里，无法预览") : load.message}</div>
-              <button
-                className="hob-btn"
-                onClick={() =>
-                  void copyText(path).then((ok) => setNotice(ok ? t("路径已复制") : t("复制失败：浏览器不允许写入剪贴板")))
-                }
-              >
-                {t("复制路径")}
-              </button>
-            </div>
+            <ErrorState
+              size="compact"
+              title={load.outside ? t("无法预览此文件") : t("文件读取失败")}
+              error={load.outside ? t("这个文件不在 Hob 的数据目录或任务的工作目录里") : load.message}
+              onRetry={load.outside ? undefined : () => setRetryKey((k) => k + 1)}
+              secondaryAction={{
+                label: t("复制路径"),
+                onClick: () =>
+                  void copyText(path).then((ok) => setNotice(ok ? t("路径已复制") : t("复制失败：浏览器不允许写入剪贴板"))),
+              }}
+            />
           </div>
         ) : (
           <Body meta={load.meta} find={find} page={page} />

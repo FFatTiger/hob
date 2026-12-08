@@ -1,7 +1,9 @@
 import { t } from "../../../shared/i18n.ts";
 import type { FeedWatchItem, FeedWatchView } from "../../../shared/types.ts";
 import { fmtWhen } from "../util.ts";
-import { Empty } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 
 const TRANSIENT_WATCH_ERROR =
   /\b(ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|UND_ERR_SOCKET|EPIPE|ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_FAIL)\b|TimeoutError|AbortError|请求超时|Request timed out|timed?\s*out|没有响应|did not respond|socket hang up|other side closed|connection reset|getaddrinfo/i;
@@ -50,21 +52,34 @@ export function FeedWatchList({
   error,
   assistantId,
   emptyText,
+  onRetry,
+  onEmptyAction,
 }: {
   view: FeedWatchView | null;
   error: string | null;
   assistantId?: string;
   emptyText?: string;
+  onRetry?: () => void;
+  onEmptyAction?: () => void;
 }) {
   if (error) {
-    return <div className={assistantId ? "badline" : "hm-note"}>{t("关注清单加载失败：{error}", { error })}</div>;
+    return (
+      <ErrorState
+        size={assistantId ? "compact" : "page"}
+        title={t("关注清单加载失败")}
+        error={error}
+        onRetry={onRetry}
+      />
+    );
   }
   if (!view) {
-    return <div className="note">{t("正在读取关注清单…")}</div>;
+    return <DelayedSkeleton kind="list" compact={Boolean(assistantId)} />;
   }
   if (assistantId) {
     const items = view.groups.find((group) => group.assistantId === assistantId)?.items ?? [];
-    if (!items.length) return <Empty>{emptyText ?? t("这个助手还没有关注的东西")}</Empty>;
+    if (!items.length) {
+      return <EmptyState size="compact" icon="eye" title={emptyText ?? t("这个助手还没有关注的东西")} />;
+    }
     return (
       <div className="group-card sidebar-card-group watch-card">
         {items.map((item) => <WatchItemRow key={item.id} item={item} />)}
@@ -72,7 +87,13 @@ export function FeedWatchList({
     );
   }
   if (!view.groups.length) {
-    return <div className="note">{emptyText ?? t("还没有关注清单。助手下一轮会按聊过的事列出来。")}</div>;
+    return (
+      <EmptyState
+        icon="eye"
+        title={emptyText ?? t("还没有关注清单")}
+        action={onEmptyAction ? { label: t("去和 Hob 聊聊"), onClick: onEmptyAction } : undefined}
+      />
+    );
   }
   return (
     <div className="watch-groups">

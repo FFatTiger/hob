@@ -1,6 +1,9 @@
 // 设置整页：桌面左侧分栏导航 + 右侧内容，手机先列表再进入。
 import { Select } from "./Select.tsx";
-import { DelayedText, Empty } from "./Empty.tsx";
+import { Empty } from "./Empty.tsx";
+import { EmptyState } from "./EmptyState.tsx";
+import { ErrorState } from "./ErrorState.tsx";
+import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { Fragment, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -61,6 +64,7 @@ import { SCORE_STAGES, contextText, guessModelScores, scoreLabel, scoreSummary }
 import { t } from "../../../shared/i18n.ts";
 import { thinkingText } from "../../../shared/thinking.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { hasConfiguredChatModel } from "../home.ts";
 import { BrandIcon, brandForRef, modelBrand, providerBrand } from "../brand-icons.tsx";
 import { filterModels, fitThinking, groupByProvider, thinkingLevels } from "../model-list.ts";
 import { currentSubscription, pushSupportIssue } from "../push.ts";
@@ -73,6 +77,7 @@ import {
   discoverModels,
   disconnectPush,
   fileUrl,
+  finishFirstModelSetup,
   getState,
   loadAbout,
   loadClaude,
@@ -97,6 +102,7 @@ import {
   saveSearch,
   testSearch,
   loadModels,
+  loadModelsResult,
   loadMemory,
   loadProviders,
   loadProviderImports,
@@ -414,8 +420,8 @@ function RulesSection() {
   const change = (next: { id?: string; text: string }[]) => saveRules(next);
   return <>
     <PageHead title={t("全局规则")} desc={t("所有助手和任务都遵守的规则。每条写清要怎么做、什么情况下先向你确认。每个助手自己的规则在其档案中修改。")} />
-    {error ? <div className="badline" role="status">{error}</div> : null}
-    {rules === null ? error ? <button className="hob-btn" onClick={() => void loadRules()}>{t("重试")}</button> : <Empty><DelayedText text={t("正在读取全局规则…")} /></Empty> :
+    {error && rules !== null ? <div className="badline" role="status">{error}</div> : null}
+    {rules === null ? (error ? <ErrorState title={t("全局规则加载失败")} error={error} onRetry={() => void loadRules()} /> : <DelayedSkeleton kind="list" />) :
       <Group>
         <div className="group-card settings-card rules-card">
           {rules.map((rule) => <GlobalRuleRow key={rule.id} rule={rule} busy={busy} onSave={(text) => change(rules.map((item) => item.id === rule.id ? { ...item, text } : item))} onDelete={() => void change(rules.filter((item) => item.id !== rule.id))} />)}
@@ -958,8 +964,13 @@ function ProvidersSection() {
   const [connectionStatus, setConnectionStatus] = useState<Record<string, "connected" | "failed">>({});
   const connectionSaved = (id: string, status: "connected" | "failed") => setConnectionStatus((current) => ({ ...current, [id]: status }));
 
-  useEffect(() => {
+  const reload = () => {
+    setLoadError(null);
     void loadProviders().then((result) => (result.ok ? setView(result.view) : setLoadError(result.error)));
+  };
+
+  useEffect(() => {
+    reload();
   }, []);
   // 进子页时清掉列表上的提示；保存成功回来时重新给
   useEffect(() => {
@@ -970,11 +981,25 @@ function ProvidersSection() {
     setConnectionStatus((current) => Object.fromEntries(Object.entries(current).filter(([id]) => view.providers.some((provider) => provider.id === id))));
   }, [view]);
 
-  if (loadError) return <div className="note">{loadError}</div>;
-  if (!view) return <Empty>{t("正在读取服务商…")}</Empty>;
+  if (!view) {
+    return (
+      <>
+        <PageHead title={t("服务商")} />
+        {loadError ? (
+          <ErrorState title={t("服务商加载失败")} error={loadError} onRetry={reload} />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </>
+    );
+  }
 
-  /** 改完回到列表，并给一行提示。 */
-  const done = (next: ProvidersView, message: string) => {
+  /** 改完回到列表，并给一行提示；如果是首次配好可用模型，直接回到来之前的页面或首页。 */
+  const done = (next: ProvidersView, message: string, becameReady = false) => {
+    if (becameReady) {
+      finishFirstModelSetup();
+      return;
+    }
     if (message.startsWith(t("已导入"))) setConnectionStatus({});
     setView(next);
     setNotice(message);
@@ -1038,7 +1063,7 @@ function pluginProviderStatus(provider: PluginProviderSummary): { cls: string; t
   return { cls: "provider-status-warn", text: t("需要登录") };
 }
 
-/** 服务商页：已配置的服务商（整行点进详情）、来自插件的服务商（点进插件页）、添加服务商、从本机导入。 */
+/** 服务商页：添加服务商放在最上面，下面是已配置的服务商和 Claude 订阅。 */
 function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView; notice: string | null; connectionStatus: Record<string, "connected" | "failed"> }) {
   const builtinName = (id: string) => view.builtin.find((item) => item.id === id)?.name ?? id;
   const label = (provider: ProviderView) => (provider.kind === "builtin" ? builtinName(provider.id) : provider.name);
@@ -1046,52 +1071,10 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
 
   return (
     <>
-      <PageHead
-        title={t("服务商")}
-        desc={t("模型服务商与 API Key。内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。API Key 只保存在本机，保存后不再显示。")}
-      />
+      <PageHead title={t("服务商")} />
 
-      <ClaudeProviderCard />
       <Group>
-        <div className="lbl">{t("已配置的服务商")}</div>
         <div className="group-card settings-card providers-list">
-          {view.providers.map((provider) => (
-            <button
-              className="hob-row setting-row"
-              key={provider.id}
-              onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
-            >
-              <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
-              <div className="rmain">
-                <div className="rname">{label(provider)}</div>
-                <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
-              </div>
-              <span className={provider.keyConfigured && connectionStatus[provider.id] !== "failed" ? (connectionStatus[provider.id] === "connected" ? "provider-status-ok" : "note") : "badline"}>
-                {provider.keyConfigured ? (connectionStatus[provider.id] === "connected" ? t("已连接") : connectionStatus[provider.id] === "failed" ? t("连接失败") : t("未验证")) : t("未填 Key")}
-              </span>
-              <Icon name="chev" size={15} className="rgo" />
-            </button>
-          ))}
-          {pluginProviders.map((provider) => {
-            const st = pluginProviderStatus(provider);
-            return (
-              <button
-                className="hob-row setting-row"
-                key={provider.id}
-                onClick={() => openPlugins(provider.pluginId)}
-              >
-                <PluginProviderIcon provider={provider} models={view.models[provider.id]} />
-                <div className="rmain">
-                  <div className="rname">{provider.name}</div>
-                  <div className="rprov">
-                    {t("来自插件 {plugin}", { plugin: provider.pluginName })} · {t("{n} 个模型", { n: provider.modelCount })}
-                  </div>
-                </div>
-                <span className={st.cls}>{st.text}</span>
-                <Icon name="chev" size={15} className="rgo" />
-              </button>
-            );
-          })}
           <button className="maddrow" onClick={() => openSub({ kind: "addProvider", title: t("添加服务商") })}>
             <Icon name="plus" size={16} />
             {t("添加服务商")}
@@ -1101,16 +1084,55 @@ function ProvidersHome({ view, notice, connectionStatus }: { view: ProvidersView
             {t("从本机导入")}
           </button>
         </div>
-        {view.providers.length || pluginProviders.length ? null : (
-          <Empty>{t("尚未添加其他服务商。")}</Empty>
-        )}
-        <div className="note">
-          {pluginProviders.length
-            ? t("来自插件的服务商点击后前往对应插件页管理账号与模型；从本机导入会只读本机配置并一次性复制到 Hob。")
-            : t("从本机导入会只读本机配置并一次性复制到 Hob，不会修改来源。")}
-        </div>
         {notice ? <div className="okline">{notice}</div> : null}
       </Group>
+
+      {view.providers.length || pluginProviders.length ? (
+        <Group>
+          <div className="lbl">{t("已配置的服务商")}</div>
+          <div className="group-card settings-card providers-list">
+            {view.providers.map((provider) => (
+              <button
+                className="hob-row setting-row"
+                key={provider.id}
+                onClick={() => openSub({ kind: "provider", id: provider.id, title: label(provider) })}
+              >
+                <BrandIcon brand={providerBrand(provider.id, label(provider), view.models[provider.id])} />
+                <div className="rmain">
+                  <div className="rname">{label(provider)}</div>
+                  <div className="rprov">{provider.kind === "builtin" ? t("内置服务商") : t("兼容接口")} · {t("{n} 个模型", { n: view.models[provider.id]?.length ?? 0 })}</div>
+                </div>
+                <span className={provider.keyConfigured && connectionStatus[provider.id] !== "failed" ? (connectionStatus[provider.id] === "connected" ? "provider-status-ok" : "note") : "badline"}>
+                  {provider.keyConfigured ? (connectionStatus[provider.id] === "connected" ? t("已连接") : connectionStatus[provider.id] === "failed" ? t("连接失败") : t("未验证")) : t("未填 Key")}
+                </span>
+                <Icon name="chev" size={15} className="rgo" />
+              </button>
+            ))}
+            {pluginProviders.map((provider) => {
+              const st = pluginProviderStatus(provider);
+              return (
+                <button
+                  className="hob-row setting-row"
+                  key={provider.id}
+                  onClick={() => openPlugins(provider.pluginId)}
+                >
+                  <PluginProviderIcon provider={provider} models={view.models[provider.id]} />
+                  <div className="rmain">
+                    <div className="rname">{provider.name}</div>
+                    <div className="rprov">
+                      {t("来自插件 {plugin}", { plugin: provider.pluginName })} · {t("{n} 个模型", { n: provider.modelCount })}
+                    </div>
+                  </div>
+                  <span className={st.cls}>{st.text}</span>
+                  <Icon name="chev" size={15} className="rgo" />
+                </button>
+              );
+            })}
+          </div>
+        </Group>
+      ) : null}
+
+      <ClaudeProviderCard />
     </>
   );
 }
@@ -1150,6 +1172,21 @@ function ClaudeProviderCard() {
   }
 
   const status = view?.status;
+  if (!status?.found && !draft.enabled && !draft.executable.trim()) {
+    return (
+      <Group>
+        <div className="group-card settings-card">
+          <div className="hob-row setting-row claude-compact">
+            <div className="rmain">
+              <div className="rname">{t("Claude 订阅（经本机 Claude Code）")}</div>
+              <div className="rprov">{claudeStatusText(status)}</div>
+            </div>
+            <button className="hob-btn" disabled={busy} onClick={() => void detect()}>{t("重新检测")}</button>
+          </div>
+        </div>
+      </Group>
+    );
+  }
   return <Group>
     <div className="lbl">{t("Claude 订阅（经本机 Claude Code）")}</div>
     <div className="formcard">
@@ -1190,7 +1227,7 @@ function ProviderDetail({
   id: string;
   view: ProvidersView;
   onView: (view: ProvidersView) => void;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, becameReady?: boolean) => void;
   onThinking: (providerId: string, thinking: ModelThinkingView, settings: SettingsFile) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
   connectionStatus?: "connected" | "failed";
@@ -1245,7 +1282,7 @@ function AddProvider({
   onConnection,
 }: {
   view: ProvidersView;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, becameReady?: boolean) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
 }) {
   const [kind, setKind] = useState<"builtin" | "custom" | null>(null);
@@ -1256,7 +1293,7 @@ function AddProvider({
     return (
       <>
         <SubBack label={t("服务商")} />
-        <PageHead title={t("添加服务商")} desc={t("内置服务商只需填写 API Key；兼容接口需填写服务地址、协议与模型。")} />
+        <PageHead title={t("添加服务商")} />
         <Group>
           <div className="group-card settings-card">
             <button className="hob-row model-row" onClick={() => setKind("builtin")}>
@@ -1461,7 +1498,7 @@ function ProviderForm({
 }: {
   view: ProvidersView;
   initial: ProviderDraft;
-  onSaved: (view: ProvidersView, message: string) => void;
+  onSaved: (view: ProvidersView, message: string, becameReady?: boolean) => void;
   onView?: (view: ProvidersView) => void;
   onConnection: (id: string, status: "connected" | "failed") => void;
   onThinking: (thinking: ModelThinkingView, settings: SettingsFile) => void;
@@ -1484,6 +1521,8 @@ function ProviderForm({
   const [changingKey, setChangingKey] = useState(initial.isNew || !view.providers.find((provider) => provider.id === initial.id)?.keyConfigured);
   const [tested, setTested] = useState<string | null>(null);
   const [testStatus, setTestStatus] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const configured = new Set(view.providers.map((provider) => provider.id));
@@ -1501,16 +1540,18 @@ function ProviderForm({
     if (busy) return;
     setBusy(true);
     setError(null);
+    setTestError(null);
     setTestStatus(null);
     const result = await testProviderConnection(connection);
     setBusy(false);
     if (!dirty && draft.id) onConnection(draft.id, result ? "failed" : "connected");
-    if (result) { setTested(null); setError(result); return; }
+    if (result) { setTested(null); setTestError(result); return; }
     setTested(fingerprint);
     setTestStatus(t("连接成功"));
   };
 
   const rosterControl = (model: { id: string; name?: string; reasoning?: boolean }) => {
+    if (draft.isNew) return null;
     const ref = `${draft.id}/${model.id}`;
     const settings = s.settings.settings.models;
     const selected = settings.roster.some((entry) => entry.ref === ref);
@@ -1524,7 +1565,7 @@ function ProviderForm({
           title={t("加入可用模型")}
           aria-label={t("加入可用模型")}
           aria-pressed={selected}
-          disabled={draft.isNew || !thinkingOf(model.id) || rosterBusy || busy}
+          disabled={!thinkingOf(model.id) || rosterBusy || busy}
           onClick={() => {
             const roster = selected
               ? settings.roster.filter((entry) => entry.ref !== ref)
@@ -1545,6 +1586,7 @@ function ProviderForm({
     if (draft.kind !== "custom" || busy) return;
     setBusy(true);
     setError(null);
+    setDiscoverError(null);
     const result = await discoverModels({
       api: draft.api,
       baseUrl: draft.baseUrl.trim(),
@@ -1553,7 +1595,7 @@ function ProviderForm({
     });
     setBusy(false);
     if (!result.ok) {
-      setError(result.error);
+      setDiscoverError(result.error);
       setFound([]);
       return;
     }
@@ -1565,12 +1607,17 @@ function ProviderForm({
     if (draft.isNew) { patch({ models }); return; }
     const existing = view.providers.find((provider) => provider.id === draft.id);
     if (!existing || existing.kind !== "custom") return;
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
     setBusy(true);
     setError(null);
     const { id, keyConfigured, ...body } = existing;
     const result = await saveProvider(id, { ...body, models });
     setBusy(false);
     if (!result.ok) { setError(result.error); return; }
+    if (!hadModel && hasConfiguredChatModel(result.view.settings.settings.models)) {
+      onSaved(result.view, t("已保存"), true);
+      return;
+    }
     patch({ models });
     onView?.(result.view);
     setRosterNotice(t("已保存"));
@@ -1628,8 +1675,10 @@ function ProviderForm({
 
   const commit = async () => {
     if (busy) return;
+    const hadModel = hasConfiguredChatModel(s.settings.settings.models);
     setBusy(true);
     setError(null);
+    setTestError(null);
     const existing = view.providers.find((provider) => provider.id === draft.id);
     const body =
       draft.kind === "builtin"
@@ -1643,12 +1692,15 @@ function ProviderForm({
             ...(existing?.kind === "custom" && existing.extra ? { extra: existing.extra } : {}),
             ...(draft.key.trim() ? { key: draft.key.trim() } : {}),
           };
-    const id = draft.kind === "custom" && draft.isNew ? draft.id.trim() || slugOf(draft.name) : draft.id;
-    if (!id) {
-      setBusy(false);
-      setError(t("保存失败：请填写标识。模型引用使用该标识，只能包含小写字母、数字、点和短横线，例如 my-proxy。"));
-      return;
-    }
+    const fallbackId = (name: string) => {
+      const base = slugOf(name) || "proxy";
+      if (!configured.has(base)) return base;
+      for (let i = 2; ; i++) {
+        const candidate = `${base}-${i}`;
+        if (!configured.has(candidate)) return candidate;
+      }
+    };
+    const id = draft.kind === "custom" && draft.isNew ? (draft.id.trim() || fallbackId(draft.name)) : draft.id;
     if (draft.isNew && configured.has(id)) {
       setBusy(false);
       setError(t("该服务商标识已存在，请使用其他标识。"));
@@ -1656,9 +1708,9 @@ function ProviderForm({
     }
     if (tested !== fingerprint) {
       setTestStatus(t("正在验证连接…"));
-      const testError = await testProviderConnection(connection);
+      const testFailure = await testProviderConnection(connection);
       setTestStatus(null);
-      if (testError) { setBusy(false); setError(t("测试连接失败：{error}", { error: testError })); return; }
+      if (testFailure) { setBusy(false); setError(t("测试连接失败：{error}", { error: testFailure })); return; }
     }
     const result = await saveProvider(id, body);
     setBusy(false);
@@ -1667,7 +1719,8 @@ function ProviderForm({
       return;
     }
     onConnection(id, "connected");
-    onSaved(result.view, t("已保存"));
+    const becameReady = !hadModel && hasConfiguredChatModel(result.view.settings.settings.models);
+    onSaved(result.view, t("已保存"), becameReady);
   };
 
   const title =
@@ -1712,8 +1765,8 @@ function ProviderForm({
               disabled={busy}
             />
           </div>}
-          <div className="ctl"><button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button><span className="note">{t("测试会请求模型，可能产生费用。")}</span>{testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}{error ? <span className="badline" role="status">{error}</span> : null}</div>
-          <ProviderFoot busy={busy} error={error} dirty={dirty} onCancel={closeSub} onSave={() => void commit()} />
+          <div className="ctl"><button className="hob-btn" disabled={busy} onClick={() => void runConnectionTest()}>{t("测试连接")}</button><span className="note">{t("测试会请求模型，可能产生费用。")}</span>{testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}{testError ? <span className="badline" role="status">{testError}</span> : null}</div>
+          <ProviderFoot busy={busy} error={error} dirty={dirty} showUnsaved={!draft.isNew} onCancel={closeSub} onSave={() => void commit()} />
           </div>
         </Group>
       ) : (
@@ -1740,7 +1793,6 @@ function ProviderForm({
                     disabled={busy}
                   />
                 </div>
-                <div className="note">{t("模型引用使用该标识，例如 my-proxy/gpt-x。留空则按名称自动生成。")}</div>
               </>
             ) : null}
             <div className="lbl sub">{t("协议")}</div>
@@ -1773,9 +1825,8 @@ function ProviderForm({
             <div className="ctl" style={{ gap: 8, flexWrap: "wrap" }}>
               <button className="hob-btn" disabled={busy || !draft.baseUrl.trim()} onClick={() => void runConnectionTest()}>{t("测试连接")}</button>
               {testStatus && tested === fingerprint ? <span className="okline">{testStatus}</span> : null}
-              {error ? <span className="badline" role="status">{error}</span> : null}
+              {testError ? <span className="badline" role="status">{testError}</span> : null}
             </div>
-            <ProviderFoot busy={busy} error={error} dirty={dirty} onCancel={closeSub} onSave={() => void commit()} />
             </div>
           </Group>
 
@@ -1793,10 +1844,12 @@ function ProviderForm({
 
           <Group>
             <div className="provider-model-title"><div className="lbl">{t("模型")}</div><span className="sp" /><button className="hob-btn" onClick={() => void runDiscover()} disabled={busy || !draft.baseUrl.trim()}>{busy ? t("正在获取…") : t("获取模型列表")}</button><button className="hob-btn" onClick={() => setManualModel(!manualModel)}>{t("手动添加")}</button></div>
-            {draft.models.length ? <><div className="group-card provider-models">{draft.models.map((model) => modelRow(model, true))}</div><div className="note">{t("开关打开的模型加入可用模型，助手和输入框里都能选。")}</div></> : <Empty>{t("尚未添加模型。可获取模型列表后勾选，或手动填写模型 ID。")}</Empty>}
+            {discoverError ? <div className="badline" role="status">{discoverError}</div> : null}
+            {draft.models.length ? <div className="group-card provider-models">{draft.models.map((model) => modelRow(model, true))}</div> : <Empty>{t("尚未添加模型")}</Empty>}
             {manualModel ? <ManualModel disabled={busy} onAdd={addModel} /> : null}
           </Group>
 
+          <ProviderFoot busy={busy} error={error} dirty={dirty} showUnsaved={!draft.isNew} onCancel={closeSub} onSave={() => void commit()} />
         </>
       )}
       {draft.kind === "builtin" && !draft.isNew ? <Group>{builtinModelList(draft.id)}</Group> : null}
@@ -1837,19 +1890,21 @@ function ProviderFoot({
   busy,
   error,
   dirty,
+  showUnsaved = true,
   onCancel,
   onSave,
 }: {
   busy: boolean;
   error: string | null;
   dirty: boolean;
+  showUnsaved?: boolean;
   onCancel: () => void;
   onSave: () => void;
 }) {
   if (!dirty) return null;
   return (
-    <SaveRow saved={false} error={null}>
-      {!error && dirty ? <span className="note">{t("未保存的修改")}</span> : null}
+    <SaveRow saved={false} error={error}>
+      {!error && showUnsaved && dirty ? <span className="note">{t("未保存的修改")}</span> : null}
       <button className="hob-btn" onClick={onCancel} disabled={busy}>
         {t("取消")}
       </button>
@@ -1864,9 +1919,11 @@ function ProviderFoot({
 function ModelsSection() {
   const s = useApp();
   const [view, setView] = useState<ModelsView | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [providerNames, setProviderNames] = useState<Record<string, string>>({});
-  useEffect(() => {
-    void loadModels().then(setView);
+  const reload = () => {
+    setLoadError(null);
+    void loadModelsResult().then((res) => (res.ok ? setView(res.view) : setLoadError(res.error)));
     void loadProviders().then((res) => {
       if (!res.ok) return;
       const pv = res.view;
@@ -1876,9 +1933,23 @@ function ModelsSection() {
       for (const pp of pv.pluginProviders ?? []) names[pp.id] = pp.name;
       setProviderNames(names);
     });
+  };
+  useEffect(() => {
+    reload();
   }, []);
 
-  if (!view) return <Empty>{t("正在读取模型列表…")}</Empty>;
+  if (!view) {
+    return (
+      <>
+        <PageHead title={t("模型")} desc={t("可用模型来自「服务商」，默认模型从可用模型中选择。")} />
+        {loadError ? (
+          <ErrorState title={t("模型列表加载失败")} error={loadError} onRetry={reload} />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </>
+    );
+  }
   if (s.sub?.kind === "model") return <ModelDetail view={view} modelRef={s.sub.ref} />;
   if (s.sub?.kind === "addModels") return <AddModels view={view} providerNames={providerNames} />;
   return <ModelsHome view={view} providerNames={providerNames} />;
@@ -2060,7 +2131,7 @@ function ModelsHome({ view, providerNames = {} }: { view: ModelsView; providerNa
                   ))}
                   {info?.provider.startsWith("plugin-") ? `${providerLabel(info.provider)} · ` : ""}
                   {scoreSummary(usage.scores)}
-                  {usage.unconfirmed ? <span className="model-use-warning">{t("请确认用途")}</span> : null}
+                  {models.roster.length > 1 && usage.unconfirmed ? <span className="model-use-warning">{t("请确认用途")}</span> : null}
                   {!info ? ` · ${t("该模型的服务商已删除或未配置 Key")}` : null}
                 </span>
               </button>
@@ -2588,13 +2659,28 @@ function PushSection() {
   const refreshSubscribed = () =>
     void currentSubscription().then((subscription) => setEndpoint(subscription?.endpoint ?? null));
 
-  useEffect(() => {
+  const reload = () => {
+    setLoadError(null);
     void loadPush().then((result) => (result.ok ? setView(result.view) : setLoadError(result.error)));
     refreshSubscribed();
+  };
+
+  useEffect(() => {
+    reload();
   }, []);
 
-  if (loadError) return <div className="note">{loadError}</div>;
-  if (!view) return <Empty>{t("正在读取推送设置…")}</Empty>;
+  if (!view) {
+    return (
+      <>
+        <PageHead title={t("通知")} desc={t("本机推送与已订阅的设备。")} />
+        {loadError ? (
+          <ErrorState title={t("推送设置加载失败")} error={loadError} onRetry={reload} />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </>
+    );
+  }
 
   const denied = supported && typeof Notification !== "undefined" && Notification.permission === "denied";
   const on = Boolean(endpoint && view.devices.some((device) => device.endpoint === endpoint));
@@ -2752,8 +2838,25 @@ export function MemorySection() {
     void reload();
   }, []);
 
-  if (loadError) return <div className="note">{loadError}</div>;
-  if (!config) return <Empty>{t("正在读取记忆设置…")}</Empty>;
+  if (!config) {
+    return (
+      <>
+        <PageHead title={t("记忆")} desc={t("所有助手共用同一份长期记忆。")} />
+        {loadError ? (
+          <ErrorState
+            title={t("记忆设置加载失败")}
+            error={loadError}
+            onRetry={() => {
+              setLoadError(null);
+              void reload();
+            }}
+          />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </>
+    );
+  }
 
   const shown = draftProvider ?? config.provider;
   const activeDesc = getMemoryProviderPanel(config.provider);
@@ -3123,7 +3226,21 @@ export function SkillsSection() {
   };
   const done = (message: string) => { void refresh(); setNotice(message); closeSub(); };
 
-  if (!view) return error ? <div className="badline">{error}</div> : <Empty>{t("正在读取技能…")}</Empty>;
+  if (!view) {
+    return (
+      <>
+        <PageHead
+          title={t("技能")}
+          desc={t("这里的技能所有助手都能用，任务按需读取。助手也能改 Hob 的技能；本机目录里的只读，去原处改。同名时 Hob 的技能优先，其次是本机目录。")}
+        />
+        {error ? (
+          <ErrorState title={t("技能加载失败")} error={error} onRetry={() => { setError(null); void refresh(); }} />
+        ) : (
+          <DelayedSkeleton kind="detail" />
+        )}
+      </>
+    );
+  }
   if (sub?.kind === "skill") return <SkillDetail skill={view.skills.find((skill) => skillKey(skill) === sub.key)} onDeleted={done} onRolledBack={() => void refresh()} />;
   if (sub?.kind === "importSkills") return <ImportSkills onDone={done} />;
 
@@ -3144,7 +3261,7 @@ export function SkillsSection() {
         </button>
         <button className={`tog${skill.enabled ? "" : " off"}`} aria-label={t("{name}启用", { name: skill.name })} aria-pressed={skill.enabled} onClick={() => void toggle(skill)} />
       </div>
-    )) : <Empty>{empty}</Empty>;
+    )) : <EmptyState size="compact" icon="book" title={empty} />;
   const hob = view.skills.filter((x) => x.source === "hob");
   const showLoreSkills = shouldShowLoreSkills(view);
   return (
@@ -3160,10 +3277,10 @@ export function SkillsSection() {
       <Group>
         <div className="lbl">{t("Hob 的技能")}</div>
         <div className="group-card settings-card">
-          {rows(hob, t("还没有技能，可以从其他工具导入"))}
+          {rows(hob, t("还没有技能"))}
           <button className="maddrow" onClick={() => openSub({ kind: "importSkills", title: t("导入技能") })}>
             <Icon name="plus" size={16} />
-            {t("从 Claude Code、Codex、pi 导入")}
+            {t("从其他工具导入")}
           </button>
         </div>
         {notice ? <div className="okline">{notice}</div> : null}
@@ -3242,8 +3359,8 @@ function ImportSkills({ onDone }: { onDone: (message: string) => void }) {
         <Seg items={SKILL_IMPORT_SOURCES} value={source} onChange={setSource} disabled={busy} />
       </Group>
       <Group>
-        {view === null ? (error ? null : <Empty>{t("正在读取…")}</Empty>) : !view.found ? (
-          <Empty>{t("未找到这个工具的技能目录。")}</Empty>
+        {view === null ? (error ? <ErrorState size="compact" title={t("读取失败")} error={error} onRetry={() => { setError(null); void loadSkillImports(source).then(setView).catch((e) => setError(errText(e))); }} /> : <DelayedSkeleton kind="list" compact />) : !view.found ? (
+          <EmptyState size="compact" icon="book" title={t("未找到技能目录")} />
         ) : (
           <div className="group-card settings-card">
             {view.skills.length ? view.skills.map((skill) => (

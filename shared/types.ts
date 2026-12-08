@@ -1909,10 +1909,22 @@ export interface UsageSettings {
 
 /**
  * 用量的来源：助手自己的对话、任务的会话，以及后台功能自己调模型的那几种。
- * 对话和任务从会话文件统计；动态是它自己的会话文件，主动联系是主对话里带标记的一轮；
- * 推荐提问、首页推荐、话题起名、头像标志物记在 system/background-usage.jsonl。
+ * 对话、任务、沉淀技能、定时任务、会话压缩和动态从会话文件统计；主动联系按轮次标记统计；
+ * 推荐提问、首页推荐、话题起名、头像标志物、头像构思记在 system/background-usage.jsonl。
  */
-export type UsageSource = "chat" | "job" | "feed" | "proactive" | "follow-up" | "home" | "topic-name" | "look";
+export type UsageSource =
+  | "chat"
+  | "job"
+  | "sediment"
+  | "routine"
+  | "compaction"
+  | "feed"
+  | "proactive"
+  | "follow-up"
+  | "home"
+  | "topic-name"
+  | "look"
+  | "avatar-cast";
 
 /** GET /api/usage 的一行：按天 × 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
 export interface UsageRow {

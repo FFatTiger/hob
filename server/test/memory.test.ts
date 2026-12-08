@@ -241,9 +241,13 @@ describe("插件加载", () => {
     expect(bundledPluginEntry("@local/lore-pi-extension")).toMatch(/lore-pi-extension\/index\.ts$/);
   });
 
-  it("本地记忆快照去掉原因和时间戳，保留指引和记忆正文里的条目时间标记", async () => {
+  it("本地记忆快照去掉动态快照头和英文说明，保留记忆正文里的条目时间标记，且会话内写入后不变、重开或压缩后更新", async () => {
     const body = [
-      "The following memory files have been loaded.",
+      "The following memory files have been loaded. Use the memory_write tool to persist important information.",
+      "- Decisions, preferences, and durable facts → MEMORY.md",
+      "- Day-to-day notes and running context → daily/<YYYY-MM-DD>.md",
+      "- Things to fix later or keep in mind → scratchpad tool",
+      "- Use memory_search to find past context across all memory files (keyword, semantic, or deep search).",
       "",
       "## MEMORY.md (long-term)",
       "<!-- 2026-11-24 06:02:18 [01a20d38] -->",
@@ -252,19 +256,22 @@ describe("插件加载", () => {
     const first = `base prompt\n\n## Memory\n(Snapshot before_agent_start at 2026-11-24 06:02:19. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\n${body}`;
     const second = `base prompt\n\n## Memory\n(Snapshot long_term_write at 2026-11-24 09:45:01. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\n${body}`;
     expect(stabilizeMemorySnapshot(first)).toBe(stabilizeMemorySnapshot(second));
-    expect(stabilizeMemorySnapshot(first)).toContain("(Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)");
+    expect(stabilizeMemorySnapshot(first)).not.toContain("Use memory_search");
+    expect(stabilizeMemorySnapshot(first)).not.toContain("The following memory files have been loaded");
     expect(stabilizeMemorySnapshot(first)).toContain("<!-- 2026-11-24 06:02:18 [01a20d38] -->");
+    expect(stabilizeMemorySnapshot(first)).toContain("User prefers tea.");
     expect(stabilizeMemorySnapshot(first)).not.toContain("Snapshot before_agent_start");
     expect(stabilizeMemorySnapshot(first)).not.toContain("06:02:19");
 
-    // 经 memoryRegistry.filterExtensions 包装后，before_agent_start 返回的 systemPrompt 同样稳定且不改动 base
+    // 经 memoryRegistry.filterExtensions 包装后：去掉英文说明、会话内冻住快照、session_compact 后刷新
+    let snapshotText = "User prefers tea.";
     const result = {
       extensions: [{
         path: "/x/pi-memory",
         tools: new Map([["memory_write", {}]]),
         handlers: new Map([["before_agent_start", [
           async (event: { systemPrompt: string }) => ({
-            systemPrompt: `${event.systemPrompt}\n\n## Memory\n(Snapshot session_start at 2026-11-24 10:11:12. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\n${body}`,
+            systemPrompt: `${event.systemPrompt}\n\n## Memory\n(Snapshot session_start at 2026-11-24 10:11:12. Use memory_read / memory_search for the authoritative latest state; recent writes may also be visible in tool-call history.)\nThe following memory files have been loaded.\n- Use memory_search to find past context.\n\n## MEMORY.md (long-term)\n${snapshotText}`,
           }),
         ]]]),
       }],
@@ -272,9 +279,68 @@ describe("插件加载", () => {
       runtime: {},
     } as unknown as Parameters<typeof memoryRegistry.filterExtensions>[0];
     const filtered = memoryRegistry.filterExtensions(result, "local");
-    const handler = filtered.extensions[0].handlers.get("before_agent_start")![0];
-    const out = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
-    expect(out.systemPrompt).toBe(stabilizeMemorySnapshot(first));
+    const handler = filtered.extensions[0].handlers.get("before_agent_start")![0]!;
+    const compactHandler = filtered.extensions[0].handlers.get("session_compact")![0]!;
+    const out1 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
+    expect(out1.systemPrompt).toBe("base prompt\n\n## Memory\n## MEMORY.md (long-term)\nUser prefers tea.");
+    expect(out1.systemPrompt).not.toContain("Use memory_search");
+    // 会话中途写入新记忆后，下一轮系统提示词保持一字不差
+    snapshotText = "User prefers tea.\nUser also drinks coffee.";
+    const out2 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
+    expect(out2.systemPrompt).toBe(out1.systemPrompt);
+    // 压缩后重新取最新快照
+    await compactHandler({}, {} as never);
+    const out3 = await handler({ systemPrompt: "base prompt" }, {} as never) as { systemPrompt: string };
+    expect(out3.systemPrompt).toContain("User also drinks coffee.");
+  });
+
+  it("真实会话调用 memory_write 后下一轮系统提示词一字不差，重开会话后看到新记忆且无英文说明", async () => {
+    const hob = makeHob({}, { memory: "local" });
+    try {
+      mkdirSync(join(hob.home, "system", "memory"), { recursive: true });
+      writeFileSync(join(hob.home, "system", "memory", "MEMORY.md"), "<!-- 2026-11-24 06:00:00 [00000001] -->\n初始记忆：喜欢早起跑步。\n");
+
+      const seenPrompts: string[] = [];
+      const state = await hob.runtime.router.ensure("hob");
+      state.session!.agent.subscribe((ev) => {
+        if (ev.type === "turn_start") seenPrompts.push(state.session!.systemPrompt);
+      });
+
+      hob.faux.setResponses([
+        call("memory_write", { target: "long_term", content: "新增记忆：喜欢喝乌龙茶。" }),
+        text("已经记下来了。"),
+        text("好的，没问题。"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "记住我喜欢喝乌龙茶" });
+      await hob.runtime.router.waitIdle("hob");
+      await hob.runtime.router.send("hob", { text: "下一轮再说句话" });
+      await hob.runtime.router.waitIdle("hob");
+
+      // Turn 1 (含 toolCall 后继续的那轮) 和 Turn 2 的系统提示词应完全相同，不含新记忆与英文说明
+      expect(seenPrompts.length).toBeGreaterThanOrEqual(3);
+      for (const prompt of seenPrompts) {
+        expect(prompt).toBe(seenPrompts[0]);
+        expect(prompt).toContain("初始记忆：喜欢早起跑步。");
+        expect(prompt).not.toContain("新增记忆：喜欢喝乌龙茶。");
+        expect(prompt).not.toContain("Use memory_search");
+        expect(prompt).not.toContain("The following memory files have been loaded");
+      }
+
+      // 重新打开会话后，系统提示词包含新写入的记忆
+      hob.runtime.router.releaseSessions();
+      const reopened = await hob.runtime.router.ensure("hob");
+      const reopenedPrompts: string[] = [];
+      reopened.session!.agent.subscribe((ev) => {
+        if (ev.type === "turn_start") reopenedPrompts.push(reopened.session!.systemPrompt);
+      });
+      hob.faux.setResponses([text("记得，你喜欢喝乌龙茶。")]);
+      await hob.runtime.router.send("hob", { text: "我喜欢喝什么茶？" });
+      await hob.runtime.router.waitIdle("hob");
+      expect(reopenedPrompts[0]).toContain("新增记忆：喜欢喝乌龙茶。");
+      expect(reopenedPrompts[0]).not.toContain("Use memory_search");
+    } finally {
+      hob.close();
+    }
   });
 });
 

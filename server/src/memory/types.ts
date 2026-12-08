@@ -38,6 +38,8 @@ export interface MemoryExtensionSpec {
   env?: Record<string, string>;
   filterTool?: (toolName: string) => boolean;
   stabilizePrompt?: (text: string) => string;
+  /** 同一会话内冻住首轮注入的记忆快照，直到会话重开或压缩后再重取。 */
+  freezePromptInSession?: boolean;
   bindExtensions?: boolean;
 }
 
@@ -82,6 +84,8 @@ export interface MemoryProviderAdapter {
 
   // 提示词 / 扩展 / 工具（单一事实源）
   promptLines(options?: { canWrite?: boolean }): string[];
+  /** 给后台一次性会话（如动态）直接放进系统提示词的记忆快照，不挂扩展和记忆工具。 */
+  readPromptMemory?(home: string): Promise<string | undefined>;
   allowedToolPatterns(): string[];
   getExtensionSpec?(home: string): MemoryExtensionSpec | undefined;
   getCustomTools?(ctx: MemoryTurnContext): Promise<ToolDefinition<any, any>[]>;

@@ -30,6 +30,7 @@ import { lookupFile } from "./files.ts";
 import { newId } from "./ids.ts";
 import { imageConfigured } from "./image.ts";
 import { conversationPick } from "./models.ts";
+import { completeWithUsage } from "./background-usage.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { textOfContent } from "./transcript.ts";
 
@@ -339,7 +340,7 @@ export class AvatarSeriesDesigner {
       ...(styleLabel ? { style: styleLabel } : {}),
       rows,
     });
-    const reply = await this.askCast(prompt, fresh.length + (needStyle ? 1 : 0));
+    const reply = await this.askCast(prompt, fresh.length + (needStyle ? 1 : 0), (options.face ? entries[0]?.assistants[0]?.id : undefined) ?? this.primaryAssistantId());
     if (!reply.ok) return reply;
     const answer = parseCastAnswer(reply.text, {
       faces: fresh.map(({ face }, index) => ({ id: face, name: rows[index]?.name ?? this.faceName(face), hasEmblem: Boolean(rows[index]?.emblem) })),
@@ -351,16 +352,22 @@ export class AvatarSeriesDesigner {
     return { ok: true, roles, ...(answer.styleEn ? { styleEn: answer.styleEn } : {}) };
   }
 
+  private primaryAssistantId(): string {
+    return this.runtime.store.assistants().find((assistant) => assistant.primary)?.id ?? "hob";
+  }
+
   /** 调一次选角模型：reasoning off，90 秒超时。没配模型、模型报错、超时都算失败，原因照实给。 */
-  private async askCast(prompt: string, lines: number): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  private async askCast(prompt: string, lines: number, assistantId: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     try {
       const ref = conversationPick(this.runtime.settings.settings.models, BLANK_ASSISTANT).ref;
       const model = await this.runtime.pi.model(ref);
       const piRuntime = await this.runtime.pi.runtime();
-      const response = await piRuntime.completeSimple(
+      const response = await completeWithUsage(
+        piRuntime,
         model,
         { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
         { reasoning: "off", maxTokens: Math.min(4000, 200 + lines * 120), signal: AbortSignal.timeout(CAST_TIMEOUT_MS), disableContinuation: true } as unknown as Parameters<typeof piRuntime.completeSimple>[2],
+        { home: this.runtime.home, source: "avatar-cast", assistantId },
       );
       if (response.stopReason === "error" || response.stopReason === "aborted") {
         return { ok: false, error: t("构思失败：{reason}", { reason: response.errorMessage || (response.stopReason === "aborted" ? t("90 秒内没有回答") : t("模型没有给出回答")) }) };

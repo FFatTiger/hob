@@ -815,13 +815,14 @@ export class FeedService {
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
     try {
+      const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}-judge.jsonl`),
         cwd: dir,
         model: picked.ref,
         thinking: picked.thinking,
-        memory: this.runtime.settings.memory().provider as "off" | "local" | "kioku" | "lore",
-        systemPrompt: () => this.judgeSystemPrompt(assistant),
+        memory: "off",
+        systemPrompt: () => this.judgeSystemPrompt(assistant, memory),
         tools: tools.map((tool) => tool.name),
         customTools: tools,
       });
@@ -873,17 +874,17 @@ export class FeedService {
   }
 
   /** 每日一轮的系统提示词：动态这一轮，加上关注清单那一段和这个助手的身份、职责、用户信息、规则、记忆。 */
-  systemPrompt(assistant: Assistant): string {
-    return [FEED_PROMPT, "", WATCH_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  systemPrompt(assistant: Assistant, memory?: string): string {
+    return [FEED_PROMPT, "", WATCH_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
   /** 判断会话的系统提示词：票里的判断说明，后面接和每日一轮一样的身份、职责、用户信息、规则、记忆。 */
-  judgeSystemPrompt(assistant: Assistant): string {
-    return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant)].join("\n");
+  judgeSystemPrompt(assistant: Assistant, memory?: string): string {
+    return [JUDGE_PROMPT, "", ...this.profilePrompt(assistant, memory)].join("\n");
   }
 
-  /** 两个会话共用的一段：身份、职责、用户信息、规则、本地记忆。 */
-  private profilePrompt(assistant: Assistant): string[] {
+  /** 两个会话共用的一段：身份、职责、用户信息、规则、记忆。 */
+  private profilePrompt(assistant: Assistant, preloadedMemory?: string): string[] {
     const general = this.runtime.settings.settings.general;
     const lines = [`你是「${assistant.name}」，职责：${assistant.duty}。`];
     if (assistant.dutyLong?.trim()) lines.push(`详细职责：${assistant.dutyLong.trim()}`);
@@ -895,9 +896,15 @@ export class FeedService {
     if (about.length) lines.push("", "用户：", ...about.map((line) => `- ${line}`));
     const rules = [...this.runtime.store.globalRules(), ...this.runtime.store.rules(assistant.id)];
     if (rules.length) lines.push("", "用户定的规则：", ...rules.map((rule) => `- ${rule.text}`));
-    const memory = this.memoryText();
+    const memory = preloadedMemory !== undefined ? (preloadedMemory || undefined) : this.memoryText();
     if (memory) lines.push("", "记忆里记着的（用户以前的偏好、决定和约定）：", memory);
     return lines;
+  }
+
+  private async loadMemoryText(): Promise<string> {
+    const loaded = await this.runtime.memory.readPromptMemory();
+    if (loaded !== undefined) return loaded;
+    return this.memoryText() ?? "";
   }
 
   private memoryText(): string | undefined {
@@ -1180,13 +1187,14 @@ export class FeedService {
     mkdirSync(dir, { recursive: true });
     const stamp = now.toISOString().replace(/[:.]/g, "-");
     try {
+      const memory = await this.loadMemoryText();
       const opened = await this.runtime.pi.open({
         file: join(dir, `${stamp}.jsonl`),
         cwd: dir,
         model: picked.model.ref,
         thinking: picked.model.thinking,
-        memory: this.runtime.settings.memory().provider as "off" | "local" | "lore",
-        systemPrompt: () => this.systemPrompt(assistant),
+        memory: "off",
+        systemPrompt: () => this.systemPrompt(assistant, memory),
         tools: [...tools.map((tool) => tool.name), "post_feed", "set_watch"],
         customTools: [...tools, this.postFeedTool(assistant.id, { maxPosts: DAILY_ROUND_POSTS }), this.setWatchTool(assistant.id)],
       });

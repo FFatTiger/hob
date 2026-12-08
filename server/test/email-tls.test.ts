@@ -12,8 +12,23 @@ import { SMTPServer } from 'smtp-server';
 const certPath = fileURLToPath(new URL('./fixtures/email-test-cert.pem', import.meta.url));
 const cert = readFileSync(certPath), key = readFileSync(new URL('./fixtures/email-test-key.pem', import.meta.url));
 const run = promisify(execFile);
-const host = '127.0.0.2';
-const child = async (script: string, trust = true) => run(process.execPath, ['--input-type=module', '-e', script], {
+const bindHost = '127.0.0.1';
+const host = 'mail.example.test';
+const dnsShim = `
+  import { createRequire } from 'node:module';
+  const require = createRequire(import.meta.url);
+  const dns = require('node:dns');
+  const origLookup = dns.lookup;
+  dns.lookup = (hostname, opts, cb) => {
+    if (typeof opts === 'function') { cb = opts; opts = {}; }
+    if (hostname === '${host}') {
+      if (opts?.all) return cb(null, [{ address: '${bindHost}', family: 4 }]);
+      return cb(null, '${bindHost}', 4);
+    }
+    return origLookup(hostname, opts, cb);
+  };
+`;
+const child = async (script: string, trust = true) => run(process.execPath, ['--input-type=module', '-e', `${dnsShim}\n${script}`], {
   cwd: process.cwd(), env: { ...process.env, NODE_EXTRA_CA_CERTS: trust ? certPath : '' }, timeout: 10000,
 });
 
@@ -72,7 +87,7 @@ const smtpChild = (port: number, socket: string) => `
 describe('email TLS connections', () => {
   it.each([['SSL'], ['STARTTLS']] as const)('IMAP %s performs a verified TLS handshake', async (mode) => {
     const fixture = imapServer(mode === 'SSL');
-    const port = await new Promise<number>((resolve, reject) => fixture.server.once('error', reject).listen(0, host, () => resolve((fixture.server.address() as import('node:net').AddressInfo).port)));
+    const port = await new Promise<number>((resolve, reject) => fixture.server.once('error', reject).listen(0, bindHost, () => resolve((fixture.server.address() as import('node:net').AddressInfo).port)));
     try {
       if (mode === 'SSL') await expect(child(imapChild(port, mode), false)).rejects.toThrow();
       await child(imapChild(port, mode));
@@ -82,7 +97,7 @@ describe('email TLS connections', () => {
   it.each([['SSL'], ['STARTTLS']] as const)('SMTP %s performs a verified TLS handshake', async (mode) => {
     let secureAuth = false, received = false;
     const smtp = new SMTPServer({ cert, key, secure: mode === 'SSL', onAuth(_auth, session, done) { secureAuth = session.secure; done(null, { user: 'sample' }); }, onData(stream, _session, done) { stream.on('data', () => { received = true; }); stream.on('end', () => done()); } });
-    const port = await new Promise<number>((resolve, reject) => smtp.once('error', reject).listen(0, host, () => resolve((smtp.server.address() as import('node:net').AddressInfo).port)));
+    const port = await new Promise<number>((resolve, reject) => smtp.once('error', reject).listen(0, bindHost, () => resolve((smtp.server.address() as import('node:net').AddressInfo).port)));
     try {
       await child(smtpChild(port, mode));
       expect(secureAuth).toBe(true);

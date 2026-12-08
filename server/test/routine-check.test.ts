@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Item, Routine } from "../../shared/types.ts";
@@ -103,7 +103,7 @@ describe("定时任务的检查脚本", () => {
       });
       await hob.runtime.routines.runNow(routine.id);
       const message = hob.runtime.router.items("hob").items.filter((item) => item.kind === "assistant").at(-1)!;
-      expect(message.kind === "assistant" ? message.text : "").toBe(join(hob.home, "assistants", "hob", "routines", routine.id));
+      expect(message.kind === "assistant" ? message.text : "").toBe(realpathSync(join(hob.home, "assistants", "hob", "routines", routine.id)));
 
       hob.runtime.routines.update(routine.id, { check: { script: "printf 'a%.0s' {1..9000}", then: "notify" } });
       await hob.runtime.routines.runNow(routine.id);

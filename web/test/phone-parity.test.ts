@@ -3,7 +3,8 @@
 // 浮层那两条要真的看画出来的像素：气泡本身还在消息流里，只量 DOM 位置看不出有没有被盖住。
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { launchTestBrowser } from "./chrome.ts";
 
 // 开发服务器第一次编译页面、开浏览器都慢，放开到 90 秒
 vi.setConfig({ testTimeout: 90_000 });
@@ -24,7 +25,7 @@ beforeAll(async () => {
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   base = `http://127.0.0.1:${address.port}`;
-  browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+  browser = await launchTestBrowser();
   context = await browser.newContext({ viewport: PHONE, deviceScaleFactor: 2, hasTouch: true, locale: "zh-CN" });
   page = await context.newPage();
   page.setDefaultTimeout(60_000);

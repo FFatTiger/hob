@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,32 +30,69 @@ function git(dir: string, ...args: string[]): string {
   });
 }
 
-function findHobPluginsDir(): string {
-  const candidates = [
-    resolve(import.meta.dirname, "../../../../../hob-plugins/.worktrees/lane-366"),
-    resolve(import.meta.dirname, "../../../../../hob-plugins"),
-    resolve(import.meta.dirname, "../../../../hob-plugins/.worktrees/lane-366"),
-    resolve(import.meta.dirname, "../../../../hob-plugins"),
-    resolve(import.meta.dirname, "../../../hob-plugins/.worktrees/lane-366"),
-    resolve(import.meta.dirname, "../../../hob-plugins"),
-  ];
-  const found = candidates.find((p) => existsSync(join(p, "github/server.mjs")));
-  if (!found) throw new Error("Cannot locate hob-plugins repository");
-  return found;
+const BUILD_INDEX_SCRIPT = `#!/usr/bin/env node
+import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+function filesIn(base, dir = base) {
+  const out = [];
+  for (const name of readdirSync(dir).sort()) {
+    const p = join(dir, name);
+    const st = lstatSync(p);
+    if (st.isDirectory()) out.push(...filesIn(base, p));
+    else if (st.isFile()) out.push(relative(base, p).split(sep).join("/"));
+  }
+  return out;
 }
+const apps = [];
+try {
+  for (const entry of readdirSync(join(root, "apps"), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const dir = join(root, "apps", entry.name);
+    JSON.parse(readFileSync(join(dir, "app.json"), "utf8"));
+    apps.push({ id: entry.name, path: "apps/" + entry.name, files: filesIn(dir) });
+  }
+} catch {}
+writeFileSync(join(root, "index.json"), JSON.stringify({ name: "Hob 官方", plugins: [], apps }, null, 2) + "\\n");
+`;
+
+const FAKE_GITHUB_SERVER = `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const TOOLS = [
+  {
+    name: "hob_login_status",
+    description: "Check GitHub login status",
+    inputSchema: { type: "object", properties: {} },
+    _meta: { ui: { visibility: ["app"] }, "hob/login": "status" },
+  },
+];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\\n");
+  if (msg.method === "initialize") {
+    reply({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fake-github", version: "1.0.0" } });
+  } else if (msg.method === "tools/list") {
+    reply({ tools: TOOLS });
+  } else if (msg.method === "tools/call") {
+    const signedIn = Boolean(process.env.GITHUB_PERSONAL_ACCESS_TOKEN);
+    reply({ content: [], structuredContent: { signedIn, account: signedIn ? "tester" : undefined } });
+  }
+});
+`;
 
 function makeBareSourceRepo(options: {
   apps?: Record<string, { manifest: Record<string, unknown>; files: Record<string, string> }>;
 } = {}): { bareDir: string; workDir: string } {
-  const pluginsRoot = findHobPluginsDir();
   const bareDir = tempDir("hob-bare-");
   const workDir = tempDir("hob-work-");
   git(bareDir, "init", "--bare", "-q", "-b", "main");
   git(workDir, "init", "-q", "-b", "main");
 
   mkdirSync(join(workDir, "scripts"), { recursive: true });
-  cpSync(join(pluginsRoot, "scripts/build-index.mjs"), join(workDir, "scripts/build-index.mjs"));
-  cpSync(join(pluginsRoot, "scripts/validate-apps.mjs"), join(workDir, "scripts/validate-apps.mjs"));
+  writeFileSync(join(workDir, "scripts/build-index.mjs"), BUILD_INDEX_SCRIPT);
 
   for (const [id, spec] of Object.entries(options.apps ?? {})) {
     const dir = join(workDir, "apps", id);
@@ -77,42 +114,24 @@ function makeBareSourceRepo(options: {
 }
 
 async function setupConnectedGitHubPlugin(hob: TestHob): Promise<void> {
-  const pluginsRoot = findHobPluginsDir();
-  const fakeMod = (await import(pathToFileURL(join(pluginsRoot, "github/test/fake-github.mjs")).href)) as {
-    startFakeGitHub: (cfg?: Record<string, unknown>) => Promise<{
-      env: () => Record<string, string>;
-      close: () => void;
-    }>;
-  };
-  const fake = await fakeMod.startFakeGitHub({
-    validTokens: ["ghp_valid_test_token_123456789012"],
-    usersByToken: {
-      ghp_valid_test_token_123456789012: { id: 42, login: "tester", name: "Tester" },
-    },
-  });
-  cleanups.push(() => fake.close());
-
-  const prevEnv = {
-    GITHUB_MCP_URL: process.env.GITHUB_MCP_URL,
-    GITHUB_API_URL: process.env.GITHUB_API_URL,
-    GITHUB_WEB_URL: process.env.GITHUB_WEB_URL,
-  };
-  const nextEnv = fake.env();
-  process.env.GITHUB_MCP_URL = nextEnv.GITHUB_MCP_URL;
-  process.env.GITHUB_API_URL = nextEnv.GITHUB_API_URL;
-  process.env.GITHUB_WEB_URL = nextEnv.GITHUB_WEB_URL;
-  cleanups.push(() => {
-    for (const [k, v] of Object.entries(prevEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  });
-
   const pluginDest = join(hob.home, "plugins", "github");
-  cpSync(join(pluginsRoot, "github"), pluginDest, {
-    recursive: true,
-    filter: (src) => !src.includes(`${join(pluginsRoot, "github", "test")}`),
-  });
+  mkdirSync(pluginDest, { recursive: true });
+  writeFileSync(join(pluginDest, "plugin.json"), JSON.stringify({
+    name: "github",
+    displayName: "GitHub",
+    version: "2.1.0",
+    userConfig: { GITHUB_PERSONAL_ACCESS_TOKEN: { type: "string", required: true, sensitive: true } },
+  }));
+  writeFileSync(join(pluginDest, "mcp.json"), JSON.stringify({
+    mcpServers: {
+      github: {
+        command: process.execPath,
+        args: ["${hob.plugin_root}/server.mjs"],
+        env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${user_config.GITHUB_PERSONAL_ACCESS_TOKEN}" },
+      },
+    },
+  }));
+  writeFileSync(join(pluginDest, "server.mjs"), FAKE_GITHUB_SERVER);
   // Install github plugin entry directly and save PAT config so PluginHost connects cleanly
   const sysDir = join(hob.home, "system");
   mkdirSync(sysDir, { recursive: true });

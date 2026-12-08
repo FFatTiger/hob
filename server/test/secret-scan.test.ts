@@ -117,8 +117,8 @@ describe("secret-scan rules and scanners", () => {
     ]);
   });
 
-  it("matches the secret scan rule list in hob-plugins/scripts/validate-apps.mjs", async () => {
-    const validatePath = findHobPluginsValidate();
+  const validatePath = findHobPluginsValidate();
+  it.skipIf(!validatePath)("matches the secret scan rule list in hob-plugins/scripts/validate-apps.mjs", async () => {
     expect(validatePath).toBeTruthy();
     const mod = (await import(pathToFileURL(validatePath!).href)) as {
       FORBIDDEN_FILES: Set<string>;

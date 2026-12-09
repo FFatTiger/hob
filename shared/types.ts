@@ -1639,6 +1639,8 @@ export interface ItemsPage {
   cards?: CardRecord[];
   delegations?: Delegation[];
   hasMore: boolean;
+  /** 使用 around= 定位某条时，表示目标之后（更新方向）是否还有更多条目。 */
+  hasMoreAfter?: boolean;
 }
 
 export interface Profile {

@@ -4481,6 +4481,11 @@ export async function loadFeed() {
 }
 
 /** 动态页和右栏共用的只读关注清单。 */
+/** 关注清单进页才拉（票 386）；助手信息、关注页、后台功能设置也要用，没拉过就拉一次。 */
+export function ensureFeedWatch(): void {
+  if (!state.feedWatch && !state.feedWatchLoading) void loadFeedWatch();
+}
+
 export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView } | { ok: false; error: string }> {
   set((s) => ({ feedWatchLoading: s.feedWatch === null, feedWatchError: null }));
   try {

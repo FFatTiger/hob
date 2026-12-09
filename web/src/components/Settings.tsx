@@ -132,6 +132,7 @@ import {
   testProviderConnection,
   useApp,
   type Theme,
+  ensureFeedWatch,
 } from "../store.ts";
 import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
@@ -2421,6 +2422,7 @@ function WorkSection() {
  * 动态和主动联系开着时，行下面展开它们原来的细项；每行右边写最近 7 天花了多少（没有就不写）。
  */
 function BackgroundSection() {
+  useEffect(ensureFeedWatch, []);
   const s = useApp();
   const feedback = useSaveFeedback();
   const general = s.settings.settings.general;

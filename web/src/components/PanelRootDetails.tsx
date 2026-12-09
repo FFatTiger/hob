@@ -12,7 +12,7 @@ import { jobStatusIcon } from "./status-meta.tsx";
 import { DetailRow } from "./DetailRow.tsx";
 import { appsInPlace, AssistantApps } from "./Apps.tsx";
 import { groupSidebarFiles, routineSummary, sidebarInfoValues } from "../sidebar-data.ts";
-import { assistantSessionKey, focusComposer, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openKnowledge, openPlugins, openSidebarPage, useApp } from "../store.ts";
+import { assistantSessionKey, ensureFeedWatch, focusComposer, loadAssistantSkills, loadAssistantTopicConfig, loadGroupProfile, loadSidebarCollections, loadSidebarFiles, loadSidebarJobs, openFilePreview, openJob, openKnowledge, openPlugins, openSidebarPage, useApp } from "../store.ts";
 import { exportConversationMarkdown } from "../download.ts";
 import { fmtBytes, fmtDuration, fmtElapsed, fmtWhen } from "../util.ts";
 
@@ -61,6 +61,7 @@ export function PanelRootDetails({ groupId, topicId, part, desktopRow, modelsRow
   // 这个会话里的应用（按创建它的会话分）：有才多一栏
   const appsHere = appsInPlace(s.apps ?? [], { assistantId: aid, groupId, topicId }, s.groups ?? []);
   const hasApps = appsHere.length > 0;
+  useEffect(() => { if (!groupId && !isAssistantTopic) ensureFeedWatch(); }, [groupId, isAssistantTopic]);
   const watchCount = !groupId && !isAssistantTopic ? (s.feedWatch?.groups.find((group) => group.assistantId === aid)?.items.length ?? 0) : 0;
   const tabs: { key: typeof tab; label: string }[] = [{ key: "jobs", label: t("任务") }, { key: "files", label: t("文件") }, ...(hasApps ? [{ key: "apps" as const, label: t("应用") }] : [])];
   const sentinel = useRef<HTMLDivElement>(null);

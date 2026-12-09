@@ -23,7 +23,11 @@ import {
   groupById,
   groupChatItems,
   groupSpeaking,
+  jumpToLatestGroupItems,
+  jumpToLatestItems,
   leaveChat,
+  loadNewerGroupItems,
+  loadNewerItems,
   loadOlderGroupItems,
   openAddProvider,
   openSettings,
@@ -117,16 +121,25 @@ function useStickToBottom(
   firstId: string | undefined,
   mineLast: boolean,
   jumping: boolean,
+  hasMoreAfter = false,
 ) {
   const [stuck, setStuck] = useState(true);
   const pinned = useRef(true);
-  const seen = useRef<{ key: string; len: number; firstId?: string }>({ key: "", len: 0 });
+  const hasMoreAfterRef = useRef(hasMoreAfter);
+  hasMoreAfterRef.current = hasMoreAfter;
+  const seen = useRef<{ key: string; len: number; firstId?: string; hasMoreAfter: boolean }>({ key: "", len: 0, hasMoreAfter: false });
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const box = () => ({ top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight });
     const onScroll = () => {
+      if (hasMoreAfterRef.current) {
+        pinned.current = false;
+        setStuck(false);
+        expect.current = el.scrollTop;
+        return;
+      }
       const next = afterScroll(pinned.current, expect.current, box());
       expect.current = next.expect;
       if (next.stuck !== pinned.current) {
@@ -135,6 +148,11 @@ function useStickToBottom(
       }
     };
     const ro = new ResizeObserver(() => {
+      if (hasMoreAfterRef.current) {
+        pinned.current = false;
+        expect.current = el.scrollTop;
+        return;
+      }
       expect.current = expectAfterResize(pinned.current, expect.current, box());
       if (pinned.current) el.scrollTop = expect.current;
     });
@@ -152,8 +170,8 @@ function useStickToBottom(
     const el = ref.current;
     if (!el) return;
     const last = seen.current;
-    seen.current = { key: resetKey, len, firstId };
-    if (jumping) {
+    seen.current = { key: resetKey, len, firstId, hasMoreAfter };
+    if (jumping || hasMoreAfter) {
       pinned.current = false;
       setStuck(false);
       expect.current = el.scrollTop;
@@ -164,12 +182,12 @@ function useStickToBottom(
       setStuck(true);
       el.scrollTop = el.scrollHeight;
       expect.current = el.scrollTop;
-    } else if (len > last.len && last.firstId === firstId && (pinned.current || mineLast)) {
+    } else if (!last.hasMoreAfter && len > last.len && last.firstId === firstId && (pinned.current || mineLast)) {
       pinned.current = true;
       setStuck(true);
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
-  }, [ref, expect, resetKey, len, firstId, mineLast, jumping]);
+  }, [ref, expect, resetKey, len, firstId, mineLast, jumping, hasMoreAfter]);
 
   const toBottom = () => {
     const el = ref.current;
@@ -258,6 +276,7 @@ function useOlderMessages(
   expect: React.RefObject<number>,
   group = false,
   topicId?: string | null,
+  hasMoreAfter = false,
 ) {
   const anchor = useRef<{ id: string; top: number; key: string } | null>(null);
   const lastFirst = useRef<{ key: string; id?: string }>({ key: "" });
@@ -285,6 +304,9 @@ function useOlderMessages(
     if (!el || !id) return;
     capture();
     if (el.scrollTop < 120) void (group ? loadOlderGroupItems(id) : loadOlderItems(id, false, topicId));
+    if (hasMoreAfter && el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+      void (group ? loadNewerGroupItems(id) : loadNewerItems(id, false, topicId));
+    }
   };
 }
 
@@ -293,6 +315,13 @@ const OlderStatus = memo(function OlderStatus({ id, group = false, topicId }: { 
   const page = useAppSelect((s) => (group ? s.groupPages?.[key] : s.itemPages?.[key]));
   if (!page?.hasMore && !page?.loading && !page?.error) return null;
   return <div className="older-messages" role="status">{page.error ? <button onClick={() => id && void (group ? loadOlderGroupItems(id, true) : loadOlderItems(id, true, topicId))}>{t("读取失败：{error}", { error: page.error })} · {t("重试")}</button> : page.loading ? <DelayedText text={t("正在读取更早的消息…")} /> : null}</div>;
+});
+
+const NewerStatus = memo(function NewerStatus({ id, group = false, topicId }: { id: string | null; group?: boolean; topicId?: string | null }) {
+  const key = group ? (id ?? "") : assistantSessionKey(id ?? "", topicId);
+  const page = useAppSelect((s) => (group ? s.groupPages?.[key] : s.itemPages?.[key]));
+  if (!page?.loadingAfter && !page?.afterError) return null;
+  return <div className="older-messages" role="status">{page.afterError ? <button onClick={() => id && void (group ? loadNewerGroupItems(id, true) : loadNewerItems(id, true, topicId))}>{t("读取失败：{error}", { error: page.afterError })} · {t("重试")}</button> : page.loadingAfter ? <DelayedText text={t("正在读取更新的消息…")} /> : null}</div>;
 });
 
 /** 最后一条是不是自己刚发的（转自别的助手的不算）。 */
@@ -614,6 +643,7 @@ const ConversationBody = memo(function ConversationBody({
   loaded,
   loading,
   error,
+  hasMoreAfter,
   empty,
   busy,
   scrollId,
@@ -632,6 +662,7 @@ const ConversationBody = memo(function ConversationBody({
   loaded: boolean;
   loading: boolean;
   error: string | null;
+  hasMoreAfter: boolean;
   empty: boolean;
   busy: boolean;
   scrollId: string | null;
@@ -659,15 +690,23 @@ const ConversationBody = memo(function ConversationBody({
       ) : !loaded && loading ? (
         <DelayedSkeleton kind="chat" />
       ) : isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
+      {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
-      {think.mounted && g ? <GroupThinking g={g} /> : think.mounted && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
-      <FollowUpStrip items={suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
+      {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
+      <FollowUpStrip items={hasMoreAfter ? undefined : suggestions} group={Boolean(g)} prefix={groupSuggestionPrefix(g, items, assistants)} onPick={(text) => {
         const hasText = typeof getState === "function" ? composerDraft(getState()).text.length > 0 : false;
         setText(text);
         if (!hasText) void send();
       }} />
     </div></div>
-    <JumpToBottom show={!stick.atBottom} busy={busy} onClick={stick.toBottom} />
+    <JumpToBottom
+      show={!stick.atBottom || hasMoreAfter}
+      busy={busy && !hasMoreAfter}
+      onClick={() => {
+        if (hasMoreAfter && scrollId) void (g ? jumpToLatestGroupItems(scrollId) : jumpToLatestItems(scrollId, sessionTopicId));
+        else stick.toBottom();
+      }}
+    />
   </>;
 });
 
@@ -696,6 +735,7 @@ function pickConversationView(s: State) {
   const ip = sessionKey ? s.itemPages?.[sessionKey] : undefined;
   const loading = Boolean((g ? gp?.initLoading : ip?.initLoading) && !loaded);
   const error = !loaded ? (g ? gp?.initError ?? null : ip?.initError ?? null) : null;
+  const hasMoreAfter = Boolean(g ? gp?.hasMoreAfter : ip?.hasMoreAfter);
   const busy = g ? g.busy.length > 0 : isNewTopic ? false : topic ? topic.busy : Boolean(a?.busy);
   const gen = g ? (s.groupGen[g.id] ?? 0) : isNewTopic ? 0 : sessionKey ? (s.itemGen[sessionKey] ?? 0) : 0;
   const scrollTarget = targetKey && s.scrollTarget?.key === targetKey ? s.scrollTarget : null;
@@ -712,6 +752,7 @@ function pickConversationView(s: State) {
     loaded,
     loading,
     error,
+    hasMoreAfter,
     busy,
     gen,
     scrollTarget,
@@ -738,7 +779,7 @@ function useConversationView() {
 
 export const Chat = memo(function Chat() {
   const view = useConversationView();
-  const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
+  const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, hasMoreAfter, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
   const { sideCollapsed, collapsed } = useAppSelect((s) => ({ sideCollapsed: s.sideCollapsed, collapsed: s.collapsed }), shallow);
   const scrollRef = useRef<HTMLDivElement>(null);
   const jumping = Boolean(scrollTarget);
@@ -747,8 +788,8 @@ export const Chat = memo(function Chat() {
   const think = useLeave(thinking, 180);
 
   const expect = useRef(0);
-  const onScroll = useOlderMessages(scrollRef, scrollId, key, items[0]?.id, expect, Boolean(g), topic?.id);
-  const stick = useStickToBottom(scrollRef, expect, key, items.length, items[0]?.id, isMine(items.at(-1)), jumping);
+  const onScroll = useOlderMessages(scrollRef, scrollId, key, items[0]?.id, expect, Boolean(g), topic?.id, hasMoreAfter);
+  const stick = useStickToBottom(scrollRef, expect, key, items.length, items[0]?.id, isMine(items.at(-1)), jumping, hasMoreAfter);
   useJumpToTarget(scrollRef, targetKey, scrollTarget, items.length, stick.jumpTo);
 
   return (
@@ -777,6 +818,7 @@ export const Chat = memo(function Chat() {
         loaded={loaded}
         loading={loading}
         error={error}
+        hasMoreAfter={hasMoreAfter}
         empty={empty}
         busy={busy}
         scrollId={scrollId}
@@ -1033,7 +1075,7 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
 /** 手机上点助手行后切到对话页。 */
 export const ChatPage = memo(function ChatPage() {
   const view = useConversationView();
-  const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
+  const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, hasMoreAfter, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
   const think = useLeave(thinking, 180);
   const scrollRef = useRef<HTMLDivElement>(null);
   const jumping = Boolean(scrollTarget);
@@ -1041,8 +1083,8 @@ export const ChatPage = memo(function ChatPage() {
   const scrollId = g ? g.id : sel;
 
   const expect = useRef(0);
-  const onScroll = useOlderMessages(scrollRef, scrollId, key, items[0]?.id, expect, Boolean(g), topic?.id);
-  const stick = useStickToBottom(scrollRef, expect, key, items.length, items[0]?.id, isMine(items.at(-1)), jumping);
+  const onScroll = useOlderMessages(scrollRef, scrollId, key, items[0]?.id, expect, Boolean(g), topic?.id, hasMoreAfter);
+  const stick = useStickToBottom(scrollRef, expect, key, items.length, items[0]?.id, isMine(items.at(-1)), jumping, hasMoreAfter);
   useJumpToTarget(scrollRef, targetKey, scrollTarget, items.length, stick.jumpTo);
 
   return (
@@ -1071,6 +1113,7 @@ export const ChatPage = memo(function ChatPage() {
         loaded={loaded}
         loading={loading}
         error={error}
+        hasMoreAfter={hasMoreAfter}
         empty={empty}
         busy={busy}
         scrollId={scrollId}

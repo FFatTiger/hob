@@ -92,7 +92,28 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type FeedPost, type HobApi } from "./api.ts";
+import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
+
+function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
+  const opts = typeof query === "string" ? { before: query } : (query ?? {});
+  const limit = opts.limit ?? defaultLimit;
+  if (opts.around) {
+    const idx = all.findIndex((item) => item.id === opts.around);
+    if (idx !== -1) {
+      const halfBefore = Math.floor((limit - 1) / 2);
+      let start = Math.max(0, idx - halfBefore);
+      const end = Math.min(all.length, start + limit);
+      start = Math.max(0, end - limit);
+      return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: end < all.length };
+    }
+    const start = Math.max(0, all.length - limit);
+    return { slice: all.slice(start), hasMore: start > 0, hasMoreAfter: false };
+  }
+  const found = opts.before ? all.findIndex((item) => item.id === opts.before) : all.length;
+  const end = found === -1 ? all.length : found;
+  const start = Math.max(0, end - limit);
+  return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
+}
 import { currentLocale } from "../../shared/i18n.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
@@ -5940,19 +5961,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         localMemory: clone(memory.localMemory),
       };
     },
-    items: async (assistantId, before, limit = 50) => {
-      const all = db.items[assistantId] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    items: async (assistantId, query) => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals)),
         jobs: clone(Object.values(db.jobs)),
         drafts: clone(Object.values(db.drafts)),
         delegations: clone(Object.values(db.delegations)),
         cards: clone(Object.values(db.cards)),
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
       };
     },
     exportAssistant: async (assistantId, topicId) => {
@@ -6122,19 +6141,17 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "assistant_topic", topic: clone(topic) });
       return clone(topic);
     },
-    assistantTopicItems: async (assistantId, topicId, before, limit = 50) => {
-      const all = db.items[`${assistantId}@${topicId}`] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    assistantTopicItems: async (assistantId, topicId, query) => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[`${assistantId}@${topicId}`] ?? [], query);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.assistantId === assistantId && a.topicId === topicId)),
         jobs: clone(Object.values(db.jobs).filter((j) => j.assistantId === assistantId && j.topicId === topicId)),
         drafts: [],
         delegations: [],
         cards: [],
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
       };
     },
     sendAssistantTopicMessage: async (assistantId, topicId, body) => {
@@ -6623,17 +6640,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       // 群归档，话题跟着归档：每个话题各发一个 group_removed
       for (const id of topics) emit({ type: "group_removed", id });
     },
-    groupItems: async (groupId, before, limit = 50): Promise<GroupItemsPage> => {
-      const all = db.groupItems[groupId] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    groupItems: async (groupId, query): Promise<GroupItemsPage> => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.groupItems[groupId] ?? [], query);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.groupId === groupId)),
         jobs: clone(Object.values(db.jobs).filter((j) => j.groupId === groupId)),
         cards: clone(Object.values(db.cards).filter((card) => card.groupId === groupId)),
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
       };
     },
     exportGroup: async (groupId) => {

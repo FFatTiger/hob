@@ -121,6 +121,10 @@ vi.mock("./store.ts", () => ({
   stopGroup: vi.fn(),
   loadOlderItems: vi.fn(),
   loadOlderGroupItems: vi.fn(),
+  loadNewerItems: vi.fn(),
+  loadNewerGroupItems: vi.fn(),
+  jumpToLatestItems: vi.fn(),
+  jumpToLatestGroupItems: vi.fn(),
   retryPending: vi.fn(),
   discardPending: vi.fn(),
 }));

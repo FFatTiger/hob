@@ -4,8 +4,8 @@ import { t } from "../../../shared/i18n.ts";
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { Icon } from "../icons.tsx";
 
-type View = { s: number; x: number; y: number };
-type Size = { w: number; h: number };
+export type View = { s: number; x: number; y: number };
+export type Size = { w: number; h: number };
 type Point = { x: number; y: number };
 
 /** 铺开时四周留的空。 */
@@ -19,6 +19,14 @@ export function fitScale(img: Size, area: Size): number {
   const vh = Math.max(area.h - GAP * 2, 1);
   if (img.h / img.w > (2 * vh) / vw) return Math.min(1, vw / img.w);
   return Math.min(vw / img.w, vh / img.h, 2);
+}
+
+/**
+ * 大图的位置和大小：宽高始终是原图的像素数，缩放交给 transform。
+ * 放大的时候是拿原图去放大（不是把图缩死再拉），缩放百分比也按原图算。
+ */
+export function imageStyle(img: Size, view: View): { width: number; height: number; transform: string } {
+  return { width: img.w, height: img.h, transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` };
 }
 
 /** 放大的上限：原图的 2 倍，或者铺开大小的 4 倍，取大的。 */
@@ -240,7 +248,7 @@ export function ImageViewer({ src, thumb, download, name, onClose }: { src: stri
         onLoad={(event) => setImg({ w: event.currentTarget.naturalWidth || 300, h: event.currentTarget.naturalHeight || 150 })}
         onError={() => setFailed(true)}
         className={animate ? "iv-img iv-anim" : "iv-img"}
-        style={img && view ? { width: img.w, height: img.h, transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` } : { visibility: "hidden" }}
+        style={img && view ? imageStyle(img, view) : { visibility: "hidden" }}
       />
       {!img && !failed ? (
         <div className="iv-wait">

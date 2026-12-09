@@ -331,14 +331,16 @@ button.hob-row { cursor: pointer; }
 .screen.strip { height: auto; padding: var(--sp-3) var(--sp-6); font-size: var(--fs-xs); line-height: 1.65; border-radius: var(--r-md); }
 .panelwrap.wide > .panel { width: 100%; }
 
-/* 正在生成图片：卡片底色上铺素色小方块（canvas 画），下面一行状态；图到了方块淡出、原图由模糊变清楚 */
-.igen { width: 320px; max-width: 100%; margin: var(--sp-4) 0 var(--sp-1); }
+/* 正在生成图片：卡片底色上铺素色小方块（canvas 画），下面一行状态；图到了方块淡出、原图由模糊变清楚。
+   宽度跟其他卡片一样走 --card-w（窄屏收到 100%），高度由 frame 上写着的宽高比算出来 */
+.igen { width: min(var(--card-w, 320px), 100%); margin: var(--sp-4) 0 var(--sp-1); }
 .igen-stage { margin: var(--sp-1) var(--sp-1) var(--sp-5); font-size: var(--fs-base); color: var(--text2); }
-.igen-frame { position: relative; border-radius: var(--r-xl); overflow: hidden; }
+.igen-frame { position: relative; border-radius: var(--r-xl); overflow: hidden; background: var(--bubble); }
+/* 进度方块的画布和最终的图都铺满 frame；图用 contain：比例和 frame 不完全一致时留边，不裁掉内容 */
 .igen-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .igen-pct { position: absolute; right: 6px; bottom: 6px; padding: var(--sp-2) var(--sp-5); border-radius: var(--r-pill); border: 1px solid var(--line); background: var(--bubble); color: var(--text); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
 .igen-img { position: absolute; inset: 0; padding: 0; border: 0; background: none; cursor: zoom-in; }
-.igen-img img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; filter: blur(14px); transform: scale(1.04); transition: opacity 700ms var(--ease-in), filter 900ms var(--ease-in), transform 900ms var(--ease-in); }
+.igen-img img { display: block; width: 100%; height: 100%; object-fit: contain; opacity: 0; filter: blur(14px); transform: scale(1.04); transition: opacity 700ms var(--ease-in), filter 900ms var(--ease-in), transform 900ms var(--ease-in); }
 .igen.reveal .igen-img img, .igen.shown .igen-img img { opacity: 1; filter: none; transform: none; }
 .igen.shown .igen-img img { transition: none; }
 .igen-cap { display: flex; justify-content: space-between; gap: var(--sp-6); margin-top: var(--sp-4); padding: 0 var(--sp-1); font-size: var(--fs-sm); color: var(--text3); }
@@ -1812,6 +1814,11 @@ svg.i {
   overflow-wrap: anywhere;
   overflow-x: clip;
 }
+/* 正文里的图片（![..](路径)）：不超过气泡可用宽，高度按原图比例；带类名的图片（头像、图标）另有自己的尺寸，用 :where 让它们照样生效 */
+:where(.b, .u) img {
+  max-width: 100%;
+  height: auto;
+}
 .u {
   align-self: flex-end;
   max-width: min(500px, 100%);
@@ -2130,12 +2137,15 @@ svg.i {
  * 对话里的小卡片一个样子：同宽（--card-w）、圆角和气泡一样 18px、左边 40px 的图标位（头像 / 文件图标 / 播放键），
  * 标题 14.5px、下面一行灰字；和气泡同一节奏，上 8px、下不留。任务详情里的文件列表不受影响。
  */
+/* 图片卡不占满 --card-w：宽度按图自己的大小来，超过才收到上限（见 .imgcard） */
 .col > .filecard,
-.col > .imgcard,
 .col > .media-audio,
 .col > .media-video {
   width: var(--card-w);
   max-width: 100%;
+  margin: var(--sp-4) 0 0;
+}
+.col > .imgcard {
   margin: var(--sp-4) 0 0;
 }
 /* 提问卡和小卡片同样的内边距 */
@@ -2291,11 +2301,15 @@ svg.i {
 .media-video { width: 320px; max-width: 100%; overflow: hidden; border-radius: var(--r-xl); background: var(--bubble); }
 .media-video video { display: block; width: 100%; max-height: 360px; background: #000; }
 .media-video button { display: block; width: 100%; padding: var(--sp-3) var(--sp-6); border: 0; background: none; text-align: left; font-size: var(--fs-xs); color: var(--text2); cursor: pointer; }
-/* 对话里的图片：缩略图，点开全屏 */
+/*
+ * 对话里的图片：缩略图，点开全屏。
+ * 宽度跟着可用宽度走（气泡 / 列宽，最多 --card-w），高度按原图比例算，不写死高度、也不裁切：
+ * 卡片是 fit-content，图片按原尺寸参与排版，超过上限才由 max-width 收窄；窄屏只有 100% 一个上限。
+ */
 .imgcard {
   display: block;
-  width: 320px;
-  max-width: 100%;
+  width: fit-content;
+  max-width: min(var(--card-w), 100%);
   margin: var(--sp-4) 0 var(--sp-1);
   padding: 0;
   border: 0;
@@ -2306,16 +2320,21 @@ svg.i {
 }
 .imgcard img {
   display: block;
-  width: 100%;
-  max-height: 320px;
-  object-fit: cover;
+  width: auto;
+  height: auto;
+  max-width: min(var(--card-w), 100%);
+  /* 特别长的竖图不让一张图占掉好几屏；收窄时按比例缩，不裁切 */
+  max-height: min(60vh, 520px);
+  object-fit: contain;
   border-radius: var(--r-xl);
   background: var(--bubble);
 }
 .imgcard.testshot {
-  width: 320px;
-  max-width: 100%;
+  max-width: min(var(--card-w, 320px), 100%);
   margin: 0;
+}
+.imgcard.testshot img {
+  max-width: 100%;
 }
 .mmsgs .col {
   --card-w: 88%;
@@ -4022,29 +4041,29 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   align-items: flex-end;
   gap: var(--sp-2);
 }
+/* 展开后的单张照片：宽度跟着容器走（窄屏按可用宽收），高度按原图比例，不硬裁 */
 .album-item {
   display: block;
   padding: 0;
   cursor: zoom-in;
-  width: 220px;
+  width: min(220px, 100%);
   border-radius: var(--r-xl);
   overflow: hidden;
 }
 .album-item img {
   display: block;
-  width: 100%;
-  max-height: 340px;
-  object-fit: cover;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(60vh, 520px);
+  object-fit: contain;
 }
 .u-album.open {
   align-items: flex-start;
 }
 @media (min-width: 768px) {
   .album-stack { --w: 200px; }
-  .album-item { width: 260px; }
-}
-.mmsgs .album-item img {
-  max-height: 300px;
+  .album-item { width: min(260px, 100%); }
 }
 .replybox {
   display: flex;

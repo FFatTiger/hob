@@ -92,6 +92,7 @@ import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
+import type { WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView } from "../../shared/webhooks.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -223,6 +224,8 @@ export interface State {
   appsSettingsError: string | null;
   appsProbe: AppsProbe | null;
   backupTick: number;
+  /** 入站 Webhook 变了（设置页按它重拉） */
+  webhookTick: number;
   storage: { stats: StorageStats | null; refreshing: boolean; cleaning: boolean; lastResult: CleanupRunResult | null; error: string | null };
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
@@ -505,6 +508,7 @@ function initial(): State {
     appsSettingsError: null,
     appsProbe: null,
     backupTick: 0,
+    webhookTick: 0,
     storage: { stats: null, refreshing: false, cleaning: false, lastResult: null, error: null },
     page: "main",
     pluginId: null,
@@ -1927,6 +1931,10 @@ function applyEventState(ev: HobEvent) {
       break;
     case "backup":
       set((s) => ({ backupTick: s.backupTick + 1 }));
+      break;
+    case "webhooks":
+      // 设置页的 Webhook 分栏开着就重拉：一页的数据不多，变了整份换
+      if (state.section === "webhooks") set((s) => ({ webhookTick: s.webhookTick + 1 }));
       break;
     case "app-updates":
       set({ appUpdates: ev.updates });
@@ -4297,6 +4305,29 @@ export async function loadApps() {
 }
 
 /** 设置 → 应用：现在的方式、端口、对外地址。改在启动配置里改，这里只读。 */
+// ---------- 入站 Webhook：设置页上的新建、改、删、换密钥、试跑都走这里 ----------
+
+export async function createWebhook(body: WebhookInput): Promise<WebhookCredential> {
+  return api.createWebhook(body);
+}
+
+export async function patchWebhook(id: string, patch: WebhookPatch): Promise<WebhookView | undefined> {
+  const { webhook } = await api.patchWebhook(id, patch);
+  return webhook;
+}
+
+export async function deleteWebhook(id: string): Promise<void> {
+  await api.deleteWebhook(id);
+}
+
+export async function rotateWebhookSecret(id: string): Promise<WebhookCredential> {
+  return api.rotateWebhookSecret(id);
+}
+
+export async function testWebhook(id: string): Promise<{ receipt?: WebhookReceipt; runId?: string }> {
+  return api.testWebhook(id);
+}
+
 export async function loadAppsSettings() {
   set((s) => ({ appsSettingsLoading: s.appsSettings === null, appsSettingsError: null }));
   try { const settings = await api.appsSettings(); set({ appsSettings: settings, appsSettingsLoading: false, appsSettingsError: null }); }

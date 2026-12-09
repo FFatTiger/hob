@@ -93,6 +93,30 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 - **Favorites, search and export**: favorite a message, search every conversation, export one as Markdown.
 - **Usage**: requests, tokens and estimated cost by model, by assistant and by background feature. Everything that calls a model without you asking (the feed, proactive messages, suggestions, topic titles) can be turned off in one place under **Settings → Background features**.
 
+## Inbound webhooks
+
+Other programs can put Hob to work: when a phone automation script finishes, GitHub receives a push or a router reconnects, POST a JSON body to a fixed URL and Hob starts a background job for the assistant you chose or posts a message into its conversation, as you configured.
+
+Create one under **Settings → Webhooks**: pick the assistant, what to do on delivery (start a job or post a message) and a short instruction for the assistant. Creating it shows the **inbound URL** and **secret** once, ready to paste into the sender; afterwards the list only shows a mask and the only way to get a working secret is to rotate it:
+
+```bash
+curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
+  -H "Authorization: Bearer whsec_xxxx" \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Id: run-20260912-0912" \
+  -H "X-Webhook-Event: script.done" \
+  -d '{"script":"shuabao","status":"done","rows":38}'
+```
+
+- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the body sent as `X-Webhook-Signature: sha256=<value>`. Only a hash of the secret is stored; the file never holds it in plain text.
+- **Deduplication**: the same delivery id (`X-Webhook-Id` or `Idempotency-Key`) runs once, so retries never start a second job.
+- **Filtering**: accept only certain event types (`X-Webhook-Event`), and/or match payload fields with `field=value` including dotted paths such as `meta.script`. Anything that does not match is recorded as skipped instead of bothering the assistant.
+- **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock that URL for 15 minutes.
+- **Delivery log**: the settings page lists the last 100 deliveries with the outcome (accepted, duplicate, skipped, rejected), status code and job id, plus a **Run now** button.
+- Bodies are capped at 256 KB and truncated to 48000 characters for the assistant; the body is marked as external data, not instructions.
+
+The host in the URL follows the address you opened Hob at, which also works behind a reverse proxy. To pin another one, set `HOB_WEBHOOK_BASE_URL=https://hob.example.com` and restart Hob.
+
 ## Quick start
 
 You need Node.js 22 or newer and an API key for at least one model provider.

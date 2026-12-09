@@ -23,6 +23,7 @@ import type { PiHost } from "./pi.ts";
 import type { ProviderService } from "./providers.ts";
 import type { RouterManager } from "./router.ts";
 import type { JobManager } from "./jobs.ts";
+import type { WebhookManager } from "./webhooks.ts";
 import type { RoutineScheduler } from "./routines.ts";
 import type { ProactiveService } from "./proactive.ts";
 import type { FeedService } from "./feed.ts";
@@ -41,6 +42,8 @@ import { PushService as PushServiceImpl } from "./push.ts";
 import { ProviderService as ProviderServiceImpl } from "./providers.ts";
 import { RouterManager as RouterManagerImpl } from "./router.ts";
 import { RoutineScheduler as RoutineSchedulerImpl } from "./routines.ts";
+import { WebhookManager as WebhookManagerImpl } from "./webhooks.ts";
+import { deliverWebhook } from "./webhook-delivery.ts";
 import { ProactiveService as ProactiveServiceImpl } from "./proactive.ts";
 import { FeedService as FeedServiceImpl } from "./feed.ts";
 import { HomeSuggestionsService as HomeSuggestionsServiceImpl } from "./home-suggestions.ts";
@@ -115,6 +118,8 @@ export interface HobRuntime {
   jobs: JobManager;
   delegations: DelegationManager;
   routines: RoutineScheduler;
+  /** 入站 Webhook：别的程序往一个固定地址发一条就起任务或投消息 */
+  webhooks: WebhookManager;
   /** 主动看一眼（按间隔、忙时和每天上限）、安静时段的推迟 */
   proactive: ProactiveService;
   /** 首页动态：每个助手的动态这一轮、存储和用户反应 */
@@ -288,6 +293,15 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.avatarDesign.recover();
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
+  runtime.webhooks = new WebhookManagerImpl({
+    // 起任务走 Hob 现有的 job 机制；投消息就用 Hob 现有的会话时间线，不另造执行器
+    deliver: async (trigger, event, text) => deliverWebhook(runtime, trigger, event, text),
+    assistantExists: (assistantId) => Boolean(runtime.store.assistant(assistantId)),
+    topicExists: (assistantId, topicId) => Boolean(runtime.store.assistantTopic(assistantId, topicId)),
+    groupMember: (assistantId, groupId) => Boolean(runtime.store.group(groupId)?.members.includes(assistantId)),
+    pendingRuns: (webhookId) => runtime.store.jobs().filter((job) => job.webhookId === webhookId && (job.status === "queued" || job.status === "running" || job.status === "waiting")).length,
+    onChange: () => runtime.bus.emit({ type: "webhooks" }),
+  });
   runtime.proactive = new ProactiveServiceImpl(runtime);
   runtime.feed = new FeedServiceImpl(runtime);
   runtime.homeSuggestions = new HomeSuggestionsServiceImpl(runtime);

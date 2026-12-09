@@ -184,7 +184,9 @@ describe("消耗统计", () => {
     try {
       const view = await hob.runtime.usage.view();
       expect(view.rows).toEqual([]);
-      expect(view.prices.models["claude-sonnet-4-5"]).toEqual({ price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, custom: false });
+      // 没配置也没用到时不带进 view，单查仍能拿到价格表里的单价
+      expect(view.prices.models["claude-sonnet-4-5"]).toBeUndefined();
+      expect(await hob.runtime.usage.priceOf("claude-sonnet-4-5")).toEqual({ price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, custom: false });
     } finally {
       hob.close();
     }

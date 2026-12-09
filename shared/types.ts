@@ -1930,9 +1930,20 @@ export type UsageSource =
   | "look"
   | "avatar-cast";
 
-/** GET /api/usage 的一行：按天 × 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
+export type UsageRange = "today" | "week" | "month" | "all";
+export type UsageGranularity = "day" | "month";
+
+/** 热力图的一天合计：近一年内每天的请求、token 和按当前价格估算的花费。 */
+export interface UsageHeatmapDay {
+  day: string; // YYYY-MM-DD
+  requests: number;
+  tokens: number;
+  cost: number;
+}
+
+/** GET /api/usage 的一行：按天（或按月，见 granularity）× 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
 export interface UsageRow {
-  day: string; // 2026-11-06
+  day: string; // 2026-11-06 或 2026-11（按月时）
   assistantId: string;
   source: UsageSource;
   provider: string;
@@ -1965,12 +1976,20 @@ export interface UsagePrices {
   models: Record<string, UsageModelPrice>; // 键是模型 id
 }
 
-/** GET /api/usage：按天、助手、来源、服务商、模型分组的明细 + 价格；前端自己汇总。 */
+/** GET /api/usage：按请求时间范围汇总的明细 + 用到的单价；前端自己按维度二次汇总。 */
 export interface UsageView {
   timezone: string;
+  range?: UsageRange;
+  granularity?: UsageGranularity;
   rows: UsageRow[];
   assistants: UsageAssistant[];
   prices: UsagePrices;
+  /** 最近 365 天每日合计（热力图始终显示近一年，不随 range 裁掉） */
+  heatmap?: UsageHeatmapDay[];
+  /** 上一个等长时段的请求数（range 为 today / week / month 时返回，用于对比） */
+  previousRequests?: number;
+  /** 全部记录里最早一天的日期（YYYY-MM-DD，range 为 all 时用来算日均天数） */
+  firstDay?: string;
 }
 
 /** PUT /api/usage/price：改一个模型的单价，price 为 null 就恢复默认。 */

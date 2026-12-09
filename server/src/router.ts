@@ -57,6 +57,7 @@ import {
   countAssistantMessagesInFile,
   errorEcho,
   EVENT_TYPE,
+  hasPossibleInterruptionFromTail,
   ITEM_TYPE,
   ITEM_UPDATE_TYPE,
   readSessionHeadFromTail,
@@ -83,6 +84,8 @@ const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
  * 足够覆盖升级/部署/崩溃重启期间用户刚交代的长活，又避免把几小时或几天前已搁置的会话意外拉起。
  */
 export const INTERRUPTED_RESUME_WINDOW_MS = 60 * 60 * 1000;
+/** 启动 recover() 仅扫描最近 24 小时改过的会话（配合 state.inFlight 与 shutdown 列表）。 */
+const RECOVER_RECENT_WINDOW_MS = 24 * 3600 * 1000;
 
 export { EVENT_TYPE, ITEM_TYPE, ITEM_UPDATE_TYPE, USER_TYPE };
 /** 只给助手知道、不开一轮的事（用户直接对任务说的话）。 */
@@ -1024,6 +1027,32 @@ export class RouterManager {
   private saveStateOf(assistantId: string, patch: AssistantState, place?: Place): void {
     if (place?.topicId) this.store.saveAssistantTopicState(assistantId, place.topicId, patch);
     else this.store.saveState(assistantId, patch);
+  }
+
+  private isInFlight(assistantId: string, place?: Place): boolean {
+    if (place?.groupId) return Boolean(this.store.groupState(place.groupId).inFlight?.[assistantId]);
+    return Boolean(this.stateOf(assistantId, place).inFlight);
+  }
+
+  private setInFlight(assistantId: string, place: Place | undefined, value: boolean): void {
+    if (place?.groupId) {
+      const current = this.store.groupState(place.groupId).inFlight ?? {};
+      if (Boolean(current[assistantId]) === value) return;
+      const next = { ...current };
+      if (value) next[assistantId] = true;
+      else delete next[assistantId];
+      this.store.saveGroupState(place.groupId, { inFlight: next });
+      return;
+    }
+    const current = Boolean(this.stateOf(assistantId, place).inFlight);
+    if (current === value) return;
+    this.saveStateOf(assistantId, { inFlight: value }, place);
+  }
+
+  private clearInFlightIfIdle(state: RouterState): void {
+    if (state.running === 0 && !state.pendingEvents?.length) {
+      this.setInFlight(state.assistantId, state.place, false);
+    }
   }
 
   private emitItem(assistantId: string, item: Item, place?: Place): void {
@@ -2298,6 +2327,7 @@ export class RouterManager {
     place?: Place,
     onOutcome?: (outcome: TurnOutcome) => void,
   ): Promise<boolean> {
+    this.setInFlight(assistantId, place, true);
     const state = await this.ensure(assistantId, place);
     return await new Promise<boolean>((resolve) => {
       const jobId = details?.job?.id;
@@ -2351,6 +2381,7 @@ export class RouterManager {
     if (!state.session || !state.manager) {
       if (state.disposed || this.routers.get(state.key) !== state || !this.store.assistant(assistantId)) {
         state.running = Math.max(0, state.running - 1);
+        this.clearInFlightIfIdle(state);
         console.error(`事件投递失败：会话已丢弃或助手不存在（${state.key}）`);
         return false;
       }
@@ -2358,12 +2389,14 @@ export class RouterManager {
         await this.ensure(assistantId, state.place);
       } catch (error) {
         state.running = Math.max(0, state.running - 1);
+        this.clearInFlightIfIdle(state);
         console.error(`事件投递失败（无法打开会话 ${state.key}）：`, error);
         return false;
       }
     }
     if (!state.session) {
       state.running = Math.max(0, state.running - 1);
+      this.clearInFlightIfIdle(state);
       console.error(`事件投递失败：会话未打开（${state.key}）`);
       return false;
     }
@@ -2421,6 +2454,7 @@ export class RouterManager {
       state.eventTurn = undefined;
       state.running = Math.max(0, state.running - 1);
       if (!state.running) this.setActivity(state, null);
+      this.clearInFlightIfIdle(state);
       this.clearStall(state);
       this.publishBusy(state);
       this.maybeRelease(state);
@@ -2719,6 +2753,7 @@ export class RouterManager {
     const basePrompt = `${nowBlock(this.runtime, assistantId, target)}\n\n${lines.filter(Boolean).join("\n")}`;
     // 模型收到这条时记下来：你的消息下面挂 👀，看得出到了
     const received = () => { state.turnUserItem = id; };
+    this.setInFlight(assistantId, target, true);
     void this.deliver(state, basePrompt, {
       ...(body.files?.length ? { files: body.files } : {}),
       knowledgeQuery: body.text,
@@ -2827,6 +2862,7 @@ export class RouterManager {
 
     this.touch(state);
     state.running += 1;
+    this.setInFlight(state.assistantId, state.place, true);
     // 用户发来的话（单聊、群里成员接话）默认面向用户推送；后台维护事件才显式传 workDone: false
     state.turnWorkDone ||= options.workDone ?? true;
     state.turnUserInitiated ||= Boolean(options.userInitiated);
@@ -2906,6 +2942,7 @@ export class RouterManager {
       if (state.pendingDelivery === delivery) state.pendingDelivery = undefined;
       state.running = Math.max(0, state.running - 1);
       if (!state.running) this.setActivity(state, null);
+      this.clearInFlightIfIdle(state);
       this.clearStall(state);
       this.publishBusy(state);
       this.maybeRelease(state);
@@ -3488,13 +3525,18 @@ export class RouterManager {
       for (const target of targets) {
         const key = sessionKey(target.assistantId, target.place);
         const fromShutdown = shutdownKeys.has(key);
+        const inFlight = this.isInFlight(target.assistantId, target.place);
+        const stat = statSync(target.file, { throwIfNoEntry: false });
+        const recentlyModified = stat !== undefined && stat.size > 0 && now - stat.mtimeMs <= RECOVER_RECENT_WINDOW_MS;
+        if (!inFlight && !fromShutdown && !recentlyModified) continue;
+
         const existingState = this.routers.get(key);
         if (existingState && !existingState.running && !existingState.session?.isStreaming) {
           this.close(existingState);
           this.routers.delete(key);
         }
-        const manager = openExistingSessionManager(target.file, this.store.home);
-        if (!manager) {
+
+        if (!stat || stat.size === 0) {
           if (fromShutdown && target.place.groupId) {
             const lastGroupUser = this.store.groupItems(target.place.groupId).findLast((item) => item.kind === "user");
             const lastUserMessageAt = lastGroupUser ? parseEntryTimestamp(lastGroupUser.at) : undefined;
@@ -3510,7 +3552,20 @@ export class RouterManager {
                 alreadyDeclinedResume: false,
               },
             });
+          } else if (inFlight) {
+            this.setInFlight(target.assistantId, target.place, false);
           }
+          continue;
+        }
+
+        if (!fromShutdown && !hasPossibleInterruptionFromTail(target.file, stat.size, TERMINATING_TOOLS)) {
+          if (inFlight) this.setInFlight(target.assistantId, target.place, false);
+          continue;
+        }
+
+        const manager = openExistingSessionManager(target.file, this.store.home);
+        if (!manager) {
+          if (inFlight && !fromShutdown) this.setInFlight(target.assistantId, target.place, false);
           continue;
         }
 
@@ -3527,10 +3582,17 @@ export class RouterManager {
             });
           }
           this.itemCache.delete(key);
+          this.syncSessionHead(target.assistantId, target.place);
         }
 
-        if (!inspection.interruptedReason) continue;
-        if (inspection.alreadyDeclinedResume && !fromShutdown) continue;
+        if (!inspection.interruptedReason) {
+          if (inFlight) this.setInFlight(target.assistantId, target.place, false);
+          continue;
+        }
+        if (inspection.alreadyDeclinedResume && !fromShutdown) {
+          if (inFlight) this.setInFlight(target.assistantId, target.place, false);
+          continue;
+        }
         if (inspection.lastUserMessageAt === undefined && target.place.groupId && fromShutdown) {
           const lastGroupUser = this.store.groupItems(target.place.groupId).findLast((item) => item.kind === "user");
           if (lastGroupUser) inspection.lastUserMessageAt = parseEntryTimestamp(lastGroupUser.at);
@@ -3557,6 +3619,7 @@ export class RouterManager {
           const manager = openExistingSessionManager(item.file, this.store.home);
           manager?.appendCustomEntry(RESTART_TYPE, { resumed: canResume });
           this.itemCache.delete(item.key);
+          this.syncSessionHead(item.assistantId, item.place);
         }
 
         if (canResume) {
@@ -3564,6 +3627,8 @@ export class RouterManager {
           this.pendingResumes.set(item.key, token);
           this.publishPlaceSummary(item.assistantId, item.place);
           tasks.push({ key: item.key, assistantId: item.assistantId, place: item.place, file: item.file, inspection: item.inspection, token });
+        } else {
+          this.setInFlight(item.assistantId, item.place, false);
         }
       }
     } finally {
@@ -3622,6 +3687,9 @@ export class RouterManager {
       if (this.pendingResumes.get(key) === token) {
         this.pendingResumes.delete(key);
         this.publishPlaceSummary(assistantId, place);
+      }
+      if (!this.routers.get(key)?.running && !this.pendingResumes.has(key)) {
+        this.setInFlight(assistantId, place, false);
       }
     }
   }

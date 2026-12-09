@@ -1396,3 +1396,87 @@ export function readGroupWindowFromFile(
     foundTarget: true,
   };
 }
+
+/**
+ * 启动 recover() 预检：仅读文件末尾一小段（128 KB），判断是否存在未收尾的回合或悬空工具调用。
+ * 明确正常收尾的会话返回 false，免得为老文件调用全量 SessionManager.open()。
+ */
+export function hasPossibleInterruptionFromTail(
+  file: string,
+  fileSize: number,
+  terminatingTools: ReadonlySet<string>,
+): boolean {
+  if (fileSize <= 0) return false;
+  let entries: SessionEntry[] = [];
+  let reachedStart = false;
+  forEachFileChunkBackward(file, fileSize, TAIL_CHUNK_BYTES * 2, (lines, startOffset) => {
+    const parsed: SessionEntry[] = [];
+    for (const line of lines) {
+      const entry = parseEntryLine(line);
+      if (entry) parsed.push(entry);
+    }
+    entries = parsed;
+    reachedStart = startOffset === 0;
+    return false;
+  });
+
+  // 1. 检查最后一条 hob.user 是否尚未进入模型队列 / 未被 note 处理
+  let sawHandledAfterUser = false;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    if (
+      isUserMessageEntry(entry) ||
+      entry.type === "compaction" ||
+      entry.type === "branch_summary" ||
+      (entry.type === "custom" && entry.customType === ITEM_TYPE && (entry.data as { kind?: string } | undefined)?.kind === "note")
+    ) {
+      sawHandledAfterUser = true;
+    } else if (entry.type === "custom" && entry.customType === USER_TYPE) {
+      const data = entry.data as { from?: unknown; forwardedFrom?: unknown } | undefined;
+      if (data && !data.from && !data.forwardedFrom) {
+        if (!sawHandledAfterUser) return true;
+        break;
+      }
+    }
+  }
+
+  // 2. 检查最后一个回合条目是否正常结束
+  const trailingToolResults: { toolCallId: string; toolName: string; isError?: boolean }[] = [];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    if (entry.type === "message" && entry.message.role === "toolResult") {
+      trailingToolResults.push({
+        toolCallId: entry.message.toolCallId,
+        toolName: entry.message.toolName,
+        isError: entry.message.isError,
+      });
+      continue;
+    }
+    if (entry.type === "compaction" || entry.type === "branch_summary") {
+      return trailingToolResults.length > 0;
+    }
+    if (isUserMessageEntry(entry) || isEventEntry(entry)) {
+      return true;
+    }
+    if (isAssistantEntry(entry)) {
+      const blocks = Array.isArray(entry.message.content) ? entry.message.content : [];
+      const toolCalls = blocks.flatMap((part) =>
+        part && typeof part === "object" && part.type === "toolCall" && typeof part.id === "string" && typeof part.name === "string"
+          ? [{ id: part.id, name: part.name }]
+          : [],
+      );
+      if (toolCalls.length === 0) {
+        return trailingToolResults.length > 0;
+      }
+      if (trailingToolResults.length === 0) {
+        return entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted";
+      }
+      const answeredIds = new Set(trailingToolResults.map((tr) => tr.toolCallId));
+      const allAnswered = toolCalls.every((tc) => answeredIds.has(tc.id));
+      const allTerminatingOk = trailingToolResults.every((tr) => terminatingTools.has(tr.toolName) && !tr.isError);
+      return !(allAnswered && allTerminatingOk);
+    }
+  }
+
+  return !reachedStart;
+}

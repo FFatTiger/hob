@@ -2322,7 +2322,7 @@ svg.i {
   display: block;
   width: auto;
   height: auto;
-  max-width: min(var(--card-w), 100%);
+  max-width: 100%;
   /* 特别长的竖图不让一张图占掉好几屏；收窄时按比例缩，不裁切 */
   max-height: min(60vh, 520px);
   object-fit: contain;
@@ -4046,7 +4046,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   display: block;
   padding: 0;
   cursor: zoom-in;
-  width: min(220px, 100%);
+  width: fit-content;
+  max-width: min(220px, 100%);
   border-radius: var(--r-xl);
   overflow: hidden;
 }
@@ -4063,7 +4064,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 @media (min-width: 768px) {
   .album-stack { --w: 200px; }
-  .album-item { width: min(260px, 100%); }
+  .album-item { max-width: min(260px, 100%); }
 }
 .replybox {
   display: flex;
@@ -4482,7 +4483,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   .hov.msg > .tools:not(.menu) { display: none; }
   .message-card-gesture { display: contents; }
   .message-card-gesture :is(.jobcard, .q, .igen, .filecard, .imgcard, .media-audio, .media-video) { transition: transform 300ms var(--ease-out); }
-  .col > .message-card-gesture > :is(.filecard, .imgcard, .media-audio, .media-video) { width: var(--card-w); max-width: 100%; margin: var(--sp-4) 0 0; }
+  .col > .message-card-gesture > :is(.filecard, .media-audio, .media-video) { width: var(--card-w); max-width: 100%; margin: var(--sp-4) 0 0; }
+  .col > .message-card-gesture > .imgcard { margin: var(--sp-4) 0 0; }
   .col > .message-card-gesture > .hov:has(> .b.jobcard:not(.delegation-card)) { width: var(--card-w); max-width: 100%; }
   .col > .message-card-gesture > .filecard { gap: var(--sp-6); padding: var(--sp-6) var(--sp-7); border-radius: var(--r-xl); text-align: left; }
   .col > .message-card-gesture > .filecard .ico { width: 40px; height: 40px; border-radius: var(--r-lg); }

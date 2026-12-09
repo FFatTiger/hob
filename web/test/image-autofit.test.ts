@@ -36,25 +36,41 @@ describe("对话里的内联图按容器自适应", () => {
     const img = rule(".imgcard img");
     expect(decl(img, "width")).toBe("auto");
     expect(decl(img, "height")).toBe("auto");
-    // 宽度上限和卡片一致，窄屏时就是容器那 100%
-    expect(decl(img, "max-width")).toBe("min(var(--card-w), 100%)");
+    // 容器 .imgcard 已有 max-width: min(var(--card-w), 100%)；图片自身必须用 100%，
+    // 否则移动端 --card-w: 88% 会相对卡片再乘一次 88%，造成二次缩放与右侧留白
+    expect(decl(img, "max-width")).toBe("100%");
     // 超高竖图允许按视口高度再收一档，但必须按比例缩（contain），不能 cover 硬裁
     expect(decl(img, "max-height")).toBe("min(60vh, 520px)");
     expect(decl(img, "object-fit")).toBe("contain");
   });
 
-  it("小卡片共用的那条规则不再把图片卡固定成 --card-w", () => {
+  it("小卡片共用的那条规则不再把图片卡固定成 --card-w（含触屏手势包装）", () => {
     // 文件卡、音视频卡照旧占满 --card-w；图片卡只留间距，宽度由 .imgcard 自己定
-    const shared = rule(".col > .filecard,\n.col > .media-audio,\n.col > .media-video") ?? rule(".col > .filecard");
+    const shared = rule(".col > .filecard,\n.col > .media-audio,\n.col > .media-video");
     expect(decl(shared, "width")).toBe("var(--card-w)");
     const imageOnly = rule(".col > .imgcard");
     expect(decl(imageOnly, "width")).toBeUndefined();
     expect(decl(imageOnly, "margin")).toBe("var(--sp-4) 0 0");
+
+    // 触屏 (hover: none) 下 .message-card-gesture 包裹同样不能把 .imgcard 拉成 --card-w
+    const touchShared = rule(".col > .message-card-gesture > :is(.filecard, .media-audio, .media-video)");
+    expect(decl(touchShared, "width")).toBe("var(--card-w)");
+    expect(css).not.toMatch(/\.col > \.message-card-gesture > :is\([^)]*\.imgcard[^)]*\)/);
+    const touchImageOnly = rule(".col > .message-card-gesture > .imgcard");
+    expect(decl(touchImageOnly, "width")).toBeUndefined();
+    expect(decl(touchImageOnly, "margin")).toBe("var(--sp-4) 0 0");
   });
 
   it("用户消息里的单张照片 / 展开后的相册项也不超过容器宽、不硬裁", () => {
     const item = rule(".album-item");
-    expect(decl(item, "width")).toBe("min(220px, 100%)");
+    expect(decl(item, "width")).toBe("fit-content");
+    expect(decl(item, "max-width")).toBe("min(220px, 100%)");
+    // 桌面 >=768px 放宽上限到 260px，同样只设 max-width 不拉宽小图
+    const desktopAlbum = /@media \(min-width: 768px\) \{(?:[^{}]|\{[^}]*\})*?\.album-item \{([^}]*)\}/.exec(css)?.[1];
+    expect(desktopAlbum).toBeDefined();
+    expect(decl(desktopAlbum!, "max-width")).toBe("min(260px, 100%)");
+    expect(decl(desktopAlbum!, "width")).toBeUndefined();
+
     const img = rule(".album-item img");
     expect(decl(img, "height")).toBe("auto");
     expect(decl(img, "max-width")).toBe("100%");

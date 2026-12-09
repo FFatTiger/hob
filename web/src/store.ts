@@ -86,6 +86,7 @@ import type {
   TopicConfigView,
   UpdateCheck,
   UsageModelPrice,
+  UsageRange,
   UsageView,
 } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
@@ -824,10 +825,10 @@ export async function loadAbout() {
   }
 }
 
-/** 设置 → 消耗：会话文件里的用量和价格表（打开页面时拉一次）。 */
-export async function loadUsage(): Promise<{ ok: true; view: UsageView } | { ok: false; error: string }> {
+/** 设置 → 消耗：会话文件里的用量和价格表（按时间范围按需拉取）。 */
+export async function loadUsage(range?: UsageRange): Promise<{ ok: true; view: UsageView } | { ok: false; error: string }> {
   try {
-    return { ok: true, view: await api.usage() };
+    return { ok: true, view: await api.usage(range) };
   } catch (e) {
     return { ok: false, error: t("无法读取消耗统计：{error}", { error: errText(e) }) };
   }

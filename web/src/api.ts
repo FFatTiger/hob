@@ -98,6 +98,7 @@ import type {
   TopicConfigView,
   UsagePricePatch,
   UsagePriceSaved,
+  UsageRange,
   UsageView,
 } from "../../shared/types.ts";
 
@@ -297,7 +298,7 @@ export interface HobApi {
   imageTest(body: { image?: ImageSettings; apiKey?: string }): Promise<ImageTestResult>;
   changePassword(old: string, next: string): Promise<void>;
   about(): Promise<AboutInfo>;
-  usage(): Promise<UsageView>;
+  usage(range?: UsageRange): Promise<UsageView>;
   backup(): Promise<BackupView>;
   saveBackup(body: BackupSaveBody): Promise<BackupView>;
   testBackup(body?: { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] }): Promise<BackupTestResult>;
@@ -592,7 +593,7 @@ export const realApi: HobApi = {
   imageTest: (body) => req<ImageTestResult>("/api/image/test", json(body)),
   changePassword: (old, next) => req<void>("/api/password", json({ old, new: next })),
   about: () => req<AboutInfo>("/api/about"),
-  usage: () => req<UsageView>("/api/usage"),
+  usage: (range) => req<UsageView>(`/api/usage${range ? `?range=${encodeURIComponent(range)}` : ""}`),
   putUsagePrice: (body) => req<UsagePriceSaved>("/api/usage/price", json(body, "PUT")),
   memory: () => req<MemoryConfig>("/api/memory"),
   putMemory: (revision, provider) => req<MemoryConfig>("/api/memory", json({ revision, provider }, "PUT")),

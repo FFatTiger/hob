@@ -2432,7 +2432,7 @@ function BackgroundSection() {
 
   useEffect(() => {
     let live = true;
-    void loadUsage().then((result) => {
+    void loadUsage("week").then((result) => {
       if (live && result.ok) setUsage(result.view);
     });
     return () => {

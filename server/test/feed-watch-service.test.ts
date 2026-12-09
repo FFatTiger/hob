@@ -161,6 +161,60 @@ describe("巡查", () => {
     }
   });
 
+  it("网页只有导航时间戳和页脚计数变化时不报新变化；真正新增内容时带进判断事实", async () => {
+    let timeText = "09:00:00";
+    let visits = 12041;
+    let extraSection = "";
+    const renderHtml = () => [
+      "<!doctype html><html><head><title>海洋馆开馆公告</title></head><body>",
+      `<nav><p>站内时间：${timeText} | 首页 | 票务 | 交通指引 | 展区介绍</p></nav>`,
+      "<main>",
+      "<h1>冬季展区运行通知</h1>",
+      "<p>极地馆每日上午九点半起正常迎客。</p>",
+      extraSection,
+      "</main>",
+      `<footer><p>今日访问计数：${visits}</p></footer>`,
+      "</body></html>",
+    ].join("");
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(renderHtml(), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T12:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "page", target: "https://example.test/aquarium", why: "用户在关注极地馆开放通知" }], start);
+
+      // 第一次巡查：无旧快照，只记基线，不出候选
+      await hob.runtime.feed.patrol(start);
+      expect(hob.runtime.feed.pendingCandidates(start)).toEqual([]);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.seen).toHaveLength(1);
+
+      // 第二次巡查：只改导航时间戳与页脚访问计数，指纹不变、不出候选
+      timeText = "11:05:30";
+      visits = 12988;
+      const second = new Date(start.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(second);
+      expect(hob.runtime.feed.pendingCandidates(second)).toEqual([]);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.seen).toHaveLength(1);
+
+      // 第三次巡查：时间戳继续变，同时正文新增一段通知
+      timeText = "13:20:45";
+      visits = 13502;
+      extraSection = "<p>白鲸剧场周六起加开下午四点场次。</p>";
+      const third = new Date(second.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(third);
+      const candidates = hob.runtime.feed.pendingCandidates(third);
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]!.summary).toContain("+ 白鲸剧场周六起加开下午四点场次。");
+      expect(candidates[0]!.summary).not.toContain("13:20:45");
+
+      const facts = hob.runtime.feed.judgeFactsText(hob.runtime.store.assistant("hob")!, candidates, third);
+      expect(facts).toContain("白鲸剧场周六起加开下午四点场次。");
+      expect(facts).toContain("\n    + 白鲸剧场周六起加开下午四点场次。");
+    } finally {
+      hob.close();
+    }
+  });
+
   it("安静时段攒着；结束后的第一拍判断、不起每日一轮；下一拍才轮到每日一轮", async () => {
     const start = new Date("2026-12-03T12:00:00Z");
     const fetchMock = vi.fn(async () => feedResponse(rss([{ title: "旧", link: "https://example.test/a", guid: "a" }])));

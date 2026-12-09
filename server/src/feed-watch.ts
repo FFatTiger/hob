@@ -295,7 +295,7 @@ const SHORT_PAGE_CHARS = 2_500;
 const DEFAULT_EXCERPT_MAX = 4_000;
 /** 新增行前后各带这么多行不变内容作为上下文。 */
 const EXCERPT_CONTEXT_LINES = 1;
-/** LCS 动态规划矩阵上限：超出后退回按行频次集合比对，避免极端大页卡住主线程。 */
+/** LCS 动态规划矩阵上限：超出后退回按行频次集合比对，避免极端大页阻塞主线程。 */
 const DIFF_MATRIX_LIMIT = 400_000;
 
 type DiffOp = { kind: "equal" | "add" | "delete"; line: string };

@@ -6,7 +6,7 @@ import type { SettingsSection } from "./route.ts";
 export const SECTION_GROUPS: { id: "basics" | "capabilities" | "workspace" | "usage"; items: SettingsSection[] }[] = [
   { id: "basics", items: ["general", "appearance", "rules", "push"] },
   { id: "capabilities", items: ["providers", "models", "memory", "image", "knowledge", "search"] },
-  { id: "workspace", items: ["skills", "desktop", "apps", "work", "storage"] },
+  { id: "workspace", items: ["skills", "desktop", "apps", "work", "webhooks", "storage"] },
   { id: "usage", items: ["usage", "background", "about"] },
 ];
 
@@ -34,6 +34,7 @@ export function sectionLabel(id: SettingsSection): string {
     case "desktop": return t("云桌面");
     case "apps": return t("应用");
     case "work": return t("任务");
+    case "webhooks": return t("Webhook");
     case "storage": return t("存储与备份");
     case "usage": return t("消耗");
     case "background": return t("后台功能");
@@ -58,6 +59,7 @@ export function sectionIcon(id: SettingsSection): IconName {
     case "desktop": return "monitor";
     case "apps": return "apps";
     case "work": return "tasks";
+    case "webhooks": return "key";
     case "storage": return "storage";
     case "usage": return "chart";
     case "background": return "spark";
@@ -99,6 +101,8 @@ function sectionKeywords(id: SettingsSection): string {
       return [t("应用"), t("应用端口"), t("对外地址"), t("独立端口"), t("另一个域名"), t("子域名"), t("同源"), t("反向代理"), t("能不能连上"), "apps port domain subdomain reverse proxy"].join(" ");
     case "work":
       return [t("任务"), t("最大并行任务数"), t("无响应判定时间"), t("任务记录"), t("查看全部任务"), "jobs work timeout"].join(" ");
+    case "webhooks":
+      return [t("入站 Webhook"), t("触发器"), t("入站地址"), t("密钥"), t("投递记录"), t("签名"), t("事件类型"), t("试跑"), "webhook inbound trigger endpoint secret delivery hmac"].join(" ");
     case "storage":
       return [
         t("存储与备份"), t("存储空间"), t("磁盘"), t("占用"), t("对话和任务记录"), t("知识库"), t("头像和形象"), t("技能"), t("应用"), t("设置和密钥"),

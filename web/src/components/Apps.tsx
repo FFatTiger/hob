@@ -1,6 +1,6 @@
 // 应用：助手替用户挂着的后台进程。带网页的从 app.url 打开（地址由启动配置里的应用方式决定），其余只在后台跑，看状态和输出。
 // 每个应用归创建它的会话（place）：右栏的「应用」页签按它分；应用页（全部应用）每行写它在哪，可按助手或群筛。
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { APP_ICON_PRESETS, APP_ICON_PRESET_NAMES, APP_ICON_TINTS, APP_ICON_TINT_IDS, DEFAULT_APP_ICON, appIconTint } from "../../../shared/app-icons.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
@@ -11,7 +11,7 @@ import { Icon } from "../icons.tsx";
 import { MOCK_HOST, mockAppHtml } from "../mock-apps.ts";
 import { Avatar } from "../sprites.tsx";
 import {
-  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp,
+  MOCK, closeApp, controlApp, deleteApp, focusComposer, getAppsListScroll, goHome, loadAppKey, loadApps, loadPluginCatalog, openApp, openPlugins, openSettingsSection, probeApps, publishApp, resetAppKey, rollbackMarketApp, select, setAppAccess, setAppAutostart, setAppIcon, setAppsFilter, setAppsListScroll, setNotice, setText, showAppInChat, updateMarketApp, useApp, useAppSelect,
   type AppsProbe,
 } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
@@ -863,9 +863,9 @@ function AppKey({ app }: { app: AppSummary }) {
 }
 
 /** 对话里的应用卡：助手启动一个应用时发的那张。内容按 appId 从应用列表实时取，状态变了卡片跟着变。 */
-export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolean; itemId: string }) {
-  const s = useApp();
-  const app = s.apps.find((entry) => entry.id === appId);
+export const AppCard = memo(function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolean; itemId: string }) {
+  const app = useAppSelect((s) => s.apps.find((entry) => entry.id === appId));
+  const probe = useAppSelect((s) => s.appsProbe);
   if (!app) {
     return (
       <div className={`hov${fresh ? " enter" : ""}`} data-item-id={itemId}>
@@ -873,7 +873,7 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
       </div>
     );
   }
-  const off = broken(app, s.appsProbe);
+  const off = broken(app, probe);
   const address = appAddress(app);
   const open = () => openApp(app.id, true);
   return (
@@ -892,14 +892,14 @@ export function AppCard({ appId, fresh, itemId }: { appId: string; fresh: boolea
       </div>
     </div>
   );
-}
+});
 
 /** 缩略图里的网页按这个宽度排版再缩小：框多宽都看到电脑上的样子，不会因为框窄被网页当成手机。 */
 const SHOT_VIEW_WIDTH = 1024;
 
 /** 应用网页的缩略图（按电脑宽度排好再缩进框里，不能点，不出滚动条）；没网页、没在跑、地址打不开的不画。 */
 export function AppShot({ app, className }: { app: AppSummary; className: string }) {
-  const probe = useApp().appsProbe;
+  const probe = useAppSelect((s) => s.appsProbe);
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const html = MOCK ? mockAppHtml(app.id) : undefined;

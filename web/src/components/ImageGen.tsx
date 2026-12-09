@@ -3,7 +3,7 @@
 // 上面一行写进行到哪一步，右下角是百分比。
 // 生图接口不报进度，百分比和步骤都按用时估（越往后涨得越慢，到图之前停在 96%）。
 // 图到了，圆点按随机顺序缩没，原图从模糊变清楚。
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { openFilePreview, photoUrl } from "../store.ts";
 import { t } from "../../../shared/i18n.ts";
 
@@ -60,7 +60,7 @@ function surgeGlow(s: Surge, nowMs: number, dx: number, dy: number) {
   return 0.7 * Math.sin(Math.PI * p) * Math.exp(-(d * d) / 0.03);
 }
 
-export function ImageGenCard({ status, prompt, size, path, error, startedAt, fresh, itemId }: {
+export const ImageGenCard = memo(function ImageGenCard({ status, prompt, size, path, error, startedAt, fresh, itemId }: {
   status: ImageGenStatus;
   prompt: string;
   size?: string;
@@ -208,4 +208,4 @@ export function ImageGenCard({ status, prompt, size, path, error, startedAt, fre
       ) : null}
     </div>
   );
-}
+});

@@ -8,6 +8,9 @@ const state = vi.hoisted(() => ({ groups: [] as GroupSummary[], assistants: [] a
 
 vi.mock("./store.ts", () => ({
   useApp: () => state,
+  useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
+  getState: () => state,
   selectGroup: async (id: string) => { selected.push(id); },
   openGroupHome: async (id: string) => { selected.push(id); },
   openTopic: async () => null,

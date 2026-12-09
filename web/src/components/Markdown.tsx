@@ -1,5 +1,5 @@
 import { t } from "../../../shared/i18n.ts";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { iconSvg } from "../icons.tsx";
 import { hasCode, hasMath, isHighlightLoaded, loadHighlight, loadMath, renderInlineMarkdown, renderMarkdown } from "../markdown.ts";
@@ -17,7 +17,7 @@ export async function openKnowledgeCitation(entryId: string, chunk?: number) {
   }
 }
 
-export function Markdown({ text, className, inline, streaming, mentions, onMathRendered, onCodeHighlighted }: { text: string; className?: string; inline?: boolean; streaming?: boolean; mentions?: string[]; onMathRendered?: () => void; onCodeHighlighted?: () => void }) {
+export const Markdown = memo(function Markdown({ text, className, inline, streaming, mentions, onMathRendered, onCodeHighlighted }: { text: string; className?: string; inline?: boolean; streaming?: boolean; mentions?: string[]; onMathRendered?: () => void; onCodeHighlighted?: () => void }) {
   const [mathVersion, refresh] = useState(0);
   const [codeVersion, refreshCode] = useState(0);
   useEffect(() => {
@@ -62,4 +62,4 @@ export function Markdown({ text, className, inline, streaming, mentions, onMathR
       window.setTimeout(() => { button.classList.remove("copied"); button.innerHTML = iconSvg("copy", 15); button.setAttribute("aria-label", t("复制代码")); }, 1500);
     });
   }} dangerouslySetInnerHTML={{ __html: html + (streaming ? '<span class="cur"></span>' : "") }} />;
-}
+});

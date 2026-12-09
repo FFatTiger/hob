@@ -25,7 +25,7 @@ import { useLeave } from "./motion.ts";
 import { Icon } from "./icons.tsx";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
@@ -79,9 +79,46 @@ export class Crashed extends Component<{ children: ReactNode }, { error: Error |
   }
 }
 
+const EMPTY_LIST: never[] = [];
+const EMPTY_MAP: Record<string, never> = {};
+
+function pickAvatarSeries(s: State) {
+  return s.settings.settings.general.avatarSeries;
+}
+
+function pickAppShell(s: State) {
+  return {
+    phase: s.phase,
+    error: s.error,
+    notice: s.notice,
+    offline: s.offline,
+    updateReady: s.updateReady,
+    page: s.page,
+    mobile: s.mobile,
+    sel: s.sel,
+    gsel: s.gsel,
+    tsel: s.tsel,
+    sideHome: s.sideHome,
+    collapsed: s.collapsed,
+    sideCollapsed: s.sideCollapsed,
+    nowWide: s.nowWide,
+    theme: s.theme,
+    sheet: s.sheet,
+    viewer: s.viewer,
+    desktopLogin: s.desktopLogin,
+    feedWatchOpen: s.feedWatchOpen,
+    panelStack: s.panelStack,
+    assistants: s.assistants ?? EMPTY_LIST,
+    assistantTopics: s.assistantTopics ?? EMPTY_LIST,
+    groups: s.groups ?? EMPTY_LIST,
+    groupPrefs: s.groupPrefs ?? EMPTY_MAP,
+    approvals: s.approvals ?? EMPTY_MAP,
+  };
+}
+
 export function App() {
-  const s = useApp();
-  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  const avatarSeries = useAppSelect(pickAvatarSeries);
+  const series = getAvatarSeries(avatarSeries);
   return (
     <AvatarSeriesProvider series={series}>
       <AppShell />
@@ -90,7 +127,7 @@ export function App() {
 }
 
 function AppShell() {
-  const s = useApp();
+  const s = useAppSelect(pickAppShell, shallow);
   const desktop = useDesktopScreens();
   const [narrow, setNarrow] = useState(isNarrow);
   const chat = useLeave(s.mobile === "chat" && Boolean(s.sel ?? s.gsel), 240);

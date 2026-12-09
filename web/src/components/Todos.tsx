@@ -1,6 +1,6 @@
 // 待办：会话输入框上方那一条（连同在跑的任务）和只读清单。待办只归助手，任务没有；界面只显示进度，改由模型调 update_todos。
 import { t } from "../../../shared/i18n.ts";
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { TodoItem } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { fmtElapsed } from "../util.ts";
@@ -62,7 +62,7 @@ function toCard(id: string) {
  * 只有任务、没有待办时，这一条就是那个任务：中间写任务名，右边写用时。两样都没有就不出现。
  * 点开是只读的待办清单和在跑的任务，点任务滚到它的卡。
  */
-export function TodoStrip({ items, jobs = [], busy = false }: { items?: TodoItem[]; jobs?: RunningJob[]; busy?: boolean }) {
+export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = false }: { items?: TodoItem[]; jobs?: RunningJob[]; busy?: boolean }) {
   const [open, setOpen] = useState(false);
   // 收起时先播完收起的动画再卸掉清单
   const [closing, setClosing] = useState(false);
@@ -123,4 +123,4 @@ export function TodoStrip({ items, jobs = [], busy = false }: { items?: TodoItem
       ) : null}
     </div>
   );
-}
+});

@@ -670,17 +670,17 @@ export function useApp(): State {
  * pick 要稳定（放模块顶层），返回的要么是原样的引用（数组、对象），要么是浅比较比值。
  */
 export function useAppSelect<T>(pick: (s: State) => T, eq: (a: T, b: T) => boolean = Object.is): T {
-  const cache = useRef<{ state: State; value: T } | null>(null);
+  const cache = useRef<{ state: State; pick: (s: State) => T; value: T } | null>(null);
   const read = () => {
     const hit = cache.current;
-    if (hit && hit.state === state) return hit.value;
+    if (hit && hit.state === state && hit.pick === pick) return hit.value;
     const next = pick(state);
     if (hit && eq(hit.value, next)) {
       // 值没变：沿用原来那份，React 比到同一个引用就跳过这次渲染
-      cache.current = { state, value: hit.value };
+      cache.current = { state, pick, value: hit.value };
       return hit.value;
     }
-    cache.current = { state, value: next };
+    cache.current = { state, pick, value: next };
     return next;
   };
   return useSyncExternalStore(subscribe, read, read);
@@ -3072,21 +3072,24 @@ export function discardPending(p: PendingMessage) {
   setPending(p.group ? `group:${p.to}` : assistantSessionKey(p.to, p.topicId), p.localId, null);
 }
 
+export const EMPTY_ITEMS: Item[] = [];
+const EMPTY_GROUP_ITEMS: GroupItem[] = [];
+
 /** 对话里要画的条目：服务端的列表 + 还没顶替掉的待发消息。 */
 export function chatItems(s: State, assistantId: string | null, topicId?: string | null): Item[] {
-  if (!assistantId) return [];
+  if (!assistantId) return EMPTY_ITEMS;
   const key = assistantSessionKey(assistantId, topicId);
-  const pending = s.pending[key] ?? [];
-  const items = s.items[key] ?? [];
-  return pending.length ? [...items, ...pending.map(pendingItem)] : items;
+  const pending = s.pending[key];
+  const items = s.items[key] ?? EMPTY_ITEMS;
+  return pending?.length ? [...items, ...pending.map(pendingItem)] : items;
 }
 
 /** 群里的条目同理；发言人是你自己。 */
 export function groupChatItems(s: State, groupId: string | null): GroupItem[] {
-  if (!groupId) return [];
-  const pending = s.pending[`group:${groupId}`] ?? [];
-  const items = s.groupItems[groupId] ?? [];
-  return pending.length ? [...items, ...pending.map((p) => ({ ...pendingItem(p), speaker: "user" }) as GroupItem)] : items;
+  if (!groupId) return EMPTY_GROUP_ITEMS;
+  const pending = s.pending[`group:${groupId}`];
+  const items = s.groupItems[groupId] ?? EMPTY_GROUP_ITEMS;
+  return pending?.length ? [...items, ...pending.map((p) => ({ ...pendingItem(p), speaker: "user" }) as GroupItem)] : items;
 }
 
 export function pendingOf(s: State, key: string | null, localId: string): PendingMessage | undefined {

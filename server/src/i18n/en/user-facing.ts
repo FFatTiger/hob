@@ -186,6 +186,8 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "{label} 请求超时：{seconds} 秒内未响应。": "{label} timed out: no response within {seconds} seconds.",
   "定时任务「{name}」开始本次运行": "Schedule “{name}”: run started",
   "定时任务「{name}」开始运行，只运行这一次，已停用": "Schedule “{name}”: run started; it runs only once and is now off",
+  "定时任务「{name}」检查到新内容": "Schedule “{name}”: check found something new",
+  "定时任务「{name}」检查到新内容，只运行这一次，已停用": "Schedule “{name}”: check found something new; it runs only once and is now off",
   "定时任务「{name}」已到执行时间，任务内容：{instruction}": "Schedule “{name}” is due. Task: {instruction}",
   "定时任务「{name}」已到执行时间，用户填写的任务内容：{instruction}": "Schedule “{name}” is due. The task, written by the user: {instruction}",
   "定时任务「{name}」已到执行时间。": "Schedule “{name}” is due.",

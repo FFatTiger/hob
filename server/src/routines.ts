@@ -299,8 +299,9 @@ export class RoutineScheduler {
     else if (timers.length && timers.every((cron) => cron.nextRun() === null)) await this.stopRoutine(routine, "finished");
   }
 
-  /** 对话里标出这一次运行从哪开始：重复的定时任务每次都会留一行，写成「开始本次运行」才不像头一回到点；只运行一次的顺带写明已经停了。 */
+  /** 对话里标出这一次从哪开始：带检查脚本的一直在按时检查，留这一行是因为检查到了新内容，照实写；没脚本的每次到点都是一次运行。只运行一次的顺带写明已经停了。 */
   private dueNote(routine: Routine): string {
+    if (routine.check) return routine.once ? t("定时任务「{name}」检查到新内容，只运行这一次，已停用", { name: routine.name }) : t("定时任务「{name}」检查到新内容", { name: routine.name });
     return routine.once ? t("定时任务「{name}」开始运行，只运行这一次，已停用", { name: routine.name }) : t("定时任务「{name}」开始本次运行", { name: routine.name });
   }
 
@@ -359,7 +360,7 @@ export class RoutineScheduler {
     if (!group) throw new Error("定时任务所属的群不存在");
     const text = this.dueText(routine, output);
     // 到执行时间这条记录带上交给群主的全文；这一轮的来由就是它，转进话题、派任务时照原样带过去。
-    // 界面上只写一行「开始本次运行」：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
+    // 界面上只写一行（开始本次运行 / 检查到新内容）：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
     const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine), routineId: routine.id, request: text });
     this.recordHanded(routine);
     void this.runtime.groups

@@ -111,11 +111,161 @@ describe("网页指纹和变化段落", () => {
     expect(pageFingerprint("第一段 第二段 第三段")).not.toBe(pageFingerprint("第一段 第二段 第四段"));
   });
 
-  it("取变化的那一段，没有变化就是空；很长的变化截到 2000 字", () => {
-    expect(changedExcerpt("项目 1.7 发布了。", "项目 1.8 发布了。")).toBe("8");
+  it("相同内容返回空；顶部时间戳与底部计数变化时，中间新增段落能完整取到", () => {
     expect(changedExcerpt("一样", "一样")).toBe("");
-    const long = "新".repeat(5_000);
-    expect(changedExcerpt("旧", long)).toHaveLength(2_000);
-    expect(changedExcerpt("旧的一段话", "新的一段话")).toBe("新");
+    const navFiller = Array.from({ length: 40 }, (_, i) => `栏目导航 ${i + 1}：观测站概况与仪器手册`).join(" | ");
+    const prev = [
+      `当前服务器时间：08:15:20 | ${navFiller}`,
+      "天文台观测设备固件更新记录",
+      "v3.1.0 修复长曝光快门同步延迟",
+      "支持高原低温模式自动预热",
+      "页面累计访问：48210 次",
+    ].join("\n");
+    const next = [
+      `当前服务器时间：10:15:20 | ${navFiller}`,
+      "天文台观测设备固件更新记录",
+      "v3.2.0 固件修复了赤道仪低温漂移问题",
+      "新增离线星表校准接口",
+      "v3.1.0 修复长曝光快门同步延迟",
+      "支持高原低温模式自动预热",
+      "页面累计访问：48295 次",
+    ].join("\n");
+
+    expect(pageFingerprint(prev)).not.toBe(pageFingerprint(next));
+    const excerpt = changedExcerpt(prev, next);
+    expect(excerpt).toContain("+ v3.2.0 固件修复了赤道仪低温漂移问题");
+    expect(excerpt).toContain("+ 新增离线星表校准接口");
+    // 带前后少量上下文，但不把顶部导航时间戳和底部访客计数当变化带进来
+    expect(excerpt).toContain("  天文台观测设备固件更新记录");
+    expect(excerpt).toContain("  v3.1.0 修复长曝光快门同步延迟");
+    expect(excerpt).not.toContain("10:15:20");
+    expect(excerpt).not.toContain("48295");
+  });
+
+  it("只有日期、时间和计数在变时不算变化，指纹不变", () => {
+    const prev = [
+      "市立植物园温室开放状态",
+      "2026-12-09T09:00:00+08:00",
+      "Updated Dec 9, 2026 9:00 AM UTC",
+      "最近校准：2026年12月9日 09时10分",
+      "当前在馆人数：312",
+      "今日累计入园 1,240 人 · 3 分钟前刷新",
+      "热带兰花区今日正常开放，无需预约。",
+    ].join("\n");
+    const next = [
+      "市立植物园温室开放状态",
+      "2026-12-09T11:30:00+08:00",
+      "Updated Dec 10, 2026 2:15 PM UTC",
+      "最近校准：2026年12月10日 14时25分",
+      "当前在馆人数：489",
+      "今日累计入园 2,015 人 · 18 分钟前刷新",
+      "热带兰花区今日正常开放，无需预约。",
+    ].join("\n");
+
+    expect(pageFingerprint(prev)).toBe(pageFingerprint(next));
+    expect(changedExcerpt(prev, next)).toBe("");
+  });
+
+  it("真实的删改（改价格、删掉一段）能看出来，删除行单独标出", () => {
+    const pricePrev = [
+      "北岭滑雪场雪季票价公示",
+      "单板全日票：¥360",
+      "初级道租借套餐：180 元",
+      "会员价：299",
+      "在线查询：51",
+    ].join("\n");
+    const priceNext = [
+      "北岭滑雪场雪季票价公示",
+      "单板全日票：¥420",
+      "初级道租借套餐：210 元",
+      "会员价：349",
+      "在线查询：68",
+    ].join("\n");
+
+    expect(pageFingerprint(pricePrev)).not.toBe(pageFingerprint(priceNext));
+    const priceDiff = changedExcerpt(pricePrev, priceNext);
+    expect(priceDiff).toContain("+ 单板全日票：¥420");
+    expect(priceDiff).toContain("+ 初级道租借套餐：210 元");
+    expect(priceDiff).toContain("+ 会员价：349");
+    expect(priceDiff).toContain("删除的行：");
+    expect(priceDiff).toContain("- 单板全日票：¥360");
+    expect(priceDiff).toContain("- 初级道租借套餐：180 元");
+    expect(priceDiff).toContain("- 会员价：299");
+    expect(priceDiff).not.toContain("+ 在线查询");
+    expect(priceDiff).not.toContain("- 在线查询");
+
+    const noticePrev = [
+      "社区图书馆本周安排",
+      "周二晚间举办地方志阅读分享。",
+      "周六上午少儿绘本故事会因场馆维护暂停一次。",
+      "周日全天恢复正常借阅。",
+    ].join("\n");
+    const noticeNext = [
+      "社区图书馆本周安排",
+      "周二晚间举办地方志阅读分享。",
+      "周日全天恢复正常借阅。",
+    ].join("\n");
+
+    expect(pageFingerprint(noticePrev)).not.toBe(pageFingerprint(noticeNext));
+    const deleteDiff = changedExcerpt(noticePrev, noticeNext);
+    expect(deleteDiff).toBe("删除的行：\n- 周六上午少儿绘本故事会因场馆维护暂停一次。");
+  });
+
+  it("正文不长且变化分散时，整段交出新正文并标出新增行", () => {
+    const prev = [
+      "果园春季修剪农技指南",
+      "一、休眠期修剪",
+      "保留健壮主枝，疏除病虫枯枝。",
+      "二、花前复剪",
+      "适当回缩过密花枝。",
+      "三、春季水肥管理",
+      "萌芽前追施一次高氮水溶肥。",
+      "四、旧版注意事项",
+      "暂不建议早春大水漫灌。",
+    ].join("\n");
+    const next = [
+      "果园春季修剪农技指南",
+      "一、休眠期修剪",
+      "保留健壮主枝，疏除病虫枯枝。",
+      "3 月中旬注意检查花芽冻害情况。",
+      "二、花前复剪",
+      "适当回缩过密花枝。",
+      "三、春季水肥管理",
+      "萌芽前追施一次高氮水溶肥。",
+      "雨后及时清理排水沟防涝。",
+      "四、旧版注意事项",
+    ].join("\n");
+
+    const excerpt = changedExcerpt(prev, next);
+    expect(excerpt).toContain("以下为更新后的页面正文（标 [新增] 的行为本次新增）：");
+    expect(excerpt).toContain("[新增] 3 月中旬注意检查花芽冻害情况。");
+    expect(excerpt).toContain("[新增] 雨后及时清理排水沟防涝。");
+    expect(excerpt).toContain("保留健壮主枝，疏除病虫枯枝。");
+    expect(excerpt).toContain("删除的行：\n- 暂不建议早春大水漫灌。");
+  });
+
+  it("很长的页面不超过上限，且优先保留新增内容", () => {
+    const longSingle = "新".repeat(5_000);
+    const singleExcerpt = changedExcerpt("旧", longSingle, 2_000);
+    expect(singleExcerpt.length).toBeLessThanOrEqual(2_000);
+    expect(singleExcerpt).toContain("新");
+
+    const filler = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 条：铁路客运站日常检票口核验规范说明文本。`).join("\n");
+    const bigDeleted = Array.from({ length: 30 }, (_, i) => `已废止旧条款 ${i + 1}：${"旧".repeat(80)}`).join("\n");
+    const addedLines = Array.from({ length: 12 }, (_, i) => `新增调图车次 ${i + 1}：${"新".repeat(60)}`);
+    const prev = [filler, bigDeleted, filler].join("\n");
+    const next = [filler, ...addedLines, filler].join("\n");
+
+    const capped = changedExcerpt(prev, next, 1_200);
+    expect(capped.length).toBeLessThanOrEqual(1_200);
+    // 全部新增行都在预算内优先保住
+    for (const line of addedLines) expect(capped).toContain(line);
+
+    // 当新增本身就超出上限时，整段预算优先给新增内容（默认上限同样有效）
+    const hugeAdded = Array.from({ length: 30 }, (_, i) => `新增重点修订 ${i + 1}：${"细".repeat(180)}`).join("\n");
+    const defaultCapped = changedExcerpt(prev, [filler, hugeAdded, filler].join("\n"));
+    expect(defaultCapped.length).toBeLessThanOrEqual(4_000);
+    expect(defaultCapped).toContain("新增重点修订 1：");
+    expect(defaultCapped).not.toContain("已废止旧条款");
   });
 });

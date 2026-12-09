@@ -743,12 +743,12 @@ export class FeedService {
     if (item.kind === "page") {
       // 直接请求这个网页，不走 Exa、Tavily 这类抓取服务：巡查一天要查很多次，走服务商会一直花它们的额度
       const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
-      // 指纹去掉空白；变化的那一段用原文，读起来才是句子
-      const text = page.text.trim();
-      const fingerprint = pageFingerprint(page.text);
-      const changed = item.snapshot ? changedExcerpt(item.snapshot, text) : "";
+      // 指纹和快照共用同一个截断上限，确保算出的变化与指纹判断保持一致
+      const snapshot = page.text.trim().slice(0, 40_000);
+      const fingerprint = pageFingerprint(snapshot);
+      const changed = item.snapshot ? changedExcerpt(item.snapshot, snapshot) : "";
       return {
-        snapshot: text.slice(0, 40_000),
+        snapshot,
         entries: [{ title: page.title?.trim() || item.target, link: item.target, summary: changed || undefined, fingerprint }],
       };
     }
@@ -996,7 +996,15 @@ export class FeedService {
       lines.push(`- ${candidate.title}`);
       lines.push(`  链接：${candidate.url ?? "（没有）"}`);
       lines.push(`  日期：${candidate.date ?? "（原文没有写）"}`);
-      lines.push(`  摘要：${candidate.summary?.replace(/\s+/g, " ").trim() || "（原文没有摘要，需要时读链接那一页）"}`);
+      const summary = candidate.summary?.trim();
+      if (!summary) {
+        lines.push("  摘要：（原文没有摘要，需要时读链接那一页）");
+      } else if (summary.includes("\n")) {
+        lines.push("  摘要：");
+        for (const line of summary.split("\n")) lines.push(`    ${line}`);
+      } else {
+        lines.push(`  摘要：${summary.replace(/\s+/g, " ")}`);
+      }
       lines.push(`  为什么盯它：[${candidate.kind}] ${candidate.target}——${candidate.why}`);
     }
     lines.push("", `你这个助手最近 ${JUDGE_PREVIOUS_POSTS} 条动态和用户的反应：`);

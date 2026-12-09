@@ -877,6 +877,26 @@ export class RouterManager {
   private ensureSessionHead(assistantId: string, place?: Place, needAssistantCount = false): SessionHeadInfo {
     const file = this.sessionFile(assistantId, place);
     const stat = statSync(file, { throwIfNoEntry: false });
+    const state = this.routers.get(sessionKey(assistantId, place));
+    if (state?.manager) {
+      const entries = state.manager.getEntries();
+      if (!stat || stat.size === 0) {
+        if (entries.length === 0) {
+          return { fileSize: 0, mtimeMs: 0, assistantCount: 0, recentAssistantTimes: [] };
+        }
+        return summarizeHeadFromEntryList(entries, 0, 0, this.getKnownAssistantCount(state));
+      }
+      if (!place?.groupId) {
+        const stored = this.stateOf(assistantId, place).head;
+        if (stored && stored.fileSize === stat.size && stored.mtimeMs === stat.mtimeMs) {
+          if (!needAssistantCount || stored.assistantCount !== undefined) return stored;
+        }
+      }
+      const assistantCount = this.getKnownAssistantCount(state);
+      const head = summarizeHeadFromEntryList(entries, stat.size, stat.mtimeMs, assistantCount);
+      if (!place?.groupId) this.saveStateOf(assistantId, { head }, place);
+      return head;
+    }
     if (!stat || stat.size === 0) {
       return { fileSize: 0, mtimeMs: 0, assistantCount: 0, recentAssistantTimes: [] };
     }
@@ -890,14 +910,7 @@ export class RouterManager {
         return updated;
       }
     }
-    const state = this.routers.get(sessionKey(assistantId, place));
-    let head: SessionHeadInfo;
-    if (state?.manager) {
-      const assistantCount = this.getKnownAssistantCount(state);
-      head = summarizeHeadFromEntryList(state.manager.getEntries(), stat.size, stat.mtimeMs, assistantCount);
-    } else {
-      head = readSessionHeadFromTail(file, needAssistantCount);
-    }
+    const head = readSessionHeadFromTail(file, needAssistantCount);
     if (!place?.groupId) {
       this.saveStateOf(assistantId, { head }, place);
     }

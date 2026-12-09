@@ -3200,11 +3200,9 @@ export class RouterManager {
     return {
       assistants: this.store.assistants().map((assistant) => this.summary(assistant)),
       assistantTopics: this.runtime.assistantTopics.allSummaries(),
-      jobs: this.store
-        .jobs()
-        .filter((job) => job.status === "running" || job.status === "queued" || job.status === "waiting" || (job.endedAt ?? job.createdAt) > jobCutoff),
+      jobs: this.runtime.jobs.bootstrapJobs(jobCutoff),
       routines: this.store.routines(),
-      approvals: this.store.approvals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
+      approvals: this.store.pendingApprovals().filter((approval) => approval.status === "pending" && approval.source !== "job"),
       delegations: this.store.delegations(),
       settings: this.runtime.settings.get(),
       homeSuggestions: this.runtime.homeSuggestions.items(),
@@ -3272,7 +3270,7 @@ export class RouterManager {
   }
 
   private hasPendingRouterApproval(assistantId: string, place: Place): boolean {
-    return this.store.approvals().some((approval) =>
+    return this.store.pendingApprovals().some((approval) =>
       approval.status === "pending" &&
       approval.source === "router" &&
       samePlace(placeOf(approval), place) &&

@@ -260,6 +260,7 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 export class JobManager {
   private workers = new Map<string, WorkerState>();
   private active = new Map<string, Job>();
+  private recent = new Map<string, Job>();
   private queue: string[] = [];
   private followUps = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
@@ -276,9 +277,24 @@ export class JobManager {
   private trackJob(job: Job): void {
     if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
       this.active.set(job.id, job);
+      this.recent.delete(job.id);
     } else {
       this.active.delete(job.id);
+      this.recent.set(job.id, job);
     }
+  }
+
+  /** 启动与首屏需要的任务：进行中 / 排队 / 等确认，加上最近 24 小时结束的任务（纯内存查询，不扫磁盘）。 */
+  bootstrapJobs(cutoffIso: string): Job[] {
+    const out: Job[] = [...this.active.values()];
+    for (const [id, job] of this.recent) {
+      if ((job.endedAt ?? job.createdAt) > cutoffIso) {
+        if (!this.active.has(id)) out.push(job);
+      } else {
+        this.recent.delete(id);
+      }
+    }
+    return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   /** 正在跑、排队或等确认的群成员（纯内存查询，不扫磁盘）。 */
@@ -1147,7 +1163,7 @@ export class JobManager {
     const worker = this.workers.get(jobId);
     if (!worker?.session) throw new Error("这个任务当前未在运行。");
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
-    const asking = worker.ask ? this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
+    const asking = worker.ask ? this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
       const answered: Approval = source === "user"
         ? { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() }
@@ -1467,13 +1483,13 @@ export class JobManager {
   private deliveredQuestions = new Set<string>();
 
   questionDelivered(jobId: string): void {
-    const approval = this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending");
+    const approval = this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending");
     if (approval) this.deliveredQuestions.add(approval.id);
   }
 
   /** 同一回合结束时，任务的提问没有被助手接住就结束它，避免永久占着等待名额。 */
   async finishUnansweredQuestions(assistantId: string, place?: Place): Promise<void> {
-    const hasUserCard = this.store.approvals().some((approval) =>
+    const hasUserCard = this.store.pendingApprovals().some((approval) =>
       approval.status === "pending" && approval.source === "router" && approval.assistantId === assistantId && samePlace(placeOf(approval), place),
     );
     if (hasUserCard) return;
@@ -1483,7 +1499,7 @@ export class JobManager {
       return place?.groupId !== undefined ? (job.startedBy ?? job.assistantId) === assistantId : job.assistantId === assistantId;
     });
     for (const job of waiting) {
-      const approval = this.store.approvals().find((item) => item.jobId === job.id && item.status === "pending");
+      const approval = this.store.pendingApprovals().find((item) => item.jobId === job.id && item.status === "pending");
       if (!approval || !this.deliveredQuestions.delete(approval.id)) continue;
       const question = approval.title;
       const expired = { ...approval, status: "expired" as const };
@@ -1602,18 +1618,26 @@ export class JobManager {
   /** 进程重启：没跑完的任务标失败。 */
   recover(): void {
     const now = new Date().toISOString();
+    const recentCutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const interrupted: Job[] = [];
+    this.active.clear();
+    this.recent.clear();
     for (const job of this.store.jobs()) {
       if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
         const next: Job = { ...job, status: "failed", endedAt: now, statusReason: "Hob 重启，任务中断" };
         this.store.saveJob(next);
         this.bus.emit({ type: "job", job: next });
         interrupted.push(next);
-      } else if (job.sediment?.status === "running") {
-        this.setSediment(job.id);
+      } else {
+        if (job.sediment?.status === "running") {
+          this.setSediment(job.id);
+        }
+        if ((job.endedAt ?? job.createdAt) > recentCutoff && !this.recent.has(job.id)) {
+          this.recent.set(job.id, job);
+        }
       }
     }
-    for (const approval of this.store.approvals()) {
+    for (const approval of this.store.pendingApprovals()) {
       if (approval.status === "pending" && approval.source === "job") {
         this.store.saveApproval({ ...approval, status: "expired" });
       }

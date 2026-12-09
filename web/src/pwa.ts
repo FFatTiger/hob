@@ -45,6 +45,11 @@ export async function applyUpdate(): Promise<void> {
     location.reload();
     return;
   }
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (!registration?.waiting) {
+    location.reload();
+    return;
+  }
   let reloaded = false;
   const reload = () => {
     if (reloaded) return;
@@ -52,8 +57,7 @@ export async function applyUpdate(): Promise<void> {
     location.reload();
   };
   navigator.serviceWorker.addEventListener("controllerchange", reload, { once: true });
-  const registration = await navigator.serviceWorker.getRegistration();
-  registration?.waiting?.postMessage("skip-waiting");
+  registration.waiting.postMessage("skip-waiting");
   // 有的浏览器接管了也不发 controllerchange：不能让「刷新」点了没反应
   setTimeout(reload, 1200);
 }

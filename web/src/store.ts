@@ -1530,9 +1530,15 @@ async function loadGroups() {
   }
 }
 
+let initialWebVersion: string | null = null;
+
 async function loadBootstrap(reconnect = false) {
   try {
     const boot = await api.bootstrap();
+    if (boot.webVersion) {
+      if (initialWebVersion === null) initialWebVersion = boot.webVersion;
+      else if (boot.webVersion !== initialWebVersion) markUpdateReady();
+    }
     set({
       phase: "ready",
       error: null,
@@ -1921,6 +1927,9 @@ function applyEventState(ev: HobEvent) {
       break;
     case "update":
       set({ update: ev.update });
+      break;
+    case "web-update":
+      if (!initialWebVersion || ev.version !== initialWebVersion) markUpdateReady();
       break;
     case "plugin-updates":
       set({ pluginUpdates: ev.updates });

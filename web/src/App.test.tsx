@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
   livePages: {}, collapsed: true, nowWide: false,
   settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
-  notice: null, updateReady: false, offline: null,
+  notice: null as string | null, updateReady: false, offline: null,
   knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [{ id: "k-1", name: "测试文档.md", kind: "markdown", path: "/mock/test.md", size: 100, updatedAt: "2026-01-01T00:00:00Z", collections: [] }], collections: [], loading: false, hasMore: false, error: null },
 }));
 vi.mock("./store.ts", () => ({
@@ -44,6 +44,8 @@ describe("桌面文件预览", () => {
   beforeEach(() => {
     vi.stubGlobal("window", { innerWidth: 1440 });
     state.page = "main";
+    state.notice = null;
+    state.updateReady = false;
     state.panelStack = [{ kind: "file", path: "/mock/page.html", full: false }];
   });
 
@@ -93,5 +95,17 @@ describe("桌面文件预览", () => {
     html = renderToStaticMarkup(<App />);
     expect(html).toContain('<div class="panel-layer wide"><div class="jd-embedded">任务详情</div></div></div>');
     expect(html).not.toContain("fp-embedded");
+  });
+
+  it("手机端新版本就绪时显示紧凑刷新控件（仅图标与两字），不写说明句", () => {
+    vi.stubGlobal("window", { innerWidth: 390 });
+    state.updateReady = true;
+    state.notice = "提示消息";
+    const html = renderToStaticMarkup(<App />);
+    expect(html).toContain('class="upd"');
+    expect(html).toContain(">刷新</span>");
+    expect(html).not.toContain("有新版本");
+    expect(html).not.toContain("点击更新");
+    expect(html).toContain("提示消息");
   });
 });

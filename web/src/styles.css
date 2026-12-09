@@ -4193,19 +4193,23 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   .push-prompt-actions { width: 100%; }
   .push-prompt-actions .hob-btn { flex: 1; }
 }
-/* 新版本提示：放顶部，避开输入框，好点 */
+/* 新版本刷新控件（手机端）：放右下角，不挡顶部按钮与输入框，只放图标和两个字 */
 .upd {
   position: fixed;
-  top: calc(58px + env(safe-area-inset-top, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--user);
-  color: var(--utext);
-  font-size: var(--fs-md);
-  line-height: 1.5;
+  right: 14px;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.2;
   border-radius: var(--r-pill);
-  padding: var(--sp-4) var(--sp-8);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  padding: var(--sp-3) var(--sp-5);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   z-index: var(--z-toast);
   white-space: nowrap;
 }
@@ -4667,7 +4671,7 @@ button:not(:disabled):active {
   transform: scale(0.97);
   transition-timing-function: var(--ease-out);
 }
-.upd:not(:disabled):active { transform: translateX(-50%) scale(0.97); }
+.upd:not(:disabled):active { transform: scale(0.97); }
 
 /* 手机：列表 → 对话推入、返回滑出，列表轻微左移变暗；全屏页从下方上滑 */
 /* 两页提前各占一层，切换开始时不再临时建层（iOS 上会闪）；整页加 filter 也会闪，不用 */
@@ -7287,7 +7291,7 @@ button.screen,
   }
   .av-mark, .sidebar-identity em, .now-log, .settings-motion { transition: none !important; }
   button:not(:disabled):active, .b.jobcard:active, .message-popup-bubble { transform: none; }
-  .upd:not(:disabled):active { transform: translateX(-50%); }
+  .upd:not(:disabled):active { transform: none; }
   .mpane.chat:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
   .jd-overlay:not(.leaving) .jd, .jd-embedded, .fp-embedded, .fpwrap:not(.leaving) .fp, .tools.menu,
   .amenu, .tzlist, .toast, .hov.enter, .hov.enter-right, .b.enter, .att.enter, .imgcard.enter {

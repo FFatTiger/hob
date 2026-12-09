@@ -32,6 +32,7 @@ import type {
   SettingsPatch,
   UsagePricePatch,
   UsagePriceSaved,
+  UsageRange,
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
@@ -1112,8 +1113,22 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return c.json({ settings: next, thinking } satisfies ModelThinkingSaved);
   });
 
-  // 设置 → 消耗：会话文件里的用量和价格表；改单价走 settings.json，price 为 null 恢复默认
-  app.get("/api/usage", async (c) => c.json(await runtime.usage.view()));
+  // 设置 → 消耗：会话文件里的用量和价格表；按时间范围返回；改单价走 settings.json，price 为 null 恢复默认
+  app.get("/api/usage", async (c) => {
+    const raw = c.req.query("range");
+    const aliases: Record<string, UsageRange> = {
+      today: "today",
+      "1d": "today",
+      week: "week",
+      "7d": "week",
+      month: "month",
+      "30d": "month",
+      all: "all",
+    };
+    const range = raw ? aliases[raw] : "month";
+    if (raw && !range) return c.json({ error: "时间范围无效，可选：today / week / month / all。" }, 400);
+    return c.json(await runtime.usage.view({ range }));
+  });
 
   app.put("/api/usage/price", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UsagePricePatch>;

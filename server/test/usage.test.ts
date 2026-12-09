@@ -1,10 +1,12 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Assistant, Job, UsageView } from "../../shared/types.ts";
 import { createApp } from "../src/http.ts";
 import { IMAGE_KEY_SECRET } from "../src/image.ts";
 import { writeSecret } from "../src/secrets.ts";
+import { UsageService } from "../src/usage.ts";
+import { UsagePrices } from "../src/usage-prices.ts";
 import { makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
 const PRICES = {
@@ -184,7 +186,9 @@ describe("消耗统计", () => {
     try {
       const view = await hob.runtime.usage.view();
       expect(view.rows).toEqual([]);
-      expect(view.prices.models["claude-sonnet-4-5"]).toEqual({ price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, custom: false });
+      // 没配置也没用到时不带进 view，单查仍能拿到价格表里的单价
+      expect(view.prices.models["claude-sonnet-4-5"]).toBeUndefined();
+      expect(await hob.runtime.usage.priceOf("claude-sonnet-4-5")).toEqual({ price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }, custom: false });
     } finally {
       hob.close();
     }
@@ -301,6 +305,202 @@ describe("消耗统计", () => {
         assistantId: "hob",
         requests: 1,
       });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("缓存落盘后重启读文件数为 0，追加续读保留上下文状态，重写重读，删缓存自动重建", async () => {
+    const hob = makeHob({}, { fetchImpl: fakePrices() });
+    try {
+      const routerFile = join(hob.home, "assistants", "hob", "router.jsonl");
+      const topicFile = join(hob.home, "assistants", "hob", "topics", "tp-1", "router.jsonl");
+      const bgFile = join(hob.home, "system", "background-usage.jsonl");
+      const cacheFile = join(hob.home, "cache", "usage-rollup.json");
+
+      writeSession(routerFile, [
+        `${JSON.stringify({ type: "custom_message", customType: "hob.event", id: "ev-p", timestamp: "2026-11-06T01:00:00.000Z", details: { proactive: true } })}\n`,
+        assistantLine("2026-11-06T01:01:00.000Z", { input: 500, output: 50 }),
+      ]);
+      writeSession(topicFile, [assistantLine("2026-11-06T02:00:00.000Z", { input: 300, output: 30 })]);
+      mkdirSync(join(bgFile, ".."), { recursive: true });
+      writeFileSync(bgFile, `${JSON.stringify({ at: "2026-11-06T03:00:00.000Z", source: "home", assistantId: "hob", provider: "anthropic", model: "claude-sonnet-4-5", input: 100, output: 10, cacheRead: 0, cacheWrite: 0 })}\n`);
+
+      const first = await hob.runtime.usage.view();
+      expect(hob.runtime.usage.reads).toBe(2);
+      expect(existsSync(cacheFile)).toBe(true);
+      expect(first.rows.find((r) => r.source === "proactive")?.input).toBe(500);
+      expect(first.rows.find((r) => r.source === "chat")?.input).toBe(300);
+      expect(first.rows.find((r) => r.source === "home")?.input).toBe(100);
+
+      // 模拟重启：新建 UsageService 实例指向同一 HOB_HOME，未变的文件读取次数为 0
+      const makeService = () => new UsageService({
+        home: hob.home,
+        store: hob.runtime.store,
+        settings: hob.runtime.settings,
+        prices: new UsagePrices({ home: hob.home, fetchImpl: fakePrices() }),
+      });
+      const restarted = makeService();
+      const afterRestart = await restarted.view();
+      expect(restarted.reads).toBe(0);
+      expect(afterRestart.rows).toEqual(first.rows);
+      expect(afterRestart.assistants).toEqual(first.assistants);
+
+      // 追加一条到主对话（延续重启前的 proactive 模式）与一条到后台用量
+      appendFileSync(routerFile, assistantLine("2026-11-06T04:00:00.000Z", { input: 250, output: 25 }));
+      appendFileSync(bgFile, `${JSON.stringify({ at: "2026-11-06T04:10:00.000Z", source: "home", assistantId: "hob", provider: "anthropic", model: "claude-sonnet-4-5", input: 40, output: 4, cacheRead: 0, cacheWrite: 0 })}\n`);
+      const restarted2 = makeService();
+      const afterAppend = await restarted2.view();
+      expect(restarted2.reads).toBe(1); // 只重读被追加的那一个会话文件
+      expect(afterAppend.rows.find((r) => r.source === "proactive")?.input).toBe(750);
+      expect(afterAppend.rows.find((r) => r.source === "proactive")?.requests).toBe(2);
+      expect(afterAppend.rows.find((r) => r.source === "home")?.input).toBe(140);
+
+      // 删掉缓存文件后（无论重启还是运行中），自动重建且数字完全一致
+      rmSync(cacheFile);
+      const rebuiltSvc = makeService();
+      const rebuilt = await rebuiltSvc.view();
+      expect(rebuiltSvc.reads).toBe(2);
+      expect(existsSync(cacheFile)).toBe(true);
+      expect(rebuilt.rows).toEqual(afterAppend.rows);
+
+      // 运行中删掉缓存也会自动重建
+      rmSync(cacheFile);
+      const rebuiltInPlace = await restarted2.view();
+      expect(existsSync(cacheFile)).toBe(true);
+      expect(rebuiltInPlace.rows).toEqual(afterAppend.rows);
+
+      // 重写变短：只重读这一个文件，旧记录不残留
+      writeSession(topicFile, [assistantLine("2026-11-06T05:00:00.000Z", { input: 77, output: 7 })]);
+      const restarted3 = makeService();
+      const afterRewrite = await restarted3.view();
+      expect(restarted3.reads).toBe(1);
+      expect(afterRewrite.rows.find((r) => r.source === "chat")?.input).toBe(77);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("按 30 分钟 UTC 槽位汇总，切换半小时/整小时时区无需重读且跨天准确", async () => {
+    const hob = makeHob({}, { fetchImpl: fakePrices() });
+    try {
+      // 18:10Z -> IST(+05:30) 为 23:40（11-06）；18:40Z -> IST(+05:30) 为 00:10（11-07）
+      writeSession(join(hob.home, "assistants", "hob", "router.jsonl"), [
+        assistantLine("2026-11-06T18:10:00.000Z", { input: 111, output: 10 }),
+        assistantLine("2026-11-06T18:40:00.000Z", { input: 222, output: 20 }),
+      ]);
+      const shanghai = await hob.runtime.usage.view();
+      expect(hob.runtime.usage.reads).toBe(1);
+      expect(shanghai.rows).toHaveLength(1);
+      expect(shanghai.rows[0]).toMatchObject({ day: "2026-11-07", requests: 2, input: 333 });
+
+      // 切到半小时时区 Asia/Kolkata：不重读文件，两条分落两天
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { timezone: "Asia/Kolkata" } });
+      const kolkata = await hob.runtime.usage.view();
+      expect(hob.runtime.usage.reads).toBe(1);
+      expect(kolkata.rows).toHaveLength(2);
+      expect(kolkata.rows[0]).toMatchObject({ day: "2026-11-06", requests: 1, input: 111 });
+      expect(kolkata.rows[1]).toMatchObject({ day: "2026-11-07", requests: 1, input: 222 });
+
+      // 切到 UTC：两条回到 11-06
+      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { timezone: "UTC" } });
+      const utc = await hob.runtime.usage.view();
+      expect(hob.runtime.usage.reads).toBe(1);
+      expect(utc.rows).toHaveLength(1);
+      expect(utc.rows[0]).toMatchObject({ day: "2026-11-06", requests: 2, input: 333 });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("GET /api/usage 按范围返回明细与月度汇总，单价仅包含用到的和已配置的模型", async () => {
+    const catalog = {
+      anthropic: {
+        id: "anthropic",
+        models: {
+          "claude-sonnet-4-5": { id: "claude-sonnet-4-5", cost: { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 } },
+        },
+      },
+      openai: {
+        id: "openai",
+        models: {
+          "gpt-5": { id: "gpt-5", cost: { input: 1.25, output: 10, cache_read: 0.125, cache_write: 0 } },
+          "gpt-4o": { id: "gpt-4o", cost: { input: 2.5, output: 10, cache_read: 1.25, cache_write: 0 } },
+          "unused-model": { id: "unused-model", cost: { input: 9, output: 9, cache_read: 0, cache_write: 0 } },
+        },
+      },
+      deepseek: {
+        id: "deepseek",
+        models: {
+          "deepseek-chat": { id: "deepseek-chat", cost: { input: 0.28, output: 0.42, cache_read: 0.028, cache_write: 0 } },
+        },
+      },
+    };
+    const fetchCatalog = (async () => new Response(JSON.stringify(catalog), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    const hob = makeHob(
+      {},
+      {
+        settings: {
+          models: {
+            roster: [
+              { ref: "hob-faux/faux-1", note: "" },
+              { ref: "openai/gpt-4o", note: "" },
+            ],
+            conversation: { ref: "hob-faux/faux-1", thinking: "off" },
+            work: { ref: "hob-faux/faux-1", thinking: "off" },
+            suggest: null,
+          },
+        },
+        fetchImpl: fetchCatalog,
+      },
+    );
+    try {
+      const now = Date.now();
+      const dayMs = 86_400_000;
+      const isoDaysAgo = (days: number) => new Date(now - days * dayMs).toISOString();
+      writeSession(join(hob.home, "assistants", "hob", "router.jsonl"), [
+        assistantLine(isoDaysAgo(400), { input: 50, output: 5 }, "deepseek", "deepseek-chat"),
+        assistantLine(isoDaysAgo(100), { input: 400, output: 40 }, "deepseek", "deepseek-chat"),
+        assistantLine(isoDaysAgo(20), { input: 300, output: 30 }, "openai", "gpt-5"),
+        assistantLine(isoDaysAgo(9), { input: 200, output: 20 }, "anthropic", "claude-sonnet-4-5"),
+        assistantLine(isoDaysAgo(1), { input: 150, output: 15 }, "anthropic", "claude-sonnet-4-5"),
+        assistantLine(isoDaysAgo(0), { input: 100, output: 10 }, "anthropic", "claude-sonnet-4-5"),
+      ]);
+
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const getUsage = async (query = "") => {
+        const res = await app.request(`/api/usage${query}`, { headers: { cookie } });
+        expect(res.status).toBe(200);
+        return (await res.json()) as UsageView;
+      };
+
+      const week = await getUsage("?range=week");
+      expect(week.range).toBe("week");
+      expect(week.granularity).toBe("day");
+      expect(week.previousRequests).toBe(1); // 9 天前的那一条落在上个 7 天窗口
+      expect(week.rows.every((r) => r.model === "claude-sonnet-4-5")).toBe(true);
+      expect(Object.keys(week.prices.models).sort()).toEqual(["claude-sonnet-4-5", "gpt-4o"]);
+      expect(week.heatmap?.reduce((sum, d) => sum + d.requests, 0)).toBe(5); // 400 天前的不进 365 天热力图
+
+      const month = await getUsage("?range=month");
+      expect(month.range).toBe("month");
+      expect(month.granularity).toBe("day");
+      expect(new Set(month.rows.map((r) => r.model))).toEqual(new Set(["claude-sonnet-4-5", "gpt-5"]));
+      expect(Object.keys(month.prices.models).sort()).toEqual(["claude-sonnet-4-5", "gpt-4o", "gpt-5"]);
+
+      const all = await getUsage("?range=all");
+      expect(all.range).toBe("all");
+      expect(all.granularity).toBe("month");
+      expect(all.rows.every((r) => /^\d{4}-\d{2}$/.test(r.day))).toBe(true);
+      expect(all.rows.reduce((sum, r) => sum + r.requests, 0)).toBe(6);
+      expect(all.firstDay).toBe(new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now - 400 * dayMs)));
+      expect(Object.keys(all.prices.models).sort()).toEqual(["claude-sonnet-4-5", "deepseek-chat", "gpt-4o", "gpt-5"]);
+      expect(all.prices.models["unused-model"]).toBeUndefined();
+
+      const bad = await app.request("/api/usage?range=bogus", { headers: { cookie } });
+      expect(bad.status).toBe(400);
     } finally {
       hob.close();
     }

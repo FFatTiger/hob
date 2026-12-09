@@ -70,11 +70,13 @@ import type {
   UsageAssistant,
   UsageModelPrice,
   UsagePrices,
+  UsageRange,
   UsageRow,
   UsageView,
   WorklogEntry,
   CardRecord,
 } from "../../shared/types.ts";
+import { sliceUsageView } from "./usage-view.ts";
 import { DEFAULT_BACKUP_SETTINGS, missingBackupFields } from "../../shared/backup.ts";
 import githubIcon from "./mock-plugins/github.svg?url";
 import gmailIcon from "./mock-plugins/gmail.svg?url";
@@ -5067,10 +5069,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       }).sort((a, b) => b.at.localeCompare(a.at));
       return { results: results.slice(0, 50), total: results.length };
     },
-    usage: async (): Promise<UsageView> => {
+    usage: async (range: UsageRange = "month"): Promise<UsageView> => {
       const timezone = db.settings.settings.general.timezone;
       if (usageData?.timezone !== timezone) usageData = { timezone, ...mockUsageRows(timezone) };
-      return { timezone, rows: usageData.rows, assistants: usageData.assistants, prices: usagePrices() };
+      const models = db.settings.settings.models;
+      const refs = [
+        ...models.roster.map((entry) => entry.ref),
+        models.conversation.ref,
+        models.work.ref,
+        ...(models.suggest ? [models.suggest.ref] : []),
+      ];
+      const configuredModels = [
+        ...refs.map((ref) => {
+          const slash = ref.indexOf("/");
+          return slash >= 0 ? ref.slice(slash + 1) : ref;
+        }),
+        ...Object.keys(db.settings.settings.usage?.prices ?? {}),
+      ];
+      return sliceUsageView({
+        timezone,
+        range,
+        rows: usageData.rows,
+        assistants: usageData.assistants,
+        prices: usagePrices(),
+        configuredModels,
+      });
     },
     putUsagePrice: async (body) => {
       if (body.revision !== db.settings.revision) throw new ApiError(409, "设置已在别处修改，已刷新");

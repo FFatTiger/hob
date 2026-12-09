@@ -32,7 +32,7 @@ export const WEBHOOK_MAX_INSTRUCTION = 20_000;
 export const WEBHOOK_EVENT_TYPES_MAX = 20;
 export const PAYLOAD_FILTER_MAX_FIELDS = 10;
 
-/** 触发器：一条地址 + 一套「收到就做什么」。密钥本体不在这里，只有哈希（secretHash 只在服务端）。 */
+/** 触发器：一条地址 + 一套「收到就做什么」。密钥本体不对外返回（bearer 只存哈希，hmac 签名密钥仅在服务端以 0600 落盘）。 */
 export interface WebhookTrigger {
   id: string;
   /** 对外地址里的那一段（wh_xxx）。泄露了可以换密钥，换地址就得重建触发器。 */
@@ -99,12 +99,11 @@ export interface WebhooksView {
   rateLimit: number;
 }
 
-/** 新建、换密钥的返回：密钥明文只在这里出现一次。 */
+/** 新建、换密钥或切换鉴权方式的返回：密钥明文只在这里出现一次。 */
 export interface WebhookCredential {
   webhook: WebhookView;
+  /** bearer 模式下是 Bearer 密钥；hmac 模式下是计算 HMAC-SHA256 的签名密钥。 */
   secret: string;
-  /** auth 是 hmac 时才有：对正文算 HMAC 的密钥（= 存下来的哈希）。持有它的人能伪造签名，但推不出 secret。 */
-  signingKey?: string;
   /** 完整入站地址（不含密钥）。 */
   url: string;
   /** 一条可以直接跑的 curl 示例，正文是示例 JSON。 */
@@ -135,15 +134,20 @@ export interface WebhookInput {
 
 export type WebhookPatch = Partial<WebhookInput>;
 
-/** 一条路径上所有的值；路上遇到数组就逐个找（除非这一步写的是下标）。 */
-function valuesAt(node: unknown, path: readonly string[]): unknown[] {
+const MAX_FILTER_DEPTH = 32;
+
+/** 一条路径上所有的值；路上遇到数组就逐个找（除非这一步写的是下标），带递归深度上限防栈溢出。 */
+function valuesAt(node: unknown, path: readonly string[], depth = 0): unknown[] {
+  if (depth > MAX_FILTER_DEPTH) return [];
   if (!path.length) return Array.isArray(node) ? node : [node];
   const [step, ...rest] = path;
   if (Array.isArray(node)) {
-    return /^\d+$/.test(step) ? valuesAt(node[Number(step)], rest) : node.flatMap((item) => valuesAt(item, path));
+    return /^\d+$/.test(step)
+      ? valuesAt(node[Number(step)], rest, depth + 1)
+      : node.flatMap((item) => valuesAt(item, path, depth + 1));
   }
   if (node && typeof node === "object" && Object.prototype.hasOwnProperty.call(node, step)) {
-    return valuesAt((node as Record<string, unknown>)[step], rest);
+    return valuesAt((node as Record<string, unknown>)[step], rest, depth + 1);
   }
   return [];
 }

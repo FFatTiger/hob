@@ -108,7 +108,7 @@ curl -X POST "http://<你的 Hob 地址>/api/webhooks/in/wh_xxxx" \
   -d '{"script":"shuabao","status":"done","rows":38}'
 ```
 
-- **鉴权**：默认 `Authorization: Bearer <密钥>`；也可以改成对正文算 HMAC-SHA256，签名放 `X-Webhook-Signature: sha256=<值>`。密钥只存哈希，文件里没有明文。
+- **鉴权**：默认 `Authorization: Bearer <密钥>`；也可以改成对原始正文算 HMAC-SHA256，签名放 `X-Webhook-Signature: sha256=<值>`。Bearer 模式在磁盘上只存单向 SHA-256 哈希；HMAC 模式因服务端需要验签，将单一对称签名密钥以 `0600` 权限保存在本机 `webhooks.json` 中，界面仅在新建、换密钥或切换鉴权方式时展示一次。
 - **去重**：请求头带同一个投递 id（`X-Webhook-Id` 或 `Idempotency-Key`）只跑一次，重试不会重复起任务。
 - **过滤**：可以只收某些事件类型（`X-Webhook-Event`），也可以用「字段=值」过滤正文（支持 `meta.script` 这样的点号路径），对不上就记一条「按过滤跳过」，不打扰助手。
 - **限流与防爆破**：每个地址一分钟最多 10 条；同时没做完的任务数有上限（默认 3）；连续 10 次密钥不对就把这个地址锁 15 分钟。

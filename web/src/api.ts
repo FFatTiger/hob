@@ -410,7 +410,7 @@ export interface HobApi {
   webhooks(): Promise<WebhooksView>;
   /** 新建：返回里带一次性的密钥明文和可以直接跑的 curl 示例 */
   createWebhook(body: WebhookInput): Promise<WebhookCredential>;
-  patchWebhook(id: string, patch: WebhookPatch): Promise<{ webhook: WebhookView }>;
+  patchWebhook(id: string, patch: WebhookPatch): Promise<{ webhook: WebhookView; credential?: WebhookCredential }>;
   deleteWebhook(id: string): Promise<void>;
   /** 换密钥：地址不变，旧密钥立即失效；新的明文只出现这一次 */
   rotateWebhookSecret(id: string): Promise<WebhookCredential>;
@@ -790,7 +790,7 @@ export const realApi: HobApi = {
     req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
   webhooks: () => req<WebhooksView>("/api/webhooks"),
   createWebhook: (body) => req<WebhookCredential>("/api/webhooks", json(body)),
-  patchWebhook: (id, patch) => req<{ webhook: WebhookView }>(`/api/webhooks/${encodeURIComponent(id)}`, json(patch, "PATCH")),
+  patchWebhook: (id, patch) => req<{ webhook: WebhookView; credential?: WebhookCredential }>(`/api/webhooks/${encodeURIComponent(id)}`, json(patch, "PATCH")),
   deleteWebhook: (id) => req<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rotateWebhookSecret: (id) => req<WebhookCredential>(`/api/webhooks/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
   testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),

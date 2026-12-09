@@ -1,6 +1,7 @@
 import { AppHost } from "./apps.ts";
 import { appScriptTools } from "./apps-tools.ts";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { settlePluginCard } from "./actions.ts";
 import { watchLoginCaptures } from "./login-capture.ts";
 import { PluginHost } from "./plugin-host.ts";
@@ -17,7 +18,7 @@ import { DesktopEvents } from "./desktop-events.ts";
 import { DelegationManager } from "./delegations.ts";
 import type { GroupManager } from "./groups.ts";
 import type { AssistantTopicManager } from "./assistant-topics.ts";
-import type { HobConfig } from "./config.ts";
+import { systemDir, type HobConfig } from "./config.ts";
 import { ModelCatalog } from "./models.ts";
 import type { PiHost } from "./pi.ts";
 import type { ProviderService } from "./providers.ts";
@@ -294,6 +295,8 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   runtime.delegations = new DelegationManager(runtime);
   runtime.routines = new RoutineSchedulerImpl(runtime);
   runtime.webhooks = new WebhookManagerImpl({
+    home: options.home,
+    file: join(systemDir(options.home), "webhooks.json"),
     // 起任务走 Hob 现有的 job 机制；投消息就用 Hob 现有的会话时间线，不另造执行器
     deliver: async (trigger, event, text) => deliverWebhook(runtime, trigger, event, text),
     assistantExists: (assistantId) => Boolean(runtime.store.assistant(assistantId)),

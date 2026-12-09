@@ -280,22 +280,30 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
 
   it("attachShutdownSignals 收到 SIGUSR2 时走排空退出流程，空闲时立即退出", async () => {
     const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-    const { home, pi } = makeTempHome();
-    const prevEnvPassword = process.env.HOB_PASSWORD;
-    process.env.HOB_PASSWORD = "test";
-    const server = await startHob({ home, port: 0, pi });
-    const detach = attachShutdownSignals(server);
-    cleanups.push(async () => {
+    let drainCb: (() => void) | undefined;
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    const fakeServer = {
+      port: 0,
+      runtime: {} as never,
+      close: closeSpy,
+      requestDrain: (onExit?: () => void) => {
+        drainCb = onExit;
+        return true;
+      },
+    };
+    const detach = attachShutdownSignals(fakeServer);
+    cleanups.push(() => {
       detach();
       exitSpy.mockRestore();
-      await server.close();
-      if (prevEnvPassword === undefined) delete process.env.HOB_PASSWORD;
-      else process.env.HOB_PASSWORD = prevEnvPassword;
-      rmSync(home, { recursive: true, force: true });
     });
 
     process.emit("SIGUSR2");
+    expect(drainCb).toBeTypeOf("function");
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    drainCb!();
     await waitFor(() => exitSpy.mock.calls.length === 1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

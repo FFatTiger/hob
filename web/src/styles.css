@@ -4197,7 +4197,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .upd {
   position: fixed;
   right: 14px;
-  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);

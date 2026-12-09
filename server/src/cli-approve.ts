@@ -24,7 +24,7 @@ export interface RunApproveOptions {
 }
 
 function isSimpleChoiceApproval(approval: Approval): boolean {
-  return !approval.login && !approval.questions?.length && approval.options.length > 0;
+  return !approval.login && !approval.questions?.length && !approval.appRelease && approval.options.length > 0;
 }
 
 function formatApprovalCard(
@@ -42,6 +42,11 @@ function formatApprovalCard(
     lines.push(`   ${s.muted(`登录确认卡（${approval.login.site}），请在浏览器中完成。`)}`);
   } else if (approval.questions?.length) {
     lines.push(`   ${s.muted(`包含 ${approval.questions.length} 个问题的表单卡，请在浏览器中填写提交。`)}`);
+  } else if (approval.appRelease) {
+    const label = approval.appRelease.version
+      ? `${approval.appRelease.appName} v${approval.appRelease.version}`
+      : approval.appRelease.appName;
+    lines.push(`   ${s.muted(`应用发布确认卡（${label}），请在浏览器中查看完整审查详情后确认。`)}`);
   } else {
     for (const opt of approval.options) {
       const rec = approval.recommended === opt.key ? ` ${s.ok("（推荐）")}` : "";
@@ -68,6 +73,19 @@ async function defaultPromptLine(question: string): Promise<string> {
 }
 
 export async function runApprove(options: RunApproveOptions): Promise<number> {
+  if (options.text !== undefined && !options.approvalId) {
+    options.stderr("使用 --text 时必须指定审批 ID。用法：hob approve <审批 id> --text <答复内容>\n");
+    return 1;
+  }
+  if (options.choiceKey !== undefined && options.text !== undefined) {
+    options.stderr("不能同时指定选项键和 --text，请二选一。\n");
+    return 1;
+  }
+  if (options.text !== undefined && !options.text.trim()) {
+    options.stderr("--text 答复内容不能为空。\n");
+    return 1;
+  }
+
   const env = options.env ?? process.env;
   const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY);
   const stdinIsTTY = options.stdinIsTTY ?? Boolean(process.stdin.isTTY);
@@ -114,13 +132,30 @@ export async function runApprove(options: RunApproveOptions): Promise<number> {
 
   // 直接指定审批 id 回复
   if (options.approvalId) {
-    const target = pending.find((item) => item.id === options.approvalId || item.id.startsWith(options.approvalId!));
+    let target = pending.find((item) => item.id === options.approvalId);
+    if (!target) {
+      const matches = pending.filter((item) => item.id.startsWith(options.approvalId!));
+      if (matches.length === 1) {
+        target = matches[0];
+      } else if (matches.length > 1) {
+        const list = matches.map((item) => `  - ${item.id}（${item.title}）`).join("\n");
+        options.stderr(`审批 ID 前缀「${options.approvalId}」匹配到多个待确认项，请指定更完整的 ID：\n${list}\n`);
+        return 1;
+      }
+    }
     if (!target) {
       options.stderr(`未找到待确认审批「${options.approvalId}」。运行 hob approve 查看当前列表。\n`);
       return 1;
     }
     if (!isSimpleChoiceApproval(target)) {
-      options.stderr(`审批「${target.id}」为登录卡或多题表单，请在浏览器访问 ${targetUrl} 完成确认。\n`);
+      const kind = target.appRelease
+        ? "应用发布确认卡"
+        : target.login
+          ? "登录卡"
+          : target.questions?.length
+            ? "多题表单"
+            : "复杂确认卡";
+      options.stderr(`审批「${target.id}」为${kind}，请在浏览器访问 ${targetUrl} 查看完整信息后完成确认。\n`);
       return 1;
     }
     if (options.text?.trim()) {
@@ -180,6 +215,8 @@ export async function runApprove(options: RunApproveOptions): Promise<number> {
       options.stderr(`该项需要在浏览器访问 ${targetUrl} 处理。\n`);
       return 1;
     }
+  } else {
+    options.stdout(`${s.dim("正在处理：")}${s.bold(target.title)} ${s.dim(`[${target.id}]`)}\n`);
   }
 
   const keys = target.options.map((o) => o.key).join("/");

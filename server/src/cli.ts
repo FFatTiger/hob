@@ -335,9 +335,10 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
 
     let timeoutSec = 180;
     if (values.timeout !== undefined) {
-      const n = Number(values.timeout);
-      if (!Number.isFinite(n) || n <= 0) {
-        stderr(`无效的超时秒数：${values.timeout}。\n`);
+      const rawTimeout = values.timeout.trim();
+      const n = /^\d+$/.test(rawTimeout) ? Number(rawTimeout) : Number.NaN;
+      if (!Number.isSafeInteger(n) || n < 5 || n > 86_400) {
+        stderr(`无效的超时秒数：${values.timeout}。请输入 5 到 86400 之间的整数。\n`);
         return 1;
       }
       timeoutSec = n;
@@ -485,9 +486,10 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
 
     let tail = 50;
     if (values.lines !== undefined) {
-      const n = Number.parseInt(values.lines, 10);
-      if (!Number.isInteger(n) || n <= 0) {
-        stderr(`无效的行数参数：${values.lines}。\n`);
+      const rawLines = values.lines.trim();
+      const n = /^\d+$/.test(rawLines) ? Number(rawLines) : Number.NaN;
+      if (!Number.isSafeInteger(n) || n < 1 || n > 10_000) {
+        stderr(`无效的行数参数：${values.lines}。请输入 1 到 10000 之间的整数。\n`);
         return 1;
       }
       tail = n;

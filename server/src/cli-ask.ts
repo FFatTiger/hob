@@ -1,10 +1,16 @@
 // hob ask：在终端与助手直接对话，支持 Linux 标准输入管道与实时流式输出。
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type { AssistantSummary, Bootstrap, HobEvent, Item } from "../../shared/types.ts";
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 
 /** 从管道读入的上下文最大字符数，避免意外灌入超大文件撑爆对话上下文。 */
 export const MAX_STDIN_CHARS = 64_000;
+/** 流式读取 stdin 时的缓冲字符上限（略高于 MAX_STDIN_CHARS 以判定是否截断，避免超大管道 OOM）。 */
+const MAX_STDIN_BUFFER_CHARS = MAX_STDIN_CHARS + 1024;
+/** 防止极端输入持续缓冲的字节硬上限（UTF-8 单字符最长 4 字节）。 */
+const MAX_STDIN_READ_BYTES = (MAX_STDIN_BUFFER_CHARS + 1024) * 4;
 
 export interface AskResult {
   assistantId: string;
@@ -39,6 +45,19 @@ export interface RunAskOptions {
   signal?: AbortSignal;
 }
 
+/** 按 UTF-16 码元上限截断字符串，避免切开代理对留下孤立的高位代理码元。 */
+function sliceSafeUtf16(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0) {
+    const lastCode = text.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
+}
+
 /** 合并命令行消息与管道输入；仅有管道输入时直接发送管道文本，两者皆有时以代码块附上上下文。 */
 export function composeAskPrompt(message: string, stdinText?: string): { text: string; truncated: boolean } {
   const prompt = message.trim();
@@ -46,17 +65,87 @@ export function composeAskPrompt(message: string, stdinText?: string): { text: s
   if (!rawPipe) return { text: prompt, truncated: false };
 
   const truncated = rawPipe.length > MAX_STDIN_CHARS;
-  const body = truncated ? `${rawPipe.slice(0, MAX_STDIN_CHARS)}\n…（内容已截断，共 ${rawPipe.length} 字符）` : rawPipe;
+  const body = truncated
+    ? `${sliceSafeUtf16(rawPipe, MAX_STDIN_CHARS)}\n…（内容已截断，原输入超过 ${MAX_STDIN_CHARS} 字符）`
+    : rawPipe;
   if (!prompt) return { text: body, truncated };
   return { text: `${prompt}\n\n\`\`\`\n${body}\n\`\`\``, truncated };
 }
 
-async function readDefaultStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-  }
-  return Buffer.concat(chunks).toString("utf8");
+export async function readDefaultStdin(stream: Readable = process.stdin): Promise<string> {
+  const decoder = new StringDecoder("utf8");
+  const parts: string[] = [];
+  let charCount = 0;
+  let byteCount = 0;
+  let reachedLimit = false;
+
+  const appendText = (text: string) => {
+    if (!text) return;
+    const remaining = MAX_STDIN_BUFFER_CHARS - charCount;
+    if (remaining <= 0) {
+      reachedLimit = true;
+      return;
+    }
+    if (text.length > remaining) {
+      const sliced = sliceSafeUtf16(text, remaining);
+      parts.push(sliced);
+      charCount += sliced.length;
+      reachedLimit = true;
+    } else {
+      parts.push(text);
+      charCount += text.length;
+    }
+  };
+
+  return await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      stream.off("data", onData);
+      stream.off("end", onEnd);
+      stream.off("close", onClose);
+      stream.off("error", onError);
+    };
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(parts.join(""));
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      byteCount += buf.byteLength;
+      appendText(decoder.write(buf));
+      if (reachedLimit || byteCount >= MAX_STDIN_READ_BYTES) {
+        settled = true;
+        cleanup();
+        stream.pause();
+        stream.destroy();
+        resolve(parts.join(""));
+      }
+    };
+
+    const onEnd = () => {
+      appendText(decoder.end());
+      finish();
+    };
+
+    const onClose = () => {
+      appendText(decoder.end());
+      finish();
+    };
+
+    const onError = (err: Error) => {
+      finish(err);
+    };
+
+    stream.on("data", onData);
+    stream.once("end", onEnd);
+    stream.once("close", onClose);
+    stream.once("error", onError);
+    stream.resume();
+  });
 }
 
 function resolveAssistant(assistants: readonly AssistantSummary[], query?: string): AssistantSummary | undefined {
@@ -219,9 +308,10 @@ export async function runAsk(options: RunAskOptions): Promise<number> {
 
     const onAbort = () => finish(130);
 
-    const timeoutMs = Math.max(5, options.timeoutSec) * 1000;
+    const effectiveTimeoutSec = Math.min(86_400, Math.max(5, Math.trunc(options.timeoutSec)));
+    const timeoutMs = effectiveTimeoutSec * 1000;
     const timeoutHandle = setTimeout(() => {
-      if (!options.json) options.stderr(`\n${s.danger(`等待回复超时（${options.timeoutSec} 秒）。`)}\n`);
+      if (!options.json) options.stderr(`\n${s.danger(`等待回复超时（${effectiveTimeoutSec} 秒）。`)}\n`);
       finish(1, true);
     }, timeoutMs);
 

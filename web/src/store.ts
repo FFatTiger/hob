@@ -92,7 +92,7 @@ import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
-import type { WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView } from "../../shared/webhooks.ts";
+import type { WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { applyDelta, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -4305,15 +4305,18 @@ export async function loadApps() {
 }
 
 /** 设置 → 应用：现在的方式、端口、对外地址。改在启动配置里改，这里只读。 */
-// ---------- 入站 Webhook：设置页上的新建、改、删、换密钥、试跑都走这里 ----------
+// ---------- 入站 Webhook：设置页上的读取、新建、改、删、换密钥、试跑都走这里 ----------
+
+export async function loadWebhooks(): Promise<WebhooksView> {
+  return api.webhooks();
+}
 
 export async function createWebhook(body: WebhookInput): Promise<WebhookCredential> {
   return api.createWebhook(body);
 }
 
-export async function patchWebhook(id: string, patch: WebhookPatch): Promise<WebhookView | undefined> {
-  const { webhook } = await api.patchWebhook(id, patch);
-  return webhook;
+export async function patchWebhook(id: string, patch: WebhookPatch): Promise<{ webhook: WebhookView; credential?: WebhookCredential }> {
+  return api.patchWebhook(id, patch);
 }
 
 export async function deleteWebhook(id: string): Promise<void> {

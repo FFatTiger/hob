@@ -108,7 +108,7 @@ curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
   -d '{"script":"shuabao","status":"done","rows":38}'
 ```
 
-- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the body sent as `X-Webhook-Signature: sha256=<value>`. Only a hash of the secret is stored; the file never holds it in plain text.
+- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the raw body sent as `X-Webhook-Signature: sha256=<value>`. Bearer mode stores only a one-way SHA-256 hash on disk; HMAC mode stores the single symmetric signing secret locally in `webhooks.json` with `0600` permissions so the server can verify signatures, and the UI displays the secret only once when created, rotated, or switched between auth modes.
 - **Deduplication**: the same delivery id (`X-Webhook-Id` or `Idempotency-Key`) runs once, so retries never start a second job.
 - **Filtering**: accept only certain event types (`X-Webhook-Event`), and/or match payload fields with `field=value` including dotted paths such as `meta.script`. Anything that does not match is recorded as skipped instead of bothering the assistant.
 - **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock that URL for 15 minutes.

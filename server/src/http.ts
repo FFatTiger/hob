@@ -137,6 +137,35 @@ function bearerOf(value: string | undefined): string {
   return (match?.[1] ?? value).trim();
 }
 
+/** 逐块流式读取请求正文，超过 maxBytes 立即取消流并抛 413；流读取异常抛 400，不静默当空正文。 */
+async function readLimitedBody(req: Request, maxBytes: number): Promise<Buffer> {
+  const body = req.body;
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw webhookError(413, `正文超过 ${maxBytes} 字节`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+  } catch (error) {
+    if ((error as { status?: number })?.status === 413) throw error;
+    await reader.cancel().catch(() => {});
+    throw webhookError(400, "读取请求正文失败");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
   app.use("*", async (c, next) => {
@@ -152,13 +181,31 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   const workDirs = () => [...new Set([...store.jobs().flatMap((job) => (job.cwd ? [job.cwd] : [])), ...allowedWorkspaceDirs(store)])];
 
   // 入站地址该写哪个主机：HOB_WEBHOOK_BASE_URL 配了就用它（反代到公网时用），
-  // 否则跟着浏览器打开 Hob 用的地址走（X-Forwarded-Host 优先，反代后面也是对的）。
+  // 否则跟着浏览器打开 Hob 用的地址走（X-Forwarded-Host 优先，严格校验协议并用 URL 提取规范 origin）。
   const webhookBase = (c: Context): string => {
+    const fallback = `http://${config.host}:${config.port}`;
     const configured = process.env.HOB_WEBHOOK_BASE_URL?.trim();
-    if (configured) return configured.replace(/\/+$/, "");
-    const proto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim() || new URL(c.req.url).protocol.replace(":", "");
-    const host = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || c.req.header("host") || `${config.host}:${config.port}`;
-    return `${proto}://${host}`;
+    if (configured) {
+      try {
+        const parsed = new URL(configured);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+        }
+      } catch {
+        // 无效配置退回下方推导
+      }
+    }
+    const rawProto = (c.req.header("x-forwarded-proto")?.split(",")[0]?.trim() || new URL(c.req.url).protocol.replace(":", "")).toLowerCase();
+    const proto = rawProto === "http" || rawProto === "https" ? rawProto : "http";
+    const host = (c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || c.req.header("host") || `${config.host}:${config.port}`).trim();
+    if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(host)) return fallback;
+    try {
+      const parsed = new URL(`${proto}://${host}`);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return fallback;
+      return parsed.origin;
+    } catch {
+      return fallback;
+    }
   };
   // 发送方给的去重 id：几个常见的头都认；都没带就让引擎自己生成
   const deliveryIdOf = (c: Context): string | undefined =>
@@ -169,8 +216,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: "这个请求来自别的网站，Hob 不接受" }, 403);
     }
     if (c.req.path === "/api/login") return next();
-    // 入站 Webhook 是给别的程序调的：它带的是这条 Webhook 自己的密钥，不是登录 Cookie，处理在下面的路由里
-    if (c.req.path === WEBHOOK_PATH_PREFIX || c.req.path.startsWith(`${WEBHOOK_PATH_PREFIX}/`)) return next();
+    // 仅放行入站 POST /api/webhooks/in/:endpointId（不放行非 POST 及 /rotate、/test 等管理路径）
+    if (
+      c.req.method === "POST" &&
+      /^\/api\/webhooks\/in\/[^/]+$/.test(c.req.path) &&
+      c.req.path !== `${WEBHOOK_PATH_PREFIX}/rotate` &&
+      c.req.path !== `${WEBHOOK_PATH_PREFIX}/test`
+    ) return next();
     if (!validCookie(config, getCookie(c, COOKIE))) return c.json({ error: "未登录" }, 401);
     return next();
   });
@@ -2481,22 +2533,53 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const endpointId = c.req.param("endpointId");
     const record = runtime.webhooks.byEndpoint(endpointId);
     if (!record) return c.json({ error: "没有这个 webhook 地址" }, 404);
-    // 签名校验要原始字节，密钥校验看头：两者都先读正文
-    const raw = Buffer.from(await c.req.arrayBuffer().catch(() => new ArrayBuffer(0)));
-    if (raw.length > WEBHOOK_MAX_BODY_BYTES) return c.json({ error: `正文超过 ${WEBHOOK_MAX_BODY_BYTES} 字节` }, 413);
-    let authorized: boolean;
-    try {
-      authorized = record.auth === "hmac"
-        ? runtime.webhooks.checkSignature(endpointId, raw, c.req.header("x-webhook-signature"))
-        : runtime.webhooks.checkBearer(endpointId, bearerOf(c.req.header("authorization") ?? c.req.header("x-webhook-secret")));
-    } catch (error) {
-      // 连续错密钥被锁了：也记一条，让人在设置页看得见
-      runtime.webhooks.record(record, {}, deliveryIdOf(c), "rejected", 429, { reason: "连续收到错误的密钥，暂时锁住。" });
-      return c.json({ error: error instanceof Error ? error.message : "暂时锁住" }, 429);
+    const deliveryId = deliveryIdOf(c);
+    // 先检查锁定状态，锁定期间直接 429，不读正文也不重复写盘
+    if (runtime.webhooks.locked(endpointId)) {
+      runtime.webhooks.noteLockedAttempt(record, deliveryId);
+      return c.json({ error: "这个地址连续收到错误的密钥，暂时锁住了，过一会儿再试。" }, 429);
     }
-    if (!authorized) {
-      runtime.webhooks.record(record, {}, deliveryIdOf(c), "rejected", 401, { reason: "密钥不对。" });
-      return c.json({ error: "密钥不对" }, 401);
+    // Bearer 模式先验密钥再读正文，避免未鉴权大请求占内存
+    if (record.auth === "bearer") {
+      let authorized: boolean;
+      try {
+        authorized = runtime.webhooks.checkBearer(endpointId, bearerOf(c.req.header("authorization") ?? c.req.header("x-webhook-secret")));
+      } catch (error) {
+        runtime.webhooks.noteLockedAttempt(record, deliveryId);
+        return c.json({ error: error instanceof Error ? error.message : "暂时锁住" }, 429);
+      }
+      if (!authorized) {
+        runtime.webhooks.recordAuthFailure(record, deliveryId, 401, "密钥不对。");
+        return c.json({ error: "密钥不对" }, 401);
+      }
+    }
+    // 预检 Content-Length，再逐块流式读取，超过 256 KB 立即取消流并返回 413
+    const contentLengthHeader = c.req.header("content-length");
+    if (contentLengthHeader !== undefined) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > WEBHOOK_MAX_BODY_BYTES) {
+        return c.json({ error: `正文超过 ${WEBHOOK_MAX_BODY_BYTES} 字节` }, 413);
+      }
+    }
+    let raw: Buffer;
+    try {
+      raw = await readLimitedBody(c.req.raw, WEBHOOK_MAX_BODY_BYTES);
+    } catch (error) {
+      const status = (error as { status?: number }).status ?? 400;
+      return c.json({ error: error instanceof Error ? error.message : "读取请求正文失败" }, status as 400);
+    }
+    if (record.auth === "hmac") {
+      let authorized: boolean;
+      try {
+        authorized = runtime.webhooks.checkSignature(endpointId, raw, c.req.header("x-webhook-signature"));
+      } catch (error) {
+        runtime.webhooks.noteLockedAttempt(record, deliveryId);
+        return c.json({ error: error instanceof Error ? error.message : "暂时锁住" }, 429);
+      }
+      if (!authorized) {
+        runtime.webhooks.recordAuthFailure(record, deliveryId, 401, "密钥不对。");
+        return c.json({ error: "密钥不对" }, 401);
+      }
     }
     const text = raw.toString("utf8");
     const contentType = (c.req.header("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
@@ -2512,7 +2595,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         ...(contentType ? { contentType } : {}),
         ...(c.req.header("x-webhook-event") || c.req.header("x-event-type") || c.req.header("x-github-event") ? { eventName: (c.req.header("x-webhook-event") ?? c.req.header("x-event-type") ?? c.req.header("x-github-event"))! } : {}),
         ...(c.req.header("user-agent") ? { userAgent: c.req.header("user-agent")! } : {}),
-        deliveryId: deliveryIdOf(c),
+        deliveryId,
       });
       return c.json({ ok: true, ...result.receipt }, result.status as 200);
     } catch (error) {
@@ -2541,8 +2624,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = (await c.req.json().catch(() => null)) as WebhookPatch | null;
     if (!body || typeof body !== "object") return c.json({ error: "请求体要是对象" }, 400);
     try {
-      const webhook = runtime.webhooks.update(c.req.param("id"), body);
-      return webhook ? c.json({ webhook }) : c.json({ error: "没有这条 Webhook" }, 404);
+      const updated = runtime.webhooks.updateWithCredential(c.req.param("id"), body, webhookBase(c));
+      return updated ? c.json(updated) : c.json({ error: "没有这条 Webhook" }, 404);
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, ((error as { status?: number }).status ?? 400) as 400);
     }

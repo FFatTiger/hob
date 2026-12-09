@@ -366,14 +366,24 @@ const mockWebhookAttempts: WebhookAttempt[] = [
   { id: "wa-1", webhookId: "wb-demo", at: new Date(Date.now() - 26 * 3600_000).toISOString(), outcome: "ignored", status: 202, eventName: "script.started", deliveryId: "run-0911", reason: "事件类型「script.started」不在收的列表里。" },
 ];
 
-/** 演示模式里新建 / 换密钥后的那份返回：密钥明文只在这里出现。 */
+/** 演示模式里新建 / 换密钥 / 切鉴权方式后的那份返回：密钥明文只在这里出现。 */
 function demoCredential(webhook: WebhookView, secret: string): WebhookCredential {
   const url = `http://127.0.0.1:30148${webhook.endpointPath}`;
+  const header = webhook.auth === "hmac"
+    ? `-H "X-Webhook-Signature: sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac '${secret}' -r | cut -d' ' -f1)"`
+    : `-H "Authorization: Bearer ${secret}"`;
   return {
     webhook: clone(webhook),
     secret,
     url,
-    curl: [`curl -X POST ${url} \\`, `  -H "Authorization: Bearer ${secret}" \\`, `  -H "Content-Type: application/json" \\`, `  -d '{"event":"test"}'`].join("\n"),
+    curl: [
+      `BODY='{"event":"test","message":"hob webhook"}'`,
+      `curl -X POST '${url}' \\`,
+      `  ${header} \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -H "X-Webhook-Event: test" \\`,
+      `  -d "$BODY"`,
+    ].join("\n"),
   };
 }
 
@@ -7092,9 +7102,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     patchWebhook: async (id, patch) => {
       const webhook = mockWebhooks.find((item) => item.id === id);
       if (!webhook) throw new ApiError(404, "没有这条 Webhook");
+      const authChanged = patch.auth !== undefined && patch.auth !== webhook.auth;
       Object.assign(webhook, patch, { updatedAt: new Date().toISOString() });
+      if (patch.delivery === "job") {
+        delete webhook.groupId;
+        delete webhook.topicId;
+      }
+      let credential: WebhookCredential | undefined;
+      if (authChanged) {
+        const secret = `whsec_${uid("rotated")}`;
+        webhook.secretMasked = `whsec_••••${secret.slice(-4)}`;
+        credential = demoCredential(webhook, secret);
+      }
       emit({ type: "webhooks" });
-      return { webhook: clone(webhook) };
+      return { webhook: clone(webhook), ...(credential ? { credential } : {}) };
     },
     deleteWebhook: async (id) => {
       const index = mockWebhooks.findIndex((item) => item.id === id);

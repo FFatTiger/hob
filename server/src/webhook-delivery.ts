@@ -3,12 +3,21 @@
 // 不另造执行器：任务怎么排队、怎么并行、怎么交结果，全是 Hob 原来的那套。
 import type { Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import type { WebhookEvent, WebhookRecord } from "./webhooks.ts";
+import { payloadText, type WebhookEvent, type WebhookRecord } from "./webhooks.ts";
 
 /** 任务标题：Webhook 名 + 事件类型，短而能认出来。 */
 function jobTitle(trigger: WebhookRecord, event: WebhookEvent): string {
   const suffix = event.eventName ? ` · ${event.eventName}` : "";
   return `Webhook：${trigger.name}${suffix}`.slice(0, 80);
+}
+
+/** 时间线卡片上的简短摘要：Webhook 名、事件类型、截断预览；完整 promptFor 正文只发给 router.event。 */
+function noteSummary(trigger: WebhookRecord, event: WebhookEvent): string {
+  const head = jobTitle(trigger, event);
+  const raw = payloadText(event.payload).replace(/\s+/g, " ").trim();
+  if (!raw) return head;
+  const preview = raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
+  return `${head} — ${preview}`;
 }
 
 /** 投消息时用的是哪些地方：群里投到群，话题投到话题，都没有就投助手的单聊。 */
@@ -28,7 +37,7 @@ export async function deliverWebhook(
   if (!runtime.store.assistant(trigger.assistantId)) throw new Error("这条 Webhook 指定的助手已经不存在了。");
   if (trigger.delivery === "message") {
     const place = placeOfTrigger(trigger);
-    await runtime.router.addItem(trigger.assistantId, { kind: "note", icon: "webhook", text }, place);
+    await runtime.router.addItem(trigger.assistantId, { kind: "note", icon: "webhook", text: noteSummary(trigger, event) }, place);
     // 打一条记录进会话，但不替用户开一轮：要不要回应由助手按自己的规则决定
     await runtime.router.event(trigger.assistantId, text, { userInitiated: false, workDone: false }, place);
     return {};

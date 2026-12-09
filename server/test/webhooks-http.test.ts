@@ -1,8 +1,12 @@
 // 入站 Webhook 的 HTTP 端到端测试：真起一个 Hob（假模型），走 createApp 的 Hono 路由。
 // 覆盖：管理接口要登录、新建时给一次密钥、接收端要 Webhook 自己的密钥（不是 Cookie）、
 // 投递真的排上了一个任务、界面的「试跑」、换密钥后旧密钥立即失效、投消息进会话。
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Job, WebhookCredential, WebhookView, WebhooksView } from "../../shared/types.ts";
+import type { Job } from "../../shared/types.ts";
+import type { WebhookCredential, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { createApp } from "../src/http.ts";
 import { call, makeHob, text, waitFor } from "./helpers.ts";
 
@@ -118,7 +122,7 @@ describe("入站 Webhook 的 HTTP 接口", () => {
     expect((await app.request(path, { method: "POST", headers: { authorization: `Bearer ${rotated.secret}`, "content-type": "application/json" }, body: "{}" })).status).toBe(202);
   });
 
-  it("HMAC 签名校验：签名对正文算，改正文就 401", async () => {
+  it("HMAC 签名校验：签名对正文算，改正文就 401；切换 auth 模式返回新凭据", async () => {
     const hob = makeHob();
     cleanups.push(() => hob.close());
     const app = createApp(hob.runtime, { home: hob.home });
@@ -127,14 +131,24 @@ describe("入站 Webhook 的 HTTP 接口", () => {
       method: "POST",
       headers,
       body: JSON.stringify({ name: "带签名", assistantId: "hob", auth: "hmac" }),
-    })).json()) as WebhookCredential & { signingKey: string };
-    expect(created.signingKey).toBeTruthy();
-    const { createHmac } = await import("node:crypto");
+    })).json()) as WebhookCredential;
+    expect(created.secret.startsWith("whsec_")).toBe(true);
     const path = `/api/webhooks/in/${created.webhook.endpointId}`;
     const body = JSON.stringify({ ok: 1 });
-    const sign = (text: string) => `sha256=${createHmac("sha256", created.signingKey).update(text).digest("hex")}`;
-    expect((await app.request(path, { method: "POST", headers: { "content-type": "application/json", "x-webhook-signature": sign(body) }, body })).status).toBe(202);
-    expect((await app.request(path, { method: "POST", headers: { "content-type": "application/json", "x-webhook-signature": sign('{"ok":2}') }, body })).status).toBe(401);
+    const sign = (secret: string, payload: string) => `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`;
+    expect((await app.request(path, { method: "POST", headers: { "content-type": "application/json", "x-webhook-signature": sign(created.secret, body) }, body })).status).toBe(202);
+    expect((await app.request(path, { method: "POST", headers: { "content-type": "application/json", "x-webhook-signature": sign(created.secret, '{"ok":2}') }, body })).status).toBe(401);
+
+    // 切到 bearer 时自动轮换密钥并返回新 credential
+    const switched = (await (await app.request(`/api/webhooks/${created.webhook.id}`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ auth: "bearer" }),
+    })).json()) as { webhook: WebhookView; credential?: WebhookCredential };
+    expect(switched.webhook.auth).toBe("bearer");
+    expect(switched.credential?.secret).toBeTruthy();
+    expect(switched.credential!.secret).not.toBe(created.secret);
+    expect((await app.request(path, { method: "POST", headers: { authorization: `Bearer ${switched.credential!.secret}`, "content-type": "application/json" }, body })).status).toBe(202);
   });
 
   it("界面上的试跑会起任务，停用的也能试跑", async () => {
@@ -181,13 +195,16 @@ describe("入站 Webhook 的 HTTP 接口", () => {
     expect(res.status).toBe(202);
     const receipt = (await res.json()) as { runId?: string };
     expect(receipt.runId).toBeUndefined();
-    // 会话里多了一条 note（图标是 webhook）
+    // 会话里多了一条简短摘要 note（图标是 webhook，不含完整 promptFor 包装）
     await waitFor(() => hob.runtime.router.allItems("hob").some((item) => item.kind === "note" && item.icon === "webhook" && item.text.includes("路由器事件")));
+    const noteItem = hob.runtime.router.allItems("hob").find((item) => item.kind === "note" && item.icon === "webhook")!;
+    expect(noteItem.text).not.toContain("[WEBHOOK 内容");
+    expect(noteItem.text.length).toBeLessThan(260);
     expect(hob.runtime.store.jobs().length).toBe(before);
     await hob.runtime.router.disposeAll?.();
   });
 
-  it("正文过大会被挡（413），JSON 坏了回 400", async () => {
+  it("正文过大会被挡（413，含流式超限与 Content-Length 预检），流异常/JSON 坏了回 400", async () => {
     const hob = makeHob();
     cleanups.push(() => hob.close());
     const app = createApp(hob.runtime, { home: hob.home });
@@ -199,8 +216,88 @@ describe("入站 Webhook 的 HTTP 接口", () => {
     })).json()) as WebhookCredential;
     const path = `/api/webhooks/in/${created.webhook.endpointId}`;
     const auth = { authorization: `Bearer ${created.secret}`, "content-type": "application/json" };
-    expect((await app.request(path, { method: "POST", headers: auth, body: JSON.stringify({ big: "x".repeat(300 * 1024) }) })).status).toBe(413);
+    // Content-Length 预检 413
+    expect((await app.request(path, { method: "POST", headers: { ...auth, "content-length": String(300 * 1024) }, body: "{}" })).status).toBe(413);
+    // 不带 Content-Length 的流式超限：触发 reader.cancel() 并返回 413
+    let canceled = false;
+    let sentChunks = 0;
+    const bigStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sentChunks += 1;
+        controller.enqueue(new Uint8Array(64 * 1024).fill(97));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const streamRes = await app.request(new Request(`http://localhost${path}`, {
+      method: "POST",
+      headers: auth,
+      body: bigStream,
+      duplex: "half",
+    } as RequestInit));
+    expect(streamRes.status).toBe(413);
+    expect(canceled).toBe(true);
+    expect(sentChunks).toBeLessThanOrEqual(6);
+    // 流读取异常返回 400，不静默当空正文
+    const brokenStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("boom"));
+      },
+    });
+    const brokenRes = await app.request(new Request(`http://localhost${path}`, {
+      method: "POST",
+      headers: auth,
+      body: brokenStream,
+      duplex: "half",
+    } as RequestInit));
+    expect(brokenRes.status).toBe(400);
     expect((await app.request(path, { method: "POST", headers: auth, body: "{not json" })).status).toBe(400);
+  });
+
+  it("B5/M3/B1/B4：收紧免登录白名单、校验 webhookBase、路径隔离且 429 锁定不写盘", async () => {
+    const hob = makeHob();
+    cleanups.push(() => hob.close());
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = await login(app);
+    const created = (await (await app.request("/api/webhooks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "guard", assistantId: "hob" }),
+    })).json()) as WebhookCredential;
+
+    // B1: webhooks.json 落在 hob.home/system/webhooks.json
+    const diskPath = join(hob.home, "system", "webhooks.json");
+    expect(existsSync(diskPath)).toBe(true);
+
+    // B5: 非 POST /api/webhooks/in 以及 /rotate、/test 未登录一律 401
+    expect((await app.request("/api/webhooks/in", { method: "GET" })).status).toBe(401);
+    expect((await app.request("/api/webhooks/in", { method: "PATCH", body: "{}" })).status).toBe(401);
+    expect((await app.request("/api/webhooks/in", { method: "DELETE" })).status).toBe(401);
+    expect((await app.request("/api/webhooks/in/rotate", { method: "POST" })).status).toBe(401);
+    expect((await app.request("/api/webhooks/in/test", { method: "POST" })).status).toBe(401);
+    expect((await app.request(`/api/webhooks/in/${created.webhook.endpointId}`, { method: "GET" })).status).toBe(401);
+
+    // M3: 恶意 x-forwarded-proto / x-forwarded-host 不能注入协议或 shell 字符
+    const malicious = (await (await app.request("/api/webhooks", {
+      headers: {
+        ...headers,
+        "x-forwarded-proto": "javascript",
+        "x-forwarded-host": "evil.com'$(id)",
+      },
+    })).json()) as WebhooksView;
+    expect(malicious.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+    // B4: 连续 10 次 401 锁定后，后续 429 不再写盘
+    const path = `/api/webhooks/in/${created.webhook.endpointId}`;
+    const mtimeBefore = statSync(diskPath).mtimeMs;
+    for (let i = 0; i < 10; i += 1) {
+      expect((await app.request(path, { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" })).status).toBe(401);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      expect((await app.request(path, { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" })).status).toBe(429);
+    }
+    expect(statSync(diskPath).mtimeMs).toBe(mtimeBefore);
   });
 
   it("删掉以后接收端回 404，列表里也没有了", async () => {

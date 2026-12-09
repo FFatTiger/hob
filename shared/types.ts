@@ -1126,6 +1126,7 @@ export interface Job {
   modelReason?: string; // 换了模型的原因，如「需要看图，换成了 X」
   inputs?: string[]; // 交给任务的附件（绝对路径）
   routineId?: string; // 由定时触发
+  webhookId?: string; // 由入站 Webhook 触发（哪一条）
   after?: string[]; // 前置任务：这些都做完了才开始，有一个没做成它就不开始
   sediment?: SedimentStatus; // 在原任务中沉淀技能，不改变任务状态
   skillsUsed?: string[]; // 这次读过的沉淀技能（AssistantSkill.name：助手自己的和群里沉淀的）
@@ -1356,7 +1357,7 @@ export interface Draft {
   createdAt: Iso;
 }
 
-export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill";
+export type NoteIcon = "memory" | "rule" | "routine" | "split" | "info" | "skill" | "webhook";
 
 export type Item = (
   | { kind: "user"; id: string; at: Iso; text: string; quote?: { itemId: string; text: string }; files?: string[]; from?: { assistantId: string; name: string; delegationId: string }; forwardedFrom?: { groupId: string; itemId: string } | { assistantId: string; itemId?: string }; reactions?: { by: string; emoji: string }[] }
@@ -2230,6 +2231,7 @@ export type HobEvent =
   | { type: "draft"; draft: Draft }
   | { type: "routine"; routine: Routine }
   | { type: "routine_removed"; id: string }
+  | { type: "webhooks" } // 入站 Webhook 或投递记录变了（设置页重拉）
   | { type: "profile"; assistantId: string } // rules/memories/worklog 变了，前端重拉 profile
   | { type: "knowledge" } // 知识库有变化，打开着的知识库页面重拉
   | { type: "skills"; assistantId: string } // 这个助手的技能有变化，打开着的技能列表重拉

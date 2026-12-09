@@ -1703,7 +1703,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
     const limit = Number(c.req.query("limit") ?? 50);
     const before = c.req.query("before") ?? undefined;
-    return c.json(router.items(id, { ...(before ? { before } : {}), limit }));
+    const around = c.req.query("around") ?? undefined;
+    return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
   app.get("/api/assistants/:id/export", (c) => {
@@ -1878,7 +1879,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       runtime.assistantTopics.requireTopic(id, tid);
       const limit = Number(c.req.query("limit") ?? 50);
       const before = c.req.query("before") ?? undefined;
-      return c.json(router.items(id, { ...(before ? { before } : {}), limit }, { topicId: tid }));
+      const around = c.req.query("around") ?? undefined;
+      return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }, { topicId: tid }));
     } catch (error) {
       return topicErr(c, error);
     }
@@ -2262,7 +2264,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
     const limit = Number(c.req.query("limit") ?? 50);
     const before = c.req.query("before") ?? undefined;
-    return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), limit }));
+    const around = c.req.query("around") ?? undefined;
+    return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
   app.get("/api/groups/:id/export", (c) => {

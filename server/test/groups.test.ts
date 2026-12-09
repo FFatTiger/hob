@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Assistant, Group, GroupItem } from "../../shared/types.ts";
+import type { Assistant, Group, GroupItem, GroupItemsPage } from "../../shared/types.ts";
 import { archiveAssistant } from "../src/actions.ts";
 import { createApp } from "../src/http.ts";
 import { GroupManager, MAX_WAVE_TURNS, RELAY_NOTE, RESTART_NOTE } from "../src/groups.ts";
@@ -783,6 +783,59 @@ describe("群", () => {
       const topicSummary = hob.runtime.groups.summary(topic.id);
       expect(topicSummary.last?.speaker).toBeUndefined();
       expect(topicSummary.last?.text).toBe("任务完成，话题已重新打开");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("群摘要命中 state.json head 不重扫时间线，删掉或外部改过时从尾部补齐；HTTP /items 支持 around=", async () => {
+    const { hob, group } = setup();
+    try {
+      for (let i = 1; i <= 25; i += 1) {
+        hob.runtime.groups.appendItem(group.id, i % 2 === 0 ? "hob" : "user", { kind: i % 2 === 0 ? "assistant" : "user", text: `群消息 ${i}` });
+      }
+      const groupItemsSpy = vi.spyOn(hob.runtime.store, "groupItems");
+      const listed = hob.runtime.groups.list();
+      expect(listed.find((g) => g.id === group.id)?.last?.text).toBe("群消息 25");
+      expect(groupItemsSpy).not.toHaveBeenCalled();
+
+      // 外部追加 + 删掉 state.json，重启 GroupManager 恢复
+      appendFileSync(hob.runtime.store.groupTimelineFile(group.id), `${JSON.stringify({ kind: "assistant", speaker: "ops", id: "g-99", at: new Date(Date.now() + 5000).toISOString(), text: "外部群消息" })}\n`);
+      rmSync(join(hob.home, "groups", group.id, "state.json"), { force: true });
+      const gm2 = new GroupManager(hob.runtime);
+      expect(gm2.summary(group.id).last?.text).toBe("外部群消息");
+      expect(groupItemsSpy).not.toHaveBeenCalled();
+
+      // HTTP /api/groups/:id/items?around=
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+
+      const midRes = await app.request(`/api/groups/${group.id}/items?around=g-12&limit=6`, { headers: { cookie } });
+      expect(midRes.status).toBe(200);
+      const mid = (await midRes.json()) as GroupItemsPage;
+      expect(mid.items).toHaveLength(6);
+      expect(mid.items.some((item) => item.id === "g-12")).toBe(true);
+      expect(mid.hasMore).toBe(true);
+      expect(mid.hasMoreAfter).toBe(true);
+
+      const firstRes = await app.request(`/api/groups/${group.id}/items?around=g-1&limit=6`, { headers: { cookie } });
+      const first = (await firstRes.json()) as GroupItemsPage;
+      expect(first.items[0]?.id).toBe("g-1");
+      expect(first.hasMore).toBe(false);
+      expect(first.hasMoreAfter).toBe(true);
+
+      const lastRes = await app.request(`/api/groups/${group.id}/items?around=g-99&limit=6`, { headers: { cookie } });
+      const last = (await lastRes.json()) as GroupItemsPage;
+      expect(last.items.at(-1)?.id).toBe("g-99");
+      expect(last.hasMore).toBe(true);
+      expect(last.hasMoreAfter).toBe(false);
+
+      const missRes = await app.request(`/api/groups/${group.id}/items?around=g-missing&limit=6`, { headers: { cookie } });
+      const miss = (await missRes.json()) as GroupItemsPage;
+      expect(miss.items.at(-1)?.id).toBe("g-99");
+      expect(miss.hasMore).toBe(true);
+      expect(miss.hasMoreAfter).toBe(false);
     } finally {
       hob.close();
     }

@@ -15,6 +15,7 @@ import {
   groupsDir,
 } from "./config.ts";
 import { newId } from "./ids.ts";
+import type { GroupHeadInfo, SessionHeadInfo } from "./session-tail.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { isValidTopicId } from "./place.ts";
 import {
@@ -124,17 +125,21 @@ export function reactionsList(map: Record<string, string> | undefined): { by: st
   return list.length ? list : undefined;
 }
 
-/** 助手的本地状态（不属于前后端契约，存未读位置和单聊表情回应）。 */
+/** 助手的本地状态（不属于前后端契约，存未读位置、单聊表情回应、尾部摘要和进行中标记）。 */
 export interface AssistantState {
   readAt?: string;
   reactions?: StoredReactions;
+  head?: SessionHeadInfo;
+  inFlight?: boolean;
 }
 
-/** 群的本地状态：已读到哪条；每个成员上一轮给到时间线的哪一条（assistantId → 条目 id）；表情回应。 */
+/** 群的本地状态：已读到哪条；每个成员上一轮给到时间线的哪一条（assistantId → 条目 id）；表情回应；尾部摘要；进行中成员。 */
 export interface GroupState {
   readAt?: string;
   seen?: Record<string, string>;
   reactions?: StoredReactions;
+  head?: GroupHeadInfo;
+  inFlight?: Record<string, boolean>;
 }
 
 /**
@@ -162,6 +167,8 @@ export function openHandedOverTopics(store: { groups?: () => Group[] }, assistan
 export class Store {
   /** jobId → 任务目录（含归档助手目录里的） */
   private jobIndex: Map<string, string> | null = null;
+  /** status === "pending" 的审批内存索引（首次读取或 saveApproval 时维护，免得 bootstrap 每次扫全部文件） */
+  private pendingApprovalMap: Map<string, Approval> | null = null;
   /** 任务保存后的回调，供 JobManager 同步维护内存活动任务表。 */
   onJobChange?: (job: Job) => void;
 
@@ -300,6 +307,8 @@ export class Store {
 
   deleteAssistant(id: string): void {
     rmSync(this.assistantDir(id), { recursive: true, force: true });
+    this.jobIndex = null;
+    this.pendingApprovalMap = null;
   }
 
   /**
@@ -313,6 +322,7 @@ export class Store {
     renameSync(this.assistantDir(id), target);
     // 任务跟着搬走了，索引要重建
     this.jobIndex = null;
+    this.pendingApprovalMap = null;
     return target;
   }
 
@@ -867,6 +877,17 @@ export class Store {
     return [...found.values()].map(({ item }) => withoutRevision(item));
   }
 
+  pendingApprovals(): Approval[] {
+    if (!this.pendingApprovalMap) {
+      const next = new Map<string, Approval>();
+      for (const approval of this.approvals()) {
+        if (approval.status === "pending") next.set(approval.id, approval);
+      }
+      this.pendingApprovalMap = next;
+    }
+    return [...this.pendingApprovalMap.values()];
+  }
+
   approval(id: string): Approval | undefined {
     return this.approvals().find((a) => a.id === id);
   }
@@ -879,6 +900,10 @@ export class Store {
     const list = records.find(({ file }) => file === target)!.list.filter((a) => a.id !== approval.id);
     list.push({ ...approval, _hobRevision: revision });
     writeJsonAtomic(target, list);
+    if (this.pendingApprovalMap) {
+      if (approval.status === "pending") this.pendingApprovalMap.set(approval.id, approval);
+      else this.pendingApprovalMap.delete(approval.id);
+    }
     for (const { file, list: old } of records) {
       if (file === target) continue;
       const next = old.filter((a) => a.id !== approval.id);

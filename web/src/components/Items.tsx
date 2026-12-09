@@ -18,6 +18,7 @@ import { PhotoStack } from "./PhotoStack.tsx";
 import { ReplyInput } from "./ReplyInput.tsx";
 import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
 import { fileIcon } from "../file-icons.ts";
 import { flashItem, isFresh, useLeave } from "../motion.ts";
 import { copyText } from "../clipboard.ts";
@@ -1376,7 +1377,38 @@ const Reactions = memo(function Reactions({ itemId, reactions, group }: { itemId
   })}</div>;
 });
 
-export const ItemList = memo(function ItemList({ items: all }: { items: Item[] }) {
+function estimateItemHeight(item: Item): number {
+  if (item.kind === "note") return item.detail ? 64 : 36;
+  if (item.kind === "job" || item.kind === "delegation") return 132;
+  if (item.kind === "question") return 160;
+  if (item.kind === "draft") return 180;
+  if (item.kind === "card") return 160;
+  if (item.kind === "image") return 280;
+  if (item.kind === "file") return 76;
+  if (item.kind === "topic") return 92;
+  if (item.kind === "user" || item.kind === "assistant") {
+    const lines = Math.min(20, Math.max(1, Math.ceil(item.text.length / 36)));
+    return 44 + lines * 22;
+  }
+  return 88;
+}
+
+function domIdsOf(item: Item): string[] | undefined {
+  if (item.kind === "question") return [`approval-${item.approvalId}`];
+  if (item.kind === "note" && item.handbackId) return [`handback-${item.handbackId}`];
+  return undefined;
+}
+
+export const ItemList = memo(function ItemList({
+  items: all,
+  scrollRef,
+  expectRef,
+  pinnedRef,
+  resetKey,
+  targetKey,
+  scrollTarget,
+  hasMoreAfter,
+}: { items: Item[] } & VirtualViewportProps) {
   const items = useMemo(() => visibleItems(all), [all]);
   const inlineDraftKeys = useAppSelect((s) => {
     const ids: string[] = [];
@@ -1389,14 +1421,8 @@ export const ItemList = memo(function ItemList({ items: all }: { items: Item[] }
   const inlineDraftSet = useMemo(() => new Set(inlineDraftKeys ? inlineDraftKeys.split("\0") : []), [inlineDraftKeys]);
   const livePages = useAppSelect((s) => visibleLiveCards(Object.values(s.livePages), s.sel, s.tsel), sameArrayRef);
   const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
-  const rows: ReactNode[] = [];
-  if (items.length && !isToday(items[0].at) && items[0].kind !== "note") {
-    rows.push(
-      <div className="div" key="first-div">
-        {fmtWhen(items[0].at)}
-      </div>,
-    );
-  }
+  const rows: VirtualRow[] = [];
+  const hasFirstDiv = Boolean(items.length && !isToday(items[0].at) && items[0].kind !== "note");
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     const prev = items[i - 1];
@@ -1405,42 +1431,75 @@ export const ItemList = memo(function ItemList({ items: all }: { items: Item[] }
     const inlineDraftId = item.kind === "assistant" && next?.kind === "draft" && inlineDraftSet.has(next.draftId) ? next.draftId : undefined;
     if (inlineDraftId) i++;
     const swiping = swipe?.id === item.id;
-    rows.push(
-      <Fragment key={item.id}>
-        {needDivider(prev?.at, item.at) ? (
-          <div className={`div${fresh ? " enter-fade" : ""}`}>{fmtWhen(item.at)}</div>
-        ) : opensGroup(prev, item) ? (
-          <div className="g" />
-        ) : null}
-        <GestureCard item={item} touch={touch} onTouchStartItem={onTouchStartItem}>
-          <ItemView
-            item={item}
-            inlineDraftId={inlineDraftId}
-            fresh={fresh}
-            touch={touch}
-            swipeDistance={swiping ? swipe.distance : 0}
-            swipeReady={swiping ? swipe.ready : false}
-            onTouchStartItem={onTouchStartItem}
-            forwarded={item.kind === "user" ? item.forwardedFrom : undefined}
-          />
-        </GestureCard>
-      </Fragment>,
-    );
+    const itemIds = inlineDraftId ? [item.id, next!.id] : [item.id];
+    const domIds = domIdsOf(item);
+    rows.push({
+      key: item.id,
+      itemIds,
+      domIds,
+      estHeight: estimateItemHeight(item) + (inlineDraftId ? 140 : 0) + (needDivider(prev?.at, item.at) || (i === 0 && hasFirstDiv) ? 42 : 0),
+      node: (
+        <>
+          {i === 0 && hasFirstDiv ? <div className="div">{fmtWhen(items[0].at)}</div> : null}
+          {needDivider(prev?.at, item.at) ? (
+            <div className={`div${fresh ? " enter-fade" : ""}`}>{fmtWhen(item.at)}</div>
+          ) : opensGroup(prev, item) ? (
+            <div className="g" />
+          ) : null}
+          <GestureCard item={item} touch={touch} onTouchStartItem={onTouchStartItem}>
+            <ItemView
+              item={item}
+              inlineDraftId={inlineDraftId}
+              fresh={fresh}
+              touch={touch}
+              swipeDistance={swiping ? swipe.distance : 0}
+              swipeReady={swiping ? swipe.ready : false}
+              onTouchStartItem={onTouchStartItem}
+              forwarded={item.kind === "user" ? item.forwardedFrom : undefined}
+            />
+          </GestureCard>
+        </>
+      ),
+    });
   }
-  for (const page of livePages) {
-    rows.push(<button key={page.callId} className={`att filecard${page.state === "failed" ? " bad" : ""}`} onClick={() => openLivePreview(page.callId)}>
-      <span className="ico"><Icon name={page.state === "writing" ? "spin" : "close"} className={page.state === "writing" ? "spin" : ""} size={18} /></span>
-      <span><span className="n" style={{ display: "block" }}>{page.title || t("正在生成页面…")}</span><span className="m">{page.state === "failed" ? t("生成失败：{error}", { error: page.error ?? "" }) : t("生成中")}</span></span>
-    </button>);
-  }
-  return <>{rows}{popup}</>;
+  return (
+    <>
+      <VirtualList
+        rows={rows}
+        scrollRef={scrollRef}
+        expectRef={expectRef}
+        pinnedRef={pinnedRef}
+        resetKey={resetKey}
+        targetKey={targetKey}
+        scrollTarget={scrollTarget}
+        hasMoreAfter={hasMoreAfter}
+      />
+      {livePages.map((page) => (
+        <button key={page.callId} className={`att filecard${page.state === "failed" ? " bad" : ""}`} onClick={() => openLivePreview(page.callId)}>
+          <span className="ico"><Icon name={page.state === "writing" ? "spin" : "close"} className={page.state === "writing" ? "spin" : ""} size={18} /></span>
+          <span><span className="n" style={{ display: "block" }}>{page.title || t("正在生成页面…")}</span><span className="m">{page.state === "failed" ? t("生成失败：{error}", { error: page.error ?? "" }) : t("生成中")}</span></span>
+        </button>
+      ))}
+      {popup}
+    </>
+  );
 });
 
 /**
  * 群里的时间线：同一个成员连着说的合成一段（左边头像，上面一行名字、群主标签和时间，内容缩进）。
  * 你的消息照旧在右边，系统条目居中。
  */
-export const GroupItemList = memo(function GroupItemList({ g, items: all }: { g: GroupSummary; items: GroupItem[] }) {
+export const GroupItemList = memo(function GroupItemList({
+  g,
+  items: all,
+  scrollRef,
+  expectRef,
+  pinnedRef,
+  resetKey,
+  targetKey,
+  scrollTarget,
+  hasMoreAfter,
+}: { g: GroupSummary; items: GroupItem[] } & VirtualViewportProps) {
   const assistants = useAppSelect((s) => s.assistants, sameAssistantsMeta);
   const items = useMemo(() => visibleItems(all), [all]);
   const { touch, swipe, onTouchStartItem, popup } = useItemGestures();
@@ -1458,73 +1517,104 @@ export const GroupItemList = memo(function GroupItemList({ g, items: all }: { g:
     }
     return out;
   }, [items, assistants]);
-  const rows: ReactNode[] = [];
-  if (items.length && !isToday(items[0].at)) rows.push(<div className="div" key="first-div">{fmtWhen(items[0].at)}</div>);
+  const rows: VirtualRow[] = [];
+  const hasFirstDiv = Boolean(items.length && !isToday(items[0].at));
   let previous: GroupItem | undefined;
   for (let i = 0; i < items.length; i++) {
+    const startIdx = i;
     const item = items[i];
     const fresh = isFresh(item.id);
     const divider = needDivider(previous?.at, item.at) ? <div className={`div${fresh ? " enter-fade" : ""}`}>{fmtWhen(item.at)}</div> : null;
+    const firstDiv = startIdx === 0 && hasFirstDiv ? <div className="div">{fmtWhen(items[0].at)}</div> : null;
     // 你的消息、系统条目各自一行，不参与分段
     if (item.kind === "user" || item.kind === "note" || item.speaker === "user") {
       previous = item;
       const swiping = swipe?.id === item.id;
-      rows.push(
-        <Fragment key={item.id}>
-          {divider}
-          <GestureCard item={item} touch={touch} onTouchStartItem={onTouchStartItem}>
-            <ItemView
-              item={item}
-              fresh={fresh}
-              touch={touch}
-              swipeDistance={swiping ? swipe.distance : 0}
-              swipeReady={swiping ? swipe.ready : false}
-              onTouchStartItem={onTouchStartItem}
-              mentions={names}
-              quoteSenderName={quoteNames.get(item.id)}
-              forwarded={item.forwardedFrom}
-            />
-          </GestureCard>
-        </Fragment>,
-      );
+      rows.push({
+        key: item.id,
+        itemIds: [item.id],
+        domIds: domIdsOf(item),
+        estHeight: estimateItemHeight(item) + (divider || firstDiv ? 42 : 0),
+        node: (
+          <>
+            {firstDiv}
+            {divider}
+            <GestureCard item={item} touch={touch} onTouchStartItem={onTouchStartItem}>
+              <ItemView
+                item={item}
+                fresh={fresh}
+                touch={touch}
+                swipeDistance={swiping ? swipe.distance : 0}
+                swipeReady={swiping ? swipe.ready : false}
+                onTouchStartItem={onTouchStartItem}
+                mentions={names}
+                quoteSenderName={quoteNames.get(item.id)}
+                forwarded={item.forwardedFrom}
+              />
+            </GestureCard>
+          </>
+        ),
+      });
       continue;
     }
     const run: GroupItem[] = [item];
     while (items[i + 1] && items[i + 1].speaker === item.speaker && items[i + 1].kind !== "note" && items[i + 1].kind !== "user") run.push(items[++i]);
     previous = run[run.length - 1];
     const speaker = members.find((m) => m.id === item.speaker);
-    rows.push(
-      <Fragment key={item.id}>
-        {divider}
-        <div className="gblock">
-          <div className="gblock-av">{speaker ? <Avatar assistantId={speaker.id} sprite={speaker.sprite} size={30} /> : null}</div>
-          <div className="gblock-main">
-            <div className="gblock-name">
-              {speaker?.name ?? item.speaker}
-              {item.speaker === g.ownerId ? <span className="owner">{t("群主")}</span> : null}
-              <small>{fmtList(item.at)}</small>
+    const domIds = run.flatMap((entry) => domIdsOf(entry) ?? []);
+    rows.push({
+      key: item.id,
+      itemIds: run.map((entry) => entry.id),
+      domIds: domIds.length ? domIds : undefined,
+      estHeight: 28 + run.reduce((sum, entry) => sum + estimateItemHeight(entry), 0) + (divider || firstDiv ? 42 : 0),
+      node: (
+        <>
+          {firstDiv}
+          {divider}
+          <div className="gblock">
+            <div className="gblock-av">{speaker ? <Avatar assistantId={speaker.id} sprite={speaker.sprite} size={30} /> : null}</div>
+            <div className="gblock-main">
+              <div className="gblock-name">
+                {speaker?.name ?? item.speaker}
+                {item.speaker === g.ownerId ? <span className="owner">{t("群主")}</span> : null}
+                <small>{fmtList(item.at)}</small>
+              </div>
+              {run.map((entry) => {
+                const swiping = swipe?.id === entry.id;
+                return (
+                  <GestureCard key={entry.id} item={entry} touch={touch} onTouchStartItem={onTouchStartItem}>
+                    <ItemView
+                      item={entry}
+                      fresh={isFresh(entry.id)}
+                      touch={touch}
+                      swipeDistance={swiping ? swipe.distance : 0}
+                      swipeReady={swiping ? swipe.ready : false}
+                      onTouchStartItem={onTouchStartItem}
+                      mentions={names}
+                      quoteSenderName={quoteNames.get(entry.id)}
+                    />
+                  </GestureCard>
+                );
+              })}
             </div>
-            {run.map((entry) => {
-              const swiping = swipe?.id === entry.id;
-              return (
-                <GestureCard key={entry.id} item={entry} touch={touch} onTouchStartItem={onTouchStartItem}>
-                  <ItemView
-                    item={entry}
-                    fresh={isFresh(entry.id)}
-                    touch={touch}
-                    swipeDistance={swiping ? swipe.distance : 0}
-                    swipeReady={swiping ? swipe.ready : false}
-                    onTouchStartItem={onTouchStartItem}
-                    mentions={names}
-                    quoteSenderName={quoteNames.get(entry.id)}
-                  />
-                </GestureCard>
-              );
-            })}
           </div>
-        </div>
-      </Fragment>,
-    );
+        </>
+      ),
+    });
   }
-  return <>{rows}{popup}</>;
+  return (
+    <>
+      <VirtualList
+        rows={rows}
+        scrollRef={scrollRef}
+        expectRef={expectRef}
+        pinnedRef={pinnedRef}
+        resetKey={resetKey}
+        targetKey={targetKey}
+        scrollTarget={scrollTarget}
+        hasMoreAfter={hasMoreAfter}
+      />
+      {popup}
+    </>
+  );
 });

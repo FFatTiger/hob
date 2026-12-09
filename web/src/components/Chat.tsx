@@ -206,7 +206,7 @@ function useStickToBottom(
     expect.current = el.scrollTop;
   }, [ref, expect]);
 
-  return { atBottom: stuck, toBottom, jumpTo };
+  return { atBottom: stuck, toBottom, jumpTo, pinnedRef: pinned };
 }
 
 function findScrollRow(container: HTMLElement, target: ScrollTarget): HTMLElement | undefined {
@@ -633,6 +633,10 @@ function chatKey(sel: string | null, gen: number | undefined): string {
 const ConversationBody = memo(function ConversationBody({
   className,
   scrollRef,
+  expectRef,
+  resetKey,
+  targetKey,
+  scrollTarget,
   onScroll,
   g,
   a,
@@ -652,6 +656,10 @@ const ConversationBody = memo(function ConversationBody({
 }: {
   className: string;
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  expectRef: React.RefObject<number>;
+  resetKey: string;
+  targetKey: string | null;
+  scrollTarget: ScrollTarget | null;
   onScroll: React.UIEventHandler<HTMLDivElement>;
   g?: GroupSummary;
   a?: AssistantSummary;
@@ -667,7 +675,7 @@ const ConversationBody = memo(function ConversationBody({
   busy: boolean;
   scrollId: string | null;
   think: ReturnType<typeof useLeave>;
-  stick: { atBottom: boolean; toBottom: () => void };
+  stick: { atBottom: boolean; toBottom: () => void; pinnedRef: React.RefObject<boolean> };
 }) {
   const suggestions = think.mounted ? undefined : g?.suggestions ?? topic?.suggestions ?? a?.suggestions;
   const needAssistants = Boolean(g?.parentId || topic || suggestions?.length);
@@ -689,7 +697,30 @@ const ConversationBody = memo(function ConversationBody({
         />
       ) : !loaded && loading ? (
         <DelayedSkeleton kind="chat" />
-      ) : isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? <GroupItemList g={g} items={items as GroupItem[]} /> : <ItemList items={items} />}
+      ) : isNewTopic && a ? <NewTopicEmpty a={a} /> : empty ? (g ? <EmptyGroup g={g} /> : topic ? <EmptyTopic topic={topic} /> : a ? <EmptyChat a={a} /> : null) : g ? (
+        <GroupItemList
+          g={g}
+          items={items as GroupItem[]}
+          scrollRef={scrollRef}
+          expectRef={expectRef}
+          pinnedRef={stick.pinnedRef}
+          resetKey={resetKey}
+          targetKey={targetKey}
+          scrollTarget={scrollTarget}
+          hasMoreAfter={hasMoreAfter}
+        />
+      ) : (
+        <ItemList
+          items={items}
+          scrollRef={scrollRef}
+          expectRef={expectRef}
+          pinnedRef={stick.pinnedRef}
+          resetKey={resetKey}
+          targetKey={targetKey}
+          scrollTarget={scrollTarget}
+          hasMoreAfter={hasMoreAfter}
+        />
+      )}
       {!isNewTopic && hasMoreAfter ? <NewerStatus id={scrollId} group={Boolean(g)} topicId={topic?.id} /> : null}
       {!isNewTopic && !empty && !g && !topic && a && !ready ? <div className="hello setup-stay"><SetupModelCard /></div> : null}
       {think.mounted && !hasMoreAfter && g ? <GroupThinking g={g} /> : think.mounted && !hasMoreAfter && a ? <Thinking a={a} activity={topic ? topic.activity : a.activity} leaving={think.leaving} gap={items.at(-1)?.kind === "user"} /> : null}
@@ -808,6 +839,10 @@ export const Chat = memo(function Chat() {
       <ConversationBody
         className="msgs"
         scrollRef={scrollRef}
+        expectRef={expect}
+        resetKey={key}
+        targetKey={targetKey}
+        scrollTarget={scrollTarget}
         onScroll={onScroll}
         g={g}
         a={a}
@@ -1103,6 +1138,10 @@ export const ChatPage = memo(function ChatPage() {
       <ConversationBody
         className="mmsgs"
         scrollRef={scrollRef}
+        expectRef={expect}
+        resetKey={key}
+        targetKey={targetKey}
+        scrollTarget={scrollTarget}
         onScroll={onScroll}
         g={g}
         a={a}

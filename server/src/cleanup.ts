@@ -63,6 +63,7 @@ export interface CleanupServiceOptions {
   log?: (line: string) => void;
   isJobActive?: (jobId: string) => boolean;
   isCacheBusy?: (entryName: string) => boolean;
+  isDraining?: () => boolean;
   startupDelayMs?: number;
   appDirs?: () => string[];
 }
@@ -570,6 +571,7 @@ export class CleanupService {
   }
 
   async runAuto(): Promise<CleanupRunResult | undefined> {
+    if (this.options.isDraining?.()) return undefined;
     if (!cleanupSettings(this.options.settings.settings).enabled) return undefined;
     return this.runCleanup("auto");
   }

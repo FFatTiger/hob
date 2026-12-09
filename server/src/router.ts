@@ -765,6 +765,7 @@ export class RouterManager {
   private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean }>();
   private resumeQueue: Promise<void> = Promise.resolve();
   private recoveringPromise?: Promise<void>;
+  private idleCompacting = false;
 
   private liveUpdate(assistantId: string, callId: string, args: Record<string, unknown>, flush = false, place?: Place): void {
     const key = sessionKey(assistantId, place);
@@ -1830,7 +1831,7 @@ export class RouterManager {
   }
 
   private async compactIfIdle(state: RouterState, now = Date.now()): Promise<void> {
-    if (!this.canCompactIdle(state, now)) return;
+    if (this.runtime.draining || !this.canCompactIdle(state, now)) return;
     const session = state.session!;
     const endedAt = state.lastTurnEndedAt ?? this.lastTurnEndedAt(state);
     const modelRef = this.currentModelRef(state);
@@ -1887,48 +1888,55 @@ export class RouterManager {
    * 一个一个来：整理要调一次模型，不同时压好几个。
    */
   async compactIdleSessions(now = Date.now()): Promise<void> {
-    const sessions: { assistantId: string; place?: Place }[] = [
-      ...this.store.assistants().flatMap((assistant) => [
-        { assistantId: assistant.id },
+    if (this.runtime.draining) return;
+    this.idleCompacting = true;
+    try {
+      const sessions: { assistantId: string; place?: Place }[] = [
+        ...this.store.assistants().flatMap((assistant) => [
+          { assistantId: assistant.id },
+          ...this.store
+            .assistantTopics(assistant.id)
+            .filter((topic) => !topic.closedAt)
+            .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
+        ]),
         ...this.store
-          .assistantTopics(assistant.id)
-          .filter((topic) => !topic.closedAt)
-          .map((topic) => ({ assistantId: assistant.id, place: { topicId: topic.id } })),
-      ]),
-      ...this.store
-        .groups()
-        .filter((group) => !group.closedAt)
-        .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
-    ];
-    for (const { assistantId, place } of sessions) {
-      const key = sessionKey(assistantId, place);
-      const state = this.routers.get(key);
-      if (state?.session) {
-        await this.compactIfIdle(state, now);
-        continue;
-      }
-      const file = this.sessionFile(assistantId, place);
-      const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-      if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
-      if (this.hasIdleWorkFor(assistantId, place)) continue;
-      if (!needsIdleCompactionFromTail(file, now)) {
+          .groups()
+          .filter((group) => !group.closedAt)
+          .flatMap((group) => group.members.map((assistantId) => ({ assistantId, place: { groupId: group.id } }))),
+      ];
+      for (const { assistantId, place } of sessions) {
+        if (this.runtime.draining) break;
+        const key = sessionKey(assistantId, place);
+        const state = this.routers.get(key);
+        if (state?.session) {
+          await this.compactIfIdle(state, now);
+          continue;
+        }
+        const file = this.sessionFile(assistantId, place);
+        const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+        if (changedAt === undefined || now - changedAt < IDLE_COMPACTION_IDLE_MS || this.idleChecked.get(key) === changedAt) continue;
+        if (this.hasIdleWorkFor(assistantId, place)) continue;
+        if (!needsIdleCompactionFromTail(file, now)) {
+          this.idleChecked.set(key, changedAt);
+          continue;
+        }
         this.idleChecked.set(key, changedAt);
-        continue;
+        const opened = await this.ensure(assistantId, place).catch((error) => {
+          console.error(`闲置会话检查失败：${key}`, error);
+          return undefined;
+        });
+        if (!opened) continue;
+        await this.compactIfIdle(opened, now);
+        const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+        if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
+        opened.releaseAfterTurn = true;
+        this.maybeRelease(opened);
+        if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
+          this.routers.delete(key);
+        }
       }
-      this.idleChecked.set(key, changedAt);
-      const opened = await this.ensure(assistantId, place).catch((error) => {
-        console.error(`闲置会话检查失败：${key}`, error);
-        return undefined;
-      });
-      if (!opened) continue;
-      await this.compactIfIdle(opened, now);
-      const afterMtime = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
-      if (afterMtime !== undefined) this.idleChecked.set(key, afterMtime);
-      opened.releaseAfterTurn = true;
-      this.maybeRelease(opened);
-      if (!opened.session && !opened.opening && opened.running === 0 && !opened.releaseAfterTurn) {
-        this.routers.delete(key);
-      }
+    } finally {
+      this.idleCompacting = false;
     }
   }
 
@@ -3472,6 +3480,52 @@ export class RouterManager {
         this.publishPlaceSummary(assistantId, place);
       }
     }
+  }
+
+  hasActiveWork(): boolean {
+    if (this.idleCompacting || this.pendingResumes.size > 0) return true;
+    for (const state of this.routers.values()) {
+      if (
+        state.opening ||
+        state.running > 0 ||
+        state.session?.isStreaming ||
+        state.session?.isCompacting ||
+        state.compactionPromise
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  busyDetails(): string[] {
+    const out: string[] = [];
+    for (const state of this.routers.values()) {
+      const active =
+        Boolean(state.opening) ||
+        state.running > 0 ||
+        Boolean(state.session?.isStreaming) ||
+        Boolean(state.session?.isCompacting) ||
+        Boolean(state.compactionPromise);
+      if (!active) continue;
+      const assistantName = this.store.assistant(state.assistantId)?.name ?? state.assistantId;
+      const where = state.place.groupId
+        ? `群「${this.store.group(state.place.groupId)?.name ?? state.place.groupId}」`
+        : state.place.topicId
+          ? `话题「${this.store.assistantTopic(state.assistantId, state.place.topicId)?.name ?? state.place.topicId}」`
+          : "主对话";
+      const what = state.compactionPromise || state.session?.isCompacting
+        ? "闲置整理中"
+        : state.activity?.label || (state.opening ? "正在打开会话" : "对话轮次进行中");
+      out.push(`助手「${assistantName}」（${where}，${what}）`);
+    }
+    for (const pending of this.pendingResumes.values()) {
+      if (pending.cancelled) continue;
+      const assistantName = this.store.assistant(pending.assistantId)?.name ?? pending.assistantId;
+      out.push(`助手「${assistantName}」（重启待续回合）`);
+    }
+    if (this.idleCompacting) out.push("闲置会话检查中");
+    return out;
   }
 
   /** 进程退出或测试收尾：释放所有 Router 会话。 */

@@ -4,6 +4,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
+import { DrainController } from "./drain.ts";
 import { createApp, crossOrigin } from "./http.ts";
 import { watchWebRelease } from "./web-release.ts";
 import { appsResponse } from "./apps-serve.ts";
@@ -26,12 +27,15 @@ export interface StartOptions {
   port?: number;
   pi?: PiHost;
   webDir?: string;
+  drainTimeoutMs?: number;
+  onDrainExit?: () => void;
 }
 
 export interface HobServer {
   runtime: HobRuntime;
   port: number;
   close: () => Promise<void>;
+  requestDrain: (onExit?: () => void) => boolean;
 }
 
 /** 统一分发 WebSocket 升级：未知路径一律回 404 并销毁 socket，避免泄漏或客户端 RST 拖垮进程。 */
@@ -142,34 +146,58 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   }
   void runtime.apps.resume();
 
+  const drain = new DrainController(runtime, env);
+  const closeHttp = (srv?: ReturnType<typeof serve>) => new Promise<void>((resolve) => {
+    if (!srv) {
+      resolve();
+      return;
+    }
+    const forceTimer = setTimeout(() => {
+      (srv as { closeAllConnections?: () => void }).closeAllConnections?.();
+    }, 500);
+    forceTimer.unref?.();
+    srv.close(() => {
+      clearTimeout(forceTimer);
+      resolve();
+    });
+    (srv as { closeIdleConnections?: () => void }).closeIdleConnections?.();
+  });
+
+  const closeServer = async () => {
+    drain.stop();
+    stopWebWatch();
+    detachWebSockets();
+    runtime.backup.stop();
+    runtime.update.stop();
+    runtime.pluginUpdates.stop();
+    runtime.cleanup.stop();
+    runtime.desktopEvents.stop();
+    runtime.desktopControl.dispose();
+    runtime.routines.stop();
+    runtime.proactive.stop();
+    runtime.homeSuggestions.stop();
+    runtime.feed.stop();
+    runtime.scriptTools.close();
+    await runtime.apps.close();
+    runtime.jobs.disposeAll();
+    runtime.router.recordShutdownTurns();
+    runtime.router.disposeAll();
+    await runtime.memory.close();
+    await runtime.providerPlugins.close();
+    await runtime.plugins.close();
+    await closeHttp(server);
+    await closeHttp(appsServer);
+    releaseHobLock();
+  };
+
   return {
     runtime,
     port: actualPort,
-    close: async () => {
-      stopWebWatch();
-      detachWebSockets();
-      runtime.backup.stop();
-      runtime.update.stop();
-      runtime.pluginUpdates.stop();
-      runtime.cleanup.stop();
-      runtime.desktopEvents.stop();
-      runtime.desktopControl.dispose();
-      runtime.routines.stop();
-      runtime.proactive.stop();
-      runtime.homeSuggestions.stop();
-      runtime.feed.stop();
-      runtime.scriptTools.close();
-      await runtime.apps.close();
-      runtime.jobs.disposeAll();
-      runtime.router.recordShutdownTurns();
-      runtime.router.disposeAll();
-      await runtime.memory.close();
-      await runtime.providerPlugins.close();
-      await runtime.plugins.close();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await new Promise<void>((resolve) => (appsServer ? appsServer.close(() => resolve()) : resolve()));
-      releaseHobLock();
-    },
+    close: closeServer,
+    requestDrain: (onExit) => drain.requestDrain(
+      onExit ?? options.onDrainExit ?? (() => void closeServer().finally(() => process.exit(0))),
+      options.drainTimeoutMs ? { timeoutMs: options.drainTimeoutMs } : undefined,
+    ),
   };
 }
 
@@ -179,7 +207,7 @@ export function formatStartupMessage(server: HobServer): string {
   return `Hob 在 http://${server.runtime.config.host}:${server.port}${appsPart}（数据目录 ${server.runtime.home}）`;
 }
 
-/** 收到退出信号时执行优雅关机，记录仍在运行的对话回合并退出。 */
+/** 收到退出信号时执行优雅关机（SIGINT/SIGTERM 立即停并记下被打断回合；SIGUSR2 先排空再正常退出）。 */
 export function attachShutdownSignals(server: HobServer): () => void {
   let closing = false;
   const onSignal = () => {
@@ -187,11 +215,21 @@ export function attachShutdownSignals(server: HobServer): () => void {
     closing = true;
     void server.close().finally(() => process.exit(0));
   };
+  const onDrain = () => {
+    if (closing) return;
+    server.requestDrain(() => {
+      if (closing) return;
+      closing = true;
+      void server.close().finally(() => process.exit(0));
+    });
+  };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGUSR2", onDrain);
   return () => {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGUSR2", onDrain);
   };
 }
 

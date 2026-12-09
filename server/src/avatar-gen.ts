@@ -95,6 +95,10 @@ export class AvatarGenManager {
     return [...this.runs.values()].filter((run) => run.seriesId === seriesId && run.status === "running").length;
   }
 
+  isBusy(): boolean {
+    return this.active > 0 || this.queue.length > 0;
+  }
+
   run(id: string): AvatarGenRun | undefined {
     return this.runs.get(id);
   }

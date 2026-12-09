@@ -234,6 +234,7 @@ const ERRORS = [
   "工作目录范围过大（包含 Hob 数据目录），请指定具体的项目目录。",
   "工作目录不存在：{path}",
   "工作目录不是文件夹：{path}",
+  "服务正在准备重启，暂时不开始技能沉淀，请稍后再试。",
 ];
 
 let patterns: { key: string; re: RegExp; names: string[] }[] | undefined;

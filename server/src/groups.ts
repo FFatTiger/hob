@@ -1454,6 +1454,20 @@ export class GroupManager {
     return this.nameOf(speaker);
   }
 
+  hasActiveWork(): boolean {
+    return this.turns.size > 0 || this.queues.size > 0;
+  }
+
+  busyDetails(): string[] {
+    const keys = new Set([...this.turns.keys(), ...this.queues.keys()]);
+    return [...keys].map((key) => {
+      const [gid, assistantId] = key.split("@");
+      const groupName = (gid ? this.store.group(gid)?.name : undefined) ?? gid ?? key;
+      const assistantName = (assistantId ? this.nameOf(assistantId) : undefined) ?? assistantId ?? "";
+      return `群「${groupName}」成员「${assistantName}」回合进行中`;
+    });
+  }
+
   private nameOf(assistantId: string): string {
     return this.store.assistant(assistantId)?.name ?? assistantId;
   }

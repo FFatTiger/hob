@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { appTools } from "../src/apps-tools.ts";
 import { runCli } from "../src/cli.ts";
-import { composeAskPrompt, MAX_STDIN_CHARS, type AskResult } from "../src/cli-ask.ts";
+import { composeAskPrompt, MAX_STDIN_CHARS, readDefaultStdin, type AskResult } from "../src/cli-ask.ts";
 import { formatAppLogs } from "../src/cli-apps.ts";
 import { createCliClient, type CliClient } from "../src/cli-client.ts";
 import { writeConfig } from "../src/config.ts";
@@ -204,16 +205,22 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
     })).toBe(1);
     expect(loginErr.join("")).toContain("请在浏览器访问");
 
-    // 5. TTY 交互模式选择并提交
+    // 5. TTY 交互模式选择并提交（仅剩 1 项可快捷确认时应先回显标题与 ID）
     const ttyOut: string[] = [];
+    const prompts: string[] = [];
     expect(await runCli(["approve", "--home", hob.home, "--no-color"], {
       stdout: (s) => ttyOut.push(s),
       stderr: () => undefined,
       isTTY: true,
       stdinIsTTY: true,
-      promptLine: async () => "B",
+      promptLine: async (q) => {
+        prompts.push(q);
+        return "B";
+      },
       fetchImpl,
     })).toBe(0);
+    expect(ttyOut.join("")).toContain("正在处理：允许写入配置文件吗？ [apr-tty]");
+    expect(prompts).toEqual(["请选择 [A/B]，或输入文字答复（直接回车取消）："]);
     expect(hob.runtime.store.approval("apr-tty")?.chosen).toBe("B");
     await hob.runtime.router.waitIdle("hob");
   });
@@ -371,5 +378,184 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
     expect(code).toBe(0);
     expect(order).toEqual(["ws-open", "post-messages"]);
     expect(out.join("").trim()).toBe("完整首句不丢失。");
+  });
+
+  it("hob approve 精确匹配优先于前缀、歧义前缀报错、拒绝 appRelease 卡与冲突参数", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    hobs.push(hob);
+    writeConfig(hob.home, hob.runtime.config);
+    hob.faux.setResponses([text("已收到精确匹配确认。"), text("已收到唯一前缀确认。")]);
+
+    const savePending = (id: string, title: string, extra: Record<string, unknown> = {}) => {
+      hob.runtime.store.saveApproval({
+        id,
+        assistantId: "hob",
+        title,
+        options: [
+          { key: "A", label: "允许" },
+          { key: "B", label: "拒绝" },
+        ],
+        recommended: "A",
+        status: "pending",
+        source: "router",
+        createdAt: new Date().toISOString(),
+        ...extra,
+      });
+    };
+
+    // 故意让 apr-10 排在 apr-1 前面，验证 apr-1 精确匹配优先
+    savePending("apr-10", "十号审批");
+    savePending("apr-1", "一号审批");
+    savePending("apr-123", "一二三号审批");
+    savePending("apr-rel", "发布 demo-app v1.0.0", {
+      appRelease: {
+        jobId: "j-rel",
+        appId: "demo-app",
+        appName: "demo-app",
+        version: "1.0.0",
+        sourceId: "src-1",
+        sourceName: "社区市场",
+        files: [{ path: "index.html", size: 120 }],
+        totalBytes: 120,
+        excluded: [],
+        warnings: [{ kind: "email", file: "index.html", line: 1, label: "疑似邮箱" }],
+        exportDir: "/tmp/export",
+      },
+    });
+
+    const app = createApp(hob.runtime, { home: hob.home });
+    const fetchImpl = makeAppFetch(app);
+
+    // 1. 冲突参数与缺失 ID 的 --text 直接报错
+    const conflictErr: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "apr-1", "A", "--text", "补充说明"], {
+      stdout: () => undefined,
+      stderr: (s) => conflictErr.push(s),
+      fetchImpl,
+    })).toBe(1);
+    expect(conflictErr.join("")).toContain("不能同时指定选项键和 --text");
+
+    const missingIdErr: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "--text", "补充说明"], {
+      stdout: () => undefined,
+      stderr: (s) => missingIdErr.push(s),
+      fetchImpl,
+    })).toBe(1);
+    expect(missingIdErr.join("")).toContain("必须指定审批 ID");
+
+    // 2. 歧义前缀报错并列出候选 ID 与标题，不静默批准任何项
+    const ambigErr: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "apr-", "A"], {
+      stdout: () => undefined,
+      stderr: (s) => ambigErr.push(s),
+      fetchImpl,
+    })).toBe(1);
+    expect(ambigErr.join("")).toContain("匹配到多个待确认项");
+    expect(ambigErr.join("")).toContain("apr-10（十号审批）");
+    expect(ambigErr.join("")).toContain("apr-1（一号审批）");
+    expect(hob.runtime.store.approval("apr-10")?.status).toBe("pending");
+    expect(hob.runtime.store.approval("apr-1")?.status).toBe("pending");
+
+    // 3. 精确匹配 apr-1 优先于排在前面的 apr-10
+    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-1", "A"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl,
+    })).toBe(0);
+    expect(hob.runtime.store.approval("apr-1")?.status).toBe("answered");
+    expect(hob.runtime.store.approval("apr-10")?.status).toBe("pending");
+    await hob.runtime.router.waitIdle("hob");
+
+    // 4. 唯一前缀可正常匹配
+    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-12", "B"], {
+      stdout: () => undefined,
+      stderr: () => undefined,
+      fetchImpl,
+    })).toBe(0);
+    expect(hob.runtime.store.approval("apr-123")?.chosen).toBe("B");
+    await hob.runtime.router.waitIdle("hob");
+
+    // 5. appRelease 发布确认卡在列表中标注并在 CLI 拒绝快捷确认
+    const listOut: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "--no-color"], {
+      stdout: (s) => listOut.push(s),
+      stderr: () => undefined,
+      isTTY: false,
+      stdinIsTTY: false,
+      fetchImpl,
+    })).toBe(0);
+    expect(listOut.join("")).toContain("应用发布确认卡（demo-app v1.0.0）");
+
+    const relErr: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "apr-rel", "A"], {
+      stdout: () => undefined,
+      stderr: (s) => relErr.push(s),
+      fetchImpl,
+    })).toBe(1);
+    expect(relErr.join("")).toContain("应用发布确认卡");
+    expect(relErr.join("")).toContain("请在浏览器访问");
+    expect(hob.runtime.store.approval("apr-rel")?.status).toBe("pending");
+  });
+
+  it("hob apps logs -n 与 hob ask --timeout 严格校验整数范围", async () => {
+    for (const badLines of ["2abc", "2.5", "0", "-5", "10001", "9999999999999"]) {
+      const err: string[] = [];
+      expect(await runCli(["apps", "logs", "demo", `--lines=${badLines}`], {
+        stdout: () => undefined,
+        stderr: (s) => err.push(s),
+      })).toBe(1);
+      expect(err.join("")).toContain("无效的行数参数");
+    }
+
+    const shortFlagErr: string[] = [];
+    expect(await runCli(["apps", "logs", "demo", "-n", "2abc"], {
+      stdout: () => undefined,
+      stderr: (s) => shortFlagErr.push(s),
+    })).toBe(1);
+    expect(shortFlagErr.join("")).toContain("无效的行数参数");
+
+    for (const badTimeout of ["1", "4", "0", "-10", "10.5", "10s", "86401", "9999999999"]) {
+      const err: string[] = [];
+      expect(await runCli(["ask", `--timeout=${badTimeout}`, "hello"], {
+        stdout: () => undefined,
+        stderr: (s) => err.push(s),
+        stdinIsTTY: true,
+      })).toBe(1);
+      expect(err.join("")).toContain("无效的超时秒数");
+    }
+  });
+
+  it("composeAskPrompt 截断时保护 UTF-16 代理对，readDefaultStdin 在超大流时及时停止并销毁流", async () => {
+    // 构造正好在第 MAX_STDIN_CHARS 位置切开 emoji（😀 = \uD83D\uDE00）的输入
+    const boundaryInput = `${"a".repeat(MAX_STDIN_CHARS - 1)}😀tail`;
+    const cut = composeAskPrompt("", boundaryInput);
+    expect(cut.truncated).toBe(true);
+    const bodyBeforeNotice = cut.text.split("\n…（内容已截断")[0]!;
+    expect(bodyBeforeNotice.length).toBe(MAX_STDIN_CHARS - 1);
+    const lastCode = bodyBeforeNotice.charCodeAt(bodyBeforeNotice.length - 1);
+    expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
+
+    // 流式读取超大输入应在超过上限后立刻停止并销毁流，不继续消费剩余分片
+    let pushedChunks = 0;
+    const hugeStream = new Readable({
+      read() {
+        pushedChunks += 1;
+        if (pushedChunks > 500) {
+          this.push(null);
+          return;
+        }
+        this.push(Buffer.alloc(4096, "x"));
+      },
+    });
+    const text = await readDefaultStdin(hugeStream);
+    expect(hugeStream.destroyed).toBe(true);
+    expect(pushedChunks).toBeLessThan(50);
+    expect(text.length).toBeGreaterThan(MAX_STDIN_CHARS);
+    expect(text.length).toBeLessThanOrEqual(MAX_STDIN_CHARS + 1024);
+
+    // 正常小流完整读取（含跨分片多字节 UTF-8 字符）
+    const emojiBuf = Buffer.from("你好😀世界", "utf8");
+    const splitStream = Readable.from([emojiBuf.subarray(0, 7), emojiBuf.subarray(7)]);
+    expect(await readDefaultStdin(splitStream)).toBe("你好😀世界");
   });
 });

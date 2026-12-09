@@ -5,6 +5,7 @@ import { runApps, type AppsAction } from "./cli-apps.ts";
 import { runApprove } from "./cli-approve.ts";
 import { runAsk } from "./cli-ask.ts";
 import { validateServiceUrl, type CliClient } from "./cli-client.ts";
+import { COMPLETION_SHELLS, formatCompletionHelp, generateCompletionScript, isCompletionShell } from "./cli-completion.ts";
 import { runDoctor, type RunDoctorOptions } from "./cli-doctor.ts";
 import { runStatus, type Notifier, type StatusFormat } from "./cli-status.ts";
 import { expandHome, resolveHome } from "./config.ts";
@@ -49,6 +50,7 @@ export function formatMainHelp(version: string): string {
     "  hob doctor [选项]                   检查本机运行环境与数据目录",
     "  hob layout [--dry-run | --restore]  检查或恢复数据目录布局",
     "  hob restore <备份文件或 URL> [选项]  从备份归档恢复数据（hob restore --help 查看参数）",
+    "  hob completion <bash|zsh|fish>      生成 Shell 自动补全脚本",
     "  hob --version                       显示版本号",
     "  hob --help                          显示帮助信息",
     "",
@@ -57,6 +59,7 @@ export function formatMainHelp(version: string): string {
     "  git diff | hob ask -a dev \"审查这段改动\"",
     "  hob approve",
     "  hob apps logs my-dashboard -n 50",
+    "  eval \"$(hob completion bash)\"",
     "",
     "常用环境变量：",
     "  HOB_HOME              数据目录（默认 ~/.hob）",
@@ -570,6 +573,41 @@ export async function runCli(argv: readonly string[], io: CliRuntimeIo = {}): Pr
       clientFactory: io.clientFactory,
       hasCommand: io.hasCommand,
     });
+  }
+
+  if (command === "completion") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        strict: true,
+        allowPositionals: true,
+        options: {
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      stderr(`参数无效：${error instanceof Error ? error.message : String(error)}\n运行 hob completion --help 查看用法。\n`);
+      return 1;
+    }
+
+    const values = parsed.values as { help?: boolean };
+    if (values.help || parsed.positionals.length === 0) {
+      stdout(formatCompletionHelp());
+      return 0;
+    }
+    if (parsed.positionals.length > 1) {
+      stderr("参数过多。用法：hob completion <bash | zsh | fish>\n");
+      return 1;
+    }
+
+    const shell = parsed.positionals[0]!.trim().toLowerCase();
+    if (!isCompletionShell(shell)) {
+      stderr(`不支持的 Shell：${parsed.positionals[0]}。可选值为 ${COMPLETION_SHELLS.join("、")}。\n`);
+      return 1;
+    }
+    stdout(generateCompletionScript(shell));
+    return 0;
   }
 
   stderr(`未知命令：${command}\n运行 hob --help 查看可用命令。\n`);

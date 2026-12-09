@@ -812,7 +812,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 ## PWA 与推送
 
 - 可安装：`web/public/manifest.webmanifest`（Hob，standalone）+ `web/public/icons/` 的图标（192 / 512 any、512 maskable、apple-touch-icon 180、favicon 32）。图标由 `node scripts/make-icons.mjs` 把 hob 像素火苗截图生成，出图提交进仓库。
-- Service worker（`web/public/sw.js`，手写，无依赖）：导航 network-first（断网回退缓存的 index.html），`/assets/*`、`/icons/*`、`/fonts/*` cache-first，`/api/*` 一律不拦不缓存。只在生产构建里注册（`web/src/pwa.ts`）。新版本装好不自动接管，页面提示「有新版本 · 刷新」，点了才 `skipWaiting`。
+- Service worker（`web/public/sw.js`，手写，无依赖）：导航 network-first（断网回退缓存的 index.html），`/assets/*`、`/icons/*`、`/fonts/*` cache-first，`/api/*` 一律不拦不缓存。只在生产构建里注册（`web/src/pwa.ts`）。新版本装好或服务端 `dist/web` 切换后不自动刷新，在不打扰的位置提示「刷新」控件（桌面在竖栏底部、手机在右下角），点了才 `skipWaiting` 并刷新。
 - iOS：`env(safe-area-inset-*)` 给列表页、对话页输入框、全屏页头部留出安全区。
 - Web Push：`web-push`，VAPID 密钥首次用时生成，和订阅一起存 `HOB_HOME/system/push.json`（0600、原子写）；subject 是 `mailto:` + 设置 → 通知里填的邮箱，没填用 Hob 的项目主页（Apple 不认 `mailto:…@localhost`）。推送只来自助手：助手出审批（该助手开了“需要我回答或做完时通知我”）、助手回合把一件事做完或失败时发出；任务的提问、结束都只交给助手，不直接推给用户，任务的提问也不计入首页和助手头像的「等你确认」。标题是助手名，点开跳 `/?a=<助手id>`；助手话题跳 `/#/chat/<助手id>/topic/<话题id>`；群里提的问题跳群聊页 `/#/group/<gid>`。发不发：客户端正聚焦看着这个对话（或兼容未报 target 的旧客户端）就不推；没有任何客户端在前台时马上推；有客户端在前台但停在别的对话或首页上，先记下来，等 2 分钟（常量 `PUSH_DEFER_MS`，只在内存里，重启丢掉）到点再看一眼，调用方传进来的判断说已经不用了就丢掉——对话看还有没有未读，审批看还是不是 `pending`，交互卡片看还是不是 `open`（`push.ts` 不认对话类型）；等待期间同一个对话又来了新的，只留最新的那条。推送带对话的 target 作 `tag`，`sw.js` 用它作通知的 `tag` 并 `renotify: true`，同一对话在通知中心只留最新一条，替换时照样提醒。iOS 不让静默推送撤回已经显示的通知，所以页面回到前台（启动、`visibilitychange`、重新聚焦）时取 `registration.getNotifications()`，按通知里的地址找回对应的对话（`shared/push-target.ts` 的 `targetOfPushUrl`），已经没有未读的 `close()`，还有未读的和认不出对话的留着（群列表比助手晚到，到了再收一遍）；打开某个对话时也把这个对话的通知收掉。推送服务回 404/410 或 Apple 的 `VapidPkHashMismatch`（订阅用的是旧密钥）的订阅自动删掉，其他失败写日志，「发送测试通知」如实显示原因；页面开推送时浏览器里现有订阅的公钥对不上，先退掉再重订。页面里不再用浏览器 `Notification` 提醒。
 
@@ -894,6 +894,22 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
     3. **自动清理**：总开关打开后才显示任务工作目录、缓存、迁移留下的旧备份三项勾选与各自规则/占用（保留天数、工作目录上限和磁盘剩余下限放在任务工作目录项下；勾选任务工作目录却未纳入备份时给出提示并支持一键跳到备份设置），末尾放「立即清理」与 `lastCleanup` 结果。
     4. **报错显示**：备份与清理的 `lastError` 仅在总开关开启且 `lastErrorAt` 晚于最近一次成功、最近一次修改设置（`lastConfigChangedAt`）和最近一次打开总开关（`lastEnabledAt`）时显示。
   - HTTP 接口：`GET /api/storage`、`POST /api/storage/refresh`、`POST /api/storage/cleanup`、`PUT /api/jobs/:id/keep-work`、`GET/PUT /api/backup`、`POST /api/backup/{test,run,inspect,restore}`、`DELETE /api/backup/restore`、`GET /api/backup/{recovery-kit,archives}`。
+
+## 部署与上线
+
+- **判断「只改了前端」的规则**：对比本次上线与上次上线之间的文件变更。只改了 `web/`、`docs/`、`.scratch/` 时算「只改了前端」，无需重启服务；改了 `shared/`（前后端共用契约）、`server/`、`bin/`、`scripts/`、`package.json` 或依赖锁文件等任何一项时，都算前后端改动，需要走排空重启。
+- **只改前端（不重启直接切换，`scripts/build-web-release.mjs`）**：
+  - 执行 `npm run build:web-release`：先把前端编进 `dist/web-releases/<构建号>/` 的临时目录，确认生成 `index.html` 后，通过软链接 + `rename` 原子切换 `dist/web` 指向它（构建失败时 `dist/web` 保持不变）。首次从真实目录切换为软链接时，会先把旧目录内容备份进 `dist/web-releases/` 再切换。
+  - 默认保留最近 3 个版本目录，更早的自动清理；服务端静态中间件（`server/src/http.ts`、`server/src/web-release.ts`）在当前 `dist/web` 找不到 `/assets/*` 时回退到最近保留的 `dist/web-releases/`，确保已经打开的旧页面按需加载旧 chunk 不会 404。
+  - `npm run build`（以及 `prepack` / npm 打包）会在构建前清理软链接，照旧输出普通目录 `dist/web`，不影响命令行安装与正式打包。
+  - 服务端监听 `dist/web` 指向变化并通过实时通道广播 `web-update`（重连时也由 `GET /api/bootstrap` 返回 `webVersion` 比对）；前端在竖栏底部（桌面）或右下角（手机）展示紧凑的「刷新」控件，用户正在输入时不自动刷新。
+- **需要重启（排空后退出，`server/src/drain.ts`）**：
+  - 向运行中的 Hob 进程发送 `SIGUSR2`（进程 PID 可从 `HOB_HOME/system/hob.lock` 读取）：
+    1. 停止启动新的后台活：定时任务、动态巡查、主动联系、闲置整理、技能沉淀（以及首页推荐、自动清理、定时备份、后台头像写特征）不再触发；排空期间到点的定时任务写入 `HOB_HOME/system/proactive.json` 的推迟队列，重启后（或排空超时恢复后）照常补跑不丢；
+    2. 用户新发来的消息仍照常处理；
+    3. 等所有进行中的对话轮次、后台任务、沉淀与收尾完成后，以退出码 `0` 正常退出，由外部进程管理器拉起新版本；
+    4. 超时（默认 30 分钟，可通过 `HOB_HOME/system/config.json` 的 `drainTimeoutMinutes`、环境变量 `HOB_DRAIN_TIMEOUT_MINUTES` 或 `HOB_DRAIN_TIMEOUT_MS` 配置）仍未空下来时，放弃排空并恢复正常调度与被推迟的定时，同时在日志写明正在忙的助手回合与任务，不强行打断。
+- **立即停止（`SIGINT` / `SIGTERM`）**：保持原行为不变，立即停止调度与任务、将进行中的对话回合写入 `HOB_HOME/system/interrupted-turns.json`，重启后自动恢复或标出中断。
 
 ## 不做（v1）
 

@@ -82,10 +82,15 @@ export function validate(schedules: string[], timezone: string): void {
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
   private timers = new Map<string, Cron[]>();
+  private inFlight = 0;
   /** 检查脚本的超时；测试里调小。 */
   checkTimeoutMs = CHECK_TIMEOUT_MS;
 
   constructor(private readonly runtime: HobRuntime) {}
+
+  isBusy(): boolean {
+    return this.inFlight > 0;
+  }
 
   start(): void {
     for (const routine of this.runtime.store.routines()) {
@@ -271,22 +276,32 @@ export class RoutineScheduler {
     if (!routine || !routine.active) return;
     if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) return;
     if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) return;
+    // 排空准备重启期间到点的定时不触发：记入持久化队列，重启或排空取消后立即补跑
+    if (this.runtime.draining) {
+      this.runtime.proactive.deferRoutineForDrain(routine);
+      return;
+    }
     // 助手自己设的跟进碰在安静时段里：推到结束再送，这一次不算跑过
     if (this.runtime.proactive.shouldDeferRoutine(routine)) {
       this.runtime.proactive.deferRoutine(routine);
       return;
     }
-    let outcome: RoutineTick["outcome"] | undefined;
+    this.inFlight += 1;
     try {
-      outcome = (await this.tick(routine)).outcome;
-    } catch (error) {
-      await this.runtime.router.addItem(routine.assistantId, {
-        kind: "note",
-        icon: "routine",
-        text: t("定时任务「{name}」启动失败：{error}", { name: routine.name, error: error instanceof Error ? error.message : String(error) }),
-      }, this.place(routine));
+      let outcome: RoutineTick["outcome"] | undefined;
+      try {
+        outcome = (await this.tick(routine)).outcome;
+      } catch (error) {
+        await this.runtime.router.addItem(routine.assistantId, {
+          kind: "note",
+          icon: "routine",
+          text: t("定时任务「{name}」启动失败：{error}", { name: routine.name, error: error instanceof Error ? error.message : String(error) }),
+        }, this.place(routine));
+      }
+      await this.settle(routineId, outcome);
+    } finally {
+      this.inFlight = Math.max(0, this.inFlight - 1);
     }
-    await this.settle(routineId, outcome);
   }
 
   /** 停下来的时候到了吗：开了 once 的做得成就停；所有执行时间都跑完了也停。 */

@@ -15,7 +15,6 @@ export const EN: Record<string, TranslationEntry> = {
   "请检查网络，或确认 Hob 服务已启动。": "Check your network or make sure Hob is running.",
   "重试": "Retry",
   "正在连接 Hob…": "Connecting to Hob…",
-  "有新版本，点击更新": "A new version is ready. Click to update",
   "松手置顶": "Release to pin",
   "主题": "Theme",
   "定时任务": "Schedules",

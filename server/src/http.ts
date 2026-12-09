@@ -2,7 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { userError } from "./user-facing.ts";
 import { setLocale, t } from "../../shared/i18n.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
+import { findReleaseAsset, readWebVersion } from "./web-release.ts";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { getMimeType } from "hono/utils/mime";
@@ -172,7 +173,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.get("/api/me", (c) => c.json({ ok: true }));
 
-  app.get("/api/bootstrap", (c) => c.json(router.bootstrap()));
+  app.get("/api/bootstrap", (c) => {
+    const version = webDir ? readWebVersion(webDir) : undefined;
+    return c.json({ ...router.bootstrap(), ...(version ? { webVersion: version } : {}) });
+  });
 
   app.get("/api/history/search", async (c) => {
     const query = c.req.query("query")?.trim() ?? "";
@@ -2886,16 +2890,45 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   const webDir = options.webDir;
-  if (webDir && existsSync(join(webDir, "index.html"))) {
+  if (webDir) {
+    let staticRoot: ReturnType<typeof serveStatic> | undefined;
+    const hasBuiltWeb = async () => {
+      const indexFile = join(webDir, "index.html");
+      if (existsSync(indexFile)) return true;
+      // 首次从真实目录切换成软链接的极短间隙，等一次目录切好
+      if (existsSync(join(dirname(webDir), "web-releases"))) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return existsSync(indexFile);
+      }
+      return false;
+    };
+    const rootServe = () => (staticRoot ??= serveStatic({ root: webDir }));
     // iOS 添加到主屏幕时还会去根目录要 /apple-touch-icon(-180x180)(-precomposed).png，一律给同一张
-    app.get("/:icon{apple-touch-icon.*\\.png}", serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") }));
-    app.use("*", serveStatic({ root: webDir }));
+    app.get("/:icon{apple-touch-icon.*\\.png}", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") })(c, next);
+    });
+    app.use("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return rootServe()(c, next);
+    });
+    // 已打开的旧页面按需加载的旧 chunk：当前版本找不到时，从最近保留的 web-releases 目录里找
+    app.get("/assets/*", async (c, next) => {
+      const found = findReleaseAsset(webDir, c.req.path);
+      if (!found) return next();
+      return serveStatic({ path: found })(c, next);
+    });
     // 带扩展名的路径找不到就是 404：/favicon.ico、/apple-touch-icon.png 这类请求拿到网页会被当成坏图标
-    app.get("*", async (c, next) => (/\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next()));
-    app.get("*", serveStatic({ path: join(webDir, "index.html") }));
-  } else {
-    app.get("/", (c) => c.text("Hob 服务端正在运行。前端尚未构建：请执行 npm run build。"));
+    app.get("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return /\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next();
+    });
+    app.get("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return serveStatic({ path: join(webDir, "index.html") })(c, next);
+    });
   }
+  app.get("/", (c) => c.text("Hob 服务端正在运行。前端尚未构建：请执行 npm run build。"));
 
   return app;
 }

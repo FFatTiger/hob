@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
 import { createApp, crossOrigin } from "./http.ts";
+import { watchWebRelease } from "./web-release.ts";
 import { appsResponse } from "./apps-serve.ts";
 import { acquireHobLock, applyPendingRestore } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
@@ -24,6 +25,7 @@ export interface StartOptions {
   home?: string;
   port?: number;
   pi?: PiHost;
+  webDir?: string;
 }
 
 export interface HobServer {
@@ -116,7 +118,11 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   runtime.backup.start();
   runtime.cleanup.start();
 
-  const app = createApp(runtime, { webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)), home });
+  const webDir = options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url));
+  const app = createApp(runtime, { webDir, home });
+  const stopWebWatch = watchWebRelease(webDir, {
+    onChange: (version) => runtime.bus.emit({ type: "web-update", version }),
+  });
   const server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
   // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
   if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
@@ -140,6 +146,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     runtime,
     port: actualPort,
     close: async () => {
+      stopWebWatch();
       detachWebSockets();
       runtime.backup.stop();
       runtime.update.stop();

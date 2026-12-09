@@ -2197,10 +2197,13 @@ export interface Bootstrap {
   faces?: Face[];
   /** 从手上的事里想出来的首页推荐；后台生成，变了才重来 */
   homeSuggestions?: HomeSuggestion[];
+  /** 当前静态网页版本指纹（dist/web 切换后供前端重连比对） */
+  webVersion?: string;
 }
 
 export type HobEvent =
   | { type: "stars" }
+  | { type: "web-update"; version: string }
   | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }

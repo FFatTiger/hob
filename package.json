@@ -25,7 +25,8 @@
   "scripts": {
     "dev:server": "tsx watch server/src/boot.ts",
     "dev:web": "vite",
-    "build": "vite build && tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build-web.mjs && tsc -p tsconfig.json --noEmit",
+    "build:web-release": "node scripts/build-web-release.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "tsx server/src/boot.ts",
     "test": "vitest run",

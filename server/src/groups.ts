@@ -1397,12 +1397,12 @@ export class GroupManager {
     const cardIds = new Set(page.flatMap((item) => (item.kind === "card" ? [item.cardId] : [])));
     return {
       items: page,
-      approvals: this.store.approvals().filter((approval) => approvalIds.has(approval.id)),
+      approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => {
         const job = this.store.job(id);
         return job ? [job] : [];
       }),
-      cards: this.store.cards().filter((card) => cardIds.has(card.id)),
+      cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
       hasMore: res.hasMore,
       ...(options.around ? { hasMoreAfter: res.hasMoreAfter } : {}),
     };

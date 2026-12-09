@@ -3188,7 +3188,7 @@ export class RouterManager {
       page.filter((item) => item.kind === "card").map((item) => (item as { cardId: string }).cardId),
     );
     const ids = new Set(page.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
-    const delegations = this.store.delegations().filter((item) => ids.has(item.id));
+    const delegations = ids.size ? this.store.delegations().filter((item) => ids.has(item.id)) : [];
     for (const delegation of delegations) {
       for (const id of delegation.jobIds) jobIds.add(id);
       for (const id of delegation.approvalIds ?? []) approvalIds.add(id);
@@ -3196,10 +3196,10 @@ export class RouterManager {
     return {
       ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
       items: page,
-      approvals: this.store.approvals().filter((approval) => approvalIds.has(approval.id)),
+      approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
-      drafts: this.store.drafts().filter((draft) => draftIds.has(draft.id)),
-      cards: this.store.cards().filter((card) => cardIds.has(card.id)),
+      drafts: draftIds.size ? this.store.drafts().filter((draft) => draftIds.has(draft.id)) : [],
+      cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),

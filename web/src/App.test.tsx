@@ -18,6 +18,7 @@ vi.mock("./store.ts", () => ({
   saveSideWidth: vi.fn(),
   useApp: () => state,
   useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
   backPanel: () => { state.panelStack.pop(); }, closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
   fileUrl: (path: string) => path,
   photoUrl: (path: string) => path,

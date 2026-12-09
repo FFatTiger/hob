@@ -22,6 +22,9 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock("../store.ts", () => ({
   useApp: () => mockState,
+  useAppSelect: <T,>(fn: (s: typeof mockState) => T) => fn(mockState),
+  shallow: Object.is,
+  getState: () => mockState,
   toggleStar: mockState.toggleStar,
   photoUrl: (path: string) => path,
   fileUrl: (path: string) => path,

@@ -1395,6 +1395,10 @@ export class GroupManager {
     const jobIds = new Set(page.flatMap((item) => (item.kind === "job" ? [item.jobId] : [])));
     const approvalIds = new Set(page.flatMap((item) => (item.kind === "question" ? [item.approvalId] : [])));
     const cardIds = new Set(page.flatMap((item) => (item.kind === "card" ? [item.cardId] : [])));
+    const pageIds = new Set(page.map((item) => item.id));
+    const starredIds = pageIds.size
+      ? this.store.stars().filter((star) => star.conversation.kind === "group" && star.conversation.id === gid && pageIds.has(star.itemId)).map((star) => star.itemId)
+      : [];
     return {
       items: page,
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
@@ -1405,6 +1409,7 @@ export class GroupManager {
       cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
       hasMore: res.hasMore,
       ...(options.around ? { hasMoreAfter: res.hasMoreAfter } : {}),
+      ...(starredIds.length ? { starredIds } : {}),
     };
   }
 

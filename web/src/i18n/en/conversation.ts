@@ -82,6 +82,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "正在加载…": "Loading…",
   "读取失败：{error}": "Couldn't load: {error}",
   "正在读取更早的消息…": "Loading older messages…",
+  "正在读取更新的消息…": "Loading newer messages…",
   "回到最新消息": "Back to latest",
   "查看任务卡": "View job card",
   "待办": "To-dos",

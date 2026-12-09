@@ -1641,6 +1641,8 @@ export interface ItemsPage {
   hasMore: boolean;
   /** 使用 around= 定位某条时，表示目标之后（更新方向）是否还有更多条目。 */
   hasMoreAfter?: boolean;
+  /** 本页条目中已被用户收藏的条目 id。 */
+  starredIds?: string[];
 }
 
 export interface Profile {
@@ -2220,12 +2222,14 @@ export interface Bootstrap {
   homeSuggestions?: HomeSuggestion[];
   /** 当前静态网页版本指纹（dist/web 切换后供前端重连比对） */
   webVersion?: string;
+  /** 动态未读数（侧栏/标签栏红点用，启动时不拉全量动态列表） */
+  feedUnreadCount?: number;
 }
 
 export type HobEvent =
   | { type: "stars" }
   | { type: "web-update"; version: string }
-  | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
+  | { type: "feed"; unreadCount?: number } // 动态有新的，或者用户反应变了；只推未读数，打开着的动态页才重拉列表
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }

@@ -185,7 +185,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 500); }
   });
 
-  app.get("/api/stars", (c) => c.json({ stars: store.stars().sort((a, b) => b.starredAt.localeCompare(a.starredAt)) }));
+  app.get("/api/stars", (c) => {
+    const kind = c.req.query("kind");
+    const id = c.req.query("id");
+    let stars = store.stars();
+    if (kind && id) stars = stars.filter((star) => star.conversation.kind === kind && star.conversation.id === id);
+    return c.json({ stars: stars.sort((a, b) => b.starredAt.localeCompare(a.starredAt)) });
+  });
   app.post("/api/stars", async (c) => {
     const body = await c.req.json().catch(() => null) as import("../../shared/types.ts").StarRequest | null;
     const ref = body?.conversation;

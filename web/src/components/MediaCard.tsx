@@ -1,5 +1,5 @@
 import { t } from "../../../shared/i18n.ts";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { fileKind } from "../../../shared/files.ts";
 import { fileUrl, openFilePreview } from "../store.ts";
 import { samplePeaks } from "../waveform.ts";
@@ -64,11 +64,11 @@ function AudioCard({ path, name, fallback, itemId }: { path: string; name: strin
   </div>;
 }
 
-export function MediaCard({ path, name, fallback, itemId }: { path: string; name: string; fallback: React.ReactNode; itemId?: string }) {
+export const MediaCard = memo(function MediaCard({ path, name, fallback, itemId }: { path: string; name: string; fallback: React.ReactNode; itemId?: string }) {
   const [failed, setFailed] = useState(false);
   if (failed) return fallback;
   const kind = fileKind(path);
   if (kind === "audio") return <AudioCard path={path} name={name} fallback={() => setFailed(true)} itemId={itemId} />;
   if (kind === "video") return <div className="media-video" data-item-id={itemId}><video controls playsInline preload="metadata" src={fileUrl(path)} onError={() => setFailed(true)} /><button onClick={() => openFilePreview(path, name)}>{name}</button></div>;
   return fallback;
-}
+});

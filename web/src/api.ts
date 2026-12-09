@@ -1,6 +1,7 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
 import { t } from "../../shared/i18n.ts";
 import type {
+  ConversationRef,
   StarRequest,
   StarredMessage,
   HistorySearchResult,
@@ -109,6 +110,16 @@ import type { SearchSettings, SearchView } from "../../shared/search.ts";
 import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginPollResult, PluginToolLoginStartResult, PluginToolLoginStatus, PluginView, PluginsView } from "../../shared/types.ts";
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
+export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
+
+function itemsQueryUrl(base: string, q?: ItemsQuery): string {
+  const opts = typeof q === "string" ? { before: q } : (q ?? {});
+  const limit = opts.limit ?? 60;
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (opts.before) params.set("before", opts.before);
+  if (opts.around) params.set("around", opts.around);
+  return `${base}?${params.toString()}`;
+}
 /** 自己设计一系列的表单：一句话、参考图、画风（画风库 id 或自己写的一句）、世界的来源（沿用哪一套的角色） */
 export type AvatarDesignInput = { description: string; name?: string; refs?: string[]; style?: string; styleText?: string; source?: string };
 /** 选角表里的一行（页面改完整张存） */
@@ -160,7 +171,7 @@ export interface EventHandlers {
 export type { FeedPost, FeedWatchView } from "../../shared/types.ts";
 
 export interface HobApi {
-  stars(): Promise<{ stars: StarredMessage[] }>;
+  stars(conversation?: ConversationRef): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
   /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
@@ -323,7 +334,7 @@ export interface HobApi {
   kiokuImport(): Promise<KiokuImportView>;
   importKioku(profile?: string): Promise<MemoryConfig>;
   migrateLocalMemoryToKioku(): Promise<LocalMemoryMigrateResult>;
-  items(assistantId: string, before?: string): Promise<ItemsPage>;
+  items(assistantId: string, query?: ItemsQuery): Promise<ItemsPage>;
   exportAssistant(assistantId: string, topicId?: string): Promise<ExportedMarkdown>;
   profile(assistantId: string): Promise<Profile>;
   sendMessage(assistantId: string, body: SendMessageBody): Promise<{ item: Item }>;
@@ -337,7 +348,7 @@ export interface HobApi {
   renameAssistantTopic(assistantId: string, topicId: string, title: string): Promise<AssistantTopicSummary>;
   closeAssistantTopic(assistantId: string, topicId: string, body?: { note?: string }): Promise<AssistantTopicSummary>;
   reopenAssistantTopic(assistantId: string, topicId: string): Promise<AssistantTopicSummary>;
-  assistantTopicItems(assistantId: string, topicId: string, before?: string): Promise<ItemsPage>;
+  assistantTopicItems(assistantId: string, topicId: string, query?: ItemsQuery): Promise<ItemsPage>;
   sendAssistantTopicMessage(assistantId: string, topicId: string, body: SendMessageBody): Promise<{ item: Item }>;
   readAssistantTopic(assistantId: string, topicId: string): Promise<void>;
   stopAssistantTopic(assistantId: string, topicId: string): Promise<void>;
@@ -424,7 +435,7 @@ export interface HobApi {
   /** 关闭话题 */
   closeTopic(topicId: string, body?: { note?: string }): Promise<Group>;
   reopenTopic(topicId: string): Promise<Group>;
-  groupItems(groupId: string, before?: string): Promise<GroupItemsPage>;
+  groupItems(groupId: string, query?: ItemsQuery): Promise<GroupItemsPage>;
   exportGroup(groupId: string): Promise<ExportedMarkdown>;
   sendGroupMessage(groupId: string, body: SendMessageBody): Promise<{ item: GroupItem }>;
   markGroupRead(groupId: string): Promise<void>;
@@ -477,7 +488,12 @@ export const realApi: HobApi = {
   providers: () => req<ProvidersView>("/api/providers"),
   claude: () => req<ClaudeCodeView>("/api/claude"),
   saveClaude: (revision, claude) => req<ClaudeCodeView>("/api/claude", json({ revision, claude }, "PUT")),
-  stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
+  stars: (conversation) =>
+    req<{ stars: StarredMessage[] }>(
+      conversation
+        ? `/api/stars?kind=${encodeURIComponent(conversation.kind)}&id=${encodeURIComponent(conversation.id)}`
+        : "/api/stars",
+    ),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
   feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
@@ -609,12 +625,8 @@ export const realApi: HobApi = {
   kiokuImport: () => req<KiokuImportView>("/api/memory/kioku/import"),
   importKioku: (profile) => req<MemoryConfig>("/api/memory/kioku/import", json(profile ? { profile } : {})),
   migrateLocalMemoryToKioku: () => req<LocalMemoryMigrateResult>("/api/memory/kioku/migrate-local", { method: "POST" }),
-  items: (assistantId, before) =>
-    req<ItemsPage>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/items?limit=60${
-        before ? `&before=${encodeURIComponent(before)}` : ""
-      }`,
-    ),
+  items: (assistantId, query) =>
+    req<ItemsPage>(itemsQueryUrl(`/api/assistants/${encodeURIComponent(assistantId)}/items`, query)),
   exportAssistant: (assistantId, topicId) =>
     req<ExportedMarkdown>(
       `/api/assistants/${encodeURIComponent(assistantId)}/export${
@@ -650,12 +662,8 @@ export const realApi: HobApi = {
       `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/reopen`,
       { method: "POST" },
     ),
-  assistantTopicItems: (assistantId, topicId, before) =>
-    req<ItemsPage>(
-      `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/items?limit=60${
-        before ? `&before=${encodeURIComponent(before)}` : ""
-      }`,
-    ),
+  assistantTopicItems: (assistantId, topicId, query) =>
+    req<ItemsPage>(itemsQueryUrl(`/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/items`, query)),
   sendAssistantTopicMessage: (assistantId, topicId, body) =>
     req<{ item: Item }>(
       `/api/assistants/${encodeURIComponent(assistantId)}/topics/${encodeURIComponent(topicId)}/messages`,
@@ -812,10 +820,8 @@ export const realApi: HobApi = {
   createTopic: (groupId, body) => req<Group>(`/api/groups/${encodeURIComponent(groupId)}/topics`, json(body)),
   closeTopic: (topicId, body) => req<Group>(`/api/groups/${encodeURIComponent(topicId)}/close`, json(body ?? {})),
   reopenTopic: (topicId) => req<Group>(`/api/groups/${encodeURIComponent(topicId)}/reopen`, { method: "POST" }),
-  groupItems: (groupId, before) =>
-    req<GroupItemsPage>(
-      `/api/groups/${encodeURIComponent(groupId)}/items?limit=60${before ? `&before=${encodeURIComponent(before)}` : ""}`,
-    ),
+  groupItems: (groupId, query) =>
+    req<GroupItemsPage>(itemsQueryUrl(`/api/groups/${encodeURIComponent(groupId)}/items`, query)),
   exportGroup: (groupId) => req<ExportedMarkdown>(`/api/groups/${encodeURIComponent(groupId)}/export`),
   sendGroupMessage: (groupId, body) =>
     req<{ item: GroupItem }>(`/api/groups/${encodeURIComponent(groupId)}/messages`, json(body)),

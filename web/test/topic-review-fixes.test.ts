@@ -138,7 +138,7 @@ describe("issue 269 step 3 frontend store & target fixes", () => {
 
     await store.jumpToHistory({ kind: "topic", id: "tp-move" }, "a-1");
 
-    expect(topicItemsSpy).toHaveBeenCalledWith("planner", "tp-move");
+    expect(topicItemsSpy).toHaveBeenCalledWith("planner", "tp-move", { around: "a-1", limit: 60 });
     expect(store.getState().page).toBe("main");
     expect(store.getState().sel).toBe("planner");
     expect(store.getState().tsel).toBe("tp-move");

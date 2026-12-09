@@ -21,7 +21,7 @@ import {
   CANDIDATE_DAYS,
   WATCH_MAX_ITEMS,
   WATCH_MAX_SEEN,
-  changedExcerpt,
+  diffPage,
   isWatchKind,
   normalizeSearchUrl,
   pageFingerprint,
@@ -692,16 +692,18 @@ export class FeedService {
       const result = await this.inspectWatchItem(item);
       const first = !item.checkedAt;
       const seen = new Set(item.seen);
-      const fresh = first ? [] : result.entries.filter((entry) => !seen.has(entry.fingerprint));
+      const fresh = first || result.unchanged ? [] : result.entries.filter((entry) => !seen.has(entry.fingerprint));
       const merged = [...item.seen];
       for (const entry of result.entries) if (!merged.includes(entry.fingerprint)) merged.push(entry.fingerprint);
       const next: WatchItemState = {
         ...item,
         checkedAt: now.toISOString(),
         seen: merged.slice(-WATCH_MAX_SEEN),
-        ...(result.snapshot ? { snapshot: result.snapshot } : {}),
+        ...(result.snapshot !== undefined ? { snapshot: result.snapshot } : {}),
         ...(fresh.length ? { foundAt: now.toISOString() } : {}),
       };
+      if (result.volatileSkeletons?.length) next.volatileSkeletons = result.volatileSkeletons;
+      else delete next.volatileSkeletons;
       delete next.error;
       delete next.failedAt;
       this.replaceWatchItem(assistantId, next);
@@ -737,7 +739,7 @@ export class FeedService {
   }
 
   /** 按 kind 去查：GitHub 走 releases.atom；RSS 解析；网页取正文算哈希；搜索只看结果网址。 */
-  private async inspectWatchItem(item: WatchItemState): Promise<{ entries: { title: string; link?: string; date?: string; summary?: string; fingerprint: string }[]; snapshot?: string }> {
+  private async inspectWatchItem(item: WatchItemState): Promise<{ entries: { title: string; link?: string; date?: string; summary?: string; fingerprint: string }[]; snapshot?: string; volatileSkeletons?: string[]; unchanged?: boolean }> {
     if (item.kind === "github") return { entries: await this.fetchFeedEntries(releaseFeedUrl(item.target)) };
     if (item.kind === "rss") return { entries: await this.fetchFeedEntries(item.target) };
     if (item.kind === "page") {
@@ -745,11 +747,25 @@ export class FeedService {
       const page = await fetchViaGenericHtml(item.target, false, AbortSignal.timeout(FETCH_TIMEOUT_MS));
       // 指纹和快照共用同一个截断上限，确保算出的变化与指纹判断保持一致
       const snapshot = page.text.trim().slice(0, 40_000);
-      const fingerprint = pageFingerprint(snapshot);
-      const changed = item.snapshot ? changedExcerpt(item.snapshot, snapshot) : "";
+      if (item.snapshot === undefined) {
+        const fingerprint = pageFingerprint(snapshot);
+        return {
+          snapshot,
+          volatileSkeletons: [],
+          entries: [{ title: page.title?.trim() || item.target, link: item.target, fingerprint }],
+        };
+      }
+      const previousVolatile = Array.isArray(item.volatileSkeletons)
+        ? item.volatileSkeletons.filter((s): s is string => typeof s === "string")
+        : [];
+      const diff = diffPage(item.snapshot, snapshot, { previousVolatile });
+      const prevFingerprint = pageFingerprint(item.snapshot, diff.jitterSkeletons);
+      const fingerprint = pageFingerprint(snapshot, diff.jitterSkeletons);
       return {
         snapshot,
-        entries: [{ title: page.title?.trim() || item.target, link: item.target, summary: changed || undefined, fingerprint }],
+        volatileSkeletons: diff.volatileSkeletons,
+        unchanged: prevFingerprint === fingerprint,
+        entries: [{ title: page.title?.trim() || item.target, link: item.target, summary: diff.excerpt || undefined, fingerprint }],
       };
     }
     const providers = this.runtime.settings.settings.search.filter((provider) => provider.enabled);

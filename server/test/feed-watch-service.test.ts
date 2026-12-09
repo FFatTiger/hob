@@ -1,6 +1,6 @@
 // 关注清单在动态服务里的行为：巡查基线、去重、安静时段攒着、判断会话、30 分钟间隔、每日两上限、候选过期。
 // 网络全部是假的：RSS 用假的 fetch，网页用 WebSearch.prototype.fetch 的桩，不连真实网站。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { dirname } from "node:path";
@@ -161,7 +161,7 @@ describe("巡查", () => {
     }
   });
 
-  it("网页只有导航时间戳和页脚计数变化时不报新变化；真正新增内容时带进判断事实", async () => {
+  it("时间戳与计数器连跳时首次报、后续不再报，真正新增或偶发数字变化照常进判断事实", async () => {
     let timeText = "09:00:00";
     let visits = 12041;
     let extraSection = "";
@@ -186,30 +186,140 @@ describe("巡查", () => {
       // 第一次巡查：无旧快照，只记基线，不出候选
       await hob.runtime.feed.patrol(start);
       expect(hob.runtime.feed.pendingCandidates(start)).toEqual([]);
-      expect(hob.runtime.feed.watchItems("hob")[0]!.seen).toHaveLength(1);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.volatileSkeletons).toBeUndefined();
 
-      // 第二次巡查：只改导航时间戳与页脚访问计数，指纹不变、不出候选
+      // 第二次巡查：时间戳与计数器第一次跳动，按规定报一次，同时记录骨架
       timeText = "11:05:30";
       visits = 12988;
       const second = new Date(start.getTime() + 2 * 60 * 60_000);
       await hob.runtime.feed.patrol(second);
-      expect(hob.runtime.feed.pendingCandidates(second)).toEqual([]);
-      expect(hob.runtime.feed.watchItems("hob")[0]!.seen).toHaveLength(1);
+      expect(hob.runtime.feed.pendingCandidates(second)).toHaveLength(1);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.volatileSkeletons).toHaveLength(2);
 
-      // 第三次巡查：时间戳继续变，同时正文新增一段通知
+      // 第三、四次巡查：时间戳继续变、计数器连跳三次，不再产生新候选
       timeText = "13:20:45";
       visits = 13502;
-      extraSection = "<p>白鲸剧场周六起加开下午四点场次。</p>";
       const third = new Date(second.getTime() + 2 * 60 * 60_000);
       await hob.runtime.feed.patrol(third);
-      const candidates = hob.runtime.feed.pendingCandidates(third);
-      expect(candidates).toHaveLength(1);
-      expect(candidates[0]!.summary).toContain("+ 白鲸剧场周六起加开下午四点场次。");
-      expect(candidates[0]!.summary).not.toContain("13:20:45");
+      expect(hob.runtime.feed.pendingCandidates(third)).toHaveLength(1);
 
-      const facts = hob.runtime.feed.judgeFactsText(hob.runtime.store.assistant("hob")!, candidates, third);
+      timeText = "15:40:10";
+      visits = 14099;
+      const fourth = new Date(third.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(fourth);
+      expect(hob.runtime.feed.pendingCandidates(fourth)).toHaveLength(1);
+
+      // 第五次巡查：计数器仍在跳，同时正文新增一段通知；新候选只带出新增段落
+      timeText = "17:55:00";
+      visits = 14880;
+      extraSection = "<p>白鲸剧场周六起加开下午四点场次。</p>";
+      const fifth = new Date(fourth.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(fifth);
+      const candidates = hob.runtime.feed.pendingCandidates(fifth);
+      expect(candidates).toHaveLength(2);
+      expect(candidates[1]!.summary).toContain("+ 白鲸剧场周六起加开下午四点场次。");
+      expect(candidates[1]!.summary).not.toContain("17:55:00");
+      expect(candidates[1]!.summary).not.toContain("+ 今日访问计数");
+
+      const facts = hob.runtime.feed.judgeFactsText(hob.runtime.store.assistant("hob")!, [candidates[1]!], fifth);
       expect(facts).toContain("白鲸剧场周六起加开下午四点场次。");
       expect(facts).toContain("\n    + 白鲸剧场周六起加开下午四点场次。");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("偶发价格、无 v 版本号、活动日期与文字数字同行变化每次都报，停止跳动后再次变化仍报", async () => {
+    let version = "Release 2.4.0";
+    let price = "年费 198";
+    let eventDate = "12月9日发布会";
+    let stock = "展位余票：12";
+    const renderHtml = () => [
+      "<!doctype html><html><head><title>工具套件动态</title></head><body>",
+      `<p>${version}</p>`,
+      `<p>${price}</p>`,
+      `<p>${eventDate}</p>`,
+      `<p>${stock}</p>`,
+      "</body></html>",
+    ].join("");
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(renderHtml(), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })));
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const start = new Date("2026-12-03T12:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "page", target: "https://example.test/release", why: "用户在关注发布与报名" }], start);
+      await hob.runtime.feed.patrol(start);
+
+      // 第一次变化：无 v 版本号、价格、日期、同一行文字和数字一起变
+      version = "Release 2.5.0";
+      price = "年费 248";
+      eventDate = "12月16日发布会";
+      stock = "展位余票：0（已满员）";
+      const t1 = new Date(start.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t1);
+      expect(hob.runtime.feed.pendingCandidates(t1)).toHaveLength(1);
+      expect(hob.runtime.feed.pendingCandidates(t1)[0]!.summary).toContain("Release 2.5.0");
+      expect(hob.runtime.feed.pendingCandidates(t1)[0]!.summary).toContain("年费 248");
+      expect(hob.runtime.feed.pendingCandidates(t1)[0]!.summary).toContain("12月16日发布会");
+      expect(hob.runtime.feed.pendingCandidates(t1)[0]!.summary).toContain("展位余票：0（已满员）");
+
+      // 下一拍保持不变：不出候选，波动骨架记录清空
+      const t2 = new Date(t1.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t2);
+      expect(hob.runtime.feed.pendingCandidates(t2)).toHaveLength(1);
+      expect(hob.runtime.feed.watchItems("hob")[0]!.volatileSkeletons).toBeUndefined();
+
+      // 隔了一拍后版本号再次更新：因为不是连着两拍都在跳，照常报
+      version = "Release 2.6.0";
+      const t3 = new Date(t2.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t3);
+      expect(hob.runtime.feed.pendingCandidates(t3)).toHaveLength(2);
+      expect(hob.runtime.feed.pendingCandidates(t3)[1]!.summary).toContain("Release 2.6.0");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("老数据没有骨架记录时：页面未变不报，之后连跳两次时第一次报、第二次不报", async () => {
+    let visits = 300;
+    const renderHtml = () => [
+      "<!doctype html><html><head><title>招生专栏</title></head><body>",
+      "<p>2026年招生简章已发布</p>",
+      `<p>页面浏览量：${visits}</p>`,
+      "</body></html>",
+    ].join("");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(renderHtml(), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })));
+
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const watchPath = `${hob.home}/feed/watch.json`;
+      const start = new Date("2026-12-03T12:00:00Z");
+      hob.runtime.feed.setWatch("hob", [{ kind: "page", target: "https://example.test/admission", why: "用户在等招生简章" }], start);
+      await hob.runtime.feed.patrol(start);
+
+      // 模拟老版本写下的 watch.json：有 snapshot 与旧格式 seen，没有 volatileSkeletons 字段
+      const raw = JSON.parse(readFileSync(watchPath, "utf8")) as { assistants: Record<string, Record<string, unknown>[]> };
+      const oldItem = raw.assistants.hob![0]!;
+      delete oldItem.volatileSkeletons;
+      oldItem.seen = ["legacy-fingerprint"];
+      writeFileSync(watchPath, `${JSON.stringify(raw, null, 2)}\n`);
+
+      // 页面内容未变：即使 seen 里是旧格式指纹，也不会误报候选
+      const t1 = new Date(start.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t1);
+      expect(hob.runtime.feed.pendingCandidates(t1)).toEqual([]);
+
+      // 之后计数器首次跳动：报一次并建立骨架记录
+      visits = 315;
+      const t2 = new Date(t1.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t2);
+      expect(hob.runtime.feed.pendingCandidates(t2)).toHaveLength(1);
+
+      // 计数器紧接着第二次跳动：不再报
+      visits = 342;
+      const t3 = new Date(t2.getTime() + 2 * 60 * 60_000);
+      await hob.runtime.feed.patrol(t3);
+      expect(hob.runtime.feed.pendingCandidates(t3)).toHaveLength(1);
     } finally {
       hob.close();
     }

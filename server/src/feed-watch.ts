@@ -12,12 +12,14 @@ export const CANDIDATE_DAYS = 3;
 
 export const WATCH_KINDS: FeedWatchKind[] = ["github", "rss", "page", "search"];
 
-/** 巡查用的完整状态：设置页不显示指纹和正文快照。 */
+/** 巡查用的完整状态：设置页不显示指纹、正文快照和骨架记录。 */
 export interface WatchItemState extends FeedWatchItem {
   /** 见过的指纹，新的在后，最多 WATCH_MAX_SEEN 个 */
   seen: string[];
   /** page 上次的正文（规范化后），下一次变了用它算变化的那一段 */
   snapshot?: string;
+  /** page 上一次巡查里「只有数字变了」的行的骨架，最多 WATCH_MAX_SEEN 条 */
+  volatileSkeletons?: string[];
   /** 上次查失败的时间：失败了也等到下一个间隔再查，一直打不开的地址不会每一拍都去撞 */
   failedAt?: string;
 }
@@ -104,60 +106,16 @@ export function hashText(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 32);
 }
 
-// 日期与时间表达式：整段去掉（含英文月份/星期/时区标识），避免留下散落词。
-const DATE_TIME_RE = new RegExp(
-  [
-    // ISO 8601 或斜杠/点分日期时间（如 2026-12-09T10:30:00Z、2026/12/09 14:30）
-    String.raw`\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b`,
-    // 月/日/年（带斜杠或短横线）或 日.月.4位年（避免误伤 2.4.0 这类版本号）
-    String.raw`\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b`,
-    String.raw`\b\d{1,2}\.\d{1,2}\.\d{4}\b`,
-    // 中文日期（如 2026年12月9日 星期三、12月9号、2026年）
-    String.raw`(?:\d{2,4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号]?(?:\s*星期[一二三四五六日天])?`,
-    String.raw`\d{2,4}\s*年`,
-    // 英文日期（如 Tue, 02 Dec 2026、Dec 9, 2026、December 9th, 2026）
-    String.raw`(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)(?:,?\s+\d{4})?`,
-    // 24h/12h 时间（如 09:00:00、3:45 PM、08:00:00 GMT）
-    String.raw`\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?(?:\s*(?:UTC|GMT|CST|EST|PST|JST))?\b`,
-    // 中文时间（如 14时30分20秒、9点15分）
-    String.raw`\d{1,2}\s*[时点](?:\s*\d{1,2}\s*分(?:\s*\d{1,2}\s*秒)?)?`,
-  ].join("|"),
-  "g",
-);
+const DIGIT_PLACEHOLDER = "\0";
 
-// 匹配「价格 / 版本号」以便保留，其余孤立数字（如访问计数、页码、排队人数）一律去掉。
-const PRICE_OR_NUMBER_RE = new RegExp(
-  [
-    // 分组 1：需要保留的数字（带货币符号/单位的价格、价格字段后的数字、v 前缀版本号）
-    "(" +
-      [
-        String.raw`(?:US\$|HK\$|NT\$|AU\$|CA\$|NZ\$|[¥￥$€£₹₩₽]|(?:USD|CNY|RMB|EUR|GBP|JPY|HKD|TWD)\b)\s*\d+(?:[.,]\d+)*`,
-        String.raw`\d+(?:[.,]\d+)*\s*(?:元|块|美元|美金|欧元|英镑|日元|港币|港元|台币|人民币|(?:USD|CNY|RMB|EUR|GBP|JPY|HKD|TWD)\b)`,
-        String.raw`(?:价格|售价|原价|现价|特价|折后价|优惠价|会员价|早鸟价|团购价|单价|总价|标价|报价|起售价|预售价|票价|门票|月费|年费|学费|租金|押金|资费|收费|费用|price|cost|fee|rate|msrp)\s*[:：为]?\s*\d+(?:[.,]\d+)*`,
-        String.raw`\bv\d+(?:\.\d+)+\b`,
-      ].join("|") +
-    ")",
-    // 分组 2：普通数字、千分位计数、小数
-    String.raw`(\d+(?:[.,]\d+)*)`,
-  ].join("|"),
-  "gi",
-);
-
-/**
- * 规范化网页的一行：去掉日期、时间和普通数字，保留价格与 v 前缀版本号，再收拢空白。
- * 这样导航栏时间戳、底部访问计数每天每拍跳动时，算出的指纹和行比对都不会误报变化。
- */
-function normalizePageLine(line: string): string {
-  return line
-    .replace(DATE_TIME_RE, " ")
-    .replace(PRICE_OR_NUMBER_RE, (full, kept: string | undefined) => (kept ? full : " "))
-    .replace(/\s+/g, " ")
-    .trim();
+/** 一行的骨架：只把连续数字换成同一个占位符，不认任何格式。 */
+export function lineSkeleton(line: string): string {
+  return line.replace(/\d+/g, DIGIT_PLACEHOLDER);
 }
 
 interface PageLine {
   raw: string;
-  norm: string;
+  skeleton: string;
 }
 
 function parsePageLines(text: string): PageLine[] {
@@ -165,17 +123,15 @@ function parsePageLines(text: string): PageLine[] {
   for (const rawLine of text.split(/\r?\n/)) {
     const raw = rawLine.replace(/[ \t]+/g, " ").trim();
     if (!raw) continue;
-    const norm = normalizePageLine(raw);
-    if (!norm) continue;
-    lines.push({ raw, norm });
+    lines.push({ raw, skeleton: lineSkeleton(raw) });
   }
   return lines;
 }
 
-/** 网页正文只看内容：去掉空白和只是数字、日期、时间的波动部分再算指纹。 */
-export function pageFingerprint(text: string): string {
+/** 网页正文指纹：连续两拍只变数字的行用骨架代替原文，其余行保留原文并忽略空白。 */
+export function pageFingerprint(text: string, jitterSkeletons?: ReadonlySet<string>): string {
   const normalized = parsePageLines(text)
-    .map((line) => line.norm)
+    .map((line) => (jitterSkeletons?.has(line.skeleton) ? line.skeleton : line.raw))
     .join("")
     .replace(/\s+/g, "");
   return `page:${hashText(normalized)}`;
@@ -300,90 +256,191 @@ const DIFF_MATRIX_LIMIT = 400_000;
 
 type DiffOp = { kind: "equal" | "add" | "delete"; line: string };
 
-function diffLines(prev: PageLine[], next: PageLine[]): DiffOp[] {
+function lcsMatchIndices<T>(
+  prev: readonly T[],
+  next: readonly T[],
+  eq: (a: T, b: T) => boolean,
+): [number, number][] {
+  const m = prev.length;
+  const n = next.length;
+  if (m === 0 || n === 0) return [];
+  const cols = n + 1;
+  const dp = new Int32Array((m + 1) * cols);
+  for (let i = m - 1; i >= 0; i -= 1) {
+    const a = prev[i]!;
+    for (let j = n - 1; j >= 0; j -= 1) {
+      if (eq(a, next[j]!)) dp[i * cols + j] = dp[(i + 1) * cols + j + 1]! + 1;
+      else dp[i * cols + j] = Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + j + 1]!);
+    }
+  }
+  const matches: [number, number][] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (eq(prev[i]!, next[j]!)) {
+      matches.push([i, j]);
+      i += 1;
+      j += 1;
+    } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return matches;
+}
+
+function diffLines(
+  prev: PageLine[],
+  next: PageLine[],
+  previousVolatile: ReadonlySet<string>,
+): { ops: DiffOp[]; volatileSkeletons: string[]; jitterSkeletons: Set<string> } {
   let prefix = 0;
-  while (prefix < prev.length && prefix < next.length && prev[prefix]!.norm === next[prefix]!.norm) {
+  while (prefix < prev.length && prefix < next.length && prev[prefix]!.raw === next[prefix]!.raw) {
     prefix += 1;
   }
   let suffix = 0;
   while (
     suffix < prev.length - prefix &&
     suffix < next.length - prefix &&
-    prev[prev.length - 1 - suffix]!.norm === next[next.length - 1 - suffix]!.norm
+    prev[prev.length - 1 - suffix]!.raw === next[next.length - 1 - suffix]!.raw
   ) {
     suffix += 1;
   }
 
-  const out: DiffOp[] = [];
-  for (let i = 0; i < prefix; i += 1) out.push({ kind: "equal", line: next[i]!.raw });
+  const ops: DiffOp[] = [];
+  const volatileSet = new Set<string>();
+  const jitterSet = new Set<string>();
+  for (let i = 0; i < prefix; i += 1) ops.push({ kind: "equal", line: next[i]!.raw });
+
+  const emitSkeletonPair = (p: PageLine, n: PageLine): void => {
+    if (p.raw === n.raw) {
+      ops.push({ kind: "equal", line: n.raw });
+      return;
+    }
+    volatileSet.add(n.skeleton);
+    if (previousVolatile.has(n.skeleton)) {
+      jitterSet.add(n.skeleton);
+      ops.push({ kind: "equal", line: n.raw });
+    } else {
+      ops.push({ kind: "delete", line: p.raw });
+      ops.push({ kind: "add", line: n.raw });
+    }
+  };
 
   const prevMid = prev.slice(prefix, prev.length - suffix);
   const nextMid = next.slice(prefix, next.length - suffix);
   if (prevMid.length === 0) {
-    for (const entry of nextMid) out.push({ kind: "add", line: entry.raw });
+    for (const entry of nextMid) ops.push({ kind: "add", line: entry.raw });
   } else if (nextMid.length === 0) {
-    for (const entry of prevMid) out.push({ kind: "delete", line: entry.raw });
+    for (const entry of prevMid) ops.push({ kind: "delete", line: entry.raw });
   } else if (prevMid.length * nextMid.length <= DIFF_MATRIX_LIMIT) {
-    const m = prevMid.length;
-    const n = nextMid.length;
-    const cols = n + 1;
-    const dp = new Int32Array((m + 1) * cols);
-    for (let i = m - 1; i >= 0; i -= 1) {
-      const a = prevMid[i]!.norm;
-      for (let j = n - 1; j >= 0; j -= 1) {
-        if (a === nextMid[j]!.norm) dp[i * cols + j] = dp[(i + 1) * cols + j + 1]! + 1;
-        else dp[i * cols + j] = Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + j + 1]!);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (prevMid[i]!.norm === nextMid[j]!.norm) {
-        out.push({ kind: "equal", line: nextMid[j]!.raw });
-        i += 1;
-        j += 1;
-      } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
-        out.push({ kind: "delete", line: prevMid[i]!.raw });
-        i += 1;
+    // 第一轮按原文完全匹配，第二轮在未对齐片段内按行骨架对齐，避免相同骨架的邻近行错配
+    const rawMatches = lcsMatchIndices(prevMid, nextMid, (a, b) => a.raw === b.raw);
+    const anchors: [number, number][] = [...rawMatches, [prevMid.length, nextMid.length]];
+    let prevCursor = 0;
+    let nextCursor = 0;
+    for (const [prevIdx, nextIdx] of anchors) {
+      const prevGap = prevMid.slice(prevCursor, prevIdx);
+      const nextGap = nextMid.slice(nextCursor, nextIdx);
+      if (prevGap.length === 0) {
+        for (const entry of nextGap) ops.push({ kind: "add", line: entry.raw });
+      } else if (nextGap.length === 0) {
+        for (const entry of prevGap) ops.push({ kind: "delete", line: entry.raw });
       } else {
-        out.push({ kind: "add", line: nextMid[j]!.raw });
-        j += 1;
+        const skelMatches = lcsMatchIndices(prevGap, nextGap, (a, b) => a.skeleton === b.skeleton);
+        let pCursor = 0;
+        let nCursor = 0;
+        for (const [pi, nj] of skelMatches) {
+          for (let k = pCursor; k < pi; k += 1) ops.push({ kind: "delete", line: prevGap[k]!.raw });
+          for (let k = nCursor; k < nj; k += 1) ops.push({ kind: "add", line: nextGap[k]!.raw });
+          emitSkeletonPair(prevGap[pi]!, nextGap[nj]!);
+          pCursor = pi + 1;
+          nCursor = nj + 1;
+        }
+        for (let k = pCursor; k < prevGap.length; k += 1) ops.push({ kind: "delete", line: prevGap[k]!.raw });
+        for (let k = nCursor; k < nextGap.length; k += 1) ops.push({ kind: "add", line: nextGap[k]!.raw });
       }
-    }
-    while (i < m) {
-      out.push({ kind: "delete", line: prevMid[i]!.raw });
-      i += 1;
-    }
-    while (j < n) {
-      out.push({ kind: "add", line: nextMid[j]!.raw });
-      j += 1;
+      if (prevIdx < prevMid.length) {
+        ops.push({ kind: "equal", line: nextMid[nextIdx]!.raw });
+      }
+      prevCursor = prevIdx + 1;
+      nextCursor = nextIdx + 1;
     }
   } else {
-    // 极端大页退回频次比对：先统计各自规范化行的出现次数，尽量对齐未变的行
-    const prevCounts = new Map<string, number>();
-    for (const entry of prevMid) prevCounts.set(entry.norm, (prevCounts.get(entry.norm) ?? 0) + 1);
-    const nextCounts = new Map<string, number>();
-    for (const entry of nextMid) nextCounts.set(entry.norm, (nextCounts.get(entry.norm) ?? 0) + 1);
-    for (const entry of prevMid) {
-      const rem = nextCounts.get(entry.norm) ?? 0;
-      if (rem > 0) nextCounts.set(entry.norm, rem - 1);
-      else out.push({ kind: "delete", line: entry.raw });
-    }
-    for (const entry of nextMid) {
-      const rem = prevCounts.get(entry.norm) ?? 0;
+    // 极端大页退回频次比对：先对齐原文相同的行，再对剩余行按骨架配对
+    const nextRawCounts = new Map<string, number>();
+    for (const entry of nextMid) nextRawCounts.set(entry.raw, (nextRawCounts.get(entry.raw) ?? 0) + 1);
+    const prevRawMatched = new Array<boolean>(prevMid.length).fill(false);
+    const prevRestCounts = new Map<string, number>();
+    for (let i = 0; i < prevMid.length; i += 1) {
+      const entry = prevMid[i]!;
+      const rem = nextRawCounts.get(entry.raw) ?? 0;
       if (rem > 0) {
-        prevCounts.set(entry.norm, rem - 1);
-        out.push({ kind: "equal", line: entry.raw });
+        nextRawCounts.set(entry.raw, rem - 1);
+        prevRawMatched[i] = true;
       } else {
-        out.push({ kind: "add", line: entry.raw });
+        prevRestCounts.set(entry.skeleton, (prevRestCounts.get(entry.skeleton) ?? 0) + 1);
       }
+    }
+
+    const prevRawCounts = new Map<string, number>();
+    for (const entry of prevMid) prevRawCounts.set(entry.raw, (prevRawCounts.get(entry.raw) ?? 0) + 1);
+    const nextRawMatched = new Array<boolean>(nextMid.length).fill(false);
+    const nextRestCounts = new Map<string, number>();
+    for (let j = 0; j < nextMid.length; j += 1) {
+      const entry = nextMid[j]!;
+      const rem = prevRawCounts.get(entry.raw) ?? 0;
+      if (rem > 0) {
+        prevRawCounts.set(entry.raw, rem - 1);
+        nextRawMatched[j] = true;
+      } else {
+        nextRestCounts.set(entry.skeleton, (nextRestCounts.get(entry.skeleton) ?? 0) + 1);
+      }
+    }
+
+    for (let i = 0; i < prevMid.length; i += 1) {
+      if (prevRawMatched[i]) continue;
+      const entry = prevMid[i]!;
+      const paired = nextRestCounts.get(entry.skeleton) ?? 0;
+      if (paired > 0) {
+        nextRestCounts.set(entry.skeleton, paired - 1);
+        volatileSet.add(entry.skeleton);
+        if (previousVolatile.has(entry.skeleton)) {
+          jitterSet.add(entry.skeleton);
+          continue;
+        }
+      }
+      ops.push({ kind: "delete", line: entry.raw });
+    }
+    for (let j = 0; j < nextMid.length; j += 1) {
+      const entry = nextMid[j]!;
+      if (nextRawMatched[j]) {
+        ops.push({ kind: "equal", line: entry.raw });
+        continue;
+      }
+      const paired = prevRestCounts.get(entry.skeleton) ?? 0;
+      if (paired > 0) {
+        prevRestCounts.set(entry.skeleton, paired - 1);
+        volatileSet.add(entry.skeleton);
+        if (previousVolatile.has(entry.skeleton)) {
+          jitterSet.add(entry.skeleton);
+          ops.push({ kind: "equal", line: entry.raw });
+          continue;
+        }
+      }
+      ops.push({ kind: "add", line: entry.raw });
     }
   }
 
   for (let i = next.length - suffix; i < next.length; i += 1) {
-    out.push({ kind: "equal", line: next[i]!.raw });
+    ops.push({ kind: "equal", line: next[i]!.raw });
   }
-  return out;
+  return {
+    ops,
+    volatileSkeletons: [...volatileSet].slice(0, WATCH_MAX_SEEN),
+    jitterSkeletons: jitterSet,
+  };
 }
 
 function countChangeHunks(ops: DiffOp[]): number {
@@ -482,21 +539,23 @@ function appendDeletedWithinBudget(base: string, deletedLines: string[], max: nu
   return kept.join("");
 }
 
-/**
- * 按行比对新旧网页正文，返回变化摘要；没有实质变化时返回空字符串。
- * 只是数字、日期或时间在变的行不算变化；总长度不超过 max，超出时优先保留新增内容。
- */
-export function changedExcerpt(previous: string, next: string, max = DEFAULT_EXCERPT_MAX): string {
-  if (previous === next || max <= 0) return "";
-  const prevLines = parsePageLines(previous);
-  const nextLines = parsePageLines(next);
-  const ops = diffLines(prevLines, nextLines);
+export interface PageDiffResult {
+  /** 变化摘要；没有实质变化时为空字符串 */
+  excerpt: string;
+  /** 本次巡查中「只有数字变了」的行的骨架（去重，最多 WATCH_MAX_SEEN 条） */
+  volatileSkeletons: string[];
+  /** 其中上一次也在变的骨架（连着两次在跳，本次不算变化） */
+  jitterSkeletons: Set<string>;
+}
+
+function formatDiffExcerpt(ops: DiffOp[], nextLength: number, max: number): string {
+  if (max <= 0) return "";
   const addedCount = ops.filter((op) => op.kind === "add").length;
   const deletedLines = ops.filter((op) => op.kind === "delete").map((op) => op.line);
   if (addedCount === 0 && deletedLines.length === 0) return "";
 
   // 短正文且变化分散时：在放得下 max 的前提下直接交出整段新正文并标出新增行
-  if (next.length <= Math.min(SHORT_PAGE_CHARS, max) && countChangeHunks(ops) >= 2 && addedCount > 0) {
+  if (nextLength <= Math.min(SHORT_PAGE_CHARS, max) && countChangeHunks(ops) >= 2 && addedCount > 0) {
     const body = ops
       .filter((op) => op.kind !== "delete")
       .map((op) => (op.kind === "add" ? `[新增] ${op.line}` : op.line))
@@ -553,4 +612,41 @@ export function changedExcerpt(previous: string, next: string, max = DEFAULT_EXC
 
   const bodyWithContext = renderAddHunks(nextOps, chosen, true);
   return appendDeletedWithinBudget(bodyWithContext, deletedLines, max);
+}
+
+/**
+ * 按行比对新旧网页正文，同时找出「只有数字变了」的行骨架；
+ * 骨架在上一次记录里（连着两次都在跳）的行不算变化，其余变化照常返回。
+ */
+export function diffPage(
+  previous: string,
+  next: string,
+  options?: { max?: number; previousVolatile?: Iterable<string> },
+): PageDiffResult {
+  const max = options?.max ?? DEFAULT_EXCERPT_MAX;
+  const previousVolatile = new Set(options?.previousVolatile ?? []);
+  if (previous === next) {
+    return { excerpt: "", volatileSkeletons: [], jitterSkeletons: new Set() };
+  }
+  const prevLines = parsePageLines(previous);
+  const nextLines = parsePageLines(next);
+  const { ops, volatileSkeletons, jitterSkeletons } = diffLines(prevLines, nextLines, previousVolatile);
+  return {
+    excerpt: formatDiffExcerpt(ops, next.length, max),
+    volatileSkeletons,
+    jitterSkeletons,
+  };
+}
+
+/**
+ * 按行比对新旧网页正文，返回变化摘要；没有实质变化时返回空字符串。
+ * 传 previousVolatile 时，连着两次都在跳的数字行不算变化；总长度不超过 max，超出时优先保留新增内容。
+ */
+export function changedExcerpt(
+  previous: string,
+  next: string,
+  max = DEFAULT_EXCERPT_MAX,
+  previousVolatile?: Iterable<string>,
+): string {
+  return diffPage(previous, next, { max, previousVolatile }).excerpt;
 }

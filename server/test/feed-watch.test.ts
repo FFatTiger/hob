@@ -1,7 +1,10 @@
 // 关注清单的纯函数：RSS / Atom 解析、目标格式、各类的检查间隔、网页指纹和变化段落。
 import { describe, expect, it } from "vitest";
 import {
+  WATCH_MAX_SEEN,
   changedExcerpt,
+  diffPage,
+  lineSkeleton,
   pageFingerprint,
   parseFeed,
   releaseFeedUrl,
@@ -111,17 +114,24 @@ describe("网页指纹和变化段落", () => {
     expect(pageFingerprint("第一段 第二段 第三段")).not.toBe(pageFingerprint("第一段 第二段 第四段"));
   });
 
-  it("相同内容返回空；顶部时间戳与底部计数变化时，中间新增段落能完整取到", () => {
+  it("相同内容返回空；连着在跳的时间戳与计数被忽略，中间新增段落能完整取到", () => {
     expect(changedExcerpt("一样", "一样")).toBe("");
     const navFiller = Array.from({ length: 40 }, (_, i) => `栏目导航 ${i + 1}：观测站概况与仪器手册`).join(" | ");
-    const prev = [
+    const p0 = [
       `当前服务器时间：08:15:20 | ${navFiller}`,
       "天文台观测设备固件更新记录",
       "v3.1.0 修复长曝光快门同步延迟",
       "支持高原低温模式自动预热",
       "页面累计访问：48210 次",
     ].join("\n");
-    const next = [
+    const p1 = [
+      `当前服务器时间：09:15:20 | ${navFiller}`,
+      "天文台观测设备固件更新记录",
+      "v3.1.0 修复长曝光快门同步延迟",
+      "支持高原低温模式自动预热",
+      "页面累计访问：48251 次",
+    ].join("\n");
+    const p2 = [
       `当前服务器时间：10:15:20 | ${navFiller}`,
       "天文台观测设备固件更新记录",
       "v3.2.0 固件修复了赤道仪低温漂移问题",
@@ -131,69 +141,108 @@ describe("网页指纹和变化段落", () => {
       "页面累计访问：48295 次",
     ].join("\n");
 
-    expect(pageFingerprint(prev)).not.toBe(pageFingerprint(next));
-    const excerpt = changedExcerpt(prev, next);
-    expect(excerpt).toContain("+ v3.2.0 固件修复了赤道仪低温漂移问题");
-    expect(excerpt).toContain("+ 新增离线星表校准接口");
-    // 带前后少量上下文，但不把顶部导航时间戳和底部访客计数当变化带进来
-    expect(excerpt).toContain("  天文台观测设备固件更新记录");
-    expect(excerpt).toContain("  v3.1.0 修复长曝光快门同步延迟");
-    expect(excerpt).not.toContain("10:15:20");
-    expect(excerpt).not.toContain("48295");
+    // 第一次跳动：尚无上次记录，报一次并记下骨架
+    const first = diffPage(p0, p1);
+    expect(first.volatileSkeletons).toEqual([
+      lineSkeleton(`当前服务器时间：08:15:20 | ${navFiller}`),
+      lineSkeleton("页面累计访问：48210 次"),
+    ]);
+    expect(first.excerpt).toContain("当前服务器时间：09:15:20");
+
+    // 紧接着第二次跳动，且中间新增段落：连着跳的导航时间戳和访问计数不再报
+    const second = diffPage(p1, p2, { previousVolatile: first.volatileSkeletons });
+    expect(second.excerpt).toContain("+ v3.2.0 固件修复了赤道仪低温漂移问题");
+    expect(second.excerpt).toContain("+ 新增离线星表校准接口");
+    expect(second.excerpt).toContain("  天文台观测设备固件更新记录");
+    expect(second.excerpt).toContain("  v3.1.0 修复长曝光快门同步延迟");
+    expect(second.excerpt).not.toContain("10:15:20");
+    expect(second.excerpt).not.toContain("48295");
+    expect(pageFingerprint(p1, second.jitterSkeletons)).not.toBe(pageFingerprint(p2, second.jitterSkeletons));
   });
 
-  it("只有日期、时间和计数在变时不算变化，指纹不变", () => {
-    const prev = [
+  it("时间戳与计数器连着在跳时：第一次报、第二次起不算变化且指纹不变", () => {
+    const t0 = [
       "市立植物园温室开放状态",
       "2026-12-09T09:00:00+08:00",
-      "Updated Dec 9, 2026 9:00 AM UTC",
-      "最近校准：2026年12月9日 09时10分",
       "当前在馆人数：312",
-      "今日累计入园 1,240 人 · 3 分钟前刷新",
       "热带兰花区今日正常开放，无需预约。",
     ].join("\n");
-    const next = [
+    const t1 = [
       "市立植物园温室开放状态",
       "2026-12-09T11:30:00+08:00",
-      "Updated Dec 10, 2026 2:15 PM UTC",
-      "最近校准：2026年12月10日 14时25分",
       "当前在馆人数：489",
-      "今日累计入园 2,015 人 · 18 分钟前刷新",
+      "热带兰花区今日正常开放，无需预约。",
+    ].join("\n");
+    const t2 = [
+      "市立植物园温室开放状态",
+      "2026-12-10T14:15:00+08:00",
+      "当前在馆人数：621",
+      "热带兰花区今日正常开放，无需预约。",
+    ].join("\n");
+    const t3 = [
+      "市立植物园温室开放状态",
+      "2026-12-11T16:45:00+08:00",
+      "当前在馆人数：705",
       "热带兰花区今日正常开放，无需预约。",
     ].join("\n");
 
-    expect(pageFingerprint(prev)).toBe(pageFingerprint(next));
-    expect(changedExcerpt(prev, next)).toBe("");
+    const step1 = diffPage(t0, t1);
+    expect(step1.excerpt).toContain("+ 当前在馆人数：489");
+    expect(pageFingerprint(t0, step1.jitterSkeletons)).not.toBe(pageFingerprint(t1, step1.jitterSkeletons));
+
+    const step2 = diffPage(t1, t2, { previousVolatile: step1.volatileSkeletons });
+    expect(step2.excerpt).toBe("");
+    expect(pageFingerprint(t1, step2.jitterSkeletons)).toBe(pageFingerprint(t2, step2.jitterSkeletons));
+
+    const step3 = diffPage(t2, t3, { previousVolatile: step2.volatileSkeletons });
+    expect(step3.excerpt).toBe("");
+    expect(pageFingerprint(t2, step3.jitterSkeletons)).toBe(pageFingerprint(t3, step3.jitterSkeletons));
   });
 
-  it("真实的删改（改价格、删掉一段）能看出来，删除行单独标出", () => {
-    const pricePrev = [
-      "北岭滑雪场雪季票价公示",
-      "单板全日票：¥360",
-      "初级道租借套餐：180 元",
-      "会员价：299",
-      "在线查询：51",
+  it("无 v 版本号、无币种价格、活动日期、余票排名和文字+数字同行变化都能看出来", () => {
+    const prev = [
+      "Release 2.4.0",
+      "早鸟年卡 198",
+      "余票 12",
+      "排名 5",
+      "12月9日发布会",
+      "2026年招生简章",
     ].join("\n");
-    const priceNext = [
-      "北岭滑雪场雪季票价公示",
-      "单板全日票：¥420",
-      "初级道租借套餐：210 元",
-      "会员价：349",
-      "在线查询：68",
+    const next = [
+      "Release 2.5.0",
+      "早鸟年卡 248",
+      "余票 0",
+      "排名 2",
+      "12月16日发布会",
+      "2027年招生简章",
     ].join("\n");
 
-    expect(pageFingerprint(pricePrev)).not.toBe(pageFingerprint(priceNext));
-    const priceDiff = changedExcerpt(pricePrev, priceNext);
-    expect(priceDiff).toContain("+ 单板全日票：¥420");
-    expect(priceDiff).toContain("+ 初级道租借套餐：210 元");
-    expect(priceDiff).toContain("+ 会员价：349");
-    expect(priceDiff).toContain("删除的行：");
-    expect(priceDiff).toContain("- 单板全日票：¥360");
-    expect(priceDiff).toContain("- 初级道租借套餐：180 元");
-    expect(priceDiff).toContain("- 会员价：299");
-    expect(priceDiff).not.toContain("+ 在线查询");
-    expect(priceDiff).not.toContain("- 在线查询");
+    const diff = diffPage(prev, next);
+    expect(pageFingerprint(prev, diff.jitterSkeletons)).not.toBe(pageFingerprint(next, diff.jitterSkeletons));
+    expect(diff.excerpt).toContain("+ Release 2.5.0");
+    expect(diff.excerpt).toContain("+ 早鸟年卡 248");
+    expect(diff.excerpt).toContain("+ 余票 0");
+    expect(diff.excerpt).toContain("+ 排名 2");
+    expect(diff.excerpt).toContain("+ 12月16日发布会");
+    expect(diff.excerpt).toContain("+ 2027年招生简章");
+    expect(diff.excerpt).toContain("删除的行：");
+    expect(diff.excerpt).toContain("- Release 2.4.0");
+    expect(diff.excerpt).toContain("- 余票 12");
 
+    // 同一行文字和数字一起变：即使旧骨架之前在连续跳动名单里，文字变了（骨架不同）也必须报
+    const mixedPrev = "当前余票：12 张";
+    const mixedNext = "当前余票：0 张（已售罄）";
+    const mixedDiff = diffPage(mixedPrev, mixedNext, {
+      previousVolatile: [lineSkeleton(mixedPrev)],
+    });
+    expect(mixedDiff.excerpt).toContain("+ 当前余票：0 张（已售罄）");
+    expect(mixedDiff.excerpt).toContain("- 当前余票：12 张");
+    expect(pageFingerprint(mixedPrev, mixedDiff.jitterSkeletons)).not.toBe(
+      pageFingerprint(mixedNext, mixedDiff.jitterSkeletons),
+    );
+  });
+
+  it("删除整段与大量波动行超过上限时的截断都能正常工作", () => {
     const noticePrev = [
       "社区图书馆本周安排",
       "周二晚间举办地方志阅读分享。",
@@ -209,6 +258,12 @@ describe("网页指纹和变化段落", () => {
     expect(pageFingerprint(noticePrev)).not.toBe(pageFingerprint(noticeNext));
     const deleteDiff = changedExcerpt(noticePrev, noticeNext);
     expect(deleteDiff).toBe("删除的行：\n- 周六上午少儿绘本故事会因场馆维护暂停一次。");
+
+    // 波动行骨架记录也受 WATCH_MAX_SEEN 上限约束
+    const label = (i: number) => `${String.fromCharCode(65 + Math.floor(i / 26))}${String.fromCharCode(65 + (i % 26))}`;
+    const manyPrev = Array.from({ length: WATCH_MAX_SEEN + 40 }, (_, i) => `传感器-${label(i)} 读数 10`).join("\n");
+    const manyNext = Array.from({ length: WATCH_MAX_SEEN + 40 }, (_, i) => `传感器-${label(i)} 读数 20`).join("\n");
+    expect(diffPage(manyPrev, manyNext).volatileSkeletons).toHaveLength(WATCH_MAX_SEEN);
   });
 
   it("正文不长且变化分散时，整段交出新正文并标出新增行", () => {

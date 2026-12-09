@@ -4874,7 +4874,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     return { runs: clone(runs) };
   };
   return {
-    stars: async () => ({ stars: clone(stars) }),
+    stars: async (conversation) => ({
+      stars: clone(
+        conversation
+          ? stars.filter((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id)
+          : stars,
+      ),
+    }),
     addStar: async ({ conversation, itemId }) => {
       if (conversation.kind === "feed") {
         const post = feedPosts.find((entry) => entry.id === itemId && entry.assistantId === conversation.id);
@@ -4883,10 +4889,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker: post.assistantId, at: post.at, starredAt: new Date().toISOString(), text: post.text };
         stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
         emit({ type: "stars" });
-        emit({ type: "feed" });
+        emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
         return { star: clone(star) };
       }
-      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
+      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : conversation.kind === "topic" ? Object.values(db.items).flat() : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
       const starItem = item as { id: string; at: string; text: string; speaker?: string };
       const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : conversation.id);
@@ -4900,7 +4906,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (conversation.kind === "feed") {
         const post = feedPosts.find((entry) => entry.id === itemId);
         if (post) post.starred = false;
-        emit({ type: "feed" });
+        emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       }
       emit({ type: "stars" });
       return { ok: true };
@@ -4930,14 +4936,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
       if (reaction) post.reaction = reaction; else delete post.reaction;
-      emit({ type: "feed" });
+      emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
     feedSeen: async (id) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
       post.unread = false;
-      emit({ type: "feed" });
+      emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
     apps: async () => ({ apps: clone(appList) }),
@@ -5161,6 +5167,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       appUpdates: [],
       avatars: clone(db.avatars),
       faces: clone(db.faces),
+      feedUnreadCount: feedPosts.filter((post) => post.unread).length,
     }),
     settings: async () => clone(db.settings),
     rules: async () => ({ rules: clone(globalRules) }),
@@ -5963,6 +5970,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     items: async (assistantId, query) => {
       const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "assistant" && s.conversation.id === assistantId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
         items: clone(slice),
         approvals: clone(Object.values(db.approvals)),
@@ -5972,6 +5981,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         cards: clone(Object.values(db.cards)),
         hasMore,
         ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     exportAssistant: async (assistantId, topicId) => {
@@ -6143,6 +6153,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     assistantTopicItems: async (assistantId, topicId, query) => {
       const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[`${assistantId}@${topicId}`] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "topic" && s.conversation.id === topicId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
         items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.assistantId === assistantId && a.topicId === topicId)),
@@ -6152,6 +6164,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         cards: [],
         hasMore,
         ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     sendAssistantTopicMessage: async (assistantId, topicId, body) => {
@@ -6642,6 +6655,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     groupItems: async (groupId, query): Promise<GroupItemsPage> => {
       const { slice, hasMore, hasMoreAfter } = mockSlice(db.groupItems[groupId] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "group" && s.conversation.id === groupId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
         items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.groupId === groupId)),
@@ -6649,6 +6664,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         cards: clone(Object.values(db.cards).filter((card) => card.groupId === groupId)),
         hasMore,
         ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     exportGroup: async (groupId) => {

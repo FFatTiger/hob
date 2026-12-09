@@ -3201,6 +3201,12 @@ export class RouterManager {
       for (const id of delegation.jobIds) jobIds.add(id);
       for (const id of delegation.approvalIds ?? []) approvalIds.add(id);
     }
+    const convKind = place?.topicId ? "topic" : "assistant";
+    const convId = place?.topicId ?? assistantId;
+    const pageIds = new Set(page.map((item) => item.id));
+    const starredIds = pageIds.size
+      ? this.store.stars().filter((star) => star.conversation.kind === convKind && star.conversation.id === convId && pageIds.has(star.itemId)).map((star) => star.itemId)
+      : [];
     return {
       ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
       items: page,
@@ -3211,6 +3217,7 @@ export class RouterManager {
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+      ...(starredIds.length ? { starredIds } : {}),
     };
   }
 
@@ -3422,6 +3429,7 @@ export class RouterManager {
       ...(update ? { update } : {}),
       pluginUpdates,
       appUpdates,
+      feedUnreadCount: this.runtime.feed.unreadCount(),
     };
   }
 

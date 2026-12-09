@@ -63,4 +63,44 @@ describe("收藏和历史搜索", () => {
       expect((await (await req("/api/stars")).json() as any).stars).toEqual([]);
     } finally { hob.close(); }
   });
+
+  it("bootstrap 返回 feedUnreadCount，items 返回当页 starredIds，/api/stars 支持按会话过滤", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const file = hob.runtime.store.routerFile("hob");
+      writeFileSync(
+        file,
+        [
+          { type: "session", version: 3, id: "sess-1", timestamp: "2026-01-01T00:00:00.000Z", cwd: hob.home },
+          { type: "custom", customType: "hob.user", id: "u-1", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", data: { text: "第一句" } },
+        ].map((line) => JSON.stringify(line)).join("\n") + "\n",
+      );
+      const group = hob.runtime.groups.create({ name: "观察群", purpose: "记录", ownerId: "hob", members: ["hob"] });
+      hob.runtime.store.appendGroupItem(group.id, { kind: "assistant", id: "g-1", speaker: "hob", at: "2026-01-01T00:00:02.000Z", text: "群消息" });
+      hob.runtime.store.saveStar({ conversation: { kind: "assistant", id: "hob" }, itemId: "u-1", speaker: "user", at: "2026-01-01T00:00:00.000Z", starredAt: "2026-01-01T00:00:03.000Z", text: "第一句" });
+      hob.runtime.store.saveStar({ conversation: { kind: "group", id: group.id }, itemId: "g-1", speaker: "hob", at: "2026-01-01T00:00:02.000Z", starredAt: "2026-01-01T00:00:04.000Z", text: "群消息" });
+      const p1 = await hob.runtime.feed.addPost("hob", "未读动态 1", undefined, new Date("2026-01-01T02:00:00.000Z"));
+      const p2 = await hob.runtime.feed.addPost("hob", "未读动态 2", undefined, new Date("2026-01-02T02:00:00.000Z"));
+      const p3 = await hob.runtime.feed.addPost("hob", "已读动态", undefined, new Date("2026-01-03T02:00:00.000Z"));
+      expect(p1.ok && p2.ok && p3.ok).toBe(true);
+      if (p3.ok) hob.runtime.feed.markSeen(p3.post.id);
+
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0];
+      const get = (path: string) => app.request(path, { headers: { cookie } });
+
+      const boot = await (await get("/api/bootstrap")).json() as { feedUnreadCount?: number };
+      expect(boot.feedUnreadCount).toBe(2);
+
+      const itemsPage = await (await get("/api/assistants/hob/items")).json() as { starredIds?: string[] };
+      expect(itemsPage.starredIds).toEqual(["u-1"]);
+
+      const groupPage = await (await get(`/api/groups/${group.id}/items`)).json() as { starredIds?: string[] };
+      expect(groupPage.starredIds).toEqual(["g-1"]);
+
+      const filtered = await (await get(`/api/stars?kind=group&id=${group.id}`)).json() as { stars: { itemId: string }[] };
+      expect(filtered.stars.map((s) => s.itemId)).toEqual(["g-1"]);
+    } finally { hob.close(); }
+  });
 });

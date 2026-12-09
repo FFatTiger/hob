@@ -95,7 +95,7 @@ export function MobileMe() {
 function TabBar({ tab }: { tab: MobileTab }) {
   const s = useApp();
   const waiting = homeGroups(s).asks.length;
-  const fresh = s.feed.filter((post) => post.unread).length;
+  const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;
   const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
   const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
     { id: "home", icon: "home", label: t("首页"), badge: waiting ? <span className="tab-count needs">{waiting > 99 ? "99+" : waiting}</span> : null },

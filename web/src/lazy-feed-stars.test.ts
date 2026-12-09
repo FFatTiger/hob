@@ -1,0 +1,186 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Settings } from "../../shared/types.ts";
+
+const storage = new Map<string, string>();
+const api = vi.hoisted(() => ({
+  me: vi.fn(),
+  bootstrap: vi.fn(),
+  groups: vi.fn(),
+  apps: vi.fn(),
+  events: vi.fn(),
+  visibility: vi.fn(),
+  feed: vi.fn(),
+  feedWatch: vi.fn(),
+  feedSeen: vi.fn(),
+  stars: vi.fn(),
+  addStar: vi.fn(),
+  deleteStar: vi.fn(),
+  items: vi.fn(),
+  profile: vi.fn(),
+  markRead: vi.fn(),
+}));
+
+vi.mock("./api.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./api.ts")>();
+  return { ...original, realApi: { ...original.realApi, ...api } };
+});
+vi.mock("./theme.ts", () => ({
+  resolveTheme: () => ({ dark: false }),
+  updateStatusColor: () => undefined,
+  updateManifest: () => undefined,
+  isNarrow: () => false,
+}));
+
+let store: typeof import("./store.ts");
+
+beforeAll(async () => {
+  vi.stubGlobal("location", { search: "", hash: "" });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  vi.stubGlobal("window", {
+    matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+    innerWidth: 1440,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
+  vi.stubGlobal("document", {
+    documentElement: { classList: { toggle: () => undefined }, style: {} },
+    visibilityState: "visible",
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
+  store = await import("./store.ts");
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const baseSettings: Settings = {
+    general: { theme: "system", timezone: "UTC", proxy: "", noProxy: "localhost,127.0.0.1,::1", aboutYou: { name: "", language: "", notes: "" }, locale: "zh-CN" },
+    providers: [],
+    models: { roster: [], conversation: { ref: "", thinking: "low" }, work: { ref: "", thinking: "high" } },
+    image: { source: "off" },
+    search: [],
+    work: { maxJobs: 2, jobStallMinutes: 15, routerStallMinutes: 6 },
+    push: { email: "" },
+  };
+  api.me.mockResolvedValue({ user: "proxy" });
+  api.bootstrap.mockResolvedValue({
+    assistants: [{ id: "hob", name: "Hob", duty: "", primary: true, hidden: false, unread: 0, createdAt: "2026-01-01" }],
+    assistantTopics: [],
+    jobs: [],
+    delegations: [],
+    routines: [],
+    approvals: [],
+    homeSuggestions: [],
+    settings: { revision: 1, settings: baseSettings },
+    feedUnreadCount: 3,
+  });
+  api.groups.mockResolvedValue([]);
+  api.apps.mockResolvedValue({ apps: [] });
+  api.events.mockReturnValue(() => undefined);
+  api.visibility.mockResolvedValue(undefined);
+  api.items.mockResolvedValue({
+    items: [
+      { kind: "user", id: "u-1", at: "2026-01-01T00:00:00Z", text: "你好" },
+      { kind: "assistant", id: "a-1", at: "2026-01-01T00:00:01Z", text: "在的" },
+    ],
+    hasMore: false,
+    jobs: [],
+    approvals: [],
+    drafts: [],
+    starredIds: ["a-1"],
+  });
+  api.profile.mockResolvedValue({ assistant: store.getState().assistants[0], rules: [], routines: [], worklog: [] });
+  api.feed.mockResolvedValue({
+    posts: [
+      { id: "p-1", assistantId: "hob", at: "2026-01-01T00:00:00Z", text: "第一条", unread: true },
+      { id: "p-2", assistantId: "hob", at: "2026-01-01T00:01:00Z", text: "第二条", unread: false },
+    ],
+  });
+  api.feedWatch.mockResolvedValue({ assistants: [], items: [] });
+  api.stars.mockResolvedValue({ stars: [] });
+  api.feedSeen.mockResolvedValue({ ok: true });
+  api.markRead.mockResolvedValue(undefined);
+
+  Object.assign(store.getState(), {
+    page: "main",
+    sel: null,
+    gsel: null,
+    tsel: null,
+    newTopic: null,
+    panelStack: [],
+    stars: [],
+    starsLoaded: false,
+    conversationStars: {},
+    feed: [],
+    feedLoaded: false,
+    feedUnreadCount: 0,
+  });
+});
+
+describe("feed / stars 懒加载与精准星标状态", () => {
+  it("首屏启动不拉 /api/stars 与 /api/feed，但保留 feedUnreadCount 角标", async () => {
+    await store.start();
+    expect(api.bootstrap).toHaveBeenCalledTimes(1);
+    expect(api.stars).not.toHaveBeenCalled();
+    expect(api.feed).not.toHaveBeenCalled();
+    expect(api.feedWatch).not.toHaveBeenCalled();
+    expect(store.getState().feedUnreadCount).toBe(3);
+  });
+
+  it("进入对话直接用当页 starredIds 渲染星标；切换星标不拉全量 /api/stars", async () => {
+    await store.select("hob");
+    expect(api.stars).not.toHaveBeenCalled();
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "a-1")).toBe(true);
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "u-1")).toBe(false);
+
+    api.addStar.mockResolvedValue({
+      star: { conversation: { kind: "assistant", id: "hob" }, itemId: "u-1", speaker: "user", at: "2026-01-01T00:00:00Z", starredAt: "2026-01-01T00:00:02Z", text: "你好" },
+    });
+    await store.toggleStar({ kind: "assistant", id: "hob" }, "u-1");
+    expect(api.stars).not.toHaveBeenCalled();
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "u-1")).toBe(true);
+
+    api.deleteStar.mockResolvedValue({ ok: true });
+    await store.toggleStar({ kind: "assistant", id: "hob" }, "a-1");
+    expect(api.stars).not.toHaveBeenCalled();
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "a-1")).toBe(false);
+  });
+
+  it("在对话页收到 stars 事件仅按当前会话过滤请求；切进收藏页才拉全量 /api/stars", async () => {
+    await store.select("hob");
+    api.stars.mockResolvedValue({
+      stars: [{ conversation: { kind: "assistant", id: "hob" }, itemId: "u-1", speaker: "user", at: "2026-01-01T00:00:00Z", starredAt: "2026-01-01T00:00:02Z", text: "你好" }],
+    });
+    store.applyEvent({ type: "stars" });
+    await vi.waitFor(() => {
+      expect(api.stars).toHaveBeenCalledWith({ kind: "assistant", id: "hob" });
+    });
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "u-1")).toBe(true);
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "a-1")).toBe(false);
+
+    api.stars.mockClear();
+    store.openStars();
+    await vi.waitFor(() => {
+      expect(api.stars).toHaveBeenCalledWith();
+    });
+  });
+
+  it("在非动态页收到 feed 事件只更新 feedUnreadCount；进入动态页才拉 /api/feed，看过后未读数递减", async () => {
+    store.applyEvent({ type: "feed", unreadCount: 5 });
+    expect(api.feed).not.toHaveBeenCalled();
+    expect(store.getState().feedUnreadCount).toBe(5);
+
+    store.openFeed();
+    await vi.waitFor(() => {
+      expect(api.feed).toHaveBeenCalledTimes(1);
+      expect(api.feedWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(store.getState().feedUnreadCount).toBe(1);
+
+    await store.seenFeed("p-1");
+    expect(store.getState().feedUnreadCount).toBe(0);
+  });
+});

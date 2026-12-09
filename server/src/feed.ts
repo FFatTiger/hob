@@ -302,6 +302,11 @@ export class FeedService {
     this.runtime.bus.emit({ type: "feed-watch" });
   }
 
+  /** 未读动态条数（启动和推送红点用，不构造完整列表）。 */
+  unreadCount(): number {
+    return this.records().filter((record) => !record.seen).length;
+  }
+
   /** 首页要的那些：新的在前，带上收藏和未读。 */
   posts(): FeedPost[] {
     const starred = new Set(
@@ -349,14 +354,14 @@ export class FeedService {
       const { reaction: _old, ...rest } = record;
       return reaction ? { ...rest, reaction } : rest;
     });
-    if (post) this.runtime.bus.emit({ type: "feed" });
+    if (post) this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
     return post;
   }
 
   /** 看过：去掉未读点；点过「聊聊」的，下一轮知道这条被拿去聊过。 */
   markSeen(id: string, chat = false): FeedPost | undefined {
     const post = this.update(id, (record) => ({ ...record, seen: true, ...(chat ? { chats: (record.chats ?? 0) + 1 } : {}) }));
-    if (post) this.runtime.bus.emit({ type: "feed" });
+    if (post) this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
     return post;
   }
 
@@ -1111,7 +1116,7 @@ export class FeedService {
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(file, `${JSON.stringify(record)}\n`);
     const post = this.posts().find((item) => item.id === record.id)!;
-    this.runtime.bus.emit({ type: "feed" });
+    this.runtime.bus.emit({ type: "feed", unreadCount: this.unreadCount() });
     return { ok: true, post, remaining: this.remainingToday(now) };
   }
 

@@ -1,6 +1,7 @@
 // 真实客户端：REST 路由见 docs/architecture.md，事件契约见 shared/types.ts。
 import { t } from "../../shared/i18n.ts";
 import type {
+  ConversationRef,
   StarRequest,
   StarredMessage,
   HistorySearchResult,
@@ -170,7 +171,7 @@ export interface EventHandlers {
 export type { FeedPost, FeedWatchView } from "../../shared/types.ts";
 
 export interface HobApi {
-  stars(): Promise<{ stars: StarredMessage[] }>;
+  stars(conversation?: ConversationRef): Promise<{ stars: StarredMessage[] }>;
   addStar(body: StarRequest): Promise<{ star: StarredMessage }>;
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
   /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
@@ -487,7 +488,12 @@ export const realApi: HobApi = {
   providers: () => req<ProvidersView>("/api/providers"),
   claude: () => req<ClaudeCodeView>("/api/claude"),
   saveClaude: (revision, claude) => req<ClaudeCodeView>("/api/claude", json({ revision, claude }, "PUT")),
-  stars: () => req<{ stars: StarredMessage[] }>("/api/stars"),
+  stars: (conversation) =>
+    req<{ stars: StarredMessage[] }>(
+      conversation
+        ? `/api/stars?kind=${encodeURIComponent(conversation.kind)}&id=${encodeURIComponent(conversation.id)}`
+        : "/api/stars",
+    ),
   addStar: (body) => req<{ star: StarredMessage }>("/api/stars", json(body)),
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
   feed: () => req<{ posts: FeedPost[] }>("/api/feed"),

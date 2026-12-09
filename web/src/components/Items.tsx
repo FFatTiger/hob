@@ -122,6 +122,16 @@ export function starConversation(s: { gsel: string | null; sel: string | null; t
 }
 
 /** 气泡下方的一行工具：回复（引用摘要）/ 复制（原文）。 */
+function isStarredInState(
+  s: { conversationStars?: Record<string, string[]>; stars: { conversation: { kind: string; id: string }; itemId: string }[] },
+  conv: { kind: string; id: string },
+  itemId: string,
+): boolean {
+  const ids = s.conversationStars?.[`${conv.kind}:${conv.id}`];
+  if (ids) return ids.includes(itemId);
+  return s.stars.some((star) => star.conversation.kind === conv.kind && star.conversation.id === conv.id && star.itemId === itemId);
+}
+
 const Tools = memo(function Tools({
   text,
   itemId,
@@ -138,7 +148,7 @@ const Tools = memo(function Tools({
     return {
       convKind: conv.kind,
       convId: conv.id,
-      starred: s.stars.some((star) => star.conversation.kind === conv.kind && star.conversation.id === conv.id && star.itemId === itemId),
+      starred: isStarredInState(s, conv, itemId),
     };
   }, shallow);
   const conversation = { kind: convKind, id: convId };
@@ -194,7 +204,7 @@ function MessagePopup({ popup, close, selectText, closing }: { popup: Popup; clo
     return {
       convKind: conv.kind,
       convId: conv.id,
-      starred: s.stars.some((star) => star.conversation.kind === conv.kind && star.conversation.id === conv.id && star.itemId === popup.item.id),
+      starred: isStarredInState(s, conv, popup.item.id),
     };
   }, shallow);
   const conversation = { kind: convKind, id: convId };

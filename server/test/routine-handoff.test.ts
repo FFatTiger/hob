@@ -12,7 +12,7 @@ describe("定时任务到点先交给单聊助手", () => {
       expect(event).toHaveBeenCalledWith("hob", expect.stringContaining("用户填写的任务内容：检查固定目录"), expect.objectContaining({ routineTrigger: { id: routine.id, name: "每日检查" } }));
       expect(hob.runtime.store.routine(routine.id)?.runs[0]).toMatchObject({ status: "handed" });
       const note = hob.runtime.router.items("hob").items.find((item) => item.kind === "note" && item.icon === "routine");
-      expect(note).toMatchObject({ text: "定时任务「每日检查」已到执行时间", routineId: routine.id });
+      expect(note).toMatchObject({ text: "定时任务「每日检查」开始本次运行", routineId: routine.id });
     } finally { hob.close(); }
   });
 

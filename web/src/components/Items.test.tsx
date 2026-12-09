@@ -395,11 +395,11 @@ describe("对话卡片出处", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     try {
       const at = "2026-01-01T00:00:00Z";
-      const fresh: Item = { kind: "note", id: "r1", at, icon: "routine", text: "定时任务「每日检查」已到执行时间", routineId: "r-1" };
+      const fresh: Item = { kind: "note", id: "r1", at, icon: "routine", text: "定时任务「每日检查」开始本次运行", routineId: "r-1" };
       const legacy: Item = { kind: "note", id: "r2", at, icon: "routine", text: `定时任务「每日检查」${ROUTINE_DUE_TEXT_LEGACY}，检查到：\n问题一：登录异常` };
       const html = renderToStaticMarkup(<ItemList items={[fresh, legacy]} />);
       expect(html.match(/routine-note/g)).toHaveLength(2);
-      expect(html).toContain("定时任务「每日检查」已到执行时间");
+      expect(html).toContain("定时任务「每日检查」开始本次运行");
       expect(html).toContain(`定时任务「每日检查」${ROUTINE_DUE_TEXT_LEGACY}`);
       expect(html).not.toContain("问题一：登录异常");
       const other = renderToStaticMarkup(<ItemList items={[{ kind: "note", id: "r3", at, icon: "routine", text: "定时任务已停止" }]} />);

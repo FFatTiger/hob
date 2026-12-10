@@ -1576,14 +1576,22 @@ const APPS_AREA: SettingsArea = {
 const WEBHOOKS_AREA: SettingsArea = {
   id: "webhooks",
   name: "Webhook",
-  summary: "入站 Webhook：别的程序往固定地址发请求，Hob 让指定助手起任务或收一条消息（只读）。",
+  summary: "入站 Webhook：别的程序往固定地址发请求，Hob 让指定助手起任务或收一条消息（只读总览；具体增删改请用 show_webhook / create_webhook / update_webhook / delete_webhook）。",
   where: "设置 → Webhook",
   editable: false,
   fields: [],
-  notes: ["新建、修改、换密钥、停用和删除都在界面里做：密钥明文只在界面上显示一次，不经过对话。这里能看到每条 Webhook 交给谁、怎么投递、是否启用和最近的投递记录，不含密钥。"],
+  notes: ["在用户当面对话的合规轮次里，助手可用 show_webhook / create_webhook / update_webhook / delete_webhook 查看、新建、修改、换密钥、调整助手级总并发上限或删除 Webhook；外部/Webhook 触发轮次禁止读取密钥或篡改配置。这里只返回脱敏后的总览、助手总并发上限与最近投递记录，不含密钥明文。"],
   read: async (ctx) => {
     const view = ctx.runtime.webhooks.snapshot();
-    return { values: { webhooks: view.webhooks, recentAttempts: view.attempts.slice(0, 10) } };
+    return {
+      values: {
+        webhooks: view.webhooks,
+        assistantLimits: view.assistantLimits,
+        assistantPendingRuns: view.assistantPendingRuns,
+        defaultAssistantMaxPendingRuns: view.defaultAssistantMaxPendingRuns,
+        recentAttempts: view.attempts.slice(0, 10),
+      },
+    };
   },
 };
 

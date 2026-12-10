@@ -490,3 +490,161 @@ describe("入站 Webhook：安全与并发回归", () => {
     expect(h.manager.attemptsFor()).toHaveLength(0);
   });
 });
+
+describe("入站 Webhook：本机 AES-256-GCM 加密留存与旧数据兼容", () => {
+  it("Bearer 与 HMAC 均加密保存为 sealedSecret，webhook-key 权限 0600，webhooks.json 绝不落明文", () => {
+    const h = harness();
+    const bearer = h.manager.create({ name: "b", assistantId: "hob", auth: "bearer" });
+    const hmac = h.manager.create({ name: "h", assistantId: "hob", auth: "hmac" });
+
+    const keyFile = join(h.home, "webhook-key");
+    expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(keyFile, "utf8").trim()).toMatch(/^[a-f0-9]{64}$/);
+
+    const disk = readFileSync(h.file, "utf8");
+    expect(disk).not.toContain(bearer.secret);
+    expect(disk).not.toContain(hmac.secret);
+    expect(disk).toContain("sealedSecret");
+    expect(disk).not.toContain("signingSecret");
+
+    // currentSecret 可解密取回，reload 后依然能取回且鉴权照常通过
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(bearer.secret);
+    expect(h.manager.currentSecret(hmac.webhook.id)?.secret).toBe(hmac.secret);
+
+    h.manager.reload();
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(bearer.secret);
+    expect(h.manager.currentSecret(hmac.webhook.id)?.secret).toBe(hmac.secret);
+    expect(h.manager.checkBearer(bearer.webhook.endpointId, bearer.secret)).toBe(true);
+    const raw = Buffer.from('{"ok":true}');
+    const sig = `sha256=${createHmac("sha256", hmac.secret).update(raw).digest("hex")}`;
+    expect(h.manager.checkSignature(hmac.webhook.endpointId, raw, sig)).toBe(true);
+
+    // 换密钥同步更新 secretHash / sealedSecret / currentSecret
+    const rotated = h.manager.rotateSecret(bearer.webhook.id)!;
+    expect(rotated.secret).not.toBe(bearer.secret);
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(rotated.secret);
+    expect(readFileSync(h.file, "utf8")).not.toContain(rotated.secret);
+  });
+
+  it("兼容无 sealedSecret 的旧版 Bearer 记录：校验照常工作，取回明文提示需换密钥，换密钥后可取回", () => {
+    const h = harness();
+    const legacySecret = "whsec_legacy1234567890abcdef1234567890abcdef";
+    const legacyHash = createHash("sha256").update(legacySecret).digest("hex");
+    writeFileSync(h.file, JSON.stringify({
+      version: 1,
+      webhooks: [{
+        id: "wb-legacy",
+        endpointId: "wh_legacy01",
+        name: "旧触发器",
+        assistantId: "hob",
+        instruction: "",
+        delivery: "job",
+        auth: "bearer",
+        enabled: true,
+        secretHash: legacyHash,
+        secretTail: legacySecret.slice(-4),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deliveryCount: 2,
+      }],
+      attempts: [],
+    }));
+    h.manager.reload();
+
+    expect(h.manager.checkBearer("wh_legacy01", legacySecret)).toBe(true);
+    const cur = h.manager.currentSecret("wb-legacy")!;
+    expect(cur.secret).toBeNull();
+    expect(cur.unavailableReason).toContain("换密钥");
+
+    const rotated = h.manager.rotateSecret("wb-legacy")!;
+    expect(h.manager.currentSecret("wb-legacy")?.secret).toBe(rotated.secret);
+  });
+});
+
+describe("入站 Webhook：助手级并发上限双保险与跨端点竞态保护", () => {
+  it("同时校验单条上限和助手总上限，并记清触发了哪道上限；重置为默认时清理持久化", async () => {
+    const h = harness();
+    const a1 = h.manager.create({ name: "a1", assistantId: "hob", maxPendingRuns: 2 });
+    const a2 = h.manager.create({ name: "a2", assistantId: "hob", maxPendingRuns: 2 });
+    const b1 = h.manager.create({ name: "b1", assistantId: "ops", maxPendingRuns: 2 });
+
+    // 默认助手上限 3；修改为 5 后持久化，改回 null 或 3 时从文件清理
+    expect(h.manager.assistantLimit("hob")).toBe(3);
+    const setFive = h.manager.setAssistantLimit("hob", 5);
+    expect(setFive).toMatchObject({ assistantId: "hob", maxPendingRuns: 5, customized: true });
+    expect(JSON.parse(readFileSync(h.file, "utf8")).assistantLimits).toEqual({ hob: 5 });
+    const reset = h.manager.setAssistantLimit("hob", null);
+    expect(reset).toMatchObject({ assistantId: "hob", maxPendingRuns: 3, customized: false });
+    expect(JSON.parse(readFileSync(h.file, "utf8")).assistantLimits).toBeUndefined();
+
+    // 设 hob 总上限为 2：a1 占 1 个、a2 占 1 个，再来一条 a1（单条仅 1 < 2，但助手总计 2 >= 2）应触发助手总上限
+    h.manager.setAssistantLimit("hob", 2);
+    h.pending.set(a1.webhook.id, 1);
+    h.pending.set(a2.webhook.id, 1);
+    await expect(h.manager.receive(a1.webhook.endpointId, event({ deliveryId: "asst-cap" }))).rejects.toThrow("助手总上限");
+    const lastAttempt = h.manager.attemptsFor(a1.webhook.id)[0]!;
+    expect(lastAttempt.status).toBe(429);
+    expect(lastAttempt.reason).toContain("助手总上限");
+
+    // 另一助手 ops 不受影响
+    await expect(h.manager.receive(b1.webhook.endpointId, event({ deliveryId: "ops-ok" }))).resolves.toBeTruthy();
+
+    // 调高 hob 总上限到 5，此时 a1 占 2 个（达到单条上限 2）应触发单条上限
+    h.clock.at += 1_000;
+    h.manager.setAssistantLimit("hob", 5);
+    h.pending.set(a1.webhook.id, 2);
+    h.pending.set(a2.webhook.id, 0);
+    await expect(h.manager.receive(a1.webhook.endpointId, event({ deliveryId: "single-cap" }))).rejects.toThrow("单条上限");
+    expect(h.manager.attemptsFor(a1.webhook.id)[0]!.reason).toContain("单条上限");
+    // 同助手的另一条 a2（0 < 2 且总计 2 < 5）仍可正常收下
+    await expect(h.manager.receive(a2.webhook.endpointId, event({ deliveryId: "a2-ok" }))).resolves.toBeTruthy();
+  });
+
+  it("跨端点并发竞态：同一助手下两条不同 Webhook 同时打入 4 条，严格遵守助手总上限 2", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started: string[] = [];
+    const h = harness({
+      deliver: async (trigger, ev) => {
+        started.push(`${trigger.name}:${ev.deliveryId}`);
+        await gate;
+        return { runId: `t-${started.length}` };
+      },
+    });
+    const ep1 = h.manager.create({ name: "ep1", assistantId: "hob", maxPendingRuns: 5 });
+    const ep2 = h.manager.create({ name: "ep2", assistantId: "hob", maxPendingRuns: 5 });
+    h.manager.setAssistantLimit("hob", 2);
+
+    const settledPromise = Promise.allSettled([
+      h.manager.receive(ep1.webhook.endpointId, event({ deliveryId: "r-1" })),
+      h.manager.receive(ep2.webhook.endpointId, event({ deliveryId: "r-2" })),
+      h.manager.receive(ep1.webhook.endpointId, event({ deliveryId: "r-3" })),
+      h.manager.receive(ep2.webhook.endpointId, event({ deliveryId: "r-4" })),
+    ]);
+    // 等前两个进入 deliver，后两个被立即拒绝
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const settled = await settledPromise;
+    const fulfilled = settled.filter((r) => r.status === "fulfilled");
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(fulfilled).toHaveLength(2);
+    expect(rejected).toHaveLength(2);
+    for (const item of rejected) {
+      expect(String(item.reason)).toContain("助手总上限");
+    }
+    expect(started).toHaveLength(2);
+  });
+
+  it("投递记录里的 preview 和 reason 会对 whsec_ 密钥脱敏", async () => {
+    const h = harness();
+    const created = h.manager.create({ name: "leak-check", assistantId: "hob" });
+    await h.manager.receive(created.webhook.endpointId, event({
+      deliveryId: "d-secret",
+      payload: { token: created.secret, note: "leak test" },
+    }));
+    const attempt = h.manager.attemptsFor(created.webhook.id)[0]!;
+    expect(attempt.preview).not.toContain(created.secret);
+    expect(attempt.preview).toContain(`whsec_••••${created.secret.slice(-4)}`);
+    expect(readFileSync(h.file, "utf8")).not.toContain(created.secret);
+  });
+});

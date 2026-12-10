@@ -360,7 +360,7 @@ export const SCENE_UI: Record<
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
 
-/** 演示模式里入站 Webhook 的样例：一条手机脚本结束事件 + 最近的投递记录。 */
+/** 演示模式里入站 Webhook 的样例：多个助手下的多条 Webhook + 助手总并发上限 + 最近的投递记录。 */
 const mockWebhooks: WebhookView[] = [
   {
     id: "wb-demo",
@@ -380,12 +380,96 @@ const mockWebhooks: WebhookView[] = [
     deliveryCount: 12,
     secretMasked: "whsec_••••9f21",
     endpointPath: "/api/webhooks/in/wh_demoShuabao",
+    pendingRuns: 1,
+  },
+  {
+    id: "wb-demo-router",
+    endpointId: "wh_demoRouter",
+    name: "路由器断线告警",
+    assistantId: "hob",
+    instruction: "收到断线或重连事件时在对话里记一条摘要，连续 5 分钟未恢复则提醒我。",
+    delivery: "message",
+    auth: "hmac",
+    enabled: false,
+    eventTypes: ["wan.down", "wan.up"],
+    maxPendingRuns: 2,
+    createdAt: new Date(Date.now() - 10 * 86400_000).toISOString(),
+    updatedAt: new Date(Date.now() - 4 * 86400_000).toISOString(),
+    lastReceivedAt: new Date(Date.now() - 18 * 3600_000).toISOString(),
+    deliveryCount: 5,
+    secretMasked: "whsec_••••4c80",
+    endpointPath: "/api/webhooks/in/wh_demoRouter",
+    pendingRuns: 0,
+  },
+  {
+    id: "wb-demo-ci",
+    endpointId: "wh_demoDeploy",
+    name: "GitHub 发布构建",
+    assistantId: "server",
+    instruction: "检查 workflow_run 结论，失败时拉取日志定位原因并汇总。",
+    delivery: "job",
+    auth: "hmac",
+    enabled: true,
+    eventTypes: ["workflow_run"],
+    payloadFilter: { action: "completed", "workflow_run.conclusion": "failure" },
+    maxPendingRuns: 4,
+    createdAt: new Date(Date.now() - 14 * 86400_000).toISOString(),
+    updatedAt: new Date(Date.now() - 86400_000).toISOString(),
+    lastReceivedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    lastRunId: "t-deploy-9",
+    deliveryCount: 28,
+    secretMasked: "whsec_••••7a13",
+    endpointPath: "/api/webhooks/in/wh_demoDeploy",
+    pendingRuns: 1,
+  },
+  {
+    id: "wb-demo-disk",
+    endpointId: "wh_demoDisk",
+    name: "磁盘空间告警",
+    assistantId: "server",
+    instruction: "收到超过 85% 告警时检查大日志文件，给出清理建议。",
+    delivery: "job",
+    auth: "bearer",
+    enabled: true,
+    eventTypes: ["disk.warn"],
+    maxPendingRuns: 2,
+    createdAt: new Date(Date.now() - 9 * 86400_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3 * 86400_000).toISOString(),
+    lastReceivedAt: new Date(Date.now() - 9 * 3600_000).toISOString(),
+    deliveryCount: 7,
+    secretMasked: "whsec_••••b205",
+    endpointPath: "/api/webhooks/in/wh_demoDisk",
+    pendingRuns: 0,
+  },
+  {
+    id: "wb-demo-nas",
+    endpointId: "wh_demoNas",
+    name: "NAS 备份完成通知",
+    assistantId: "house",
+    instruction: "核对备份文件数与耗时，有失败文件时重点标出。",
+    delivery: "message",
+    auth: "bearer",
+    enabled: true,
+    eventTypes: ["backup.finished"],
+    maxPendingRuns: 3,
+    createdAt: new Date(Date.now() - 12 * 86400_000).toISOString(),
+    updatedAt: new Date(Date.now() - 86400_000).toISOString(),
+    lastReceivedAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
+    deliveryCount: 19,
+    secretMasked: "whsec_••••d61e",
+    endpointPath: "/api/webhooks/in/wh_demoNas",
     pendingRuns: 0,
   },
 ];
 
+const mockWebhookAssistantLimits: Record<string, number> = {
+  server: 5,
+};
+
 const mockWebhookAttempts: WebhookAttempt[] = [
-  { id: "wa-2", webhookId: "wb-demo", at: new Date(Date.now() - 3600_000).toISOString(), outcome: "accepted", status: 202, eventName: "script.done", deliveryId: "run-0912", runId: "t-demo", preview: '{"script":"shuabao","status":"done","rows":38}' },
+  { id: "wa-4", webhookId: "wb-demo-ci", at: new Date(Date.now() - 45 * 60_000).toISOString(), outcome: "accepted", status: 202, eventName: "workflow_run", deliveryId: "gh-8842", runId: "t-deploy-9", preview: '{"action":"completed","conclusion":"failure"}' },
+  { id: "wa-3", webhookId: "wb-demo", at: new Date(Date.now() - 3600_000).toISOString(), outcome: "accepted", status: 202, eventName: "script.done", deliveryId: "run-0912", runId: "t-demo", preview: '{"script":"shuabao","status":"done","rows":38}' },
+  { id: "wa-2", webhookId: "wb-demo-nas", at: new Date(Date.now() - 6 * 3600_000).toISOString(), outcome: "accepted", status: 202, eventName: "backup.finished", deliveryId: "nas-0412", preview: '{"added":312,"failed":0}' },
   { id: "wa-1", webhookId: "wb-demo", at: new Date(Date.now() - 26 * 3600_000).toISOString(), outcome: "ignored", status: 202, eventName: "script.started", deliveryId: "run-0911", reason: "事件类型「script.started」不在收的列表里。" },
 ];
 
@@ -7150,7 +7234,25 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       d.status = "dismissed";
       emit({ type: "draft", draft: clone(d) });
     },
-    webhooks: async () => ({ webhooks: clone(mockWebhooks), attempts: clone(mockWebhookAttempts), baseUrl: "http://127.0.0.1:30148", maxBodyBytes: 256 * 1024, rateLimit: 10 }),
+    webhooks: async () => {
+      const pendingByAssistant: Record<string, number> = {};
+      for (const item of mockWebhooks) {
+        pendingByAssistant[item.assistantId] = (pendingByAssistant[item.assistantId] ?? 0) + item.pendingRuns;
+      }
+      for (const id of Object.keys(mockWebhookAssistantLimits)) {
+        pendingByAssistant[id] = pendingByAssistant[id] ?? 0;
+      }
+      return {
+        webhooks: clone(mockWebhooks),
+        attempts: clone(mockWebhookAttempts),
+        assistantLimits: clone(mockWebhookAssistantLimits),
+        assistantPendingRuns: pendingByAssistant,
+        defaultAssistantMaxPendingRuns: 3,
+        baseUrl: "http://127.0.0.1:30148",
+        maxBodyBytes: 256 * 1024,
+        rateLimit: 10,
+      };
+    },
     createWebhook: async (body) => {
       const secret = `whsec_${uid("demo")}`;
       const webhook: WebhookView = {
@@ -7213,6 +7315,23 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     testWebhook: async () => {
       emit({ type: "webhooks" });
       return { runId: uid("t-") };
+    },
+    patchWebhookAssistantLimit: async (assistantId, maxPendingRuns) => {
+      if (maxPendingRuns === null || maxPendingRuns === 3) {
+        delete mockWebhookAssistantLimits[assistantId];
+      } else {
+        mockWebhookAssistantLimits[assistantId] = maxPendingRuns;
+      }
+      const pendingRuns = mockWebhooks
+        .filter((item) => item.assistantId === assistantId)
+        .reduce((sum, item) => sum + item.pendingRuns, 0);
+      emit({ type: "webhooks" });
+      return {
+        assistantId,
+        maxPendingRuns: mockWebhookAssistantLimits[assistantId] ?? 3,
+        customized: Object.prototype.hasOwnProperty.call(mockWebhookAssistantLimits, assistantId),
+        pendingRuns,
+      };
     },
     createRoutine: async (body) => {
       const r: Routine = {

@@ -26,13 +26,15 @@ export const WEBHOOK_MAX_ATTEMPTS = 2_000;
 export const WEBHOOK_MAX_DELIVERIES = 2_000;
 /** 同一个地址同时没做完的任务：默认最多这么多，超了 429，不让一条流把助手压垮。 */
 export const DEFAULT_MAX_PENDING_RUNS = 3;
+/** 同一个助手名下所有 Webhook 合计同时没做完的任务：默认最多这么多，超了 429，防多条流并发打垮助手。 */
+export const DEFAULT_ASSISTANT_MAX_PENDING_RUNS = 3;
 export const MAX_PENDING_RUNS_LIMIT = 50;
 export const WEBHOOK_MAX_NAME = 80;
 export const WEBHOOK_MAX_INSTRUCTION = 20_000;
 export const WEBHOOK_EVENT_TYPES_MAX = 20;
 export const PAYLOAD_FILTER_MAX_FIELDS = 10;
 
-/** 触发器：一条地址 + 一套「收到就做什么」。密钥本体不对外返回（bearer 只存哈希，hmac 签名密钥仅在服务端以 0600 落盘）。 */
+/** 触发器：一条地址 + 一套「收到就做什么」。密钥本体以 AES-256-GCM 密文落盘，不对外直接返回。 */
 export interface WebhookTrigger {
   id: string;
   /** 对外地址里的那一段（wh_xxx）。泄露了可以换密钥，换地址就得重建触发器。 */
@@ -93,10 +95,23 @@ export interface WebhooksView {
   webhooks: WebhookView[];
   /** 最近的投递记录，新的在前。 */
   attempts: WebhookAttempt[];
+  /** 每个助手自定义的「Webhook 总并发上限」（仅存偏离默认值的项）。 */
+  assistantLimits: Record<string, number>;
+  /** 每个助手当前所有未完成 Webhook 任务总数。 */
+  assistantPendingRuns: Record<string, number>;
+  /** 助手级「Webhook 总并发上限」默认值。 */
+  defaultAssistantMaxPendingRuns: number;
   /** 拼完整地址用：HOB_WEBHOOK_BASE_URL 配了就用它，否则用浏览器打开 Hob 的地址。 */
   baseUrl: string;
   maxBodyBytes: number;
   rateLimit: number;
+}
+
+export interface AssistantWebhookLimitResult {
+  assistantId: string;
+  maxPendingRuns: number;
+  customized: boolean;
+  pendingRuns: number;
 }
 
 /** 新建、换密钥或切换鉴权方式的返回：密钥明文只在这里出现一次。 */

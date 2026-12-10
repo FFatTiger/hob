@@ -797,10 +797,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       const id = c.req.param("id");
       const enabled = runtime.plugins.store.get(id).enabled;
+      const runMode = runtime.plugins.store.runMode(id);
       runtime.plugins.store.patch(id, body);
       if (runtime.plugins.store.get(id).enabled !== enabled) {
         await runtime.plugins.reload(id);
         await runtime.providerPlugins.onPluginStateChanged(id);
+      } else if (runtime.plugins.store.runMode(id) !== runMode) {
+        await runtime.plugins.syncRunMode(id);
       }
       router.releaseSessions();
       return c.json(pluginView(id));

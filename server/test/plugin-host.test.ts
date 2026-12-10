@@ -330,4 +330,34 @@ describe("shared plugin connections", () => {
     await waitFor(() => slot.conns.length === 1, 2000);
     expect(instance.states("sample")[0]?.status).toBe("connected");
   });
+
+  it("wakes idle plugin immediately when switched back to resident and restarts exited resident process", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-plugin-host-"));
+    homes.push(home);
+    seedPluginSource(home);
+    const instance = new PluginHost(home, undefined, 30, 50, 30);
+    hosts.push(instance);
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+    instance.store.addCustom("sample", { command: process.execPath, args: [fixture], env: { HOB_MCP_SLOW: "yes" } });
+    await instance.start();
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+
+    // Switch to idle -> goes idle after 30ms
+    instance.store.patch("sample", { runMode: "idle" });
+    await instance.syncRunMode("sample");
+    await waitFor(() => instance.states("sample")[0]?.status === "idle", 2000);
+
+    // Switch back to resident -> wakes up immediately without any tool call
+    instance.store.patch("sample", { runMode: "resident" });
+    await instance.syncRunMode("sample");
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+
+    // Unexpected process exit -> automatically restarts with backoff and stays connected
+    const firstPid = Number((await instance.call("sample", "sample", "instance", {})).content?.[0]?.text);
+    process.kill(firstPid, "SIGKILL");
+    await waitFor(() => instance.states("sample")[0]?.status === "error", 2000);
+    await waitFor(() => instance.states("sample")[0]?.status === "connected", 3000);
+    const secondPid = Number((await instance.call("sample", "sample", "instance", {})).content?.[0]?.text);
+    expect(secondPid).not.toBe(firstPid);
+  });
 });

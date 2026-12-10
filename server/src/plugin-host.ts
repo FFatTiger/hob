@@ -413,6 +413,44 @@ export class PluginHost {
     this.reloads.set(id, next);
     try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
   }
+  async syncRunMode(id: string): Promise<void> {
+    const previous = this.reloads.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      if (this.closed) return;
+      const plugin = this.store.get(id);
+      if (!plugin.enabled) return;
+      const keepAlive = this.pluginKeepAlive(id);
+      const matched = [...this.services.values()].filter((service) => service.pluginId === id);
+      if (!matched.length) {
+        await this.reloadPlugin(id);
+        return;
+      }
+      await Promise.all(matched.map(async (service) => {
+        const connection = service.primary;
+        if (!connection || connection.stopped || service.stopped || this.closed) return;
+        connection.keepAlive = keepAlive;
+        if (keepAlive) {
+          if (connection.idle) {
+            clearTimeout(connection.idle);
+            connection.idle = undefined;
+          }
+          if (connection.closing) await connection.closing;
+          if (connection.stopped || service.stopped || this.closed) return;
+          if (service.state.status === "idle" || (service.state.status === "error" && connection.retry)) {
+            if (connection.retry) {
+              clearTimeout(connection.retry);
+              connection.retry = undefined;
+            }
+            await this.connect(connection);
+          }
+        } else {
+          this.armIdle(connection);
+        }
+      }));
+    });
+    this.reloads.set(id, next);
+    try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
+  }
   private createService(pluginId: string, name: string, state: PluginServiceState, raw?: unknown): Service {
     return { pluginId, name, state, ...(raw === undefined ? {} : { raw }), conns: [], stopped: false, single: isObject(raw) && raw.singleConnection === true, queue: Promise.resolve() };
   }
@@ -525,7 +563,7 @@ export class PluginHost {
       return;
     }
     // 主连接：stdio 服务闲置一会儿关掉本地进程，工具列表留着
-    if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || service.state.status !== "connected") return;
+    if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || connection.busy || service.state.status !== "connected") return;
     connection.idle = setTimeout(() => void this.stopIdle(connection), this.idleMs);
     connection.idle.unref();
   }

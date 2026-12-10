@@ -227,11 +227,12 @@ export class PluginHost {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root, plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
   private pluginKeepAlive(id: string): boolean {
+    if (this.store.isKeepAlive(id)) return true;
     try {
-      const { manifest } = this.store.files(id);
-      const extensions = isObject(manifest.extensions) ? manifest.extensions["com.hob.plugins"] : undefined;
-      return isObject(extensions) && extensions.keepAlive === true;
-    } catch { return false; }
+      return this.store.runMode(id) === "resident";
+    } catch {
+      return true;
+    }
   }
   private key(id: string, name: string): string { return JSON.stringify([id, name]); }
   states(id?: string): PluginServiceState[] {

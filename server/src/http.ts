@@ -537,7 +537,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   const pluginView = (id: string) => {
     let view: ReturnType<typeof runtime.plugins.store.view>;
     try { view = runtime.plugins.store.view(id); }
-    catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [] }; }
+    catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [], canSleep: false }; }
     if (view.plugin.source !== OFFICIAL_SOURCE && view.plugin.source !== "custom" && view.plugin.source !== "local" && view.plugin.source !== "builtin") {
       const matchedSource = runtime.plugins.store.sources.list().find((s) => s.id === view.plugin.source);
       if (matchedSource) {

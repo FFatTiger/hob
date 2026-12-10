@@ -412,6 +412,7 @@ export class RoutineScheduler {
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
       const child = spawn(resolvePosixShell({ env }), ["-c", script], {
         cwd: dir,
@@ -423,13 +424,14 @@ export class RoutineScheduler {
       const finish = (result: CheckResult) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timeoutTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         if (killTimer) clearTimeout(killTimer);
         credential.revoke();
         resolve(result);
       };
 
       const terminateGroup = (fallbackReason: string) => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         killProcessGroup(child, "SIGTERM");
         if (killTimer) return;
         killTimer = setTimeout(() => {
@@ -440,7 +442,8 @@ export class RoutineScheduler {
       };
 
       const timeoutReason = () => `检查脚本超时（${Math.round(this.checkTimeoutMs / 1000)} 秒）`;
-      const timeoutTimer = setTimeout(() => {
+      timeoutTimer = setTimeout(() => {
+        if (overflowed || timedOut) return;
         timedOut = true;
         terminateGroup(timeoutReason());
       }, this.checkTimeoutMs);

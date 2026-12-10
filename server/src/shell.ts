@@ -102,9 +102,10 @@ export function resolvePosixShell(options: ResolvePosixShellOptions = {}): strin
 
 /** 优先按负 PID 终止整个子进程组（POSIX detached 场景），避免孙进程残留为孤儿进程。 */
 export function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid && process.platform !== "win32") {
+  const pid = child.pid;
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && process.platform !== "win32") {
     try {
-      process.kill(-child.pid, signal);
+      process.kill(-pid, signal);
       return;
     } catch {
       // 进程组已不存在或子进程未独立建组，回退到直接向子进程发信号

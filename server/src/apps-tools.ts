@@ -3,7 +3,6 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { APP_ICON_PRESET_NAMES } from "../../shared/app-icons.ts";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, AppAccess } from "../../shared/types.ts";
 import { newId } from "./ids.ts";
@@ -13,6 +12,7 @@ import { boundKnowledge } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { buildRouterTools } from "./router-tools.ts";
 import { scriptToolList, type ScriptTool } from "./script-tools.ts";
+import { hobBuiltinSkillFile } from "./skills.ts";
 import { agoText } from "./time.ts";
 import { expandHome, isInside, validateWorkspaceCwd } from "./workspace.ts";
 import type { AppRecord } from "./apps.ts";
@@ -43,12 +43,12 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序。dir 是应用的目录，代码和数据都放在这里。command 是在 dir 里启动它的命令；进程退出了 Hob 会自己重启它。web 为 true 表示它有网页：程序从环境变量 PORT 读端口，监听 127.0.0.1:$PORT；数据写到环境变量 HOB_APP_DATA 指向的目录。网页只有静态文件、不需要后端时不填 command，Hob 直接提供 dir 里的文件，index.html 是首页。网页里的链接和请求用相对路径。程序里要调用你的工具，用 node 运行 JS，全局对象 tools 就是你能用的工具；tools.$notify(文字) 把一句话发到对话提醒用户，tools.$handoff(文字) 把它交给你处理。别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 Authorization: Bearer $HOB_TOOLS_TOKEN，JSON 请求体 { name, args }，返回 { value }，出错时状态码不是 2xx、返回 { error }。改了代码或参数，传 app 填它的 id 重启。access 选谁能打开：换成 key 或 public 会请用户确认。`;
+const START_DESCRIPTION = `启动一个应用：一个由 Hob 一直替用户跑着的程序，进程退出了 Hob 会自己重启它。dir 是应用的目录，command 是在 dir 里启动它的命令，web 为 true 表示它有网页。改了代码或参数，传 app 填它的 id 重启。程序怎么写（端口、数据放哪、怎么调你的工具）、图标怎么做，在技能 hob-apps 里，写程序之前读一遍：${hobBuiltinSkillFile("hob-apps")}`;
 
 const ACCESS_DESCRIPTION = "谁能打开：private 只有登录 Hob 的用户（默认），key 有访问密钥的人，public 任何拿到地址的人。换成 key 或 public 会请用户确认";
 
 /** icon 参数怎么填：工具说明只写这个，不说什么时候值得生图（那个交给模型按情况判断）。 */
-const ICON_DESCRIPTION = `应用的图标：一个预设图标的名字（${APP_ICON_PRESET_NAMES.join("、")}），或者一张图片：应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的绝对路径。不填就用应用自带的图标，也没有时是通用的「应用」预设`;
+const ICON_DESCRIPTION = "应用的图标：一个预设图标的名字，或者一张图片的路径（应用目录里的相对路径，或者 generate_image 返回的绝对路径）。不填就用应用自带的图标，也没有时是通用的「应用」预设。预设有哪些、自己画和生图怎么选，见技能 hob-apps";
 /** 工具返回里「谁能打开」的说法。 */
 const WHO_CAN_OPEN: Record<AppAccess, string> = { private: "只有登录 Hob 的用户能打开", key: "有访问密钥的人能打开", public: "任何拿到地址的人都能打开，不用登录" };
 

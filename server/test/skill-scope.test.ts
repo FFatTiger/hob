@@ -54,17 +54,19 @@ describe("谁能用哪些技能", () => {
       saveAssistantSkill(hob.home, "hob", { name: "own-only", title: "自己的", description: "单聊也能用", content: "个人步骤" });
       saveSkill(groupSkillsDir(hob.home, group.id), { name: "shared", title: "本群的", description: "群里用", content: "群步骤" });
 
-      const solo = visibleSkills(hob.runtime, "hob");
+      const nonBuiltin = (assistantId: string, targetGroup?: Parameters<typeof visibleSkills>[2], userHome?: string) =>
+        visibleSkills(hob.runtime, assistantId, targetGroup, userHome).filter((skill) => skill.source !== "builtin");
+      const solo = nonBuiltin("hob");
       expect(solo.map((skill) => `${skill.name}:${skill.scope}`)).toEqual(["shared:assistant", "own-only:assistant"]);
-      const inGroup = visibleSkills(hob.runtime, "hob", group);
+      const inGroup = nonBuiltin("hob", group);
       expect(inGroup.map((skill) => `${skill.name}:${skill.scope}`)).toEqual(["shared:group", "own-only:assistant"]);
-      const inTopic = visibleSkills(hob.runtime, "hob", topic);
+      const inTopic = nonBuiltin("hob", topic);
       expect(inTopic.map((skill) => `${skill.name}:${skill.scope}`)).toEqual(["shared:group", "own-only:assistant"]);
 
       // 通用那档在前两份被盖住后只剩停用的一份，停用的不出现
       setSkillEnabled(groupSkillsDir(hob.home, group.id), "shared", false);
-      expect(visibleSkills(hob.runtime, "other").map((skill) => `${skill.name}:${skill.scope}`)).toEqual(["shared:general"]);
-      expect(visibleSkills(hob.runtime, "other")[0].version).toBe(1);
+      expect(nonBuiltin("other").map((skill) => `${skill.name}:${skill.scope}`)).toEqual(["shared:general"]);
+      expect(nonBuiltin("other")[0].version).toBe(1);
     } finally { hob.close(); }
   });
 
@@ -80,7 +82,7 @@ describe("谁能用哪些技能", () => {
       writeFileSync(join(lore, "shared", "SKILL.md"), "---\nname: shared\ndescription: Lore 里的同名技能\n---\n正文\n");
       saveSkill(generalSkillsDir(hob.home), { name: "shared", title: "通用的", description: "Hob 的", content: "步骤" });
       hob.runtime.pi.loreSkillPaths = [lore];
-      const skills = visibleSkills(hob.runtime, "hob", undefined, temp);
+      const skills = visibleSkills(hob.runtime, "hob", undefined, temp).filter((skill) => skill.source !== "builtin");
       expect(skills.map((skill) => `${skill.name}:${skill.scope}:${skill.source ?? "hob"}`)).toEqual(["shared:general:hob", "local-only:general:local"]);
       expect(skills.find((skill) => skill.name === "local-only")?.editable).toBe(false);
       // Lore 的同名那份被 Hob 的盖住，不出现

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { hobBuiltinSkillsDir } from "../src/skills.ts";
 import { makeHob } from "./helpers.ts";
 
 afterEach(() => {
@@ -9,6 +10,7 @@ afterEach(() => {
 
 function normalize(text: string, home: string, groupId: string, topicId: string): string {
   return text
+    .replaceAll(hobBuiltinSkillsDir(), "<BUILTIN_SKILLS_DIR>")
     .replaceAll(home, "<HOB_HOME>")
     .replaceAll(groupId, "<GROUP_ID>")
     .replaceAll(topicId, "<TOPIC_ID>")

@@ -1,17 +1,20 @@
 // 应用（票 362）：系统提示词里应用那几段和任务那一句是票里的原文；「## 应用」一节列出这个会话能管的应用。
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createReadTool } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
+import { APP_ICON_PRESETS } from "../../shared/app-icons.ts";
 import { APPS_PROMPT_LINES, APPS_WORKER_LINE, appSection, buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { appTools } from "../src/apps-tools.ts";
 import type { AppRecord } from "../src/apps.ts";
+import { hobBuiltinSkillFile, loadedVisibleSkills, visibleSkills } from "../src/skills.ts";
 import { makeHob } from "./helpers.ts";
 
 const APP_LINES = [
   "应用是 Hob 一直替用户跑着的程序：退出了会重新拉起，Hob 重启后接着跑，用户看得到它的状态和输出，出错停下时你会收到消息。带网页的，用户从固定地址打开，手机上可以加到主屏幕；不带网页的在后台一直干活。",
   "应用常常是从你替用户办的事里长出来的：他把一件事长期交给你，要办好它，你不在对话里时也得有程序在跑，这个程序就做成应用；之后他的想法变了、要添新能力，就在它上面接着改。要在这一轮或这次任务之后接着跑的程序都放进应用；在命令里放到后台的进程不归 Hob 管，用户看不见，死了、重启了都没人知道。只为手上这一步服务的进程照常在命令里跑，用完关掉。",
   "它和定时任务的分别在于谁干活：定时任务到点叫醒你，每次由你判断；应用是程序自己一直干，遇到它定不了的事才用 tools.$handoff 交给你。",
-  "应用是在你不在场时替用户办事的，做好先自己试一遍，确认它真的在照预期干活，再告诉用户现在有什么在替他跑、怎么用。数据写到环境变量 HOB_APP_DATA 指向的目录里，重启和更新都不会丢，代码目录里只放代码；改了代码用 start_app 重启。出错停下时，是程序的问题就修好再启动，修不好或者要用户拿主意就告诉他。只看一次的内容用回复、文件或页面；用户不再需要的应用，问过再删。",
-  "应用默认只有登录 Hob 的用户能打开。要让别人打开，用 start_app 的 access 请用户确认：给几个认识的人用选 key（带密钥的链接才打得开），任何人都能打开选 public。两种都会让 Hob 以外的人看到里面的内容。",
+  "应用是在你不在场时替用户办事的，做好先自己试一遍，确认它真的在照预期干活，再告诉用户现在有什么在替他跑、怎么用。出错停下时，是程序的问题就修好再启动，修不好或者要用户拿主意就告诉他。只看一次的内容用回复、文件或页面；用户不再需要的应用，问过再删。写应用的程序之前，先读技能「做应用」（hob-apps），它要照着的几样东西都在里面。",
 ];
 const WORKER_LINE = "要在你交回结果以后接着跑的程序，用 start_app 做成应用：任务一结束，在命令里放到后台的进程就没人管了。只为这次任务服务的进程照常在命令里跑，交回前关掉。做成应用的，自己试一遍，在 report 里写上应用的名字、做什么和地址。";
 
@@ -39,7 +42,7 @@ function saveApp(hob: ReturnType<typeof makeHob>, over: Partial<AppRecord> & Pic
 }
 
 describe("应用（票 362）", () => {
-  it("系统提示词里应用那五段是票里的原文，而且只在开着执行命令时出现", () => {
+  it("系统提示词里应用那四段是票里的原文，而且只在开着执行命令时出现", () => {
     expect(APPS_PROMPT_LINES).toEqual(APP_LINES);
     const hob = makeHob({}, { memory: "off" });
     try {
@@ -63,13 +66,45 @@ describe("应用（票 362）", () => {
     } finally { hob.close(); }
   });
 
-  it("start_app 的说明里写了 HOB_APP_DATA 和别的语言怎么调同一批工具", () => {
+  it("start_app 的说明指到技能 hob-apps，详细做法（HOB_APP_DATA、工具调用）在技能正文里", () => {
     const hob = makeHob({}, { memory: "off" });
     try {
+      const skillFile = hobBuiltinSkillFile("hob-apps");
       const start = appTools(hob.runtime, "hob", undefined, hob.home).find((tool) => tool.name === "start_app")!;
-      expect(start.description).toContain("数据写到环境变量 HOB_APP_DATA 指向的目录。");
-      expect(start.description).toContain("别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 Authorization: Bearer $HOB_TOOLS_TOKEN，JSON 请求体 { name, args }，返回 { value }，出错时状态码不是 2xx、返回 { error }。");
+      expect(start.description).toContain(skillFile);
+      const body = readFileSync(skillFile, "utf8");
+      expect(body).toContain("环境变量 HOB_APP_DATA 指向的目录");
+      expect(body).toContain("tools.$notify({ text: 文字 })");
+      expect(body).toContain("tools.$handoff({ text: 文字 })");
+      expect(body).toContain("别的语言写的程序，向环境变量 HOB_TOOLS_URL 发 POST 调用同一批工具，包括 $notify 和 $handoff：请求头 `Authorization: Bearer $HOB_TOOLS_TOKEN`，JSON 请求体 `{ name, args }`，返回 `{ value }`；出错时状态码不是 2xx，返回 `{ error }`。");
     } finally { hob.close(); }
+  });
+
+  it("自带技能 hob-apps 只对开着执行命令的助手可见，且 read 工具能读到", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const skillFile = hobBuiltinSkillFile("hob-apps");
+      const enabled = visibleSkills(hob.runtime, "hob");
+      expect(enabled.find((item) => item.name === "hob-apps")).toMatchObject({ name: "hob-apps", title: "做应用", source: "builtin", editable: false, path: skillFile });
+      expect(loadedVisibleSkills(enabled).map((item) => item.name)).toContain("hob-apps");
+      const readTool = createReadTool(hob.home);
+      const readResult = await readTool.execute("test-read", { path: skillFile } as never, undefined as never, undefined as never);
+      const readText = readResult.content.map((part) => ("text" in part ? part.text : "")).join("\n");
+      expect(readText).toContain("# 做应用");
+
+      const hobAssistant = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...hobAssistant, abilities: { exec: false, write: true, image: true } });
+      const disabled = visibleSkills(hob.runtime, "hob");
+      expect(disabled.some((item) => item.name === "hob-apps")).toBe(false);
+    } finally { hob.close(); }
+  });
+
+  it("hob-apps 技能里列的预设图标名和 APP_ICON_PRESETS 一致（没多没少）", () => {
+    const body = readFileSync(hobBuiltinSkillFile("hob-apps"), "utf8");
+    const line = body.split("\n").find((row) => row.startsWith("- **预设**："));
+    expect(line).toBeDefined();
+    const expected = Object.entries(APP_ICON_PRESETS).map(([name, info]) => `${name} ${info.label}`).join("、");
+    expect(line).toContain(`名字有：${expected}。`);
   });
 
   it("「## 应用」一节在「## 定时」后面，按行写名字、id、说明、带不带网页和状态", () => {

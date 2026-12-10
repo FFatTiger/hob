@@ -14,6 +14,7 @@ import { assistantAppDataDir, assistantAppIconsDir, assistantAppsPath, engineDir
 import { proxyEnvironment } from "./network-proxy.ts";
 import type { PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { ScriptTool } from "./script-tools.ts";
@@ -91,10 +92,7 @@ export interface AppAddress {
   unavailable?: string;
 }
 
-export function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  try { process.kill(-child.pid!, signal); }
-  catch { try { child.kill(signal); } catch { /* 已经退出 */ } }
-}
+export const killGroup = killProcessGroup;
 
 export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -659,7 +657,12 @@ export class AppHost {
       credential.token,
       [join(engineDir(home), "bin"), ...plugins.binDirsForAssistant(rec.assistantId)],
     );
-    const child = spawn("/bin/bash", ["-c", rec.command!], { cwd: rec.dir, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(resolvePosixShell({ env }), ["-c", rec.command!], {
+      cwd: rec.dir,
+      env,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     proc.child = child;
     pipeLines(child.stdout, (text) => this.push(proc, redactLine(text), false));
     pipeLines(child.stderr, (text) => this.push(proc, redactLine(text), true));

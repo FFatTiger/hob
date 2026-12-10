@@ -4,7 +4,7 @@ import { scriptToolList } from "./script-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolsForAssistant } from "./plugin-host.ts";
 import { t } from "../../shared/i18n.ts";
 import { pushAssistantTurnEnd } from "./push.ts";
-import { exec } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { Cron } from "croner";
@@ -15,6 +15,7 @@ import { newId } from "./ids.ts";
 import { isValidTopicId, placeOf } from "./place.ts";
 import { assistantDir, engineDir, groupDir } from "./config.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
+import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 /** 检查脚本最多跑这么久。 */
@@ -23,6 +24,10 @@ const CHECK_TIMEOUT_MS = 60_000;
 const CHECK_OUTPUT_MAX = 4000;
 /** 失败原因里带前这么多字 stderr。 */
 const CHECK_ERROR_MAX = 300;
+/** stdout/stderr 各自允许缓存的最大字节数，超出后终止进程组。 */
+const CHECK_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+/** 超时或超限发送 SIGTERM 后等待退出再补 SIGKILL 的宽限。 */
+const CHECK_KILL_GRACE_MS = 300;
 
 export interface RoutineInput {
   assistantId: string;
@@ -393,31 +398,103 @@ export class RoutineScheduler {
       onCall: (tool) => calls.push(tool.label),
     });
     const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(routine.assistantId)];
+    const env = this.runtime.scriptTools.environment(
+      proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), this.runtime.settings.settings.general),
+      credential.token,
+      binDirs,
+    );
     return new Promise((resolve) => {
-      exec(
-        script,
-        {
-          cwd: dir,
-          shell: "/bin/bash",
-          env: this.runtime.scriptTools.environment(
-            proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), this.runtime.settings.settings.general),
-            credential.token,
-            binDirs,
-          ),
-          timeout: this.checkTimeoutMs,
-          maxBuffer: 4 * 1024 * 1024,
-        },
-        (error, stdout, stderr) => {
+      let settled = false;
+      let timedOut = false;
+      let overflowed = false;
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const child = spawn(resolvePosixShell({ env }), ["-c", script], {
+        cwd: dir,
+        env,
+        detached: process.platform !== "win32",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      const finish = (result: CheckResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutTimer);
+        if (killTimer) clearTimeout(killTimer);
         credential.revoke();
-        if (error) {
-          const reason = error.killed
-            ? `检查脚本超时（${Math.round(this.checkTimeoutMs / 1000)} 秒）`
-            : `退出码 ${typeof error.code === "number" ? error.code : "未知"}${stderr.trim() ? `：${stderr.trim().slice(0, CHECK_ERROR_MAX)}` : ""}`;
-          resolve({ outcome: "failed", reason, ...(calls.length ? { tools: calls } : {}) });
+        resolve(result);
+      };
+
+      const terminateGroup = (fallbackReason: string) => {
+        killProcessGroup(child, "SIGTERM");
+        if (killTimer) return;
+        killTimer = setTimeout(() => {
+          killProcessGroup(child, "SIGKILL");
+          finish({ outcome: "failed", reason: fallbackReason, ...(calls.length ? { tools: calls } : {}) });
+        }, CHECK_KILL_GRACE_MS);
+        killTimer.unref();
+      };
+
+      const timeoutReason = () => `检查脚本超时（${Math.round(this.checkTimeoutMs / 1000)} 秒）`;
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateGroup(timeoutReason());
+      }, this.checkTimeoutMs);
+      timeoutTimer.unref();
+
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (overflowed || timedOut) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > CHECK_MAX_BUFFER_BYTES) {
+          overflowed = true;
+          terminateGroup("检查脚本输出超过上限");
           return;
         }
-        const output = stdout.trim();
-        resolve(output ? { outcome: "hit", output: output.slice(0, CHECK_OUTPUT_MAX), ...(calls.length ? { tools: calls } : {}) } : { outcome: "quiet", ...(calls.length ? { tools: calls } : {}) });
+        stdoutChunks.push(chunk);
+      });
+
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (overflowed || timedOut) return;
+        stderrBytes += chunk.length;
+        if (stderrBytes > CHECK_MAX_BUFFER_BYTES) {
+          overflowed = true;
+          terminateGroup("检查脚本输出超过上限");
+          return;
+        }
+        stderrChunks.push(chunk);
+      });
+
+      child.once("error", (error) => {
+        finish({
+          outcome: "failed",
+          reason: `无法运行检查脚本：${error.message}`,
+          ...(calls.length ? { tools: calls } : {}),
+        });
+      });
+
+      child.once("close", (code, signal) => {
+        if (timedOut) {
+          finish({ outcome: "failed", reason: timeoutReason(), ...(calls.length ? { tools: calls } : {}) });
+          return;
+        }
+        if (overflowed) {
+          finish({ outcome: "failed", reason: "检查脚本输出超过上限", ...(calls.length ? { tools: calls } : {}) });
+          return;
+        }
+        if (code !== 0 || signal) {
+          const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
+          const reason = `退出码 ${typeof code === "number" ? code : "未知"}${stderrText ? `：${stderrText.slice(0, CHECK_ERROR_MAX)}` : ""}`;
+          finish({ outcome: "failed", reason, ...(calls.length ? { tools: calls } : {}) });
+          return;
+        }
+        const output = Buffer.concat(stdoutChunks).toString("utf8").trim();
+        finish(output
+          ? { outcome: "hit", output: output.slice(0, CHECK_OUTPUT_MAX), ...(calls.length ? { tools: calls } : {}) }
+          : { outcome: "quiet", ...(calls.length ? { tools: calls } : {}) });
       });
     });
   }

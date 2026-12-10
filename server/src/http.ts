@@ -166,7 +166,7 @@ async function readLimitedBody(req: Request, maxBytes: number): Promise<Buffer> 
   }
 }
 
-export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string }): Hono {
+export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string; shutdownSignal?: AbortSignal }): Hono {
   const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
   app.use("*", async (c, next) => {
     await next();
@@ -3042,7 +3042,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/events", (c) => {
     // 页面在连接上带自己的 clientId：连接断了就把这台设备的可见性清掉
     const clientId = c.req.query("clientId") ?? "";
+    const shutdownSignal = options.shutdownSignal;
     return streamSSE(c, async (stream) => {
+      if (shutdownSignal?.aborted) return;
       await stream.write(": ok\n\n");
       const detach = runtime.push.attachClient(clientId);
       const unsubscribe = bus.subscribe((event: HobEvent) => {
@@ -3054,7 +3056,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       heartbeat.unref?.();
       try {
         await new Promise<void>((resolveDone) => {
-          c.req.raw.signal.addEventListener("abort", () => resolveDone());
+          if (c.req.raw.signal.aborted || shutdownSignal?.aborted) {
+            resolveDone();
+            return;
+          }
+          const finish = () => {
+            c.req.raw.signal.removeEventListener("abort", finish);
+            shutdownSignal?.removeEventListener("abort", finish);
+            resolveDone();
+          };
+          c.req.raw.signal.addEventListener("abort", finish, { once: true });
+          shutdownSignal?.addEventListener("abort", finish, { once: true });
         });
       } finally {
         clearInterval(heartbeat);

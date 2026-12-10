@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
 import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-manifest.ts";
@@ -13,6 +13,7 @@ import { validatePluginValues, type PluginConfig, type PluginConfigValue } from 
 import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 const SETUP_TIMEOUT_MS = 5 * 60_000;
@@ -130,22 +131,22 @@ function runSetupCommand(
   const env = {
     ...proxyEnvironment(scrubSubprocessEnv(process.env, runtime.memory), runtime.settings.settings.general),
     ...extraEnv,
-    PATH: [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId), process.env.PATH ?? ""].filter(Boolean).join(":"),
+    PATH: [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
   };
   runtime.apps.pushLog(rec, `$ ${command}`, false);
   return new Promise((resolve) => {
     let settled = false;
     const tail: string[] = [];
-    const child = spawn("/bin/bash", ["-c", command], {
+    const child = spawn(resolvePosixShell({ env }), ["-c", command], {
       cwd: codeDir,
       env,
-      detached: true,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try { process.kill(-child.pid!, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* exited */ } }
+      killProcessGroup(child, "SIGKILL");
       const msg = "setup 命令超时";
       runtime.apps.pushLog(rec, msg, true);
       resolve({ ok: false, error: msg });

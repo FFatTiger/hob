@@ -400,6 +400,9 @@ Hob 首页有一列动态，是你和其他助手在后台替用户找来的东�
       "create_group",
       "update_group",
       "manage_topic",
+      "show_settings",
+      "update_settings",
+      "request_secret",
       "message_assistant",
       "message_group",
       "update_todos",
@@ -1988,6 +1991,30 @@ html 只写正文的 HTML 片段（不含 <html>、<head>、<body>），标题�
         "title",
         "note",
         "cwd",
+      ],
+    },
+    {
+      "description": "查看 Hob 自己的设置。不填 area 列出有哪几块设置、各在界面哪里；填 area 返回这一块现在的值、每一项是什么意思、能填什么。密钥只显示配没配。",
+      "name": "show_settings",
+      "params": [
+        "area",
+      ],
+    },
+    {
+      "description": "修改 Hob 自己的设置，和用户在设置页里改一样，改完马上生效。改之前先用 show_settings 看这一块现在的值和每一项能填什么。密钥、令牌、密码这类值不经过你：要填这类值时用 request_secret 请用户自己填。",
+      "name": "update_settings",
+      "params": [
+        "area",
+        "changes",
+      ],
+    },
+    {
+      "description": "请用户填一个密钥、令牌或密码：对话里出一张卡，用户在卡上填，Hob 直接存好，你看不到这个值，只会收到填没填好。",
+      "name": "request_secret",
+      "params": [
+        "area",
+        "field",
+        "reason",
       ],
     },
     {

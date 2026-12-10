@@ -220,7 +220,6 @@ export function findUIOnlyAction(areaId: SettingsAreaId, changes: Record<string,
       }
     }
   }
-  // 跨区常见词兜底：比如在 storage 里传 action: "restore" 或在 providers 里传 action: "delete"
   const actionVal = typeof changes.action === "string" ? changes.action.toLowerCase() : "";
   if (actionVal) {
     for (const spec of UI_ONLY_ACTIONS) {
@@ -228,6 +227,19 @@ export function findUIOnlyAction(areaId: SettingsAreaId, changes: Record<string,
         return spec;
       }
     }
+  }
+  // 跨区保底：明确属于界面独占操作的键即使填错 area 也按界面独占拒绝并指路
+  const globalKeywords: Array<{ id: string; words: string[] }> = [
+    { id: "password", words: ["password", "oldpassword", "newpassword", "loginpassword", "密码", "登录密码"] },
+    { id: "backupRestore", words: ["backuprestore", "stagerestore", "从备份恢复"] },
+    { id: "storageCleanup", words: ["cleanupnow", "runcleanup", "cleannow", "立即清理", "立即执行清理"] },
+    { id: "migrateHome", words: ["migratehome", "迁移数据目录"] },
+    { id: "removeProvider", words: ["deleteprovider", "removeprovider", "删除服务商"] },
+  ];
+  for (const key of Object.keys(changes)) {
+    const lower = key.toLowerCase();
+    const hit = globalKeywords.find((g) => g.words.some((w) => lower.includes(w)));
+    if (hit) return UI_ONLY_ACTIONS.find((spec) => spec.id === hit.id);
   }
   return undefined;
 }
@@ -313,15 +325,23 @@ export async function applySettingsPatch(
   await checkModelsPatch(patch, runtime.settings.settings.models, runtime.models);
 
   // 对话模型防锁死检查：改成新模型之前，先真发一次最短请求；不通就不保存
-  if (options.probeConversation && patch.models?.conversation) {
+  if (options.probeConversation && patch.models) {
     const prevConv = runtime.settings.settings.models.conversation;
-    const nextConv = patch.models.conversation;
-    if (nextConv.ref !== prevConv.ref || nextConv.thinking !== prevConv.thinking) {
-      try {
-        await probeModel(ctx, nextConv.ref, nextConv.thinking);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new SettingsActionError(`对话模型 ${nextConv.ref} 连通检查未通过，已取消保存：${reason}`, 400);
+    if (patch.models.roster && !patch.models.conversation) {
+      const stillInRoster = patch.models.roster.some((entry) => entry.ref === prevConv.ref);
+      if (!stillInRoster) {
+        throw new SettingsActionError(`不能把当前默认对话模型「${prevConv.ref}」从可用名单里移除：请同时指定新的 conversation 模型，或先更换默认对话模型。`, 400);
+      }
+    }
+    if (patch.models.conversation) {
+      const nextConv = patch.models.conversation;
+      if (nextConv.ref !== prevConv.ref || nextConv.thinking !== prevConv.thinking) {
+        try {
+          await probeModel(ctx, nextConv.ref, nextConv.thinking);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new SettingsActionError(`对话模型 ${nextConv.ref} 连通检查未通过，已取消保存：${reason}`, 400);
+        }
       }
     }
   }
@@ -1860,7 +1880,7 @@ export function listSettingsAreas(): Array<{ id: SettingsAreaId; name: string; s
   }));
 }
 
-const SECRET_KEY_RE = /(?:^|\.|_)(?:key|apikey|token|password|secret|secrets|keys|sshkey|sshpassword|s3accesskey|s3secretkey|webdavpassword|clearsecrets)$/i;
+const SECRET_KEY_RE = /(?:^|[._])(?:key|apikey|token|password|secret|secrets|keys|sshkey|sshpassword|s3accesskey|s3secretkey|webdavpassword|clearsecrets)$|(?:Key|Token|Password|Secret|Secrets|Keys)$/;
 
 function findSecretKeyInChanges(value: unknown, path = ""): string | undefined {
   if (!value || typeof value !== "object") return undefined;

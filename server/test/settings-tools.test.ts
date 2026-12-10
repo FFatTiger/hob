@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { setLocale } from "../../shared/i18n.ts";
 import { answerCard } from "../src/actions.ts";
 import { applyNetworkProxy } from "../src/network-proxy.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -260,6 +261,68 @@ describe("主助手设置工具（show_settings / update_settings / request_secr
       expect(answerSpy).toHaveBeenCalledTimes(2);
       expect(answerSpy.mock.calls[1]![1]).toContain("取消");
     } finally {
+      hob.close();
+    }
+  });
+
+  it("update_settings writes centered gray notes for 1/2/many items and broadcasts settings event", async () => {
+    const hob = makeHob();
+    try {
+      const busEvents: string[] = [];
+      const stopListen = hob.runtime.bus.subscribe((ev) => {
+        if (ev.type === "settings") busEvents.push(ev.type);
+      });
+      const tools = buildRouterTools(hob.runtime, "hob");
+      const update = tools.find((t) => t.name === "update_settings")!;
+
+      // 1 项
+      const r1 = await update.execute("n1", { area: "appearance", changes: { theme: "dark" } });
+      expect(r1.isError).toBeUndefined();
+      expect(busEvents).toHaveLength(1);
+      // 2 项
+      const r2 = await update.execute("n2", { area: "appearance", changes: { theme: "light", avatarBackground: false } });
+      expect(r2.isError).toBeUndefined();
+      expect(busEvents).toHaveLength(2);
+      // 多项超过 24 字：合并成「等 N 项」
+      const r3 = await update.execute("n3", {
+        area: "general",
+        changes: {
+          timezone: "America/New_York",
+          proxy: "http://127.0.0.1:8080",
+          noProxy: "127.0.0.1,localhost",
+          showPage: false,
+          aboutYou: { notes: "喜欢喝咖啡" },
+        },
+      });
+      expect(r3.isError).toBeUndefined();
+      expect(busEvents).toHaveLength(3);
+
+      // 英文环境下的灰字
+      const r4 = await update.execute("n4", { area: "appearance", changes: { theme: "dark", locale: "en" } });
+      expect(r4.isError).toBeUndefined();
+      const r5 = await update.execute("n5", {
+        area: "general",
+        changes: {
+          timezone: "UTC",
+          noProxy: "localhost",
+          showPage: true,
+          aboutYou: { notes: "coffee" },
+        },
+      });
+      expect(r5.isError).toBeUndefined();
+
+      const notes = hob.runtime.router.items("hob").items.filter((item) => item.kind === "note");
+      expect(notes.map((n) => n.text)).toEqual([
+        "设置已修改 · 主题",
+        "设置已修改 · 主题、头像彩色圆底",
+        "设置已修改 · 时区、网络代理 等 5 项",
+        "Updated settings · theme, interface language",
+        "Updated settings · timezone, proxy bypass rules (4 items)",
+      ]);
+      expect(notes.every((n) => n.kind === "note" && n.icon === "info")).toBe(true);
+      stopListen();
+    } finally {
+      setLocale("zh-CN");
       hob.close();
     }
   });

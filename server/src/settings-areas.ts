@@ -18,7 +18,7 @@ import {
   cleanupSettings,
 } from "../../shared/cleanup.ts";
 import { FEED_DAILY_LIMITS, FEED_SEARCH_BUDGETS, feedSettings } from "../../shared/feed.ts";
-import { setLocale } from "../../shared/i18n.ts";
+import { setLocale, t } from "../../shared/i18n.ts";
 import { PROACTIVE_DAILY_LIMITS, PROACTIVE_INTERVALS, proactiveSettings } from "../../shared/proactive.ts";
 import { SEARCH_PROVIDERS, type SearchProviderName } from "../../shared/search.ts";
 import type {
@@ -88,6 +88,10 @@ export interface SettingsAreaContext {
   runtime: HobRuntime;
   home: string;
   releaseSessions: () => void;
+}
+
+function emitSettingsChanged(ctx: SettingsAreaContext): void {
+  ctx.runtime.bus.emit({ type: "settings", settings: ctx.runtime.settings.get() });
 }
 
 export class SettingsActionError extends Error {
@@ -370,6 +374,7 @@ export async function applySettingsPatch(
   runtime.backup.reload();
   runtime.cleanup.reload();
   if (!backgroundSettings(next.settings.general).followUp) runtime.router.clearAllSuggestions();
+  emitSettingsChanged(ctx);
   return next;
 }
 
@@ -410,6 +415,7 @@ export function updateDesktopSettings(
   if (input.token !== undefined) writeSecret(ctx.home, "desktop:token", input.token);
   ctx.releaseSessions();
   ctx.runtime.desktopEvents.restart();
+  emitSettingsChanged(ctx);
   return ctx.runtime.desktop.view();
 }
 
@@ -425,6 +431,7 @@ export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<D
 export function updateBackupSettings(ctx: SettingsAreaContext, body: BackupSaveBody): ReturnType<HobRuntime["backup"]["view"]> {
   const saved = ctx.runtime.backup.saveConfig(body);
   if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  emitSettingsChanged(ctx);
   return saved;
 }
 
@@ -449,6 +456,7 @@ export async function updateModelThinking(
   await ctx.runtime.providers.apply();
   const thinking = await ctx.runtime.providers.thinkingOf(ref);
   if (!thinking) throw new SettingsActionError(`模型 ${ref} 不在已配置的服务商里。`, 400);
+  emitSettingsChanged(ctx);
   return { settings: next, thinking };
 }
 
@@ -462,6 +470,7 @@ export async function updateUsagePrice(
   if (!model) throw new SettingsActionError("未指定模型。", 400);
   const next = ctx.runtime.settings.setUsagePrice(revision, model, price);
   if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  emitSettingsChanged(ctx);
   return { settings: next, price: await ctx.runtime.usage.priceOf(model) };
 }
 
@@ -474,6 +483,7 @@ export async function updateClaudeSettings(
   if (!settings) throw new SettingsActionError("设置已更改，请刷新后重试。", 409);
   await ctx.runtime.providers.apply();
   ctx.releaseSessions();
+  emitSettingsChanged(ctx);
   return {
     settings,
     status: await claudeStatus(ctx.home, settings.settings.claude?.executable || undefined),
@@ -511,6 +521,7 @@ export async function updateProviderSetting(
   }
   const view = await ctx.runtime.providers.put(id, body);
   ctx.releaseSessions();
+  emitSettingsChanged(ctx);
   return view;
 }
 
@@ -530,6 +541,7 @@ export function updateMemoryProviderSetting(
   if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
   ctx.runtime.memory.onConfigChanged();
   ctx.releaseSessions();
+  emitSettingsChanged(ctx);
   return next;
 }
 
@@ -550,6 +562,7 @@ export function updateSearchSettings(
     }
   }
   ctx.releaseSessions();
+  emitSettingsChanged(ctx);
   return settings;
 }
 
@@ -598,6 +611,7 @@ export async function updateEmbeddingSettings(
   } else if (keyChanged) {
     await ctx.runtime.knowledge.reindex();
   }
+  emitSettingsChanged(ctx);
   return { settings, keyConfigured: Boolean(embeddingKey(ctx.home)) };
 }
 
@@ -631,6 +645,7 @@ export function updateImageSettings(
     writeSecret(ctx.home, IMAGE_KEY_SECRET, apiKey.trim());
   }
   ctx.releaseSessions();
+  emitSettingsChanged(ctx);
   return { settings, keyConfigured: Boolean(imageKey(ctx.home)) };
 }
 
@@ -1062,7 +1077,7 @@ const PROVIDERS_AREA: SettingsArea = {
       }
     }
     return {
-      changed: [saved?.kind === "custom" ? `服务商「${saved.name}」` : `服务商「${id}」`],
+      changed: [t("服务商「{name}」", { name: saved?.kind === "custom" ? saved.name : id })],
       details: [`${existed ? "已更新" : "已添加"}服务商 ${id}`],
       effectiveNote: "已立即生效。",
       testResult,
@@ -1221,6 +1236,7 @@ const MEMORY_AREA: SettingsArea = {
       saveKiokuConnection(ctx.home, { baseUrl: kioku.baseUrl });
       ctx.runtime.memory.onConfigChanged();
       ctx.releaseSessions();
+      emitSettingsChanged(ctx);
       changed.push(labelOf("kioku"));
       details.push(`Kioku 地址：${kioku.baseUrl}`);
       const conn = kiokuConnection(ctx.home);
@@ -1241,6 +1257,7 @@ const MEMORY_AREA: SettingsArea = {
       saveLoreConnection(ctx.home, { baseUrl: lore.baseUrl });
       ctx.runtime.memory.onConfigChanged();
       ctx.releaseSessions();
+      emitSettingsChanged(ctx);
       changed.push(labelOf("lore"));
       details.push(`Lore 地址：${lore.baseUrl}`);
       const conn = loreConnection(ctx.home);
@@ -2129,6 +2146,7 @@ export async function saveSecretField(
       saveKiokuConnection(ctx.home, { baseUrl: conn.baseUrl, apiKey: value });
       ctx.runtime.memory.onConfigChanged();
       ctx.releaseSessions();
+      emitSettingsChanged(ctx);
       const probe = await new KiokuService({ home: ctx.home }).probe({});
       return {
         label: resolved.label,
@@ -2141,6 +2159,7 @@ export async function saveSecretField(
       saveLoreConnection(ctx.home, { baseUrl: conn.baseUrl, token: value });
       ctx.runtime.memory.onConfigChanged();
       ctx.releaseSessions();
+      emitSettingsChanged(ctx);
       const probe = await testLoreConnection(ctx.home, {});
       return {
         label: resolved.label,

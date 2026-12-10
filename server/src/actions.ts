@@ -462,7 +462,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   try {
     await router.answerEvent(record.owner.assistantId, reply, placeOf(record));
   } catch {
-    return { status: 503, body: { error: "密钥已保存，但没有送回助手" } };
+    return { status: 503, body: { error: t("密钥已保存，但没有送回助手") } };
   }
   return { status: 200, body: { card: answered } };
 }

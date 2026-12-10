@@ -434,6 +434,35 @@ describe("全局实时连接（WebSocket 优先，不支持时退回 SSE）", ()
 
     unsub();
   });
+
+  it("收到 settings 推送事件时同步更新 store 的 settings、theme、locale 与 settingsTick", async () => {
+    mockStoreApi();
+    await store.login("pw");
+    FakeWebSocket.instances[0].open();
+    const tickBefore = store.getState().settingsTick;
+
+    FakeWebSocket.instances[0].receive(JSON.stringify({
+      type: "settings",
+      settings: {
+        version: 1,
+        revision: 42,
+        settings: {
+          general: { theme: "dark", locale: "en", showPage: true, background: { followUp: false } },
+          providers: [],
+          models: { conversation: { ref: "p/m", thinking: "off" }, work: { ref: "p/m", thinking: "off" }, roster: [] },
+          memory: { provider: "off" },
+          image: { source: "off" },
+          search: [],
+        },
+      },
+    }));
+
+    const next = store.getState();
+    expect(next.settings.revision).toBe(42);
+    expect(next.theme).toBe("dark");
+    expect(next.locale).toBe("en");
+    expect(next.settingsTick).toBe(tickBefore + 1);
+  });
 });
 
 /** store 走真实的 realApi.events（假 WebSocket），其余接口打桩。 */

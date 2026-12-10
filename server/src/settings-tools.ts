@@ -28,6 +28,21 @@ function endTurn(text: string) {
   return { content: [{ type: "text" as const, text }], details: undefined, terminate: true };
 }
 
+function formatSettingsChangedNote(changed: string[]): string {
+  const translated = changed.map((item) => t(item));
+  const sep = t("、");
+  const joined = translated.join(sep);
+  const summary = translated.length <= 2 || [...joined].length <= 24
+    ? joined
+    : t("{first}{sep}{second} 等 {n} 项", {
+        first: translated[0]!,
+        sep,
+        second: translated[1]!,
+        n: translated.length,
+      });
+  return t("设置已修改 · {summary}", { summary });
+}
+
 export function buildSettingsTools(
   runtime: HobRuntime,
   assistantId: string,
@@ -82,6 +97,13 @@ export function buildSettingsTools(
         }
         try {
           const outcome = await updateSettingsArea(ctx, area, params.changes as Record<string, unknown>);
+          if (outcome.changed.length > 0) {
+            await runtime.router.addItem(
+              assistantId,
+              { kind: "note", icon: "info", text: formatSettingsChangedNote(outcome.changed) },
+              place,
+            );
+          }
           const parts: string[] = [];
           if (outcome.details.length) parts.push(outcome.details.join("；"));
           else parts.push("设置未发生变化（与当前值相同）。");

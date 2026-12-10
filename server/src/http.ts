@@ -1136,6 +1136,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
     if (!view) return c.json({ error: "服务商不存在" }, 404);
     router.releaseSessions();
+    runtime.bus.emit({ type: "settings", settings: runtime.settings.get() });
     return c.json(view);
   });
 

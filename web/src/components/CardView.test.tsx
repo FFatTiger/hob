@@ -449,4 +449,78 @@ describe("CardView", () => {
     expect(css).toContain("margin: var(--sp-8) 0 var(--sp-3);");
     expect(css).toContain(".hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-4); }");
   });
+
+  it("renders request_secret card in open, saved, and cancelled states", () => {
+    const baseSecret: CardRecord = {
+      id: "c-secret",
+      owner: { type: "assistant", assistantId: "hob" },
+      secret: { area: "providers", field: "key:demo", label: "服务商「演示」的 API Key" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "服务商「演示」的 API Key", subtitle: "用于连接你的自定义模型接口。" },
+        body: {
+          elements: [
+            {
+              tag: "form",
+              name: "secret_form",
+              elements: [
+                { tag: "input", name: "secret", input_type: "password", placeholder: "请输入服务商「演示」的 API Key", required: true },
+                { tag: "button", text: "取消", type: "default", behaviors: [{ type: "callback", value: { kind: "cancel" } }] },
+                { tag: "button", text: "保存", type: "primary_filled", form_action_type: "submit", behaviors: [{ type: "callback", value: { kind: "save" } }] },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const openHtml = renderToStaticMarkup(<CardView record={baseSecret} fresh bare />);
+    expect(openHtml).toContain("Hob · 设置密钥");
+    expect(openHtml).toContain("内容只保存到本机，助手看不到");
+    expect(openHtml).toContain('type="password"');
+    expect(openHtml).toContain("取消");
+    expect(openHtml).toContain('type="submit"');
+    expect(openHtml).toContain("保存");
+
+    const savedHtml = renderToStaticMarkup(
+      <CardView
+        record={{
+          ...baseSecret,
+          status: "done",
+          result: {
+            action: { tag: "button", kind: "save" },
+            buttonText: "保存",
+            fields: { "服务商「演示」的 API Key": "••••••" },
+            values: { secret: "••••••" },
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(savedHtml).toContain("hc-disabled");
+    expect(savedHtml).toContain("••••••");
+    expect(savedHtml).not.toContain("hc-result-list");
+    expect(savedHtml).toMatch(/class="hob-btn hob-btn-primary hc-btn-chosen"[^>]*disabled=""/);
+
+    const cancelledHtml = renderToStaticMarkup(
+      <CardView
+        record={{
+          ...baseSecret,
+          status: "done",
+          result: {
+            action: { tag: "button", kind: "cancel" },
+            buttonText: "取消",
+            fields: {},
+            values: {},
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(cancelledHtml).toContain("hc-disabled");
+    expect(cancelledHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""/);
+  });
 });

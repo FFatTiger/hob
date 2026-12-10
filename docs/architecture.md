@@ -740,6 +740,8 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 - `aboutYou` 进了所有助手的系统提示词（“关于用户”一节：填了哪行出哪行，全空就不出）。
 - 密码：`config.json` 只存 scrypt 哈希（带盐）；首次启动时把明文 `password` 或 `HOB_PASSWORD` 转成哈希写回。`POST /api/password {old, new}` 旧的不对 → 403。
 - 密钥（服务商 Key、图像生成 Key）存 `HOB_HOME/system/secrets.json`，0600、原子写，接口只写不读回。
+- **统一登记表（`server/src/settings-areas.ts`）**：把设置页的 18 块配置与只读信息（`general`、`appearance`、`rules`、`push`、`providers`、`models`、`memory`、`image`、`knowledge`、`search`、`skills`、`desktop`、`apps`、`work`、`storage`、`usage`、`background`、`about`）集中登记，HTTP 设置接口（`server/src/http.ts`）与主助手设置工具共用同一份参数校验、持久化、连接测试和生效动作（重载定时、清理或重置会话、更新全局代理、刷新知识库/记忆/目录等），修改后统一广播 `HobEvent { type: "settings", settings }` 让已打开的设置页与组件实时刷新；另有五项不可撤销或影响登录/数据的操作（`UI_ONLY_ACTIONS`：改登录密码、从备份恢复、立即执行清理、迁移数据目录、删除服务商）只保留在界面，不开放给工具。
+- **主助手设置工具（`server/src/settings-tools.ts`）**：仅对 `primary: true` 的主助手在 1 对 1 主对话中提供 `show_settings`、`update_settings`、`request_secret`（其他助手、任务、群聊与话题均不提供）。代码层面硬性拦住三类风险：修改默认对话模型或活跃对话模型正在使用的自定义服务商传输配置前，先发最短探测请求验证连通，不通则拒绝保存；`update_settings` 的 `changes` 中若出现密钥字段一律拒绝，必须改用 `request_secret` 发密码卡由用户直接写入 `secrets.json`（明文不经模型上下文，不进 `cards.json`、会话文件、事件流或工具返回）；命中 `UI_ONLY_ACTIONS` 时明确拒绝并指到设置界面路径。每次 `update_settings` 产生实际变更时，在对话中落一条居中的灰色系统提示（`kind: "note"`, `icon: "info"`，「设置已修改 · …」）。
 
 ## 思考档
 

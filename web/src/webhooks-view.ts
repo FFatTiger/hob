@@ -2,6 +2,7 @@
 import type { AssistantSummary } from "../../shared/types.ts";
 import {
   DEFAULT_ASSISTANT_MAX_PENDING_RUNS,
+  MAX_PENDING_RUNS_LIMIT,
   type WebhookAttempt,
   type WebhookView,
   type WebhooksView,
@@ -117,4 +118,31 @@ export function filterAttemptsByAssistant(
     );
   }
   return attempts.filter((attempt) => ownerByWebhookId.get(attempt.webhookId) === filterAssistantId);
+}
+
+/**
+ * 归一化助手筛选值：当选中的选项在当前列表中已不存在（例如删光「已删除助手」下最后一条 Webhook，
+ * 或原选中助手已删除）时，自动回退回 ALL_ASSISTANTS_FILTER（全部助手）。
+ */
+export function normalizeAssistantFilter(
+  filterAssistantId: string,
+  assistants: readonly AssistantSummary[],
+  hasDeletedGroup: boolean,
+): string {
+  if (filterAssistantId === ALL_ASSISTANTS_FILTER) return ALL_ASSISTANTS_FILTER;
+  if (filterAssistantId === DELETED_ASSISTANT_GROUP_ID) {
+    return hasDeletedGroup ? DELETED_ASSISTANT_GROUP_ID : ALL_ASSISTANTS_FILTER;
+  }
+  return assistants.some((assistant) => assistant.id === filterAssistantId)
+    ? filterAssistantId
+    : ALL_ASSISTANTS_FILTER;
+}
+
+/** 解析并发上限输入（1–MAX_PENDING_RUNS_LIMIT 的整数）；不合法返回 null。 */
+export function parsePendingRunsLimit(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < 1 || value > MAX_PENDING_RUNS_LIMIT) return null;
+  return value;
 }

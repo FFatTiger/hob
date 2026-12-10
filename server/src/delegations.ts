@@ -28,12 +28,21 @@ export class DelegationManager {
     });
   }
 
-  async start(from: string, to: string, text: string, files: string[] = [], signal?: AbortSignal, fromTopicId?: string): Promise<Delegation> {
+  async start(
+    from: string,
+    to: string,
+    text: string,
+    files: string[] = [],
+    signal?: AbortSignal,
+    fromTopicId?: string,
+    options?: { externalDriven?: boolean },
+  ): Promise<Delegation> {
     const source = this.runtime.store.assistant(from);
     const target = this.runtime.store.assistant(to);
     if (!source || !target || from === to) throw new Error("目标助手不存在或不能转交给自己。");
     signal?.throwIfAborted();
-    const delegation: Delegation = {
+    const externalDriven = Boolean(options?.externalDriven);
+    const stored: StoredDelegation = {
       id: newId("dg-"),
       from,
       to,
@@ -44,8 +53,10 @@ export class DelegationManager {
       jobIds: [],
       approvalIds: [],
       ...(fromTopicId ? { fromTopicId } : {}),
+      ...(externalDriven ? { externalDriven: true } : {}),
     };
-    this.runtime.store.saveDelegation(delegation);
+    const delegation = publicDelegation(stored);
+    this.runtime.store.saveDelegation(stored);
     const fromPlace = fromTopicId ? { topicId: fromTopicId } : undefined;
     try {
       await this.runtime.router.addItem(from, { kind: "delegation", delegationId: delegation.id }, fromPlace);
@@ -57,7 +68,10 @@ export class DelegationManager {
       throw error;
     }
     this.runtime.bus.emit({ type: "delegation", delegation });
-    void this.runtime.router.relay(to, `转自「${source.name}」：${text}`, delegation.id, files.length ? { files } : undefined, text).catch((error: unknown) => {
+    const relayDetails = files.length || externalDriven
+      ? { ...(files.length ? { files } : {}), ...(externalDriven ? { externalDriven: true } : {}) }
+      : undefined;
+    void this.runtime.router.relay(to, `转自「${source.name}」：${text}`, delegation.id, relayDetails, text).catch((error: unknown) => {
       this.turnEnded(delegation.id, error instanceof Error ? error.message : String(error), true);
     });
     return delegation;
@@ -70,7 +84,8 @@ export class DelegationManager {
       const forwarded = this.runtime.router.messageHistory(record.to).find((item) => item.kind === "user" && item.from?.delegationId === record.id);
       if (forwarded?.kind === "user") files = forwarded.files;
     }
-    return this.start(record.from, record.to, record.text, files, undefined, record.fromTopicId);
+    const stored = this.runtime.store.internalDelegation(record.id);
+    return this.start(record.from, record.to, record.text, files, undefined, record.fromTopicId, stored?.externalDriven ? { externalDriven: true } : undefined);
   }
 
   takeOver(to: string, place?: Place): void {
@@ -181,10 +196,17 @@ export class DelegationManager {
     return true;
   }
 
-  returnTo(id: string, text: string, reason: string): void {
+  returnTo(id: string, text: string, reason: string, options?: { externalDriven?: boolean }): void {
     const record = this.runtime.store.internalDelegation(id);
     if (!record || record.turnFinished) throw new Error("转交已结束，无法退回");
-    this.runtime.store.saveDelegation({ ...record, status: "returned", reply: `退回：${reason}`, returnedText: text, turnFinished: true });
+    this.runtime.store.saveDelegation({
+      ...record,
+      status: "returned",
+      reply: `退回：${reason}`,
+      returnedText: text,
+      turnFinished: true,
+      ...(options?.externalDriven || record.externalDriven ? { externalDriven: true } : {}),
+    });
     this.update(id);
   }
 
@@ -226,7 +248,12 @@ export class DelegationManager {
     const urgent = record.status === "stuck" || record.status === "interrupted";
     const fromPlace = record.fromTopicId ? { topicId: record.fromTopicId } : undefined;
     const files = record.status === "takenOver" ? undefined : filterSafeFiles(record.resultFiles, this.runtime.home);
-    void this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, ...(files?.length ? [files] : [])).then((received) => {
+    const deliverPromise = record.externalDriven
+      ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files?.length ? files : undefined, true)
+      : files?.length
+        ? this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace, files)
+        : this.runtime.router.delegationResult(record.from, record.id, record.pendingResult, urgent, fromPlace);
+    void deliverPromise.then((received) => {
       if (!received) {
         console.error(`转交结果投递未完成（delegation=${record.id}, from=${record.from}），保留待投递状态`);
         return;
@@ -274,7 +301,12 @@ export class DelegationManager {
             t("「{name}」交回了转交的结果，话题已重新打开", { name }),
           );
         }
-        await this.runtime.router.event(record.from, `转交给「${name}」的事因服务重启中断`, { urgent: true }, fromPlace);
+        await this.runtime.router.event(
+          record.from,
+          `转交给「${name}」的事因服务重启中断`,
+          { urgent: true, ...(record.externalDriven ? { externalDriven: true } : {}) },
+          fromPlace,
+        );
       })().catch((error) => console.error("中断转交通知投递失败：", error));
     }
   }

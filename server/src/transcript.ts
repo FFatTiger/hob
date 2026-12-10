@@ -32,8 +32,9 @@ export const JOB_REMINDER_LEAD = "已经运行 ";
 
 /** 送进任务会话的超时提醒：过程里记成 Hob 的提醒，不算用户或助手说的话。args 里的分钟数给界面写自己的那句。 */
 export function reminderStep(id: string, at: string, text: string): JobStep {
-  const match = /^已经运行 (\d+) 分钟，超过.*?预计的 (\d+) 分钟/.exec(text);
-  return { id, kind: "text", at, from: "hob", text, ...(match ? { args: { minutes: Number(match[1]), expect: Number(match[2]) } } : {}) };
+  const safe = redactWebhookSecrets(text);
+  const match = /^已经运行 (\d+) 分钟，超过.*?预计的 (\d+) 分钟/.exec(safe);
+  return { id, kind: "text", at, from: "hob", text: safe, ...(match ? { args: { minutes: Number(match[1]), expect: Number(match[2]) } } : {}) };
 }
 const AUTO_FOLLOW_UP = "这一轮结束了，还没有交结果。";
 
@@ -392,7 +393,7 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
         seenUser = true; // 第一句是任务说明，详情头部已经有
         continue;
       }
-      steps.push({ id: `u${message.timestamp ?? at}`, kind: "text", at, from: "user", text: isSedimentPrompt(text) ? "沉淀技能" : text });
+      steps.push({ id: `u${message.timestamp ?? at}`, kind: "text", at, from: "user", text: isSedimentPrompt(text) ? "沉淀技能" : redactWebhookSecrets(text) });
     }
   }
   return steps;

@@ -112,9 +112,10 @@ export type StoredDelegation = Delegation & {
   pendingResult?: string;
   resultFiles?: string[];
   topics?: Record<string, "pending" | "done" | "failed">;
+  externalDriven?: boolean;
 };
 export function publicDelegation(record: StoredDelegation): Delegation {
-  const { pendingResult: _pending, resultFiles: _files, topics: _topics, ...visible } = record;
+  const { pendingResult: _pending, resultFiles: _files, topics: _topics, externalDriven: _externalDriven, ...visible } = record;
   return visible;
 }
 

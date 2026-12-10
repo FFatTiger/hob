@@ -93,6 +93,8 @@ export { EVENT_TYPE, ITEM_TYPE, ITEM_UPDATE_TYPE, USER_TYPE };
 const CONTEXT_TYPE = "hob.context";
 /** 内部重启恢复标记（不进上下文、不显示在界面），防止非续跑会话在多次重启时重复写提示行。 */
 const RESTART_TYPE = "hob.restart";
+/** 群成员会话回合来源标记（不进上下文、不显示在界面），供重启恢复准确还原 userInitiated / externalDriven。 */
+const TURN_ORIGIN_TYPE = "hob.turn_origin";
 /** 闲置整理失败标记（不进上下文、不显示在界面），防止同一轮同一模型每 10 分钟重复白试。 */
 const COMPACTION_FAILED_TYPE = "hob.compaction.failed";
 const SHUTDOWN_TURNS_FILE = "interrupted-turns.json";
@@ -367,6 +369,7 @@ interface InterruptedInspection {
   interruptedReason?: InterruptedReason;
   interruptedToolNames: string[];
   eventDetails?: EventDetails;
+  turnOrigin: { userInitiated: boolean; externalDriven: boolean };
   undeliveredUser?: UndeliveredUser;
   lastUserMessageAt?: number;
   alreadyNoted: boolean;
@@ -377,6 +380,8 @@ interface ShutdownTurnRecord {
   assistantId: string;
   place: Place;
   stoppedAt: string;
+  userInitiated?: boolean;
+  externalDriven?: boolean;
 }
 
 interface ResumeTask {
@@ -385,7 +390,7 @@ interface ResumeTask {
   place: Place;
   file: string;
   inspection: InterruptedInspection;
-  token: { assistantId: string; place: Place; cancelled: boolean };
+  token: { assistantId: string; place: Place; cancelled: boolean; userInitiated?: boolean; externalDriven?: boolean };
 }
 
 function danglingToolCallResultText(toolName: string): string {
@@ -481,6 +486,7 @@ function inspectInterruptedSession(
   branch: SessionEntry[],
   projectionEntries: ProjectedSessionEntry[],
   fromShutdown: boolean,
+  options: { isGroup?: boolean; shutdownRecord?: ShutdownTurnRecord } = {},
 ): InterruptedInspection {
   let lastUserMessageAt: number | undefined;
   for (const entry of branch) {
@@ -599,8 +605,125 @@ function inspectInterruptedSession(
     }
   }
 
+  const hasInterruptedExistingTurn = Boolean(interruptedReason);
   if (!interruptedReason && (undeliveredUser || fromShutdown)) {
     interruptedReason = undeliveredUser ? "user_message" : "shutdown";
+  }
+
+  if (undeliveredUser && !hasInterruptedExistingTurn && !fromShutdown) {
+    // 待续跑的是已结束回合之后的独立新用户消息，跳过旧已完成回合回溯，避免被上轮 Webhook 误降权
+    return {
+      danglingTools,
+      interruptedReason,
+      interruptedToolNames,
+      eventDetails,
+      turnOrigin: { userInitiated: true, externalDriven: false },
+      undeliveredUser,
+      lastUserMessageAt,
+      alreadyNoted,
+      alreadyDeclinedResume,
+    };
+  }
+
+  // 向上回溯至最近一条回合边界（用户消息或 EVENT_TYPE），还原被打断回合的真实来源（防重启洗白 externalDriven / 非用户事件）
+  const branchIndexById = new Map<string, number>();
+  for (let i = 0; i < branch.length; i += 1) {
+    branchIndexById.set(branch[i]!.id, i);
+  }
+  const groupOriginBefore = (entryId: string): { userInitiated: boolean; externalDriven: boolean } | undefined => {
+    const idx = branchIndexById.get(entryId);
+    if (idx === undefined) return undefined;
+    for (let j = idx - 1; j >= 0; j -= 1) {
+      const prev = branch[j]!;
+      if (prev.type === "custom" && prev.customType === TURN_ORIGIN_TYPE) {
+        const data = prev.data as { userInitiated?: boolean; externalDriven?: boolean } | undefined;
+        return { userInitiated: Boolean(data?.userInitiated), externalDriven: Boolean(data?.externalDriven) };
+      }
+      if (
+        prev.type === "message" ||
+        prev.type === "custom_message" ||
+        prev.type === "compaction" ||
+        prev.type === "branch_summary"
+      ) {
+        break;
+      }
+    }
+    return undefined;
+  };
+
+  let sawTrigger = false;
+  let sawUserTrigger = false;
+  let eventUserInitiated = false;
+  let eventExternalDriven = false;
+  let latestEventDetails: EventDetails | undefined;
+  let pendingToolResultsAfterTrigger: Array<{ toolName: string; isError?: boolean }> = [];
+
+  for (let i = lastTurnIdx; i >= 0; i -= 1) {
+    const proj = projectionEntries[i]!;
+    if (proj.messages.some((msg) => msg.role === "compactionSummary" || msg.role === "branchSummary")) break;
+    const src = proj.sourceEntry;
+    if (src.type === "custom_message" && src.customType === EVENT_TYPE) {
+      const details = src.details as EventDetails | undefined;
+      if (!latestEventDetails) latestEventDetails = details;
+      sawTrigger = true;
+      if (details?.externalDriven || details?.webhookId) eventExternalDriven = true;
+      if (details?.userInitiated) eventUserInitiated = true;
+      pendingToolResultsAfterTrigger = [];
+      continue;
+    }
+    if (src.type === "message" && src.message.role === "user") {
+      if (options.isGroup) {
+        const recorded = groupOriginBefore(src.id);
+        if (recorded) {
+          if (recorded.userInitiated) sawUserTrigger = true;
+          if (recorded.externalDriven) eventExternalDriven = true;
+        } else {
+          const text = messageText(src.message.content);
+          if (text.includes("[hob-event]")) {
+            if (/Webhook/i.test(text)) eventExternalDriven = true;
+          } else {
+            sawUserTrigger = true;
+          }
+        }
+      } else {
+        sawUserTrigger = true;
+      }
+      sawTrigger = true;
+      pendingToolResultsAfterTrigger = [];
+      continue;
+    }
+    if (src.type === "message" && src.message.role === "toolResult") {
+      if (sawTrigger) {
+        pendingToolResultsAfterTrigger.push({ toolName: src.message.toolName, isError: src.message.isError });
+      }
+      continue;
+    }
+    if (src.type === "message" && src.message.role === "assistant") {
+      if (!sawTrigger) continue;
+      const blocks = Array.isArray(src.message.content) ? src.message.content : [];
+      const hasToolCalls = blocks.some((part) => part && typeof part === "object" && part.type === "toolCall");
+      if (!hasToolCalls) break;
+      const terminatedPreviousTurn =
+        pendingToolResultsAfterTrigger.length > 0 &&
+        pendingToolResultsAfterTrigger.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError);
+      if (terminatedPreviousTurn) break;
+      if (pendingToolResultsAfterTrigger.length === 0 && (src.message.stopReason === "error" || src.message.stopReason === "aborted")) {
+        break;
+      }
+    }
+  }
+
+  if (!eventDetails && latestEventDetails) eventDetails = latestEventDetails;
+  const externalDriven = Boolean(eventExternalDriven || options.shutdownRecord?.externalDriven);
+  let userInitiated = false;
+  if (!externalDriven) {
+    if (undeliveredUser) {
+      userInitiated = true;
+    } else if (sawTrigger) {
+      userInitiated = (sawUserTrigger || eventUserInitiated) && options.shutdownRecord?.userInitiated !== false;
+    } else if (options.shutdownRecord) {
+      userInitiated = Boolean(options.shutdownRecord.userInitiated);
+    }
   }
 
   return {
@@ -608,6 +731,7 @@ function inspectInterruptedSession(
     interruptedReason,
     interruptedToolNames,
     eventDetails,
+    turnOrigin: { userInitiated, externalDriven },
     undeliveredUser,
     lastUserMessageAt,
     alreadyNoted,
@@ -719,7 +843,7 @@ export class RouterManager {
   private idleChecked = new Map<string, number>();
   private disposed = false;
   /** 启动后正在排队的自动续跑会话（键 → 任务令牌，供 isBusy / waitIdle / cancelPendingResume 使用）。 */
-  private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean }>();
+  private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean; userInitiated?: boolean; externalDriven?: boolean }>();
   private resumeQueue: Promise<void> = Promise.resolve();
   private recoveringPromise?: Promise<void>;
   private idleCompacting = false;
@@ -1525,6 +1649,9 @@ export class RouterManager {
       const delegationId = details?.handoverTopicId ? this.runtime.delegations.resumeForTopic(details.handoverTopicId) : details?.delegationId;
       state.turnDelegation ||= Boolean(delegationId);
       state.turnWorkDone ||= details?.workDone !== false;
+      state.turnUserInitiated = Boolean(details?.userInitiated);
+      state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
+      state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
       state.turnRoutine = details?.routineTrigger;
       if (delegationId && delegationId !== state.currentDelegationId) {
         state.currentDelegationId = delegationId;
@@ -2194,7 +2321,7 @@ export class RouterManager {
   }
 
   async addCard(assistantId: string, record: CardRecord, place?: Place): Promise<Item> {
-    const card: CardRecord = { ...record, ...placeFields(place) };
+    const card: CardRecord = redactDeep({ ...record, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
     this.bus.emit({ type: "card", card });
@@ -2212,8 +2339,9 @@ export class RouterManager {
   }
 
   updateCard(record: CardRecord): void {
-    this.store.saveCard(record);
-    this.bus.emit({ type: "card", card: record });
+    const safe = redactDeep(record);
+    this.store.saveCard(safe);
+    this.bus.emit({ type: "card", card: safe });
   }
 
   /** 插件出的卡（回调卡、MCP 表单卡）放进对话，返回卡片 id；之后用 actions 的 settlePluginCard 结算。 */
@@ -2441,12 +2569,6 @@ export class RouterManager {
     }
     try {
       this.touch(state);
-      state.turnWorkDone ||= details?.workDone !== false;
-      state.turnOnOutcome = onOutcome;
-      state.turnUserInitiated ||= Boolean(details?.userInitiated);
-      state.turnExternalDriven ||= Boolean(details?.externalDriven || details?.webhookId);
-      state.turnBypassBusy ||= Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
-      state.turnDelegation ||= Boolean(details?.delegationId);
       this.armStall(state);
       this.publishBusy(state);
       await this.waitForCompaction(state);
@@ -2473,10 +2595,17 @@ export class RouterManager {
       const message = { customType: EVENT_TYPE, content, display: false, details };
       if (session.isStreaming) {
         // 上面几步等待的空当里用户的话先开了一轮：排在它后面，不插进那一轮中间，也不提前污染正在跑的用户回合
+        if (onOutcome) state.turnOnOutcome = onOutcome;
         await session.sendCustomMessage(message, { deliverAs: "followUp" });
         if (memoryInitial) this.markMemoryInitialInjected(state);
         await session.waitForIdle();
       } else {
+        state.turnWorkDone = details?.workDone !== false;
+        state.turnOnOutcome = onOutcome;
+        state.turnUserInitiated = Boolean(details?.userInitiated);
+        state.turnExternalDriven = Boolean(details?.externalDriven || details?.webhookId);
+        state.turnBypassBusy = Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
+        state.turnDelegation = Boolean(details?.delegationId);
         state.turnDispatched = false;
         state.turnSilent = undefined;
         state.turnReacted = undefined;
@@ -2499,10 +2628,14 @@ export class RouterManager {
       this.publishBusy(state);
       this.maybeRelease(state);
       this.finishTurn(state);
+      if (state.running <= (state.pendingEvents?.length ?? 0) && !state.session?.isStreaming) {
+        state.turnUserInitiated = false;
+        state.turnExternalDriven = false;
+      }
       this.touch(state);
     }
   }
-  async delegationResult(assistantId: string, id: string, text: string, urgent = false, place?: Place, files?: string[]): Promise<boolean> {
+  async delegationResult(assistantId: string, id: string, text: string, urgent = false, place?: Place, files?: string[], externalDriven = false): Promise<boolean> {
     const target = placeOf(place);
     const received = () => this.entries(assistantId, target).some((entry) => entry.type === "custom_message" && entry.customType === EVENT_TYPE && (entry.details as EventDetails | undefined)?.returnedDelegationId === id);
     await this.ensure(assistantId, target);
@@ -2519,7 +2652,13 @@ export class RouterManager {
     const success = await this.pushEvent(
       assistantId,
       text,
-      { returnedDelegationId: id, workDone: true, ...(urgent ? { urgent: true } : {}), ...(files?.length ? { files } : {}) },
+      {
+        returnedDelegationId: id,
+        workDone: true,
+        ...(urgent ? { urgent: true } : {}),
+        ...(externalDriven ? { externalDriven: true } : {}),
+        ...(files?.length ? { files } : {}),
+      },
       undefined,
       target,
     );
@@ -2531,7 +2670,7 @@ export class RouterManager {
   }
 
   /** 将交给群的话题的结论送回发起助手的会话（主对话或话题）；会话条目是去重依据。 */
-  async handoverResult(assistantId: string, topicId: string, text: string, place?: Place, handoverAt?: string, files?: string[]): Promise<boolean> {
+  async handoverResult(assistantId: string, topicId: string, text: string, place?: Place, handoverAt?: string, files?: string[], externalDriven = false): Promise<boolean> {
     const target = placeOf(place);
     const received = () => this.entries(assistantId, target).some((entry) => {
       if (entry.type !== "custom_message" || entry.customType !== EVENT_TYPE) return false;
@@ -2554,7 +2693,13 @@ export class RouterManager {
     await this.pushEvent(
       assistantId,
       text,
-      { handoverTopicId: topicId, ...(handoverAt ? { handoverAt } : {}), workDone: true, ...(files?.length ? { files } : {}) },
+      {
+        handoverTopicId: topicId,
+        ...(handoverAt ? { handoverAt } : {}),
+        workDone: true,
+        ...(externalDriven ? { externalDriven: true } : {}),
+        ...(files?.length ? { files } : {}),
+      },
       undefined,
       target,
     );
@@ -2880,6 +3025,9 @@ export class RouterManager {
     if (!state?.session?.isStreaming) return false;
     const images = state.session.model?.input.includes("image") ? imageContents(this.safeImageFiles(files)) : [];
     const unsubscribe = this.onUserReceived(state, text, received);
+    if (state.manager) {
+      state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, { userInitiated: true, externalDriven: false });
+    }
     try { await state.session.steer(text, images.length ? images : undefined); }
     catch (error) { unsubscribe(); throw error; }
     state.turnWorkDone = true;
@@ -2907,14 +3055,11 @@ export class RouterManager {
     this.touch(state);
     state.running += 1;
     this.setInFlight(state.assistantId, state.place, true);
-    // 用户发来的话（单聊、群里成员接话）默认面向用户推送；后台维护事件才显式传 workDone: false
-    state.turnWorkDone ||= options.workDone ?? true;
-    state.turnUserInitiated ||= Boolean(options.userInitiated);
-    state.turnExternalDriven ||= Boolean(options.externalDriven);
-    state.turnBypassBusy ||= Boolean(options.bypassBusy || options.userInitiated);
     const rawUserText = options.memoryUserText?.trim();
-    state.turnLastText = undefined;
-    state.turnFailure = undefined;
+    if (!state.session?.isStreaming) {
+      state.turnLastText = undefined;
+      state.turnFailure = undefined;
+    }
     this.armStall(state);
     this.publishBusy(state);
     let unsubscribeReceived = () => {};
@@ -2953,6 +3098,12 @@ export class RouterManager {
         if (queue.length > 32) queue.splice(0, queue.length - 32);
       }
       if (state.session!.isStreaming) {
+        if (state.place.groupId && state.manager) {
+          state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, {
+            userInitiated: Boolean(options.userInitiated),
+            externalDriven: Boolean(options.externalDriven),
+          });
+        }
         await state.session!.steer(promptText, images.length ? images : undefined);
         commitInitial();
         if (options.workDone !== false) {
@@ -2969,6 +3120,24 @@ export class RouterManager {
         queued = true;
         releaseDelivery();
       } else {
+        // 新开独立回合：直接覆盖回合来源标志，避免继承上轮残留的 turnUserInitiated / turnExternalDriven
+        state.turnWorkDone = options.workDone ?? true;
+        state.turnUserInitiated = Boolean(options.userInitiated);
+        state.turnExternalDriven = Boolean(options.externalDriven);
+        state.turnBypassBusy = Boolean(options.bypassBusy || options.userInitiated);
+        state.turnDelegation = false;
+        state.turnDispatched = false;
+        state.turnSilent = undefined;
+        state.turnReacted = undefined;
+        state.turnLastText = undefined;
+        state.turnCardTitle = undefined;
+        state.turnFailure = undefined;
+        if (state.place.groupId && state.manager) {
+          state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, {
+            userInitiated: Boolean(options.userInitiated),
+            externalDriven: Boolean(options.externalDriven),
+          });
+        }
         await state.session!.prompt(promptText, {
           ...(images.length ? { images } : {}),
           preflightResult: () => {
@@ -2995,6 +3164,10 @@ export class RouterManager {
       this.publishBusy(state);
       this.maybeRelease(state);
       outcome = this.finishTurn(state);
+      if (state.running <= (state.pendingEvents?.length ?? 0) && !state.session?.isStreaming) {
+        state.turnUserInitiated = false;
+        state.turnExternalDriven = false;
+      }
       this.touch(state);
     }
     return outcome;
@@ -3468,12 +3641,24 @@ export class RouterManager {
     for (const state of this.routers.values()) {
       if (state.stalled || state.disposed) continue;
       if (state.running > 0 || state.session?.isStreaming || Boolean(state.opening)) {
-        records.set(state.key, { assistantId: state.assistantId, place: placeOf(state.place), stoppedAt: now });
+        records.set(state.key, {
+          assistantId: state.assistantId,
+          place: placeOf(state.place),
+          stoppedAt: now,
+          userInitiated: state.turnUserInitiated,
+          externalDriven: state.turnExternalDriven,
+        });
       }
     }
     for (const [key, pending] of this.pendingResumes) {
       if (pending.cancelled || records.has(key)) continue;
-      records.set(key, { assistantId: pending.assistantId, place: placeOf(pending.place), stoppedAt: now });
+      records.set(key, {
+        assistantId: pending.assistantId,
+        place: placeOf(pending.place),
+        stoppedAt: now,
+        ...(pending.userInitiated !== undefined ? { userInitiated: pending.userInitiated } : {}),
+        ...(pending.externalDriven !== undefined ? { externalDriven: pending.externalDriven } : {}),
+      });
     }
     const file = join(systemDir(this.runtime.home), SHUTDOWN_TURNS_FILE);
     if (!records.size) {
@@ -3486,19 +3671,28 @@ export class RouterManager {
     renameSync(tmp, file);
   }
 
-  private takeShutdownKeys(): Set<string> {
+  private takeShutdownTurns(): Map<string, ShutdownTurnRecord> {
     const file = join(systemDir(this.runtime.home), SHUTDOWN_TURNS_FILE);
-    if (!existsSync(file)) return new Set();
+    if (!existsSync(file)) return new Map();
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-      if (!Array.isArray(raw)) return new Set();
-      return new Set(
-        raw
-          .filter((item): item is { assistantId: string; place?: Place } => Boolean(item && typeof item === "object" && typeof (item as { assistantId?: unknown }).assistantId === "string"))
-          .map((item) => sessionKey(item.assistantId, placeOf(item.place))),
-      );
+      if (!Array.isArray(raw)) return new Map();
+      const map = new Map<string, ShutdownTurnRecord>();
+      for (const item of raw) {
+        if (!item || typeof item !== "object" || typeof (item as { assistantId?: unknown }).assistantId !== "string") continue;
+        const rec = item as Partial<ShutdownTurnRecord> & { assistantId: string };
+        const place = placeOf(rec.place);
+        map.set(sessionKey(rec.assistantId, place), {
+          assistantId: rec.assistantId,
+          place,
+          stoppedAt: typeof rec.stoppedAt === "string" ? rec.stoppedAt : "",
+          ...(typeof rec.userInitiated === "boolean" ? { userInitiated: rec.userInitiated } : {}),
+          ...(typeof rec.externalDriven === "boolean" ? { externalDriven: rec.externalDriven } : {}),
+        });
+      }
+      return map;
     } catch {
-      return new Set();
+      return new Map();
     } finally {
       rmSync(file, { force: true });
     }
@@ -3559,7 +3753,7 @@ export class RouterManager {
     this.recoveringPromise = lock;
     const tasks: ResumeTask[] = [];
     try {
-      const shutdownKeys = this.takeShutdownKeys();
+      const shutdownTurns = this.takeShutdownTurns();
       const targets: { assistantId: string; place: Place; file: string }[] = [
         ...this.store.assistants().flatMap((assistant) => [
           { assistantId: assistant.id, place: {}, file: this.store.routerFile(assistant.id) },
@@ -3581,7 +3775,8 @@ export class RouterManager {
       const detected: { assistantId: string; place: Place; key: string; file: string; inspection: InterruptedInspection }[] = [];
       for (const target of targets) {
         const key = sessionKey(target.assistantId, target.place);
-        const fromShutdown = shutdownKeys.has(key);
+        const shutdownRecord = shutdownTurns.get(key);
+        const fromShutdown = Boolean(shutdownRecord);
         const inFlight = this.isInFlight(target.assistantId, target.place);
         const stat = statSync(target.file, { throwIfNoEntry: false });
         const recentlyModified = stat !== undefined && stat.size > 0 && now - stat.mtimeMs <= RECOVER_RECENT_WINDOW_MS;
@@ -3604,6 +3799,10 @@ export class RouterManager {
                 danglingTools: [],
                 interruptedReason: "shutdown",
                 interruptedToolNames: [],
+                turnOrigin: {
+                  userInitiated: Boolean(shutdownRecord?.userInitiated) && !shutdownRecord?.externalDriven,
+                  externalDriven: Boolean(shutdownRecord?.externalDriven),
+                },
                 lastUserMessageAt,
                 alreadyNoted: false,
                 alreadyDeclinedResume: false,
@@ -3626,7 +3825,10 @@ export class RouterManager {
           continue;
         }
 
-        const inspection = inspectInterruptedSession(manager.getBranch(), manager.buildSessionProjection().entries, fromShutdown);
+        const inspection = inspectInterruptedSession(manager.getBranch(), manager.buildSessionProjection().entries, fromShutdown, {
+          isGroup: Boolean(target.place.groupId),
+          ...(shutdownRecord ? { shutdownRecord } : {}),
+        });
         if (inspection.danglingTools.length > 0) {
           for (const tool of inspection.danglingTools) {
             manager.appendMessage({
@@ -3680,7 +3882,13 @@ export class RouterManager {
         }
 
         if (canResume) {
-          const token = { assistantId: item.assistantId, place: item.place, cancelled: false };
+          const token = {
+            assistantId: item.assistantId,
+            place: item.place,
+            cancelled: false,
+            userInitiated: item.inspection.turnOrigin.userInitiated,
+            externalDriven: item.inspection.turnOrigin.externalDriven,
+          };
           this.pendingResumes.set(item.key, token);
           this.publishPlaceSummary(item.assistantId, item.place);
           tasks.push({ key: item.key, assistantId: item.assistantId, place: item.place, file: item.file, inspection: item.inspection, token });
@@ -3708,13 +3916,15 @@ export class RouterManager {
       if (this.disposed || token.cancelled) return;
       if (this.sessionClosed(assistantId, place)) return;
       const resumePrompt = buildResumePrompt(inspection);
+      const origin = inspection.turnOrigin;
       if (place.groupId) {
         const group = this.store.group(place.groupId);
         if (!group || !group.members.includes(assistantId)) return;
         const isHandoverPending = Boolean(group.parentId && group.handover && (!group.handover.result || !group.handover.deliveredAt));
         await this.runtime.groups.deliverEvent(place.groupId, assistantId, resumePrompt, "", {
           workDone: true,
-          userInitiated: !isHandoverPending,
+          userInitiated: !isHandoverPending && origin.userInitiated && !origin.externalDriven,
+          ...(origin.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: true,
         });
         return;
@@ -3731,12 +3941,24 @@ export class RouterManager {
           knowledgeQuery: inspection.undeliveredUser.text,
           memoryRecallQuery: inspection.undeliveredUser.text,
           memoryUserText: inspection.undeliveredUser.text,
-          userInitiated: true,
+          userInitiated: !origin.externalDriven,
+          ...(origin.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: true,
         });
         return;
       }
-      await this.pushEvent(assistantId, resumePrompt, { workDone: true, userInitiated: true }, undefined, place);
+      await this.pushEvent(
+        assistantId,
+        resumePrompt,
+        {
+          workDone: true,
+          userInitiated: origin.userInitiated && !origin.externalDriven,
+          ...(origin.externalDriven ? { externalDriven: true } : {}),
+          ...(inspection.eventDetails?.webhookId ? { webhookId: inspection.eventDetails.webhookId } : {}),
+        },
+        undefined,
+        place,
+      );
     } catch (error) {
       console.error(`重启续跑失败（${key}）：`, error);
     } finally {

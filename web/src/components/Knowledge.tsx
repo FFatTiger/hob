@@ -3,13 +3,14 @@ import { DelayedText, Empty } from "./Empty.tsx";
 import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useMenu } from "./use-menu.ts";
 import { createPortal } from "react-dom";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry, type KnowledgeGroup } from "../../../shared/knowledge.ts";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import { SetNavHead } from "./SettingsParts.tsx";
-import { Icon } from "../icons.tsx";
+import { Icon, type IconName } from "../icons.tsx";
+import { readStoredKnowledgeView, storeKnowledgeView, type KnowledgeView } from "../knowledge-view.ts";
 import {
   closeKnowledge, createKnowledgeCollection, deleteKnowledgeCollection, deleteKnowledgeEntry,
   fileUrl, jumpToItem, loadKnowledge, openFilePreview, openJob, patchKnowledgeEntry,
@@ -169,7 +170,56 @@ function Categories({ collections, selected, narrow }: { collections: KnowledgeC
   );
 }
 
-function Filters({ knowledge, assistants, uploading, upload }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; uploading: boolean; upload: (files: File[]) => void }) {
+function knowledgeEntryIcon(group: KnowledgeGroup): IconName {
+  if (group === "table") return "table";
+  if (group === "page") return "globe";
+  if (group === "other") return "file";
+  return "doc";
+}
+
+function fileExtensionBadge(name: string): string {
+  const base = name.trim();
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  const ext = base.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, "");
+  return ext.length >= 1 && ext.length <= 5 ? ext.toUpperCase() : "";
+}
+
+export function KnowledgeViewToggle({ view, onChange }: { view: KnowledgeView; onChange: (view: KnowledgeView) => void }) {
+  return (
+    <div
+      className="seg knowledge-view-seg"
+      role="radiogroup"
+      aria-label={t("视图方式")}
+      style={{ "--seg-count": 2, "--seg-index": view === "grid" ? 1 : 0 } as CSSProperties}
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={view === "list"}
+        aria-label={t("列表视图")}
+        title={t("列表视图")}
+        className={view === "list" ? "on" : undefined}
+        onClick={() => onChange("list")}
+      >
+        <Icon name="tasks" size={16} />
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={view === "grid"}
+        aria-label={t("图标视图")}
+        title={t("图标视图")}
+        className={view === "grid" ? "on" : undefined}
+        onClick={() => onChange("grid")}
+      >
+        <Icon name="apps" size={16} />
+      </button>
+    </div>
+  );
+}
+
+function Filters({ knowledge, assistants, uploading, upload, view, onViewChange }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; uploading: boolean; upload: (files: File[]) => void; view: KnowledgeView; onViewChange: (view: KnowledgeView) => void }) {
   const [search, setSearch] = useState(knowledge.q);
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -193,6 +243,7 @@ function Filters({ knowledge, assistants, uploading, upload }: { knowledge: Know
       </label>
       <Select aria-label={t("类型")} value={knowledge.kind} onChange={(value) => setKnowledgeFilter({ kind: value as KnowledgeGroup | "" })} options={groupKinds.map(([value, key]) => ({ value, label: knowledgeKindLabel(key) }))} />
       <Select aria-label={t("助手")} value={knowledge.assistantId} onChange={(value) => setKnowledgeFilter({ assistantId: value })} options={[{ value: "", label: t("全部助手") }, ...assistants.map((assistant) => ({ value: assistant.id, label: assistant.name }))]} />
+      <KnowledgeViewToggle view={view} onChange={onViewChange} />
       {collection && <>
         <input ref={input} type="file" multiple hidden onChange={(e) => { upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <button className="hob-btn hob-btn-lg" disabled={uploading} onClick={() => input.current?.click()}>
@@ -229,7 +280,7 @@ export function EntryMenuActions({ entry, collections, category, join, rename, r
   </>;
 }
 
-function EntryRow({ entry, collections, assistants, selected, category }: { entry: KnowledgeEntry & { snippet?: string }; collections: KnowledgeCollection[]; assistants: AssistantSummary[]; selected: boolean; category: string }) {
+export function EntryRow({ entry, collections, assistants, selected, category, view = "list" }: { entry: KnowledgeEntry & { snippet?: string }; collections: KnowledgeCollection[]; assistants: AssistantSummary[]; selected: boolean; category: string; view?: KnowledgeView }) {
   const menu = useMenu();
   const [joining, setJoining] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -239,16 +290,106 @@ function EntryRow({ entry, collections, assistants, selected, category }: { entr
   const source = entry.source;
   const index = entry.index?.state === "queued" || entry.index?.state === "indexing" ? t("正在建索引…") : entry.index?.state === "failed" ? t("未能建索引：{error}", { error: entry.index.error || t("未知原因") }) : entry.index?.state === "unsupported" ? t("这类文件还不能建索引") : "";
   const meta = [entry.origin === "upload" ? t("上传") : assistant?.name, fmtWhen(entry.updatedAt), fmtBytes(entry.size), entry.versions?.length ? t("第 {n} 版", { n: entry.versions.length + 1 }) : "", index].filter(Boolean).join(" · ");
+  const compactMeta = [fmtWhen(entry.updatedAt), fmtBytes(entry.size)].filter(Boolean).join(" · ");
+  const tags = entry.collections
+    .map((id) => collections.find((item) => item.id === id))
+    .filter((item): item is KnowledgeCollection => Boolean(item));
+  const open = () => { if (!renaming) openFilePreview(entry.path, entry.name); };
+  const onOpenKeyDown = (e: React.KeyboardEvent) => {
+    if (!renaming && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openFilePreview(entry.path, entry.name); }
+  };
+  const sourceButton = source && (source.itemId || source.jobId) ? (
+    <button type="button" className="knowledge-source" onClick={() => {
+      if (source.itemId) void jumpToItem(source.assistantId, source.itemId);
+      else if (source.jobId) { closeKnowledge(); openJob(source.jobId); }
+    }}>{t("出处")}</button>
+  ) : null;
+  const dotsButton = (
+    <button type="button" className="knowledge-dots" aria-label={`${entry.name}${t("的操作")}`} onClick={(e) => { menu.toggle(entry.id, e.currentTarget); setJoining(false); }}>
+      <Icon name="more" size={view === "grid" ? 16 : 18} />
+    </button>
+  );
+  const popup = menu.menu && createPortal(
+    <div className="amenu knowledge-popup" ref={menu.box}>
+      {joining ? <>
+        <div className="knowledge-menu-title">{t("加入知识库")}</div>
+        <CollectionChoices entry={entry} collections={collections} />
+        {creating ? (
+          <NameInput label={t("新知识库名称")} save={async (name) => {
+            const c = await createKnowledgeCollection(name, false);
+            return !!c && await patchKnowledgeEntry(entry.id, { collections: [...entry.collections, c.id] });
+          }} cancel={() => setCreating(false)} />
+        ) : <button onClick={() => setCreating(true)}>＋ {t("新建知识库")}</button>}
+      </> : (
+        <EntryMenuActions
+          entry={entry}
+          collections={collections}
+          category={category}
+          join={() => setJoining(true)}
+          rename={() => { menu.close(); setRenaming(true); }}
+          remove={() => { menu.close(); void patchKnowledgeEntry(entry.id, { collections: entry.collections.filter((id) => id !== category) }); }}
+          confirm={() => {
+            menu.close();
+            if (window.confirm(t("删除「{name}」？会从所有知识库里移除，不能恢复。", { name: entry.name }))) void deleteKnowledgeEntry(entry.id);
+          }}
+        />
+      )}
+    </div>, document.body,
+  );
+  if (view === "grid") {
+    const ext = fileExtensionBadge(entry.name);
+    return (
+      <div className={`knowledge-card${selected ? " selected" : ""}${menu.menu ? " menu-open" : ""}`}>
+        <div
+          className="knowledge-card-open"
+          role="button"
+          tabIndex={0}
+          onClick={open}
+          onKeyDown={onOpenKeyDown}
+        >
+          <div className="knowledge-card-preview" data-kind={group}>
+            {group === "image" ? (
+              <img src={photoUrl(entry.path)} alt="" loading="lazy" />
+            ) : (
+              <>
+                <Icon name={knowledgeEntryIcon(group)} size={32} />
+                {ext ? <span className="knowledge-card-ext">{ext}</span> : null}
+              </>
+            )}
+          </div>
+          <div className="knowledge-card-body">
+            {renaming ? (
+              <NameInput initial={entry.name} label={t("文件名称")} save={(name) => patchKnowledgeEntry(entry.id, { name })} cancel={() => setRenaming(false)} />
+            ) : (
+              <strong className="knowledge-card-title" title={entry.name}>{entry.name}</strong>
+            )}
+            {entry.snippet ? <span className="knowledge-description">{entry.snippet}</span> : null}
+            <span className="knowledge-card-meta" title={meta}>
+              <span className="knowledge-meta-text">{compactMeta}</span>
+            </span>
+            {tags.length ? (
+              <span className="knowledge-tags">
+                {tags.map((collection) => <span key={collection.id}>{collection.name}</span>)}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        <div className="knowledge-card-bar">
+          {sourceButton}
+          <div className="knowledge-actions">{dotsButton}</div>
+        </div>
+        {popup}
+      </div>
+    );
+  }
   return (
     <div className={`knowledge-row${selected ? " selected" : ""}`}>
       <div
         className="knowledge-open"
         role="button"
         tabIndex={0}
-        onClick={() => { if (!renaming) openFilePreview(entry.path, entry.name); }}
-        onKeyDown={(e) => {
-          if (!renaming && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openFilePreview(entry.path, entry.name); }
-        }}
+        onClick={open}
+        onKeyDown={onOpenKeyDown}
       >
         <span className="knowledge-thumb">
           {group === "image" ? <img src={photoUrl(entry.path)} alt="" /> : <Icon name={group === "table" ? "table" : group === "page" ? "globe" : "doc"} size={24} />}
@@ -261,57 +402,21 @@ function EntryRow({ entry, collections, assistants, selected, category }: { entr
           <span className="knowledge-meta">
             <span className="knowledge-meta-text">{meta}</span>
             <span className="knowledge-tags">
-              {entry.collections.map((id) => {
-                const collection = collections.find((item) => item.id === id);
-                return collection ? <span key={id}>{collection.name}</span> : null;
-              })}
+              {tags.map((collection) => <span key={collection.id}>{collection.name}</span>)}
             </span>
           </span>
         </div>
       </div>
-      {source && (source.itemId || source.jobId) ? (
-        <button className="knowledge-source" onClick={() => {
-          if (source.itemId) void jumpToItem(source.assistantId, source.itemId);
-          else if (source.jobId) { closeKnowledge(); openJob(source.jobId); }
-        }}> {t("出处")}</button>
-      ) : null}
+      {sourceButton}
       <div className="knowledge-actions">
-        <button className="knowledge-dots" aria-label={`${entry.name}${t("的操作")}`} onClick={(e) => { menu.toggle(entry.id, e.currentTarget); setJoining(false); }}>
-          <Icon name="more" size={18} />
-        </button>
+        {dotsButton}
       </div>
-      {menu.menu && createPortal(
-        <div className="amenu knowledge-popup" ref={menu.box}>
-          {joining ? <>
-            <div className="knowledge-menu-title">{t("加入知识库")}</div>
-            <CollectionChoices entry={entry} collections={collections} />
-            {creating ? (
-              <NameInput label={t("新知识库名称")} save={async (name) => {
-                const c = await createKnowledgeCollection(name, false);
-                return !!c && await patchKnowledgeEntry(entry.id, { collections: [...entry.collections, c.id] });
-              }} cancel={() => setCreating(false)} />
-            ) : <button onClick={() => setCreating(true)}>＋ {t("新建知识库")}</button>}
-          </> : (
-            <EntryMenuActions
-              entry={entry}
-              collections={collections}
-              category={category}
-              join={() => setJoining(true)}
-              rename={() => { menu.close(); setRenaming(true); }}
-              remove={() => { menu.close(); void patchKnowledgeEntry(entry.id, { collections: entry.collections.filter((id) => id !== category) }); }}
-              confirm={() => {
-                menu.close();
-                if (window.confirm(t("删除「{name}」？会从所有知识库里移除，不能恢复。", { name: entry.name }))) void deleteKnowledgeEntry(entry.id);
-              }}
-            />
-          )}
-        </div>, document.body,
-      )}
+      {popup}
     </div>
   );
 }
 
-function EntryList({ knowledge, assistants, previewPath, upload, onUploadClick }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; previewPath?: string; upload: (files: File[]) => void; onUploadClick: () => void }) {
+export function EntryList({ knowledge, assistants, previewPath, upload, onUploadClick, view = "list" }: { knowledge: KnowledgeState; assistants: AssistantSummary[]; previewPath?: string; upload: (files: File[]) => void; onUploadClick: () => void; view?: KnowledgeView }) {
   const collection = knowledge.collections.some((c) => c.id === knowledge.category);
   const filtered = Boolean(knowledge.q || knowledge.kind || knowledge.assistantId);
   return (
@@ -339,11 +444,13 @@ function EntryList({ knowledge, assistants, previewPath, upload, onUploadClick }
           <EmptyState icon="archive" title={t("还没有资料")} action={{ label: t("上传文件"), onClick: onUploadClick }} />
         )
       ) : null}
-      {knowledge.entries.length ? <div className="hob-group knowledge-rows">
-        {knowledge.entries.map((entry) => (
-          <EntryRow key={entry.id} entry={entry} collections={knowledge.collections} assistants={assistants} selected={entry.path === previewPath} category={knowledge.category} />
-        ))}
-      </div> : null}
+      {knowledge.entries.length ? (
+        <div className={view === "grid" ? "knowledge-grid" : "hob-group knowledge-rows"}>
+          {knowledge.entries.map((entry) => (
+            <EntryRow key={entry.id} entry={entry} collections={knowledge.collections} assistants={assistants} selected={entry.path === previewPath} category={knowledge.category} view={view} />
+          ))}
+        </div>
+      ) : null}
       {knowledge.error && knowledge.entries.length ? (
         <ErrorState size="compact" title={t("知识库加载失败")} error={knowledge.error} onRetry={() => void loadKnowledge()} />
       ) : null}
@@ -378,7 +485,12 @@ export function Knowledge({ narrow, leaving }: { narrow: boolean; leaving: boole
   const top = s.panelStack.at(-1);
   const preview = top?.kind === "file" ? top : null;
   const [uploading, setUploading] = useState(false);
+  const [view, setView] = useState<KnowledgeView>(() => readStoredKnowledgeView());
   const emptyUploadInput = useRef<HTMLInputElement>(null);
+  const changeView = (next: KnowledgeView) => {
+    setView(next);
+    storeKnowledgeView(next);
+  };
   const upload = (files: File[]) => {
     if (!files.length || uploading) return;
     setUploading(true);
@@ -415,10 +527,10 @@ export function Knowledge({ narrow, leaving }: { narrow: boolean; leaving: boole
       ) : null}
       <Categories collections={knowledge.collections} selected={knowledge.category} narrow={narrow} />
       <section className="knowledge-main">
-        <Filters knowledge={knowledge} assistants={s.assistants} uploading={uploading} upload={upload} />
+        <Filters knowledge={knowledge} assistants={s.assistants} uploading={uploading} upload={upload} view={view} onViewChange={changeView} />
         <input ref={emptyUploadInput} type="file" multiple hidden onChange={(e) => { upload(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         {knowledge.collections.find((c) => c.id === knowledge.category) ? <CollectionStatus collection={knowledge.collections.find((c) => c.id === knowledge.category)!} collections={knowledge.collections} assistants={s.assistants} embedding={s.settings.settings.knowledge?.embedding.source === "openai"} /> : null}
-        <EntryList knowledge={knowledge} assistants={s.assistants} previewPath={preview?.path} upload={upload} onUploadClick={() => emptyUploadInput.current?.click()} />
+        <EntryList knowledge={knowledge} assistants={s.assistants} previewPath={preview?.path} upload={upload} onUploadClick={() => emptyUploadInput.current?.click()} view={view} />
       </section>
       {!narrow && preview ? <aside className="knowledge-preview"><FilePreviewOverlay embedded /></aside> : null}
     </main>

@@ -22,7 +22,6 @@ import { Home } from "./components/Home.tsx";
 import { FeedPage, FeedWatchPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
-import { Icon } from "./icons.tsx";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
 import { setSideCrowded, backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
@@ -354,17 +353,13 @@ function AppShell() {
 
   if (s.phase === "loading") return <div className="boot"><div className="boot-loading"><Avatar sprite="hob" size={92} motion="think" /><span className="activity-shimmer">{t("正在连接 Hob…")}</span></div></div>;
 
-  const toast = (
-    <>
-      {s.notice ? <div className="toast">{s.notice}</div> : null}
-      {narrow && s.updateReady ? (
-        <button type="button" className="upd" onClick={() => void applyUpdate()} aria-label={t("刷新")}>
-          <Icon name="retry" size={14} />
-          <span>{t("刷新")}</span>
-        </button>
-      ) : null}
-    </>
-  );
+  const toast = s.notice ? (
+    <div className="toast">{s.notice}</div>
+  ) : s.updateReady ? (
+    <button type="button" className="upd" onClick={() => void applyUpdate()}>
+      {t("有新版本，点击更新")}
+    </button>
+  ) : null;
 
   const pushPrompt = <PushPrompt narrow={narrow} />;
   const commandPalette = <CommandPalette />;

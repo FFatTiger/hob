@@ -98,15 +98,12 @@ describe("桌面文件预览", () => {
     expect(html).not.toContain("fp-embedded");
   });
 
-  it("手机端新版本就绪时显示紧凑刷新控件（仅图标与两字），不写说明句", () => {
-    vi.stubGlobal("window", { innerWidth: 390 });
+  it("新版本就绪时顶部浮出「有新版本，点击更新」，正在显示别的提示时先让提示", () => {
     state.updateReady = true;
+    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，点击更新</button>');
     state.notice = "提示消息";
     const html = renderToStaticMarkup(<App />);
-    expect(html).toContain('class="upd"');
-    expect(html).toContain(">刷新</span>");
-    expect(html).not.toContain("有新版本");
-    expect(html).not.toContain("点击更新");
     expect(html).toContain("提示消息");
+    expect(html).not.toContain('class="upd"');
   });
 });

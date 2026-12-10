@@ -5,7 +5,6 @@ import { t } from "../../../shared/i18n.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { useRows } from "../motion.ts";
-import { applyUpdate } from "../pwa.ts";
 import { goHome, openFeed, openKnowledge, openApps, openPlugins, openSettings, openStars, toggleSideCollapsed, useApp } from "../store.ts";
 import { cmdkShortcut, triggerCommandPalette } from "./CommandPalette.tsx";
 import { HomeSections, pinLayout, Pin } from "./HomeSections.tsx";
@@ -94,15 +93,6 @@ export function Rail({ fixed }: { fixed?: boolean }) {
       {item("rail-knowledge", s.page === "knowledge", "archive", t("知识库"), openKnowledge)}
       {item("rail-plugins", s.page === "plugins", "plugin", t("插件"), () => openPlugins(), pluginUpdateCount ? "dot" : undefined)}
       <span className="sp" />
-      {s.updateReady ? (
-        <button type="button" className="rail-i rail-upd" onClick={() => void applyUpdate()} aria-label={t("刷新")}>
-          <span className="rail-ic">
-            <Icon name="retry" size={20} />
-            <span className="rail-dot" />
-          </span>
-          <span className="rail-t">{t("刷新")}</span>
-        </button>
-      ) : null}
       {item("rail-settings", s.page === "settings", "gear", t("设置"), openSettings, updateVersion ? "dot" : undefined)}
     </nav>
   );

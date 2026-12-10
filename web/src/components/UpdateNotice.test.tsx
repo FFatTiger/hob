@@ -13,7 +13,6 @@ const state = vi.hoisted(() => ({
   section: "about" as string | null,
   sub: null,
   update: null as UpdateCheck | null,
-  updateReady: false,
   pluginUpdates: [] as PluginUpdate[],
   page: "main",
   feed: [],
@@ -71,19 +70,8 @@ import { Rail } from "./Sidebar.tsx";
 describe("新版本小箭头提示", () => {
   beforeEach(() => {
     state.update = null;
-    state.updateReady = false;
     state.pluginUpdates = [];
     state.section = "about";
-  });
-
-  it("竖栏收到新版本就绪状态后显示紧凑刷新控件（仅图标和两字），不写说明句", () => {
-    expect(renderToStaticMarkup(<Rail />)).not.toContain("rail-upd");
-    state.updateReady = true;
-    const html = renderToStaticMarkup(<Rail />);
-    expect(html).toContain("rail-upd");
-    expect(html).toContain(">刷新</span>");
-    expect(html).not.toContain("有新版本");
-    expect(html).not.toContain("点击更新");
   });
 
   it("竖栏的设置有新版本、插件有可更新时各自带圆点，没有时不显示", () => {

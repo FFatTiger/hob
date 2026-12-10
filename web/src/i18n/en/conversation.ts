@@ -200,6 +200,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "页面出错了": "Something went wrong",
   "刷新一下通常就好；还不行，把下面的错误发给开发者。": "Refreshing usually fixes it. If it doesn't, send the error below to the developers.",
   "刷新": "Refresh",
+  "有新版本，点击更新": "New version available. Click to update",
   "未送达，重试": "Not delivered, retry",
   "正在发送": "Sending",
   "从综合转来": "Forwarded from General",

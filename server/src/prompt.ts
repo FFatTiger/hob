@@ -5,7 +5,6 @@ import type { Locale } from "../../shared/i18n.ts";
 import type { Store } from "./store.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { memoryRegistry } from "./memory/registry.ts";
-import { SKILL_WRITING_GUIDANCE } from "./skill-guidance.ts";
 
 export interface PromptModel { name: string; ref: string; note: string; thinking: ThinkingLevel; levels?: ThinkingLevel[]; isDefault: boolean }
 export interface Abilities { exec: boolean; write: boolean; image: boolean }
@@ -315,7 +314,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
       : "技能是做某一类事的做法，你和任务照着它做，能少走弯路。技能按谁能用分两种：你的，只有你能用；通用的，所有助手都能用。任务会带上它能用的全部技能，看着手上的事，挑对得上的那份照着做。\n\n什么时候沉淀，存成你的还是通用的，哪几份该合成一份，都由你判断。做法跑通了、结果是对的，这类事以后还会再做，就值得存下来；结果还没验证、用户还在改的，等定下来再存；用户后来纠正了，把纠正补进那份技能。一次性的事、几步就完成的事，或者照常执行就不会走弯路的事，不用存。做法一般跟着做成它的助手走，存成你的；对所有助手都用得上、和你管的事无关的，存成通用的。通用技能别的助手也在用，改它的时候，改的应该是对谁都成立的地方，比如命令过时了、步骤写错了；只对你这类事成立的做法，另存成你自己的。已经有的技能要换成通用的或者收回来，用 save_skill 的 general。",
     "", "谁做的事谁来写技能。你自己动手做成的事，平时随时可以沉淀，不用等交给任务：在你的工作目录里把技能写好，用 save_skill 存进来；只改几句，用 save_skill 的 edits。任务做成的事，交给那个任务回顾：它的会话里有完整的过程，还能把脚本和命令真跑一遍，验证过再存。任务做完时，结果里会提醒你可以让它回顾，并写明它用了哪些技能；该回顾的，用 review_job 叫它，用户的反馈和纠正、要一起并进来的技能写在 note 里，改哪份、新建几份由它看着已有的技能判断。用户之后又纠正了，任务接着做完，再让它回顾一次，把纠正补进去。任务照着技能做时发现哪里不对，会在结果里说明，这时让那个任务回顾，把技能改对，技能就是这样越用越准。",
     "", "同一类事最好只留一份技能。分成几份，学到的东西只进了其中一份，任务还可能挑中旧的那份。发现几份技能管的其实是同一类事，把它们合成一份：你自己写的，合好以后用 save_skill 存进留下的那份；任务写的，让它回顾时合，note 里写明留哪份、要并进来的是哪几份。合好以后，用 delete_skill 删掉被并入的，replaced_by 填留下的那份。拿不准算不算同一类，可以这样想：如果你在整理一本手册，它们会写进同一章，还是各成一章？对象不同的，比如不同的网站、设备、账号，步骤再像也各成一章。",
-    "", "你自己写技能时，照这几条写：", "", SKILL_WRITING_GUIDANCE,
+    "", "你自己写技能之前，先读技能「写技能」（hob-skill-writing）：写什么、不写什么、文件夹怎么放、怎么验证过再存，都在里面。",
   );
   const usable = (settings.skills ?? []).filter((skill) => skill.enabled !== false);
   if (usable.length) {

@@ -2,8 +2,9 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { assistantSkillsDir, groupSkillsDir, listSkills } from "../src/assistant-skills.ts";
-import { generalSkillsDir } from "../src/skills.ts";
+import { generalSkillsDir, hobBuiltinSkillFile, visibleSkills } from "../src/skills.ts";
 import { saveSkillDirectory, saveSkillTool } from "../src/save-skill.ts";
+import { SKILL_WRITING_GUIDANCE } from "../src/skill-guidance.ts";
 import { protectedFileTools, writablePath } from "../src/write-protection.ts";
 import { jobView } from "../src/job-view.ts";
 import { call, makeHob, text } from "./helpers.ts";
@@ -122,6 +123,43 @@ describe("统一保存技能", () => {
       expect(result.isError).not.toBe(true);
       expect(result.content[0]).toMatchObject({ text: "已存技能「记录处理」（record-check），第 1 版，是你的。" });
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "note" && item.text.includes("已存技能「记录处理」第 1 版"))).toBe(true);
+    } finally { hob.close(); }
+  });
+
+  it("自带技能 hob-skill-writing 在清单里、读得到且原文包含 SKILL_WRITING_GUIDANCE", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const skill = visibleSkills(hob.runtime, "hob").find((item) => item.name === "hob-skill-writing");
+      expect(skill).toMatchObject({ name: "hob-skill-writing", title: "写技能", source: "builtin", editable: false, path: hobBuiltinSkillFile("hob-skill-writing") });
+      const content = readFileSync(skill!.path, "utf8");
+      expect(content).toContain(SKILL_WRITING_GUIDANCE);
+      const fromDesc = saveSkillTool(hob.runtime, "hob", undefined, join(hob.home, "work")).parameters.properties.from.description;
+      expect(fromDesc).toContain(hobBuiltinSkillFile("hob-skill-writing"));
+    } finally { hob.close(); }
+  });
+
+  it("缺 frontmatter、缺 name 或 description 时报错说清缺什么、模板怎么写并指到 hob-skill-writing", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const cwd = join(hob.home, "work"); mkdirSync(cwd);
+      const skillPath = hobBuiltinSkillFile("hob-skill-writing");
+      const dir = join(cwd, "bad-skill"); mkdirSync(dir);
+      const save = () => saveSkillDirectory(hob.runtime, "hob", undefined, cwd, { name: "bad-skill", from: "bad-skill" }, origin);
+
+      writeFileSync(join(dir, "SKILL.md"), "# 没有开头\n\n步骤一\n");
+      expect(save).toThrow(/缺 frontmatter 开头/);
+      expect(save).toThrow(/name: bad-skill/);
+      expect(save).toThrow(skillPath);
+
+      writeFileSync(join(dir, "SKILL.md"), "---\ndescription: 只有说明\nmetadata:\n  title: 缺名字\n---\n步骤\n");
+      expect(save).toThrow(/开头缺 name/);
+      expect(save).toThrow(/name: bad-skill/);
+      expect(save).toThrow(skillPath);
+
+      writeFileSync(join(dir, "SKILL.md"), "---\nname: bad-skill\nmetadata:\n  title: 缺说明\n---\n步骤\n");
+      expect(save).toThrow(/开头缺 description/);
+      expect(save).toThrow(/description:/);
+      expect(save).toThrow(skillPath);
     } finally { hob.close(); }
   });
 });

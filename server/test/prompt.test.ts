@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSystemPrompt, buildWorkerPrompt, GROUP_OWNER_LINE, MAIN_CHAT_TONE_LINE } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { saveSkillTool } from "../src/save-skill.ts";
+import { hobBuiltinSkillFile } from "../src/skills.ts";
+import { SKILL_WRITING_GUIDANCE } from "../src/skill-guidance.ts";
 import { nowText, checkTimezone, monthDayText, monthDayTimeText } from "../src/time.ts";
 import { createFromDraft } from "../src/actions.ts";
 import type { Draft } from "../../shared/types.ts";
@@ -440,23 +442,19 @@ describe("界面语言", () => {
     }
   });
 
-  it("英文界面：任务给用户看的文字也用英文，技能模板用英文名举例", () => {
+  it("英文界面：任务给用户看的文字也用英文", () => {
     const hob = makeHob();
     try {
       hob.runtime.store.saveJob({ id: "t-en", assistantId: "hob", title: "整理", instruction: "", status: "done", createdAt: "", cwd: "/work", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
       const { timezone, aboutYou } = hob.runtime.settings.settings.general;
       const prompt = buildWorkerPrompt(hob.runtime.store, "t-en", { timezone, aboutYou, locale: "en", memory: "off" });
       expect(prompt).toContain("交给你的消息是「Hob」写的交接说明和附带的文件，里面引用的用户原话代表用户本人。\n用户读英文：result 里的结论，以及要给用户看的文件、页面和技能的标题与正文，都用英文写。\n\n完成后调用 report");
-      hob.runtime.settings.patch(hob.runtime.settings.get().revision, { general: { locale: "en" } });
-      const template = saveSkillTool(hob.runtime, "hob", undefined, hob.home).parameters.properties.from.description;
-      expect(template).toContain("title: <英文名，如「Weekly report」>");
-      expect(template).not.toContain("中文名");
     } finally {
       hob.close();
     }
   });
 
-  it("中文界面：三处都和原来一样", () => {
+  it("中文界面：两处提示词保持中文，save_skill 的 from 指到自带技能", () => {
     const hob = makeHob();
     try {
       hob.runtime.store.saveJob({ id: "t-zh", assistantId: "hob", title: "整理", instruction: "", status: "done", createdAt: "", cwd: "/work", stats: { reads: 0, commands: 0, edits: 0 }, activity: [] });
@@ -466,7 +464,7 @@ describe("界面语言", () => {
       expect(prompt).toContain("像一个同事在聊天里跟人说事：用规范的中文，");
       expect(prompt).not.toContain("用户用的是英文界面");
       expect(buildWorkerPrompt(hob.runtime.store, "t-zh", settings)).not.toContain("用户读英文");
-      expect(saveSkillTool(hob.runtime, "hob", undefined, hob.home).parameters.properties.from.description).toContain("title: <中文名，如「每周周报」>");
+      expect(saveSkillTool(hob.runtime, "hob", undefined, hob.home).parameters.properties.from.description).toContain(hobBuiltinSkillFile("hob-skill-writing"));
     } finally {
       hob.close();
     }
@@ -526,6 +524,8 @@ describe("技能按谁能用分档（票 197）", () => {
       expect(prompt).not.toContain("派活时给哪些");
       expect(prompt).not.toContain("start_job 的 skills");
       expect(prompt).not.toContain("任务带上的通用技能");
+      expect(prompt).toContain("你自己写技能之前，先读技能「写技能」（hob-skill-writing）：写什么、不写什么、文件夹怎么放、怎么验证过再存，都在里面。");
+      expect(prompt).not.toContain(SKILL_WRITING_GUIDANCE);
     } finally { hob.close(); }
   });
 

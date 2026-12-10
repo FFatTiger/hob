@@ -139,10 +139,13 @@ export function providerAccountSecretKey(pluginId: string, providerId: string, a
   return `plugin:${pluginId}:provider:${providerId}:account:${accountId}`;
 }
 
-/** OpenCode 模型 npm 包名 → Hob 三种流式协议。 */
+/** OpenCode 模型 npm 包名 → Hob 四种流式协议。 */
 export function protocolForModel(providerId: string, npm: string, apiId: string): ProviderApi {
   if (npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google-vertex/anthropic") {
     return "anthropic-messages";
+  }
+  if (npm === "@ai-sdk/google" || npm === "@ai-sdk/google-vertex") {
+    return "google-generative-ai";
   }
   if (npm === "@ai-sdk/openai" || npm === "@ai-sdk/azure") {
     return "openai-responses";
@@ -918,9 +921,13 @@ export class ProviderPluginManager {
       const npm =
         m.api === "anthropic-messages"
           ? "@ai-sdk/anthropic"
-          : m.api === "openai-responses"
-            ? "@ai-sdk/openai"
-            : "@ai-sdk/openai-compatible";
+          : m.api === "google-generative-ai"
+            ? "@ai-sdk/google"
+            : m.api === "google-vertex"
+              ? "@ai-sdk/google-vertex"
+              : m.api === "openai-responses"
+                ? "@ai-sdk/openai"
+                : "@ai-sdk/openai-compatible";
       out[m.id] = {
         id: m.id,
         name: m.name || m.id,
@@ -1004,6 +1011,10 @@ export class ProviderPluginManager {
     accountId: string,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    const lockKey = `${pluginId}\0${providerId}\0${accountId}`;
+    const existing = this.refreshLocks.get(lockKey);
+    if (existing) return existing;
+
     const auth = this.readAccountAuth(pluginId, providerId, accountId);
     if (!auth) throw new Error("该账号缺少凭据，请重新登录。");
     if (auth.type !== "oauth") return auth;
@@ -1015,10 +1026,6 @@ export class ProviderPluginManager {
     const lead = prov.refreshLead ?? 5 * 60 * 1000;
     const expMs = Number.isFinite(exp) && exp > 0 ? (exp < 1e12 ? exp * 1000 : exp) : 0;
     if (!expMs || Date.now() + lead < expMs) return auth;
-
-    const lockKey = `${pluginId}\0${providerId}\0${accountId}`;
-    const existing = this.refreshLocks.get(lockKey);
-    if (existing) return existing;
 
     const task = (async () => {
       const latest = this.readAccountAuth(pluginId, providerId, accountId);
@@ -1559,16 +1566,32 @@ export class ProviderPluginManager {
     const modelNpm = rawModel?.npm || prov.npm || "";
     const protocol = protocolForModel(providerId, modelNpm, apiId);
 
-    // 若模型 id 与上游 apiId 不同，重写 JSON 请求体里的 model 字段
+    // 若模型 id 与上游 apiId 不同，重写请求中的模型标识（Google 协议在路径 /models/<id>:<action> 里）
     let outgoingBody = body;
-    if (body.length > 0 && apiId && apiId !== modelId) {
-      try {
-        const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-        if (parsed.model === modelId) {
-          parsed.model = apiId;
-          outgoingBody = Buffer.from(JSON.stringify(parsed), "utf8");
+    let outgoingRestPath = restPath;
+    if (apiId && apiId !== modelId) {
+      if (protocol === "google-generative-ai") {
+        const qIdx = restPath.indexOf("?");
+        const pathPart = qIdx >= 0 ? restPath.slice(0, qIdx) : restPath;
+        const queryPart = qIdx >= 0 ? restPath.slice(qIdx) : "";
+        const m = /^(.*\/models\/)(.+)(:[^/:]+)$/.exec(pathPart);
+        if (m) {
+          let pathModel = m[2];
+          try { pathModel = decodeURIComponent(pathModel); } catch { /* ignore */ }
+          if (pathModel === modelId) {
+            const encodedApiId = apiId.split("/").map(encodeURIComponent).join("/");
+            outgoingRestPath = `${m[1]}${encodedApiId}${m[3]}${queryPart}`;
+          }
         }
-      } catch { /* ignore */ }
+      } else if (body.length > 0) {
+        try {
+          const parsed = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+          if (parsed.model === modelId) {
+            parsed.model = apiId;
+            outgoingBody = Buffer.from(JSON.stringify(parsed), "utf8");
+          }
+        } catch { /* ignore */ }
+      }
     }
 
     const seedModels = this.seedModelsFromRuntime(providerId);
@@ -1581,13 +1604,19 @@ export class ProviderPluginManager {
       ...(seedProvider ? { seedProvider } : {}),
     });
 
+    const lockKey = `${pluginId}\0${providerId}\0${activeId}`;
+    const pendingAuth = this.refreshLocks.get(lockKey);
+    const effectiveAuth = (pendingAuth ? await pendingAuth.catch(() => undefined) : undefined)
+      ?? this.readAccountAuth(pluginId, providerId, activeId)
+      ?? auth;
+
     const upstreamUrl = computeUpstreamUrl({
       loaderBaseUrl: loader.baseURL,
       modelUrl: rawModel?.url,
       providerApi: prov.api,
       modelNpm,
       protocol,
-      restPath,
+      restPath: outgoingRestPath,
     });
 
     try {
@@ -1596,7 +1625,7 @@ export class ProviderPluginManager {
           pluginId,
           provider: providerId,
           accountId: activeId,
-          auth,
+          auth: effectiveAuth,
           model: apiId,
           npm: modelNpm,
           url: upstreamUrl,

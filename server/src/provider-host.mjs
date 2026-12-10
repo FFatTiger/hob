@@ -144,7 +144,7 @@ function bounded(promise, signal, timeoutMs) {
   });
 }
 
-// ---- V1 插件入口解析（与 Magpie 一致：优先 main / ./server，再看 exports["."]） ----
+// ---- V1 插件入口解析（优先 ./server，若为纯 OpenCode V2 则自动回退到 main / exports["."]） ----
 
 function resolveEntries(target) {
   const stat = fs.statSync(target, { throwIfNoEntry: false });
@@ -154,7 +154,12 @@ function resolveEntries(target) {
   const add = (v) => {
     if (typeof v === "string" && v.trim()) out.push(path.resolve(target, v.trim()));
   };
-  const pick = (x) => (typeof x === "string" ? x : x?.import ?? x?.default);
+  const pick = (x) =>
+    typeof x === "string"
+      ? x
+      : x && typeof x === "object"
+        ? pick(x.import ?? x.default ?? x.bun ?? x.node)
+        : undefined;
   const pkg = readJSON(path.join(target, "package.json"));
   if (pkg) {
     const ex = pkg.exports && typeof pkg.exports === "object" && !Array.isArray(pkg.exports) ? pkg.exports : undefined;
@@ -173,18 +178,49 @@ function resolveEntries(target) {
   return [...new Set(out)];
 }
 
+function isPluginDescriptor(v) {
+  return Boolean(
+    v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      ("server" in v || "id" in v || "tui" in v || "setup" in v || "effect" in v),
+  );
+}
+
+function isV2OnlyDescriptor(v) {
+  return Boolean(
+    v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      typeof v.server !== "function" &&
+      (typeof v.setup === "function" || typeof v.effect === "function"),
+  );
+}
+
 function extractPluginFns(mod) {
   const d = mod?.default;
-  if (d && typeof d === "object" && ("server" in d || "id" in d || "tui" in d)) {
+  if (isPluginDescriptor(d)) {
     return typeof d.server === "function" ? [d.server] : [];
+  }
+  const entries = Object.entries(mod ?? {});
+  const values = entries.map(([, v]) => v);
+  if (
+    values.some(isV2OnlyDescriptor) &&
+    !values.some((v) => v && typeof v === "object" && typeof v.server === "function")
+  ) {
+    return [];
   }
   const seen = new Set();
   const out = [];
-  for (const v of Object.values(mod ?? {})) {
+  for (const [key, v] of entries) {
     if (seen.has(v)) continue;
     seen.add(v);
-    if (typeof v === "function") out.push(v);
-    else if (v && typeof v === "object" && typeof v.server === "function") out.push(v.server);
+    if (typeof v === "function") {
+      if (key === "setup" && entries.every(([k, val]) => k === "setup" || typeof val !== "function")) continue;
+      out.push(v);
+    } else if (v && typeof v === "object" && typeof v.server === "function") {
+      out.push(v.server);
+    }
   }
   return out;
 }
@@ -211,11 +247,12 @@ function makeClient(pluginId, getConfigSnapshot) {
           async set(arg) {
             const ctx = scopeStorage.getStore();
             const body = arg?.body;
-            if (!ctx || !body || typeof body !== "object") return { data: undefined };
+            if (!ctx || !body || typeof body !== "object" || Array.isArray(body)) return { data: undefined };
             ctx.auth = clone(body);
             const cacheKey = `${ctx.pluginId}\0${ctx.provider}\0${ctx.accountId}`;
             loaderCache.delete(cacheKey);
-            send({
+            await send({
+              event: "auth_update",
               requestId: ctx.rpcId,
               pluginId: ctx.pluginId,
               provider: ctx.provider,
@@ -295,8 +332,8 @@ function methodsOf(auth) {
 function normalizeModel(id, m, providerConfig) {
   const obj = m && typeof m === "object" ? m : {};
   const modelId = typeof obj.id === "string" && obj.id ? obj.id : id;
-  const npm = obj.api?.npm ?? providerConfig?.npm ?? "";
-  const url = obj.api?.url ?? providerConfig?.api ?? "";
+  const npm = obj.api?.npm ?? obj.provider?.npm ?? providerConfig?.npm ?? "";
+  const url = obj.api?.url ?? obj.provider?.api ?? providerConfig?.api ?? "";
   const apiId = obj.api?.id ?? modelId;
   const context = Number(obj.limit?.context) || 0;
   const output = Number(obj.limit?.output) || 0;
@@ -367,12 +404,22 @@ async function loadSinglePlugin(item) {
   for (const pkg of packages ?? []) {
     try {
       let fns = [];
+      let entryError = null;
       for (const file of resolveEntries(pkg.dir)) {
-        const mod = await import(pathToFileURL(file).href);
+        let mod;
+        try {
+          mod = await import(pathToFileURL(file).href);
+        } catch (err) {
+          entryError = err;
+          continue;
+        }
         fns = extractPluginFns(mod);
         if (fns.length) break;
       }
-      if (!fns.length) throw new Error(`包 ${pkg.package} 没有导出任何 OpenCode V1 插件函数`);
+      if (!fns.length) {
+        if (entryError) throw entryError;
+        throw new Error(`包 ${pkg.package} 没有导出任何 OpenCode V1 插件函数`);
+      }
       for (const fn of fns) {
         const h = await bounded(fn(input), undefined, LOAD_TIMEOUT_MS);
         loadedHooks.push({ spec: pkg.package, dir: pkg.dir, hooks: h ?? {} });
@@ -494,7 +541,7 @@ async function resolveLoaderOptions(p, accountId, auth, seedProvider) {
   if (!opts.apiKey && auth?.type === "api" && typeof auth.key === "string") {
     opts = { ...opts, apiKey: auth.key };
   }
-  loaderCache.set(key, { authSig: sig, options: opts });
+  loaderCache.set(key, { authSig: authSignature(scopeStorage.getStore()?.auth ?? auth), options: opts });
   return opts;
 }
 
@@ -502,6 +549,9 @@ function sdkHeaders(npm, apiKey) {
   if (!apiKey) return {};
   if (npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google-vertex/anthropic") {
     return { "x-api-key": apiKey, "anthropic-version": "2023-06-01" };
+  }
+  if (npm === "@ai-sdk/google" || npm === "@ai-sdk/google-vertex") {
+    return { "x-goog-api-key": apiKey };
   }
   return { authorization: `Bearer ${apiKey}` };
 }

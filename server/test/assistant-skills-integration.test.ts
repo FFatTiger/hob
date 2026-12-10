@@ -20,11 +20,12 @@ describe("助手技能接入", () => {
   it("只加载本助手启用的技能", () => {
     const hob = makeHob();
     try {
+      const nonBuiltin = (assistantId: string) => visibleSkills(hob.runtime, assistantId).filter((skill) => skill.source !== "builtin");
       saveAssistantSkill(hob.home, "hob", input);
-      expect(loadedVisibleSkills(visibleSkills(hob.runtime, "hob")).map((skill) => skill.name)).toEqual([input.name]);
-      expect(loadedVisibleSkills(visibleSkills(hob.runtime, "other"))).toEqual([]);
+      expect(loadedVisibleSkills(nonBuiltin("hob")).map((skill) => skill.name)).toEqual([input.name]);
+      expect(loadedVisibleSkills(nonBuiltin("other"))).toEqual([]);
       setAssistantSkillEnabled(hob.home, "hob", input.name, false);
-      expect(loadedVisibleSkills(visibleSkills(hob.runtime, "hob"))).toEqual([]);
+      expect(loadedVisibleSkills(nonBuiltin("hob"))).toEqual([]);
     } finally { hob.close(); }
   });
   it("技能接口正常工作，定时任务不再绑定技能", async () => {
@@ -198,7 +199,7 @@ describe("助手技能接入", () => {
       expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.text === "在。")).toBe(true);
       expect(error).toHaveBeenCalled();
       expect(usableAssistantSkills(hob.home, "hob").map((item) => item.name)).toEqual(["other-check"]);
-      expect(loadedVisibleSkills(visibleSkills(hob.runtime, "hob")).map((item) => item.name)).toEqual(["other-check"]);
+      expect(loadedVisibleSkills(visibleSkills(hob.runtime, "hob").filter((skill) => skill.source !== "builtin")).map((item) => item.name)).toEqual(["other-check"]);
       const path = join(hob.home, "assistants", "hob", "skills", other.name, "SKILL.md");
       expect(path.endsWith("SKILL.md")).toBe(true);
     } finally { hob.close(); }

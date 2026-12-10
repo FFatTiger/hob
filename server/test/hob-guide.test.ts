@@ -4,6 +4,7 @@ import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_SECTIONS } from "../../web/src/route.ts";
 import { STATIC_KIOKU_TOOLS } from "../src/memory/providers/kioku-tools.ts";
+import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { hobBuiltinSkillFile, hobBuiltinSkillsDir, visibleSkills } from "../src/skills.ts";
@@ -221,6 +222,43 @@ describe("自带技能 hob-guide", () => {
           expect(realTools.has("login")).toBe(true);
         }
       }
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("系统提示词在主助手单聊与其他会话中分别给出对应说明", () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const store = hob.runtime.store;
+      const base = store.assistant("hob")!;
+      store.saveAssistant({
+        ...base,
+        id: "ops",
+        name: "运维",
+        duty: "运维",
+        primary: false,
+        pinned: false,
+      });
+      const group = hob.runtime.groups.create({
+        name: "协同群",
+        purpose: "协同",
+        ownerId: "hob",
+        members: ["hob", "ops"],
+      });
+      const opts = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
+      const primaryPrompt = buildSystemPrompt(store, "hob", opts);
+      const otherPrompt = buildSystemPrompt(store, "ops", opts);
+      const groupPrompt = buildSystemPrompt(store, "hob", { ...opts, group });
+
+      const expectedPrimary = "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整 Hob，先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。";
+      const expectedOther = "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。";
+
+      expect(primaryPrompt).toContain(expectedPrimary);
+      expect(otherPrompt).toContain(expectedOther);
+      expect(otherPrompt).not.toContain("show_settings、update_settings");
+      expect(groupPrompt).toContain(expectedOther);
+      expect(groupPrompt).not.toContain("show_settings、update_settings");
     } finally {
       hob.close();
     }

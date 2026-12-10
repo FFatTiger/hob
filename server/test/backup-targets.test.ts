@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { DEFAULT_BACKUP_SETTINGS } from "../../shared/backup.ts";
 import { formatBackupFilename, planBackupRetention } from "../src/backup-retention.ts";
@@ -177,6 +177,78 @@ exec bash -c "$cmd"
     const calls = readFileSync(logFile, "utf8");
     expect(calls).toContain("StrictHostKeyChecking=yes");
     expect(calls).toContain("-p 2222");
+  });
+
+  it("detaches password-mode getStream ssh and cleans up child process and stage dir on early destroy", async () => {
+    const root = makeTmp();
+    const binDir = join(root, "bin");
+    const remoteRoot = join(root, "remote");
+    const stateFile = join(root, "ssh-state.json");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(remoteRoot, { recursive: true });
+
+    const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockHostKeyBytesForHobTest1234567890";
+    const fingerprint = sshFingerprintFromKey(hostKey);
+
+    const sshScript = `#!/usr/bin/env bash
+set -euo pipefail
+pgid="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
+printf '{"pid":%s,"pgid":"%s","askpass":"%s"}\n' "$$" "$pgid" "\${SSH_ASKPASS:-}" > "${stateFile}"
+printf 'chunk-1'
+sleep 30
+`;
+    writeFileSync(join(binDir, "ssh"), sshScript, { mode: 0o755 });
+    chmodSync(join(binDir, "ssh"), 0o755);
+
+    const target = createSftpBackupTarget({
+      config: {
+        host: "backup.example.test",
+        port: 2222,
+        user: "hob",
+        remoteDir: remoteRoot,
+        auth: "password",
+        hostFingerprint: fingerprint,
+        hostKey,
+      },
+      password: "secret-password",
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    });
+
+    const archiveName = formatBackupFilename(new Date("2026-12-07T04:00:00Z"), true);
+    const stream = await target.getStream(archiveName);
+
+    const firstChunk = await new Promise<string>((resolve, reject) => {
+      stream.once("data", (chunk: Buffer) => resolve(chunk.toString("utf8")));
+      stream.once("error", reject);
+    });
+    expect(firstChunk).toBe("chunk-1");
+
+    const state = JSON.parse(readFileSync(stateFile, "utf8")) as { pid: number; pgid: string; askpass: string };
+    expect(Number.isInteger(state.pid) && state.pid > 0).toBe(true);
+    expect(state.askpass).toBeTruthy();
+    const stageDir = dirname(state.askpass);
+
+    if (process.platform !== "win32" && state.pgid) {
+      expect(Number(state.pgid)).toBe(state.pid);
+    }
+
+    stream.destroy();
+
+    const deadline = Date.now() + 3_000;
+    let alive = true;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(state.pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    expect(alive).toBe(false);
+    expect(existsSync(stageDir)).toBe(false);
   });
 });
 

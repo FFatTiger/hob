@@ -38,20 +38,27 @@ const DEFAULT_CLOSE_GRACE_MS = 1_500;
 
 /** 停止 HTTP 服务器并及时回收 Keep-Alive 与残余长连接，避免停服超时触发 SIGKILL。 */
 async function closeHttpServer(srv: ReturnType<typeof serve> | undefined, forceAfterMs = DEFAULT_CLOSE_GRACE_MS): Promise<void> {
-  if (!srv || !srv.listening) return;
+  if (!srv) return;
   await new Promise<void>((resolve) => {
     let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       resolve();
     };
-    srv.close(() => finish());
+    try {
+      srv.close(() => finish());
+    } catch {
+      finish();
+      return;
+    }
+    if (done) return;
     if ("closeIdleConnections" in srv && typeof srv.closeIdleConnections === "function") {
       srv.closeIdleConnections();
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       if ("closeAllConnections" in srv && typeof srv.closeAllConnections === "function") {
         srv.closeAllConnections();
       }

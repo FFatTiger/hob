@@ -16,8 +16,11 @@ import { makeHob } from "./helpers.ts";
 
 const tempDirs: string[] = [];
 const savedMemoryDir = process.env.PI_MEMORY_DIR;
+const savedPluginOfficialUrl = process.env.HOB_PLUGIN_OFFICIAL_URL;
 
 function makeIsolatedHome(prefix = "hob-linux-rel-"): string {
+  // 隔离官方插件源为不可达的 JSON 地址，避免后台 git clone 与临时目录清理竞争
+  process.env.HOB_PLUGIN_OFFICIAL_URL = "http://127.0.0.1:1/index.json";
   const home = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(home);
   mkdirSync(systemDir(home), { recursive: true });
@@ -46,10 +49,12 @@ function makeFakePi(home: string): PiHost {
 
 afterEach(() => {
   while (tempDirs.length) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
   if (savedMemoryDir === undefined) delete process.env.PI_MEMORY_DIR;
   else process.env.PI_MEMORY_DIR = savedMemoryDir;
+  if (savedPluginOfficialUrl === undefined) delete process.env.HOB_PLUGIN_OFFICIAL_URL;
+  else process.env.HOB_PLUGIN_OFFICIAL_URL = savedPluginOfficialUrl;
 });
 
 describe("resolvePosixShell 跨发行版解析", () => {

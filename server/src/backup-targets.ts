@@ -447,25 +447,50 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
       const ctx = buildSshContext();
       const child = spawn("ssh", [...ctx.args, `cat ${shQuote(remotePath(name))}`], {
         env: ctx.childEnv,
+        detached: ctx.detachFromTty,
         stdio: ["ignore", "pipe", "pipe"],
       });
       const out = new PassThrough();
       const stderrChunks: Buffer[] = [];
+      let childExited = false;
+      let cleaned = false;
+      const cleanupStage = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try {
+          rmSync(ctx.stage, { recursive: true, force: true });
+        } catch {
+          // 忽略临时目录清理异常
+        }
+      };
+
       child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       child.stdout?.on("data", (chunk: Buffer) => {
+        if (out.destroyed) return;
         if (!out.write(chunk)) {
           child.stdout?.pause();
-          out.once("drain", () => child.stdout?.resume());
+          out.once("drain", () => {
+            if (!out.destroyed) child.stdout?.resume();
+          });
         }
       });
-      child.on("error", (err) => {
-        rmSync(ctx.stage, { recursive: true, force: true });
-        out.destroy(err);
+      child.once("error", (err) => {
+        childExited = true;
+        cleanupStage();
+        if (!out.destroyed) out.destroy(err);
       });
-      child.on("close", (code) => {
-        rmSync(ctx.stage, { recursive: true, force: true });
+      child.once("close", (code) => {
+        childExited = true;
+        cleanupStage();
+        if (out.destroyed) return;
         if (code === 0) out.end();
         else out.destroy(new Error(Buffer.concat(stderrChunks).toString("utf8").trim() || `SSH 下载失败（退出码 ${code}）。`));
+      });
+      out.once("close", () => {
+        if (!childExited && child.exitCode === null && child.signalCode === null) {
+          killProcessGroup(child, "SIGTERM");
+        }
+        cleanupStage();
       });
       return out;
     },

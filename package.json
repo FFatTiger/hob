@@ -28,6 +28,7 @@
     "build": "node scripts/build-web.mjs && tsc -p tsconfig.json --noEmit",
     "build:web-release": "node scripts/build-web-release.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:skills": "node scripts/check-skill-freshness.mjs",
     "start": "node --import tsx server/src/boot.ts",
     "test": "vitest run",
     "test:visual": "vitest run --config vitest.visual.config.ts",

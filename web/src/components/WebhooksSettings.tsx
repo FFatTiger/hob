@@ -212,6 +212,7 @@ function TriggerForm({
             placeholder={t("留空就让助手自己看内容判断；写清要做什么，比如「读日志判结果，然后推 Bark」")}
           />
         </div>
+        <div className="note">{t("收到的内容会交给这个助手处理，它能用自己的全部能力，包括执行命令。别人也能写进内容的来源（比如公开仓库的 issue），在说明里写清只做什么。")}</div>
 
         <div className="lbl">{t("发送方怎么证明身份")}</div>
         <Seg

@@ -126,17 +126,17 @@ describe("入站 Webhook：鉴权", () => {
     expect(h.manager.checkBearer("wh_nothere", created.secret)).toBe(false);
   });
 
-  it("连续 10 次错密钥后这个地址锁 15 分钟，别的不受影响", () => {
+  it("连续 10 次错密钥后这个地址对错密钥锁 15 分钟；对的密钥照样进得来，别的地址不受影响", () => {
     const h = harness();
     const a = h.manager.create({ name: "a", assistantId: "hob" });
     const b = h.manager.create({ name: "b", assistantId: "hob" });
     for (let i = 0; i < 10; i += 1) expect(h.manager.checkBearer(a.webhook.endpointId, "bad")).toBe(false);
     expect(h.manager.locked(a.webhook.endpointId)).toBe(true);
-    // 锁住以后连正确的密钥也进不来，直到时间过去
-    expect(() => h.manager.checkBearer(a.webhook.endpointId, a.secret)).toThrow("暂时锁住");
-    expect(h.manager.checkBearer(b.webhook.endpointId, b.secret)).toBe(true);
-    h.clock.at += 16 * 60_000;
+    expect(() => h.manager.checkBearer(a.webhook.endpointId, "bad")).toThrow("暂时锁住");
+    // 地址不是机密：知道地址的人不能靠发错密钥把真正的发送方挡在外面
     expect(h.manager.checkBearer(a.webhook.endpointId, a.secret)).toBe(true);
+    expect(h.manager.locked(a.webhook.endpointId)).toBe(false);
+    expect(h.manager.checkBearer(b.webhook.endpointId, b.secret)).toBe(true);
   });
 
   it("HMAC 签名对正文算，改一个字节就不对；单一签名密钥 0600 落盘且不对外暴露", () => {
@@ -331,6 +331,22 @@ describe("入站 Webhook：记录与重启", () => {
     await h.manager.receive(created.webhook.endpointId, event({ deliveryId: "flush" }));
     const saved = JSON.parse(readFileSync(h.file, "utf8")) as { attempts: unknown[] };
     expect(saved.attempts.length).toBe(WEBHOOK_MAX_ATTEMPTS);
+  });
+
+  it("重复、跳过、停用这些没收下的投递只记内存，不重写文件、不挤掉收下的记录", async () => {
+    const h = harness();
+    const created = h.manager.create({ name: "x", assistantId: "hob", eventTypes: ["script.done"] });
+    await h.manager.receive(created.webhook.endpointId, event({ deliveryId: "d-1" }));
+    const before = readFileSync(h.file, "utf8");
+    for (let i = 0; i < 50; i += 1) {
+      await h.manager.receive(created.webhook.endpointId, event({ deliveryId: "d-1" }));
+      await h.manager.receive(created.webhook.endpointId, event({ deliveryId: `skip-${i}`, eventName: "other" }));
+    }
+    expect(readFileSync(h.file, "utf8")).toBe(before);
+    const outcomes = h.manager.attemptsFor(created.webhook.id).map((attempt) => attempt.outcome);
+    expect(outcomes).toContain("accepted");
+    expect(outcomes).toContain("duplicate");
+    expect(outcomes).toContain("ignored");
   });
 
   it("重启后触发器、去重窗口之外的状态和投递记录都还在", async () => {

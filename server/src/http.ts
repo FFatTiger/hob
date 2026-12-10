@@ -2431,11 +2431,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const record = runtime.webhooks.byEndpoint(endpointId);
     if (!record) return c.json({ error: "没有这个 webhook 地址" }, 404);
     const deliveryId = deliveryIdOf(c);
-    // 先检查锁定状态，锁定期间直接 429，不读正文也不重复写盘
-    if (runtime.webhooks.locked(endpointId)) {
-      runtime.webhooks.noteLockedAttempt(record, deliveryId);
-      return c.json({ error: "这个地址连续收到错误的密钥，暂时锁住了，过一会儿再试。" }, 429);
-    }
+    // 不在这里先看锁：锁只挡错的密钥，对的密钥锁着也要进得来（见 WebhookManager.settle）
     // Bearer 模式先验密钥再读正文，避免未鉴权大请求占内存
     if (record.auth === "bearer") {
       let authorized: boolean;
@@ -2486,17 +2482,21 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       try { payload = JSON.parse(text); } catch { return c.json({ error: "正文不是合法的 JSON" }, 400); }
     } else if (contentType.includes("application/x-www-form-urlencoded")) payload = Object.fromEntries(new URLSearchParams(text));
     else payload = text;
+    // 事件类型会进任务标题和对话里的摘要（不在外部数据的定界块里）：只留常见事件名用的字符
+    const eventName = (c.req.header("x-webhook-event") ?? c.req.header("x-event-type") ?? c.req.header("x-github-event") ?? "").replace(/[^\w.:-]/g, "").slice(0, 100);
     try {
       const result = await runtime.webhooks.receive(endpointId, {
         payload,
         ...(contentType ? { contentType } : {}),
-        ...(c.req.header("x-webhook-event") || c.req.header("x-event-type") || c.req.header("x-github-event") ? { eventName: (c.req.header("x-webhook-event") ?? c.req.header("x-event-type") ?? c.req.header("x-github-event"))! } : {}),
+        ...(eventName ? { eventName } : {}),
         ...(c.req.header("user-agent") ? { userAgent: c.req.header("user-agent")! } : {}),
         deliveryId,
       });
       return c.json({ ok: true, ...result.receipt }, result.status as 200);
     } catch (error) {
       const status = (error as { status?: number }).status ?? 500;
+      // 我们自己定的拒收理由（停用、限流……）照说；内部出错的原文只进投递记录，不回给外部发送方
+      if (status >= 500) return c.json({ error: "投递失败，详情看 Hob 设置里的投递记录" }, 500);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
     }
   });

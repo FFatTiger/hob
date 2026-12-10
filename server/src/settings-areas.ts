@@ -1581,7 +1581,7 @@ const WORK_AREA: SettingsArea = {
   settingsKeys: ["work"],
   fields: [
     { name: "maxJobs", label: "最大并行任务数", type: "number", description: "同时运行的最大任务数，1 到 8 的整数" },
-    { name: "jobStallMinutes", label: "任务无响应判定时间", type: "number", description: "任务卡住超时判定时间（分钟，1 到 1440）" },
+    { name: "jobStallMinutes", label: "任务无响应判定时间", type: "number", description: "任务无响应超时判定时间（分钟，1 到 1440）" },
     { name: "routerStallMinutes", label: "助手无响应判定时间", type: "number", description: "助手回复超时判定时间（分钟，1 到 1440）" },
   ],
   read: async (ctx) => ({ values: ctx.runtime.settings.settings.work }),

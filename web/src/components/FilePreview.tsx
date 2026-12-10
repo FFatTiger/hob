@@ -1,6 +1,6 @@
 // 文件预览：桌面右侧抽屉（可切全宽），手机全屏页。按类型选展示方式，元数据来自 /api/files/meta。
 import { t } from "../../../shared/i18n.ts";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { FileMeta, PageLive } from "../../../shared/types.ts";
 import { livePageHtml } from "../../../shared/page-shell.ts";
 import { Icon } from "../icons.tsx";
@@ -8,7 +8,7 @@ import { fileIcon } from "../file-icons.ts";
 import { numericColumns } from "../csv-columns.ts";
 import { useLeave } from "../motion.ts";
 import { copyText } from "../clipboard.ts";
-import { closeImageViewer, closePanelPages, fetchFileMeta, fileUrl, localImage, photoUrl, setNotice, togglePreviewFull, useApp, type PanelPage } from "../store.ts";
+import { closeImageViewer, closePanelPages, fetchFileMeta, fileUrl, localImage, photoUrl, setNotice, shallow, togglePreviewFull, useAppSelect, type PanelPage, type State } from "../store.ts";
 import { PanelHead } from "./PanelHead.tsx";
 import { ImageViewer } from "./ImageViewer.tsx";
 import { DelayedText } from "./Empty.tsx";
@@ -26,9 +26,20 @@ type Load =
   | { state: "error"; outside: boolean; message: string }
   | { state: "ok"; meta: FileMeta };
 
-export function FilePreviewOverlay({ embedded = false, page }: { embedded?: boolean; page?: PanelPage }) {
-  const s = useApp();
-  const top = page ?? s.panelStack.at(-1);
+const pickFileOverlay = (s: State) => ({ top: s.panelStack.at(-1), livePages: s.livePages });
+const pickLivePagesOnly = (s: State) => ({ top: undefined as PanelPage | undefined, livePages: s.livePages });
+
+export const FilePreviewOverlay = memo(function FilePreviewOverlay({
+  embedded = false,
+  page,
+  leaving = false,
+}: {
+  embedded?: boolean;
+  page?: PanelPage;
+  leaving?: boolean;
+}) {
+  const s = useAppSelect(page ? pickLivePagesOnly : pickFileOverlay, shallow);
+  const top = page ?? s.top;
   const preview = top?.kind === "file" ? top : null;
   const presence = useLeave(Boolean(preview), 180);
   const last = useRef(preview);
@@ -43,7 +54,10 @@ export function FilePreviewOverlay({ embedded = false, page }: { embedded?: bool
       </div>
     </div>
   );
-}
+}, (prev, next) => {
+  if (next.leaving) return true;
+  return prev.embedded === next.embedded && prev.page === next.page && prev.leaving === next.leaving;
+});
 
 function LivePreview({ page }: { page: PageLive }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -136,7 +150,7 @@ function FilePreview({ path, title, find, page }: { path: string; title?: string
 
 /** 顶部：文件名、大小、修改时间、下载、在新窗口打开、全宽切换。 */
 function Head({ name, meta, path, liveStatus, disabled }: { name: string; meta: FileMeta | null; path: string; liveStatus?: string; disabled?: boolean }) {
-  const top = useApp().panelStack.at(-1);
+  const top = useAppSelect((s) => s.panelStack.at(-1));
   const full = top?.kind === "file" && top.full;
   return (
     <PanelHead className="fphead" close>
@@ -228,7 +242,7 @@ function Body({ meta, find, page }: { meta: FileMeta; find?: string; page?: numb
 /** 图片：适应宽度，点开放大（再点或 Esc 关）。 */
 /** 点开图片（openFilePreview 遇到图片）时铺在最上面。 */
 export function ImageViewerHost() {
-  const viewer = useApp().viewer;
+  const viewer = useAppSelect((s) => s.viewer);
   if (!viewer) return null;
   // svg 没有缩略图；要 inline 才不会被当附件拦下（<img> 里的 svg 不执行脚本）
   const svg = viewer.path.toLowerCase().endsWith(".svg");

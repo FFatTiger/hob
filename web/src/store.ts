@@ -4179,10 +4179,15 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 
 /* ---------------- 任务详情 / 任务记录 ---------------- */
 
-/** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。 */
-export async function loadTranscript(jobId: string) {
+/** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。minWaitMs 用于避开抽屉滑入动画帧，防止回包恰好撞在动画中段。 */
+export async function loadTranscript(jobId: string, minWaitMs = 0) {
+  const started = minWaitMs > 0 ? performance.now() : 0;
   try {
     const { job, steps } = await api.transcript(jobId);
+    if (minWaitMs > 0) {
+      const remain = minWaitMs - (performance.now() - started);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
+    }
     set((s) => ({
       jobs: { ...s.jobs, [job.id]: job },
       steps: { ...s.steps, [job.id]: s.steps[job.id] ? mergeSteps(s.steps[job.id], steps) : steps },
@@ -4195,7 +4200,8 @@ export async function loadTranscript(jobId: string) {
 /** instant：和换对话一起打开，跟着对话直接出现，不再滑入 */
 export function openJob(id: string, round?: number, instant = false, jumpApprovalId?: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "job", id, round, ...(instant ? { instant } : {}), ...(jumpApprovalId ? { jumpApprovalId } : {}) }) }));
-  void loadTranscript(id);
+  const animate = !instant && typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  void loadTranscript(id, animate ? 250 : 0);
 }
 
 /** 任务记录：从右栏进来时只看这个助手的，从首页「全部」进来看所有助手的。 */

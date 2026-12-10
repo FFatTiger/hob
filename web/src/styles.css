@@ -808,11 +808,24 @@ svg.i {
   cursor: pointer;
 }
 
+@property --leave-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 360px;
+}
+@property --panel-side-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 296px;
+}
+@property --desk-w {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 720px;
+}
+
 /* app shell */
 .app {
-  --side-max: max(248px, calc(100vw - 72px - 420px)); /* 72px 是左边的图标栏（.rail） */
-  --side-w: min(var(--side-width, 296px), var(--side-max));
-  --side-gap: var(--side-w);
   position: fixed;
   inset: 0;
   display: flex;
@@ -820,11 +833,8 @@ svg.i {
   background: var(--bg);
   color: var(--text);
 }
-.app:has(.panelwrap:not(.off):not(.full)) {
-  --side-max: max(248px, calc(100vw - 72px - 780px));
-}
 .side {
-  width: var(--side-w);
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 420px)));
   flex: none;
   background: var(--side);
   border-right: 1px solid var(--line);
@@ -1363,9 +1373,13 @@ svg.i {
 .av-mark { opacity: 0; pointer-events: none; transition: opacity var(--t-mid) var(--ease-out), background-color var(--t-mid) var(--ease-in); }
 .av-mark.present { opacity: 1; animation: badge-in var(--t-mid) var(--ease-in); }
 .av-mark-icon { display: grid; place-items: center; width: 100%; height: 100%; animation: enter-fade var(--t-fast) var(--ease-in); }
+.av > svg { contain: layout paint; }
 .av-mark.busy { background: var(--live); }
+.av-mark.busy > .av-mark-icon { contain: layout paint; }
 .av-mark svg { width: 70%; fill: currentColor; }
-/* 忙碌标记里的三个点不动，从左到右轮流变亮（像「对方正在输入」），表示正在运行；减少动态效果时由文件末尾的全局规则停掉 */
+.av-dots { display: inline-flex; align-items: center; justify-content: center; gap: 11%; width: 70%; height: 100%; }
+.av-dot { width: 24%; aspect-ratio: 1; border-radius: 50%; background: currentColor; }
+/* 忙碌标记里的三个点不动，从左到右轮流变亮（HTML 节点纯合成 opacity 动画），表示正在运行；减少动态效果时由文件末尾的全局规则停掉 */
 .av-mark.busy .av-dot { animation: mark-dot 1.2s ease-in-out infinite; }
 .av-mark.busy .av-dot:nth-child(2) { animation-delay: 0.2s; }
 .av-mark.busy .av-dot:nth-child(3) { animation-delay: 0.4s; }
@@ -1391,7 +1405,7 @@ svg.i {
  * 由 sprites.tsx 按这个角色眼睛周围能挪的范围设，不超过 size/16；正 x 用 --eye-r、负 x 用 --eye-l，y 同理。
  * 关键帧里写的 animation-timing-function 只管从这一帧到下一帧那段：默认是快速一瞥，慢慢挪的段落单独写。
  */
-.av-motion .av-eyes, .av-motion .av-blink { transform-box: fill-box; transform-origin: center; animation-delay: var(--eye-delay, 0s); animation-iteration-count: infinite; animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1); }
+.av-motion .av-eyes, .av-motion .av-blink { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; transform-origin: center; animation-delay: var(--eye-delay, 0s); animation-iteration-count: infinite; animation-timing-function: cubic-bezier(0.25, 0.8, 0.25, 1); contain: layout paint; }
 .av-think .av-eyes { animation-name: eye-think; animation-duration: 11s; }
 .av-think .av-blink { animation-name: lid-think; animation-duration: 6.1s; }
 .av-work .av-eyes { animation-name: eye-work; animation-duration: 6s; }
@@ -1401,13 +1415,13 @@ svg.i {
 /* 思考：往上看着出神，慢慢挪到另一边，偶尔低头想一下，想到了就回正 */
 @keyframes eye-think {
   0%, 10.9% { transform: translate(0, 0); }
-  12.3%, 30.9% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.9)); }
-  31.8% { transform: translate(calc(var(--eye-r) * 0.7), calc(var(--eye-u) * -1)); }
-  38.2% { transform: translate(calc(var(--eye-r) * 0.7), calc(var(--eye-u) * -1)); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  47.3%, 58.2% { transform: translate(calc(var(--eye-l) * -1), calc(var(--eye-u) * -0.9)); }
+  12.3%, 30.9% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1), calc(var(--eye-u) * var(--eye-scale, 1) * -0.9)); }
+  31.8% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 0.7), calc(var(--eye-u) * var(--eye-scale, 1) * -1)); }
+  38.2% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 0.7), calc(var(--eye-u) * var(--eye-scale, 1) * -1)); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
+  47.3%, 58.2% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1), calc(var(--eye-u) * var(--eye-scale, 1) * -0.9)); }
   59.3%, 62.7% { transform: translate(0, 0); }
-  63.6%, 71.8% { transform: translate(calc(var(--eye-l) * -1.3), calc(var(--eye-d) * 0.7)); }
-  73.2%, 87.3% { transform: translate(calc(var(--eye-r) * 0.4), calc(var(--eye-u) * -0.9)); }
+  63.6%, 71.8% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.3), calc(var(--eye-d) * var(--eye-scale, 1) * 0.7)); }
+  73.2%, 87.3% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 0.4), calc(var(--eye-u) * var(--eye-scale, 1) * -0.9)); }
   88.6%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-think {
@@ -1419,16 +1433,16 @@ svg.i {
 }
 /* 干活：盯着下面一行行看过去（慢慢往右挪、一下跳回左边），中间抬头核一眼 */
 @keyframes eye-work {
-  0% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); }
-  5% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  20%, 23.3% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 0.8)); }
-  25% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 1)); }
-  28.3% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 1)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
-  43.3%, 48.3% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 1)); }
-  50%, 60% { transform: translate(0, calc(var(--eye-u) * -0.3)); }
-  61.7%, 71.7% { transform: translate(calc(var(--eye-r) * 1.2), calc(var(--eye-d) * 0.6)); }
-  73.3%, 80% { transform: translate(calc(var(--eye-l) * -1), calc(var(--eye-d) * 0.9)); }
-  81.7%, 100% { transform: translate(calc(var(--eye-l) * -1.4), calc(var(--eye-d) * 0.8)); }
+  0% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.4), calc(var(--eye-d) * var(--eye-scale, 1) * 0.8)); }
+  5% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.4), calc(var(--eye-d) * var(--eye-scale, 1) * 0.8)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  20%, 23.3% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1.3), calc(var(--eye-d) * var(--eye-scale, 1) * 0.8)); }
+  25% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.4), calc(var(--eye-d) * var(--eye-scale, 1) * 1)); }
+  28.3% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.4), calc(var(--eye-d) * var(--eye-scale, 1) * 1)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  43.3%, 48.3% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1.3), calc(var(--eye-d) * var(--eye-scale, 1) * 1)); }
+  50%, 60% { transform: translate(0, calc(var(--eye-u) * var(--eye-scale, 1) * -0.3)); }
+  61.7%, 71.7% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1.2), calc(var(--eye-d) * var(--eye-scale, 1) * 0.6)); }
+  73.3%, 80% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1), calc(var(--eye-d) * var(--eye-scale, 1) * 0.9)); }
+  81.7%, 100% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.4), calc(var(--eye-d) * var(--eye-scale, 1) * 0.8)); }
 }
 @keyframes lid-work {
   0%, 30% { transform: scaleY(1); }
@@ -1440,13 +1454,13 @@ svg.i {
 /* 首页忙着：大多时候平视，偶尔往旁边瞥、往上看看，左右来回扫一下 */
 @keyframes eye-home {
   0%, 22% { transform: translate(0, 0); }
-  23%, 36% { transform: translate(calc(var(--eye-l) * -1.3), 0); }
+  23%, 36% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.3), 0); }
   37.5% { transform: translate(0, 0); }
   50% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  55%, 62% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.8)); }
+  55%, 62% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1), calc(var(--eye-u) * var(--eye-scale, 1) * -0.8)); }
   63%, 75% { transform: translate(0, 0); }
-  76%, 79% { transform: translate(calc(var(--eye-r) * 1.3), calc(var(--eye-d) * 0.3)); }
-  80%, 84% { transform: translate(calc(var(--eye-l) * -1.3), calc(var(--eye-d) * 0.3)); }
+  76%, 79% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1.3), calc(var(--eye-d) * var(--eye-scale, 1) * 0.3)); }
+  80%, 84% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.3), calc(var(--eye-d) * var(--eye-scale, 1) * 0.3)); }
   85.5%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-home {
@@ -1463,10 +1477,10 @@ svg.i {
 .av-peek .av-blink { animation-name: lid-peek; animation-duration: 30s; }
 @keyframes eye-peek {
   0% { transform: translate(0, 0); }
-  1%, 4% { transform: translate(calc(var(--eye-l) * -1.3), 0); }
+  1%, 4% { transform: translate(calc(var(--eye-l) * var(--eye-scale, 1) * -1.3), 0); }
   5% { transform: translate(0, 0); }
   6.5% { transform: translate(0, 0); animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
-  8%, 10.5% { transform: translate(calc(var(--eye-r) * 1), calc(var(--eye-u) * -0.8)); }
+  8%, 10.5% { transform: translate(calc(var(--eye-r) * var(--eye-scale, 1) * 1), calc(var(--eye-u) * var(--eye-scale, 1) * -0.8)); }
   12%, 100% { transform: translate(0, 0); }
 }
 @keyframes lid-peek {
@@ -3896,6 +3910,10 @@ textarea.field { resize: vertical; min-height: 44px; }
 }
 .spin {
   animation: spin 1.1s linear infinite;
+  contain: layout paint;
+}
+.stspin.off {
+  animation-play-state: paused;
 }
 ::-webkit-scrollbar {
   width: 8px;
@@ -4573,15 +4591,15 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 @keyframes swipe-pop { 50% { transform: scale(1.12); } }
 
-/* 右栏宽度只跟根页走：收起、云桌面展开、文件全宽。 */
+/* 右栏宽度即时就位（不做 width 布局过渡，避免逐帧重排主内容区）；内部面板与抽屉通过纯合成 transform 滑入滑出。 */
 .panelwrap {
+  --panel-side-w: 296px;
   position: relative;
   width: 360px;
   flex: none;
   height: 100%;
   background: var(--panel);
   box-shadow: -1px 0 var(--line);
-  transition: width var(--t-slow) var(--ease-in);
 }
 .panelwrap.off {
   width: 0;
@@ -4590,7 +4608,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .panelwrap.wide { width: min(640px, 48vw); }
 /* 专注画面给对话留 420px，并给标题和任务行预留高度。 */
 /* 云桌面展开：默认 720px，用户可以拖（--desk-w）；最宽给对话区留 420px（算上左边 72px 的图标栏），也不超过画面按 16:10 放满高度时的宽度 */
-.panelwrap.wide.focus { width: max(360px, min(var(--desk-w, 720px), calc(100vw - 72px - var(--side-gap, 296px) - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
+.panelwrap.wide.focus { width: max(360px, min(var(--desk-w, 720px), calc(100vw - 72px - min(var(--panel-side-w, 296px), max(248px, calc(100vw - 72px - 780px))) - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
+.panelwrap.wide.focus[data-side-hidden] { width: max(360px, min(var(--desk-w, 720px), calc(100vw - 72px - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
 .panelwrap.resizing { transition: none; }
 .panelwrap.resizing * { user-select: none; }
 .panel-resize { position: absolute; top: 0; bottom: 0; left: -4px; z-index: var(--z-base); width: 8px; cursor: col-resize; touch-action: none; }
@@ -4620,17 +4639,18 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .focus-job small { white-space: nowrap; }
 .side-expand { position: absolute; left: 16px; top: 12px; pointer-events: auto; }
 /* 任务、文件打开时的宽度：给左栏和对话区（至少 420）留够，剩下的给右栏，360 到 640 之间 */
-.panelwrap.wide.page { width: clamp(360px, calc(100vw - 72px - var(--side-gap, 296px) - 420px), 640px); }
+.panelwrap.wide.page { width: clamp(360px, calc(100vw - 72px - min(var(--panel-side-w, 296px), max(248px, calc(100vw - 72px - 780px))) - 420px), 640px); }
+.panelwrap.wide.page[data-side-hidden] { width: clamp(360px, calc(100vw - 72px - 420px), 640px); }
 .panelwrap.full { flex: 1; width: auto; min-width: 0; }
 .app.preview-full > .chat { display: none; }
-/* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页滑出去。
-   宽页（任务、文件）打开时右栏自己变宽（.panelwrap.wide），对话区跟着变窄，不被盖住。z-index 要压过根页吸顶的头部和标签（2）。 */
-.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-base); width: max(100%, 360px); animation: layer-in var(--t-slow) var(--ease-in); }
+/* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页保持原宽纯 transform 滑出去。
+   宽页（任务、文件）打开时右栏即时变宽（.panelwrap.wide），对话区不被盖住。z-index 要压过根页吸顶的头部和标签（2）。 */
+.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-base); width: max(100%, 360px); will-change: transform; animation: layer-in var(--t-slow) var(--ease-in); }
 .panel-layer.wide { width: 100%; }
 .panel-layer.instant:not(.leaving) { animation: none; }
 .panelwrap.off .panel-layer { box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
-/* 回首页时右栏宽度收到 0，滑出去的任务、文件页保持原来的宽度：跟着变窄的话，长任务的全文每帧都要重新排版 */
-.panelwrap.off .panel-layer.wide { width: clamp(360px, calc(100vw - 72px - var(--side-gap, 296px) - 420px), 640px); }
+/* 退场层无论回到普通右栏还是回首页，都锁定退出前的精确像素宽度，绝不跟着父容器重排 */
+.panelwrap:not(.full) > .panel-layer.leaving { width: var(--leave-w, 360px); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 @media (min-width: 768px) and (max-width: 1040px) {
   .panelwrap:not(.off):not(.full):not(.wide) { width: clamp(280px, 34vw, 360px); }
 }
@@ -4638,7 +4658,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 /* 滑出去的层不接点击：盖一层透明的，不用 pointer-events（它会往下继承，长任务几千个节点都得重算样式） */
 .panel-layer.leaving::after, .mlayer.leaving::after { content: ""; position: absolute; inset: 0; z-index: var(--z-menu); }
 .panel-layer .panel { width: 100%; height: 100%; }
-.mlayer { position: fixed; inset: 0; z-index: var(--z-float); animation: layer-in var(--t-slow) var(--ease-in); }
+.mlayer { position: fixed; inset: 0; z-index: var(--z-float); will-change: transform; animation: layer-in var(--t-slow) var(--ease-in); }
+.jd-covered { flex: 1; min-height: 0; background: var(--panel); }
 .mlayer .mfull, .mlayer .fpwrap, .mlayer .jd-overlay .jd, .mlayer .fp { animation: none; }
 @keyframes layer-in { from { transform: translateX(100%); } }
 @keyframes layer-out { to { transform: translateX(100%); } }
@@ -9051,14 +9072,19 @@ button.screen,
 .gtopics-list .gt {
   padding: var(--sp-8) var(--sp-5) var(--sp-2);
 }
-/* 桌面左栏：点进群，群的二级页从右边推进来、首页往左退；返回时二级页滑出 */
+/* 桌面左栏：点进群，群的二级页从右边推进来、首页往左退；返回时二级页纯 transform 滑出；不用继承自定义属性切宽，避免波及左栏全部子节点 */
 .sidestack {
   position: relative;
-  width: var(--side-w);
-  transition: width var(--t-slow) var(--ease-in);
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 420px)));
   flex: none;
   display: flex;
   overflow: hidden;
+}
+.sidestack.panel-open {
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 780px)));
+}
+.sidestack.panel-open .side {
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 780px)));
 }
 .sidestack.resizing,
 .sidestack.resizing .side {
@@ -9097,20 +9123,20 @@ button.screen,
 .sidestack.resizing .side-resize::after {
   background: color-mix(in srgb, var(--text) 34%, transparent);
 }
-.app.side-collapsed { --side-gap: 0px; }
 .app.side-collapsed .sidestack { width: 0; }
 .sidepane {
   display: flex;
   min-height: 0;
 }
 .sidepane.home {
-  transition: transform var(--t-slow) var(--ease-in), opacity var(--t-slow) var(--ease-in), visibility 0s;
+  will-change: transform, opacity;
+  transition: transform var(--t-slow) var(--ease-in), opacity var(--t-slow) var(--ease-in);
 }
 .sidepane.home.away {
   transform: translateX(-30%);
   opacity: 0;
-  visibility: hidden;
-  transition: transform var(--t-slow) var(--ease-in), opacity var(--t-slow) var(--ease-in), visibility 0s linear var(--t-slow);
+  pointer-events: none;
+  transition: transform var(--t-slow) var(--ease-in), opacity var(--t-slow) var(--ease-in);
 }
 .sidepane.grp {
   position: absolute;
@@ -9123,7 +9149,10 @@ button.screen,
   from { transform: translateX(100%); }
 }
 .sidepane.grp > .side {
-  width: var(--side-w);
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 420px)));
+}
+.sidestack.panel-open .sidepane.grp > .side {
+  width: min(var(--side-width, 296px), max(248px, calc(100vw - 72px - 780px)));
 }
 .sidepane.grp.still {
   animation: none;
@@ -9146,7 +9175,7 @@ button.screen,
 main.home { align-items: flex-start; }
 .home-in { position: relative; width: 100%; max-width: 1060px; margin: 0 auto; padding: var(--sp-10) 40px 12vh; display: flex; flex-direction: column; align-items: center; text-align: left; container-type: inline-size; }
 /* 一块模块都没有时（新装的、全收起了）：标题和输入框放在竖直方向中间，不贴着顶空一大片 */
-.home-in:not(:has(.hboard)) { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
+.home-in.home-empty { min-height: 100%; justify-content: center; padding-bottom: 18vh; }
 /* 头部：大标题的问候，下面一行日期；「编辑首页」在右上角 */
 .home-head { display: flex; align-items: flex-start; gap: var(--sp-8); width: 100%; margin-bottom: var(--sp-8); }
 .home-hi { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1; min-width: 0; }
@@ -9177,7 +9206,8 @@ main.home { align-items: flex-start; }
 
 /* 模块：左边宽的一栏、右边窄的一栏，各自从上往下排，高度跟着内容走；标题在卡片外面，卡片是浅灰分组 */
 /* 头部和下面两栏同宽、左右对齐；只有一栏或没有模块时跟着收成 720 居中 */
-.home-in:not(:has(.hboard:not(.single))) :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles) { max-width: 720px; }
+.home-in.home-empty :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles),
+.home-in.home-single :is(.home-head, .home-ask, .home-setup, .home-sug, .hs-tiles) { max-width: 720px; }
 .home-setup {
   display: flex;
   align-items: center;
@@ -9198,6 +9228,7 @@ main.home { align-items: flex-start; }
   white-space: nowrap;
 }
 .hboard { width: 100%; margin-top: 28px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 28px 32px; align-items: start; text-align: left; }
+.hboard.hboard-in { animation: enter-fade 160ms var(--ease-out); }
 .hboard.single { grid-template-columns: minmax(0, 720px); justify-content: center; }
 .hcol { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
 @container (max-width: 720px) {
@@ -9233,7 +9264,12 @@ main.home { align-items: flex-start; }
 .hl-step.fade .hl-text { animation: hs-in 600ms var(--ease-out); }
 .hl-verb { flex: none; color: var(--text3); }
 .hl-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.hl-cur { flex: none; width: 6px; height: 12px; border-radius: 1px; background: var(--accent); animation: blink 1.1s steps(1) infinite; }
+.hl-cur { flex: none; width: 6px; height: 12px; border-radius: 1px; background: var(--accent); animation: blink 1.1s steps(1) infinite; contain: layout paint; }
+
+/* 隐藏、离屏、退场或 inert 区域内暂停所有无限动画，防止后台主线程持续 Style/Layout/Paint */
+:is(.mtabpage[hidden], .mpane.list.back, .mpane.topics.back, .mpane.topics.out, .mpane.chat.out, .sidepane.home.away, .sidepane.grp.out, .panel-layer.leaving, .mlayer.leaving, [inert]) :is(.av-dot, .av-eyes, .av-blink, .av-img-motion, .i.spin, .spin, .topic-busy, .hl-cur, .hd-now::after, .now-live::before, .activity-shimmer, .screen .cur) {
+  animation-play-state: paused;
+}
 
 /* 今天：分组卡片顶上一根线：走过的一段深一点，做完的实心点、还要跑的空心点、现在是橙点；下面一行行是定时和做完的 */
 .hd-date { color: var(--text3); }
@@ -10538,7 +10574,6 @@ main.home { align-items: flex-start; }
     border-radius: var(--r-xl);
     background: var(--bg);
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm);
-    transition: margin var(--t-slow) var(--ease-in);
   }
   html:not([data-layout="flat"]) .app > .chat {
     overflow: hidden;
@@ -10592,16 +10627,13 @@ main.home { align-items: flex-start; }
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm);
     overflow: hidden;
   }
-  /* 右栏是另一块内嵌画布：收起、展开和拖宽时都留出同样的 8px 间距 */
+  /* 右栏是另一块内嵌画布：收起、展开和拖宽时都留出同样的 8px 间距；退场层锁定原宽纯 transform 滑出 */
   html:not([data-layout="flat"]) .panelwrap {
     background: var(--side);
     box-shadow: none;
   }
-  html:not([data-layout="flat"]) .panelwrap:not(.off) {
-    overflow: hidden;
-  }
   html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel,
-  html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer {
+  html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer:not(.leaving) {
     top: 8px;
     bottom: 8px;
     right: 8px;
@@ -10612,6 +10644,18 @@ main.home { align-items: flex-start; }
     border-left: 0;
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-xs);
   }
+  html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer.leaving {
+    top: 8px;
+    bottom: 8px;
+    right: 8px;
+    left: auto;
+    height: calc(100% - 16px);
+    width: calc(var(--leave-w, 360px) - 8px);
+    border-radius: var(--r-xl);
+    border-left: 0;
+    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm), -18px 0 48px rgba(0, 0, 0, 0.1);
+    overflow: hidden;
+  }
   html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel {
     overflow-x: hidden;
     overflow-y: auto;
@@ -10619,9 +10663,9 @@ main.home { align-items: flex-start; }
   html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer {
     overflow: hidden;
   }
-  html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer > .panel,
-  html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer .jd,
-  html:not([data-layout="flat"]) .panelwrap:not(.off):not(.full) > .panel-layer .fp {
+  html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer > .panel,
+  html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer .jd,
+  html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer .fp {
     border-left: 0;
   }
   html:not([data-layout="flat"]) .panelwrap.off > .panel {

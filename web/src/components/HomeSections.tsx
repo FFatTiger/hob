@@ -1,7 +1,7 @@
 // 首页各组：等你处理、助手、任务、定时任务。
 // 手机首页（Mobile）和桌面左栏（Sidebar）共用这一份，筛选规则在 ../home.ts，
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
-import { memo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
@@ -314,7 +314,10 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
   const [folded, setFolded] = useState(true);
   // 固定顺序下点「编辑」才出拖动把手：平时手指在列表上是滚动
   const [editing, setEditing] = useState(false);
-  const g = homeGroups(s);
+  const g = useMemo(
+    () => homeGroups(s),
+    [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.delegations, s.routines, s.query, s.tick, s.homeFilter, s.homeOrder],
+  );
   const filter = g.searching ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";
   const owner = (id: string) => s.assistants.find((a) => a.id === id);

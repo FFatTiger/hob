@@ -40,14 +40,12 @@ export function flashItem(row: HTMLElement, scroll = true) {
 /** show 变 false 之后再多留 ms，用来播退场。 */
 export function useLeave(show: boolean, ms = 180): { mounted: boolean; leaving: boolean } {
   const [mounted, setMounted] = useState(show);
+  if (show && !mounted) setMounted(true);
   useEffect(() => {
-    if (show) {
-      setMounted(true);
-      return;
-    }
+    if (show || !mounted) return;
     const t = window.setTimeout(() => setMounted(false), ms);
     return () => window.clearTimeout(t);
-  }, [show, ms]);
+  }, [show, mounted, ms]);
   return { mounted, leaving: mounted && !show };
 }
 

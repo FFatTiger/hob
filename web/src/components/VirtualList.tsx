@@ -204,18 +204,27 @@ function VirtualizedBody({
     const el = scrollRef.current;
     if (!el) return;
     const colEl = topSpacerRef.current?.parentElement ?? null;
-    const ro = new ResizeObserver((entries) => {
+    const pendingNodes = new Set<HTMLDivElement>();
+    let rafId = 0;
+
+    const flushResize = () => {
+      rafId = 0;
       const { rows: curRows, curStart: s, curEnd: e } = latestRef.current;
       const curEl = scrollRef.current;
-      if (!curEl || !curRows.length) return;
+      if (!curEl || !curRows.length) {
+        pendingNodes.clear();
+        return;
+      }
       let colResized = false;
       if (colEl) {
         const w = colEl.clientWidth;
-        if (metaRef.current.colWidth > 0 && Math.abs(w - metaRef.current.colWidth) > 2) {
-          heightsRef.current.clear();
-          colResized = true;
+        if (w > 0) {
+          if (metaRef.current.colWidth > 0 && Math.abs(w - metaRef.current.colWidth) > 2) {
+            heightsRef.current.clear();
+            colResized = true;
+          }
+          metaRef.current.colWidth = w;
         }
-        metaRef.current.colWidth = w;
       }
       const indexByKey = new Map<string, number>();
       for (let i = s; i < e && i < curRows.length; i++) indexByKey.set(curRows[i]!.key, i);
@@ -223,14 +232,14 @@ function VirtualizedBody({
       const listStart = getListStart(curEl, topSpacerRef.current);
       const viewTop = curEl.scrollTop - listStart;
       let aboveDelta = 0;
-      let anyChanged = false;
-      for (const entry of entries) {
-        const node = entry.target as HTMLDivElement;
+      let anyChanged = colResized;
+      for (const node of pendingNodes) {
         const key = node.dataset.vkey;
         if (!key) continue;
         const idx = indexByKey.get(key);
         if (idx === undefined) continue;
         const newH = node.getBoundingClientRect().height;
+        if (newH <= 0) continue;
         const oldH = heightsRef.current.get(key) ?? curRows[idx]!.estHeight;
         const delta = newH - oldH;
         if (Math.abs(delta) < 0.5) continue;
@@ -240,12 +249,18 @@ function VirtualizedBody({
         }
         heightsRef.current.set(key, newH);
       }
+      pendingNodes.clear();
       if (!anyChanged) return;
       if (aboveDelta !== 0 && !pinnedRef?.current) {
         curEl.scrollTop += aboveDelta;
         if (expectRef) expectRef.current = curEl.scrollTop;
       }
       syncRef.current();
+    };
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) pendingNodes.add(entry.target as HTMLDivElement);
+      if (!rafId) rafId = window.requestAnimationFrame(flushResize);
     });
     observerRef.current = ro;
     for (const node of rowNodesRef.current.values()) {
@@ -255,6 +270,8 @@ function VirtualizedBody({
     const onScroll = () => syncRef.current();
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      pendingNodes.clear();
       el.removeEventListener("scroll", onScroll);
       ro.disconnect();
       observedRef.current.clear();

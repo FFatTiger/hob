@@ -1,9 +1,9 @@
 // 手机（宽 < 768px）：底部标签栏（首页、对话、动态、应用、我）的三个根页 + 右栏内容的整页。
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
-import { conversations, homeGroups, pinList } from "../home.ts";
+import { conversations, pinList } from "../home.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { openKnowledge, openPlugins, openSettings, openStars, setMobileTab, shallow, useApp, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
+import { openKnowledge, openPlugins, openSettings, openStars, setMobileTab, shallow, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
 import { triggerCommandPalette } from "./CommandPalette.tsx";
 import { PhoneHome } from "./PhoneHome.tsx";
 import { FeedPage } from "./HomeBoard.tsx";
@@ -26,7 +26,10 @@ const pickList = (s: State) => ({
 
 export const MobileList = memo(function MobileList() {
   const s = useAppSelect(pickList, shallow);
-  const pins = pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), "");
+  const pins = useMemo(
+    () => pinList(conversations(s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics), ""),
+    [s.assistants, s.groups, s.groupPrefs, s.approvals, s.assistantTopics],
+  );
   const drag = usePinDrag(pins, false);
   const layout = pinLayout(pins.length);
 
@@ -91,10 +94,22 @@ export function MobileMe() {
   );
 }
 
+const pickTabBar = (s: State) => ({
+  approvals: s.approvals,
+  query: s.query,
+  feedUnreadCount: s.feedUnreadCount,
+  feed: s.feed,
+  update: s.update,
+  pluginUpdates: s.pluginUpdates,
+});
+
 /** 底部标签栏：首页带等你处理的件数（最显眼），动态写没看过的条数、「我」有新版本时带圆点。 */
-function TabBar({ tab }: { tab: MobileTab }) {
-  const s = useApp();
-  const waiting = homeGroups(s).asks.length;
+const TabBar = memo(function TabBar({ tab }: { tab: MobileTab }) {
+  const s = useAppSelect(pickTabBar, shallow);
+  const waiting = useMemo(
+    () => (s.query.trim() ? 0 : Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length),
+    [s.approvals, s.query],
+  );
   const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;
   const updates = Boolean(availableVersion(s.update)) || (s.pluginUpdates ?? []).length > 0;
   const tabs: { id: MobileTab; icon: IconName; label: string; badge?: ReactNode }[] = [
@@ -114,14 +129,14 @@ function TabBar({ tab }: { tab: MobileTab }) {
       ))}
     </nav>
   );
-}
+});
 
 /** 手机的根页：三个标签各一页，切走的那页留着（滚动位置不丢），底部是标签栏。 */
 export function MobileRoot() {
   const tab = useAppSelect((st: State) => st.mtab);
   return (
     <>
-      <div className="mtabpage mhome" hidden={tab !== "home"}><PhoneHome /></div>
+      <div className="mtabpage mhome" hidden={tab !== "home"}><PhoneHome active={tab === "home"} /></div>
       <div className="mtabpage" hidden={tab !== "chats"}><MobileList /></div>
       <div className="mtabpage mfeed" hidden={tab !== "feed"}><FeedPage /></div>
       <div className="mtabpage mapps" hidden={tab !== "apps"}>{tab === "apps" ? <Apps narrow tab /> : null}</div>
@@ -134,7 +149,7 @@ export function MobileRoot() {
 export function Sheet({ leaving, page }: { leaving: boolean; page?: PanelPage | null }) {
   return (
     <div className={`mfull${leaving ? " leaving" : ""}`}>
-      <Panel mobile page={page} />
+      <Panel mobile page={page} leaving={leaving} />
     </div>
   );
 }

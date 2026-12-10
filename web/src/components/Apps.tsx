@@ -897,22 +897,44 @@ export const AppCard = memo(function AppCard({ appId, fresh, itemId }: { appId: 
 /** 缩略图里的网页按这个宽度排版再缩小：框多宽都看到电脑上的样子，不会因为框窄被网页当成手机。 */
 const SHOT_VIEW_WIDTH = 1024;
 
-/** 应用网页的缩略图（按电脑宽度排好再缩进框里，不能点，不出滚动条）；没网页、没在跑、地址打不开的不画。 */
+/** 应用网页的缩略图（按电脑宽度排好再缩进框里，不能点，不出滚动条）；没网页、没在跑、地址打不开的不画。延迟至返回退场动画后挂载 iframe，防止返回首页瞬间并发初始化多个同源 iframe。 */
 export function AppShot({ app, className }: { app: AppSummary; className: string }) {
   const probe = useAppSelect((s) => s.appsProbe);
   const box = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number }>();
   const html = MOCK ? mockAppHtml(app.id) : undefined;
   const shot = Boolean(app.web) && app.status === "running" && !broken(app, probe) && (MOCK ? Boolean(html) : canEmbed(app, hobOrigin()));
   useEffect(() => {
+    if (!shot) {
+      setReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setReady(true), 260);
+    return () => window.clearTimeout(timer);
+  }, [shot]);
+  useEffect(() => {
+    if (!shot || !ready) return;
     const el = box.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => setSize({ width: el.clientWidth, height: el.clientHeight }));
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    const observer = new ResizeObserver(() => {
+      if (!raf) raf = window.requestAnimationFrame(measure);
+    });
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [shot]);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [shot, ready]);
   if (!shot) return null;
-  const scale = size?.width ? size.width / SHOT_VIEW_WIDTH : 0;
+  const scale = ready && size?.width ? size.width / SHOT_VIEW_WIDTH : 0;
   return (
     <div ref={box} className={className} aria-hidden="true">
       {scale ? (

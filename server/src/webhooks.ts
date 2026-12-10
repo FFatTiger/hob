@@ -3,17 +3,18 @@
 // 设计取自 OpenMausBot 的 webhook 触发器（server/webhooks.ts），换成 Hob 的术语：
 //   MAUS → 助手（assistantId）；runOn(maus/cloud) → 走 Hob 自己的 job 机制（jobs.start）；
 //   群/话题投递 → delivery: "message" + groupId/topicId（往那个会话打一条消息）。
-// Bearer 模式仅存密钥的 sha256 哈希和末 4 位掩码，文件里没有明文；
-// HMAC 模式因服务端需验签，将单一对称签名密钥以 0600 权限保存在本机 webhooks.json 中，界面仅在新建/换密钥/切换鉴权模式时展示一次。
+// Bearer 和 HMAC 模式的密钥均采用 AES-256-GCM 加密保存（sealedSecret），同时保留 sha256 哈希和末 4 位掩码；
+// 加密主密钥保存在同目录 webhook-key（0600），webhooks.json 绝不落明文。
 //
 // 文件：HOB_HOME/system/webhooks.json（0600，原子写），形如
-//   { version: 1, webhooks: [...], attempts: [...] }
-// 存的是 WebhookRecord，对外只给 WebhookView（永不暴露哈希或签名密钥）。
+//   { version: 1, webhooks: [...], attempts: [...], assistantLimits?: { ... } }
+// 存的是 WebhookRecord，对外只给 WebhookView（永不暴露哈希或密文）。
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
+  AssistantWebhookLimitResult,
   WebhookAttempt,
   WebhookCredential,
   WebhookDelivery,
@@ -25,6 +26,7 @@ import type {
   WebhooksView,
 } from "../../shared/webhooks.ts";
 import {
+  DEFAULT_ASSISTANT_MAX_PENDING_RUNS,
   DEFAULT_MAX_PENDING_RUNS,
   MAX_PENDING_RUNS_LIMIT,
   PAYLOAD_FILTER_MAX_FIELDS,
@@ -46,16 +48,20 @@ import {
   maskSecret,
   unmatchedPayloadField,
 } from "../../shared/webhooks.ts";
+import { redactWebhookSecrets, registerWebhookSecretProvider } from "../../shared/redact.ts";
 import { resolveHome, systemDir } from "./config.ts";
 import { newId } from "./ids.ts";
 
 const WEBHOOK_MAX_AUTH_ATTEMPTS = 200;
+const WEBHOOK_KEY_FILE = "webhook-key";
 
-/** 存盘的触发器：bearer 存哈希，hmac 存 0600 对称签名密钥，界面只用末 4 位掩码。 */
+/** 存盘的触发器：保存密钥哈希与 AES-256-GCM 密文，界面只用末 4 位掩码；signingSecret 仅用于兼容旧版落盘数据。 */
 export interface WebhookRecord extends WebhookTrigger {
-  /** bearer 模式：密钥的 sha256（十六进制）。比对用 timingSafeEqual。 */
+  /** 密钥的 sha256（十六进制）。比对用 timingSafeEqual。 */
   secretHash?: string;
-  /** hmac 模式：服务端验签用的对称签名密钥（仅 0600 落盘，绝不对外返回）。 */
+  /** AES-256-GCM 密文（base64(nonce12 || ciphertext || tag16)），用于服务端验签和合规轮次取回。 */
+  sealedSecret?: string;
+  /** 仅兼容旧版 HMAC 落盘数据，新建/换密钥不再写入明文。 */
   signingSecret?: string;
   /** 密钥末 4 位，只在界面上出示掩码。 */
   secretTail: string;
@@ -79,8 +85,10 @@ export interface WebhookHost {
   topicExists?: (assistantId: string, topicId: string) => boolean;
   /** delivery: message 投到群：群在不在、助手是不是成员。 */
   groupMember?: (assistantId: string, groupId: string) => boolean;
-  /** 这个地址现在有几个任务没做完（管「同时没做完的任务数」）。 */
+  /** 这个地址现在有几个任务没做完（管单条「同时没做完的任务数」）。 */
   pendingRuns?: (webhookId: string) => number;
+  /** 这个助手名下所有 Webhook 现在合计有几个任务没做完（管助手级总并发上限）。 */
+  pendingRunsForAssistant?: (assistantId: string) => number;
   now?: () => number;
   onChange?: () => void;
   /** Hob 数据目录；用于推导 system/webhooks.json。 */
@@ -95,6 +103,16 @@ interface WebhookFile {
   version: 1;
   webhooks: WebhookRecord[];
   attempts: WebhookAttempt[];
+  assistantLimits?: Record<string, number>;
+}
+
+/** 合规轮次取回当前密钥的返回。 */
+export interface CurrentWebhookSecret {
+  webhook: WebhookView;
+  url: string;
+  secret: string | null;
+  curl?: string;
+  unavailableReason?: string;
 }
 
 /** 带 HTTP 状态码的错误：接收端直接拿 status 回给发送方。 */
@@ -164,7 +182,7 @@ export function payloadText(payload: unknown): string {
 }
 
 function previewOf(payload: unknown): string {
-  return payloadText(payload).replace(/\s+/g, " ").trim().slice(0, 300);
+  return redactWebhookSecrets(payloadText(payload).replace(/\s+/g, " ").trim().slice(0, 300));
 }
 
 function isValidRecord(item: unknown): item is WebhookRecord {
@@ -184,7 +202,8 @@ function isValidRecord(item: unknown): item is WebhookRecord {
     return false;
   }
   if (record.auth === "bearer") return typeof record.secretHash === "string" && record.secretHash.length > 0;
-  return typeof record.signingSecret === "string" && record.signingSecret.length > 0;
+  return (typeof record.sealedSecret === "string" && record.sealedSecret.length > 0)
+    || (typeof record.signingSecret === "string" && record.signingSecret.length > 0);
 }
 
 function isValidAttempt(item: unknown): item is WebhookAttempt {
@@ -203,8 +222,21 @@ function sanitizeMeta(value: string, maxLen = 200): string {
   return value.replace(/[\r\n]+/g, " ").trim().slice(0, maxLen);
 }
 
+function readAssistantLimits(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [assistantId, value] of Object.entries(raw as Record<string, unknown>)) {
+    const id = assistantId.trim();
+    if (!id) continue;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_PENDING_RUNS_LIMIT && value !== DEFAULT_ASSISTANT_MAX_PENDING_RUNS) {
+      out[id] = value;
+    }
+  }
+  return out;
+}
+
 function readFile(path: string): WebhookFile {
-  if (!existsSync(path)) return { version: 1, webhooks: [], attempts: [] };
+  if (!existsSync(path)) return { version: 1, webhooks: [], attempts: [], assistantLimits: {} };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -212,30 +244,20 @@ function readFile(path: string): WebhookFile {
     // 坏文件按空处理（不覆盖：下次 save 会用新内容替换，所以先把它留一份）
     console.error(`webhooks: ${path} 读不出来，按空处理`);
     try { renameSync(path, `${path}.broken-${Date.now()}`); } catch { /* 留不下来也照样跑 */ }
-    return { version: 1, webhooks: [], attempts: [] };
+    return { version: 1, webhooks: [], attempts: [], assistantLimits: {} };
   }
   const file = parsed as Partial<WebhookFile>;
   const records = Array.isArray(file.webhooks) ? file.webhooks.filter(isValidRecord) : [];
   const attempts = Array.isArray(file.attempts) ? file.attempts.filter(isValidAttempt) : [];
-  return { version: 1, webhooks: records, attempts: attempts.slice(-WEBHOOK_MAX_ATTEMPTS) };
+  const assistantLimits = readAssistantLimits(file.assistantLimits);
+  return { version: 1, webhooks: records, attempts: attempts.slice(-WEBHOOK_MAX_ATTEMPTS), assistantLimits };
 }
 
 /** 新建 / 修改时清一遍：校验 + 去空白 + 截长度。 */
 type CleanTrigger = Omit<
   WebhookRecord,
-  "id" | "endpointId" | "secretHash" | "signingSecret" | "secretTail" | "createdAt" | "updatedAt" | "deliveryCount" | "lastReceivedAt" | "lastRunId"
+  "id" | "endpointId" | "secretHash" | "sealedSecret" | "signingSecret" | "secretTail" | "createdAt" | "updatedAt" | "deliveryCount" | "lastReceivedAt" | "lastRunId"
 >;
-
-function applySecret(record: WebhookRecord, secret: string): void {
-  if (record.auth === "hmac") {
-    record.signingSecret = secret;
-    delete record.secretHash;
-  } else {
-    record.secretHash = hashSecret(secret);
-    delete record.signingSecret;
-  }
-  record.secretTail = secret.slice(-4);
-}
 
 /**
  * 一项入站 Webhook 的全部逻辑。不自己起服务、不挂定时器：
@@ -244,8 +266,13 @@ function applySecret(record: WebhookRecord, secret: string): void {
 export class WebhookManager {
   private readonly host: WebhookHost;
   private readonly file: string;
+  private readonly keyFile: string;
   private records: WebhookRecord[] = [];
   private attempts: WebhookAttempt[] = [];
+  private assistantLimits = new Map<string, number>();
+  /** 内存里缓存的活跃密钥明文，供脱敏器识别与遮蔽。 */
+  private activeSecrets = new Set<string>();
+  private readonly unregisterSecretProvider: () => void;
   /** 未通过鉴权的 401/429 仅记内存，不落盘也不挤占合法投递历史。 */
   private authAttempts: WebhookAttempt[] = [];
   private changeTimer?: NodeJS.Timeout;
@@ -254,6 +281,9 @@ export class WebhookManager {
   /** 正在投递中的去重键与并发计数，防止异步 deliver 期间的 TOCTOU 竞态。 */
   private inFlightDeliveries = new Set<string>();
   private inFlightRuns = new Map<string, number>();
+  private inFlightAssistantRuns = new Map<string, number>();
+  /** 按 assistantId 串行化入站校验与占位，防止同助手下多条不同端点并发打入绕过助手总并发上限。 */
+  private assistantLocks = new Map<string, Promise<void>>();
   /** 同一地址最近收到的时间（限流用）。 */
   private recent = new Map<string, number[]>();
   /** 连续密钥不对的次数和开始时间（封锁用）。 */
@@ -263,9 +293,91 @@ export class WebhookManager {
     this.host = host;
     const home = host.home?.trim() || resolveHome();
     this.file = host.file ?? join(systemDir(home), "webhooks.json");
+    this.keyFile = join(dirname(this.file), WEBHOOK_KEY_FILE);
+    this.unregisterSecretProvider = registerWebhookSecretProvider(() => this.activeSecrets);
+    this.loadFromDisk();
+  }
+
+  dispose(): void {
+    this.unregisterSecretProvider();
+    if (this.changeTimer) {
+      clearTimeout(this.changeTimer);
+      this.changeTimer = undefined;
+    }
+  }
+
+  private loadFromDisk(): void {
     const loaded = readFile(this.file);
     this.records = loaded.webhooks;
     this.attempts = loaded.attempts;
+    this.assistantLimits = new Map(Object.entries(loaded.assistantLimits ?? {}));
+    this.rebuildActiveSecrets();
+  }
+
+  private rebuildActiveSecrets(): void {
+    this.activeSecrets.clear();
+    for (const record of this.records) {
+      const plain = this.unseal(record) ?? (record.auth === "hmac" ? record.signingSecret ?? null : null);
+      if (plain) this.activeSecrets.add(plain);
+    }
+  }
+
+  /** 读取或原子创建 AES-256-GCM 主密钥（0600 权限，位于 webhooks.json 同目录 webhook-key）。 */
+  private sealKey(create: boolean): Buffer | null {
+    try {
+      const raw = readFileSync(this.keyFile, "utf8").trim();
+      if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
+    } catch {
+      // 文件不存在或不可读时按缺失处理
+    }
+    if (!create) return null;
+    const key = randomBytes(32);
+    const dir = dirname(this.keyFile);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${this.keyFile}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      writeFileSync(tmp, `${key.toString("hex")}\n`, { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, this.keyFile);
+      chmodSync(this.keyFile, 0o600);
+    } catch (error) {
+      try { unlinkSync(tmp); } catch { /* 清理失败忽略 */ }
+      throw error;
+    }
+    return key;
+  }
+
+  private seal(secret: string): string {
+    const key = this.sealKey(true)!;
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    const body = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+    return Buffer.concat([nonce, body, cipher.getAuthTag()]).toString("base64");
+  }
+
+  private unseal(record: WebhookRecord): string | null {
+    if (!record.sealedSecret) return null;
+    const key = this.sealKey(false);
+    if (!key) return null;
+    try {
+      const data = Buffer.from(record.sealedSecret, "base64");
+      if (data.length < 28) return null;
+      const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
+      decipher.setAuthTag(data.subarray(data.length - 16));
+      const plain = Buffer.concat([decipher.update(data.subarray(12, data.length - 16)), decipher.final()]).toString("utf8");
+      if (record.secretHash && !timingSafeEqualHex(hashSecret(plain), record.secretHash)) return null;
+      return plain;
+    } catch {
+      return null;
+    }
+  }
+
+  private applySecret(record: WebhookRecord, secret: string): void {
+    record.secretHash = hashSecret(secret);
+    record.sealedSecret = this.seal(secret);
+    delete record.signingSecret;
+    record.secretTail = secret.slice(-4);
+    this.activeSecrets.add(secret);
   }
 
   private now(): number {
@@ -275,13 +387,77 @@ export class WebhookManager {
   // ---------- 读 ----------
 
   private view(record: WebhookRecord): WebhookView {
-    const { secretHash: _secretHash, signingSecret: _signingSecret, secretTail: _secretTail, ...safe } = record;
+    const { secretHash: _secretHash, sealedSecret: _sealedSecret, signingSecret: _signingSecret, secretTail: _secretTail, ...safe } = record;
     return {
       ...safe,
       secretMasked: maskSecret(record.secretTail),
       endpointPath: endpointPath(record.endpointId),
       pendingRuns: (this.host.pendingRuns?.(record.id) ?? 0) + (this.inFlightRuns.get(record.id) ?? 0),
     };
+  }
+
+  assistantLimit(assistantId: string): number {
+    return this.assistantLimits.get(assistantId) ?? DEFAULT_ASSISTANT_MAX_PENDING_RUNS;
+  }
+
+  assistantPendingRuns(assistantId: string): number {
+    const base = this.host.pendingRunsForAssistant
+      ? this.host.pendingRunsForAssistant(assistantId)
+      : this.records
+          .filter((record) => record.assistantId === assistantId)
+          .reduce((sum, record) => sum + (this.host.pendingRuns?.(record.id) ?? 0), 0);
+    return base + (this.inFlightAssistantRuns.get(assistantId) ?? 0);
+  }
+
+  setAssistantLimit(assistantId: string, limit: number | null): AssistantWebhookLimitResult {
+    const id = assistantId.trim();
+    if (!id) throw webhookError(400, "选一个助手。");
+    if (!this.host.assistantExists(id)) throw webhookError(404, "这个助手不存在。");
+    if (limit === null || limit === DEFAULT_ASSISTANT_MAX_PENDING_RUNS) {
+      this.assistantLimits.delete(id);
+    } else {
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PENDING_RUNS_LIMIT) {
+        throw webhookError(400, `助手 Webhook 总并发上限要在 1 到 ${MAX_PENDING_RUNS_LIMIT} 之间。`);
+      }
+      this.assistantLimits.set(id, limit);
+    }
+    this.save();
+    this.host.onChange?.();
+    return {
+      assistantId: id,
+      maxPendingRuns: this.assistantLimit(id),
+      customized: this.assistantLimits.has(id),
+      pendingRuns: this.assistantPendingRuns(id),
+    };
+  }
+
+  /** 合规轮次下解密取回当前密钥与完整地址（旧版未加密留存的条目会给出需换密钥的提示）。 */
+  currentSecret(id: string, baseUrl?: string): CurrentWebhookSecret | undefined {
+    const record = this.records.find((item) => item.id === id);
+    if (!record) return undefined;
+    const url = `${(baseUrl ?? this.baseUrl()).replace(/\/+$/, "")}${endpointPath(record.endpointId)}`;
+    const plain = this.unseal(record) ?? (record.auth === "hmac" ? record.signingSecret ?? null : null);
+    if (!plain) {
+      return {
+        webhook: this.view(record),
+        url,
+        secret: null,
+        unavailableReason: "这条 Webhook 创建于本机加密保存密钥之前（或密钥文件缺失），无法找回原密钥；请换密钥后再取回。",
+      };
+    }
+    this.activeSecrets.add(plain);
+    const cred = this.credential(record, plain, baseUrl);
+    return {
+      webhook: cred.webhook,
+      url: cred.url,
+      secret: cred.secret,
+      curl: cred.curl,
+    };
+  }
+
+  /** 当前活跃的密钥集合（供测试与脱敏器检查）。 */
+  activeSecretValues(): ReadonlySet<string> {
+    return this.activeSecrets;
   }
 
   list(): WebhookView[] {
@@ -309,9 +485,20 @@ export class WebhookManager {
   }
 
   snapshot(baseUrl?: string): WebhooksView {
+    const assistantIds = new Set<string>([
+      ...this.records.map((record) => record.assistantId),
+      ...this.assistantLimits.keys(),
+    ]);
+    const assistantPendingRuns: Record<string, number> = {};
+    for (const id of assistantIds) {
+      assistantPendingRuns[id] = this.assistantPendingRuns(id);
+    }
     return {
       webhooks: this.list(),
       attempts: this.attemptsFor(),
+      assistantLimits: Object.fromEntries(this.assistantLimits),
+      assistantPendingRuns,
+      defaultAssistantMaxPendingRuns: DEFAULT_ASSISTANT_MAX_PENDING_RUNS,
       baseUrl: (baseUrl ?? this.baseUrl()).replace(/\/+$/, ""),
       maxBodyBytes: WEBHOOK_MAX_BODY_BYTES,
       rateLimit: WEBHOOK_RATE_LIMIT,
@@ -373,7 +560,7 @@ export class WebhookManager {
       updatedAt: at,
       deliveryCount: 0,
     };
-    applySecret(record, secret);
+    this.applySecret(record, secret);
     this.records.unshift(record);
     this.save();
     this.host.onChange?.();
@@ -404,7 +591,7 @@ export class WebhookManager {
     let rotatedSecret: string | undefined;
     if (authChanged) {
       rotatedSecret = newSecret();
-      applySecret(record, rotatedSecret);
+      this.applySecret(record, rotatedSecret);
       this.failures.delete(record.endpointId);
     }
     record.updatedAt = iso(this.now());
@@ -429,6 +616,7 @@ export class WebhookManager {
     for (const key of [...this.deliveries.keys()]) if (key.startsWith(`${record.endpointId}:`)) this.deliveries.delete(key);
     this.recent.delete(record.endpointId);
     this.failures.delete(record.endpointId);
+    this.rebuildActiveSecrets();
     this.save();
     this.host.onChange?.();
     return true;
@@ -439,7 +627,8 @@ export class WebhookManager {
     const record = this.records.find((item) => item.id === id);
     if (!record) return undefined;
     const secret = newSecret();
-    applySecret(record, secret);
+    this.applySecret(record, secret);
+    this.rebuildActiveSecrets();
     record.updatedAt = iso(this.now());
     this.save();
     this.host.onChange?.();
@@ -448,7 +637,7 @@ export class WebhookManager {
 
   /**
    * 建完 / 换完密钥 / 切换鉴权方式时的完整地址和一条 curl 示例。
-   * bearer 模式下仅保存 secret 的 sha256 哈希；hmac 模式下因服务端需验签，单一对称签名密钥以 0600 权限保存在本机 webhooks.json 中，界面均只展示这一次。
+   * 密钥以 AES-256-GCM 密文保存在本机 webhooks.json 中，界面仅在新建、换密钥或切换鉴权方式时展示这一次。
    */
   credential(record: WebhookRecord, secret: string, baseUrl?: string): WebhookCredential {
     const url = `${(baseUrl ?? this.baseUrl()).replace(/\/+$/, "")}${endpointPath(record.endpointId)}`;
@@ -503,8 +692,8 @@ export class WebhookManager {
       at: iso(this.now()),
       outcome: "rejected",
       status,
-      ...(deliveryId ? { deliveryId: deliveryId.slice(0, 200) } : {}),
-      reason: reason.slice(0, 500),
+      ...(deliveryId ? { deliveryId: redactWebhookSecrets(deliveryId).slice(0, 200) } : {}),
+      reason: redactWebhookSecrets(reason).slice(0, 500),
     };
     this.pushTransient(attempt);
     return attempt;
@@ -544,12 +733,13 @@ export class WebhookManager {
     return this.settle(endpointId, ok);
   }
 
-  /** X-Webhook-Signature: sha256=<正文 HMAC> 对不对（用单一对称签名密钥验签）。 */
+  /** X-Webhook-Signature: sha256=<正文 HMAC> 对不对（优先从 AES-256-GCM 密文解密验签，兼容旧版 signingSecret）。 */
   checkSignature(endpointId: string, raw: Buffer, signature: string | undefined): boolean {
     const record = this.byEndpoint(endpointId);
     if (!record) return false;
     const match = /^sha256=([a-f0-9]{64})$/i.exec((signature ?? "").trim());
-    const ok = record.auth === "hmac" && Boolean(match && record.signingSecret) && timingSafeEqualHex(createHmac("sha256", record.signingSecret!).update(raw).digest("hex"), match![1]!.toLowerCase());
+    const signingKey = record.auth === "hmac" ? (this.unseal(record) ?? record.signingSecret ?? null) : null;
+    const ok = record.auth === "hmac" && Boolean(match && signingKey) && timingSafeEqualHex(createHmac("sha256", signingKey!).update(raw).digest("hex"), match![1]!.toLowerCase());
     return this.settle(endpointId, ok);
   }
 
@@ -575,54 +765,91 @@ export class WebhookManager {
 
   // ---------- 接收 ----------
 
+  /** 按 assistantId 串行化入站校验与并发占位，防止同助手下多条不同端点并发绕过助手总并发上限。 */
+  private async withAssistantLock<T>(assistantId: string, fn: () => T): Promise<T> {
+    const prev = this.assistantLocks.get(assistantId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    const next = prev.then(() => current);
+    this.assistantLocks.set(assistantId, next);
+    await prev;
+    try {
+      return fn();
+    } finally {
+      release();
+      if (this.assistantLocks.get(assistantId) === next) {
+        this.assistantLocks.delete(assistantId);
+      }
+    }
+  }
+
   /** 鉴权通过之后的一条投递：所有判断都在这儿。 */
   async receive(endpointId: string, event: WebhookEvent): Promise<{ status: number; receipt: WebhookReceipt }> {
-    const record = this.byEndpoint(endpointId);
-    if (!record) throw webhookError(404, "没有这个 webhook 地址。");
-    if (!record.enabled) {
-      this.record(record, event, event.deliveryId, "rejected", 409, { reason: "这条 Webhook 停用了。" });
-      throw webhookError(409, "这条 Webhook 停用了。");
-    }
-    if (!this.host.assistantExists(record.assistantId)) {
-      this.record(record, event, event.deliveryId, "rejected", 410, { reason: "指定的助手已经不存在了。" });
-      throw webhookError(410, "这条 Webhook 指定的助手已经不存在了。");
-    }
-    const deliveryId = (event.deliveryId ?? "").trim().slice(0, 200) || `d-${randomBytes(6).toString("hex")}`;
-    const key = `${endpointId}:${deliveryId}`;
-    const at = this.now();
+    const initial = this.byEndpoint(endpointId);
+    if (!initial) throw webhookError(404, "没有这个 webhook 地址。");
 
-    if (record.eventTypes?.length && (!event.eventName || !record.eventTypes.includes(event.eventName))) {
-      return this.ignore(record, event, deliveryId, event.eventName ? `事件类型「${event.eventName}」不在收的列表里。` : "没带事件类型。");
-    }
-    const unmatched = unmatchedPayloadField(record.payloadFilter, event.payload);
-    if (unmatched) return this.ignore(record, event, deliveryId, `正文里的「${unmatched}」对不上过滤条件。`);
+    const decision = await this.withAssistantLock(initial.assistantId, () => {
+      const record = this.byEndpoint(endpointId);
+      if (!record) throw webhookError(404, "没有这个 webhook 地址。");
+      if (!record.enabled) {
+        this.record(record, event, event.deliveryId, "rejected", 409, { reason: "这条 Webhook 停用了。" });
+        throw webhookError(409, "这条 Webhook 停用了。");
+      }
+      if (!this.host.assistantExists(record.assistantId)) {
+        this.record(record, event, event.deliveryId, "rejected", 410, { reason: "指定的助手已经不存在了。" });
+        throw webhookError(410, "这条 Webhook 指定的助手已经不存在了。");
+      }
+      const deliveryId = (event.deliveryId ?? "").trim().slice(0, 200) || `d-${randomBytes(6).toString("hex")}`;
+      const key = `${endpointId}:${deliveryId}`;
+      const at = this.now();
 
-    // 去重：同一个投递 id 只做一次（含正在投递中的并发请求）
-    const seen = this.deliveries.get(key);
-    if (seen || this.inFlightDeliveries.has(key)) {
-      this.record(record, event, deliveryId, "duplicate", 202, { runId: seen?.runId, reason: "这个投递 id 已经处理过了。" });
-      return { status: 202, receipt: { deliveryId, duplicate: true, ...(seen?.runId ? { runId: seen.runId } : {}) } };
-    }
+      if (record.eventTypes?.length && (!event.eventName || !record.eventTypes.includes(event.eventName))) {
+        return { kind: "done" as const, result: this.ignore(record, event, deliveryId, event.eventName ? `事件类型「${event.eventName}」不在收的列表里。` : "没带事件类型。") };
+      }
+      const unmatched = unmatchedPayloadField(record.payloadFilter, event.payload);
+      if (unmatched) return { kind: "done" as const, result: this.ignore(record, event, deliveryId, `正文里的「${unmatched}」对不上过滤条件。`) };
 
-    // 限流：同一地址一分钟最多 WEBHOOK_RATE_LIMIT 条
-    const recent = (this.recent.get(endpointId) ?? []).filter((time) => at - time < WEBHOOK_RATE_WINDOW_MS);
-    if (recent.length >= WEBHOOK_RATE_LIMIT) {
-      this.record(record, event, deliveryId, "rejected", 429, { reason: `一分钟内超过 ${WEBHOOK_RATE_LIMIT} 条。` });
-      throw webhookError(429, `这个地址一分钟最多收 ${WEBHOOK_RATE_LIMIT} 条，稍后再试。`);
-    }
+      // 去重：同一个投递 id 只做一次（含正在投递中的并发请求）
+      const seen = this.deliveries.get(key);
+      if (seen || this.inFlightDeliveries.has(key)) {
+        this.record(record, event, deliveryId, "duplicate", 202, { runId: seen?.runId, reason: "这个投递 id 已经处理过了。" });
+        return { kind: "done" as const, result: { status: 202, receipt: { deliveryId, duplicate: true, ...(seen?.runId ? { runId: seen.runId } : {}) } } };
+      }
 
-    // 同时没做完的任务数：重试已收下的投递不受它影响（在去重那一步就返回了）
-    const limit = record.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS;
-    const pending = (this.host.pendingRuns?.(record.id) ?? 0) + (this.inFlightRuns.get(record.id) ?? 0);
-    if (pending >= limit) {
-      this.record(record, event, deliveryId, "rejected", 429, { reason: `还有 ${pending} 个任务没做完（上限 ${limit}）。` });
-      throw webhookError(429, `这个地址还有 ${pending} 个任务没做完（上限 ${limit}），等一个做完再发。`);
-    }
+      // 限流：同一地址一分钟最多 WEBHOOK_RATE_LIMIT 条
+      const recent = (this.recent.get(endpointId) ?? []).filter((time) => at - time < WEBHOOK_RATE_WINDOW_MS);
+      if (recent.length >= WEBHOOK_RATE_LIMIT) {
+        this.record(record, event, deliveryId, "rejected", 429, { reason: `一分钟内超过 ${WEBHOOK_RATE_LIMIT} 条。` });
+        throw webhookError(429, `这个地址一分钟最多收 ${WEBHOOK_RATE_LIMIT} 条，稍后再试。`);
+      }
 
-    recent.push(at);
-    this.recent.set(endpointId, recent);
-    this.inFlightDeliveries.add(key);
-    this.inFlightRuns.set(record.id, (this.inFlightRuns.get(record.id) ?? 0) + 1);
+      // 双保险 1：单条 Webhook 的同时没做完任务数上限（防单源挤爆）
+      const limit = record.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS;
+      const pending = (this.host.pendingRuns?.(record.id) ?? 0) + (this.inFlightRuns.get(record.id) ?? 0);
+      if (pending >= limit) {
+        this.record(record, event, deliveryId, "rejected", 429, { reason: `单条 Webhook 还有 ${pending} 个任务没做完（单条上限 ${limit}）。` });
+        throw webhookError(429, `这个地址还有 ${pending} 个任务没做完（单条上限 ${limit}），等一个做完再发。`);
+      }
+
+      // 双保险 2：助手级 Webhook 总并发上限（防多源一起并发打垮助手）
+      const assistantLimit = this.assistantLimit(record.assistantId);
+      const assistantPending = this.assistantPendingRuns(record.assistantId);
+      if (assistantPending >= assistantLimit) {
+        this.record(record, event, deliveryId, "rejected", 429, { reason: `助手名下 Webhook 还有 ${assistantPending} 个任务没做完（助手总上限 ${assistantLimit}）。` });
+        throw webhookError(429, `该助手名下还有 ${assistantPending} 个 Webhook 任务没做完（助手总上限 ${assistantLimit}），等一个做完再发。`);
+      }
+
+      recent.push(at);
+      this.recent.set(endpointId, recent);
+      this.inFlightDeliveries.add(key);
+      this.inFlightRuns.set(record.id, (this.inFlightRuns.get(record.id) ?? 0) + 1);
+      this.inFlightAssistantRuns.set(record.assistantId, (this.inFlightAssistantRuns.get(record.assistantId) ?? 0) + 1);
+      return { kind: "deliver" as const, record, deliveryId, key, at };
+    });
+
+    if (decision.kind === "done") return decision.result;
+    const { record, deliveryId, key, at } = decision;
+    const assistantId = record.assistantId;
 
     const text = this.promptFor(record, event, deliveryId, at);
     let runId: string | undefined;
@@ -642,6 +869,9 @@ export class WebhookManager {
       const left = (this.inFlightRuns.get(record.id) ?? 1) - 1;
       if (left <= 0) this.inFlightRuns.delete(record.id);
       else this.inFlightRuns.set(record.id, left);
+      const assistantLeft = (this.inFlightAssistantRuns.get(assistantId) ?? 1) - 1;
+      if (assistantLeft <= 0) this.inFlightAssistantRuns.delete(assistantId);
+      else this.inFlightAssistantRuns.set(assistantId, assistantLeft);
     }
     record.lastReceivedAt = iso(at);
     record.deliveryCount += 1;
@@ -697,11 +927,11 @@ export class WebhookManager {
       at: iso(this.now()),
       outcome,
       status,
-      ...(deliveryId ? { deliveryId: deliveryId.slice(0, 200) } : {}),
-      ...(event.eventName ? { eventName: event.eventName.slice(0, 200) } : {}),
+      ...(deliveryId ? { deliveryId: redactWebhookSecrets(deliveryId).slice(0, 200) } : {}),
+      ...(event.eventName ? { eventName: redactWebhookSecrets(event.eventName).slice(0, 200) } : {}),
       ...(event.payload !== undefined ? { preview: previewOf(event.payload) } : {}),
       ...(extra.runId ? { runId: extra.runId } : {}),
-      ...(extra.reason ? { reason: extra.reason.slice(0, 500) } : {}),
+      ...(extra.reason ? { reason: redactWebhookSecrets(extra.reason).slice(0, 500) } : {}),
     };
     if (outcome !== "accepted" && status !== 500) {
       this.pushTransient(attempt);
@@ -737,13 +967,12 @@ export class WebhookManager {
 
   /** 从磁盘重新读一遍（重启后状态不丢的测试用）。 */
   reload(): void {
-    const loaded = readFile(this.file);
-    this.records = loaded.webhooks;
-    this.attempts = loaded.attempts;
+    this.loadFromDisk();
     this.authAttempts = [];
     this.deliveries.clear();
     this.inFlightDeliveries.clear();
     this.inFlightRuns.clear();
+    this.inFlightAssistantRuns.clear();
     this.recent.clear();
     this.failures.clear();
   }
@@ -752,7 +981,13 @@ export class WebhookManager {
     const dir = dirname(this.file);
     mkdirSync(dir, { recursive: true });
     const tmp = `${this.file}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
-    const body: WebhookFile = { version: 1, webhooks: this.records, attempts: this.attempts.slice(-WEBHOOK_MAX_ATTEMPTS) };
+    const limits = Object.fromEntries(this.assistantLimits);
+    const body: WebhookFile = {
+      version: 1,
+      webhooks: this.records,
+      attempts: this.attempts.slice(-WEBHOOK_MAX_ATTEMPTS),
+      ...(Object.keys(limits).length ? { assistantLimits: limits } : {}),
+    };
     try {
       writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
       chmodSync(tmp, 0o600);

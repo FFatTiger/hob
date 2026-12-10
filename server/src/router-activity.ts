@@ -1,4 +1,5 @@
 import { t } from "../../shared/i18n.ts";
+import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { browserCommandLabel } from "./transcript.ts";
@@ -28,6 +29,8 @@ export function activityLabel(
     case "login": labelText = withValue(t("登录"), value("site")); break;
     case "set_rule": case "remove_rule": labelText = t("编辑规则"); break;
     case "create_routine": case "update_routine": case "delete_routine": labelText = withValue(t("设置定时任务"), value("name")); break;
+    case "show_webhook": labelText = t("查看 Webhook"); break;
+    case "create_webhook": case "update_webhook": case "delete_webhook": labelText = withValue(t("设置 Webhook"), value("name")); break;
     case "send_file": labelText = withValue(t("发送文件"), basename(value("path"))); break;
     case "set_avatar": labelText = t("更换头像"); break;
     case "create_assistant": labelText = t("新建助手"); break;
@@ -59,7 +62,8 @@ export function activityLabel(
       break;
     }
   }
-  return [...labelText].length > 24 ? `${[...labelText].slice(0, 23).join("")}…` : labelText;
+  const safeLabel = redactWebhookSecrets(labelText);
+  return [...safeLabel].length > 24 ? `${[...safeLabel].slice(0, 23).join("")}…` : safeLabel;
 }
 
 /**
@@ -67,7 +71,7 @@ export function activityLabel(
  * 最后一段太短（如「写吧。」）就带上前一段；太长就留最新的尾巴，前面用 … 代替。
  */
 export function thinkingLine(thinking: string): string | undefined {
-  const parts = thinking
+  const parts = redactWebhookSecrets(thinking)
     .split(/\n+/)
     .map((part) => part.replace(/^\s*(?:[-*#>]+|\d+[.)])\s*/, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim())
     .filter(Boolean);

@@ -104,6 +104,7 @@ import type {
 } from "../../shared/types.ts";
 
 import type {
+  AssistantWebhookLimitResult,
   WebhookCredential,
   WebhookInput,
   WebhookPatch,
@@ -428,6 +429,8 @@ export interface HobApi {
   rotateWebhookSecret(id: string): Promise<WebhookCredential>;
   /** 试跑：走和真投递一样的路，不管停用、事件类型、正文过滤和限流 */
   testWebhook(id: string): Promise<{ receipt?: WebhookReceipt; runId?: string }>;
+  /** 调整某个助手的 Webhook 总并发上限（1–50；传 null 恢复默认 3） */
+  patchWebhookAssistantLimit(assistantId: string, maxPendingRuns: number | null): Promise<AssistantWebhookLimitResult>;
   replyJob(jobId: string, text: string): Promise<void>;
   stopJob(jobId: string): Promise<void>;
   setJobKeepWork(jobId: string, keepWork: boolean): Promise<{ job: Job }>;
@@ -803,6 +806,8 @@ export const realApi: HobApi = {
   deleteWebhook: (id) => req<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
   rotateWebhookSecret: (id) => req<WebhookCredential>(`/api/webhooks/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
   testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  patchWebhookAssistantLimit: (assistantId, maxPendingRuns) =>
+    req<AssistantWebhookLimitResult>(`/api/webhooks/assistants/${encodeURIComponent(assistantId)}`, json({ maxPendingRuns }, "PATCH")),
   replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
   setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),

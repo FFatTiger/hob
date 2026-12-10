@@ -52,6 +52,7 @@ import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { textOfContent } from "./transcript.ts";
 import { modelCallFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
+import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { openHandedOverTopics, reactionsList, type AssistantState } from "./store.ts";
 import {
   countAssistantMessagesInFile,
@@ -149,6 +150,10 @@ export interface EventDetails {
   workDone?: boolean;
   /** 本轮是否由用户主动触发（发消息、插话、答复审批/交互卡、直接交回） */
   userInitiated?: boolean;
+  /** 本轮是否包含外部/Webhook 触发内容（禁止读取密钥或篡改 Webhook） */
+  externalDriven?: boolean;
+  /** 触发或回流自哪条 Webhook（自动等价 externalDriven） */
+  webhookId?: string;
   /** 本轮是否需要越过“仍有在跑任务/转交”抑制（如任务失败/受阻、转交中断） */
   urgent?: boolean;
   /** 主动看一眼的事实清单 */
@@ -163,6 +168,7 @@ export interface TurnOutcome {
   dispatched: boolean;
   silent: boolean;
   userInitiated: boolean;
+  externalDriven: boolean;
   bypassBusy: boolean;
   delegation: boolean;
 }
@@ -201,7 +207,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_card", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
+  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_card", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
   "open_topic", "close_topic", "report_back",
 ]);
@@ -239,7 +245,7 @@ interface RouterState {
   /** 这次思考到目前为止的原文：只用来取最后一段给状态行 */
   thinkingText?: string;
   /** 正在流式的助手消息：条目 id 和 GET /items 推导出来的一致；shown 表示已经在对话里露过面 */
-  streaming?: { itemId: string; shown: boolean; text?: string };
+  streaming?: { itemId: string; shown: boolean; text?: string; redactor: ReturnType<typeof createStreamRedactor> };
   /** 事件那一轮（到用户消息为止）：文字照常边写边出，回了 NO_REPLY 的那一段整段收起 */
   eventTurn?: boolean;
   /** 这一轮最后一次有动静的时间，看门狗用它判断“没响应” */
@@ -276,6 +282,8 @@ interface RouterState {
   turnWorkDone: boolean;
   /** 本轮是否由用户主动触发（或中途被用户插话） */
   turnUserInitiated: boolean;
+  /** 本轮是否混入了外部/Webhook 事件（一旦为 true，整轮结束前不可清除，即便同队列合并或被插话） */
+  turnExternalDriven: boolean;
   /** 本轮是否可跳过“仍有其他在跑任务/转交”抑制（用户主动、失败/受阻任务回流、定时汇报） */
   turnBypassBusy: boolean;
   turnDelegation: boolean;
@@ -999,6 +1007,7 @@ export class RouterManager {
           turnDispatched: false,
           turnWorkDone: false,
           turnUserInitiated: false,
+          turnExternalDriven: false,
           turnBypassBusy: false,
           turnDelegation: false,
           compactEpoch: 0,
@@ -1071,11 +1080,11 @@ export class RouterManager {
   }
 
   private emitItem(assistantId: string, item: Item, place?: Place): void {
-    this.bus.emit({ type: "item", assistantId, ...(place?.topicId ? { topicId: place.topicId } : {}), item });
+    this.bus.emit({ type: "item", assistantId, ...(place?.topicId ? { topicId: place.topicId } : {}), item: redactDeep(item) });
   }
 
   private emitDelta(assistantId: string, itemId: string, text: string, place?: Place): void {
-    this.bus.emit({ type: "delta", assistantId, ...(place?.topicId ? { topicId: place.topicId } : {}), itemId, text });
+    this.bus.emit({ type: "delta", assistantId, ...(place?.topicId ? { topicId: place.topicId } : {}), itemId, text: redactWebhookSecrets(text) });
   }
 
   private publishPlaceSummary(assistantId: string, place?: Place): void {
@@ -1567,7 +1576,7 @@ export class RouterManager {
     if (event.type === "message_start" && event.message.role === "assistant") {
       // 群会话的条目 id 和时间线由 GroupManager 管，这里只把文字转过去
       if (state.place.groupId) return;
-      state.streaming = { itemId: `a-${this.assistantCount(assistantId, state.place) + 1}`, shown: false };
+      state.streaming = { itemId: `a-${this.assistantCount(assistantId, state.place) + 1}`, shown: false, redactor: createStreamRedactor() };
       return;
     }
     if (event.type === "message_update" && (event.assistantMessageEvent.type === "toolcall_start" || event.assistantMessageEvent.type === "toolcall_delta" || event.assistantMessageEvent.type === "toolcall_end")) {
@@ -1599,9 +1608,10 @@ export class RouterManager {
         this.runtime.groups?.delta(state.place.groupId, state.assistantId, event.assistantMessageEvent.delta);
         return;
       }
-      state.streaming ??= { itemId: `a-${this.assistantCount(assistantId, state.place) + 1}`, shown: false };
+      state.streaming ??= { itemId: `a-${this.assistantCount(assistantId, state.place) + 1}`, shown: false, redactor: createStreamRedactor() };
       const streaming = state.streaming;
-      let delta = event.assistantMessageEvent.delta;
+      let delta = streaming.redactor.push(event.assistantMessageEvent.delta);
+      if (!delta) return;
       if (!streaming.shown) {
         // 开头几个字还可能是 NO_REPLY：先攒着，确定不是再连同攒的一起推
         streaming.text = (streaming.text ?? "") + delta;
@@ -1621,7 +1631,8 @@ export class RouterManager {
       return;
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
-      const text = errorEcho(event.message) ? "" : messageText(event.message.content).trim();
+      const rawText = errorEcho(event.message) ? "" : messageText(event.message.content).trim();
+      const text = redactWebhookSecrets(rawText);
       // 推送正文用用户看得到的文字：NO_REPLY 这个词不出现；以它收尾的一轮整轮不出声
       if (text) {
         state.turnSilent = saysNoReply(text);
@@ -1647,6 +1658,10 @@ export class RouterManager {
         return;
       }
       const streaming = state.streaming;
+      if (streaming?.shown) {
+        const tail = streaming.redactor.flush();
+        if (tail) this.emitDelta(assistantId, streaming.itemId, tail, state.place);
+      }
       state.streaming = undefined;
       // NO_REPLY 这个词永远不显示：去掉之后什么都不剩，就当作这一段没说；事件那一轮回了 NO_REPLY 的这一段整段收起
       const clean = state.eventTurn && saysNoReply(text) ? "" : stripNoReply(text);
@@ -2087,7 +2102,8 @@ export class RouterManager {
    * 卡片进对话：在群里就进群的时间线（speaker 是这个助手），否则照旧进单聊。
    * 群已归档、成员已被移出时落回单聊，前端照常能看到，东西不丢。
    */
-  async addItem(assistantId: string, item: NewItem, place?: Place): Promise<Item> {
+  async addItem(assistantId: string, rawItem: NewItem, place?: Place): Promise<Item> {
+    const item = redactDeep(rawItem);
     const group = this.groupFor(assistantId, place);
     let full: Item;
     if (group) {
@@ -2147,7 +2163,7 @@ export class RouterManager {
       await state.opening.catch(() => undefined);
       state = this.routers.get(key);
     }
-    const item = { kind: "note" as const, icon: "info" as const, text };
+    const item = { kind: "note" as const, icon: "info" as const, text: redactWebhookSecrets(text) };
     const file = this.sessionFile(assistantId, normalized);
     // 尚无消息落盘且当前空闲的会话在内存中未 flush，先关掉再走直写路径确保立刻落盘
     if (state?.manager && !existsSync(file) && state.running === 0 && !state.session?.isStreaming && !state.session?.isCompacting && !state.compactionPromise) {
@@ -2299,6 +2315,7 @@ export class RouterManager {
         .deliverEvent(group.id, assistantId, () => this.eventText(text, details), "", {
           workDone: details?.workDone !== false,
           userInitiated: Boolean(details?.userInitiated),
+          externalDriven: Boolean(details?.externalDriven || details?.webhookId),
           bypassBusy: Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger),
         })
         .catch((error) => console.error("群事件投递失败：", error));
@@ -2427,6 +2444,7 @@ export class RouterManager {
       state.turnWorkDone ||= details?.workDone !== false;
       state.turnOnOutcome = onOutcome;
       state.turnUserInitiated ||= Boolean(details?.userInitiated);
+      state.turnExternalDriven ||= Boolean(details?.externalDriven || details?.webhookId);
       state.turnBypassBusy ||= Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger);
       state.turnDelegation ||= Boolean(details?.delegationId);
       this.armStall(state);
@@ -2570,12 +2588,13 @@ export class RouterManager {
     return openHandedOverTopics(this.store, assistantId, normalized).length > 0;
   }
 
-  /** 读取当前正在进行的轮次来源（open_topic 转入话题时沿用）。 */
-  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean } {
+  /** 读取当前正在进行的轮次来源（open_topic 转入话题及 Webhook 安全边界检查沿用）。 */
+  turnOrigin(assistantId: string, place?: Place): { userInitiated: boolean; bypassBusy: boolean; externalDriven: boolean } {
     const state = this.routers.get(sessionKey(assistantId, place));
     return {
       userInitiated: Boolean(state?.turnUserInitiated),
       bypassBusy: Boolean(state?.turnBypassBusy),
+      externalDriven: Boolean(state?.turnExternalDriven),
     };
   }
 
@@ -2600,6 +2619,7 @@ export class RouterManager {
       dispatched: state.turnDispatched,
       silent,
       userInitiated: state.turnUserInitiated,
+      externalDriven: state.turnExternalDriven,
       bypassBusy: state.turnBypassBusy,
       delegation: state.turnDelegation,
     };
@@ -2629,6 +2649,7 @@ export class RouterManager {
     state.turnDispatched = false;
     state.turnWorkDone = false;
     state.turnUserInitiated = false;
+    state.turnExternalDriven = false;
     state.turnBypassBusy = false;
     state.turnDelegation = false;
     state.turnOnOutcome = undefined;
@@ -2809,7 +2830,7 @@ export class RouterManager {
     received?: () => void,
     files: string[] = [],
     workDone = true,
-    origin: { userInitiated?: boolean; bypassBusy?: boolean; memoryRecallQuery?: string } = {},
+    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; memoryRecallQuery?: string } = {},
   ): Promise<TurnOutcome | undefined> {
     const state = await this.ensure(assistantId, { groupId });
     return this.deliver(state, text, {
@@ -2817,6 +2838,7 @@ export class RouterManager {
       files,
       workDone,
       ...(origin.userInitiated ? { userInitiated: true } : {}),
+      ...(origin.externalDriven ? { externalDriven: true } : {}),
       ...(origin.bypassBusy ? { bypassBusy: true } : {}),
       ...(origin.memoryRecallQuery !== undefined ? { memoryRecallQuery: origin.memoryRecallQuery } : {}),
     });
@@ -2874,7 +2896,7 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; bypassBusy?: boolean } = {},
+    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
   ): Promise<TurnOutcome | undefined> {
     this.clearSuggestions(state.assistantId, state.place);
     const previousDelivery = state.pendingDelivery;
@@ -2888,6 +2910,7 @@ export class RouterManager {
     // 用户发来的话（单聊、群里成员接话）默认面向用户推送；后台维护事件才显式传 workDone: false
     state.turnWorkDone ||= options.workDone ?? true;
     state.turnUserInitiated ||= Boolean(options.userInitiated);
+    state.turnExternalDriven ||= Boolean(options.externalDriven);
     state.turnBypassBusy ||= Boolean(options.bypassBusy || options.userInitiated);
     const rawUserText = options.memoryUserText?.trim();
     state.turnLastText = undefined;
@@ -2939,6 +2962,9 @@ export class RouterManager {
         if (options.userInitiated) {
           state.turnUserInitiated = true;
           state.turnBypassBusy = true;
+        }
+        if (options.externalDriven) {
+          state.turnExternalDriven = true;
         }
         queued = true;
         releaseDelivery();
@@ -3003,6 +3029,7 @@ export class RouterManager {
       state.turnDispatched = false;
       state.turnWorkDone = false;
       state.turnUserInitiated = false;
+      state.turnExternalDriven = false;
       state.turnBypassBusy = false;
       state.turnCardTitle = undefined;
       const pending = state.pendingEvents?.splice(0) ?? [];

@@ -320,4 +320,46 @@ describe("入站 Webhook 的 HTTP 接口", () => {
     expect(listed.webhooks.some((item) => item.id === created.webhook.id)).toBe(false);
     expect(listed.attempts.some((attempt) => attempt.webhookId === created.webhook.id)).toBe(false);
   });
+
+  it("PATCH /api/webhooks/assistants/:assistantId 调整助手总并发上限并在 GET /api/webhooks 快照返回", async () => {
+    const hob = makeHob();
+    cleanups.push(() => hob.close());
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = await login(app);
+
+    const patchRes = await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: 6 }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(await patchRes.json()).toMatchObject({
+      assistantId: "hob",
+      maxPendingRuns: 6,
+      customized: true,
+      pendingRuns: 0,
+    });
+
+    const snap = (await (await app.request("/api/webhooks", { headers })).json()) as WebhooksView;
+    expect(snap.assistantLimits).toEqual({ hob: 6 });
+    expect(snap.defaultAssistantMaxPendingRuns).toBe(3);
+    expect(snap.assistantPendingRuns.hob).toBe(0);
+
+    expect((await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: 99 }),
+    })).status).toBe(400);
+
+    const resetRes = await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: null }),
+    });
+    expect(resetRes.status).toBe(200);
+    expect(await resetRes.json()).toMatchObject({ assistantId: "hob", maxPendingRuns: 3, customized: false });
+
+    const snapAfter = (await (await app.request("/api/webhooks", { headers })).json()) as WebhooksView;
+    expect(snapAfter.assistantLimits).toEqual({});
+  });
 });

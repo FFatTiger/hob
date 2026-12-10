@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { GroupItem, Iso, Item } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { textOfContent } from "./transcript.ts";
 
 export const ITEM_TYPE = "hob.item";
@@ -268,7 +269,7 @@ export function walkSessionEntries(
     }
     if (entry.type === "custom" && entry.customType === ITEM_TYPE) {
       if (isRelayItem(entry)) continue;
-      push({ ...(entry.data as object), id: entry.id, at: entry.timestamp } as Item);
+      push(redactDeep({ ...(entry.data as object), id: entry.id, at: entry.timestamp } as Item));
       continue;
     }
     if (entry.type === "custom" && entry.customType === ITEM_UPDATE_TYPE) {
@@ -291,7 +292,7 @@ export function walkSessionEntries(
       assistantIndex += 1;
       if (silent.has(assistantIndex)) continue;
       if (errorEcho(entry.message)) continue;
-      const text = stripNoReply(messageText(entry.message.content));
+      const text = redactWebhookSecrets(stripNoReply(messageText(entry.message.content)));
       if (!text) continue;
       push({
         kind: "assistant",

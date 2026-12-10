@@ -93,7 +93,7 @@ import type { AssistantSkill } from "../../shared/skills.ts";
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup } from "../../shared/knowledge.ts";
 import { defaultSearch, type SearchProviderName, type SearchSettings } from "../../shared/search.ts";
 import { ApiError, realApi, type AvatarDesignInput, type AvatarDesignRole, type FeedPost, type FeedWatchView, type HobApi } from "./api.ts";
-import type { WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
+import type { AssistantWebhookLimitResult, WebhookCredential, WebhookInput, WebhookPatch, WebhookReceipt, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { applyDelta, ITEM_LIMIT, mergeItems } from "./merge.ts";
 import { shouldOpenLive } from "./page-live.ts";
 import { clearFresh, flashItem, markFresh } from "./motion.ts";
@@ -4626,6 +4626,10 @@ export async function rotateWebhookSecret(id: string): Promise<WebhookCredential
 
 export async function testWebhook(id: string): Promise<{ receipt?: WebhookReceipt; runId?: string }> {
   return api.testWebhook(id);
+}
+
+export async function patchWebhookAssistantLimit(assistantId: string, maxPendingRuns: number | null): Promise<AssistantWebhookLimitResult> {
+  return api.patchWebhookAssistantLimit(assistantId, maxPendingRuns);
 }
 
 export async function loadAppsSettings() {

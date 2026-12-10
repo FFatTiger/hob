@@ -4,6 +4,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { APP_ICON_PRESET_NAMES, appIconTint, isAppIconPreset } from "../../shared/app-icons.ts";
+import { hobBuiltinSkillFile } from "./skills.ts";
 import type { AppIconChoice } from "../../shared/types.ts";
 
 /** 图标认的图片类型；也用来看 icon 参数像不像一张图。 */
@@ -147,9 +148,9 @@ export function iconFromArg(value: unknown, opts: { dir: string; imagesDir?: str
     if (inApp) return { ok: true, choice: { kind: "image", path: relative(resolve(opts.dir), inApp).split(sep).join("/"), by: "assistant" } };
     const generated = insideDir(opts.imagesDir, text) ?? insideDir(opts.cwd, text, "img-");
     if (generated) return { ok: true, image: { file: generated, ext: extOf(basename(generated)) ?? "png" } };
-    return { ok: false, error: `没有这张图：${text}。图片写应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的那个绝对路径。` };
+    return { ok: false, error: `没有这张图：${text}。图片写应用目录里的相对路径（如 icons/app.png），或者 generate_image 返回的那个绝对路径。图标怎么填见技能 hob-apps：${hobBuiltinSkillFile("hob-apps")}` };
   }
-  return { ok: false, error: `没有「${text}」这个预设图标。可以填的名字：${APP_ICON_PRESET_NAMES.join("、")}；也可以填一张图片的路径。` };
+  return { ok: false, error: `没有「${text}」这个预设图标。可以填的名字：${APP_ICON_PRESET_NAMES.join("、")}；也可以填一张图片的路径。图标怎么填见技能 hob-apps：${hobBuiltinSkillFile("hob-apps")}` };
 }
 
 /** 上传的图片存成什么扩展名：只收这几种图片类型（mime 认不出来时看文件名），别的（网页、脚本）不收。 */

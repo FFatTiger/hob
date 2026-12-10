@@ -10,6 +10,7 @@ afterEach(() => {
 
 function normalize(text: string, home: string, groupId: string, topicId: string): string {
   return text
+    .replaceAll(hobBuiltinSkillsDir(), "<BUILTIN_SKILLS_DIR>")
     .replaceAll(home, "<HOB_HOME>")
     .replaceAll(hobBuiltinSkillsDir(), "<BUILTIN_SKILLS_DIR>")
     .replaceAll(groupId, "<GROUP_ID>")

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APP_ICON_PRESET_NAMES, appIconTint } from "../../shared/app-icons.ts";
 import { appFile, findAppIcon, iconFromArg, iconUploadExt, ICON_EXTS } from "../src/app-icon.ts";
+import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { appTools } from "../src/apps-tools.ts";
 import { assistantAppIconsDir, assistantAppsPath, assistantFilesDir } from "../src/config.ts";
 import { createApp } from "../src/http.ts";
@@ -190,6 +191,7 @@ describe("start_app 的 icon 参数", () => {
     expect(bad.isError).toBe(true);
     expect(textOf(bad)).toContain("没有「📦」这个预设图标");
     expect(textOf(bad)).toContain("money");
+    expect(textOf(bad)).toContain(`hob-apps：${hobBuiltinSkillFile("hob-apps")}`);
     expect(APP_ICON_PRESET_NAMES.length).toBeGreaterThanOrEqual(28);
   });
 
@@ -198,9 +200,11 @@ describe("start_app 的 icon 参数", () => {
     const bad = await run("start_app", { name: "withimg", summary: "静态网页", dir, web: true, icon: "../secret.png" });
     expect(bad.isError).toBe(true);
     expect(textOf(bad)).toContain("没有这张图");
+    expect(textOf(bad)).toContain(`hob-apps：${hobBuiltinSkillFile("hob-apps")}`);
     const missing = await run("start_app", { name: "withimg", summary: "静态网页", dir, web: true, icon: "assets/none.png" });
     expect(missing.isError).toBe(true);
     expect(textOf(missing)).toContain("相对路径");
+    expect(textOf(missing)).toContain(`hob-apps：${hobBuiltinSkillFile("hob-apps")}`);
     const good = await run("start_app", { name: "withimg", summary: "静态网页", dir, web: true, icon: "assets/icon.png" });
     expect(good.isError).toBeFalsy();
     expect(hob.runtime.apps.get("withimg")!.icon).toEqual({ kind: "image", path: "assets/icon.png", by: "assistant" });
@@ -286,6 +290,12 @@ describe("set_app_icon：给已有的应用换图标，不用重启", () => {
     const missing = await run("set_app_icon", { app: "nope", icon: "chart" });
     expect(missing.isError).toBe(true);
     expect(textOf(missing)).toContain("没有这个应用");
+    const badIcon = await run("set_app_icon", { app: "swap-img", icon: "not-a-preset" });
+    expect(badIcon.isError).toBe(true);
+    expect(textOf(badIcon)).toContain(`hob-apps：${hobBuiltinSkillFile("hob-apps")}`);
+    const missingImg = await run("set_app_icon", { app: "swap-img", icon: "missing.svg" });
+    expect(missingImg.isError).toBe(true);
+    expect(textOf(missingImg)).toContain(`hob-apps：${hobBuiltinSkillFile("hob-apps")}`);
   });
 });
 

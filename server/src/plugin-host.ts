@@ -58,6 +58,7 @@ type Connection = {
   closing?: Promise<void>;
   kind?: "stdio" | "http";
   keepAlive?: boolean;
+  requestTimeoutMs?: number;
   stopped: boolean;
   hadCredentials?: boolean;
   /** 并发时临时多开、专门跑一次调用的连接，闲下来就关掉 */
@@ -81,6 +82,8 @@ type Service = {
 export const PLUGIN_IDLE_MS = 10 * 60 * 1000;
 /** 多开的连接闲着多久关掉：够覆盖同一轮里接连几次调用，又不让多出来的进程一直占着内存。 */
 export const PLUGIN_SPARE_IDLE_MS = 60 * 1000;
+/** 启动握手（initialize）单独的默认超时：不挤占之后每次工具调用的 timeout。 */
+export const PLUGIN_START_TIMEOUT_MS = 120 * 1000;
 const execSecret = promisify(execCallback);
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const LOGIN_ROLES = new Set<PluginLoginRole>(["status", "start", "poll", "logout"]);
@@ -211,7 +214,7 @@ export class PluginHost {
   onToolsChanged?: (assistantIds?: string[]) => void;
   /** 结算插件出的卡（答复以外的结局：过期、取消、服务端通知完成），runtime 接上 actions 的 settlePluginCard。 */
   settleCard?: (cardId: string, settlement: PluginCardSettlement) => void;
-  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
+  constructor(home: string, private readonly proxySettings: () => ProxyEnvironmentSettings = () => ({ proxy: "", noProxy: "" }), private readonly idleMs = PLUGIN_IDLE_MS, private readonly spareIdleMs = PLUGIN_SPARE_IDLE_MS, private readonly retryBaseDelayMs = 1000, private readonly startTimeoutMs = PLUGIN_START_TIMEOUT_MS) { this.store = new PluginStore(home, proxySettings, process.env.HOB_PLUGIN_OFFICIAL_URL); }
   private paths(id: string, profiles?: { name: string; config: Record<string, unknown> }[]) {
     const rawPluginRoot = join(this.store.home, "plugins", id);
     let plugin_root = rawPluginRoot;
@@ -224,11 +227,12 @@ export class PluginHost {
     return { root: fileURLToPath(new URL("../../", import.meta.url)), plugin_root, plugin_data: join(this.store.home, "plugin-data", id), ...(profiles ? { profiles } : {}) };
   }
   private pluginKeepAlive(id: string): boolean {
+    if (this.store.isKeepAlive(id)) return true;
     try {
-      const { manifest } = this.store.files(id);
-      const extensions = isObject(manifest.extensions) ? manifest.extensions["com.hob.plugins"] : undefined;
-      return isObject(extensions) && extensions.keepAlive === true;
-    } catch { return false; }
+      return this.store.runMode(id) === "resident";
+    } catch {
+      return true;
+    }
   }
   private key(id: string, name: string): string { return JSON.stringify([id, name]); }
   states(id?: string): PluginServiceState[] {
@@ -327,7 +331,7 @@ export class PluginHost {
     const client = service.primary?.client;
     if (!client) return;
     try {
-      const tools = await client.listTools();
+      const tools = await client.listTools({ timeoutMs: service.primary?.requestTimeoutMs });
       if (service.primary?.client !== client || JSON.stringify(tools) === JSON.stringify(service.state.tools)) return;
       service.state.tools = tools;
       this.notifyToolsChanged(service.pluginId);
@@ -406,6 +410,44 @@ export class PluginHost {
   async reload(id: string): Promise<void> {
     const previous = this.reloads.get(id) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(() => this.reloadPlugin(id));
+    this.reloads.set(id, next);
+    try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
+  }
+  async syncRunMode(id: string): Promise<void> {
+    const previous = this.reloads.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      if (this.closed) return;
+      const plugin = this.store.get(id);
+      if (!plugin.enabled) return;
+      const keepAlive = this.pluginKeepAlive(id);
+      const matched = [...this.services.values()].filter((service) => service.pluginId === id);
+      if (!matched.length) {
+        await this.reloadPlugin(id);
+        return;
+      }
+      await Promise.all(matched.map(async (service) => {
+        const connection = service.primary;
+        if (!connection || connection.stopped || service.stopped || this.closed) return;
+        connection.keepAlive = keepAlive;
+        if (keepAlive) {
+          if (connection.idle) {
+            clearTimeout(connection.idle);
+            connection.idle = undefined;
+          }
+          if (connection.closing) await connection.closing;
+          if (connection.stopped || service.stopped || this.closed) return;
+          if (service.state.status === "idle" || (service.state.status === "error" && connection.retry)) {
+            if (connection.retry) {
+              clearTimeout(connection.retry);
+              connection.retry = undefined;
+            }
+            await this.connect(connection);
+          }
+        } else {
+          this.armIdle(connection);
+        }
+      }));
+    });
     this.reloads.set(id, next);
     try { await next; } finally { if (this.reloads.get(id) === next) this.reloads.delete(id); }
   }
@@ -521,7 +563,7 @@ export class PluginHost {
       return;
     }
     // 主连接：stdio 服务闲置一会儿关掉本地进程，工具列表留着
-    if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || service.state.status !== "connected") return;
+    if (connection.keepAlive || connection.kind !== "stdio" || !connection.client || connection.busy || service.state.status !== "connected") return;
     connection.idle = setTimeout(() => void this.stopIdle(connection), this.idleMs);
     connection.idle.unref();
   }
@@ -553,12 +595,13 @@ export class PluginHost {
     connection.connecting = task;
     try { await task; } finally { if (connection.connecting === task) connection.connecting = undefined; }
   }
-  private newClient(connection: Connection, timeoutMs: number): McpClient {
+  private newClient(connection: Connection, startTimeoutMs: number, requestTimeoutMs: number): McpClient {
+    connection.requestTimeoutMs = requestTimeoutMs;
     const client = new McpClient({
       name: "Hob",
       version: "1.0",
       capabilities: { elicitation: { form: {}, url: {} } },
-      requestTimeoutMs: timeoutMs,
+      requestTimeoutMs: startTimeoutMs,
     });
     connection.client = client;
     client.setRequestHandler("elicitation/create", (params, { signal }) => this.handleElicitation(connection, params, signal));
@@ -610,10 +653,14 @@ export class PluginHost {
       throw new Error(this.redact(service.pluginId, parsed.error));
     }
     connection.kind = parsed.kind;
-    const client = this.newClient(connection, (parsed.config.timeout ?? 15) * 1000);
+    const startTimeoutMs = this.resolveStartTimeoutMs(parsed.config.startTimeout);
+    const requestTimeoutMs = (parsed.config.timeout ?? 15) * 1000;
+    const client = this.newClient(connection, startTimeoutMs, requestTimeoutMs);
     const transport = this.makeTransport(service, parsed);
+    let connecting = true;
     try {
       await client.connect(transport);
+      connecting = false;
       if (connection.stopped || service.stopped || this.closed) {
         this.dropConn(service, connection);
         await this.closeClient(connection);
@@ -622,13 +669,24 @@ export class PluginHost {
       if (connection.client === client) connection.client = undefined;
       this.dropConn(service, connection);
       await this.closeClient(connection);
-      throw new Error(this.redact(service.pluginId, this.describeConnectError(error, transport)), { cause: error });
+      throw new Error(this.redact(service.pluginId, this.describeConnectError(error, transport, connecting ? startTimeoutMs : undefined)), { cause: error });
     }
   }
-  /** 本地服务启动就退出时，原因在它的 stderr 里；只取最后几行。 */
-  private describeConnectError(error: unknown, transport: StdioTransport | StreamableHttpTransport): string {
+  private resolveStartTimeoutMs(raw: unknown): number {
+    return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw * 1000 : this.startTimeoutMs;
+  }
+  /** 本地服务启动就退出时，原因在它的 stderr 里；只取最后几行；启动超时单独写明等了多久，和调用超时分开。 */
+  private describeConnectError(error: unknown, transport: StdioTransport | StreamableHttpTransport, startupTimeoutMs?: number): string {
     const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").slice(-5).join("\n").slice(-600) : "";
-    const message = error instanceof Error ? error.message : String(error);
+    let message: string;
+    if (startupTimeoutMs !== undefined && error instanceof McpTimeoutError) {
+      const waited = startupTimeoutMs >= 1000
+        ? `${Number((startupTimeoutMs / 1000).toFixed(2))} 秒`
+        : `${startupTimeoutMs}ms`;
+      message = `插件启动超时（等了 ${waited}）`;
+    } else {
+      message = error instanceof Error ? error.message : String(error);
+    }
     return stderr ? `${message}：${stderr}` : message;
   }
   private async connectPrimary(connection: Connection): Promise<void> {
@@ -643,9 +701,12 @@ export class PluginHost {
     const parsed = validateMcpServerConfig(service.name, service.raw);
     if (parsed.kind === "invalid") { state.status = "error"; state.error = this.redact(service.pluginId, parsed.error); this.scheduleRetry(connection); return; }
     connection.kind = parsed.kind;
-    const client = this.newClient(connection, (parsed.config.timeout ?? 15) * 1000);
+    const startTimeoutMs = this.resolveStartTimeoutMs(parsed.config.startTimeout);
+    const requestTimeoutMs = (parsed.config.timeout ?? 15) * 1000;
+    const client = this.newClient(connection, startTimeoutMs, requestTimeoutMs);
     let hadCredentials = false;
     let transport: StdioTransport | StreamableHttpTransport | undefined;
+    let connecting = true;
     try {
       if (parsed.kind === "http") {
         connection.hadCredentials = hadCredentials = pluginOAuthLoggedIn(this.oauthTarget(service.pluginId, service.name));
@@ -653,7 +714,8 @@ export class PluginHost {
       }
       transport = this.makeTransport(service, parsed);
       await client.connect(transport);
-      const tools = await client.listTools();
+      connecting = false;
+      const tools = await client.listTools({ timeoutMs: requestTimeoutMs });
       if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
       state.tools = tools; connection.retryCount = 0;
       const loginTools = loginToolsIn(tools);
@@ -662,7 +724,7 @@ export class PluginHost {
         let loginStatus: PluginToolLoginStatus | undefined;
         if (loginTools.status) {
           try {
-            const response = await client.callTool(loginTools.status.name, {});
+            const response = await client.callTool(loginTools.status.name, {}, { timeoutMs: requestTimeoutMs });
             if (connection.stopped || this.closed) { await this.closeClient(connection); return; }
             loginStatus = parseLoginStatus(response, (text) => this.redact(service.pluginId, text));
           } catch (error) {
@@ -690,7 +752,7 @@ export class PluginHost {
       if (connection.stopped || this.closed) return;
       const authError = error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError || (error instanceof McpHttpError && (error.status === 401 || error.status === 403));
       state.status = authError ? (hadCredentials || (parsed.kind === "http" && pluginOAuthNeedsRelogin(this.oauthTarget(service.pluginId, service.name))) ? "needs_relogin" : "needs_login") : "error";
-      const message = transport ? this.describeConnectError(error, transport) : (error instanceof Error ? error.message : String(error));
+      const message = transport ? this.describeConnectError(error, transport, connecting ? startTimeoutMs : undefined) : (error instanceof Error ? error.message : String(error));
       state.error = state.status === "needs_login" ? undefined : this.redact(service.pluginId, message);
       if (connection.client === client) connection.client = undefined;
       await client.close().catch(() => {});
@@ -782,7 +844,13 @@ export class PluginHost {
       if (!connection.client || connection.stopped) throw new Error(`插件服务 ${target} 未连接`);
       return;
     }
-    if (service.state.status === "idle" || service.state.status === "connecting") await this.connect(connection);
+    if (service.state.status === "idle" || service.state.status === "connecting" || (service.state.status === "error" && connection.retry)) {
+      if (connection.retry) {
+        clearTimeout(connection.retry);
+        connection.retry = undefined;
+      }
+      await this.connect(connection);
+    }
     if (service.state.status !== "connected" || !connection.client) throw new Error(service.state.error ?? `插件服务 ${target} 未连接`);
   }
   private async presentElicitation(
@@ -904,7 +972,7 @@ export class PluginHost {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
-    const timeoutMs = client.options.requestTimeoutMs ?? 0;
+    const timeoutMs = connection.requestTimeoutMs ?? client.options.requestTimeoutMs ?? 0;
     const timer = pausableTimer(timeoutMs, () => controller.abort("Request timed out"));
     const callContext: ActiveCallContext | undefined = options?.onElicitation ? { onElicitation: options.onElicitation, onElicitationDone: options.onElicitationDone, signal, timer } : undefined;
     connection.active = callContext;

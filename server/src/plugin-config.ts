@@ -164,10 +164,15 @@ export function pluginConfig(manifest: unknown, mcp: unknown): PluginConfig {
   const providers = providerDeclarations(manifest);
   const resolvedMcp = mcp === undefined && providers.length > 0 ? { mcpServers: {} } : mcp;
   if (!isRecord(resolvedMcp) || !isRecord(resolvedMcp.mcpServers)) throw new Error("插件清单和 mcpServers 必须是对象");
-  // 一个服务能不能多开是插件作者定的：同一个时间只能跑一份的服务声明 singleConnection
+  // 一个服务能不能多开是插件作者定的：同一个时间只能跑一份的服务声明 singleConnection；startTimeout 为连接时的启动时限（秒）
   for (const [name, server] of Object.entries(resolvedMcp.mcpServers)) {
-    if (!isRecord(server) || server.singleConnection === undefined) continue;
-    if (typeof server.singleConnection !== "boolean") throw new Error(`mcpServers.${name}.singleConnection 必须是布尔值`);
+    if (!isRecord(server)) continue;
+    if (server.singleConnection !== undefined && typeof server.singleConnection !== "boolean") {
+      throw new Error(`mcpServers.${name}.singleConnection 必须是布尔值`);
+    }
+    if (server.startTimeout !== undefined && (typeof server.startTimeout !== "number" || !Number.isFinite(server.startTimeout) || server.startTimeout <= 0 || server.startTimeout > 86_400)) {
+      throw new Error(`mcpServers.${name}.startTimeout 必须是大于 0 的数字（秒）`);
+    }
   }
   const raw = manifest.userConfig ?? {};
   binDeclaration(manifest);

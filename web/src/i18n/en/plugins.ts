@@ -296,6 +296,8 @@ export const pluginsEn = {
   "版本": "Version",
   "需要 Hob {version}+": "Requires Hob {version}+",
   "运行方式": "Run mode",
+  "常驻": "Always on",
+  "闲置休眠": "Sleep when idle",
   "启动命令": "Start command",
   "（静态网页）": "(Static web page)",
   "准备命令（setup）": "Setup command",

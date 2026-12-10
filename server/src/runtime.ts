@@ -213,10 +213,15 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   // 引擎建好、拿到之前把服务商套进去（内置的设 Key、兼容接口注册成 provider）
   options.pi.configure = (runtime) => providers.applyTo(runtime);
-  const plugins = new PluginHost(options.home, () => {
-    const { proxy, noProxy } = settings.settings.general;
-    return { proxy, noProxy };
-  });
+  const envIdleMs = Number(process.env.HOB_PLUGIN_IDLE_MS);
+  const plugins = new PluginHost(
+    options.home,
+    () => {
+      const { proxy, noProxy } = settings.settings.general;
+      return { proxy, noProxy };
+    },
+    Number.isFinite(envIdleMs) && envIdleMs > 0 ? envIdleMs : undefined,
+  );
   plugins.memory = memory;
   try { plugins.migrationErrors = plugins.store.migrateLegacy(); plugins.store.migrateEmailService(); plugins.migrationErrors.push(...plugins.store.migrateProfiles()); }
   catch (error) { plugins.migrationErrors = [error instanceof Error ? error.message : String(error)]; }

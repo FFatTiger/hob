@@ -12,6 +12,7 @@ import { engineDir, systemDir } from "./config.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
 import { t } from "../../shared/i18n.ts";
+import type { PluginRunMode } from "../../shared/types.ts";
 
 export interface PluginProfile {
   id: string;
@@ -24,6 +25,7 @@ export interface InstalledPlugin {
   source: string;
   sourceName?: string;
   enabled: boolean;
+  runMode?: PluginRunMode;
   assistants?: string[];
   tools: Record<string, { enabled?: boolean }>;
   config?: Record<string, PluginConfigValue>;
@@ -69,6 +71,9 @@ function validateMcpEntry(
   }
   if (entry.timeout !== undefined && (!Number.isSafeInteger(entry.timeout) || entry.timeout > 86_400)) {
     return { valid: false, reason: "timeout 必须是正整数（秒）" };
+  }
+  if (entry.startTimeout !== undefined && (typeof entry.startTimeout !== "number" || !Number.isFinite(entry.startTimeout) || entry.startTimeout <= 0 || entry.startTimeout > 86_400)) {
+    return { valid: false, reason: "startTimeout 必须是大于 0 的数字（秒）" };
   }
   if (entry.description !== undefined && entry.description.length > 300) return { valid: false, reason: "说明最多 300 字" };
   if (entry.exposure !== undefined && entry.exposure !== "direct" && entry.exposure !== "deferred") {
@@ -731,7 +736,36 @@ export class PluginStore {
     this.write(doc);
     return p;
   }
-  patch(id: string, patch: { enabled?: boolean; assistants?: string[] | null; tools?: InstalledPlugin["tools"] }): void {
+  isKeepAlive(id: string): boolean {
+    try {
+      const { manifest } = this.files(id);
+      const extensions = manifest.extensions;
+      const hob = object(extensions) ? extensions["com.hob.plugins"] : undefined;
+      return object(hob) && hob.keepAlive === true;
+    } catch {
+      return false;
+    }
+  }
+  hasStdioService(id: string): boolean {
+    try {
+      const { mcp } = this.files(id);
+      if (!object(mcp.mcpServers)) return false;
+      return Object.values(mcp.mcpServers).some(
+        (entry) => object(entry) && typeof entry.command === "string" && entry.enabled !== false,
+      );
+    } catch {
+      return false;
+    }
+  }
+  canSleep(id: string): boolean {
+    return this.hasStdioService(id) && !this.isKeepAlive(id);
+  }
+  runMode(id: string): PluginRunMode {
+    if (this.isKeepAlive(id)) return "resident";
+    const raw = this.get(id).runMode;
+    return raw === "idle" ? "idle" : "resident";
+  }
+  patch(id: string, patch: { enabled?: boolean; runMode?: PluginRunMode; assistants?: string[] | null; tools?: InstalledPlugin["tools"] }): void {
     const doc = this.read();
     const p = doc.plugins.find(item => item.id === id);
     if (!p) throw new Error(`插件 ${id} 未安装`);
@@ -739,6 +773,12 @@ export class PluginStore {
       if (typeof patch.enabled !== "boolean") throw new Error("enabled 必须是布尔值");
       if (patch.enabled && p.needsApproval) throw new Error("插件更新后能力有变化，请先确认后再启用");
       p.enabled = patch.enabled;
+    }
+    if (patch.runMode !== undefined) {
+      if (patch.runMode !== "resident" && patch.runMode !== "idle") throw new Error("runMode 必须是 resident 或 idle");
+      if (this.isKeepAlive(id)) throw new Error("这个插件必须常驻运行，不能更改运行方式");
+      if (!this.hasStdioService(id)) throw new Error("远程插件或无本地服务的插件不支持更改运行方式");
+      p.runMode = patch.runMode;
     }
     if (patch.assistants !== undefined) { if (patch.assistants !== null && (!Array.isArray(patch.assistants) || patch.assistants.some(a => typeof a !== "string"))) throw new Error("assistants 必须是字符串数组"); if (patch.assistants === null) delete p.assistants; else p.assistants = patch.assistants; }
     if (patch.tools !== undefined) {
@@ -748,9 +788,11 @@ export class PluginStore {
     }
     this.write(doc);
   }
-  view(id: string): { plugin: InstalledPlugin; manifest: Obj; config: Record<string, Obj>; profiles?: { id: string; name: string; config: Record<string, Obj>; missing: string[] }[]; missing: string[] } {
+  view(id: string): { plugin: InstalledPlugin; manifest: Obj; config: Record<string, Obj>; profiles?: { id: string; name: string; config: Record<string, Obj>; missing: string[] }[]; missing: string[]; canSleep: boolean } {
     const plugin = this.get(id);
     const { manifest, config } = this.files(id);
+    const runMode = this.runMode(id);
+    const canSleep = this.canSleep(id);
     const fieldView = (values: Record<string, PluginConfigValue>) => Object.fromEntries(Object.entries(config).map(([key, field]) => {
       const { default: defaultValue, ...rest } = field;
       const effective = values[key] ?? defaultValue;
@@ -759,10 +801,10 @@ export class PluginStore {
     const safeManifest = { ...manifest }; delete safeManifest.userConfig;
     if (plugin.profiles) {
       const profiles = plugin.profiles.map(profile => ({ id: profile.id, name: profile.name, config: fieldView(this.profileValues(id, profile)), missing: validatePluginValues(config, this.profileValues(id, profile)) }));
-      return { plugin: { ...plugin, config: {}, profiles: plugin.profiles.map(profile => ({ ...profile, config: Object.fromEntries(Object.entries(profile.config).filter(([key]) => !config[key]?.sensitive)) })) }, manifest: safeManifest, config: {}, profiles, missing: [...new Set(profiles.flatMap(profile => profile.missing))] };
+      return { plugin: { ...plugin, runMode, config: {}, profiles: plugin.profiles.map(profile => ({ ...profile, config: Object.fromEntries(Object.entries(profile.config).filter(([key]) => !config[key]?.sensitive)) })) }, manifest: safeManifest, config: {}, profiles, missing: [...new Set(profiles.flatMap(profile => profile.missing))], canSleep };
     }
     const values = this.values(id);
     const safeConfig = Object.fromEntries(Object.entries(plugin.config ?? {}).filter(([key]) => !config[key]?.sensitive));
-    return { plugin: { ...plugin, config: safeConfig }, manifest: safeManifest, config: fieldView(values), missing: validatePluginValues(config, values) };
+    return { plugin: { ...plugin, runMode, config: safeConfig }, manifest: safeManifest, config: fieldView(values), missing: validatePluginValues(config, values), canSleep };
   }
 }

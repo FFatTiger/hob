@@ -88,3 +88,69 @@ it("manages profile names through the authenticated API", async () => {
     expect((await removed.json() as { profiles: unknown[] }).profiles).toHaveLength(0);
   } finally { await hob.runtime.plugins.close(); hob.close(); }
 });
+
+it("connects proactively on enable and config save, switches runMode, and rejects keepAlive or remote changes", async () => {
+  const hob = makeHob();
+  seedPluginSource(hob.home);
+  try {
+    const app = createApp(hob.runtime, { home: hob.home });
+    const login = await app.request("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test" }) });
+    const headers = { cookie: login.headers.get("set-cookie")!.split(";")[0]!, "content-type": "application/json" };
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+
+    // Local stdio plugin with required config starts pending_config, then connects proactively when config is saved
+    mkdirSync(join(hob.home, "plugins/cfgdemo"), { recursive: true });
+    writeFileSync(join(hob.home, "plugins/cfgdemo/plugin.json"), JSON.stringify({
+      name: "cfgdemo",
+      version: "1.0.0",
+      userConfig: { API_KEY: { type: "string", required: true } },
+    }));
+    writeFileSync(join(hob.home, "plugins/cfgdemo/mcp.json"), JSON.stringify({
+      mcpServers: { cfgdemo: { command: process.execPath, args: [fixture], env: { API_KEY: "${user_config.API_KEY}" } } },
+    }));
+    const pluginsPath = join(hob.home, "system/plugins.json");
+    writeFileSync(pluginsPath, JSON.stringify({ plugins: [{ id: "cfgdemo", version: "1.0.0", source: "local", enabled: true, tools: {}, config: {} }] }));
+    await hob.runtime.plugins.start();
+    expect(hob.runtime.plugins.states("cfgdemo")[0]?.status).toBe("pending_config");
+
+    const configured = await app.request("/api/plugins/cfgdemo/config", { method: "PUT", headers, body: JSON.stringify({ values: { API_KEY: "secret" } }) });
+    expect(configured.status).toBe(200);
+    expect((await configured.json() as { canSleep: boolean; plugin: { runMode: string }; services: { status: string }[] })).toMatchObject({
+      canSleep: true,
+      plugin: { runMode: "resident" },
+      services: [{ status: "connected" }],
+    });
+
+    // Disable then re-enable proactively connects without tool call
+    await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ enabled: false }) });
+    expect(hob.runtime.plugins.states("cfgdemo")).toEqual([]);
+    const reenabled = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ enabled: true }) });
+    expect(reenabled.status).toBe(200);
+    expect((await reenabled.json() as { services: { status: string }[] }).services[0]?.status).toBe("connected");
+
+    // Switch runMode to idle then back to resident
+    const toIdle = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ runMode: "idle" }) });
+    expect(toIdle.status).toBe(200);
+    expect((await toIdle.json() as { plugin: { runMode: string } }).plugin.runMode).toBe("idle");
+    const toResident = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ runMode: "resident" }) });
+    expect(toResident.status).toBe(200);
+    expect((await toResident.json() as { plugin: { runMode: string } }).plugin.runMode).toBe("resident");
+
+    // keepAlive: true plugin rejects runMode change
+    const ka = await app.request("/api/plugins/custom", { method: "POST", headers, body: JSON.stringify({ id: "keepalive", server: { command: process.execPath, args: [fixture] } }) });
+    expect(ka.status).toBe(200);
+    const kaManifestPath = join(hob.home, "plugins/keepalive/plugin.json");
+    const kaManifest = JSON.parse(readFileSync(kaManifestPath, "utf8"));
+    kaManifest.extensions = { "com.hob.plugins": { keepAlive: true } };
+    writeFileSync(kaManifestPath, JSON.stringify(kaManifest));
+    const kaRejected = await app.request("/api/plugins/keepalive", { method: "PATCH", headers, body: JSON.stringify({ runMode: "idle" }) });
+    expect(kaRejected.status).toBe(400);
+
+    // Remote HTTP plugin rejects runMode change and reports canSleep: false
+    const remote = await app.request("/api/plugins/custom", { method: "POST", headers, body: JSON.stringify({ id: "remote", server: { url: "https://example.invalid/mcp" } }) });
+    expect(remote.status).toBe(200);
+    expect((await remote.json() as { canSleep: boolean }).canSleep).toBe(false);
+    const remoteRejected = await app.request("/api/plugins/remote", { method: "PATCH", headers, body: JSON.stringify({ runMode: "idle" }) });
+    expect(remoteRejected.status).toBe(400);
+  } finally { await hob.runtime.plugins.close(); hob.close(); }
+});

@@ -12,11 +12,11 @@ const makeHob = () => { const hob = makeBaseHob(); seedPluginSource(hob.home); r
 const homes: string[] = [];
 const hosts: PluginHost[] = [];
 afterEach(async () => { await Promise.all(hosts.splice(0).map(host => host.close())); for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
-function host(idleMs?: number): PluginHost {
+function host(idleMs?: number, spareIdleMs?: number): PluginHost {
   const home = mkdtempSync(join(tmpdir(), "hob-plugin-host-"));
   homes.push(home);
   seedPluginSource(home);
-  const instance = new PluginHost(home, undefined, idleMs); hosts.push(instance); return instance;
+  const instance = new PluginHost(home, undefined, idleMs, spareIdleMs); hosts.push(instance); return instance;
 }
 describe("shared plugin connections", () => {
   it("reports missing configuration, connects, shares calls and closes on disable", async () => {
@@ -47,6 +47,7 @@ describe("shared plugin connections", () => {
     const instance = host(30);
     const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
     instance.store.addCustom("sample", { command: process.execPath, args: [fixture], env: { HOB_MCP_SLOW: "1" } });
+    instance.store.patch("sample", { runMode: "idle" });
     await instance.start();
     expect(instance.states("sample")[0]).toMatchObject({ status: "connected" });
     const firstPid = String((await instance.call("sample", "sample", "instance", {})).content?.[0]?.text);
@@ -64,6 +65,7 @@ describe("shared plugin connections", () => {
     const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
     const flag = join(instance.store.home, "fail-next-start");
     instance.store.addCustom("sample", { command: "/bin/sh", args: ["-c", `if [ -e "${flag}" ]; then echo 解锁失败 >&2; exit 1; fi; exec "${process.execPath}" "${fixture}"`] });
+    instance.store.patch("sample", { runMode: "idle" });
     await instance.start();
     let changes = 0;
     instance.onToolsChanged = () => { changes++; };
@@ -251,4 +253,111 @@ describe("shared plugin connections", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
+
+  it("keeps cold start out of tool call timeout and reports startup timeout with stderr separately", async () => {
+    const instance = host(30);
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+    // 1. Slow initialize (1.2s) succeeds even when request timeout is 1s, including waking from idle or retrying state
+    instance.store.addCustom("slowinit", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 1,
+      startTimeout: 5,
+      env: { HOB_MCP_INIT_DELAY_MS: "1200" },
+    });
+    instance.store.patch("slowinit", { runMode: "idle" });
+    await instance.start();
+    expect(instance.states("slowinit")[0]?.status).toBe("connected");
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "first" })).content).toEqual([{ type: "text", text: "echo: first" }]);
+
+    // Wake from idle: slow initialize does not eat into 1s tool call timeout
+    await waitFor(() => instance.states("slowinit")[0]?.status === "idle", 5000);
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "woke" })).content).toEqual([{ type: "text", text: "echo: woke" }]);
+
+    // Call while restarting (error with scheduled retry): waits for connect then runs tool call
+    const services = (instance as unknown as { services: Map<string, { primary?: { client?: { close: () => Promise<void> } }; state: { status: string } }> }).services;
+    const slot = services.get(JSON.stringify(["slowinit", "slowinit"]))!;
+    await slot.primary!.client!.close();
+    await waitFor(() => slot.state.status === "error", 2000);
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "restarted" })).content).toEqual([{ type: "text", text: "echo: restarted" }]);
+
+    // 2. Startup timeout reports wait duration + stderr, distinct from call timeout
+    instance.store.addCustom("startfail", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 5,
+      startTimeout: 0.2,
+      env: { HOB_MCP_INIT_DELAY_MS: "1500", HOB_MCP_INIT_STDERR: "show" },
+    });
+    await instance.reload("startfail");
+    const failState = instance.states("startfail")[0];
+    expect(failState?.status).toBe("error");
+    expect(failState?.error).toContain("启动超时");
+    expect(failState?.error).toContain("200ms");
+    expect(failState?.error).toContain("正在初始化本地索引");
+
+    // 3. Tool call timeout still uses request timeout and reports MCP request timed out
+    instance.store.addCustom("calltimeout", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 1,
+      startTimeout: 5,
+      env: { HOB_MCP_NEVER: "yes" },
+    });
+    await instance.reload("calltimeout");
+    expect(instance.states("calltimeout")[0]?.status).toBe("connected");
+    await expect(instance.call("calltimeout", "calltimeout", "hang", {})).rejects.toThrow(/MCP request timed out after 1000ms/);
+  }, 20_000);
+
+  it("keeps stdio services resident by default while still closing spare connections on idle", async () => {
+    const instance = host(30, 50);
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+    instance.store.addCustom("sample", { command: process.execPath, args: [fixture], env: { HOB_MCP_SLOW: "yes" } });
+    await instance.start();
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+    await new Promise(resolve => setTimeout(resolve, 90));
+    // Primary stays connected past idleMs
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+
+    // Concurrent calls open a spare connection that closes after spareIdleMs
+    const services = (instance as unknown as { services: Map<string, { conns: unknown[] }> }).services;
+    const slot = services.get(JSON.stringify(["sample", "sample"]))!;
+    await Promise.all([
+      instance.call("sample", "sample", "slow", {}),
+      instance.call("sample", "sample", "slow", {}),
+    ]);
+    expect(slot.conns.length).toBe(2);
+    await waitFor(() => slot.conns.length === 1, 2000);
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+  });
+
+  it("wakes idle plugin immediately when switched back to resident and restarts exited resident process", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-plugin-host-"));
+    homes.push(home);
+    seedPluginSource(home);
+    const instance = new PluginHost(home, undefined, 30, 50, 30);
+    hosts.push(instance);
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+    instance.store.addCustom("sample", { command: process.execPath, args: [fixture], env: { HOB_MCP_SLOW: "yes" } });
+    await instance.start();
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+
+    // Switch to idle -> goes idle after 30ms
+    instance.store.patch("sample", { runMode: "idle" });
+    await instance.syncRunMode("sample");
+    await waitFor(() => instance.states("sample")[0]?.status === "idle", 2000);
+
+    // Switch back to resident -> wakes up immediately without any tool call
+    instance.store.patch("sample", { runMode: "resident" });
+    await instance.syncRunMode("sample");
+    expect(instance.states("sample")[0]?.status).toBe("connected");
+
+    // Unexpected process exit -> automatically restarts with backoff and stays connected
+    const firstPid = Number((await instance.call("sample", "sample", "instance", {})).content?.[0]?.text);
+    process.kill(firstPid, "SIGKILL");
+    await waitFor(() => instance.states("sample")[0]?.status === "error", 2000);
+    await waitFor(() => instance.states("sample")[0]?.status === "connected", 3000);
+    const secondPid = Number((await instance.call("sample", "sample", "instance", {})).content?.[0]?.text);
+    expect(secondPid).not.toBe(firstPid);
+  });
 });

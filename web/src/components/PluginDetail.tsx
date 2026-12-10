@@ -1,12 +1,13 @@
 import { Children, useEffect, useRef, useState } from "react";
 import { t, tIn } from "../../../shared/i18n.ts";
-import type { PluginCatalogView, PluginServiceStatus, PluginToolLoginStatus, PluginToolView, PluginView } from "../../../shared/types.ts";
+import type { PluginCatalogView, PluginRunMode, PluginServiceStatus, PluginToolLoginStatus, PluginToolView, PluginView } from "../../../shared/types.ts";
 import { Avatar } from "../sprites.tsx";
 import { Icon } from "../icons.tsx";
 import { MOCK, deletePlugin, deletePluginProfile, disconnectPluginOAuth, loadPluginCatalog, loadPluginLogins, loadPlugins, logoutPluginToolLogin, openAvatarSeries, openPlugins, patchPlugin, pollPluginToolLogin, removePluginLoginAuto, savePluginConfig, savePluginProfileConfig, startPluginOAuth, startPluginToolLogin, updatePlugin, updatePluginProfile, addPluginProfile, useApp } from "../store.ts";
 import { Disclosure } from "./Disclosure.tsx";
 import { ErrorState, humanizeError } from "./ErrorState.tsx";
 import { Select } from "./Select.tsx";
+import { Seg } from "./SettingsParts.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { PluginLogins, type LoginData } from "./PluginLogins.tsx";
 import { PluginIcon, pluginDescription, pluginName, PluginStatus } from "./Plugins.tsx";
@@ -33,6 +34,35 @@ export function PluginUpdateRow({ version, busy, onUpdate }: { version: string; 
         {t("更新")}
       </button>
     </div>
+  );
+}
+
+export function PluginRunModeRow({
+  value,
+  busy = false,
+  onChange,
+}: {
+  value: PluginRunMode;
+  busy?: boolean;
+  onChange: (next: PluginRunMode) => void;
+}) {
+  return (
+    <section className="plugin-section">
+      <div className="plugin-list plugin-run-mode-list">
+        <div className="plugin-kv plugin-run-mode">
+          <span className="k">{t("运行方式")}</span>
+          <Seg
+            items={[
+              { key: "resident", label: t("常驻") },
+              { key: "idle", label: t("闲置休眠") },
+            ]}
+            value={value}
+            disabled={busy}
+            onChange={onChange}
+          />
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -521,6 +551,14 @@ export function PluginDetail({ id }: { id: string }) {
     ) : null}
 
     {loginData ? <PluginLogins id={id} data={loginData} canSave={item.credentialRoles?.includes("save") ?? false} canDelete={item.credentialRoles?.includes("delete") ?? false} browse={item.plugin.source === "builtin"} reload={async () => { const value = await loadPluginLogins(id, loginData.service); setLoginData(value); }} /> : null}
+
+    {item.canSleep ? (
+      <PluginRunModeRow
+        value={item.plugin.runMode ?? "resident"}
+        busy={busy}
+        onChange={(next) => void run(() => patchPlugin(id, { runMode: next }))}
+      />
+    ) : null}
 
     {item.autoLogins?.length ? <section className="plugin-section"><h2>{t("自动填写的网站")} <span className="plugin-state">{t("不用每次批准")}</span></h2><div className="plugin-list">{item.autoLogins.map((entry) => (
       <div className="plugin-tool" key={`${entry.host}:${entry.username}`}>

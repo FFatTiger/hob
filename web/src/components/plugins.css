@@ -314,9 +314,18 @@
   .plugin-acct-end.needs-action { width: 100%; justify-content: space-between; padding-top: var(--sp-2); }
   .plugin-kv { flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
   .plugin-kv .v { text-align: left; white-space: normal; word-break: break-word; }
+  .plugin-kv.plugin-run-mode { flex-direction: row; align-items: center; }
   .plugin-step-top { flex-direction: column; gap: var(--sp-1); }
   .plugin-perm-row { flex-wrap: wrap; }
 }
+@media (max-width: 520px) {
+  .plugin-kv.plugin-run-mode { flex-direction: column; align-items: flex-start; gap: var(--sp-4); }
+}
+
+.plugin-list .seg { background: var(--bg); }
+.plugin-run-mode-list { margin-top: 0; }
+.plugin-run-mode { padding: var(--sp-4) var(--sp-6); }
+.plugin-run-mode .k { color: var(--text); font-size: var(--fs-base); }
 
 /* 供应商插件的模型：一整行点开改参数，编辑行和设置 → 服务商里的模型一样 */
 .plugin-model { width: 100%; text-align: left; background: transparent; color: inherit; cursor: pointer; }

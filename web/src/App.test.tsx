@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [{ id: "k-1", name: "测试文档.md", kind: "markdown", path: "/mock/test.md", size: 100, updatedAt: "2026-01-01T00:00:00Z", collections: [] }], collections: [], loading: false, hasMore: false, error: null },
 }));
 vi.mock("./store.ts", () => ({
-  panelLogin: () => null, finishLoginDesktop: vi.fn(), closeLoginDesktop: vi.fn(),
+  panelLogin: () => null, setSideCrowded: vi.fn(), finishLoginDesktop: vi.fn(), closeLoginDesktop: vi.fn(),
   loadDesktopWidth: () => undefined,
   saveDesktopWidth: vi.fn(),
   loadSideWidth: () => undefined,

@@ -771,7 +771,7 @@ svg.i {
 
 /* app shell */
 .app {
-  --side-max: max(248px, calc(100vw - 420px));
+  --side-max: max(248px, calc(100vw - 72px - 420px)); /* 72px 是左边的图标栏（.rail） */
   --side-w: min(var(--side-width, 296px), var(--side-max));
   --side-gap: var(--side-w);
   position: fixed;
@@ -782,7 +782,7 @@ svg.i {
   color: var(--text);
 }
 .app:has(.panelwrap:not(.off):not(.full)) {
-  --side-max: max(248px, calc(100vw - 780px));
+  --side-max: max(248px, calc(100vw - 72px - 780px));
 }
 .side {
   width: var(--side-w);
@@ -4535,8 +4535,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 .panelwrap.wide { width: min(640px, 48vw); }
 /* 专注画面给对话留 420px，并给标题和任务行预留高度。 */
-/* 云桌面展开：默认 720px，用户可以拖（--desk-w）；最宽给对话区留 420px，也不超过画面按 16:10 放满高度时的宽度 */
-.panelwrap.wide.focus { width: max(360px, min(var(--desk-w, 720px), calc(100vw - var(--side-gap, 296px) - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
+/* 云桌面展开：默认 720px，用户可以拖（--desk-w）；最宽给对话区留 420px（算上左边 72px 的图标栏），也不超过画面按 16:10 放满高度时的宽度 */
+.panelwrap.wide.focus { width: max(360px, min(var(--desk-w, 720px), calc(100vw - 72px - var(--side-gap, 296px) - 420px), calc((100vh - 110px) * 1.6 + 32px))); }
 .panelwrap.resizing { transition: none; }
 .panelwrap.resizing * { user-select: none; }
 .panel-resize { position: absolute; top: 0; bottom: 0; left: -4px; z-index: var(--z-base); width: 8px; cursor: col-resize; touch-action: none; }
@@ -4566,7 +4566,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .focus-job small { white-space: nowrap; }
 .side-expand { position: absolute; left: 16px; top: 12px; pointer-events: auto; }
 /* 任务、文件打开时的宽度：给左栏和对话区（至少 420）留够，剩下的给右栏，360 到 640 之间 */
-.panelwrap.wide.page { width: clamp(360px, calc(100vw - var(--side-gap, 296px) - 420px), 640px); }
+.panelwrap.wide.page { width: clamp(360px, calc(100vw - 72px - var(--side-gap, 296px) - 420px), 640px); }
 .panelwrap.full { flex: 1; width: auto; min-width: 0; }
 .app.preview-full > .chat { display: none; }
 /* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页滑出去。
@@ -4576,7 +4576,7 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .panel-layer.instant:not(.leaving) { animation: none; }
 .panelwrap.off .panel-layer { box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 /* 回首页时右栏宽度收到 0，滑出去的任务、文件页保持原来的宽度：跟着变窄的话，长任务的全文每帧都要重新排版 */
-.panelwrap.off .panel-layer.wide { width: clamp(360px, calc(100vw - var(--side-gap, 296px) - 420px), 640px); }
+.panelwrap.off .panel-layer.wide { width: clamp(360px, calc(100vw - 72px - var(--side-gap, 296px) - 420px), 640px); }
 @media (min-width: 768px) and (max-width: 1040px) {
   .panelwrap:not(.off):not(.full):not(.wide) { width: clamp(280px, 34vw, 360px); }
 }

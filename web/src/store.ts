@@ -104,6 +104,7 @@ import { currentSubscription, deviceLabel, subscribePush } from "./push.ts";
 import { mergeStep, mergeSteps } from "./steps.ts";
 import { applyPalette, flashThemeSwitch, readStoredPalette, storePalette, type Palette } from "./palette.ts";
 import { applyLayout, readStoredLayout, storeLayout, type Layout } from "./layout.ts";
+import { sideHiddenOf } from "./side-fit.ts";
 import { isNarrow, resolveTheme, updateManifest, updateStatusColor } from "./theme.ts";
 import { popPage, pushPage, removeMissingLivePages, replacePage, selectPanelStack, type AssistantField, type AssistantPick, type PanelPage } from "./panel-stack.ts";
 export type { AssistantField, AssistantPick, FilePreviewState, PanelPage } from "./panel-stack.ts";
@@ -290,6 +291,10 @@ export interface State {
   worklog: WorklogState | null;
   collapsed: boolean;
   sideCollapsed: boolean;
+  /** 三栏摆不下（右栏打开、窗口窄）：左栏先让出来，空间回来了自己回来。由 App 照窗口和右栏算好写进来，见 side-fit.ts */
+  sideCrowded: boolean;
+  /** 摆不下时用户还是点了展开左栏：这一阵照他的意思开着，摆得下以后或者他再收起就清掉 */
+  sideOverride: boolean;
   nowWide: boolean; // 右栏「正在做」展开成宽栏
   theme: Theme;
   palette: Palette;
@@ -549,6 +554,8 @@ function initial(): State {
     worklog: null,
     collapsed: false,
     sideCollapsed: loadSideCollapsed(),
+    sideCrowded: false,
+    sideOverride: false,
     nowWide: false,
     theme: storedTheme() ?? "system",
     palette: readStoredPalette() ?? "default",
@@ -4987,10 +4994,24 @@ export function toggleNowWide() {
   set((s) => ({ nowWide: !s.nowWide, deskTake: null }));
 }
 
+/**
+ * 用户切换左栏（按钮、快捷键、命令面板）：按现在看到的切。
+ * 收起记进偏好；展开时用户收起过的放开，因为摆不下才让出去的，这一阵按他的意思开着（不改偏好）。
+ */
 export function toggleSideCollapsed() {
-  const sideCollapsed = !state.sideCollapsed;
-  saveUi({ sideCollapsed });
-  set({ sideCollapsed });
+  if (sideHiddenOf(state)) {
+    if (state.sideCollapsed) saveUi({ sideCollapsed: false });
+    set({ sideCollapsed: false, sideOverride: state.sideCrowded });
+  } else {
+    saveUi({ sideCollapsed: true });
+    set({ sideCollapsed: true, sideOverride: false });
+  }
+}
+
+/** App 照窗口大小和右栏算好的「三栏摆不下」。情况一变，用户上一次「挤着也要开」只管上一次。 */
+export function setSideCrowded(crowded: boolean) {
+  if (crowded === state.sideCrowded) return;
+  set({ sideCrowded: crowded, sideOverride: false });
 }
 
 export function setNowWide(nowWide: boolean) {

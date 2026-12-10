@@ -13,6 +13,7 @@ import { Avatar } from "../sprites.tsx";
 import { hasConfiguredChatModel } from "../home.ts";
 import { applyMention, filterMembers, groupSuggestionPrefix, isImeCompositionEvent, mentionAt, stepPick } from "../mention.ts";
 import { pendingItem } from "../outbox.ts";
+import { sideHiddenOf } from "../side-fit.ts";
 import {
   assistantSessionKey,
   clearScrollTarget,
@@ -811,7 +812,7 @@ function useConversationView() {
 export const Chat = memo(function Chat() {
   const view = useConversationView();
   const { g, a, topic, parent, isNewTopic, sessionKey, targetKey, items, loaded, loading, error, hasMoreAfter, empty, busy, thinking, gen, scrollTarget, sel, tsel } = view;
-  const { sideCollapsed, collapsed } = useAppSelect((s) => ({ sideCollapsed: s.sideCollapsed, collapsed: s.collapsed }), shallow);
+  const { sideCollapsed, collapsed } = useAppSelect((s) => ({ sideCollapsed: sideHiddenOf(s), collapsed: s.collapsed }), shallow);
   const scrollRef = useRef<HTMLDivElement>(null);
   const jumping = Boolean(scrollTarget);
   const key = g ? `group:${g.id}|${gen}` : isNewTopic ? `${a?.id ?? ""}@new` : chatKey(sessionKey, gen);

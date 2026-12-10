@@ -32,6 +32,7 @@ import type {
   BackupWebdavTarget,
 } from "../../shared/types.ts";
 import { parseBackupFilename } from "./backup-retention.ts";
+import { killProcessGroup } from "./shell.ts";
 
 export interface BackupTarget {
   put(archiveName: string, localFilePath: string): Promise<void>;
@@ -323,7 +324,13 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
     }
 
     args.push(`${user}@${host}`);
-    return { stage, args, childEnv };
+    return {
+      stage,
+      args,
+      childEnv,
+      // 密码模式在 POSIX 上脱离控制终端（setsid），兼容不支持 SSH_ASKPASS_REQUIRE=force 的旧版 OpenSSH，避免尝试读取 /dev/tty 阻塞。
+      detachFromTty: auth === "password" && process.platform !== "win32",
+    };
   };
 
   const runSsh = async (
@@ -333,8 +340,21 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
     const ctx = buildSshContext();
     try {
       return await new Promise<string>((resolvePromise, reject) => {
+        let settled = false;
+        const doneResolve = (value: string) => {
+          if (settled) return;
+          settled = true;
+          resolvePromise(value);
+        };
+        const doneReject = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+
         const child = spawn("ssh", [...ctx.args, remoteCommand], {
           env: ctx.childEnv,
+          detached: ctx.detachFromTty,
           stdio: [io?.stdinStream ? "pipe" : "ignore", "pipe", "pipe"],
         });
         const stdoutChunks: Buffer[] = [];
@@ -349,12 +369,12 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
           child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
         }
         child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-        child.on("error", (err) => reject(new Error(`执行 ssh 失败：${err.message}`)));
+        child.on("error", (err) => doneReject(new Error(`执行 ssh 失败：${err.message}`)));
 
         if (io?.stdinStream && child.stdin) {
           io.stdinStream.on("error", (err) => {
-            child.kill();
-            reject(err);
+            killProcessGroup(child, "SIGTERM");
+            doneReject(err);
           });
           child.stdin.on("error", () => {
             // ssh 提前退出时忽略 EPIPE，交给 close 处理 stderr
@@ -366,10 +386,10 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
           const finish = async () => {
             if (outPromise) await outPromise.catch(() => undefined);
             if (code === 0) {
-              resolvePromise(Buffer.concat(stdoutChunks).toString("utf8"));
+              doneResolve(Buffer.concat(stdoutChunks).toString("utf8"));
             } else {
               const errText = Buffer.concat(stderrChunks).toString("utf8").trim();
-              reject(new Error(errText || `SSH 命令失败（退出码 ${code}）。`));
+              doneReject(new Error(errText || `SSH 命令失败（退出码 ${code}）。`));
             }
           };
           void finish();
@@ -427,25 +447,50 @@ export function createSftpBackupTarget(options: SftpTargetOptions): BackupTarget
       const ctx = buildSshContext();
       const child = spawn("ssh", [...ctx.args, `cat ${shQuote(remotePath(name))}`], {
         env: ctx.childEnv,
+        detached: ctx.detachFromTty,
         stdio: ["ignore", "pipe", "pipe"],
       });
       const out = new PassThrough();
       const stderrChunks: Buffer[] = [];
+      let childExited = false;
+      let cleaned = false;
+      const cleanupStage = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try {
+          rmSync(ctx.stage, { recursive: true, force: true });
+        } catch {
+          // 忽略临时目录清理异常
+        }
+      };
+
       child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       child.stdout?.on("data", (chunk: Buffer) => {
+        if (out.destroyed) return;
         if (!out.write(chunk)) {
           child.stdout?.pause();
-          out.once("drain", () => child.stdout?.resume());
+          out.once("drain", () => {
+            if (!out.destroyed) child.stdout?.resume();
+          });
         }
       });
-      child.on("error", (err) => {
-        rmSync(ctx.stage, { recursive: true, force: true });
-        out.destroy(err);
+      child.once("error", (err) => {
+        childExited = true;
+        cleanupStage();
+        if (!out.destroyed) out.destroy(err);
       });
-      child.on("close", (code) => {
-        rmSync(ctx.stage, { recursive: true, force: true });
+      child.once("close", (code) => {
+        childExited = true;
+        cleanupStage();
+        if (out.destroyed) return;
         if (code === 0) out.end();
         else out.destroy(new Error(Buffer.concat(stderrChunks).toString("utf8").trim() || `SSH 下载失败（退出码 ${code}）。`));
+      });
+      out.once("close", () => {
+        if (!childExited && child.exitCode === null && child.signalCode === null) {
+          killProcessGroup(child, "SIGTERM");
+        }
+        cleanupStage();
       });
       return out;
     },

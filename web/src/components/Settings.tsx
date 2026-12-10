@@ -137,6 +137,7 @@ import {
 import { PageHead, Group, PalettePicker, SaveRow, Seg, LinkRow, SetNavHead, SubBack, UpdateDot, availableVersion } from "./SettingsParts.tsx";
 import { MEMORY_PROVIDER_PANELS, getMemoryProviderPanel } from "./memory/registry.ts";
 import { AppsSettingsSection } from "./AppsSettings.tsx";
+import { WebhooksSection } from "./WebhooksSettings.tsx";
 import { StorageBackupSettingsSection } from "./StorageBackupSettings.tsx";
 import { AvatarPicker } from "./AvatarPicker.tsx";
 import { SeriesDetail } from "./SeriesDetail.tsx";
@@ -396,6 +397,8 @@ export function SettingsPage({ narrow, leaving }: { narrow: boolean; leaving: bo
           <AppsSettingsSection />
         ) : current === "work" ? (
           <WorkSection />
+        ) : current === "webhooks" ? (
+          <WebhooksSection />
         ) : current === "storage" ? (
           <StorageBackupSettingsSection />
         ) : current === "usage" ? (

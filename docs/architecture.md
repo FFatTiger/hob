@@ -917,4 +917,6 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 ## 不做（v1）
 
-多用户、事件型触发（邮件/Webhook）、表情回应、助手之间群聊、终端命令硬拦截（审批靠规矩 + ask_user）。
+多用户、邮件触发、表情回应、助手之间群聊、终端命令硬拦截（审批靠规矩 + ask_user）。
+
+（入站 Webhook 已经有了：见设置 → Webhook，`server/src/webhooks.ts` 管地址、密钥、去重、限流；接收端是 `POST /api/webhooks/in/:endpointId`，投递走 Hob 原有的 job 机制或往会话里投一条。）

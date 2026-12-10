@@ -103,6 +103,15 @@ import type {
   UsageView,
 } from "../../shared/types.ts";
 
+import type {
+  WebhookCredential,
+  WebhookInput,
+  WebhookPatch,
+  WebhookReceipt,
+  WebhookView,
+  WebhooksView,
+} from "../../shared/webhooks.ts";
+
 import type { KnowledgeCollection, KnowledgeEntry, KnowledgeGroup, KnowledgeOrigin, KnowledgePage, KnowledgeEntryView } from "../../shared/knowledge.ts";
 
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillsView } from "../../shared/skills.ts";
@@ -409,6 +418,16 @@ export interface HobApi {
   patchRoutine(routineId: string, patch: Partial<Routine>): Promise<void>;
   deleteRoutine(routineId: string): Promise<void>;
   runRoutine(routineId: string): Promise<RoutineTick | undefined>;
+  /** 入站 Webhook：列出触发器、最近的投递记录和拼地址用的根地址 */
+  webhooks(): Promise<WebhooksView>;
+  /** 新建：返回里带一次性的密钥明文和可以直接跑的 curl 示例 */
+  createWebhook(body: WebhookInput): Promise<WebhookCredential>;
+  patchWebhook(id: string, patch: WebhookPatch): Promise<{ webhook: WebhookView; credential?: WebhookCredential }>;
+  deleteWebhook(id: string): Promise<void>;
+  /** 换密钥：地址不变，旧密钥立即失效；新的明文只出现这一次 */
+  rotateWebhookSecret(id: string): Promise<WebhookCredential>;
+  /** 试跑：走和真投递一样的路，不管停用、事件类型、正文过滤和限流 */
+  testWebhook(id: string): Promise<{ receipt?: WebhookReceipt; runId?: string }>;
   replyJob(jobId: string, text: string): Promise<void>;
   stopJob(jobId: string): Promise<void>;
   setJobKeepWork(jobId: string, keepWork: boolean): Promise<{ job: Job }>;
@@ -778,6 +797,12 @@ export const realApi: HobApi = {
     req<void>(`/api/routines/${encodeURIComponent(routineId)}`, { method: "DELETE" }),
   runRoutine: (routineId) =>
     req<RoutineTick | undefined>(`/api/routines/${encodeURIComponent(routineId)}/run`, { method: "POST" }),
+  webhooks: () => req<WebhooksView>("/api/webhooks"),
+  createWebhook: (body) => req<WebhookCredential>("/api/webhooks", json(body)),
+  patchWebhook: (id, patch) => req<{ webhook: WebhookView; credential?: WebhookCredential }>(`/api/webhooks/${encodeURIComponent(id)}`, json(patch, "PATCH")),
+  deleteWebhook: (id) => req<void>(`/api/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  rotateWebhookSecret: (id) => req<WebhookCredential>(`/api/webhooks/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
+  testWebhook: (id) => req<{ receipt?: WebhookReceipt; runId?: string }>(`/api/webhooks/${encodeURIComponent(id)}/test`, { method: "POST" }),
   replyJob: (jobId, text) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/reply`, json({ text })),
   stopJob: (jobId) => req<void>(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: "POST" }),
   setJobKeepWork: (jobId, keepWork) => req<{ job: Job }>(`/api/jobs/${encodeURIComponent(jobId)}/keep-work`, json({ keepWork }, "PUT")),

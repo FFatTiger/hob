@@ -93,6 +93,7 @@ import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from ".
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
 import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
+import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
 
 function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
   const opts = typeof query === "string" ? { before: query } : (query ?? {});
@@ -358,6 +359,56 @@ export const SCENE_UI: Record<
   "cards-380-form-answered": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-380-form-expired": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
 };
+
+/** 演示模式里入站 Webhook 的样例：一条手机脚本结束事件 + 最近的投递记录。 */
+const mockWebhooks: WebhookView[] = [
+  {
+    id: "wb-demo",
+    endpointId: "wh_demoShuabao",
+    name: "手机脚本结束",
+    assistantId: "hob",
+    instruction: "读到脚本结束事件，看日志判断结果，推一条 Bark 给用户。",
+    delivery: "job",
+    auth: "bearer",
+    enabled: true,
+    eventTypes: ["script.done"],
+    maxPendingRuns: 3,
+    createdAt: new Date(Date.now() - 6 * 86400_000).toISOString(),
+    updatedAt: new Date(Date.now() - 2 * 86400_000).toISOString(),
+    lastReceivedAt: new Date(Date.now() - 3600_000).toISOString(),
+    lastRunId: "t-demo",
+    deliveryCount: 12,
+    secretMasked: "whsec_••••9f21",
+    endpointPath: "/api/webhooks/in/wh_demoShuabao",
+    pendingRuns: 0,
+  },
+];
+
+const mockWebhookAttempts: WebhookAttempt[] = [
+  { id: "wa-2", webhookId: "wb-demo", at: new Date(Date.now() - 3600_000).toISOString(), outcome: "accepted", status: 202, eventName: "script.done", deliveryId: "run-0912", runId: "t-demo", preview: '{"script":"shuabao","status":"done","rows":38}' },
+  { id: "wa-1", webhookId: "wb-demo", at: new Date(Date.now() - 26 * 3600_000).toISOString(), outcome: "ignored", status: 202, eventName: "script.started", deliveryId: "run-0911", reason: "事件类型「script.started」不在收的列表里。" },
+];
+
+/** 演示模式里新建 / 换密钥 / 切鉴权方式后的那份返回：密钥明文只在这里出现。 */
+function demoCredential(webhook: WebhookView, secret: string): WebhookCredential {
+  const url = `http://127.0.0.1:30148${webhook.endpointPath}`;
+  const header = webhook.auth === "hmac"
+    ? `-H "X-Webhook-Signature: sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac '${secret}' -r | cut -d' ' -f1)"`
+    : `-H "Authorization: Bearer ${secret}"`;
+  return {
+    webhook: clone(webhook),
+    secret,
+    url,
+    curl: [
+      `BODY='{"event":"test","message":"hob webhook"}'`,
+      `curl -X POST '${url}' \\`,
+      `  ${header} \\`,
+      `  -H "Content-Type: application/json" \\`,
+      `  -H "X-Webhook-Event: test" \\`,
+      `  -d "$BODY"`,
+    ].join("\n"),
+  };
+}
 
 const uid = (() => {
   let n = 0;
@@ -7098,6 +7149,70 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!d) return;
       d.status = "dismissed";
       emit({ type: "draft", draft: clone(d) });
+    },
+    webhooks: async () => ({ webhooks: clone(mockWebhooks), attempts: clone(mockWebhookAttempts), baseUrl: "http://127.0.0.1:30148", maxBodyBytes: 256 * 1024, rateLimit: 10 }),
+    createWebhook: async (body) => {
+      const secret = `whsec_${uid("demo")}`;
+      const webhook: WebhookView = {
+        id: uid("wb-"),
+        endpointId: `wh_${uid("demo")}`,
+        name: body.name,
+        assistantId: body.assistantId,
+        instruction: body.instruction ?? "",
+        delivery: body.delivery ?? "job",
+        ...(body.groupId ? { groupId: body.groupId } : {}),
+        ...(body.topicId ? { topicId: body.topicId } : {}),
+        auth: body.auth ?? "bearer",
+        enabled: body.enabled ?? true,
+        ...(body.eventTypes?.length ? { eventTypes: body.eventTypes } : {}),
+        ...(body.payloadFilter ? { payloadFilter: body.payloadFilter } : {}),
+        ...(body.maxPendingRuns ? { maxPendingRuns: body.maxPendingRuns } : {}),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        deliveryCount: 0,
+        secretMasked: `whsec_••••${secret.slice(-4)}`,
+        endpointPath: "",
+        pendingRuns: 0,
+      };
+      webhook.endpointPath = `/api/webhooks/in/${webhook.endpointId}`;
+      mockWebhooks.push(webhook);
+      emit({ type: "webhooks" });
+      return demoCredential(webhook, secret);
+    },
+    patchWebhook: async (id, patch) => {
+      const webhook = mockWebhooks.find((item) => item.id === id);
+      if (!webhook) throw new ApiError(404, "没有这条 Webhook");
+      const authChanged = patch.auth !== undefined && patch.auth !== webhook.auth;
+      Object.assign(webhook, patch, { updatedAt: new Date().toISOString() });
+      if (patch.delivery === "job") {
+        delete webhook.groupId;
+        delete webhook.topicId;
+      }
+      let credential: WebhookCredential | undefined;
+      if (authChanged) {
+        const secret = `whsec_${uid("rotated")}`;
+        webhook.secretMasked = `whsec_••••${secret.slice(-4)}`;
+        credential = demoCredential(webhook, secret);
+      }
+      emit({ type: "webhooks" });
+      return { webhook: clone(webhook), ...(credential ? { credential } : {}) };
+    },
+    deleteWebhook: async (id) => {
+      const index = mockWebhooks.findIndex((item) => item.id === id);
+      if (index >= 0) mockWebhooks.splice(index, 1);
+      emit({ type: "webhooks" });
+    },
+    rotateWebhookSecret: async (id) => {
+      const webhook = mockWebhooks.find((item) => item.id === id);
+      if (!webhook) throw new ApiError(404, "没有这条 Webhook");
+      const secret = `whsec_${uid("rotated")}`;
+      webhook.secretMasked = `whsec_••••${secret.slice(-4)}`;
+      emit({ type: "webhooks" });
+      return demoCredential(webhook, secret);
+    },
+    testWebhook: async () => {
+      emit({ type: "webhooks" });
+      return { runId: uid("t-") };
     },
     createRoutine: async (body) => {
       const r: Routine = {

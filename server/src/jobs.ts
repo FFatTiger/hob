@@ -119,6 +119,8 @@ export interface StartJobInput {
   model?: string;
   thinking?: string;
   routineId?: string;
+  /** 由入站 Webhook 起：记下是哪一条，投递记录和「同时没做完的任务数」都按它算 */
+  webhookId?: string;
   expectMinutes?: number;
   delegationId?: string;
   /** 在群里开的任务：卡片进这个群的时间线，结果回到这个成员在群里的会话 */
@@ -457,6 +459,7 @@ export class JobManager {
       ...(picked.modelReason ? { modelReason: picked.modelReason } : {}),
       ...(input.files?.length ? { inputs: input.files } : {}),
       ...(input.routineId ? { routineId: input.routineId } : {}),
+      ...(input.webhookId ? { webhookId: input.webhookId } : {}),
       ...(after.length ? { after } : {}),
       ...(input.delegationId ? { delegationId: input.delegationId } : {}),
       ...(input.groupId ? { groupId: input.groupId } : {}),

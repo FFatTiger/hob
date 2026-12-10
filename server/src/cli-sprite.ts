@@ -109,7 +109,14 @@ function resolveSpriteGrid(sprite: string, faces: readonly Face[] = []): { rows:
     ...Array.from({ length: topPad }, () => ".".repeat(SPRITE_SIZE)),
     ...FLAME.map((row) => row.padEnd(SPRITE_SIZE, ".")),
   ];
-  return { rows: overlayPropArt(baseRows, overlay), palette };
+  const merged = overlayPropArt(baseRows, overlay);
+  // 成对裁掉顶部无像素的空行（按 2 行为步长保持半块字符对齐），使道具火苗与右侧首行顶齐。
+  let start = 0;
+  const hasPixel = (row: string | undefined) => Boolean(row && [...row].some((ch) => Boolean(palette[ch])));
+  while (start + 2 < merged.length && !hasPixel(merged[start]) && !hasPixel(merged[start + 1])) {
+    start += 2;
+  }
+  return { rows: merged.slice(start), palette };
 }
 
 /**

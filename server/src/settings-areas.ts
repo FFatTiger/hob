@@ -79,6 +79,7 @@ export type SettingsAreaId =
   | "desktop"
   | "apps"
   | "work"
+  | "webhooks"
   | "storage"
   | "usage"
   | "background"
@@ -1572,6 +1573,20 @@ const APPS_AREA: SettingsArea = {
   read: async (ctx) => ({ values: ctx.runtime.apps.settings() }),
 };
 
+const WEBHOOKS_AREA: SettingsArea = {
+  id: "webhooks",
+  name: "Webhook",
+  summary: "入站 Webhook：别的程序往固定地址发请求，Hob 让指定助手起任务或收一条消息（只读）。",
+  where: "设置 → Webhook",
+  editable: false,
+  fields: [],
+  notes: ["新建、修改、换密钥、停用和删除都在界面里做：密钥明文只在界面上显示一次，不经过对话。这里能看到每条 Webhook 交给谁、怎么投递、是否启用和最近的投递记录，不含密钥。"],
+  read: async (ctx) => {
+    const view = ctx.runtime.webhooks.snapshot();
+    return { values: { webhooks: view.webhooks, recentAttempts: view.attempts.slice(0, 10) } };
+  },
+};
+
 const WORK_AREA: SettingsArea = {
   id: "work",
   name: "任务",
@@ -1875,6 +1890,7 @@ export const SETTINGS_AREAS: SettingsArea[] = [
   DESKTOP_AREA,
   APPS_AREA,
   WORK_AREA,
+  WEBHOOKS_AREA,
   STORAGE_AREA,
   USAGE_AREA,
   BACKGROUND_AREA,

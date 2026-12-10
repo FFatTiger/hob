@@ -93,6 +93,30 @@ Install tool plugins from the marketplace—starting with GitHub, Cloudflare, Gm
 - **Favorites, search and export**: favorite a message, search every conversation, export one as Markdown.
 - **Usage**: requests, tokens and estimated cost by model, by assistant and by background feature. Everything that calls a model without you asking (the feed, proactive messages, suggestions, topic titles) can be turned off in one place under **Settings → Background features**.
 
+## Inbound webhooks
+
+Other programs can put Hob to work: when a phone automation script finishes, GitHub receives a push or a router reconnects, POST a JSON body to a fixed URL and Hob starts a background job for the assistant you chose or posts a message into its conversation, as you configured.
+
+Create one under **Settings → Webhooks**: pick the assistant, what to do on delivery (start a job or post a message) and a short instruction for the assistant. Creating it shows the **inbound URL** and **secret** once, ready to paste into the sender; afterwards the list only shows a mask and the only way to get a working secret is to rotate it:
+
+```bash
+curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
+  -H "Authorization: Bearer whsec_xxxx" \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Id: run-20260912-0912" \
+  -H "X-Webhook-Event: script.done" \
+  -d '{"script":"shuabao","status":"done","rows":38}'
+```
+
+- **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the raw body sent as `X-Webhook-Signature: sha256=<value>`. Bearer mode stores only a one-way SHA-256 hash on disk; HMAC mode stores the single symmetric signing secret locally in `webhooks.json` with `0600` permissions so the server can verify signatures, and the UI displays the secret only once when created, rotated, or switched between auth modes.
+- **Deduplication**: the same delivery id (`X-Webhook-Id` or `Idempotency-Key`) runs once, so retries never start a second job.
+- **Filtering**: accept only certain event types (`X-Webhook-Event`), and/or match payload fields with `field=value` including dotted paths such as `meta.script`. Anything that does not match is recorded as skipped instead of bothering the assistant.
+- **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock that URL for 15 minutes.
+- **Delivery log**: the settings page lists the last 100 deliveries with the outcome (accepted, duplicate, skipped, rejected), status code and job id, plus a **Run now** button.
+- Bodies are capped at 256 KB and truncated to 48000 characters for the assistant; the body is marked as external data, not instructions.
+
+The host in the URL follows the address you opened Hob at, which also works behind a reverse proxy. To pin another one, set `HOB_WEBHOOK_BASE_URL=https://hob.example.com` and restart Hob.
+
 ## Quick start
 
 You need Node.js 22 or newer and an API key for at least one model provider.
@@ -126,7 +150,8 @@ The password is only needed on the first start; it is stored as a hash in the da
 
 Hob is a single Node process, and all of its data lives in `HOB_HOME` (`~/.hob` by default).
 
-- **Keep it running** with any process manager, for example `pm2 start hob --name hob` (from a source checkout: `npm run build`, then `pm2 start deploy/pm2.config.cjs`). Put a reverse proxy with TLS in front; push notifications and adding to the home screen both need HTTPS. Allow WebSocket upgrades on `/api/events/ws` (and `/api/desktop/vnc` if cloud desktop is enabled); if `/api/events/ws` is not upgraded, live events automatically fall back to SSE.
+- **Keep it running** with any process manager, for example `pm2 start hob --name hob` (from a source checkout: `npm run build`, then `pm2 start deploy/pm2.config.cjs`), or use the Linux `systemd --user` unit template at [deploy/hob.service](deploy/hob.service). Put a reverse proxy with TLS in front; push notifications and adding to the home screen both need HTTPS. Allow WebSocket upgrades on `/api/events/ws` (and `/api/desktop/vnc` if cloud desktop is enabled); if `/api/events/ws` is not upgraded, live events automatically fall back to SSE.
+- **Command-line tools**: run `hob status` in a terminal or over SSH to inspect assistants, active jobs, pending approvals and apps (supports `-a <assistant>`, `--json`, `--format waybar`, `--watch`, and `--notify` via `notify-send` on Linux), `hob ask` to stream replies (with stdin pipe support), `hob approve` to answer pending approvals, `hob apps` to manage apps and logs, `hob doctor` to check the environment and permissions, and `hob completion bash|zsh|fish` to generate Tab completion scripts.
 - **Docker**: the image is `ghcr.io/ffattiger/hob` (amd64 and arm64) and data lives in the `hob-data` volume; in a source checkout, add `--build` to build the image locally. The port is bound to localhost; for direct LAN access change it to `"30148:30148"` in `compose.yaml`. Jobs and local-command plugin servers run inside the container, which includes git, curl, python3, ripgrep, fd, node and npx. To let jobs work on projects on the host, create `workspace/` (the container runs as uid 1000) and uncomment the `./workspace:/workspace` mount.
 - **Cloud desktop**: `docker compose --profile desktop up -d` starts Hob and the desktop together with the token already wired up. For a separate deployment, reverse-proxy settings and resource usage, see the [desktop guide](desktop/README.md).
 - **Where apps are served**: apps are programs the assistant keeps running, and some of them have web pages. By default they are served on a second port (Hob's port + 1), so page scripts in an app can't act as you in Hob. Choose the mode in `HOB_HOME/system/config.json` (the `HOB_APPS_*` environment variables win over the file) and restart Hob. **Settings → Apps** shows the current mode, the address and whether the browser can reach it. With Docker, publish the app port too: `compose.yaml` already maps `127.0.0.1:30149:30149`.

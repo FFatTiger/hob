@@ -8,7 +8,7 @@ import { DrainController } from "./drain.ts";
 import { createApp, crossOrigin } from "./http.ts";
 import { watchWebRelease } from "./web-release.ts";
 import { appsResponse } from "./apps-serve.ts";
-import { acquireHobLock, applyPendingRestore } from "./backup-restore.ts";
+import { applyPendingRestore, checkHobRunning, claimHobLock, formatHobRunningStartupError } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { createDesktopUpgrade } from "./desktop-control.ts";
 import { createEventsUpgrade } from "./events-ws.ts";
@@ -29,6 +29,8 @@ export interface StartOptions {
   webDir?: string;
   drainTimeoutMs?: number;
   onDrainExit?: () => void;
+  /** 关闭 HTTP 服务器时等待活动连接自然结束的宽限毫秒数，超时后强制断开残余连接。 */
+  closeGraceMs?: number;
 }
 
 export interface HobServer {
@@ -36,6 +38,62 @@ export interface HobServer {
   port: number;
   close: () => Promise<void>;
   requestDrain: (onExit?: () => void) => boolean;
+}
+
+const DEFAULT_CLOSE_GRACE_MS = 1_500;
+
+/** 停止 HTTP 服务器并及时回收 Keep-Alive 与残余长连接，避免停服超时触发 SIGKILL。 */
+async function closeHttpServer(srv: ReturnType<typeof serve> | undefined, forceAfterMs = DEFAULT_CLOSE_GRACE_MS): Promise<void> {
+  if (!srv) return;
+  await new Promise<void>((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    try {
+      srv.close(() => finish());
+    } catch {
+      finish();
+      return;
+    }
+    if (done) return;
+    if ("closeIdleConnections" in srv && typeof srv.closeIdleConnections === "function") {
+      srv.closeIdleConnections();
+    }
+    timer = setTimeout(() => {
+      if ("closeAllConnections" in srv && typeof srv.closeAllConnections === "function") {
+        srv.closeAllConnections();
+      }
+      finish();
+    }, Math.max(0, forceAfterMs));
+    timer.unref();
+  });
+}
+
+function waitServerListening(server: ReturnType<typeof serve>, host: string, port: number): Promise<void> {
+  if (server.listening) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    const onError = (error: NodeJS.ErrnoException) => {
+      server.off("listening", onListening);
+      if (error.code === "EADDRINUSE") {
+        reject(new Error(`端口 ${port} 已被占用，无法启动 Hob。请通过 HOB_PORT 更换端口，或先停止占用该端口的进程。`, { cause: error }));
+      } else if (error.code === "EACCES") {
+        reject(new Error(`没有权限监听端口 ${port}，请改用其他端口或检查权限配置。`, { cause: error }));
+      } else {
+        reject(new Error(`无法监听 ${host}:${port}：${error.message}`, { cause: error }));
+      }
+    };
+    server.once("listening", onListening);
+    server.once("error", onError);
+  });
 }
 
 /** 统一分发 WebSocket 升级：未知路径一律回 404 并销毁 socket，避免泄漏或客户端 RST 拖垮进程。 */
@@ -70,6 +128,10 @@ export function attachWebSockets(server: ReturnType<typeof serve>, runtime: HobR
 /** 起一个 Hob 进程内全部服务（HTTP + Router + 任务 + 定时）。试跑和测试都走这里。 */
 export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const home = options.home ?? resolveHome();
+  const running = checkHobRunning(home);
+  if (running.running) {
+    throw new Error(formatHobRunningStartupError(home, running));
+  }
   // 待恢复内容必须在加载任何数据之前套用（boot.ts 调过时这里为幂等）
   applyPendingRestore(home);
   // 从 boot.ts 进来时已经迁过（幂等）；直接从 main 起的路径也补上
@@ -93,112 +155,116 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   const appsPort = runtime.apps.appsPort;
   if (appsPort && appsPort === port) throw new Error(`应用端口和 Hob 端口都是 ${port}。把 apps.port（或 HOB_APPS_PORT）改成别的端口，或填 false 关掉应用端口。`);
 
-  seedBuiltinVault(runtime.plugins.store, id => retirePluginCards(runtime, id));
-  seedDefaultPlugins(runtime.plugins.store);
-  runtime.delegations.recovering = true;
-  // 通用技能目录里可能放着从别处来的技能：启动时给没登记的补上索引，之后改、删、回退都按索引走
-  syncGeneralIndex(generalSkillsDir(home));
-  runtime.jobs.recover();
-  runtime.delegations.recover();
-  // 重启后插件那边挂着的请求没了：开着的表单卡作废（回调卡不靠它，照常能点）
-  const restarted = t("服务已重启，这项确认已失效，请让助手重新发起。");
-  for (const plugin of runtime.plugins.store.list()) retirePluginCards(runtime, plugin.id, restarted);
-  runtime.groups.recoverHandovers();
-  await runtime.router.recover();
-  // 重启后没有在跑的一轮（且不在等待自动续跑），任务按中断、转交按中断处理过了：手上没活的待办这时候收起
-  releaseIdleTodosAtStartup(runtime);
-  void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
-  runtime.routines.start();
-  runtime.proactive.start();
-  runtime.homeSuggestions.start();
-  runtime.feed.start();
-  runtime.jobs.startWatchdog();
-  runtime.desktopEvents.restart();
-  // 消耗统计第一次要扫一遍会话文件（几百 MB）：先异步跑起来，服务不等它
-  runtime.usage.warmup();
-  // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
-  runtime.update.start();
-  runtime.pluginUpdates.start();
-  runtime.backup.start();
-  runtime.cleanup.start();
-
-  const webDir = options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url));
-  const app = createApp(runtime, { webDir, home });
-  const stopWebWatch = watchWebRelease(webDir, {
-    onChange: (version) => runtime.bus.emit({ type: "web-update", version }),
-  });
-  const server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
-  // 要的是临时端口（0）时等它分好，调用方拿到的 port 才是真地址
-  if (port === 0) await new Promise<void>((resolve) => server.once("listening", () => resolve()));
-  const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
-  const releaseHobLock = acquireHobLock(home, actualPort);
-  const detachWebSockets = attachWebSockets(server, runtime);
-  // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
+  const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
+  const hobLock = claimHobLock(home, port);
+  const shutdownController = new AbortController();
+  let server: ReturnType<typeof serve> | undefined;
   let appsServer: ReturnType<typeof serve> | undefined;
-  if (appsPort !== false) {
-    appsServer = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "apps", env.incoming.socket.remoteAddress)) ?? new Response("Not found", { status: 404 }), port: appsPort, hostname: config.host });
-    appsServer.on("error", (error: NodeJS.ErrnoException) => {
-      runtime.apps.listenError = error.code === "EADDRINUSE"
-        ? `应用端口 ${appsPort} 被占用，应用打不开。改 apps.port（或 HOB_APPS_PORT）换一个端口，再重启 Hob。`
-        : `应用端口 ${appsPort} 没能打开：${error.message}`;
-      console.error(runtime.apps.listenError);
-    });
-  }
-  void runtime.apps.resume();
-
+  let detachWebSockets: (() => void) | undefined;
+  let shutdownPromise: Promise<void> | undefined;
+  let stopWebWatch: (() => void) | undefined;
   const drain = new DrainController(runtime, env);
-  const closeHttp = (srv?: ReturnType<typeof serve>) => new Promise<void>((resolve) => {
-    if (!srv) {
-      resolve();
-      return;
-    }
-    const forceTimer = setTimeout(() => {
-      (srv as { closeAllConnections?: () => void }).closeAllConnections?.();
-    }, 500);
-    forceTimer.unref?.();
-    srv.close(() => {
-      clearTimeout(forceTimer);
-      resolve();
+
+  const shutdown = (recordInterrupted: boolean): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      shutdownController.abort();
+      drain.stop();
+      stopWebWatch?.();
+      detachWebSockets?.();
+      try {
+        runtime.backup.stop();
+        runtime.update.stop();
+        runtime.pluginUpdates.stop();
+        runtime.cleanup.stop();
+        runtime.desktopEvents.stop();
+        runtime.desktopControl.dispose();
+        runtime.routines.stop();
+        runtime.proactive.stop();
+        runtime.homeSuggestions.stop();
+        runtime.feed.stop();
+        runtime.scriptTools.close();
+        await runtime.apps.close();
+        runtime.jobs.disposeAll();
+        if (recordInterrupted) runtime.router.recordShutdownTurns();
+        runtime.router.disposeAll();
+        await runtime.memory.close();
+        await runtime.providerPlugins.close();
+        await runtime.plugins.close();
+        await closeHttpServer(server, closeGraceMs);
+        await closeHttpServer(appsServer, closeGraceMs);
+      } finally {
+        hobLock.release();
+      }
+    })();
+    return shutdownPromise;
+  };
+
+  try {
+    seedBuiltinVault(runtime.plugins.store, id => retirePluginCards(runtime, id));
+    seedDefaultPlugins(runtime.plugins.store);
+    runtime.delegations.recovering = true;
+    // 通用技能目录里可能放着从别处来的技能：启动时给没登记的补上索引，之后改、删、回退都按索引走
+    syncGeneralIndex(generalSkillsDir(home));
+    runtime.jobs.recover();
+    runtime.delegations.recover();
+    // 重启后插件那边挂着的请求没了：开着的表单卡作废（回调卡不靠它，照常能点）
+    const restarted = t("服务已重启，这项确认已失效，请让助手重新发起。");
+    for (const plugin of runtime.plugins.store.list()) retirePluginCards(runtime, plugin.id, restarted);
+    runtime.groups.recoverHandovers();
+    await runtime.router.recover();
+    // 重启后没有在跑的一轮（且不在等待自动续跑），任务按中断、转交按中断处理过了：手上没活的待办这时候收起
+    releaseIdleTodosAtStartup(runtime);
+    void runtime.plugins.start().catch(error => console.error("插件连接启动失败：", error));
+    runtime.routines.start();
+    runtime.proactive.start();
+    runtime.homeSuggestions.start();
+    runtime.feed.start();
+    runtime.jobs.startWatchdog();
+    runtime.desktopEvents.restart();
+    // 消耗统计第一次要扫一遍会话文件（几百 MB）：先异步跑起来，服务不等它
+    runtime.usage.warmup();
+    // 版本检查只在真正启动服务时跑（启动查一次，之后每 6 小时查一次）
+    runtime.update.start();
+    runtime.pluginUpdates.start();
+    runtime.backup.start();
+    runtime.cleanup.start();
+
+    const webDir = options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url));
+    const app = createApp(runtime, { webDir, home, shutdownSignal: shutdownController.signal });
+    stopWebWatch = watchWebRelease(webDir, {
+      onChange: (version) => runtime.bus.emit({ type: "web-update", version }),
     });
-    (srv as { closeIdleConnections?: () => void }).closeIdleConnections?.();
-  });
+    server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
+    await waitServerListening(server, config.host, port);
+    const actualPort = port === 0 ? (server.address() as AddressInfo).port : port;
+    if (actualPort !== port) hobLock.updatePort(actualPort);
+    detachWebSockets = attachWebSockets(server, runtime);
+    // 应用端口：起不来（被占用等）不影响 Hob，应用标成不可用，原因写进地址
+    if (appsPort !== false) {
+      appsServer = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "apps", env.incoming.socket.remoteAddress)) ?? new Response("Not found", { status: 404 }), port: appsPort, hostname: config.host });
+      appsServer.on("error", (error: NodeJS.ErrnoException) => {
+        runtime.apps.listenError = error.code === "EADDRINUSE"
+          ? `应用端口 ${appsPort} 被占用，应用打不开。改 apps.port（或 HOB_APPS_PORT）换一个端口，再重启 Hob。`
+          : `应用端口 ${appsPort} 没能打开：${error.message}`;
+        console.error(runtime.apps.listenError);
+      });
+    }
+    void runtime.apps.resume();
 
-  const closeServer = async () => {
-    drain.stop();
-    stopWebWatch();
-    detachWebSockets();
-    runtime.backup.stop();
-    runtime.update.stop();
-    runtime.pluginUpdates.stop();
-    runtime.cleanup.stop();
-    runtime.desktopEvents.stop();
-    runtime.desktopControl.dispose();
-    runtime.routines.stop();
-    runtime.proactive.stop();
-    runtime.homeSuggestions.stop();
-    runtime.feed.stop();
-    runtime.scriptTools.close();
-    await runtime.apps.close();
-    runtime.jobs.disposeAll();
-    runtime.router.recordShutdownTurns();
-    runtime.router.disposeAll();
-    await runtime.memory.close();
-    await runtime.providerPlugins.close();
-    await runtime.plugins.close();
-    await closeHttp(server);
-    await closeHttp(appsServer);
-    releaseHobLock();
-  };
-
-  return {
-    runtime,
-    port: actualPort,
-    close: closeServer,
-    requestDrain: (onExit) => drain.requestDrain(
-      onExit ?? options.onDrainExit ?? (() => void closeServer().finally(() => process.exit(0))),
-      options.drainTimeoutMs ? { timeoutMs: options.drainTimeoutMs } : undefined,
-    ),
-  };
+    return {
+      runtime,
+      port: actualPort,
+      close: () => shutdown(true),
+      requestDrain: (onExit) => drain.requestDrain(
+        onExit ?? options.onDrainExit ?? (() => void shutdown(true).finally(() => process.exit(0))),
+        options.drainTimeoutMs ? { timeoutMs: options.drainTimeoutMs } : undefined,
+      ),
+    };
+  } catch (error) {
+    await shutdown(false).catch(() => undefined);
+    throw error;
+  }
 }
 
 export function formatStartupMessage(server: HobServer): string {

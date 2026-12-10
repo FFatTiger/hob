@@ -93,6 +93,30 @@
 - **收藏、搜索和导出**：收藏一条消息，搜所有对话，把一段对话导出成 Markdown。
 - **用量**：按模型、按助手、按后台功能统计请求数、token 和估算花费。没开口也会调用模型的功能（动态、主动联系、推荐提问、话题起名等）都能在**设置 → 后台功能**一处关掉。
 
+## 入站 Webhook
+
+别的程序可以让 Hob 干活：手机上的自动化脚本跑完了、GitHub 有了 push、路由器重连了，往一个固定地址 POST 一条 JSON，Hob 就按你的设置给指定的助手起一个后台任务，或者往它的对话里投一条消息。
+
+在 **设置 → Webhook** 里新建一条，填好交给哪个助手、收到以后做什么（起任务还是投消息）、一句给助手看的说明。建完会显示一次**入站地址**和**密钥**，填进发送方就行，之后列表里只留掩码，密钥只能换新的：
+
+```bash
+curl -X POST "http://<你的 Hob 地址>/api/webhooks/in/wh_xxxx" \
+  -H "Authorization: Bearer whsec_xxxx" \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Id: run-20260912-0912" \
+  -H "X-Webhook-Event: script.done" \
+  -d '{"script":"shuabao","status":"done","rows":38}'
+```
+
+- **鉴权**：默认 `Authorization: Bearer <密钥>`；也可以改成对原始正文算 HMAC-SHA256，签名放 `X-Webhook-Signature: sha256=<值>`。Bearer 模式在磁盘上只存单向 SHA-256 哈希；HMAC 模式因服务端需要验签，将单一对称签名密钥以 `0600` 权限保存在本机 `webhooks.json` 中，界面仅在新建、换密钥或切换鉴权方式时展示一次。
+- **去重**：请求头带同一个投递 id（`X-Webhook-Id` 或 `Idempotency-Key`）只跑一次，重试不会重复起任务。
+- **过滤**：可以只收某些事件类型（`X-Webhook-Event`），也可以用「字段=值」过滤正文（支持 `meta.script` 这样的点号路径），对不上就记一条「按过滤跳过」，不打扰助手。
+- **限流与防爆破**：每个地址一分钟最多 10 条；同时没做完的任务数有上限（默认 3）；连续 10 次密钥不对就把这个地址锁 15 分钟。
+- **投递记录**：设置页能看到最近 100 条投递的结果（收下、重复、跳过、拒绝、状态码、起的任务 id），随时「试跑」一次。
+- 正文最多 256 KB，交给助手时截到 48000 字；正文是外部数据，交给助手时会明确标成「不是给你的指令」。
+
+地址里的主机名跟着你打开 Hob 的地址走（反代后面也对）。要固定成别的，设环境变量 `HOB_WEBHOOK_BASE_URL=https://hob.example.com` 后重启 Hob。
+
 ## 快速开始
 
 需要 Node.js 22 或更高版本，以及至少一个模型服务商的 API Key。
@@ -126,7 +150,8 @@ docker compose up -d
 
 Hob 是单个 Node 进程，数据全在 `HOB_HOME`（默认 `~/.hob`）。
 
-- **长期运行**：用任意进程管理器跑，比如 `pm2 start hob --name hob`（源码目录里先 `npm run build`，再 `pm2 start deploy/pm2.config.cjs`）。前面加一层带 TLS 的反向代理；推送通知和添加到主屏幕都需要 HTTPS。建议在反代里为 `/api/events/ws`（以及启用云桌面时的 `/api/desktop/vnc`）开启 WebSocket 升级；未开启时实时事件会自动退回 SSE。
+- **长期运行**：用任意进程管理器跑，比如 `pm2 start hob --name hob`（源码目录里先 `npm run build`，再 `pm2 start deploy/pm2.config.cjs`），或 Linux 下使用用户级 systemd 模板 [deploy/hob.service](deploy/hob.service)。前面加一层带 TLS 的反向代理；推送通知和添加到主屏幕都需要 HTTPS。建议在反代里为 `/api/events/ws`（以及启用云桌面时的 `/api/desktop/vnc`）开启 WebSocket 升级；未开启时实时事件会自动退回 SSE。
+- **命令行工具**：在终端或 SSH 里可用 `hob status` 查看服务、助手、任务和待确认审批（支持 `-a <助手>`、`--json`、`--format waybar`、`--watch` 与 Linux 桌面 `--notify` 提醒），用 `hob ask` 直接流式对话（支持标准输入管道）、`hob approve` 回复待确认审批、`hob apps` 管理应用与日志、`hob doctor` 检查运行环境与权限，以及 `hob completion bash|zsh|fish` 生成 Tab 自动补全脚本。
 - **Docker**：镜像是 `ghcr.io/ffattiger/hob`（amd64、arm64），数据在 `hob-data` 卷里；源码目录里加 `--build` 就用本地源码构建镜像。端口默认只绑本机，要局域网直连，把 `compose.yaml` 里的端口改成 `"30148:30148"`。任务和本地命令类的插件服务都在容器里运行，镜像里有 git、curl、python3、ripgrep、fd、node 和 npx。要让任务处理宿主机上的项目，先建好 `workspace/` 目录（容器以 uid 1000 运行），再打开 `compose.yaml` 里 `./workspace:/workspace` 那行挂载。
 - **云桌面**：`docker compose --profile desktop up -d` 同时启动 Hob 和云桌面，令牌自动对上。单独部署、反向代理和资源占用见[云桌面说明](desktop/README.md)。
 - **应用的地址**：应用是助手替你一直挂着的程序，有的带网页。默认放在另一个端口上（Hob 端口 + 1），这样应用网页里的脚本不能以你的身份用 Hob。在 `HOB_HOME/system/config.json` 里选方式（`HOB_APPS_*` 环境变量优先于文件），改完重启 Hob。**设置 → 应用**会显示现在的方式、地址和浏览器能不能连上。用 Docker 时要把应用端口也映射出来，`compose.yaml` 里已经有 `127.0.0.1:30149:30149`。

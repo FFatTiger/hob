@@ -10,6 +10,7 @@ import { faceById, faceSprite } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { Assistant } from "../../shared/types.ts";
 import { avatarsDir, systemDir } from "./config.ts";
+import { listFiles, listSubdirs } from "./fs-scan.ts";
 import type { AvatarStore } from "./avatars.ts";
 import type { FaceStore } from "./faces.ts";
 import type { Store } from "./store.ts";
@@ -74,16 +75,15 @@ function dirOf(seriesId: string): string {
 function legacyPictures(home: string): { path: string; entry: LegacyPicture }[] {
   const root = avatarsDir(home);
   const out: { path: string; entry: LegacyPicture }[] = [];
-  if (!existsSync(root)) return out;
-  for (const dir of readdirSync(root, { withFileTypes: true })) {
-    if (!dir.isDirectory() || dir.name === "casts" || dir.name === "faces") continue;
-    for (const file of readdirSync(join(root, dir.name))) {
+  for (const dirName of listSubdirs(root)) {
+    if (dirName === "casts" || dirName === "faces") continue;
+    for (const file of listFiles(join(root, dirName))) {
       if (!CHARACTER_FILE.test(file)) continue;
-      const path = join(root, dir.name, file);
+      const path = join(root, dirName, file);
       const raw = readJson<Record<string, unknown>>(path);
       if (!isObject(raw) || typeof raw.owner !== "string" || !raw.owner || typeof raw.face === "string") continue;
       if (typeof raw.id !== "string" || typeof raw.character !== "object" || !raw.character) continue;
-      if (typeof raw.seriesId !== "string" || dirOf(raw.seriesId) !== dir.name) continue;
+      if (typeof raw.seriesId !== "string" || dirOf(raw.seriesId) !== dirName) continue;
       out.push({ path, entry: raw as unknown as LegacyPicture });
     }
   }
@@ -94,10 +94,8 @@ function legacyPictures(home: string): { path: string; entry: LegacyPicture }[] 
 function legacyCastingRows(home: string): Map<string, Map<string, LegacyCastingRow>> {
   const out = new Map<string, Map<string, LegacyCastingRow>>();
   const root = join(avatarsDir(home), "casts");
-  if (!existsSync(root)) return out;
-  for (const dir of readdirSync(root, { withFileTypes: true })) {
-    if (!dir.isDirectory()) continue;
-    const file = join(root, dir.name, "casting.json");
+  for (const dirName of listSubdirs(root)) {
+    const file = join(root, dirName, "casting.json");
     const raw = readJson<{ version?: unknown; rows?: unknown }>(file);
     if (!isObject(raw) || !isObject(raw.rows)) continue;
     const rows = new Map<string, LegacyCastingRow>();
@@ -105,7 +103,7 @@ function legacyCastingRows(home: string): Map<string, Map<string, LegacyCastingR
       if (!isObject(value) || typeof value.characterId !== "string" || !value.characterId) continue;
       rows.set(assistantId, { characterId: value.characterId, ...(typeof value.fallback === "string" && value.fallback ? { fallback: value.fallback } : {}), ...(value.picked === true ? { picked: true } : {}) });
     }
-    out.set(dir.name, rows);
+    out.set(dirName, rows);
   }
   return out;
 }
@@ -132,9 +130,8 @@ function castKeyOf(series: { id: string; cast?: string }): string {
 
 function hasLegacyCastingFile(home: string): boolean {
   const root = join(avatarsDir(home), "casts");
-  if (!existsSync(root)) return false;
-  for (const dir of readdirSync(root, { withFileTypes: true })) {
-    if (dir.isDirectory() && existsSync(join(root, dir.name, "casting.json"))) return true;
+  for (const dirName of listSubdirs(root)) {
+    if (existsSync(join(root, dirName, "casting.json"))) return true;
   }
   return false;
 }
@@ -336,13 +333,10 @@ export function migrateFacePictures(home: string, store: Store, faces: FaceStore
 
   // 6. 选角结果删掉（迁完不再按形象选角）
   const castsDir = join(avatarsDir(home), "casts");
-  if (existsSync(castsDir)) {
-    for (const dir of readdirSync(castsDir, { withFileTypes: true })) {
-      if (!dir.isDirectory()) continue;
-      rmSync(join(castsDir, dir.name, "casting.json"), { force: true });
-      const rest = readdirSync(join(castsDir, dir.name));
-      if (!rest.length) rmSync(join(castsDir, dir.name), { recursive: true, force: true });
-    }
+  for (const dirName of listSubdirs(castsDir, { followSymlinks: false })) {
+    rmSync(join(castsDir, dirName, "casting.json"), { force: true });
+    const rest = readdirSync(join(castsDir, dirName));
+    if (!rest.length) rmSync(join(castsDir, dirName), { recursive: true, force: true });
   }
 
   // 迁完重新读一遍：图换成按头像存的了，自己设计系列的定义也改了

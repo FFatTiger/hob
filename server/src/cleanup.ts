@@ -31,6 +31,7 @@ import type {
 } from "../../shared/types.ts";
 import { normalizePosix, storageCategoryForHomePath } from "./backup-scope.ts";
 import { archiveAssistantsDir, assistantAppsPath, systemDir } from "./config.ts";
+import { listSubdirs } from "./fs-scan.ts";
 import { isCurrentLayout } from "./layout.ts";
 import type { Bus } from "./bus.ts";
 import type { SettingsStore } from "./settings.ts";
@@ -329,20 +330,17 @@ function readRegisteredAppDirs(home: string): string[] {
   const dirs: string[] = [];
   const roots = [join(home, "assistants")];
   const archived = archiveAssistantsDir(home);
-  if (existsSync(archived)) {
-    try {
-      for (const folder of readdirSync(archived)) {
-        const file = join(archived, folder, "apps.json");
-        if (existsSync(file)) addAppDirsFromFile(file, dirs);
-      }
-    } catch {
-      // ignore
+  try {
+    for (const folder of listSubdirs(archived)) {
+      const file = join(archived, folder, "apps.json");
+      if (existsSync(file)) addAppDirsFromFile(file, dirs);
     }
+  } catch {
+    // ignore
   }
   for (const root of roots) {
-    if (!existsSync(root)) continue;
     try {
-      for (const id of readdirSync(root)) {
+      for (const id of listSubdirs(root)) {
         addAppDirsFromFile(assistantAppsPath(home, id), dirs);
       }
     } catch {

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isSkillName, skillHead, type SkillHead } from "./assistant-skills.ts";
+import { isDirectoryPath, isOsMetadataFile } from "./fs-scan.ts";
 
 /** 新建技能的目录名：小写字母、数字和连字符，2 到 48 个字。 */
 export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{1,47}$/;
@@ -21,8 +22,9 @@ function links(dir: string, prefix = ""): string[] {
 }
 
 function attachments(dir: string, prefix: string): string[] {
-  if (!existsSync(dir)) return [];
+  if (!isDirectoryPath(dir, { followSymlinks: false })) return [];
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (isOsMetadataFile(entry.name)) return [];
     const rel = `${prefix}/${entry.name}`;
     return entry.isDirectory() ? attachments(join(dir, entry.name), rel) : entry.isFile() ? [rel] : [];
   });
@@ -55,7 +57,15 @@ export function inspectSkill(skillsDir: string, name: string, options: { existin
   const length = [...(head.description ?? "")].length;
   if (!options.existing && head.description && length > DESCRIPTION_LIMIT) reasons.push(`「${name}」的 description 超过 ${DESCRIPTION_LIMIT} 字（现在 ${length} 字）`);
   if ([...text].length > SKILL_TEXT_LIMIT) reasons.push(`「${name}」的 SKILL.md 超过 ${SKILL_TEXT_LIMIT} 字`);
-  if (!options.existing) for (const entry of readdirSync(root)) if (!TOP_LEVEL.has(entry)) reasons.push(`「${name}」里的 ${entry} 放错了地方：脚本放 scripts/，参考资料放 references/`);
+  if (!options.existing) {
+    for (const entry of readdirSync(root)) {
+      if (isOsMetadataFile(entry)) continue;
+      if (!TOP_LEVEL.has(entry)) reasons.push(`「${name}」里的 ${entry} 放错了地方：脚本放 scripts/，参考资料放 references/`);
+      else if ((entry === "scripts" || entry === "references") && !isDirectoryPath(join(root, entry), { followSymlinks: false })) {
+        reasons.push(`「${name}」里的 ${entry} 要是文件夹，不是文件`);
+      }
+    }
+  }
   const files = [...attachments(join(root, "scripts"), "scripts"), ...attachments(join(root, "references"), "references")];
   if (!options.existing && files.length > ATTACHMENT_COUNT) reasons.push(`「${name}」的附件超过 ${ATTACHMENT_COUNT} 个`);
   for (const path of files) if (statSync(join(root, path)).size > ATTACHMENT_LIMIT) reasons.push(`「${name}」的 ${path} 超过 200 KB`);

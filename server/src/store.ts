@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDirectoryPath, listFiles, listSubdirs } from "./fs-scan.ts";
 import {
   archiveAssistantsDir,
   archiveGroupsDir,
@@ -211,23 +212,22 @@ export class Store {
     }
     for (const path of ["knowledge/entries.json", "knowledge/collections.json", ...this.memory.allConfigFiles()]) readJson(join(this.home, path), null);
     for (const root of [join(this.home, "assistants"), archiveAssistantsDir(this.home)]) {
-      if (existsSync(root)) for (const id of readdirSync(root)) {
+      for (const id of listSubdirs(root)) {
         for (const name of ["profile.json", "rules.json", "state.json", "approvals.json", "cards.json", "routines.json", "drafts.json", "delegations.json"]) {
           readJson(join(root, id, name), null);
         }
         const topics = join(root, id, "topics");
-        if (existsSync(topics)) for (const topic of readdirSync(topics, { withFileTypes: true })) {
-          if (!topic.isDirectory()) continue;
-          for (const name of ["topic.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic.name, name), null);
+        for (const topic of listSubdirs(topics)) {
+          for (const name of ["topic.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic, name), null);
         }
       }
     }
     const archivedGroups = archiveGroupsDir(this.home);
-    if (existsSync(archivedGroups)) for (const folder of readdirSync(archivedGroups)) {
+    for (const folder of listSubdirs(archivedGroups)) {
       const dir = join(archivedGroups, folder);
       for (const name of ["group.json", "rules.json", "state.json", "cards.json", "routines.json"]) readJson(join(dir, name), null);
       const topics = join(dir, "topics");
-      if (existsSync(topics)) for (const topic of readdirSync(topics)) {
+      for (const topic of listSubdirs(topics)) {
         for (const name of ["group.json", "rule-overrides.json", "state.json"]) readJson(join(topics, topic, name), null);
       }
     }
@@ -274,9 +274,8 @@ export class Store {
 
   assistants(): Assistant[] {
     const root = join(this.home, "assistants");
-    if (!existsSync(root)) return [];
     const out: Assistant[] = [];
-    for (const id of readdirSync(root)) {
+    for (const id of listSubdirs(root)) {
       const profile = this.assistant(id);
       if (profile) out.push(profile);
     }
@@ -293,8 +292,7 @@ export class Store {
   /** 从归档目录查已归档助手的名字，给「对方已经不在了」的提示用。 */
   archivedAssistantName(id: string): string | undefined {
     const root = archiveAssistantsDir(this.home);
-    if (!existsSync(root)) return undefined;
-    for (const folder of readdirSync(root)) {
+    for (const folder of listSubdirs(root)) {
       const profile = readJson<{ id?: unknown; name?: unknown }>(join(root, folder, "profile.json"), {});
       if (profile.id === id && typeof profile.name === "string" && profile.name.trim()) return profile.name;
     }
@@ -341,15 +339,13 @@ export class Store {
 
   assistantTopics(aid: string): AssistantTopic[] {
     const root = assistantTopicsDir(this.home, aid);
-    if (!existsSync(root)) return [];
     const out: AssistantTopic[] = [];
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+    for (const name of listSubdirs(root)) {
       try {
-        const topic = this.assistantTopic(aid, entry.name);
+        const topic = this.assistantTopic(aid, name);
         if (topic) out.push(topic);
       } catch (error) {
-        console.error(`跳过损坏的话题目录 ${aid}/${entry.name}：`, error);
+        console.error(`跳过损坏的话题目录 ${aid}/${name}：`, error);
       }
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -540,8 +536,7 @@ export class Store {
   /** 群目录名（只认有 group.json 的）。 */
   private groupIds(): string[] {
     const root = groupsDir(this.home);
-    if (!existsSync(root)) return [];
-    return readdirSync(root).filter((id) => existsSync(join(root, id, "group.json")));
+    return listSubdirs(root).filter((id) => existsSync(join(root, id, "group.json")));
   }
 
   groups(): Group[] {
@@ -711,8 +706,7 @@ export class Store {
   /** 这个群里所有成员的会话文件。 */
   groupMemberFiles(id: string): { assistantId: string; file: string }[] {
     const root = join(groupDir(this.home, id), "members");
-    if (!existsSync(root)) return [];
-    return readdirSync(root)
+    return listFiles(root)
       .filter((name) => name.endsWith(".jsonl"))
       .sort()
       .map((name) => ({ assistantId: name.slice(0, -".jsonl".length), file: join(root, name) }));
@@ -745,19 +739,15 @@ export class Store {
   private recordFiles(name: string, archived: boolean): string[] {
     const out: string[] = [];
     const live = join(this.home, "assistants");
-    if (existsSync(live)) {
-      for (const id of readdirSync(live)) {
-        const file = join(live, id, name);
-        if (existsSync(file)) out.push(file);
-      }
+    for (const id of listSubdirs(live)) {
+      const file = join(live, id, name);
+      if (existsSync(file)) out.push(file);
     }
     if (!archived) return out;
     const root = archiveAssistantsDir(this.home);
-    if (existsSync(root)) {
-      for (const folder of readdirSync(root)) {
-        const file = join(root, folder, name);
-        if (existsSync(file)) out.push(file);
-      }
+    for (const folder of listSubdirs(root)) {
+      const file = join(root, folder, name);
+      if (existsSync(file)) out.push(file);
     }
     return out;
   }
@@ -767,12 +757,10 @@ export class Store {
     const live = this.assistantDir(assistantId);
     if (existsSync(join(live, "profile.json"))) return join(live, name);
     const root = archiveAssistantsDir(this.home);
-    if (existsSync(root)) {
-      for (const folder of readdirSync(root)) {
-        const dir = join(root, folder);
-        const profile = readJson<{ id?: unknown }>(join(dir, "profile.json"), {});
-        if (profile.id === assistantId) return join(dir, name);
-      }
+    for (const folder of listSubdirs(root)) {
+      const dir = join(root, folder);
+      const profile = readJson<{ id?: unknown }>(join(dir, "profile.json"), {});
+      if (profile.id === assistantId) return join(dir, name);
     }
     return join(live, name);
   }
@@ -958,16 +946,16 @@ export class Store {
   private jobRoots(): string[] {
     const out: string[] = [];
     const live = join(this.home, "assistants");
-    if (existsSync(live)) for (const id of readdirSync(live)) out.push(assistantJobsDir(this.home, id));
+    for (const id of listSubdirs(live)) out.push(assistantJobsDir(this.home, id));
     const archived = archiveAssistantsDir(this.home);
-    if (existsSync(archived)) for (const folder of readdirSync(archived)) out.push(join(archived, folder, "jobs"));
-    return out.filter((dir) => existsSync(dir));
+    for (const folder of listSubdirs(archived)) out.push(join(archived, folder, "jobs"));
+    return out.filter((dir) => isDirectoryPath(dir));
   }
 
   private rebuildJobIndex(): Map<string, string> {
     const index = new Map<string, string>();
     for (const root of this.jobRoots()) {
-      for (const id of readdirSync(root).sort()) {
+      for (const id of listSubdirs(root).sort()) {
         const dir = join(root, id);
         if (existsSync(join(dir, "job.json"))) index.set(id, dir);
       }
@@ -1063,13 +1051,11 @@ export class Store {
     };
     const groupRoots = [groupsDir(this.home), archiveGroupsDir(this.home)];
     for (const root of groupRoots) {
-      if (!existsSync(root)) continue;
-      for (const folder of readdirSync(root)) {
+      for (const folder of listSubdirs(root)) {
         const dir = join(root, folder);
         archive(join(dir, "group.json"));
         const topics = join(dir, "topics");
-        if (!existsSync(topics)) continue;
-        for (const topic of readdirSync(topics)) archive(join(topics, topic, "group.json"));
+        for (const topic of listSubdirs(topics)) archive(join(topics, topic, "group.json"));
       }
     }
     const draftPath = this.hobFile("drafts.json");

@@ -1,13 +1,14 @@
 // 市场应用的安装、更新、回滚与更新检查（票 365）。
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
 import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-manifest.ts";
 import type { AppHost, AppRecord } from "./apps.ts";
 import { assistantAppCodeDir, assistantAppDataDir, engineDir } from "./config.ts";
+import { listSubdirs } from "./fs-scan.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { validatePluginValues, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
@@ -348,10 +349,9 @@ export async function installMarketApp(
 }
 
 function pruneOldVersions(codeRoot: string, keepVersions: Set<string>): void {
-  if (!existsSync(codeRoot)) return;
-  for (const entry of readdirSync(codeRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || keepVersions.has(entry.name)) continue;
-    rmSync(join(codeRoot, entry.name), { recursive: true, force: true });
+  for (const name of listSubdirs(codeRoot, { followSymlinks: false })) {
+    if (keepVersions.has(name)) continue;
+    rmSync(join(codeRoot, name), { recursive: true, force: true });
   }
 }
 

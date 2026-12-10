@@ -1,12 +1,13 @@
 // hob status：终端像素小火苗看板、结构化 JSON、Waybar 状态栏、实时监听与 Linux 原生桌面通知。
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppSummary, Approval, AssistantSummary, HobEvent, Job } from "../../shared/types.ts";
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient, type LiveStatusData } from "./cli-client.ts";
 import { createStyler, displayWidth, padDisplayEnd, renderTerminalFlame, supportsColor, truncateDisplay } from "./cli-sprite.ts";
 import { layoutFile } from "./config.ts";
+import { isFilePath, listSubdirs } from "./fs-scan.ts";
 
 export type StatusFormat = "text" | "json" | "waybar";
 
@@ -75,18 +76,16 @@ function readLayoutVersion(home: string): number | undefined {
 
 function readOfflineAssistants(home: string): Array<{ id: string; name: string; sprite: string }> {
   const root = join(home, "assistants");
-  if (!existsSync(root)) return [];
   const out: Array<{ id: string; name: string; sprite: string }> = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const profilePath = join(root, entry.name, "profile.json");
-    if (!existsSync(profilePath)) continue;
+  for (const name of listSubdirs(root)) {
+    const profilePath = join(root, name, "profile.json");
+    if (!isFilePath(profilePath)) continue;
     try {
       const profile = JSON.parse(readFileSync(profilePath, "utf8")) as { id?: unknown; name?: unknown; sprite?: unknown; hidden?: unknown };
       if (profile.hidden === true) continue;
       out.push({
-        id: typeof profile.id === "string" ? profile.id : entry.name,
-        name: typeof profile.name === "string" ? profile.name : entry.name,
+        id: typeof profile.id === "string" ? profile.id : name,
+        name: typeof profile.name === "string" ? profile.name : name,
         sprite: typeof profile.sprite === "string" ? profile.sprite : "hob",
       });
     } catch {

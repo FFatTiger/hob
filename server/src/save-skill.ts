@@ -1,11 +1,12 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Group, Place } from "../../shared/types.ts";
 import type { SkillOrigin } from "../../shared/skills.ts";
 import { t } from "../../shared/i18n.ts";
 import { assistantSkillsDir, groupSkillsDir, isSkillName, saveAssistantSkillsIndex, skillHead, skillIndex } from "./assistant-skills.ts";
+import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
 import { generalSkillsDir, hobBuiltinSkillFile, skillDirOf, visibleSkills } from "./skills.ts";
 import { inspectSkill } from "./sediment.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -52,10 +53,10 @@ export function saveSkillDirectory(runtime: HobRuntime, assistantId: string, gro
       });
       if (!allowed) throw new Error("from 要指向工作目录里的技能文件夹。");
       noLinks(source, name);
-      cpSync(source, staged, { recursive: true, filter: (path) => path !== join(source, ".history") });
+      cpSync(source, staged, { recursive: true, filter: (path) => path !== join(source, ".history") && (path === source || !isOsMetadataFile(basename(path))) });
     } else {
       noLinks(previous, name);
-      cpSync(previous, staged, { recursive: true, filter: (path) => path !== join(previous, ".history") });
+      cpSync(previous, staged, { recursive: true, filter: (path) => path !== join(previous, ".history") && (path === previous || !isOsMetadataFile(basename(path))) });
       for (const edit of edits ?? []) {
         const file = edit.file || "SKILL.md", path = resolve(staged, file);
         if (!inside(staged, path) || file.split(/[\\/]/).includes(".history") || !existsSync(path) || !lstatSync(path).isFile()) throw new Error(`技能里没有 ${file}。要加新文件，在工作目录里写好整个技能文件夹，用 from 存。`);
@@ -84,11 +85,11 @@ export function saveSkillDirectory(runtime: HobRuntime, assistantId: string, gro
     const now = new Date().toISOString();
     if (old) {
       const history = join(staged, ".history"), oldHistory = join(previous, ".history");
-      if (existsSync(oldHistory)) cpSync(oldHistory, history, { recursive: true });
+      if (isDirectoryPath(oldHistory, { followSymlinks: false })) cpSync(oldHistory, history, { recursive: true });
       mkdirSync(history, { recursive: true });
       const snapshot = join(history, String(old.version));
       if (!existsSync(snapshot)) cpSync(previous, snapshot, { recursive: true, filter: (path) => path !== oldHistory });
-      const versions = readdirSync(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
+      const versions = listSubdirs(history, { followSymlinks: false }).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
       for (const version of versions.slice(5)) rmSync(join(history, String(version)), { recursive: true, force: true });
       renameSync(previous, backup);
     }

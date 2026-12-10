@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { AssistantSkill } from "../../shared/skills.ts";
 import type { Group } from "../../shared/types.ts";
+import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
 
 type Metadata = Omit<AssistantSkill, "name" | "description" | "path">;
 export interface SkillInput { name: string; title: string; description: string; content: string; files?: { path: string; content: string }[] }
@@ -161,8 +162,9 @@ export function saveSkill(dir: string, input: SkillInput, jobId?: string, replac
   }
   const existingFiles = new Set<string>();
   const collectFiles = (dirPath: string, prefix: string): void => {
-    if (!existsSync(dirPath)) return;
+    if (!isDirectoryPath(dirPath, { followSymlinks: false })) return;
     for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      if (isOsMetadataFile(entry.name)) continue;
       const path = `${prefix}/${entry.name}`;
       if (entry.isDirectory()) collectFiles(join(dirPath, entry.name), path);
       else if (entry.isFile()) existingFiles.add(path);
@@ -182,7 +184,7 @@ export function saveSkill(dir: string, input: SkillInput, jobId?: string, replac
     const snapshot = join(history, String(old.version));
     mkdirSync(snapshot);
     for (const entry of readdirSync(target)) if (entry !== ".history") cpSync(join(target, entry), join(snapshot, entry), { recursive: true });
-    const versions = readdirSync(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
+    const versions = listSubdirs(history, { followSymlinks: false }).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
     for (const version of versions.slice(5)) rmSync(join(history, String(version)), { recursive: true, force: true });
   } else if (!old) mkdirSync(target);
   if (replaceFiles) for (const folder of ["scripts", "references"]) rmSync(join(target, folder), { recursive: true, force: true });
@@ -235,7 +237,7 @@ export function rollbackSkill(dir: string, name: string): AssistantSkill {
   if (!all[name]) throw new Error("技能不存在");
   safeTree(target);
   const history = join(target, ".history");
-  const versions = existsSync(history) ? readdirSync(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a) : [];
+  const versions = listSubdirs(history, { followSymlinks: false }).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
   if (!versions.length) throw new Error("没有上一版");
   const previous = join(history, String(versions[0]));
   // 现在的这一版先进历史，再把上一版整份放回来：附件、目录结构和 frontmatter 都不动
@@ -244,7 +246,7 @@ export function rollbackSkill(dir: string, name: string): AssistantSkill {
     mkdirSync(snapshot, { recursive: true });
     for (const entry of readdirSync(target)) if (entry !== ".history") cpSync(join(target, entry), join(snapshot, entry), { recursive: true });
   }
-  const kept = readdirSync(history).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
+  const kept = listSubdirs(history, { followSymlinks: false }).filter((n) => /^\d+$/.test(n)).map(Number).sort((a, b) => b - a);
   for (const version of kept.slice(5)) rmSync(join(history, String(version)), { recursive: true, force: true });
   for (const entry of readdirSync(target)) if (entry !== ".history") rmSync(join(target, entry), { recursive: true, force: true });
   for (const entry of readdirSync(previous)) cpSync(join(previous, entry), join(target, entry), { recursive: true });

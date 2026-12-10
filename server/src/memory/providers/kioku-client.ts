@@ -5,7 +5,7 @@
 // 零外部依赖；所有外呼禁止跟随 3xx 重定向，绝不在返回值或日志中泄露 API Key 或上游原始错误体。
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
 import type { Locale } from "../../../../shared/i18n.ts";
@@ -21,6 +21,7 @@ import type {
   MemoryConfig,
 } from "../../../../shared/types.ts";
 import { kiokuDir } from "../../config.ts";
+import { isDirectoryPath, isFileEntry } from "../../fs-scan.ts";
 import {
   clip,
   clipWithEllipsis,
@@ -91,7 +92,7 @@ export function readLocalKiokuConnections(configDir: string): {
     return { view: { source: configDir, found: false, items: [] }, entries };
   }
   try {
-    if (lstatSync(configDir).isSymbolicLink()) {
+    if (!isDirectoryPath(configDir, { followSymlinks: false })) {
       return { view: { source: configDir, found: false, items: [] }, entries };
     }
     const dirEntries = readdirSync(configDir, { withFileTypes: true });
@@ -99,12 +100,8 @@ export function readLocalKiokuConnections(configDir: string): {
       if (!dirent.name.endsWith(".json") || dirent.name.endsWith("-tools.json")) continue;
       const profile = dirent.name.slice(0, -5);
       if (!KIOKU_PROFILE_NAME.test(profile)) continue;
+      if (!isFileEntry(configDir, dirent, { followSymlinks: false })) continue;
       const file = join(configDir, dirent.name);
-      try {
-        if (lstatSync(file).isSymbolicLink()) continue;
-      } catch {
-        continue;
-      }
       const document = readLocalImportJson(file);
       if (!document) continue;
       const rawUrl =

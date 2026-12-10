@@ -1,10 +1,11 @@
 // hob doctor：Linux 自托管环境与数据目录体检（只读检查，不改动用户数据）。
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createCliClient, readLocalConfigSnapshot, resolveLocalAuthCookie, type CliClient } from "./cli-client.ts";
 import { createStyler, supportsColor } from "./cli-sprite.ts";
 import { LAYOUT_VERSION, layoutFile, systemDir } from "./config.ts";
+import { listSubdirs } from "./fs-scan.ts";
 
 export type CheckLevel = "ok" | "warn" | "fail";
 
@@ -82,7 +83,7 @@ function checkDataDirectory(home: string): DoctorCheck {
   }
   try {
     const doc = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
-    const backups = readdirSync(home).filter((name) => name.startsWith("backup-v1-"));
+    const backups = listSubdirs(home, { followSymlinks: false }).filter((name) => name.startsWith("backup-v1-"));
     if (doc.version === LAYOUT_VERSION) {
       return {
         id: "home",

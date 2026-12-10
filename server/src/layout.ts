@@ -16,6 +16,7 @@ import {
   movesFile,
   systemDir,
 } from "./config.ts";
+import { isDirectoryPath, isOsMetadataFile, listSubdirs } from "./fs-scan.ts";
 
 /** 迁移前至少要留出的余量：备份之外还要写日志和后续运行。 */
 const SPACE_MARGIN = 64 * 1024 * 1024;
@@ -214,7 +215,7 @@ function createFreshLayout(home: string): void {
 /** 根上除了 v2 该有的东西以外还有别的：说明是 v1（或者半搬的）数据。 */
 function looksLegacy(home: string): boolean {
   if (!existsSync(home)) return false;
-  return readdirSync(home).some((name) => !V2_ROOT_ENTRIES.has(name) && !name.startsWith(BACKUP_PREFIX));
+  return readdirSync(home).some((name) => !V2_ROOT_ENTRIES.has(name) && !name.startsWith(BACKUP_PREFIX) && !isOsMetadataFile(name));
 }
 
 export function findBackups(home: string): string[] {
@@ -308,8 +309,7 @@ export function resolveMovedPath(home: string, path: string): string {
 function assistantDirs(home: string): Map<string, string> {
   const root = join(home, "assistants");
   const out = new Map<string, string>();
-  if (!existsSync(root)) return out;
-  for (const id of readdirSync(root)) {
+  for (const id of listSubdirs(root)) {
     const dir = join(root, id);
     if (existsSync(join(dir, "profile.json"))) out.set(id, dir);
   }
@@ -319,10 +319,8 @@ function assistantDirs(home: string): Map<string, string> {
 function archivedDirs(home: string): Map<string, string> {
   const root = archiveAssistantsDir(home);
   const out = new Map<string, string>();
-  if (!existsSync(root)) return out;
-  for (const folder of readdirSync(root)) {
+  for (const folder of listSubdirs(root)) {
     const dir = join(root, folder);
-    if (!isDir(dir)) continue;
     const profile = readJsonFile<{ id?: unknown }>(join(dir, "profile.json"));
     const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
     if (!out.has(id)) out.set(id, dir);
@@ -338,9 +336,8 @@ interface JobDir {
 
 function jobDirs(home: string): JobDir[] {
   const root = join(home, "jobs");
-  if (!existsSync(root)) return [];
   const out: JobDir[] = [];
-  for (const id of readdirSync(root)) {
+  for (const id of listSubdirs(root)) {
     const dir = join(root, id);
     let stored: { assistantId?: unknown } | undefined;
     try { stored = readJsonFile<{ assistantId?: unknown }>(join(dir, "job.json")); }
@@ -427,6 +424,7 @@ export function buildMigrationPlan(home: string): MigrationPlan {
   for (const group of flat) {
     if (!isDir(group.dir)) continue;
     for (const name of readdirSync(group.dir)) {
+      if (isOsMetadataFile(name)) continue;
       const from = join(group.dir, name);
       if (!lstatSync(from).isFile()) continue;
       const hit = corpus.find((item) => item.text.includes(from));
@@ -441,9 +439,8 @@ export function buildMigrationPlan(home: string): MigrationPlan {
   const routineRoot = join(home, "routines");
   if (isDir(routineRoot)) {
     const defined = readJsonFile<{ id?: unknown; assistantId?: unknown }[]>(join(home, "routines.json")) ?? [];
-    for (const rid of readdirSync(routineRoot)) {
+    for (const rid of listSubdirs(routineRoot)) {
       const from = join(routineRoot, rid);
-      if (!isDir(from)) continue;
       const routine = defined.find((item) => item.id === rid);
       const assistantId = typeof routine?.assistantId === "string" && routine.assistantId ? routine.assistantId : FALLBACK_OWNER;
       add(from, join(ownerDir(assistantId), "routines", rid), "dir", `定时属于 ${assistantId}`);
@@ -558,11 +555,10 @@ function rewritePaths(file: string, map: PathMap): string[] {
 function jobJsonFiles(home: string): string[] {
   const out: string[] = [];
   for (const root of [join(home, "assistants"), archiveAssistantsDir(home)]) {
-    if (!existsSync(root)) continue;
-    for (const folder of readdirSync(root)) {
+    for (const folder of listSubdirs(root)) {
       const jobs = join(root, folder, "jobs");
-      if (!isDir(jobs)) continue;
-      for (const jobId of readdirSync(jobs)) {
+      if (!isDirectoryPath(jobs)) continue;
+      for (const jobId of listSubdirs(jobs)) {
         const file = join(jobs, jobId, "job.json");
         if (existsSync(file)) out.push(file);
       }

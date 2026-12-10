@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
+import { listFiles } from "./fs-scan.ts";
 import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { commandSummary } from "../../shared/command.ts";
@@ -363,7 +364,9 @@ export class JobManager {
     const steps = this.workerSteps(jobId);
     // 沉淀在自己的会话文件里，开头抄的是任务会话：只取开始以后的，按时间插回去
     const dir = join(this.store.jobDir(jobId), "sediment");
-    const files = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".jsonl")).sort((a, b) => parseInt(a) - parseInt(b)) : [];
+    const files = listFiles(dir)
+      .filter((name) => name.endsWith(".jsonl") && Number.isFinite(parseInt(name, 10)))
+      .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
     for (const name of files) {
       const since = new Date(parseInt(name)).toISOString();
       const block = this.deriveJobSteps(jobId, join(dir, name), since);

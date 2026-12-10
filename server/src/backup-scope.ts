@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { BackupCategory, StorageCategoryKey } from "../../shared/types.ts";
+import { isDirectoryPath, listSubdirs } from "./fs-scan.ts";
 
 export const ALWAYS_SKIP_NAMES = new Set(["node_modules", ".venv", "__pycache__"]);
 export const ROOT_SKIP_NAMES = new Set(["cache", ".restore-pending"]);
@@ -147,10 +148,8 @@ export function discoverApps(home: string): AppEntry[] {
   const out: AppEntry[] = [];
   const seen = new Set<string>();
   const scanAssistantDir = (assistantsRoot: string) => {
-    if (!existsSync(assistantsRoot)) return;
-    for (const entry of readdirSync(assistantsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const appsFile = join(assistantsRoot, entry.name, "apps.json");
+    for (const name of listSubdirs(assistantsRoot)) {
+      const appsFile = join(assistantsRoot, name, "apps.json");
       const list = readJsonSafe<Array<{ id?: unknown; name?: unknown; assistantId?: unknown; dir?: unknown }>>(appsFile);
       if (!Array.isArray(list)) continue;
       for (const item of list) {
@@ -158,13 +157,13 @@ export function discoverApps(home: string): AppEntry[] {
         const dir = typeof item?.dir === "string" ? item.dir.trim() : "";
         const assistantId = typeof item?.assistantId === "string" && item.assistantId.trim()
           ? item.assistantId.trim()
-          : entry.name;
-        const name = typeof item?.name === "string" ? item.name : id;
+          : name;
+        const appName = typeof item?.name === "string" ? item.name : id;
         if (!id || !dir) continue;
         const key = `${assistantId}:${id}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        out.push({ id, assistantId, name, dir: resolve(dir) });
+        out.push({ id, assistantId, name: appName, dir: resolve(dir) });
       }
     }
   };
@@ -176,21 +175,17 @@ export function discoverApps(home: string): AppEntry[] {
 export function discoverDeliverables(home: string): JobDeliverable[] {
   const all: JobDeliverable[] = [];
   const scanRoot = (assistantsRoot: string, archived: boolean) => {
-    if (!existsSync(assistantsRoot)) return;
-    for (const aEntry of readdirSync(assistantsRoot, { withFileTypes: true })) {
-      if (!aEntry.isDirectory()) continue;
-      const jobsDir = join(assistantsRoot, aEntry.name, "jobs");
-      if (!existsSync(jobsDir)) continue;
-      for (const jEntry of readdirSync(jobsDir, { withFileTypes: true })) {
-        if (!jEntry.isDirectory()) continue;
-        const jobDir = join(jobsDir, jEntry.name);
+    for (const aName of listSubdirs(assistantsRoot)) {
+      const jobsDir = join(assistantsRoot, aName, "jobs");
+      for (const jName of listSubdirs(jobsDir)) {
+        const jobDir = join(jobsDir, jName);
         const jobJson = readJsonSafe<{ id?: unknown; assistantId?: unknown; files?: unknown }>(join(jobDir, "job.json"));
         if (!jobJson || !Array.isArray(jobJson.files) || jobJson.files.length === 0) continue;
         const workDir = join(jobDir, "work");
-        if (!existsSync(workDir)) continue;
+        if (!isDirectoryPath(workDir)) continue;
         const workRealDir = tryRealpath(workDir);
-        const assistantId = typeof jobJson.assistantId === "string" ? jobJson.assistantId : aEntry.name;
-        const jobId = typeof jobJson.id === "string" ? jobJson.id : jEntry.name;
+        const assistantId = typeof jobJson.assistantId === "string" ? jobJson.assistantId : aName;
+        const jobId = typeof jobJson.id === "string" ? jobJson.id : jName;
         for (const rawFile of jobJson.files) {
           if (typeof rawFile !== "string" || !rawFile.trim()) continue;
           const abs = resolve(rawFile.trim());
@@ -207,7 +202,7 @@ export function discoverDeliverables(home: string): JobDeliverable[] {
             realPath,
             relFromWork,
             relFromHome,
-            ...(archived ? { archived: true, archiveFolder: aEntry.name } : {}),
+            ...(archived ? { archived: true, archiveFolder: aName } : {}),
           });
         }
       }
@@ -288,20 +283,18 @@ export function walkTree(
     }
   };
 
-  if (existsSync(root)) visit(root, "");
+  if (isDirectoryPath(root)) visit(root, "");
   return { nodes, fileCount, rawBytes };
 }
 
 /** 计算 assistants/asterisk/work 的总字节数（排除 node_modules/.venv/__pycache__）。 */
 export function calculateAssistantWorkBytes(home: string): number {
   const assistantsRoot = join(home, "assistants");
-  if (!existsSync(assistantsRoot)) return 0;
   let total = 0;
-  for (const entry of readdirSync(assistantsRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const workDir = join(assistantsRoot, entry.name, "work");
-    if (!existsSync(workDir)) continue;
-    const walked = walkTree(workDir, (_rel, name) => ALWAYS_SKIP_NAMES.has(name));
+  for (const name of listSubdirs(assistantsRoot, { followSymlinks: false })) {
+    const workDir = join(assistantsRoot, name, "work");
+    if (!isDirectoryPath(workDir, { followSymlinks: false })) continue;
+    const walked = walkTree(workDir, (_rel, entryName) => ALWAYS_SKIP_NAMES.has(entryName));
     total += walked.rawBytes;
   }
   return total;

@@ -61,7 +61,7 @@ if (!metadataOnly) {
     let text = chunks.join("");
     try {
       const dir = join(process.cwd(), ".playwright-cli");
-      const files = readdirSync(dir).filter((name) => /\\.(ya?ml|md|json)$/.test(name)).map((name) => join(dir, name)).filter((path) => statSync(path).mtimeMs >= startedAt);
+      const files = readdirSync(dir).filter((name) => !name.startsWith("._") && /\\.(ya?ml|md|json)$/.test(name)).map((name) => join(dir, name)).filter((path) => { try { const st = statSync(path); return st.isFile() && st.mtimeMs >= startedAt; } catch { return false; } });
       const contents = files.map((path) => readFileSync(path, "utf8"));
       if (!text && !contents.length) return;
       const response = await fetch(relay.url, { method: "POST", headers: { ...relay.headers, "content-type": "application/json" }, body: JSON.stringify({ texts: [text, ...contents] }), signal: AbortSignal.timeout(10_000) });

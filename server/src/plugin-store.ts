@@ -9,6 +9,7 @@ import type { ProxyEnvironmentSettings } from "./network-proxy.ts";
 import { avatarSeriesDeclarations, binDeclaration, diffCapabilities, pluginCapabilities, pluginConfig, profileDeclaration, providerDeclarations, validatePluginValues, type PluginCapabilitySnapshot, type PluginConfig, type PluginConfigValue } from "./plugin-config.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { engineDir, systemDir } from "./config.ts";
+import { isDirectoryPath, isFilePath, listSubdirs } from "./fs-scan.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { markDefaultPluginUninstalled } from "./dev-team.ts";
 import { t } from "../../shared/i18n.ts";
@@ -185,7 +186,8 @@ export class PluginStore {
     const dir = join(this.dir(id), "skills");
     if (!existsSync(dir)) return [];
     if (lstatSync(dir).isSymbolicLink()) throw new Error("插件技能目录不能是符号链接");
-    return readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && existsSync(join(dir, entry.name, "SKILL.md"))).map(entry => entry.name);
+    if (!isDirectoryPath(dir, { followSymlinks: false })) return [];
+    return listSubdirs(dir, { followSymlinks: false }).filter(name => isFilePath(join(dir, name, "SKILL.md")));
   }
   icon(id: string, sourceId?: string): { content: Buffer; type: string } | null {
     const installed = this.list().some(p => p.id === id) && !sourceId;

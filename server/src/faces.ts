@@ -1,8 +1,9 @@
 // 自己做的头像：存在 HOB_HOME/avatars/faces/<头像 id>.json（格式见 shared/faces.ts 的 Face）。
 // 读出来登记进 shared/faces 的表：前后端共用的 faceById / allFaces 会用到。
 // 迁移也在这里：启动时跑一次（有标记文件就跳过），把留在助手身上的自画道具和标志物搬到头像上；迁之前备份 avatars/ 和助手档案。
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { listFiles } from "./fs-scan.ts";
 import {
   allFaces,
   customFaces,
@@ -90,14 +91,12 @@ export class FaceStore {
   load(): Face[] {
     const root = facesDir(this.home);
     const out: Face[] = [];
-    if (existsSync(root)) {
-      for (const name of readdirSync(root)) {
-        if (!name.endsWith(".json")) continue;
-        const path = join(root, name);
-        const face = readFace(path);
-        if (face) out.push(face);
-        else if (existsSync(path)) renameSync(path, `${path}.bak`);
-      }
+    for (const name of listFiles(root)) {
+      if (!name.endsWith(".json")) continue;
+      const path = join(root, name);
+      const face = readFace(path);
+      if (face) out.push(face);
+      else if (existsSync(path)) renameSync(path, `${path}.bak`);
     }
     // 没有创建时间字段：按文件写入时间排（老的在前），同一个数据目录每次顺序都一样；拿不到时间的排最后
     const born = new Map(out.map((face) => [face.id, mtimeOf(join(root, `${face.id}.json`)) ?? Number.MAX_SAFE_INTEGER]));

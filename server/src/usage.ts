@@ -1,6 +1,6 @@
 // 消耗：不另外记账，直接从会话文件里 assistant 消息的 usage 统计（见 docs/architecture.md“消耗”）。
 // 读会话文件时直接按 30 分钟 UTC 槽位累加进汇总桶并持久化到 HOB_HOME/cache/usage-rollup.json，原始记录读完即丢。
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import type {
   Settings,
@@ -17,6 +17,7 @@ import type {
 } from "../../shared/types.ts";
 import { backgroundUsageFile } from "./background-usage.ts";
 import { cacheDir } from "./config.ts";
+import { isFilePath, listFiles, listSubdirs } from "./fs-scan.ts";
 import type { SettingsStore } from "./settings.ts";
 import type { Store } from "./store.ts";
 import type { UsagePrices as PriceTable } from "./usage-prices.ts";
@@ -495,18 +496,14 @@ function slotToDayKeyer(timezone: string): (slot: number) => string {
   };
 }
 
-function readDir(path: string): string[] {
-  return existsSync(path) ? readdirSync(path) : [];
-}
-
 /** 所有任务的会话目录：在的助手和归档的助手都算。 */
 function jobSessionDirs(home: string): string[] {
   const out: string[] = [];
   const roots = [
-    ...readDir(join(home, "assistants")).map((id) => join(home, "assistants", id, "jobs")),
-    ...readDir(join(home, "archive", "assistants")).map((folder) => join(home, "archive", "assistants", folder, "jobs")),
+    ...listSubdirs(join(home, "assistants")).map((id) => join(home, "assistants", id, "jobs")),
+    ...listSubdirs(join(home, "archive", "assistants")).map((folder) => join(home, "archive", "assistants", folder, "jobs")),
   ];
-  for (const root of roots) for (const id of readDir(root)) out.push(join(root, id));
+  for (const root of roots) for (const id of listSubdirs(root)) out.push(join(root, id));
   return out;
 }
 
@@ -917,16 +914,17 @@ export class UsageService {
     const assistants = new Map<string, UsageAssistant>();
     let dirty = false;
 
-    for (const id of readDir(join(home, "assistants"))) {
+    for (const id of listSubdirs(join(home, "assistants"))) {
       const file = join(home, "assistants", id, "router.jsonl");
-      const topics = readDir(join(home, "assistants", id, "topics"))
+      const hasRouter = isFilePath(file);
+      const topics = listSubdirs(join(home, "assistants", id, "topics"))
         .map((tid) => join(home, "assistants", id, "topics", tid, "router.jsonl"))
-        .filter((path) => existsSync(path));
-      const feeds = readDir(join(home, "assistants", id, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!existsSync(file) && !topics.length && !feeds.length) continue;
+        .filter((path) => isFilePath(path));
+      const feeds = listFiles(join(home, "assistants", id, "feed")).filter((entry) => entry.endsWith(".jsonl"));
+      if (!hasRouter && !topics.length && !feeds.length) continue;
       const name = this.options.store.assistant(id)?.name ?? id;
       assistants.set(id, { id, name, archived: false });
-      if (existsSync(file) && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
+      if (hasRouter && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
       for (const topicFile of topics) {
         if (await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
       }
@@ -937,19 +935,20 @@ export class UsageService {
     }
 
     const archiveRoot = join(home, "archive", "assistants");
-    for (const folder of readDir(archiveRoot)) {
+    for (const folder of listSubdirs(archiveRoot)) {
       const file = join(archiveRoot, folder, "router.jsonl");
-      const topics = readDir(join(archiveRoot, folder, "topics"))
+      const hasRouter = isFilePath(file);
+      const topics = listSubdirs(join(archiveRoot, folder, "topics"))
         .map((tid) => join(archiveRoot, folder, "topics", tid, "router.jsonl"))
-        .filter((path) => existsSync(path));
-      const feeds = readDir(join(archiveRoot, folder, "feed")).filter((entry) => entry.endsWith(".jsonl"));
-      if (!existsSync(file) && !topics.length && !feeds.length) continue;
+        .filter((path) => isFilePath(path));
+      const feeds = listFiles(join(archiveRoot, folder, "feed")).filter((entry) => entry.endsWith(".jsonl"));
+      if (!hasRouter && !topics.length && !feeds.length) continue;
       // 归档目录名是 <助手 id>-<归档时间>，id 从归档里的档案读
       const profile = readJson(join(archiveRoot, folder, "profile.json"));
       const id = typeof profile?.id === "string" && profile.id ? profile.id : folder;
       const name = typeof profile?.name === "string" && profile.name ? profile.name : id;
       if (!assistants.has(id)) assistants.set(id, { id, name, archived: true });
-      if (existsSync(file) && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
+      if (hasRouter && await this.sync({ file, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
       for (const topicFile of topics) {
         if (await this.sync({ file: topicFile, assistantId: id, assistantName: name, source: "chat" }, seen)) dirty = true;
       }
@@ -960,14 +959,13 @@ export class UsageService {
 
     // 群会话（groups/<gid>/members/<aid>.jsonl，归档群也算）：记在成员助手名下，算对话
     const groupRoots = [
-      ...readDir(join(home, "groups")).map((gid) => ({ root: join(home, "groups", gid), archived: false })),
-      ...readDir(join(home, "archive", "groups")).map((folder) => ({ root: join(home, "archive", "groups", folder), archived: true })),
+      ...listSubdirs(join(home, "groups")).map((gid) => ({ root: join(home, "groups", gid), archived: false })),
+      ...listSubdirs(join(home, "archive", "groups")).map((folder) => ({ root: join(home, "archive", "groups", folder), archived: true })),
     ];
     for (const { root: dir } of groupRoots) {
-      for (const file of readDir(join(dir, "members"))) {
+      for (const file of listFiles(join(dir, "members"))) {
         if (!file.endsWith(".jsonl")) continue;
         const path = join(dir, "members", file);
-        if (!existsSync(path)) continue;
         const assistantId = file.slice(0, -".jsonl".length);
         const live = this.options.store.assistant(assistantId);
         const name = assistants.get(assistantId)?.name ?? live?.name ?? assistantId;
@@ -978,7 +976,7 @@ export class UsageService {
 
     for (const jobDir of jobSessionDirs(home)) {
       const file = join(jobDir, "worker.jsonl");
-      if (!existsSync(file)) continue;
+      if (!isFilePath(file)) continue;
       const cached = this.files.get(file);
       const job = cached ? undefined : this.options.store.job(basename(jobDir));
       const assistantId = cached?.assistantId ?? job?.assistantId;
@@ -987,7 +985,7 @@ export class UsageService {
       const name = live?.name ?? cached?.assistantName ?? job?.assistantName ?? assistantId;
       if (!assistants.has(assistantId)) assistants.set(assistantId, { id: assistantId, name, archived: !live });
       if (await this.sync({ file, assistantId, assistantName: name, source: "job" }, seen)) dirty = true;
-      for (const sediment of readDir(join(jobDir, "sediment"))) {
+      for (const sediment of listFiles(join(jobDir, "sediment"))) {
         if (sediment.endsWith(".jsonl")) {
           const since = Number(sediment.slice(0, -".jsonl".length));
           if (await this.sync({ file: join(jobDir, "sediment", sediment), assistantId, assistantName: name, source: "sediment", since }, seen)) {
@@ -1072,6 +1070,7 @@ export class UsageService {
     } catch {
       return this.files.delete(target.file);
     }
+    if (!stat.isFile()) return this.files.delete(target.file);
     const cached = this.files.get(target.file);
     const usable = cached
       && cached.assistantId === target.assistantId

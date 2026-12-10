@@ -3,8 +3,9 @@
 // 画风、契约、出图提示词都在代码里定死（shared/avatar-styles.ts、server/src/avatar-prompt.ts），不让模型每次现写。
 // 世界的来源可以是「按这句话新想」（调一次模型选角），也可以是「沿用当前这套」（照源系列每个头像现在的图，不调选角，只换画风）。
 // 状态存在系列的 series.json 里（design 段），设计到一半退出下次接着做；每一步的变化通过登记表刷新推给页面。
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
+import { isDirectoryPath } from "./fs-scan.ts";
 import { avatarStyleById, type AvatarStyle } from "../../shared/avatar-styles.ts";
 import {
   ANIMALS_PIXEL_SERIES,
@@ -610,12 +611,11 @@ export class AvatarSeriesDesigner {
   /** 丢掉画好的图和基准：图（json 和图）、生成过程；series.json 和参考图留着。 */
   private dropSamples(series: AvatarSeries): void {
     const dir = this.avatars.seriesDir(series.id);
-    if (existsSync(dir)) {
+    if (isDirectoryPath(dir)) {
       for (const file of readdirSync(dir)) {
         const path = join(dir, file);
         if (file === "series.json" || /^ref-\d+\./.test(file)) continue;
-        if (statSync(path).isDirectory()) rmSync(path, { recursive: true, force: true });
-        else rmSync(path);
+        rmSync(path, { recursive: true, force: true });
       }
     }
     for (const entry of [...this.avatars.list()]) {

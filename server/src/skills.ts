@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportView, SkillSource, SkillView, VisibleSkill } from "../../shared/skills.ts";
 import { assistantSkillsDir, groupSkillsDir, isSkillName, skillHead, skillIndex, listSkills, saveAssistantSkillsIndex } from "./assistant-skills.ts";
+import { isDirectoryPath, isFilePath, listSubdirs } from "./fs-scan.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import type { HobRuntime } from "./runtime.ts";
 import type { Assistant, Group } from "../../shared/types.ts";
@@ -24,24 +25,23 @@ export function generalSkillsDir(home: string): string {
  */
 export function syncGeneralIndex(dir: string): void {
   const root = resolve(dir);
-  if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return;
+  if (!isDirectoryPath(root, { followSymlinks: false })) return;
   const index = skillIndex(root);
   let changed = false;
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    if (index[entry.name]) continue;
-    let file = join(root, entry.name, "SKILL.md");
-    if (!existsSync(file)) continue;
+  for (const entryName of listSubdirs(root, { followSymlinks: false, skipHidden: true })) {
+    if (index[entryName]) continue;
+    let file = join(root, entryName, "SKILL.md");
+    if (!isFilePath(file)) continue;
     let head;
     try { head = skillHead(readFileSync(file, "utf8")); }
-    catch (error) { console.error(`跳过读不了的技能「${entry.name}」：`, error); continue; }
+    catch (error) { console.error(`跳过读不了的技能「${entryName}」：`, error); continue; }
     if (!head.description) continue;
-    const name = head.name ?? entry.name;
-    if (!isSkillName(name)) { console.error(`技能名不能当目录名，跳过：${entry.name}（name: ${name}）`); continue; }
-    if (name !== entry.name) {
+    const name = head.name ?? entryName;
+    if (!isSkillName(name)) { console.error(`技能名不能当目录名，跳过：${entryName}（name: ${name}）`); continue; }
+    if (name !== entryName) {
       const target = join(root, name);
-      if (existsSync(target)) { console.error(`技能「${entry.name}」的 name 是 ${name}，但已经有同名目录了，跳过`); continue; }
-      renameSync(join(root, entry.name), target);
+      if (existsSync(target)) { console.error(`技能「${entryName}」的 name 是 ${name}，但已经有同名目录了，跳过`); continue; }
+      renameSync(join(root, entryName), target);
       file = join(target, "SKILL.md");
     }
     const at = statSync(file).mtime.toISOString();
@@ -105,30 +105,27 @@ function builtinSkill(dir: string, file: string): VisibleSkill[] {
 function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistant["abilities"]>>): VisibleSkill[] {
   const out: VisibleSkill[] = [];
   const root = hobBuiltinSkillsDir();
-  if (existsSync(root)) {
-    for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const file = join(root, entry.name, "SKILL.md");
-      if (!entry.isDirectory() || !existsSync(file)) continue;
-      let requires: unknown;
-      try { requires = (parseFrontmatter<{ metadata?: { requires?: unknown } }>(readFileSync(file, "utf8")).frontmatter.metadata ?? {}).requires; } catch { continue; }
-      if (typeof requires === "string" && abilities[requires as keyof typeof abilities] === false) continue;
-      out.push(...builtinSkill(join(root, entry.name), file));
-    }
+  for (const name of listSubdirs(root).sort((a, b) => a.localeCompare(b))) {
+    const file = join(root, name, "SKILL.md");
+    if (!isFilePath(file)) continue;
+    let requires: unknown;
+    try { requires = (parseFrontmatter<{ metadata?: { requires?: unknown } }>(readFileSync(file, "utf8")).frontmatter.metadata ?? {}).requires; } catch { continue; }
+    if (typeof requires === "string" && abilities[requires as keyof typeof abilities] === false) continue;
+    out.push(...builtinSkill(join(root, name), file));
   }
   const playwright = bundledPlaywrightSkillDir();
-  if (desktop && existsSync(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
+  if (desktop && isDirectoryPath(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
   return out;
 }
 
 /** 只读的一档：外部记忆技能的工作副本、本机 ~/.agents/skills。Hob 管不了，只能照着用。 */
 function readOnly(root: string, source: string): VisibleSkill[] {
-  if (!existsSync(root)) return [];
   const skills: VisibleSkill[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!isSkillName(entry.name)) continue;
-    const file = join(root, entry.name, "SKILL.md");
-    if (!existsSync(file)) continue;
-    for (const skill of loadSkillsFromDir({ dir: join(root, entry.name), source }).skills) {
+  for (const name of listSubdirs(root)) {
+    if (!isSkillName(name)) continue;
+    const file = join(root, name, "SKILL.md");
+    if (!isFilePath(file)) continue;
+    for (const skill of loadSkillsFromDir({ dir: join(root, name), source }).skills) {
       if (skill.filePath !== file) continue;
       let title: string | undefined;
       try { title = skillHead(readFileSync(file, "utf8")).title; } catch { title = undefined; }
@@ -218,13 +215,12 @@ function validId(id: string): boolean {
 }
 
 function directSkills(root: string, source: string, confined = false): Skill[] {
-  if (!existsSync(root)) return [];
   const result: Skill[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!validId(entry.name) || entry.name.startsWith(".")) continue;
-    const dir = join(root, entry.name);
+  for (const name of listSubdirs(root, { skipHidden: true })) {
+    if (!validId(name)) continue;
+    const dir = join(root, name);
     const file = join(dir, "SKILL.md");
-    if (!existsSync(file)) continue;
+    if (!isFilePath(file)) continue;
     if (confined && (!contained(realpathSync(root), realpathSync(dir)) || !contained(realpathSync(dir), realpathSync(file)))) continue;
     result.push(...loadSkillsFromDir({ dir, source }).skills.filter((skill) => skill.filePath === file));
   }
@@ -244,7 +240,7 @@ export function skillViews(
     id: skill.name, name: skill.name, title: skill.title, description: skill.description, source: "hob",
     content: readFileSync(skill.path, "utf8"), enabled: !disabled.includes(`hob:${skill.name}`), overridden: false,
     version: skill.version, updatedAt: skill.updatedAt, ...(skill.origin ? { origin: skill.origin } : {}), ...(skill.fromJobId ? { fromJobId: skill.fromJobId } : {}),
-    rollbackable: existsSync(join(dirname(skill.path), ".history")) && readdirSync(join(dirname(skill.path), ".history")).some((entry) => /^\d+$/.test(entry)),
+    rollbackable: listSubdirs(join(dirname(skill.path), ".history"), { followSymlinks: false }).some((entry) => /^\d+$/.test(entry)),
   }));
   const externalSource: SkillSource = externalSourceTag === "lore" ? "lore" : "common";
   const groups: Array<{ source: SkillSource; disableTag: string; skills: Skill[] }> = [
@@ -263,7 +259,7 @@ export function skillViews(
 
 export function listImportSkills(home: string, source: SkillImportSource, userHome = homedir()): SkillImportView {
   const root = importRoot(source, userHome);
-  if (!existsSync(root)) return { found: false, skills: [], skipped: [] };
+  if (!isDirectoryPath(root)) return { found: false, skills: [], skipped: [] };
   const own = listSkills(generalSkillsDir(home));
   const skipped = readdirSync(root, { withFileTypes: true }).filter((entry) => {
     if (!entry.isSymbolicLink()) return false;
@@ -338,7 +334,7 @@ export function importSkills(home: string, source: SkillImportSource, ids: strin
           mkdirSync(snapshot, { recursive: true });
           for (const entry of readdirSync(target)) if (entry !== ".history") cpSync(join(target, entry), join(snapshot, entry), { recursive: true });
         }
-        const versions = readdirSync(history).filter((entry) => /^\d+$/.test(entry)).map(Number).sort((a, b) => b - a);
+        const versions = listSubdirs(history, { followSymlinks: false }).filter((entry) => /^\d+$/.test(entry)).map(Number).sort((a, b) => b - a);
         for (const old of versions.slice(5)) rmSync(join(history, String(old)), { recursive: true, force: true });
         // 先换到旁边的备份名下，再把新的换进去：换不进去就把旧的放回原样
         backup = join(destination, `.backup-${basename(stage)}`);

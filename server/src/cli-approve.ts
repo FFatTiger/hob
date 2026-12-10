@@ -133,6 +133,11 @@ export async function runApprove(options: RunApproveOptions): Promise<number> {
   // 直接指定审批 id 回复
   if (options.approvalId) {
     let target = pending.find((item) => item.id === options.approvalId);
+    // 前缀至少 5 个字符：只有一条待确认时，「q」「q-」或脚本里截短成空的变量不该批掉它
+    if (!target && options.approvalId.length < 5) {
+      options.stderr(`审批 ID「${options.approvalId}」太短，至少写 5 个字符（完整 ID 运行 hob approve 查看）。\n`);
+      return 1;
+    }
     if (!target) {
       const matches = pending.filter((item) => item.id.startsWith(options.approvalId!));
       if (matches.length === 1) {

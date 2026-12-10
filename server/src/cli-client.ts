@@ -6,6 +6,13 @@ import { WebSocket } from "ws";
 import type { AppSummary, Bootstrap, HobEvent } from "../../shared/types.ts";
 import { DEFAULT_CONFIG, systemDir } from "./config.ts";
 
+// 服务端来的文字（模型写的标题和回复、应用日志）会原样打到终端：解析时去掉控制字符（保留换行、制表符），
+// 免得一段 ESC 序列改写屏幕上已显示的选项，或者经 OSC 52 写进剪贴板。
+const CONTROL_CHARS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+function terminalSafe(_key: string, value: unknown): unknown {
+  return typeof value === "string" ? value.replace(CONTROL_CHARS, "") : value;
+}
+
 export interface LocalConfigSnapshot {
   configPath: string;
   exists: boolean;
@@ -214,13 +221,13 @@ export function createCliClient(options: CliClientOptions): CliClient {
       throw new Error(describeNetworkError(error), { cause: error });
     }
     if (!response.ok) {
-      const parsed = await response.json().catch(() => null) as { error?: unknown } | null;
+      const parsed = await response.text().then((text) => JSON.parse(text, terminalSafe)).catch(() => null) as { error?: unknown } | null;
       const detail = typeof parsed?.error === "string" && parsed.error ? parsed.error : `HTTP ${response.status}`;
       const error = new Error(detail) as Error & { status?: number };
       error.status = response.status;
       throw error;
     }
-    return await response.json() as T;
+    return JSON.parse(await response.text(), terminalSafe) as T;
   };
 
   const getJson = async <T>(pathname: string): Promise<T> => requestJson<T>("GET", pathname);
@@ -274,7 +281,7 @@ export function createCliClient(options: CliClientOptions): CliClient {
       });
       socket.on("message", (raw) => {
         try {
-          const event = JSON.parse(String(raw)) as HobEvent;
+          const event = JSON.parse(String(raw), terminalSafe) as HobEvent;
           if (event && typeof event.type === "string") handlers.onEvent(event);
         } catch {
           // 忽略无法解析的帧

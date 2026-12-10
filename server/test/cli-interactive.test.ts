@@ -403,10 +403,11 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
       });
     };
 
-    // 故意让 apr-10 排在 apr-1 前面，验证 apr-1 精确匹配优先
-    savePending("apr-10", "十号审批");
-    savePending("apr-1", "一号审批");
+    // 故意让 apr-20 排在 apr-2 前面，验证 apr-2 精确匹配优先
+    savePending("apr-20", "二十号审批");
+    savePending("apr-2", "二号审批");
     savePending("apr-123", "一二三号审批");
+    savePending("apr-124", "一二四号审批");
     savePending("apr-rel", "发布 demo-app v1.0.0", {
       appRelease: {
         jobId: "j-rel",
@@ -443,39 +444,47 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
     })).toBe(1);
     expect(missingIdErr.join("")).toContain("必须指定审批 ID");
 
-    // 2. 歧义前缀报错并列出候选 ID 与标题，不静默批准任何项
+    // 2. 歧义前缀报错并列出候选 ID 与标题，不静默批准任何项；太短的前缀直接拒绝
     const ambigErr: string[] = [];
-    expect(await runCli(["approve", "--home", hob.home, "apr-", "A"], {
+    expect(await runCli(["approve", "--home", hob.home, "apr-12", "A"], {
       stdout: () => undefined,
       stderr: (s) => ambigErr.push(s),
       fetchImpl,
     })).toBe(1);
     expect(ambigErr.join("")).toContain("匹配到多个待确认项");
-    expect(ambigErr.join("")).toContain("apr-10（十号审批）");
-    expect(ambigErr.join("")).toContain("apr-1（一号审批）");
-    expect(hob.runtime.store.approval("apr-10")?.status).toBe("pending");
-    expect(hob.runtime.store.approval("apr-1")?.status).toBe("pending");
+    expect(ambigErr.join("")).toContain("apr-123（一二三号审批）");
+    expect(ambigErr.join("")).toContain("apr-124（一二四号审批）");
+    expect(hob.runtime.store.approval("apr-123")?.status).toBe("pending");
+    expect(hob.runtime.store.approval("apr-124")?.status).toBe("pending");
+    const shortErr: string[] = [];
+    expect(await runCli(["approve", "--home", hob.home, "apr-", "A"], {
+      stdout: () => undefined,
+      stderr: (s) => shortErr.push(s),
+      fetchImpl,
+    })).toBe(1);
+    expect(shortErr.join("")).toContain("太短");
 
-    // 3. 精确匹配 apr-1 优先于排在前面的 apr-10
-    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-1", "A"], {
+    // 3. 精确匹配 apr-2 优先于排在前面的 apr-20
+    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-2", "A"], {
       stdout: () => undefined,
       stderr: () => undefined,
       fetchImpl,
     })).toBe(0);
-    expect(hob.runtime.store.approval("apr-1")?.status).toBe("answered");
-    expect(hob.runtime.store.approval("apr-10")?.status).toBe("pending");
+    expect(hob.runtime.store.approval("apr-2")?.status).toBe("answered");
+    expect(hob.runtime.store.approval("apr-20")?.status).toBe("pending");
     await hob.runtime.router.waitIdle("hob");
 
-    // 4. 唯一前缀可正常匹配
-    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-12", "B"], {
+    // 4. 唯一前缀可正常匹配（apr-2 已经答过，不再算待确认）
+    expect(await runCli(["approve", "--home", hob.home, "--no-color", "apr-2", "B"], {
       stdout: () => undefined,
       stderr: () => undefined,
       fetchImpl,
     })).toBe(0);
-    expect(hob.runtime.store.approval("apr-123")?.chosen).toBe("B");
+    expect(hob.runtime.store.approval("apr-20")?.chosen).toBe("B");
     await hob.runtime.router.waitIdle("hob");
 
-    // 5. appRelease 发布确认卡在列表中标注并在 CLI 拒绝快捷确认
+    // 5. appRelease 发布确认卡在列表中标注并在 CLI 拒绝快捷确认；标题里的控制字符不原样打到终端
+    savePending("apr-esc", "看起来\u001b[1A\u001b[2K正常");
     const listOut: string[] = [];
     expect(await runCli(["approve", "--home", hob.home, "--no-color"], {
       stdout: (s) => listOut.push(s),
@@ -485,6 +494,8 @@ describe("hob CLI 二期互动命令（ask、approve、apps）", () => {
       fetchImpl,
     })).toBe(0);
     expect(listOut.join("")).toContain("应用发布确认卡（demo-app v1.0.0）");
+    expect(listOut.join("")).toContain("看起来[1A[2K正常");
+    expect(listOut.join("")).not.toContain("\u001b");
 
     const relErr: string[] = [];
     expect(await runCli(["approve", "--home", hob.home, "apr-rel", "A"], {

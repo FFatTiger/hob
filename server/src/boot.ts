@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { engineDir, resolveHome } from "./config.ts";
-import { applyPendingRestore } from "./backup-restore.ts";
+import { applyPendingRestore, checkHobRunning, formatHobRunningStartupError } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import { ensurePlaywrightCli } from "./playwright-cli.ts";
@@ -76,6 +76,11 @@ export function applyEngineEnv(env: NodeJS.ProcessEnv, home: string): LocalConfi
 /** 命令行入口：`tsx server/src/boot.ts` 和 npm 包的 `hob` 命令都走这里。 */
 export function boot(): void {
   const home = resolveHome();
+  const running = checkHobRunning(home);
+  if (running.running) {
+    console.error(formatHobRunningStartupError(home, running));
+    process.exit(1);
+  }
   // 待恢复内容必须在加载任何数据或迁移之前套用，失败则保留 .restore-pending 并阻止启动
   try {
     applyPendingRestore(home);

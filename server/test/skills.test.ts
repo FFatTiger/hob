@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { importSkills, listImportSkills, skillViews, visibleSkills, loadedVisibleSkills } from "../src/skills.ts";
+import { hobBuiltinSkillsDir, importSkills, listImportSkills, skillViews, visibleSkills, loadedVisibleSkills } from "../src/skills.ts";
 import { archiveSkill } from "../src/assistant-skills.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { saveLoreConnection, testLoreConnection } from "../src/memory/providers/lore.ts";
@@ -60,7 +60,7 @@ describe("技能来源", () => {
       expect(hob.runtime.pi.loreSkillPaths).toEqual([loreRoot]);
       const skills = visibleSkills(hob.runtime, "hob", undefined, join(hob.home, "user"));
       const opened = await hob.runtime.pi.open({ file: join(hob.home, "session.jsonl"), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(skills) });
-      const loaded = opened.session.resourceLoader.getSkills().skills;
+      const loaded = opened.session.resourceLoader.getSkills().skills.filter((skill) => !skill.filePath.startsWith(hobBuiltinSkillsDir()));
       expect(loaded.map((skill) => skill.name).sort()).toEqual(["commononly", "loreonly", "own", "shared"]);
       expect(loaded.find((skill) => skill.name === "shared")?.description).toBe("Hob 优先");
       expect(opened.session.systemPrompt).toContain("loreonly");

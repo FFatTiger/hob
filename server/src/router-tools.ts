@@ -40,7 +40,7 @@ import { searchTools } from "./search.ts";
 import { searchPluginsTool } from "./search-plugins.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { assistantSkillsDir, groupSkillsDir, listSkills } from "./assistant-skills.ts";
-import { bundledPlaywrightSkillDir, generalSkillsDir, notEditable, skillDirOf, visibleSkills } from "./skills.ts";
+import { bundledPlaywrightSkillDir, generalSkillsDir, hobBuiltinSkillFile, notEditable, skillDirOf, visibleSkills } from "./skills.ts";
 import { jobView, reviewedSkillsText } from "./job-view.ts";
 import { handoverEvent } from "./groups.ts";
 import { sessionOrigin } from "./origin.ts";
@@ -62,14 +62,14 @@ const SCHEDULES_DESCRIPTION = "一个或多个；可以是 cron 表达式，也�
 /** once 的参数说明。 */
 const ONCE_DESCRIPTION = "可选。为 true 时设置为仅运行一次：没有检查脚本的，运行一次后停止；有检查脚本的，第一次有输出后停止。已停止的定时任务还在，可以重新启用。";
 
+const ROUTINE_CHECK_SKILL = "hob-routine-check";
+const routineCheckSkillHint = () => `写法见技能 ${ROUTINE_CHECK_SKILL}：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
 /** 检查脚本参数：create_routine 和 update_routine 共用。 */
-const CHECK_DESCRIPTION = "可选。到执行时间先运行的 bash 脚本，填脚本全文：没有输出就这次什么都不做；有输出时，then 为 notify 就把输出作为提醒发到对话，为 job 就把输出和任务内容一起交给你处理。每次有输出都会这样处理一次，不看上一次的处理完没有：同一件事连着输出几次，就会处理几次；只该处理一次的，在状态文件里记下已经输出过的，下次跳过。脚本里要调用你的工具（包括插件），用 node 运行 JS，全局对象 tools 就是你能用的工具。脚本在这个定时任务自己的目录里运行，状态文件存在当前目录，记住上次看到哪里；第一次运行还没有状态时只记下现状，不输出。非零退出算检查失败。脚本用到的其他文件也放在这个目录，跟着定时任务走。";
-
-const checkDescription = (group: boolean) => group ? CHECK_DESCRIPTION.replace("then 为 notify 就把输出作为提醒发到对话，为 job 就把输出和任务内容一起交给你处理", "then 为 notify 就把输出作为提醒发到群里，为 job 就把输出和任务内容一起交给群主处理") : CHECK_DESCRIPTION;
-const checkParam = (group: boolean) => Type.Object({
+const checkDescription = () => `可选。到执行时间先运行的 bash 脚本，填脚本全文：没有输出就这次什么都不做，有输出才按 then 处理。脚本怎么写（状态记在哪、怎么调你的工具、存之前怎么验）在技能 ${ROUTINE_CHECK_SKILL} 里，写之前读一遍：${hobBuiltinSkillFile(ROUTINE_CHECK_SKILL)}`;
+const checkParam = (group: boolean, withDescription = true) => Type.Object({
   script: Type.String({ description: "bash 脚本全文" }),
   then: Type.Union([Type.Literal("notify"), Type.Literal("job")], { description: group ? "有输出时怎么办。notify：把输出原样发到群里提醒用户，不叫醒群主，任务内容不会执行；job：把输出和任务内容一起交给群主，由群主处理。要看了输出再判断、再动手的，填 job。" : "有输出时怎么办。notify：把输出原样发到对话提醒用户，不叫醒你，任务内容不会执行；job：把输出和任务内容一起交给你，由你处理。要看了输出再判断、再动手的，填 job。" }),
-}, { description: checkDescription(group) });
+}, ...(withDescription ? [{ description: checkDescription() }] : []));
 
 const QUESTION_INPUTS: readonly ApprovalQuestionInput[] = ["text", "multiline", "number", "date", "time"];
 
@@ -303,9 +303,13 @@ export function buildRouterTools(
   const trialFact = async (routine: Routine): Promise<string> => {
     if (!routine.check) return "";
     const result = await routines.trial(routine);
-    if (result.outcome === "failed") return `\n检查脚本试跑失败：${result.reason}。到执行时间也会这样失败。脚本按 bash 执行，用别的语言写的，要在脚本里调用解释器，比如 python3 - <<'EOF' … EOF；要用的文件还没写好的，写好后再用 update_routine 改一次脚本，会再试跑。`;
-    if (result.outcome === "hit") return `\n检查脚本试跑有输出（第一次跑应该只记下现状、不输出）：${result.output}`;
+    if (result.outcome === "failed") return `\n检查脚本试跑失败：${result.reason}。到执行时间也会这样失败。脚本按 bash 执行，用别的语言写的，要在脚本里调用解释器，比如 python3 - <<'EOF' … EOF；要用的文件还没写好的，写好后再用 update_routine 改一次脚本，会再试跑。${routineCheckSkillHint()}`;
+    if (result.outcome === "hit") return `\n检查脚本试跑有输出（第一次跑应该只记下现状、不输出）：${result.output}\n${routineCheckSkillHint()}`;
     return "\n检查脚本试跑通过，已记下现状。";
+  };
+  const routineFail = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    return fail(message === "检查脚本是空的。" || message === "check.then 只能填 notify 或 job。" ? `${message}${routineCheckSkillHint()}` : message);
   };
   /** 技能名对应的那份（看得到的里面找）；只读的、没有的都返回一句说清的话。 */
   const findSkill = (id: string, name: string) => {
@@ -960,7 +964,7 @@ export function buildRouterTools(
           profileChanged(target.id);
           return ok(`定时任务「${routine.name}」已创建${isGroupTopic || isAssistantTopic ? "，到执行时间会在这个话题里执行" : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。它的目录是 ${routines.dir(routine)}，检查脚本在这里运行；脚本要用的其他文件，可以分派任务写到这个目录。${await trialFact(routine)}`);
         } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
+          return routineFail(error);
         }
       },
     },
@@ -974,7 +978,7 @@ export function buildRouterTools(
         instruction: Type.Optional(Type.String()),
         schedules: Type.Optional(Type.Array(Type.String({ description: "cron 表达式或具体时间" }), { description: SCHEDULES_DESCRIPTION })),
         active: Type.Optional(Type.Boolean()),
-        check: Type.Optional(Type.Union([checkParam(!!groupId), Type.Null()], { description: `${checkDescription(!!groupId)}传 null 去掉检查。` })),
+        check: Type.Optional(Type.Union([checkParam(!!groupId, false), Type.Null()], { description: `${checkDescription()}。传 null 去掉检查。` })),
         once: Type.Optional(Type.Boolean({ description: ONCE_DESCRIPTION })),
         ...(assistant().primary && !groupId ? { assistantId: Type.Optional(Type.String({ description: "可选，改哪个助手的；不填是你自己的" })) } : {}),
       }),
@@ -1000,7 +1004,7 @@ export function buildRouterTools(
           const where = routinePlace(routine);
           return ok(`已修改${where ? `「${routine.name}」（${where}）` : ""}${routineFact(routine.schedules, routine.check, routine.once, !!groupId)}。目录是 ${routines.dir(routine)}。${params.check ? await trialFact(routine) : ""}`);
         } catch (error) {
-          return fail(error instanceof Error ? error.message : String(error));
+          return routineFail(error);
         }
       },
     },

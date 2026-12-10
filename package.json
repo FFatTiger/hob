@@ -1,6 +1,6 @@
 {
   "name": "hob-bot",
-  "version": "1.25.0",
+  "version": "1.26.0",
   "description": "A self-hosted personal assistant that runs real work as background jobs.",
   "license": "MIT",
   "repository": {
@@ -25,9 +25,11 @@
   "scripts": {
     "dev:server": "tsx watch server/src/boot.ts",
     "dev:web": "vite",
-    "build": "vite build && tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build-web.mjs && tsc -p tsconfig.json --noEmit",
+    "build:web-release": "node scripts/build-web-release.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "tsx server/src/boot.ts",
+    "check:skills": "node scripts/check-skill-freshness.mjs",
+    "start": "node --import tsx server/src/boot.ts",
     "test": "vitest run",
     "test:visual": "vitest run --config vitest.visual.config.ts",
     "update-lore": "node scripts/update-lore.mjs",

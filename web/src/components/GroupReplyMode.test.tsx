@@ -62,6 +62,9 @@ const state = vi.hoisted(() => ({
 
 vi.mock("../store.ts", () => ({
   useApp: () => state,
+  useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
+  getState: () => state,
   composerDraft: () => ({ text: "", quote: null, attachments: [] }),
   groupById: (s: any, id: string | null) => s.groups.find((g: any) => g.id === id),
   groupChatItems: (s: any, id: string) => s.groupItems[id] ?? [],
@@ -105,6 +108,10 @@ vi.mock("../store.ts", () => ({
   removeAttachment: vi.fn(),
   loadOlderItems: vi.fn(),
   loadOlderGroupItems: vi.fn(),
+  loadNewerItems: vi.fn(),
+  loadNewerGroupItems: vi.fn(),
+  jumpToLatestItems: vi.fn(),
+  jumpToLatestGroupItems: vi.fn(),
   photoUrl: (p: string) => p,
   focusComposer: vi.fn(),
   updateRule: vi.fn(),

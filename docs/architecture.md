@@ -465,9 +465,11 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 | 范围 | 谁能用 | 放在哪 |
 |---|---|---|
-| 通用 | 所有助手 | `HOB_HOME/skills`（能改的那一档）；Lore、本机 `~/.agents/skills` 和 Hob 自带的 `playwright-cli` 技能只读 |
+| 通用 | 所有助手 | `HOB_HOME/skills`（能改的那一档）；Lore、本机 `~/.agents/skills` 和 Hob 自带的技能只读 |
 | 本群 | 这个群的成员，在这个群里（含话题，用所属群的） | `groups/<群>/skills` |
 | 助手自己 | 这个助手，单聊和它在的群里都能用 | `assistants/<id>/skills` |
+
+**自带技能**（`server/src/builtin-skills/<名字>/SKILL.md`，随包发出，只读；云桌面开着时另有 `playwright-cli`）：一个模块「决定要用以后怎么做」的详细内容写成一份，比如应用的端口和数据目录、卡片的组件写法。系统提示词和工具说明里只留模型第一时间要知道的：这个东西是什么、什么时候该用、为什么；工具说明里用一句话指到对应的技能（`hobBuiltinSkillFile(名字)` 给路径），用错时的报错也指过去。清单里一份技能占一行，正文用到时才读。frontmatter 的 `metadata.requires` 写一项能力（`exec`、`write`、`image`）时，没开这项能力的助手看不到它。`metadata.sources` 写这份技能讲的是哪些源文件，发版前 `npm run check:skills`（`scripts/check-skill-freshness.mjs`）列出源文件在技能之后又改过的那几份，逐份核对后才发。
 
 同名时按本群 → 助手自己 → `HOB_HOME/skills` → Lore → `~/.agents/skills` 取第一份，被盖住的不出现；设置里停用的通用技能不出现（`settings.skills.disabled`，键是 `hob:名字` / `lore:名字` / `common:名字`）。本群和自己的技能停用后还在清单里（带 `enabled`），只是不加载、不进提示词，能改、能删、能重新开。
 
@@ -505,11 +507,11 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 插件可以在 `extensions["com.hob.plugins"].profiles` 声明多套配置，值是 `{ "title": "邮箱" }`；未声明的插件继续使用单份 `plugin.config`。声明后，`system/plugins.json` 使用 `profiles: [{ id, name, config }]`，敏感值放在 `plugin:<id>:profile:<profile id>:config:<key>`，profile id 由 Hob 生成并保持不变。`${hob.profiles}` 在启动插件时替换成 JSON 字符串 `[{ "name": "工作邮箱", "config": { "EMAIL_ADDRESS": "…" } }]`，只包含必填项完整的配置；这类插件不能使用 OAuth，也不能引用 `${user_config.X}`。
 
-插件声明 `userConfig`（`type: "file"` 的配置项在网页里选文件上传，存的是文件的文本内容，最大 64 KB，不是服务器上的路径）；MCP 配置中允许的位置用 `${user_config.KEY}` 引用，普通 `${VAR}` 自动推为必填敏感项。通用路径变量 `${hob.root}` 指 Hob 安装目录，`${hob.plugin_root}` 指已安装的插件目录，`${hob.plugin_data}` 指持久数据目录 `HOB_HOME/plugin-data/<id>`（按需创建）。必填项缺失时服务不连接。`mcp.json` 的服务条目除 MCP 通用字段（`command` / `args` / `env` / `cwd` / `url` / `headers` / `timeout` / `enabled`）外，还可以写 `singleConnection: true`：这个服务同一时间只能跑一份（见下文连接池）；非布尔值在安装、更新和设置里都会报错说清是哪个服务的哪个字段。启动时将旧 `system/engine/mcp.json` 各服务迁移为自定义插件，完成后原文件改名为 `mcp.json.bak`；迁移失败保留原文件和原因。
+插件声明 `userConfig`（`type: "file"` 的配置项在网页里选文件上传，存的是文件的文本内容，最大 64 KB，不是服务器上的路径）；MCP 配置中允许的位置用 `${user_config.KEY}` 引用，普通 `${VAR}` 自动推为必填敏感项。通用路径变量 `${hob.root}` 指 Hob 安装目录，`${hob.plugin_root}` 指已安装的插件目录，`${hob.plugin_data}` 指持久数据目录 `HOB_HOME/plugin-data/<id>`（按需创建）。必填项缺失时服务不连接。`mcp.json` 的服务条目除 MCP 通用字段（`command` / `args` / `env` / `cwd` / `url` / `headers` / `timeout` / `enabled`）外，还可以写 `singleConnection: true`：这个服务同一时间只能跑一份（见下文连接池）；以及 `startTimeout`（秒，默认 120），只管连接时的 `initialize` 冷启动，不挤占每次调用的 `timeout`（默认 15）；类型或范围不对在安装、更新和设置里都会报错说清是哪个服务的哪个字段。启动时将旧 `system/engine/mcp.json` 各服务迁移为自定义插件，完成后原文件改名为 `mcp.json.bak`；迁移失败保留原文件和原因。
 
 「邮箱」插件从 Hob 安装目录的 `server/mcp/email.mjs` 启动自带的 Node MCP 服务；启动时将已安装邮箱插件的旧服务路径迁移到新位置。服务以 IMAP 和 SMTP 连接邮箱；保存的附件位于 `HOB_HOME/plugin-data/email/`。未填写服务器时依次查内置表、域名的 HTTPS 自动配置、Thunderbird 配置库、MX 对应的企业邮箱内置表，最后从 MX 主机逐段去掉前缀，在 Thunderbird 配置库里查剩余域名。识别结果按域名在服务进程内缓存；配置页的选填项收在「更多设置」里。
 
-`PluginHost` 在进程内管理每个已启用服务的连接和状态，助手单聊、群会话和任务共享这些连接。一条连接同一时刻只跑一次工具调用：都在忙时新来的调用另开一条（stdio 再起一个进程，HTTP 再开一个会话），调用结束后放回池里复用，多出来的空闲连接一分钟后关掉。MCP 的 `elicitation/create` 请求不带父调用的 id，靠这个「一条连接一次调用」把确认请求对到发起它的那次调用，卡片因此进对的对话或任务；没有任何调用在进行时（插件空闲时乱发）回 `decline`。服务的状态、工具列表、OAuth 登录和配置打码仍每个服务一份，多开连接不另算。有的服务同一时间只能跑一份（独占浏览器配置、端口、锁文件，或把登录状态放在进程内存里），在 `mcp.json` 的服务条目里写 `singleConnection: true`：这类服务永远只开那一条连接，同时来的调用按先后排队，一个跑完再跑下一个，确定归属的方式不变（一条连接上还是只有一个调用）；排队时间不算进一次调用的 MCP 超时，排着的调用可以被取消（调用方放弃它就不再进插件）。没声明的照常多开。stdio 服务连续 10 分钟没有工具调用会关闭本地进程并保留上次的工具列表，下次调用时自动重新连接，插件页照样显示「已连接」（停没停是内部省内存的事，不让用户操心）；声明 `extensions.com.hob.plugins.keepAlive: true` 的插件保持运行，远程 MCP 不受这条闲置停止规则影响。工具均从 `pluginToolsForAssistant` 按助手范围取得。助手还可用 `search_plugins` 查询插件市场及已安装的自定义插件：未安装、停用或未分配、缺配置或连接失败、已连接分别报告对应状态；后台任务没有此工具。工具名由插件 id 和服务工具名组成；插件超过 10 个工具时按需搜索（tool_search），否则直接提供；不给用户选。服务报错返回原因，结果经 pi-mcp 限制大小。设置变化重连服务并释放空闲会话，忙的会话在本轮后释放。OAuth 发现授权服务器，令牌保存在密钥文件，浏览器的 Origin 决定回调地址；需要重新授权时显示状态。旧 `/api/mcp*` 接口由 `/api/plugins*` 取代。
+`PluginHost` 在进程内管理每个已启用服务的连接和状态，助手单聊、群会话和任务共享这些连接。一条连接同一时刻只跑一次工具调用：都在忙时新来的调用另开一条（stdio 再起一个进程，HTTP 再开一个会话），调用结束后放回池里复用，多出来的空闲连接一分钟后关掉。MCP 的 `elicitation/create` 请求不带父调用的 id，靠这个「一条连接一次调用」把确认请求对到发起它的那次调用，卡片因此进对的对话或任务；没有任何调用在进行时（插件空闲时乱发）回 `decline`。服务的状态、工具列表、OAuth 登录和配置打码仍每个服务一份，多开连接不另算。有的服务同一时间只能跑一份（独占浏览器配置、端口、锁文件，或把登录状态放在进程内存里），在 `mcp.json` 的服务条目里写 `singleConnection: true`：这类服务永远只开那一条连接，同时来的调用按先后排队，一个跑完再跑下一个，确定归属的方式不变（一条连接上还是只有一个调用）；排队时间不算进一次调用的 MCP 超时，排着的调用可以被取消（调用方放弃它就不再进插件）。没声明的照常多开。stdio 服务默认常驻（在 `system/plugins.json` 记 `runMode`，未写时按 `resident` 常驻算，不写迁移文件）：Hob 启动、插件装好/启用、改配置后主动拉起，进程退出按退避重连；用户可在插件详情页切为「闲置休眠」（`idle`），切回「常驻」立即拉起。设为闲置休眠的 stdio 服务连续 10 分钟没有工具调用会关闭本地进程并保留上次的工具列表，下次调用先等它连上（算启动时限，默认 120 秒，可由 `mcp.json` 的 `startTimeout` 改）再算本次调用的 `timeout`，启动超时单独报明等了多久及 stderr；声明 `extensions.com.hob.plugins.keepAlive: true` 的插件表示它不能休眠（界面不显示切换项，接口拒改，保持常驻），多开临时连接（1 分钟）和远程 MCP 不受影响。工具均从 `pluginToolsForAssistant` 按助手范围取得。助手还可用 `search_plugins` 查询插件市场及已安装的自定义插件：未安装、停用或未分配、缺配置或连接失败、已连接分别报告对应状态；后台任务没有此工具。工具名由插件 id 和服务工具名组成；插件超过 10 个工具时按需搜索（tool_search），否则直接提供；不给用户选。服务报错返回原因，结果经 pi-mcp 限制大小。设置变化重连服务并释放空闲会话，忙的会话在本轮后释放。OAuth 发现授权服务器，令牌保存在密钥文件，浏览器的 Origin 决定回调地址；需要重新授权时显示状态。旧 `/api/mcp*` 接口由 `/api/plugins*` 取代。
 
 - **工具插件登录（`_meta["hob/login"]`）**：工具插件可在 MCP 服务中放置对模型不可见的工具（`_meta.ui.visibility: ["app"]`），并以 `_meta["hob/login"]` 标明用途：`status`（返回 `{ signedIn, optional?, account?, detail? }`，`detail` 支持 Markdown 链接；`optional: true` 表示不登录也能用，比如已经填了令牌，这时登录只是附加选项，不显示「未登录」，登录按钮变成一行里的文字按钮，按钮上的字可以用 `startLabel` 给）、`start`（返回 `{ kind: "device_code", url, userCode, expiresAt?, interval? }` 或 `{ kind: "done" }`）、`poll`（返回 `{ state: "pending" | "done" | "error", message? }`）、`logout`。令牌由插件自行存在 `${hob.plugin_data}`（建议 0600）并自行续期，Hob 不经手令牌。`PluginHost` 在服务连接后查询初始 `status` 并随 `PluginView.login` 暴露；HTTP 接口为 `GET /api/plugins/:id/login/status` 与 `POST /api/plugins/:id/login/{start,poll,logout}`，插件返回的报错原样透传。插件列表对声明登录但 `signedIn` 为 `false` 的插件显示「未登录」（与「待配置」并列）；详情页在配置项上方显示登录状态行，设备码登录直接复用供应商插件的 `DeviceCodeLoginCard`。
 - **插件自带命令与 `hob/command`**：插件可在 `plugin.json` 的 `extensions["com.hob.plugins"].bin` 声明插件内的相对目录（禁止越界与符号链接）。从 git 源、JSON 源或随包目录安装时均确保命令目录内文件具备可执行权限。插件启用且分配给该助手时，该目录进入该助手单聊与群会话 `bash`、后台任务 `bash` 以及定时检查脚本的 `PATH`，顺序为 Hob 自带命令目录（`engineDir/bin`）→ 已启用且分配的插件命令目录（按安装顺序）→ 原有 `PATH`；停用或取消分配后下一条命令不再带入。插件令牌和配置不放进命令环境变量；命令需要向插件取凭据或调用内部能力时，使用这条命令的 `HOB_TOOLS_URL` 与临时 `HOB_TOOLS_TOKEN` 调脚本工具本地接口：标了 `_meta["hob/command"]: true` 的隐藏工具允许命令调用（不出现在 `tools.$list()` 中，对模型不可见），未标的隐藏工具命令也调不到；凭据在命令结束或会话释放时作废。
@@ -738,6 +740,8 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 - `aboutYou` 进了所有助手的系统提示词（“关于用户”一节：填了哪行出哪行，全空就不出）。
 - 密码：`config.json` 只存 scrypt 哈希（带盐）；首次启动时把明文 `password` 或 `HOB_PASSWORD` 转成哈希写回。`POST /api/password {old, new}` 旧的不对 → 403。
 - 密钥（服务商 Key、图像生成 Key）存 `HOB_HOME/system/secrets.json`，0600、原子写，接口只写不读回。
+- **统一登记表（`server/src/settings-areas.ts`）**：把设置页的 18 块配置与只读信息（`general`、`appearance`、`rules`、`push`、`providers`、`models`、`memory`、`image`、`knowledge`、`search`、`skills`、`desktop`、`apps`、`work`、`storage`、`usage`、`background`、`about`）集中登记，HTTP 设置接口（`server/src/http.ts`）与主助手设置工具共用同一份参数校验、持久化、连接测试和生效动作（重载定时、清理或重置会话、更新全局代理、刷新知识库/记忆/目录等），修改后统一广播 `HobEvent { type: "settings", settings }` 让已打开的设置页与组件实时刷新；另有五项不可撤销或影响登录/数据的操作（`UI_ONLY_ACTIONS`：改登录密码、从备份恢复、立即执行清理、迁移数据目录、删除服务商）只保留在界面，不开放给工具。
+- **主助手设置工具（`server/src/settings-tools.ts`）**：仅对 `primary: true` 的主助手在 1 对 1 主对话中提供 `show_settings`、`update_settings`、`request_secret`（其他助手、任务、群聊与话题均不提供）。代码层面硬性拦住三类风险：修改默认对话模型或活跃对话模型正在使用的自定义服务商传输配置前，先发最短探测请求验证连通，不通则拒绝保存；`update_settings` 的 `changes` 中若出现密钥字段一律拒绝，必须改用 `request_secret` 发密码卡由用户直接写入 `secrets.json`（明文不经模型上下文，不进 `cards.json`、会话文件、事件流或工具返回）；命中 `UI_ONLY_ACTIONS` 时明确拒绝并指到设置界面路径。每次 `update_settings` 产生实际变更时，在对话中落一条居中的灰色系统提示（`kind: "note"`, `icon: "info"`，「设置已修改 · …」）。
 
 ## 思考档
 
@@ -812,7 +816,7 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 ## PWA 与推送
 
 - 可安装：`web/public/manifest.webmanifest`（Hob，standalone）+ `web/public/icons/` 的图标（192 / 512 any、512 maskable、apple-touch-icon 180、favicon 32）。图标由 `node scripts/make-icons.mjs` 把 hob 像素火苗截图生成，出图提交进仓库。
-- Service worker（`web/public/sw.js`，手写，无依赖）：导航 network-first（断网回退缓存的 index.html），`/assets/*`、`/icons/*`、`/fonts/*` cache-first，`/api/*` 一律不拦不缓存。只在生产构建里注册（`web/src/pwa.ts`）。新版本装好不自动接管，页面提示「有新版本 · 刷新」，点了才 `skipWaiting`。
+- Service worker（`web/public/sw.js`，手写，无依赖）：导航 network-first（断网回退缓存的 index.html），`/assets/*`、`/icons/*`、`/fonts/*` cache-first，`/api/*` 一律不拦不缓存。只在生产构建里注册（`web/src/pwa.ts`）。新版本装好或服务端 `dist/web` 切换后不自动刷新，在不打扰的位置提示「刷新」控件（桌面在竖栏底部、手机在右下角），点了才 `skipWaiting` 并刷新。
 - iOS：`env(safe-area-inset-*)` 给列表页、对话页输入框、全屏页头部留出安全区。
 - Web Push：`web-push`，VAPID 密钥首次用时生成，和订阅一起存 `HOB_HOME/system/push.json`（0600、原子写）；subject 是 `mailto:` + 设置 → 通知里填的邮箱，没填用 Hob 的项目主页（Apple 不认 `mailto:…@localhost`）。推送只来自助手：助手出审批（该助手开了“需要我回答或做完时通知我”）、助手回合把一件事做完或失败时发出；任务的提问、结束都只交给助手，不直接推给用户，任务的提问也不计入首页和助手头像的「等你确认」。标题是助手名，点开跳 `/?a=<助手id>`；助手话题跳 `/#/chat/<助手id>/topic/<话题id>`；群里提的问题跳群聊页 `/#/group/<gid>`。发不发：客户端正聚焦看着这个对话（或兼容未报 target 的旧客户端）就不推；没有任何客户端在前台时马上推；有客户端在前台但停在别的对话或首页上，先记下来，等 2 分钟（常量 `PUSH_DEFER_MS`，只在内存里，重启丢掉）到点再看一眼，调用方传进来的判断说已经不用了就丢掉——对话看还有没有未读，审批看还是不是 `pending`，交互卡片看还是不是 `open`（`push.ts` 不认对话类型）；等待期间同一个对话又来了新的，只留最新的那条。推送带对话的 target 作 `tag`，`sw.js` 用它作通知的 `tag` 并 `renotify: true`，同一对话在通知中心只留最新一条，替换时照样提醒。iOS 不让静默推送撤回已经显示的通知，所以页面回到前台（启动、`visibilitychange`、重新聚焦）时取 `registration.getNotifications()`，按通知里的地址找回对应的对话（`shared/push-target.ts` 的 `targetOfPushUrl`），已经没有未读的 `close()`，还有未读的和认不出对话的留着（群列表比助手晚到，到了再收一遍）；打开某个对话时也把这个对话的通知收掉。推送服务回 404/410 或 Apple 的 `VapidPkHashMismatch`（订阅用的是旧密钥）的订阅自动删掉，其他失败写日志，「发送测试通知」如实显示原因；页面开推送时浏览器里现有订阅的公钥对不上，先退掉再重订。页面里不再用浏览器 `Notification` 提醒。
 
@@ -894,6 +898,22 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
     3. **自动清理**：总开关打开后才显示任务工作目录、缓存、迁移留下的旧备份三项勾选与各自规则/占用（保留天数、工作目录上限和磁盘剩余下限放在任务工作目录项下；勾选任务工作目录却未纳入备份时给出提示并支持一键跳到备份设置），末尾放「立即清理」与 `lastCleanup` 结果。
     4. **报错显示**：备份与清理的 `lastError` 仅在总开关开启且 `lastErrorAt` 晚于最近一次成功、最近一次修改设置（`lastConfigChangedAt`）和最近一次打开总开关（`lastEnabledAt`）时显示。
   - HTTP 接口：`GET /api/storage`、`POST /api/storage/refresh`、`POST /api/storage/cleanup`、`PUT /api/jobs/:id/keep-work`、`GET/PUT /api/backup`、`POST /api/backup/{test,run,inspect,restore}`、`DELETE /api/backup/restore`、`GET /api/backup/{recovery-kit,archives}`。
+
+## 部署与上线
+
+- **判断「只改了前端」的规则**：对比本次上线与上次上线之间的文件变更。只改了 `web/`、`docs/`、`.scratch/` 时算「只改了前端」，无需重启服务；改了 `shared/`（前后端共用契约）、`server/`、`bin/`、`scripts/`、`package.json` 或依赖锁文件等任何一项时，都算前后端改动，需要走排空重启。
+- **只改前端（不重启直接切换，`scripts/build-web-release.mjs`）**：
+  - 执行 `npm run build:web-release`：先把前端编进 `dist/web-releases/<构建号>/` 的临时目录，确认生成 `index.html` 后，通过软链接 + `rename` 原子切换 `dist/web` 指向它（构建失败时 `dist/web` 保持不变）。首次从真实目录切换为软链接时，会先把旧目录内容备份进 `dist/web-releases/` 再切换。
+  - 默认保留最近 3 个版本目录，更早的自动清理；服务端静态中间件（`server/src/http.ts`、`server/src/web-release.ts`）在当前 `dist/web` 找不到 `/assets/*` 时回退到最近保留的 `dist/web-releases/`，确保已经打开的旧页面按需加载旧 chunk 不会 404。
+  - `npm run build`（以及 `prepack` / npm 打包）会在构建前清理软链接，照旧输出普通目录 `dist/web`，不影响命令行安装与正式打包。
+  - 服务端监听 `dist/web` 指向变化并通过实时通道广播 `web-update`（重连时也由 `GET /api/bootstrap` 返回 `webVersion` 比对）；前端在竖栏底部（桌面）或右下角（手机）展示紧凑的「刷新」控件，用户正在输入时不自动刷新。
+- **需要重启（排空后退出，`server/src/drain.ts`）**：
+  - 向运行中的 Hob 进程发送 `SIGUSR2`（进程 PID 可从 `HOB_HOME/system/hob.lock` 读取）：
+    1. 停止启动新的后台活：定时任务、动态巡查、主动联系、闲置整理、技能沉淀（以及首页推荐、自动清理、定时备份、后台头像写特征）不再触发；排空期间到点的定时任务写入 `HOB_HOME/system/proactive.json` 的推迟队列，重启后（或排空超时恢复后）照常补跑不丢；
+    2. 用户新发来的消息仍照常处理；
+    3. 等所有进行中的对话轮次、后台任务、沉淀与收尾完成后，以退出码 `0` 正常退出，由外部进程管理器拉起新版本；
+    4. 超时（默认 30 分钟，可通过 `HOB_HOME/system/config.json` 的 `drainTimeoutMinutes`、环境变量 `HOB_DRAIN_TIMEOUT_MINUTES` 或 `HOB_DRAIN_TIMEOUT_MS` 配置）仍未空下来时，放弃排空并恢复正常调度与被推迟的定时，同时在日志写明正在忙的助手回合与任务，不强行打断。
+- **立即停止（`SIGINT` / `SIGTERM`）**：保持原行为不变，立即停止调度与任务、将进行中的对话回合写入 `HOB_HOME/system/interrupted-turns.json`，重启后自动恢复或标出中断。
 
 ## 不做（v1）
 

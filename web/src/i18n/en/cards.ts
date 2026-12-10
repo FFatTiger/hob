@@ -19,4 +19,6 @@ export const cardsEn: Record<string, string> = {
   "不能大于 {value}": "Cannot be greater than {value}",
   "补充": "Note",
   "选择日期": "Select date",
+  "Hob · 设置密钥": "Hob · Set Secret",
+  "内容只保存到本机，助手看不到": "Saved locally only; not visible to the assistant",
 };

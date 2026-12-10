@@ -79,6 +79,8 @@ export interface HobRuntime {
   scriptTools: ScriptToolCredentials;
   home: string;
   config: HobConfig;
+  /** 正在排空准备重启：不再启动新的后台活，等手上的对话和任务结束 */
+  draining: boolean;
   store: Store;
   bus: Bus;
   knowledge: KnowledgeStore;
@@ -217,10 +219,15 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
   });
   // 引擎建好、拿到之前把服务商套进去（内置的设 Key、兼容接口注册成 provider）
   options.pi.configure = (runtime) => providers.applyTo(runtime);
-  const plugins = new PluginHost(options.home, () => {
-    const { proxy, noProxy } = settings.settings.general;
-    return { proxy, noProxy };
-  });
+  const envIdleMs = Number(process.env.HOB_PLUGIN_IDLE_MS);
+  const plugins = new PluginHost(
+    options.home,
+    () => {
+      const { proxy, noProxy } = settings.settings.general;
+      return { proxy, noProxy };
+    },
+    Number.isFinite(envIdleMs) && envIdleMs > 0 ? envIdleMs : undefined,
+  );
   plugins.memory = memory;
   try { plugins.migrationErrors = plugins.store.migrateLegacy(); plugins.store.migrateEmailService(); plugins.migrationErrors.push(...plugins.store.migrateProfiles()); }
   catch (error) { plugins.migrationErrors = [error instanceof Error ? error.message : String(error)]; }
@@ -245,6 +252,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     scriptTools: new ScriptToolCredentials(),
     home: options.home,
     config: options.config,
+    draining: false,
     store,
     bus,
     avatars,
@@ -344,6 +352,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     store,
     settings,
     bus,
+    isDraining: () => runtime.draining,
     isJobActive: (jobId) => runtime.jobs.isActive(jobId),
     isCacheBusy: (name) => {
       if (name === "plugin-sources") return plugins.store.sources.list().some((s) => plugins.store.sources.isRefreshing(s.id));

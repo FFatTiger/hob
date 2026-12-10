@@ -262,10 +262,18 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
 export class JobManager {
   private workers = new Map<string, WorkerState>();
   private active = new Map<string, Job>();
+  private recent = new Map<string, Job>();
   private queue: string[] = [];
   private followUps = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
   private sediments = new Map<string, SedimentState>();
+  private pendingNotifications = new Set<Promise<unknown>>();
+
+  private trackNotification<T>(promise: Promise<T>): Promise<T> {
+    this.pendingNotifications.add(promise);
+    void promise.finally(() => { this.pendingNotifications.delete(promise); });
+    return promise;
+  }
 
   private watchdog?: NodeJS.Timeout;
   /** 测试中将模型和工具的时限调到毫秒级。 */
@@ -278,9 +286,24 @@ export class JobManager {
   private trackJob(job: Job): void {
     if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
       this.active.set(job.id, job);
+      this.recent.delete(job.id);
     } else {
       this.active.delete(job.id);
+      this.recent.set(job.id, job);
     }
+  }
+
+  /** 启动与首屏需要的任务：进行中 / 排队 / 等确认，加上最近 24 小时结束的任务（纯内存查询，不扫磁盘）。 */
+  bootstrapJobs(cutoffIso: string): Job[] {
+    const out: Job[] = [...this.active.values()];
+    for (const [id, job] of this.recent) {
+      if ((job.endedAt ?? job.createdAt) > cutoffIso) {
+        if (!this.active.has(id)) out.push(job);
+      } else {
+        this.recent.delete(id);
+      }
+    }
+    return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
   /** 正在跑、排队或等确认的群成员（纯内存查询，不扫磁盘）。 */
@@ -1090,19 +1113,23 @@ export class JobManager {
         this.store.saveRoutine(updated);
         this.bus.emit({ type: "routine", routine: updated });
         const resultsHint = backgroundSettings(this.runtime.settings.settings.general).sedimentHint;
-        void this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
-          routine: { id: routine.id, name: routine.name, jobId: job.id },
-          ...resultDetails,
-        }).catch((error) => console.error("发送定时任务结果失败：", error));
+        void this.trackNotification(
+          this.notifyAssistant(next, assistantJobResultEvent(this.runtime.home, next, { prefix: `定时任务「${routine.name}」`, toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: resultsHint }), {
+            routine: { id: routine.id, name: routine.name, jobId: job.id },
+            ...resultDetails,
+          }).catch((error) => console.error("发送定时任务结果失败：", error)),
+        );
       }
     } else if (assistant) {
       const text = assistantJobResultEvent(this.runtime.home, next, { toolCount, group: next.groupId ? this.store.group(next.groupId) : undefined, skills: resultSkills, sedimentHint: backgroundSettings(this.runtime.settings.settings.general).sedimentHint });
       if (delegationId) {
-        void this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
-          this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
-        });
+        void this.trackNotification(
+          this.runtime.router.relay(job.assistantId, text, delegationId, resultDetails).catch((error: unknown) => {
+            this.runtime.delegations.turnEnded(delegationId, error instanceof Error ? error.message : String(error), true);
+          }),
+        );
       } else {
-        void this.notifyAssistant(next, text, resultDetails).catch((error) => console.error("发送任务结果失败：", error));
+        void this.trackNotification(this.notifyAssistant(next, text, resultDetails).catch((error) => console.error("发送任务结果失败：", error)));
       }
     }
   }
@@ -1150,7 +1177,7 @@ export class JobManager {
     const worker = this.workers.get(jobId);
     if (!worker?.session) throw new Error("这个任务当前未在运行。");
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
-    const asking = worker.ask ? this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
+    const asking = worker.ask ? this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
       const answered: Approval = source === "user"
         ? { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() }
@@ -1207,6 +1234,7 @@ export class JobManager {
   }
 
   startSediment(jobId: string, options: { note?: string } = {}): void {
+    if (this.runtime.draining) throw new Error("服务正在准备重启，暂时不开始技能沉淀，请稍后再试。");
     const job = this.store.job(jobId);
     if (!job) throw new Error("任务不存在");
     if (!ENDED.includes(job.status) || this.finishing.has(jobId) || this.workers.has(jobId)) throw new Error("任务还没结束，做完以后再让它回顾。");
@@ -1224,7 +1252,7 @@ export class JobManager {
     } finally {
       if (!state.cancelled) {
         const sediment = this.store.job(job.id)?.sediment;
-        if (sediment?.status === "failed") void this.notifyAssistant(job, `任务「${job.title}」（${job.id}）沉淀完了：沉淀失败，${sediment.reason}。`, undefined, "sediment").catch((error) => console.error("发送沉淀结果失败：", error));
+        if (sediment?.status === "failed") void this.trackNotification(this.notifyAssistant(job, `任务「${job.title}」（${job.id}）沉淀完了：沉淀失败，${sediment.reason}。`, undefined, "sediment").catch((error) => console.error("发送沉淀结果失败：", error)));
       }
       if (this.sediments.get(job.id) === state) this.sediments.delete(job.id);
     }
@@ -1470,13 +1498,13 @@ export class JobManager {
   private deliveredQuestions = new Set<string>();
 
   questionDelivered(jobId: string): void {
-    const approval = this.store.approvals().find((item) => item.jobId === jobId && item.status === "pending");
+    const approval = this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending");
     if (approval) this.deliveredQuestions.add(approval.id);
   }
 
   /** 同一回合结束时，任务的提问没有被助手接住就结束它，避免永久占着等待名额。 */
   async finishUnansweredQuestions(assistantId: string, place?: Place): Promise<void> {
-    const hasUserCard = this.store.approvals().some((approval) =>
+    const hasUserCard = this.store.pendingApprovals().some((approval) =>
       approval.status === "pending" && approval.source === "router" && approval.assistantId === assistantId && samePlace(placeOf(approval), place),
     );
     if (hasUserCard) return;
@@ -1486,7 +1514,7 @@ export class JobManager {
       return place?.groupId !== undefined ? (job.startedBy ?? job.assistantId) === assistantId : job.assistantId === assistantId;
     });
     for (const job of waiting) {
-      const approval = this.store.approvals().find((item) => item.jobId === job.id && item.status === "pending");
+      const approval = this.store.pendingApprovals().find((item) => item.jobId === job.id && item.status === "pending");
       if (!approval || !this.deliveredQuestions.delete(approval.id)) continue;
       const question = approval.title;
       const expired = { ...approval, status: "expired" as const };
@@ -1605,24 +1633,60 @@ export class JobManager {
   /** 进程重启：没跑完的任务标失败。 */
   recover(): void {
     const now = new Date().toISOString();
+    const recentCutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
     const interrupted: Job[] = [];
+    this.active.clear();
+    this.recent.clear();
     for (const job of this.store.jobs()) {
       if (job.status === "running" || job.status === "queued" || job.status === "waiting") {
         const next: Job = { ...job, status: "failed", endedAt: now, statusReason: "Hob 重启，任务中断" };
         this.store.saveJob(next);
         this.bus.emit({ type: "job", job: next });
         interrupted.push(next);
-      } else if (job.sediment?.status === "running") {
-        this.setSediment(job.id);
+      } else {
+        if (job.sediment?.status === "running") {
+          this.setSediment(job.id);
+        }
+        if ((job.endedAt ?? job.createdAt) > recentCutoff && !this.recent.has(job.id)) {
+          this.recent.set(job.id, job);
+        }
       }
     }
-    for (const approval of this.store.approvals()) {
+    for (const approval of this.store.pendingApprovals()) {
       if (approval.status === "pending" && approval.source === "job") {
         this.store.saveApproval({ ...approval, status: "expired" });
       }
     }
     this.queue = [];
     this.followUps.clear();
+  }
+
+  hasActiveWork(): boolean {
+    return this.active.size > 0 || this.finishing.size > 0 || this.sediments.size > 0 || this.pendingNotifications.size > 0;
+  }
+
+  busyDetails(): string[] {
+    const out: string[] = [];
+    const seenJobs = new Set<string>();
+    for (const job of this.active.values()) {
+      seenJobs.add(job.id);
+      const assistantName = this.store.assistant(job.assistantId)?.name ?? job.assistantId;
+      out.push(`任务「${job.title}」（${job.id}，助手「${assistantName}」，状态：${job.status}）`);
+    }
+    for (const jobId of this.finishing.keys()) {
+      if (seenJobs.has(jobId)) continue;
+      const job = this.store.job(jobId);
+      const assistantName = job ? (this.store.assistant(job.assistantId)?.name ?? job.assistantId) : "";
+      out.push(`任务「${job?.title ?? jobId}」（${jobId}${assistantName ? `，助手「${assistantName}」` : ""}，正在收尾）`);
+    }
+    for (const jobId of this.sediments.keys()) {
+      const job = this.store.job(jobId);
+      out.push(`任务「${job?.title ?? jobId}」（${jobId}）技能沉淀中`);
+    }
+    if (!out.length && this.pendingNotifications.size > 0) {
+      out.push("任务结果投递中");
+    }
+    return out;
   }
 
   disposeAll(): void {

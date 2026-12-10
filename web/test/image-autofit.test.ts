@@ -46,17 +46,17 @@ describe("对话里的内联图按容器自适应", () => {
 
   it("小卡片共用的那条规则不再把图片卡固定成 --card-w（含触屏手势包装）", () => {
     // 文件卡、音视频卡照旧占满 --card-w；图片卡只留间距，宽度由 .imgcard 自己定
-    const shared = rule(".col > .filecard,\n.col > .media-audio,\n.col > .media-video");
+    const shared = rule(":is(.col, .vrow) > .filecard,\n:is(.col, .vrow) > .media-audio,\n:is(.col, .vrow) > .media-video");
     expect(decl(shared, "width")).toBe("var(--card-w)");
-    const imageOnly = rule(".col > .imgcard");
+    const imageOnly = rule(":is(.col, .vrow) > .imgcard");
     expect(decl(imageOnly, "width")).toBeUndefined();
     expect(decl(imageOnly, "margin")).toBe("var(--sp-4) 0 0");
 
     // 触屏 (hover: none) 下 .message-card-gesture 包裹同样不能把 .imgcard 拉成 --card-w
-    const touchShared = rule(".col > .message-card-gesture > :is(.filecard, .media-audio, .media-video)");
+    const touchShared = rule(":is(.col, .vrow) > .message-card-gesture > :is(.filecard, .media-audio, .media-video)");
     expect(decl(touchShared, "width")).toBe("var(--card-w)");
-    expect(css).not.toMatch(/\.col > \.message-card-gesture > :is\([^)]*\.imgcard[^)]*\)/);
-    const touchImageOnly = rule(".col > .message-card-gesture > .imgcard");
+    expect(css).not.toMatch(/:is\(\.col, \.vrow\) > \.message-card-gesture > :is\([^)]*\.imgcard[^)]*\)/);
+    const touchImageOnly = rule(":is(.col, .vrow) > .message-card-gesture > .imgcard");
     expect(decl(touchImageOnly, "width")).toBeUndefined();
     expect(decl(touchImageOnly, "margin")).toBe("var(--sp-4) 0 0");
   });

@@ -87,10 +87,15 @@ export function validate(schedules: string[], timezone: string): void {
 /** croner 调度：每个开启的定时按 schedules 起一个 Cron，增删改即时生效。 */
 export class RoutineScheduler {
   private timers = new Map<string, Cron[]>();
+  private inFlight = 0;
   /** 检查脚本的超时；测试里调小。 */
   checkTimeoutMs = CHECK_TIMEOUT_MS;
 
   constructor(private readonly runtime: HobRuntime) {}
+
+  isBusy(): boolean {
+    return this.inFlight > 0;
+  }
 
   start(): void {
     for (const routine of this.runtime.store.routines()) {
@@ -276,22 +281,32 @@ export class RoutineScheduler {
     if (!routine || !routine.active) return;
     if (routine.groupId && this.runtime.store.group(routine.groupId)?.closedAt) return;
     if (routine.topicId && this.runtime.store.assistantTopic(routine.assistantId, routine.topicId)?.closedAt) return;
+    // 排空准备重启期间到点的定时不触发：记入持久化队列，重启或排空取消后立即补跑
+    if (this.runtime.draining) {
+      this.runtime.proactive.deferRoutineForDrain(routine);
+      return;
+    }
     // 助手自己设的跟进碰在安静时段里：推到结束再送，这一次不算跑过
     if (this.runtime.proactive.shouldDeferRoutine(routine)) {
       this.runtime.proactive.deferRoutine(routine);
       return;
     }
-    let outcome: RoutineTick["outcome"] | undefined;
+    this.inFlight += 1;
     try {
-      outcome = (await this.tick(routine)).outcome;
-    } catch (error) {
-      await this.runtime.router.addItem(routine.assistantId, {
-        kind: "note",
-        icon: "routine",
-        text: t("定时任务「{name}」启动失败：{error}", { name: routine.name, error: error instanceof Error ? error.message : String(error) }),
-      }, this.place(routine));
+      let outcome: RoutineTick["outcome"] | undefined;
+      try {
+        outcome = (await this.tick(routine)).outcome;
+      } catch (error) {
+        await this.runtime.router.addItem(routine.assistantId, {
+          kind: "note",
+          icon: "routine",
+          text: t("定时任务「{name}」启动失败：{error}", { name: routine.name, error: error instanceof Error ? error.message : String(error) }),
+        }, this.place(routine));
+      }
+      await this.settle(routineId, outcome);
+    } finally {
+      this.inFlight = Math.max(0, this.inFlight - 1);
     }
-    await this.settle(routineId, outcome);
   }
 
   /** 停下来的时候到了吗：开了 once 的做得成就停；所有执行时间都跑完了也停。 */
@@ -304,9 +319,10 @@ export class RoutineScheduler {
     else if (timers.length && timers.every((cron) => cron.nextRun() === null)) await this.stopRoutine(routine, "finished");
   }
 
-  /** 到执行时间那一行：只运行一次的，顺带写明已经停了，不再另起一行。 */
+  /** 对话里标出这一次从哪开始：带检查脚本的一直在按时检查，留这一行是因为检查到了新内容，照实写；没脚本的每次到点都是一次运行。只运行一次的顺带写明已经停了。 */
   private dueNote(routine: Routine): string {
-    return routine.once ? t("定时任务「{name}」已到执行时间，仅运行一次，已停用", { name: routine.name }) : t("定时任务「{name}」已到执行时间", { name: routine.name });
+    if (routine.check) return routine.once ? t("定时任务「{name}」检查到新内容，只运行这一次，已停用", { name: routine.name }) : t("定时任务「{name}」检查到新内容", { name: routine.name });
+    return routine.once ? t("定时任务「{name}」开始运行，只运行这一次，已停用", { name: routine.name }) : t("定时任务「{name}」开始本次运行", { name: routine.name });
   }
 
   /** 停掉：和别的修改一样存盘、发事件，并在对话里留一条 note（到执行时间那行已经说过停了的不再留）。 */
@@ -364,7 +380,7 @@ export class RoutineScheduler {
     if (!group) throw new Error("定时任务所属的群不存在");
     const text = this.dueText(routine, output);
     // 到执行时间这条记录带上交给群主的全文；这一轮的来由就是它，转进话题、派任务时照原样带过去。
-    // 界面上只写一行「已到执行时间」：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
+    // 界面上只写一行（开始本次运行 / 检查到新内容）：检查到的原始内容是给群主的材料，群主看过再告诉用户该知道的
     const item = this.runtime.groups.appendItem(gid, group.ownerId, { kind: "note", icon: "routine", text: this.dueNote(routine), routineId: routine.id, request: text });
     this.recordHanded(routine);
     void this.runtime.groups

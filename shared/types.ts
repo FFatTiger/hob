@@ -313,8 +313,11 @@ export interface PluginInstallProgress {
   error?: string;
 }
 
+export type PluginRunMode = "resident" | "idle";
+
 export interface PluginView {
-  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  canSleep?: boolean;
   manifest: Record<string, unknown>;
   config: Record<string, Record<string, unknown>>;
   profiles?: PluginProfileView[];
@@ -389,7 +392,7 @@ export interface PluginLoginView {
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
-export interface PluginPatch { enabled?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
+export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
   provider: string;
@@ -1640,6 +1643,10 @@ export interface ItemsPage {
   cards?: CardRecord[];
   delegations?: Delegation[];
   hasMore: boolean;
+  /** 使用 around= 定位某条时，表示目标之后（更新方向）是否还有更多条目。 */
+  hasMoreAfter?: boolean;
+  /** 本页条目中已被用户收藏的条目 id。 */
+  starredIds?: string[];
 }
 
 export interface Profile {
@@ -1931,9 +1938,20 @@ export type UsageSource =
   | "look"
   | "avatar-cast";
 
-/** GET /api/usage 的一行：按天 × 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
+export type UsageRange = "today" | "week" | "month" | "all";
+export type UsageGranularity = "day" | "month";
+
+/** 热力图的一天合计：近一年内每天的请求、token 和按当前价格估算的花费。 */
+export interface UsageHeatmapDay {
+  day: string; // YYYY-MM-DD
+  requests: number;
+  tokens: number;
+  cost: number;
+}
+
+/** GET /api/usage 的一行：按天（或按月，见 granularity）× 助手 × 来源 × 服务商 × 模型汇总；day 是设置时区下的日期。 */
 export interface UsageRow {
-  day: string; // 2026-11-06
+  day: string; // 2026-11-06 或 2026-11（按月时）
   assistantId: string;
   source: UsageSource;
   provider: string;
@@ -1966,12 +1984,20 @@ export interface UsagePrices {
   models: Record<string, UsageModelPrice>; // 键是模型 id
 }
 
-/** GET /api/usage：按天、助手、来源、服务商、模型分组的明细 + 价格；前端自己汇总。 */
+/** GET /api/usage：按请求时间范围汇总的明细 + 用到的单价；前端自己按维度二次汇总。 */
 export interface UsageView {
   timezone: string;
+  range?: UsageRange;
+  granularity?: UsageGranularity;
   rows: UsageRow[];
   assistants: UsageAssistant[];
   prices: UsagePrices;
+  /** 最近 365 天每日合计（热力图始终显示近一年，不随 range 裁掉） */
+  heatmap?: UsageHeatmapDay[];
+  /** 上一个等长时段的请求数（range 为 today / week / month 时返回，用于对比） */
+  previousRequests?: number;
+  /** 全部记录里最早一天的日期（YYYY-MM-DD，range 为 all 时用来算日均天数） */
+  firstDay?: string;
 }
 
 /** PUT /api/usage/price：改一个模型的单价，price 为 null 就恢复默认。 */
@@ -2198,11 +2224,16 @@ export interface Bootstrap {
   faces?: Face[];
   /** 从手上的事里想出来的首页推荐；后台生成，变了才重来 */
   homeSuggestions?: HomeSuggestion[];
+  /** 当前静态网页版本指纹（dist/web 切换后供前端重连比对） */
+  webVersion?: string;
+  /** 动态未读数（侧栏/标签栏红点用，启动时不拉全量动态列表） */
+  feedUnreadCount?: number;
 }
 
 export type HobEvent =
   | { type: "stars" }
-  | { type: "feed" } // 动态有新的，或者用户反应变了；打开着的首页重拉
+  | { type: "web-update"; version: string }
+  | { type: "feed"; unreadCount?: number } // 动态有新的，或者用户反应变了；只推未读数，打开着的动态页才重拉列表
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
@@ -2244,7 +2275,8 @@ export type HobEvent =
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
   | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
   | { type: "backup" } // 备份状态或待恢复状态变化
-  | { type: "storage"; stats: StorageStats }; // 存储空间占用或定期清理结果变化
+  | { type: "storage"; stats: StorageStats } // 存储空间占用或定期清理结果变化
+  | { type: "settings"; settings: SettingsFile }; // 设置（含主题、语言、模型、各能力配置）变化
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

@@ -40,12 +40,18 @@ export function inspectSkill(skillsDir: string, name: string, options: { existin
   for (const path of links(root)) reasons.push(`「${name}」里不能有符号链接：${path}`);
   if (reasons.length) return { ok: false, reasons };
   const text = readFileSync(join(root, "SKILL.md"), "utf8");
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const hasFrontmatter = normalized.startsWith("---") && normalized.indexOf("\n---", 3) !== -1;
   let head: SkillHead;
   try { head = skillHead(text); }
   catch (error) { return { ok: false, reasons: [`「${name}」的 SKILL.md 开头读不出来：${(error instanceof Error ? error.message : String(error)).split("\n")[0].replace(/[:：]\s*$/, "")}`] }; }
-  for (const key of ["name", "description"] as const) if (!head[key]) reasons.push(`「${name}」的 SKILL.md 开头缺 ${key}`);
-  if (!options.existing && !head.title) reasons.push(`「${name}」的 SKILL.md 开头缺 metadata.title`);
-  if (head.name && head.name !== name) reasons.push(`「${name}」的 SKILL.md 开头 name 要和目录名一样，现在是「${head.name}」`);
+  if (!hasFrontmatter) {
+    reasons.push(`「${name}」的 SKILL.md 缺 frontmatter 开头（文件最前面要用 --- 包住 name、description${options.existing ? "" : "、metadata.title"}）`);
+  } else {
+    for (const key of ["name", "description"] as const) if (!head[key]) reasons.push(`「${name}」的 SKILL.md 开头缺 ${key}`);
+    if (!options.existing && !head.title) reasons.push(`「${name}」的 SKILL.md 开头缺 metadata.title`);
+    if (head.name && head.name !== name) reasons.push(`「${name}」的 SKILL.md 开头 name 要和目录名一样，现在是「${head.name}」`);
+  }
   const length = [...(head.description ?? "")].length;
   if (!options.existing && head.description && length > DESCRIPTION_LIMIT) reasons.push(`「${name}」的 description 超过 ${DESCRIPTION_LIMIT} 字（现在 ${length} 字）`);
   if ([...text].length > SKILL_TEXT_LIMIT) reasons.push(`「${name}」的 SKILL.md 超过 ${SKILL_TEXT_LIMIT} 字`);

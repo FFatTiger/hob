@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -493,6 +493,115 @@ describe("重启时恢复被打断的对话回合", () => {
       expect(hob.runtime.router.items("hob").items.some((item) =>
         item.kind === "note" && item.text === "Hob restarted and the previous turn was interrupted. Continuing now.",
       )).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("recover() 只用 SessionManager.open 打开进行中 / shutdown / 尾部未收尾会话，跳过 24h 前和近期已正常收尾的老数据", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const base = hob.runtime.store.assistant("hob")!;
+      for (const id of ["idleOld", "recentClean", "inFlightOld", "shutdownOld"]) {
+        hob.runtime.store.saveAssistant({ ...base, id, name: id, primary: false });
+      }
+
+      const recent = new Date(Date.now() - 2 * 60_000).toISOString();
+      const oldIso = new Date(Date.now() - 48 * 3600_000).toISOString();
+      const oldDate = new Date(Date.now() - 48 * 3600_000);
+
+      // 1. idleOld: 48 小时前正常结束，无 inFlight、不在 shutdown 列表 -> 完全跳过
+      const idleFile = hob.runtime.store.routerFile("idleOld");
+      writeRawSession(idleFile, [
+        hobUserEntry("u1", null, oldIso, "早年消息"),
+        userMessageEntry("m1", "u1", oldIso, "早年消息"),
+        assistantTextEntry("a1", "m1", oldIso, "早已完成"),
+      ]);
+      utimesSync(idleFile, oldDate, oldDate);
+
+      // 2. recentClean: 最近改过但无 inFlight 标记的老数据，末尾已正常收尾 -> 只读尾部预检，不调 SessionManager.open
+      const cleanFile = hob.runtime.store.routerFile("recentClean");
+      writeRawSession(cleanFile, [
+        hobUserEntry("u1", null, recent, "近期完成"),
+        userMessageEntry("m1", "u1", recent, "近期完成"),
+        assistantTextEntry("a1", "m1", recent, "已完整回复"),
+      ]);
+
+      // 3. inFlightOld: 48 小时前文件，但 state.json 标了 inFlight: true 且确实未收尾 -> 必须打开并补提示
+      const inFlightFile = hob.runtime.store.routerFile("inFlightOld");
+      writeRawSession(inFlightFile, [
+        hobUserEntry("u1", null, oldIso, "断电时还在做"),
+        userMessageEntry("m1", "u1", oldIso, "断电时还在做"),
+      ]);
+      utimesSync(inFlightFile, oldDate, oldDate);
+      hob.runtime.store.saveState("inFlightOld", { inFlight: true });
+
+      // 4. shutdownOld: 48 小时前文件，在 interrupted-turns.json 里 -> 必须打开
+      const shutdownFile = hob.runtime.store.routerFile("shutdownOld");
+      writeRawSession(shutdownFile, [
+        hobUserEntry("u1", null, oldIso, "关机时还在跑"),
+        userMessageEntry("m1", "u1", oldIso, "关机时还在跑"),
+      ]);
+      utimesSync(shutdownFile, oldDate, oldDate);
+      writeFileSync(
+        join(systemDir(hob.home), "interrupted-turns.json"),
+        JSON.stringify([{ assistantId: "shutdownOld", place: {}, stoppedAt: oldIso }]),
+      );
+
+      // 5. hob: 最近悬空工具调用 -> 打开并补全 toolResult 且接着做
+      const hobFile = hob.runtime.store.routerFile("hob");
+      writeRawSession(hobFile, [
+        hobUserEntry("u1", null, recent, "检查目录"),
+        userMessageEntry("m1", "u1", recent, "检查目录"),
+        assistantToolEntry("a1", "m1", recent, [{ id: "call-1", name: "read", arguments: { path: "x" } }]),
+      ]);
+
+      const openSpy = vi.spyOn(SessionManager, "open");
+      hob.faux.setResponses([text("已接着检查完成。")]);
+      await hob.runtime.router.recover();
+
+      const openedFiles = openSpy.mock.calls.map((call) => call[0]);
+      expect(openedFiles).not.toContain(idleFile);
+      expect(openedFiles).not.toContain(cleanFile);
+      expect(openedFiles).toContain(inFlightFile);
+      expect(openedFiles).toContain(shutdownFile);
+      expect(openedFiles).toContain(hobFile);
+
+      expect(hob.runtime.store.state("inFlightOld").inFlight).toBe(false);
+      expect(Boolean(hob.runtime.store.state("shutdownOld").inFlight)).toBe(false);
+      expect(hob.runtime.router.items("inFlightOld").items.some((item) => item.kind === "note" && item.text.includes("被打断"))).toBe(true);
+
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.state("hob").inFlight).toBe(false);
+      expect(hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.text === "已接着检查完成。")).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      hob.close();
+    }
+  });
+
+  it("正常对话回合开始时在 state.json 标 inFlight，结束时清掉", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const started = new Promise<void>((resolve) => { entered = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          entered();
+          await gate;
+          return fauxAssistantMessage("完成");
+        },
+      ]);
+
+      await hob.runtime.router.send("hob", { text: "测试进行中标记" });
+      await started;
+      expect(hob.runtime.store.state("hob").inFlight).toBe(true);
+
+      release();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.state("hob").inFlight).toBe(false);
     } finally {
       hob.close();
     }

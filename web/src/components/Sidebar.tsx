@@ -69,7 +69,7 @@ export function Rail({ fixed }: { fixed?: boolean }) {
   const s = useApp();
   // 「首页」管的就是对话这一栏：右边是首页或是某个对话，都算在首页上
   const home = s.page === "main";
-  const fresh = s.feed.filter((post) => post.unread).length;
+  const fresh = s.feedUnreadCount ?? s.feed.filter((post) => post.unread).length;
   // 首页那格和手机标签栏一样，写等你处理的件数（审批、回答、登录）
   const waiting = Object.values(s.approvals ?? {}).filter((a) => a.status === "pending" && a.source !== "job").length;
   const updateVersion = availableVersion(s.update);

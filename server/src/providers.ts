@@ -535,7 +535,7 @@ export class ProviderService {
         await this.discover(input);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(key ? reason.split(key).join("[已隐藏]") : reason);
+        throw new Error(hideKey(reason, key));
       }
       return;
     }
@@ -551,7 +551,7 @@ export class ProviderService {
       if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result.errorMessage || "请求未完成。");
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`连接测试失败：${reason.split(key).join("[已隐藏]")}`);
+      throw new Error(`连接测试失败：${hideKey(reason, key)}`);
     }
   }
 
@@ -583,16 +583,17 @@ export class ProviderService {
       if (/timeout|timed out|abort/i.test(reason)) throw new Error(`无法连接 ${baseUrl}：15 秒内未响应。`);
       throw new Error(`无法连接 ${baseUrl}：${reason}`);
     }
-    const text = (await response.text().catch(() => "")).split(key).join("[已隐藏]");
+    // 先解析原文再遮 Key：本地服务常用「1」这类短 Key，先替换会把 JSON 里的数字也换掉
+    const text = await response.text().catch(() => "");
     if (response.status === 401 || response.status === 403) {
-      throw new Error(`${baseUrl} 拒绝该 API Key（${response.status}）${detailOf(text)}`);
+      throw new Error(`${baseUrl} 拒绝该 API Key（${response.status}）${detailOf(hideKey(text, key))}`);
     }
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       throw new Error(
         `${baseUrl} 未提供模型列表接口（${response.status}）：请手动填写模型 ID。`,
       );
     }
-    if (!response.ok) throw new Error(`${baseUrl} 返回状态码 ${response.status}${detailOf(text)}`);
+    if (!response.ok) throw new Error(`${baseUrl} 返回状态码 ${response.status}${detailOf(hideKey(text, key))}`);
     let body: unknown;
     try {
       body = JSON.parse(text);
@@ -603,4 +604,9 @@ export class ProviderService {
     if (!models.length) throw new Error(`${baseUrl} 未返回可用模型：请手动填写模型 ID。`);
     return { models };
   }
+}
+
+/** 报错里遮掉 Key。太短的 Key（本地服务随手填的「1」）遮了只会把地址和数字弄乱，跟供应商插件一样按 6 位起算。 */
+function hideKey(text: string, key: string): string {
+  return key.length >= 6 ? text.split(key).join("[已隐藏]") : text;
 }

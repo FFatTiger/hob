@@ -57,6 +57,9 @@ const spies = vi.hoisted(() => ({
 
 vi.mock("./store.ts", () => ({
   useApp: () => state,
+  useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
+  getState: () => state,
   assistantSessionKey: (aid: string, tid?: string | null) => (tid ? `${aid}@${tid}` : aid),
   pendingKeyOf: (s: any) => (s.gsel ? `group:${s.gsel}` : !s.sel ? null : s.newTopic ? `${s.sel}@new` : s.tsel ? `${s.sel}@${s.tsel}` : s.sel),
   composerDraft: (s: any, key?: string | null) => (key ? s.composerDrafts.get(key) : undefined) ?? { text: "", quote: null, attachments: [] },
@@ -118,6 +121,10 @@ vi.mock("./store.ts", () => ({
   stopGroup: vi.fn(),
   loadOlderItems: vi.fn(),
   loadOlderGroupItems: vi.fn(),
+  loadNewerItems: vi.fn(),
+  loadNewerGroupItems: vi.fn(),
+  jumpToLatestItems: vi.fn(),
+  jumpToLatestGroupItems: vi.fn(),
   retryPending: vi.fn(),
   discardPending: vi.fn(),
 }));

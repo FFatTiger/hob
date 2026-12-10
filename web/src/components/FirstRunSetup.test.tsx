@@ -25,8 +25,8 @@ const state = vi.hoisted(() => ({
   items: {} as Record<string, Item[]>,
 }));
 
-vi.mock("../store.ts", () => ({
-  useApp: () => ({
+vi.mock("../store.ts", () => {
+  const get = () => ({
     assistants: [hob],
     assistantTopics: [],
     groups: [],
@@ -63,7 +63,12 @@ vi.mock("../store.ts", () => ({
     nonce: 0,
     scrollTarget: null,
     settings: { revision: 1, settings: { general: { avatarSeries: "flame" }, models: state.models } },
-  }),
+  });
+  return {
+    useApp: get,
+    useAppSelect: <T,>(fn: (s: ReturnType<typeof get>) => T) => fn(get()),
+    shallow: Object.is,
+    getState: get,
   assistantSessionKey: (id: string, topicId?: string | null) => (topicId ? `${id}@${topicId}` : id),
   chatItems: (_s: unknown, id: string | null) => (id ? (state.items[id] ?? []) : []),
   groupChatItems: () => [],
@@ -97,6 +102,10 @@ vi.mock("../store.ts", () => ({
   leaveChat: vi.fn(),
   loadOlderGroupItems: vi.fn(),
   loadOlderItems: vi.fn(),
+  loadNewerGroupItems: vi.fn(),
+  loadNewerItems: vi.fn(),
+  jumpToLatestGroupItems: vi.fn(),
+  jumpToLatestItems: vi.fn(),
   openSheet: vi.fn(),
   removeAttachment: vi.fn(),
   renameAssistantTopic: vi.fn(),
@@ -115,7 +124,8 @@ vi.mock("../store.ts", () => ({
   fileUrl: (p: string) => p,
   pendingKeyOf: () => "hob",
   pendingOf: () => undefined,
-}));
+  };
+});
 vi.mock("../sprites.tsx", () => ({ Avatar: () => <span className="avatar" /> }));
 
 import { Chat } from "./Chat.tsx";

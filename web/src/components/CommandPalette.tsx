@@ -32,6 +32,7 @@ import {
   type State,
 } from "../store.ts";
 import { cronText, fmtWhen } from "../util.ts";
+import { sideHiddenOf } from "../side-fit.ts";
 import { GroupCluster } from "./Groups.tsx";
 import { JOB_STATUS } from "./status-meta.tsx";
 import { exportConversationMarkdown } from "../download.ts";
@@ -86,7 +87,7 @@ function matchesWords(words: string[], label: string, keywords: string): boolean
 
 export function buildLocalPaletteItems(
   s: Pick<State, "assistants" | "assistantTopics" | "groups" | "jobs" | "routines" | "theme" | "page">
-    & Partial<Pick<State, "sel" | "gsel" | "tsel" | "groupPrefs" | "approvals" | "sideCollapsed" | "collapsed">>,
+    & Partial<Pick<State, "sel" | "gsel" | "tsel" | "groupPrefs" | "approvals" | "sideCollapsed" | "sideCrowded" | "sideOverride" | "collapsed">>,
   rawQuery: string,
 ): PaletteItem[] {
   const q = rawQuery.trim().toLocaleLowerCase();
@@ -278,7 +279,7 @@ export function buildLocalPaletteItems(
     ...(inChat ? [
       {
         id: "cmd:toggle-side",
-        label: s.sideCollapsed ? t("展开左栏") : t("收起左栏"),
+        label: sideHiddenOf({ sideCollapsed: Boolean(s.sideCollapsed), sideCrowded: Boolean(s.sideCrowded), sideOverride: Boolean(s.sideOverride) }) ? t("展开左栏") : t("收起左栏"),
         meta: mac ? "⌘\\" : "Ctrl \\",
         keywords: "sidebar left toggle collapse expand",
         icon: <span className="cmdk-ico"><Icon name="panel" size={15} style={{ transform: "scaleX(-1)" }} /></span>,
@@ -465,7 +466,7 @@ export function CommandPalette() {
 
   const localItems = useMemo(
     () => (leave.mounted ? buildLocalPaletteItems(s, query) : []),
-    [leave.mounted, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.jobs, s.routines, s.theme, s.page, s.sel, s.gsel, s.sideCollapsed, s.collapsed, query],
+    [leave.mounted, s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.approvals, s.jobs, s.routines, s.theme, s.page, s.sel, s.gsel, s.sideCollapsed, s.sideCrowded, s.sideOverride, s.collapsed, query],
   );
 
   const messageItems = useMemo<PaletteItem[]>(() => {

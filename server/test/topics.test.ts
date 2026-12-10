@@ -574,7 +574,7 @@ describe("交接：来由只从 requestItem 取", () => {
       expect(await hob.runtime.routines.runNow(routine.id)).toMatchObject({ outcome: "handed" });
 
       const note = hob.runtime.store.groupItems(group.id).find((item) => item.kind === "note" && item.icon === "routine")!;
-      expect(note).toMatchObject({ text: "定时任务「看 PR」已到执行时间", request: fullText });
+      expect(note).toMatchObject({ text: "定时任务「看 PR」开始本次运行", request: fullText });
       expect(delivered[0]).toMatchObject({ gid: group.id, trigger: note.id, text: fullText });
 
       // 事件回合（时间线上最近一条是定时记录）：取到的是它

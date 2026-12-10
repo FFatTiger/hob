@@ -70,11 +70,13 @@ import type {
   UsageAssistant,
   UsageModelPrice,
   UsagePrices,
+  UsageRange,
   UsageRow,
   UsageView,
   WorklogEntry,
   CardRecord,
 } from "../../shared/types.ts";
+import { sliceUsageView } from "./usage-view.ts";
 import { DEFAULT_BACKUP_SETTINGS, missingBackupFields } from "../../shared/backup.ts";
 import githubIcon from "./mock-plugins/github.svg?url";
 import gmailIcon from "./mock-plugins/gmail.svg?url";
@@ -90,8 +92,29 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type FeedPost, type HobApi } from "./api.ts";
+import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
 import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
+
+function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
+  const opts = typeof query === "string" ? { before: query } : (query ?? {});
+  const limit = opts.limit ?? defaultLimit;
+  if (opts.around) {
+    const idx = all.findIndex((item) => item.id === opts.around);
+    if (idx !== -1) {
+      const halfBefore = Math.floor((limit - 1) / 2);
+      let start = Math.max(0, idx - halfBefore);
+      const end = Math.min(all.length, start + limit);
+      start = Math.max(0, end - limit);
+      return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: end < all.length };
+    }
+    const start = Math.max(0, all.length - limit);
+    return { slice: all.slice(start), hasMore: start > 0, hasMoreAfter: false };
+  }
+  const found = opts.before ? all.findIndex((item) => item.id === opts.before) : all.length;
+  const end = found === -1 ? all.length : found;
+  const start = Math.max(0, end - limit);
+  return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
+}
 import { currentLocale } from "../../shared/i18n.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
@@ -111,7 +134,7 @@ import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
-const mockUpdate: UpdateCheck = { status: "available", latest: "1.26.0" };
+const mockUpdate: UpdateCheck = { status: "available", latest: "1.27.0" };
 
 /** 演示里「让模型写」会给每个助手选的标志物（现编，换不同领域）；主助手没有标志物，不走这里。 */
 const MOCK_LOOKS: Record<string, string> = {
@@ -511,7 +534,7 @@ export function desktopMockScene(): DesktopScene {
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.25.0",
+  version: "1.26.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
 };
@@ -1764,7 +1787,6 @@ cp now.txt "$seen"`,
     hob.busy = false;
 
     hob.last = { text: L("整理好了，适合用共享文档协作。", "Done. A shared doc fits how your team works."), at: minsAgo(1) };
-    assistants.splice(0, assistants.length, ...assistants.filter((a) => ["hob", "page", "bird", "coin"].includes(a.id)));
     const done: Job = {
       id: "readme-job", assistantId: "hob", title: L("比较团队知识整理方案", "Compare ways to organize team docs"), instruction: L("比较团队资料的整理方式。", "Compare a few ways to organize the team's docs."),
       status: "done", createdAt: minsAgo(8), startedAt: minsAgo(8), endedAt: minsAgo(2), durationMs: 360000,
@@ -2949,6 +2971,31 @@ cp now.txt "$seen"`,
     }
   }
 
+  // README 演示只保留核心的 4 个可见助手，以及当前场景里群、任务、审批、转交引用到的成员助手（收起显示，避免头像空白和原始 ID 露在预览里）
+  if (scene.startsWith("readme-")) {
+    const core = new Set(["hob", "page", "bird", "coin"]);
+    const referenced = new Set<string>(core);
+    for (const g of groups) {
+      referenced.add(g.ownerId);
+      for (const id of g.members) referenced.add(id);
+      if (g.last?.speaker && g.last.speaker !== "user" && g.last.speaker !== "system") referenced.add(g.last.speaker);
+    }
+    for (const j of Object.values(jobs)) referenced.add(j.assistantId);
+    for (const a of Object.values(approvals)) referenced.add(a.assistantId);
+    for (const d of Object.values(delegations)) {
+      referenced.add(d.from);
+      referenced.add(d.to);
+    }
+    const kept = assistants.filter((a) => referenced.has(a.id));
+    for (const a of kept) {
+      if (!core.has(a.id)) {
+        a.pinned = false;
+        a.hidden = true;
+      }
+    }
+    assistants.splice(0, assistants.length, ...kept);
+  }
+
   return {
     assistants,
     groups,
@@ -3666,7 +3713,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const makePlugin = (id: string, source: "official" | "custom" | "builtin"): PluginView => {
     const config: PluginView["config"] = id === "email" ? Object.fromEntries(Object.entries(emailManifest.userConfig).map(([key, field]) => [key, { ...field, ...("sensitive" in field && field.sensitive ? { configured: false } : {}) }])) : id === "github" ? { GITHUB_PERSONAL_ACCESS_TOKEN: { type: "string", title: "个人访问令牌", description: "在 [GitHub](https://github.com/settings/personal-access-tokens) 创建个人访问令牌。", required: true, sensitive: true, configured: false } } : id === "gmail" ? { GOOGLE_CLIENT_ID: { type: "string", title: "OAuth 客户端 ID", required: true }, GOOGLE_CLIENT_SECRET: { type: "string", title: "OAuth 客户端密钥", required: true, sensitive: true, configured: false } } : {};
     const missing = Object.keys(config);
-    return { plugin: { id, version: "1.0.0", source, enabled: true, tools: {}, config: {} }, manifest: { name: id }, config, missing, services: [{ pluginId: id, name: id, status: missing.length ? "pending_config" : "connected", missing, tools: [], ...(id === "gmail" ? { oauth: { declared: true, loggedIn: false } } : {}) }] };
+    return { plugin: { id, version: "1.0.0", source, enabled: true, runMode: "resident", tools: {}, config: {} }, manifest: { name: id }, config, missing, canSleep: id !== "gmail", services: [{ pluginId: id, name: id, status: missing.length ? "pending_config" : "connected", missing, tools: [], ...(id === "gmail" ? { oauth: { declared: true, loggedIn: false } } : {}) }] };
   };
   const github = makePlugin("github", "official");
   github.manifest = pluginCatalog[0]!.manifest;
@@ -4245,10 +4292,12 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         source: "official",
         sourceName: "Hob 官方",
         enabled: true,
+        runMode: "resident",
         assistants: ["hob", "page"],
         tools: {},
         config: { SIGN_COMMITS: true },
       },
+      canSleep: true,
       manifest: {
         name: "codeforge",
         displayName: "CodeForge",
@@ -4414,7 +4463,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     groupRules[group.id] = ["发布新版本前先在群里确认", "删除数据库表或归档记录前先问我"].map((text, i) => ({ id: `owns-rule-${i}`, text, changedAt: at(0, 9) }));
     db.assistantSkills[group.id] = ["问清要做什么", "代码审查", "发布前确认"].map((title, i) => ({ name: `team-${i}`, title, description: `团队${title}的做法`, path: `/mock/groups/${group.id}/skills/team-${i}/SKILL.md`, version: 1, createdAt: at(3, 9), updatedAt: at(1, 9), uses: 0, enabled: true }));
     for (let i = 0; i < 2; i++) db.routines.push({ id: `owns-routine-${i}`, assistantId: group.ownerId, groupId: i ? topic.id : group.id, name: i ? "监听项目动态" : "每日进度汇总", instruction: "检查进展并汇报", schedules: [i ? "*/15 * * * *" : "0 9 * * *"], active: true, createdAt: at(2, 9), runs: [{ at: at(0, 9), status: "handed" }] });
-    (db.groupItems[group.id] ??= []).push({ id: "owns-routine-note", kind: "note", icon: "routine", speaker: group.ownerId, at: at(0, 9), text: "定时任务「监听项目动态」已到执行时间，检查到：\n问题一：登录异常\n问题二：保存失败\n问题三：加载缓慢\n问题四：显示错位\n问题五：链接失效\n问题六：通知延迟\n问题七：搜索错误" });
+    (db.groupItems[group.id] ??= []).push({ id: "owns-routine-note", kind: "note", icon: "routine", speaker: group.ownerId, at: at(0, 9), text: "定时任务「监听项目动态」开始本次运行，检查到：\n问题一：登录异常\n问题二：保存失败\n问题三：加载缓慢\n问题四：显示错位\n问题五：链接失效\n问题六：通知延迟\n问题七：搜索错误" });
     const example = Object.values(db.jobs)[0]!;
     delete db.jobs["t-g-dev"];
     group.busy = ["dev"];
@@ -4902,7 +4951,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     return { runs: clone(runs) };
   };
   return {
-    stars: async () => ({ stars: clone(stars) }),
+    stars: async (conversation) => ({
+      stars: clone(
+        conversation
+          ? stars.filter((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id)
+          : stars,
+      ),
+    }),
     addStar: async ({ conversation, itemId }) => {
       if (conversation.kind === "feed") {
         const post = feedPosts.find((entry) => entry.id === itemId && entry.assistantId === conversation.id);
@@ -4911,10 +4966,10 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         const star: import("../../shared/types.ts").StarredMessage = { conversation, itemId, speaker: post.assistantId, at: post.at, starredAt: new Date().toISOString(), text: post.text };
         stars = [star, ...stars.filter((old) => old.conversation.kind !== conversation.kind || old.conversation.id !== conversation.id || old.itemId !== itemId)];
         emit({ type: "stars" });
-        emit({ type: "feed" });
+        emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
         return { star: clone(star) };
       }
-      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
+      const item = (conversation.kind === "assistant" ? db.items[conversation.id] : conversation.kind === "topic" ? Object.values(db.items).flat() : db.groupItems[conversation.id])?.find((entry) => entry.id === itemId);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new ApiError(404, "原消息已不在");
       const starItem = item as { id: string; at: string; text: string; speaker?: string };
       const speaker = starItem.speaker ?? (item.kind === "user" ? "user" : conversation.id);
@@ -4928,7 +4983,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (conversation.kind === "feed") {
         const post = feedPosts.find((entry) => entry.id === itemId);
         if (post) post.starred = false;
-        emit({ type: "feed" });
+        emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       }
       emit({ type: "stars" });
       return { ok: true };
@@ -4958,14 +5013,14 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
       if (reaction) post.reaction = reaction; else delete post.reaction;
-      emit({ type: "feed" });
+      emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
     feedSeen: async (id) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");
       post.unread = false;
-      emit({ type: "feed" });
+      emit({ type: "feed", unreadCount: feedPosts.filter((entry) => entry.unread).length });
       return { post: clone(post) };
     },
     apps: async () => ({ apps: clone(appList) }),
@@ -5118,10 +5173,31 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       }).sort((a, b) => b.at.localeCompare(a.at));
       return { results: results.slice(0, 50), total: results.length };
     },
-    usage: async (): Promise<UsageView> => {
+    usage: async (range: UsageRange = "month"): Promise<UsageView> => {
       const timezone = db.settings.settings.general.timezone;
       if (usageData?.timezone !== timezone) usageData = { timezone, ...mockUsageRows(timezone) };
-      return { timezone, rows: usageData.rows, assistants: usageData.assistants, prices: usagePrices() };
+      const models = db.settings.settings.models;
+      const refs = [
+        ...models.roster.map((entry) => entry.ref),
+        models.conversation.ref,
+        models.work.ref,
+        ...(models.suggest ? [models.suggest.ref] : []),
+      ];
+      const configuredModels = [
+        ...refs.map((ref) => {
+          const slash = ref.indexOf("/");
+          return slash >= 0 ? ref.slice(slash + 1) : ref;
+        }),
+        ...Object.keys(db.settings.settings.usage?.prices ?? {}),
+      ];
+      return sliceUsageView({
+        timezone,
+        range,
+        rows: usageData.rows,
+        assistants: usageData.assistants,
+        prices: usagePrices(),
+        configuredModels,
+      });
     },
     putUsagePrice: async (body) => {
       if (body.revision !== db.settings.revision) throw new ApiError(409, "设置已在别处修改，已刷新");
@@ -5168,6 +5244,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       appUpdates: [],
       avatars: clone(db.avatars),
       faces: clone(db.faces),
+      feedUnreadCount: feedPosts.filter((post) => post.unread).length,
     }),
     settings: async () => clone(db.settings),
     rules: async () => ({ rules: clone(globalRules) }),
@@ -5474,7 +5551,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "plugin-updates", updates: mockPluginUpdates() });
       return clone(p);
     },
-    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
+    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
     savePluginConfig: async (id, values) => { const p = mockPlugin(id); for (const [key, value] of Object.entries(values)) { const field = p.config[key]; if (!field) throw new Error(`未声明的配置项 ${key}`); if (field.sensitive) field.configured = value !== null && value !== ""; else { field.value = value; if (value === null) delete p.plugin.config[key]; else p.plugin.config[key] = value; } } p.missing = Object.entries(p.config).filter(([, field]) => field.required && !(field.sensitive ? field.configured : field.value !== undefined && field.value !== null && field.value !== "")).map(([key]) => key); for (const service of p.services) { service.status = p.missing.length ? "pending_config" : service.oauth?.declared && !service.oauth.loggedIn ? "needs_login" : "connected"; service.missing = p.missing; } return clone(p); },
     addPluginProfile: async (id, name) => { const p = mockPlugin(id); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(profile => profile.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); const profile = { id: `email-profile-${Date.now()}`, name: name.trim(), config: Object.fromEntries(Object.entries(p.config).map(([key, field]) => [key, { ...field, ...(field.sensitive ? { configured: false } : {}) }])), missing: Object.entries(p.config).filter(([, field]) => field.required).map(([key]) => key) }; (p.profiles ??= []).push(profile); return clone(p); },
     updatePluginProfile: async (id, profileId, name) => { const p = mockPlugin(id); const profile = p.profiles?.find(item => item.id === profileId); if (!profile) throw new Error("配置不存在"); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(item => item.id !== profileId && item.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); profile.name = name.trim(); return clone(p); },
@@ -5968,19 +6045,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         localMemory: clone(memory.localMemory),
       };
     },
-    items: async (assistantId, before, limit = 50) => {
-      const all = db.items[assistantId] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    items: async (assistantId, query) => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[assistantId] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "assistant" && s.conversation.id === assistantId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals)),
         jobs: clone(Object.values(db.jobs)),
         drafts: clone(Object.values(db.drafts)),
         delegations: clone(Object.values(db.delegations)),
         cards: clone(Object.values(db.cards)),
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     exportAssistant: async (assistantId, topicId) => {
@@ -6150,19 +6228,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "assistant_topic", topic: clone(topic) });
       return clone(topic);
     },
-    assistantTopicItems: async (assistantId, topicId, before, limit = 50) => {
-      const all = db.items[`${assistantId}@${topicId}`] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    assistantTopicItems: async (assistantId, topicId, query) => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.items[`${assistantId}@${topicId}`] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "topic" && s.conversation.id === topicId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.assistantId === assistantId && a.topicId === topicId)),
         jobs: clone(Object.values(db.jobs).filter((j) => j.assistantId === assistantId && j.topicId === topicId)),
         drafts: [],
         delegations: [],
         cards: [],
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     sendAssistantTopicMessage: async (assistantId, topicId, body) => {
@@ -6651,17 +6730,18 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       // 群归档，话题跟着归档：每个话题各发一个 group_removed
       for (const id of topics) emit({ type: "group_removed", id });
     },
-    groupItems: async (groupId, before, limit = 50): Promise<GroupItemsPage> => {
-      const all = db.groupItems[groupId] ?? [];
-      const found = before ? all.findIndex((item) => item.id === before) : all.length;
-      const end = found === -1 ? all.length : found;
-      const start = Math.max(0, end - limit);
+    groupItems: async (groupId, query): Promise<GroupItemsPage> => {
+      const { slice, hasMore, hasMoreAfter } = mockSlice(db.groupItems[groupId] ?? [], query);
+      const pageIds = new Set(slice.map((item) => item.id));
+      const starredIds = stars.filter((s) => s.conversation.kind === "group" && s.conversation.id === groupId && pageIds.has(s.itemId)).map((s) => s.itemId);
       return {
-        items: clone(all.slice(start, end)),
+        items: clone(slice),
         approvals: clone(Object.values(db.approvals).filter((a) => a.groupId === groupId)),
         jobs: clone(Object.values(db.jobs).filter((j) => j.groupId === groupId)),
         cards: clone(Object.values(db.cards).filter((card) => card.groupId === groupId)),
-        hasMore: start > 0,
+        hasMore,
+        ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
+        ...(starredIds.length ? { starredIds } : {}),
       };
     },
     exportGroup: async (groupId) => {
@@ -7169,7 +7249,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         const group = db.groups.find((item) => item.id === r.groupId);
         if (!group) throw new Error("群不存在");
         if (group.closedAt) throw new ApiError(400, "话题已关闭");
-        const item: GroupItem = { kind: "note", icon: "routine", id: uid("g-"), at: time, speaker: group.ownerId, text: `定时任务「${r.name}」已到执行时间` };
+        const item: GroupItem = { kind: "note", icon: "routine", id: uid("g-"), at: time, speaker: group.ownerId, text: `定时任务「${r.name}」开始本次运行` };
         (db.groupItems[group.id] ??= []).push(item);
         r.runs = [{ at: time, status: "handed" as const }, ...r.runs].slice(0, 20);
         emit({ type: "group-item", groupId: group.id, item });

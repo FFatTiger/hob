@@ -5,10 +5,18 @@ import { ROUTINE_DUE_TEXT_LEGACY } from "../../../shared/routine-note.ts";
 
 const state = vi.hoisted(() => ({ sediment: undefined as SedimentStatus | undefined, status: "done" as JobStatus, statusReason: undefined as string | undefined, approvals: {} as Record<string, Approval>, drafts: {} as Record<string, Draft> }));
 
-vi.mock("../store.ts", () => ({
-  useApp: () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, sel: "hob", settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } }),
-  photoUrl: (path: string) => path, fileUrl: (path: string) => path,
-}));
+vi.mock("../store.ts", () => {
+  const get = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0, settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
+  return {
+    useApp: get,
+    useAppSelect: <T,>(fn: (s: ReturnType<typeof get>) => T) => fn(get()),
+    shallow: Object.is,
+    getState: get,
+    pendingOf: () => undefined,
+    pendingKeyOf: () => null,
+    photoUrl: (path: string) => path, fileUrl: (path: string) => path,
+  };
+});
 vi.mock("./ImageGen.tsx", () => ({ ImageGenCard: ({ itemId }: { itemId: string }) => <div data-item-id={itemId}>生成的图片</div> }));
 vi.mock("./Markdown.tsx", () => ({ Markdown: () => null }));
 
@@ -395,11 +403,11 @@ describe("对话卡片出处", () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     try {
       const at = "2026-01-01T00:00:00Z";
-      const fresh: Item = { kind: "note", id: "r1", at, icon: "routine", text: "定时任务「每日检查」已到执行时间", routineId: "r-1" };
+      const fresh: Item = { kind: "note", id: "r1", at, icon: "routine", text: "定时任务「每日检查」开始本次运行", routineId: "r-1" };
       const legacy: Item = { kind: "note", id: "r2", at, icon: "routine", text: `定时任务「每日检查」${ROUTINE_DUE_TEXT_LEGACY}，检查到：\n问题一：登录异常` };
       const html = renderToStaticMarkup(<ItemList items={[fresh, legacy]} />);
       expect(html.match(/routine-note/g)).toHaveLength(2);
-      expect(html).toContain("定时任务「每日检查」已到执行时间");
+      expect(html).toContain("定时任务「每日检查」开始本次运行");
       expect(html).toContain(`定时任务「每日检查」${ROUTINE_DUE_TEXT_LEGACY}`);
       expect(html).not.toContain("问题一：登录异常");
       const other = renderToStaticMarkup(<ItemList items={[{ kind: "note", id: "r3", at, icon: "routine", text: "定时任务已停止" }]} />);

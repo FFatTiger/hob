@@ -248,6 +248,7 @@ export class WebhookManager {
   private attempts: WebhookAttempt[] = [];
   /** 未通过鉴权的 401/429 仅记内存，不落盘也不挤占合法投递历史。 */
   private authAttempts: WebhookAttempt[] = [];
+  private changeTimer?: NodeJS.Timeout;
   /** 同一地址最近收到的投递 id → 结果（去重窗口）。 */
   private deliveries = new Map<string, { at: number; runId?: string }>();
   /** 正在投递中的去重键与并发计数，防止异步 deliver 期间的 TOCTOU 竞态。 */
@@ -505,12 +506,26 @@ export class WebhookManager {
       ...(deliveryId ? { deliveryId: deliveryId.slice(0, 200) } : {}),
       reason: reason.slice(0, 500),
     };
+    this.pushTransient(attempt);
+    return attempt;
+  }
+
+  /**
+   * 没收下的那几种（拒收、跳过、重复）只记内存、合并通知：已鉴权的发送方狂发同一个投递 id，
+   * 或者一个陷进重试循环的正常发送方，不该让每个请求都重写整个 webhooks.json、推所有页面重拉，
+   * 也不该把收下的投递挤出记录上限。重启后这些就没了，收下的投递照常落盘。
+   */
+  private pushTransient(attempt: WebhookAttempt): void {
     this.authAttempts.push(attempt);
     if (this.authAttempts.length > WEBHOOK_MAX_AUTH_ATTEMPTS) {
       this.authAttempts.splice(0, this.authAttempts.length - WEBHOOK_MAX_AUTH_ATTEMPTS);
     }
-    this.host.onChange?.();
-    return attempt;
+    if (this.changeTimer) return;
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = undefined;
+      this.host.onChange?.();
+    }, 1000);
+    this.changeTimer.unref?.();
   }
 
   /** 锁定期间只记一次 429（内存记录，不写盘），避免刷屏或写盘放大。 */
@@ -525,23 +540,31 @@ export class WebhookManager {
   checkBearer(endpointId: string, secret: string): boolean {
     const record = this.byEndpoint(endpointId);
     if (!record) return false;
-    this.assertNotLocked(endpointId);
     const ok = record.auth === "bearer" && Boolean(secret && record.secretHash) && timingSafeEqualHex(hashSecret(secret), record.secretHash!);
-    if (ok) this.failures.delete(endpointId);
-    else this.noteFailure(endpointId);
-    return ok;
+    return this.settle(endpointId, ok);
   }
 
   /** X-Webhook-Signature: sha256=<正文 HMAC> 对不对（用单一对称签名密钥验签）。 */
   checkSignature(endpointId: string, raw: Buffer, signature: string | undefined): boolean {
     const record = this.byEndpoint(endpointId);
     if (!record) return false;
-    this.assertNotLocked(endpointId);
     const match = /^sha256=([a-f0-9]{64})$/i.exec((signature ?? "").trim());
     const ok = record.auth === "hmac" && Boolean(match && record.signingSecret) && timingSafeEqualHex(createHmac("sha256", record.signingSecret!).update(raw).digest("hex"), match![1]!.toLowerCase());
-    if (ok) this.failures.delete(endpointId);
-    else this.noteFailure(endpointId);
-    return ok;
+    return this.settle(endpointId, ok);
+  }
+
+  /**
+   * 比对完再看锁：密钥对的永远放行并清掉失败计数。锁只挡错的密钥——地址本身不是机密，
+   * 如果锁也挡对的密钥，知道地址的人每 15 分钟发 10 次错的就能让真正的发送方一直进不来。
+   */
+  private settle(endpointId: string, ok: boolean): boolean {
+    if (ok) {
+      this.failures.delete(endpointId);
+      return true;
+    }
+    this.assertNotLocked(endpointId);
+    this.noteFailure(endpointId);
+    return false;
   }
 
   /** 这个地址现在是锁着的吗（接收端回 429 用）。 */
@@ -680,6 +703,10 @@ export class WebhookManager {
       ...(extra.runId ? { runId: extra.runId } : {}),
       ...(extra.reason ? { reason: extra.reason.slice(0, 500) } : {}),
     };
+    if (outcome !== "accepted" && status !== 500) {
+      this.pushTransient(attempt);
+      return attempt;
+    }
     this.attempts.push(attempt);
     if (this.attempts.length > WEBHOOK_MAX_ATTEMPTS) this.attempts.splice(0, this.attempts.length - WEBHOOK_MAX_ATTEMPTS);
     // receive() 结束时会统一存一次；一批批地记（比如压测、导入）可以省掉这些写盘

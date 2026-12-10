@@ -297,6 +297,23 @@ describe("连接测试", () => {
       expect(await response.text()).not.toContain("secret");
     } finally { hob.close(); }
   });
+  it("本地服务填「1」这类短 Key：模型列表照常解析，报错地址不被打乱；长 Key 仍然遮住", async () => {
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (String(url).startsWith("http://10.0.0.7:8080")) return new Response(JSON.stringify({ object: "list", data: [{ id: "local-q4", created: 1765123451 }] }), { status: 200 });
+      return new Response(JSON.stringify({ error: { message: "bad key sk-long-secret" } }), { status: 500 });
+    }) as typeof fetch;
+    const hob = makeHob({}, { fetchImpl });
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const cookie = await signIn(app);
+      const test = async (baseUrl: string, apiKey: string) => app.request("/api/providers/test", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ kind: "custom", api: "openai-completions", baseUrl, apiKey }) });
+      expect((await test("http://10.0.0.7:8080/v1", "1")).status).toBe(200);
+      expect(await (await test("http://down.test:8081/v1", "1")).text()).toContain("http://down.test:8081/v1 返回状态码 500");
+      const hidden = await (await test("http://down.test/v1", "sk-long-secret")).text();
+      expect(hidden).toContain("[已隐藏]");
+      expect(hidden).not.toContain("sk-long-secret");
+    } finally { hob.close(); }
+  });
   it("内置服务商发起模型测试并隐藏失败中的密钥", async () => {
     const hob = makeHob();
     try {

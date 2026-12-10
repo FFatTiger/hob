@@ -176,4 +176,34 @@ describe("plugin storage", () => {
       hob.close();
     }
   }, 60_000);
+
+  it("defaults runMode to resident without migration and enforces keepAlive and remote rules", () => {
+    const plugins = store();
+    plugins.install("email");
+    const pluginsJsonPath = join(plugins.home, "system/plugins.json");
+    const rawBefore = readFileSync(pluginsJsonPath, "utf8");
+    expect(rawBefore).not.toContain("runMode");
+    expect(plugins.runMode("email")).toBe("resident");
+    expect(plugins.view("email")).toMatchObject({ canSleep: true, plugin: { runMode: "resident" } });
+    // Reading does not rewrite plugins.json
+    expect(readFileSync(pluginsJsonPath, "utf8")).toBe(rawBefore);
+
+    plugins.patch("email", { runMode: "idle" });
+    expect(plugins.view("email").plugin.runMode).toBe("idle");
+    plugins.patch("email", { runMode: "resident" });
+    expect(plugins.view("email").plugin.runMode).toBe("resident");
+
+    // keepAlive: true plugin cannot sleep and rejects runMode changes
+    const manifestPath = join(plugins.home, "plugins/email/plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.extensions["com.hob.plugins"].keepAlive = true;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(plugins.view("email")).toMatchObject({ canSleep: false, plugin: { runMode: "resident" } });
+    expect(() => plugins.patch("email", { runMode: "idle" })).toThrow(/常驻/);
+
+    // Remote HTTP plugin does not expose sleep option and rejects runMode changes
+    plugins.install("gmail");
+    expect(plugins.view("gmail")).toMatchObject({ canSleep: false, plugin: { runMode: "resident" } });
+    expect(() => plugins.patch("gmail", { runMode: "idle" })).toThrow(/远程/);
+  });
 });

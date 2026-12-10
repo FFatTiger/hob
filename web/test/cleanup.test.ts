@@ -33,38 +33,49 @@ async function fixture(name: string) { await page.goto(`${base}/test/cleanup-fix
 async function calls(key: string) { return page.evaluate((k) => (window as unknown as { cleanupCalls: Record<string, number> }).cleanupCalls[k], key); }
 
 describe("前端失败路径", () => {
-  it("云桌面展开默认 720，拖到最宽按视口、左栏和高度封顶，刷新恢复左栏偏好和宽度", async () => {
+  it("云桌面展开默认 720，摆不下时左栏让位，拖到最宽按视口、左栏和高度封顶，刷新恢复左栏偏好和宽度", async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${base}/?mock=1&a=hob&desktop=ready&lang=zh-CN`);
     const prompt = page.getByRole("button", { name: "暂不开启" });
     if (await prompt.isVisible()) await prompt.click();
-    await page.getByRole("button", { name: "在侧栏展开", exact: true }).first().click();
+    const sideWidth = async () => Math.round((await page.locator(".sidestack").boundingBox())?.width ?? 0);
     const panel = page.locator(".panelwrap.focus");
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(720);
+    const panelWidth = async () => Math.round((await panel.boundingBox())?.width ?? 0);
+    const dragFarLeft = async () => {
+      const handle = (await page.locator(".panel-resize").boundingBox())!;
+      await page.mouse.move(handle.x + 4, 400);
+      await page.mouse.down();
+      await page.mouse.move(handle.x - 2000, 400, { steps: 5 });
+      await page.mouse.up();
+    };
+    expect(await sideWidth()).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "在侧栏展开", exact: true }).first().click();
+    await expect.poll(panelWidth).toBe(720);
     expect(await panel.locator(".sidebar-card").count()).toBe(0);
-    // 拖动左边缘：往左拖很远也只到上限（对话区留 420px）
-    const handle = (await page.locator(".panel-resize").boundingBox())!;
-    await page.mouse.move(handle.x + 4, 400);
-    await page.mouse.down();
-    await page.mouse.move(handle.x - 2000, 400, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(724);
-    // 左栏收起后上限变大，拖过的宽度不变；再拖才变宽
+    // 1440 宽放不下三栏：左栏让出来，对话头上出现展开左栏
+    await expect.poll(sideWidth).toBe(0);
+    await expect.poll(() => page.getByRole("button", { name: "展开左栏" }).isVisible()).toBe(true);
+    // 往左拖很远也只到上限：给对话留 420px，算上图标栏
+    await dragFarLeft();
+    await expect.poll(panelWidth).toBe(948);
+    // 用户硬要开左栏：开着，云桌面收到上限以内，拖过的宽度不变
+    await page.getByRole("button", { name: "展开左栏" }).click();
+    await expect.poll(sideWidth).toBe(296);
+    await expect.poll(panelWidth).toBe(652);
+    // 用户自己收起：记进偏好，云桌面回到拖过的宽度
     await page.getByRole("button", { name: "收起左栏" }).click();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(724);
-    const wider = (await page.locator(".panel-resize").boundingBox())!;
-    await page.mouse.move(wider.x + 4, 400);
-    await page.mouse.down();
-    await page.mouse.move(wider.x - 2000, 400, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(1020);
+    await expect.poll(panelWidth).toBe(948);
     // 矮一些的屏幕：按画面放满高度封顶
     await page.setViewportSize({ width: 1920, height: 700 });
-    await expect.poll(async () => Math.round((await panel.boundingBox())?.width ?? 0)).toBe(976);
+    await dragFarLeft();
+    await expect.poll(panelWidth).toBe(976);
     await page.reload();
     await expect.poll(() => page.getByRole("button", { name: "展开左栏" }).isVisible()).toBe(true);
     await page.getByRole("button", { name: "展开左栏" }).click();
     await page.getByRole("button", { name: "在侧栏展开", exact: true }).first().click();
+    // 1920 宽摆得下：左栏不让
+    await expect.poll(panelWidth).toBe(976);
+    expect(await sideWidth()).toBe(296);
     await page.getByRole("button", { name: "缩小右栏", exact: true }).first().click();
     expect(await page.locator(".panelwrap .sidebar-card").count()).toBeGreaterThan(0);
   }, BROWSER_TEST_TIMEOUT);

@@ -48,6 +48,9 @@ export function activityLabel(
     case "browser_screenshot": labelText = t("浏览器 · 截图"); break;
     case "generate_image": labelText = t("生成图片"); break;
     case "overview": labelText = t("查看工作概况"); break;
+    case "show_settings": labelText = t("查看设置"); break;
+    case "update_settings": labelText = t("修改设置"); break;
+    case "request_secret": labelText = t("请求填写密钥"); break;
     case "read_skill": labelText = withValue(t("查看技能"), value("name")); break;
     case "review_job": labelText = t("沉淀技能"); break;
     default: {

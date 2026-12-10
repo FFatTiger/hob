@@ -81,9 +81,13 @@ export class AssistantLookManager {
     return this.writing.has(assistantId);
   }
 
+  isBusy(): boolean {
+    return this.writing.size > 0;
+  }
+
   /** 新建助手以后在后台选一次：开关关着就不选；预设头像自带标志物就不调；没配对话模型不写、不报错；选失败把原因记在 faceError。永远不抛。 */
   writeInBackground(assistantId: string): Promise<void> {
-    if (!this.autoWrite) return Promise.resolve();
+    if (!this.autoWrite || this.runtime.draining) return Promise.resolve();
     if (!backgroundSettings(this.runtime.settings.settings.general).lookEmblem) return Promise.resolve();
     return this.write(assistantId, { background: true }).then(
       () => undefined,

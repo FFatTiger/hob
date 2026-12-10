@@ -271,13 +271,12 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       });
 
       const routerFile = hob.runtime.store.routerFile("writer");
-      const stateFile = join(hob.home, "assistants", "writer", "state.json");
       const approvalsFile = join(hob.home, "assistants", "writer", "approvals.json");
       const jobFile = join(hob.home, "assistants", "writer", "jobs", "t-1", "job.json");
 
       const beforeRouter = readFileSync(routerFile);
       const beforeRouterHash = sha256(beforeRouter);
-      const beforeStateHash = sha256(readFileSync(stateFile));
+      const beforeState = hob.runtime.store.state("writer");
       const beforeTodosHash = sha256(readFileSync(todosPath));
       const beforeApprovalsHash = sha256(readFileSync(approvalsFile));
       const beforeJobHash = sha256(readFileSync(jobFile));
@@ -313,8 +312,10 @@ describe("助手多话题：POST /api/assistants/:id/topic-mode 与单向约束"
       const afterContext = SessionManager.open(routerFile, dirname(routerFile), hob.home).buildSessionContext().messages;
       expect(afterContext).toEqual(beforeContext);
 
-      // state.json / todos.json / approvals.json / job.json 字节完全不变
-      expect(sha256(readFileSync(stateFile))).toBe(beforeStateHash);
+      // state.json 保留原 readAt/reactions，todos.json / approvals.json / job.json 字节完全不变
+      const afterState = hob.runtime.store.state("writer");
+      expect(afterState.readAt).toBe(beforeState.readAt);
+      expect(afterState.reactions).toEqual(beforeState.reactions);
       expect(sha256(readFileSync(todosPath))).toBe(beforeTodosHash);
       expect(sha256(readFileSync(approvalsFile))).toBe(beforeApprovalsHash);
       expect(sha256(readFileSync(jobFile))).toBe(beforeJobHash);

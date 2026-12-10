@@ -38,6 +38,15 @@ describe("plugin configuration", () => {
     expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, singleConnection: "yes" } } })).toThrow(/mcpServers\.local\.singleConnection 必须是布尔值/);
   });
 
+  it("accepts positive startTimeout and rejects invalid values", () => {
+    const entry = { command: "node", args: ["server.js"] };
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, startTimeout: 120 } } })).not.toThrow();
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, startTimeout: 0.5 } } })).not.toThrow();
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, startTimeout: 0 } } })).toThrow(/mcpServers\.local\.startTimeout/);
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, startTimeout: -5 } } })).toThrow(/mcpServers\.local\.startTimeout/);
+    expect(() => pluginConfig({}, { mcpServers: { local: { ...entry, startTimeout: "120" } } })).toThrow(/mcpServers\.local\.startTimeout/);
+  });
+
   it("expands multiple arguments and leaves unset optional references empty", () => {
     const mcp = { mcpServers: { local: { command: "node", args: ["${user_config.LIST}", "--tag=${user_config.LIST}"], env: { OPT: "${user_config.OPTIONAL}" } } } };
     const config = pluginConfig({ userConfig: { LIST: { type: "string", multiple: true }, OPTIONAL: { type: "string" } } }, mcp);

@@ -1,6 +1,6 @@
 // 技能按「谁能用」分三档：本群、助手自己、通用。通用里 Lore 和本机 ~/.agents/skills 不归 Hob 管，只读。
 // 一个助手看得到哪些技能、每份能不能改，只在这里算；提示词、任务、改删都用这一份。
-import { loadSkillsFromDir, type Skill } from "@earendil-works/pi-coding-agent";
+import { loadSkillsFromDir, parseFrontmatter, type Skill } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -9,7 +9,7 @@ import type { AssistantSkill, SkillImportResult, SkillImportSource, SkillImportV
 import { assistantSkillsDir, groupSkillsDir, isSkillName, skillHead, skillIndex, listSkills, saveAssistantSkillsIndex } from "./assistant-skills.ts";
 import { memoryRegistry } from "./memory/registry.ts";
 import type { HobRuntime } from "./runtime.ts";
-import type { Group } from "../../shared/types.ts";
+import type { Assistant, Group } from "../../shared/types.ts";
 
 /** 通用技能目录：所有助手都能用，Hob 管得着的那一档（能改、能删、有版本）。 */
 export function generalSkillsDir(home: string): string {
@@ -72,11 +72,22 @@ export function bundledPlaywrightSkillDir(): string {
   return fileURLToPath(new URL("../../node_modules/playwright-core/lib/tools/skills/playwright-cli", import.meta.url));
 }
 
-function builtinSkills(): VisibleSkill[] {
-  const dir = bundledPlaywrightSkillDir();
-  if (!existsSync(dir)) return [];
-  return loadSkillsFromDir({ dir, source: "common" }).skills.map((skill) => ({
+/** Hob 自己写的自带技能：随包发出，一个模块的详细做法写成一份（应用怎么做、卡片怎么写……），用到时才读。 */
+export function hobBuiltinSkillsDir(): string {
+  return fileURLToPath(new URL("./builtin-skills", import.meta.url));
+}
+
+/** 一份自带技能的 SKILL.md：工具说明和报错里指给模型看，免得它再去清单里找。 */
+export function hobBuiltinSkillFile(name: string): string {
+  return join(hobBuiltinSkillsDir(), name, "SKILL.md");
+}
+
+function builtinSkill(dir: string, file: string): VisibleSkill[] {
+  let title: string | undefined;
+  try { title = skillHead(readFileSync(file, "utf8")).title; } catch { title = undefined; }
+  return loadSkillsFromDir({ dir, source: "common" }).skills.filter((skill) => skill.filePath === file).map((skill) => ({
     name: skill.name,
+    ...(title ? { title } : {}),
     description: skill.description,
     path: skill.filePath,
     dir: skill.baseDir,
@@ -84,6 +95,29 @@ function builtinSkills(): VisibleSkill[] {
     editable: false,
     source: "builtin" as const,
   }));
+}
+
+/**
+ * 自带技能：Hob 自己的那几份，加上云桌面开着时的 playwright-cli。
+ * 技能讲的事要某项能力才做得了时，frontmatter 的 metadata.requires 写那项能力（exec、write、image，和助手设置里的一样）：
+ * 助手没开这项能力，这份就不列。
+ */
+function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistant["abilities"]>>): VisibleSkill[] {
+  const out: VisibleSkill[] = [];
+  const root = hobBuiltinSkillsDir();
+  if (existsSync(root)) {
+    for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const file = join(root, entry.name, "SKILL.md");
+      if (!entry.isDirectory() || !existsSync(file)) continue;
+      let requires: unknown;
+      try { requires = (parseFrontmatter<{ metadata?: { requires?: unknown } }>(readFileSync(file, "utf8")).frontmatter.metadata ?? {}).requires; } catch { continue; }
+      if (typeof requires === "string" && abilities[requires as keyof typeof abilities] === false) continue;
+      out.push(...builtinSkill(join(root, entry.name), file));
+    }
+  }
+  const playwright = bundledPlaywrightSkillDir();
+  if (desktop && existsSync(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
+  return out;
 }
 
 /** 只读的一档：外部记忆技能的工作副本、本机 ~/.agents/skills。Hob 管不了，只能照着用。 */
@@ -134,7 +168,7 @@ export function visibleSkills(runtime: HobRuntime, assistantId: string, group?: 
     if (pass) for (const skill of generalItems) add(skill);
   }
   const desktop = runtime.desktop?.view();
-  if (desktop?.enabled && desktop.url && desktop.tokenConfigured) for (const skill of builtinSkills()) add(skill);
+  for (const skill of builtinSkills(!!(desktop?.enabled && desktop.url && desktop.tokenConfigured), runtime.store.assistant(assistantId)?.abilities ?? {})) add(skill);
   for (const { source, root } of externalMemorySkillRoots(runtime)) {
     for (const skill of readOnly(root, source)) if (!disabled.includes(`${source}:${skill.name}`)) add(skill);
   }

@@ -150,4 +150,21 @@ describe("设置演示模式", () => {
     expect(second.skipped).toBe(first.total);
     expect(second.localMemory.remainingCount).toBe(0);
   });
+
+  it("消耗统计演示模式按时间范围返回日/月粒度与年度热力图", async () => {
+    const api = createMock();
+    const week = await api.usage("week");
+    expect(week.range).toBe("week");
+    expect(week.granularity).toBe("day");
+    expect(typeof week.previousRequests).toBe("number");
+    expect(week.heatmap?.length).toBeGreaterThan(30);
+    expect(new Set(week.rows.map((r) => r.day)).size).toBeLessThanOrEqual(7);
+
+    const all = await api.usage("all");
+    expect(all.range).toBe("all");
+    expect(all.granularity).toBe("month");
+    expect(all.previousRequests).toBeUndefined();
+    expect(all.firstDay).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(all.rows.every((r) => /^\d{4}-\d{2}$/.test(r.day))).toBe(true);
+  });
 });

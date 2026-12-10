@@ -92,6 +92,7 @@ import {
   type AssistantField,
   type AssistantPick,
   type PanelPage,
+  ensureFeedWatch,
 } from "../store.ts";
 import { cronText, fmtElapsed, fmtWhen, parseCron, routineRunUsage, scheduleCron, timePointText, WEEK, type Schedule } from "../util.ts";
 import { CollapsePanelButton, PanelHead } from "./PanelHead.tsx";
@@ -758,6 +759,7 @@ function routineDetail(r: Routine, s: ReturnType<typeof useApp>) {
 
 function AssistantWatch({ aid }: { aid: string }) {
   const s = useApp();
+  useEffect(ensureFeedWatch, []);
   return (
     <>
       <div className="note">{t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。")}</div>

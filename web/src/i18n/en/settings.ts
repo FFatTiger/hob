@@ -560,6 +560,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "往助手的对话里投一条": "Post into the assistant's conversation",
   "说明（给助手看的要做的事）": "Instructions for the assistant",
   "留空就让助手自己看内容判断；写清要做什么，比如「读日志判结果，然后推 Bark」": "Leave blank and the assistant decides on its own. Write what to do, such as “read the log, judge the result, then push a Bark notification”.",
+  "收到的内容会交给这个助手处理，它能用自己的全部能力，包括执行命令。别人也能写进内容的来源（比如公开仓库的 issue），在说明里写清只做什么。": "Whatever arrives is handed to this assistant, which can use everything it is allowed to, including running commands. For sources where other people can write the content (such as issues on a public repository), say in the instruction exactly what to do.",
   "发送方怎么证明身份": "How the sender proves itself",
   "密钥放 Authorization: Bearer": "Bearer secret in Authorization",
   "对正文签名（HMAC-SHA256）": "Sign the body (HMAC-SHA256)",

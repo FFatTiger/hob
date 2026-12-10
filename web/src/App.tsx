@@ -24,9 +24,10 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, start, tick, togglePanel, toggleSideCollapsed, useApp, type PanelPage } from "./store.ts";
+import { setSideCrowded, backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
+import { sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
 import { isNarrow, updateStatusColor } from "./theme.ts";
 import { useDesktopScreens } from "./desktop-screens.ts";
@@ -78,9 +79,48 @@ export class Crashed extends Component<{ children: ReactNode }, { error: Error |
   }
 }
 
+const EMPTY_LIST: never[] = [];
+const EMPTY_MAP: Record<string, never> = {};
+
+function pickAvatarSeries(s: State) {
+  return s.settings.settings.general.avatarSeries;
+}
+
+function pickAppShell(s: State) {
+  return {
+    phase: s.phase,
+    error: s.error,
+    notice: s.notice,
+    offline: s.offline,
+    updateReady: s.updateReady,
+    page: s.page,
+    mobile: s.mobile,
+    sel: s.sel,
+    gsel: s.gsel,
+    tsel: s.tsel,
+    sideHome: s.sideHome,
+    collapsed: s.collapsed,
+    sideCollapsed: s.sideCollapsed,
+    sideCrowded: s.sideCrowded,
+    sideOverride: s.sideOverride,
+    nowWide: s.nowWide,
+    theme: s.theme,
+    sheet: s.sheet,
+    viewer: s.viewer,
+    desktopLogin: s.desktopLogin,
+    feedWatchOpen: s.feedWatchOpen,
+    panelStack: s.panelStack,
+    assistants: s.assistants ?? EMPTY_LIST,
+    assistantTopics: s.assistantTopics ?? EMPTY_LIST,
+    groups: s.groups ?? EMPTY_LIST,
+    groupPrefs: s.groupPrefs ?? EMPTY_MAP,
+    approvals: s.approvals ?? EMPTY_MAP,
+  };
+}
+
 export function App() {
-  const s = useApp();
-  const series = getAvatarSeries(s.settings.settings.general.avatarSeries);
+  const avatarSeries = useAppSelect(pickAvatarSeries);
+  const series = getAvatarSeries(avatarSeries);
   return (
     <AvatarSeriesProvider series={series}>
       <AppShell />
@@ -89,9 +129,10 @@ export function App() {
 }
 
 function AppShell() {
-  const s = useApp();
+  const s = useAppSelect(pickAppShell, shallow);
   const desktop = useDesktopScreens();
   const [narrow, setNarrow] = useState(isNarrow);
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const chat = useLeave(s.mobile === "chat" && Boolean(s.sel ?? s.gsel), 240);
   const settings = useLeave(s.page === "settings", 180);
   const knowledge = useLeave(s.page === "knowledge", 180);
@@ -153,7 +194,7 @@ function AppShell() {
   }, [s.panelStack]);
 
   useEffect(() => {
-    const onResize = () => setNarrow(isNarrow());
+    const onResize = () => { setNarrow(isNarrow()); setViewport({ width: window.innerWidth, height: window.innerHeight }); };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -274,6 +315,25 @@ function AppShell() {
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
   };
+  // 右栏展开成云桌面（助手唤醒自动展开、用户点展开、接管、去登录）：要在下面的提前返回之前算，钩子顺序才不变
+  const desktopFocus = Boolean(panelLogin(s)) || s.nowWide && (!s.gsel || !top || top.kind === "member") && panelDesk(
+    s.panelStack,
+    s.sel,
+    s.gsel,
+    s.groups,
+    desktop,
+    !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
+    Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
+  ).awake;
+  const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
+  // 任务、文件这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
+  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs";
+  // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
+  const home = !s.sel && !s.gsel;
+  const panelMode: PanelMode = fullPage ? "full" : widePage ? "page" : home || s.collapsed ? "off" : desktopFocus ? "focus" : s.nowWide ? "wide" : "normal";
+  // 三栏摆不下时左栏先让位（side-fit.ts）；只在电脑上的对话页算，别的页没有右栏
+  const crowded = !narrow && s.page === "main" && sideCrowded({ viewportWidth: viewport.width, viewportHeight: viewport.height, sideWidth, panel: panelMode, deskWidth: desktopWidth });
+  useEffect(() => setSideCrowded(crowded), [crowded]);
   if (s.phase === "login") return <Login />;
 
   if (s.phase === "error") {
@@ -296,7 +356,7 @@ function AppShell() {
   const toast = s.notice ? (
     <div className="toast">{s.notice}</div>
   ) : s.updateReady ? (
-    <button className="upd" onClick={() => void applyUpdate()}>
+    <button type="button" className="upd" onClick={() => void applyUpdate()}>
       {t("有新版本，点击更新")}
     </button>
   ) : null;
@@ -352,21 +412,7 @@ function AppShell() {
     );
   }
 
-  const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
-  // 任务、文件这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
-  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs";
-  // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
-  const home = !s.sel && !s.gsel;
-  const sideHidden = s.sideCollapsed && !home;
-  const desktopFocus = Boolean(panelLogin(s)) || s.nowWide && (!s.gsel || !top || top.kind === "member") && panelDesk(
-    s.panelStack,
-    s.sel,
-    s.gsel,
-    s.groups,
-    desktop,
-    !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
-    Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
-  ).awake;
+  const sideHidden = sideHiddenOf(s) && !home;
 
   if (narrow) {
     return (

@@ -263,14 +263,20 @@ export class ProactiveService {
     return this.defer(routine.id, at);
   }
 
-  private defer(routineId: string, at: Date): boolean {
-    const due = this.quietEndAfter(at);
-    if (!due || due.getTime() <= at.getTime()) return false;
+  /** 排空准备重启期间到点的定时：记入持久化队列，重启后或排空取消时立即补跑。 */
+  deferRoutineForDrain(routine: Routine, at: Date = new Date()): boolean {
+    return this.defer(routine.id, at, at);
+  }
+
+  private defer(routineId: string, at: Date, dueAt?: Date): boolean {
+    const due = dueAt ?? this.quietEndAfter(at);
+    if (!due) return false;
+    if (!dueAt && due.getTime() <= at.getTime()) return false;
     const state = this.state();
     const existing = state.deferred.find((entry) => entry.kind === "routine" && entry.routineId === routineId);
     if (existing) {
-      // 已经排着同一条：只确保定时器在
-      this.schedule(existing);
+      // 已经排着同一条：只确保定时器在（排空推迟项等重启或恢复后再补送）
+      if (!dueAt) this.schedule(existing);
       return true;
     }
     const record: DeferredDelivery = {
@@ -281,7 +287,7 @@ export class ProactiveService {
       createdAt: at.toISOString(),
     };
     this.save({ ...state, deferred: [...state.deferred, record] });
-    this.schedule(record);
+    if (!dueAt) this.schedule(record);
     return true;
   }
 
@@ -303,7 +309,9 @@ export class ProactiveService {
 
   /** 到点的推迟项照顺序送出去；还没到点的重新排上定时器。重启后也走这里补送。 */
   async releaseDeferred(now: Date = new Date()): Promise<void> {
+    if (this.runtime.draining) return;
     for (const record of this.state().deferred) {
+      if (this.runtime.draining) return;
       const due = Date.parse(record.dueAt);
       if (Number.isFinite(due) && due > now.getTime()) {
         this.schedule(record);
@@ -325,6 +333,7 @@ export class ProactiveService {
 
   /** 到点看一眼：先收集事实，清单里没有新东西就结束，不调用模型。 */
   async look(now: Date = new Date()): Promise<void> {
+    if (this.runtime.draining) return;
     const settings = this.settings();
     if (!settings.enabled) return;
     // 安静时段内的轮次直接跳过：不推迟、不补送，结束后的第一轮自然会把攒下的事列出来

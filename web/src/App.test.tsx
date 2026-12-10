@@ -7,17 +7,18 @@ const state = vi.hoisted(() => ({
   assistants: [], panelStack: [] as Array<{ kind: string; id?: string; path?: string; full?: boolean }>,
   livePages: {}, collapsed: true, nowWide: false,
   settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
-  notice: null, updateReady: false, offline: null,
+  notice: null as string | null, updateReady: false, offline: null,
   knowledge: { category: "all", q: "", kind: "", assistantId: "", entries: [{ id: "k-1", name: "测试文档.md", kind: "markdown", path: "/mock/test.md", size: 100, updatedAt: "2026-01-01T00:00:00Z", collections: [] }], collections: [], loading: false, hasMore: false, error: null },
 }));
 vi.mock("./store.ts", () => ({
-  panelLogin: () => null, finishLoginDesktop: vi.fn(), closeLoginDesktop: vi.fn(),
+  panelLogin: () => null, setSideCrowded: vi.fn(), finishLoginDesktop: vi.fn(), closeLoginDesktop: vi.fn(),
   loadDesktopWidth: () => undefined,
   saveDesktopWidth: vi.fn(),
   loadSideWidth: () => undefined,
   saveSideWidth: vi.fn(),
   useApp: () => state,
   useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
   backPanel: () => { state.panelStack.pop(); }, closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(),
   fileUrl: (path: string) => path,
   photoUrl: (path: string) => path,
@@ -44,6 +45,8 @@ describe("桌面文件预览", () => {
   beforeEach(() => {
     vi.stubGlobal("window", { innerWidth: 1440 });
     state.page = "main";
+    state.notice = null;
+    state.updateReady = false;
     state.panelStack = [{ kind: "file", path: "/mock/page.html", full: false }];
   });
 
@@ -93,5 +96,14 @@ describe("桌面文件预览", () => {
     html = renderToStaticMarkup(<App />);
     expect(html).toContain('<div class="panel-layer wide"><div class="jd-embedded">任务详情</div></div></div>');
     expect(html).not.toContain("fp-embedded");
+  });
+
+  it("新版本就绪时顶部浮出「有新版本，点击更新」，正在显示别的提示时先让提示", () => {
+    state.updateReady = true;
+    expect(renderToStaticMarkup(<App />)).toContain('class="upd">有新版本，点击更新</button>');
+    state.notice = "提示消息";
+    const html = renderToStaticMarkup(<App />);
+    expect(html).toContain("提示消息");
+    expect(html).not.toContain('class="upd"');
   });
 });

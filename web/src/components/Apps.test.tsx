@@ -23,6 +23,8 @@ vi.mock("react-dom", async () => {
 vi.mock("../store.ts", () => ({
   MOCK: false,
   useApp: () => state,
+  useAppSelect: <T,>(fn: (s: typeof state) => T) => fn(state),
+  shallow: Object.is,
   closeApp: vi.fn(), controlApp: vi.fn(), deleteApp: vi.fn(), getAppsListScroll: () => 0, goHome: vi.fn(), openApp: vi.fn(),
   openSettingsSection: vi.fn(), probeApps: vi.fn(), loadPluginCatalog: vi.fn(), publishApp: vi.fn(),
   setAppAccess: vi.fn(), setAppAutostart: vi.fn(), setAppsFilter: vi.fn(), setAppsListScroll: vi.fn(), setNotice: vi.fn(), showAppInChat: vi.fn(), loadAppKey: vi.fn(), resetAppKey: vi.fn(),

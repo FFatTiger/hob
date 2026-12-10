@@ -4,7 +4,9 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { engineDir, loadConfig, resolveHome } from "./config.ts";
+import { DrainController } from "./drain.ts";
 import { createApp, crossOrigin } from "./http.ts";
+import { watchWebRelease } from "./web-release.ts";
 import { appsResponse } from "./apps-serve.ts";
 import { applyPendingRestore, checkHobRunning, claimHobLock, formatHobRunningStartupError } from "./backup-restore.ts";
 import { prepareHome } from "./layout.ts";
@@ -24,6 +26,9 @@ export interface StartOptions {
   home?: string;
   port?: number;
   pi?: PiHost;
+  webDir?: string;
+  drainTimeoutMs?: number;
+  onDrainExit?: () => void;
   /** 关闭 HTTP 服务器时等待活动连接自然结束的宽限毫秒数，超时后强制断开残余连接。 */
   closeGraceMs?: number;
 }
@@ -32,6 +37,7 @@ export interface HobServer {
   runtime: HobRuntime;
   port: number;
   close: () => Promise<void>;
+  requestDrain: (onExit?: () => void) => boolean;
 }
 
 const DEFAULT_CLOSE_GRACE_MS = 1_500;
@@ -156,11 +162,15 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
   let appsServer: ReturnType<typeof serve> | undefined;
   let detachWebSockets: (() => void) | undefined;
   let shutdownPromise: Promise<void> | undefined;
+  let stopWebWatch: (() => void) | undefined;
+  const drain = new DrainController(runtime, env);
 
   const shutdown = (recordInterrupted: boolean): Promise<void> => {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       shutdownController.abort();
+      drain.stop();
+      stopWebWatch?.();
       detachWebSockets?.();
       try {
         runtime.backup.stop();
@@ -220,10 +230,10 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     runtime.backup.start();
     runtime.cleanup.start();
 
-    const app = createApp(runtime, {
-      webDir: fileURLToPath(new URL("../../dist/web", import.meta.url)),
-      home,
-      shutdownSignal: shutdownController.signal,
+    const webDir = options.webDir ?? fileURLToPath(new URL("../../dist/web", import.meta.url));
+    const app = createApp(runtime, { webDir, home, shutdownSignal: shutdownController.signal });
+    stopWebWatch = watchWebRelease(webDir, {
+      onChange: (version) => runtime.bus.emit({ type: "web-update", version }),
     });
     server = serve({ fetch: async (request, env) => (await appsResponse(runtime, request, "hob", env.incoming.socket.remoteAddress)) ?? app.fetch(request), port, hostname: config.host });
     await waitServerListening(server, config.host, port);
@@ -246,6 +256,10 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
       runtime,
       port: actualPort,
       close: () => shutdown(true),
+      requestDrain: (onExit) => drain.requestDrain(
+        onExit ?? options.onDrainExit ?? (() => void shutdown(true).finally(() => process.exit(0))),
+        options.drainTimeoutMs ? { timeoutMs: options.drainTimeoutMs } : undefined,
+      ),
     };
   } catch (error) {
     await shutdown(false).catch(() => undefined);
@@ -259,7 +273,7 @@ export function formatStartupMessage(server: HobServer): string {
   return `Hob 在 http://${server.runtime.config.host}:${server.port}${appsPart}（数据目录 ${server.runtime.home}）`;
 }
 
-/** 收到退出信号时执行优雅关机，记录仍在运行的对话回合并退出。 */
+/** 收到退出信号时执行优雅关机（SIGINT/SIGTERM 立即停并记下被打断回合；SIGUSR2 先排空再正常退出）。 */
 export function attachShutdownSignals(server: HobServer): () => void {
   let closing = false;
   const onSignal = () => {
@@ -267,11 +281,21 @@ export function attachShutdownSignals(server: HobServer): () => void {
     closing = true;
     void server.close().finally(() => process.exit(0));
   };
+  const onDrain = () => {
+    if (closing) return;
+    server.requestDrain(() => {
+      if (closing) return;
+      closing = true;
+      void server.close().finally(() => process.exit(0));
+    });
+  };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGUSR2", onDrain);
   return () => {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGUSR2", onDrain);
   };
 }
 

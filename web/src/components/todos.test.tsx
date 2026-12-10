@@ -33,7 +33,7 @@ describe("待办", () => {
   });
 
   it("在跑的任务并进同一条：助手在忙或有任务在跑时左边的圈转；只有任务时写任务名，没有进度条", () => {
-    const job = { id: "j1", title: "排查页面卡顿", since: new Date().toISOString() };
+    const job = { id: "j1", itemId: "i-j1", title: "排查页面卡顿", since: new Date().toISOString() };
     const solo = render(<TodoStrip items={[]} jobs={[job]} />);
     expect(solo).toContain("排查页面卡顿");
     expect(solo).toContain("todobar-ring spin");

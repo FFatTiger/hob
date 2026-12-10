@@ -303,8 +303,13 @@ export class HomeSuggestionsService {
     this.cron = undefined;
   }
 
+  isBusy(): boolean {
+    return this.running;
+  }
+
   /** 看一次材料：关掉直接清掉；指纹没变就不调模型；材料空了也把推荐清掉。 */
   async refresh(now: Date = new Date()): Promise<void> {
+    if (this.runtime.draining) return;
     if (!this.enabled()) {
       this.clear();
       return;

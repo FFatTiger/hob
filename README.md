@@ -111,9 +111,9 @@ curl -X POST "http://<your Hob address>/api/webhooks/in/wh_xxxx" \
 - **Authentication**: `Authorization: Bearer <secret>` by default, or HMAC-SHA256 over the raw body sent as `X-Webhook-Signature: sha256=<value>`. Bearer mode stores only a one-way SHA-256 hash on disk; HMAC mode stores the single symmetric signing secret locally in `webhooks.json` with `0600` permissions so the server can verify signatures, and the UI displays the secret only once when created, rotated, or switched between auth modes.
 - **Deduplication**: the same delivery id (`X-Webhook-Id` or `Idempotency-Key`) runs once, so retries never start a second job.
 - **Filtering**: accept only certain event types (`X-Webhook-Event`), and/or match payload fields with `field=value` including dotted paths such as `meta.script`. Anything that does not match is recorded as skipped instead of bothering the assistant.
-- **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock that URL for 15 minutes.
-- **Delivery log**: the settings page lists the last 100 deliveries with the outcome (accepted, duplicate, skipped, rejected), status code and job id, plus a **Run now** button.
-- Bodies are capped at 256 KB and truncated to 48000 characters for the assistant; the body is marked as external data, not instructions.
+- **Rate limits**: at most 10 deliveries per URL per minute, a cap on unfinished jobs per URL (3 by default), and 10 wrong secrets in a row lock out further wrong secrets for 15 minutes (the right secret still gets through, so knowing the URL is not enough to block a sender).
+- **Delivery log**: the settings page lists the last 100 deliveries with the outcome (accepted, duplicate, skipped, rejected), status code and job id, plus a **Run now** button. Only accepted deliveries are kept across restarts.
+- Bodies are capped at 256 KB and truncated to 48000 characters for the assistant; the body is marked as external data, not instructions. The assistant still handles it with everything it is allowed to do, including running commands, so for sources where other people can write the content (issues on a public repository, form submissions) keep the instruction narrow.
 
 The host in the URL follows the address you opened Hob at, which also works behind a reverse proxy. To pin another one, set `HOB_WEBHOOK_BASE_URL=https://hob.example.com` and restart Hob.
 

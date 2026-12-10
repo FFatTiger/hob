@@ -1,17 +1,15 @@
 // 设置 → 消耗：从会话文件统计的请求、token 和估算花费（数据来源见 docs/architecture.md“消耗”）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
+import type { TokenPrice, UsageModelPrice, UsagePrices, UsageRange, UsageRow, UsageSource, UsageView } from "../../../shared/types.ts";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { Group, PageHead, Seg } from "./SettingsParts.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { loadUsage, saveUsagePrice, useApp } from "../store.ts";
-import { usageRowCost, usageSourceLabel, USAGE_SOURCES } from "../usage-view.ts";
+import { usageDays, usageRowCost, usageSourceLabel, usageToday, USAGE_RANGE_KEYS, USAGE_SOURCES } from "../usage-view.ts";
 import { fmtWhen } from "../util.ts";
 import { t, currentLocale } from "../../../shared/i18n.ts";
 
-const USAGE_RANGE_KEYS = ["today", "week", "month", "all"] as const;
-type UsageRange = (typeof USAGE_RANGE_KEYS)[number];
 type UsageMetric = "requests" | "tokens" | "cost";
 type PriceFields = Record<keyof TokenPrice, string>;
 
@@ -43,17 +41,6 @@ function priceFields(): { key: keyof TokenPrice; label: string }[] {
     { key: "cacheRead", label: t("缓存读") },
     { key: "cacheWrite", label: t("缓存写") },
   ];
-}
-
-/** 设置时区下的今天（YYYY-MM-DD）。 */
-function usageToday(timezone: string): string {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-
-/** 从今天往前数 count 天（含今天）的日期；按日历走，与时区偏移无关。 */
-function usageDays(today: string, count: number): string[] {
-  const base = Date.parse(`${today}T00:00:00Z`);
-  return Array.from({ length: count }, (_, index) => new Date(base - (count - 1 - index) * 86_400_000).toISOString().slice(0, 10));
 }
 
 /** 周几：0 = 周一（热力图从周一开始铺）。 */
@@ -130,35 +117,40 @@ function priceNote(prices: UsagePrices): string | null {
 }
 
 export function UsageSection() {
+  const s = useApp();
+  const [range, setRange] = useState<UsageRange>("month");
   const [view, setView] = useState<UsageView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reqId = useRef(0);
 
-  const reload = () => {
+  const fetchRange = (target: UsageRange) => {
+    const id = ++reqId.current;
     setError(null);
-    void loadUsage().then((result) => {
+    void loadUsage(target).then((result) => {
+      if (id !== reqId.current) return;
       if (result.ok) { setView(result.view); setError(null); }
       else setError(result.error);
     });
   };
 
   useEffect(() => {
-    let alive = true;
-    void loadUsage().then((result) => {
-      if (!alive) return;
-      if (result.ok) setView(result.view);
+    const id = ++reqId.current;
+    void loadUsage(range).then((result) => {
+      if (id !== reqId.current) return;
+      if (result.ok) { setView(result.view); setError(null); }
       else setError(result.error);
     });
     return () => {
-      alive = false;
+      reqId.current += 1;
     };
-  }, []);
+  }, [range, s.settingsTick]);
 
   const head = <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />;
   if (error) {
     return (
       <>
         {head}
-        <ErrorState title={t("消耗统计加载失败")} error={error} onRetry={reload} />
+        <ErrorState title={t("消耗统计加载失败")} error={error} onRetry={() => fetchRange(range)} />
       </>
     );
   }
@@ -170,16 +162,25 @@ export function UsageSection() {
       </>
     );
   }
-  return <UsagePage view={view} />;
+  return <UsagePage view={view} range={range} onRangeChange={setRange} onReload={() => fetchRange(range)} />;
 }
 
-function UsagePage({ view }: { view: UsageView }) {
+function UsagePage({
+  view,
+  range,
+  onRangeChange,
+  onReload,
+}: {
+  view: UsageView;
+  range: UsageRange;
+  onRangeChange: (next: UsageRange) => void;
+  onReload: () => void;
+}) {
   const s = useApp();
   const [prices, setPrices] = useState<UsagePrices>(view.prices);
   const ranges = usageRanges();
   const fieldsList = priceFields();
   const metrics = usageMetrics();
-  const [range, setRange] = useState<UsageRange>("month");
   const [metric, setMetric] = useState<UsageMetric>("requests");
   const [hover, setHover] = useState<string | null>(null);
   const heatScroll = useRef<HTMLDivElement | null>(null);
@@ -188,15 +189,25 @@ function UsagePage({ view }: { view: UsageView }) {
   const [busy, setBusy] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPrices(view.prices);
+  }, [view.prices]);
+
   const today = usageToday(view.timezone);
   const year = useMemo(() => usageDays(today, 365), [today]);
   const rangeItem = ranges.find((item) => item.key === range) ?? ranges[2]!;
   const rangeDays = rangeItem.days;
   const rangeLabel = rangeItem.label;
 
-  /** 每一天的合计：热力图着色、日均都用它。 */
+  /** 每一天的合计：热力图着色用（优先用服务端给的近一年每日合计，兼容未带 heatmap 的旧响应）。 */
   const perDay = useMemo(() => {
     const map = new Map<string, { requests: number; tokens: number; cost: number }>();
+    if (view.heatmap) {
+      for (const entry of view.heatmap) {
+        map.set(entry.day, { requests: entry.requests, tokens: entry.tokens, cost: entry.cost });
+      }
+      return map;
+    }
     for (const row of view.rows) {
       const entry = map.get(row.day) ?? { requests: 0, tokens: 0, cost: 0 };
       entry.requests += row.requests;
@@ -206,27 +217,30 @@ function UsagePage({ view }: { view: UsageView }) {
       map.set(row.day, entry);
     }
     return map;
-  }, [view.rows, prices]);
+  }, [view.heatmap, view.rows, prices]);
 
   const current = useMemo(() => {
+    if (view.granularity === "month") return view.rows;
     const start = rangeDays ? usageDays(today, rangeDays)[0] : "";
     return view.rows.filter((row) => !start || row.day >= start);
-  }, [view.rows, rangeDays, today]);
+  }, [view.granularity, view.rows, rangeDays, today]);
   const totals = useMemo(() => usageTotals(current, prices), [current, prices]);
-  const previous = useMemo(() => {
+  const previousRequests = useMemo(() => {
     if (!rangeDays) return null;
+    if (view.previousRequests !== undefined && (!view.range || view.range === range)) return view.previousRequests;
+    if (view.granularity === "month") return null;
     const start = usageDays(today, rangeDays)[0];
     const before = usageDays(today, rangeDays * 2)[0];
-    return usageTotals(view.rows.filter((row) => row.day >= before && row.day < start), prices);
-  }, [view.rows, prices, rangeDays, today]);
+    return usageTotals(view.rows.filter((row) => row.day >= before && row.day < start), prices).requests;
+  }, [view.previousRequests, view.range, view.granularity, view.rows, prices, range, rangeDays, today]);
 
   /** 日均按这个范围的天数算；「全部」按头一条记录那天到今天。 */
   const spanDays = useMemo(() => {
     if (rangeDays) return rangeDays;
-    const first = view.rows.reduce<string | null>((earliest, row) => (!earliest || row.day < earliest ? row.day : earliest), null);
+    const first = view.firstDay ?? view.rows.reduce<string | null>((earliest, row) => (!earliest || row.day < earliest ? row.day : earliest), null);
     if (!first) return 1;
     return Math.max(1, Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000) + 1);
-  }, [view.rows, rangeDays, today]);
+  }, [view.firstDay, view.rows, rangeDays, today]);
 
   const modelRows = useMemo(() => {
     const byModel = new Map<string, { requests: number; input: number; output: number; cacheRead: number; providers: Map<string, number>; priced: boolean; cost: number }>();
@@ -389,6 +403,7 @@ function UsagePage({ view }: { view: UsageView }) {
       return;
     }
     apply(model, result.price);
+    onReload();
   };
 
   const restore = async (model: string) => {
@@ -401,6 +416,7 @@ function UsagePage({ view }: { view: UsageView }) {
       return;
     }
     apply(model, result.price);
+    onReload();
   };
 
   return (
@@ -409,16 +425,16 @@ function UsagePage({ view }: { view: UsageView }) {
 
       <Group>
         <div className="u-seg">
-          <Seg items={ranges.map(({ key, label }) => ({ key, label }))} value={range} onChange={setRange} />
+          <Seg items={ranges.map(({ key, label }) => ({ key, label }))} value={range} onChange={onRangeChange} />
         </div>
         <div className="group-card settings-card u-stats">
           <div className="u-stat">
             <span className="k">{t("请求")}</span>
             <span className="v">{totals.requests.toLocaleString("en-US")}</span>
-            {previous ? (
-              previous.requests ? (
+            {previousRequests !== null ? (
+              previousRequests ? (
                 <span className="s">
-                  {range === "today" ? t("比昨天") : t("比上个 {n} 天", { n: rangeDays })} <b>{comparison(totals.requests, previous.requests)}</b>
+                  {range === "today" ? t("比昨天") : t("比上个 {n} 天", { n: rangeDays })} <b>{comparison(totals.requests, previousRequests)}</b>
                 </span>
               ) : (
                 <span className="s">{range === "today" ? t("昨天") : t("上个时段")}{t("没有请求")}</span>

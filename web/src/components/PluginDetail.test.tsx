@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { PluginView } from '../../../shared/types.ts';
 vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) }));
 vi.mock('./Plugins.tsx', () => ({}));
-import { configGroups, FileField, MoreSettings, ToolPluginLoginRow } from './PluginDetail.tsx';
+import { configGroups, FileField, MoreSettings, PluginRunModeRow, ToolPluginLoginRow } from './PluginDetail.tsx';
 import { DeviceCodeLoginCard } from './DeviceCodeCard.tsx';
 import { pluginOverallStatus } from './plugin-meta.ts';
 
@@ -163,5 +163,22 @@ describe('tool plugin login UI', () => {
       services: [{ pluginId: 'codeforge', name: 'cf', status: 'pending_config', tools: [] }],
     };
     expect(pluginOverallStatus(pendingConfig)).toEqual({ tone: 'pending_config', label: '待配置', rank: 0 });
+  });
+});
+
+describe('plugin run mode row', () => {
+  it('renders resident and idle sleep options without internal status or description', () => {
+    const html = renderToStaticMarkup(<PluginRunModeRow value="resident" onChange={() => {}} />);
+    expect(html).toContain('运行方式');
+    expect(html).toContain('常驻');
+    expect(html).toContain('闲置休眠');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).not.toContain('运行中');
+    expect(html).not.toContain('已休眠');
+  });
+
+  it('reflects idle selection on the segmented control', () => {
+    const html = renderToStaticMarkup(<PluginRunModeRow value="idle" onChange={() => {}} />);
+    expect(html).toContain('--seg-index:1');
   });
 });

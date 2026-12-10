@@ -1,8 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { userError } from "./user-facing.ts";
-import { setLocale, t } from "../../shared/i18n.ts";
+import { t } from "../../shared/i18n.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
+import { findReleaseAsset, readWebVersion } from "./web-release.ts";
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { getMimeType } from "hono/utils/mime";
@@ -17,21 +18,18 @@ import type {
   Assistant,
   HobEvent,
   ImageKeyView,
-  ImageSettingsSaved,
-  ImageTestResult,
   AnswerApprovalBody,
   CardActionRequest,
   FileMeta,
   JobStatus,
   ModelThinkingPatch,
   PluginModelOverridePatch,
-  ModelThinkingSaved,
   ModelsView,
   PushSubscriptionJson,
   RoutineCheck,
   SettingsPatch,
   UsagePricePatch,
-  UsagePriceSaved,
+  UsageRange,
 } from "../../shared/types.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
@@ -41,10 +39,9 @@ import { startAppPublishJob } from "./app-publish.ts";
 import { isGitSourceUrl, OFFICIAL_SOURCE } from "./plugin-sources.ts";
 import { appIconTint, isAppIconPreset, isAppIconTint } from "../../shared/app-icons.ts";import { TopicError } from "./assistant-topics.ts";
 import { assistantsUsingFace, spriteForFace } from "./faces.ts";
-import { setPassword, assistantFilesDir, cacheDir } from "./config.ts";
+import { setPassword, assistantFilesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
-import { checkDesktopUrl } from "./desktop.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
@@ -57,27 +54,45 @@ import { thumbnail } from "./thumbs.ts";
 import { pluginToolName } from "./plugin-host.ts";
 import { completePluginOAuth, disconnectPluginOAuth, pendingPluginOAuthId, startPluginOAuth } from "./plugin-oauth.ts";
 import type { PluginPatch } from "../../shared/types.ts";
-import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY_SECRET } from "./image.ts";
+import { imageConfigured, imageKey } from "./image.ts";
 import { parseSprite } from "../../shared/sprites.ts";
-import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
-import { groupDefaultModelPick, groupModelPick, checkModelsPatch } from "./models.ts";
-import { backgroundSettings } from "../../shared/background.ts";
+import { embeddingKey } from "./embedding.ts";
+import { groupDefaultModelPick, groupModelPick } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { readSecrets, writeSecret } from "./secrets.ts";
-import { SEARCH_PROVIDERS } from "../../shared/search.ts";
-import { WebSearch } from "./search.ts";
+import { readSecrets } from "./secrets.ts";
+import {
+  applySettingsPatch,
+  SettingsActionError,
+  testBackupConnection,
+  testDesktopConnection,
+  testEmbeddingSettings,
+  testImageSettings,
+  testProviderSetting,
+  testSearchProvider,
+  updateBackupSettings,
+  updateClaudeSettings,
+  updateDesktopSettings,
+  updateEmbeddingSettings,
+  updateGlobalRules,
+  updateImageSettings,
+  updateMemoryProviderSetting,
+  updateModelThinking,
+  updateProviderSetting,
+  updateSearchSettings,
+  updateUsagePrice,
+  type SettingsAreaContext,
+} from "./settings-areas.ts";
 import { inspectOpenAISearchStatus } from "./openai-search.ts";
 import { archiveSkill, groupSkillsDir, listAssistantSkills, listSkills, rollbackAssistantSkill, rollbackSkill, setAssistantSkillEnabled, setSkillEnabled } from "./assistant-skills.ts";
 import { generalSkillsDir, importSkills, listImportSkills, skillViews, visibleSkills } from "./skills.ts";
 import { deleteSkill } from "./delete-skill.ts";
 import type { SkillImportSource } from "../../shared/skills.ts";
 import { searchHistory } from "./history.ts";
-import { applyNetworkProxy } from "./network-proxy.ts";
 import { readLoginAuto, removeLoginAuto } from "./login-auto.ts";
 import { credentialUriText, normalizeCredentialUris } from "./uri-match.ts";
 import {
@@ -167,7 +182,13 @@ async function readLimitedBody(req: Request, maxBytes: number): Promise<Buffer> 
 }
 
 export function createApp(runtime: HobRuntime, options: { webDir?: string; home: string; shutdownSignal?: AbortSignal }): Hono {
-  const { store, bus, router, jobs, routines, config } = runtime;  const app = new Hono();
+  const { store, bus, router, jobs, routines, config } = runtime;
+  const settingsCtx: SettingsAreaContext = { runtime, home: options.home, releaseSessions: () => router.releaseSessions() };
+  const settingsErr = (c: Context, error: unknown, fallback = 400) => {
+    const status = error instanceof SettingsActionError ? error.status : fallback;
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
+  };
+  const app = new Hono();
   app.use("*", async (c, next) => {
     await next();
     if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
@@ -248,7 +269,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   app.get("/api/me", (c) => c.json({ ok: true }));
 
-  app.get("/api/bootstrap", (c) => c.json(router.bootstrap()));
+  app.get("/api/bootstrap", (c) => {
+    const version = webDir ? readWebVersion(webDir) : undefined;
+    return c.json({ ...router.bootstrap(), ...(version ? { webVersion: version } : {}) });
+  });
 
   app.get("/api/history/search", async (c) => {
     const query = c.req.query("query")?.trim() ?? "";
@@ -257,7 +281,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 500); }
   });
 
-  app.get("/api/stars", (c) => c.json({ stars: store.stars().sort((a, b) => b.starredAt.localeCompare(a.starredAt)) }));
+  app.get("/api/stars", (c) => {
+    const kind = c.req.query("kind");
+    const id = c.req.query("id");
+    let stars = store.stars();
+    if (kind && id) stars = stars.filter((star) => star.conversation.kind === kind && star.conversation.id === id);
+    return c.json({ stars: stars.sort((a, b) => b.starredAt.localeCompare(a.starredAt)) });
+  });
   app.post("/api/stars", async (c) => {
     const body = await c.req.json().catch(() => null) as import("../../shared/types.ts").StarRequest | null;
     const ref = body?.conversation;
@@ -322,19 +352,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.get("/api/rules", (c) => c.json({ rules: store.globalRules() }));
   app.put("/api/rules", async (c) => {
     const body = await c.req.json().catch(() => null) as { rules?: unknown } | null;
-    if (!Array.isArray(body?.rules) || body.rules.some((rule) => !rule || typeof rule.text !== "string" || !rule.text.trim() || (rule.id !== undefined && (typeof rule.id !== "string" || !rule.id.trim())))) {
-      return c.json({ error: "规则格式无效，文字不能为空" }, 400);
-    }
-    const changedAt = new Date().toISOString();
-    const existing = new Map(store.globalRules().map((rule) => [rule.id, rule]));
-    const rules = body.rules.map((rule) => {
-      const previous = existing.get(rule.id);
-      const text = rule.text.trim();
-      return { id: rule.id ?? newId("r-"), text, changedAt: previous && previous.text === text ? previous.changedAt : changedAt };
-    });
-    store.saveGlobalRules(rules);
-    bus.emit({ type: "rules" });
-    return c.json({ rules });
+    try { return c.json(updateGlobalRules(settingsCtx, body?.rules)); }
+    catch (error) { return settingsErr(c, error); }
   });
 
   // 设置页：整份设置（带 revision）与按节合并的写入（revision 不对 → 409）
@@ -343,49 +362,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/settings", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { revision?: number; patch?: SettingsPatch };
     if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
-    const patch = body.patch ?? {};
-    // VAPID subject 要用它，写得不像邮箱就直接拒
-    const email = patch.push?.email;
-    if (typeof email === "string" && email.trim() && !/^[^\s@]+@[^\s@]+$/.test(email.trim())) {
-      return c.json({ error: "邮箱格式无效" }, 400);
-    }
-    // 名单和角色要对照当前可用的模型校验（不可用的模型不能新加进名单）
     try {
-      await checkModelsPatch(patch, runtime.settings.settings.models, runtime.models);
+      return c.json(await applySettingsPatch(settingsCtx, body.revision, body.patch ?? {}));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
-    const hadLocale = runtime.settings.settings.general.locale !== undefined;
-    const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
-    let next;
-    try {
-      next = runtime.settings.patch(body.revision, patch);
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-    if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-    if (patch.cleanup !== undefined) {
-      const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
-      runtime.cleanup.noteSettingsChanged({ becameEnabled: !prevCleanupEnabled && nextCleanupEnabled });
-    }
-    if (next.settings.general.locale) setLocale(next.settings.general.locale);
-    if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
-    if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
-      applyNetworkProxy(next.settings.general.proxy, next.settings.general.noProxy);
-      await Promise.all(runtime.plugins.store.list().map((plugin) => runtime.plugins.reload(plugin.id)));
-    }
-    // 改了设置立即生效：并发、无响应判定、定时时区都不需要重启
-    if (patch.models || patch.general?.showPage !== undefined) router.releaseSessions();
-    runtime.jobs.pump();
-    runtime.routines.reload();
-    runtime.proactive.reload();
-    runtime.feed.reload();
-    runtime.homeSuggestions.reload();
-    runtime.backup.reload();
-    runtime.cleanup.reload();
-    // 关掉推荐提问：已经想好、还在输入框上方的那几句一起清掉，不等到下一轮
-    if (!backgroundSettings(next.settings.general).followUp) router.clearAllSuggestions();
-    return c.json(next);
   });
 
   app.get("/api/desktop", (c) => c.json(runtime.desktop.view()));
@@ -394,14 +375,10 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = await c.req.json().catch(() => ({})) as { revision?: unknown; url?: unknown; enabled?: unknown; token?: unknown };
     if (typeof body.revision !== "number" || typeof body.url !== "string" || typeof body.enabled !== "boolean" || (body.token !== undefined && typeof body.token !== "string")) return c.json({ error: "云桌面配置无效。" }, 400);
     try {
-      const url = checkDesktopUrl(body.url);
-      const saved = runtime.settings.setDesktop(body.revision, { url, enabled: body.enabled });
-      if (!saved) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-      if (body.token !== undefined) writeSecret(options.home, "desktop:token", body.token);
-      router.releaseSessions();
-      runtime.desktopEvents.restart();
-      return c.json(runtime.desktop.view());
-    } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
+      return c.json(updateDesktopSettings(settingsCtx, { revision: body.revision, url: body.url, enabled: body.enabled, ...(body.token !== undefined ? { token: body.token } : {}) }));
+    } catch (error) {
+      return settingsErr(c, error);
+    }
   });
   const validScreen = (id: string) => runtime.store.assistants().some((assistant) => desktopProfile(assistant.id) === id);
   app.get("/api/desktop/screens", (c) => c.json({
@@ -452,10 +429,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try { await openDesktopBrowser(runtime, id); return c.json({ ok: true }); }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
   });
-  app.post("/api/desktop/test", async (c) => {
-    try { return c.json({ ok: true, health: await (await runtime.desktop.request("/api/health")).json() }); }
-    catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
-  });
+  app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));
 
   app.get("/api/backup", (c) => c.json(runtime.backup.view()));
   app.put("/api/backup", async (c) => {
@@ -464,16 +438,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ error: "备份配置无效。" }, 400);
     }
     try {
-      const saved = runtime.backup.saveConfig(body as BackupSaveBody);
-      if (!saved) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-      return c.json(saved);
+      return c.json(updateBackupSettings(settingsCtx, body as BackupSaveBody));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
   });
   app.post("/api/backup/test", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] };
-    return c.json(await runtime.backup.testConnection(body.backup ? { backup: body.backup, secrets: body.secrets } : undefined));
+    return c.json(await testBackupConnection(settingsCtx, body.backup ? { backup: body.backup, secrets: body.secrets } : undefined));
   });
   app.post("/api/backup/run", async (c) => {
     const res = await runtime.backup.runNow();
@@ -603,7 +575,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   const pluginView = (id: string) => {
     let view: ReturnType<typeof runtime.plugins.store.view>;
     try { view = runtime.plugins.store.view(id); }
-    catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [] }; }
+    catch { view = { plugin: { ...runtime.plugins.store.get(id), config: {} }, manifest: {}, config: {}, missing: [], canSleep: false }; }
     if (view.plugin.source !== OFFICIAL_SOURCE && view.plugin.source !== "custom" && view.plugin.source !== "local" && view.plugin.source !== "builtin") {
       const matchedSource = runtime.plugins.store.sources.list().find((s) => s.id === view.plugin.source);
       if (matchedSource) {
@@ -863,10 +835,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     try {
       const id = c.req.param("id");
       const enabled = runtime.plugins.store.get(id).enabled;
+      const runMode = runtime.plugins.store.runMode(id);
       runtime.plugins.store.patch(id, body);
       if (runtime.plugins.store.get(id).enabled !== enabled) {
         await runtime.plugins.reload(id);
         await runtime.providerPlugins.onPluginStateChanged(id);
+      } else if (runtime.plugins.store.runMode(id) !== runMode) {
+        await runtime.plugins.syncRunMode(id);
       }
       router.releaseSessions();
       return c.json(pluginView(id));
@@ -1170,41 +1145,38 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   // 设置 → 服务商 → 模型：存一个模型的自定义思考档（levels 为 null 就恢复默认）
   app.put("/api/models/thinking", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<ModelThinkingPatch>;
-    const ref = typeof body.ref === "string" ? body.ref.trim() : "";
-    if (!ref) return c.json({ error: "未指定模型。" }, 400);
-    // 只给已配置服务商里的模型存：存不到不存在的模型上
-    if (!(await runtime.providers.thinkingOf(ref))) {
-      return c.json({ error: `模型 ${ref} 不在已配置的服务商里。` }, 400);
-    }
-    let next;
     try {
-      next = runtime.settings.setThinking(ref, body.levels);
+      return c.json(await updateModelThinking(settingsCtx, typeof body.ref === "string" ? body.ref : "", body.levels));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
-    // 存完马上套进引擎（兼容接口的模型配置 / 内置服务商的 modelOverrides），并把模型名单缓存失效
-    await runtime.providers.apply();
-    const thinking = await runtime.providers.thinkingOf(ref);
-    if (!thinking) return c.json({ error: `模型 ${ref} 不在已配置的服务商里。` }, 400);
-    return c.json({ settings: next, thinking } satisfies ModelThinkingSaved);
   });
 
-  // 设置 → 消耗：会话文件里的用量和价格表；改单价走 settings.json，price 为 null 恢复默认
-  app.get("/api/usage", async (c) => c.json(await runtime.usage.view()));
+  // 设置 → 消耗：会话文件里的用量和价格表；按时间范围返回；改单价走 settings.json，price 为 null 恢复默认
+  app.get("/api/usage", async (c) => {
+    const raw = c.req.query("range");
+    const aliases: Record<string, UsageRange> = {
+      today: "today",
+      "1d": "today",
+      week: "week",
+      "7d": "week",
+      month: "month",
+      "30d": "month",
+      all: "all",
+    };
+    const range = raw ? aliases[raw] : "month";
+    if (raw && !range) return c.json({ error: "时间范围无效，可选：today / week / month / all。" }, 400);
+    return c.json(await runtime.usage.view({ range }));
+  });
 
   app.put("/api/usage/price", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<UsagePricePatch>;
     if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
-    const model = typeof body.model === "string" ? body.model.trim() : "";
-    if (!model) return c.json({ error: "未指定模型。" }, 400);
-    let next;
     try {
-      next = runtime.settings.setUsagePrice(body.revision, model, body.price ?? null);
+      return c.json(await updateUsagePrice(settingsCtx, body.revision, typeof body.model === "string" ? body.model : "", body.price ?? null));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
-    if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-    return c.json({ settings: next, price: await runtime.usage.priceOf(model) } satisfies UsagePriceSaved);
   });
 
   // 设置 → 服务商：列表（Key 只报配没配）、引擎自带的服务商目录、整份设置
@@ -1217,13 +1189,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = await c.req.json().catch(() => ({})) as { revision?: number; claude?: ClaudeCodeSettings };
     try {
       if (!body.claude) throw new Error("Claude Code 设置无效。");
-      const settings = runtime.settings.setClaude(body.revision ?? -1, body.claude);
-      if (!settings) return c.json({ error: "设置已更改，请刷新后重试。" }, 409);
-      await runtime.providers.apply();
-      router.releaseSessions();
-      return c.json({ settings, status: await claudeStatus(runtime.home, settings.settings.claude?.executable || undefined) });
+      return c.json(await updateClaudeSettings(settingsCtx, body.revision ?? -1, body.claude));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
   });
   app.get("/api/providers", async (c) => c.json(await runtime.providers.view()));
@@ -1232,11 +1200,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/providers/:id", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     try {
-      const view = await runtime.providers.put(c.req.param("id"), body);
-      router.releaseSessions();
-      return c.json(view);
+      return c.json(await updateProviderSetting(settingsCtx, c.req.param("id"), body));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
   });
 
@@ -1250,16 +1216,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     }
     if (!view) return c.json({ error: "服务商不存在" }, 404);
     router.releaseSessions();
+    runtime.bus.emit({ type: "settings", settings: runtime.settings.get() });
     return c.json(view);
   });
 
   app.post("/api/providers/test", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
-      await runtime.providers.testConnection(body);
+      await testProviderSetting(settingsCtx, body);
       return c.json({ ok: true });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
   });
 
@@ -1295,18 +1262,11 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/memory", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { revision?: number; provider?: unknown };
     if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
-    let next;
     try {
-      next = runtime.settings.setMemoryProvider(body.revision, body.provider);
+      return c.json(updateMemoryProviderSetting(settingsCtx, body.revision, body.provider));
     } catch (error) {
-      // 选未配好的外部提供者：fail-closed，绝不静默回退到本地记忆
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
-    if (!next) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-    runtime.memory.onConfigChanged();
-    // 新会话立即用新提供者：空闲的 Router 释放，在回复的等这一轮跑完再释放
-    router.releaseSessions();
-    return c.json(next);
   });
 
   runtime.memory.registerRoutes(app, {
@@ -1330,34 +1290,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/search", async (c) => {
     const body = await c.req.json().catch(() => ({})) as { revision?: number; providers?: unknown; keys?: Record<string, unknown> };
     if (typeof body.revision !== "number" || !Array.isArray(body.providers)) return c.json({ error: "联网搜索配置无效。" }, 400);
-    const settings = runtime.settings.setSearch(body.revision, body.providers);
-    if (!settings) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-    for (const name of SEARCH_PROVIDERS) if (typeof body.keys?.[name] === "string") writeSecret(options.home, `search:${name}`, (body.keys[name] as string).trim());
-    router.releaseSessions();
-    return c.json(settings);
+    try {
+      return c.json(updateSearchSettings(settingsCtx, body.revision, body.providers, body.keys));
+    } catch (error) {
+      return settingsErr(c, error);
+    }
   });
 
   app.post("/api/search/test", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string };
-    const saved = runtime.settings.settings.search.find((p) => p.name === body.name);
-    const provider = saved && {
-      ...saved,
-      ...(typeof body.baseUrl === "string" ? { baseUrl: body.baseUrl.trim() || undefined } : {}),
-      ...(saved.name === "openai" && typeof body.providerId === "string" ? { providerId: body.providerId.trim() || undefined } : {}),
-      ...(saved.name === "openai" && typeof body.model === "string" ? { model: body.model.trim() || undefined } : {}),
-    };
-    if (!provider) return c.json({ ok: false, error: "服务商不存在。" });
-    try {
-      const overrides = typeof body.apiKey === "string" && body.apiKey.trim() ? { [`search:${provider.name}`]: body.apiKey.trim() } : {};
-      const result = await new WebSearch(
-        options.home,
-        () => [{ ...provider, enabled: true }],
-        undefined,
-        overrides,
-        () => runtime.settings.settings.providers,
-      ).search("hob");
-      return c.json(result.errors.length ? { ok: false, error: result.errors[0].error } : { ok: true, count: result.results.length });
-    } catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string };
+    return c.json(await testSearchProvider(settingsCtx, body));
   });
 
   app.get("/api/knowledge/embedding", (c) => c.json({ keyConfigured: Boolean(embeddingKey(options.home)) }));
@@ -1366,26 +1308,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const body = await c.req.json().catch(() => ({})) as { revision?: number; embedding?: unknown; apiKey?: unknown };
     if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
     try {
-      const previous = embeddingModel(runtime.settings.settings.knowledge?.embedding ?? { source: "off" });
-      const settings = runtime.settings.setEmbedding(body.revision, body.embedding);
-      if (!settings) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-      const keyChanged = typeof body.apiKey === "string" && Boolean(body.apiKey.trim());
-      if (keyChanged) writeSecret(options.home, EMBEDDING_KEY_SECRET, String(body.apiKey).trim());
-      // 换模型要全部重算；只换 Key 时向量还能用，只重试之前失败的
-      if (previous !== embeddingModel(settings.settings.knowledge?.embedding ?? { source: "off" })) await runtime.knowledge.refreshIndexes(true);
-      else if (keyChanged) await runtime.knowledge.reindex();
-      return c.json({ settings, keyConfigured: Boolean(embeddingKey(options.home)) });
-    } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
+      return c.json(await updateEmbeddingSettings(settingsCtx, body.revision, body.embedding, body.apiKey));
+    } catch (error) {
+      return settingsErr(c, error);
+    }
   });
 
   app.post("/api/knowledge/embedding/test", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { embedding?: unknown; apiKey?: unknown };
-    try {
-      const config = body.embedding ? checkEmbeddingSettings(body.embedding) : runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
-      const key = typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : embeddingKey(options.home);
-      const vectors = await embed(config, key, ["知识库连接测试"]);
-      return c.json({ ok: true, dims: vectors[0]!.length });
-    } catch (error) { return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
+    const body = (await c.req.json().catch(() => ({}))) as { embedding?: unknown; apiKey?: unknown };
+    return c.json(await testEmbeddingSettings(settingsCtx, body));
   });
 
   // 设置 → 图像生成：接口的 Key 配没配（Key 永不回显）
@@ -1398,54 +1329,17 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.put("/api/image", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { revision?: number; image?: unknown; apiKey?: unknown };
     if (typeof body.revision !== "number") return c.json({ error: "缺 revision" }, 400);
-    let settings;
     try {
-      settings = runtime.settings.setImage(body.revision, body.image);
+      return c.json(updateImageSettings(settingsCtx, body.revision, body.image, body.apiKey));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      return settingsErr(c, error);
     }
-    if (!settings) return c.json({ error: "设置已在别处修改，已刷新" }, 409);
-    if (typeof body.apiKey === "string" && body.apiKey.trim()) {
-      writeSecret(options.home, IMAGE_KEY_SECRET, body.apiKey.trim());
-    }
-    router.releaseSessions();
-    const saved: ImageSettingsSaved = { settings, keyConfigured: Boolean(imageKey(options.home)) };
-    return c.json(saved);
   });
 
   // 生成测试图片：真生成一张图（用户点了才发生），失败也是 200，原因原样给页面
   app.post("/api/image/test", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { image?: unknown; apiKey?: unknown };
-    let config;
-    try {
-      config = body.image ? checkImageSettings(body.image) : runtime.settings.settings.image;
-    } catch (error) {
-      const failed: ImageTestResult = { ok: false, error: error instanceof Error ? error.message : String(error) };
-      return c.json(failed);
-    }
-    if (!imageConfigured(config)) {
-      const failed: ImageTestResult = {
-        ok: false,
-        error: "尚未配置图像生成：请在「设置 → 图像生成」中选择 OpenAI 兼容接口。",
-      };
-      return c.json(failed);
-    }
-    try {
-      const path = await generateImage(
-        {
-          home: options.home,
-          dir: join(cacheDir(options.home), "previews"),
-          config,
-          ...(typeof body.apiKey === "string" && body.apiKey.trim() ? { apiKey: body.apiKey.trim() } : {}),
-        },
-        { prompt: "一只橘猫，简笔画" },
-      );
-      const done: ImageTestResult = { ok: true, path };
-      return c.json(done);
-    } catch (error) {
-      const failed: ImageTestResult = { ok: false, error: error instanceof Error ? error.message : String(error) };
-      return c.json(failed);
-    }
+    return c.json(await testImageSettings(settingsCtx, body));
   });
 
   // 头像生成（设置 → 外观 → 头像系列详情页）：本机生成的图和生成过程；给一个头像开始 / 重试。
@@ -1765,7 +1659,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
     const limit = Number(c.req.query("limit") ?? 50);
     const before = c.req.query("before") ?? undefined;
-    return c.json(router.items(id, { ...(before ? { before } : {}), limit }));
+    const around = c.req.query("around") ?? undefined;
+    return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
   app.get("/api/assistants/:id/export", (c) => {
@@ -1940,7 +1835,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       runtime.assistantTopics.requireTopic(id, tid);
       const limit = Number(c.req.query("limit") ?? 50);
       const before = c.req.query("before") ?? undefined;
-      return c.json(router.items(id, { ...(before ? { before } : {}), limit }, { topicId: tid }));
+      const around = c.req.query("around") ?? undefined;
+      return c.json(router.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }, { topicId: tid }));
     } catch (error) {
       return topicErr(c, error);
     }
@@ -2324,7 +2220,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!store.group(id)) return c.json({ error: "群不存在" }, 404);
     const limit = Number(c.req.query("limit") ?? 50);
     const before = c.req.query("before") ?? undefined;
-    return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), limit }));
+    const around = c.req.query("around") ?? undefined;
+    return c.json(runtime.groups.items(id, { ...(before ? { before } : {}), ...(around ? { around } : {}), limit }));
   });
 
   app.get("/api/groups/:id/export", (c) => {
@@ -2534,11 +2431,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const record = runtime.webhooks.byEndpoint(endpointId);
     if (!record) return c.json({ error: "没有这个 webhook 地址" }, 404);
     const deliveryId = deliveryIdOf(c);
-    // 先检查锁定状态，锁定期间直接 429，不读正文也不重复写盘
-    if (runtime.webhooks.locked(endpointId)) {
-      runtime.webhooks.noteLockedAttempt(record, deliveryId);
-      return c.json({ error: "这个地址连续收到错误的密钥，暂时锁住了，过一会儿再试。" }, 429);
-    }
+    // 不在这里先看锁：锁只挡错的密钥，对的密钥锁着也要进得来（见 WebhookManager.settle）
     // Bearer 模式先验密钥再读正文，避免未鉴权大请求占内存
     if (record.auth === "bearer") {
       let authorized: boolean;
@@ -2589,17 +2482,21 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       try { payload = JSON.parse(text); } catch { return c.json({ error: "正文不是合法的 JSON" }, 400); }
     } else if (contentType.includes("application/x-www-form-urlencoded")) payload = Object.fromEntries(new URLSearchParams(text));
     else payload = text;
+    // 事件类型会进任务标题和对话里的摘要（不在外部数据的定界块里）：只留常见事件名用的字符
+    const eventName = (c.req.header("x-webhook-event") ?? c.req.header("x-event-type") ?? c.req.header("x-github-event") ?? "").replace(/[^\w.:-]/g, "").slice(0, 100);
     try {
       const result = await runtime.webhooks.receive(endpointId, {
         payload,
         ...(contentType ? { contentType } : {}),
-        ...(c.req.header("x-webhook-event") || c.req.header("x-event-type") || c.req.header("x-github-event") ? { eventName: (c.req.header("x-webhook-event") ?? c.req.header("x-event-type") ?? c.req.header("x-github-event"))! } : {}),
+        ...(eventName ? { eventName } : {}),
         ...(c.req.header("user-agent") ? { userAgent: c.req.header("user-agent")! } : {}),
         deliveryId,
       });
       return c.json({ ok: true, ...result.receipt }, result.status as 200);
     } catch (error) {
       const status = (error as { status?: number }).status ?? 500;
+      // 我们自己定的拒收理由（停用、限流……）照说；内部出错的原文只进投递记录，不回给外部发送方
+      if (status >= 500) return c.json({ error: "投递失败，详情看 Hob 设置里的投递记录" }, 500);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
     }
   });
@@ -3077,16 +2974,45 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   const webDir = options.webDir;
-  if (webDir && existsSync(join(webDir, "index.html"))) {
+  if (webDir) {
+    let staticRoot: ReturnType<typeof serveStatic> | undefined;
+    const hasBuiltWeb = async () => {
+      const indexFile = join(webDir, "index.html");
+      if (existsSync(indexFile)) return true;
+      // 首次从真实目录切换成软链接的极短间隙，等一次目录切好
+      if (existsSync(join(dirname(webDir), "web-releases"))) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return existsSync(indexFile);
+      }
+      return false;
+    };
+    const rootServe = () => (staticRoot ??= serveStatic({ root: webDir }));
     // iOS 添加到主屏幕时还会去根目录要 /apple-touch-icon(-180x180)(-precomposed).png，一律给同一张
-    app.get("/:icon{apple-touch-icon.*\\.png}", serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") }));
-    app.use("*", serveStatic({ root: webDir }));
+    app.get("/:icon{apple-touch-icon.*\\.png}", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return serveStatic({ path: join(webDir, "icons/apple-touch-icon-180.png") })(c, next);
+    });
+    app.use("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return rootServe()(c, next);
+    });
+    // 已打开的旧页面按需加载的旧 chunk：当前版本找不到时，从最近保留的 web-releases 目录里找
+    app.get("/assets/*", async (c, next) => {
+      const found = findReleaseAsset(webDir, c.req.path);
+      if (!found) return next();
+      return serveStatic({ path: found })(c, next);
+    });
     // 带扩展名的路径找不到就是 404：/favicon.ico、/apple-touch-icon.png 这类请求拿到网页会被当成坏图标
-    app.get("*", async (c, next) => (/\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next()));
-    app.get("*", serveStatic({ path: join(webDir, "index.html") }));
-  } else {
-    app.get("/", (c) => c.text("Hob 服务端正在运行。前端尚未构建：请执行 npm run build。"));
+    app.get("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return /\.[a-z0-9]+$/i.test(c.req.path) ? c.notFound() : next();
+    });
+    app.get("*", async (c, next) => {
+      if (!(await hasBuiltWeb())) return next();
+      return serveStatic({ path: join(webDir, "index.html") })(c, next);
+    });
   }
+  app.get("/", (c) => c.text("Hob 服务端正在运行。前端尚未构建：请执行 npm run build。"));
 
   return app;
 }

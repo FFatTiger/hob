@@ -20,6 +20,8 @@ export interface HobConfig {
   passwordHash: string;
   cookieSecret: string;
   apps: AppsConfig;
+  /** 排空退出最长等待分钟数（默认 30） */
+  drainTimeoutMinutes?: number;
 }
 
 /**
@@ -30,6 +32,20 @@ export interface AppsConfig {
   port?: number | false;
   url?: string;
   sameOrigin: boolean;
+}
+
+export const DEFAULT_DRAIN_TIMEOUT_MINUTES = 30;
+
+export function resolveDrainTimeoutMs(config: Pick<HobConfig, "drainTimeoutMinutes">, env: NodeJS.ProcessEnv = process.env, overrideMs?: number): number {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs > 0) return overrideMs;
+  const envMs = Number(env.HOB_DRAIN_TIMEOUT_MS);
+  if (Number.isFinite(envMs) && envMs > 0) return envMs;
+  const envMinutes = Number(env.HOB_DRAIN_TIMEOUT_MINUTES);
+  if (Number.isFinite(envMinutes) && envMinutes > 0) return envMinutes * 60_000;
+  if (typeof config.drainTimeoutMinutes === "number" && Number.isFinite(config.drainTimeoutMinutes) && config.drainTimeoutMinutes > 0) {
+    return config.drainTimeoutMinutes * 60_000;
+  }
+  return DEFAULT_DRAIN_TIMEOUT_MINUTES * 60_000;
 }
 
 export const DEFAULT_CONFIG: Omit<HobConfig, "passwordHash" | "cookieSecret" | "apps"> = {
@@ -260,6 +276,9 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
     );
   }
   const needWrite = !isPasswordHash(storedHash) || !stored.cookieSecret || hasLegacyModelKeys(home);
+  const drainMinutes = typeof stored.drainTimeoutMinutes === "number" && Number.isFinite(stored.drainTimeoutMinutes) && stored.drainTimeoutMinutes > 0
+    ? stored.drainTimeoutMinutes
+    : undefined;
   const config: HobConfig = {
     host: (env.HOB_HOST ?? (typeof stored.host === "string" ? stored.host : "") ?? "").trim() || DEFAULT_CONFIG.host,
     port: Number(stored.port) > 0 ? Number(stored.port) : DEFAULT_CONFIG.port,
@@ -267,6 +286,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env): 
     cookieSecret:
       typeof stored.cookieSecret === "string" && stored.cookieSecret ? stored.cookieSecret : randomBytes(32).toString("hex"),
     apps: parseAppsConfig(stored.apps, env),
+    ...(drainMinutes !== undefined ? { drainTimeoutMinutes: drainMinutes } : {}),
   };
   if (needWrite) writeConfig(home, config);
   return config;
@@ -324,6 +344,7 @@ export function writeConfig(home: string, config: HobConfig): void {
     passwordHash: config.passwordHash,
     cookieSecret: config.cookieSecret,
     apps: config.apps,
+    ...(config.drainTimeoutMinutes !== undefined ? { drainTimeoutMinutes: config.drainTimeoutMinutes } : {}),
   };
   writeAtomic(join(systemDir(home), CONFIG_FILE), `${JSON.stringify(out, null, 2)}\n`);
 }

@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import { ScriptToolCredentials, scriptToolList } from "../src/script-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { hobBuiltinSkillFile } from "../src/skills.ts";
 import { buildSystemPrompt, buildWorkerPrompt } from "../src/prompt.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -81,7 +82,8 @@ describe("script tools", () => {
         expect(names).not.toContain("start_job");
         expect(names).not.toContain("ask_user");
         const routineTool = buildRouterTools(hob.runtime, "hob", place).find((tool) => tool.name === "create_routine")!;
-        expect(JSON.stringify(routineTool.parameters)).toContain("脚本里要调用你的工具（包括插件），用 node 运行 JS，全局对象 tools 就是你能用的工具。");
+        expect(JSON.stringify(routineTool.parameters)).toContain(`hob-routine-check`);
+        expect(JSON.stringify(routineTool.parameters)).toContain(hobBuiltinSkillFile("hob-routine-check"));
       }
       const routine = hob.runtime.routines.create({ assistantId: "hob", name: "检查", instruction: "检查", schedules: ["0 9 * * *"], check: { script: "node -e 'tools.find_knowledge({}).then(() => {})'", then: "notify" } });
       expect(await hob.runtime.routines.runNow(routine.id)).toEqual({ outcome: "quiet" });

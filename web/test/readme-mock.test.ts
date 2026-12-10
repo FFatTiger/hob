@@ -162,4 +162,41 @@ describe("README 演示场景", () => {
     }
     setLocale("zh");
   });
+
+  it("所有 README 场景中群成员、发言人与任务引用的助手都存在于 assistants 列表", async () => {
+    const scenes = [
+      "readme-assistant",
+      "readme-desktop",
+      "readme-apps",
+      "readme-interactive-cards",
+      "readme-group-now",
+      "readme-mobile-list",
+      "readme-mobile-chat",
+      "readme-mobile-todos",
+      "readme-plugins",
+      "readme-chat",
+      "readme-cards",
+      "readme-knowledge",
+      "readme-profile",
+      "s1",
+      "avatar-pixel",
+    ] as const;
+    for (const scene of scenes) {
+      const api = createMock(scene);
+      const [bootstrap, groups] = await Promise.all([api.bootstrap(), api.groups()]);
+      const ids = new Set(bootstrap.assistants.map((a) => a.id));
+      for (const g of groups) {
+        expect(ids.has(g.ownerId), `${scene}: group ${g.id} owner ${g.ownerId}`).toBe(true);
+        for (const member of g.members) {
+          expect(ids.has(member), `${scene}: group ${g.id} member ${member}`).toBe(true);
+        }
+        if (g.last?.speaker && g.last.speaker !== "user" && g.last.speaker !== "system") {
+          expect(ids.has(g.last.speaker), `${scene}: group ${g.id} speaker ${g.last.speaker}`).toBe(true);
+        }
+      }
+      for (const j of bootstrap.jobs) {
+        expect(ids.has(j.assistantId), `${scene}: job ${j.id} assistant ${j.assistantId}`).toBe(true);
+      }
+    }
+  });
 });

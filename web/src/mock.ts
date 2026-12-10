@@ -1736,7 +1736,6 @@ cp now.txt "$seen"`,
     hob.busy = false;
 
     hob.last = { text: L("整理好了，适合用共享文档协作。", "Done. A shared doc fits how your team works."), at: minsAgo(1) };
-    assistants.splice(0, assistants.length, ...assistants.filter((a) => ["hob", "page", "bird", "coin"].includes(a.id)));
     const done: Job = {
       id: "readme-job", assistantId: "hob", title: L("比较团队知识整理方案", "Compare ways to organize team docs"), instruction: L("比较团队资料的整理方式。", "Compare a few ways to organize the team's docs."),
       status: "done", createdAt: minsAgo(8), startedAt: minsAgo(8), endedAt: minsAgo(2), durationMs: 360000,
@@ -2919,6 +2918,31 @@ cp now.txt "$seen"`,
         { kind: "card", id: "c380-fc", at: minsAgo(3), cardId: "c380-form" },
       ];
     }
+  }
+
+  // README 演示只保留核心的 4 个可见助手，以及当前场景里群、任务、审批、转交引用到的成员助手（收起显示，避免头像空白和原始 ID 露在预览里）
+  if (scene.startsWith("readme-")) {
+    const core = new Set(["hob", "page", "bird", "coin"]);
+    const referenced = new Set<string>(core);
+    for (const g of groups) {
+      referenced.add(g.ownerId);
+      for (const id of g.members) referenced.add(id);
+      if (g.last?.speaker && g.last.speaker !== "user" && g.last.speaker !== "system") referenced.add(g.last.speaker);
+    }
+    for (const j of Object.values(jobs)) referenced.add(j.assistantId);
+    for (const a of Object.values(approvals)) referenced.add(a.assistantId);
+    for (const d of Object.values(delegations)) {
+      referenced.add(d.from);
+      referenced.add(d.to);
+    }
+    const kept = assistants.filter((a) => referenced.has(a.id));
+    for (const a of kept) {
+      if (!core.has(a.id)) {
+        a.pinned = false;
+        a.hidden = true;
+      }
+    }
+    assistants.splice(0, assistants.length, ...kept);
   }
 
   return {

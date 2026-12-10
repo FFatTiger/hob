@@ -465,9 +465,11 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 | 范围 | 谁能用 | 放在哪 |
 |---|---|---|
-| 通用 | 所有助手 | `HOB_HOME/skills`（能改的那一档）；Lore、本机 `~/.agents/skills` 和 Hob 自带的 `playwright-cli` 技能只读 |
+| 通用 | 所有助手 | `HOB_HOME/skills`（能改的那一档）；Lore、本机 `~/.agents/skills` 和 Hob 自带的技能只读 |
 | 本群 | 这个群的成员，在这个群里（含话题，用所属群的） | `groups/<群>/skills` |
 | 助手自己 | 这个助手，单聊和它在的群里都能用 | `assistants/<id>/skills` |
+
+**自带技能**（`server/src/builtin-skills/<名字>/SKILL.md`，随包发出，只读；云桌面开着时另有 `playwright-cli`）：一个模块「决定要用以后怎么做」的详细内容写成一份，比如应用的端口和数据目录、卡片的组件写法。系统提示词和工具说明里只留模型第一时间要知道的：这个东西是什么、什么时候该用、为什么；工具说明里用一句话指到对应的技能（`hobBuiltinSkillFile(名字)` 给路径），用错时的报错也指过去。清单里一份技能占一行，正文用到时才读。frontmatter 的 `metadata.requires` 写一项能力（`exec`、`write`、`image`）时，没开这项能力的助手看不到它。
 
 同名时按本群 → 助手自己 → `HOB_HOME/skills` → Lore → `~/.agents/skills` 取第一份，被盖住的不出现；设置里停用的通用技能不出现（`settings.skills.disabled`，键是 `hob:名字` / `lore:名字` / `common:名字`）。本群和自己的技能停用后还在清单里（带 `enabled`），只是不加载、不进提示词，能改、能删、能重新开。
 

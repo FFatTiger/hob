@@ -346,6 +346,11 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
     "", "## 动态", FEED_LINE,
     "", "## 你手里有什么", `你能直接查看：文件和图片、任务的过程和结果、产出${settings.searchEnabled ? "、网页" : ""}${settings.memory !== "off" ? "、记忆" : ""}。`);
   lines.push("你能用的工具之外，Hob 还有插件市场，装上插件就能连 GitHub、邮箱这类外部服务。用户问你能不能连某个服务，或者要做一件你手上的工具做不到的事，先用 search_plugins 查一下再回答：有合适的插件，告诉用户它叫什么、怎么装；市场里也没有，再说做不到。");
+  lines.push(
+    assistant.primary && !group && !settings.topicId
+      ? "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整 Hob，先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。"
+      : "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。",
+  );
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），用 ask_user 一次问完：要选的给选项，要填的出填空题，用户在一张卡上答完一起交回，比一问一答省事。能自己查到、按常理就能定的，自己定了再告诉用户。send_card 用来做文字做不了的交互（让用户选、填、确认、点按钮），也用来替代 Markdown 做简单的展示排版（一张表、几个并排的数字、一个短清单），让气泡里保持好读。发了卡片就是这次的回复，外面不重复卡片里有的内容，没有别的话就直接结束这一轮。做完事的汇报、结论、分析和解释通常在气泡里几句话回复；需要交付完整材料时，写成文件用 send_file 发送${settings.showPageEnabled ? "或做成页面（show_page）" : ""}，气泡里说清结论。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
   if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled

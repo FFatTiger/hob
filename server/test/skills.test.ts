@@ -59,6 +59,7 @@ describe("技能来源", () => {
       await hob.runtime.pi.discoverLoreSkills();
       expect(hob.runtime.pi.loreSkillPaths).toEqual([loreRoot]);
       const skills = visibleSkills(hob.runtime, "hob", undefined, join(hob.home, "user"));
+      const builtinNames = new Set(skills.filter((skill) => skill.source === "builtin").map((skill) => skill.name));
       const opened = await hob.runtime.pi.open({ file: join(hob.home, "session.jsonl"), cwd: project, model: "hob-faux/faux-1", thinking: "off", memory: "lore", systemPrompt: () => "测试", tools: ["read"], customTools: [], skills: loadedVisibleSkills(skills) });
       const builtinNames = new Set(skills.filter((skill) => skill.source === "builtin").map((skill) => skill.name));
       const loaded = opened.session.resourceLoader.getSkills().skills;

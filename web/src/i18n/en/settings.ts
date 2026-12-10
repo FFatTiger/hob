@@ -594,4 +594,7 @@ export const settingsEn: Record<string, TranslationEntry> = {
   "去重 id 放 X-Webhook-Id 或 Idempotency-Key，事件类型放 X-Webhook-Event。\n正文最多 {n} KB。": "Put the deduplication id in X-Webhook-Id or Idempotency-Key and the event type in X-Webhook-Event.\nThe body may be at most {n} KB.",
   "地址里的主机名跟着你打开 Hob 的地址走（反代后面也对）。想固定成别的，设环境变量 HOB_WEBHOOK_BASE_URL 后重启 Hob。": "The host in the URL follows the address you opened Hob at, which also works behind a reverse proxy. To pin another one, set HOB_WEBHOOK_BASE_URL and restart Hob.",
   "Hob 自己要能从这个地址收到请求：只在局域网里用时，手机和 Hob 要在同一个网段。": "Hob has to be able to receive requests at this URL. On a LAN only, the phone and Hob must be on the same network.",
+  "视图方式": "View mode",
+  "列表视图": "List view",
+  "图标视图": "Icon view",
 };

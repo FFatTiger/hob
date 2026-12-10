@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_SECTIONS } from "../../web/src/route.ts";
+import { sectionLabel } from "../../web/src/settings-nav.ts";
+import { SETTINGS_AREAS } from "../src/settings-areas.ts";
 import { STATIC_KIOKU_TOOLS } from "../src/memory/providers/kioku-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -12,12 +14,6 @@ import { makeHob } from "./helpers.ts";
 
 const GUIDE_DIR = join(hobBuiltinSkillsDir(), "hob-guide");
 const REFERENCES_DIR = join(GUIDE_DIR, "references");
-
-/**
- * 票 392（主助手设置工具）与本票并行开发中，尚未合入本分支时先在此列出其约定的三个工具名；
- * 合入后这些工具已在 buildRouterTools 中，任何拼写错误或不存在的工具名都会使测试失败。
- */
-const PENDING_392_TOOLS = new Set(["show_settings", "update_settings", "request_secret"]);
 
 /** 文档中以反引号出现的非工具名下划线标识符（如工具参数名 prop_art）。 */
 const KNOWN_NON_TOOL_TOKENS = new Set(["prop_art"]);
@@ -40,28 +36,7 @@ const REQUIRED_ENTRANCES = [
   "auth/login",
 ];
 
-const REQUIRED_AREAS = [
-  "general",
-  "appearance",
-  "rules",
-  "push",
-  "providers",
-  "models",
-  "claude",
-  "memory",
-  "image",
-  "knowledge",
-  "search",
-  "skills",
-  "desktop",
-  "apps",
-  "work",
-  "cleanup",
-  "backup",
-  "usage",
-  "background",
-  "about",
-];
+const REQUIRED_AREAS = SETTINGS_AREAS.map((area) => area.id);
 
 function parseCovers(content: string): string[] {
   const firstLine = content.split("\n", 1)[0] ?? "";
@@ -163,6 +138,18 @@ describe("自带技能 hob-guide", () => {
     }
   });
 
+  it("手册和设置登记表里写的「设置 → 某一块」都是界面上真有的名字", () => {
+    const labels = new Set(SETTINGS_SECTIONS.map((id) => sectionLabel(id)));
+    const firstSegment = (text: string) => [...text.matchAll(/设置 → ([^\s，。、：；「」『』（）()→`*]+)/g)].map((match) => match[1]!);
+    const files = [hobBuiltinSkillFile("hob-guide"), ...readdirSync(REFERENCES_DIR).filter((name) => name.endsWith(".md")).map((name) => join(REFERENCES_DIR, name))];
+    for (const file of files) {
+      for (const name of firstSegment(readFileSync(file, "utf8"))) expect(labels.has(name), `${file} 写了「设置 → ${name}」，设置页没有这一块`).toBe(true);
+    }
+    for (const area of SETTINGS_AREAS) {
+      for (const name of firstSegment(area.where)) expect(labels.has(name), `设置块 ${area.id} 的 where 写了「设置 → ${name}」`).toBe(true);
+    }
+  });
+
   it("手册中提到的工具名均为真实存在的工具", () => {
     const hob = makeHob();
     try {
@@ -200,7 +187,6 @@ describe("自带技能 hob-guide", () => {
         ...buildRouterTools(hob.runtime, "hob", { groupId: groupTopic.id }).map((t) => t.name),
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),
-        ...PENDING_392_TOOLS,
       ]);
 
       const files = [
@@ -251,7 +237,7 @@ describe("自带技能 hob-guide", () => {
       const otherPrompt = buildSystemPrompt(store, "ops", opts);
       const groupPrompt = buildSystemPrompt(store, "hob", { ...opts, group });
 
-      const expectedPrimary = "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整 Hob，先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。";
+      const expectedPrimary = "用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（比如备份恢复、改密码、更新），先读技能「Hob 使用手册」（hob-guide）：每项功能是什么、在界面哪里、你能直接代办哪些，都在里面。Hob 的设置你能直接看和改（show_settings、update_settings），用户说了要怎么改，就替他改好，改完告诉他改了什么。";
       const expectedOther = "用户问 Hob 自己的功能怎么用、在哪设置，先读技能「Hob 使用手册」（hob-guide）再回答。要改 Hob 的设置，告诉用户在界面哪里改，或者请他找主助手代办。";
 
       expect(primaryPrompt).toContain(expectedPrimary);

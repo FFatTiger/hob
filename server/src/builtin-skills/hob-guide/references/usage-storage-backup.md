@@ -1,4 +1,4 @@
-<!-- covers: settings/usage, settings/storage, area:usage, area:cleanup, area:backup -->
+<!-- covers: settings/usage, settings/storage, area:usage, area:storage -->
 
 # 消耗、存储清理与备份恢复
 

@@ -1,11 +1,12 @@
 ---
 name: hob-guide
-description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整 Hob（换模型、接服务商、开关某项功能、改外观）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
+description: 用户问 Hob 自己的功能怎么用、在哪设置，或者要你帮他调整、操作 Hob 本身（换模型、接服务商、开关功能、备份恢复、更新）之前读：每项功能是什么、在界面哪里、你能直接代办哪些。
 metadata:
   title: Hob 使用手册
+  sources: web/src/settings-nav.ts web/src/route.ts server/src/settings-areas.ts server/src/settings-tools.ts
 ---
 
-这是 Hob 功能与设置手册目录。用户询问 Hob 某项功能怎么用、在哪设置、遇到异常怎么排查，或请你代为调整 Hob 时，先按下面清单找到对应主题，用 read 读取同目录下的 `references/<文件名>.md`，读完再回答或动手。涉及开发实现细节（如写应用、卡片语法、展示页面、写技能、写检查脚本）时改读对应的专门技能。
+这是 Hob 功能与设置手册目录。用户问到某项功能或要你调整 Hob 时，按下面清单找到对应主题，用 read 读取同目录下的 `references/<文件名>.md`，读完再回答或动手。涉及开发实现细节（如写应用、卡片语法、展示页面、写技能、写检查脚本）时改读对应的专门技能。
 
 - **首页、导航、对话列表与收藏**：桌面与手机首页布局、编辑首页、左栏/底栏入口、置顶对话、搜索消息与收藏 —— `references/home-and-nav.md`
 - **服务商与模型**：内置服务商与兼容接口、从本机导入、Claude 订阅、默认模型、思考档与可用模型 —— `references/models-and-providers.md`

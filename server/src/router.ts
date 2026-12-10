@@ -2726,6 +2726,7 @@ export class RouterManager {
     const noteId = manager.appendCustomEntry(ITEM_TYPE, { kind: "note", icon: "info", text: note });
     this.syncSessionHead(assistantId, place);
     this.emitItem(assistantId, { kind: "note", id: noteId, at: new Date().toISOString(), icon: "info", text: note }, place);
+    this.publishPlaceSummary(assistantId, place);
     return item;
   }
 
@@ -2737,6 +2738,7 @@ export class RouterManager {
       const topic = assertAssistantTopic(this.store, assistantId, target.topicId);
       if (topic.closedAt) throw new TopicError(TOPIC_CLOSED, 400);
     }
+    this.advanceReadAtForSend(assistantId, target);
     this.clearSuggestions(assistantId, target);
     this.runtime.homeSuggestions.dismiss(assistantId);
     this.runtime.delegations.takeOver(assistantId, target);
@@ -3222,9 +3224,38 @@ export class RouterManager {
     };
   }
 
+  private advanceReadAt(assistantId: string, at: Iso, place?: Place): void {
+    const current = this.stateOf(assistantId, place).readAt;
+    if (!current || at > current) {
+      this.saveStateOf(assistantId, { readAt: at }, place);
+    }
+  }
+
+  /**
+   * 用户主动发消息时推进该会话的已读时间：在此之前结束的任务/转交与历史消息都算看过。
+   * 默认取 now - 1ms，确保同一毫秒内紧随其后的本轮助手回复仍严格晚于 readAt、正确计入未读；
+   * 若本会话已有落在同一毫秒内结束的任务/转交，则推进到该时间戳（不超过 now），且绝不倒退已有 readAt。
+   */
+  private advanceReadAtForSend(assistantId: string, place?: Place): void {
+    if (place?.groupId) return;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let targetAt = new Date(nowMs - 1).toISOString();
+    const topicId = place?.topicId || undefined;
+    for (const job of this.store.jobs()) {
+      if (job.assistantId !== assistantId || job.groupId || (job.topicId || undefined) !== topicId) continue;
+      if (job.endedAt && job.endedAt <= nowIso && job.endedAt > targetAt) targetAt = job.endedAt;
+    }
+    for (const delegation of this.store.delegations()) {
+      if (delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== topicId) continue;
+      if (delegation.endedAt && delegation.endedAt <= nowIso && delegation.endedAt > targetAt) targetAt = delegation.endedAt;
+    }
+    this.advanceReadAt(assistantId, targetAt, place);
+  }
+
   read(assistantId: string, place?: Place): void {
-    this.saveStateOf(assistantId, { readAt: new Date().toISOString() }, place);
-    if (place?.topicId) this.publishPlaceSummary(assistantId, place);
+    this.advanceReadAt(assistantId, new Date().toISOString(), place);
+    this.publishPlaceSummary(assistantId, place);
   }
 
   unread(assistantId: string, place?: Place): number {

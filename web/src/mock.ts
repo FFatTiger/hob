@@ -6126,7 +6126,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       };
       pushItem(assistantId, item);
       touch(assistantId, body.text);
-      setAssistant(assistantId, { busy: true });
+      setAssistant(assistantId, { busy: true, unread: 0, readAt: item.at });
       if (scene === "readme-assistant" && assistantId === "hob") {
         playReadmeJob();
         return { item };
@@ -6144,7 +6144,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { item };
     },
     stopAssistant: async (assistantId) => setAssistant(assistantId, { busy: false }),
-    markRead: async (assistantId) => setAssistant(assistantId, { unread: 0 }),
+    markRead: async (assistantId) => setAssistant(assistantId, { unread: 0, readAt: new Date().toISOString() }),
     assistantTopics: async (assistantId) => clone(db.assistantTopics.filter((t) => t.assistantId === assistantId)),
     createAssistantTopic: async (assistantId, body) => {
       const a = assistant(assistantId);
@@ -6167,6 +6167,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         createdAt: now,
         createdBy: "user",
         unread: 0,
+        readAt: now,
         busy: false,
         ...(text ? { last: { at: now, text } } : {}),
       };
@@ -6261,6 +6262,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       (db.items[key] ??= []).push(item);
       emit({ type: "item", assistantId, topicId, item: clone(item) });
       topic.last = { at: time, text: body.text };
+      topic.unread = 0;
+      topic.readAt = time;
       topic.busy = true;
       emit({ type: "assistant_topic", topic: clone(topic) });
       setTimeout(() => {
@@ -6275,8 +6278,9 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     },
     readAssistantTopic: async (assistantId, topicId) => {
       const topic = db.assistantTopics.find((t) => t.id === topicId && t.assistantId === assistantId);
-      if (!topic || !topic.unread) return;
+      if (!topic) return;
       topic.unread = 0;
+      topic.readAt = new Date().toISOString();
       emit({ type: "assistant_topic", topic: clone(topic) });
     },
     stopAssistantTopic: async (assistantId, topicId) => {

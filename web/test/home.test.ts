@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Approval, AssistantSummary, AssistantTopicSummary, GroupSummary, Job, Routine } from "../../shared/types.ts";
-import { byEnded, byStarted, conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
+import type { Approval, AssistantSummary, AssistantTopicSummary, Delegation, GroupSummary, Job, Routine } from "../../shared/types.ts";
+import { assistantEndedMark, byEnded, byStarted, conversations, homeGroups, pinList, RECENT } from "../src/home.ts";
 
 const NOW = Date.UTC(2026, 10, 2, 12, 0, 0);
 /** n 分钟前（ISO，和接口给的一致用 Z）。 */
@@ -514,6 +514,177 @@ describe("群和助手混在一起", () => {
     );
     expect(attentionResult.attention.map((row) => row.id)).toEqual(["planner"]);
     expect(attentionResult.rows.map((row) => row.id)).toEqual(["solo"]);
+  });
+
+  it("多话题助手结束标记按会话独立隔离：已看话题受阻不复燃、跨话题 stuck 优先、排除群任务与按 fromTopicId 隔离转交", () => {
+    const planner = asst("planner", {
+      name: "日程统筹",
+      topics: { enabledAt: minsAgo(60 * 24 * 10) },
+      unread: 0,
+      readAt: minsAgo(60 * 24 * 3), // 主对话 3 天前看过
+      last: { text: "主对话旧消息", at: minsAgo(60 * 24 * 3) },
+    });
+    const solo = asst("solo", {
+      name: "采购助手",
+      unread: 1,
+      readAt: minsAgo(120),
+      last: { text: "单聊新消息", at: minsAgo(1) },
+    });
+
+    const oldStuckInA = job("t-old-stuck", "stuck", {
+      assistantId: "planner",
+      topicId: "tp-a",
+      endedAt: minsAgo(60),
+    });
+    const groupStuckForSolo = job("t-group-stuck", "stuck", {
+      assistantId: "solo",
+      groupId: "g-team",
+      endedAt: minsAgo(5),
+    });
+
+    // 1. 复现线上场景：主对话 readAt 很旧，话题 A 曾有 stuck 但 topicA.readAt 晚于 endedAt；
+    // 话题 A 或话题 B 来了新回复，都不进「等你处理」，也不挂红 !
+    const seenTopicA = assistantTopic("tp-a", "planner", {
+      name: "搬家比价",
+      readAt: minsAgo(30),
+      unread: 1,
+      last: { text: "话题 A 新回复", at: minsAgo(2) },
+    });
+    const freshTopicB = assistantTopic("tp-b", "planner", {
+      name: "报税核对",
+      readAt: minsAgo(40),
+      unread: 1,
+      last: { text: "话题 B 新回复", at: minsAgo(1) },
+    });
+
+    const afterSeen = homeGroups(
+      {
+        assistants: [planner, solo],
+        assistantTopics: [seenTopicA, freshTopicB],
+        groups: [],
+        groupPrefs: {},
+        jobs: index([oldStuckInA, groupStuckForSolo]),
+        approvals: {},
+        routines: [],
+        query: "",
+      },
+      NOW,
+    );
+    expect(afterSeen.attention).toEqual([]);
+    expect(afterSeen.rows.map((row) => row.id)).toEqual(["planner", "solo"]);
+    const plannerRow = afterSeen.rows.find((row) => row.id === "planner");
+    expect(plannerRow?.kind === "assistant" ? plannerRow.a.mainUnread : null).toBe(0);
+    expect(
+      plannerRow?.kind === "assistant"
+        ? assistantEndedMark(plannerRow.a, [oldStuckInA, groupStuckForSolo], [], [seenTopicA, freshTopicB])
+        : "unexpected",
+    ).toBeUndefined();
+    const soloRow = afterSeen.rows.find((row) => row.id === "solo");
+    expect(
+      soloRow?.kind === "assistant" ? assistantEndedMark(soloRow.a, [groupStuckForSolo], []) : "unexpected",
+    ).toBeUndefined();
+
+    // 2. 话题 A 有未看的新 stuck 任务 -> 进「等你处理」并返 stuck；看完后立刻退出
+    const unseenStuckTopicA = assistantTopic("tp-a", "planner", {
+      name: "搬家比价",
+      readAt: minsAgo(90),
+      unread: 1,
+      last: { text: "任务受阻说明", at: minsAgo(59) },
+    });
+    const doneInB = job("t-done-b", "done", {
+      assistantId: "planner",
+      topicId: "tp-b",
+      endedAt: minsAgo(10),
+    });
+    const stuckActive = homeGroups(
+      {
+        assistants: [planner],
+        assistantTopics: [unseenStuckTopicA, freshTopicB],
+        groups: [],
+        groupPrefs: {},
+        jobs: index([oldStuckInA, doneInB]),
+        approvals: {},
+        routines: [],
+        query: "",
+      },
+      NOW,
+    );
+    expect(stuckActive.attention.map((row) => row.id)).toEqual(["planner"]);
+    const stuckRow = stuckActive.attention[0]!;
+    expect(
+      stuckRow.kind === "assistant"
+        ? assistantEndedMark(stuckRow.a, [oldStuckInA, doneInB], [], [unseenStuckTopicA, freshTopicB])
+        : null,
+    ).toBe("stuck");
+
+    // 看完话题 A，话题 B 仍有未看 done -> 退出「等你处理」，汇总标记为 done
+    const readTopicA = { ...unseenStuckTopicA, unread: 0, readAt: minsAgo(20) };
+    const afterReadA = homeGroups(
+      {
+        assistants: [planner],
+        assistantTopics: [readTopicA, freshTopicB],
+        groups: [],
+        groupPrefs: {},
+        jobs: index([oldStuckInA, doneInB]),
+        approvals: {},
+        routines: [],
+        query: "",
+      },
+      NOW,
+    );
+    expect(afterReadA.attention).toEqual([]);
+    const doneRow = afterReadA.rows[0]!;
+    expect(
+      doneRow.kind === "assistant"
+        ? assistantEndedMark(doneRow.a, [oldStuckInA, doneInB], [], [readTopicA, freshTopicB])
+        : null,
+    ).toBe("done");
+
+    // 3. 转交按 fromTopicId 隔离
+    const topicDelegation: Delegation = {
+      id: "dg-a",
+      from: "planner",
+      to: "solo",
+      fromTopicId: "tp-a",
+      text: "请核对合同",
+      status: "returned",
+      createdAt: minsAgo(80),
+      endedAt: minsAgo(50),
+      jobIds: [],
+    };
+    // 话题 A 已看过该转交，话题 B 有未读 -> 不进「等你处理」
+    const degSeen = homeGroups(
+      {
+        assistants: [{ ...planner, unread: 1 }],
+        assistantTopics: [{ ...seenTopicA, unread: 0 }, freshTopicB],
+        groups: [],
+        groupPrefs: {},
+        jobs: {},
+        approvals: {},
+        delegations: { "dg-a": topicDelegation },
+        routines: [],
+        query: "",
+      },
+      NOW,
+    );
+    expect(degSeen.attention).toEqual([]);
+
+    // 话题 A 未看且 readAt 早于转交结束 -> 进「等你处理」
+    const degUnseen = homeGroups(
+      {
+        assistants: [planner],
+        assistantTopics: [{ ...unseenStuckTopicA, unread: 1 }],
+        groups: [],
+        groupPrefs: {},
+        jobs: {},
+        approvals: {},
+        delegations: { "dg-a": topicDelegation },
+        routines: [],
+        query: "",
+      },
+      NOW,
+    );
+    expect(degUnseen.attention.map((row) => row.id)).toEqual(["planner"]);
   });
 });
 

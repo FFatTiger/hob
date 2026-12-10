@@ -26,7 +26,12 @@ export function nextRoutine(routines: Routine[], timezone: string, now = new Dat
   return next;
 }
 
-export function assistantStatus(assistant: Pick<AssistantSummary, "id" | "busy">, jobs: Job[], approvals: Approval[], delegations: Delegation[]) {
+export function assistantStatus(
+  assistant: Pick<AssistantSummary, "id" | "busy">,
+  jobs: readonly Job[],
+  approvals: readonly Approval[],
+  delegations: readonly Delegation[],
+) {
   const own = jobs.filter((job) => job.assistantId === assistant.id);
   // 只有真等用户答的提问才算「等你处理」；任务提了问在等助手回（waiting），对用户来说还是在办
   // 群和话题里出的问题卡挂在那个群的行上，不再算到助手自己头上（不然首页同一件事出现两行）

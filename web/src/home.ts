@@ -31,8 +31,8 @@ export type ConversationEntry =
   | { kind: "assistant"; id: string; a: AssistantRowData; pinned: boolean; hidden: boolean; order?: number; listOrder?: number; at?: string; since: string }
   | { kind: "group"; id: string; g: GroupRowData; pinned: boolean; hidden: false; order?: number; listOrder?: number; at?: string; since: string };
 
-/** 首页那行多话题助手：主对话和各话题合起来——未读相加、最近一条出自哪个话题。 */
-export type AssistantRowData = AssistantSummary & { lastTopic?: string };
+/** 首页那行多话题助手：主对话和各话题合起来——未读相加、最近一条出自哪个话题；mainUnread 保留主对话自身未读供按会话算头像状态。 */
+export type AssistantRowData = AssistantSummary & { lastTopic?: string; mainUnread?: number };
 
 /** 首页那行群：综合和各话题合起来——最近一条出自哪个话题、有没有话题在等你回答。 */
 export type GroupRowData = GroupSummary & { lastTopic?: string; waiting?: boolean };
@@ -71,6 +71,7 @@ export function conversations(
       ...a,
       ...(latest ? { last: latest.last } : {}),
       ...(latest?.topicName ? { lastTopic: latest.topicName } : {}),
+      mainUnread: a.unread,
       unread: a.unread + topics.reduce((sum, topic) => sum + topic.unread, 0),
       busy: a.busy || topics.some((topic) => topic.busy),
     };
@@ -172,26 +173,95 @@ export function minuteOfDay(r: Routine): number {
   return s.kind === "raw" ? 24 * 60 : s.hour * 60 + s.minute;
 }
 
-function lastEndedMark(a: AssistantSummary, jobs: Job[], delegations: Delegation[]): "done" | "stuck" | undefined {
-  const ended: { at: string; mark: "done" | "stuck" }[] = [];
+function compareIso(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta - tb;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * 单个会话（单聊/主对话：topicId 为 undefined；话题：topicId 为该话题 id）里，
+ * 上次看过（readAt）之后最近结束的活算什么状态：只看本会话的非群任务，加上本会话转交出去、已结束的转交。
+ */
+export function sessionEndedMark(
+  assistantId: string,
+  topicId: string | undefined,
+  readAt: string | undefined,
+  jobs: readonly Job[],
+  delegations: readonly Delegation[],
+): "done" | "stuck" | undefined {
+  const targetTopic = topicId || undefined;
+  let latestAt = "";
+  let latestMark: "done" | "stuck" | undefined;
   for (const job of jobs) {
-    if (job.assistantId !== a.id || !job.endedAt) continue;
+    if (job.assistantId !== assistantId || job.groupId || (job.topicId || undefined) !== targetTopic || !job.endedAt) continue;
+    if (readAt && compareIso(job.endedAt, readAt) <= 0) continue;
     const mark = job.status === "done" ? "done" : job.status === "stuck" || job.status === "failed" ? "stuck" : undefined;
-    if (mark) ended.push({ at: job.endedAt, mark });
+    if (!mark) continue;
+    const cmp = latestMark ? compareIso(job.endedAt, latestAt) : 1;
+    if (!latestMark || cmp > 0 || (cmp === 0 && mark === "stuck")) {
+      latestAt = job.endedAt;
+      latestMark = mark;
+    }
   }
   for (const delegation of delegations) {
-    if (delegation.from !== a.id || !delegation.endedAt) continue;
-    const mark = delegation.status === "done" ? "done" : delegation.status === "stuck" || delegation.status === "returned" || delegation.status === "interrupted" ? "stuck" : undefined;
-    if (mark) ended.push({ at: delegation.endedAt, mark });
+    if (delegation.from !== assistantId || (delegation.fromTopicId || undefined) !== targetTopic || !delegation.endedAt) continue;
+    if (readAt && compareIso(delegation.endedAt, readAt) <= 0) continue;
+    const mark = delegation.status === "done"
+      ? "done"
+      : delegation.status === "stuck" || delegation.status === "returned" || delegation.status === "interrupted"
+        ? "stuck"
+        : undefined;
+    if (!mark) continue;
+    const cmp = latestMark ? compareIso(delegation.endedAt, latestAt) : 1;
+    if (!latestMark || cmp > 0 || (cmp === 0 && mark === "stuck")) {
+      latestAt = delegation.endedAt;
+      latestMark = mark;
+    }
   }
-  const last = ended.filter((item) => !a.readAt || item.at > a.readAt).sort((a, b) => b.at.localeCompare(a.at))[0];
-  return last?.mark;
+  return latestMark;
+}
+
+/**
+ * 助手头像上的未读结束标记：首页「等你处理」与头像角标共用这一份。
+ * 单会话助手只看主对话；多话题助手按主对话和各所属话题分别判断各自未读与 readAt，再汇总（stuck 优先于 done）。
+ */
+export function assistantEndedMark(
+  a: AssistantRowData,
+  jobs: readonly Job[],
+  delegations: readonly Delegation[],
+  assistantTopics: readonly AssistantTopicSummary[] = [],
+): "done" | "stuck" | undefined {
+  const mainUnread = a.mainUnread ?? a.unread;
+  if (!a.topics) {
+    if (mainUnread <= 0) return undefined;
+    return sessionEndedMark(a.id, undefined, a.readAt, jobs, delegations);
+  }
+  let result: "done" | "stuck" | undefined;
+  if (mainUnread > 0) {
+    result = sessionEndedMark(a.id, undefined, a.readAt, jobs, delegations);
+    if (result === "stuck") return "stuck";
+  }
+  for (const topic of assistantTopics) {
+    if (topic.assistantId !== a.id || topic.unread <= 0) continue;
+    const mark = sessionEndedMark(a.id, topic.id, topic.readAt, jobs, delegations);
+    if (mark === "stuck") return "stuck";
+    if (mark === "done") result = "done";
+  }
+  return result;
 }
 
 /** 「等你处理」一节：头像上是 ask（在等用户）或 stuck（出了错还没看）的。做完没看的只挂绿色对勾，留在下面的列表里。 */
-function needsAttention(a: AssistantSummary, jobs: Job[], approvals: Approval[], delegations: Delegation[]): boolean {
+function needsAttention(
+  a: AssistantRowData,
+  jobs: readonly Job[],
+  approvals: readonly Approval[],
+  delegations: readonly Delegation[],
+  assistantTopics: readonly AssistantTopicSummary[] = [],
+): boolean {
   if (assistantStatus(a, jobs, approvals, delegations) === "等你处理") return true;
-  return a.unread > 0 && lastEndedMark(a, jobs, delegations) === "stuck";
+  return assistantEndedMark(a, jobs, delegations, assistantTopics) === "stuck";
 }
 /** 分组要看的那几份数据（State 里都有）。 */
 export interface HomeSource {
@@ -215,7 +285,7 @@ export interface HomeGroups {
   attention: ConversationEntry[];
   /** 第 2 节剩下的助手和群。 */
   rows: ConversationEntry[];
-  hidden: AssistantSummary[];
+  hidden: AssistantRowData[];
   asks: Approval[];
   live: Job[];
   recent: Job[];
@@ -236,20 +306,23 @@ export function homeGroups(s: HomeSource, now = Date.now()): HomeGroups {
   const order: HomeOrder = s.homeOrder ?? "recent";
   const since = new Date(now - RECENT_MS).toISOString();
   const jobs = Object.values(s.jobs);
-  const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, s.assistantTopics ?? []);
+  const approvals = Object.values(s.approvals);
+  const delegations = Object.values(s.delegations ?? {});
+  const assistantTopics = s.assistantTopics ?? [];
+  const all = conversations(s.assistants ?? [], s.groups ?? [], s.groupPrefs ?? {}, s.approvals ?? {}, assistantTopics);
   const pins = pinList(all, s.query);
   const statusOf = (row: ConversationEntry): "attention" | "assistant" => {
     if (row.kind === "group") {
       return row.g.waiting ? "attention" : "assistant";
     }
-    return needsAttention(row.a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations ?? {})) ? "attention" : "assistant";
+    return needsAttention(row.a, jobs, approvals, delegations, assistantTopics) ? "attention" : "assistant";
   };
   const activeRows = all.filter((row) => !row.pinned && matches(row, s.query));
   const attention = searching ? [] : activeRows.filter((row) => statusOf(row) === "attention").sort(byLast);
   const remaining = activeRows.filter((row) => searching || statusOf(row) === "assistant");
   // 最近活跃：正在运行的算「现在」排最前，其余按最近一条消息；置顶时留下的位置数字不再参与（那是置顶区的先后）
   const running = (row: ConversationEntry) =>
-    row.kind === "group" ? row.g.busy.length > 0 : ["进行中", "排队中"].includes(assistantStatus(row.a, jobs, Object.values(s.approvals), Object.values(s.delegations ?? {})));
+    row.kind === "group" ? row.g.busy.length > 0 : ["进行中", "排队中"].includes(assistantStatus(row.a, jobs, approvals, delegations));
   const byRecent = (a: ConversationEntry, b: ConversationEntry) =>
     Number(running(b)) - Number(running(a)) || byLast(a, b) || (a.since ?? "").localeCompare(b.since ?? "") || a.id.localeCompare(b.id);
   const sortRows = (items: ConversationEntry[]) => [...items].sort(order === "custom" && !searching ? byListOrder : byRecent);

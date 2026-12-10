@@ -275,4 +275,227 @@ describe("助手多话题 store 状态机", () => {
     await store.createDraft("d-1", { topics: true });
     expect(createDraftSpy).toHaveBeenCalledWith("d-1", { topics: true });
   });
+
+  it("话题已读保留并合并 readAt，防旧事件回滚；unread 为 0 但存在未看结束任务时打开会话也推进 readAt", async () => {
+    const { realApi } = await import("../src/api.ts");
+    const store = await import("../src/store.ts");
+    const { primary, multi, single, topic } = setupAssistants();
+
+    vi.spyOn(realApi, "items").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "assistantTopicItems").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    const markRead = vi.spyOn(realApi, "markRead").mockResolvedValue(undefined);
+    const readTopic = vi.spyOn(realApi, "readAssistantTopic").mockResolvedValue(undefined);
+
+    const oldTopic: AssistantTopicSummary = {
+      ...topic,
+      unread: 2,
+      readAt: "2026-11-26T01:00:00.000Z",
+      last: { at: "2026-11-26T02:00:00.000Z", text: "受阻消息" },
+    };
+    const otherTopic: AssistantTopicSummary = {
+      ...topic,
+      id: "tp-other",
+      name: "另一话题",
+      unread: 0,
+      readAt: "2026-11-26T01:00:00.000Z",
+    };
+
+    Object.assign(store.getState(), {
+      assistants: [primary, { ...multi, unread: 0, readAt: "2026-11-26T01:00:00.000Z" }, single],
+      assistantTopics: [oldTopic, otherTopic],
+      jobs: {
+        "t-topic": {
+          id: "t-topic",
+          assistantId: "planner",
+          topicId: "tp-other",
+          title: "话题受阻任务",
+          instruction: "",
+          status: "stuck",
+          createdAt: "2026-11-26T01:10:00.000Z",
+          endedAt: "2026-11-26T01:20:00.000Z",
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+        },
+        "t-group": {
+          id: "t-group",
+          assistantId: "planner",
+          groupId: "g-1",
+          title: "群受阻任务",
+          instruction: "",
+          status: "stuck",
+          createdAt: "2026-11-26T01:10:00.000Z",
+          endedAt: "2026-11-26T01:25:00.000Z",
+          stats: { reads: 0, commands: 0, edits: 0 },
+          activity: [],
+        },
+      },
+      delegations: {},
+    });
+
+    // 1. 打开有未读的话题：乐观更新 unread=0 与 readAt
+    await store.openAssistantTopic("planner", "tp-move");
+    const readTopicState = store.getState().assistantTopics.find((t) => t.id === "tp-move")!;
+    expect(readTopicState.unread).toBe(0);
+    expect(readTopicState.readAt).toBeTruthy();
+    expect(readTopicState.readAt! > oldTopic.readAt!).toBe(true);
+    expect(readTopic).toHaveBeenCalledWith("planner", "tp-move");
+
+    // 切走后收到旧的 assistant_topic SSE：不恢复未读，也不倒退 readAt
+    store.goHome();
+    store.applyEvent({ type: "assistant_topic", topic: oldTopic });
+    const afterStale = store.getState().assistantTopics.find((t) => t.id === "tp-move")!;
+    expect(afterStale.unread).toBe(0);
+    expect(afterStale.readAt).toBe(readTopicState.readAt);
+
+    // 收到晚于 readAt 的新消息：正常亮未读，且保留最新 readAt
+    const newerAt = new Date(Date.now() + 5000).toISOString();
+    store.applyEvent({
+      type: "assistant_topic",
+      topic: { ...oldTopic, unread: 1, readAt: oldTopic.readAt, last: { at: newerAt, text: "新回复" } },
+    });
+    const afterNewer = store.getState().assistantTopics.find((t) => t.id === "tp-move")!;
+    expect(afterNewer.unread).toBe(1);
+    expect(afterNewer.readAt).toBe(readTopicState.readAt);
+
+    // 2. 打开 unread === 0 但有未看结束任务的话题 -> 仍调用已读推进 readAt
+    await store.openAssistantTopic("planner", "tp-other");
+    expect(readTopic).toHaveBeenCalledWith("planner", "tp-other");
+    const otherAfter = store.getState().assistantTopics.find((t) => t.id === "tp-other")!;
+    expect(otherAfter.readAt! > "2026-11-26T01:20:00.000Z").toBe(true);
+
+    // 3. 主对话 unread === 0 且只有群任务和其他话题任务 -> 不误标主对话已读
+    await store.select("planner");
+    expect(markRead).not.toHaveBeenCalled();
+
+    // 4. 主对话新增一个主对话内的未看结束任务 -> 再次打开主对话推进主对话 readAt
+    store.getState().jobs["t-main"] = {
+      id: "t-main",
+      assistantId: "planner",
+      title: "主对话受阻任务",
+      instruction: "",
+      status: "failed",
+      createdAt: "2026-11-26T01:10:00.000Z",
+      endedAt: "2026-11-26T01:30:00.000Z",
+      stats: { reads: 0, commands: 0, edits: 0 },
+      activity: [],
+    };
+    await store.select("planner");
+    expect(markRead).toHaveBeenCalledWith("planner");
+    expect(store.getState().assistants.find((a) => a.id === "planner")!.readAt! > "2026-11-26T01:30:00.000Z").toBe(true);
+  });
+
+  it("重连补拉（mergeAssistantTopicSummaries）与切回前台（onVisibilityReturn）保留最新 readAt 并推进未看结束任务", async () => {
+    const docListeners = new Map<string, (() => void)[]>();
+    let docVisible = true;
+    const computedStyle = { backgroundColor: "#ffffff", getPropertyValue: () => "" };
+    vi.stubGlobal("window", {
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      innerWidth: 1440,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      getComputedStyle: () => computedStyle,
+    });
+    vi.stubGlobal("getComputedStyle", () => computedStyle);
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return docVisible ? "visible" : "hidden";
+      },
+      hasFocus: () => docVisible,
+      addEventListener: (type: string, fn: () => void) => {
+        const list = docListeners.get(type) ?? [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      documentElement: {
+        classList: { toggle: () => undefined, contains: () => false },
+        style: { setProperty: () => undefined, getPropertyValue: () => "", removeProperty: () => "" },
+        getAttribute: () => null,
+        setAttribute: () => undefined,
+        removeAttribute: () => undefined,
+      },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    });
+
+    const { realApi } = await import("../src/api.ts");
+    const store = await import("../src/store.ts");
+    const { primary, multi, topic } = setupAssistants();
+    const staleTopic: AssistantTopicSummary = {
+      ...topic,
+      unread: 2,
+      readAt: "2026-11-26T01:00:00.000Z",
+      last: { at: "2026-11-26T02:00:00.000Z", text: "旧消息" },
+    };
+    let onReconnect: (() => void) | undefined;
+
+    vi.spyOn(realApi, "me").mockResolvedValue({ authenticated: true });
+    vi.spyOn(realApi, "bootstrap").mockResolvedValue({
+      assistants: [primary, { ...multi, unread: 0 }],
+      assistantTopics: [staleTopic],
+      groups: [],
+      jobs: [],
+      routines: [],
+      approvals: [],
+      delegations: [],
+      settings: { revision: 1, settings: { general: { theme: "light", locale: "zh-CN" } } },
+    } as never);
+    vi.spyOn(realApi, "groups").mockResolvedValue([]);
+    vi.spyOn(realApi, "items").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "assistantTopicItems").mockResolvedValue({ items: [], approvals: [], jobs: [], drafts: [], hasMore: false });
+    vi.spyOn(realApi, "profile").mockResolvedValue({ assistant: multi, rules: [], routines: [], worklog: [] });
+    vi.spyOn(realApi, "visibility").mockResolvedValue(undefined);
+    vi.spyOn(realApi, "events").mockImplementation((h) => {
+      onReconnect = h.onReconnect;
+      return () => undefined;
+    });
+    const readTopic = vi.spyOn(realApi, "readAssistantTopic").mockResolvedValue(undefined);
+
+    await store.start();
+    await store.openAssistantTopic("planner", "tp-move");
+    const localReadAt = store.getState().assistantTopics.find((t) => t.id === "tp-move")!.readAt!;
+    expect(localReadAt > staleTopic.readAt!).toBe(true);
+    expect(readTopic).toHaveBeenCalledTimes(1);
+
+    // 切走后重连补拉返回旧的 bootstrap 摘要 -> 保留更新的 localReadAt 且旧消息不恢复未读
+    store.goHome();
+    onReconnect!();
+    await vi.waitFor(() => expect(realApi.bootstrap).toHaveBeenCalledTimes(2));
+    const afterReconnect = store.getState().assistantTopics.find((t) => t.id === "tp-move")!;
+    expect(afterReconnect.unread).toBe(0);
+    expect(afterReconnect.readAt).toBe(localReadAt);
+
+    // 重新打开话题（此时 unread===0 且无未看任务 -> 不多调已读）
+    await store.openAssistantTopic("planner", "tp-move");
+    expect(readTopic).toHaveBeenCalledTimes(1);
+
+    // 切到后台期间该话题里一个任务结束成 stuck（晚于原 readAt），且未读仍为 0；切回前台时推进 readAt
+    docVisible = false;
+    const prevRead = new Date(Date.now() - 5000).toISOString();
+    const endedLater = new Date(Date.now() - 1000).toISOString();
+    store.getState().assistantTopics = store.getState().assistantTopics.map((t) =>
+      t.id === "tp-move" ? { ...t, readAt: prevRead, unread: 0 } : t,
+    );
+    store.applyEvent({
+      type: "job",
+      job: {
+        id: "t-return-stuck",
+        assistantId: "planner",
+        topicId: "tp-move",
+        title: "后台核对",
+        instruction: "",
+        status: "stuck",
+        createdAt: prevRead,
+        endedAt: endedLater,
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+      },
+    });
+    docVisible = true;
+    for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+    expect(readTopic).toHaveBeenCalledTimes(2);
+    expect(readTopic).toHaveBeenLastCalledWith("planner", "tp-move");
+    expect(store.getState().assistantTopics.find((t) => t.id === "tp-move")!.readAt! >= endedLater).toBe(true);
+  });
 });

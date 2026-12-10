@@ -804,6 +804,7 @@ export interface AssistantTopic {
 export interface AssistantTopicSummary extends AssistantTopic {
   last?: { text: string; at: Iso };
   unread: number;
+  readAt?: Iso; // 上次看这个话题的时间：之前结束的任务不再挂完成/受阻标记
   busy: boolean; // 这个话题的会话正在回复
   activity?: RouterActivity | null;
   todos?: TodoItem[];

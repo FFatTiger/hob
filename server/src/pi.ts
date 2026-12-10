@@ -430,8 +430,9 @@ export class PiHost {
         ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
         ...(options.spillDir ? [((pi) => {
+          const SPILL_EXEMPT_TOOLS = new Set(["read", "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
           pi.on("tool_result", async (event) => {
-            if (event.toolName === "read" || event.toolName === "show_assistant") return;
+            if (SPILL_EXEMPT_TOOLS.has(event.toolName)) return;
             const full = event.content.filter((block) => block.type === "text").map((block) => block.text).join("");
             if (full.length <= 4000) return;
             const dir = resolve(options.spillDir!);

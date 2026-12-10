@@ -6,6 +6,8 @@ import {
   DELETED_ASSISTANT_GROUP_ID,
   buildAssistantWebhookGroups,
   filterAttemptsByAssistant,
+  normalizeAssistantFilter,
+  parsePendingRunsLimit,
 } from "../src/webhooks-view.ts";
 
 function makeAssistant(id: string, name: string, primary = false): AssistantSummary {
@@ -106,5 +108,40 @@ describe("WebhooksSettings 按助手分组与筛选逻辑", () => {
 
     const deletedAttempts = filterAttemptsByAssistant(baseView.attempts, baseView.webhooks, assistants, DELETED_ASSISTANT_GROUP_ID);
     expect(deletedAttempts.map((a) => a.id)).toEqual(["a3"]);
+  });
+
+  it("F1：删光已删除助手的最后一条 Webhook 或助手不存在时，筛选器自动回退到全部助手且主区不误报空状态", () => {
+    // 仍有已删除助手条目时保留选中
+    expect(normalizeAssistantFilter(DELETED_ASSISTANT_GROUP_ID, assistants, true)).toBe(DELETED_ASSISTANT_GROUP_ID);
+    // 删光最后一条已删除助手 Webhook 后 hasDeletedGroup 变为 false -> 自动回退到 all
+    expect(normalizeAssistantFilter(DELETED_ASSISTANT_GROUP_ID, assistants, false)).toBe(ALL_ASSISTANTS_FILTER);
+    // 原选中助手已被删除 -> 自动回退到 all
+    expect(normalizeAssistantFilter("removed-id", assistants, false)).toBe(ALL_ASSISTANTS_FILTER);
+    // 有效助手与 all 保持不变
+    expect(normalizeAssistantFilter("ops", assistants, false)).toBe("ops");
+    expect(normalizeAssistantFilter(ALL_ASSISTANTS_FILTER, assistants, false)).toBe(ALL_ASSISTANTS_FILTER);
+
+    // 删掉 w4（已删除助手最后一条）后按归一化后的筛选构建分组：依然显示其余助手分组，不误空
+    const afterDelete: WebhooksView = {
+      ...baseView,
+      webhooks: baseView.webhooks.filter((w) => w.id !== "w4"),
+    };
+    const allGroups = buildAssistantWebhookGroups(afterDelete, assistants, ALL_ASSISTANTS_FILTER);
+    const hasDeleted = allGroups.some((g) => g.deleted);
+    expect(hasDeleted).toBe(false);
+    const effective = normalizeAssistantFilter(DELETED_ASSISTANT_GROUP_ID, assistants, hasDeleted);
+    expect(effective).toBe(ALL_ASSISTANTS_FILTER);
+    const visible = buildAssistantWebhookGroups(afterDelete, assistants, effective);
+    expect(visible.map((g) => g.assistantId)).toEqual(["hob", "ops", "writer"]);
+  });
+
+  it("F3：parsePendingRunsLimit 严格校验 1–50 整数，拒绝 0、51、负数、小数、空串与非数字", () => {
+    expect(parsePendingRunsLimit("1")).toBe(1);
+    expect(parsePendingRunsLimit("3")).toBe(3);
+    expect(parsePendingRunsLimit(" 50 ")).toBe(50);
+
+    for (const bad of ["0", "51", "-1", "1.5", "", "   ", "abc", "1e2", "+3", "NaN"]) {
+      expect(parsePendingRunsLimit(bad), bad).toBeNull();
+    }
   });
 });

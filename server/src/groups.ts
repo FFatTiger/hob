@@ -407,7 +407,7 @@ export class GroupManager {
    * 任意助手把一件事交给这个群：开一个话题，把交接说明作为第一条用户条目转进去，
    * 记下是谁交来的，综合里落一行。叫醒群主由调用方发（它还要结束这一轮）。
    */
-  handOver(gid: string, title: unknown, by: string, original: { text: string; files: string[]; itemId?: string; cwd?: unknown; fromTopicId?: string }): { topic: Group; item: GroupItem } {
+  handOver(gid: string, title: unknown, by: string, original: { text: string; files: string[]; itemId?: string; cwd?: unknown; fromTopicId?: string; externalDriven?: boolean }): { topic: Group; item: GroupItem } {
     const topic = this.createTopic(gid, title, by, original.cwd !== undefined ? { cwd: original.cwd } : undefined);
     const item = this.appendItem(topic.id, "user", {
       kind: "user",
@@ -421,6 +421,7 @@ export class GroupManager {
         by,
         at: new Date().toISOString(),
         ...(original.fromTopicId ? { fromTopicId: original.fromTopicId } : {}),
+        ...(original.externalDriven ? { externalDriven: true } : {}),
       },
     });
     const byName = this.nameOf(by);
@@ -435,7 +436,7 @@ export class GroupManager {
   handOverExisting(
     tid: string,
     by: string,
-    original: { text: string; files: string[]; fromTopicId?: string },
+    original: { text: string; files: string[]; fromTopicId?: string; externalDriven?: boolean },
   ): { topic: Group; item: GroupItem } {
     const existing = this.topic(tid);
     const item = this.appendItem(tid, "user", {
@@ -457,6 +458,7 @@ export class GroupManager {
         by,
         at,
         ...(original.fromTopicId ? { fromTopicId: original.fromTopicId } : {}),
+        ...(original.externalDriven || restHandover.externalDriven ? { externalDriven: true } : {}),
       },
     });
     this.publish(tid);
@@ -549,7 +551,10 @@ export class GroupManager {
     this.delivering.add(tid);
     const targetPlace = handover.fromTopicId ? { topicId: handover.fromTopicId } : undefined;
     const resultFiles = filterSafeFiles(handover.resultFiles, this.runtime.home);
-    void this.runtime.router.handoverResult(handover.by, tid, result, targetPlace, handover.at, resultFiles.length ? resultFiles : undefined).then((received) => {
+    const handoverPromise = handover.externalDriven
+      ? this.runtime.router.handoverResult(handover.by, tid, result, targetPlace, handover.at, resultFiles.length ? resultFiles : undefined, true)
+      : this.runtime.router.handoverResult(handover.by, tid, result, targetPlace, handover.at, resultFiles.length ? resultFiles : undefined);
+    void handoverPromise.then((received) => {
       if (!received) {
         console.error(`话题的结论投递未完成（topic=${tid}, by=${handover.by}），保留待投递状态`);
         return;
@@ -1266,6 +1271,9 @@ export class GroupManager {
         wave.bypassBusy = true;
       } else if (outcome.bypassBusy) {
         wave.bypassBusy = true;
+      }
+      if (outcome.externalDriven) {
+        wave.externalDriven = true;
       }
       if (outcome.error) {
         pushAssistantTurnEnd(

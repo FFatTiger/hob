@@ -61,7 +61,7 @@ import { groupDefaultModelPick, groupModelPick } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
-import { redactWebhookSecrets } from "../../shared/redact.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -1682,12 +1682,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = topic ? `${assistant.name} · ${topic.name}` : assistant.name;
     const subtitle = topic ? (topic.closeNote || assistant.duty || undefined) : (assistant.duty || undefined);
     const now = new Date();
-    const content = formatConversationMarkdown({
+    const content = redactWebhookSecrets(formatConversationMarkdown({
       title,
       ...(subtitle ? { subtitle } : {}),
       exportedAt: formatExportTime(now.toISOString()),
       messages,
-    });
+    }));
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2235,12 +2235,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = parent ? `${parent.name} · ${group.name}` : group.name;
     const subtitle = parent ? (group.closeNote || parent.purpose || undefined) : (group.purpose || undefined);
     const now = new Date();
-    const content = formatConversationMarkdown({
+    const content = redactWebhookSecrets(formatConversationMarkdown({
       title,
       ...(subtitle ? { subtitle } : {}),
       exportedAt: formatExportTime(now.toISOString()),
       messages,
-    });
+    }));
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2961,7 +2961,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await stream.write(": ok\n\n");
       const detach = runtime.push.attachClient(clientId);
       const unsubscribe = bus.subscribe((event: HobEvent) => {
-        void stream.writeSSE({ data: redactWebhookSecrets(JSON.stringify(event)) }).catch(() => undefined);
+        void stream.writeSSE({ data: JSON.stringify(redactDeep(event)) }).catch(() => undefined);
       });
       const heartbeat = setInterval(() => {
         void stream.write(": ping\n\n").catch(() => undefined);

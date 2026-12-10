@@ -11,7 +11,7 @@
 // 存的是 WebhookRecord，对外只给 WebhookView（永不暴露哈希或密文）。
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
   AssistantWebhookLimitResult,
@@ -54,6 +54,7 @@ import { newId } from "./ids.ts";
 
 const WEBHOOK_MAX_AUTH_ATTEMPTS = 200;
 const WEBHOOK_KEY_FILE = "webhook-key";
+const WEBHOOK_RETIRED_SECRETS_LIMIT = 256;
 
 /** 存盘的触发器：保存密钥哈希与 AES-256-GCM 密文，界面只用末 4 位掩码；signingSecret 仅用于兼容旧版落盘数据。 */
 export interface WebhookRecord extends WebhookTrigger {
@@ -79,7 +80,12 @@ export interface WebhookEvent {
 /** 引擎要外部做的事：真的去起任务或投消息、查助手还在不在、报变化。都由 http.ts 接到 Hob 现有的东西上。 */
 export interface WebhookHost {
   /** 鉴权通过、各项检查都过了：把正文交给这个助手；返回起的任务 id（投消息时没有）。 */
-  deliver: (trigger: WebhookRecord, event: WebhookEvent, text: string) => Promise<{ runId?: string }>;
+  deliver: (
+    trigger: WebhookRecord,
+    event: WebhookEvent,
+    text: string,
+    options?: { onEnqueued?: () => void },
+  ) => Promise<{ runId?: string }>;
   assistantExists: (assistantId: string) => boolean;
   /** delivery: message 投到助手话题：话题是不是这个助手的。 */
   topicExists?: (assistantId: string, topicId: string) => boolean;
@@ -182,7 +188,7 @@ export function payloadText(payload: unknown): string {
 }
 
 function previewOf(payload: unknown): string {
-  return redactWebhookSecrets(payloadText(payload).replace(/\s+/g, " ").trim().slice(0, 300));
+  return redactWebhookSecrets(payloadText(payload)).replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
 function isValidRecord(item: unknown): item is WebhookRecord {
@@ -272,6 +278,8 @@ export class WebhookManager {
   private assistantLimits = new Map<string, number>();
   /** 内存里缓存的活跃密钥明文，供脱敏器识别与遮蔽。 */
   private activeSecrets = new Set<string>();
+  /** 进程内已轮换/删除密钥的有界宽限脱敏集合（防止并发流中刚替换的非 whsec_ 密钥脱敏失效）。 */
+  private retiredSecrets = new Set<string>();
   private readonly unregisterSecretProvider: () => void;
   /** 未通过鉴权的 401/429 仅记内存，不落盘也不挤占合法投递历史。 */
   private authAttempts: WebhookAttempt[] = [];
@@ -294,7 +302,10 @@ export class WebhookManager {
     const home = host.home?.trim() || resolveHome();
     this.file = host.file ?? join(systemDir(home), "webhooks.json");
     this.keyFile = join(dirname(this.file), WEBHOOK_KEY_FILE);
-    this.unregisterSecretProvider = registerWebhookSecretProvider(() => this.activeSecrets);
+    this.unregisterSecretProvider = registerWebhookSecretProvider(() => [
+      ...this.activeSecrets,
+      ...this.retiredSecrets,
+    ]);
     this.loadFromDisk();
   }
 
@@ -311,40 +322,95 @@ export class WebhookManager {
     this.records = loaded.webhooks;
     this.attempts = loaded.attempts;
     this.assistantLimits = new Map(Object.entries(loaded.assistantLimits ?? {}));
-    this.rebuildActiveSecrets();
-  }
-
-  private rebuildActiveSecrets(): void {
-    this.activeSecrets.clear();
-    for (const record of this.records) {
-      const plain = this.unseal(record) ?? (record.auth === "hmac" ? record.signingSecret ?? null : null);
-      if (plain) this.activeSecrets.add(plain);
+    const unsealFailed = this.rebuildActiveSecrets();
+    if (unsealFailed > 0) {
+      console.error(`webhooks: ${unsealFailed} 条 Webhook 密钥解密失败，请检查主密钥文件 ${this.keyFile} 是否缺失或损坏。`);
     }
   }
 
-  /** 读取或原子创建 AES-256-GCM 主密钥（0600 权限，位于 webhooks.json 同目录 webhook-key）。 */
+  private retainRetiredSecret(secret: string): void {
+    if (!secret || secret.startsWith(WEBHOOK_SECRET_PREFIX)) return;
+    if (this.retiredSecrets.has(secret)) {
+      this.retiredSecrets.delete(secret);
+    }
+    this.retiredSecrets.add(secret);
+    while (this.retiredSecrets.size > WEBHOOK_RETIRED_SECRETS_LIMIT) {
+      const oldest = this.retiredSecrets.values().next().value;
+      if (oldest === undefined) break;
+      this.retiredSecrets.delete(oldest);
+    }
+  }
+
+  private rebuildActiveSecrets(): number {
+    const previous = [...this.activeSecrets];
+    this.activeSecrets.clear();
+    let unsealFailed = 0;
+    for (const record of this.records) {
+      const unsealed = record.sealedSecret ? this.unseal(record) : null;
+      if (record.sealedSecret && !unsealed) unsealFailed += 1;
+      const plain = unsealed ?? (record.auth === "hmac" ? record.signingSecret ?? null : null);
+      if (plain) this.activeSecrets.add(plain);
+    }
+    for (const old of previous) {
+      if (!this.activeSecrets.has(old)) this.retainRetiredSecret(old);
+    }
+    return unsealFailed;
+  }
+
+  /** 读取或排他创建 AES-256-GCM 主密钥（0600 权限，位于 webhooks.json 同目录 webhook-key）。 */
   private sealKey(create: boolean): Buffer | null {
+    let raw: string | undefined;
     try {
-      const raw = readFileSync(this.keyFile, "utf8").trim();
+      raw = readFileSync(this.keyFile, "utf8").trim();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "ENOENT") {
+        if (create) {
+          throw webhookError(500, `无法读取 Webhook 加密主密钥文件（${code ?? "IO"}），请检查 ${this.keyFile} 权限。`);
+        }
+        return null;
+      }
+    }
+    if (raw !== undefined) {
       if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
-    } catch {
-      // 文件不存在或不可读时按缺失处理
+      if (create) {
+        throw webhookError(500, `Webhook 加密主密钥文件格式无效（${this.keyFile}），为防止覆盖损坏既有密钥已拒绝重写。`);
+      }
+      return null;
     }
     if (!create) return null;
     const key = randomBytes(32);
+    const payload = `${key.toString("hex")}\n`;
     const dir = dirname(this.keyFile);
     mkdirSync(dir, { recursive: true });
+    // 先完整写入 0600 临时文件再原子硬链（linkSync 不覆盖已有目标且消除 wx 创建后写入前的空读窗口）
     const tmp = `${this.keyFile}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
     try {
-      writeFileSync(tmp, `${key.toString("hex")}\n`, { mode: 0o600 });
+      writeFileSync(tmp, payload, { flag: "wx", mode: 0o600 });
       chmodSync(tmp, 0o600);
-      renameSync(tmp, this.keyFile);
-      chmodSync(this.keyFile, 0o600);
+      try {
+        linkSync(tmp, this.keyFile);
+      } catch (linkError) {
+        const linkCode = (linkError as NodeJS.ErrnoException | null)?.code;
+        if (linkCode === "EPERM" || linkCode === "ENOTSUP" || linkCode === "ENOSYS") {
+          writeFileSync(this.keyFile, payload, { flag: "wx", mode: 0o600 });
+          chmodSync(this.keyFile, 0o600);
+        } else {
+          throw linkError;
+        }
+      }
+      return key;
     } catch (error) {
-      try { unlinkSync(tmp); } catch { /* 清理失败忽略 */ }
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "EEXIST") {
+        const existing = readFileSync(this.keyFile, "utf8").trim();
+        if (/^[a-f0-9]{64}$/i.test(existing)) return Buffer.from(existing, "hex");
+        throw webhookError(500, `Webhook 加密主密钥文件格式无效（${this.keyFile}），为防止覆盖损坏既有密钥已拒绝重写。`);
+      }
       throw error;
+    } finally {
+      try { unlinkSync(tmp); } catch { /* 清理临时文件失败忽略 */ }
     }
-    return key;
   }
 
   private seal(secret: string): string {
@@ -361,10 +427,11 @@ export class WebhookManager {
     if (!key) return null;
     try {
       const data = Buffer.from(record.sealedSecret, "base64");
-      if (data.length < 28) return null;
+      if (data.length < 29) return null;
       const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
       decipher.setAuthTag(data.subarray(data.length - 16));
       const plain = Buffer.concat([decipher.update(data.subarray(12, data.length - 16)), decipher.final()]).toString("utf8");
+      if (!plain) return null;
       if (record.secretHash && !timingSafeEqualHex(hashSecret(plain), record.secretHash)) return null;
       return plain;
     } catch {
@@ -372,9 +439,10 @@ export class WebhookManager {
     }
   }
 
-  private applySecret(record: WebhookRecord, secret: string): void {
+  private applySecret(record: WebhookRecord, secret: string, preSealed?: string): void {
+    const sealedSecret = preSealed ?? this.seal(secret);
     record.secretHash = hashSecret(secret);
-    record.sealedSecret = this.seal(secret);
+    record.sealedSecret = sealedSecret;
     delete record.signingSecret;
     record.secretTail = secret.slice(-4);
     this.activeSecrets.add(secret);
@@ -577,6 +645,9 @@ export class WebhookManager {
     if (!record) return undefined;
     const clean = this.clean({ ...patch, name: patch.name ?? record.name, assistantId: patch.assistantId ?? record.assistantId }, record);
     const authChanged = clean.auth !== record.auth;
+    // 切换鉴权方式时先完成新密钥加密，再改动任何内存字段，防止 sealKey(true) 失败时污染内存中既有记录
+    const rotatedSecret = authChanged ? newSecret() : undefined;
+    const sealedRotated = rotatedSecret ? this.seal(rotatedSecret) : undefined;
     // 标量字段直接覆盖；可选字段 clean 里没有就是清空了，要从记录上删掉（不能只从副本上删）
     record.name = clean.name;
     record.assistantId = clean.assistantId;
@@ -588,10 +659,9 @@ export class WebhookManager {
       if (clean[key] === undefined) delete record[key];
       else record[key] = clean[key] as never;
     }
-    let rotatedSecret: string | undefined;
-    if (authChanged) {
-      rotatedSecret = newSecret();
-      this.applySecret(record, rotatedSecret);
+    if (rotatedSecret) {
+      this.applySecret(record, rotatedSecret, sealedRotated);
+      this.rebuildActiveSecrets();
       this.failures.delete(record.endpointId);
     }
     record.updatedAt = iso(this.now());
@@ -629,6 +699,7 @@ export class WebhookManager {
     const secret = newSecret();
     this.applySecret(record, secret);
     this.rebuildActiveSecrets();
+    this.failures.delete(record.endpointId);
     record.updatedAt = iso(this.now());
     this.save();
     this.host.onChange?.();
@@ -851,10 +922,22 @@ export class WebhookManager {
     const { record, deliveryId, key, at } = decision;
     const assistantId = record.assistantId;
 
-    const text = this.promptFor(record, event, deliveryId, at);
+    let runSlotReleased = false;
+    const releaseRunSlot = () => {
+      if (runSlotReleased) return;
+      runSlotReleased = true;
+      const left = (this.inFlightRuns.get(record.id) ?? 1) - 1;
+      if (left <= 0) this.inFlightRuns.delete(record.id);
+      else this.inFlightRuns.set(record.id, left);
+      const assistantLeft = (this.inFlightAssistantRuns.get(assistantId) ?? 1) - 1;
+      if (assistantLeft <= 0) this.inFlightAssistantRuns.delete(assistantId);
+      else this.inFlightAssistantRuns.set(assistantId, assistantLeft);
+    };
+
     let runId: string | undefined;
     try {
-      runId = (await this.host.deliver(record, event, text)).runId;
+      const text = this.promptFor(record, event, deliveryId, at);
+      runId = (await this.host.deliver(record, event, text, { onEnqueued: releaseRunSlot })).runId;
       this.deliveries.set(key, { at, ...(runId ? { runId } : {}) });
       while (this.deliveries.size > WEBHOOK_MAX_DELIVERIES) {
         const oldest = this.deliveries.keys().next().value;
@@ -866,12 +949,7 @@ export class WebhookManager {
       throw error;
     } finally {
       this.inFlightDeliveries.delete(key);
-      const left = (this.inFlightRuns.get(record.id) ?? 1) - 1;
-      if (left <= 0) this.inFlightRuns.delete(record.id);
-      else this.inFlightRuns.set(record.id, left);
-      const assistantLeft = (this.inFlightAssistantRuns.get(assistantId) ?? 1) - 1;
-      if (assistantLeft <= 0) this.inFlightAssistantRuns.delete(assistantId);
-      else this.inFlightAssistantRuns.set(assistantId, assistantLeft);
+      releaseRunSlot();
     }
     record.lastReceivedAt = iso(at);
     record.deliveryCount += 1;

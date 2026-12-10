@@ -36,6 +36,8 @@ import {
   DELETED_ASSISTANT_GROUP_ID,
   buildAssistantWebhookGroups,
   filterAttemptsByAssistant,
+  normalizeAssistantFilter,
+  parsePendingRunsLimit,
   type AssistantWebhookGroup,
 } from "../webhooks-view.ts";
 import { Select } from "./Select.tsx";
@@ -119,7 +121,7 @@ function TriggerForm({
   editing?: WebhookView;
   defaultAssistantId?: string;
   inline?: boolean;
-  onDone: (credential?: WebhookCredential) => void;
+  onDone: (result: { webhook: WebhookView; credential?: WebhookCredential }) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(editing?.name ?? "");
@@ -136,6 +138,7 @@ function TriggerForm({
   const [maxPending, setMaxPending] = useState(String(editing?.maxPendingRuns ?? DEFAULT_MAX_PENDING_RUNS));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const parsedMaxPending = parsePendingRunsLimit(maxPending);
 
   const parseFilter = (): Record<string, string> | null => {
     const out: Record<string, string> = {};
@@ -153,6 +156,10 @@ function TriggerForm({
     setBusy(true);
     setError(null);
     try {
+      const maxPendingRuns = parsePendingRunsLimit(maxPending);
+      if (maxPendingRuns === null) {
+        throw new Error(t("同时没做完的任务上限请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT }));
+      }
       const types = eventTypes.split(",").map((item) => item.trim()).filter(Boolean).slice(0, WEBHOOK_EVENT_TYPES_MAX);
       const body: WebhookInput = {
         name: name.trim(),
@@ -164,15 +171,16 @@ function TriggerForm({
         auth,
         eventTypes: types.length ? types : null,
         payloadFilter: parseFilter(),
-        maxPendingRuns: Number(maxPending) || DEFAULT_MAX_PENDING_RUNS,
+        maxPendingRuns,
       };
       if (!body.name) throw new Error(t("给这条 Webhook 起个名字"));
       if (!body.assistantId) throw new Error(t("选一个助手"));
       if (editing) {
         const updated = await patchWebhook(editing.id, body);
-        onDone(updated.credential);
+        onDone(updated);
       } else {
-        onDone(await createWebhook(body));
+        const created = await createWebhook(body);
+        onDone({ webhook: created.webhook, credential: created });
       }
     } catch (caught) {
       setError(errText(caught));
@@ -254,8 +262,25 @@ function TriggerForm({
 
       <div className="lbl">{t("同时没做完的任务最多几个")}</div>
       <div className="field wh-num-field">
-        <input type="number" min={1} max={MAX_PENDING_RUNS_LIMIT} value={maxPending} disabled={busy} onChange={(e) => setMaxPending(e.target.value)} />
+        <input
+          type="number"
+          min={1}
+          max={MAX_PENDING_RUNS_LIMIT}
+          step={1}
+          value={maxPending}
+          disabled={busy}
+          aria-invalid={parsedMaxPending === null}
+          onChange={(e) => {
+            setMaxPending(e.target.value);
+            setError(null);
+          }}
+        />
       </div>
+      {parsedMaxPending === null ? (
+        <div className="badline wh-field-err" role="alert">
+          {t("请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT })}
+        </div>
+      ) : null}
 
       <div className="sfoot">
         {error ? <span className="badline" role="alert">{error}</span> : null}
@@ -276,14 +301,17 @@ function TriggerRow({
   assistants,
   baseUrl,
   onChange,
+  onCredential,
+  onSaved,
 }: {
   webhook: WebhookView;
   assistants: AssistantSummary[];
   baseUrl: string;
   onChange: () => void;
+  onCredential: (credential: WebhookCredential) => void;
+  onSaved: (updated: { webhook: WebhookView; credential?: WebhookCredential }) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [credential, setCredential] = useState<WebhookCredential | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const url = `${baseUrl}${webhook.endpointPath}`;
@@ -304,10 +332,9 @@ function TriggerRow({
           assistants={assistants}
           editing={webhook}
           inline
-          onDone={(rotated) => {
+          onDone={(updated) => {
             setEditing(false);
-            if (rotated) setCredential(rotated);
-            onChange();
+            onSaved(updated);
           }}
           onCancel={() => setEditing(false)}
         />
@@ -358,7 +385,7 @@ function TriggerRow({
             <div className="wh-kv-v">
               <code className="wh-mono">{webhook.secretMasked}</code>
               <span className="wh-kv-note">
-                {t("本机加密保存，界面仅在新建或换密钥时展示一次")}
+                {t("本机加密保存，界面仅在新建、换密钥或切换鉴权方式时展示一次")}
               </span>
             </div>
           </div>
@@ -420,7 +447,7 @@ function TriggerRow({
             type="button"
             className="hob-btn hob-btn-sm"
             disabled={busy}
-            onClick={() => void act(async () => { setCredential(await rotateWebhookSecret(webhook.id)); })}
+            onClick={() => void act(async () => { onCredential(await rotateWebhookSecret(webhook.id)); })}
           >
             {t("换密钥")}
           </button>
@@ -439,7 +466,6 @@ function TriggerRow({
 
         {error ? <div className="badline wh-card-err" role="alert">{error}</div> : null}
       </div>
-      {credential ? <CredentialPanel credential={credential} onClose={() => setCredential(null)} /> : null}
     </div>
   );
 }
@@ -448,9 +474,11 @@ function TriggerRow({
 function AssistantLimitControl({
   group,
   onChanged,
+  onAlertChange,
 }: {
   group: AssistantWebhookGroup;
   onChanged: () => void;
+  onAlertChange: (alert: string | null) => void;
 }) {
   const [draft, setDraft] = useState(String(group.maxPendingRuns));
   const [busy, setBusy] = useState(false);
@@ -460,9 +488,17 @@ function AssistantLimitControl({
     setDraft(String(group.maxPendingRuns));
   }, [group.maxPendingRuns]);
 
-  const parsed = Number(draft.trim());
-  const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_PENDING_RUNS_LIMIT;
+  const parsed = parsePendingRunsLimit(draft);
+  const valid = parsed !== null;
   const dirty = draft.trim() !== String(group.maxPendingRuns);
+  const clientError = !valid ? t("请填写 1–{max} 的整数", { max: MAX_PENDING_RUNS_LIMIT }) : null;
+  const alertText = error ?? clientError;
+
+  useEffect(() => {
+    onAlertChange(alertText);
+  }, [alertText, onAlertChange]);
+
+  useEffect(() => () => onAlertChange(null), [onAlertChange]);
 
   const saveLimit = async (next: number | null) => {
     setBusy(true);
@@ -493,15 +529,17 @@ function AssistantLimitControl({
         type="number"
         min={1}
         max={MAX_PENDING_RUNS_LIMIT}
+        step={1}
         value={draft}
         disabled={busy}
         aria-label={t("总并发上限")}
+        aria-invalid={!valid || Boolean(error)}
         onChange={(e) => {
           setDraft(e.target.value);
           setError(null);
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && dirty && valid && !busy) {
+          if (e.key === "Enter" && dirty && parsed !== null && !busy) {
             e.preventDefault();
             void saveLimit(parsed);
           }
@@ -512,7 +550,7 @@ function AssistantLimitControl({
           type="button"
           className="hob-btn hob-btn-sm hob-btn-primary"
           disabled={busy || !valid}
-          onClick={() => void saveLimit(parsed)}
+          onClick={() => { if (parsed !== null) void saveLimit(parsed); }}
         >
           {t("保存")}
         </button>
@@ -527,7 +565,6 @@ function AssistantLimitControl({
           {t("默认")}
         </button>
       ) : null}
-      {error ? <span className="badline wh-limit-err" role="alert">{error}</span> : null}
     </div>
   );
 }
@@ -540,6 +577,8 @@ function AssistantWebhookGroupCard({
   assistants,
   baseUrl,
   onChange,
+  onCredential,
+  onSaved,
   onCreateForAssistant,
 }: {
   group: AssistantWebhookGroup;
@@ -548,14 +587,17 @@ function AssistantWebhookGroupCard({
   assistants: AssistantSummary[];
   baseUrl: string;
   onChange: () => void;
+  onCredential: (credential: WebhookCredential) => void;
+  onSaved: (updated: { webhook: WebhookView; credential?: WebhookCredential }) => void;
   onCreateForAssistant: (assistantId: string) => void;
 }) {
+  const [limitAlert, setLimitAlert] = useState<string | null>(null);
   const title = group.deleted ? t("已删除助手") : (group.assistant?.name ?? group.assistantId);
 
   return (
     <Group>
       <div className="group-card wh-group-card">
-        <div className={expanded ? "wh-group-head open" : "wh-group-head"}>
+        <div className={expanded || limitAlert ? "wh-group-head open" : "wh-group-head"}>
           <button
             type="button"
             className="wh-group-toggle"
@@ -590,9 +632,15 @@ function AssistantWebhookGroupCard({
             </span>
           </button>
           {!group.deleted ? (
-            <AssistantLimitControl group={group} onChanged={onChange} />
+            <AssistantLimitControl group={group} onChanged={onChange} onAlertChange={setLimitAlert} />
           ) : null}
         </div>
+
+        {!group.deleted && limitAlert ? (
+          <div className={expanded ? "wh-limit-alert open" : "wh-limit-alert"} role="alert">
+            <span className="badline wh-limit-err">{limitAlert}</span>
+          </div>
+        ) : null}
 
         {expanded ? (
           <div className="wh-group-body">
@@ -604,6 +652,8 @@ function AssistantWebhookGroupCard({
                   assistants={assistants}
                   baseUrl={baseUrl}
                   onChange={onChange}
+                  onCredential={onCredential}
+                  onSaved={onSaved}
                 />
               ))
             ) : (
@@ -636,7 +686,7 @@ export function WebhooksSection() {
   const [credential, setCredential] = useState<WebhookCredential | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [filterAssistant, setFilterAssistant] = useState<string>(ALL_ASSISTANTS_FILTER);
-  /** 默认全部折叠：只记录用户手动展开（或新建成功后自动展开）的助手 id。 */
+  /** 默认全部折叠：只记录用户手动展开（或新建/跨组编辑成功后自动展开）的助手 id。 */
   const [expandedAssistants, setExpandedAssistants] = useState<Set<string>>(() => new Set());
 
   const refresh = async () => {
@@ -653,9 +703,19 @@ export function WebhooksSection() {
 
   const byId = new Map((view?.webhooks ?? []).map((webhook) => [webhook.id, webhook]));
   const allGroups = view ? buildAssistantWebhookGroups(view, assistants, ALL_ASSISTANTS_FILTER) : [];
-  const visibleGroups = view ? buildAssistantWebhookGroups(view, assistants, filterAssistant) : [];
-  const recent = view ? filterAttemptsByAssistant(view.attempts, view.webhooks, assistants, filterAssistant) : [];
   const hasDeletedGroup = allGroups.some((group) => group.deleted);
+  const effectiveFilter = view
+    ? normalizeAssistantFilter(filterAssistant, assistants, hasDeletedGroup)
+    : filterAssistant;
+
+  useEffect(() => {
+    if (view && effectiveFilter !== filterAssistant) {
+      setFilterAssistant(effectiveFilter);
+    }
+  }, [view, effectiveFilter, filterAssistant]);
+
+  const visibleGroups = view ? buildAssistantWebhookGroups(view, assistants, effectiveFilter) : [];
+  const recent = view ? filterAttemptsByAssistant(view.attempts, view.webhooks, assistants, effectiveFilter) : [];
 
   const countByAssistant = new Map<string, number>();
   for (const group of allGroups) countByAssistant.set(group.assistantId, group.totalCount);
@@ -683,10 +743,20 @@ export function WebhooksSection() {
     });
   };
 
+  const handleSaved = (updated: { webhook: WebhookView; credential?: WebhookCredential }) => {
+    if (updated.credential) setCredential(updated.credential);
+    setExpandedAssistants((prev) => {
+      const next = new Set(prev);
+      next.add(updated.webhook.assistantId);
+      return next;
+    });
+    void refresh();
+  };
+
   const openCreate = (preferredAssistantId?: string) => {
     const chosen = preferredAssistantId
-      ?? (filterAssistant !== ALL_ASSISTANTS_FILTER && filterAssistant !== DELETED_ASSISTANT_GROUP_ID
-        ? filterAssistant
+      ?? (effectiveFilter !== ALL_ASSISTANTS_FILTER && effectiveFilter !== DELETED_ASSISTANT_GROUP_ID
+        ? effectiveFilter
         : assistants[0]?.id ?? "");
     setCreatingFor(chosen);
   };
@@ -723,16 +793,7 @@ export function WebhooksSection() {
           defaultAssistantId={creatingFor || undefined}
           onDone={(created) => {
             setCreatingFor(null);
-            if (created) {
-              setCredential(created);
-              // 新建成功后仅自动展开目标助手，方便立即核对刚建好的条目
-              setExpandedAssistants((prev) => {
-                const next = new Set(prev);
-                next.add(created.webhook.assistantId);
-                return next;
-              });
-            }
-            void refresh();
+            handleSaved(created);
           }}
           onCancel={() => setCreatingFor(null)}
         />
@@ -745,7 +806,7 @@ export function WebhooksSection() {
               <span className="wh-filter-label">{t("按助手筛选")}</span>
               <Select
                 className="wh-filter-select"
-                value={filterAssistant}
+                value={effectiveFilter}
                 onChange={setFilterAssistant}
                 options={filterOptions}
                 aria-label={t("按助手筛选")}
@@ -761,7 +822,7 @@ export function WebhooksSection() {
         </Group>
       ) : null}
 
-      {view && !visibleGroups.length && !creating ? (
+      {view && !visibleGroups.length && !allGroups.length && !view.webhooks.length && !creating ? (
         <Group>
           <div className="group-card wh-empty">
             <div className="note">{t("还没有 Webhook。点右上角「新建 Webhook」，建完把地址和密钥填进发送方就行。")}</div>
@@ -781,6 +842,8 @@ export function WebhooksSection() {
           assistants={assistants}
           baseUrl={view!.baseUrl}
           onChange={() => void refresh()}
+          onCredential={setCredential}
+          onSaved={handleSaved}
           onCreateForAssistant={(id) => openCreate(id)}
         />
       ))}

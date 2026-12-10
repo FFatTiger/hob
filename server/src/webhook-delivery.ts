@@ -34,6 +34,7 @@ export async function deliverWebhook(
   trigger: WebhookRecord,
   event: WebhookEvent,
   text: string,
+  options?: { onEnqueued?: () => void },
 ): Promise<{ runId?: string }> {
   if (!runtime.store.assistant(trigger.assistantId)) throw new Error("这条 Webhook 指定的助手已经不存在了。");
   if (trigger.delivery === "message") {
@@ -47,6 +48,7 @@ export async function deliverWebhook(
     title: jobTitle(trigger, event),
     instruction: text,
     webhookId: trigger.id,
+    ...(options?.onEnqueued ? { onEnqueued: options.onEnqueued } : {}),
   });
   return { runId: job.id };
 }

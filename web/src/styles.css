@@ -10061,9 +10061,9 @@ main.home { align-items: flex-start; }
 .hc-elements > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-4); }
 .hc-collapse-body > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-5); }
 .hc-column > * + .hc-md > :is(h1, h2, h3, h4):first-child { margin-top: var(--sp-6); }
-.hc-source { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-3); color: var(--text2); font-size: var(--fs-sm); }
-.hc-source img { flex: none; }
-.hc-source .hc-lock { margin-left: auto; display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text3); }
+.hc-source { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin-bottom: var(--sp-3); color: var(--text2); font-size: var(--fs-sm); }
+.hc-source img, .hc-source svg { flex: none; }
+.hc-source .hc-lock { margin-left: auto; display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text3); white-space: nowrap; }
 /* 内容区：行组、结果行、按钮行之间 10px（效果图）；表单的第一项离标题 12px、和字段之间一样，按钮行离上面的内容 14px */
 .hc-elements { display: flex; flex-direction: column; gap: var(--sp-5); margin-top: var(--sp-5); }
 .hc-elements > .hc-form { margin-top: var(--sp-1); }

@@ -503,27 +503,27 @@ const isRow = (element: any) => element?.tag === "interactive_container" || (ele
 
 type Submit = (element?: any, formElements?: any[], directValue?: unknown) => void;
 
-function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const result: ReactNode[] = [];
   for (let index = 0; index < elements.length;) {
     if (elements[index]?.tag === "button") {
       const buttons: any[] = [];
-      // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点
-      while (elements[index]?.tag === "button") { const button = elements[index++]; if (!(isDone && button.form_action_type === "submit")) buttons.push(button); }
+      // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点；密钥卡保留提交按钮用于展示选择结果
+      while (elements[index]?.tag === "button") { const button = elements[index++]; if (!(isDone && !keepSubmitOnDone && button.form_action_type === "submit")) buttons.push(button); }
       if (!buttons.length) continue;
       // 三个以上、或字多到一行放不下的按钮：竖着排成一列，不让它们折成参差的两行
       const textLength = buttons.reduce((sum, element) => sum + String(typeof element.text === "string" ? element.text : element.text?.content ?? "").length, 0);
-      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     if (isRow(elements[index])) {
       const rows: any[] = [];
       while (isRow(elements[index]) || elements[index]?.tag === "collapsible_panel") rows.push(elements[index++]);
-      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     const element = elements[index++];
-    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
+    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
   }
   return <>{result}</>;
 }
@@ -545,7 +545,7 @@ function actionFor(element: any, value?: unknown): Record<string, unknown> {
   return action;
 }
 
-function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const field = typeof element.name === "string" ? element.name : undefined;
   const interactive = ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag);
   const inForm = Boolean(formElements);
@@ -576,18 +576,18 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
           <div className="hc-inline-input">
             <CardInputControl element={inputEl} value={values[inputName]} unmatchedValue={unmatchedValues[inputName]} onChange={(value) => setValue(inputName, value)} disabled={disabled} isDone={isDone} />
           </div>
-          <CardElementView element={btnEl} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
+          <CardElementView element={btnEl} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
         </form>
       );
     }
-    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
+    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
   }
-  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
-  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
+  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
+  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
   // 整块可点的容器才有手型光标；只是拿它拼一行的（两行字 + 右侧小字）没有 behaviors，不像能点
-  if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
+  if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
   if (element.tag === "button") {
-    if (isDone && element.form_action_type === "submit") return null;
+    if (isDone && !keepSubmitOnDone && element.form_action_type === "submit") return null;
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
     const chosen = isDone && chosenButton === element;
     return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
@@ -637,6 +637,7 @@ export function CardView({
   bare?: boolean;
 }) {
   const plugin = record.owner.type === "plugin";
+  const isSecretCard = Boolean(record.secret);
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(record.card));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
   const [busy, setBusy] = useState(false);
@@ -671,7 +672,8 @@ export function CardView({
   const submit: Submit = async (element, formElements, directValue) => {
     if (disabled) return;
     if (disableIncompleteSubmit && formElements && !isFormComplete(formElements, values)) return;
-    const validation = validateElements(formElements ?? (element ? [element] : []), values);
+    const shouldValidate = !element || element.tag === "form" || element.form_action_type === "submit";
+    const validation = shouldValidate ? validateElements(formElements ?? (element ? [element] : []), values) : {};
     if (Object.keys(validation).length) { setErrors((current) => ({ ...current, ...validation })); return; }
     if (element && directValue !== undefined) setValues((current) => ({ ...current, ...(element.name ? { [element.name]: directValue } : {}) }));
     const actionElement = element ?? { tag: "button" };
@@ -690,16 +692,17 @@ export function CardView({
   const unavailable = record.feedback?.unavailable;
   const showTopUnavailable = !isDone && Boolean(unavailable);
   const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
+  const visibleExtraFields = (doneState?.extraFields ?? []).filter(([key]) => !isSecretCard || key !== record.secret?.label);
   const body = <div className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
-    {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : null}
+    {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : isSecretCard ? <div className="hc-source"><Icon name="key" size={16} />{t("Hob · 设置密钥")}<span className="hc-lock"><Icon name="lock" size={16} />{t("内容只保存到本机，助手看不到")}</span></div> : null}
     <div className="hc-head">
       <div className="qt">{title}</div>
       {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
-    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
-    {doneState?.extraFields.length ? <div className="hc-result-list">{doneState.extraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
+    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={isSecretCard} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}
     {showEndedReason ? <div className="hc-unavailable">{unavailable}</div> : null}
     {record.feedback?.toast ? <div className={`hc-toast ${record.feedback.toast.type}`}>{record.feedback.toast.content}</div> : null}

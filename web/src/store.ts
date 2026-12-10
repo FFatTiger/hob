@@ -228,6 +228,7 @@ export interface State {
   appsSettingsError: string | null;
   appsProbe: AppsProbe | null;
   backupTick: number;
+  settingsTick: number;
   storage: { stats: StorageStats | null; refreshing: boolean; cleaning: boolean; lastResult: CleanupRunResult | null; error: string | null };
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
@@ -516,6 +517,7 @@ function initial(): State {
     appsSettingsError: null,
     appsProbe: null,
     backupTick: 0,
+    settingsTick: 0,
     storage: { stats: null, refreshing: false, cleaning: false, lastResult: null, error: null },
     page: "main",
     pluginId: null,
@@ -1960,6 +1962,24 @@ function applyEventState(ev: HobEvent) {
     case "backup":
       set((s) => ({ backupTick: s.backupTick + 1 }));
       break;
+    case "settings": {
+      const next = ev.settings;
+      const prevTheme = state.theme;
+      const nextLocale = next.settings.general.locale;
+      const modelsChanged = JSON.stringify(state.settings.settings.models) !== JSON.stringify(next.settings.models);
+      set((s) => ({
+        settings: next,
+        settingsTick: s.settingsTick + 1,
+        theme: next.settings.general.theme,
+        ...(nextLocale ? { locale: nextLocale } : {}),
+      }));
+      if (nextLocale && nextLocale !== state.locale) applyLocale(nextLocale);
+      if (next.settings.general.theme !== prevTheme) flashThemeSwitch();
+      applyLook(next.settings.general.theme, state.palette);
+      localStorage.setItem(THEME_KEY, next.settings.general.theme);
+      if (modelsChanged) refreshGroupProfiles();
+      break;
+    }
     case "app-updates":
       set({ appUpdates: ev.updates });
       break;

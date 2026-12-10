@@ -117,6 +117,7 @@ function priceNote(prices: UsagePrices): string | null {
 }
 
 export function UsageSection() {
+  const s = useApp();
   const [range, setRange] = useState<UsageRange>("month");
   const [view, setView] = useState<UsageView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -142,7 +143,7 @@ export function UsageSection() {
     return () => {
       reqId.current += 1;
     };
-  }, [range]);
+  }, [range, s.settingsTick]);
 
   const head = <PageHead title={t("消耗")} desc={t("对话、任务和后台功能消耗的 token 与花费，按服务商返回的用量统计；花费按模型价格估算，以服务商账单为准。")} />;
   if (error) {

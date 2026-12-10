@@ -2273,7 +2273,8 @@ export type HobEvent =
   | { type: "faces"; faces: Face[] } // 自己做的头像增减（换整份）
   | { type: "home-suggestions"; items: HomeSuggestion[] } // 首页推荐重新生成（换整份）
   | { type: "backup" } // 备份状态或待恢复状态变化
-  | { type: "storage"; stats: StorageStats }; // 存储空间占用或定期清理结果变化
+  | { type: "storage"; stats: StorageStats } // 存储空间占用或定期清理结果变化
+  | { type: "settings"; settings: SettingsFile }; // 设置（含主题、语言、模型、各能力配置）变化
 
 /** POST /api/assistants/:id/messages 的请求体 */
 export interface SendMessageBody {

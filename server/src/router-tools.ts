@@ -21,6 +21,7 @@ import { customFaceList, faceById, presetFaceList } from "../../shared/faces.ts"
 import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
+import { buildSettingsTools } from "./settings-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
@@ -1237,6 +1238,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
     tools.push(
       overviewTool(runtime),
       ...buildAdminTools(runtime, assistantId, place, { primary: assistant().primary }),
+      ...buildSettingsTools(runtime, assistantId, place, { primary: assistant().primary }),
       {
         name: "message_assistant",
         label: "转交其他助手",

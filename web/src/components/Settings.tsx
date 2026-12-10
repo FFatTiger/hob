@@ -461,6 +461,7 @@ function RuleAdd({ busy, onAdd }: { busy: boolean; onAdd: (text: string) => Prom
 }
 
 function DesktopSection() {
+  const s = useApp();
   const [view, setView] = useState<DesktopView | null>(null);
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
@@ -478,7 +479,7 @@ function DesktopSection() {
         setEnabled(v.enabled);
       })
       .catch((e: Error) => setMessage({ ok: false, text: t("无法读取云桌面配置：{error}", { error: e.message }) }));
-  }, []);
+  }, [s.settingsTick]);
 
   const deployed = view?.deployed ?? false;
   /** 开关是本地草稿，点保存才生效；提醒一句，免得以为已经启用 */
@@ -972,7 +973,7 @@ function ProvidersSection() {
 
   useEffect(() => {
     reload();
-  }, []);
+  }, [s.settingsTick]);
   // 进子页时清掉列表上的提示；保存成功回来时重新给
   useEffect(() => {
     if (sub) setNotice(null);
@@ -1147,6 +1148,7 @@ function claudeStatusText(status: ClaudeCodeView["status"] | undefined): string 
 }
 
 function ClaudeProviderCard() {
+  const s = useApp();
   const [view, setView] = useState<ClaudeCodeView | null>(null);
   const [draft, setDraft] = useState<ClaudeCodeSettings>({ enabled: false, plan: "pro", executable: "" });
   const [busy, setBusy] = useState(false);
@@ -1162,7 +1164,7 @@ function ClaudeProviderCard() {
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void detect(true); }, []);
+  useEffect(() => { void detect(true); }, [s.settingsTick]);
 
   async function save() {
     setBusy(true);
@@ -1981,7 +1983,7 @@ function ModelsSection() {
   };
   useEffect(() => {
     reload();
-  }, []);
+  }, [s.settingsTick]);
 
   if (!view) {
     return (
@@ -2855,6 +2857,8 @@ function PushSection() {
 const normalizeBase = (value: string) => value.trim().replace(/\/+$/, "");
 
 export function MemorySection() {
+  const s = useApp() as ReturnType<typeof useApp> | undefined;
+  const settingsTick = s?.settingsTick ?? 0;
   const [config, setConfig] = useState<MemoryConfig | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draftProvider, setDraftProvider] = useState<MemoryProvider | null>(null);
@@ -2882,7 +2886,7 @@ export function MemorySection() {
 
   useEffect(() => {
     void reload();
-  }, []);
+  }, [settingsTick]);
 
   if (!config) {
     return (
@@ -2998,7 +3002,14 @@ function KnowledgeSection() {
   const [configured, setConfigured] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => { void loadEmbeddingKey().then((value) => setConfigured(value.keyConfigured)).catch((e: unknown) => setMessage({ ok: false, text: t("读取设置失败：{error}", { error: e instanceof Error ? e.message : String(e) }) })); }, []);
+  const savedBaseUrl = saved.source === "openai" ? saved.baseUrl : "";
+  const savedModel = saved.source === "openai" ? saved.model : "";
+  useEffect(() => {
+    setSource(saved.source);
+    setBaseUrl(savedBaseUrl);
+    setModel(savedModel);
+  }, [saved.source, savedBaseUrl, savedModel]);
+  useEffect(() => { void loadEmbeddingKey().then((value) => setConfigured(value.keyConfigured)).catch((e: unknown) => setMessage({ ok: false, text: t("读取设置失败：{error}", { error: e instanceof Error ? e.message : String(e) }) })); }, [s.settingsTick]);
   const form: EmbeddingSettings = source === "off" ? { source: "off" } : { source: "openai", baseUrl: normalizeBase(baseUrl), model: model.trim() };
   const run = async (save: boolean) => {
     setBusy(true); setMessage(null);
@@ -3042,7 +3053,16 @@ function ImageSection() {
   const [busy, setBusy] = useState(false);
   const [savedNote, setSavedNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const savedBaseUrl = saved.source === "openai" ? saved.baseUrl : "";
+  const savedModel = saved.source === "openai" ? saved.model : "";
+  const savedSize = saved.source === "openai" ? (saved.size ?? "") : "";
 
+  useEffect(() => {
+    setSource(saved.source);
+    setBaseUrl(savedBaseUrl);
+    setModel(savedModel);
+    setSize(savedSize);
+  }, [saved.source, savedBaseUrl, savedModel, savedSize]);
   useEffect(() => {
     if (!savedNote) return;
     const timer = setTimeout(() => setSavedNote(false), 3000);
@@ -3052,7 +3072,7 @@ function ImageSection() {
     void loadImageKey().then((result) => {
       if (result) setKeyConfigured(result.keyConfigured);
     });
-  }, []);
+  }, [s.settingsTick]);
 
   const form: ImageSettings =
     source === "openai"
@@ -3262,7 +3282,7 @@ export function SkillsSection() {
       setError(null);
     } catch (e) { setError(errText(e)); }
   };
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void refresh(); }, [state.settingsTick]);
   useEffect(() => { if (sub) setNotice(null); }, [sub]);
   const toggle = async (skill: SkillView) => {
     const key = `${skill.source}:${skill.name}`;
@@ -3489,7 +3509,7 @@ function SearchSection() {
   useEffect(() => {
     void refresh().catch((e) => setNotice(errText(e)));
     void loadProviders().then((res) => { if (res.ok) setProvidersView(res.view); });
-  }, []);
+  }, [s.settingsTick]);
   useEffect(() => { if (sub) setNotice(null); }, [sub]);
   const reusableOpenAI: ProviderView[] = (
     providersView?.providers ?? modelProviders.map((p) => ({ ...p, keyConfigured: false }))

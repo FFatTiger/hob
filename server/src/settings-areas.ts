@@ -1,0 +1,2196 @@
+// 设置登记表：把设置页的每一块登记在一处，HTTP 接口与主助手设置工具共用校验、保存与生效动作。
+import {
+  BACKGROUND_SWITCHES,
+  backgroundSettings,
+} from "../../shared/background.ts";
+import {
+  BACKUP_CATEGORIES,
+  DEFAULT_BACKUP_SETTINGS,
+  isBackupClockTime,
+  isBackupRetentionCount,
+} from "../../shared/backup.ts";
+import {
+  CLEANUP_DISK_FREE_MAX,
+  CLEANUP_DISK_FREE_MIN,
+  CLEANUP_JOB_DAYS_MAX,
+  CLEANUP_JOB_DAYS_MIN,
+  CLEANUP_JOB_MAX_GB_MAX,
+  cleanupSettings,
+} from "../../shared/cleanup.ts";
+import { FEED_DAILY_LIMITS, FEED_SEARCH_BUDGETS, feedSettings } from "../../shared/feed.ts";
+import { setLocale, t } from "../../shared/i18n.ts";
+import { PROACTIVE_DAILY_LIMITS, PROACTIVE_INTERVALS, proactiveSettings } from "../../shared/proactive.ts";
+import { SEARCH_PROVIDERS, type SearchProviderName } from "../../shared/search.ts";
+import type {
+  BackupSaveBody,
+  BackupSettings,
+  BackupTestResult,
+  ClaudeCodeSettings,
+  ClaudeCodeView,
+  DesktopTestResult,
+  DesktopView,
+  EmbeddingSettingsSaved,
+  EmbeddingTestResult,
+  ImageSettingsSaved,
+  ImageTestResult,
+  MemoryConfig,
+  ModelThinkingSaved,
+  ProviderSettings,
+  ProvidersView,
+  Rule,
+  Settings,
+  SettingsFile,
+  SettingsPatch,
+  ThinkingLevel,
+  TokenPrice,
+  UsagePriceSaved,
+} from "../../shared/types.ts";
+import { join } from "node:path";
+import { claudeStatus } from "./claude-status.ts";
+import { cacheDir } from "./config.ts";
+import { checkDesktopUrl } from "./desktop.ts";
+import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
+import { newId } from "./ids.ts";
+import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY_SECRET } from "./image.ts";
+import { kiokuConnection, saveKiokuConnection, KiokuService } from "./memory/providers/kioku-client.ts";
+import { loreConnection, saveLoreConnection, testLoreConnection } from "./memory/providers/lore.ts";
+import { checkModelsPatch, fitThinking, thinkingLevelsOf } from "./models.ts";
+import { applyNetworkProxy } from "./network-proxy.ts";
+import { inspectOpenAISearchStatus } from "./openai-search.ts";
+import { checkProvider, PROVIDER_APIS, providerKey, providerKeyName } from "./providers.ts";
+import type { HobRuntime } from "./runtime.ts";
+import { WebSearch } from "./search.ts";
+import { readSecrets, writeSecret } from "./secrets.ts";
+import { generalSkillsDir, skillViews } from "./skills.ts";
+import { THINKING_LEVELS } from "../../shared/thinking.ts";
+
+export type SettingsAreaId =
+  | "general"
+  | "appearance"
+  | "rules"
+  | "push"
+  | "providers"
+  | "models"
+  | "memory"
+  | "image"
+  | "knowledge"
+  | "search"
+  | "skills"
+  | "desktop"
+  | "apps"
+  | "work"
+  | "storage"
+  | "usage"
+  | "background"
+  | "about";
+
+export interface SettingsAreaContext {
+  runtime: HobRuntime;
+  home: string;
+  releaseSessions: () => void;
+}
+
+function emitSettingsChanged(ctx: SettingsAreaContext): void {
+  ctx.runtime.bus.emit({ type: "settings", settings: ctx.runtime.settings.get() });
+}
+
+export class SettingsActionError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+export interface SettingsFieldSpec {
+  name: string;
+  label: string;
+  type: "string" | "number" | "boolean" | "enum" | "object" | "array";
+  description: string;
+  options?: string[] | ((ctx: SettingsAreaContext) => Promise<string[]> | string[]);
+}
+
+export interface SettingsSecretSpec {
+  /** request_secret 工具用的字段名，支持精确匹配或前缀（如 key:<providerId>）。 */
+  field: string;
+  label: string;
+  description: string;
+  prefix?: boolean;
+}
+
+export interface UIOnlyActionSpec {
+  id: string;
+  area: SettingsAreaId;
+  keywords: string[];
+  label: string;
+  where: string;
+  reason: string;
+}
+
+export interface SettingsUpdateOutcome {
+  changed: string[];
+  details: string[];
+  effectiveNote: string;
+  testResult?: string;
+}
+
+export interface SettingsArea {
+  id: SettingsAreaId;
+  name: string;
+  summary: string;
+  where: string;
+  editable: boolean;
+  /** 对应的 Settings 顶层键（用于测试防漏）。 */
+  settingsKeys?: (keyof Settings)[];
+  fields: SettingsFieldSpec[];
+  secrets?: SettingsSecretSpec[];
+  notes?: string[];
+  read: (ctx: SettingsAreaContext) => Promise<{
+    values: unknown;
+    dynamicOptions?: Record<string, string[]>;
+    secrets?: { field: string; label: string; configured: boolean; description: string }[];
+  }>;
+  update?: (ctx: SettingsAreaContext, changes: Record<string, unknown>, options?: { probeConversation?: boolean }) => Promise<SettingsUpdateOutcome>;
+  test?: (ctx: SettingsAreaContext) => Promise<string | undefined>;
+}
+
+/**
+ * 只在界面上做的事：做了撤不回，或者会让用户登不进来。
+ * 统一登记在这里，不散在各工具里；助手要改时一律拒绝并指明界面位置。
+ */
+export const UI_ONLY_ACTIONS: UIOnlyActionSpec[] = [
+  {
+    id: "password",
+    area: "general",
+    keywords: ["password", "oldPassword", "newPassword", "loginPassword", "密码", "登录密码"],
+    label: "修改登录密码",
+    where: "设置 → 通用设置 → 登录密码",
+    reason: "改登录密码需要验证当前密码，改错会导致无法登录，只能在设置页由用户亲自操作。",
+  },
+  {
+    id: "backupRestore",
+    area: "storage",
+    keywords: ["restore", "backupRestore", "stageRestore", "恢复", "从备份恢复"],
+    label: "从备份恢复",
+    where: "设置 → 存储与备份 → 恢复",
+    reason: "从备份恢复会覆盖现有对话、设置和应用数据，只能在设置页由用户确认类别后操作。",
+  },
+  {
+    id: "storageCleanup",
+    area: "storage",
+    keywords: ["cleanupNow", "runCleanup", "cleanNow", "立即清理", "立即执行清理"],
+    label: "立即执行清理",
+    where: "设置 → 存储与备份 → 立即清理",
+    reason: "立即清理会直接删除磁盘上的工作目录与缓存文件，无法撤回，请在设置页手动触发。",
+  },
+  {
+    id: "migrateHome",
+    area: "about",
+    keywords: ["home", "dataDir", "migrate", "migrateHome", "数据目录", "迁移数据目录"],
+    label: "迁移数据目录",
+    where: "设置 → 关于（查看当前数据目录；迁移需先停止 Hob，移动目录后调整 HOB_HOME 再启动）",
+    reason: "数据目录在运行期间不能由助手迁移，只能在停服后调整目录与启动配置。",
+  },
+  {
+    id: "removeProvider",
+    area: "providers",
+    keywords: ["deleteProvider", "removeProvider", "delete", "remove", "删除服务商"],
+    label: "删除服务商",
+    where: "设置 → 服务商 → 点进对应服务商 → 删除",
+    reason: "删除服务商会连带清除已保存的 API Key 并使依赖它的模型不可用，请在设置页手动删除。",
+  },
+];
+
+const CONFLICT_ERROR = "设置已在别处修改，已刷新";
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function assertObject(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new SettingsActionError(`${label}格式无效：应为对象。`, 400);
+  }
+  return value as Record<string, unknown>;
+}
+
+function unknownKeysError(area: SettingsArea, keys: string[]): string {
+  const allowed = area.fields.map((field) => field.name);
+  return `「${area.name}」不支持字段 ${keys.join("、")}。可用字段：${allowed.length ? allowed.join("、") : "无（此项只读）"}。请先用 show_settings("${area.id}") 查看说明。`;
+}
+
+export function findUIOnlyAction(areaId: SettingsAreaId, changes: Record<string, unknown>): UIOnlyActionSpec | undefined {
+  for (const spec of UI_ONLY_ACTIONS) {
+    if (spec.area !== areaId) continue;
+    for (const key of Object.keys(changes)) {
+      const lower = key.toLowerCase();
+      if (spec.keywords.some((kw) => lower === kw.toLowerCase() || lower.includes(kw.toLowerCase()))) {
+        return spec;
+      }
+    }
+  }
+  const actionVal = typeof changes.action === "string" ? changes.action.toLowerCase() : "";
+  if (actionVal) {
+    for (const spec of UI_ONLY_ACTIONS) {
+      if (spec.area === areaId && spec.keywords.some((kw) => actionVal.includes(kw.toLowerCase()))) {
+        return spec;
+      }
+    }
+  }
+  // 跨区保底：明确属于界面独占操作的键即使填错 area 也按界面独占拒绝并指路
+  const globalKeywords: Array<{ id: string; words: string[] }> = [
+    { id: "password", words: ["password", "oldpassword", "newpassword", "loginpassword", "密码", "登录密码"] },
+    { id: "backupRestore", words: ["backuprestore", "stagerestore", "从备份恢复"] },
+    { id: "storageCleanup", words: ["cleanupnow", "runcleanup", "cleannow", "立即清理", "立即执行清理"] },
+    { id: "migrateHome", words: ["migratehome", "迁移数据目录"] },
+    { id: "removeProvider", words: ["deleteprovider", "removeprovider", "删除服务商"] },
+  ];
+  for (const key of Object.keys(changes)) {
+    const lower = key.toLowerCase();
+    const hit = globalKeywords.find((g) => g.words.some((w) => lower.includes(w)));
+    if (hit) return UI_ONLY_ACTIONS.find((spec) => spec.id === hit.id);
+  }
+  return undefined;
+}
+
+/* ---------------- HTTP 与工具共用的写入与生效动作 ---------------- */
+
+async function probeModel(
+  ctx: SettingsAreaContext,
+  ref: string,
+  thinking: ThinkingLevel,
+): Promise<void> {
+  const piRuntime = await ctx.runtime.pi.runtime();
+  const model = await ctx.runtime.pi.model(ref);
+  const info = ctx.runtime.models.find(ref);
+  const effective = fitThinking(thinkingLevelsOf(info), thinking);
+  const key = providerKey(ctx.home, model.provider);
+  const result = await piRuntime.completeSimple(
+    model,
+    { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] },
+    {
+      ...(key ? { apiKey: key } : {}),
+      maxTokens: 8,
+      ...(effective === "off" ? {} : { reasoning: effective }),
+      signal: AbortSignal.timeout(15_000),
+      disableContinuation: true,
+    } as Parameters<typeof piRuntime.completeSimple>[2],
+  );
+  if (result.stopReason === "error" || result.stopReason === "aborted") {
+    throw new Error(result.errorMessage || "请求未完成。");
+  }
+}
+
+async function probeCustomProviderCandidate(
+  ctx: SettingsAreaContext,
+  provider: Extract<ProviderSettings, { kind: "custom" }>,
+  modelId: string,
+): Promise<void> {
+  const setting = provider.models.find((m) => m.id === modelId);
+  if (!setting) {
+    throw new SettingsActionError(`不能从服务商「${provider.id}」中移除当前默认对话模型「${modelId}」：请先在「模型」里更换默认对话模型。`, 400);
+  }
+  const piRuntime = await ctx.runtime.pi.runtime();
+  const key = providerKey(ctx.home, provider.id);
+  const candidateModel = {
+    ...(setting.extra ?? {}),
+    id: setting.id,
+    name: setting.name?.trim() || setting.id,
+    api: provider.api,
+    provider: provider.id,
+    baseUrl: provider.baseUrl,
+    reasoning: setting.reasoning === true,
+    input: setting.input?.length ? setting.input : (["text"] as ("text" | "image")[]),
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: setting.contextWindow ?? 128_000,
+    maxTokens: setting.maxTokens ?? 8_192,
+  };
+  const result = await piRuntime.completeSimple(
+    candidateModel as Parameters<typeof piRuntime.completeSimple>[0],
+    { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] },
+    {
+      ...(key ? { apiKey: key } : {}),
+      maxTokens: 8,
+      signal: AbortSignal.timeout(15_000),
+      disableContinuation: true,
+    } as Parameters<typeof piRuntime.completeSimple>[2],
+  );
+  if (result.stopReason === "error" || result.stopReason === "aborted") {
+    throw new Error(result.errorMessage || "请求未完成。");
+  }
+}
+
+export async function applySettingsPatch(
+  ctx: SettingsAreaContext,
+  revision: number,
+  patch: SettingsPatch,
+  options: { probeConversation?: boolean } = {},
+): Promise<SettingsFile> {
+  const { runtime } = ctx;
+  const email = patch.push?.email;
+  if (typeof email === "string" && email.trim() && !EMAIL_RE.test(email.trim())) {
+    throw new SettingsActionError("邮箱格式无效", 400);
+  }
+  await checkModelsPatch(patch, runtime.settings.settings.models, runtime.models);
+
+  // 对话模型防锁死检查：改成新模型之前，先真发一次最短请求；不通就不保存
+  if (options.probeConversation && patch.models) {
+    const prevConv = runtime.settings.settings.models.conversation;
+    if (patch.models.roster && !patch.models.conversation) {
+      const stillInRoster = patch.models.roster.some((entry) => entry.ref === prevConv.ref);
+      if (!stillInRoster) {
+        throw new SettingsActionError(`不能把当前默认对话模型「${prevConv.ref}」从可用名单里移除：请同时指定新的 conversation 模型，或先更换默认对话模型。`, 400);
+      }
+    }
+    if (patch.models.conversation) {
+      const nextConv = patch.models.conversation;
+      if (nextConv.ref !== prevConv.ref || nextConv.thinking !== prevConv.thinking) {
+        try {
+          await probeModel(ctx, nextConv.ref, nextConv.thinking);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new SettingsActionError(`对话模型 ${nextConv.ref} 连通检查未通过，已取消保存：${reason}`, 400);
+        }
+      }
+    }
+  }
+
+  const hadLocale = runtime.settings.settings.general.locale !== undefined;
+  const prevCleanupEnabled = Boolean(runtime.settings.settings.cleanup?.enabled);
+  const next = runtime.settings.patch(revision, patch);
+  if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+
+  if (patch.cleanup !== undefined) {
+    const nextCleanupEnabled = Boolean(next.settings.cleanup?.enabled);
+    runtime.cleanup.noteSettingsChanged({ becameEnabled: !prevCleanupEnabled && nextCleanupEnabled });
+  }
+  if (next.settings.general.locale) setLocale(next.settings.general.locale);
+  if (!hadLocale && next.settings.general.locale) runtime.initializeLocale(next.settings.general.locale);
+  if (patch.general?.proxy !== undefined || patch.general?.noProxy !== undefined) {
+    applyNetworkProxy(next.settings.general.proxy, next.settings.general.noProxy);
+    await Promise.all(runtime.plugins.store.list().map((plugin) => runtime.plugins.reload(plugin.id)));
+  }
+  if (patch.models || patch.general?.showPage !== undefined) ctx.releaseSessions();
+  runtime.jobs.pump();
+  runtime.routines.reload();
+  runtime.proactive.reload();
+  runtime.feed.reload();
+  runtime.homeSuggestions.reload();
+  runtime.backup.reload();
+  runtime.cleanup.reload();
+  if (!backgroundSettings(next.settings.general).followUp) runtime.router.clearAllSuggestions();
+  emitSettingsChanged(ctx);
+  return next;
+}
+
+export function updateGlobalRules(ctx: SettingsAreaContext, rulesInput: unknown): { rules: Rule[] } {
+  if (
+    !Array.isArray(rulesInput)
+    || rulesInput.some((rule) => !rule || typeof (rule as { text?: unknown }).text !== "string" || !(rule as { text: string }).text.trim()
+      || ((rule as { id?: unknown }).id !== undefined && (typeof (rule as { id?: unknown }).id !== "string" || !(rule as { id: string }).id.trim())))
+  ) {
+    throw new SettingsActionError("规则格式无效，文字不能为空", 400);
+  }
+  const changedAt = new Date().toISOString();
+  const existing = new Map(ctx.runtime.store.globalRules().map((rule) => [rule.id, rule]));
+  const rules: Rule[] = (rulesInput as { id?: string; text: string }[]).map((rule) => {
+    const previous = rule.id ? existing.get(rule.id) : undefined;
+    const text = rule.text.trim();
+    return {
+      id: rule.id ?? newId("r-"),
+      text,
+      changedAt: previous && previous.text === text ? previous.changedAt : changedAt,
+    };
+  });
+  ctx.runtime.store.saveGlobalRules(rules);
+  ctx.runtime.bus.emit({ type: "rules" });
+  return { rules };
+}
+
+export function updateDesktopSettings(
+  ctx: SettingsAreaContext,
+  input: { revision: number; url: string; enabled: boolean; token?: string },
+): DesktopView {
+  if (ctx.runtime.desktop.deployed) {
+    throw new SettingsActionError("云桌面由部署配置，不能在此修改。", 403);
+  }
+  const url = checkDesktopUrl(input.url);
+  const saved = ctx.runtime.settings.setDesktop(input.revision, { url, enabled: input.enabled });
+  if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  if (input.token !== undefined) writeSecret(ctx.home, "desktop:token", input.token);
+  ctx.releaseSessions();
+  ctx.runtime.desktopEvents.restart();
+  emitSettingsChanged(ctx);
+  return ctx.runtime.desktop.view();
+}
+
+export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<DesktopTestResult> {
+  try {
+    const health = await (await ctx.runtime.desktop.request("/api/health")).json();
+    return { ok: true, health };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export function updateBackupSettings(ctx: SettingsAreaContext, body: BackupSaveBody): ReturnType<HobRuntime["backup"]["view"]> {
+  const saved = ctx.runtime.backup.saveConfig(body);
+  if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  emitSettingsChanged(ctx);
+  return saved;
+}
+
+export async function testBackupConnection(
+  ctx: SettingsAreaContext,
+  draft?: { backup?: BackupSettings; secrets?: BackupSaveBody["secrets"] },
+): Promise<BackupTestResult> {
+  return ctx.runtime.backup.testConnection(draft);
+}
+
+export async function updateModelThinking(
+  ctx: SettingsAreaContext,
+  refInput: string,
+  levels: unknown,
+): Promise<ModelThinkingSaved> {
+  const ref = refInput.trim();
+  if (!ref) throw new SettingsActionError("未指定模型。", 400);
+  if (!(await ctx.runtime.providers.thinkingOf(ref))) {
+    throw new SettingsActionError(`模型 ${ref} 不在已配置的服务商里。`, 400);
+  }
+  const next = ctx.runtime.settings.setThinking(ref, levels);
+  await ctx.runtime.providers.apply();
+  const thinking = await ctx.runtime.providers.thinkingOf(ref);
+  if (!thinking) throw new SettingsActionError(`模型 ${ref} 不在已配置的服务商里。`, 400);
+  emitSettingsChanged(ctx);
+  return { settings: next, thinking };
+}
+
+export async function updateUsagePrice(
+  ctx: SettingsAreaContext,
+  revision: number,
+  modelInput: string,
+  price: TokenPrice | null,
+): Promise<UsagePriceSaved> {
+  const model = modelInput.trim();
+  if (!model) throw new SettingsActionError("未指定模型。", 400);
+  const next = ctx.runtime.settings.setUsagePrice(revision, model, price);
+  if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  emitSettingsChanged(ctx);
+  return { settings: next, price: await ctx.runtime.usage.priceOf(model) };
+}
+
+export async function updateClaudeSettings(
+  ctx: SettingsAreaContext,
+  revision: number,
+  claude: ClaudeCodeSettings,
+): Promise<ClaudeCodeView> {
+  const settings = ctx.runtime.settings.setClaude(revision, claude);
+  if (!settings) throw new SettingsActionError("设置已更改，请刷新后重试。", 409);
+  await ctx.runtime.providers.apply();
+  ctx.releaseSessions();
+  emitSettingsChanged(ctx);
+  return {
+    settings,
+    status: await claudeStatus(ctx.home, settings.settings.claude?.executable || undefined),
+  };
+}
+
+export async function updateProviderSetting(
+  ctx: SettingsAreaContext,
+  id: string,
+  body: unknown,
+  options: { probeConversation?: boolean } = {},
+): Promise<ProvidersView> {
+  const checked = checkProvider(id, body);
+  if (options.probeConversation) {
+    const convRef = ctx.runtime.settings.settings.models.conversation.ref;
+    if (convRef.startsWith(`${checked.id}/`)) {
+      const modelId = convRef.slice(checked.id.length + 1);
+      const existing = ctx.runtime.settings.settings.providers.find((item) => item.id === checked.id);
+      if (checked.kind === "custom") {
+        const changedTransport = !existing || existing.kind !== "custom"
+          || existing.baseUrl !== checked.baseUrl
+          || existing.api !== checked.api
+          || !checked.models.some((m) => m.id === modelId);
+        if (changedTransport) {
+          try {
+            await probeCustomProviderCandidate(ctx, checked, modelId);
+          } catch (error) {
+            if (error instanceof SettingsActionError) throw error;
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new SettingsActionError(`新配置无法连接当前对话模型 ${convRef}，已取消保存：${reason}`, 400);
+          }
+        }
+      }
+    }
+  }
+  const view = await ctx.runtime.providers.put(id, body);
+  ctx.releaseSessions();
+  emitSettingsChanged(ctx);
+  return view;
+}
+
+export async function testProviderSetting(
+  ctx: SettingsAreaContext,
+  input: { kind?: unknown; id?: unknown; api?: unknown; baseUrl?: unknown; apiKey?: unknown },
+): Promise<void> {
+  await ctx.runtime.providers.testConnection(input);
+}
+
+export function updateMemoryProviderSetting(
+  ctx: SettingsAreaContext,
+  revision: number,
+  provider: unknown,
+): MemoryConfig {
+  const next = ctx.runtime.settings.setMemoryProvider(revision, provider);
+  if (!next) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  ctx.runtime.memory.onConfigChanged();
+  ctx.releaseSessions();
+  emitSettingsChanged(ctx);
+  return next;
+}
+
+export function updateSearchSettings(
+  ctx: SettingsAreaContext,
+  revision: number,
+  providers: unknown,
+  keys?: Record<string, unknown>,
+): SettingsFile {
+  if (!Array.isArray(providers)) throw new SettingsActionError("联网搜索配置无效。", 400);
+  const settings = ctx.runtime.settings.setSearch(revision, providers);
+  if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  if (keys) {
+    for (const name of SEARCH_PROVIDERS) {
+      if (typeof keys[name] === "string") {
+        writeSecret(ctx.home, `search:${name}`, (keys[name] as string).trim());
+      }
+    }
+  }
+  ctx.releaseSessions();
+  emitSettingsChanged(ctx);
+  return settings;
+}
+
+export async function testSearchProvider(
+  ctx: SettingsAreaContext,
+  input: { name?: string; baseUrl?: string; apiKey?: string; providerId?: string; model?: string },
+): Promise<{ ok: true; count: number } | { ok: false; error: string }> {
+  const saved = ctx.runtime.settings.settings.search.find((p) => p.name === input.name);
+  const provider = saved && {
+    ...saved,
+    ...(typeof input.baseUrl === "string" ? { baseUrl: input.baseUrl.trim() || undefined } : {}),
+    ...(saved.name === "openai" && typeof input.providerId === "string" ? { providerId: input.providerId.trim() || undefined } : {}),
+    ...(saved.name === "openai" && typeof input.model === "string" ? { model: input.model.trim() || undefined } : {}),
+  };
+  if (!provider) return { ok: false, error: "服务商不存在。" };
+  try {
+    const overrides = typeof input.apiKey === "string" && input.apiKey.trim()
+      ? { [`search:${provider.name}`]: input.apiKey.trim() }
+      : {};
+    const result = await new WebSearch(
+      ctx.home,
+      () => [{ ...provider, enabled: true }],
+      undefined,
+      overrides,
+      () => ctx.runtime.settings.settings.providers,
+    ).search("hob");
+    return result.errors.length ? { ok: false, error: result.errors[0].error } : { ok: true, count: result.results.length };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function updateEmbeddingSettings(
+  ctx: SettingsAreaContext,
+  revision: number,
+  embedding: unknown,
+  apiKey?: unknown,
+): Promise<EmbeddingSettingsSaved> {
+  const previous = embeddingModel(ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" });
+  const settings = ctx.runtime.settings.setEmbedding(revision, embedding);
+  if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  const keyChanged = typeof apiKey === "string" && Boolean(apiKey.trim());
+  if (keyChanged) writeSecret(ctx.home, EMBEDDING_KEY_SECRET, String(apiKey).trim());
+  if (previous !== embeddingModel(settings.settings.knowledge?.embedding ?? { source: "off" })) {
+    await ctx.runtime.knowledge.refreshIndexes(true);
+  } else if (keyChanged) {
+    await ctx.runtime.knowledge.reindex();
+  }
+  emitSettingsChanged(ctx);
+  return { settings, keyConfigured: Boolean(embeddingKey(ctx.home)) };
+}
+
+export async function testEmbeddingSettings(
+  ctx: SettingsAreaContext,
+  input: { embedding?: unknown; apiKey?: unknown },
+): Promise<EmbeddingTestResult> {
+  try {
+    const config = input.embedding
+      ? checkEmbeddingSettings(input.embedding)
+      : ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
+    const key = typeof input.apiKey === "string" && input.apiKey.trim()
+      ? input.apiKey.trim()
+      : embeddingKey(ctx.home);
+    const vectors = await embed(config, key, ["知识库连接测试"]);
+    return { ok: true, dims: vectors[0]!.length };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export function updateImageSettings(
+  ctx: SettingsAreaContext,
+  revision: number,
+  image: unknown,
+  apiKey?: unknown,
+): ImageSettingsSaved {
+  const settings = ctx.runtime.settings.setImage(revision, image);
+  if (!settings) throw new SettingsActionError(CONFLICT_ERROR, 409);
+  if (typeof apiKey === "string" && apiKey.trim()) {
+    writeSecret(ctx.home, IMAGE_KEY_SECRET, apiKey.trim());
+  }
+  ctx.releaseSessions();
+  emitSettingsChanged(ctx);
+  return { settings, keyConfigured: Boolean(imageKey(ctx.home)) };
+}
+
+export async function testImageSettings(
+  ctx: SettingsAreaContext,
+  input: { image?: unknown; apiKey?: unknown },
+): Promise<ImageTestResult> {
+  let config;
+  try {
+    config = input.image ? checkImageSettings(input.image) : ctx.runtime.settings.settings.image;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!imageConfigured(config)) {
+    return {
+      ok: false,
+      error: "尚未配置图像生成：请在「设置 → 图像生成」中选择 OpenAI 兼容接口。",
+    };
+  }
+  try {
+    const path = await generateImage(
+      {
+        home: ctx.home,
+        dir: join(cacheDir(ctx.home), "previews"),
+        config,
+        ...(typeof input.apiKey === "string" && input.apiKey.trim() ? { apiKey: input.apiKey.trim() } : {}),
+      },
+      { prompt: "一只橘猫，简笔画" },
+    );
+    return { ok: true, path };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/* ---------------- 18 块设置登记表 ---------------- */
+
+const FIELD_LABELS: Record<string, string> = {
+  timezone: "时区",
+  proxy: "网络代理",
+  noProxy: "不走代理的地址",
+  showPage: "展示页面",
+  aboutYou: "个人信息",
+  theme: "主题",
+  locale: "界面语言",
+  avatarSeries: "头像系列",
+  avatarBackground: "头像彩色圆底",
+  rules: "全局规则",
+  email: "推送联系邮箱",
+  conversation: "默认对话模型",
+  work: "默认任务模型",
+  suggest: "推荐提问模型",
+  thinkingChoice: "任务思考档选择",
+  roster: "可用模型名单",
+  thinking: "自定义思考档",
+  provider: "记忆提供者",
+  kioku: "Kioku 连接",
+  lore: "Lore 连接",
+  source: "服务来源",
+  baseUrl: "服务地址",
+  model: "模型名称",
+  size: "默认尺寸",
+  providers: "联网搜索服务商",
+  disabled: "停用的技能",
+  enabled: "启用状态",
+  url: "云桌面地址",
+  maxJobs: "最大并行任务数",
+  jobStallMinutes: "任务无响应判定时间",
+  routerStallMinutes: "助手无响应判定时间",
+  cleanup: "自动清理",
+  backup: "定期备份",
+  prices: "模型自定义单价",
+  proactive: "主动联系",
+  feed: "首页动态",
+  background: "后台功能开关",
+  avatarAutoGenerate: "头像自动生成",
+  claude: "Claude 订阅",
+};
+
+function labelOf(key: string): string {
+  return FIELD_LABELS[key] ?? key;
+}
+
+function checkAllowedKeys(area: SettingsArea, changes: Record<string, unknown>): void {
+  const allowed = new Set(area.fields.map((field) => field.name));
+  const bad = Object.keys(changes).filter((key) => !allowed.has(key));
+  if (bad.length) throw new SettingsActionError(unknownKeysError(area, bad), 400);
+}
+
+const GENERAL_AREA: SettingsArea = {
+  id: "general",
+  name: "通用设置",
+  summary: "时区、网络代理、展示页面与个人信息。",
+  where: "设置 → 通用设置",
+  editable: true,
+  settingsKeys: ["general"],
+  fields: [
+    { name: "timezone", label: "时区", type: "string", description: "IANA 时区名，如 Asia/Shanghai、America/New_York" },
+    { name: "proxy", label: "网络代理", type: "string", description: "出站 HTTP/HTTPS 代理地址（http:// 或 https://），空字符串表示关闭" },
+    { name: "noProxy", label: "不走代理的地址", type: "string", description: "逗号分隔的直连主机列表，如 localhost,127.0.0.1,::1" },
+    { name: "showPage", label: "展示页面", type: "boolean", description: "是否允许助手生成并展示可视化页面" },
+    { name: "aboutYou", label: "个人信息", type: "object", description: "对象 { name?, language?, notes? }，只写要改的项" },
+  ],
+  read: async (ctx) => {
+    const g = ctx.runtime.settings.settings.general;
+    return {
+      values: {
+        timezone: g.timezone,
+        proxy: g.proxy,
+        noProxy: g.noProxy,
+        showPage: g.showPage !== false,
+        aboutYou: g.aboutYou,
+      },
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(GENERAL_AREA, changes);
+    const current = ctx.runtime.settings.settings.general;
+    const patch: NonNullable<SettingsPatch["general"]> = {};
+    const changed: string[] = [];
+    const details: string[] = [];
+
+    if ("timezone" in changes) {
+      if (typeof changes.timezone !== "string") throw new SettingsActionError("时区必须填字符串。", 400);
+      patch.timezone = changes.timezone;
+    }
+    if ("proxy" in changes) {
+      if (typeof changes.proxy !== "string") throw new SettingsActionError("网络代理必须填字符串。", 400);
+      patch.proxy = changes.proxy;
+    }
+    if ("noProxy" in changes) {
+      if (typeof changes.noProxy !== "string") throw new SettingsActionError("不走代理的地址必须填字符串。", 400);
+      patch.noProxy = changes.noProxy;
+    }
+    if ("showPage" in changes) {
+      if (typeof changes.showPage !== "boolean") throw new SettingsActionError("展示页面开关必须填 true 或 false。", 400);
+      patch.showPage = changes.showPage;
+    }
+    if ("aboutYou" in changes) {
+      const raw = assertObject(changes.aboutYou, "个人信息");
+      const allowedAbout = new Set(["name", "language", "notes"]);
+      const badAbout = Object.keys(raw).filter((k) => !allowedAbout.has(k));
+      if (badAbout.length) throw new SettingsActionError(`aboutYou 只支持 name、language、notes，不支持 ${badAbout.join("、")}。`, 400);
+      patch.aboutYou = {};
+      if ("name" in raw) {
+        if (typeof raw.name !== "string") throw new SettingsActionError("称呼必须填字符串。", 400);
+        patch.aboutYou.name = raw.name;
+      }
+      if ("language" in raw) {
+        if (typeof raw.language !== "string") throw new SettingsActionError("语言偏好必须填字符串。", 400);
+        patch.aboutYou.language = raw.language;
+      }
+      if ("notes" in raw) {
+        if (typeof raw.notes !== "string") throw new SettingsActionError("个人信息备注必须填字符串。", 400);
+        patch.aboutYou.notes = raw.notes;
+      }
+    }
+
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { general: patch });
+    const after = next.settings.general;
+    if ("timezone" in patch && after.timezone !== current.timezone) {
+      changed.push(labelOf("timezone"));
+      details.push(`时区：${current.timezone} → ${after.timezone}`);
+    }
+    if ("proxy" in patch && after.proxy !== current.proxy) {
+      changed.push(labelOf("proxy"));
+      details.push(`网络代理：${current.proxy || "关闭"} → ${after.proxy || "关闭"}`);
+    }
+    if ("noProxy" in patch && after.noProxy !== current.noProxy) {
+      changed.push(labelOf("noProxy"));
+      details.push(`不走代理的地址：${after.noProxy}`);
+    }
+    if ("showPage" in patch && (after.showPage !== false) !== (current.showPage !== false)) {
+      changed.push(labelOf("showPage"));
+      details.push(`展示页面：${current.showPage !== false ? "开启" : "关闭"} → ${after.showPage !== false ? "开启" : "关闭"}`);
+    }
+    if (patch.aboutYou) {
+      const keys = Object.keys(patch.aboutYou).filter((k) => (after.aboutYou as Record<string, string>)[k] !== (current.aboutYou as Record<string, string>)[k]);
+      if (keys.length) {
+        changed.push(labelOf("aboutYou"));
+        details.push(`个人信息已更新（${keys.join("、")}）`);
+      }
+    }
+    return {
+      changed,
+      details,
+      effectiveNote: "已立即生效。",
+    };
+  },
+};
+
+const APPEARANCE_AREA: SettingsArea = {
+  id: "appearance",
+  name: "外观",
+  summary: "主题、界面语言与头像系列。",
+  where: "设置 → 外观",
+  editable: true,
+  fields: [
+    { name: "theme", label: "主题", type: "enum", description: "界面深浅主题", options: ["system", "light", "dark"] },
+    { name: "locale", label: "界面语言", type: "enum", description: "界面文字语言", options: ["zh-CN", "en"] },
+    {
+      name: "avatarSeries",
+      label: "头像系列",
+      type: "string",
+      description: "当前使用的头像系列 id",
+      options: (ctx) => ctx.runtime.avatarSeries.list().filter((s) => s.design?.status !== "draft").map((s) => s.id),
+    },
+    { name: "avatarBackground", label: "头像彩色圆底", type: "boolean", description: "头像是否带彩色圆底" },
+  ],
+  notes: ["配色和界面样式仅保存在当前浏览器本地，不保存在服务端设置里。"],
+  read: async (ctx) => {
+    const g = ctx.runtime.settings.settings.general;
+    const series = ctx.runtime.avatarSeries.list().filter((s) => s.design?.status !== "draft").map((s) => `${s.id}（${s.name}）`);
+    return {
+      values: {
+        theme: g.theme,
+        locale: g.locale ?? "zh-CN",
+        avatarSeries: g.avatarSeries ?? "flame",
+        avatarBackground: g.avatarBackground !== false,
+      },
+      dynamicOptions: { avatarSeries: series },
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(APPEARANCE_AREA, changes);
+    const current = ctx.runtime.settings.settings.general;
+    const patch: NonNullable<SettingsPatch["general"]> = {};
+    if ("theme" in changes) {
+      if (changes.theme !== "system" && changes.theme !== "light" && changes.theme !== "dark") {
+        throw new SettingsActionError("主题可选值为 system、light 或 dark。", 400);
+      }
+      patch.theme = changes.theme;
+    }
+    if ("locale" in changes) {
+      if (changes.locale !== "zh-CN" && changes.locale !== "en") {
+        throw new SettingsActionError("界面语言可选值为 zh-CN 或 en。", 400);
+      }
+      patch.locale = changes.locale;
+    }
+    if ("avatarSeries" in changes) {
+      if (typeof changes.avatarSeries !== "string" || !changes.avatarSeries.trim()) {
+        throw new SettingsActionError("头像系列 id 不能为空。", 400);
+      }
+      patch.avatarSeries = changes.avatarSeries.trim();
+    }
+    if ("avatarBackground" in changes) {
+      if (typeof changes.avatarBackground !== "boolean") {
+        throw new SettingsActionError("头像彩色圆底必须填 true 或 false。", 400);
+      }
+      patch.avatarBackground = changes.avatarBackground;
+    }
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { general: patch });
+    const after = next.settings.general;
+    const changed: string[] = [];
+    const details: string[] = [];
+    if ("theme" in patch && after.theme !== current.theme) {
+      changed.push(labelOf("theme"));
+      details.push(`主题：${current.theme} → ${after.theme}`);
+    }
+    if ("locale" in patch && after.locale !== current.locale) {
+      changed.push(labelOf("locale"));
+      details.push(`界面语言：${current.locale ?? "zh-CN"} → ${after.locale}`);
+    }
+    if ("avatarSeries" in patch && after.avatarSeries !== current.avatarSeries) {
+      changed.push(labelOf("avatarSeries"));
+      details.push(`头像系列：${current.avatarSeries} → ${after.avatarSeries}`);
+    }
+    if ("avatarBackground" in patch && after.avatarBackground !== current.avatarBackground) {
+      changed.push(labelOf("avatarBackground"));
+      details.push(`头像彩色圆底：${after.avatarBackground ? "开启" : "关闭"}`);
+    }
+    return { changed, details, effectiveNote: "已立即生效。" };
+  },
+};
+
+const RULES_AREA: SettingsArea = {
+  id: "rules",
+  name: "规则",
+  summary: "所有助手和任务都遵守的全局规则。",
+  where: "设置 → 规则",
+  editable: true,
+  fields: [
+    { name: "rules", label: "全局规则", type: "array", description: "规则数组，每项为 { id?, text }（保留已有规则时带上 id）" },
+  ],
+  read: async (ctx) => ({
+    values: { rules: ctx.runtime.store.globalRules() },
+  }),
+  update: async (ctx, changes) => {
+    checkAllowedKeys(RULES_AREA, changes);
+    if (!("rules" in changes)) throw new SettingsActionError("请提供 rules 数组。", 400);
+    const before = ctx.runtime.store.globalRules();
+    const saved = updateGlobalRules(ctx, changes.rules);
+    return {
+      changed: saved.rules.length !== before.length || JSON.stringify(saved.rules) !== JSON.stringify(before) ? [labelOf("rules")] : [],
+      details: [`全局规则共 ${saved.rules.length} 条`],
+      effectiveNote: "已立即生效。",
+    };
+  },
+};
+
+const PUSH_AREA: SettingsArea = {
+  id: "push",
+  name: "通知",
+  summary: "推送服务联系邮箱（VAPID subject）。",
+  where: "设置 → 通知",
+  editable: true,
+  settingsKeys: ["push"],
+  fields: [
+    { name: "email", label: "推送联系邮箱", type: "string", description: "推送服务联系邮箱，空字符串表示使用默认值" },
+  ],
+  notes: ["本机推送开关和已订阅设备与当前浏览器绑定，请在「设置 → 通知」页面中操作。"],
+  read: async (ctx) => ({
+    values: { email: ctx.runtime.settings.settings.push.email },
+  }),
+  update: async (ctx, changes) => {
+    checkAllowedKeys(PUSH_AREA, changes);
+    if (!("email" in changes)) throw new SettingsActionError("请提供 email 字段。", 400);
+    if (typeof changes.email !== "string") throw new SettingsActionError("邮箱必须填字符串。", 400);
+    const before = ctx.runtime.settings.settings.push.email;
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { push: { email: changes.email.trim() } });
+    const after = next.settings.push.email;
+    return {
+      changed: after !== before ? [labelOf("email")] : [],
+      details: after !== before ? [`推送联系邮箱：${before || "默认"} → ${after || "默认"}`] : [],
+      effectiveNote: "已立即生效。",
+    };
+  },
+};
+
+const PROVIDERS_AREA: SettingsArea = {
+  id: "providers",
+  name: "服务商",
+  summary: "内置模型服务商、兼容接口与 Claude 订阅配置。",
+  where: "设置 → 服务商",
+  editable: true,
+  settingsKeys: ["providers", "claude"],
+  fields: [
+    { name: "id", label: "服务商 id", type: "string", description: "新增或修改服务商时的标识（小写字母、数字、点、短横线，如 my-proxy 或 deepseek）" },
+    { name: "kind", label: "类型", type: "enum", description: "builtin（内置服务商）或 custom（兼容接口）", options: ["builtin", "custom"] },
+    { name: "name", label: "显示名称", type: "string", description: "兼容接口的显示名称（kind=custom 时必填）" },
+    { name: "api", label: "协议", type: "enum", description: "兼容接口的协议（kind=custom 时必填）", options: [...PROVIDER_APIS] },
+    { name: "baseUrl", label: "服务地址", type: "string", description: "兼容接口的 baseUrl，如 http://127.0.0.1:8080/v1（kind=custom 时必填）" },
+    { name: "models", label: "模型列表", type: "array", description: "兼容接口的模型数组，至少 1 个：{ id, name?, reasoning?, input?, contextWindow?, maxTokens? }" },
+    { name: "claude", label: "Claude 订阅", type: "object", description: "改本机 Claude Code 订阅：{ enabled?, plan? (pro|max), executable? }" },
+  ],
+  secrets: [
+    { field: "key:<providerId>", label: "服务商 API Key", description: "填某个服务商的 API Key（把 <providerId> 换成服务商 id，如 key:my-proxy 或 key:openai）", prefix: true },
+  ],
+  read: async (ctx) => {
+    const view = await ctx.runtime.providers.view();
+    const claude = await claudeStatus(ctx.home, ctx.runtime.settings.settings.claude?.executable || undefined);
+    return {
+      values: {
+        configured: view.providers,
+        claude: ctx.runtime.settings.settings.claude ?? { enabled: false, plan: "pro", executable: "" },
+        claudeStatus: claude,
+      },
+      dynamicOptions: {
+        builtinProviders: view.builtin.map((b) => `${b.id}（${b.name}）`),
+        api: [...PROVIDER_APIS],
+      },
+      secrets: view.providers.map((p) => ({
+        field: `key:${p.id}`,
+        label: p.kind === "custom" ? `服务商「${p.name}」的 API Key` : `内置服务商「${p.id}」的 API Key`,
+        configured: p.keyConfigured,
+        description: `使用 request_secret(area="providers", field="key:${p.id}", reason="...") 请用户填写`,
+      })),
+    };
+  },
+  update: async (ctx, changes, options) => {
+    checkAllowedKeys(PROVIDERS_AREA, changes);
+    if ("claude" in changes) {
+      if (Object.keys(changes).length > 1) {
+        throw new SettingsActionError("修改 Claude 订阅时只传 claude 一个字段；修改模型服务商时不要同时传 claude。", 400);
+      }
+      const raw = assertObject(changes.claude, "Claude 订阅");
+      const current = ctx.runtime.settings.settings.claude ?? { enabled: false, plan: "pro" as const, executable: "" };
+      const nextClaude: ClaudeCodeSettings = {
+        enabled: typeof raw.enabled === "boolean" ? raw.enabled : current.enabled,
+        plan: (raw.plan ?? current.plan) as "pro" | "max",
+        executable: typeof raw.executable === "string" ? raw.executable : current.executable,
+      };
+      if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+        throw new SettingsActionError("Claude Code 设置无效。", 400);
+      }
+      if (raw.plan !== undefined && raw.plan !== "pro" && raw.plan !== "max") {
+        throw new SettingsActionError("Claude Code 设置无效。", 400);
+      }
+      if (raw.executable !== undefined && typeof raw.executable !== "string") {
+        throw new SettingsActionError("Claude Code 设置无效。", 400);
+      }
+      const saved = await updateClaudeSettings(ctx, ctx.runtime.settings.get().revision, nextClaude);
+      return {
+        changed: JSON.stringify(saved.settings.settings.claude) !== JSON.stringify(current) ? [labelOf("claude")] : [],
+        details: [`Claude 订阅：${nextClaude.enabled ? "已启用" : "未启用"}（${nextClaude.plan}）`],
+        effectiveNote: "已立即生效。",
+        testResult: saved.status.found
+          ? (saved.status.loggedIn ? "本机 Claude Code 已登录可用。" : "已找到 Claude Code，但尚未登录。")
+          : "未在本机找到 Claude Code。",
+      };
+    }
+
+    const id = typeof changes.id === "string" ? changes.id.trim().toLowerCase() : "";
+    if (!id) throw new SettingsActionError("请指定服务商 id（如 my-proxy 或 deepseek）。", 400);
+    const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === id);
+    const merged = existing
+      ? { ...existing, ...changes, id }
+      : { ...changes };
+    delete (merged as Record<string, unknown>).claude;
+    const existed = Boolean(existing);
+    const view = await updateProviderSetting(ctx, id, merged, { probeConversation: options?.probeConversation });
+    const saved = view.providers.find((p) => p.id === id);
+    let testResult: string | undefined;
+    if (saved) {
+      if (saved.keyConfigured) {
+        try {
+          if (saved.kind === "custom") {
+            const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
+            testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+          } else {
+            await ctx.runtime.providers.testConnection({ kind: "builtin", id: saved.id });
+            testResult = "连通测试通过。";
+          }
+        } catch (error) {
+          testResult = `连通测试未通过：${error instanceof Error ? error.message : String(error)}`;
+        }
+      } else {
+        testResult = `尚未填写 API Key，请使用 request_secret(area="providers", field="key:${saved.id}", reason="...") 请用户填写。`;
+      }
+    }
+    return {
+      changed: [t("服务商「{name}」", { name: saved?.kind === "custom" ? saved.name : id })],
+      details: [`${existed ? "已更新" : "已添加"}服务商 ${id}`],
+      effectiveNote: "已立即生效。",
+      testResult,
+    };
+  },
+};
+
+const MODELS_AREA: SettingsArea = {
+  id: "models",
+  name: "模型",
+  summary: "默认对话/任务/推荐提问模型、可用模型名单与思考档设置。",
+  where: "设置 → 模型",
+  editable: true,
+  settingsKeys: ["models"],
+  fields: [
+    { name: "conversation", label: "默认对话模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
+    { name: "work", label: "默认任务模型", type: "object", description: "{ ref: \"provider/modelId\", thinking: \"off|minimal|low|medium|high|xhigh\" }" },
+    { name: "suggest", label: "推荐提问模型", type: "object", description: "{ ref: \"\" | \"provider/modelId\", thinking: \"off\" }；ref 留空表示跟随对话模型" },
+    { name: "thinkingChoice", label: "任务思考档选择", type: "enum", description: "auto（按任务选择）或 fixed（固定默认档）", options: ["auto", "fixed"] },
+    { name: "roster", label: "可用模型名单", type: "array", description: "数组 [{ ref, note?, thinking?, scores?, scoresConfirmed? }]" },
+    { name: "thinking", label: "自定义思考档", type: "object", description: "对象 { \"provider/modelId\": { off?: ..., low?: ..., ... } | null }，值为 null 表示恢复默认" },
+  ],
+  read: async (ctx) => {
+    const models = await ctx.runtime.models.get();
+    const current = ctx.runtime.settings.settings.models;
+    return {
+      values: {
+        conversation: current.conversation,
+        work: current.work,
+        suggest: current.suggest ?? { ref: "", thinking: "off" },
+        thinkingChoice: current.thinkingChoice ?? "auto",
+        roster: current.roster,
+        ...(current.thinking ? { thinking: current.thinking } : {}),
+      },
+      dynamicOptions: {
+        availableModels: models.map((m) => `${m.ref}（${m.name}，支持思考档：${m.thinkingLevels.join("/")}）`),
+        thinkingLevels: [...THINKING_LEVELS],
+      },
+    };
+  },
+  update: async (ctx, changes, options) => {
+    checkAllowedKeys(MODELS_AREA, changes);
+    const current = ctx.runtime.settings.settings.models;
+    const changed: string[] = [];
+    const details: string[] = [];
+
+    // thinking 单独允许 null（恢复某个模型默认思考档）
+    const thinkingPatch = changes.thinking;
+    const rest: Record<string, unknown> = { ...changes };
+    delete rest.thinking;
+
+    if (Object.keys(rest).length > 0) {
+      const modelPatch: NonNullable<SettingsPatch["models"]> = {};
+      if ("conversation" in rest) modelPatch.conversation = rest.conversation as typeof current.conversation;
+      if ("work" in rest) modelPatch.work = rest.work as typeof current.work;
+      if ("suggest" in rest) modelPatch.suggest = rest.suggest as typeof current.suggest;
+      if ("thinkingChoice" in rest) modelPatch.thinkingChoice = rest.thinkingChoice as typeof current.thinkingChoice;
+      if ("roster" in rest) modelPatch.roster = rest.roster as typeof current.roster;
+      const next = await applySettingsPatch(
+        ctx,
+        ctx.runtime.settings.get().revision,
+        { models: modelPatch },
+        { probeConversation: options?.probeConversation },
+      );
+      const after = next.settings.models;
+      if ("conversation" in modelPatch && JSON.stringify(after.conversation) !== JSON.stringify(current.conversation)) {
+        changed.push(labelOf("conversation"));
+        details.push(`默认对话模型：${current.conversation.ref}（${current.conversation.thinking}） → ${after.conversation.ref}（${after.conversation.thinking}）`);
+      }
+      if ("work" in modelPatch && JSON.stringify(after.work) !== JSON.stringify(current.work)) {
+        changed.push(labelOf("work"));
+        details.push(`默认任务模型：${current.work.ref}（${current.work.thinking}） → ${after.work.ref}（${after.work.thinking}）`);
+      }
+      if ("suggest" in modelPatch && JSON.stringify(after.suggest ?? null) !== JSON.stringify(current.suggest ?? null)) {
+        changed.push(labelOf("suggest"));
+        details.push(`推荐提问模型：${after.suggest?.ref || "跟随对话模型"}`);
+      }
+      if ("thinkingChoice" in modelPatch && after.thinkingChoice !== current.thinkingChoice) {
+        changed.push(labelOf("thinkingChoice"));
+        details.push(`任务思考档：${after.thinkingChoice}`);
+      }
+      if ("roster" in modelPatch && JSON.stringify(after.roster) !== JSON.stringify(current.roster)) {
+        changed.push(labelOf("roster"));
+        details.push(`可用模型名单共 ${after.roster.length} 个`);
+      }
+    }
+
+    if (thinkingPatch !== undefined) {
+      const map = assertObject(thinkingPatch, "自定义思考档");
+      for (const [ref, levels] of Object.entries(map)) {
+        await updateModelThinking(ctx, ref, levels);
+      }
+      changed.push(labelOf("thinking"));
+      details.push(`已更新自定义思考档：${Object.keys(map).join("、")}`);
+    }
+
+    return {
+      changed,
+      details,
+      effectiveNote: "已立即生效，新会话或下轮对话起使用新配置。",
+    };
+  },
+};
+
+const MEMORY_AREA: SettingsArea = {
+  id: "memory",
+  name: "记忆",
+  summary: "全局长期记忆提供者与 Kioku / Lore 服务连接配置。",
+  where: "设置 → 记忆",
+  editable: true,
+  fields: [
+    { name: "provider", label: "记忆提供者", type: "enum", description: "local（本地记忆）、kioku、lore 或 off（关闭）", options: ["local", "kioku", "lore", "off"] },
+    { name: "kioku", label: "Kioku 连接", type: "object", description: "设置 Kioku 地址：{ baseUrl }" },
+    { name: "lore", label: "Lore 连接", type: "object", description: "设置 Lore 地址：{ baseUrl }" },
+  ],
+  secrets: [
+    { field: "kioku.apiKey", label: "Kioku API Key", description: "Kioku 服务的 API Key" },
+    { field: "lore.token", label: "Lore Token", description: "Lore 服务的访问令牌" },
+  ],
+  read: async (ctx) => {
+    const config = ctx.runtime.settings.memory();
+    return {
+      values: {
+        provider: config.provider,
+        kioku: {
+          configured: config.kioku.configured,
+          baseUrl: config.kioku.baseUrl,
+          deployed: config.kioku.deployed,
+          keyConfigured: config.kioku.keyConfigured,
+        },
+        lore: {
+          configured: config.lore.configured,
+          baseUrl: config.lore.baseUrl,
+          tokenConfigured: config.lore.tokenConfigured,
+        },
+      },
+      secrets: [
+        { field: "kioku.apiKey", label: "Kioku API Key", configured: config.kioku.keyConfigured, description: "Kioku 服务的 API Key" },
+        { field: "lore.token", label: "Lore Token", configured: config.lore.tokenConfigured, description: "Lore 服务的访问令牌" },
+      ],
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(MEMORY_AREA, changes);
+    const before = ctx.runtime.settings.memory();
+    const changed: string[] = [];
+    const details: string[] = [];
+    let testResult: string | undefined;
+
+    if ("kioku" in changes) {
+      const kioku = assertObject(changes.kioku, "Kioku 连接");
+      if ("apiKey" in kioku) {
+        throw new SettingsActionError("密钥类字段 apiKey 不能写进 update_settings：请使用 request_secret(area=\"memory\", field=\"kioku.apiKey\", reason=\"...\")。", 400);
+      }
+      if (typeof kioku.baseUrl !== "string") throw new SettingsActionError("Kioku 地址必须填字符串。", 400);
+      saveKiokuConnection(ctx.home, { baseUrl: kioku.baseUrl });
+      ctx.runtime.memory.onConfigChanged();
+      ctx.releaseSessions();
+      emitSettingsChanged(ctx);
+      changed.push(labelOf("kioku"));
+      details.push(`Kioku 地址：${kioku.baseUrl}`);
+      const conn = kiokuConnection(ctx.home);
+      if (conn.configured) {
+        const probe = await new KiokuService({ home: ctx.home }).probe({});
+        testResult = probe.ok ? `Kioku 连接成功（${probe.baseUrl}）。` : `Kioku 连接测试未通过：${probe.reason}${probe.detail ? `（${probe.detail}）` : ""}`;
+      } else {
+        testResult = "Kioku 尚未填写 API Key，可用 request_secret(area=\"memory\", field=\"kioku.apiKey\", reason=\"...\") 请用户填写。";
+      }
+    }
+
+    if ("lore" in changes) {
+      const lore = assertObject(changes.lore, "Lore 连接");
+      if ("token" in lore || "apiToken" in lore) {
+        throw new SettingsActionError("密钥类字段 token 不能写进 update_settings：请使用 request_secret(area=\"memory\", field=\"lore.token\", reason=\"...\")。", 400);
+      }
+      if (typeof lore.baseUrl !== "string") throw new SettingsActionError("Lore 地址必须填字符串。", 400);
+      saveLoreConnection(ctx.home, { baseUrl: lore.baseUrl });
+      ctx.runtime.memory.onConfigChanged();
+      ctx.releaseSessions();
+      emitSettingsChanged(ctx);
+      changed.push(labelOf("lore"));
+      details.push(`Lore 地址：${lore.baseUrl}`);
+      const conn = loreConnection(ctx.home);
+      if (conn.configured) {
+        const probe = await testLoreConnection(ctx.home, {});
+        testResult = probe.ok ? `Lore 连接成功（${probe.baseUrl}）。` : `Lore 连接测试未通过：${probe.reason}`;
+      } else {
+        testResult = "Lore 尚未填写 Token，可用 request_secret(area=\"memory\", field=\"lore.token\", reason=\"...\") 请用户填写。";
+      }
+    }
+
+    if ("provider" in changes) {
+      const next = updateMemoryProviderSetting(ctx, ctx.runtime.settings.get().revision, changes.provider);
+      if (next.provider !== before.provider) {
+        changed.push(labelOf("provider"));
+        details.push(`记忆提供者：${before.provider} → ${next.provider}`);
+      }
+    }
+
+    return {
+      changed,
+      details,
+      effectiveNote: "已立即生效，新会话按新记忆提供者启动。",
+      ...(testResult ? { testResult } : {}),
+    };
+  },
+};
+
+const IMAGE_AREA: SettingsArea = {
+  id: "image",
+  name: "图像生成",
+  summary: "图像生成开关、OpenAI 兼容接口地址、模型和默认尺寸。",
+  where: "设置 → 图像生成",
+  editable: true,
+  settingsKeys: ["image"],
+  fields: [
+    { name: "source", label: "服务来源", type: "enum", description: "off（关闭）或 openai（OpenAI 兼容接口）", options: ["off", "openai"] },
+    { name: "baseUrl", label: "服务地址", type: "string", description: "OpenAI 兼容接口地址，如 http://127.0.0.1:8080/v1" },
+    { name: "model", label: "模型名称", type: "string", description: "图像模型名称，如 gpt-image-1" },
+    { name: "size", label: "默认尺寸", type: "string", description: "可选，如 1024x1024、1536x1024、1024x1536、512x512，空串表示由接口决定" },
+  ],
+  secrets: [
+    { field: "apiKey", label: "图像生成 API Key", description: "OpenAI 兼容生图接口的 API Key" },
+  ],
+  read: async (ctx) => {
+    const img = ctx.runtime.settings.settings.image;
+    const configured = Boolean(imageKey(ctx.home));
+    return {
+      values: { ...img, keyConfigured: configured },
+      secrets: [{ field: "apiKey", label: "图像生成 API Key", configured, description: "OpenAI 兼容生图接口的 API Key" }],
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(IMAGE_AREA, changes);
+    const current = ctx.runtime.settings.settings.image;
+    const nextInput = {
+      ...(current.source === "openai" ? current : { source: "off" }),
+      ...changes,
+    };
+    const saved = updateImageSettings(ctx, ctx.runtime.settings.get().revision, nextInput);
+    const after = saved.settings.settings.image;
+    let testResult: string | undefined;
+    if (after.source === "openai") {
+      if (saved.keyConfigured) {
+        const res = await testImageSettings(ctx, {});
+        testResult = res.ok ? "生图连通测试通过。" : `生图连通测试未通过：${res.error}`;
+      } else {
+        testResult = "尚未填写图像生成 API Key，可用 request_secret(area=\"image\", field=\"apiKey\", reason=\"...\") 请用户填写。";
+      }
+    }
+    return {
+      changed: JSON.stringify(after) !== JSON.stringify(current) ? ["图像生成"] : [],
+      details: [after.source === "off" ? "图像生成：关闭" : `图像生成：${after.baseUrl}（模型 ${after.model}${after.size ? `，尺寸 ${after.size}` : ""}）`],
+      effectiveNote: "已立即生效。",
+      ...(testResult ? { testResult } : {}),
+    };
+  },
+  test: async (ctx) => {
+    const res = await testImageSettings(ctx, {});
+    return res.ok ? "生图连通测试通过。" : `生图连通测试未通过：${res.error}`;
+  },
+};
+
+const KNOWLEDGE_AREA: SettingsArea = {
+  id: "knowledge",
+  name: "知识库",
+  summary: "知识库向量模型开关、OpenAI 兼容接口地址与模型。",
+  where: "设置 → 知识库",
+  editable: true,
+  settingsKeys: ["knowledge"],
+  fields: [
+    { name: "source", label: "服务来源", type: "enum", description: "off（仅关键词查找）或 openai（OpenAI 兼容向量模型）", options: ["off", "openai"] },
+    { name: "baseUrl", label: "服务地址", type: "string", description: "向量模型服务地址，如 http://127.0.0.1:8080/v1" },
+    { name: "model", label: "模型名称", type: "string", description: "向量模型名称，如 text-embedding-3-small" },
+  ],
+  secrets: [
+    { field: "apiKey", label: "向量模型 API Key", description: "向量模型接口的 API Key" },
+  ],
+  read: async (ctx) => {
+    const emb = ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
+    const configured = Boolean(embeddingKey(ctx.home));
+    return {
+      values: { ...emb, keyConfigured: configured },
+      secrets: [{ field: "apiKey", label: "向量模型 API Key", configured, description: "向量模型接口的 API Key" }],
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(KNOWLEDGE_AREA, changes);
+    const current = ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
+    const nextInput = {
+      ...(current.source === "openai" ? current : { source: "off" }),
+      ...changes,
+    };
+    const saved = await updateEmbeddingSettings(ctx, ctx.runtime.settings.get().revision, nextInput);
+    const after = saved.settings.settings.knowledge?.embedding ?? { source: "off" };
+    let testResult: string | undefined;
+    if (after.source === "openai") {
+      if (saved.keyConfigured) {
+        const res = await testEmbeddingSettings(ctx, {});
+        testResult = res.ok ? `向量接口连通测试通过（${res.dims} 维）。` : `向量接口连通测试未通过：${res.error}`;
+      } else {
+        testResult = "尚未填写向量模型 API Key，可用 request_secret(area=\"knowledge\", field=\"apiKey\", reason=\"...\") 请用户填写。";
+      }
+    }
+    return {
+      changed: JSON.stringify(after) !== JSON.stringify(current) ? ["知识库向量模型"] : [],
+      details: [after.source === "off" ? "向量模型：关闭（仅关键词查找）" : `向量模型：${after.baseUrl}（${after.model}）`],
+      effectiveNote: "已立即生效，知识库索引将按新配置更新。",
+      ...(testResult ? { testResult } : {}),
+    };
+  },
+  test: async (ctx) => {
+    const res = await testEmbeddingSettings(ctx, {});
+    return res.ok ? `向量接口连通测试通过（${res.dims} 维）。` : `向量接口连通测试未通过：${res.error}`;
+  },
+};
+
+const SEARCH_AREA: SettingsArea = {
+  id: "search",
+  name: "联网搜索",
+  summary: "联网搜索服务商启用状态、使用顺序与服务地址。",
+  where: "设置 → 联网搜索",
+  editable: true,
+  settingsKeys: ["search"],
+  fields: [
+    {
+      name: "providers",
+      label: "联网搜索服务商",
+      type: "array",
+      description: `服务商数组，按优先级排序；每项为 { name (${SEARCH_PROVIDERS.join("|")}), enabled, baseUrl?, providerId?, model? }`,
+      options: [...SEARCH_PROVIDERS],
+    },
+  ],
+  secrets: [
+    {
+      field: "key:<providerName>",
+      label: "搜索服务商 API Key",
+      description: `填写某个搜索服务商的 API Key（把 <providerName> 换成 ${SEARCH_PROVIDERS.join(" / ")}）`,
+      prefix: true,
+    },
+  ],
+  read: async (ctx) => {
+    const keys = readSecrets(ctx.home);
+    const modelProviders = ctx.runtime.settings.settings.providers;
+    const list = ctx.runtime.settings.settings.search.map((p) => (
+      p.name === "openai"
+        ? { ...p, ...inspectOpenAISearchStatus(p, modelProviders, keys) }
+        : { ...p, keyConfigured: Boolean(keys[`search:${p.name}`]) }
+    ));
+    return {
+      values: { providers: list },
+      secrets: SEARCH_PROVIDERS.map((name) => ({
+        field: `key:${name}`,
+        label: `联网搜索「${name}」API Key`,
+        configured: Boolean(keys[`search:${name}`]),
+        description: `使用 request_secret(area="search", field="key:${name}", reason="...") 请用户填写`,
+      })),
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(SEARCH_AREA, changes);
+    if (!("providers" in changes)) throw new SettingsActionError("请提供 providers 数组。", 400);
+    const before = ctx.runtime.settings.settings.search;
+    const saved = updateSearchSettings(ctx, ctx.runtime.settings.get().revision, changes.providers);
+    const after = saved.settings.search;
+    const enabled = after.filter((p) => p.enabled);
+    const tests: string[] = [];
+    for (const p of enabled) {
+      const prev = before.find((item) => item.name === p.name);
+      if (JSON.stringify(p) !== JSON.stringify(prev)) {
+        const res = await testSearchProvider(ctx, { name: p.name });
+        tests.push(res.ok ? `${p.name} 搜索测试通过（返回 ${res.count} 条）` : `${p.name} 搜索测试未通过：${res.error}`);
+      }
+    }
+    return {
+      changed: JSON.stringify(after) !== JSON.stringify(before) ? [labelOf("providers")] : [],
+      details: [`已启用联网搜索：${enabled.length ? enabled.map((p) => p.name).join("、") : "无"}`],
+      effectiveNote: "已立即生效。",
+      ...(tests.length ? { testResult: tests.join("；") } : {}),
+    };
+  },
+};
+
+const SKILLS_AREA: SettingsArea = {
+  id: "skills",
+  name: "技能",
+  summary: "停用或重新启用通用技能。",
+  where: "设置 → 技能",
+  editable: true,
+  settingsKeys: ["skills"],
+  fields: [
+    { name: "disabled", label: "停用的技能", type: "array", description: "停用技能列表，每项写成 \"<source>:<name>\"（如 \"hob:daily-brief\"）" },
+  ],
+  read: async (ctx) => {
+    const disabled = ctx.runtime.settings.settings.skills?.disabled ?? [];
+    const memory = ctx.runtime.settings.memory();
+    const cap = ctx.runtime.memory.activeSkillsCapability(memory.provider);
+    const externalPaths = cap ? cap.getCachedPaths(ctx.runtime.pi) : [];
+    const list = skillViews(ctx.home, disabled, externalPaths, ctx.runtime.userHome, cap?.sourceTag ?? "lore");
+    return {
+      values: {
+        disabled,
+        skills: list.map((s) => ({ key: `${s.source}:${s.name}`, title: s.title || s.name, enabled: s.enabled })),
+      },
+      dynamicOptions: {
+        disabled: list.map((s) => `${s.source}:${s.name}`),
+      },
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(SKILLS_AREA, changes);
+    if (!("disabled" in changes) || !Array.isArray(changes.disabled) || !changes.disabled.every((item) => typeof item === "string")) {
+      throw new SettingsActionError("disabled 必须是字符串数组，格式为 <source>:<name>。", 400);
+    }
+    const before = ctx.runtime.settings.settings.skills?.disabled ?? [];
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { skills: { disabled: changes.disabled } });
+    const after = next.settings.skills?.disabled ?? [];
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      ctx.runtime.bus.emit({ type: "skills", assistantId: "hob" });
+    }
+    return {
+      changed: JSON.stringify(after) !== JSON.stringify(before) ? [labelOf("disabled")] : [],
+      details: [`已停用技能 ${after.length} 个`],
+      effectiveNote: "已立即生效。",
+    };
+  },
+};
+
+const DESKTOP_AREA: SettingsArea = {
+  id: "desktop",
+  name: "云桌面",
+  summary: "云桌面服务开关与服务地址。",
+  where: "设置 → 云桌面",
+  editable: true,
+  settingsKeys: ["desktop"],
+  fields: [
+    { name: "enabled", label: "启用状态", type: "boolean", description: "是否启用云桌面" },
+    { name: "url", label: "云桌面地址", type: "string", description: "不含路径的 http:// 或 https:// 地址" },
+  ],
+  secrets: [
+    { field: "token", label: "云桌面访问令牌", description: "云桌面服务的访问令牌" },
+  ],
+  read: async (ctx) => {
+    const view = ctx.runtime.desktop.view();
+    return {
+      values: view,
+      secrets: [{ field: "token", label: "云桌面访问令牌", configured: view.tokenConfigured, description: "云桌面服务的访问令牌" }],
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(DESKTOP_AREA, changes);
+    const before = ctx.runtime.desktop.view();
+    const url = "url" in changes ? changes.url : before.url;
+    const enabled = "enabled" in changes ? changes.enabled : before.enabled;
+    if (typeof url !== "string" || typeof enabled !== "boolean") {
+      throw new SettingsActionError("云桌面配置无效。", 400);
+    }
+    const saved = updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url, enabled });
+    const changed: string[] = [];
+    if (saved.enabled !== before.enabled) changed.push(labelOf("enabled"));
+    if (saved.url !== before.url) changed.push(labelOf("url"));
+    let testResult: string | undefined;
+    if (saved.enabled) {
+      if (saved.tokenConfigured) {
+        const res = await testDesktopConnection(ctx);
+        testResult = res.ok ? `云桌面连通测试通过（版本 ${res.health.version}）。` : `云桌面连通测试未通过：${res.error}`;
+      } else {
+        testResult = "尚未填写云桌面令牌，可用 request_secret(area=\"desktop\", field=\"token\", reason=\"...\") 请用户填写。";
+      }
+    }
+    return {
+      changed,
+      details: [`云桌面：${saved.enabled ? "已启用" : "未启用"}（${saved.url || "未填地址"}）`],
+      effectiveNote: "已立即生效。",
+      ...(testResult ? { testResult } : {}),
+    };
+  },
+  test: async (ctx) => {
+    const res = await testDesktopConnection(ctx);
+    return res.ok ? `云桌面连通测试通过（版本 ${res.health.version}）。` : `云桌面连通测试未通过：${res.error}`;
+  },
+};
+
+const APPS_AREA: SettingsArea = {
+  id: "apps",
+  name: "应用",
+  summary: "应用对外访问方式与端口（只读）。",
+  where: "设置 → 应用",
+  editable: false,
+  fields: [],
+  notes: ["应用访问方式只能在启动配置 config.json 的 apps 段或环境变量里修改，修改后需重启 Hob；界面和工具都不能改。"],
+  read: async (ctx) => ({ values: ctx.runtime.apps.settings() }),
+};
+
+const WORK_AREA: SettingsArea = {
+  id: "work",
+  name: "任务",
+  summary: "最大并行任务数与任务/助手无响应判定时间。",
+  where: "设置 → 任务",
+  editable: true,
+  settingsKeys: ["work"],
+  fields: [
+    { name: "maxJobs", label: "最大并行任务数", type: "number", description: "同时运行的最大任务数，1 到 8 的整数" },
+    { name: "jobStallMinutes", label: "任务无响应判定时间", type: "number", description: "任务无响应超时判定时间（分钟，1 到 1440）" },
+    { name: "routerStallMinutes", label: "助手无响应判定时间", type: "number", description: "助手回复超时判定时间（分钟，1 到 1440）" },
+  ],
+  read: async (ctx) => ({ values: ctx.runtime.settings.settings.work }),
+  update: async (ctx, changes) => {
+    checkAllowedKeys(WORK_AREA, changes);
+    const before = ctx.runtime.settings.settings.work;
+    const patch: NonNullable<SettingsPatch["work"]> = {};
+    for (const key of ["maxJobs", "jobStallMinutes", "routerStallMinutes"] as const) {
+      if (key in changes) {
+        if (typeof changes[key] !== "number" || !Number.isFinite(changes[key])) {
+          throw new SettingsActionError(`${labelOf(key)}必须是数字。`, 400);
+        }
+        patch[key] = changes[key] as number;
+      }
+    }
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { work: patch });
+    const after = next.settings.work;
+    const changed: string[] = [];
+    const details: string[] = [];
+    for (const key of ["maxJobs", "jobStallMinutes", "routerStallMinutes"] as const) {
+      if (key in patch && after[key] !== before[key]) {
+        changed.push(labelOf(key));
+        details.push(`${labelOf(key)}：${before[key]} → ${after[key]}`);
+      }
+    }
+    return { changed, details, effectiveNote: "已立即生效。" };
+  },
+};
+
+const STORAGE_AREA: SettingsArea = {
+  id: "storage",
+  name: "存储与备份",
+  summary: "自动清理策略与定期备份配置。",
+  where: "设置 → 存储与备份",
+  editable: true,
+  settingsKeys: ["cleanup", "backup"],
+  fields: [
+    {
+      name: "cleanup",
+      label: "自动清理",
+      type: "object",
+      description: `对象 { enabled?, jobWorkDays? (${CLEANUP_JOB_DAYS_MIN}-${CLEANUP_JOB_DAYS_MAX}), jobWorkMaxGb? (<= ${CLEANUP_JOB_MAX_GB_MAX}), diskFreeMinPercent? (${CLEANUP_DISK_FREE_MIN}-${CLEANUP_DISK_FREE_MAX}), jobWork?, cache?, migrationBackups? }`,
+    },
+    {
+      name: "backup",
+      label: "定期备份",
+      type: "object",
+      description: `对象 { enabled?, time? ("HH:MM"), encrypt?, categories? (${BACKUP_CATEGORIES.join("|")}), includeAssistantWork?, includeJobWork?, targetType? (local|sftp|s3|webdav), local?, sftp?, s3?, webdav?, retention? }`,
+    },
+  ],
+  secrets: [
+    { field: "backup.password", label: "备份加密口令", description: "备份包加密口令" },
+    { field: "backup.sshPassword", label: "SFTP SSH 密码", description: "SFTP 备份目标的 SSH 密码" },
+    { field: "backup.sshKey", label: "SFTP SSH 私钥", description: "SFTP 备份目标的 SSH 私钥" },
+    { field: "backup.s3AccessKey", label: "S3 Access Key", description: "S3 兼容存储的 Access Key" },
+    { field: "backup.s3SecretKey", label: "S3 Secret Key", description: "S3 兼容存储的 Secret Key" },
+    { field: "backup.webdavPassword", label: "WebDAV 密码", description: "WebDAV 备份目标的密码" },
+  ],
+  read: async (ctx) => {
+    const cleanup = cleanupSettings(ctx.runtime.settings.settings);
+    const backup = ctx.runtime.backup.view();
+    return {
+      values: {
+        cleanup,
+        backup: backup.settings,
+        backupStatus: backup.status,
+        secretsConfigured: backup.secretsConfigured,
+      },
+      secrets: [
+        { field: "backup.password", label: "备份加密口令", configured: backup.secretsConfigured.password, description: "备份包加密口令" },
+        { field: "backup.sshPassword", label: "SFTP SSH 密码", configured: backup.secretsConfigured.sshPassword, description: "SFTP 密码" },
+        { field: "backup.sshKey", label: "SFTP SSH 私钥", configured: backup.secretsConfigured.sshKey, description: "SFTP 私钥" },
+        { field: "backup.s3AccessKey", label: "S3 Access Key", configured: backup.secretsConfigured.s3AccessKey, description: "S3 Access Key" },
+        { field: "backup.s3SecretKey", label: "S3 Secret Key", configured: backup.secretsConfigured.s3SecretKey, description: "S3 Secret Key" },
+        { field: "backup.webdavPassword", label: "WebDAV 密码", configured: backup.secretsConfigured.webdavPassword, description: "WebDAV 密码" },
+      ],
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(STORAGE_AREA, changes);
+    const changed: string[] = [];
+    const details: string[] = [];
+    let testResult: string | undefined;
+
+    if ("cleanup" in changes) {
+      const raw = assertObject(changes.cleanup, "自动清理");
+      const before = cleanupSettings(ctx.runtime.settings.settings);
+      const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { cleanup: raw as unknown as Settings["cleanup"] });
+      const after = cleanupSettings(next.settings);
+      if (JSON.stringify(after) !== JSON.stringify(before)) {
+        changed.push(labelOf("cleanup"));
+        details.push(`自动清理：${after.enabled ? "已开启" : "已关闭"}`);
+      }
+    }
+
+    if ("backup" in changes) {
+      const raw = assertObject(changes.backup, "定期备份");
+      if ("secrets" in raw || "clearSecrets" in raw || "password" in raw) {
+        throw new SettingsActionError("备份口令或密钥不能写进 update_settings：请使用 request_secret(area=\"storage\", field=\"backup.password\" 等, reason=\"...\")。", 400);
+      }
+      const before = ctx.runtime.backup.view().settings;
+      const merged: BackupSettings = {
+        ...before,
+        ...raw,
+        ...(raw.local ? { local: { ...before.local, ...assertObject(raw.local, "local") } } : {}),
+        ...(raw.sftp ? { sftp: { ...before.sftp, ...assertObject(raw.sftp, "sftp") } } : {}),
+        ...(raw.s3 ? { s3: { ...before.s3, ...assertObject(raw.s3, "s3") } } : {}),
+        ...(raw.webdav ? { webdav: { ...before.webdav, ...assertObject(raw.webdav, "webdav") } } : {}),
+        ...(raw.retention ? { retention: { ...before.retention, ...assertObject(raw.retention, "retention") } } : {}),
+      } as BackupSettings;
+      if (merged.time !== undefined && !isBackupClockTime(merged.time)) {
+        throw new SettingsActionError("备份时间须写成 HH:MM（24 小时制），例如 04:00。", 400);
+      }
+      if (
+        !isBackupRetentionCount(merged.retention.keepDaily)
+        || !isBackupRetentionCount(merged.retention.keepWeekly)
+        || !isBackupRetentionCount(merged.retention.keepMonthly)
+      ) {
+        throw new SettingsActionError("保留份数须为 0–365 的整数。", 400);
+      }
+      const saved = updateBackupSettings(ctx, { revision: ctx.runtime.settings.get().revision, backup: merged });
+      if (JSON.stringify(saved.settings) !== JSON.stringify(before)) {
+        changed.push(labelOf("backup"));
+        details.push(`定期备份：${saved.settings.enabled ? `已启用（${saved.settings.time}，${saved.settings.targetType}）` : "已暂停"}`);
+      }
+      const test = await testBackupConnection(ctx);
+      testResult = test.ok ? "备份目标连接测试通过。" : `备份目标连接测试未通过：${test.error}`;
+    }
+
+    return {
+      changed,
+      details,
+      effectiveNote: "已立即生效。",
+      ...(testResult ? { testResult } : {}),
+    };
+  },
+  test: async (ctx) => {
+    const res = await testBackupConnection(ctx);
+    return res.ok ? "备份目标连接测试通过。" : `备份目标连接测试未通过：${res.error}`;
+  },
+};
+
+const USAGE_AREA: SettingsArea = {
+  id: "usage",
+  name: "消耗",
+  summary: "各模型每百万 token 的自定义单价。",
+  where: "设置 → 消耗",
+  editable: true,
+  settingsKeys: ["usage"],
+  fields: [
+    { name: "prices", label: "模型自定义单价", type: "object", description: "对象 { \"<modelId>\": { input, output, cacheRead, cacheWrite } | null }；值为 null 表示恢复默认单价" },
+  ],
+  read: async (ctx) => ({
+    values: {
+      prices: ctx.runtime.settings.settings.usage?.prices ?? {},
+    },
+  }),
+  update: async (ctx, changes) => {
+    checkAllowedKeys(USAGE_AREA, changes);
+    const prices = assertObject(changes.prices, "模型自定义单价");
+    const entries = Object.entries(prices);
+    if (!entries.length) throw new SettingsActionError("请提供至少一个模型的单价设置。", 400);
+    for (const [model, price] of entries) {
+      await updateUsagePrice(ctx, ctx.runtime.settings.get().revision, model, price as TokenPrice | null);
+    }
+    return {
+      changed: [labelOf("prices")],
+      details: [`已更新模型单价：${entries.map(([m]) => m).join("、")}`],
+      effectiveNote: "已立即生效，消耗页将按新单价重新估算花费。",
+    };
+  },
+};
+
+const BACKGROUND_AREA: SettingsArea = {
+  id: "background",
+  name: "后台功能",
+  summary: "主动联系、首页动态、推荐提问、首页推荐、沉淀提示、话题起名与头像自动生成开关。",
+  where: "设置 → 后台功能",
+  editable: true,
+  fields: [
+    { name: "proactive", label: "主动联系", type: "object", description: `对象 { enabled?, intervalMinutes? (${PROACTIVE_INTERVALS.join("|")}), dailyLimit? (${PROACTIVE_DAILY_LIMITS.join("|")}), quietStart? ("HH:MM"), quietEnd? ("HH:MM") }` },
+    { name: "feed", label: "首页动态", type: "object", description: `对象 { enabled?, dailyLimit? (${FEED_DAILY_LIMITS.join("|")}), searchBudget? (${FEED_SEARCH_BUDGETS.join("|")}) }` },
+    { name: "background", label: "后台功能开关", type: "object", description: "对象 { followUp?（推荐提问）, homeSuggestions?（首页推荐）, sedimentHint?（任务结束提示沉淀技能）, topicName?（话题自动起名）, lookEmblem?（新建助手时选头像标志物） }（均为 true/false）" },
+    { name: "avatarAutoGenerate", label: "头像自动生成", type: "boolean", description: "新建助手时若当前头像系列缺图是否自动生成" },
+  ],
+  read: async (ctx) => {
+    const g = ctx.runtime.settings.settings.general;
+    return {
+      values: {
+        proactive: proactiveSettings(g),
+        feed: feedSettings(g),
+        background: backgroundSettings(g),
+        avatarAutoGenerate: g.avatarAutoGenerate !== false,
+      },
+    };
+  },
+  update: async (ctx, changes) => {
+    checkAllowedKeys(BACKGROUND_AREA, changes);
+    const current = ctx.runtime.settings.settings.general;
+    const beforeProactive = proactiveSettings(current);
+    const beforeFeed = feedSettings(current);
+    const beforeBackground = backgroundSettings(current);
+    const beforeAvatarAuto = current.avatarAutoGenerate !== false;
+
+    const patch: NonNullable<SettingsPatch["general"]> = {};
+    if ("proactive" in changes) {
+      patch.proactive = { ...beforeProactive, ...assertObject(changes.proactive, "主动联系") } as typeof beforeProactive;
+    }
+    if ("feed" in changes) {
+      patch.feed = { ...beforeFeed, ...assertObject(changes.feed, "首页动态") } as typeof beforeFeed;
+    }
+    if ("background" in changes) {
+      const rawBg = assertObject(changes.background, "后台功能开关");
+      const allowedBg = new Set<string>(BACKGROUND_SWITCHES);
+      const badBg = Object.keys(rawBg).filter((k) => !allowedBg.has(k));
+      if (badBg.length) throw new SettingsActionError(`background 不支持字段 ${badBg.join("、")}。可选：${BACKGROUND_SWITCHES.join("、")}。`, 400);
+      patch.background = { ...beforeBackground, ...rawBg } as typeof beforeBackground;
+    }
+    if ("avatarAutoGenerate" in changes) {
+      if (typeof changes.avatarAutoGenerate !== "boolean") throw new SettingsActionError("头像自动生成开关必须填 true 或 false。", 400);
+      patch.avatarAutoGenerate = changes.avatarAutoGenerate;
+    }
+
+    const next = await applySettingsPatch(ctx, ctx.runtime.settings.get().revision, { general: patch });
+    const after = next.settings.general;
+    const afterProactive = proactiveSettings(after);
+    const afterFeed = feedSettings(after);
+    const afterBackground = backgroundSettings(after);
+    const afterAvatarAuto = after.avatarAutoGenerate !== false;
+
+    const changed: string[] = [];
+    const details: string[] = [];
+    if (JSON.stringify(afterProactive) !== JSON.stringify(beforeProactive)) {
+      changed.push(labelOf("proactive"));
+      details.push(`主动联系：${afterProactive.enabled ? "开" : "关"}`);
+    }
+    if (JSON.stringify(afterFeed) !== JSON.stringify(beforeFeed)) {
+      changed.push(labelOf("feed"));
+      details.push(`首页动态：${afterFeed.enabled ? "开" : "关"}`);
+    }
+    const bgLabels: Record<(typeof BACKGROUND_SWITCHES)[number], string> = {
+      followUp: "推荐提问",
+      homeSuggestions: "首页推荐",
+      sedimentHint: "任务结束提示沉淀技能",
+      topicName: "话题自动起名",
+      lookEmblem: "新建助手时选头像标志物",
+    };
+    for (const key of BACKGROUND_SWITCHES) {
+      if (afterBackground[key] !== beforeBackground[key]) {
+        changed.push(bgLabels[key]);
+        details.push(`${bgLabels[key]}：${beforeBackground[key] ? "开" : "关"} → ${afterBackground[key] ? "开" : "关"}`);
+      }
+    }
+    if (afterAvatarAuto !== beforeAvatarAuto) {
+      changed.push(labelOf("avatarAutoGenerate"));
+      details.push(`头像自动生成：${afterAvatarAuto ? "开" : "关"}`);
+    }
+    return { changed, details, effectiveNote: "已立即生效。" };
+  },
+};
+
+const ABOUT_AREA: SettingsArea = {
+  id: "about",
+  name: "关于",
+  summary: "Hob 版本与当前数据目录（只读）。",
+  where: "设置 → 关于",
+  editable: false,
+  fields: [],
+  notes: ["版本与数据目录为只读信息。"],
+  read: async (ctx) => ({
+    values: {
+      version: ctx.runtime.update.currentVersion,
+      home: ctx.home,
+      ...(ctx.runtime.update.status() ? { update: ctx.runtime.update.status() } : {}),
+    },
+  }),
+};
+
+export const SETTINGS_AREAS: SettingsArea[] = [
+  GENERAL_AREA,
+  APPEARANCE_AREA,
+  RULES_AREA,
+  PUSH_AREA,
+  PROVIDERS_AREA,
+  MODELS_AREA,
+  MEMORY_AREA,
+  IMAGE_AREA,
+  KNOWLEDGE_AREA,
+  SEARCH_AREA,
+  SKILLS_AREA,
+  DESKTOP_AREA,
+  APPS_AREA,
+  WORK_AREA,
+  STORAGE_AREA,
+  USAGE_AREA,
+  BACKGROUND_AREA,
+  ABOUT_AREA,
+];
+
+const AREAS_BY_ID = new Map<SettingsAreaId, SettingsArea>(SETTINGS_AREAS.map((area) => [area.id, area]));
+
+export function getSettingsArea(id: string): SettingsArea | undefined {
+  return AREAS_BY_ID.get(id.trim() as SettingsAreaId);
+}
+
+export function listSettingsAreas(): Array<{ id: SettingsAreaId; name: string; summary: string; where: string; editable: boolean }> {
+  return SETTINGS_AREAS.map((area) => ({
+    id: area.id,
+    name: area.name,
+    summary: area.summary,
+    where: area.where,
+    editable: area.editable,
+  }));
+}
+
+const SECRET_KEY_RE = /(?:^|[._])(?:key|apikey|token|password|secret|secrets|keys|sshkey|sshpassword|s3accesskey|s3secretkey|webdavpassword|clearsecrets)$|(?:Key|Token|Password|Secret|Secrets|Keys)$/;
+
+function findSecretKeyInChanges(value: unknown, path = ""): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findSecretKeyInChanges(value[i], `${path}[${i}]`);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const full = path ? `${path}.${k}` : k;
+    if (SECRET_KEY_RE.test(k)) return full;
+    const nested = findSecretKeyInChanges(v, full);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+export async function readSettingsArea(ctx: SettingsAreaContext, areaId: string): Promise<string> {
+  const area = getSettingsArea(areaId);
+  if (!area) {
+    throw new SettingsActionError(`没有这个设置块：${areaId}。可用设置块：${SETTINGS_AREAS.map((a) => a.id).join("、")}。`, 404);
+  }
+  const data = await area.read(ctx);
+  const uiOnly = UI_ONLY_ACTIONS.filter((item) => item.area === area.id);
+  const lines: string[] = [
+    `设置块：${area.name}（id: ${area.id}）`,
+    `界面位置：${area.where}`,
+    `说明：${area.summary}`,
+    `能否用工具修改：${area.editable ? "可以" : "只读（不能用工具修改）"}`,
+    "",
+    "当前值：",
+    JSON.stringify(data.values, null, 2),
+  ];
+  if (area.fields.length) {
+    lines.push("", "可修改字段：");
+    for (const field of area.fields) {
+      const opts = data.dynamicOptions?.[field.name] ?? (Array.isArray(field.options) ? field.options : undefined);
+      lines.push(`- ${field.name}（${field.label}，${field.type}）：${field.description}${opts?.length ? `；可选：${opts.join("、")}` : ""}`);
+    }
+  }
+  if (data.dynamicOptions) {
+    for (const [key, list] of Object.entries(data.dynamicOptions)) {
+      if (area.fields.some((f) => f.name === key)) continue;
+      lines.push("", `${key}：`, list.length ? list.map((item) => `- ${item}`).join("\n") : "- （暂无）");
+    }
+  }
+  const secretList = data.secrets ?? area.secrets?.map((s) => ({ field: s.field, label: s.label, configured: false, description: s.description }));
+  if (secretList?.length) {
+    lines.push("", "密钥类字段（不显示值，要用 request_secret 请用户填）：");
+    for (const s of secretList) {
+      lines.push(`- ${s.field}（${s.label}）：${"configured" in s ? (s.configured ? "已配置" : "未配置") : ""} — ${s.description}`);
+    }
+  }
+  if (uiOnly.length) {
+    lines.push("", "只在界面上做的事（工具不提供）：");
+    for (const item of uiOnly) {
+      lines.push(`- ${item.label}：请在「${item.where}」操作（${item.reason}）`);
+    }
+  }
+  if (area.notes?.length) {
+    lines.push("", "说明：", ...area.notes.map((n) => `- ${n}`));
+  }
+  return lines.join("\n");
+}
+
+export async function updateSettingsArea(
+  ctx: SettingsAreaContext,
+  areaId: string,
+  changes: Record<string, unknown>,
+): Promise<SettingsUpdateOutcome & { area: SettingsArea }> {
+  const area = getSettingsArea(areaId);
+  if (!area) {
+    throw new SettingsActionError(`没有这个设置块：${areaId}。可用设置块：${SETTINGS_AREAS.map((a) => a.id).join("、")}。`, 404);
+  }
+  const uiOnly = findUIOnlyAction(area.id, changes);
+  if (uiOnly) {
+    throw new SettingsActionError(`「${uiOnly.label}」只能在界面上操作：请用户前往「${uiOnly.where}」。${uiOnly.reason}`, 403);
+  }
+  const secretKey = findSecretKeyInChanges(changes);
+  if (secretKey) {
+    throw new SettingsActionError(
+      `密钥、令牌、密码这类值不经过助手，不能写进 update_settings（收到字段 ${secretKey}）。请先用 show_settings("${area.id}") 查看对应的密钥字段名，再调用 request_secret 请用户自己填写。`,
+      400,
+    );
+  }
+  if (!area.editable || !area.update) {
+    const note = area.notes?.[0] ?? "此项设置只能在启动配置或界面里查看，不能用工具修改。";
+    throw new SettingsActionError(`「${area.name}」（${area.where}）不可通过工具修改：${note}`, 400);
+  }
+  const outcome = await area.update(ctx, changes, { probeConversation: true });
+  return { ...outcome, area };
+}
+
+export interface ResolvedSecretField {
+  area: SettingsArea;
+  field: string;
+  label: string;
+}
+
+export async function resolveSecretField(
+  ctx: SettingsAreaContext,
+  areaId: string,
+  fieldInput: string,
+): Promise<ResolvedSecretField> {
+  const area = getSettingsArea(areaId);
+  if (!area) {
+    throw new SettingsActionError(`没有这个设置块：${areaId}。可用设置块：${SETTINGS_AREAS.map((a) => a.id).join("、")}。`, 404);
+  }
+  const field = fieldInput.trim();
+  if (!field) {
+    throw new SettingsActionError("field 不能为空：请照 show_settings 返回的密钥字段名填写。", 400);
+  }
+  if (!area.secrets?.length) {
+    throw new SettingsActionError(`设置块「${area.name}」（${area.id}）没有需要通过密钥卡填写的字段。`, 400);
+  }
+
+  if (area.id === "providers") {
+    const rawId = field.startsWith("key:") ? field.slice(4).trim().toLowerCase()
+      : field.startsWith("provider:") ? field.slice(9).trim().toLowerCase()
+      : "";
+    if (!rawId) {
+      throw new SettingsActionError("providers 的 field 请写成 key:<服务商id>，例如 key:my-proxy 或 key:openai。", 400);
+    }
+    const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === rawId);
+    if (existing) {
+      const label = existing.kind === "custom" ? `服务商「${existing.name}」的 API Key` : `服务商「${existing.id}」的 API Key`;
+      return { area, field: `key:${rawId}`, label };
+    }
+    const piRuntime = await ctx.runtime.pi.runtime();
+    const builtin = piRuntime.getProvider(rawId);
+    if (builtin && rawId !== "claude-bridge") {
+      return { area, field: `key:${rawId}`, label: `服务商「${builtin.name}」的 API Key` };
+    }
+    throw new SettingsActionError(
+      `未找到服务商「${rawId}」：如果是兼容接口，请先用 update_settings(area="providers", changes=...) 添加服务商，再调用 request_secret。`,
+      400,
+    );
+  }
+
+  if (area.id === "search") {
+    const name = field.startsWith("key:") ? field.slice(4).trim() : field;
+    if (!SEARCH_PROVIDERS.includes(name as SearchProviderName)) {
+      throw new SettingsActionError(`search 的 field 请写成 key:<服务商名>，可选：${SEARCH_PROVIDERS.map((n) => `key:${n}`).join("、")}。`, 400);
+    }
+    return { area, field: `key:${name}`, label: `联网搜索「${name}」的 API Key` };
+  }
+
+  if (area.id === "desktop" && ctx.runtime.desktop.deployed) {
+    throw new SettingsActionError("云桌面由部署配置，不能在此修改令牌。", 403);
+  }
+  if (area.id === "memory" && field === "kioku.apiKey" && ctx.runtime.settings.memory().kioku.deployed) {
+    throw new SettingsActionError("Kioku 由部署配置，不能在此修改 API Key。", 403);
+  }
+
+  const matched = area.secrets.find((s) => !s.prefix && s.field === field);
+  if (!matched) {
+    throw new SettingsActionError(
+      `「${area.name}」不支持密钥字段「${field}」。可用字段：${area.secrets.map((s) => s.field).join("、")}。`,
+      400,
+    );
+  }
+  return { area, field: matched.field, label: matched.label };
+}
+
+export async function saveSecretField(
+  ctx: SettingsAreaContext,
+  areaId: string,
+  field: string,
+  rawValue: string,
+): Promise<{ label: string; testResult?: string }> {
+  const value = rawValue.trim();
+  if (!value) throw new SettingsActionError("请输入有效的值。", 400);
+  const resolved = await resolveSecretField(ctx, areaId, field);
+
+  if (areaId === "providers") {
+    const providerId = resolved.field.slice(4);
+    const existing = ctx.runtime.settings.settings.providers.find((p) => p.id === providerId);
+    if (existing) {
+      await updateProviderSetting(ctx, providerId, { ...existing, key: value });
+    } else {
+      await updateProviderSetting(ctx, providerId, { kind: "builtin", key: value });
+    }
+    const saved = ctx.runtime.settings.settings.providers.find((p) => p.id === providerId);
+    let testResult: string | undefined;
+    try {
+      if (saved?.kind === "custom") {
+        const discovered = await ctx.runtime.providers.discover({ id: saved.id, api: saved.api, baseUrl: saved.baseUrl });
+        testResult = `连通测试通过（接口返回 ${discovered.models.length} 个模型）。`;
+      } else {
+        await ctx.runtime.providers.testConnection({ kind: "builtin", id: providerId });
+        testResult = "连通测试通过。";
+      }
+    } catch (error) {
+      testResult = `连通测试未通过：${error instanceof Error ? error.message : String(error)}`;
+    }
+    return { label: resolved.label, testResult };
+  }
+
+  if (areaId === "image") {
+    const current = ctx.runtime.settings.settings.image;
+    updateImageSettings(ctx, ctx.runtime.settings.get().revision, current, value);
+    let testResult: string | undefined;
+    if (current.source === "openai") {
+      const res = await testImageSettings(ctx, {});
+      testResult = res.ok ? "生图连通测试通过。" : `生图连通测试未通过：${res.error}`;
+    }
+    return { label: resolved.label, ...(testResult ? { testResult } : {}) };
+  }
+
+  if (areaId === "knowledge") {
+    const current = ctx.runtime.settings.settings.knowledge?.embedding ?? { source: "off" };
+    await updateEmbeddingSettings(ctx, ctx.runtime.settings.get().revision, current, value);
+    let testResult: string | undefined;
+    if (current.source === "openai") {
+      const res = await testEmbeddingSettings(ctx, {});
+      testResult = res.ok ? `向量接口连通测试通过（${res.dims} 维）。` : `向量接口连通测试未通过：${res.error}`;
+    }
+    return { label: resolved.label, ...(testResult ? { testResult } : {}) };
+  }
+
+  if (areaId === "desktop") {
+    const current = ctx.runtime.settings.settings.desktop ?? { url: "", enabled: false };
+    updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url: current.url, enabled: current.enabled, token: value });
+    let testResult: string | undefined;
+    if (current.enabled && current.url) {
+      const res = await testDesktopConnection(ctx);
+      testResult = res.ok ? `云桌面连通测试通过（版本 ${res.health.version}）。` : `云桌面连通测试未通过：${res.error}`;
+    }
+    return { label: resolved.label, ...(testResult ? { testResult } : {}) };
+  }
+
+  if (areaId === "search") {
+    const name = resolved.field.slice(4) as SearchProviderName;
+    updateSearchSettings(ctx, ctx.runtime.settings.get().revision, ctx.runtime.settings.settings.search, { [name]: value });
+    const res = await testSearchProvider(ctx, { name });
+    const testResult = res.ok ? `搜索连通测试通过（返回 ${res.count} 条结果）。` : `搜索连通测试未通过：${res.error}`;
+    return { label: resolved.label, testResult };
+  }
+
+  if (areaId === "memory") {
+    if (resolved.field === "kioku.apiKey") {
+      const conn = kiokuConnection(ctx.home);
+      if (!conn.baseUrl) throw new SettingsActionError("请先设置 Kioku 的服务地址（baseUrl），再填写 API Key。", 400);
+      saveKiokuConnection(ctx.home, { baseUrl: conn.baseUrl, apiKey: value });
+      ctx.runtime.memory.onConfigChanged();
+      ctx.releaseSessions();
+      emitSettingsChanged(ctx);
+      const probe = await new KiokuService({ home: ctx.home }).probe({});
+      return {
+        label: resolved.label,
+        testResult: probe.ok ? `Kioku 连接测试通过（${probe.baseUrl}）。` : `Kioku 连接测试未通过：${probe.reason}${probe.detail ? `（${probe.detail}）` : ""}`,
+      };
+    }
+    if (resolved.field === "lore.token") {
+      const conn = loreConnection(ctx.home);
+      if (!conn.baseUrl) throw new SettingsActionError("请先设置 Lore 的服务地址（baseUrl），再填写 Token。", 400);
+      saveLoreConnection(ctx.home, { baseUrl: conn.baseUrl, token: value });
+      ctx.runtime.memory.onConfigChanged();
+      ctx.releaseSessions();
+      emitSettingsChanged(ctx);
+      const probe = await testLoreConnection(ctx.home, {});
+      return {
+        label: resolved.label,
+        testResult: probe.ok ? `Lore 连接测试通过（${probe.baseUrl}）。` : `Lore 连接测试未通过：${probe.reason}`,
+      };
+    }
+  }
+
+  if (areaId === "storage") {
+    const secretMap: Record<string, keyof NonNullable<BackupSaveBody["secrets"]>> = {
+      "backup.password": "password",
+      "backup.sshPassword": "sshPassword",
+      "backup.sshKey": "sshKey",
+      "backup.s3AccessKey": "s3AccessKey",
+      "backup.s3SecretKey": "s3SecretKey",
+      "backup.webdavPassword": "webdavPassword",
+    };
+    const keyName = secretMap[resolved.field];
+    if (!keyName) throw new SettingsActionError(`不支持的备份密钥字段：${resolved.field}`, 400);
+    const current = ctx.runtime.backup.view().settings;
+    updateBackupSettings(ctx, {
+      revision: ctx.runtime.settings.get().revision,
+      backup: current,
+      secrets: { [keyName]: value },
+    });
+    const test = await testBackupConnection(ctx);
+    return {
+      label: resolved.label,
+      testResult: test.ok ? "备份目标连接测试通过。" : `备份目标连接测试未通过：${test.error}`,
+    };
+  }
+
+  throw new SettingsActionError(`暂不支持保存 ${areaId}.${field}。`, 400);
+}

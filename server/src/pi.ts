@@ -183,7 +183,7 @@ const TURN_META_TOOLS = new Set([
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
   "update_routine", "delete_routine", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
-  "set_avatar", "overview", "search_plugins", "tool_search",
+  "set_avatar", "overview", "search_plugins", "tool_search", "show_settings", "update_settings", "request_secret",
 ]);
 
 function formatTurnElapsed(ms: number): string {

@@ -102,6 +102,7 @@ const TERMINATING_TOOLS = new Set([
   "ask_user",
   "login",
   "fill_new_password",
+  "request_secret",
   "send_card",
   "message_assistant",
   "message_group",
@@ -169,7 +170,7 @@ export interface TurnOutcome {
 /** 成功调用这些工具代表把活继续交出去异步执行，本轮收尾不推过渡语。 */
 const DISPATCH_TOOLS = new Set(["start_job", "message_assistant", "message_group", "open_topic", "hand_back", "reply_job"]);
 /** 这些工具在出审批/登录卡并结束本轮时已独立推送专用通知，本轮收尾不再重复推。 */
-const APPROVAL_TOOLS = new Set(["ask_user", "login", "fill_new_password"]);
+const APPROVAL_TOOLS = new Set(["ask_user", "login", "fill_new_password", "request_secret"]);
 
 interface PendingEvent {
   text: string;

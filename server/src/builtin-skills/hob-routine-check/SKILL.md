@@ -3,6 +3,7 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
+  checked: 2026-12-10
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---
 

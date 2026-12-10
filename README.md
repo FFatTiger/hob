@@ -12,13 +12,19 @@ hands longer work to background jobs, and checks with you when your rules say a 
 ![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
+[Website](https://hob-bot.com) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
 
 </div>
 
 > The interface is available in English and Chinese. Hob is a single-user app that runs on your own machine or server with your own model API keys.
 
 ![The main assistant hands a request to a job: the side panel follows the job's live steps, and the result comes back into the chat](docs/screenshots/en/assistant.webp)
+
+## Home
+
+Hob opens on a home page that shows what is going on across your assistants: what waits for your answer, what is running, today's schedules and finished work, your apps, and a few suggestions drawn from the work in flight. **Edit home** chooses and arranges its modules. A narrow rail on the left reaches the feed, apps, favorites, the knowledge base and plugins in one click.
+
+![Home: what waits for you, what is running, today's schedule, your apps and suggestions](docs/screenshots/en/home.png)
 
 ## How it works
 
@@ -29,13 +35,11 @@ hands longer work to background jobs, and checks with you when your rules say a 
 - **Finished work becomes a skill.** When an approach is worth keeping, whoever did the work writes it up as a skill: the assistant for what it did itself, or the job when the assistant asks it to review. Later jobs use it, and every change is kept as a new version.
 - **The assistant comes to you when it should.** During the day Hob collects the things worth your attention from every assistant and hands them to the main assistant, which decides whether to bring them to you. Something you mentioned that will have a follow-up later, the assistant notes and comes back to on its own.
 
-## Home and feed
-
-Hob opens on a home page that shows what is going on across your assistants: what waits for your answer, what is running, today's schedules and finished work, your apps, and a few suggestions drawn from the work in flight. **Edit home** chooses and arranges its modules. A narrow rail on the left reaches the feed, apps, favorites, the knowledge base and plugins in one click.
+## Feed
 
 The feed is where assistants post what they found for you: news about the things you talked about, each with the page it came from. Discuss a post, save it, or mark it not interested, and the next round takes that into account. It sends no notifications; it waits for you to come and read.
 
-![Home: what waits for you, what is running and today's schedule; below it the feed, with posts in two columns and their source pages](docs/screenshots/en/home.png)
+![Feed: posts in two columns with their source pages, ready to discuss, save or dismiss](docs/screenshots/en/feed.png)
 
 ## Cards in the chat
 

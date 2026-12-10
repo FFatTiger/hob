@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   cpSync,
   createReadStream,
   existsSync,
@@ -56,8 +58,31 @@ export class NewerBackupVersionError extends Error {
   }
 }
 
+interface HobLockPayload {
+  pid?: number;
+  port?: number;
+  token?: string;
+  startedAt?: string;
+}
+
+export interface HobLockHandle {
+  updatePort: (port: number) => void;
+  release: () => void;
+}
+
 export function hobLockPath(home: string): string {
   return join(systemDir(home), "hob.lock");
+}
+
+function readHobLock(home: string): HobLockPayload | undefined {
+  const path = hobLockPath(home);
+  if (!existsSync(path)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return raw && typeof raw === "object" ? (raw as HobLockPayload) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function isPidAlive(pid: number): boolean {
@@ -70,33 +95,84 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+export function formatHobRunningStartupError(home: string, running: { pid?: number; port?: number }): string {
+  const pidPart = typeof running.pid === "number" ? `，PID ${running.pid}` : "";
+  const portPart = typeof running.port === "number" && running.port > 0 ? `，端口 ${running.port}` : "";
+  return `Hob 已在运行（数据目录 ${home}${pidPart}${portPart}）。请先停止现有进程，或通过 HOB_HOME 指定其他数据目录。`;
+}
+
+/** 原子抢占数据目录锁：阻止多个 Hob 进程同时写入同一 HOB_HOME，并自动清理已退出进程的陈旧锁文件。 */
+export function claimHobLock(home: string, port: number): HobLockHandle {
+  const path = hobLockPath(home);
+  mkdirSync(dirname(path), { recursive: true });
+  const token = randomUUID();
+  const startedAt = new Date().toISOString();
+  const serialize = (currentPort: number) => `${JSON.stringify({ pid: process.pid, port: currentPort, token, startedAt })}\n`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(path, serialize(port), { flag: "wx", mode: 0o600 });
+      try { chmodSync(path, 0o600); } catch { /* Windows 等平台忽略 */ }
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const running = checkHobRunning(home);
+      if (running.running) throw new Error(formatHobRunningStartupError(home, running));
+      if (attempt === 0) {
+        rmSync(path, { force: true });
+        continue;
+      }
+      throw new Error(formatHobRunningStartupError(home, checkHobRunning(home)));
+    }
+  }
+
+  let released = false;
+  return {
+    updatePort: (actualPort: number) => {
+      if (released) return;
+      const current = readHobLock(home);
+      if (current?.pid !== process.pid || current.token !== token) return;
+      writeFileSync(path, serialize(actualPort), { mode: 0o600 });
+    },
+    release: () => {
+      if (released) return;
+      released = true;
+      try {
+        const current = readHobLock(home);
+        if (current?.pid === process.pid && (!current.token || current.token === token)) {
+          rmSync(path, { force: true });
+        }
+      } catch {
+        // 已被清理
+      }
+    },
+  };
+}
+
 export function acquireHobLock(home: string, port: number): () => void {
   const path = hobLockPath(home);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() })}\n`);
+  writeFileSync(path, `${JSON.stringify({ pid: process.pid, port, startedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
   return () => {
     try {
-      const raw = JSON.parse(readFileSync(path, "utf8")) as { pid?: number };
-      if (raw.pid === process.pid) rmSync(path, { force: true });
+      const raw = readHobLock(home);
+      if (raw?.pid === process.pid) rmSync(path, { force: true });
     } catch {
       // 已被清理
     }
   };
 }
 
-export function checkHobRunning(home: string): { running: boolean; reason?: string } {
-  const path = hobLockPath(home);
-  if (!existsSync(path)) return { running: false };
-  try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as { pid?: number; port?: number };
-    if (typeof raw.pid === "number" && isPidAlive(raw.pid)) {
-      return {
-        running: true,
-        reason: `Hob 正在运行（数据目录 ${home}，PID ${raw.pid}${raw.port ? `，端口 ${raw.port}` : ""}）。请先停止 Hob 再执行恢复。`,
-      };
-    }
-  } catch {
-    // 损坏的锁文件视作无效
+export function checkHobRunning(home: string): { running: boolean; pid?: number; port?: number; reason?: string } {
+  const raw = readHobLock(home);
+  if (raw && typeof raw.pid === "number" && isPidAlive(raw.pid)) {
+    const port = typeof raw.port === "number" && raw.port > 0 ? raw.port : undefined;
+    return {
+      running: true,
+      pid: raw.pid,
+      ...(port ? { port } : {}),
+      reason: `Hob 正在运行（数据目录 ${home}，PID ${raw.pid}${port ? `，端口 ${port}` : ""}）。请先停止 Hob 再执行恢复。`,
+    };
   }
   return { running: false };
 }

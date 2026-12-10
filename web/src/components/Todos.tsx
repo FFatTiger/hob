@@ -49,20 +49,17 @@ export function TodoList({ items, className = "" }: { items: TodoItem[]; classNa
   );
 }
 
-/** 这个会话里正在跑的任务：标题、开始时间，点了滚到那张卡。 */
-export type RunningJob = { id: string; title: string; since: string };
+/** 这个会话里正在跑的任务：标题、开始时间，itemId 是对话里它那张卡，点了滚到那张卡。 */
+export type RunningJob = { id: string; itemId: string; title: string; since: string };
 
-function toCard(id: string) {
-  document.getElementById(`job-${id}`)?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-}
 
 /**
  * 会话（单聊、综合、话题）里输入框上方那张小卡：这件事做到哪儿了。
  * 左边：助手在忙或有任务在跑时是转着的圈，没人在做时是暂停。中间是正在做的那项，最右边是 k/n 和细进度条。
  * 只有任务、没有待办时，这一条就是那个任务：中间写任务名，右边写用时。两样都没有就不出现。
- * 点开是只读的待办清单和在跑的任务，点任务滚到它的卡。
+ * 点开是只读的待办清单和在跑的任务，点任务滚到它的卡（toCard 由对话页给）。
  */
-export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = false }: { items?: TodoItem[]; jobs?: RunningJob[]; busy?: boolean }) {
+export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = false, toCard }: { items?: TodoItem[]; jobs?: RunningJob[]; busy?: boolean; toCard?: (job: RunningJob) => void }) {
   const [open, setOpen] = useState(false);
   // 收起时先播完收起的动画再卸掉清单
   const [closing, setClosing] = useState(false);
@@ -84,7 +81,7 @@ export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = fals
   const moving = busy || jobs.length > 0;
   return (
     <div className={`todostrip${open ? " open" : ""}`}>
-      <button className="todobar" aria-expanded={direct ? undefined : open} title={direct ? t("查看任务卡") : summary} onClick={() => (direct ? toCard(one.id) : toggle())}>
+      <button className="todobar" aria-expanded={direct ? undefined : open} title={direct ? t("查看任务卡") : summary} onClick={() => (direct ? toCard?.(one) : toggle())}>
         {moving ? <Icon key="spin" name="spin" size={14} w={2.4} className="todobar-ring spin" /> : <Icon key="pause" name="pause" size={14} className="todobar-ring" />}
         {/* 展开时清单里已经有正在做的那项，这一行只写「待办」，不重复 */}
         {(() => {
@@ -110,7 +107,7 @@ export const TodoStrip = memo(function TodoStrip({ items, jobs = [], busy = fals
             <ul className="todo-jobs">
               {jobs.map((job) => (
                 <li key={job.id}>
-                  <button onClick={() => toCard(job.id)} title={t("查看任务卡")}>
+                  <button onClick={() => toCard?.(job)} title={t("查看任务卡")}>
                     <Icon name="spin" size={14} w={2.4} className="spin" />
                     <span className="todo-text">{job.title}</span>
                     <small>{fmtElapsed(job.since)}</small>

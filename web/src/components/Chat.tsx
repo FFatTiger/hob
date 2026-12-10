@@ -20,6 +20,7 @@ import {
   expandPanel,
   getState,
   toggleSideCollapsed,
+  jumpToCurrentItem,
   focusComposer,
   groupById,
   groupChatItems,
@@ -356,15 +357,17 @@ function JumpToBottom({ show, busy, onClick }: { show: boolean; busy: boolean; o
 
 /** 这个对话里正在跑的任务，按卡片先后；交给输入框上方那一条显示。 */
 function runningJobs(s: Pick<State, "jobs">, items: Item[]): RunningJob[] {
-  const ids = [...new Set(items.flatMap((item) => (item.kind === "job" && s.jobs[item.jobId]?.status === "running" ? [item.jobId] : [])))];
-  return ids.map((id) => {
+  // 一个任务续做过会有几张卡，前面的停在当时那一轮；跳到最后那张（现在这一轮）
+  const cards = new Map<string, string>();
+  for (const item of items) if (item.kind === "job" && s.jobs[item.jobId]?.status === "running") cards.set(item.jobId, item.id);
+  return [...cards].map(([id, itemId]) => {
     const job = s.jobs[id]!;
-    return { id, title: job.title, since: job.startedAt ?? job.createdAt };
+    return { id, itemId, title: job.title, since: job.startedAt ?? job.createdAt };
   });
 }
 
 function sameRunningJobs(a: RunningJob[], b: RunningJob[]): boolean {
-  return a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.title === b[i]!.title && x.since === b[i]!.since);
+  return a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.itemId === b[i]!.itemId && x.title === b[i]!.title && x.since === b[i]!.since);
 }
 
 function TopicTitle({ topic }: { topic: AssistantTopicSummary }) {
@@ -877,9 +880,17 @@ function FollowUpStrip({ items, group, prefix, onPick }: { items?: string[]; gro
   );
 }
 
+/**
+ * 滚到任务卡：走对话里统一的跳转（和点引用、搜索结果一样）。卡片离屏幕远、被列表按需渲染省掉了（票 386），
+ * 或者在还没加载的那一段里，都能跳过去；按 DOM 找元素的做法在这几种情况下点了没反应。
+ */
+function toJobCard(job: RunningJob) {
+  void jumpToCurrentItem(job.itemId);
+}
+
 const ComposerTodoStrip = memo(function ComposerTodoStrip({ items, jobs, busy }: { items?: TodoItem[]; jobs: RunningJob[]; busy: boolean }) {
   useAppSelect((s) => (jobs.length > 0 ? s.tick : 0));
-  return <TodoStrip items={items} jobs={jobs} busy={busy} />;
+  return <TodoStrip items={items} jobs={jobs} busy={busy} toCard={toJobCard} />;
 });
 
 /** 输入框上方的待办和附件都在这里排成一列。 */

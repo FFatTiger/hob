@@ -70,6 +70,9 @@ function validateMcpEntry(
   if (entry.timeout !== undefined && (!Number.isSafeInteger(entry.timeout) || entry.timeout > 86_400)) {
     return { valid: false, reason: "timeout 必须是正整数（秒）" };
   }
+  if (entry.startTimeout !== undefined && (typeof entry.startTimeout !== "number" || !Number.isFinite(entry.startTimeout) || entry.startTimeout <= 0 || entry.startTimeout > 86_400)) {
+    return { valid: false, reason: "startTimeout 必须是大于 0 的数字（秒）" };
+  }
   if (entry.description !== undefined && entry.description.length > 300) return { valid: false, reason: "说明最多 300 字" };
   if (entry.exposure !== undefined && entry.exposure !== "direct" && entry.exposure !== "deferred") {
     return { valid: false, reason: "提供方式只支持 direct（直接提供）或 deferred（按需搜索）" };

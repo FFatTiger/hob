@@ -251,4 +251,58 @@ describe("shared plugin connections", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 30_000);
+
+  it("keeps cold start out of tool call timeout and reports startup timeout with stderr separately", async () => {
+    const instance = host(30);
+    const fixture = fileURLToPath(new URL("./fixtures/mcp-fixture.mjs", import.meta.url));
+    // 1. Slow initialize (1.2s) succeeds even when request timeout is 1s, including waking from idle or retrying state
+    instance.store.addCustom("slowinit", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 1,
+      startTimeout: 5,
+      env: { HOB_MCP_INIT_DELAY_MS: "1200" },
+    });
+    await instance.start();
+    expect(instance.states("slowinit")[0]?.status).toBe("connected");
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "first" })).content).toEqual([{ type: "text", text: "echo: first" }]);
+
+    // Wake from idle: slow initialize does not eat into 1s tool call timeout
+    await waitFor(() => instance.states("slowinit")[0]?.status === "idle", 5000);
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "woke" })).content).toEqual([{ type: "text", text: "echo: woke" }]);
+
+    // Call while restarting (error with scheduled retry): waits for connect then runs tool call
+    const services = (instance as unknown as { services: Map<string, { primary?: { client?: { close: () => Promise<void> } }; state: { status: string } }> }).services;
+    const slot = services.get(JSON.stringify(["slowinit", "slowinit"]))!;
+    await slot.primary!.client!.close();
+    await waitFor(() => slot.state.status === "error", 2000);
+    expect((await instance.call("slowinit", "slowinit", "echo", { message: "restarted" })).content).toEqual([{ type: "text", text: "echo: restarted" }]);
+
+    // 2. Startup timeout reports wait duration + stderr, distinct from call timeout
+    instance.store.addCustom("startfail", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 5,
+      startTimeout: 0.2,
+      env: { HOB_MCP_INIT_DELAY_MS: "1500", HOB_MCP_INIT_STDERR: "show" },
+    });
+    await instance.reload("startfail");
+    const failState = instance.states("startfail")[0];
+    expect(failState?.status).toBe("error");
+    expect(failState?.error).toContain("启动超时");
+    expect(failState?.error).toContain("200ms");
+    expect(failState?.error).toContain("正在初始化本地索引");
+
+    // 3. Tool call timeout still uses request timeout and reports MCP request timed out
+    instance.store.addCustom("calltimeout", {
+      command: process.execPath,
+      args: [fixture],
+      timeout: 1,
+      startTimeout: 5,
+      env: { HOB_MCP_NEVER: "yes" },
+    });
+    await instance.reload("calltimeout");
+    expect(instance.states("calltimeout")[0]?.status).toBe("connected");
+    await expect(instance.call("calltimeout", "calltimeout", "hang", {})).rejects.toThrow(/MCP request timed out after 1000ms/);
+  }, 20_000);
 });

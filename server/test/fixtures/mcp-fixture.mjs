@@ -63,7 +63,7 @@ process.stdin.on("data", (chunk) => {
 
 function handle(message) {
   if (message.method === "initialize") {
-    write({
+    const reply = () => write({
       jsonrpc: "2.0",
       id: message.id,
       result: {
@@ -72,6 +72,12 @@ function handle(message) {
         serverInfo: { name: "hob-fixture", version: "1.0" },
       },
     });
+    const delay = Number(process.env.HOB_MCP_INIT_DELAY_MS || 0);
+    if (process.env.HOB_MCP_INIT_STDERR) {
+      console.error(process.env.HOB_MCP_INIT_STDERR === "show" ? "正在初始化本地索引" : process.env.HOB_MCP_INIT_STDERR);
+    }
+    if (delay > 0) setTimeout(reply, delay);
+    else reply();
     return;
   }
   if (message.method === "notifications/initialized") return;
@@ -81,7 +87,7 @@ function handle(message) {
   }
   if (message.method === "tools/call") {
     const name = message.params?.name;
-    if (name === "hang" && process.env.HOB_MCP_NEVER === "1") return;
+    if (name === "hang" && (process.env.HOB_MCP_NEVER === "1" || process.env.HOB_MCP_NEVER === "yes")) return;
     if (name === "instance" && process.env.HOB_MCP_SLOW) {
       write({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: String(process.pid) }] } });
       return;

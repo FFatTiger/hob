@@ -311,6 +311,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     topicExists: (assistantId, topicId) => Boolean(runtime.store.assistantTopic(assistantId, topicId)),
     groupMember: (assistantId, groupId) => Boolean(runtime.store.group(groupId)?.members.includes(assistantId)),
     pendingRuns: (webhookId) => runtime.store.jobs().filter((job) => job.webhookId === webhookId && (job.status === "queued" || job.status === "running" || job.status === "waiting")).length,
+    pendingRunsForAssistant: (assistantId) => runtime.store.jobs().filter((job) => job.assistantId === assistantId && Boolean(job.webhookId) && (job.status === "queued" || job.status === "running" || job.status === "waiting")).length,
     onChange: () => runtime.bus.emit({ type: "webhooks" }),
   });
   runtime.proactive = new ProactiveServiceImpl(runtime);

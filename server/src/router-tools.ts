@@ -22,6 +22,7 @@ import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
+import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
@@ -1023,6 +1024,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         }
       },
     },
+    ...buildWebhookTools(runtime, assistantId, place),
     {
       name: "send_file",
       label: "发送文件",

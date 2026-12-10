@@ -23,6 +23,7 @@ import type {
   SavedSkill,
 } from "../../shared/types.ts";
 import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
@@ -191,7 +192,7 @@ export function jobResultHeader(job: Job): string {
 
 export function jobResultEvent(job: Job, prefix = jobResultHeader(job), skillTitles: string[] = [], toolCount = job.stats.reads + job.stats.commands + job.stats.edits, hint?: string): string {
   const status = job.status === "done" ? "已完成" : job.status === "stuck" ? "受阻" : job.status === "stopped" ? "已停止" : "失败";
-  const result = job.summary;
+  const result = job.summary ? redactWebhookSecrets(job.summary) : job.summary;
   const header = `${prefix}（${job.id}）${status}${job.durationMs !== undefined ? `，用时 ${duration(job.durationMs)}${job.expect ? `，预计 ${job.expect.minutes} 分钟` : ""}` : ""}。\n过程：工具操作 ${toolCount} 次，${skillTitles.length ? `用了技能${skillTitles.map((title) => `「${title}」`).join("")}` : "没用技能"}。${hint ? `\n${hint}` : ""}`;
   if (!result) return `${header}\n${job.statusReason ?? "没有结果"}`;
   return result.length > EVENT_SUMMARY_MAX
@@ -891,7 +892,7 @@ export class JobManager {
 
   /** 推一步给前端；同一个 id 到了就是替换。 */
   private emitStep(jobId: string, step: JobStep): void {
-    this.bus.emit({ type: "job_step", jobId, step });
+    this.bus.emit({ type: "job_step", jobId, step: redactDeep(step) });
   }
 
   /** 工具结果装进步骤：事件里只给 4KB，全文落盘给路径（详情页要全文时拉 transcript）。 */
@@ -1097,6 +1098,7 @@ export class JobManager {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
+      ...(job.webhookId ? { externalDriven: true, webhookId: job.webhookId } : {}),
     };
 
     if (job.routineId) {
@@ -1474,7 +1476,11 @@ export class JobManager {
     signal?.addEventListener("abort", cancel, { once: true });
     const sentence = (value: string) => /[。！？.!?]\s*$/.test(value) ? value : `${value}。`;
     const text = `任务「${job.title}」（${job.id}）在等你回复：${sentence(input.title)}${input.detail ? sentence(input.detail) : ""}选项：${input.options.map((option) => `${option.key} ${option.label}${option.key === input.recommended ? "（推荐）" : ""}`).join("、")}。`;
-    const questionDetails: EventDetails = { job: { id: job.id, round: job.rounds?.length ?? 0, kind: "question" }, workDone: false };
+    const questionDetails: EventDetails = {
+      job: { id: job.id, round: job.rounds?.length ?? 0, kind: "question" },
+      workDone: false,
+      ...(job.webhookId ? { externalDriven: true, webhookId: job.webhookId } : {}),
+    };
     let delivered = false;
     if (delegationId) {
       delivered = await this.runtime.router.relay(job.assistantId, text, delegationId, questionDetails).catch((error) => {
@@ -1614,7 +1620,11 @@ export class JobManager {
             }
             const lines = jobProcessLines(steps, this.runtime.settings.settings.general.timezone, new Date(now)).slice(0, 10);
             const text = `${prefix}（${job.id}）已运行 ${Math.floor(elapsed / 60_000)} 分钟，超过预计的 ${job.expect.minutes} 分钟（${source}）。\n最近的过程（新的在前）：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-            void this.notifyAssistant(job, text, { job: { id: job.id, round: job.rounds?.length ?? 0, kind: "timeout" }, workDone: false }).catch((error) => console.error("任务超时通知失败：", error));
+            void this.notifyAssistant(job, text, {
+              job: { id: job.id, round: job.rounds?.length ?? 0, kind: "timeout" },
+              workDone: false,
+              ...(job.webhookId ? { externalDriven: true, webhookId: job.webhookId } : {}),
+            }).catch((error) => console.error("任务超时通知失败：", error));
           }
         }
       }

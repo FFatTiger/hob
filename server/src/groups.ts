@@ -25,6 +25,7 @@ import {
 } from "./session-tail.ts";
 import { patchOverrides } from "./topic-config.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
+import { createStreamRedactor, redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
@@ -69,6 +70,7 @@ interface WavePushCandidate {
 export interface DeliverEventOptions {
   workDone?: boolean;
   userInitiated?: boolean;
+  externalDriven?: boolean;
   bypassBusy?: boolean;
   files?: string[];
 }
@@ -85,6 +87,7 @@ interface Wave {
   epoch: number;
   finalSpeaker?: string;
   userInitiated: boolean;
+  externalDriven?: boolean;
   bypassBusy: boolean;
   /** 触及 MAX_WAVE_TURNS 后另起了群主收尾波次：原波次不再另行推送 */
   handedToWrapUp?: boolean;
@@ -116,6 +119,8 @@ interface RunningTurn {
   event?: true;
   /** 这一条还没出条目时攒着的开头：可能是 NO_REPLY，确定不是再推 */
   pending?: string;
+  /** 流式脱敏器：防止跨分片吐出 Webhook 密钥 */
+  redactor?: ReturnType<typeof createStreamRedactor>;
   /** 这一轮以 NO_REPLY 收尾：收到了用户消息的话，替它挂 👀 */
   silent?: boolean;
 }
@@ -1126,6 +1131,7 @@ export class GroupManager {
     const options = typeof workDoneOrOptions === "boolean" ? { workDone: workDoneOrOptions } : workDoneOrOptions;
     const workDone = options.workDone ?? true;
     const userInitiated = Boolean(options.userInitiated);
+    const externalDriven = Boolean(options.externalDriven);
     const bypassBusy = Boolean(options.bypassBusy || userInitiated);
     const wave: Wave = {
       turns: 0,
@@ -1133,6 +1139,7 @@ export class GroupManager {
       pending: 0,
       epoch: this.epochs.get(gid) ?? 0,
       userInitiated,
+      ...(externalDriven ? { externalDriven: true } : {}),
       bypassBusy,
       memoryStartSeq: this.lastTimelineSeq(gid) + 1,
       memoryUserItems: [],
@@ -1180,6 +1187,7 @@ export class GroupManager {
           pending: 0,
           epoch: wave.epoch,
           userInitiated: wave.userInitiated,
+          ...(wave.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: wave.bypassBusy,
           ...(wave.memoryStartSeq !== undefined ? { memoryStartSeq: wave.memoryStartSeq } : {}),
           memoryUserItems: wave.memoryUserItems ?? [],
@@ -1225,6 +1233,7 @@ export class GroupManager {
         event === undefined || workDone || hasDirectUserMessage,
         {
           userInitiated: wave.userInitiated,
+          ...(wave.externalDriven ? { externalDriven: true } : {}),
           bypassBusy: wave.bypassBusy,
           ...(recallQuery ? { memoryRecallQuery: recallQuery } : {}),
         },
@@ -1414,9 +1423,12 @@ export class GroupManager {
   }
 
   /** 成员的一条回复开始输出：分配条目 id，先写一条流式条目，再按 delta 推给前端。 */
-  delta(gid: string, assistantId: string, delta: string): void {
+  delta(gid: string, assistantId: string, rawDelta: string): void {
     const turn = this.turns.get(`${gid}@${assistantId}`);
     if (!turn) return;
+    turn.redactor ??= createStreamRedactor();
+    let delta = turn.redactor.push(rawDelta);
+    if (!delta) return;
     if (!turn.itemId) {
       // 开头几个字还可能是 NO_REPLY：先攒着，确定不是再连同攒的一起推
       turn.pending = (turn.pending ?? "") + delta;
@@ -1427,16 +1439,22 @@ export class GroupManager {
       turn.itemId = item.id;
       this.bus.emit({ type: "group-item", groupId: gid, item });
     }
-    this.bus.emit({ type: "group-delta", groupId: gid, itemId: turn.itemId, text: delta });
+    this.bus.emit({ type: "group-delta", groupId: gid, itemId: turn.itemId, text: redactWebhookSecrets(delta) });
   }
 
   /** 说完一条：完整正文按同一个 id 再写一行（后者覆盖前面的）；下一段文字是另一条。 */
-  settle(gid: string, assistantId: string, text: string): void {
+  settle(gid: string, assistantId: string, rawText: string): void {
     const turn = this.turns.get(`${gid}@${assistantId}`);
     if (!turn) return;
+    const text = redactWebhookSecrets(rawText);
     const id = turn.itemId;
+    if (id && turn.redactor) {
+      const tail = turn.redactor.flush();
+      if (tail) this.bus.emit({ type: "group-delta", groupId: gid, itemId: id, text: tail });
+    }
     turn.itemId = undefined;
     turn.pending = undefined;
+    turn.redactor = undefined;
     // NO_REPLY 这个词永远不显示：去掉之后什么都不剩，就当作这一段没说；事件那一轮回了 NO_REPLY 的这一段整段不写
     const visible = turn.event && saysNoReply(text) ? "" : stripNoReply(text);
     if (saysNoReply(text)) turn.silent = true;
@@ -1509,8 +1527,8 @@ export class GroupManager {
       });
   }
 
-  private append(gid: string, item: NewGroupItem, id = this.nextId(gid)): GroupItem {
-    const full = { ...item, id, at: new Date().toISOString() } as GroupItem;
+  private append(gid: string, rawItem: NewGroupItem, id = this.nextId(gid)): GroupItem {
+    const full = redactDeep({ ...rawItem, id, at: new Date().toISOString() } as GroupItem);
     this.store.appendGroupItem(gid, full);
     this.syncGroupHead(gid, full);
     return full;

@@ -2,6 +2,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ConversationRef, GroupItem, HistoryMatch, HistorySearchResult } from "../../shared/types.ts";
 import { saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
+import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { textOfContent } from "./transcript.ts";
 import type { Store } from "./store.ts";
 
@@ -47,7 +48,8 @@ export async function searchHistory(store: Store, options: { query?: string; sta
       : ref.kind === "group"
         ? groupNames.get(ref.id) ?? ref.id
         : topicNames.get(ref.id) ?? ref.id;
-  const add = (ref: ConversationRef, item: { id: string; speaker: string; at: string; text: string }) => {
+  const add = (ref: ConversationRef, rawItem: { id: string; speaker: string; at: string; text: string }) => {
+    const item = { ...rawItem, text: redactWebhookSecrets(rawItem.text) };
     if (!item.text.trim() || !words.every((word) => item.text.toLocaleLowerCase().includes(word))) return;
     const starred = marked.has(key(ref, item.id));
     if (options.starred && !starred) return;

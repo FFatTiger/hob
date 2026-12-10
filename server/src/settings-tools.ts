@@ -153,6 +153,7 @@ export function buildSettingsTools(
                       {
                         tag: "input",
                         name: "secret",
+                        label: t("密钥"),
                         input_type: "password",
                         placeholder: t("请输入{label}", { label: resolved.label }),
                         required: true,

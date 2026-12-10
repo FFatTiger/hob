@@ -3,6 +3,7 @@ name: hob-cards
 description: 卡片里要用标题、分栏、折叠、输入框、选择、日期、开关、按钮或表单之前读：send_card 里这些组件的写法。只放普通 Markdown（列表、表格）的卡片不用读。
 metadata:
   title: 写卡片
+  sources: server/src/card-markdown.ts server/src/cards.ts
 ---
 
 # 写卡片

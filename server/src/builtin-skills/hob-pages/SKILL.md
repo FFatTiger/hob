@@ -3,6 +3,7 @@ name: hob-pages
 description: 用 show_page 做页面之前读：页面里现成的样式（并列卡片、左右对比、步骤、关键数字、提示框、标签、图）怎么用，颜色用哪些变量。
 metadata:
   title: 做页面
+  sources: shared/page-shell.ts server/src/pages.ts
 ---
 
 # 做页面

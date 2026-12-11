@@ -85,6 +85,13 @@ if (!metadataOnly) {
     void flush().finally(() => exit(exitCode));
   };
   process.on("beforeExit", () => { if (!flushing) void flush(); });
+  // exit 在 program 的回调里（不在 await 链上）被调用时，抛出的标记到不了下面的 catch：在这里接住，照样 flush 再退出
+  const exitFromCallback = (error) => {
+    if (error && typeof error === "object" && exitToken in error) { void flush().finally(() => exit(exitCode)); return; }
+    throw error;
+  };
+  process.on("uncaughtException", exitFromCallback);
+  process.on("unhandledRejection", exitFromCallback);
 }
 const { program } = await import(${JSON.stringify(moduleUrl)});
 inProgram = true;

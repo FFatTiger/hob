@@ -230,7 +230,7 @@ describe("前端失败路径", () => {
     await toggle.click();
     await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
     await page.locator(".rail-plugins").click();
-    await page.locator(".plugin-content").getByRole("button", { name: /GitHub/ }).click();
+    await page.locator(".setnav").getByRole("button", { name: /GitHub/ }).click();
     await expect.poll(() => page.locator(".plugin-content").getByRole("switch", { name: "Hob" }).getAttribute("aria-checked")).toBe("false");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/?mock=1&scene=plugin-demo&lang=zh-CN`);

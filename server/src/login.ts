@@ -2,7 +2,7 @@ import type { Frame, Page } from "playwright-core";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, LoginAutoEntry, LoginEntryApproval } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { DesktopToolSession, openDesktopBrowser, rememberFilledSecret } from "./desktop-tools.ts";
+import { DesktopToolSession, openDesktopBrowser, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
 import { readLoginAuto, saveLoginAuto } from "./login-auto.ts";
 import { totpCode } from "./totp.ts";
 import {
@@ -112,7 +112,7 @@ async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameI
   let inputs: ScannedInput[];
   try {
     // index 是在这个 frame 全部 input 里的位置（含隐藏的），填写时用 locator("input").nth(index) 按它找回同一个框
-    inputs = await frame.locator("input").evaluateAll((elements) => {
+    inputs = await frame.locator("input").evaluateAll(pageFunction((elements: Element[]) => {
       const forms: HTMLFormElement[] = [];
       return elements.flatMap((element, index) => {
         const input = element as HTMLInputElement;
@@ -127,7 +127,7 @@ async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameI
         const isSearch = type === "search" || input.getAttribute("role")?.toLowerCase() === "searchbox" || Boolean(input.closest('[role="search"]'));
         return [{ type, autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: type === "password" ? "" : input.value, index, formIndex, isSearch }];
       });
-    });
+    }));
   } catch { return { inputs: [] }; } // frame 在扫描时跳走（或已卸载）就当没有
   const password = inputs.find((input) => input.type === "password" && input.autocomplete === "current-password") ?? inputs.find((input) => input.type === "password");
   const passwordIndex = password?.index;
@@ -494,7 +494,7 @@ async function verifyLoginFill(
   expectedPasswordLength: number,
 ): Promise<string | undefined> {
   const frame = frameOf(page, info);
-  const read = () => frame.locator("input").evaluateAll((elements, arg: { usernameIndex?: number; passwordIndex?: number }) => {
+  const read = () => frame.locator("input").evaluateAll(pageFunction((elements: Element[], arg: { usernameIndex?: number; passwordIndex?: number }) => {
     const list = elements as HTMLInputElement[];
     const usernameEl = arg.usernameIndex === undefined ? undefined : list[arg.usernameIndex];
     const passwordEl = arg.passwordIndex === undefined ? undefined : list[arg.passwordIndex];
@@ -529,7 +529,7 @@ async function verifyLoginFill(
       passwordLength: passwordEl && passwordEl.type.toLowerCase() === "password" ? passwordEl.value.length : undefined,
       submitDisabled: submitBtn ? isDisabled(submitBtn) : false,
     };
-  }, { usernameIndex: fields.usernameIndex, passwordIndex: fields.passwordIndex });
+  }), { usernameIndex: fields.usernameIndex, passwordIndex: fields.passwordIndex });
 
   const diagnose = (state: { username?: string; passwordLength?: number; submitDisabled?: boolean }): string | undefined => {
     const missing: string[] = [];

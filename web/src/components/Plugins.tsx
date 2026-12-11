@@ -15,6 +15,7 @@ import { PluginDetail } from "./PluginDetail.tsx";
 import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
+import { filterMarket, pluginCategories } from "./plugin-market.ts";
 import "./plugins.css";
 
 export function pluginName(manifest: Record<string, unknown>, id: string) {
@@ -59,15 +60,21 @@ export function PluginIcon({ name: _name, id, manifest, source }: { name: string
 
 export function PluginNav({ narrow, page, pluginId, view, catalog, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
   const choose = (next: PluginPage) => { onSelectMarket?.(); openPlugins(null, next); };
+  const installedCount = view?.plugins.length ?? 0;
+  const marketCount = (catalog?.plugins.length ?? 0) + (catalog?.apps?.length ?? 0);
   if (narrow) return <nav className="hob-chips plugin-categories" aria-label={t("插件分类")}>
-    <button className={`hob-chip${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>{t("已安装")}</button>
-    <button className={`hob-chip${page === "market" ? " on" : ""}`} onClick={() => choose("market")}>{t("市场")}</button>
+    <button className={`hob-chip${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>
+      {t("已安装")}{view ? <span className="plugin-chip-count">{installedCount}</span> : null}
+    </button>
+    <button className={`hob-chip${page === "market" ? " on" : ""}`} onClick={() => choose("market")}>
+      {t("市场")}{catalog ? <span className="plugin-chip-count">{marketCount}</span> : null}
+    </button>
   </nav>;
   return <nav className="setnav" aria-label={t("插件分类")}>
     <SetNavHead title={t("插件")} onBack={closePlugins} />
     <div className="setnav-scroll">
     <button className={`navrow plugin-market-nav${!pluginId && page !== "new" ? " sel" : ""}`} onClick={() => choose("market")}><Icon name="plugin" size={18} />{t("市场")}</button>
-    <div className="knowledge-label">{t("已安装的插件")}</div>
+    <div className="knowledge-label">{t("已安装的插件")}{view ? <span className="plugin-label-count">{installedCount}</span> : null}</div>
     {sortInstalled(view?.plugins ?? []).map((item) => {
       const name = pluginName(item.manifest, item.plugin.id);
       const badge = pluginOverallStatus(item);
@@ -161,15 +168,6 @@ export function PluginRow({
   );
 }
 
-function pluginCategories(manifest: Record<string, unknown>, hasProviders?: boolean): string[] {
-  const categories = hobExtension(manifest).categories;
-  const list = Array.isArray(categories) ? categories.filter((value): value is string => typeof value === "string" && !!value) : [];
-  if (hasProviderContribution(manifest, hasProviders) && !list.includes("providers")) {
-    return ["providers", ...list];
-  }
-  return list;
-}
-const CATEGORY_ORDER = ["providers", "communication", "productivity", "development", "data", "search", "design", "media", "finance", "home", "other"];
 function categoryName(slug: string): string {
   return ({ providers: t("供应商"), communication: t("沟通"), productivity: t("效率"), development: t("开发工具"), data: t("数据"), search: t("搜索"), design: t("设计"), media: t("媒体"), finance: t("财务"), home: t("家居"), other: t("其他") } as Record<string, string>)[slug] ?? slug;
 }
@@ -357,14 +355,18 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const installed = sortInstalled(view?.plugins ?? []);
   const available = (catalog?.plugins ?? []).filter(item => !item.installed && !item.error);
   const sources = catalog?.sources ?? [];
-  const usable = (catalog?.plugins ?? []).filter(item => !item.error);
-  const categories = [...new Set(usable.flatMap(item => pluginCategories(item.manifest, item.hasProviders)))].sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 1 || 99) - (CATEGORY_ORDER.indexOf(b) + 1 || 99));
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = typeFilter === "apps" ? [] : (catalog?.plugins ?? []).filter(item => (sourceFilter === "all" || item.source === sourceFilter)
-    && (category === "all" || pluginCategories(item.manifest, item.hasProviders).includes(category))
-    && words.every(word => [item.id, pluginName(item.manifest, item.id), pluginSummaryText(item.manifest, pluginDescription(item.manifest, item.id)), pluginPublisher(item.manifest), ...pluginCategories(item.manifest, item.hasProviders).map(categoryName)].some(value => value.toLowerCase().includes(word))));
-  const shownApps = typeFilter === "plugins" ? [] : (catalog?.apps ?? []).filter(item => (sourceFilter === "all" || item.source === sourceFilter)
-    && words.every(word => [item.id, item.manifest?.name ?? "", item.manifest?.description ?? "", item.sourceName ?? ""].some(value => value.toLowerCase().includes(word))));
+  const { categories, shownPlugins: shown, shownApps, typeCounts, categoryCounts, sourceCounts } = filterMarket({
+    plugins: catalog?.plugins ?? [],
+    apps: catalog?.apps ?? [],
+    sources,
+    query,
+    typeFilter,
+    category,
+    sourceFilter,
+    getPluginName: pluginName,
+    getPluginDescription: pluginDescription,
+    getCategoryName: categoryName,
+  });
   const hasProviderCards = shown.some((item) => hasProviderContribution(item.manifest, item.hasProviders));
   const startInstallApp = async (item: CatalogAppItem, opts: { assistantId: string; values: Record<string, unknown>; start: boolean }) => {
     setInstallBusy(true);
@@ -404,12 +406,12 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => setQuery(event.target.value)} /></label>
     <div className="hob-chips plugin-type-filter" role="tablist" aria-label={t("市场类型")}>
-      <button role="tab" aria-selected={typeFilter === "all"} className={`hob-chip${typeFilter === "all" ? " on" : ""}`} onClick={() => setTypeFilter("all")}>{t("全部")}</button>
-      <button role="tab" aria-selected={typeFilter === "plugins"} className={`hob-chip${typeFilter === "plugins" ? " on" : ""}`} onClick={() => setTypeFilter("plugins")}>{t("插件")}</button>
-      <button role="tab" aria-selected={typeFilter === "apps"} className={`hob-chip${typeFilter === "apps" ? " on" : ""}`} onClick={() => setTypeFilter("apps")}>{t("应用")}</button>
+      <button role="tab" aria-selected={typeFilter === "all"} className={`hob-chip${typeFilter === "all" ? " on" : ""}${catalog && typeCounts.all === 0 ? " is-empty" : ""}`} onClick={() => setTypeFilter("all")}>{t("全部")}{catalog ? <span className="plugin-chip-count">{typeCounts.all}</span> : null}</button>
+      <button role="tab" aria-selected={typeFilter === "plugins"} className={`hob-chip${typeFilter === "plugins" ? " on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`} onClick={() => setTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
+      <button role="tab" aria-selected={typeFilter === "apps"} className={`hob-chip${typeFilter === "apps" ? " on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`} onClick={() => { setTypeFilter("apps"); setCategory("all"); }}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
     </div>
-    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}`} onClick={() => setCategory("all")}>{t("全部")}</button>{categories.map(slug => <button key={slug} className={`hob-chip${category === slug ? " on" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}</button>)}</div>}
-    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}`} onClick={() => setSourceFilter("all")}>{t("全部来源")}</button>{sources.map(source => <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}`} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}</button>)}</div>}
+    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => setCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
+    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}${(sourceCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => setSourceFilter("all")}>{t("全部来源")}<span className="plugin-chip-count">{sourceCounts.all ?? 0}</span></button>{sources.map(source => { const count = sourceCounts[source.id] ?? 0; return <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
       <DelayedSkeleton kind="cards" count={4} />
     ) : !catalog && (catalogError || error) ? (

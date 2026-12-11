@@ -3,6 +3,7 @@
 import { statSync } from "node:fs";
 import { t } from "../../shared/i18n.ts";
 import type {
+  CardRecord,
   Group,
   GroupItem,
   GroupItemsPage,
@@ -30,10 +31,11 @@ import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
-import { cardHistoryLine } from "./cards.ts";
+import { cardHistoryLine, cardTitle, validateCard } from "./cards.ts";
+import { cardIsInteractive, formatCardIssues, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
-import { pushAssistantTurnEnd } from "./push.ts";
+import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { CWD_IMMUTABLE, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, topicCwdLockedByGroup, validateWorkspaceCwd } from "./workspace.ts";
 
@@ -307,7 +309,9 @@ export class GroupManager {
     let last = prev.last;
     let recentAssistantTimes = prev.recentAssistantTimes;
     if (written.kind === "assistant" && !written.streaming && written.text.trim().length > 0) {
-      last = written.speaker === SYSTEM ? { at: written.at, text: written.text } : { at: written.at, speaker: written.speaker, text: written.text };
+      // 预览用用户看得到的文字：正文里的卡片换成它的文字
+      const text = replyPlainText(written.text);
+      last = written.speaker === SYSTEM ? { at: written.at, text } : { at: written.at, speaker: written.speaker, text };
       if (!recentAssistantTimes.includes(written.at)) {
         recentAssistantTimes = [...recentAssistantTimes, written.at].sort().slice(-MAX_RECENT_ASSISTANT_TIMES);
       }
@@ -1359,6 +1363,8 @@ export class GroupManager {
         return `${who}：${parts.filter(Boolean).join("")}`;
       }
       case "assistant":
+        // 别的成员正文里写的卡片只留一行摘要（它自己的话在自己的会话里，是原文）
+        return `${who}：${replyHistoryText(item.text)}`;
       case "note":
         return `${who}：${item.text}`;
       case "job": {
@@ -1411,7 +1417,7 @@ export class GroupManager {
     });
     const jobIds = new Set(page.flatMap((item) => (item.kind === "job" ? [item.jobId] : [])));
     const approvalIds = new Set(page.flatMap((item) => (item.kind === "question" ? [item.approvalId] : [])));
-    const cardIds = new Set(page.flatMap((item) => (item.kind === "card" ? [item.cardId] : [])));
+    const cardIds = new Set(page.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])));
     const pageIds = new Set(page.map((item) => item.id));
     const starredIds = pageIds.size
       ? this.store.stars().filter((star) => star.conversation.kind === "group" && star.conversation.id === gid && pageIds.has(star.itemId)).map((star) => star.itemId)
@@ -1450,10 +1456,10 @@ export class GroupManager {
     this.bus.emit({ type: "group-delta", groupId: gid, itemId: turn.itemId, text: redactWebhookSecrets(delta) });
   }
 
-  /** 说完一条：完整正文按同一个 id 再写一行（后者覆盖前面的）；下一段文字是另一条。 */
-  settle(gid: string, assistantId: string, rawText: string): void {
+  /** 说完一条：完整正文按同一个 id 再写一行（后者覆盖前面的）；下一段文字是另一条。正文里的交互卡片建记录，id 跟着条目走。 */
+  settle(gid: string, assistantId: string, rawText: string): boolean {
     const turn = this.turns.get(`${gid}@${assistantId}`);
-    if (!turn) return;
+    if (!turn) return false;
     const text = redactWebhookSecrets(rawText);
     const id = turn.itemId;
     if (id && turn.redactor) {
@@ -1469,13 +1475,43 @@ export class GroupManager {
     if (!visible) {
       // 只流出了空白（工具调用前的换行）：把那条流式条目收掉，重启时才不会当成中断
       if (id) this.bus.emit({ type: "group-item", groupId: gid, item: this.append(gid, { kind: "assistant", speaker: assistantId, text: "" }, id) });
-      return;
+      return false;
     }
-    turn.text = turn.text ? `${turn.text}\n${visible}` : visible;
-    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible }, id ?? this.nextId(gid));
+    const plain = replyPlainText(visible);
+    turn.text = turn.text ? `${turn.text}\n${plain}` : plain;
+    const cards = this.inlineCards(gid, assistantId, visible);
+    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.length ? { cards } : {}) }, id ?? this.nextId(gid));
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
+    return cards.some(Boolean);
+  }
+
+  /** 回复正文里的卡片：要用户操作的那几张建记录（记下群 id，操作回到这个群），返回写到条目上的 cards；写法问题记给模型。 */
+  private inlineCards(gid: string, assistantId: string, text: string): (string | null)[] {
+    const parsed = parseReply(text);
+    const cardSegments = parsed.segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
+    if (!cardSegments.length) return [];
+    const cards = cardSegments.map((segment) => {
+      if (!cardIsInteractive(segment.card)) return null;
+      const validated = validateCard(segment.card);
+      const record: CardRecord = {
+        id: newId("c-"),
+        owner: { type: "assistant", assistantId },
+        groupId: gid,
+        card: validated.ok ? validated.value.card : segment.card,
+        status: "open",
+        createdAt: new Date().toISOString(),
+      };
+      const safe = redactDeep(record);
+      this.store.saveCard(safe);
+      this.bus.emit({ type: "card", card: safe });
+      pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: record.id, place: { groupId: gid }, title: cardTitle(record.card) });
+      return record.id;
+    });
+    const note = formatCardIssues(parsed.issues);
+    if (note) void this.runtime.router.remember(assistantId, note, { groupId: gid }).catch((error) => console.error("记卡片写法问题失败：", error));
+    return cards;
   }
 
   /** 卡片、文件、图片从会话落进时间线：发言人是这个成员，id 照 g-N 分配。 */

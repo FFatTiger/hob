@@ -455,13 +455,17 @@ function findFenceEnd(src: string, bodyStart: number, ch: string, count: number)
   return { bodyEnd: src.length, end: src.length, closed: false };
 }
 
-/** 代码块里的内容是不是只有一张 `<card>…</card>`（前后空白不算）：是就当卡片，不然照旧当代码。 */
+/** 代码块里的内容是不是只有一张 `<card>…</card>`（前后空白不算，没写 `</card>` 也算）：是就当卡片，不然照旧当代码。 */
 function cardOnlyInFence(inner: string): Block | null {
-  const m = inner.match(/^<card(\s[^>]*)?>([\s\S]*)<\/card>\s*$/i) || inner.match(/^<card(\s[^>]*)\/>\s*$/i);
-  if (!m) return null;
-  const selfClosing = !m[2] && m[0].trim().endsWith("/>");
-  const attrs = parseAttrs(m[1] ?? "");
-  return { kind: "card", attrs, body: selfClosing ? "" : (m[2] ?? ""), closed: true };
+  const m = inner.match(/^<card(\s[^>]*)?\/\s*$/i);
+  if (m) return { kind: "card", attrs: parseAttrs(m[1] ?? ""), body: "", closed: true };
+  const open = inner.match(/^<card(\s[^>]*)?>\n?([\s\S]*)$/i);
+  if (!open) return null;
+  // 卡片闭合了、后面还跟着别的东西：这个代码块装的不只是一张卡片，照旧当代码
+  if (/<\/card>[\s\S]*\S/.test(open[2]!)) return null;
+  const closed = /<\/card>\s*$/i.test(open[2]!);
+  const body = closed ? open[2]!.replace(/<\/card>\s*$/i, "") : open[2]!;
+  return { kind: "card", attrs: parseAttrs(open[1] ?? ""), body, closed };
 }
 
 interface Ctx {

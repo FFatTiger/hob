@@ -399,17 +399,19 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       // clientDataJSON 里的 challenge 是 base64url
       const clientChallenge = (data) => Buffer.from(String(data?.challenge ?? "").replace(/-/g, "+").replace(/_/g, "/"), "base64");
       if (url.pathname === "/__passkeys" && req.method === "GET") return send(200, JSON.stringify([...passkeyStore.values()]), { "content-type": "application/json" });
+      // 每次点按钮现取一个 challenge（用一次就作废，和真网站一样）
+      if (url.pathname === "/challenge" && req.method === "GET") { const challenge = newChallenge(); return send(200, JSON.stringify({ id: challenge.id, challenge: b64(challenge.bytes) }), { "content-type": "application/json" }); }
       if (url.pathname === "/logout") return send(302, "", { "set-cookie": "psession=; Path=/; Max-Age=0", location: "/login" });
       if (url.pathname === "/login" && req.method === "GET") {
         if (user()) return send(200, page("Example 钥匙站 · 账户", `<p>已登录：${user()}。</p><p><a href="/account/passkeys">通行密钥</a> · <a href="/logout">退出</a></p>`));
         if (url.searchParams.get("mode") === "password") return send(200, page("Example 钥匙站 · 登录", form("/login", [["用户名", `<input type="email" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
-        const challenge = newChallenge();
         return send(200, page("Example 钥匙站 · 登录", `<p>这个站只用通行密钥登录，没有密码框。</p><button type="button" id="signin">用通行密钥登录</button><p id="status"></p>${script(`
           document.getElementById("signin").onclick = async () => {
             try {
-              const credential = await navigator.credentials.get({ publicKey: { challenge: unb64(${JSON.stringify(b64(challenge.bytes))}), timeout: 60000, userVerification: "required" } });
+              const { id: challengeId, challenge } = await (await fetch("/challenge")).json();
+              const credential = await navigator.credentials.get({ publicKey: { challenge: unb64(challenge), timeout: 60000, userVerification: "required" } });
               const response = credential.response;
-              const res = await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId: ${JSON.stringify(challenge.id)}, id: b64(credential.rawId), userHandle: response.userHandle ? b64(response.userHandle) : "", authData: b64(response.authenticatorData), clientDataJSON: b64(response.clientDataJSON), signature: b64(response.signature) }) });
+              const res = await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId, id: b64(credential.rawId), userHandle: response.userHandle ? b64(response.userHandle) : "", authData: b64(response.authenticatorData), clientDataJSON: b64(response.clientDataJSON), signature: b64(response.signature) }) });
               const result = await res.json();
               status(result.ok ? "登录成功，欢迎 " + result.user + "。" : "登录失败：" + result.reason);
             } catch (error) { status("没有验成：" + error.name); }
@@ -450,20 +452,20 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
         if (!user()) return send(302, "", { location: "/login" });
         const handle = b64(createHash("sha256").update(user()).digest().subarray(0, 16));
         const mine = [...passkeyStore.values()].filter((entry) => entry.userName === user()).map((entry) => `<li>${entry.name}</li>`).join("");
-        const challenge = newChallenge();
         return send(200, page("Example 钥匙站 · 通行密钥", `<p>已登录：${user()}。</p><p>已有的通行密钥：</p><ul>${mine || "<li>（没有）</li>"}</ul><form id="add" onsubmit="return false"><label>给新密钥起个名字<input type="text" name="name" value="" placeholder="比如 Hob" required></label><button type="button" id="addkey">添加通行密钥</button></form><p id="status"></p>${script(`
           document.getElementById("addkey").onclick = async () => {
             const name = document.querySelector('#add input[name=name]').value.trim();
             if (!name) { status("先给密钥起个名字"); return; }
             try {
+              const { id: challengeId, challenge } = await (await fetch("/challenge")).json();
               const credential = await navigator.credentials.create({ publicKey: {
-                challenge: unb64(${JSON.stringify(b64(challenge.bytes))}), rp: { id: location.hostname, name: "Example 钥匙站" },
+                challenge: unb64(challenge), rp: { id: location.hostname, name: "Example 钥匙站" },
                 user: { id: unb64(${JSON.stringify(handle)}), name: ${JSON.stringify(user())}, displayName: ${JSON.stringify(user())} },
                 pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: 60000,
                 authenticatorSelection: { residentKey: "required", userVerification: "required" }, attestation: "none",
               } });
               const response = credential.response;
-              const res = await fetch("/account/passkeys", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId: ${JSON.stringify(challenge.id)}, name, id: b64(credential.rawId), attestationObject: b64(response.attestationObject), clientDataJSON: b64(response.clientDataJSON), publicKey: b64(response.getPublicKey()) }) });
+              const res = await fetch("/account/passkeys", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId, name, id: b64(credential.rawId), attestationObject: b64(response.attestationObject), clientDataJSON: b64(response.clientDataJSON), publicKey: b64(response.getPublicKey()) }) });
               const result = await res.json();
               status(result.ok ? "通行密钥「" + name + "」已添加" : "没有添加：" + result.reason);
             } catch (error) { status("没有创建：" + error.name); }

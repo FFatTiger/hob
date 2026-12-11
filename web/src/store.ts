@@ -265,6 +265,7 @@ export interface State {
   homeSuggestions: HomeSuggestion[]; // 首页输入框下面的推荐，服务端后台生成
   cards: Record<string, CardRecord>;
   settings: SettingsFile;
+  settingsError: string | null;
   locale: Locale;
   globalRules: { rules: Rule[] | null; error: string | null; busy: boolean };
   page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed";
@@ -496,6 +497,7 @@ function initial(): State {
     homeSuggestions: [],
     cards: {},
     settings: { revision: 0, settings: EMPTY_SETTINGS },
+    settingsError: null,
     locale: initialLocale,
     globalRules: { rules: null, error: null, busy: false },
     stars: [],
@@ -825,18 +827,28 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
 let settingsWrite: Promise<void> = Promise.resolve();
 
 /** 同一页面的设置依次写入，避免连续操作使用同一 revision 相互覆盖。 */
-export function saveSettings(patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)): Promise<boolean> {
-  const result = settingsWrite.then(() => writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch));
+export function saveSettings(
+  patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch),
+  options?: { quiet?: boolean },
+): Promise<boolean> {
+  const result = settingsWrite.then(() =>
+    writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch, options?.quiet),
+  );
   settingsWrite = result.then(() => undefined, () => undefined);
   return result;
 }
 
-/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。 */
-async function writeSettings(patch: SettingsPatch): Promise<boolean> {
+/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。quiet 时不在底部另弹提示条（由设置页就地提示）。 */
+async function writeSettings(patch: SettingsPatch, quiet = false): Promise<boolean> {
   const before = state.settings;
   const optimistic: SettingsFile = { revision: before.revision, settings: mergeSettings(before.settings, patch) };
   const optimisticLocale = optimistic.settings.general.locale;
-  set({ settings: optimistic, ...(optimisticLocale ? { locale: optimisticLocale } : {}), theme: optimistic.settings.general.theme });
+  set({
+    settings: optimistic,
+    settingsError: null,
+    ...(optimisticLocale ? { locale: optimisticLocale } : {}),
+    theme: optimistic.settings.general.theme,
+  });
   if (optimisticLocale) applyLocale(optimisticLocale);
   if (patch.general?.theme) {
     flashThemeSwitch();
@@ -845,7 +857,12 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
   try {
     const next = await api.putSettings(before.revision, patch);
     const nextLocale = next.settings.general.locale;
-    set({ settings: next, ...(nextLocale ? { locale: nextLocale } : {}), theme: next.settings.general.theme });
+    set({
+      settings: next,
+      settingsError: null,
+      ...(nextLocale ? { locale: nextLocale } : {}),
+      theme: next.settings.general.theme,
+    });
     if (nextLocale) applyLocale(nextLocale);
     applyLook(next.settings.general.theme, state.palette);
     if (patch.models) refreshGroupProfiles();
@@ -862,10 +879,17 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
       } catch {
         set({ settings: before });
       }
-      set({ notice: t("设置已在别处修改，已刷新") });
+      const message = t("设置已在别处修改，已刷新");
+      set({ settingsError: message, ...(quiet ? {} : { notice: message }) });
       return false;
     }
-    set({ settings: before, theme: before.settings.general.theme, notice: t("保存失败：{error}", { error: errText(e) }) });
+    const message = t("保存失败：{error}", { error: errText(e) });
+    set({
+      settings: before,
+      theme: before.settings.general.theme,
+      settingsError: message,
+      ...(quiet ? {} : { notice: message }),
+    });
     applyLook(before.settings.general.theme, state.palette);
     return false;
   }

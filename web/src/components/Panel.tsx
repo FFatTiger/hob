@@ -1318,7 +1318,7 @@ function RoutineEditor({ id }: { id: string }) {
 }
 
 function useAssistantSave(aid: string) {
-  const [message, setMessage] = useSaveMessage();
+  const [message, setMessage, clear] = useSaveMessage();
   const [busy, setBusy] = useState(false);
   const save = async (patch: Partial<Assistant> & { look?: LookPatch }) => {
     setBusy(true);
@@ -1327,17 +1327,17 @@ function useAssistantSave(aid: string) {
     setMessage(error ?? t("已保存"));
     return !error;
   };
-  return { save, busy, message, fail: (error: string) => setMessage(error) };
+  return { save, busy, message, clear, fail: (error: string) => setMessage(error) };
 }
 
 function PanelSaveStatus({ message }: { message: string | null }) {
   return <SaveMessage message={message} />;
 }
 
-function PanelText({ value, multiline, placeholder, long, label, save }: { value: string; multiline?: boolean; placeholder?: string; long?: boolean; label?: string; save: (text: string) => Promise<boolean> }) {
+function PanelText({ value, multiline, placeholder, long, label, save, onEdit }: { value: string; multiline?: boolean; placeholder?: string; long?: boolean; label?: string; save: (text: string) => Promise<boolean>; onEdit?: () => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const props = { value: text, placeholder, "aria-label": label ?? (multiline && long ? t("补充提示词") : undefined), onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(e.target.value), onBlur: () => { if (text !== value) void save(text).then((ok) => { if (!ok) setText(value); }); }, onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !long) { e.preventDefault(); e.currentTarget.blur(); } } };
+  const props = { value: text, placeholder, "aria-label": label ?? (multiline && long ? t("补充提示词") : undefined), onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setText(e.target.value); onEdit?.(); }, onBlur: () => { if (text !== value) void save(text).then((ok) => { if (!ok) setText(value); }); }, onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !long) { e.preventDefault(); e.currentTarget.blur(); } } };
   return <label className={`field${long ? " instructions-field" : ""}`}>{multiline ? <textarea rows={long ? 8 : 2} {...props} /> : <input {...props} />}</label>;
 }
 
@@ -1735,7 +1735,7 @@ function RuleRow({ aid, rule, topic = false, parentLabel, onUpdate, onDelete, on
   const [text, setText] = useState(rule.text);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useSaveMessage();
+  const [message, setMessage, clearError] = useSaveMessage();
   const cancel = useRef(false);
   const effective = "from" in rule ? rule : undefined;
   const badge = topic && effective
@@ -1764,7 +1764,7 @@ function RuleRow({ aid, rule, topic = false, parentLabel, onUpdate, onDelete, on
       <div className="rule">
         {editing ? (
           <input className="rule-input" autoFocus value={text} maxLength={1000} disabled={busy}
-            onChange={(e) => setText(e.target.value)} onBlur={commitText}
+            onChange={(e) => { setText(e.target.value); clearError(); }} onBlur={commitText}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
               if (e.key === "Escape") { cancel.current = true; setText(rule.text); setEditing(false); }
@@ -1795,7 +1795,7 @@ function RuleCreator({ aid, onAdd }: { aid: string; onAdd?: (text: string) => Pr
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useSaveMessage();
+  const [message, setMessage, clearError] = useSaveMessage();
   const cancel = () => { setEditing(false); setText(""); setMessage(null); };
   const save = async () => {
     if (busy || !text.trim()) return;
@@ -1810,7 +1810,7 @@ function RuleCreator({ aid, onAdd }: { aid: string; onAdd?: (text: string) => Pr
   };
   return <div className="rule-wrap">
     {editing ? <form className="rule-new" onSubmit={(e) => { e.preventDefault(); void save(); }} onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.preventDefault(); cancel(); } }}>
-      <input className="rule-input" autoFocus aria-label={t("规则文字")} placeholder={t("输入规则内容")} maxLength={1000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+      <input className="rule-input" autoFocus aria-label={t("规则文字")} placeholder={t("输入规则内容")} maxLength={1000} value={text} disabled={busy} onChange={(e) => { setText(e.target.value); clearError(); }} />
       <div className="ctl">
         <span className="sp" />
         <button type="button" className="hob-btn" disabled={busy} onClick={cancel}>{t("取消")}</button>

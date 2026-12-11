@@ -461,9 +461,9 @@ export function StorageBackupSettingsSection() {
 
   const updateCleanup = async (patch: Partial<CleanupSettings>): Promise<boolean> => {
     setCleanupSaving(true);
-    const ok = await saveSettings({ cleanup: { ...cleanup, ...patch } });
+    const ok = await saveSettings({ cleanup: { ...cleanup, ...patch } }, { quiet: true });
     setCleanupSaving(false);
-    setCleanupSaveMessage(ok ? "" : getState().notice ?? t("保存失败，请重试。"));
+    setCleanupSaveMessage(ok ? "" : getState().settingsError ?? getState().notice ?? t("保存失败，请重试。"));
     return ok;
   };
 

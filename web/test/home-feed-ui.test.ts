@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, freezeClock } from "./chrome.ts";
 
 type Probe = {
   columns: () => { main: string[]; side: string[] };
@@ -35,6 +35,8 @@ beforeAll(async () => {
   page.setDefaultNavigationTimeout(60_000);
   // 每个用例从默认排布开始；要看「刷新后还在」的用例带 keep=1
   await page.addInitScript(() => { if (!location.search.includes("keep=1")) localStorage.removeItem("hob.ui"); });
+  // 首页按真实时间算「今天」，钉住时钟，免得午夜前后跑结果不一样
+  await freezeClock(page);
 });
 afterAll(async () => {
   await browser?.close();

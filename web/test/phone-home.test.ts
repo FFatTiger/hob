@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, freezeClock } from "./chrome.ts";
 
 const PHONE = { width: 390, height: 844 };
 const TIMEOUT = 90_000;
@@ -31,6 +31,8 @@ beforeAll(async () => {
   page.setDefaultTimeout(60_000);
   // 演示模式下会弹「打开通知」那条提示；它盖在顶栏上，先当作已经关掉
   await page.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+  // 首页按真实时间算「今天」，钉住时钟，免得午夜前后跑结果不一样
+  await freezeClock(page);
 });
 
 afterAll(async () => {

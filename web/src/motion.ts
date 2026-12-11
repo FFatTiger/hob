@@ -79,7 +79,7 @@ export function unrubberClamp(pos: number, min: number, max: number, dim: number
 /** --ease-in（cubic-bezier(0.22, 1, 0.36, 1)）起步的斜率（进度 / 归一化时间）：起步速度 = 斜率 × 距离 / 时长。 */
 const EASE_IN_SLOPE = 1 / 0.22;
 
-/** 松手后滑 dist 这么远要多久：让起步速度接近松手速度，再夹在 [min, max] 里（太短像跳，太长像卡住）。 */
+/** 松手后滑 dist 这么远要多久：让起步速度接近松手速度，再夹在 [min, max] 里（太短显得跳，太长显得拖沓）。 */
 export function glideMs(dist: number, speed: number, min = 300, max = 1500): number {
   if (speed <= 0) return min;
   return Math.min(max, Math.max(min, (EASE_IN_SLOPE * dist * 1000) / speed));

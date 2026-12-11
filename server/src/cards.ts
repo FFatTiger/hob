@@ -17,11 +17,17 @@ const ELEMENT_ID = /^[A-Za-z][A-Za-z0-9_]{0,19}$/;
 const CARD_TAGS = new Set([
   "markdown", "div", "hr", "img", "table", "form", "column_set", "collapsible_panel", "interactive_container",
   "button", "input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow",
+  "badge", "stat", "item", "progress", "callout",
 ]);
 const FIELD_TAGS = new Set(["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"]);
 const INPUT_TYPES = new Set(["text", "multiline_text", "password", "number"]);
-const BUTTON_TYPES = new Set(["primary_filled", "default", "danger"]);
+const BUTTON_TYPES = new Set(["primary_filled", "default", "danger", "text"]);
 const ACTION_TYPES = new Set(["submit", "reset"]);
+const BADGE_TONES = new Set(["success", "active", "warning", "danger", "neutral"]);
+const STAT_TONES = new Set(["good", "bad", "neutral"]);
+const CALLOUT_TONES = new Set(["info", "warning", "danger"]);
+const STEP_STATUSES = new Set(["done", "current", "todo"]);
+const ITEM_ICON = /^[a-z][A-Za-z0-9]{0,23}$/;
 const URL_PROTOCOL = /^(?:https?:\/\/)/i;
 const IMAGE_URL = /^(?:https:\/\/|data:image\/)/i;
 
@@ -118,6 +124,25 @@ function validateFieldName(value: ObjectValue, path: string, formName?: string, 
   return undefined;
 }
 
+/** 徽标：一个短词加一种语气（卡片标题旁、条目右侧、表格格子里）。 */
+function validateBadge(value: unknown, path: string): CardValidationResult | undefined {
+  if (!isObject(value)) return failure(path, "不是对象");
+  const textError = requireText(value, "text", path);
+  if (textError) return textError;
+  if (value.tone !== undefined && !BADGE_TONES.has(value.tone as string)) return failure(path, "的 tone 只能是 success、active、warning、danger、neutral");
+  return undefined;
+}
+
+function validateHeader(value: unknown): CardValidationResult | undefined {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) return failure("卡片 header", "不是对象");
+  if (value.badge !== undefined) {
+    const error = validateBadge(value.badge, "卡片 header 的 badge");
+    if (error) return error;
+  }
+  return undefined;
+}
+
 function validateElement(value: unknown, path: string, context: ValidationContext, formName?: string): CardElement | undefined | CardValidationResult {
   if (!isObject(value)) return failure(path, "不是对象");
   const tag = value.tag;
@@ -158,6 +183,15 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       if (displayError) return displayError;
     }
     if (!Array.isArray(value.rows) || value.rows.some((row) => !isObject(row))) return typeFailure(path, "rows");
+    for (const [rowIndex, row] of (value.rows as ObjectValue[]).entries()) {
+      for (const column of value.columns as ObjectValue[]) {
+        const cell = row[column.name];
+        if (isObject(cell) && cell.tag === "badge") {
+          const badgeError = validateBadge(cell, `${path}第 ${rowIndex + 1} 行「${column.name}」的 badge`);
+          if (badgeError) return badgeError;
+        }
+      }
+    }
     return value as CardElement;
   }
   if (tag === "form") {
@@ -213,6 +247,96 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       const confirmTextError = requireText(value.confirm, "text", `${path}的 confirm`);
       if (confirmTextError) return confirmTextError;
     }
+    return value as CardElement;
+  }
+  if (tag === "badge") {
+    const error = validateBadge(value, path);
+    return error ?? value as CardElement;
+  }
+  if (tag === "stat") {
+    for (const field of ["label", "value"] as const) {
+      const error = requireText(value, field, path);
+      if (error) return error;
+    }
+    for (const field of ["unit", "note"] as const) if (value[field] !== undefined) {
+      const error = requireText(value, field, path);
+      if (error) return error;
+    }
+    if (value.tone !== undefined && !STAT_TONES.has(value.tone as string)) return failure(path, "的 tone 只能是 good、bad、neutral");
+    return value as CardElement;
+  }
+  if (tag === "item") {
+    const titleError = requireText(value, "title", path);
+    if (titleError) return titleError;
+    if (value.description !== undefined) {
+      const error = requireText(value, "description", path);
+      if (error) return error;
+    }
+    if (value.icon !== undefined && (typeof value.icon !== "string" || !ITEM_ICON.test(value.icon))) return failure(path, "的 icon 无效：只能用 Hob 图标集里的名字（小写字母和数字）");
+    if (value.thumb !== undefined && !validImageUrl(value.thumb)) return failure(path, "的 thumb 只支持 https:// 或 data:image/");
+    if (value.badge !== undefined) {
+      const error = validateBadge(value.badge, `${path}的 badge`);
+      if (error) return error;
+    }
+    if (value.value !== undefined) {
+      const error = requireText(value, "value", path);
+      if (error) return error;
+    }
+    if (["badge", "value", "button"].filter((field) => value[field] !== undefined).length > 1) return failure(path, "右侧只能放一样：badge、value 或 button");
+    if (value.button !== undefined) {
+      const button = value.button;
+      if (!isObject(button)) return failure(`${path}的 button`, "不是对象");
+      const buttonResult = validateElement({ ...button, tag: "button" }, `${path}的 button`, context, formName);
+      if (buttonResult && typeof buttonResult === "object" && "ok" in buttonResult) return buttonResult;
+      context.elementCount -= 1;
+    }
+    if (value.behaviors !== undefined) {
+      const behaviorError = validateBehavior(value.behaviors, path);
+      if (behaviorError) return behaviorError;
+    }
+    return value as CardElement;
+  }
+  if (tag === "progress") {
+    if (value.label !== undefined) {
+      const error = requireText(value, "label", path);
+      if (error) return error;
+    }
+    const hasSteps = value.steps !== undefined;
+    const hasCount = value.current !== undefined || value.total !== undefined;
+    if (hasSteps === hasCount) return failure(path, "要么写 steps（几个步骤各走到哪），要么写 current 和 total（8 / 12 这样的计数）");
+    if (hasSteps) {
+      if (!Array.isArray(value.steps) || !value.steps.length) return typeFailure(path, "steps");
+      let current = 0;
+      for (const [index, step] of value.steps.entries()) {
+        const stepPath = `${path}的第 ${index + 1} 步`;
+        if (!isObject(step)) return failure(stepPath, "不是对象");
+        const labelError = requireText(step, "label", stepPath);
+        if (labelError) return labelError;
+        if (typeof step.status !== "string" || !STEP_STATUSES.has(step.status)) return failure(stepPath, "的 status 只能是 done、current、todo");
+        if (step.status === "current") current += 1;
+      }
+      if (current > 1) return failure(path, "的 steps 里最多只能有一步是 current");
+    } else {
+      for (const field of ["current", "total"] as const) {
+        if (typeof value[field] !== "number" || !Number.isInteger(value[field]) || value[field] < 0) return typeFailure(path, field);
+      }
+      if (value.total < 1) return failure(path, "的 total 至少为 1");
+      if (value.current > value.total) return failure(path, "的 current 不能大于 total");
+    }
+    if (value.unit !== undefined) {
+      const error = requireText(value, "unit", path);
+      if (error) return error;
+    }
+    return value as CardElement;
+  }
+  if (tag === "callout") {
+    const contentError = requireText(value, "content", path);
+    if (contentError) return contentError;
+    if (value.title !== undefined) {
+      const error = requireText(value, "title", path);
+      if (error) return error;
+    }
+    if (value.tone !== undefined && !CALLOUT_TONES.has(value.tone as string)) return failure(path, "的 tone 只能是 info、warning、danger");
     return value as CardElement;
   }
   if (FIELD_TAGS.has(tag)) {
@@ -299,6 +423,7 @@ function validateChildren(value: unknown, path: string, context: ValidationConte
 
 function interactive(value: CardElement): boolean {
   if (["button", "input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(value.tag)) return true;
+  if (value.tag === "item") return value.button !== undefined || (value.behaviors?.length ?? 0) > 0;
   if (value.tag === "interactive_container") return (value.behaviors?.length ?? 0) > 0 || value.elements.some(interactive);
   if (value.tag === "form" || value.tag === "column_set" || value.tag === "collapsible_panel") {
     const children = value.tag === "form" || value.tag === "collapsible_panel" ? value.elements : value.columns.flatMap((column) => column.elements);
@@ -327,6 +452,8 @@ export function validateCard(input: unknown, options: { mode?: CardValidationMod
   catch { return failure("卡片", "不是有效的 JSON"); }
   if (Buffer.byteLength(serialized, "utf8") > MAX_CARD_BYTES) return failure("卡片", "不能超过 100 KB");
   if (!isObject(input.body)) return failure("卡片", "缺 body");
+  const headerError = validateHeader(input.header);
+  if (headerError) return headerError;
   const context: ValidationContext = { mode: options.mode ?? "assistant", seenElementIds: new Set(), elementCount: 0, unsupportedCount: 0, assistantPassword: false, formNames: new Map() };
   const children = validateChildren(input.body.elements, "卡片 body", context);
   if (!children.ok) return children;

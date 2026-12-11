@@ -8,9 +8,33 @@ import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useMenu } from "./use-menu.ts";
-import { Icon } from "../icons.tsx";
+import { Icon, isIconName, type IconName } from "../icons.tsx";
 
 const MASKED_VALUE = "••••••";
+const NUMERIC_CELL_RE = /^[+-]?\s*(?:[¥$€£]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*(?:\.\d+)?)?(?:\s*(?:%|‰|元|万元|万|亿|千|单|项|人|次|个|份|分|秒|小时|天|年|月|周|k|K|M|G|KB|MB|GB|ms|s))?$/;
+
+function isNumericCell(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && NUMERIC_CELL_RE.test(trimmed);
+}
+
+function isBadgeValue(value: unknown): value is { tag: "badge"; text: unknown; tone?: string } {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && (value as { tag?: unknown }).tag === "badge");
+}
+
+function columnIsNumeric(rows: any[], name: string): boolean {
+  let hasValue = false;
+  for (const row of rows) {
+    const cell = row?.[name];
+    if (cell === undefined || cell === null || cell === "") continue;
+    if (typeof cell === "boolean" || isBadgeValue(cell)) return false;
+    if (!isNumericCell(cell)) return false;
+    hasValue = true;
+  }
+  return hasValue;
+}
 
 function cardText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -21,6 +45,7 @@ function cardText(value: unknown): string {
 function cardElementChildren(element: any): CardElement[] {
   if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") return element.elements ?? [];
   if (element.tag === "column_set") return (element.columns ?? []).flatMap((column: any) => column.elements ?? []);
+  if (element.tag === "item" && element.button) return [element.button];
   return [];
 }
 
@@ -375,9 +400,85 @@ function CardDateControl({ element, value, onChange, disabled }: { element: any;
   return <span className="hc-date">{formatted ? <span>{formatted}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("选择日期")}</span>}<Icon name="cal" size={15} /><input aria-label={cardLabel(element)} className="hc-date-native" type="date" disabled={disabled} value={text} onClick={(event) => { if (disabled) return; try { event.currentTarget.showPicker(); } catch { /* 不支持或不在用户操作里：退回浏览器默认 */ } }} onChange={(event) => onChange(event.target.value)} /></span>;
 }
 
+function CardBadgeView({ badge }: { badge: { text: unknown; tone?: string } }) {
+  const tone = badge.tone === "success" || badge.tone === "active" || badge.tone === "warning" || badge.tone === "danger" || badge.tone === "neutral"
+    ? badge.tone
+    : "neutral";
+  return <span className={`hc-badge hc-badge-${tone}`}>{cardText(badge.text)}</span>;
+}
+
+function CardStatView({ element }: { element: any }) {
+  const tone = element.tone === "good" || element.tone === "bad" ? element.tone : "neutral";
+  const unit = element.unit ? cardText(element.unit) : "";
+  const note = element.note ? cardText(element.note) : "";
+  return <div className="hc-stat">
+    <div className="hc-stat-label">{cardText(element.label)}</div>
+    <div className="hc-stat-main">
+      <span className={`hc-stat-value hc-stat-${tone}`}>{cardText(element.value)}</span>
+      {unit ? <span className="hc-stat-unit">{unit}</span> : null}
+    </div>
+    {note ? <div className="hc-stat-note">{note}</div> : null}
+  </div>;
+}
+
+function CardProgressView({ element }: { element: any }) {
+  const label = element.label ? cardText(element.label) : "";
+  if (Array.isArray(element.steps) && element.steps.length) {
+    const steps: { label: unknown; status: string }[] = element.steps;
+    const doneCount = steps.filter((step) => step.status === "done").length;
+    const vertical = steps.length > 4;
+    return <div className={`hc-progress hc-progress-steps${vertical ? " vertical" : ""}`}>
+      {label ? <div className="hc-progress-head"><span className="hc-progress-label">{label}</span><span className="hc-progress-count"><b>{doneCount}</b> / {steps.length}</span></div> : null}
+      <div className="hc-steps" role="list">
+        {steps.map((step, index) => {
+          const status = step.status === "done" || step.status === "current" ? step.status : "todo";
+          return <div className={`hc-step hc-step-${status}`} role="listitem" key={index}>
+            <span className="hc-step-dot" aria-hidden="true">{status === "done" ? <Icon name="check" size={11} w={2.4} /> : null}</span>
+            <span className="hc-step-label">{cardText(step.label)}</span>
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+  const current = typeof element.current === "number" ? element.current : 0;
+  const total = typeof element.total === "number" && element.total > 0 ? element.total : 1;
+  const clamped = Math.max(0, Math.min(current, total));
+  const unit = element.unit ? cardText(element.unit) : "";
+  const segmented = total <= 12;
+  return <div className="hc-progress hc-progress-count-mode">
+    <div className="hc-progress-head">
+      {label ? <span className="hc-progress-label">{label}</span> : <span />}
+      <span className="hc-progress-count"><b>{clamped}</b> / {total}{unit ? <span className="hc-progress-unit">{unit}</span> : null}</span>
+    </div>
+    {segmented ? (
+      <div className="hc-progress-segs" aria-hidden="true">
+        {Array.from({ length: total }, (_, index) => <span key={index} className={index < clamped ? "on" : ""} />)}
+      </div>
+    ) : (
+      <div className="hc-progress-track" aria-hidden="true">
+        <span style={{ width: `${(clamped / total) * 100}%` }} />
+      </div>
+    )}
+  </div>;
+}
+
+function CardCalloutView({ element }: { element: any }) {
+  const tone = element.tone === "warning" || element.tone === "danger" ? element.tone : "info";
+  const icon: IconName = tone === "info" ? "info" : "alert";
+  const title = element.title ? cardText(element.title) : "";
+  return <div className={`hc-callout hc-callout-${tone}`}>
+    <span className="hc-callout-ic"><Icon name={icon} size={16} /></span>
+    <div className="hc-callout-body">
+      {title ? <div className="hc-callout-title">{title}</div> : null}
+      <Markdown className="hc-callout-text" text={cardText(element.content)} inline={!cardText(element.content).includes("\n")} />
+    </div>
+  </div>;
+}
+
 function CardTableValue({ value, disabled }: { value: unknown; disabled?: boolean }) {
   const [checked, setChecked] = useState(typeof value === "boolean" ? value : false);
   if (typeof value === "boolean") return <button type="button" className={`hc-table-switch${checked ? " on" : ""}`} role="switch" aria-checked={checked} disabled={disabled} onClick={() => setChecked((current) => !current)}><span /></button>;
+  if (isBadgeValue(value)) return <CardBadgeView badge={value} />;
   if (value === undefined || value === null || value === "") return <span className="hc-empty">—</span>;
   return <span>{String(value)}</span>;
 }
@@ -506,6 +607,18 @@ type Submit = (element?: any, formElements?: any[], directValue?: unknown) => vo
 function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const result: ReactNode[] = [];
   for (let index = 0; index < elements.length;) {
+    if (elements[index]?.tag === "stat") {
+      const stats: any[] = [];
+      while (elements[index]?.tag === "stat") stats.push(elements[index++]);
+      result.push(<div className="hc-stats" data-count={stats.length} key={`stats-${index}`}>{stats.map((element, statIndex) => <CardStatView key={element.element_id ?? statIndex} element={element} />)}</div>);
+      continue;
+    }
+    if (elements[index]?.tag === "item") {
+      const items: any[] = [];
+      while (elements[index]?.tag === "item") items.push(elements[index++]);
+      result.push(<div className="hc-items" key={`items-${index}`}>{items.map((element, itemIndex) => <CardElementView key={element.element_id ?? itemIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      continue;
+    }
     if (elements[index]?.tag === "button") {
       const buttons: any[] = [];
       // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点；密钥卡保留提交按钮用于展示选择结果
@@ -558,7 +671,35 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   }
   if (element.tag === "hr") return <hr className="hc-hr" />;
   if (element.tag === "img") return <img className="hc-img" src={element.src} alt={cardText(element.alt)} />;
-  if (element.tag === "table") return <div className="hc-table-wrap"><table className="hc-table"><thead><tr>{(element.columns ?? []).map((column: any) => <th key={column.name}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{(element.rows ?? []).map((row: any, index: number) => <tr key={index}>{(element.columns ?? []).map((column: any) => <td key={column.name}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
+  if (element.tag === "badge") return <div className="hc-badge-line"><CardBadgeView badge={element} /></div>;
+  if (element.tag === "stat") return <div className="hc-stats" data-count={1}><CardStatView element={element} /></div>;
+  if (element.tag === "progress") return <CardProgressView element={element} />;
+  if (element.tag === "callout") return <CardCalloutView element={element} />;
+  if (element.tag === "item") {
+    const desc = element.description ? cardText(element.description) : "";
+    const hasClick = !disabled && Boolean(element.behaviors?.length);
+    const onItemClick = () => {
+      if (!hasClick) return;
+      const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url;
+      if (url) openUrl(url);
+      else submit(element, formElements);
+    };
+    const iconName: IconName | undefined = typeof element.icon === "string" && isIconName(element.icon) ? element.icon : undefined;
+    return <div className={`hc-item${hasClick ? " hc-clickable" : ""}`} onClick={hasClick ? onItemClick : undefined}>
+      {element.thumb ? <img className="hc-item-thumb" src={element.thumb} alt="" /> : iconName ? <span className="hc-item-ic"><Icon name={iconName} size={17} /></span> : null}
+      <div className="hc-item-main">
+        <div className="hc-item-title">{cardText(element.title)}</div>
+        {desc ? <div className="hc-item-desc">{desc}</div> : null}
+      </div>
+      {element.badge ? <div className="hc-item-aside"><CardBadgeView badge={element.badge} /></div> : element.value !== undefined ? <div className="hc-item-aside"><span className="hc-item-value">{cardText(element.value)}</span></div> : element.button ? <div className="hc-item-aside" onClick={(event) => event.stopPropagation()}><CardElementView element={{ ...element.button, tag: "button" }} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div> : null}
+    </div>;
+  }
+  if (element.tag === "table") {
+    const columns: any[] = element.columns ?? [];
+    const rows: any[] = element.rows ?? [];
+    const numericCols = new Set(columns.filter((column) => columnIsNumeric(rows, column.name)).map((column) => column.name));
+    return <div className="hc-table-wrap"><table className="hc-table"><thead><tr>{columns.map((column: any) => <th key={column.name} className={numericCols.has(column.name) ? "num" : undefined}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{rows.map((row: any, index: number) => <tr key={index}>{columns.map((column: any) => <td key={column.name} className={numericCols.has(column.name) ? "num" : undefined}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
+  }
   if (element.tag === "form") {
     const children: any[] = element.elements ?? [];
     const incomplete = Boolean(disableIncompleteSubmit && !isFormComplete(children, values));
@@ -590,7 +731,14 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     if (isDone && !keepSubmitOnDone && element.form_action_type === "submit") return null;
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
     const chosen = isDone && chosenButton === element;
-    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
+    const buttonTypeClass = element.type === "primary_filled"
+      ? " hob-btn-primary"
+      : element.type === "danger"
+        ? " hob-btn-danger"
+        : element.type === "text"
+          ? " hob-btn-ghost"
+          : "";
+    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${buttonTypeClass}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
   }
   if (interactive && field) {
     const change = (value: unknown) => { setValue(field, value); if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value); };
@@ -697,6 +845,7 @@ export function CardView({
     {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : isSecretCard ? <div className="hc-source"><Icon name="key" size={16} />{t("Hob · 设置密钥")}<span className="hc-lock"><Icon name="lock" size={16} />{t("内容只保存到本机，助手看不到")}</span></div> : null}
     <div className="hc-head">
       <div className="qt">{title}</div>
+      {record.card.header?.badge ? <CardBadgeView badge={record.card.header.badge} /> : null}
       {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}

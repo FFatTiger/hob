@@ -523,4 +523,61 @@ describe("CardView", () => {
     expect(cancelledHtml).toContain("hc-disabled");
     expect(cancelledHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""/);
   });
+
+  it("renders semantic v2 components (stat, badge, item, progress, callout), right-aligned numeric table columns, and text buttons", () => {
+    const v2Card: CardRecord = {
+      id: "c-v2",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: {
+          title: "季度发布检查",
+          subtitle: "上线前核对",
+          badge: { text: "进行中", tone: "active" },
+        },
+        body: {
+          elements: [
+            { tag: "stat", label: "通过用例", value: "128", unit: "条", note: "覆盖率稳定", tone: "good" },
+            { tag: "stat", label: "阻塞项", value: "2", unit: "个", tone: "bad" },
+            { tag: "progress", label: "阶段", steps: [{ label: "构建", status: "done" }, { label: "灰度", status: "current" }, { label: "全量", status: "todo" }] },
+            { tag: "progress", label: "服务切换", current: 8, total: 12, unit: "台" },
+            { tag: "item", icon: "doc", title: "变更清单", description: "包含 3 个接口调整", badge: { text: "已审", tone: "success" } },
+            { tag: "item", icon: "clock", title: "定时任务", value: "14:00" },
+            { tag: "callout", tone: "warning", title: "回滚窗口", content: "灰度期保留旧版本 **24 小时**。" },
+            {
+              tag: "table",
+              columns: [
+                { name: "name", display_name: "模块" },
+                { name: "delta", display_name: "变化" },
+                { name: "state", display_name: "状态" },
+              ],
+              rows: [
+                { name: "网关", delta: "+12%", state: { tag: "badge", text: "正常", tone: "success" } },
+                { name: "计费", delta: "-3%", state: { tag: "badge", text: "留意", tone: "warning" } },
+              ],
+            },
+            { tag: "button", text: "稍后处理", type: "text" },
+            { tag: "button", text: "开始灰度", type: "primary_filled" },
+          ],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={v2Card} fresh={false} bare />);
+    expect(html).toContain("hc-badge hc-badge-active");
+    expect(html).toContain("hc-stats");
+    expect(html).toContain("hc-stat-good");
+    expect(html).toContain("hc-stat-bad");
+    expect(html).toContain("hc-steps");
+    expect(html).toContain("hc-progress-segs");
+    expect(html).toContain("hc-items");
+    expect(html).toContain("hc-item-ic");
+    expect(html).toContain("hc-callout hc-callout-warning");
+    expect(html).toContain('<th class="num">变化</th>');
+    expect(html).toContain('<td class="num"><span>+12%</span></td>');
+    expect(html).toContain("hc-badge hc-badge-success");
+    expect(html).toContain("hob-btn hob-btn-ghost");
+    expect(html).toContain("hob-btn hob-btn-primary");
+  });
 });

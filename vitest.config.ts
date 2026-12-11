@@ -12,6 +12,8 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/claude-bridge.test.ts",
   "server/test/default-plugins.test.ts",
   "server/test/desktop.test.ts",
+  "server/test/drain-newwork.test.ts",
+  "server/test/drain-resume.test.ts",
   "server/test/drain.test.ts",
   "server/test/events-ws.test.ts",
   "server/test/feed-watch-service.test.ts",

@@ -317,4 +317,11 @@ export const pluginsEn = {
   "装到哪个助手下": "Install under assistant",
   "安装后立即启动": "Start right after install",
   "所有助手都已安装": "Installed on all assistants",
+  "市场分页": "Marketplace pagination",
+  "上一页": "Previous",
+  "下一页": "Next",
+  "第 {page} 页": "Page {page}",
+  "第 {page} 页，共 {total} 页": "Page {page} of {total}",
+  "显示已安装": "Show installed",
+  "市场里的插件和应用都已安装": "Everything in the marketplace is already installed",
 };

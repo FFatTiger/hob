@@ -116,6 +116,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
+import { parseReply } from "../../shared/inline-cards.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -200,7 +201,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
   | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired"
   // 407：新语义组件卡片演示（浅色、深色、群聊头像对齐）
-  | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark";
+  | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark"
+  // 412：回复正文里写的卡片（气泡 → 卡片 → 气泡，最后一张要用户选）；-streaming 停在写到一半
+  | "inline-cards" | "inline-cards-dark" | "inline-cards-streaming";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -214,6 +217,9 @@ export const SCENE_UI: Record<
   "cards-v2-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-v2-group": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-v2-group-dark": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "inline-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "inline-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "inline-cards-streaming": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -2874,6 +2880,81 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene === "inline-cards" || scene === "inline-cards-dark" || scene === "inline-cards-streaming") {
+    // 票 412：回复正文里直接写卡片，按顺序显示成「气泡 → 卡片 → 气泡」，最后一张要用户选
+    const now = new Date().toISOString();
+    const formCard = parseReply([
+      '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+      '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00–12:00|下周三 19:00–21:00" default="周六 14:00–16:00" required />',
+      '<input name="note" label="想补充的一句" type="multiline" placeholder="比如要不要准备茶点" />',
+      '<toggle name="remind" label="前一天提醒我" checked />',
+      '<button primary submit>就定这个时间</button>',
+      '<button>先不定</button>',
+      "</card>",
+    ].join("\n")).segments.find((s) => s.type === "card")!.card;
+    cards["mock-inline-form"] = { id: "mock-inline-form", owner: { type: "assistant", assistantId: "hob" }, card: formCard, status: "open", createdAt: now };
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.last = { text: L("三个时间段都问过了，哪个人多就定哪个。", "I asked about all three slots; we'll go with the one most people can make."), at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "inl-u1", at: minsAgo(9), text: L("读书会报名的情况整理一下，顺便把下一期的时间定下来。", "Sum up the sign-ups for the reading club and let's fix the next date.") },
+      {
+        kind: "assistant",
+        id: "inl-a1",
+        at: minsAgo(8),
+        // 流式截图：停在最后一张卡片写到一半（刚写出标题和一个选项）
+        text: scene === "inline-cards-streaming"
+          ? [
+              L("这一期报名 18 人，比上期多了 6 个；有 3 位还没回要不要来，场地已经够用。", "18 people signed up this time, 6 more than last round; 3 haven't replied yet, and the room is big enough."),
+              "",
+              '<card title="本期报名" subtitle="《夜航西飞》· 社区图书馆三楼" badge="已截止" tone="success">',
+              L('<stat label="已报名" value="18 人" note="上期 12 人" tone="good" />', '<stat label="Signed up" value="18" note="last time 12" tone="good" />'),
+              L('<stat label="待回复" value="3 人" note="周五前再问一次" tone="bad" />', '<stat label="No reply yet" value="3" note="ask again by Friday" tone="bad" />'),
+              L('<stat label="场地容量" value="24 座" note="够用" />', '<stat label="Room capacity" value="24 seats" note="enough" />'),
+              "</card>",
+              "",
+              L("场地和材料都好说，时间还得你定：周六下午人最多，但两位领读人只有周日早上有空。", "The room and materials are easy; the date is your call: Saturday afternoon works for the most people, but both facilitators are only free Sunday morning."),
+              "",
+              '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+              '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00',
+            ].join("\n")
+          : [
+          L("这一期报名 18 人，比上期多了 6 个；有 3 位还没回要不要来，场地已经够用。", "18 people signed up this time, 6 more than last round; 3 haven't replied yet, and the room is big enough."),
+          "",
+          '<card title="本期报名" subtitle="《夜航西飞》· 社区图书馆三楼" badge="已截止" tone="success">',
+          L('<stat label="已报名" value="18 人" note="上期 12 人" tone="good" />', '<stat label="Signed up" value="18" note="last time 12" tone="good" />'),
+          L('<stat label="待回复" value="3 人" note="周五前再问一次" tone="bad" />', '<stat label="No reply yet" value="3" note="ask again by Friday" tone="bad" />'),
+          L('<stat label="场地容量" value="24 座" note="够用" />', '<stat label="Room capacity" value="24 seats" note="enough" />'),
+          "",
+          L("<progress label=\"筹备\" steps=\"报名|定场地|准备材料|开场\" current=\"2\" />", "<progress label=\"Prep\" steps=\"Sign-ups|Room|Materials|Start\" current=\"2\" />"),
+          "",
+          '<item icon="check" title="场地预约" sub="三楼活动室，已确认" badge="已确认" tone="success" />',
+          L('<item icon="clock" title="导读材料" sub="还有两章没整理" badge="进行中" tone="info" />', '<item icon="clock" title="Reading guide" sub="two chapters left" badge="In progress" tone="info" />'),
+          L('<item icon="alert" title="茶点" sub="还没人认领" badge="待安排" tone="warning" />', '<item icon="alert" title="Refreshments" sub="nobody has claimed it" badge="To arrange" tone="warning" />'),
+          "</card>",
+          "",
+          L("场地和材料都好说，时间还得你定：周六下午人最多，但两位领读人只有周日早上有空。", "The room and materials are easy; the date is your call: Saturday afternoon works for the most people, but both facilitators are only free Sunday morning."),
+          "",
+          '<card title="定下一期的时间" subtitle="读书会 · 《夜航西飞》" badge="待你定" tone="warning">',
+          '<choice name="slot" label="哪个时间段" options="周六 14:00–16:00|周日 10:00–12:00|下周三 19:00–21:00" default="周六 14:00–16:00" required />',
+          '<input name="note" label="想补充的一句" type="multiline" placeholder="比如要不要准备茶点" />',
+          '<toggle name="remind" label="前一天提醒我" checked />',
+          '<button primary submit>就定这个时间</button>',
+          '<button>先不定</button>',
+          "</card>",
+        ].join("\n"),
+        ...(scene === "inline-cards-streaming" ? { streaming: true } : { cards: [null, "mock-inline-form"] }),
+      },
+    ];
+    if (scene === "inline-cards-streaming" && hob) hob.busy = true;
+  }
+
   if (scene === "readme-interactive-cards") {
     const hob = assistants.find((item) => item.id === "hob")!;
     hob.busy = false;
@@ -3415,7 +3496,7 @@ cp now.txt "$seen"`,
       revision: 1,
       settings: {
         general: {
-          theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : "system",
+          theme: scene.endsWith("-dark") || (typeof location !== "undefined" && new URLSearchParams(location.search).get("dark") === "1") ? "dark" : (typeof location !== "undefined" && new URLSearchParams(location.search).get("light") === "1") ? "light" : "system",
           timezone: "Asia/Tokyo",
           proactive: { enabled: true, intervalMinutes: 60, dailyLimit: 3, quietStart: "22:00", quietEnd: "08:00" },
           avatarSeries,
@@ -3750,8 +3831,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["coin", "orders", "网店每来一单都推给我，超过五百的马上告诉我。", "接上了：一直在后台收订单，收到就记下来，超过 500 的马上提醒你。"],
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
-  // README 截图用的场景内容是挑过的，不往里加
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") ? [] : appTalk) {
+  // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

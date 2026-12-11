@@ -1,0 +1,1311 @@
+/**
+ * 回复正文里的卡片：`<card …>…</card>`，里面是 Markdown 加组件标签（写法规格见票 408 的 syntax.md）。
+ * 服务端在回复写完时用它切出卡片、给交互卡片建记录、把写法问题告诉模型；网页用它把一条回复按顺序显示成「气泡 → 卡片 → 气泡」。
+ * 输出直接是 shared/cards.ts 的卡片 JSON，组件名对齐 407（stat、badge、item、progress、callout…）。
+ *
+ * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
+ * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
+ */
+import type { Card, CardBadgeTone, CardButton, CardCalloutTone, CardElement, CardItem, CardStatTone, CardTable, CardText } from "./cards.ts";
+
+export interface CardIssue {
+  severity: "warning" | "error";
+  code: string;
+  /** 给模型看的说明：哪里写错了、该怎么写 */
+  message: string;
+}
+
+/** 回复切开的一段：文字照旧是气泡，卡片用 CardView。 */
+export type ReplySegment =
+  | { type: "text"; text: string }
+  | { type: "card"; card: Card; issues: CardIssue[]; /** 还在写：没闭合、最后一个标签可能没写完 */ streaming: boolean };
+
+export interface ParsedReply {
+  segments: ReplySegment[];
+  issues: CardIssue[];
+  /** 流式：正文末尾是半截 `<ca` / ```xm 这样的开头，先不进气泡，等写完再定 */
+  pending: boolean;
+}
+
+export interface ParseReplyOptions {
+  /** 回复还在生成：末尾没闭合的卡片先出已经写完的部分，不报缺结束标签 */
+  streaming?: boolean;
+}
+
+type AttrMap = Record<string, string | true>;
+
+interface ScannedTag {
+  name: string;
+  rawName: string;
+  attrs: AttrMap;
+  selfClosing: boolean;
+  end: number;
+  raw: string;
+}
+
+/** 卡片里能用的图标（web/src/icons.tsx 的名字）；速查里列的常用几个在前。生造的名字忽略并记一条。 */
+export const CARD_ICONS = [
+  "check", "alert", "clock", "user", "doc", "file", "star", "info",
+  "folder", "table", "code", "globe", "mail", "cal", "bell", "lock", "key", "server", "chart", "tasks", "image", "dl", "retry", "book", "term", "bulb", "layers", "archive", "storage", "backup",
+] as const;
+const CARD_ICON_SET = new Set<string>(CARD_ICONS);
+const ICON_ALIASES: Record<string, string> = {
+  link: "out", calendar: "cal", warning: "alert", download: "dl", document: "doc", terminal: "term", settings: "gear",
+  refresh: "retry", list: "tasks", photo: "image", done: "check", error: "alert", time: "clock",
+};
+
+const HTTP_URL = /^https?:\/\//i;
+const IMAGE_URL = /^(?:https:\/\/|data:image\/)/i;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const IMAGE_LINE = /^\s*!\[([^\]]*)\]\((\S+?)\)\s*$/;
+const HR_LINE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
+/** 标题行后面一行像副标题的才算副标题：不是别的块的开始 */
+const BLOCK_START = /^\s*(#|[-*+]\s|\d+[.)]\s|\||>|```|~~~|!\[|---|<\w|\+\+\+)/;
+/** 卡片开头的前缀：`<`、`<c`、`<ca`… 或 ```、```x、```xm…（流式时先不进气泡） */
+const PARTIAL_FENCE = /^\s*`{1,3}[a-z]*$/i;
+
+const BADGE_TONES: Record<string, CardBadgeTone> = {
+  success: "success", active: "active", info: "active", running: "active", ok: "success", good: "success", green: "success", done: "success", 完成: "success", 成功: "success", 进行中: "active",
+  warning: "warning", warn: "warning", pending: "warning", yellow: "warning", amber: "warning", orange: "warning", 提醒: "warning", 警告: "warning", 待确认: "warning",
+  danger: "danger", error: "danger", fail: "danger", failed: "danger", bad: "danger", red: "danger", 失败: "danger", 风险: "danger",
+  neutral: "neutral", default: "neutral", gray: "neutral", grey: "neutral", muted: "neutral", 中性: "neutral",
+};
+const STAT_TONES: Record<string, CardStatTone> = {
+  good: "good", ok: "good", positive: "good", success: "good", up: "good", green: "good", 好: "good",
+  bad: "bad", negative: "bad", danger: "bad", error: "bad", fail: "bad", down: "bad", red: "bad", 坏: "bad",
+  neutral: "neutral", default: "neutral", normal: "neutral", gray: "neutral", grey: "neutral", 中性: "neutral",
+};
+const CALLOUT_TONES: Record<string, CardCalloutTone> = {
+  info: "info", note: "info", tip: "info", blue: "info", 信息: "info", 提示: "info",
+  warning: "warning", warn: "warning", caution: "warning", yellow: "warning", amber: "warning", 提醒: "warning", 警告: "warning",
+  danger: "danger", error: "danger", risk: "danger", critical: "danger", red: "danger", 风险: "danger", 危险: "danger",
+};
+
+/** `<card>` 和各组件认识的属性；别的忽略并记一条，帮模型下次写对。 */
+const KNOWN_ATTRS: Record<string, Set<string>> = {
+  card: new Set(["title", "subtitle", "badge", "tone", "badge-tone"]),
+  stat: new Set(["label", "value", "note", "unit", "tone"]),
+  badge: new Set(["tone", "text"]),
+  item: new Set(["title", "sub", "description", "icon", "thumb", "badge", "tone", "value"]),
+  progress: new Set(["label", "steps", "current", "value", "total", "unit"]),
+  callout: new Set(["tone", "title"]),
+  columns: new Set(["weights"]),
+  col: new Set(),
+  details: new Set(["open"]),
+  summary: new Set(),
+  button: new Set(["primary", "danger", "ghost", "text", "submit", "url", "action"]),
+  input: new Set(["name", "label", "type", "placeholder", "default", "min", "max", "required"]),
+  choice: new Set(["name", "label", "options", "default", "multiple", "display", "allow-custom", "required", "placeholder"]),
+  date: new Set(["name", "label", "default", "required"]),
+  time: new Set(["name", "label", "default", "required"]),
+  datetime: new Set(["name", "label", "default", "required"]),
+  toggle: new Set(["name", "label", "checked"]),
+};
+
+function normalizeAttrKey(key: string): string {
+  return key.trim().toLowerCase().replace(/_/g, "-");
+}
+
+/** 解析标签上的属性：`名="值"`、`名='值'`、`名=“值”`、不带空格的裸值、光写名字的开关。 */
+export function parseAttrs(raw: string): AttrMap {
+  const out: AttrMap = {};
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    while (i < len && /\s/.test(raw[i]!)) i += 1;
+    if (i >= len || raw[i] === "/" || raw[i] === ">") break;
+    const keyStart = i;
+    while (i < len && /[\w:-]/.test(raw[i]!)) i += 1;
+    const key = raw.slice(keyStart, i);
+    if (!key) { i += 1; continue; }
+    while (i < len && /\s/.test(raw[i]!)) i += 1;
+    if (raw[i] !== "=") { out[normalizeAttrKey(key)] = true; continue; }
+    i += 1;
+    while (i < len && /\s/.test(raw[i]!)) i += 1;
+    if (i >= len) { out[normalizeAttrKey(key)] = ""; break; }
+    const q = raw[i]!;
+    if (q === '"' || q === "'" || q === "“") {
+      const closeQ = q === "“" ? "”" : q;
+      i += 1;
+      let val = "";
+      while (i < len && raw[i] !== closeQ) {
+        if (raw[i] === "\\" && i + 1 < len && raw[i + 1] === closeQ) { val += closeQ; i += 2; continue; }
+        val += raw[i]!;
+        i += 1;
+      }
+      if (i < len && raw[i] === closeQ) i += 1;
+      out[normalizeAttrKey(key)] = val;
+    } else {
+      const valStart = i;
+      while (i < len && !/[\s/>]/.test(raw[i]!)) i += 1;
+      out[normalizeAttrKey(key)] = raw.slice(valStart, i);
+    }
+  }
+  return out;
+}
+
+const attrStr = (attrs: AttrMap, ...keys: string[]): string | undefined => {
+  for (const k of keys) {
+    const v = attrs[k];
+    if (typeof v === "string") return v;
+  }
+  return undefined;
+};
+
+const attrNum = (attrs: AttrMap, ...keys: string[]): number | undefined => {
+  const s = attrStr(attrs, ...keys);
+  if (s === undefined || s.trim() === "") return undefined;
+  const n = Number(s.trim());
+  return Number.isFinite(n) ? n : undefined;
+};
+
+const attrFlag = (attrs: AttrMap, ...keys: string[]): boolean => {
+  for (const k of keys) {
+    const v = attrs[k];
+    if (v === true || v === "true" || v === "1" || v === "") return true;
+  }
+  return false;
+};
+
+const trim = (s: string | undefined): string | undefined => {
+  const t = s?.trim();
+  return t ? t : undefined;
+};
+
+const splitPipe = (raw: string | undefined): string[] =>
+  raw ? raw.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean) : [];
+
+/** 从 text[start]（是 `<`）起读一个开头的标签；没读到 `>` 就返回 null（半截）。 */
+function scanTagAt(src: string, start: number): ScannedTag | null {
+  if (src[start] !== "<") return null;
+  const nameMatch = src.slice(start + 1).match(/^([A-Za-z][\w-]*)(?=[\s/>]|$)/);
+  if (!nameMatch) return null;
+  const rawName = nameMatch[1]!;
+  const name = rawName.toLowerCase();
+  let i = start + 1 + rawName.length;
+  const len = src.length;
+  let quote: string | null = null;
+  while (i < len) {
+    const ch = src[i]!;
+    if (quote) {
+      const closeQ = quote === "“" ? "”" : quote;
+      if (ch === "\\" && i + 1 < len && src[i + 1] === closeQ) { i += 2; continue; }
+      if (ch === closeQ) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "“") { quote = ch; i += 1; continue; }
+    if (ch === ">") {
+      const inner = src.slice(start + 1 + rawName.length, i);
+      const selfClosing = /\/\s*$/.test(inner);
+      return {
+        name,
+        rawName,
+        attrs: parseAttrs(selfClosing ? inner.replace(/\/\s*$/, "") : inner),
+        selfClosing,
+        end: i + 1,
+        raw: src.slice(start, i + 1),
+      };
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function matchCloseTagAt(src: string, index: number, name?: string): { name: string; end: number } | null {
+  if (src[index] !== "<" || src[index + 1] !== "/") return null;
+  const m = src.slice(index + 2).match(/^([A-Za-z][\w-]*)\s*>/);
+  if (!m) return null;
+  const found = m[1]!.toLowerCase();
+  if (name && found !== name) return null;
+  return { name: found, end: index + 2 + m[0].length };
+}
+
+/** 一段正文里的围栏和行内反引号走到哪儿算完：扫标签时跳过它们，代码里的 `<` 不算标签。 */
+class CodeTracker {
+  fence: string | null = null;
+  fenceLen = 0;
+  ticks = 0;
+  constructor(readonly src: string) {}
+  /** 在行首（或 i 是开头）看是不是围栏的开始或结束 */
+  line(i: number): { handled: boolean; next: number } {
+    if (this.ticks !== 0 || !this.atLineStart(i)) return { handled: false, next: i };
+    const lineEnd = this.src.indexOf("\n", i);
+    const line = lineEnd === -1 ? this.src.slice(i) : this.src.slice(i, lineEnd);
+    const fm = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fm) {
+      const ch = fm[1]![0]!;
+      const count = fm[1]!.length;
+      if (!this.fence) { this.fence = ch; this.fenceLen = count; return { handled: true, next: lineEnd === -1 ? this.src.length : lineEnd + 1 }; }
+      if (ch === this.fence && count >= this.fenceLen && fm[2]!.trim() === "") { this.fence = null; this.fenceLen = 0; }
+      return { handled: true, next: lineEnd === -1 ? this.src.length : lineEnd + 1 };
+    }
+    if (this.fence) return { handled: true, next: lineEnd === -1 ? this.src.length : lineEnd + 1 };
+    return { handled: false, next: i };
+  }
+  atLineStart(i: number): boolean {
+    return i === 0 || this.src[i - 1] === "\n";
+  }
+  /** 在非行首、非围栏里遇到反引号：数几个，开或关行内代码 */
+  backtick(i: number): number {
+    let n = 0;
+    while (i + n < this.src.length && this.src[i + n] === "`") n += 1;
+    if (this.ticks === 0) this.ticks = n;
+    else if (n === this.ticks) this.ticks = 0;
+    return n;
+  }
+  /** 行内代码跨过空行就当它断了 */
+  newline(i: number): void {
+    if (this.ticks > 0 && this.src[i + 1] === "\n") this.ticks = 0;
+  }
+  get inCode(): boolean {
+    return this.fence !== null || this.ticks > 0;
+  }
+}
+
+/**
+ * 从 from 起找和开标签配对的 `</name>`：同名标签嵌套计数，跳过围栏和行内代码里的。
+ * 没找到就到结尾（closed 为 false）。
+ */
+/**
+ * 卡片从 from 起到哪里结束：`</card>`；没等到就到回复结尾（流式里还在写）；
+ * 下一张卡片直接开头了（上一张漏了 `</card>`）就在它前面截断，记 beforeNext。
+ */
+function findCardEnd(src: string, from: number): { body: string; end: number; closed: boolean; beforeNext: boolean } {
+  const code = new CodeTracker(src);
+  let i = from;
+  const len = src.length;
+  while (i < len) {
+    const line = code.line(i);
+    if (line.handled) { i = line.next; continue; }
+    if (code.fence) { i += 1; continue; }
+    if (src[i] === "`") { i += code.backtick(i); continue; }
+    if (code.ticks > 0) { code.newline(i); i += 1; continue; }
+    if (src[i] === "<") {
+      const close = matchCloseTagAt(src, i, "card");
+      if (close) return { body: src.slice(from, i), end: close.end, closed: true, beforeNext: false };
+      const open = scanTagAt(src, i);
+      if (open?.name === "card") return { body: src.slice(from, i).replace(/\n$/, ""), end: i, closed: false, beforeNext: true };
+    }
+    i += 1;
+  }
+  return { body: src.slice(from), end: len, closed: false, beforeNext: false };
+}
+
+/** 块级容器（callout、details、columns、col、form）漏了结束标签时，内容到下一个同级组件的开头为止，不把后面的组件吞进去。 */
+function findMatchingClose(src: string, from: number, name: string, streaming = false): { body: string; end: number; closed: boolean } {
+  const code = new CodeTracker(src);
+  let depth = 1;
+  let i = from;
+  const len = src.length;
+  while (i < len) {
+    const line = code.line(i);
+    if (line.handled) { i = line.next; continue; }
+    if (code.fence) { i += 1; continue; }
+    if (src[i] === "`") { i += code.backtick(i); continue; }
+    if (code.ticks > 0) { code.newline(i); i += 1; continue; }
+    if (src[i] === "<") {
+      const close = matchCloseTagAt(src, i, name);
+      if (close) {
+        depth -= 1;
+        if (depth === 0) return { body: src.slice(from, i), end: close.end, closed: true };
+        i = close.end;
+        continue;
+      }
+      const open = scanTagAt(src, i);
+      if (open && open.name === name && !open.selfClosing) { depth += 1; i = open.end; continue; }
+    }
+    i += 1;
+  }
+  // 没等到结束标签：在下一个块级组件前截断（后面那些不属于这个容器，不管是在写还是写完了）
+  if (name !== "card") {
+    const cut = src.slice(from).search(/\n[ \t]*<[a-z][\w-]*(?=[\s/>])/i);
+    if (cut > 0) return { body: src.slice(from, from + cut), end: from + cut, closed: false };
+  }
+  return { body: src.slice(from), end: len, closed: false };
+}
+
+/** 流式时把卡片正文末尾没写完的标签切掉：最后一个 `<` 后面没有 `>`，且不在行内代码里。 */
+function trimPartialTag(body: string): string {
+  const lastLt = body.lastIndexOf("<");
+  if (lastLt === -1 || body.indexOf(">", lastLt) !== -1) return body;
+  const lineStart = body.lastIndexOf("\n", lastLt) + 1;
+  const ticks = (body.slice(lineStart, lastLt).match(/`/g) ?? []).length;
+  if (ticks % 2 !== 0) return body;
+  const frag = body.slice(lastLt);
+  // 像标签开头的才切；`a < b` 这类数学写法留着
+  if (/^<\/?[A-Za-z][^<>]*$/s.test(frag) || frag === "<" || /^<\/?$/s.test(frag)) return body.slice(0, lastLt);
+  return body;
+}
+
+/** 流式时正文末尾是不是半截卡片开头（`<`、`<ca`、`<card title="x`、```xm）：是就先不进气泡。返回要扣掉的开头位置，-1 表示不用。 */
+export function pendingCardStart(tail: string): number {
+  const lastLt = tail.lastIndexOf("<");
+  if (lastLt !== -1 && tail.indexOf(">", lastLt) === -1) {
+    const lineStart = tail.lastIndexOf("\n", lastLt) + 1;
+    const ticks = (tail.slice(lineStart, lastLt).match(/`/g) ?? []).length;
+    // 像卡片开头的才算：`<`、`<c`、`<ca`、`<car`、`<card`、`<card title="x`（别的标签不扣，照常进气泡）
+    if (ticks % 2 === 0 && /^<\/?c?(?:a(?:r(?:d(?=[\s/>]|$)[\s\S]*)?)?)?$/i.test(tail.slice(lastLt))) return lastLt;
+  }
+  const lastNl = tail.lastIndexOf("\n");
+  const lastLine = tail.slice(lastNl + 1);
+  if (PARTIAL_FENCE.test(lastLine)) return lastNl + 1;
+  return -1;
+}
+
+interface Block {
+  kind: "text" | "card";
+  text?: string;
+  attrs?: AttrMap;
+  body?: string;
+  closed?: boolean;
+  beforeNext?: boolean;
+}
+
+/** 把回复切成文字和卡片：`<card>…</card>`，或只装了一张卡片的代码块。代码块和行内代码里的 `<card>` 不算。 */
+function splitBlocks(source: string, streaming: boolean): { blocks: Block[]; pending: boolean } {
+  const src = source.replace(/\r\n?/g, "\n");
+  const blocks: Block[] = [];
+  let pending = false;
+  const pushText = (chunk: string) => {
+    if (!chunk) return;
+    const prev = blocks.at(-1);
+    if (prev?.kind === "text") prev.text = (prev.text ?? "") + chunk;
+    else blocks.push({ kind: "text", text: chunk });
+  };
+  const code = new CodeTracker(src);
+  let i = 0;
+  let textStart = 0;
+  const len = src.length;
+  while (i < len) {
+    const line = code.line(i);
+    if (line.handled) {
+      // 围栏开始：看看这个代码块是不是只装了一张卡片（流式时要等闭合）
+      if (code.fence && line.next > i) {
+        const close = findFenceEnd(src, line.next, code.fence!, code.fenceLen);
+        const inner = src.slice(line.next, close?.bodyEnd ?? len).trim();
+        const looksLikeCard = inner.startsWith("<card") || "<card".startsWith(inner) || /^<card[")\s][\s\S]*/.test(inner);
+        if (close && looksLikeCard) {
+          const parsed = cardOnlyInFence(inner);
+          if (parsed && (!streaming || close.closed)) {
+            pushText(src.slice(textStart, i));
+            blocks.push(parsed);
+            code.fence = null;
+            code.fenceLen = 0;
+            i = close.end;
+            textStart = i;
+            continue;
+          }
+        }
+        // 流式里还没闭合、看起来在包一张卡片：整块先扣住，等写完再定
+        if (close && !close.closed && streaming && looksLikeCard) {
+          pushText(src.slice(textStart, i));
+          textStart = len;
+          pending = true;
+          i = len;
+          break;
+        }
+      }
+      i = line.next;
+      continue;
+    }
+    if (code.fence) { i += 1; continue; }
+    if (src[i] === "`") { i += code.backtick(i); continue; }
+    if (code.ticks > 0) { code.newline(i); i += 1; continue; }
+    if (src[i] === "<") {
+      const open = scanTagAt(src, i);
+      if (open?.name === "card") {
+        const found = open.selfClosing ? { body: "", end: open.end, closed: true, beforeNext: false } : findCardEnd(src, open.end);
+        pushText(src.slice(textStart, i));
+        blocks.push({ kind: "card", attrs: open.attrs, body: found.body, closed: found.closed, beforeNext: found.beforeNext });
+        i = found.end;
+        textStart = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  let tail = src.slice(textStart);
+  if (streaming) {
+    const cut = pendingCardStart(tail);
+    if (cut !== -1) {
+      tail = tail.slice(0, cut);
+      pending = true;
+    }
+  }
+  pushText(tail);
+  return { blocks, pending };
+}
+
+/** 从 bodyStart 起找围栏的结束行；返回 null 表示到结尾都没闭合（流式中）。 */
+function findFenceEnd(src: string, bodyStart: number, ch: string, count: number): { bodyEnd: number; end: number; closed: boolean } | null {
+  let i = bodyStart;
+  const re = new RegExp(`^\\s*${ch === "`" ? "`{3,}" : "~{3,}"}\\s*$`);
+  while (i < src.length) {
+    const lineEnd = src.indexOf("\n", i);
+    const line = lineEnd === -1 ? src.slice(i) : src.slice(i, lineEnd);
+    const m = line.match(re);
+    if (m && m[0].trim().length >= count) {
+      return { bodyEnd: i, end: lineEnd === -1 ? src.length : lineEnd + 1, closed: true };
+    }
+    if (lineEnd === -1) break;
+    i = lineEnd + 1;
+  }
+  return { bodyEnd: src.length, end: src.length, closed: false };
+}
+
+/** 代码块里的内容是不是只有一张 `<card>…</card>`（前后空白不算，没写 `</card>` 也算）：是就当卡片，不然照旧当代码。 */
+function cardOnlyInFence(inner: string): Block | null {
+  const m = inner.match(/^<card(\s[^>]*)?\/\s*$/i);
+  if (m) return { kind: "card", attrs: parseAttrs(m[1] ?? ""), body: "", closed: true };
+  const open = inner.match(/^<card(\s[^>]*)?>\n?([\s\S]*)$/i);
+  if (!open) return null;
+  // 卡片闭合了、后面还跟着别的东西：这个代码块装的不只是一张卡片，照旧当代码
+  if (/<\/card>[\s\S]*\S/.test(open[2]!)) return null;
+  const closed = /<\/card>\s*$/i.test(open[2]!);
+  const body = closed ? open[2]!.replace(/<\/card>\s*$/i, "") : open[2]!;
+  return { kind: "card", attrs: parseAttrs(open[1] ?? ""), body, closed };
+}
+
+interface Ctx {
+  issues: CardIssue[];
+  streaming: boolean;
+  auto: number;
+}
+
+function issue(ctx: Ctx, code: string, message: string, severity: CardIssue["severity"] = "warning"): void {
+  ctx.issues.push({ severity, code, message });
+}
+
+function unknownAttrs(ctx: Ctx, tag: string, attrs: AttrMap): void {
+  const allowed = KNOWN_ATTRS[tag] ?? new Set<string>();
+  const unknown = Object.keys(attrs).filter((k) => !allowed.has(k));
+  if (unknown.length) issue(ctx, "unknown_attr", `<${tag}> 有不认识的属性：${unknown.join("、")}，已忽略`);
+}
+
+function badgeTone(ctx: Ctx, raw: string | undefined, tag: string): CardBadgeTone {
+  if (!raw) return "neutral";
+  const key = raw.trim().toLowerCase();
+  const mapped = BADGE_TONES[key];
+  if (!mapped) {
+    issue(ctx, "invalid_tone", `<${tag}> 的 tone="${raw}" 不认识，按 neutral 显示（可选 success、active、warning、danger、neutral）`);
+    return "neutral";
+  }
+  return mapped;
+}
+
+function statTone(ctx: Ctx, raw: string | undefined): CardStatTone {
+  if (!raw) return "neutral";
+  const mapped = STAT_TONES[raw.trim().toLowerCase()];
+  if (!mapped) {
+    issue(ctx, "invalid_tone", `<stat> 的 tone="${raw}" 不认识，按 neutral 显示（可选 good、bad、neutral）`);
+    return "neutral";
+  }
+  return mapped;
+}
+
+function calloutTone(ctx: Ctx, raw: string | undefined): CardCalloutTone {
+  if (!raw) return "info";
+  const mapped = CALLOUT_TONES[raw.trim().toLowerCase()];
+  if (!mapped) {
+    issue(ctx, "invalid_tone", `<callout> 的 tone="${raw}" 不认识，按 info 显示（可选 info、warning、danger）`);
+    return "info";
+  }
+  return mapped;
+}
+
+function icon(ctx: Ctx, raw: string | undefined): string | undefined {
+  const name = trim(raw)?.toLowerCase();
+  if (!name) return undefined;
+  const resolved = ICON_ALIASES[name] ?? name;
+  if (!CARD_ICON_SET.has(resolved)) {
+    issue(ctx, "unknown_icon", `<item> 的 icon="${name}" 不在 Hob 的图标集里，已忽略。常用的有：${CARD_ICONS.slice(0, 8).join("、")}`);
+    return undefined;
+  }
+  return resolved;
+}
+
+function stripInline(s: string): string {
+  return s.replace(/\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(.+?)\*/g, (_m, a: string | undefined, b: string | undefined, c: string | undefined, d: string | undefined) => a ?? b ?? c ?? d ?? "").trim();
+}
+
+function splitCells(line: string): string[] {
+  return line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+}
+
+/** 表格单元格里可以放 `<badge tone="…">词</badge>`：文字给纯文本、徽标单独给。 */
+function tableCell(raw: string, ctx: Ctx): string | { tag: "badge"; text: CardText; tone?: CardBadgeTone } {
+  const badges: Array<{ tag: "badge"; text: CardText; tone?: CardBadgeTone }> = [];
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === "<") {
+      const open = scanTagAt(raw, i);
+      if (open?.name === "badge") {
+        unknownAttrs(ctx, "badge", open.attrs);
+        let label = trim(attrStr(open.attrs, "text")) ?? "";
+        let next = open.end;
+        if (!open.selfClosing) {
+          const close = findMatchingClose(raw, open.end, "badge");
+          label = close.body.trim() || label;
+          next = close.end;
+        }
+        if (label) {
+          badges.push({ tag: "badge", text: label, tone: badgeTone(ctx, attrStr(open.attrs, "tone"), "badge") });
+          out += label;
+        }
+        i = next;
+        continue;
+      }
+    }
+    out += raw[i]!;
+    i += 1;
+  }
+  const clean = stripInline(out);
+  if (badges.length === 1 && clean === badges[0]!.text) return badges[0]!;
+  return clean;
+}
+
+/** 普通 Markdown 段：GFM 表格转 table，单独一行的图片转 img，单独一行 --- 转 hr，其余留给 markdown。 */
+function parseProse(md: string, ctx: Ctx): CardElement[] {
+  const lines = md.split("\n");
+  const out: CardElement[] = [];
+  let buf: string[] = [];
+  let fence: string | null = null;
+  const flush = () => {
+    const content = buf.join("\n").trim();
+    if (content) out.push({ tag: "markdown", content });
+    buf = [];
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const fm = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      buf.push(line);
+      if (fm && fm[1]![0] === fence) fence = null;
+      continue;
+    }
+    if (fm) { fence = fm[1]![0]!; buf.push(line); continue; }
+    if (TABLE_ROW.test(line) && TABLE_SEP.test(lines[index + 1] ?? "")) {
+      flush();
+      const headers = splitCells(line);
+      const aligns = splitCells(lines[index + 1]!);
+      const rows: Record<string, unknown>[] = [];
+      index += 2;
+      while (index < lines.length && TABLE_ROW.test(lines[index]!)) {
+        const cells = splitCells(lines[index]!);
+        const row: Record<string, unknown> = {};
+        headers.forEach((_, col) => { row[`c${col}`] = tableCell(cells[col] ?? "", ctx); });
+        rows.push(row);
+        index += 1;
+      }
+      index -= 1;
+      out.push({
+        tag: "table",
+        columns: headers.map((header, col) => ({ name: `c${col}`, display_name: stripInline(header) || " ", ...(aligns[col]?.endsWith(":") && !aligns[col]!.startsWith(":") ? { align: "right" as const } : {}) })),
+        rows,
+      } as CardTable & { columns: Array<{ name: string; display_name: CardText; align?: "right" }> });
+      continue;
+    }
+    const img = line.match(IMAGE_LINE);
+    if (img) {
+      if (IMAGE_URL.test(img[2]!)) { flush(); out.push({ tag: "img", src: img[2]!, alt: img[1] || "图片" }); }
+      else {
+        issue(ctx, "invalid_image_url", `图片地址「${img[2]}」不是 https://，按普通文字显示`);
+        buf.push(line);
+      }
+      continue;
+    }
+    if (HR_LINE.test(line) && !buf.at(-1)?.trim()) { flush(); out.push({ tag: "hr" }); continue; }
+    buf.push(line);
+  }
+  flush();
+  return out;
+}
+
+function childrenOf(el: CardElement): CardElement[] {
+  if (el.tag === "form" || el.tag === "collapsible_panel" || el.tag === "interactive_container") return el.elements;
+  if (el.tag === "column_set") return el.columns.flatMap((c) => c.elements);
+  return [];
+}
+
+type Field = Extract<CardElement, { tag: "input" | "select_static" | "multi_select_static" | "date_picker" | "picker_time" | "picker_datetime" | "checker" }>;
+type Button = Extract<CardElement, { tag: "button" }>;
+
+const isField = (el: CardElement): el is Field =>
+  ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker"].includes(el.tag);
+
+/** 递归收集字段和按钮 */
+function collect(elements: CardElement[], fields: Field[], buttons: Button[]): void {
+  for (const el of elements) {
+    if (isField(el)) fields.push(el);
+    if (el.tag === "button") buttons.push(el);
+    if (el.tag === "item" && el.button) buttons.push(el.button);
+    collect(childrenOf(el), fields, buttons);
+  }
+}
+
+function nextAutoName(ctx: Ctx): string {
+  ctx.auto += 1;
+  return `f${ctx.auto}`;
+}
+
+function fieldName(ctx: Ctx, attrs: AttrMap, tag: string): string {
+  const explicit = trim(attrStr(attrs, "name"));
+  const name = explicit ?? nextAutoName(ctx);
+  if (!explicit) issue(ctx, "missing_field_name", `<${tag}> 没写 name，已自动补为 ${name}；交回来的结果按 name 对应，写一个看得懂的名字`);
+  return name;
+}
+
+interface RawEl {
+  el: CardElement;
+  /** 排序用：字段和按钮归到各自的位置 */
+  kind: "normal" | "field" | "button" | "item";
+}
+
+function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | null {
+  unknownAttrs(ctx, "button", attrs);
+  const label = trim(inner) ?? trim(attrStr(attrs, "text"));
+  if (!label) {
+    issue(ctx, "empty_button", "<button> 没写按钮文字，已忽略");
+    return null;
+  }
+  let url = trim(attrStr(attrs, "url"));
+  if (url && !HTTP_URL.test(url)) {
+    issue(ctx, "invalid_url", `按钮「${label}」的 url 不是 http(s)://，已去掉`);
+    url = undefined;
+  }
+  const variant = trim(attrStr(attrs, "variant"))?.toLowerCase();
+  let type: CardButton["type"] | undefined;
+  if (attrFlag(attrs, "danger") || variant === "danger") type = "danger";
+  else if (attrFlag(attrs, "primary") || variant === "primary") type = "primary_filled";
+  else if (attrFlag(attrs, "ghost") || variant === "text" || variant === "ghost") type = "text";
+  else if (variant && variant !== "secondary" && variant !== "default") issue(ctx, "invalid_variant", `<button> 的 variant="${variant}" 不认识，按次要按钮显示（可选 primary、secondary、text、danger）`);
+  const action = trim(attrStr(attrs, "action"));
+  return {
+    tag: "button",
+    text: label,
+    ...(type ? { type } : {}),
+    ...(attrFlag(attrs, "submit") ? { form_action_type: "submit" as const } : {}),
+    ...(url ? { behaviors: [{ type: "open_url" as const, default_url: url }] } : action ? { behaviors: [{ type: "callback" as const, value: { action } }] } : {}),
+  };
+}
+
+/** 卡片正文 → 组件；字段名去重、缺提交按钮补一个、多个主按钮留第一个。 */
+function parseBody(body: string, ctx: Ctx): CardElement[] {
+  const raw: RawEl[] = [];
+  let prose = "";
+  let i = 0;
+  const len = body.length;
+  const code = new CodeTracker(body);
+  const flushProse = () => {
+    if (prose.trim()) raw.push(...parseProse(prose, ctx).map((el) => ({ el, kind: "normal" as const })));
+    prose = "";
+  };
+  const push = (el: CardElement, kind: RawEl["kind"] = "normal") => raw.push({ el, kind });
+
+  while (i < len) {
+    const line = code.line(i);
+    if (line.handled) {
+      if (code.fence) {
+        // 围栏整段留给 Markdown
+        const close = findFenceEnd(body, line.next, code.fence, code.fenceLen);
+        const end = close ? close.end : len;
+        prose += body.slice(i, end);
+        i = end;
+        code.fence = null;
+        code.fenceLen = 0;
+        continue;
+      }
+      i = line.next;
+      continue;
+    }
+    if (code.fence) { prose += body[i]!; i += 1; continue; }
+    if (body[i] === "`") { const n = code.backtick(i); prose += body.slice(i, i + n); i += n; continue; }
+    if (code.ticks > 0) { code.newline(i); prose += body[i]!; i += 1; continue; }
+    if (body[i] === "<") {
+      // 表格行里的 `<badge>` 留给表格解析
+      const lineStart = body.lastIndexOf("\n", i - 1) + 1;
+      const lineEnd = body.indexOf("\n", i);
+      if (TABLE_ROW.test(body.slice(lineStart, lineEnd === -1 ? len : lineEnd))) { prose += body[i]!; i += 1; continue; }
+      const open = scanTagAt(body, i);
+      if (!open) {
+        // 流式里的半截标签：前面已经切掉了；这里是真的写错了的 `<`
+        prose += body[i]!;
+        i += 1;
+        continue;
+      }
+      const close = matchCloseTagAt(body, i);
+      if (close && close.name !== "br") {
+        // 没有对应开标签的结束标签：忽略但说一声
+        issue(ctx, "stray_close_tag", `多了一个没有配对的 </${close.name}>，已忽略`);
+        i = close.end;
+        continue;
+      }
+      if (close?.name === "br") { prose += "\n"; i = close.end; continue; }
+      if (open.name === "br") { prose += "\n"; i = open.end; continue; }
+
+      const readInner = (): { inner: string; next: number; closed: boolean } => {
+        if (open.selfClosing) return { inner: "", next: open.end, closed: true };
+        const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
+        if (!found.closed && !ctx.streaming) issue(ctx, "missing_close_tag", `<${open.name}> 缺少结束标签 </${open.name}>，已自动补齐`);
+        return { inner: found.body, next: found.end, closed: found.closed };
+      };
+      // 单行控件常写成 `<stat … />` 或 `<stat …>` 不闭合：后面没有同一标签的配对就当自闭合
+      const readLeaf = (): { inner: string; next: number } => {
+        if (open.selfClosing) return { inner: "", next: open.end };
+        const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
+        if (found.closed && !found.body.includes(`<${open.name}`)) return { inner: found.body.trim(), next: found.end };
+        if (!found.closed && ctx.streaming && found.body.includes("\n")) return { inner: "", next: open.end };
+        if (!found.closed && !ctx.streaming && found.body.includes("\n\n")) return { inner: "", next: open.end };
+        return { inner: "", next: open.end };
+      };
+
+      switch (open.name) {
+        case "stat": {
+          flushProse();
+          const { inner, next } = readLeaf();
+          unknownAttrs(ctx, "stat", open.attrs);
+          const label = trim(attrStr(open.attrs, "label"));
+          const value = trim(attrStr(open.attrs, "value"));
+          const note = trim(attrStr(open.attrs, "note")) ?? trim(inner);
+          if (!label || !value) {
+            issue(ctx, "stat_missing_attr", `<stat> 缺少必填的 ${!label && !value ? "label 和 value" : !label ? "label" : "value"}，按普通文字显示`);
+            prose += [label, value, note].filter(Boolean).join("：") + "\n";
+          } else {
+            push({ tag: "stat", label, value, ...(note ? { note } : {}), tone: statTone(ctx, attrStr(open.attrs, "tone")) });
+          }
+          i = next;
+          continue;
+        }
+        case "badge": {
+          flushProse();
+          const { inner, next } = readInner();
+          unknownAttrs(ctx, "badge", open.attrs);
+          const label = trim(inner) ?? trim(attrStr(open.attrs, "text"));
+          if (!label) issue(ctx, "empty_badge", "<badge> 没写文字，已忽略");
+          else push({ tag: "badge", text: label, tone: badgeTone(ctx, attrStr(open.attrs, "tone"), "badge") });
+          i = next;
+          continue;
+        }
+        case "item": {
+          flushProse();
+          const { inner, next } = readLeaf();
+          unknownAttrs(ctx, "item", open.attrs);
+          let childBadge: CardItem["badge"];
+          let childButton: CardItem["button"];
+          let clean = "";
+          let k = 0;
+          while (k < inner.length) {
+            if (inner[k] === "<") {
+              const child = scanTagAt(inner, k);
+              if (child?.name === "badge") {
+                let label = trim(attrStr(child.attrs, "text")) ?? "";
+                let cNext = child.end;
+                if (!child.selfClosing) {
+                  const c = findMatchingClose(inner, child.end, "badge", ctx.streaming);
+                  label = c.body.trim() || label;
+                  cNext = c.end;
+                }
+                if (label) childBadge = { text: label, tone: badgeTone(ctx, attrStr(child.attrs, "tone"), "badge") };
+                k = cNext;
+                continue;
+              }
+              if (child?.name === "button") {
+                let btnText = "";
+                let cNext = child.end;
+                if (!child.selfClosing) {
+                  const c = findMatchingClose(inner, child.end, "button", ctx.streaming);
+                  btnText = c.body.trim();
+                  cNext = c.end;
+                }
+                const built = buildButton(ctx, child.attrs, btnText);
+                if (built) childButton = built as CardButton;
+                k = cNext;
+                continue;
+              }
+            }
+            clean += inner[k]!;
+            k += 1;
+          }
+          const title = trim(attrStr(open.attrs, "title")) ?? trim(clean);
+          const badgeText = trim(attrStr(open.attrs, "badge"));
+          const value = trim(attrStr(open.attrs, "value"));
+          const badge = childBadge ?? (badgeText ? { text: badgeText, tone: badgeTone(ctx, attrStr(open.attrs, "tone"), "item") } : undefined);
+          const aside = [badge, value, childButton].filter((x) => x !== undefined);
+          if (aside.length > 1) {
+            issue(ctx, "item_aside_conflict", `<item title="${title ?? ""}"> 右侧只能放一样：badge、value 或子 <button> 三选一，现在写了 ${aside.length} 样，只显示第一样`);
+          }
+          if (!title) issue(ctx, "item_missing_title", "<item> 没写 title，已忽略");
+          else {
+            const iconValue = icon(ctx, attrStr(open.attrs, "icon"));
+            const thumb = trim(attrStr(open.attrs, "thumb"));
+            if (thumb && !IMAGE_URL.test(thumb)) issue(ctx, "invalid_thumb_url", `<item title="${title}"> 的 thumb 不是 https:// 地址，已忽略`);
+            push({
+              tag: "item",
+              title,
+              ...(trim(attrStr(open.attrs, "sub", "description")) ? { description: trim(attrStr(open.attrs, "sub", "description"))! } : {}),
+              ...(iconValue ? { icon: iconValue } : {}),
+              ...(thumb && IMAGE_URL.test(thumb) ? { thumb } : {}),
+              ...(aside[0] !== undefined ? (badge ? { badge } : value ? { value } : { button: aside[0] as CardButton }) : {}),
+            }, "item");
+          }
+          i = next;
+          continue;
+        }
+        case "progress": {
+          flushProse();
+          const { next } = readLeaf();
+          unknownAttrs(ctx, "progress", open.attrs);
+          const label = trim(attrStr(open.attrs, "label"));
+          const steps = splitPipe(attrStr(open.attrs, "steps"));
+          const value = attrNum(open.attrs, "value");
+          const total = attrNum(open.attrs, "total");
+          if (steps.length) {
+            const rawCurrent = trim(attrStr(open.attrs, "current")) ?? "1";
+            let current = Number(rawCurrent);
+            if (!Number.isInteger(current)) {
+              const foundIdx = steps.findIndex((s) => s === rawCurrent);
+              if (foundIdx !== -1) current = foundIdx + 1;
+              else {
+                issue(ctx, "progress_current_unknown", `<progress> 的 current="${rawCurrent}" 在 steps 里找不到，按第 1 步显示`);
+                current = 1;
+              }
+            }
+            if (current < 1 || current > steps.length) {
+              issue(ctx, "progress_current_range", `<progress> 的 current=${current} 超出步骤范围 1..${steps.length}，已调整`);
+              current = Math.min(Math.max(1, current), steps.length);
+            }
+            push({ tag: "progress", ...(label ? { label } : {}), steps: steps.map((s, idx) => ({ label: s, status: idx + 1 < current ? "done" : idx + 1 === current ? "current" : "todo" })) });
+          } else if (value !== undefined && total !== undefined && total > 0) {
+            const clamped = Math.max(0, Math.min(value, total));
+            if (clamped !== value) issue(ctx, "progress_value_range", `<progress> 的 value=${value} 超出 0..${total}，已调整为 ${clamped}`);
+            push({ tag: "progress", ...(label ? { label } : {}), current: clamped, total });
+          } else {
+            issue(ctx, "progress_invalid", "<progress> 要么写 steps 和 current（走到第几步），要么写 value 和 total（几个里的几个），没有依据的百分比不画；按普通文字显示");
+            if (label) prose += `${label}\n`;
+          }
+          i = next;
+          continue;
+        }
+        case "callout": {
+          flushProse();
+          const { inner, next } = readInner();
+          unknownAttrs(ctx, "callout", open.attrs);
+          const title = trim(attrStr(open.attrs, "title"));
+          const content = trim(inner);
+          if (!content && !title) issue(ctx, "empty_callout", "<callout> 没有内容，已忽略");
+          else push({ tag: "callout", tone: calloutTone(ctx, attrStr(open.attrs, "tone")), ...(title ? { title } : {}), content: content ?? "" });
+          i = next;
+          continue;
+        }
+        case "columns": {
+          flushProse();
+          const { inner, next } = readInner();
+          unknownAttrs(ctx, "columns", open.attrs);
+          const cols: string[] = [];
+          let ci = 0;
+          while (ci < inner.length) {
+            if (inner[ci] === "<") {
+              const c = scanTagAt(inner, ci);
+              if (c?.name === "col") {
+                if (c.selfClosing) { ci = c.end; continue; }
+                const cc = findMatchingClose(inner, c.end, "col", ctx.streaming);
+                if (!cc.closed && !ctx.streaming) issue(ctx, "missing_close_tag", "<col> 缺少结束标签 </col>，已自动补齐");
+                if (cc.body.trim()) cols.push(cc.body);
+                ci = cc.end;
+                continue;
+              }
+            }
+            ci += 1;
+          }
+          if (!cols.length) {
+            // 兼容老写法：栏和栏之间用 +++ 分隔
+            const parts = inner.split(/^\s*\+\+\+\s*$/m).map((p) => p.trim()).filter(Boolean);
+            if (parts.length > 1) {
+              issue(ctx, "columns_legacy_split", "<columns> 里用 <col>…</col> 分栏，+++ 的写法已兼容");
+              cols.push(...parts);
+            } else if (inner.trim()) {
+              issue(ctx, "columns_no_col", "<columns> 里没有写 <col>，按一栏显示");
+              cols.push(inner);
+            }
+          }
+          if (cols.length) {
+            const columns = cols.map((c) => ({ weight: 1, elements: parseBody(c, ctx) }));
+            const weights = splitPipe(trim(attrStr(open.attrs, "weights"))?.replace(/[\s,]+/g, "|"));
+            const nums = weights.map(Number);
+            if (weights.length && (nums.length !== columns.length || nums.some((n) => !(n > 0)))) issue(ctx, "invalid_weights", `<columns> 的 weights="${attrStr(open.attrs, "weights")}" 和栏数（${columns.length}）对不上，按等宽显示`);
+            else nums.forEach((n, idx) => { columns[idx]!.weight = n; });
+            push({ tag: "column_set", columns });
+          }
+          i = next;
+          continue;
+        }
+        case "col": {
+          // 落单的 <col>（不在 columns 里）：里面的东西照常解析，容器本身丢掉
+          const { inner, next } = readInner();
+          flushProse();
+          for (const el of parseBody(inner, ctx)) raw.push({ el, kind: isField(el) ? "field" : el.tag === "button" ? "button" : "normal" });
+          i = next;
+          continue;
+        }
+        case "details": {
+          flushProse();
+          const found = readInner();
+          unknownAttrs(ctx, "details", open.attrs);
+          let title = trim(attrStr(open.attrs, "title"));
+          let rest = found.inner;
+          const sum = found.inner.match(/^\s*<summary>([\s\S]*?)<\/summary>\s*/i);
+          if (sum) { title = sum[1]!.trim() || title; rest = found.inner.slice(sum[0].length); }
+          if (!title) issue(ctx, "details_missing_summary", "<details> 里第一行写 <summary>标题</summary>；没写，用了「详情」");
+          push({ tag: "collapsible_panel", header: { title: title || "详情" }, expanded: attrFlag(open.attrs, "open"), elements: parseBody(rest, ctx) });
+          i = found.next;
+          continue;
+        }
+        case "summary": {
+          // 落单的 <summary>：不在 details 里，当一行文字
+          const { inner, next } = readInner();
+          prose += `${inner.trim()}\n`;
+          i = next;
+          continue;
+        }
+        case "button": {
+          flushProse();
+          const { inner, next } = readInner();
+          const btn = buildButton(ctx, open.attrs, inner.trim());
+          if (btn) push(btn, "button");
+          i = next;
+          continue;
+        }
+        case "input": {
+          flushProse();
+          const { next } = readLeaf();
+          unknownAttrs(ctx, "input", open.attrs);
+          const type = trim(attrStr(open.attrs, "type"))?.toLowerCase() ?? "text";
+          if (type === "password") {
+            issue(ctx, "assistant_password_forbidden", `<input name="${attrStr(open.attrs, "name") ?? ""}"> 写了 type="password"：助手写的卡片里不能放密码框，密码和密钥这类值交给插件的卡片收（比如密码管理插件），这个字段已去掉`, "error");
+            i = next;
+            continue;
+          }
+          const inputType: "text" | "multiline_text" | "number" = type === "multiline" || type === "multiline_text" || type === "textarea" ? "multiline_text" : type === "number" ? "number" : "text";
+          if (inputType === "text" && type !== "text") issue(ctx, "invalid_input_type", `<input> 的 type="${type}" 不认识，按一行文字处理（可选 text、multiline、number）`);
+          const name = fieldName(ctx, open.attrs, "input");
+          const label = trim(attrStr(open.attrs, "label"));
+          const placeholder = trim(attrStr(open.attrs, "placeholder"));
+          const defaultRaw = attrStr(open.attrs, "default");
+          const defaultNum = attrNum(open.attrs, "default");
+          const min = attrNum(open.attrs, "min");
+          const max = attrNum(open.attrs, "max");
+          push({
+            tag: "input",
+            name,
+            ...(label ? { label } : {}),
+            ...(placeholder ? { placeholder } : {}),
+            ...(defaultRaw !== undefined && defaultRaw !== "" ? { default_value: inputType === "number" && defaultNum !== undefined ? defaultNum : defaultRaw } : {}),
+            ...(min !== undefined ? { min } : {}),
+            ...(max !== undefined ? { max } : {}),
+            ...(inputType !== "text" ? { input_type: inputType } : {}),
+            ...(attrFlag(open.attrs, "required") ? { required: true } : {}),
+          }, "field");
+          i = next;
+          continue;
+        }
+        case "choice":
+        case "select":
+        case "multiselect": {
+          flushProse();
+          const { inner, next } = readLeaf();
+          if (open.name !== "choice") issue(ctx, "tag_alias", `用 <${open.name}> 写了选择，规范写法是 <choice${open.name === "multiselect" ? " multiple" : ""}>，已兼容`);
+          unknownAttrs(ctx, "choice", open.attrs);
+          const multiple = open.name === "multiselect" || attrFlag(open.attrs, "multiple");
+          let options = splitPipe(attrStr(open.attrs, "options")).map((o) => ({ text: o, value: o }));
+          if (!options.length) options = parseOptionChildren(inner);
+          const label = trim(attrStr(open.attrs, "label"));
+          if (!options.length) {
+            issue(ctx, "choice_missing_options", `<choice> 没写 options（写成 options="选项1|选项2"），按普通文字显示`);
+            if (label) prose += `${label}\n`;
+            i = next;
+            continue;
+          }
+          const name = fieldName(ctx, open.attrs, "choice");
+          const values = new Set(options.map((o) => o.value));
+          const defaults = splitPipe(attrStr(open.attrs, "default")).map((d) => (values.has(d) ? d : options.find((o) => o.text === d)?.value)).filter((d): d is string => Boolean(d));
+          const rawDefaults = splitPipe(attrStr(open.attrs, "default"));
+          if (rawDefaults.length !== defaults.length) issue(ctx, "choice_invalid_default", `<choice> 的 default「${rawDefaults.filter((d) => !defaults.includes(d) && !options.some((o) => o.value === d)).join("|")}」不在 options 里，已忽略`);
+          const display = trim(attrStr(open.attrs, "display"))?.toLowerCase();
+          if (display && display !== "chips" && display !== "dropdown") issue(ctx, "invalid_display", `<choice> 的 display="${display}" 不认识（可选 chips、dropdown），已忽略`);
+          const allowCustom = attrFlag(open.attrs, "allow-custom");
+          const placeholder = trim(attrStr(open.attrs, "placeholder"));
+          push(multiple
+            ? { tag: "multi_select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_options: defaults } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}) }
+            : { tag: "select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_option: defaults[0]! } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}), ...(allowCustom ? { allow_custom: true, custom_placeholder: trim(attrStr(open.attrs, "custom-placeholder")) ?? placeholder } : {}) }, "field");
+          i = next;
+          continue;
+        }
+        case "date":
+        case "time":
+        case "datetime": {
+          flushProse();
+          const { next } = readLeaf();
+          unknownAttrs(ctx, open.name, open.attrs);
+          const name = fieldName(ctx, open.attrs, open.name);
+          const label = trim(attrStr(open.attrs, "label"));
+          const defaultValue = trim(attrStr(open.attrs, "default"));
+          const required = attrFlag(open.attrs, "required");
+          const base = { name, ...(label ? { label } : {}), ...(required ? { required: true } : {}) };
+          push(open.name === "date"
+            ? { tag: "date_picker", ...base, ...(defaultValue ? { initial_date: defaultValue } : {}) }
+            : open.name === "time"
+              ? { tag: "picker_time", ...base, ...(defaultValue ? { initial_time: defaultValue } : {}) }
+              : { tag: "picker_datetime", ...base, ...(defaultValue ? { initial_datetime: defaultValue } : {}) }, "field");
+          i = next;
+          continue;
+        }
+        case "toggle":
+        case "checkbox": {
+          flushProse();
+          const { inner, next } = readLeaf();
+          if (open.name === "checkbox") issue(ctx, "tag_alias", "用 <checkbox> 写了开关，规范写法是 <toggle>，已兼容");
+          unknownAttrs(ctx, "toggle", open.attrs);
+          const name = fieldName(ctx, open.attrs, "toggle");
+          const label = trim(attrStr(open.attrs, "label")) ?? trim(inner) ?? name;
+          push({ tag: "checker", name, text: label, ...(attrFlag(open.attrs, "checked") ? { checked: true } : {}) }, "field");
+          i = next;
+          continue;
+        }
+        case "form": {
+          flushProse();
+          const { inner, next } = readInner();
+          unknownAttrs(ctx, "form", open.attrs);
+          const formName = trim(attrStr(open.attrs, "name")) ?? `form${ctx.auto += 1}`;
+          const elements = parseBody(inner, ctx);
+          finalizeForm(ctx, elements);
+          push({ tag: "form", name: formName, elements });
+          i = next;
+          continue;
+        }
+        default: {
+          // 不认识的标签：按普通文字显示，记一条
+          issue(ctx, "unknown_tag", `不认识的标签 <${open.rawName}>，按普通文字显示`);
+          if (open.selfClosing) {
+            const readable = [trim(attrStr(open.attrs, "title", "label")), trim(attrStr(open.attrs, "value", "text"))].filter(Boolean).join("：");
+            prose += readable || open.raw;
+          } else {
+            const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
+            prose += (found.closed ? found.body.trim() : open.raw);
+            if (found.closed) { i = found.end; continue; }
+          }
+          i = open.end;
+          continue;
+        }
+      }
+    }
+    prose += body[i]!;
+    i += 1;
+  }
+  flushProse();
+
+  // 字段名去重（整个卡片范围内）
+  const fields: Field[] = [];
+  collect(raw.map((r) => r.el), fields, []);
+  const seen = new Set<string>();
+  for (const f of fields) {
+    const name = f.name;
+    if (!name) continue;
+    if (seen.has(name)) {
+      let suffix = 2;
+      while (seen.has(`${name}_${suffix}`)) suffix += 1;
+      const renamed = `${name}_${suffix}`;
+      issue(ctx, "duplicate_field_name", `字段 name「${name}」重复，后一个改成 ${renamed}`);
+      f.name = renamed;
+    }
+    seen.add(f.name!);
+  }
+  return raw.map((r) => r.el);
+}
+
+function parseOptionChildren(inner: string): Array<{ text: string; value: string }> {
+  const options: Array<{ text: string; value: string }> = [];
+  let i = 0;
+  while (i < inner.length) {
+    if (inner[i] === "<") {
+      const open = scanTagAt(inner, i);
+      if (open?.name === "option") {
+        let label = trim(attrStr(open.attrs, "label", "text")) ?? "";
+        let next = open.end;
+        if (!open.selfClosing) {
+          const close = findMatchingClose(inner, open.end, "option");
+          label = close.body.trim() || label;
+          next = close.end;
+        }
+        const value = trim(attrStr(open.attrs, "value")) ?? label;
+        if (label || value) options.push({ text: label || value, value });
+        i = next;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return options;
+}
+
+/** 一张卡片（或一个表单）里的收尾：有字段却没有提交按钮时补一个；多个主按钮留第一个。 */
+function finalizeForm(ctx: Ctx, elements: CardElement[], top = false): void {
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(elements, fields, buttons);
+  const loneChoice = fields.length === 1 && fields[0]!.tag === "select_static" && !ctx.streaming;
+  if (fields.length && !loneChoice && !ctx.streaming && !buttons.some((b) => b.form_action_type === "submit")) {
+    const primary = buttons.find((b) => b.type === "primary_filled" && !b.behaviors?.some((x) => x.type === "open_url"));
+    if (primary) primary.form_action_type = "submit";
+    else {
+      issue(ctx, "missing_submit_button", "卡片里有要填的字段，但没有写提交按钮（<button primary submit>…</button>），已在底部补一个「提交」");
+      const last = elements.at(-1);
+      const submitBtn: CardElement = { tag: "button", text: "提交", type: "primary_filled", form_action_type: "submit" };
+      if (last?.tag === "button") elements.push(submitBtn);
+      else elements.push(submitBtn);
+    }
+  }
+  if (top) {
+    let primarySeen = false;
+    for (const b of buttons) {
+      if (b.type !== "primary_filled") continue;
+      if (primarySeen) {
+        b.type = "default";
+        issue(ctx, "multiple_primary_buttons", `一张卡片最多一个主按钮，「${typeof b.text === "string" ? b.text : b.text.content}」改成了次要按钮`);
+      } else primarySeen = true;
+    }
+  }
+}
+
+/** 卡片有没有要用户操作的东西：有就要建记录、这一轮停在这里等用户。 */
+export function cardIsInteractive(card: Card): boolean {
+  const visit = (elements: CardElement[]): boolean => elements.some((el) => {
+    if (isField(el)) return true;
+    if (el.tag === "button") return el.form_action_type === "submit" || !el.behaviors?.some((b) => b.type === "open_url");
+    if (el.tag === "item" && el.button) return visit([el.button]);
+    return visit(childrenOf(el));
+  });
+  return visit(card.body.elements);
+}
+
+function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment, { type: "card" }> {
+  const ctx: Ctx = { issues: [], streaming: streaming && !block.closed, auto: 0 };
+  const open = streaming && !block.closed;
+  if (!block.closed && !open) issue(ctx, "unclosed_card", block.beforeNext ? "上一张卡片缺少 </card>，已在新卡片前补上" : "卡片缺少结束标签 </card>，已补到回复结尾");
+  unknownAttrs(ctx, "card", block.attrs ?? {});
+  let body = block.body ?? "";
+  if (open) body = trimPartialTag(body);
+  let title = trim(attrStr(block.attrs ?? {}, "title"));
+  let subtitle = trim(attrStr(block.attrs ?? {}, "subtitle"));
+  if (!title) {
+    const lines = body.split("\n");
+    let idx = 0;
+    while (idx < lines.length && !lines[idx]!.trim()) idx += 1;
+    const h = lines[idx]?.match(/^#\s+(.+?)\s*#*\s*$/);
+    if (h) {
+      title = h[1]!.trim();
+      idx += 1;
+      if (!subtitle && lines[idx]?.trim() && !BLOCK_START.test(lines[idx]!)) { subtitle = lines[idx]!.trim(); idx += 1; }
+      body = lines.slice(idx).join("\n");
+    }
+  }
+  const badgeText = trim(attrStr(block.attrs ?? {}, "badge"));
+  const badge = badgeText ? { text: badgeText, tone: badgeTone(ctx, attrStr(block.attrs ?? {}, "tone", "badge-tone"), "card") } : undefined;
+  const elements = parseBody(body, ctx);
+  finalizeForm(ctx, elements, true);
+  if (!elements.length && !title && !open) issue(ctx, "empty_card", "卡片是空的");
+  const card: Card = {
+    schema: "2.0",
+    ...(title ? { header: { title, ...(subtitle ? { subtitle } : {}), ...(badge ? { badge } : {}) } } : {}),
+    body: { elements },
+  };
+  return { type: "card", card, issues: ctx.issues, streaming: open };
+}
+
+/** 解析一条回复（完整或流式中）：切成文字段和卡片段，收齐写法问题。 */
+export function parseReply(source: string, options: ParseReplyOptions = {}): ParsedReply {
+  const streaming = options.streaming ?? false;
+  const { blocks, pending } = splitBlocks(String(source ?? ""), streaming);
+  const segments: ReplySegment[] = [];
+  const issues: CardIssue[] = [];
+  for (const block of blocks) {
+    if (block.kind === "text") {
+      const t = (block.text ?? "").trim();
+      if (t) segments.push({ type: "text", text: t });
+    } else {
+      const seg = parseCardBlock(block, streaming);
+      issues.push(...seg.issues);
+      segments.push(seg);
+    }
+  }
+  return { segments, issues, pending };
+}
+
+/** 回复里有几张卡片、第几张要用户操作 */
+export function replyCards(source: string): { card: Card; interactive: boolean }[] {
+  return parseReply(source).segments.flatMap((s) => (s.type === "card" ? [{ card: s.card, interactive: cardIsInteractive(s.card) }] : []));
+}
+
+/** 把写法问题写成给模型看的一两句：下一轮随上下文送给它，不另开一轮。没有问题返回空串。 */
+export function formatCardIssues(issues: CardIssue[]): string {
+  if (!issues.length) return "";
+  const lines = issues.map((item) => `- ${item.message}`);
+  return `上一条回复里的卡片已经尽量显示给用户了，有几处写法可以改对：\n${lines.join("\n")}`;
+}
+
+/** 卡片的文字版：复制、收藏、搜索历史和给模型看的摘要都用它。 */
+const t = (v: unknown): string => (typeof v === "string" ? v : v && typeof v === "object" && typeof (v as { content?: unknown }).content === "string" ? (v as { content: string }).content : "");
+
+export function cardPlainText(card: Card): string {
+  const header = card.header?.title ? t(card.header.title) : "";
+  const lines: string[] = header ? [header] : [];
+  const visit = (elements: CardElement[]) => {
+    for (const el of elements) {
+      switch (el.tag) {
+        case "markdown": lines.push(t(el.content)); break;
+        case "div": lines.push(t(el.text)); break;
+        case "stat": lines.push(`${t(el.label)}：${t(el.value)}${el.note ? `（${t(el.note)}）` : ""}`); break;
+        case "badge": lines.push(`[${t(el.text)}]`); break;
+        case "item": lines.push(`- ${t(el.title)}${el.description ? `：${t(el.description)}` : ""}${el.badge ? ` [${t(el.badge.text)}]` : el.value ? ` ${t(el.value)}` : el.button ? ` ${t(el.button.text)}` : ""}`); break;
+        case "progress": lines.push(`${el.label ? `${t(el.label)}：` : ""}${el.steps ? el.steps.map((s) => `${t(s.label)}${s.status === "done" ? "✓" : s.status === "current" ? "●" : "○"}`).join(" → ") : `${el.current ?? 0} / ${el.total ?? 0}`}`); break;
+        case "callout": lines.push(`${el.title ? `${t(el.title)}：` : ""}${t(el.content)}`); break;
+        case "table": lines.push(el.columns.map((c) => t(c.display_name)).join(" | ")); for (const row of el.rows) lines.push(el.columns.map((c) => (typeof row[c.name] === "object" ? t((row[c.name] as { text?: unknown }).text) : String(row[c.name] ?? ""))).join(" | ")); break;
+        case "img": lines.push(t(el.alt)); break;
+        case "hr": break;
+        case "form": visit(el.elements); break;
+        case "column_set": for (const c of el.columns) visit(c.elements); break;
+        case "collapsible_panel": lines.push(typeof el.header.title === "string" ? el.header.title : t(el.header.title.content)); visit(el.elements); break;
+        case "input": lines.push(`${t(el.label) || el.name || ""}：${el.default_value !== undefined ? String(el.default_value) : "______"}`); break;
+        case "select_static": case "multi_select_static": case "overflow": lines.push(`${t(el.label) || el.name || ""}：${el.options.map((o) => t(o.text)).join(" / ")}`); break;
+        case "date_picker": case "picker_time": case "picker_datetime": lines.push(`${t(el.label) || el.name || ""}：______`); break;
+        case "checker": lines.push(`☐ ${t(el.text) || t(el.label) || ""}`); break;
+        case "button": if (el.form_action_type !== "submit") lines.push(`［${t(el.text)}］`); break;
+        case "interactive_container": visit(el.elements); break;
+      }
+    }
+  };
+  visit(card.body.elements);
+  return lines.filter((l) => l.trim()).join("\n");
+}
+
+/** 一条回复的文字版：气泡照旧，卡片换成 cardPlainText。 */
+export function replyPlainText(source: string): string {
+  return parseReply(source).segments.map((s) => (s.type === "text" ? s.text : cardPlainText(s.card))).join("\n\n");
+}
+
+/** 给模型看的摘要：一行标题，再加卡片里最要紧的一两句（和旧卡片的历史行一样）。 */
+export function cardHistorySummary(card: Card): string {
+  const plain = cardPlainText(card).split("\n").map((l) => l.trim()).filter(Boolean);
+  const header = card.header?.title ? t(card.header.title) : "";
+  if (!plain.length) return header ? `（卡片「${header}」）` : "（一张卡片）";
+  const body = header ? plain.slice(1) : plain;
+  const summary = body.slice(0, 2).join("；");
+  return `（卡片「${header || "未命名卡片"}」${summary ? `：${summary}` : ""}）`;
+}
+
+/** 回复给模型看的历史：卡片只留一行摘要。 */
+export function replyHistoryText(source: string): string {
+  return parseReply(source).segments.map((s) => (s.type === "text" ? s.text : cardHistorySummary(s.card))).join("\n\n");
+}

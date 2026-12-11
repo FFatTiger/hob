@@ -2496,6 +2496,29 @@ svg.i {
 .hov.msg > .tablecard + .tablecard {
   margin-top: var(--sp-4);
 }
+/* 回复正文里写的卡片：和气泡一样是这条回复的一部分，前后间距同表格卡；宽度照卡片自己的（.hc） */
+.hov.msg > :is(.b, .tablecard, .inline-card) + .inline-card,
+.hov.msg > .inline-card + :is(.b, .tablecard) {
+  margin-top: var(--sp-4);
+}
+/* 还在写的那张：标题没出来前显示一条骨架，内容先出写完的部分 */
+.hc-skeleton-title {
+  display: inline-block;
+  width: 7em;
+  height: 1em;
+  border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--field) 25%, var(--line) 50%, var(--field) 75%);
+  background-size: 200% 100%;
+  animation: hc-shimmer 1.4s linear infinite;
+  vertical-align: -0.15em;
+}
+@keyframes hc-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hc-skeleton-title { animation: none; }
+}
 .tablecard table {
   border-collapse: collapse;
   min-width: 100%;
@@ -8212,7 +8235,7 @@ button.screen,
   padding: 0 var(--sp-2);
   line-height: 17px;
 }
-/* 卡片（提问、登录、send_card）自己定了宽度：外层包一层时，宽度不能超过这一列，窄了就跟着缩 */
+/* 卡片（提问、登录、回复正文里写的卡片）自己定了宽度：外层包一层时，宽度不能超过这一列，窄了就跟着缩 */
 .gblock-main > * {
   max-width: 100%;
 }

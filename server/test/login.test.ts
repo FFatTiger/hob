@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
-import { credentialCandidates, hostsMatch, matchingCandidates, prepareLogin, rememberAutoLogin } from "../src/login.ts";
+import { credentialCandidates, hostsMatch, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin } from "../src/login.ts";
 import { readLoginAuto, saveLoginAuto } from "../src/login-auto.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_NEVER, URI_MATCH_REGEX, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { makeHob } from "./helpers.ts";
@@ -87,16 +87,20 @@ describe("login safety boundaries", () => {
     const hob = makeHob();
     const filled: { url: string; values: string[] }[] = [];
     let currentUrl = "http://10.0.0.5:8080/login";
+    const values = ["", ""];
     const fakePage = {
       url: () => currentUrl,
       mainFrame: () => fakePage,
       frames: () => [fakePage],
       locator: () => ({
-        evaluateAll: async () => [
-          { type: "text", autocomplete: "username", name: "user", id: "user", value: "", index: 0 },
-          { type: "password", autocomplete: "current-password", name: "pass", id: "pass", value: "", index: 1 },
-        ],
-        nth: () => ({ fill: async (value: string) => { filled.push({ url: currentUrl, values: [value] }); } }),
+        evaluateAll: async (_fn: unknown, arg?: { usernameIndex?: number; passwordIndex?: number }) => {
+          if (arg) return { username: values[arg.usernameIndex ?? 0], passwordLength: values[arg.passwordIndex ?? 1].length, submitDisabled: false };
+          return [
+            { type: "text", autocomplete: "username", name: "user", id: "user", value: values[0], index: 0 },
+            { type: "password", autocomplete: "current-password", name: "pass", id: "pass", value: "", index: 1 },
+          ];
+        },
+        nth: (index: number) => ({ fill: async (value: string) => { values[index] = value; filled.push({ url: currentUrl, values: [value] }); } }),
       }),
     };
     const spy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(fakePage as any));
@@ -142,5 +146,43 @@ describe("login safety boundaries", () => {
       disposeSpy.mockRestore();
       hob.close();
     }
+  });
+
+  it("picks the login username field instead of header search, footer email, or checkbox/submit inputs", async () => {
+    const makeFramePage = (scanned: Array<{ type: string; autocomplete: string; name: string; id: string; value: string; index: number; formIndex?: number; isSearch?: boolean }>) => {
+      const fakePage = {
+        url: () => "https://registry.example.test/login",
+        mainFrame: () => fakePage,
+        frames: () => [fakePage],
+        locator: () => ({ evaluateAll: async () => scanned }),
+      };
+      return fakePage as any;
+    };
+
+    // 页头搜索框 + 登录框 + 记住登录复选框 + 提交按钮 + 页脚订阅邮箱
+    const page1 = makeFramePage([
+      { type: "search", autocomplete: "", name: "q", id: "search-user", value: "", index: 0, formIndex: 0, isSearch: true },
+      { type: "text", autocomplete: "", name: "handle", id: "handle", value: "", index: 1, formIndex: 1, isSearch: false },
+      { type: "password", autocomplete: "current-password", name: "password", id: "password", value: "", index: 2, formIndex: 1, isSearch: false },
+      { type: "checkbox", autocomplete: "", name: "login_remember", id: "login_remember", value: "on", index: 3, formIndex: 1, isSearch: false },
+      { type: "submit", autocomplete: "", name: "login", id: "login_btn", value: "Sign in", index: 4, formIndex: 1, isSearch: false },
+      { type: "email", autocomplete: "email", name: "newsletter", id: "newsletter", value: "", index: 5, formIndex: 2, isSearch: false },
+    ]);
+    expect(await pageInfo(page1)).toMatchObject({ usernameIndex: 1, passwordIndex: 2 });
+
+    // 没有 <form> 的 SPA：页头 text 搜索框在密码框之前，页脚邮箱在密码框之后
+    const page2 = makeFramePage([
+      { type: "text", autocomplete: "", name: "q", id: "user-search", value: "", index: 0, formIndex: -1, isSearch: false },
+      { type: "text", autocomplete: "", name: "handle", id: "handle", value: "", index: 1, formIndex: -1, isSearch: false },
+      { type: "password", autocomplete: "current-password", name: "password", id: "password", value: "", index: 2, formIndex: -1, isSearch: false },
+      { type: "email", autocomplete: "", name: "newsletter", id: "newsletter", value: "", index: 3, formIndex: -1, isSearch: false },
+    ]);
+    expect(await pageInfo(page2)).toMatchObject({ usernameIndex: 1, passwordIndex: 2 });
+
+    // 只有页头搜索框、没有登录框的页面
+    const page3 = makeFramePage([
+      { type: "text", autocomplete: "", name: "q", id: "search-box", value: "", index: 0, formIndex: 0, isSearch: false },
+    ]);
+    expect((await pageInfo(page3)).usernameIndex).toBeUndefined();
   });
 });

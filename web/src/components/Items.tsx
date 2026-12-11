@@ -22,7 +22,7 @@ import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
 import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
 import { fileIcon } from "../file-icons.ts";
-import { flashItem, isFresh, useLeave } from "../motion.ts";
+import { flashItem, isFresh, prefersReducedMotion, useLeave } from "../motion.ts";
 import { copyText } from "../clipboard.ts";
 import {
   answer,
@@ -61,7 +61,7 @@ import {
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
 import { jobReason, jobRoundView } from "../steps.ts";
-import { actionsFor, menuPosition, moveSwipe, swipeReply, type SwipeState } from "../message-menu.ts";
+import { actionsFor, menuPosition, moveSwipe, swipeOffset, swipeReply, type SwipeState } from "../message-menu.ts";
 import { DELEGATION_STATUS, JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
 import { membersOf } from "./Groups.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -1027,7 +1027,8 @@ const ItemView = memo(function ItemView({
   // 手机上长按不弹系统菜单；浮起来或在选字的那条放行，系统才能选文字
   const preventMenu = touch ? (event: React.MouseEvent) => { if (!(event.target as Element).closest(".message-lifted, .message-selecting")) event.preventDefault(); } : undefined;
   const startTouch = onTouchStartItem ? (event: React.PointerEvent) => onTouchStartItem(item, event) : undefined;
-  const swipeStyle = swipeDistance ? { transform: `translateX(-${Math.min(64, swipeDistance * 0.8)}px)`, transition: "none" } : undefined;
+  // 左滑回复：64px 之前 1:1 跟手，过了用橡皮筋越拖越沉；减弱动效时气泡不动，只看得到右边的回复图标
+  const swipeStyle = swipeDistance && !prefersReducedMotion() ? { transform: `translateX(-${swipeOffset(swipeDistance, document.documentElement.clientWidth)}px)`, transition: "none" } : undefined;
   const progress = Math.min(1, swipeDistance / 48);
   const swipeIcon = swipeDistance > 0 ? <span className={`swipe-reply${swipeReady ? " ready" : ""}`} style={{ opacity: progress, transform: `scale(${progress})` }}><span className="swipe-reply-inner"><Icon name="reply" size={18} /></span></span> : null;
   const pend = useAppSelect((s) => (item.kind === "user" ? pendingOf(s, pendingKeyOf(s), item.id) : undefined));
@@ -1256,10 +1257,7 @@ function useItemGestures() {
       const ready = swipeReply(p.swipe);
       if (ready && !p.ready) navigator.vibrate?.(10);
       p.ready = ready;
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        if (ready) { setQuote({ itemId: p.item.id, text: plain(p.text).slice(0, 60) }); focusComposer(); cancel(); }
-        return;
-      }
+      // 减弱动效时气泡不动（ItemView 不写 transform），图标照常显示进度和就绪；引不引用和正常模式一样，松手时才定
       setSwipe({ id: p.item.id, distance: p.swipe.distance, ready });
     };
     const up = (event: PointerEvent) => {

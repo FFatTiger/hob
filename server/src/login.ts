@@ -107,25 +107,52 @@ export async function fillInputAt(page: Page, info: Pick<PageInfo, "frameUrl" | 
 
 /** 一个 frame 里的可见输入框和账号、密码、验证码框的下标。 */
 async function scanFrame(frame: Frame): Promise<{ inputs: InputInfo[]; usernameIndex?: number; passwordIndex?: number; otpIndex?: number }> {
-  let inputs: Array<Omit<InputInfo, "beforePassword">>;
+  type ScannedInput = Omit<InputInfo, "beforePassword"> & { formIndex?: number; isSearch?: boolean };
+  let inputs: ScannedInput[];
   try {
     // index 是在这个 frame 全部 input 里的位置（含隐藏的），填写时用 locator("input").nth(index) 按它找回同一个框
-    inputs = await frame.locator("input").evaluateAll((elements) => elements.flatMap((element, index) => {
-      const input = element as HTMLInputElement;
-      const style = window.getComputedStyle(input);
-      if (input.type === "hidden" || input.disabled || style.display === "none" || style.visibility === "hidden" || input.getClientRects().length === 0) return [];
-      return [{ type: input.type.toLowerCase(), autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: input.type.toLowerCase() === "password" ? "" : input.value, index }];
-    }));
+    inputs = await frame.locator("input").evaluateAll((elements) => {
+      const forms: HTMLFormElement[] = [];
+      return elements.flatMap((element, index) => {
+        const input = element as HTMLInputElement;
+        const style = window.getComputedStyle(input);
+        if (input.type === "hidden" || input.disabled || style.display === "none" || style.visibility === "hidden" || input.getClientRects().length === 0) return [];
+        let formIndex = -1;
+        if (input.form) {
+          formIndex = forms.indexOf(input.form);
+          if (formIndex === -1) { formIndex = forms.length; forms.push(input.form); }
+        }
+        const type = input.type.toLowerCase();
+        const isSearch = type === "search" || input.getAttribute("role")?.toLowerCase() === "searchbox" || Boolean(input.closest('[role="search"]'));
+        return [{ type, autocomplete: input.autocomplete.toLowerCase(), name: input.name.toLowerCase(), id: input.id.toLowerCase(), value: type === "password" ? "" : input.value, index, formIndex, isSearch }];
+      });
+    });
   } catch { return { inputs: [] }; } // frame 在扫描时跳走（或已卸载）就当没有
   const password = inputs.find((input) => input.type === "password" && input.autocomplete === "current-password") ?? inputs.find((input) => input.type === "password");
   const passwordIndex = password?.index;
-  const usernameCandidates = inputs.filter((input) => input.type === "email" || input.autocomplete === "username" || /user|email|login|account/i.test(`${input.name} ${input.id} ${input.type}`));
-  const before = inputs.filter((input) => input.type === "text" || input.type === "email").filter((input) => passwordIndex === undefined || input.index < passwordIndex);
-  const username = usernameCandidates.find((input) => input.autocomplete === "username" || input.type === "email") ?? usernameCandidates.at(-1) ?? before.at(-1);
+  const textInputs = inputs.filter((input) => (input.type === "text" || input.type === "email" || input.type === "tel") && !input.isSearch && input.autocomplete !== "one-time-code");
+  const pool = (() => {
+    if (!password) return textInputs;
+    const sameForm = (password.formIndex ?? -1) >= 0 ? textInputs.filter((input) => input.formIndex === password.formIndex) : [];
+    const sameFormBefore = sameForm.filter((input) => input.index < password.index);
+    if (sameFormBefore.length) return sameFormBefore;
+    const allBefore = textInputs.filter((input) => input.index < password.index);
+    return allBefore.length ? allBefore : sameForm;
+  })();
+  const nonSearch = pool.filter((input) => input.autocomplete === "username" || !(/\b(?:q|search|query)\b|search/i.test(`${input.name} ${input.id}`)));
+  const usernameCandidates = password ? (nonSearch.length ? nonSearch : pool) : nonSearch;
+  const username = usernameCandidates.find((input) => input.autocomplete === "username" || input.type === "email")
+    ?? usernameCandidates.filter((input) => /user|email|login|account|nick|phone|mobile/i.test(`${input.name} ${input.id}`)).at(-1)
+    ?? usernameCandidates.at(-1);
   // 验证码框：浏览器标了 one-time-code，或者 name/id 叫 otp、totp、2fa、mfa、verification、code（页面上没有密码框时才算）
   const otp = inputs.find((input) => input.autocomplete === "one-time-code")
     ?? (password === undefined ? inputs.find((input) => /otp|totp|2fa|mfa|verification|code/.test(`${input.name} ${input.id}`)) : undefined);
-  return { inputs: inputs.map((input) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })), ...(username ? { usernameIndex: username.index } : {}), ...(password ? { passwordIndex } : {}), ...(otp ? { otpIndex: otp.index } : {}) };
+  return {
+    inputs: inputs.map(({ formIndex: _formIndex, isSearch: _isSearch, ...input }) => ({ ...input, beforePassword: passwordIndex === undefined || input.index < passwordIndex })),
+    ...(username ? { usernameIndex: username.index } : {}),
+    ...(password ? { passwordIndex } : {}),
+    ...(otp ? { otpIndex: otp.index } : {}),
+  };
 }
 
 /**
@@ -385,6 +412,73 @@ export function hideSecrets(error: unknown, secrets: string[]): string {
   return secrets.filter(Boolean).reduce((text, secret) => text.split(secret).join("[已隐藏]"), error instanceof Error ? error.message : String(error));
 }
 
+/** 填完后读回核对：用户名值对、密码框长度对、提交按钮不再 disabled；只返回长度与状态，不把密码带出浏览器。 */
+async function verifyLoginFill(
+  page: Page,
+  info: Pick<PageInfo, "frameUrl" | "frameOrdinal">,
+  fields: Pick<PageInfo, "usernameIndex" | "passwordIndex">,
+  expectedUsername: string,
+  expectedPasswordLength: number,
+): Promise<string | undefined> {
+  const frame = frameOf(page, info);
+  const read = () => frame.locator("input").evaluateAll((elements, arg: { usernameIndex?: number; passwordIndex?: number }) => {
+    const list = elements as HTMLInputElement[];
+    const usernameEl = arg.usernameIndex === undefined ? undefined : list[arg.usernameIndex];
+    const passwordEl = arg.passwordIndex === undefined ? undefined : list[arg.passwordIndex];
+    const targetEl = passwordEl ?? usernameEl;
+    const form = targetEl?.form ?? null;
+    const root = form ?? targetEl?.ownerDocument ?? document;
+    const visible = (el: Element): boolean => {
+      const style = window.getComputedStyle(el);
+      return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
+    };
+    const isDisabled = (el: Element): boolean => (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true";
+    const isExplicitSubmit = (el: Element): boolean => {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "input") return (el as HTMLInputElement).type.toLowerCase() === "submit";
+      if (tag !== "button") return false;
+      const type = (el.getAttribute("type") ?? "").toLowerCase();
+      return type === "submit" || (Boolean(form) && !type);
+    };
+    const isLoginButton = (el: Element): boolean => {
+      const text = `${el.textContent ?? ""} ${(el as HTMLInputElement).value ?? ""} ${el.getAttribute("aria-label") ?? ""}`;
+      return /登录|登入|登陆|sign\s*in|log\s*in|continue|next|submit|继续|下一步/i.test(text);
+    };
+    let candidates = Array.from(root.querySelectorAll("button, input[type=submit], [role=button]")).filter(visible);
+    if (!form && targetEl) {
+      // 没有 <form> 时只看目标框之后的按钮，避免把页头搜索按钮算进来
+      const after = candidates.filter((el) => Boolean(targetEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (after.length) candidates = after;
+    }
+    const submitBtn = candidates.find(isExplicitSubmit) ?? candidates.find(isLoginButton);
+    return {
+      username: usernameEl ? usernameEl.value : undefined,
+      passwordLength: passwordEl && passwordEl.type.toLowerCase() === "password" ? passwordEl.value.length : undefined,
+      submitDisabled: submitBtn ? isDisabled(submitBtn) : false,
+    };
+  }, { usernameIndex: fields.usernameIndex, passwordIndex: fields.passwordIndex });
+
+  const diagnose = (state: { username?: string; passwordLength?: number; submitDisabled?: boolean }): string | undefined => {
+    const missing: string[] = [];
+    if (fields.usernameIndex !== undefined && state.username !== expectedUsername) missing.push("用户名框");
+    if (fields.passwordIndex !== undefined && state.passwordLength !== expectedPasswordLength) missing.push("密码框");
+    if (missing.length) return `${missing.join("和")}没填上${state.submitDisabled ? "，登录按钮仍不可点" : ""}`;
+    if (state.submitDisabled) {
+      return fields.passwordIndex === undefined
+        ? "用户名框已填入，但下一步按钮仍不可点"
+        : "账号和密码框已有值，但登录按钮仍不可点";
+    }
+    return undefined;
+  };
+
+  let problem = diagnose(await read());
+  if (problem) {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    problem = diagnose(await read());
+  }
+  return problem;
+}
+
 /**
  * 把账号和密码填进当前页面：填之前再核对一次网址（用户批准期间页面可能跳走），对不上按仿冒页处理。
  * credentials 在核对通过以后才取，密码只在这次调用的内存里经过。
@@ -412,11 +506,15 @@ export async function fillLoginPage(runtime: HobRuntime, assistantId: string, ca
       if (!password && fields.passwordIndex !== undefined) throw new Error("密码管理器没有存密码。");
       if (fields.usernameIndex !== undefined) await fillInputAt(page, current, fields.usernameIndex, username);
       if (fields.passwordIndex === undefined) {
+        const problem = await verifyLoginFill(page, current, { usernameIndex: fields.usernameIndex }, username, 0);
+        if (problem) throw new Error(problem);
         markRecent(runtime, candidate, matched.scope);
         return { kind: "username", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好用户名 ${username}，点下一步后再调一次 login 填密码。` };
       }
       await fillInputAt(page, current, fields.passwordIndex, password);
       rememberFilledSecret(runtime, assistantId, password);
+      const problem = await verifyLoginFill(page, current, fields, username, password.length);
+      if (problem) throw new Error(problem);
       return { kind: "filled", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好 ${username} 的账号和密码，接下来点登录按钮。` };
     });
   } catch (error) {
@@ -436,4 +534,34 @@ export async function fillCandidate(runtime: HobRuntime, assistantId: string, ca
 export function candidateId(candidate: FillLoginCandidate): string { return candidateKey(candidate); }
 export function rememberAutoLogin(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string): LoginAutoEntry {
   return saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
+}
+
+/** 在指定凭据插件里按当前网址匹配规则查找同网站、同用户名的已有条目。 */
+export async function findMatchingCredential(
+  runtime: HobRuntime,
+  assistantId: string,
+  pluginId: string,
+  pageUrl: string | undefined,
+  host: string,
+  username: string,
+): Promise<{ id: string; name: string; uris: import("../../shared/types.ts").CredentialUri[] } | undefined> {
+  const cleanUser = username.trim().toLowerCase();
+  if (!cleanUser) return undefined;
+  const targetUrl = pageUrl || savedUriFor(host);
+  const providers = runtime.plugins.credentialProviders(assistantId, "list").filter((item) => item.pluginId === pluginId);
+  for (const provider of providers) {
+    const value = await runtime.plugins.callCredential(provider, {});
+    const logins = Array.isArray(value.logins) ? value.logins : [];
+    for (const item of logins) {
+      if (!item || typeof item !== "object") continue;
+      const login = item as Record<string, unknown>;
+      const id = typeof login.id === "string" ? login.id : String(login.id ?? "");
+      const itemUser = typeof login.username === "string" ? login.username.trim().toLowerCase() : "";
+      if (!id || itemUser !== cleanUser) continue;
+      const uris = normalizeCredentialUris(login.uris);
+      if (!urisMatchUrl(uris, targetUrl)) continue;
+      return { id, name: typeof login.name === "string" ? login.name : "", uris };
+    }
+  }
+  return undefined;
 }

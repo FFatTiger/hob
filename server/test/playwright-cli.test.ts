@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -388,6 +388,68 @@ describe("playwright-cli", () => {
       for (const socket of remoteWss.clients) socket.terminate();
       await new Promise<void>((resolve) => remote.close(() => resolve()));
       hob.close();
+    }
+  });
+
+  it("浏览器会话没开时退出前先 flush，保留 playwright 原提示且不抛 TypeError", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-cli-not-open-"));
+    homes.push(home);
+    mkdirSync(join(home, ".playwright-cli"));
+    const engine = join(home, "engine");
+    const cache = join(home, "cache");
+    ensurePlaywrightCli(engine);
+    const executable = join(engine, "bin", "playwright-cli");
+    const flushedTexts: string[][] = [];
+    const relay = createServer((req, res) => {
+      if (req.method === "GET") { res.writeHead(200).end("ok"); return; }
+      let body = "";
+      req.on("data", (chunk) => { body += String(chunk); });
+      req.on("end", () => {
+        const parsed = JSON.parse(body) as { texts?: string[] };
+        flushedTexts.push(parsed.texts ?? []);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: parsed.texts ?? [] }));
+      });
+    });
+    relay.listen(0, "127.0.0.1");
+    await once(relay, "listening");
+    try {
+      const port = (relay.address() as AddressInfo).port;
+      const runCli = (args: string[]) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(executable, args, {
+          cwd: home,
+          env: {
+            ...process.env,
+            PLAYWRIGHT_MCP_CDP_ENDPOINT: `ws://127.0.0.1:${port}/cdp`,
+            PLAYWRIGHT_MCP_CDP_HEADERS: "Authorization: Bearer local",
+            HOB_PLAYWRIGHT_CACHE_HOME: cache,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+        child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+        child.once("error", reject);
+        child.once("exit", (code) => resolve({ code, stdout, stderr }));
+      });
+      const missing = await runCli(["-s=missing-session", "click", "e1"]);
+      expect(missing.code).toBe(1);
+      expect(missing.stdout).toContain("The browser 'missing-session' is not open, please run open first");
+      expect(missing.stderr).not.toContain("TypeError");
+      expect(missing.stdout).not.toContain("TypeError");
+      expect(flushedTexts.length).toBeGreaterThan(0);
+
+      const unknown = await runCli(["unknown-subcommand"]);
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain("Unknown command: unknown-subcommand");
+      expect(unknown.stderr).not.toContain("TypeError");
+
+      const help = await runCli(["click", "--help"]);
+      expect(help.code).toBe(0);
+      expect(help.stdout).toContain("playwright-cli click");
+      expect(help.stderr).not.toContain("TypeError");
+    } finally {
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
     }
   });
 });

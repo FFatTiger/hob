@@ -217,6 +217,70 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       if (url.pathname === "/verify" && req.method === "GET") return send(200, page("Example 银行 · 验证码", form("/verify", [["短信验证码", `<input type="text" name="otp" autocomplete="one-time-code" required>`]], "验证")));
       return send(302, "", { location: "/login" });
     }
+
+    // ---------- registry.example.org：页头有搜索框 + React 风格受控输入，两个框都有值按钮才可点 ----------
+    if (site === "registry.example.org") {
+      const want = expected.registry ?? {};
+      if (url.pathname === "/login" && req.method === "GET") {
+        const freeze = url.searchParams.get("freeze") ?? "";
+        const keepDisabled = url.searchParams.get("keep_disabled") === "1";
+        return send(200, page("Example 包仓库 · 登录", `
+          <header><form action="/search"><input type="search" name="q" id="search-user" placeholder="搜索包或用户"><button type="submit">搜索</button></form></header>
+          <main>
+            <form id="login">
+              <label>账号<input type="text" name="handle" required></label>
+              <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
+              <button type="submit" id="login-submit" disabled>登录</button>
+            </form>
+            <p id="status"></p>
+          </main>
+          <script>
+            (() => {
+              const freeze = ${JSON.stringify(freeze)};
+              const keepDisabled = ${JSON.stringify(keepDisabled)};
+              const state = { handle: "", password: "" };
+              const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+              const submitBtn = document.getElementById("login-submit");
+              const sync = () => { submitBtn.disabled = keepDisabled || !(state.handle && state.password); };
+              const attach = (el, key) => {
+                let tracked = "";
+                Object.defineProperty(el, "value", {
+                  configurable: true,
+                  get() { return desc.get.call(this); },
+                  set(v) { tracked = String(v); desc.set.call(this, v); }
+                });
+                el.addEventListener("input", () => {
+                  const next = desc.get.call(el);
+                  if (next === tracked) return;
+                  if (freeze === key) { el.value = ""; state[key] = ""; sync(); return; }
+                  tracked = next;
+                  state[key] = next;
+                  el.value = state[key];
+                  sync();
+                });
+              };
+              const handleInput = document.querySelector('#login input[name="handle"]');
+              const passwordInput = document.querySelector('#login input[name="password"]');
+              attach(handleInput, "handle");
+              attach(passwordInput, "password");
+              document.getElementById("login").addEventListener("submit", async (event) => {
+                event.preventDefault();
+                if (submitBtn.disabled) return;
+                const response = await fetch("/login", { method: "POST", body: new URLSearchParams({ handle: state.handle, password: state.password }) });
+                document.getElementById("status").textContent = (await response.json()).ok ? "登录成功" : "登录失败";
+              });
+            })();
+          </script>
+        `));
+      }
+      if (url.pathname === "/login" && req.method === "POST") {
+        const usernameOk = !want.username || body.handle === want.username;
+        const passwordOk = !want.password || body.password === want.password;
+        record("login", { username: body.handle, usernameOk, passwordOk, passwordLength: body.password?.length ?? 0 });
+        return send(200, JSON.stringify({ ok: usernameOk && passwordOk }), { "content-type": "application/json" });
+      }
+      return send(404, page("Example 包仓库", "<p>没有这个页面</p>"));
+    }
     return send(404, page("没有这个站点", `<p>${site}${url.pathname}</p>`));
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, host, resolve); });

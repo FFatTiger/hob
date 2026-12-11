@@ -29,8 +29,8 @@ const chromePath = process.env.HOB_TEST_CHROME ?? [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
 ].find((path) => existsSync(path));
-const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org", "journal.example.org"];
-const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257", journal: "JournalCard#257", journalNew: "JournalCard#258", twoStep: "TwoStep#257", captureRetry: "CaptureRetry#257" };
+const HOSTS = ["forum.example.net", "login.example.net", "shop.example.com", "books.example.com", "forum-example.net.verify-login.io", "wiki.example.org", "mail.example.org", "club.example.org", "notes.example.org", "cloud.example.org", "chat.example.org", "bank.example.org", "portal.example.net", "accounts.example.org", "sso.example.org", "journal.example.org", "registry.example.org"];
+const PASSWORDS = { forum: "forum-secret-7QhV", community: "reader-secret-7QhV", book: "book-secret-7QhV", alt: "alt-secret-7QhV", entry: "EntryCard#257", club: "ClubCard#257", mail: "MailCard#257", shop: "ShopEntry#257", accounts: "AccountsCard#257", sso: "SsoCard#257", journal: "JournalCard#257", journalNew: "JournalCard#258", twoStep: "TwoStep#257", captureRetry: "CaptureRetry#257", registry: "Registry#257" };
 const NO_FIELDS = (url: string) => `当前页面（${url}）上没有账号密码框。先打开登录表单再调 login；这个网站只能用扫码、第三方账号这类方式登录的话，再调一次 login，Hob 会请用户自己登录。`;
 const SELF = (site: string) => `已请用户在云桌面里自己登录 ${site}，这一轮先到这里；用户登录完会告诉你。`;
 const OPENED = (site: string) => `已请用户在云桌面里自己登录 ${site}（页面已在云桌面的浏览器里打开），这一轮先到这里；用户登录完会告诉你。`;
@@ -123,7 +123,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     logPath = join(tmp, "fixture-calls.log");
     failPath = join(tmp, "fail-at.txt");
     const [sitesPort, cdpPort, desktopPort] = await Promise.all([freePort(), freePort(), freePort()]);
-    sites = await startFakeSites({ port: sitesPort, expected: { forum: { username: "lin@example.com", password: PASSWORDS.forum }, community: { username: "reader@example.net", password: PASSWORDS.community }, books: { username: "lin@example.com", password: PASSWORDS.book }, accounts: { username: "lin@example.com", password: PASSWORDS.accounts } } });
+    sites = await startFakeSites({ port: sitesPort, expected: { forum: { username: "lin@example.com", password: PASSWORDS.forum }, community: { username: "reader@example.net", password: PASSWORDS.community }, books: { username: "lin@example.com", password: PASSWORDS.book }, accounts: { username: "lin@example.com", password: PASSWORDS.accounts }, registry: { username: "maintainer@example.org", password: PASSWORDS.registry } } });
     const hostSet = new Set(HOSTS);
     sitesProxy = createHttpServer((req, res) => {
       const target = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -145,6 +145,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
         { id: "login-community", type: 1, name: "Example 社区", folderId: "folder-forum", login: { username: "reader@example.net", password: PASSWORDS.community, uris: [{ uri: "https://example.net/" }] } },
         { id: "login-book", type: 1, name: "二手书市", login: { username: "lin@example.com", password: PASSWORDS.book, uris: [{ uri: "https://books.example.com/" }] } },
         { id: "login-accounts", type: 1, name: "Example 统一登录", login: { username: "lin@example.com", password: PASSWORDS.accounts, uris: [{ uri: "https://accounts.example.org/" }] } },
+        { id: "login-registry", type: 1, name: "Example 包仓库", login: { username: "maintainer@example.org", password: PASSWORDS.registry, uris: [{ uri: "https://registry.example.org/" }] } },
       ],
     }, null, 2)}\n`);
     chrome = spawn(chromePath!, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${profile}`, `--proxy-server=http://127.0.0.1:${proxyPort}`, "--proxy-bypass-list=<-loopback>", "about:blank"], { stdio: "ignore", detached: true });
@@ -653,6 +654,26 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
+  it("抓取保存时即便抓到的是另一个用户名，用户在保存前改成已有用户名也更新原条目，不新建两条", async () => {
+    await goto("http://journal.example.org/login");
+    await login({ site: "http://journal.example.org/login", self: true }, "再登录一次日志");
+    const approval = pending().at(-1)!;
+    await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
+    await page.locator('input[name="email"]').fill("alias-user@example.org");
+    await page.locator('input[name="password"]').fill("AliasPass#257");
+    secrets.push("AliasPass#257");
+    await page.locator('button[type="submit"]').click();
+    await waitFor(() => Boolean(pending().at(-1)?.login?.capture), 10_000);
+    expect(pending().at(-1)!.login!.capture!.existing).toBeUndefined();
+    const before = vault().items.length;
+    const saved = await answerLoginCapture(hob.runtime, approval.id, { action: "save", username: "journaler@example.org", provider: "vault" });
+    expect(saved.status).toBe(200);
+    expect(vault().items.length).toBe(before);
+    expect(itemByName("journal.example.org")[0]?.login).toMatchObject({ username: "journaler@example.org", password: "AliasPass#257", notes: "工作日志" });
+    await approve({ key: "A" });
+    expectNoSecrets();
+  });
+
   it("抓到的登录保存失败：卡上写原因、卡还挂着，重试能存上", async () => {
     await goto("http://notes.example.org/login");
     await login({ site: "http://notes.example.org/login", self: true }, "用户要自己登录笔记");
@@ -851,6 +872,41 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const rejected = await approve({ key: "A" });
     expect(rejected.event).toContain("用户没有允许在 shop.example.com 注册新账号。");
     expect(vault().items.length).toBe(before);
+    expectNoSecrets();
+  });
+
+  it("页头有搜索框 + React 风格受控输入：不填进搜索框，填完后按钮可点并核对成功", async () => {
+    await goto("http://registry.example.org/login");
+    await login({ site: "registry.example.org" }, "登录包仓库");
+    const { approval, event } = await approve({ key: "B" });
+    expect(approval.login?.fillLogin).toMatchObject({ state: "filled" });
+    expect(event).toContain("Hob 已填好 maintainer@example.org 的账号和密码，接下来点登录按钮。");
+    expect(await inputs()).toMatchObject([
+      { type: "search", name: "q", value: "" },
+      { type: "text", name: "handle", value: "maintainer@example.org" },
+      { type: "password", name: "password", value: PASSWORDS.registry },
+    ]);
+    expect(await page.locator("#login-submit").isDisabled()).toBe(false);
+    await page.locator("#login-submit").click();
+    await page.waitForFunction(() => document.querySelector("#status")?.textContent === "登录成功");
+    expect(sites.received.at(-1)).toMatchObject({ site: "registry.example.org", kind: "login", usernameOk: true, passwordOk: true });
+    expectNoSecrets();
+  });
+
+  it("填完读回对不上或登录按钮仍 disabled 时如实报错（不带密码、不说填好了）", async () => {
+    for (const [query, expectedReason] of [
+      ["freeze=handle", "用户名框没填上，登录按钮仍不可点"],
+      ["freeze=password", "密码框没填上，登录按钮仍不可点"],
+      ["keep_disabled=1", "账号和密码框已有值，但登录按钮仍不可点"],
+    ] as const) {
+      await goto(`http://registry.example.org/login?${query}`);
+      await login({ site: "registry.example.org" }, "登录包仓库");
+      const { approval, event } = await approve({ key: "B" });
+      expect(approval.login?.fillLogin).toMatchObject({ state: "failed", result: `没有填写：${expectedReason}` });
+      expect(event).toContain(`没有填上：${expectedReason}`);
+      expect(event).not.toContain("填好");
+      expect(event).not.toContain(PASSWORDS.registry);
+    }
     expectNoSecrets();
   });
 

@@ -4590,7 +4590,8 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
     -webkit-user-select: none;
     -webkit-touch-callout: none;
     position: relative;
-    transition: transform 300ms var(--ease-out);
+    /* 左滑松手后回到原处：从当前位置减速回去 */
+    transition: transform 300ms var(--ease-in);
   }
   .swipe-reply {
     position: absolute;
@@ -4607,11 +4608,12 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
     border-radius: 50%;
     background: color-mix(in srgb, var(--text) var(--tint-3), transparent);
   }
-  .swipe-reply.ready .swipe-reply-inner { animation: swipe-pop 240ms var(--ease-out); }
+  /* 过了阈值：图标弹一下，底色反过来；减弱动效下没有弹，颜色就是「就绪」的提示 */
+  .swipe-reply.ready .swipe-reply-inner { background: var(--text); color: var(--bg); animation: swipe-pop 240ms var(--ease-out); }
   /* 触屏只用长按菜单，气泡下面不留工具行的空位：气泡、卡片统一 8px 间距，换人说话时另有 .g 隔开 */
   .hov.msg > .tools:not(.menu) { display: none; }
   .message-card-gesture { display: contents; }
-  .message-card-gesture :is(.jobcard, .q, .igen, .filecard, .imgcard, .media-audio, .media-video) { transition: transform 300ms var(--ease-out); }
+  .message-card-gesture :is(.jobcard, .q, .igen, .filecard, .imgcard, .media-audio, .media-video) { transition: transform 300ms var(--ease-in); }
   :is(.col, .vrow) > .message-card-gesture > :is(.filecard, .media-audio, .media-video) { width: var(--card-w); max-width: 100%; margin: var(--sp-4) 0 0; }
   :is(.col, .vrow) > .message-card-gesture > .imgcard { margin: var(--sp-4) 0 0; }
   :is(.col, .vrow) > .message-card-gesture > .hov:has(> .b.jobcard:not(.delegation-card)) { width: var(--card-w); max-width: 100%; }
@@ -7203,9 +7205,7 @@ button.screen,
 .iv-img:active {
   cursor: grabbing;
 }
-.iv-anim {
-  transition: transform var(--t-slow) var(--ease-in);
-}
+/* 过渡（双击、按钮、松手滑一段）的时长由 ImageViewer 写在 style 上，每次不一样；曲线都是减速的那条 */
 .iv-wait {
   position: absolute;
   inset: 16px;

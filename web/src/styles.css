@@ -10829,6 +10829,8 @@ main.home { align-items: flex-start; }
 .hov:has(> .hc) {
   width: min(680px, 100%);
   max-width: min(680px, 100%);
+  margin-top: var(--sp-2);
+  margin-bottom: var(--sp-2);
 }
 .hov:has(> .hc) > .hc {
   width: 100%;
@@ -10852,26 +10854,15 @@ main.home { align-items: flex-start; }
 
 /* 卡片和前后气泡排在一起时的对称间距（单聊和群聊通用） */
 .gblock-main > .hov:has(> .hc) {
-  margin-top: var(--sp-1);
-  margin-bottom: var(--sp-1);
+  margin-top: var(--sp-3);
+  margin-bottom: var(--sp-3);
 }
 .gblock-main > .gblock-name + .hov:has(> .hc) {
-  margin-top: 0;
+  margin-top: var(--sp-1);
 }
 
-/* 三种卡片外壳（通过 ?cardshell=a|b|c 切换，选定后删掉其余外壳） */
-/* A：保留灰底气泡壳，只改层级和组件（默认即此基调） */
-html[data-cardshell="a"] .hc,
+/* 卡片外壳：白底（暗色用 --panel）、1px 细边框、大圆角，和灰底气泡明显分开 */
 .hc {
-  --hc-surface: var(--bubble);
-}
-html[data-cardshell="a"] .hc {
-  background: var(--bubble);
-  border: 0;
-  border-radius: var(--r-xl);
-}
-/* B：白底（暗色用 --panel）、1px 细边框、大圆角，和灰底气泡明显分开 */
-html[data-cardshell="b"] .hc {
   --hc-surface: var(--bg);
   background: var(--bg);
   border: 1px solid color-mix(in srgb, var(--text) var(--tint-3), transparent);
@@ -10879,40 +10870,10 @@ html[data-cardshell="b"] .hc {
   border-radius: 20px;
   padding: var(--sp-8) var(--sp-9);
 }
-html[data-cardshell="b"] .hov:has(> .hc) {
-  margin-top: var(--sp-2);
-  margin-bottom: var(--sp-2);
-}
-html[data-cardshell="b"] .gblock-main > .hov:has(> .hc) {
-  margin-top: var(--sp-3);
-  margin-bottom: var(--sp-3);
-}
-html[data-cardshell="b"] .gblock-main > .gblock-name + .hov:has(> .hc) {
-  margin-top: var(--sp-1);
-}
-html.dark[data-cardshell="b"] .hc {
+.dark .hc {
   --hc-surface: var(--panel);
   background: var(--panel);
   box-shadow: none;
-}
-/* C：不要外壳，组件直接排在对话栏里，只靠标题和留白分组 */
-html[data-cardshell="c"] .hc {
-  --hc-surface: var(--bg);
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  padding: var(--sp-5) 0;
-}
-html[data-cardshell="c"] .hov:has(> .hc) {
-  margin-top: var(--sp-4);
-  margin-bottom: var(--sp-4);
-}
-html[data-cardshell="c"] .gblock-main > .hov:has(> .hc) {
-  margin-top: var(--sp-5);
-  margin-bottom: var(--sp-5);
-}
-html[data-cardshell="c"] .gblock-main > .gblock-name + .hov:has(> .hc) {
-  margin-top: var(--sp-1);
 }
 .hc .hc-step-dot {
   background: var(--hc-surface);
@@ -10923,17 +10884,8 @@ html[data-cardshell="c"] .gblock-main > .gblock-name + .hov:has(> .hc) {
 .hc .hc-step-current .hc-step-dot {
   background: var(--hc-surface);
 }
-/* 委派卡内嵌的确认卡保持在灰底之上，不被外壳 C 弄透 */
-.delegation-card .b.q.hc {
-  --hc-surface: var(--bubble);
-  background: var(--bubble);
-  border: 0;
-  box-shadow: none;
-  border-radius: var(--r-xl);
-  padding: var(--sp-6) var(--sp-7) var(--sp-7);
-}
-/* B 和 C 卡片底色不是灰底气泡：内部输入控件、折叠、文件行、选项行改用 --field，避免白底套白块 */
-html:is([data-cardshell="b"], [data-cardshell="c"]) .hc :is(
+/* 卡片底色不是灰底气泡：内部输入控件、折叠、文件行、选项行用 --field，避免白底套白块 */
+.hc :is(
   .hc-input,
   .hc-select,
   .hc-select-button,
@@ -10951,13 +10903,22 @@ html:is([data-cardshell="b"], [data-cardshell="c"]) .hc :is(
 ) {
   background: var(--field);
 }
-html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-input-wrap .hc-input,
-html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-number .hc-input,
-html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-group > *,
-html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-group > .hc-collapse {
+.hc .hc-input-wrap .hc-input,
+.hc .hc-number .hc-input,
+.hc .hc-group > *,
+.hc .hc-group > .hc-collapse {
   background: transparent;
 }
-html:is([data-cardshell="b"], [data-cardshell="c"]) .delegation-card .b.q.hc :is(
+/* 委派卡内嵌的确认卡保持在灰底之上 */
+.delegation-card .b.q.hc {
+  --hc-surface: var(--bubble);
+  background: var(--bubble);
+  border: 0;
+  box-shadow: none;
+  border-radius: var(--r-xl);
+  padding: var(--sp-6) var(--sp-7) var(--sp-7);
+}
+.delegation-card .b.q.hc :is(
   .hc-input,
   .hc-select,
   .hc-select-button,
@@ -10977,9 +10938,7 @@ html:is([data-cardshell="b"], [data-cardshell="c"]) .delegation-card .b.q.hc :is
 }
 
 @media (max-width: 767px) {
-  .hc { width: 100%; flex-basis: 100%; padding: var(--sp-6) var(--sp-7) var(--sp-7); }
-  html[data-cardshell="b"] .hc { padding: var(--sp-7) var(--sp-7); border-radius: var(--r-xl); }
-  html[data-cardshell="c"] .hc { padding: var(--sp-4) 0; }
+  .hc { width: 100%; flex-basis: 100%; padding: var(--sp-7) var(--sp-7); border-radius: var(--r-xl); }
 
   /* 关键数字窄屏两列排，单个占满 */
   .hc-stats[data-count]:not([data-count="1"]) {

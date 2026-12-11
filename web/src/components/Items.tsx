@@ -664,8 +664,9 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
             {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
             {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />}
             <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
-            <button className={`hob-btn${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("这次允许")}</button>
-            <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>
+            <button className={`hob-btn${fill.passkey?.register ? " hob-btn-primary" : ""}${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+            {/* 添加通行密钥是一次性的事，没有「以后都允许」 */}
+            {fill.passkey?.register ? null : <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>}
           </div>
         </>
       )}

@@ -306,11 +306,12 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     home: options.home,
     file: join(systemDir(options.home), "webhooks.json"),
     // 起任务走 Hob 现有的 job 机制；投消息就用 Hob 现有的会话时间线，不另造执行器
-    deliver: async (trigger, event, text) => deliverWebhook(runtime, trigger, event, text),
+    deliver: async (trigger, event, text, opts) => deliverWebhook(runtime, trigger, event, text, opts),
     assistantExists: (assistantId) => Boolean(runtime.store.assistant(assistantId)),
     topicExists: (assistantId, topicId) => Boolean(runtime.store.assistantTopic(assistantId, topicId)),
     groupMember: (assistantId, groupId) => Boolean(runtime.store.group(groupId)?.members.includes(assistantId)),
     pendingRuns: (webhookId) => runtime.store.jobs().filter((job) => job.webhookId === webhookId && (job.status === "queued" || job.status === "running" || job.status === "waiting")).length,
+    pendingRunsForAssistant: (assistantId) => runtime.store.jobs().filter((job) => job.assistantId === assistantId && Boolean(job.webhookId) && (job.status === "queued" || job.status === "running" || job.status === "waiting")).length,
     onChange: () => runtime.bus.emit({ type: "webhooks" }),
   });
   runtime.proactive = new ProactiveServiceImpl(runtime);

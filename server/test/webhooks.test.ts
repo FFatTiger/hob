@@ -1,11 +1,16 @@
 // 入站 Webhook 的引擎测试：照着 OpenMausBot 那套 webhook 测试的覆盖面来
 // （去重、鉴权失败、限流、正文过滤、重启后状态不丢、投递记录上限、密钥只存哈希）。
 // 这里只测引擎本身，host 用假实现：起任务/投消息记在数组里就算数。
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, createHmac } from "node:crypto";
+import { createCipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  createStreamRedactor,
+  redactWebhookSecrets,
+  registerWebhookSecretProvider,
+} from "../../shared/redact.ts";
 import {
   DEFAULT_MAX_PENDING_RUNS,
   WEBHOOK_MAX_ATTEMPTS,
@@ -50,6 +55,7 @@ function harness(overrides: Partial<WebhookHost> = {}): Harness {
     ...overrides,
   };
   const manager = new WebhookManager(host);
+  cleanups.push(() => manager.dispose());
   return { manager, file, home, delivered, pending, clock };
 }
 
@@ -488,5 +494,533 @@ describe("入站 Webhook：安全与并发回归", () => {
     h.manager.reload();
     expect(h.manager.list()).toHaveLength(0);
     expect(h.manager.attemptsFor()).toHaveLength(0);
+  });
+});
+
+describe("入站 Webhook：本机 AES-256-GCM 加密留存与旧数据兼容", () => {
+  it("Bearer 与 HMAC 均加密保存为 sealedSecret，webhook-key 权限 0600，webhooks.json 绝不落明文", () => {
+    const h = harness();
+    const bearer = h.manager.create({ name: "b", assistantId: "hob", auth: "bearer" });
+    const hmac = h.manager.create({ name: "h", assistantId: "hob", auth: "hmac" });
+
+    const keyFile = join(h.home, "webhook-key");
+    expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(keyFile, "utf8").trim()).toMatch(/^[a-f0-9]{64}$/);
+
+    const disk = readFileSync(h.file, "utf8");
+    expect(disk).not.toContain(bearer.secret);
+    expect(disk).not.toContain(hmac.secret);
+    expect(disk).toContain("sealedSecret");
+    expect(disk).not.toContain("signingSecret");
+
+    // currentSecret 可解密取回，reload 后依然能取回且鉴权照常通过
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(bearer.secret);
+    expect(h.manager.currentSecret(hmac.webhook.id)?.secret).toBe(hmac.secret);
+
+    h.manager.reload();
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(bearer.secret);
+    expect(h.manager.currentSecret(hmac.webhook.id)?.secret).toBe(hmac.secret);
+    expect(h.manager.checkBearer(bearer.webhook.endpointId, bearer.secret)).toBe(true);
+    const raw = Buffer.from('{"ok":true}');
+    const sig = `sha256=${createHmac("sha256", hmac.secret).update(raw).digest("hex")}`;
+    expect(h.manager.checkSignature(hmac.webhook.endpointId, raw, sig)).toBe(true);
+
+    // 换密钥同步更新 secretHash / sealedSecret / currentSecret
+    const rotated = h.manager.rotateSecret(bearer.webhook.id)!;
+    expect(rotated.secret).not.toBe(bearer.secret);
+    expect(h.manager.currentSecret(bearer.webhook.id)?.secret).toBe(rotated.secret);
+    expect(readFileSync(h.file, "utf8")).not.toContain(rotated.secret);
+  });
+
+  it("兼容无 sealedSecret 的旧版 Bearer 记录：校验照常工作，取回明文提示需换密钥，换密钥后可取回", () => {
+    const h = harness();
+    const legacySecret = "whsec_legacy1234567890abcdef1234567890abcdef";
+    const legacyHash = createHash("sha256").update(legacySecret).digest("hex");
+    writeFileSync(h.file, JSON.stringify({
+      version: 1,
+      webhooks: [{
+        id: "wb-legacy",
+        endpointId: "wh_legacy01",
+        name: "旧触发器",
+        assistantId: "hob",
+        instruction: "",
+        delivery: "job",
+        auth: "bearer",
+        enabled: true,
+        secretHash: legacyHash,
+        secretTail: legacySecret.slice(-4),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deliveryCount: 2,
+      }],
+      attempts: [],
+    }));
+    h.manager.reload();
+
+    expect(h.manager.checkBearer("wh_legacy01", legacySecret)).toBe(true);
+    const cur = h.manager.currentSecret("wb-legacy")!;
+    expect(cur.secret).toBeNull();
+    expect(cur.unavailableReason).toContain("换密钥");
+
+    const rotated = h.manager.rotateSecret("wb-legacy")!;
+    expect(h.manager.currentSecret("wb-legacy")?.secret).toBe(rotated.secret);
+  });
+});
+
+describe("入站 Webhook：助手级并发上限双保险与跨端点竞态保护", () => {
+  it("同时校验单条上限和助手总上限，并记清触发了哪道上限；重置为默认时清理持久化", async () => {
+    const h = harness();
+    const a1 = h.manager.create({ name: "a1", assistantId: "hob", maxPendingRuns: 2 });
+    const a2 = h.manager.create({ name: "a2", assistantId: "hob", maxPendingRuns: 2 });
+    const b1 = h.manager.create({ name: "b1", assistantId: "ops", maxPendingRuns: 2 });
+
+    // 默认助手上限 3；修改为 5 后持久化，改回 null 或 3 时从文件清理
+    expect(h.manager.assistantLimit("hob")).toBe(3);
+    const setFive = h.manager.setAssistantLimit("hob", 5);
+    expect(setFive).toMatchObject({ assistantId: "hob", maxPendingRuns: 5, customized: true });
+    expect(JSON.parse(readFileSync(h.file, "utf8")).assistantLimits).toEqual({ hob: 5 });
+    const reset = h.manager.setAssistantLimit("hob", null);
+    expect(reset).toMatchObject({ assistantId: "hob", maxPendingRuns: 3, customized: false });
+    expect(JSON.parse(readFileSync(h.file, "utf8")).assistantLimits).toBeUndefined();
+
+    // 设 hob 总上限为 2：a1 占 1 个、a2 占 1 个，再来一条 a1（单条仅 1 < 2，但助手总计 2 >= 2）应触发助手总上限
+    h.manager.setAssistantLimit("hob", 2);
+    h.pending.set(a1.webhook.id, 1);
+    h.pending.set(a2.webhook.id, 1);
+    await expect(h.manager.receive(a1.webhook.endpointId, event({ deliveryId: "asst-cap" }))).rejects.toThrow("助手总上限");
+    const lastAttempt = h.manager.attemptsFor(a1.webhook.id)[0]!;
+    expect(lastAttempt.status).toBe(429);
+    expect(lastAttempt.reason).toContain("助手总上限");
+
+    // 另一助手 ops 不受影响
+    await expect(h.manager.receive(b1.webhook.endpointId, event({ deliveryId: "ops-ok" }))).resolves.toBeTruthy();
+
+    // 调高 hob 总上限到 5，此时 a1 占 2 个（达到单条上限 2）应触发单条上限
+    h.clock.at += 1_000;
+    h.manager.setAssistantLimit("hob", 5);
+    h.pending.set(a1.webhook.id, 2);
+    h.pending.set(a2.webhook.id, 0);
+    await expect(h.manager.receive(a1.webhook.endpointId, event({ deliveryId: "single-cap" }))).rejects.toThrow("单条上限");
+    expect(h.manager.attemptsFor(a1.webhook.id)[0]!.reason).toContain("单条上限");
+    // 同助手的另一条 a2（0 < 2 且总计 2 < 5）仍可正常收下
+    await expect(h.manager.receive(a2.webhook.endpointId, event({ deliveryId: "a2-ok" }))).resolves.toBeTruthy();
+  });
+
+  it("跨端点并发竞态：同一助手下两条不同 Webhook 同时打入 4 条，严格遵守助手总上限 2", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started: string[] = [];
+    const h = harness({
+      deliver: async (trigger, ev) => {
+        started.push(`${trigger.name}:${ev.deliveryId}`);
+        await gate;
+        return { runId: `t-${started.length}` };
+      },
+    });
+    const ep1 = h.manager.create({ name: "ep1", assistantId: "hob", maxPendingRuns: 5 });
+    const ep2 = h.manager.create({ name: "ep2", assistantId: "hob", maxPendingRuns: 5 });
+    h.manager.setAssistantLimit("hob", 2);
+
+    const settledPromise = Promise.allSettled([
+      h.manager.receive(ep1.webhook.endpointId, event({ deliveryId: "r-1" })),
+      h.manager.receive(ep2.webhook.endpointId, event({ deliveryId: "r-2" })),
+      h.manager.receive(ep1.webhook.endpointId, event({ deliveryId: "r-3" })),
+      h.manager.receive(ep2.webhook.endpointId, event({ deliveryId: "r-4" })),
+    ]);
+    // 等前两个进入 deliver，后两个被立即拒绝
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+    const settled = await settledPromise;
+    const fulfilled = settled.filter((r) => r.status === "fulfilled");
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(fulfilled).toHaveLength(2);
+    expect(rejected).toHaveLength(2);
+    for (const item of rejected) {
+      expect(String(item.reason)).toContain("助手总上限");
+    }
+    expect(started).toHaveLength(2);
+  });
+
+  it("投递记录里的 preview 和 reason 会对 whsec_ 密钥脱敏", async () => {
+    const h = harness();
+    const created = h.manager.create({ name: "leak-check", assistantId: "hob" });
+    await h.manager.receive(created.webhook.endpointId, event({
+      deliveryId: "d-secret",
+      payload: { token: created.secret, note: "leak test" },
+    }));
+    const attempt = h.manager.attemptsFor(created.webhook.id)[0]!;
+    expect(attempt.preview).not.toContain(created.secret);
+    expect(attempt.preview).toContain(`whsec_••••${created.secret.slice(-4)}`);
+    expect(readFileSync(h.file, "utf8")).not.toContain(created.secret);
+  });
+
+  it("B5: previewOf 先脱敏再裁剪，300 字边界截断不会泄漏 whsec_ 前缀", async () => {
+    const h = harness();
+    const created = h.manager.create({ name: "boundary-preview", assistantId: "hob" });
+    // 构造密钥从第 288 字符开始的正文，先切 300 字会把密钥截成 whsec_xxxxxx
+    const payload = `${"a".repeat(288)}${created.secret} tail`;
+    await h.manager.receive(created.webhook.endpointId, event({ deliveryId: "d-boundary", payload }));
+    const attempt = h.manager.attemptsFor(created.webhook.id)[0]!;
+    expect(attempt.preview).not.toContain(created.secret.slice(0, 12));
+    expect(attempt.preview).toContain("whsec_••••");
+    expect(readFileSync(h.file, "utf8")).not.toContain(created.secret.slice(0, 12));
+  });
+});
+
+describe("B4：sealKey 竞态与毁钥保护、unseal 边界与轮换清理", () => {
+  it("既有 webhook-key 格式损坏或不可读时拒绝覆盖并报错", () => {
+    const h = harness();
+    const keyFile = join(h.home, "webhook-key");
+    const created = h.manager.create({ name: "k1", assistantId: "hob" });
+    const origKey = readFileSync(keyFile, "utf8");
+
+    // 1. 损坏的密钥内容：拒绝覆盖原文件并抛出清晰错误
+    writeFileSync(keyFile, `${origKey.trim()}extra\n`, { mode: 0o600 });
+    const corrupted = readFileSync(keyFile, "utf8");
+    expect(() => h.manager.create({ name: "k2", assistantId: "hob" })).toThrow(/主密钥|格式/);
+    expect(readFileSync(keyFile, "utf8")).toBe(corrupted);
+
+    // 2. 不可读权限或非 ENOENT 错误：拒绝覆盖原文件并抛出错误
+    writeFileSync(keyFile, origKey, { mode: 0o600 });
+    if (process.getuid?.() !== 0) {
+      chmodSync(keyFile, 0o000);
+      try {
+        expect(() => h.manager.create({ name: "k3", assistantId: "hob" })).toThrow(/主密钥|读取|权限/);
+      } finally {
+        chmodSync(keyFile, 0o600);
+      }
+      expect(readFileSync(keyFile, "utf8")).toBe(origKey);
+      // 恢复权限后原密文仍可正常解密
+      expect(h.manager.currentSecret(created.webhook.id)?.secret).toBe(created.secret);
+    }
+
+    // 3. keyFile 路径被占为目录（触发 EISDIR，任意用户均生效）：拒绝覆盖
+    const h2 = harness();
+    mkdirSync(join(h2.home, "webhook-key"));
+    expect(() => h2.manager.create({ name: "k-dir", assistantId: "hob" })).toThrow();
+  });
+
+  it("loadFromDisk 在 sealedSecret 解密失败时输出明确 console.error 告警，且 unseal 拒绝 0 字节空明文", () => {
+    const h = harness();
+    const created = h.manager.create({ name: "warn-check", assistantId: "hob", auth: "hmac" });
+    const keyFile = join(h.home, "webhook-key");
+    const keyHex = readFileSync(keyFile, "utf8").trim();
+
+    // 写入合法加密但明文为空（28 字节：12 nonce + 0 body + 16 tag）的 sealedSecret
+    const key = Buffer.from(keyHex, "hex");
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    const emptyBody = Buffer.concat([cipher.update("", "utf8"), cipher.final()]);
+    const emptySealed = Buffer.concat([nonce, emptyBody, cipher.getAuthTag()]).toString("base64");
+    const rawJson = JSON.parse(readFileSync(h.file, "utf8"));
+    rawJson.webhooks[0].sealedSecret = emptySealed;
+    rawJson.webhooks[0].secretHash = createHash("sha256").update("").digest("hex");
+    writeFileSync(h.file, JSON.stringify(rawJson));
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.manager.reload();
+      expect(h.manager.currentSecret(created.webhook.id)?.secret).toBeNull();
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("并发初始化 webhook-key（多进程同时 create）不会覆盖已有主密钥", async () => {
+    const { spawn } = await import("node:child_process");
+    const dir = mkdtempSync(join(tmpdir(), "hob-key-race-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const keyFile = join(dir, "webhook-key");
+    const script = `
+      import { WebhookManager } from ${JSON.stringify(new URL("../src/webhooks.ts", import.meta.url).href)};
+      const file = ${JSON.stringify(dir)} + "/webhooks-" + process.argv[1] + ".json";
+      const m = new WebhookManager({
+        file,
+        deliver: async () => ({}),
+        assistantExists: () => true,
+      });
+      const c = m.create({ name: "race-" + process.argv[1], assistantId: "hob" });
+      process.stdout.write(JSON.stringify({ id: c.webhook.id, secret: c.secret, file }));
+      m.dispose();
+    `;
+    const runOne = (idx: number) => new Promise<{ id: string; secret: string; file: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script, String(idx)], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => { out += d; });
+      child.stderr.on("data", (d) => { err += d; });
+      child.on("close", (code) => {
+        if (code !== 0) reject(new Error(`child ${idx} failed (${code}): ${err}`));
+        else resolve(JSON.parse(out));
+      });
+    });
+
+    const results = await Promise.all([runOne(1), runOne(2), runOne(3), runOne(4)]);
+    expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    // 所有子进程加密写出的密文都能被最终同一份 webhook-key 成功解密（证明没有任何一次覆盖毁钥）
+    for (const r of results) {
+      const verifier = new WebhookManager({
+        file: r.file,
+        deliver: async () => ({}),
+        assistantExists: () => true,
+      });
+      cleanups.push(() => verifier.dispose());
+      expect(verifier.currentSecret(r.id)?.secret).toBe(r.secret);
+    }
+  });
+
+  it("rotateSecret 清除失败锁定；updateWithCredential 同步活跃密钥并对已轮换自定义密钥保留宽限期脱敏", () => {
+    const h = harness();
+    const customSecret = "legacyCustomSecretKey999";
+    writeFileSync(h.file, JSON.stringify({
+      version: 1,
+      webhooks: [{
+        id: "wb-custom-1",
+        endpointId: "wh_custom01",
+        name: "legacy-hmac",
+        assistantId: "hob",
+        instruction: "",
+        delivery: "job",
+        auth: "hmac",
+        enabled: true,
+        signingSecret: customSecret,
+        secretTail: customSecret.slice(-4),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        deliveryCount: 0,
+      }],
+      attempts: [],
+    }));
+    h.manager.reload();
+    expect(redactWebhookSecrets(`val=${customSecret}`)).toBe("val=••••••");
+
+    // 切换鉴权方式后：新密钥可脱敏，旧自定义密钥在进程宽限期内仍保持脱敏
+    const switched = h.manager.updateWithCredential("wb-custom-1", { auth: "bearer" })!;
+    expect(switched.credential).toBeTruthy();
+    expect(redactWebhookSecrets(`new=${switched.credential!.secret}`)).toContain("whsec_••••");
+    expect(redactWebhookSecrets(`old=${customSecret}`)).toBe("old=••••••");
+
+    // 连续输错触发锁后，rotateSecret 应立即清除失败锁定
+    for (let i = 0; i < 10; i += 1) {
+      h.manager.checkBearer("wh_custom01", "wrong");
+    }
+    expect(h.manager.locked("wh_custom01")).toBe(true);
+    h.manager.rotateSecret("wb-custom-1");
+    expect(h.manager.locked("wh_custom01")).toBe(false);
+  });
+
+  it("R1：webhook-key 损坏导致 rotateSecret / updateWithCredential 抛 500 时，不得污染内存记录或打坏既有 Bearer 鉴权", () => {
+    const h = harness();
+    const keyFile = join(h.home, "webhook-key");
+    const created = h.manager.create({
+      name: "live-bearer",
+      assistantId: "hob",
+      instruction: "原始说明",
+      auth: "bearer",
+      enabled: true,
+    });
+    const origKey = readFileSync(keyFile, "utf8");
+    const origDisk = readFileSync(h.file, "utf8");
+    const origView = h.manager.get(created.webhook.id)!;
+
+    // 确认初始 Bearer 鉴权正常
+    expect(h.manager.checkBearer(created.webhook.endpointId, created.secret)).toBe(true);
+
+    // 损坏本机 webhook-key，触发 sealKey(true) 抛 500
+    writeFileSync(keyFile, "NOT-HEX-CORRUPT\n", { mode: 0o600 });
+
+    // Probe A1：rotateSecret 抛 500 后，原 Bearer 密钥仍有效、内存字段与失败锁均未被破坏
+    expect(() => h.manager.rotateSecret(created.webhook.id)).toThrow(/主密钥|格式/);
+    expect(h.manager.checkBearer(created.webhook.endpointId, created.secret)).toBe(true);
+    expect(h.manager.get(created.webhook.id)).toMatchObject({
+      name: origView.name,
+      auth: "bearer",
+      enabled: true,
+      instruction: "原始说明",
+      secretMasked: origView.secretMasked,
+      updatedAt: origView.updatedAt,
+    });
+    expect(readFileSync(h.file, "utf8")).toBe(origDisk);
+
+    // Probe A2：updateWithCredential 切换鉴权方式同时改名/停用抛 500 后，内存中 auth/name/enabled/instruction 均保持原值且原 Bearer 仍有效
+    expect(() =>
+      h.manager.updateWithCredential(created.webhook.id, {
+        auth: "hmac",
+        name: "renamed",
+        enabled: false,
+        instruction: "被污染的说明",
+      }),
+    ).toThrow(/主密钥|格式/);
+    expect(h.manager.get(created.webhook.id)).toMatchObject({
+      name: origView.name,
+      auth: "bearer",
+      enabled: true,
+      instruction: "原始说明",
+      secretMasked: origView.secretMasked,
+      updatedAt: origView.updatedAt,
+    });
+    expect(h.manager.checkBearer(created.webhook.endpointId, created.secret)).toBe(true);
+    expect(readFileSync(h.file, "utf8")).toBe(origDisk);
+
+    // 额外验证失败锁定在 rotateSecret 抛 500 时不被提前清除
+    const lockedHook = (() => {
+      writeFileSync(keyFile, origKey, { mode: 0o600 });
+      const second = h.manager.create({ name: "locked-bearer", assistantId: "hob", auth: "bearer" });
+      for (let i = 0; i < 10; i += 1) h.manager.checkBearer(second.webhook.endpointId, "wrong");
+      expect(h.manager.locked(second.webhook.endpointId)).toBe(true);
+      writeFileSync(keyFile, "NOT-HEX-CORRUPT\n", { mode: 0o600 });
+      expect(() => h.manager.rotateSecret(second.webhook.id)).toThrow(/主密钥|格式/);
+      expect(h.manager.locked(second.webhook.endpointId)).toBe(true);
+      return second;
+    })();
+
+    // 恢复主密钥后原密文仍完整可解密
+    writeFileSync(keyFile, origKey, { mode: 0o600 });
+    expect(h.manager.currentSecret(created.webhook.id)?.secret).toBe(created.secret);
+    expect(h.manager.currentSecret(lockedHook.webhook.id)?.secret).toBe(lockedHook.secret);
+  });
+});
+
+describe("B5：流式与正则脱敏边界（单字节、前缀符号、重叠密钥、尾缀 w、超长流）", () => {
+  const runStream = (chunks: string[]): string => {
+    const r = createStreamRedactor();
+    let out = "";
+    for (const c of chunks) out += r.push(c);
+    out += r.flush();
+    return out;
+  };
+
+  it("单字符切分非 whsec_ 活跃密钥不泄漏明文", () => {
+    const secret = "mySuperSecretKey1234";
+    const unregister = registerWebhookSecretProvider(() => [secret]);
+    cleanups.push(unregister);
+    const input = `token=${secret}!`;
+    const out = runStream([...input]);
+    expect(out).not.toContain(secret);
+    expect(out).toBe("token=••••••!");
+  });
+
+  it("whsec_ 前接 - 或 _ 且在 w 后切分（以及单字切分）不泄漏明文", () => {
+    const secret = "whsec_0123456789abcdef0123456789abcdef0123456789abcdef";
+    const unregister = registerWebhookSecretProvider(() => [secret]);
+    cleanups.push(unregister);
+
+    for (const prefix of ["flag--", "key_", "foo1"]) {
+      const input = `${prefix}${secret} end`;
+      const splitAfterW = [`${prefix}w`, `${secret.slice(1)} end`];
+      const outSplit = runStream(splitAfterW);
+      expect(outSplit, prefix).not.toContain(secret);
+      expect(outSplit, prefix).toBe(`${prefix}whsec_••••cdef end`);
+
+      const outChars = runStream([...input]);
+      expect(outChars, `${prefix}-chars`).not.toContain(secret);
+      expect(outChars, `${prefix}-chars`).toBe(`${prefix}whsec_••••cdef end`);
+    }
+  });
+
+  it("重叠活跃密钥不会被拦腰斩断而泄漏明文", () => {
+    const s1 = "abcd1234efgh";
+    const s2 = "1234efgh5678";
+    const unregister = registerWebhookSecretProvider(() => [s1, s2]);
+    cleanups.push(unregister);
+
+    const out = runStream(["abcd12", "34efgh", "xxxx"]);
+    expect(out).not.toContain(s1);
+    expect(out).toBe("••••••xxxx");
+  });
+
+  it("尾缀含 w 的活跃密钥不会被 TRAILING_WHSEC_PARTIAL 切开而泄漏明文", () => {
+    const secret = "secret1234 w";
+    const unregister = registerWebhookSecretProvider(() => [secret]);
+    cleanups.push(unregister);
+
+    const out = runStream(["secret1234 w", "!"]);
+    expect(out).not.toContain(secret);
+    expect(out).toBe("••••••!");
+  });
+
+  it("非活跃 whsec_ 前接下划线或字母数字同样脱敏，且对已脱敏占位符幂等", () => {
+    const retired = "whsec_fedcba9876543210fedcba9876543210fedcba9876543210";
+    const masked = redactWebhookSecrets(`key_${retired}`);
+    expect(masked).toBe("key_whsec_••••3210");
+    expect(redactWebhookSecrets(masked)).toBe(masked);
+  });
+
+  it("超长文本流与周期自重叠密钥保持线性开销且不泄漏明文", () => {
+    const periodic = "abababab";
+    const unregister = registerWebhookSecretProvider(() => [periodic]);
+    cleanups.push(unregister);
+
+    const chunks: string[] = [];
+    for (let i = 0; i < 1000; i += 1) chunks.push("normal text line\n");
+    for (let i = 0; i < 1200; i += 1) chunks.push("ab");
+    chunks.push("!");
+    const out = runStream(chunks);
+    expect(out).not.toContain(periodic);
+    expect(out.endsWith("!")).toBe(true);
+  });
+});
+
+describe("B7：receive 异常不泄漏占位 + 消除与 jobs.start 的双计竞态", () => {
+  it("promptFor 抛出异常时完整释放 inFlightDeliveries / inFlightRuns / inFlightAssistantRuns", async () => {
+    let brokenClock = false;
+    const h = harness({
+      now: () => (brokenClock ? Number.NaN : Date.parse("2026-01-01T00:00:00.000Z")),
+    });
+    const created = h.manager.create({ name: "err-slot", assistantId: "hob", maxPendingRuns: 1 });
+    h.manager.setAssistantLimit("hob", 1);
+
+    brokenClock = true;
+    await expect(h.manager.receive(created.webhook.endpointId, event({ deliveryId: "d-boom" }))).rejects.toThrow();
+
+    // 时钟恢复后，同一 deliveryId 不会卡在 inFlightDeliveries，并发计数也应归零放行
+    brokenClock = false;
+    const res = await h.manager.receive(created.webhook.endpointId, event({ deliveryId: "d-boom" }));
+    expect(res.status).toBe(202);
+    expect(res.receipt.duplicate).toBe(false);
+  });
+
+  it("模拟 jobs.start saveJob 后异步挂起：上限为 2 时并发 2 条不会被双计误拒 429，第 3 条正确返回 429", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const pending = new Map<string, number>();
+    let seq = 0;
+    const h = harness({
+      pendingRuns: (id) => pending.get(id) ?? 0,
+      pendingRunsForAssistant: () => [...pending.values()].reduce((a, b) => a + b, 0),
+      deliver: async (trigger, _ev, _text, options) => {
+        // 模拟 jobs.start()：先同步落盘 saveJob（pending +1），随后立即调用 onEnqueued 释放内存占位，再异步挂起
+        pending.set(trigger.id, (pending.get(trigger.id) ?? 0) + 1);
+        options?.onEnqueued?.();
+        seq += 1;
+        const runId = `t-${seq}`;
+        await gate;
+        return { runId };
+      },
+    });
+    const created = h.manager.create({ name: "no-double-count", assistantId: "hob", maxPendingRuns: 2 });
+    h.manager.setAssistantLimit("hob", 2);
+
+    const p1 = h.manager.receive(created.webhook.endpointId, event({ deliveryId: "dc-1" }));
+    await new Promise((r) => setTimeout(r, 15));
+    const p2 = h.manager.receive(created.webhook.endpointId, event({ deliveryId: "dc-2" }));
+    await new Promise((r) => setTimeout(r, 15));
+    const p3 = h.manager.receive(created.webhook.endpointId, event({ deliveryId: "dc-3" })).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason) => ({ status: "rejected" as const, reason }),
+    );
+
+    release();
+    const [r1, r2] = await Promise.allSettled([p1, p2]);
+    const r3 = await p3;
+    expect(r1.status).toBe("fulfilled");
+    expect(r2.status).toBe("fulfilled");
+    expect(r3.status).toBe("rejected");
+    if (r3.status === "rejected") {
+      expect((r3.reason as { status?: number }).status).toBe(429);
+    }
   });
 });

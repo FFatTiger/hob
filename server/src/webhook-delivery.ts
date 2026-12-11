@@ -2,6 +2,7 @@
 // 是 message 就往助手的单聊、话题或群里打一条（router.addItem / groups）。
 // 不另造执行器：任务怎么排队、怎么并行、怎么交结果，全是 Hob 原来的那套。
 import type { Place } from "../../shared/types.ts";
+import { redactWebhookSecrets } from "../../shared/redact.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { payloadText, type WebhookEvent, type WebhookRecord } from "./webhooks.ts";
 
@@ -14,7 +15,7 @@ function jobTitle(trigger: WebhookRecord, event: WebhookEvent): string {
 /** 时间线卡片上的简短摘要：Webhook 名、事件类型、截断预览；完整 promptFor 正文只发给 router.event。 */
 function noteSummary(trigger: WebhookRecord, event: WebhookEvent): string {
   const head = jobTitle(trigger, event);
-  const raw = payloadText(event.payload).replace(/\s+/g, " ").trim();
+  const raw = redactWebhookSecrets(payloadText(event.payload)).replace(/\s+/g, " ").trim();
   if (!raw) return head;
   const preview = raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
   return `${head} — ${preview}`;
@@ -33,19 +34,21 @@ export async function deliverWebhook(
   trigger: WebhookRecord,
   event: WebhookEvent,
   text: string,
+  options?: { onEnqueued?: () => void },
 ): Promise<{ runId?: string }> {
   if (!runtime.store.assistant(trigger.assistantId)) throw new Error("这条 Webhook 指定的助手已经不存在了。");
   if (trigger.delivery === "message") {
     const place = placeOfTrigger(trigger);
     await runtime.router.addItem(trigger.assistantId, { kind: "note", icon: "webhook", text: noteSummary(trigger, event) }, place);
-    // 打一条记录进会话，但不替用户开一轮：要不要回应由助手按自己的规则决定
-    await runtime.router.event(trigger.assistantId, text, { userInitiated: false, workDone: false }, place);
+    // 打一条记录进会话，但不替用户开一轮；明确标为外部驱动，禁止该轮次读取或篡改 Webhook
+    await runtime.router.event(trigger.assistantId, text, { userInitiated: false, workDone: false, externalDriven: true, webhookId: trigger.id }, place);
     return {};
   }
   const job = await runtime.jobs.start(trigger.assistantId, {
     title: jobTitle(trigger, event),
     instruction: text,
     webhookId: trigger.id,
+    ...(options?.onEnqueued ? { onEnqueued: options.onEnqueued } : {}),
   });
   return { runId: job.id };
 }

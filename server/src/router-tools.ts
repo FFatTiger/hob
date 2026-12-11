@@ -22,6 +22,7 @@ import { lastFaceOf, spriteForFace, assistantsUsingFace } from "./faces.ts";
 import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries, type AvatarSeries } from "../../shared/avatar-series.ts";
 import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
+import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
@@ -597,6 +598,7 @@ export function buildRouterTools(
           if ("error" in assignee) return fail(assignee.error);
           const rawCwd = normalizeWorkspaceCwdInput(params.cwd);
           const explicitCwd = rawCwd ? resolve(cwd, rawCwd) : undefined;
+          const origin = router.turnOrigin(assistantId, place);
           const job = await jobs.start(assignee.id, {
             title: String(params.title),
             ...(groupId ? { groupId } : {}),
@@ -611,6 +613,7 @@ export function buildRouterTools(
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),
             ...(router.currentDelegation(assistantId, place) ? { delegationId: router.currentDelegation(assistantId, place) } : {}),
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
+            ...(origin.externalDriven ? { externalDriven: true } : {}),
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
           const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
@@ -640,7 +643,13 @@ export function buildRouterTools(
           const jobId = String(params.jobId);
           if (!canManageJob(jobId)) return fail(`没有这个任务：${jobId}`);
           const job = store.job(jobId)!;
-          const interrupted = await jobs.reply(jobId, String(params.text), "router");
+          const turnOrigin = router.turnOrigin(assistantId, place);
+          const interrupted = await jobs.reply(
+            jobId,
+            String(params.text),
+            "router",
+            turnOrigin.externalDriven ? { externalDriven: true } : undefined,
+          );
           const origin = jobOrigin(job);
           const text = origin
             ? `已交给任务「${job.title}」（${jobId}），它会接着做。这个任务是${origin}创建的，结果回到那边。`
@@ -1023,6 +1032,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         }
       },
     },
+    ...buildWebhookTools(runtime, assistantId, place),
     {
       name: "send_file",
       label: "发送文件",
@@ -1275,7 +1285,14 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
             const carried = unfinished.length
               ? `${note}\n\n「${assistant().name}」转交前列过的待办，没做完的：\n${unfinished.map((item) => `· ${item.text}`).join("\n")}`
               : note;
-            await runtime.delegations.start(assistantId, targetId, carried, files, signal, ...(place?.topicId ? [place.topicId] : []));
+            const origin = router.turnOrigin(assistantId, place);
+            if (origin.externalDriven) {
+              await runtime.delegations.start(assistantId, targetId, carried, files, signal, place?.topicId, { externalDriven: true });
+            } else if (place?.topicId) {
+              await runtime.delegations.start(assistantId, targetId, carried, files, signal, place.topicId);
+            } else {
+              await runtime.delegations.start(assistantId, targetId, carried, files, signal);
+            }
             signal?.throwIfAborted();
             if (!unfinished.length) return endTurn(`已转交给「${target.name}」。`);
             await handOffTodos(runtime, assistantId, place);
@@ -1318,6 +1335,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
           const { files } = resolvedFiles;
           try {
             signal?.throwIfAborted();
+            const origin = router.turnOrigin(assistantId, place);
             if (targetTopicId) {
               const target = store.group(targetTopicId);
               if (!target || target.parentId !== group.id || target.handover?.by !== assistantId) {
@@ -1334,11 +1352,17 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
                 text: note,
                 files,
                 ...(place?.topicId ? { fromTopicId: place.topicId } : {}),
+                ...(origin.externalDriven ? { externalDriven: true } : {}),
               });
               const delegationId = router.currentDelegation(assistantId, place);
               if (delegationId) runtime.delegations.addTopic(delegationId, topic.id);
               void runtime.groups
-                .deliverEvent(topic.id, topic.ownerId, handoverEvent(nameOf(assistantId)), item.id, { workDone: true, userInitiated: false, bypassBusy: false })
+                .deliverEvent(topic.id, topic.ownerId, handoverEvent(nameOf(assistantId)), item.id, {
+                  workDone: true,
+                  userInitiated: false,
+                  ...(origin.externalDriven ? { externalDriven: true } : {}),
+                  bypassBusy: false,
+                })
                 .catch((error) => console.error("交给群的事件没送到：", error));
               return endTurn(`已转到群「${group.name}」的话题「${topic.name}」（${topic.id}），群主「${nameOf(topic.ownerId)}」接着办。有了结论会回到这里。`);
             }
@@ -1347,6 +1371,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
               files,
               ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
               ...(place?.topicId ? { fromTopicId: place.topicId } : {}),
+              ...(origin.externalDriven ? { externalDriven: true } : {}),
             });
             const cancel = () => {
               const current = store.group(topic.id);
@@ -1365,7 +1390,12 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
             const delegationId = router.currentDelegation(assistantId, place);
             if (delegationId) runtime.delegations.addTopic(delegationId, topic.id);
             void runtime.groups
-              .deliverEvent(topic.id, topic.ownerId, handoverEvent(nameOf(assistantId)), item.id, { workDone: true, userInitiated: false, bypassBusy: false })
+              .deliverEvent(topic.id, topic.ownerId, handoverEvent(nameOf(assistantId)), item.id, {
+                workDone: true,
+                userInitiated: false,
+                ...(origin.externalDriven ? { externalDriven: true } : {}),
+                bypassBusy: false,
+              })
               .catch((error) => console.error("交给群的事件没送到：", error));
             return endTurn(`已交给群「${group.name}」：创建了话题「${topic.name}」（${topic.id}），群主「${nameOf(topic.ownerId)}」接手。有了结论会回到这里。`);
           } catch (error) {
@@ -1386,11 +1416,12 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         const reason = String(params.reason ?? "").trim();
         if (!text || !reason) return fail("请写清用户要求和交回原因。");
         try {
+          const origin = router.turnOrigin(assistantId, place);
           const delegationId = router.currentDelegation(assistantId, place);
           if (delegationId) {
             const delegation = store.delegation(delegationId);
             const destinationName = delegation ? nameOf(delegation.from) : "发起委派的助手";
-            runtime.delegations.returnTo(delegationId, text, reason);
+            runtime.delegations.returnTo(delegationId, text, reason, origin.externalDriven ? { externalDriven: true } : undefined);
             return endTurn(`已交回「${destinationName}」。`);
           }
           const destination = store.assistant("hob");
@@ -1402,7 +1433,10 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
           signal?.throwIfAborted();
           await router.addForwarded(destination.id, text, handbackId, assistantId);
           signal?.throwIfAborted();
-          await router.event(destination.id, `转自「${assistant().name}」：${text}\n交回原因：${reason}`, { userInitiated: true });
+          await router.event(destination.id, `转自「${assistant().name}」：${text}\n交回原因：${reason}`, {
+            userInitiated: origin.userInitiated && !origin.externalDriven,
+            ...(origin.externalDriven ? { externalDriven: true } : {}),
+          });
           return endTurn(`已交回「${destination.name}」。`);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -1776,6 +1810,8 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         const resolvedFiles = resolveHandoffFiles(params.files);
         if ("error" in resolvedFiles) return fail(resolvedFiles.error);
         const { files } = resolvedFiles;
+        const origin = router.turnOrigin(assistantId, place);
+        const externalFlag = origin.externalDriven ? { externalDriven: true as const } : {};
 
         if (groupId) {
           const live = store.group(groupId);
@@ -1810,7 +1846,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
             );
             const eventText = `群「${groupName}」的话题「${live.name}」（${live.id}）交回：${reportText}\n话题里看不到你这边说的话：要群里接着做什么，用 message_group 填 topic: ${live.id} 转过去。`;
             void router
-              .event(targetId, eventText, { workDone: true, ...(files.length ? { files } : {}) }, targetPlace)
+              .event(targetId, eventText, { workDone: true, ...externalFlag, ...(files.length ? { files } : {}) }, targetPlace)
               .catch((error) => console.error("话题交回事件没送到：", error));
             return ok(`已交回「${target.name}」。`);
           }
@@ -1822,7 +1858,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
           runtime.groups.note(host.id, assistantId, formatted.text, "info", formatted.detail, live.id, files);
           const eventText = `话题「${live.name}」（${live.id}）交回：${reportText}\n话题里看不到综合说的话：要它接着做什么，或者要别的话题配合，用 open_topic 填 topic 转过去。`;
           void runtime.groups
-            .deliverEvent(host.id, host.ownerId, eventText, "", { workDone: true, ...(files.length ? { files } : {}) })
+            .deliverEvent(host.id, host.ownerId, eventText, "", { workDone: true, ...externalFlag, ...(files.length ? { files } : {}) })
             .catch((error) => console.error("话题交回综合的事件没送到：", error));
           return ok("已交回综合。");
         }
@@ -1841,7 +1877,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
           });
           const eventText = `话题「${liveTopic.name}」（${liveTopic.id}）交回：${reportText}\n话题里看不到主对话说的话：要它接着做什么，或者要别的话题配合，用 open_topic 填 topic 转过去。`;
           void router
-            .event(assistantId, eventText, { workDone: true, ...(files.length ? { files } : {}) })
+            .event(assistantId, eventText, { workDone: true, ...externalFlag, ...(files.length ? { files } : {}) })
             .catch((error) => console.error("助手话题交回主对话的事件没送到：", error));
           return ok("已交回主对话。");
         }
@@ -1879,7 +1915,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         );
         const eventText = `「${selfName}」交回（你之前转给它的「${shortDelegation(latest.text)}」）：${reportText}\n要它接着做什么，用 message_assistant 再转给它。`;
         void router
-          .event(target.id, eventText, { workDone: true, ...(files.length ? { files } : {}) }, targetPlace)
+          .event(target.id, eventText, { workDone: true, ...externalFlag, ...(files.length ? { files } : {}) }, targetPlace)
           .catch((error) => console.error("单聊交回转交方的事件没送到：", error));
         return ok(`已交回「${target.name}」。`);
       },

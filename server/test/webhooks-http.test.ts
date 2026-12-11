@@ -4,7 +4,8 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerWebhookSecretProvider } from "../../shared/redact.ts";
 import type { Job } from "../../shared/types.ts";
 import type { WebhookCredential, WebhookView, WebhooksView } from "../../shared/webhooks.ts";
 import { createApp } from "../src/http.ts";
@@ -319,5 +320,185 @@ describe("入站 Webhook 的 HTTP 接口", () => {
     // 别的用例在同一个临时数据目录里留下的不算：只看这一条和它的记录
     expect(listed.webhooks.some((item) => item.id === created.webhook.id)).toBe(false);
     expect(listed.attempts.some((attempt) => attempt.webhookId === created.webhook.id)).toBe(false);
+  });
+
+  it("PATCH /api/webhooks/assistants/:assistantId 调整助手总并发上限并在 GET /api/webhooks 快照返回", async () => {
+    const hob = makeHob();
+    cleanups.push(() => hob.close());
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = await login(app);
+
+    const patchRes = await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: 6 }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(await patchRes.json()).toMatchObject({
+      assistantId: "hob",
+      maxPendingRuns: 6,
+      customized: true,
+      pendingRuns: 0,
+    });
+
+    const snap = (await (await app.request("/api/webhooks", { headers })).json()) as WebhooksView;
+    expect(snap.assistantLimits).toEqual({ hob: 6 });
+    expect(snap.defaultAssistantMaxPendingRuns).toBe(3);
+    expect(snap.assistantPendingRuns.hob).toBe(0);
+
+    expect((await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: 99 }),
+    })).status).toBe(400);
+
+    const resetRes = await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: null }),
+    });
+    expect(resetRes.status).toBe(200);
+    expect(await resetRes.json()).toMatchObject({ assistantId: "hob", maxPendingRuns: 3, customized: false });
+
+    const snapAfter = (await (await app.request("/api/webhooks", { headers })).json()) as WebhooksView;
+    expect(snapAfter.assistantLimits).toEqual({});
+  });
+
+  it("B6：单聊/群聊对话导出脱敏，且 SSE /api/events 对象级脱敏可拦截含引号与反斜杠的自定义密钥", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    cleanups.push(() => hob.close());
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = await login(app);
+
+    const created = hob.runtime.webhooks.create({ name: "导出脱敏", assistantId: "hob" });
+    const secret = created.secret;
+    const masked = `whsec_••••${secret.slice(-4)}`;
+
+    // 1. 单聊导出（通过直接写入带未脱敏摘要的旧任务条目来验证 export 出口兜底脱敏）
+    hob.runtime.store.saveJob({
+      id: "t-legacy-leak",
+      assistantId: "hob",
+      title: "历史任务",
+      instruction: "检查",
+      status: "done",
+      summary: `旧摘要含密钥 ${secret}`,
+      createdAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      stats: { reads: 0, commands: 0, edits: 0 },
+      activity: [],
+    });
+    await hob.runtime.router.addItem("hob", { kind: "job", jobId: "t-legacy-leak" });
+    const dmExportRes = await app.request("/api/assistants/hob/export", { headers });
+    expect(dmExportRes.status).toBe(200);
+    const dmExport = (await dmExportRes.json()) as { content: string };
+    expect(dmExport.content).not.toContain(secret);
+    expect(dmExport.content).toContain(masked);
+
+    // 2. 群聊导出
+    const group = hob.runtime.groups.create({ name: "导出群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+    hob.runtime.store.appendGroupItem(group.id, {
+      id: "g-leak-1",
+      kind: "user",
+      speaker: "user",
+      at: new Date().toISOString(),
+      text: `群消息含密钥 ${secret}`,
+    });
+    const groupExportRes = await app.request(`/api/groups/${group.id}/export`, { headers });
+    expect(groupExportRes.status).toBe(200);
+    const groupExport = (await groupExportRes.json()) as { content: string };
+    expect(groupExport.content).not.toContain(secret);
+    expect(groupExport.content).toContain(masked);
+
+    // 3. SSE /api/events：含引号和反斜杠的自定义活跃密钥在 JSON 序列化前做对象级脱敏，不被 \" / \\ 转义绕过
+    const specialSecret = 'my"Sec\\retKey1234';
+    const unregister = registerWebhookSecretProvider(() => [specialSecret]);
+    cleanups.push(unregister);
+    const ac = new AbortController();
+    const sseRes = await app.request("/api/events?clientId=test-sse", {
+      headers: { cookie: headers.cookie },
+      signal: ac.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    // 读掉初始 : ok 并等 streamSSE 完成 bus.subscribe 注册
+    await reader.read();
+    await new Promise((r) => setTimeout(r, 20));
+    hob.runtime.bus.emit({
+      type: "item",
+      assistantId: "hob",
+      item: { kind: "note", id: "n-special", at: new Date().toISOString(), icon: "info", text: `token=${specialSecret}` },
+    });
+    let sseText = "";
+    for (let i = 0; i < 8; i += 1) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      sseText += decoder.decode(chunk.value);
+      if (sseText.includes("n-special")) break;
+    }
+    ac.abort();
+    await reader.cancel().catch(() => undefined);
+    expect(sseText).toContain("n-special");
+    expect(sseText).not.toContain('my\\"Sec\\\\retKey1234');
+    expect(sseText).not.toContain(specialSecret);
+    expect(sseText).toContain("token=••••••");
+  });
+
+  it("B7 端到端：真实 jobs.start 在 saveJob 后挂起 router.addItem，上限 2 时并发 2 条返回 202、第 3 条返回 429", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    cleanups.push(() => hob.close());
+    const app = createApp(hob.runtime, { home: hob.home });
+    const headers = await login(app);
+
+    const created = (await (await app.request("/api/webhooks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "真实并发", assistantId: "hob", maxPendingRuns: 2 }),
+    })).json()) as WebhookCredential;
+    await app.request("/api/webhooks/assistants/hob", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxPendingRuns: 2 }),
+    });
+
+    let releaseAddItem!: () => void;
+    const addItemGate = new Promise<void>((resolve) => { releaseAddItem = resolve; });
+    let enteredAddItem = 0;
+    const origAddItem = hob.runtime.router.addItem.bind(hob.runtime.router);
+    const spy = vi.spyOn(hob.runtime.router, "addItem").mockImplementation(async (...args) => {
+      enteredAddItem += 1;
+      await addItemGate;
+      return origAddItem(...args);
+    });
+
+    const path = `/api/webhooks/in/${created.webhook.endpointId}`;
+    const post = (id: string) => app.request(path, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${created.secret}`,
+        "content-type": "application/json",
+        "x-webhook-id": id,
+      },
+      body: JSON.stringify({ seq: id }),
+    });
+
+    try {
+      const p1 = post("e2e-1");
+      await waitFor(() => enteredAddItem >= 1, 5_000);
+      const p2 = post("e2e-2");
+      await waitFor(() => enteredAddItem >= 2, 5_000);
+      const r3 = await post("e2e-3");
+      expect(r3.status).toBe(429);
+
+      releaseAddItem();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.status).toBe(202);
+      expect(r2.status).toBe(202);
+    } finally {
+      releaseAddItem();
+      spy.mockRestore();
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+    }
   });
 });

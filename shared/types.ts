@@ -853,6 +853,7 @@ export interface TopicHandover {
   result?: string; // 关话题时送回给主助手的那句话
   resultFiles?: string[]; // 话题关闭时已交付的文件，和结论一起补送
   deliveredAt?: Iso; // 送到主助手的对话的时间；没有就是还没送到
+  externalDriven?: boolean; // 由外部/Webhook 驱动轮次转交，回流结论时保持 externalDriven
 }
 
 /** 一份待办里的一项：做什么，做到哪儿。 */
@@ -1131,6 +1132,7 @@ export interface Job {
   inputs?: string[]; // 交给任务的附件（绝对路径）
   routineId?: string; // 由定时触发
   webhookId?: string; // 由入站 Webhook 触发（哪一条）
+  externalDriven?: boolean; // 由外部/Webhook 驱动轮次派生，回流时保持 externalDriven
   after?: string[]; // 前置任务：这些都做完了才开始，有一个没做成它就不开始
   sediment?: SedimentStatus; // 在原任务中沉淀技能，不改变任务状态
   skillsUsed?: string[]; // 这次读过的沉淀技能（AssistantSkill.name：助手自己的和群里沉淀的）

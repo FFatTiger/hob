@@ -24,6 +24,7 @@ import type {
   SavedSkill,
 } from "../../shared/types.ts";
 import { IMAGE_TYPES, isImagePath } from "../../shared/media.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import { newId } from "./ids.ts";
 import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
@@ -122,6 +123,10 @@ export interface StartJobInput {
   routineId?: string;
   /** 由入站 Webhook 起：记下是哪一条，投递记录和「同时没做完的任务数」都按它算 */
   webhookId?: string;
+  /** 由外部/Webhook 驱动轮次派生，回流时保持 externalDriven */
+  externalDriven?: boolean;
+  /** saveJob 落盘完成后同步通知调用方释放内存占位（避免并发窗口双计） */
+  onEnqueued?: () => void;
   expectMinutes?: number;
   delegationId?: string;
   /** 在群里开的任务：卡片进这个群的时间线，结果回到这个成员在群里的会话 */
@@ -192,7 +197,7 @@ export function jobResultHeader(job: Job): string {
 
 export function jobResultEvent(job: Job, prefix = jobResultHeader(job), skillTitles: string[] = [], toolCount = job.stats.reads + job.stats.commands + job.stats.edits, hint?: string): string {
   const status = job.status === "done" ? "已完成" : job.status === "stuck" ? "受阻" : job.status === "stopped" ? "已停止" : "失败";
-  const result = job.summary;
+  const result = job.summary ? redactWebhookSecrets(job.summary) : job.summary;
   const header = `${prefix}（${job.id}）${status}${job.durationMs !== undefined ? `，用时 ${duration(job.durationMs)}${job.expect ? `，预计 ${job.expect.minutes} 分钟` : ""}` : ""}。\n过程：工具操作 ${toolCount} 次，${skillTitles.length ? `用了技能${skillTitles.map((title) => `「${title}」`).join("")}` : "没用技能"}。${hint ? `\n${hint}` : ""}`;
   if (!result) return `${header}\n${job.statusReason ?? "没有结果"}`;
   return result.length > EVENT_SUMMARY_MAX
@@ -463,6 +468,7 @@ export class JobManager {
       ...(input.files?.length ? { inputs: input.files } : {}),
       ...(input.routineId ? { routineId: input.routineId } : {}),
       ...(input.webhookId ? { webhookId: input.webhookId } : {}),
+      ...(input.externalDriven ? { externalDriven: true } : {}),
       ...(after.length ? { after } : {}),
       ...(input.delegationId ? { delegationId: input.delegationId } : {}),
       ...(input.groupId ? { groupId: input.groupId } : {}),
@@ -471,6 +477,7 @@ export class JobManager {
       ...(input.appPublish ? { appPublish: input.appPublish } : {}),
     };
     this.store.saveJob(job);
+    input.onEnqueued?.();
     if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
     await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
     if (signal?.aborted) {
@@ -877,8 +884,9 @@ export class JobManager {
 
   private recordActivity(worker: WorkerState, toolName: string, args: Record<string, unknown>): void {
     worker.lastActivityAt = Date.now();
-    const line = activityFor(toolName, args);
-    if (!line) return;
+    const rawLine = activityFor(toolName, args);
+    if (!rawLine) return;
+    const line = { ...rawLine, text: redactWebhookSecrets(rawLine.text) };
     const job = this.store.job(worker.job.id);
     if (!job) return;
     const stats = { ...job.stats };
@@ -894,7 +902,7 @@ export class JobManager {
 
   /** 推一步给前端；同一个 id 到了就是替换。 */
   private emitStep(jobId: string, step: JobStep): void {
-    this.bus.emit({ type: "job_step", jobId, step });
+    this.bus.emit({ type: "job_step", jobId, step: redactDeep(step) });
   }
 
   /** 工具结果装进步骤：事件里只给 4KB，全文落盘给路径（详情页要全文时拉 transcript）。 */
@@ -1031,24 +1039,28 @@ export class JobManager {
     options: { summary?: string; reason?: string; files?: string[]; lastText?: string; publishedUrl?: string },
   ): Promise<void> {
     const endedAt = new Date().toISOString();
-    // 报告原样保留（不压成一行、不截断）：任务详情和 report.md 要完整的；只有推给助手的事件太长时才截
-    const cleanSummary = options.summary?.trim() ? options.summary : undefined;
+    // 报告原样保留（不压成一行、不截断）：任务详情和 report.md 要完整的；但落盘前统一脱敏 Webhook 密钥
+    const cleanSummary = options.summary?.trim() ? redactWebhookSecrets(options.summary) : undefined;
+    const safeLastText = options.lastText !== undefined ? redactWebhookSecrets(options.lastText) : undefined;
+    const safeReason = options.reason ? redactWebhookSecrets(options.reason) : undefined;
+    const safeTitle = redactWebhookSecrets(job.title);
+    const safeInstruction = redactWebhookSecrets(job.instruction);
     const statusText = status === "done" ? "已完成" : status === "stuck" ? "受阻" : status === "stopped" ? "已停止" : "失败";
     const reportPath = this.store.writeReport(
       job.id,
       [
-        `# ${job.title}`,
+        `# ${safeTitle}`,
         "",
-        `状态：${statusText}${options.reason ? `（${options.reason}）` : ""}`,
+        `状态：${statusText}${safeReason ? `（${safeReason}）` : ""}`,
         `结束时间：${monthDayTimeText(this.runtime.settings.settings.general.timezone)}`,
         "",
         "## 结果",
         "",
-        cleanSummary ?? options.lastText ?? "（没有回复）",
+        cleanSummary ?? safeLastText ?? "（没有回复）",
         "",
         "## 任务说明",
         "",
-        job.instruction,
+        safeInstruction,
       ].join("\n"),
     );
     const next: Job = {
@@ -1058,7 +1070,7 @@ export class JobManager {
       reportPath,
       ...(job.startedAt ? { durationMs: Date.parse(endedAt) - Date.parse(job.startedAt) } : {}),
       ...(options.summary !== undefined ? { summary: cleanSummary } : {}),
-      ...(options.reason ? { statusReason: options.reason } : {}),
+      ...(safeReason ? { statusReason: safeReason } : {}),
       ...(options.summary !== undefined ? { files: options.files ?? [] } : {}),
     };
     this.store.saveJob(next);
@@ -1089,7 +1101,7 @@ export class JobManager {
     const assistant = this.store.assistant(job.assistantId);
     this.store.addWorklog(job.assistantId, {
       at: endedAt,
-      text: `任务${statusText}：${job.title}`,
+      text: `任务${statusText}：${safeTitle}`,
       jobId: job.id,
     });
     this.bus.emit({ type: "profile", assistantId: job.assistantId });
@@ -1100,6 +1112,8 @@ export class JobManager {
       job: { id: job.id, round: next.rounds?.length ?? 0, kind: "result" },
       workDone: true,
       ...(status === "failed" || status === "stuck" ? { urgent: true } : {}),
+      ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
+      ...(job.webhookId ? { webhookId: job.webhookId } : {}),
     };
 
     if (job.routineId) {
@@ -1137,10 +1151,16 @@ export class JobManager {
     }
   }
 
-  async reply(jobId: string, text: string, source: "user" | "router" = "user"): Promise<SavedSkill[] | undefined> {
+  async reply(
+    jobId: string,
+    text: string,
+    source: "user" | "router" = "user",
+    options?: { externalDriven?: boolean },
+  ): Promise<SavedSkill[] | undefined> {
     await this.finishing.get(jobId);
     const target = this.store.job(jobId);
     if (!target) throw new Error("没有这个任务。");
+    const markExternal = Boolean(options?.externalDriven);
     // 用户绕过助手直接对任务说的话，助手也要知道：任务之后来问、交结果时它才对得上
     if (source === "user") void this.runtime.router.remember(target.startedBy ?? target.assistantId, `用户给任务「${target.title}」（${target.id}）追加了回复：${text}`, placeOf(target)).catch((error) => console.error("记进助手会话失败：", error));
     const interrupted = this.sediments.has(jobId) ? await this.stopSediment(jobId) : undefined;
@@ -1158,7 +1178,14 @@ export class JobManager {
       // 沉淀结果跟着这一轮走：过去的卡片各写各的
       const ended: JobRound = { status: job.status, statusReason, startedAt: job.startedAt, endedAt, durationMs, summary, files, usage, reportPath: savedReport, followUp: text, ...(sediment && sediment.status !== "running" ? { sediment } : {}) };
       const rounds = [...previous, ended];
-      const queued: Job = { ...rest, rounds, status: "queued", expect: { minutes: 10, source: "default" }, startedAt: undefined };
+      const queued: Job = {
+        ...rest,
+        ...(markExternal || rest.externalDriven ? { externalDriven: true } : {}),
+        rounds,
+        status: "queued",
+        expect: { minutes: 10, source: "default" },
+        startedAt: undefined,
+      };
       this.store.saveJob(queued);
       try {
         await this.runtime.router.addItem(job.assistantId, { kind: "job", jobId, round: rounds.length }, placeOf(job));
@@ -1179,6 +1206,11 @@ export class JobManager {
     }
     const worker = this.workers.get(jobId);
     if (!worker?.session) throw new Error("这个任务当前未在运行。");
+    if (markExternal && !job.externalDriven) {
+      const tainted: Job = { ...job, externalDriven: true };
+      this.store.saveJob(tainted);
+      worker.job = tainted;
+    }
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
     const asking = worker.ask ? this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
@@ -1477,7 +1509,12 @@ export class JobManager {
     signal?.addEventListener("abort", cancel, { once: true });
     const sentence = (value: string) => /[。！？.!?]\s*$/.test(value) ? value : `${value}。`;
     const text = `任务「${job.title}」（${job.id}）在等你回复：${sentence(input.title)}${input.detail ? sentence(input.detail) : ""}选项：${input.options.map((option) => `${option.key} ${option.label}${option.key === input.recommended ? "（推荐）" : ""}`).join("、")}。`;
-    const questionDetails: EventDetails = { job: { id: job.id, round: job.rounds?.length ?? 0, kind: "question" }, workDone: false };
+    const questionDetails: EventDetails = {
+      job: { id: job.id, round: job.rounds?.length ?? 0, kind: "question" },
+      workDone: false,
+      ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
+      ...(job.webhookId ? { webhookId: job.webhookId } : {}),
+    };
     let delivered = false;
     if (delegationId) {
       delivered = await this.runtime.router.relay(job.assistantId, text, delegationId, questionDetails).catch((error) => {
@@ -1617,7 +1654,12 @@ export class JobManager {
             }
             const lines = jobProcessLines(steps, this.runtime.settings.settings.general.timezone, new Date(now)).slice(0, 10);
             const text = `${prefix}（${job.id}）已运行 ${Math.floor(elapsed / 60_000)} 分钟，超过预计的 ${job.expect.minutes} 分钟（${source}）。\n最近的过程（新的在前）：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-            void this.notifyAssistant(job, text, { job: { id: job.id, round: job.rounds?.length ?? 0, kind: "timeout" }, workDone: false }).catch((error) => console.error("任务超时通知失败：", error));
+            void this.notifyAssistant(job, text, {
+              job: { id: job.id, round: job.rounds?.length ?? 0, kind: "timeout" },
+              workDone: false,
+              ...(job.webhookId || job.externalDriven ? { externalDriven: true } : {}),
+              ...(job.webhookId ? { webhookId: job.webhookId } : {}),
+            }).catch((error) => console.error("任务超时通知失败：", error));
           }
         }
       }

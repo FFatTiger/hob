@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { t } from "../../shared/i18n.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { commandSummary } from "../../shared/command.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import type { JobStep } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
 
@@ -31,8 +32,9 @@ export const JOB_REMINDER_LEAD = "已经运行 ";
 
 /** 送进任务会话的超时提醒：过程里记成 Hob 的提醒，不算用户或助手说的话。args 里的分钟数给界面写自己的那句。 */
 export function reminderStep(id: string, at: string, text: string): JobStep {
-  const match = /^已经运行 (\d+) 分钟，超过.*?预计的 (\d+) 分钟/.exec(text);
-  return { id, kind: "text", at, from: "hob", text, ...(match ? { args: { minutes: Number(match[1]), expect: Number(match[2]) } } : {}) };
+  const safe = redactWebhookSecrets(text);
+  const match = /^已经运行 (\d+) 分钟，超过.*?预计的 (\d+) 分钟/.exec(safe);
+  return { id, kind: "text", at, from: "hob", text: safe, ...(match ? { args: { minutes: Number(match[1]), expect: Number(match[2]) } } : {}) };
 }
 const AUTO_FOLLOW_UP = "这一轮结束了，还没有交结果。";
 
@@ -253,7 +255,7 @@ export interface ToolStepInput {
 
 /** 一次工具调用 → 一个步骤（还没有结果）。实时事件和落盘推导都用它，页面按 id 合并。 */
 export function toolStep(input: ToolStepInput): JobStep {
-  const args = toolArgs(input.name, input.args, input.cwd ?? "", input.resolvePath);
+  const args = redactDeep(toolArgs(input.name, input.args, input.cwd ?? "", input.resolvePath));
   const mcp = mcpToolDisplay(input.name, input.mcpServers);
   const memory = input.memory ?? memoryRegistry;
   const isMemory = !mcp && Boolean(memory.classifyTool(input.name));
@@ -263,7 +265,7 @@ export function toolStep(input: ToolStepInput): JobStep {
     at: input.at ?? new Date().toISOString(),
     name: mcp ?? input.name,
     ...(isMemory ? { toolCategory: "memory" as const } : {}),
-    title: toolTitle(input.name, args, input.mcpServers, memory),
+    title: redactWebhookSecrets(toolTitle(input.name, args, input.mcpServers, memory)),
     args,
     ...(input.running ? { running: true } : {}),
   };
@@ -275,9 +277,10 @@ export function toolStep(input: ToolStepInput): JobStep {
  */
 export function withOutput(
   step: JobStep,
-  full: string,
+  rawFull: string,
   options: { limit: number; isError?: boolean; durationMs?: number; save?: (stepId: string, text: string) => string },
 ): JobStep {
+  const full = redactWebhookSecrets(rawFull);
   const next: JobStep = { ...step, ...(options.isError ? { isError: true } : {}), ...(options.durationMs ? { durationMs: options.durationMs } : {}) };
   delete next.running;
   if (!full) return next;
@@ -337,13 +340,13 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
       const blocks: any[] = Array.isArray(message.content) ? message.content : [];
       blocks.forEach((block, index) => {
         if (block?.type === "thinking") {
-          const text = String(block.thinking ?? "").trim();
+          const text = redactWebhookSecrets(String(block.thinking ?? "").trim());
           if (!text || block.redacted) return;
           steps.push({ id: `k${message.timestamp}-${index}`, kind: "thinking", at, text });
           return;
         }
         if (block?.type === "text") {
-          const text = String(block.text ?? "").trim();
+          const text = redactWebhookSecrets(String(block.text ?? "").trim());
           if (!text) return;
           steps.push({ id: `t${message.timestamp}-${index}`, kind: "text", at, from: "assistant", text });
           return;
@@ -390,7 +393,7 @@ export function deriveSteps(file: string, options: DeriveOptions = {}): JobStep[
         seenUser = true; // 第一句是任务说明，详情头部已经有
         continue;
       }
-      steps.push({ id: `u${message.timestamp ?? at}`, kind: "text", at, from: "user", text: isSedimentPrompt(text) ? "沉淀技能" : text });
+      steps.push({ id: `u${message.timestamp ?? at}`, kind: "text", at, from: "user", text: isSedimentPrompt(text) ? "沉淀技能" : redactWebhookSecrets(text) });
     }
   }
   return steps;

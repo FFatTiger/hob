@@ -181,7 +181,7 @@ const TURN_META_TOOLS = new Set([
   ...TURN_DISPATCH_TOOLS,
   "stop_job", "check_job", "ask_user", "send_card", "send_file", "show_page", "react", "login",
   "fill_new_password", "close_topic", "update_todos", "set_rule", "remove_rule", "create_routine",
-  "update_routine", "delete_routine", "save_skill", "delete_skill", "review_job", "show_assistant",
+  "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "save_skill", "delete_skill", "review_job", "show_assistant",
   "show_group", "create_assistant", "update_assistant", "create_group", "update_group", "manage_topic",
   "set_avatar", "overview", "search_plugins", "tool_search", "show_settings", "update_settings", "request_secret",
 ]);
@@ -430,8 +430,9 @@ export class PiHost {
         ...(this.claudeFactory ? [this.claudeFactory] : []),
         ...(options.toolSearch ? [createToolSearchExtension()] : []),
         ...(options.spillDir ? [((pi) => {
+          const SPILL_EXEMPT_TOOLS = new Set(["read", "show_assistant", "show_webhook", "create_webhook", "update_webhook"]);
           pi.on("tool_result", async (event) => {
-            if (event.toolName === "read" || event.toolName === "show_assistant") return;
+            if (SPILL_EXEMPT_TOOLS.has(event.toolName)) return;
             const full = event.content.filter((block) => block.type === "text").map((block) => block.text).join("");
             if (full.length <= 4000) return;
             const dir = resolve(options.spillDir!);

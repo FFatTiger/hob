@@ -61,6 +61,7 @@ import { groupDefaultModelPick, groupModelPick } from "./models.ts";
 import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTopicRule } from "./topic-config.ts";
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
+import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -1681,12 +1682,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = topic ? `${assistant.name} · ${topic.name}` : assistant.name;
     const subtitle = topic ? (topic.closeNote || assistant.duty || undefined) : (assistant.duty || undefined);
     const now = new Date();
-    const content = formatConversationMarkdown({
+    const content = redactWebhookSecrets(formatConversationMarkdown({
       title,
       ...(subtitle ? { subtitle } : {}),
       exportedAt: formatExportTime(now.toISOString()),
       messages,
-    });
+    }));
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2234,12 +2235,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = parent ? `${parent.name} · ${group.name}` : group.name;
     const subtitle = parent ? (group.closeNote || parent.purpose || undefined) : (group.purpose || undefined);
     const now = new Date();
-    const content = formatConversationMarkdown({
+    const content = redactWebhookSecrets(formatConversationMarkdown({
       title,
       ...(subtitle ? { subtitle } : {}),
       exportedAt: formatExportTime(now.toISOString()),
       messages,
-    });
+    }));
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2508,6 +2509,21 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!body || typeof body !== "object") return c.json({ error: "缺字段：至少要有 name 和 assistantId" }, 400);
     try {
       return c.json(runtime.webhooks.create(body, webhookBase(c)), 201);
+    } catch (error) {
+      return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, ((error as { status?: number }).status ?? 400) as 400);
+    }
+  });
+  app.patch("/api/webhooks/assistants/:assistantId", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { maxPendingRuns?: unknown } | null;
+    if (!body || typeof body !== "object" || !("maxPendingRuns" in body)) {
+      return c.json({ error: "请求体需要包含 maxPendingRuns（整数或 null）" }, 400);
+    }
+    const raw = body.maxPendingRuns;
+    if (raw !== null && (typeof raw !== "number" || !Number.isInteger(raw))) {
+      return c.json({ error: "maxPendingRuns 必须是整数或 null" }, 400);
+    }
+    try {
+      return c.json(runtime.webhooks.setAssistantLimit(c.req.param("assistantId"), raw));
     } catch (error) {
       return c.json({ error: userError(error instanceof Error ? error.message : String(error)) }, ((error as { status?: number }).status ?? 400) as 400);
     }
@@ -2945,7 +2961,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       await stream.write(": ok\n\n");
       const detach = runtime.push.attachClient(clientId);
       const unsubscribe = bus.subscribe((event: HobEvent) => {
-        void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => undefined);
+        void stream.writeSSE({ data: JSON.stringify(redactDeep(event)) }).catch(() => undefined);
       });
       const heartbeat = setInterval(() => {
         void stream.write(": ping\n\n").catch(() => undefined);

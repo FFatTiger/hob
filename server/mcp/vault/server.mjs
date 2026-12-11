@@ -98,6 +98,60 @@ function ensureFolder(vault, name) {
   if (!found) { found = { id: randomBytes(12).toString("hex"), name }; vault.folders.push(found); }
   return found;
 }
+const DEFAULT_PORTS = { "http:": "80", "https:": "443", "ws:": "80", "wss:": "443", "ftp:": "21" };
+function parseUrl(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return undefined;
+  try { return new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`); } catch { return undefined; }
+}
+function rootUri(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const parsed = parseUrl(text);
+  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) return parsed.origin;
+  return text;
+}
+function hostnameOf(value) {
+  const parsed = parseUrl(value);
+  return parsed ? parsed.hostname.toLowerCase().replace(/\.$/, "") || undefined : undefined;
+}
+function portOfUrl(parsed) { return parsed.port || DEFAULT_PORTS[parsed.protocol] || ""; }
+function hostsMatch(pageHost, savedHost) {
+  const page = pageHost.toLowerCase().replace(/\.$/, "");
+  const saved = savedHost.toLowerCase().replace(/\.$/, "");
+  return Boolean(page && saved) && (page === saved || page.endsWith(`.${saved}`));
+}
+function matchUriEntry(entry, pageUrl) {
+  const savedUri = typeof entry === "string" ? entry : entry?.uri;
+  if (!savedUri || !pageUrl) return false;
+  const mode = typeof entry === "object" && entry && Number.isInteger(entry.match) && entry.match >= 0 && entry.match <= 5 ? entry.match : 0;
+  if (mode === 5) return false;
+  if (mode === 0) {
+    const pageHost = hostnameOf(pageUrl), savedHost = hostnameOf(savedUri);
+    return Boolean(pageHost && savedHost && hostsMatch(pageHost, savedHost));
+  }
+  if (mode === 1) {
+    const parsedPage = parseUrl(pageUrl), parsedSaved = parseUrl(savedUri);
+    if (!parsedPage || !parsedSaved) return false;
+    const pageHost = parsedPage.hostname.toLowerCase().replace(/\.$/, "");
+    const savedHost = parsedSaved.hostname.toLowerCase().replace(/\.$/, "");
+    return Boolean(pageHost && savedHost && pageHost === savedHost && portOfUrl(parsedPage) === portOfUrl(parsedSaved));
+  }
+  if (mode === 2) return pageUrl.startsWith(savedUri);
+  if (mode === 3) return pageUrl === savedUri;
+  if (mode === 4) { try { return new RegExp(savedUri).test(pageUrl); } catch { return false; } }
+  return false;
+}
+function findMatchingLogin(vault, uris, username) {
+  const cleanUser = String(username || "").trim().toLowerCase();
+  if (!cleanUser || !uris.length) return undefined;
+  return vault.items.find(candidate => {
+    if (!isLogin(candidate)) return false;
+    if (String(candidate.login?.username || "").trim().toLowerCase() !== cleanUser) return false;
+    const existingUris = Array.isArray(candidate.login?.uris) ? candidate.login.uris : [];
+    return uris.some(target => existingUris.some(entry => matchUriEntry(entry, target)));
+  });
+}
 function findItem(vault, id) {
   const item = vault.items.find(candidate => String(candidate.id) === String(id) && isLogin(candidate));
   if (!item) throw new Error("密码库里没有这个登录");
@@ -105,18 +159,23 @@ function findItem(vault, id) {
 }
 function saveCredential({ id, name, uris, username, password, folder, totp, notes } = {}) {
   const vault = readVault();
-  const existing = id ? findItem(vault, id) : undefined;
+  const rawUris = (Array.isArray(uris) ? uris : []).map(uri => String(uri || "").trim()).filter(Boolean);
+  const normalizedUris = rawUris.map(rootUri);
+  const existing = id ? findItem(vault, id) : findMatchingLogin(vault, rawUris, username);
   const selected = folder === undefined ? undefined : ensureFolder(vault, folder);
   const folderId = folder === undefined ? existing?.folderId : selected?.id;
+  const savedUris = id
+    ? rawUris.map(uri => ({ uri }))
+    : (existing?.login?.uris?.length ? existing.login.uris : normalizedUris.map(uri => ({ uri })));
   // totp / notes 不给（undefined）就保留原来的；给了空字符串就清空，给非空值就更新
-  const login = { ...(existing?.login || {}), username: username || "", password, uris: (Array.isArray(uris) ? uris : []).map(uri => ({ uri })), ...(notes !== undefined ? { notes: String(notes) } : {}) };
+  const login = { ...(existing?.login || {}), username: username || "", password, uris: savedUris, ...(notes !== undefined ? { notes: String(notes) } : {}) };
   if (totp !== undefined) {
     const value = String(totp);
     if (value) login.totp = value;
     else delete login.totp;
   }
   const item = existing || { id: randomBytes(12).toString("hex"), type: 1, login: {} };
-  item.name = name;
+  item.name = name || existing?.name || "";
   item.login = login;
   if (folderId) item.folderId = folderId; else delete item.folderId;
   if (!existing) vault.items.push(item);
@@ -163,7 +222,7 @@ function saveLoginCard({ name, url, username, folder, notes } = {}) {
   const initial = folder && options.some(option => option.value === folder) ? { initial_option: folder } : {};
   return { config: { callback_tool: "save_login_submit" }, header: { title: "保存登录信息" }, body: { elements: [{ tag: "form", name: "login", elements: [
     { tag: "column_set", columns: [{ weight: 1, elements: [{ tag: "input", name: "name", label: "名称", default_value: name || "", required: true }] }, { weight: 1, elements: [{ tag: "select_static", name: "folder", label: "文件夹", options, placeholder: "不放进文件夹", display: "dropdown", ...initial }] }] },
-    { tag: "input", name: "url", label: "网址", default_value: url || "", input_type: "text" },
+    { tag: "input", name: "url", label: "网址", default_value: rootUri(url), input_type: "text" },
     { tag: "input", name: "username", label: "用户名", default_value: username || "", input_type: "text" },
     { tag: "input", name: "password", label: "密码", input_type: "password", generate: true, required: true },
     { tag: "input", name: "totp", label: "两步验证密钥", input_type: "password" },
@@ -171,10 +230,6 @@ function saveLoginCard({ name, url, username, folder, notes } = {}) {
     { tag: "button", name: "cancel", text: "取消", type: "default" },
     { tag: "button", name: "save", text: "保存", type: "primary_filled", form_action_type: "submit" },
   ] }] } };
-}
-function duplicate(values) {
-  const name = valueOf(values, "name"), username = valueOf(values, "username"), url = valueOf(values, "url");
-  return listLogins().some(login => login.name === name && login.username === username && login.uris.includes(url));
 }
 
 const server = new McpServer({ name: "vault", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -198,10 +253,12 @@ server.registerTool("save_login_submit", { description: "保存登录卡片的�
   if (button === "cancel") return textResult("用户取消了保存登录。", { "hob/card": savedCard(values, undefined, "已取消") });
   const password = valueOf(values, "password");
   const totp = valueOf(values, "totp");
+  const url = rootUri(valueOf(values, "url"));
+  const folder = folderOf(values);
+  const notes = valueOf(values, "notes");
   try {
-    if (duplicate(values)) return { content: [], _meta: { "hob/errors": { name: "密码库里已经有这一条了" } } };
-    const result = saveCredential({ name: valueOf(values, "name"), uris: valueOf(values, "url") ? [valueOf(values, "url")] : [], username: valueOf(values, "username"), password, folder: folderOf(values), ...(totp ? { totp } : {}), notes: valueOf(values, "notes") });
-    return textResult(`用户在密码库存好了登录：${valueOf(values, "name")}（${valueOf(values, "username")}），文件夹「${result.folder || ""}」。`, { "hob/card": savedCard(values, result.folder) });
+    const result = saveCredential({ name: valueOf(values, "name"), uris: url ? [url] : [], username: valueOf(values, "username"), password, ...(folder ? { folder } : {}), ...(totp ? { totp } : {}), ...(notes ? { notes } : {}) });
+    return textResult(`用户在密码库存好了登录：${valueOf(values, "name")}（${valueOf(values, "username")}），文件夹「${result.folder || ""}」。`, { "hob/card": savedCard({ ...values, url }, result.folder) });
   } catch (error) {
     let message = String(error?.message || error);
     if (password) message = message.replaceAll(password, "[已隐藏]");

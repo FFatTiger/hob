@@ -269,9 +269,9 @@ export function SeriesDetail({ id }: { id: string }) {
   };
   const use = async () => {
     setBusy(true);
-    const ok = await saveSettings({ general: { avatarSeries: series.id } });
+    const ok = await saveSettings({ general: { avatarSeries: series.id } }, { quiet: true });
     setBusy(false);
-    if (!ok) setError(s.notice ?? t("保存失败，请重试。"));
+    if (!ok) setError(s.settingsError ?? s.notice ?? t("保存失败，请重试。"));
   };
   const opened = faces.find((entry) => entry.face === open);
   // 换头像：改助手指向的头像，颜色不变；换完面板跟着关掉（这一格可能已经没人用了）

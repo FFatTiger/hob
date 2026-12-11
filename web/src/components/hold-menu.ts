@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
 /** 长按多久算“长按”。 */
-const HOLD_MS = 500;
+export const HOLD_MS = 400;
 /** 按住之后移动超过这么多像素就算在滚动，不弹菜单。 */
 const MOVE_MAX = 10;
 
@@ -25,6 +25,7 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
 } {
   const timer = useRef<number | null>(null);
   const from = useRef<{ x: number; y: number } | null>(null);
+  const target = useRef<HTMLElement | null>(null);
   const held = useRef(false);
   const openRef = useRef(onOpen);
   openRef.current = onOpen;
@@ -33,6 +34,8 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
     from.current = null;
+    target.current?.classList.remove("message-press");
+    target.current = null;
   };
 
   useEffect(() => {
@@ -52,9 +55,14 @@ export function useHoldMenu(onOpen: (x: number, y: number) => void, enabled = tr
       stop();
       held.current = false;
       from.current = { x: e.clientX, y: e.clientY };
+      const el = e.currentTarget as HTMLElement;
+      target.current = el;
+      el.classList.add("message-press");
       timer.current = window.setTimeout(() => {
         timer.current = null;
         const p = from.current;
+        target.current?.classList.remove("message-press");
+        target.current = null;
         if (!p) return;
         held.current = true;
         // 有的浏览器长按不补 click，过了这段时间就别再拦点击了

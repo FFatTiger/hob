@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../shared/i18n.ts";
 import type { Settings } from "../../shared/types.ts";
 
 const storage = new Map<string, string>();
@@ -56,6 +57,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setLocale("zh-CN");
   const baseSettings: Settings = {
     general: { theme: "system", timezone: "UTC", proxy: "", noProxy: "localhost,127.0.0.1,::1", aboutYou: { name: "", language: "", notes: "" }, locale: "zh-CN" },
     providers: [],
@@ -182,5 +184,25 @@ describe("feed / stars 懒加载与精准星标状态", () => {
 
     await store.seenFeed("p-1");
     expect(store.getState().feedUnreadCount).toBe(0);
+  });
+
+  it("收藏和取消收藏立即更新本地状态，失败退回并给提示", async () => {
+    await store.select("hob");
+    let resolveAdd!: (value: { star: Record<string, unknown> }) => void;
+    api.addStar.mockImplementationOnce(() => new Promise((resolve) => { resolveAdd = resolve; }));
+    const addPromise = store.toggleStar({ kind: "assistant", id: "hob" }, "u-1");
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "u-1")).toBe(true);
+    resolveAdd({ star: { conversation: { kind: "assistant", id: "hob" }, itemId: "u-1", speaker: "user", at: "2026-01-01T00:00:00Z", starredAt: "2026-01-01T00:00:02Z", text: "你好" } });
+    await addPromise;
+
+    api.addStar.mockRejectedValueOnce(new Error("存储异常"));
+    await store.toggleStar({ kind: "assistant", id: "hob" }, "u-2");
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "u-2")).toBe(false);
+    expect(store.getState().notice).toContain("收藏操作失败：存储异常");
+
+    api.deleteStar.mockRejectedValueOnce(new Error("权限不足"));
+    await store.toggleStar({ kind: "assistant", id: "hob" }, "a-1");
+    expect(store.isItemStarred(store.getState(), { kind: "assistant", id: "hob" }, "a-1")).toBe(true);
+    expect(store.getState().notice).toContain("收藏操作失败：权限不足");
   });
 });

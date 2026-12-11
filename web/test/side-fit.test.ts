@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sideCrowded, sideHiddenOf } from "../src/side-fit.ts";
+import { CHAT_MIN_WIDTH, PAGE_MIN_WIDTH, pageOverlayNeeded, sideCrowded, sideHiddenOf } from "../src/side-fit.ts";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
@@ -27,6 +27,23 @@ describe("三栏摆不下时谁让位", () => {
     expect(at(1300, "normal", { sideWidth: 380 })).toBe(true);
     expect(at(1800, "focus")).toBe(false);
     expect(at(1800, "focus", { deskWidth: 1000 })).toBe(true);
+  });
+
+  it("宽页在 768、820 宽下对话会小于 420，改成盖上；900、1024、1280 放得下，照旧挤对话", () => {
+    const rail = 72;
+    const chatWidthIfSideBySide = (vw: number) => vw - rail - Math.min(640, Math.max(PAGE_MIN_WIDTH, vw - rail - CHAT_MIN_WIDTH));
+
+    for (const vw of [768, 820]) {
+      expect(vw - rail - PAGE_MIN_WIDTH).toBeLessThan(CHAT_MIN_WIDTH);
+      expect(pageOverlayNeeded(vw)).toBe(true);
+    }
+    expect(pageOverlayNeeded(851)).toBe(true);
+    expect(pageOverlayNeeded(852)).toBe(false);
+
+    for (const vw of [900, 1024, 1280]) {
+      expect(chatWidthIfSideBySide(vw)).toBeGreaterThanOrEqual(CHAT_MIN_WIDTH);
+      expect(pageOverlayNeeded(vw)).toBe(false);
+    }
   });
 });
 

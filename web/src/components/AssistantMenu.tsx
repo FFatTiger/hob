@@ -1,4 +1,4 @@
-// 助手行的右键 / 长按菜单：放在顶部、收起、助手设置。桌面右键，手机长按约 500ms。
+// 助手行的右键 / 长按菜单：放在顶部、收起、助手设置。桌面右键，手机长按约 400ms。
 import { t } from "../../../shared/i18n.ts";
 import { useEffect, useRef } from "react";
 import type { AssistantSummary } from "../../../shared/types.ts";

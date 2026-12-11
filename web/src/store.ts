@@ -186,6 +186,17 @@ export interface ScrollTarget {
   nonce: number;
 }
 
+export interface NoticeAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface NoticeItem {
+  id: number;
+  text: string;
+  action?: NoticeAction;
+}
+
 export interface State {
   stars: StarredMessage[];
   starsLoaded: boolean;
@@ -235,7 +246,8 @@ export interface State {
   storage: { stats: StorageStats | null; refreshing: boolean; cleaning: boolean; lastResult: CleanupRunResult | null; error: string | null };
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
-  notice: string | null; // 一次性的操作失败提示
+  notice: string | null; // 一次性的操作失败提示（兼容只读最后一条的调用方）
+  notices: NoticeItem[]; // 最多同时叠 3 条，各自计时
   offline: string | null; // 实时连接断开
   assistants: AssistantSummary[];
   assistantTopics: AssistantTopicSummary[];
@@ -253,6 +265,7 @@ export interface State {
   homeSuggestions: HomeSuggestion[]; // 首页输入框下面的推荐，服务端后台生成
   cards: Record<string, CardRecord>;
   settings: SettingsFile;
+  settingsError: string | null;
   locale: Locale;
   globalRules: { rules: Rule[] | null; error: string | null; busy: boolean };
   page: "main" | "settings" | "knowledge" | "plugins" | "stars" | "apps" | "feed";
@@ -466,6 +479,7 @@ function initial(): State {
     phase: "loading",
     error: null,
     notice: null,
+    notices: [],
     offline: null,
     assistants: [],
     assistantTopics: [],
@@ -483,6 +497,7 @@ function initial(): State {
     homeSuggestions: [],
     cards: {},
     settings: { revision: 0, settings: EMPTY_SETTINGS },
+    settingsError: null,
     locale: initialLocale,
     globalRules: { rules: null, error: null, busy: false },
     stars: [],
@@ -666,8 +681,41 @@ function mobileWantsChat(): boolean {
 let themeExplicit = MOCK || themeFromUrl || storedTheme() !== null;
 const listeners = new Set<() => void>();
 
+let nextNoticeId = 1;
+const noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function cancelNoticeTimer(id: number) {
+  const timer = noticeTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+}
+
+function appendNoticeEntry(current: NoticeItem[], text: string, action?: NoticeAction): { notices: NoticeItem[]; id: number } {
+  const id = nextNoticeId++;
+  const next = [...current, { id, text, ...(action ? { action } : {}) }];
+  const trimmed = next.length > 3 ? next.slice(-3) : next;
+  if (next.length > 3) {
+    for (const dropped of next.slice(0, next.length - 3)) cancelNoticeTimer(dropped.id);
+  }
+  noticeTimers.set(id, setTimeout(() => dismissNotice(id), 6000));
+  return { notices: trimmed, id };
+}
+
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
-  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  const resolved = typeof patch === "function" ? patch(state) : patch;
+  if ("notice" in resolved && !("notices" in resolved)) {
+    if (resolved.notice) {
+      const { notices } = appendNoticeEntry(state.notices, resolved.notice);
+      state = { ...state, ...resolved, notices };
+    } else {
+      for (const item of state.notices) cancelNoticeTimer(item.id);
+      state = { ...state, ...resolved, notices: [] };
+    }
+  } else {
+    state = { ...state, ...resolved };
+  }
   listeners.forEach((l) => l());
 }
 
@@ -779,18 +827,28 @@ function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
 let settingsWrite: Promise<void> = Promise.resolve();
 
 /** 同一页面的设置依次写入，避免连续操作使用同一 revision 相互覆盖。 */
-export function saveSettings(patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch)): Promise<boolean> {
-  const result = settingsWrite.then(() => writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch));
+export function saveSettings(
+  patch: SettingsPatch | ((settings: SettingsFile["settings"]) => SettingsPatch),
+  options?: { quiet?: boolean },
+): Promise<boolean> {
+  const result = settingsWrite.then(() =>
+    writeSettings(typeof patch === "function" ? patch(state.settings.settings) : patch, options?.quiet),
+  );
   settingsWrite = result.then(() => undefined, () => undefined);
   return result;
 }
 
-/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。 */
-async function writeSettings(patch: SettingsPatch): Promise<boolean> {
+/** 写设置：先乐观更新，409 就重新拉一份并提示已在别处修改。quiet 时不在底部另弹提示条（由设置页就地提示）。 */
+async function writeSettings(patch: SettingsPatch, quiet = false): Promise<boolean> {
   const before = state.settings;
   const optimistic: SettingsFile = { revision: before.revision, settings: mergeSettings(before.settings, patch) };
   const optimisticLocale = optimistic.settings.general.locale;
-  set({ settings: optimistic, ...(optimisticLocale ? { locale: optimisticLocale } : {}), theme: optimistic.settings.general.theme });
+  set({
+    settings: optimistic,
+    settingsError: null,
+    ...(optimisticLocale ? { locale: optimisticLocale } : {}),
+    theme: optimistic.settings.general.theme,
+  });
   if (optimisticLocale) applyLocale(optimisticLocale);
   if (patch.general?.theme) {
     flashThemeSwitch();
@@ -799,7 +857,12 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
   try {
     const next = await api.putSettings(before.revision, patch);
     const nextLocale = next.settings.general.locale;
-    set({ settings: next, ...(nextLocale ? { locale: nextLocale } : {}), theme: next.settings.general.theme });
+    set({
+      settings: next,
+      settingsError: null,
+      ...(nextLocale ? { locale: nextLocale } : {}),
+      theme: next.settings.general.theme,
+    });
     if (nextLocale) applyLocale(nextLocale);
     applyLook(next.settings.general.theme, state.palette);
     if (patch.models) refreshGroupProfiles();
@@ -816,10 +879,17 @@ async function writeSettings(patch: SettingsPatch): Promise<boolean> {
       } catch {
         set({ settings: before });
       }
-      set({ notice: t("设置已在别处修改，已刷新") });
+      const message = t("设置已在别处修改，已刷新");
+      set({ settingsError: message, ...(quiet ? {} : { notice: message }) });
       return false;
     }
-    set({ settings: before, theme: before.settings.general.theme, notice: t("保存失败：{error}", { error: errText(e) }) });
+    const message = t("保存失败：{error}", { error: errText(e) });
+    set({
+      settings: before,
+      theme: before.settings.general.theme,
+      settingsError: message,
+      ...(quiet ? {} : { notice: message }),
+    });
     applyLook(before.settings.general.theme, state.palette);
     return false;
   }
@@ -884,6 +954,19 @@ export async function loadModelsResult(): Promise<{ ok: true; view: ModelsView }
 /* ---------------- 全局规则 ---------------- */
 
 let rulesGeneration = 0;
+let rulesWrite: Promise<void> = Promise.resolve();
+
+function queueRulesWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = rulesWrite.then(fn, fn);
+  rulesWrite = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function insertAt<T>(list: T[], index: number, item: T): T[] {
+  const pos = Math.max(0, Math.min(index, list.length));
+  return [...list.slice(0, pos), item, ...list.slice(pos)];
+}
+
 export async function loadRules() {
   const generation = ++rulesGeneration;
   try {
@@ -898,12 +981,77 @@ export async function saveRules(rules: { id?: string; text: string }[]): Promise
   if (state.globalRules.busy) return false;
   set((s) => ({ globalRules: { ...s.globalRules, busy: true, error: null } }));
   try {
-    const saved = await api.saveRules(rules);
+    const saved = await queueRulesWrite(() => api.saveRules(rules));
     ++rulesGeneration;
     set({ globalRules: { rules: saved.rules, error: null, busy: false } });
     return true;
   } catch (e) {
     set((s) => ({ globalRules: { ...s.globalRules, busy: false, error: t("保存失败：{error}", { error: errText(e) }) } }));
+    return false;
+  }
+}
+
+async function restoreDeletedGlobalRule(rule: Rule, index: number): Promise<void> {
+  const before = state.globalRules.rules;
+  if (!before) return;
+  if (!before.some((item) => item.id === rule.id)) {
+    set((s) => ({ globalRules: { ...s.globalRules, rules: insertAt(s.globalRules.rules ?? [], index, rule), error: null } }));
+  }
+  try {
+    const saved = await queueRulesWrite(async () => {
+      const current = state.globalRules.rules ?? [];
+      const payload = current.some((item) => item.id === rule.id) ? current : insertAt(current, index, rule);
+      const next = await api.saveRules(payload.map((item) => ({ id: item.id, text: item.text })));
+      ++rulesGeneration;
+      return next;
+    });
+    set((s) => ({ globalRules: { ...s.globalRules, rules: saved.rules, error: null } }));
+  } catch (e) {
+    const message = t("恢复失败：{error}", { error: errText(e) });
+    set((s) => ({
+      globalRules: { ...s.globalRules, rules: (s.globalRules.rules ?? []).filter((item) => item.id !== rule.id), error: message },
+      notice: message,
+    }));
+  }
+}
+
+/** 立刻删除全局规则，并在提示条提供 6 秒撤销，点撤销把规则放回原位置。 */
+export async function deleteGlobalRule(id: string): Promise<boolean> {
+  const current = state.globalRules.rules;
+  if (!current) return false;
+  const index = current.findIndex((rule) => rule.id === id);
+  if (index < 0) return false;
+  const removed = current[index]!;
+  set((s) => ({
+    globalRules: { ...s.globalRules, rules: (s.globalRules.rules ?? []).filter((rule) => rule.id !== id), error: null },
+  }));
+  let undone = false;
+  const noticeId = setNotice(t("已删除规则"), {
+    label: t("撤销"),
+    onClick: () => {
+      undone = true;
+      dismissNotice(noticeId);
+      void restoreDeletedGlobalRule(removed, index);
+    },
+  });
+  try {
+    const saved = await queueRulesWrite(async () => {
+      const latest = state.globalRules.rules ?? [];
+      const next = await api.saveRules(latest.map((item) => ({ id: item.id, text: item.text })));
+      ++rulesGeneration;
+      return next;
+    });
+    if (!undone) set((s) => ({ globalRules: { ...s.globalRules, rules: saved.rules, error: null } }));
+    return true;
+  } catch (e) {
+    if (!undone) {
+      dismissNotice(noticeId);
+      set((s) => {
+        const existing = s.globalRules.rules ?? [];
+        const next = existing.some((item) => item.id === removed.id) ? existing : insertAt(existing, index, removed);
+        return { globalRules: { ...s.globalRules, rules: next, error: t("保存失败：{error}", { error: errText(e) }) } };
+      });
+    }
     return false;
   }
 }
@@ -4489,30 +4637,89 @@ export async function loadStars() {
   catch (error) { set({ starsLoading: false, starsError: errText(error) }); }
 }
 
+function sameStar(star: StarredMessage, conversation: ConversationRef, itemId: string): boolean {
+  return star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId;
+}
+
 export async function toggleStar(conversation: ConversationRef, itemId: string, knownStarred?: boolean) {
-  try {
-    const exists = knownStarred ?? isItemStarred(state, conversation, itemId);
-    const key = conversationStarKey(conversation);
-    if (exists) {
+  const exists = knownStarred ?? isItemStarred(state, conversation, itemId);
+  const key = conversationStarKey(conversation);
+  const hadConvKey = Object.prototype.hasOwnProperty.call(state.conversationStars, key);
+  const prevConvIds = state.conversationStars[key];
+  const removedIndex = exists ? state.stars.findIndex((star) => sameStar(star, conversation, itemId)) : -1;
+  const removedStar = removedIndex >= 0 ? state.stars[removedIndex] : undefined;
+  const prevFeedStarred = conversation.kind === "feed" ? state.feed.find((post) => post.id === itemId)?.starred : undefined;
+
+  if (exists) {
+    set((s) => ({
+      stars: s.stars.filter((star) => !sameStar(star, conversation, itemId)),
+      ...(s.conversationStars[key]
+        ? { conversationStars: { ...s.conversationStars, [key]: s.conversationStars[key].filter((id) => id !== itemId) } }
+        : {}),
+      ...(conversation.kind === "feed"
+        ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: false } : post)) }
+        : {}),
+    }));
+    try {
       await api.deleteStar({ conversation, itemId });
-      set((s) => ({
-        stars: s.stars.filter((star) => !(star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId)),
-        ...(s.conversationStars[key] ? { conversationStars: { ...s.conversationStars, [key]: s.conversationStars[key].filter((id) => id !== itemId) } } : {}),
-      }));
-    } else {
-      const res = await api.addStar({ conversation, itemId });
-      const created = res?.star;
-      set((s) => ({
-        ...(s.starsLoaded && created?.itemId
-          ? { stars: [created, ...s.stars.filter((star) => !(star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId))] }
-          : {}),
-        ...(s.conversationStars[key]
-          ? { conversationStars: { ...s.conversationStars, [key]: mergeStarIds(s.conversationStars[key], [itemId]) } }
-          : {}),
-      }));
-      if (state.page === "stars" && !created?.itemId) await loadStars();
+    } catch (error) {
+      set((s) => {
+        const nextStars = removedStar && !s.stars.some((star) => sameStar(star, conversation, itemId))
+          ? [...s.stars.slice(0, removedIndex), removedStar, ...s.stars.slice(removedIndex)]
+          : s.stars;
+        const nextConv = prevConvIds
+          ? { ...s.conversationStars, [key]: mergeStarIds(s.conversationStars[key], prevConvIds.includes(itemId) ? [itemId] : []) }
+          : s.conversationStars;
+        return {
+          stars: nextStars,
+          ...(prevConvIds ? { conversationStars: nextConv } : {}),
+          ...(conversation.kind === "feed"
+            ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: prevFeedStarred } : post)) }
+            : {}),
+          notice: t("收藏操作失败：{error}", { error: errText(error) }),
+        };
+      });
     }
-  } catch (error) { set({ notice: t("收藏操作失败：{error}", { error: errText(error) }) }); }
+    return;
+  }
+
+  set((s) => {
+    const baseIds = s.conversationStars[key] ?? s.stars.filter((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id).map((star) => star.itemId);
+    return {
+      conversationStars: { ...s.conversationStars, [key]: mergeStarIds(baseIds, [itemId]) },
+      ...(conversation.kind === "feed"
+        ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: true } : post)) }
+        : {}),
+    };
+  });
+  try {
+    const res = await api.addStar({ conversation, itemId });
+    const created = res?.star;
+    set((s) => ({
+      ...(s.starsLoaded && created?.itemId
+        ? { stars: [created, ...s.stars.filter((star) => !sameStar(star, conversation, itemId))] }
+        : {}),
+    }));
+    if (state.page === "stars" && !created?.itemId) await loadStars();
+  } catch (error) {
+    set((s) => {
+      const nextConv = { ...s.conversationStars };
+      if (!hadConvKey && !(prevConvIds?.length)) {
+        const current = nextConv[key]?.filter((id) => id !== itemId);
+        if (current?.length) nextConv[key] = current;
+        else delete nextConv[key];
+      } else if (nextConv[key] && !prevConvIds?.includes(itemId)) {
+        nextConv[key] = nextConv[key].filter((id) => id !== itemId);
+      }
+      return {
+        conversationStars: nextConv,
+        ...(conversation.kind === "feed"
+          ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: prevFeedStarred } : post)) }
+          : {}),
+        notice: t("收藏操作失败：{error}", { error: errText(error) }),
+      };
+    });
+  }
 }
 
 export function searchHistory(query: string) { return api.searchHistory(query); }
@@ -4580,10 +4787,9 @@ export async function seenFeed(id: string, chat = false) {
   catch { /* 看过没记上不影响看，下次滚动还会再试 */ }
 }
 
-/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手。 */
+/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手，只改本地这一条不重拉整页。 */
 export async function starFeed(post: FeedPost) {
-  await toggleStar({ kind: "feed", id: post.assistantId }, post.id, post.starred);
-  await loadFeed();
+  await toggleStar({ kind: "feed", id: post.assistantId }, post.id, Boolean(post.starred));
 }
 
 /** 聊聊：打开发这条的助手的对话，把动态作为引用放进输入框，不直接发。 */
@@ -5208,13 +5414,24 @@ export function closeSheet() {
   set({ sheet: false });
 }
 
-export function clearNotice() {
-  set({ notice: null });
+export function dismissNotice(id?: number) {
+  if (id === undefined) {
+    for (const item of state.notices) cancelNoticeTimer(item.id);
+    set({ notice: null, notices: [] });
+    return;
+  }
+  cancelNoticeTimer(id);
+  const next = state.notices.filter((item) => item.id !== id);
+  set({ notices: next, notice: next.at(-1)?.text ?? null });
 }
 
-/** 一次性提示（操作失败的原因等），由底部浮层显示。 */
-export function setNotice(text: string) {
-  set({ notice: text });
+export const clearNotice = dismissNotice;
+
+/** 一次性提示（操作失败的原因等），由底部浮层显示；支持带一个操作按钮。 */
+export function setNotice(text: string, action?: NoticeAction): number {
+  const { notices, id } = appendNoticeEntry(state.notices, text, action);
+  set({ notice: text, notices });
+  return id;
 }
 
 /** 新版本已就绪：只提示，等用户点更新。 */

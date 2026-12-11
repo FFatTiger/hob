@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { canShowPushPrompt, currentSubscription, isInChatView, PUSH_PROMPT_DISMISSED, pushSupported } from "../push.ts";
-import { connectPush, useAppSelect } from "../store.ts";
+import { connectPush, getState, useAppSelect } from "../store.ts";
 
 let shownInSession = false;
 let dismissedInSession = false;
@@ -48,8 +48,11 @@ export function PushPrompt({ narrow = false }: { narrow?: boolean }) {
       if (show) shownInSession = true;
       setVisible(show);
     }).catch(() => undefined);
-    return () => { active = false; };
-  }, [hasReply, inChat]);
+    return () => {
+      active = false;
+      if (shownInSession && !isInChatView(getState(), narrow)) dismissedInSession = true;
+    };
+  }, [hasReply, inChat, narrow]);
 
   if (!visible) return null;
 

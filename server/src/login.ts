@@ -535,3 +535,33 @@ export function candidateId(candidate: FillLoginCandidate): string { return cand
 export function rememberAutoLogin(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string): LoginAutoEntry {
   return saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
 }
+
+/** 在指定凭据插件里按当前网址匹配规则查找同网站、同用户名的已有条目。 */
+export async function findMatchingCredential(
+  runtime: HobRuntime,
+  assistantId: string,
+  pluginId: string,
+  pageUrl: string | undefined,
+  host: string,
+  username: string,
+): Promise<{ id: string; name: string; uris: import("../../shared/types.ts").CredentialUri[] } | undefined> {
+  const cleanUser = username.trim().toLowerCase();
+  if (!cleanUser) return undefined;
+  const targetUrl = pageUrl || savedUriFor(host);
+  const providers = runtime.plugins.credentialProviders(assistantId, "list").filter((item) => item.pluginId === pluginId);
+  for (const provider of providers) {
+    const value = await runtime.plugins.callCredential(provider, {});
+    const logins = Array.isArray(value.logins) ? value.logins : [];
+    for (const item of logins) {
+      if (!item || typeof item !== "object") continue;
+      const login = item as Record<string, unknown>;
+      const id = typeof login.id === "string" ? login.id : String(login.id ?? "");
+      const itemUser = typeof login.username === "string" ? login.username.trim().toLowerCase() : "";
+      if (!id || itemUser !== cleanUser) continue;
+      const uris = normalizeCredentialUris(login.uris);
+      if (!urisMatchUrl(uris, targetUrl)) continue;
+      return { id, name: typeof login.name === "string" ? login.name : "", uris };
+    }
+  }
+  return undefined;
+}

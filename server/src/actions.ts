@@ -15,7 +15,8 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
+import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
 import { answerAppReleaseApproval } from "./app-publish.ts";
@@ -577,12 +578,16 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       return { status: 400, body: { error: message } };
     }
     // 存进密码管理器的名称用助手写的网站名（去掉「」这类引号）；网址带非标准端口时保留协议和端口
-    const name = siteNameOf(site, entry.host);
-    const uris = [savedUriFor(entry.host, entry.pageUrl)];
+    const baseName = siteNameOf(site, entry.host);
+    const baseUri = savedUriFor(entry.host, entry.pageUrl);
+    const existing = await findMatchingCredential(runtime, approval.assistantId, provider.pluginId, entry.pageUrl, entry.host, username).catch(() => undefined);
+    const name = existing?.name || baseName;
+    const savedUris = existing?.uris.length ? existing.uris.map(credentialUriText) : [baseUri];
+    const candidateUris = existing?.uris.length ? existing.uris : [baseUri];
     let savedId: string;
     try {
-      const saved = await runtime.plugins.callCredential(provider, { name, uris, username, password, ...(notes ? { notes } : {}) });
-      savedId = typeof saved.id === "string" ? saved.id : "";
+      const saved = await runtime.plugins.callCredential(provider, { ...(existing ? { id: existing.id } : {}), name, uris: savedUris, username, password, ...(notes ? { notes } : {}) });
+      savedId = typeof saved.id === "string" ? saved.id : existing?.id ?? "";
       if (!savedId) throw new Error("密码管理器没有返回已保存条目的 id。");
     } catch (error) {
       // 没存上：卡上写原因，表单保持可填，不回模型；密码先脱敏再存给界面
@@ -593,7 +598,7 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
       runtime.bus.emit({ type: "approval", approval: failed });
       return { status: 400, body: { error: message } };
     }
-    const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris };
+    const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
     try {
       const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl);
       const withoutError = { ...entry };

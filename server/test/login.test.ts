@@ -2,10 +2,12 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { answerApproval } from "../src/actions.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { DesktopToolSession } from "../src/desktop-tools.ts";
-import { credentialCandidates, hostsMatch, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin } from "../src/login.ts";
+import { credentialCandidates, hostsMatch, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin, savedUriFor } from "../src/login.ts";
 import { readLoginAuto, saveLoginAuto } from "../src/login-auto.ts";
+import { answerLoginCapture } from "../src/login-capture.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_NEVER, URI_MATCH_REGEX, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -184,5 +186,103 @@ describe("login safety boundaries", () => {
       { type: "text", autocomplete: "", name: "q", id: "search-box", value: "", index: 0, formIndex: 0, isSearch: false },
     ]);
     expect((await pageInfo(page3)).usernameIndex).toBeUndefined();
+  });
+
+  it("updates existing same-site same-username login in entry approval and login capture instead of creating duplicates", async () => {
+    const hob = makeHob();
+    const values = ["", ""];
+    const fakePage = {
+      url: () => "https://registry.example.test/packages/demo/settings",
+      mainFrame: () => fakePage,
+      frames: () => [fakePage],
+      locator: () => ({
+        evaluateAll: async (_fn: unknown, arg?: { usernameIndex?: number; passwordIndex?: number }) => {
+          if (arg) return { username: values[arg.usernameIndex ?? 0], passwordLength: values[arg.passwordIndex ?? 1].length, submitDisabled: false };
+          return [
+            { type: "text", autocomplete: "username", name: "user", id: "user", value: values[0], index: 0 },
+            { type: "password", autocomplete: "current-password", name: "pass", id: "pass", value: "", index: 1 },
+          ];
+        },
+        nth: (index: number) => ({ fill: async (value: string) => { values[index] = value; } }),
+      }),
+    };
+    const spy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(fakePage as any));
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      expect(savedUriFor("registry.example.test", "https://registry.example.test/packages/demo/settings")).toBe("https://registry.example.test");
+      expect(savedUriFor("127.0.0.1:8080", "http://127.0.0.1:8080/packages/demo/settings")).toBe("http://127.0.0.1:8080");
+      expect(savedUriFor("auth.example.test", "https://auth.example.test/oauth/login")).toBe("https://auth.example.test");
+
+      const items = [
+        { id: "item-1", name: "Example 包仓库", username: "alice", password: "old-password", uris: [{ uri: "https://registry.example.test", match: URI_MATCH_HOST }] },
+      ];
+      const runtime = {
+        ...hob.runtime,
+        plugins: {
+          hasCredentialProvider: () => true,
+          credentialProviders: (_assistant: string, role: string) => [{ pluginId: "ext", providerName: "外部密码库", service: "ext", tool: role, role }],
+          callCredential: async (provider: { role: string }, args: Record<string, unknown>) => {
+            if (provider.role === "list") return { logins: items.map(({ password: _p, ...rest }) => rest) };
+            if (provider.role === "save") {
+              if (args.id) {
+                const idx = items.findIndex((item) => item.id === args.id);
+                items[idx] = { ...items[idx]!, name: String(args.name), username: String(args.username), password: String(args.password), uris: (args.uris as string[]).map((uri) => ({ uri, match: URI_MATCH_HOST })) };
+                return { id: String(args.id) };
+              }
+              const id = `item-${items.length + 1}`;
+              items.push({ id, name: String(args.name), username: String(args.username), password: String(args.password), uris: (args.uris as string[]).map((uri) => ({ uri, match: URI_MATCH_HOST })) });
+              return { id };
+            }
+            return {};
+          },
+        },
+      } as any;
+      vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+
+      // 1. 录入卡保存时，若同插件里已有同网站 + 同用户名，更新原条目而不是新建
+      const entryApproval = {
+        id: "appr-entry",
+        assistantId: "hob",
+        title: "在 registry.example.test 登录",
+        options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }],
+        status: "pending" as const,
+        createdAt: new Date().toISOString(),
+        login: {
+          site: "registry.example.test",
+          reason: "登录",
+          entry: {
+            host: "registry.example.test",
+            pageUrl: "https://registry.example.test/packages/demo/settings",
+            providers: [{ provider: "ext", providerName: "外部密码库" }],
+            state: "pending" as const,
+          },
+        },
+      };
+      hob.runtime.store.saveApproval(entryApproval);
+      const entryRes = await answerApproval({ ...hob.runtime, plugins: runtime.plugins } as any, "appr-entry", { key: "B", username: "alice", password: "new-entry-password", provider: "ext" });
+      expect(entryRes.status).toBe(200);
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ id: "item-1", password: "new-entry-password" });
+
+      // 同插件内不同端口在 Host(1) 匹配下互不覆盖，会按规则新建一条
+      hob.runtime.store.saveApproval({
+        ...entryApproval,
+        id: "appr-entry-port",
+        login: {
+          ...entryApproval.login,
+          entry: { ...entryApproval.login.entry, host: "registry.example.test:8443", pageUrl: "https://registry.example.test:8443/login" },
+        },
+      });
+      // mock 页面切到 8443 端口
+      fakePage.url = () => "https://registry.example.test:8443/login";
+      const portRes = await answerApproval({ ...hob.runtime, plugins: runtime.plugins } as any, "appr-entry-port", { key: "B", username: "alice", password: "port-password", provider: "ext" });
+      expect(portRes.status).toBe(200);
+      expect(items).toHaveLength(2);
+      expect(items[1]).toMatchObject({ password: "port-password", uris: [{ uri: "https://registry.example.test:8443" }] });
+    } finally {
+      spy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
   });
 });

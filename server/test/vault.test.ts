@@ -176,6 +176,106 @@ describe("built-in encrypted password vault", () => {
     expect(removed.status).toBe(200);
   });
 
+  it("normalizes saved URLs to site root and updates existing same-site same-username login instead of duplicating", async () => {
+    const hob = makeHob(); hobs.push(hob);
+    const host = hob.runtime.plugins;
+    host.store.install("vault");
+    await host.start();
+    const service = host.credentialProvidersForPlugin("vault", "save")[0]!.service;
+    const save = host.credentialProvidersForPlugin("vault", "save")[0]!;
+    const list = host.credentialProvidersForPlugin("vault", "list")[0]!;
+    const secret = host.credentialProvidersForPlugin("vault", "secret")[0]!;
+
+    // 1. 抓取保存路径（如在某个包的设置页登录）：新建时网址只存根，不存具体页面路径
+    const first = await host.callCredential(save, {
+      name: "registry.example.test",
+      uris: ["https://registry.example.test/packages/demo/settings"],
+      username: "alice",
+      password: "first-password",
+      folder: "工作",
+      notes: "发布权限",
+    });
+    expect((await host.callCredential(list, {})).logins).toMatchObject([
+      { id: first.id, name: "registry.example.test", username: "alice", uris: ["https://registry.example.test"] },
+    ]);
+
+    // 2. 随后助手再出 save_login 卡片：名称不同、带另一个子路径，应该预填根网址且提交后更新同一条，不新建
+    const card = await host.call("vault", service, "save_login", {
+      name: "Example 包仓库",
+      url: "https://registry.example.test/settings/tokens",
+      username: "alice",
+    });
+    expect(JSON.stringify((card as { _meta?: Record<string, unknown> })._meta?.["hob/card"])).toContain('"default_value":"https://registry.example.test"');
+
+    await host.call("vault", service, "save_login_submit", {
+      card_id: "card-dup",
+      action: {
+        name: "save",
+        form_value: {
+          name: "Example 包仓库",
+          url: "https://registry.example.test/settings/tokens",
+          username: "alice",
+          password: "second-password",
+          folder: "__no_folder__",
+          notes: "",
+        },
+      },
+    });
+    const logins = (await host.callCredential(list, {})).logins as Array<{ id: string; name: string; username: string; uris: string[]; folder?: string }>;
+    expect(logins).toHaveLength(1);
+    expect(logins[0]).toMatchObject({ id: first.id, username: "alice", uris: ["https://registry.example.test"], folder: "工作" });
+    expect(await host.callCredential(secret, { id: first.id })).toMatchObject({
+      username: "alice",
+      password: "second-password",
+      notes: "发布权限",
+    });
+
+    // 非默认端口保留 scheme + host + port
+    await host.callCredential(save, {
+      name: "内网服务",
+      uris: ["http://127.0.0.1:8080/packages/demo/settings"],
+      username: "alice",
+      password: "port-password",
+    });
+    const withPort = ((await host.callCredential(list, {})).logins as Array<{ id: string; uris: string[] }>).find((item) => item.id !== first.id);
+    expect(withPort?.uris).toEqual(["http://127.0.0.1:8080"]);
+
+    // 反向顺序：save_login 卡片先存（带子路径），随后抓取路径存同网站同用户名，也合并为一条
+    await host.call("vault", service, "save_login_submit", {
+      card_id: "card-reverse",
+      action: {
+        name: "save",
+        form_value: {
+          name: "反向站",
+          url: "https://reverse.example.test/packages/a",
+          username: "bob",
+          password: "p1",
+          folder: "__no_folder__",
+          notes: "",
+        },
+      },
+    });
+    await host.callCredential(save, {
+      name: "reverse.example.test",
+      uris: ["https://reverse.example.test/login"],
+      username: "bob",
+      password: "p2",
+    });
+    const bobs = ((await host.callCredential(list, {})).logins as Array<{ id: string; username: string; uris: string[] }>).filter((item) => item.username === "bob");
+    expect(bobs).toHaveLength(1);
+    expect(bobs[0]!.uris).toEqual(["https://reverse.example.test"]);
+    expect(await host.callCredential(secret, { id: bobs[0]!.id })).toMatchObject({ password: "p2" });
+
+    // 按现行匹配规则：已存子域名不匹配父域名，不合并
+    await host.call("vault", service, "save_login_submit", {
+      card_id: "card-sub",
+      action: { name: "save", form_value: { name: "子站", url: "https://sub.example.test/a", username: "sub-user", password: "p1", folder: "__no_folder__", notes: "" } },
+    });
+    await host.callCredential(save, { name: "主站", uris: ["https://example.test/login"], username: "sub-user", password: "p2" });
+    const subUsers = ((await host.callCredential(list, {})).logins as Array<{ username: string }>).filter((item) => item.username === "sub-user");
+    expect(subUsers).toHaveLength(2);
+  });
+
   it("seeds once and does not reinstall after the user removes it", () => {
     const hob = makeHob(); hobs.push(hob);
     seedBuiltinVault(hob.runtime.plugins.store);

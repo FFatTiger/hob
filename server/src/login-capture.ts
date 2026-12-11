@@ -3,7 +3,7 @@ import { WebSocket } from "ws";
 import { t } from "../../shared/i18n.ts";
 import type { Approval, LoginCapture, LoginCaptureAnswer } from "../../shared/types.ts";
 import { desktopProfile, rememberFilledSecret } from "./desktop-tools.ts";
-import { credentialCandidates, entryProviders, hideSecrets, matchingCandidates, MAX_LOGIN_NOTES, savedUriFor, siteNameOf } from "./login.ts";
+import { credentialCandidates, entryProviders, findMatchingCredential, hideSecrets, matchingCandidates, MAX_LOGIN_NOTES, savedUriFor, siteNameOf } from "./login.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { credentialUriText, displayHostOf, parseUrl } from "./uri-match.ts";
 
@@ -355,7 +355,12 @@ export async function answerLoginCapture(runtime: HobRuntime, approvalId: string
     publishCapture(runtime, approval, { ...capture, state: "failed", error: t("{provider} 的凭据保存工具现在不可用。", { provider: capture.providers.find((item) => item.provider === wanted)?.providerName ?? wanted ?? "" }) });
     return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
   }
-  const existing = capture.existing && capture.existing.provider === provider.pluginId ? capture.existing : undefined;
+  const matching = await findMatchingCredential(runtime, approval.assistantId, provider.pluginId, entry.pageUrl, capture.host, username).catch(() => undefined);
+  const existing = matching
+    ? { id: matching.id, name: matching.name, uris: matching.uris.map(credentialUriText) }
+    : capture.existing && capture.existing.provider === provider.pluginId && username === capture.username
+      ? capture.existing
+      : undefined;
   const name = existing?.name || siteNameOf(approval.login!.site, capture.host);
   const uris = existing?.uris.length ? existing.uris : [savedUriFor(capture.host, entry.pageUrl)];
   let next: LoginCapture;

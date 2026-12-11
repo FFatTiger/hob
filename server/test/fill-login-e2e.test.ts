@@ -654,6 +654,26 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
+  it("抓取保存时即便抓到的是另一个用户名，用户在保存前改成已有用户名也更新原条目，不新建两条", async () => {
+    await goto("http://journal.example.org/login");
+    await login({ site: "http://journal.example.org/login", self: true }, "再登录一次日志");
+    const approval = pending().at(-1)!;
+    await waitFor(() => loginCaptureReady(hob.runtime, approval.id), 10_000);
+    await page.locator('input[name="email"]').fill("alias-user@example.org");
+    await page.locator('input[name="password"]').fill("AliasPass#257");
+    secrets.push("AliasPass#257");
+    await page.locator('button[type="submit"]').click();
+    await waitFor(() => Boolean(pending().at(-1)?.login?.capture), 10_000);
+    expect(pending().at(-1)!.login!.capture!.existing).toBeUndefined();
+    const before = vault().items.length;
+    const saved = await answerLoginCapture(hob.runtime, approval.id, { action: "save", username: "journaler@example.org", provider: "vault" });
+    expect(saved.status).toBe(200);
+    expect(vault().items.length).toBe(before);
+    expect(itemByName("journal.example.org")[0]?.login).toMatchObject({ username: "journaler@example.org", password: "AliasPass#257", notes: "工作日志" });
+    await approve({ key: "A" });
+    expectNoSecrets();
+  });
+
   it("抓到的登录保存失败：卡上写原因、卡还挂着，重试能存上", async () => {
     await goto("http://notes.example.org/login");
     await login({ site: "http://notes.example.org/login", self: true }, "用户要自己登录笔记");

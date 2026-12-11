@@ -10685,11 +10685,24 @@ main.home { align-items: flex-start; }
     width: min(88%, 680px);
     max-width: min(88%, 680px);
   }
+  .gblock-main .hov:has(> .hc) {
+    width: min(100%, 680px);
+    max-width: 100%;
+  }
 }
 .mmsgs .hov:has(> .hc),
 .mmsgs .gblock-main .hov:has(> .hc) {
   width: 100%;
   max-width: 100%;
+}
+
+/* 卡片和前后气泡排在一起时的对称间距（单聊和群聊通用） */
+.gblock-main > .hov:has(> .hc) {
+  margin-top: var(--sp-1);
+  margin-bottom: var(--sp-1);
+}
+.gblock-main > .gblock-name + .hov:has(> .hc) {
+  margin-top: 0;
 }
 
 /* 三种卡片外壳（通过 ?cardshell=a|b|c 切换，选定后删掉其余外壳） */
@@ -10712,6 +10725,17 @@ html[data-cardshell="b"] .hc {
   border-radius: 20px;
   padding: var(--sp-8) var(--sp-9);
 }
+html[data-cardshell="b"] .hov:has(> .hc) {
+  margin-top: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+html[data-cardshell="b"] .gblock-main > .hov:has(> .hc) {
+  margin-top: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+html[data-cardshell="b"] .gblock-main > .gblock-name + .hov:has(> .hc) {
+  margin-top: var(--sp-1);
+}
 html.dark[data-cardshell="b"] .hc {
   --hc-surface: var(--panel);
   background: var(--panel);
@@ -10726,8 +10750,15 @@ html[data-cardshell="c"] .hc {
   padding: var(--sp-5) 0;
 }
 html[data-cardshell="c"] .hov:has(> .hc) {
-  margin-top: var(--sp-3);
-  margin-bottom: var(--sp-3);
+  margin-top: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+html[data-cardshell="c"] .gblock-main > .hov:has(> .hc) {
+  margin-top: var(--sp-5);
+  margin-bottom: var(--sp-5);
+}
+html[data-cardshell="c"] .gblock-main > .gblock-name + .hov:has(> .hc) {
+  margin-top: var(--sp-1);
 }
 .hc .hc-step-dot {
   background: var(--hc-surface);

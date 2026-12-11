@@ -5,7 +5,7 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
@@ -15,7 +15,8 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, rememberAutoLogin, savedUriFor, siteNameOf } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
+import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
 import { CWD_IMMUTABLE, PRIMARY_CWD_FORBIDDEN, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, validateWorkspaceCwd } from "./workspace.ts";
@@ -520,7 +521,19 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   let nextFill = { ...fill, ...(selectedId ? { chosenId: selectedId } : {}) };
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
-    reply = `用户没有允许在 ${fill.host} 填写登录。`;
+    reply = `用户没有允许在 ${fill.host} ${fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
+  } else if (fill.passkey) {
+    // 用通行密钥登录：把这条登录的通行密钥挂到云桌头的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
+    try {
+      const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome));
+      rememberPasskeyApproval(runtime, candidate!, scope, option.key === "C");
+      nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
+      reply = text;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
+      reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
+    }
   } else {
     try {
       const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl);
@@ -540,6 +553,21 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillLogin: nextFill }, answeredAt: new Date().toISOString() };
   await settleLoginAnswer(runtime, approval, answered, reply);
   return { status: 200, body: { approval: answered } };
+}
+
+/** 通行密钥挂出去以后网站回应了或者超时：结果写在卡上（卡已经答完，只改那一行文字），要让模型知道的事（超时、存不回去、断了）再送一句回助手。 */
+async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome): Promise<void> {
+  const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome);
+  const current = runtime.store.approval(approval.id);
+  const fill = current?.login?.fillLogin;
+  if (current && fill) {
+    const next: Approval = { ...current, login: { ...current.login!, fillLogin: { ...fill, result } } };
+    runtime.store.saveApproval(next);
+    if (next.groupId) runtime.groups.publish(next.groupId);
+    runtime.bus.emit({ type: "approval", approval: next });
+  }
+  // 任务里问的卡：任务拿到批准那句以后就接着跑了，后面的事没有通道告诉它，只写在卡上
+  if (tell && approval.source !== "job") await routeAnswer(runtime, approval, tell);
 }
 
 /** 录入卡的「保存并登录」：密码只在这一次请求、提供者的 save 和 CDP 填写之间经过，不进审批记录、事件、日志和回给模型的文字。 */

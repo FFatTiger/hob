@@ -1231,6 +1231,9 @@ export interface FillLoginCandidate {
   uris: CredentialUri[];
   /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
   hasTotp?: boolean;
+  /** 这条登录存了通行密钥（凭据插件 list 返回的 hasPasskey）和它们属于哪些网站（rpIds） */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";
@@ -1258,6 +1261,8 @@ export interface FillLoginApproval {
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
+  /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证 */
+  passkey?: { rpIds: string[] };
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;

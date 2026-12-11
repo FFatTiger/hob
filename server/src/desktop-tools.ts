@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import type { DesktopScreenUser, Place } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
@@ -362,6 +362,16 @@ export class DesktopToolSession {
   }
 
   async withCurrentPage<T>(run: (page: Page) => Promise<T>): Promise<T> {
+    const handle = await this.openCurrentPage();
+    try { return await run(handle.page); } finally { await handle.close(); }
+  }
+
+  /**
+   * 连上当前页面交给调用方，调用方用完调 close 断开。withCurrentPage 是用完就断；要连着不断的用这个
+   * （挂着 WebAuthn 虚拟认证器等网站发起验证：认证器跟着 CDP 会话走，断了就没了）。
+   * 连着期间这块屏幕算这个会话在用；用户接管云桌面时转发入口会断开连接，页面也就跟着没了。
+   */
+  async openCurrentPage(): Promise<{ page: Page; browser: Browser; close: () => Promise<void> }> {
     if (this.disposed) throw new Error("任务已结束。");
     this.check();
     this.relay ??= new BrowserRelay(this.runtime, this.screen, () => this.check(), () => this.claim());
@@ -373,9 +383,19 @@ export class DesktopToolSession {
       // 浏览器刚启动、一个标签页都没有时开一个空白页：后面的人看到的是 about:blank，会按「先打开登录页」处理
       const page = await currentPage(pages) ?? await browser.contexts()[0]?.newPage();
       if (!page) throw new Error("云桌面里没有打开的页面。");
-      return await run(page);
-    } finally {
+      let closed = false;
+      return {
+        page,
+        browser,
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await browser.close().catch(() => {});
+        },
+      };
+    } catch (error) {
       await browser.close().catch(() => {});
+      throw error;
     }
   }
 

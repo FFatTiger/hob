@@ -144,6 +144,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "已结束": "Ended",
   "网站：{site}": "Website: {site}",
   "Hob · 填写登录": "Hob · Fill login",
+  "Hob · 通行密钥": "Hob · Passkey",
   "Hob · 注册新账号": "Hob · Register account",
   "Hob · 修改密码": "Hob · Change password",
   "密码": "Password",

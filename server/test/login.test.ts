@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -6,10 +7,116 @@ import { answerApproval } from "../src/actions.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
 import { DesktopToolSession, filledSecretsFor } from "../src/desktop-tools.ts";
 import { credentialCandidates, decideLogin, hostsMatch, loginCard, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin, savedUriFor, type PageInfo } from "../src/login.ts";
+import { passkeySessions, stopPasskeySessions } from "../src/passkey.ts";
 import { readLoginAuto, saveLoginAuto } from "../src/login-auto.ts";
 import { answerLoginCapture } from "../src/login-capture.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_NEVER, URI_MATCH_REGEX, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
 import { makeHob } from "./helpers.ts";
+
+/** 一把 P-256 私钥（PKCS#8，base64）：测试里当通行密钥的 keyValue。 */
+const PKCS8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+
+describe("通行密钥页：存了通行密钥、插件开了「使用通行密钥」才由 Hob 挂到浏览器上代为验证，其余请用户自己登录并说明原因", () => {
+  const page = (url: string): PageInfo => ({ url, pageUrl: url, host: new URL(url).hostname, port: "", frameUrl: url, frameOrdinal: 0, inputs: [] });
+  const logins = [
+    { id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"], hasPasskey: true, rpIds: ["passkey.example.org"] },
+    { id: "key-none", name: "Example 钥匙站（没存钥匙）", username: "lin2@example.com", uris: ["https://passkey.example.org/"], hasPasskey: false },
+  ];
+  const makeRuntime = (hob: ReturnType<typeof makeHob>, options: { logins?: unknown[]; usesPasskeys?: boolean; secret?: Record<string, unknown> } = {}) => ({
+    ...hob.runtime,
+    plugins: {
+      hasCredentialProvider: () => true,
+      credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
+      callCredential: async (provider: { role: string }) => provider.role === "list" ? { logins: options.logins ?? logins } : options.secret ?? { username: "lin@example.com", password: "", passkeys: [] },
+      fillsTotp: () => false,
+      usesPasskeys: () => options.usesPasskeys ?? false,
+    },
+  }) as any;
+
+  it("开关关着：页面上没有账号密码框、登录存了通行密钥 → 自己登录卡，卡上和回模型的那句都说清开关在哪，不让人白找登录框", async () => {
+    const hob = makeHob();
+    try {
+      const prepared = await decideLogin(makeRuntime(hob), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"));
+      expect(prepared.kind).toBe("self");
+      if (prepared.kind !== "self") throw new Error("unreachable");
+      expect(prepared.title).toBe("需要登录：passkey.example.org");
+      expect(prepared.detail).toBe("测试密码库里存了 passkey.example.org 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → 测试密码库」打开这个开关。");
+      expect(prepared.why).toBe("测试密码库里存了 passkey.example.org 的通行密钥，但测试密码库没开「使用通行密钥」，请用户自己登录。要 Hob 以后代办，到「插件 → 测试密码库」打开「使用通行密钥」。");
+      const card = loginCard(prepared, "passkey.example.org", "看钥匙串要先登录");
+      expect(card.options).toEqual([{ key: "A", label: "已登录" }]);
+      expect(card.endTurn).toBe(`${prepared.why}已请用户在云桌面里自己登录 passkey.example.org，这一轮先到这里；用户登录完会告诉你。`);
+    } finally { hob.close(); }
+  });
+
+  it("开关开着：出批准卡（用通行密钥登录），不出「没有账号密码框」那句", async () => {
+    const hob = makeHob();
+    try {
+      const prepared = await decideLogin(makeRuntime(hob, { usesPasskeys: true }), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"));
+      expect(prepared).toMatchObject({ kind: "approval", passkey: true, title: "用通行密钥登录 passkey.example.org", detail: "Hob 从 测试密码库 取出 passkey.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", approval: { host: "passkey.example.org", pageUrl: "https://passkey.example.org/login", candidates: [{ provider: "vault", id: "key", hasPasskey: true }], state: "pending", passkey: { rpIds: ["passkey.example.org"] } } });
+      expect(loginCard(prepared as any, "passkey.example.org", "看钥匙串要先登录").endTurn).toBe("已请用户批准用通行密钥登录 passkey.example.org，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。");
+    } finally { hob.close(); }
+  });
+
+  it("页面上还有账号框：照旧填密码；助手明说 passkey 时才按通行密钥走", async () => {
+    const hob = makeHob();
+    const withFields: PageInfo = { ...page("https://passkey.example.org/login"), inputs: [], usernameIndex: 0 };
+    try {
+      const prepared = await decideLogin(makeRuntime(hob, { usesPasskeys: true, secret: { username: "lin@example.com", password: "pw-value" } }), "hob", "passkey.example.org", undefined, withFields);
+      expect(prepared).toMatchObject({ kind: "approval", title: "在 passkey.example.org 登录" });
+      expect((prepared as any).passkey).toBeUndefined();
+      const explicit = await decideLogin(makeRuntime(hob, { usesPasskeys: true }), "hob", "passkey.example.org", undefined, withFields, { passkey: true });
+      expect(explicit).toMatchObject({ kind: "approval", passkey: true, title: "用通行密钥登录 passkey.example.org" });
+    } finally { hob.close(); }
+  });
+
+  it("登录没存通行密钥：隐式触发时不走这条路（照旧回「没有账号密码框」），助手明说 passkey 时自己登录卡并指路 add_passkey", async () => {
+    const hob = makeHob();
+    try {
+      const implicit = await decideLogin(makeRuntime(hob, { usesPasskeys: true, logins: [logins[1]] }), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"));
+      expect(implicit.kind).toBe("message");
+      if (implicit.kind !== "message") throw new Error("unreachable");
+      expect(implicit.text).toContain("上没有账号密码框");
+      const explicit = await decideLogin(makeRuntime(hob, { usesPasskeys: true, logins: [logins[1]] }), "hob", "passkey.example.org", undefined, page("https://passkey.example.org/login"), { passkey: true });
+      expect(explicit.kind === "self" ? explicit.why : "").toBe("密码管理器里 passkey.example.org 的登录（测试密码库里的 lin2@example.com）没有存通行密钥，Hob 没有钥匙可用，请用户自己登录；在网站上添加通行密钥时让助手用 add_passkey 办，新钥匙存进密码管理器以后 Hob 才能代办。");
+    } finally { hob.close(); }
+  });
+
+  it("「以后都允许」或 10 分钟内批准过：直接出示，回模型的那句带有效期，不提密码；这一轮挂着，直到网站回应或超时才摘掉", async () => {
+    const hob = makeHob();
+    const sent: string[] = [];
+    const listeners = new Map<string, () => void>();
+    const cdp = {
+      send: async (method: string) => { sent.push(method); return method === "WebAuthn.addVirtualAuthenticator" ? { authenticatorId: "auth-1" } : {}; },
+      on: (name: string, listener: () => void) => { listeners.set(name, listener); },
+      off: () => {},
+      detach: async () => {},
+    };
+    const browser = { on: () => {}, off: () => {} };
+    const fakePage = { url: () => "https://passkey.example.org/login", mainFrame: () => fakePage, frames: () => [fakePage], locator: () => ({ evaluateAll: async () => [] }), context: () => ({ newCDPSession: async () => cdp }) };
+    const openSpy = vi.spyOn(DesktopToolSession.prototype, "openCurrentPage").mockImplementation(async () => ({ page: fakePage as any, browser: browser as any, close: async () => {} }));
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const runtime = makeRuntime(hob, { usesPasskeys: true, secret: { username: "lin@example.com", password: "", passkeys: [{ credentialId: "a2V5", rpId: "passkey.example.org", userHandle: "", keyValue: PKCS8, counter: 3, discoverable: true }] } });
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "key", name: "Example 钥匙站", username: "lin@example.com", uris: ["https://passkey.example.org/"] }, "passkey.example.org");
+      const prepared = await prepareLogin(runtime, "hob", "passkey.example.org");
+      expect(prepared.kind === "failed" ? prepared.text : prepared.kind).toBe("message");
+      if (prepared.kind !== "message") throw new Error("unreachable");
+      expect(prepared.text).toBe("已按你之前的允许，用 lin@example.com 的通行密钥登录 passkey.example.org：Hob 把通行密钥挂到了这个页面上（2 分钟内有效）。现在去点页面上的登录或验证按钮，网站发起验证时由 Hob 回应；验证完或 2 分钟后 Hob 会把通行密钥摘掉，没等到验证会告诉你。");
+      // 挂上了：开了 WebAuthn、建了认证器、装了这把钥匙；还挂着（等网站回应）
+      expect(sent.slice(0, 3)).toEqual(["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.addCredential"]);
+      expect(passkeySessions(runtime)).toHaveLength(1);
+      // 网站发起验证：新的计数存回密码管理器，然后摘掉
+      stopPasskeySessions(runtime);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(sent.at(-1)).toBe("WebAuthn.removeVirtualAuthenticator");
+      expect(passkeySessions(runtime)).toHaveLength(0);
+    } finally {
+      openSpy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
+  });
+});
 
 describe("login safety boundaries", () => {
   it("only accepts the saved host or one of its subdomains", () => {

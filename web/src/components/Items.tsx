@@ -638,7 +638,7 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
   const chosenKey = !expired && approval.status === "answered" && fill.state !== "self" ? approval.chosen : undefined;
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
-      <div className="qfill-source"><Icon name="key" size={16} />{t("Hob · 填写登录")}</div>
+      <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
       <div className="hc-head">
         <div className="qt">{approval.title}</div>
         {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}

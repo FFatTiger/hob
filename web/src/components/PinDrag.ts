@@ -1,7 +1,9 @@
 // 置顶头像按住拖动换位置：鼠标和触摸走同一套指针事件，松手后按新先后保存。
 // 换位置的算法在 ../pin-drag.ts，这里只管指针、拖动中的预览和落盘。
+// 松手的那一格从松手的地方滑回格子，其他让位的格子平移过去（FLIP）；减弱动态效果时都是瞬间到位。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+import { VelocityTracker, prefersReducedMotion } from "../motion.ts";
 import { dropIndex, reorderAt, type Box } from "../pin-drag.ts";
 import { closeAssistantMenu, pinConversation, saveListOrder, savePinOrder, shallow, useAppSelect, type State } from "../store.ts";
 
@@ -11,6 +13,13 @@ const pickPinDrag = (s: State) => ({ menu: s.menu, query: s.query });
 
 /** 按住后移动超过这么多像素才算在拖：点一下照旧打开对话，长按照旧弹菜单。 */
 const SLOP = 6;
+/** 落位、让位的平移用多久，曲线是减速的那条（--ease-in）。 */
+const SETTLE_MS = 200;
+const EASE_IN = "cubic-bezier(0.22, 1, 0.36, 1)";
+/** 松手时还有速度：起步先朝这个方向走这么久（秒），再拐回格子。 */
+const LEAD_S = 0.08;
+/** 松手速度低于这个（px/s）就不带方向。 */
+const MIN_FLICK = 50;
 
 export interface PinHandlers {
   onPointerDown: (e: ReactPointerEvent) => void;
@@ -48,14 +57,34 @@ interface Press {
 }
 
 /**
- * 量一格的位置。跟着指针走的那一格要先把它自己的位移拿掉再量，不然量到的是已经平移过的地方。
+ * 量一格在格子里的位置（不含它自己的位移）：量到的矩形减去它此刻的 translate，
+ * 跟着手指走的、正在落位动画里的都量得准，不用先改它的样式。
  */
-function measure(el: HTMLElement, plain = false): Box {
-  const keep = el.style.transform;
-  if (plain) el.style.transform = "none";
+function measure(el: HTMLElement): Box {
   const r = el.getBoundingClientRect();
-  if (plain) el.style.transform = keep;
-  return { left: r.left, top: r.top, width: r.width, height: r.height };
+  const t = getComputedStyle(el).transform;
+  if (!t || t === "none") return { left: r.left, top: r.top, width: r.width, height: r.height };
+  const m = new DOMMatrix(t);
+  return { left: r.left - m.e, top: r.top - m.f, width: r.width, height: r.height };
+}
+
+/** 松手的那一格：从哪儿（屏幕上左上角）、带着什么速度落回格子。 */
+interface Drop {
+  id: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+/** 从 (dx, dy) 这么偏的地方平移回格子；带了速度就先朝速度方向多走一小段。 */
+function settleInto(el: HTMLElement, dx: number, dy: number, drop?: Drop) {
+  const frames: Keyframe[] = [{ transform: `translate(${dx}px, ${dy}px)` }];
+  if (drop && Math.hypot(drop.vx, drop.vy) >= MIN_FLICK) {
+    frames.push({ transform: `translate(${dx + drop.vx * LEAD_S}px, ${dy + drop.vy * LEAD_S}px)`, offset: 0.3 });
+  }
+  frames.push({ transform: "translate(0, 0)" });
+  el.animate(frames, { duration: SETTLE_MS, easing: EASE_IN });
 }
 
 export function usePinDrag<T extends { id: string }>(pins: T[], locked = false): PinDrag<T> {
@@ -67,6 +96,11 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   /** 这次按下有没有真拖过：拖过就跟一次点击，别顺手打开对话 */
   const moved = useRef(false);
+  const velocity = useRef(new VelocityTracker());
+  /** 上一回量到的每一格在格子里的位置：先后变了以后比一比，挪了的从原位平移过来 */
+  const slots = useRef(new Map<string, { left: number; top: number }>());
+  /** 刚松手的那一格，下一帧从松手的地方落回格子 */
+  const drop = useRef<Drop | null>(null);
 
   const order = useMemo(() => {
     if (!orderIds) return pins;
@@ -83,19 +117,33 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
     if (!root) return [];
     return [...root.querySelectorAll<HTMLElement>("[data-pin]")]
       .filter((el) => ids.includes(el.dataset.pin ?? ""))
-      .map((el) => measure(el, press?.id === el.dataset.pin));
+      .map((el) => measure(el));
   };
+  const find = (id: string) => [...(grid.current?.querySelectorAll<HTMLElement>("[data-pin]") ?? [])].find((x) => x.dataset.pin === id);
 
   useEffect(() => {
     if (!press) return;
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== press.pointerId) return;
+      velocity.current.add(e.timeStamp, e.clientX, e.clientY);
       if (!press.active) {
         if (Math.abs(e.clientX - press.from.x) <= SLOP && Math.abs(e.clientY - press.from.y) <= SLOP) return;
         // 开始拖了：长按菜单让位
         closeAssistantMenu();
         moved.current = true;
-        setPress({ ...press, active: true });
+        // 上一回松手的落位动画还没播完就又拖它：停在屏幕上此刻的位置，抓取偏移按这个位置重新记，从这里接着拖
+        let grab = press.grab;
+        const el = find(press.id);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          const t = getComputedStyle(el).transform;
+          if (t !== "none") {
+            for (const a of el.getAnimations()) a.cancel();
+            el.style.transform = t;
+            grab = { x: e.clientX - r.left, y: e.clientY - r.top };
+          }
+        }
+        setPress({ ...press, active: true, grab });
       }
       setPos({ x: e.clientX, y: e.clientY });
       const ids = orderIds ?? pins.map((a) => a.id);
@@ -105,11 +153,15 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
     const onUp = (e: PointerEvent) => {
       if (e.pointerId !== press.pointerId) return;
       const ids = orderIds ?? pins.map((a) => a.id);
-      const dropped = press.active;
+      if (press.active) {
+        const v = velocity.current.velocity(e.timeStamp);
+        drop.current = { id: press.id, x: e.clientX - press.grab.x, y: e.clientY - press.grab.y, vx: v?.x ?? 0, vy: v?.y ?? 0 };
+      }
+      velocity.current.reset();
       setPress(null);
       setPos(null);
       setOrderIds(null);
-      if (dropped) void savePinOrder(ids);
+      if (press.active) void savePinOrder(ids);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -124,19 +176,45 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
   // 抬起的那一格跟着指针：量它现在这一格的布局位置，再平移到手指下的位置。
   useLayoutEffect(() => {
     if (!press) return;
-    const root = grid.current;
-    const el = [...(root?.querySelectorAll<HTMLElement>("[data-pin]") ?? [])].find((x) => x.dataset.pin === press.id);
+    const el = find(press.id);
     if (!el) return;
     if (!press.active || !pos) {
       el.style.transform = "";
       return;
     }
-    const r = measure(el, true);
+    const r = measure(el);
     el.style.transform = `translate(${pos.x - press.grab.x - r.left}px, ${pos.y - press.grab.y - r.top}px)`;
     return () => {
       el.style.transform = "";
     };
   }, [press, pos, order]);
+
+  // 先后变了（拖动中让位、松手落位、别处增减）：和上一回量的位置比，挪了格子的从原位平移过来；
+  // 松手的那一格从松手的地方滑回格子。正在拖的那一格跟着指针走，不在这里动。
+  useLayoutEffect(() => {
+    const root = grid.current;
+    if (!root) return;
+    const dragged = press?.active ? press.id : null;
+    const dropped = drop.current;
+    drop.current = null;
+    const still = prefersReducedMotion();
+    const next = new Map<string, { left: number; top: number }>();
+    for (const el of root.querySelectorAll<HTMLElement>("[data-pin]")) {
+      const id = el.dataset.pin ?? "";
+      const r = measure(el);
+      // 藏着的页（手机上没切到的标签）量出来全是 0：不记，也不拿它当起点
+      if (!r.width) continue;
+      next.set(id, { left: r.left, top: r.top });
+      if (id === dragged || still) continue;
+      const was = dropped?.id === id ? { left: dropped.x, top: dropped.y } : slots.current.get(id);
+      if (!was) continue;
+      const dx = was.left - r.left;
+      const dy = was.top - r.top;
+      if (Math.hypot(dx, dy) < 1) continue;
+      settleInto(el, dx, dy, dropped?.id === id ? dropped : undefined);
+    }
+    slots.current = next;
+  }, [order, press?.active]);
 
   const target = (id: string): PinDragTarget => ({
     handlers: {
@@ -144,10 +222,11 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
         if (e.pointerType === "mouse" && e.button !== 0) return;
         // 菜单开着：这一下算点别处关菜单，不接拖动；搜索时这一排是筛出来的几位，也不接
         if (menuOpen || locked) return;
-        const el = [...(grid.current?.querySelectorAll<HTMLElement>("[data-pin]") ?? [])].find((x) => x.dataset.pin === id);
+        const el = find(id);
         if (!el) return;
         const r = el.getBoundingClientRect();
         moved.current = false;
+        velocity.current.reset();
         setPress({
           id,
           pointerId: e.pointerId,

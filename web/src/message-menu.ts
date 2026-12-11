@@ -1,3 +1,5 @@
+import { rubberband } from "./motion.ts";
+
 export type SwipeState = { x: number; y: number; direction: "pending" | "horizontal" | "vertical"; distance: number };
 
 export function moveSwipe(state: SwipeState, x: number, y: number): SwipeState {
@@ -13,6 +15,14 @@ export function moveSwipe(state: SwipeState, x: number, y: number): SwipeState {
 
 export function swipeReply(state: SwipeState): boolean {
   return state.direction === "horizontal" && state.distance > 48;
+}
+
+/** 到这么多之前气泡 1:1 跟手，过了开始有阻力（触发阈值 48 在这之内）。 */
+export const SWIPE_FULL = 64;
+
+/** 左滑回复时气泡跟着走多远：64px 之前 1:1，过了用橡皮筋越拖越沉，不硬停。room 是这一行的宽度。 */
+export function swipeOffset(distance: number, room: number): number {
+  return Math.min(distance, SWIPE_FULL) + rubberband(Math.max(0, distance - SWIPE_FULL), room);
 }
 
 export type MessageAction = "reply" | "copy" | "select" | "star" | "job";

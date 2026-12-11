@@ -593,6 +593,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return Array.isArray(visibility) && visibility.includes("app") && !visibility.includes("model");
     };
     const credentialRoles = runtime.plugins.credentialRolesForPlugin(id);
+    const supportsPasskeys = credentialRoles.includes("list") && runtime.plugins.supportsPasskeys(id);
     const login = runtime.plugins.loginView(id);
     const providers = runtime.providerPlugins.pluginProvidersView(id);
     const hasDeclaredProviders = (() => {
@@ -606,6 +607,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     return {
       ...view,
       credentialRoles,
+      ...(supportsPasskeys ? { supportsPasskeys: true } : {}),
       ...(login ? { login } : {}),
       ...(avatarSeries.length ? { avatarSeries } : {}),
       skills: runtime.plugins.store.skills(id),

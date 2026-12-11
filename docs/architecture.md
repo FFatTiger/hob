@@ -674,6 +674,8 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 每个凭据插件（声明了 `hob/credentials` 角色的插件，含自带密码库）的详情页有一个开关「代填两步验证码」，默认关：存在 `plugins.json` 里这个插件自己的记录上（`fillTotp`，和运行方式 `runMode` 一样的存法，只在打开时写），接口是 `PATCH /api/plugins/:id { fillTotp }`，界面只对凭据插件显示。打开以后 Hob 才会用密码管理器里存的两步验证密钥算出验证码填进页面、在网站上开启两步验证时把密钥存进密码管理器（见下文「两步验证码」）；密码和第二个验证因素都由 Hob 拿着是用户自己的取舍，所以默认关。
 
+声明了能存取通行密钥的凭据插件详情页另有一个开关「使用通行密钥」，同样默认关、同样存在插件自己的记录上（`usePasskeys`，接口 `PATCH /api/plugins/:id { usePasskeys }`）。能力声明写在凭据工具的 `_meta["hob/credentials"]` 上：角色是字符串（`"list"`），带通行密钥的插件写成对象 `{ "role": "secret", "passkeys": true }`；`list`、`secret`、`save` 三个角色都写了 `passkeys: true` 的插件，`PluginView.supportsPasskeys` 才为真、界面才显示这个开关（`generate`、`delete` 不涉及）。打开以后 Hob 才会在用户批准时用存着的通行密钥代为登录、给网站注册新的通行密钥并把它存进密码管理器（见下文「通行密钥」）；这样登录的钥匙也由 Hob 拿着，所以默认关。
+
 网址匹配逻辑统一收口在 `server/src/uri-match.ts`，供候选查找、页面核对、填写前复查和 `fill_new_password` 共用：
 
 - **基础域名（`0`）**：页面主机名必须等于保存网址的主机名，或是它的子域名（反向父域名和仿冒域名不通过）。Hob 不引入公共后缀库，和 Bitwarden 的基础域名规则略有差异。

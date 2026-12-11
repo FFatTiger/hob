@@ -318,14 +318,16 @@ export interface PluginInstallProgress {
 export type PluginRunMode = "resident" | "idle";
 
 export interface PluginView {
-  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关） */
-  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关）；usePasskeys：凭据插件的「使用通行密钥」开关（默认关）；supportsPasskeys：插件按凭据协议声明了能存取通行密钥（有这一项的凭据插件才显示那个开关） */
+  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
   canSleep?: boolean;
   manifest: Record<string, unknown>;
   config: Record<string, Record<string, unknown>>;
   profiles?: PluginProfileView[];
   missing: string[];
   credentialRoles?: PluginCredentialRole[];
+  /** 这个凭据插件的 list / secret / save 都声明了 passkeys: true：能存取通行密钥 */
+  supportsPasskeys?: boolean;
   /** 工具插件通过 _meta["hob/login"] 声明的登录能力与状态 */
   login?: PluginToolLoginView;
   skills?: string[];
@@ -392,10 +394,13 @@ export interface PluginLoginView {
   folder?: string;
   hasPassword: boolean;
   hasTotp: boolean;
+  /** 这条登录存了通行密钥（只是有没有）和它们所属的网站（rpId）；私钥不进列表 */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
-export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
+export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
   provider: string;

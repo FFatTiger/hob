@@ -211,7 +211,10 @@ function sourceAddress(address: string) {
 export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullable<PluginCatalogView["sources"]>; refresh: () => Promise<void>; onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const confirming = sources.find(source => source.id === confirmingId);
   const add = async () => {
     setBusy(true); setError("");
     try { await addPluginSource(url.trim()); await refresh(); onClose(); }
@@ -219,11 +222,12 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
     finally { setBusy(false); }
   };
   const remove = async (source: NonNullable<PluginCatalogView["sources"]>[number]) => {
-    if (!window.confirm(t("移除「{name}」？已经装上的插件不受影响。", { name: sourceName(source) }))) return;
-    try { await deletePluginSource(source.id); await refresh(); }
+    setRemoving(true); setError("");
+    try { await deletePluginSource(source.id); setConfirmingId(null); await refresh(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setRemoving(false); }
   };
-  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<button className="hob-btn hob-btn-primary" disabled={busy || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button>}>
+  return <DialogShell label={t("插件源")} title={t("插件源")} onClose={onClose} onSubmit={event => { event.preventDefault(); void add(); }} actions={<button className="hob-btn hob-btn-primary" disabled={busy || removing || !url.trim()}>{busy && <Icon name="spin" size={14} className="spin" />}{t("添加")}</button>}>
     <div className="plugin-source-list">{sources.map(source => {
       const displayName = sourceName(source);
       const addr = sourceAddress(source.url);
@@ -238,9 +242,16 @@ export function SourceDialog({ sources, refresh, onClose }: { sources: NonNullab
           {addrLabel}
           {source.error ? <>{addrLabel ? " · " : ""}<span className="plugin-source-error">{source.error}</span></> : when ? <>{addrLabel ? " · " : ""}{when}</> : ""}
         </span>
-        {source.id !== "official" && <button type="button" className="hob-icon-btn" title={t("移除")} aria-label={t("移除")} onClick={() => void remove(source)}><Icon name="trash" size={16} /></button>}
+        {source.id !== "official" && <button type="button" className="hob-icon-btn" title={t("移除")} aria-label={t("移除")} disabled={removing} onClick={() => { setError(""); setConfirmingId(source.id); }}><Icon name="trash" size={16} /></button>}
       </div>;
     })}</div>
+    {confirming && <div className="plugin-source-confirm">
+      <span>{t("移除「{name}」？已经装上的插件不受影响。", { name: sourceName(confirming) })}</span>
+      <div className="plugin-source-confirm-actions">
+        <button type="button" className="hob-btn hob-btn-sm" disabled={removing} onClick={() => setConfirmingId(null)}>{t("取消")}</button>
+        <button type="button" className="hob-btn hob-btn-sm hob-btn-danger" disabled={removing} onClick={() => void remove(confirming)}>{t("确认移除")}</button>
+      </div>
+    </div>}
     <input className="field plugin-source-input" placeholder={t("仓库地址或索引 JSON 地址")} value={url} onChange={event => { setUrl(event.target.value); setError(""); }} />
     <div className="plugin-note">{t("fork 官方仓库 FFatTiger/hob-plugins 就能建自己的源。")}</div>
     {error && <div className="badline" role="alert">{error}</div>}

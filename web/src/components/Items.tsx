@@ -15,7 +15,9 @@ import { ImageGenCard } from "./ImageGen.tsx";
 import { Brief } from "./Brief.tsx";
 import { spokenPreview, topicFace } from "../topics.ts";
 import { PhotoStack } from "./PhotoStack.tsx";
+import { HOLD_MS } from "./hold-menu.ts";
 import { ReplyInput } from "./ReplyInput.tsx";
+import { StopJobButton } from "./StopJobButton.tsx";
 import { Avatar } from "../sprites.tsx";
 import { Icon, type IconName } from "../icons.tsx";
 import { VirtualList, type VirtualRow, type VirtualViewportProps } from "./VirtualList.tsx";
@@ -55,7 +57,6 @@ import {
   shallow,
   switchLoginSelf,
   toggleStar,
-  stopJob,
   useAppSelect,
 } from "../store.ts";
 import { fmtDuration, fmtElapsed, fmtList, fmtWhen, isToday, needDivider } from "../util.ts";
@@ -393,18 +394,7 @@ const JobCard = memo(function JobCard({ job: current, round, fresh, itemId }: { 
                 {t("补充要求")}
               </button>
             ) : null}
-            {running ? (
-              <button
-                className="hob-btn hob-btn-sm hob-btn-danger-quiet job-stop"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void stopJob(job.id);
-                }}
-              >
-                <Icon name="stop" size={14} />
-                {t("停止")}
-              </button>
-            ) : null}
+            {running ? <StopJobButton jobId={job.id} /> : null}
           </div>
         ) : null}
         {reply.mounted ? (
@@ -1319,7 +1309,7 @@ function useItemGestures() {
       window.clearTimeout(closeTimer.current);
       setClosing(false);
       setPopup({ anchor, item, text, right: item.kind === "user" });
-    }, 400);
+    }, HOLD_MS);
     press.current = { timer, pointerId, item, text, anchor, swipe: { x, y, direction: "pending", distance: 0 }, ready: false };
   }, [selected]);
   const selectText = () => {

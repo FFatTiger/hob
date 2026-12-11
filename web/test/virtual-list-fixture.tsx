@@ -89,6 +89,7 @@ window.__virt = {
       page: "main",
       mobile: mode === "mobile" ? "chat" : "list",
       scrollTarget: null,
+      hasAssistantReply: true,
     });
 
     const origFetch = window.fetch.bind(window);
@@ -165,6 +166,7 @@ window.__virt = {
         </div>
       ),
     );
+    await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   },
   prependOlder(count) {

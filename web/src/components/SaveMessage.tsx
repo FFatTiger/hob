@@ -1,5 +1,5 @@
 import { t } from "../../../shared/i18n.ts";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export function useSaveMessage() {
   const [message, setMessage] = useState<string | null>(null);
@@ -8,7 +8,10 @@ export function useSaveMessage() {
     const timer = setTimeout(() => setMessage(null), 3000);
     return () => clearTimeout(timer);
   }, [message]);
-  return [message, setMessage] as const;
+  const clearError = useCallback(() => {
+    setMessage((current) => (current && current !== t("已保存") ? null : current));
+  }, []);
+  return [message, setMessage, clearError] as const;
 }
 
 export function SaveMessage({ message, toast = false }: { message: string | null; toast?: boolean }) {

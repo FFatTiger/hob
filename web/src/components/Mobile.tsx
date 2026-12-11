@@ -1,6 +1,7 @@
 // 手机（宽 < 768px）：底部标签栏（首页、对话、动态、应用、我）的三个根页 + 右栏内容的整页。
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useRef, type ReactNode } from "react";
 import { t } from "../../../shared/i18n.ts";
+import { useLayerMotion } from "../motion.ts";
 import { conversations, pinList } from "../home.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { openKnowledge, openPlugins, openSettings, openStars, setMobileTab, shallow, useAppSelect, type MobileTab, type PanelPage, type State } from "../store.ts";
@@ -147,8 +148,10 @@ export function MobileRoot() {
 }
 
 export function Sheet({ leaving, page }: { leaving: boolean; page?: PanelPage | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayerMotion(ref, { kind: "sheet", leaving, enabled: !page });
   return (
-    <div className={`mfull${leaving ? " leaving" : ""}`}>
+    <div ref={ref} className={`mfull${leaving ? " leaving" : ""}`}>
       <Panel mobile page={page} leaving={leaving} />
     </div>
   );

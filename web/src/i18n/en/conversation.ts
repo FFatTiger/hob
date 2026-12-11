@@ -126,6 +126,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "查看任务详情": "View job details",
   "补充要求": "Add instructions",
   "停止": "Stop",
+  "确认停止": "Confirm stop",
   "补充说明或更正方向": "Add a note or correct the direction",
   "新助手 · 已创建": "New assistant · Created",
   "新助手 · 草稿": "New assistant · Draft",

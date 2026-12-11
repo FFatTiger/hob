@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
@@ -12,7 +12,6 @@ import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
 import { MobileRoot, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
-import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Apps } from "./components/Apps.tsx";
@@ -21,10 +20,10 @@ import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } f
 import { Home } from "./components/Home.tsx";
 import { FeedPage, FeedWatchPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
-import { useLeave } from "./motion.ts";
+import { useLayerMotion, useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { setSideCrowded, backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
+import { setSideCrowded, backPanel, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type NoticeItem, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { pageOverlayNeeded, sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
@@ -58,6 +57,28 @@ function useLayers(stack: PanelPage[], owner: string | null, panelWidth: number)
     ...entry,
     leaveWidth: entry.leaving ? widthByKey.get(pageKey(entry.page)) : undefined,
   }));
+}
+
+function LayerBox({
+  className,
+  style,
+  leaving,
+  instant,
+  children,
+}: {
+  className: string;
+  style?: CSSProperties;
+  leaving: boolean;
+  instant?: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayerMotion(ref, { kind: "layer", leaving, instant });
+  return (
+    <div ref={ref} className={className} style={style}>
+      {children}
+    </div>
+  );
 }
 
 function isOpaqueWidePage(page: PanelPage): boolean {
@@ -131,6 +152,7 @@ function pickAppShell(s: State) {
     phase: s.phase,
     error: s.error,
     notice: s.notice,
+    notices: s.notices,
     offline: s.offline,
     updateReady: s.updateReady,
     page: s.page,
@@ -257,12 +279,6 @@ function AppShell() {
       s.groups.reduce((sum, g) => sum + g.unread, 0);
     document.title = n > 0 ? `(${n}) Hob` : "Hob";
   }, [s.assistants, s.assistantTopics, s.groups]);
-
-  useEffect(() => {
-    if (!s.notice) return;
-    const timer = setTimeout(() => clearNotice(), 6000);
-    return () => clearTimeout(timer);
-  }, [s.notice]);
 
   // 桌面全局快捷键：⌘\ 切左栏、⌘. 切右栏、⇧⌘H 回首页、Alt+1~9 切置顶对话
   useEffect(() => {
@@ -398,11 +414,11 @@ function AppShell() {
     return idx >= 0 && s.panelStack.slice(idx + 1).some(isOpaqueWidePage);
   };
   const mobileLayers = layers.map(({ page, leaving }) => (
-    <div key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`}>
+    <LayerBox key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`} leaving={leaving}>
       {page.kind === "file" ? <FilePreviewOverlay page={page} leaving={leaving} />
         : page.kind === "job" || page.kind === "jobs" ? <JobOverlay page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
         : <Sheet page={page} leaving={leaving} />}
-    </div>
+    </LayerBox>
   ));
   if (s.phase === "login") return <Login />;
 
@@ -423,15 +439,30 @@ function AppShell() {
 
   if (s.phase === "loading") return <div className="boot"><div className="boot-loading"><Avatar sprite="hob" size={92} motion="think" /><span className="activity-shimmer">{t("正在连接 Hob…")}</span></div></div>;
 
-  const toast = s.notice ? (
-    <div className="toast">{s.notice}</div>
+  const toastItems: NoticeItem[] = s.notices?.length ? s.notices : s.notice ? [{ id: 0, text: s.notice }] : [];
+  const toast = toastItems.length ? (
+    <div className="toast-stack" role="status" aria-live="polite">
+      {toastItems.map((item) => (
+        <div className="toast" key={item.id}>
+          <span className="toast-text">{item.text}</span>
+          {item.action ? (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => item.action?.onClick()}
+            >
+              {item.action.label}
+            </button>
+          ) : null}
+        </div>
+      ))}
+    </div>
   ) : s.updateReady ? (
     <button type="button" className="upd" onClick={() => void applyUpdate()}>
       {t("有新版本，点击更新")}
     </button>
   ) : null;
 
-  const pushPrompt = <PushPrompt narrow={narrow} />;
   const commandPalette = <CommandPalette />;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
@@ -446,7 +477,6 @@ function AppShell() {
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
         {drop}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -454,18 +484,18 @@ function AppShell() {
   }
 
   const rail = narrow ? null : <Rail fixed />;
-  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
+  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
   if (s.page === "feed") {
     return (
       <>
         {rail}
         {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
-        {toast}{pushPrompt}{loginOverlay}{commandPalette}
+        {toast}{loginOverlay}{commandPalette}
       </>
     );
   }
-  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {
     return (
@@ -475,7 +505,6 @@ function AppShell() {
         <Knowledge narrow={narrow} leaving={knowledge.leaving} />
         {narrow ? mobileLayers : null}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -507,7 +536,6 @@ function AppShell() {
         <AssistantMenu />
         {drop}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -576,15 +604,17 @@ function AppShell() {
           const wideLayer = page.kind === "file" || page.kind === "job" || page.kind === "jobs";
           const overlayLayer = wideLayer && overlayNeeded && !(page.kind !== "jobs" && page.full);
           return (
-            <div
+            <LayerBox
               key={pageKey(page)}
               className={`panel-layer${wideLayer ? " wide" : ""}${overlayLayer ? " overlay" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}
               style={leaving && leaveWidth ? { ["--leave-w" as string]: `${leaveWidth}px` } : undefined}
+              leaving={leaving}
+              instant={page.kind === "job" && Boolean(page.instant)}
             >
               {page.kind === "file" ? <FilePreviewOverlay embedded page={page} leaving={leaving} />
                 : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
                 : <Panel page={page} leaving={leaving} />}
-            </div>
+            </LayerBox>
           );
         })}
       </div>
@@ -592,7 +622,6 @@ function AppShell() {
       {s.offline ? <div className="toast">{s.offline}</div> : null}
       {drop}
       {toast}
-      {pushPrompt}
       {loginOverlay}
       {commandPalette}
     </div>

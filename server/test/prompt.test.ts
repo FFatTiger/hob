@@ -284,10 +284,10 @@ describe("系统提示词", () => {
       expect(prompt).toContain("技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「Hob」会安排把技能改对。");
       expect(prompt).toContain("网页上的事用 playwright-cli 命令做，它操作的是云桌面的浏览器，用户看得到、能接手，登录也一直保持。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。");
       expect(prompt).toContain("需要登录的网站，用 ask_user 告诉「Hob」要登录哪个网站");
-      // 399：登录那一段讲两步验证码的道理（存了密钥、开了代填 Hob 自己填；没存或没开说明原因、开关由用户定），没开代填的会话不提 save_2fa_secret
+      // 399：登录那一段讲两步验证码的道理（存了密钥、开了代填 Hob 自己填；没存或没开照样出卡、卡上写明原因和开关在哪，开不开由用户定），没开代填的会话不提 save_2fa_secret
       const credentialsPrompt = loginLine(false);
       expect(credentialsPrompt).toContain("网站要两步验证码的时候也是");
-      expect(credentialsPrompt).toContain("没存密钥或没开开关时 Hob 会说明是哪种原因，照实告诉用户");
+      expect(credentialsPrompt).toContain("没存密钥或没开开关时 Hob 照样出卡请用户自己填，卡上写明是哪种原因、开关在哪");
       expect(credentialsPrompt).not.toContain("save_2fa_secret");
       expect(loginLine(true)).toContain("用户要在网站上开两步验证时，打开它的设置页后调 save_2fa_secret");
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);

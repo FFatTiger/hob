@@ -173,7 +173,10 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
       expect(prepared.why).toContain("没开「代填两步验证码」");
       expect(prepared.why).toContain("到「插件 → 测试密码库」打开「代填两步验证码」");
       expect(prepared.why).not.toContain(TOTP);
+      // 卡上写给人看的那句：这一轮到卡就结束，模型没机会转述，开关在哪要写在卡上
+      expect(prepared.detail).toBe("测试密码库里存了 bank.example.org 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开这个开关。");
       const card = loginCard(prepared, "bank.example.org", "看余额要先验证");
+      expect(card.detail).toBe(prepared.detail);
       expect(card.endTurn).toBe(`${prepared.why}已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。`);
       expect(card.options).toEqual([{ key: "A", label: "已登录" }]);
     } finally { hob.close(); }
@@ -194,10 +197,13 @@ describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob
     try {
       const noSecret = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [logins[1]] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
       expect(noSecret.kind === "self" ? noSecret.why : "").toBe("密码管理器里 bank.example.org 的登录（测试密码库里的 lin2@example.com）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。");
+      expect(noSecret.kind === "self" ? noSecret.detail : "").toBe("测试密码库里的这条登录没有存两步验证密钥，两步验证码只能你自己填。");
       const none = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
       expect(none.kind === "self" ? none.why : "").toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能用户自己填。");
+      expect(none.kind === "self" ? none.detail : "").toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能你自己填。");
       const mismatch = await decideLogin(makeRuntime(hob, { fillsTotp: true }), "hob", "bank.example.org", undefined, otpPage("http://bank-example.net.verify-login.io/verify"));
       expect(mismatch.kind === "self" ? mismatch.why : "").toContain("保存的网址（bank.example.org）和验证码页 bank-example.net.verify-login.io 对不上");
+      expect(mismatch.kind === "self" ? mismatch.detail : "").toBe("密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。");
     } finally { hob.close(); }
   });
 

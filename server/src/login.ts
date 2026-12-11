@@ -35,7 +35,7 @@ export type LoginPreparation =
   | { kind: "mismatch"; text: string; approval: FillLoginApproval }
   | { kind: "approval"; approval: FillLoginApproval; title: string; detail: string; totp?: boolean }
   | { kind: "entry"; approval: LoginEntryApproval; title: string; detail: string }
-  | { kind: "self"; title: string; note?: string; why?: string };
+  | { kind: "self"; title: string; note?: string; why?: string; detail?: string };
 
 export type LoginCredentials = { username: string; password: string; totp?: string };
 export type FillLoginResult = { kind: "filled" | "username" | "totp"; host: string; scope: string; username: string; text: string };
@@ -350,27 +350,34 @@ export async function decideLogin(runtime: HobRuntime, assistantId: string, site
 
 /**
  * 页面上有验证码框：候选和填密码时一样找；对得上的登录里存了两步验证密钥、插件又开了「代填两步验证码」的，照填密码一样走
- * （同一套批准、「以后都允许」、10 分钟内不重复问），由 Hob 算出验证码填进框。其余情况照旧请用户自己填，why 写清是哪种原因，让模型照实告诉用户。
+ * （同一套批准、「以后都允许」、10 分钟内不重复问），由 Hob 算出验证码填进框。其余情况照旧请用户自己填：detail 是给用户看的（写在卡上，这一轮到卡就结束，模型没机会转述），
+ * why 是给模型的原因，用户后来问起时它照实说。
  */
 export async function prepareTotpLogin(runtime: HobRuntime, assistantId: string, site: string, account: string | undefined, info: PageInfo): Promise<LoginPreparation> {
   const siteHost = displayHostOf(info.url) ?? info.host;
-  const self = (why: string): LoginPreparation => ({ kind: "self", title: selfTitle(site), why });
+  const self = (detail: string, why: string): LoginPreparation => ({ kind: "self", title: selfTitle(site), detail, why });
   let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
   if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
   const matched = matchingCandidates(candidates, info.url);
   if (!matched.length) {
-    if (!candidates.length) return self(`密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
-    return self(`密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和验证码页 ${siteHost} 对不上，没有填验证码，请用户自己填。`);
+    if (!candidates.length) return self(t("密码管理器里没有 {site} 的登录，两步验证码只能你自己填。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
+    return self(t("密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。"), `密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和验证码页 ${siteHost} 对不上，没有填验证码，请用户自己填。`);
   }
   const ready = matched.filter((candidate) => candidate.hasTotp && runtime.plugins.fillsTotp(candidate.provider));
   if (!ready.length) {
     const stored = matched.filter((candidate) => candidate.hasTotp);
     if (stored.length) {
       const names = providerNamesOf(stored);
-      return self(`${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。`);
+      return self(
+        t("{names}里存了 {site} 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → {names}」打开这个开关。", { names, site: siteHost }),
+        `${names}里存了 ${siteHost} 的两步验证密钥，但${names}没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → ${names}」打开「代填两步验证码」。`,
+      );
     }
     const entries = [...new Set(matched.map((candidate) => `${candidate.providerName}里的 ${candidate.username}`))].join("、");
-    return self(`密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`);
+    return self(
+      t("{names}里的这条登录没有存两步验证密钥，两步验证码只能你自己填。", { names: providerNamesOf(matched) }),
+      `密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`,
+    );
   }
   const auto = ready.filter((candidate) => {
     const hit = matchCandidateUris(candidate.uris, info.url);
@@ -432,7 +439,7 @@ export function loginCard(prepared: Exclude<LoginPreparation, { kind: "message" 
   if (prepared.why) {
     return {
       title: prepared.title,
-      detail: reason,
+      detail: prepared.detail ?? reason,
       options: [{ key: "A", label: "已登录" }],
       login: { site, reason },
       endTurn: `${prepared.why}已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。`,

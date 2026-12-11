@@ -551,7 +551,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const result = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
     expect(result.text).toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能用户自己填。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
     expect(pending()).toHaveLength(1);
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "看里面的内容要先登录", options: [{ key: "A", label: "已登录" }], login: { site: "bank.example.org", reason: "看里面的内容要先登录" } });
+    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "密码管理器里没有 bank.example.org 的登录，两步验证码只能你自己填。", options: [{ key: "A", label: "已登录" }], login: { site: "bank.example.org", reason: "看里面的内容要先登录" } });
     expect(pending().at(-1)?.login?.fillLogin).toBeUndefined();
     const { event } = await approve({ key: "A" });
     expect(event).toBe("用户已在「bank.example.org」完成登录。");
@@ -574,7 +574,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     // 开关关着：自己登录卡，回模型的那句写明存了密钥、哪个插件没开、开关在哪；不取密钥
     const off = await login({ site: "bank.example.org" }, "帮我看看银行卡余额");
     expect(off.text).toBe("测试密码库里存了 bank.example.org 的两步验证密钥，但测试密码库没开「代填两步验证码」，验证码请用户自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开「代填两步验证码」。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "看里面的内容要先登录", options: [{ key: "A", label: "已登录" }] });
+    // 卡上写给人看的那句：这一轮到卡就结束，模型没机会转述
+    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "测试密码库里存了 bank.example.org 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开这个开关。", options: [{ key: "A", label: "已登录" }] });
     expect(fixtureCalls().filter((name) => name === "credentials_secret").length).toBe(secretCalls);
     await approve({ key: "A" });
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
@@ -649,7 +650,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     await goto("http://bank.example.org/verify");
     const result = await login({ site: "bank.example.org", account: "lin.alt" }, "帮我看看银行卡余额");
     expect(result.text).toBe("密码管理器里 bank.example.org 的登录（测试密码库里的 lin.alt@example.com）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。");
-    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", options: [{ key: "A", label: "已登录" }] });
+    expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", detail: "测试密码库里的这条登录没有存两步验证密钥，两步验证码只能你自己填。", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
   });

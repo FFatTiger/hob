@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { answerApproval } from "../src/actions.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
-import { DesktopToolSession } from "../src/desktop-tools.ts";
-import { credentialCandidates, hostsMatch, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin, savedUriFor } from "../src/login.ts";
+import { DesktopToolSession, filledSecretsFor } from "../src/desktop-tools.ts";
+import { credentialCandidates, decideLogin, hostsMatch, loginCard, matchingCandidates, pageInfo, prepareLogin, rememberAutoLogin, savedUriFor, type PageInfo } from "../src/login.ts";
 import { readLoginAuto, saveLoginAuto } from "../src/login-auto.ts";
 import { answerLoginCapture } from "../src/login-capture.ts";
 import { URI_MATCH_BASE_DOMAIN, URI_MATCH_EXACT, URI_MATCH_HOST, URI_MATCH_NEVER, URI_MATCH_REGEX, URI_MATCH_STARTS_WITH } from "../src/uri-match.ts";
@@ -279,6 +279,102 @@ describe("login safety boundaries", () => {
       expect(portRes.status).toBe(200);
       expect(items).toHaveLength(2);
       expect(items[1]).toMatchObject({ password: "port-password", uris: [{ uri: "https://registry.example.test:8443" }] });
+    } finally {
+      spy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
+  });
+});
+
+describe("验证码页：存了两步验证密钥、插件开了代填才由 Hob 算出验证码填，其余请用户自己填并说明原因", () => {
+  const TOTP = "JBSWY3DPEHPK3PXP";
+  const otpPage = (url: string): PageInfo => ({ url, pageUrl: url, host: new URL(url).hostname, port: "", frameUrl: url, frameOrdinal: 0, inputs: [], otpIndex: 0 });
+  const logins = [
+    { id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"], hasTotp: true },
+    { id: "bank-no-totp", name: "Example 银行（没存密钥）", username: "lin2@example.com", uris: ["https://bank.example.org/"], hasTotp: false },
+  ];
+  const makeRuntime = (hob: ReturnType<typeof makeHob>, options: { logins?: unknown[]; fillsTotp?: boolean; secret?: Record<string, unknown> } = {}) => ({
+    ...hob.runtime,
+    plugins: {
+      hasCredentialProvider: () => true,
+      credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
+      callCredential: async (provider: { role: string }) => provider.role === "list" ? { logins: options.logins ?? logins } : options.secret ?? { username: "lin@example.com", password: "bank-password-value", totp: TOTP },
+      fillsTotp: () => options.fillsTotp ?? false,
+    },
+  }) as any;
+
+  it("开关关着：请用户自己填，原因里说在哪个插件的设置里开", async () => {
+    const hob = makeHob();
+    try {
+      const prepared = await decideLogin(makeRuntime(hob), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
+      expect(prepared.kind).toBe("self");
+      if (prepared.kind !== "self") throw new Error("unreachable");
+      expect(prepared.title).toBe("需要登录：bank.example.org");
+      expect(prepared.why).toContain("测试密码库里存了 bank.example.org 的两步验证密钥");
+      expect(prepared.why).toContain("没开「代填两步验证码」");
+      expect(prepared.why).toContain("到「插件 → 测试密码库」打开「代填两步验证码」");
+      expect(prepared.why).not.toContain(TOTP);
+      // 卡上写给人看的那句：这一轮到卡就结束，模型没机会转述，开关在哪要写在卡上
+      expect(prepared.detail).toBe("测试密码库里存了 bank.example.org 的两步验证密钥，但没开「代填两步验证码」，两步验证码请你自己填。要 Hob 以后代填，到「插件 → 测试密码库」打开这个开关。");
+      const card = loginCard(prepared, "bank.example.org", "看余额要先验证");
+      expect(card.detail).toBe(prepared.detail);
+      expect(card.endTurn).toBe(`${prepared.why}已请用户在云桌面里自己完成这一步两步验证，这一轮先到这里；用户完成后会告诉你。`);
+      expect(card.options).toEqual([{ key: "A", label: "已登录" }]);
+    } finally { hob.close(); }
+  });
+
+  it("开关开着、存了密钥：出批准卡（候选只有存了密钥的那条），说明是算出验证码填", async () => {
+    const hob = makeHob();
+    try {
+      const prepared = await decideLogin(makeRuntime(hob, { fillsTotp: true }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
+      expect(prepared).toMatchObject({ kind: "approval", totp: true, title: "在 bank.example.org 填两步验证码", detail: "Hob 从 测试密码库 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", approval: { host: "bank.example.org", pageUrl: "http://bank.example.org/verify", candidates: [{ provider: "vault", id: "bank", hasTotp: true }] } });
+      expect(JSON.stringify(prepared)).not.toContain(TOTP);
+      expect(loginCard(prepared as any, "bank.example.org", "看余额要先验证").endTurn).toBe("已请用户批准在 bank.example.org 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+    } finally { hob.close(); }
+  });
+
+  it("没存密钥、没有这个网站的登录、保存的网址对不上：各自说明原因", async () => {
+    const hob = makeHob();
+    try {
+      const noSecret = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [logins[1]] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
+      expect(noSecret.kind === "self" ? noSecret.why : "").toBe("密码管理器里 bank.example.org 的登录（测试密码库里的 lin2@example.com）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。");
+      expect(noSecret.kind === "self" ? noSecret.detail : "").toBe("测试密码库里的这条登录没有存两步验证密钥，两步验证码只能你自己填。");
+      const none = await decideLogin(makeRuntime(hob, { fillsTotp: true, logins: [] }), "hob", "bank.example.org", undefined, otpPage("http://bank.example.org/verify"));
+      expect(none.kind === "self" ? none.why : "").toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能用户自己填。");
+      expect(none.kind === "self" ? none.detail : "").toBe("密码管理器里没有 bank.example.org 的登录，两步验证码只能你自己填。");
+      const mismatch = await decideLogin(makeRuntime(hob, { fillsTotp: true }), "hob", "bank.example.org", undefined, otpPage("http://bank-example.net.verify-login.io/verify"));
+      expect(mismatch.kind === "self" ? mismatch.why : "").toContain("保存的网址（bank.example.org）和验证码页 bank-example.net.verify-login.io 对不上");
+      expect(mismatch.kind === "self" ? mismatch.detail : "").toBe("密码管理器里保存的网址和这个验证码页对不上，Hob 没有填验证码，请你自己填。");
+    } finally { hob.close(); }
+  });
+
+  it("开关开着、十分钟内批准过或以后都允许：直接算出验证码填进去，返回里没有码，码登记进抹掉清单", async () => {
+    const hob = makeHob();
+    const filled: string[] = [];
+    const fakePage = {
+      url: () => "http://bank.example.org/verify",
+      mainFrame: () => fakePage,
+      frames: () => [fakePage],
+      locator: () => ({
+        evaluateAll: async () => [{ type: "text", autocomplete: "one-time-code", name: "otp", id: "otp", value: "", index: 0 }],
+        nth: () => ({ fill: async (value: string) => { filled.push(value); } }),
+      }),
+    };
+    const spy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async (run) => run(fakePage as any));
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const runtime = makeRuntime(hob, { fillsTotp: true });
+      rememberAutoLogin(runtime, { provider: "vault", providerName: "测试密码库", id: "bank", name: "Example 银行", username: "lin@example.com", uris: ["https://bank.example.org/"] }, "bank.example.org");
+      const prepared = await prepareLogin(runtime, "hob", "bank.example.org");
+      expect(prepared.kind).toBe("message");
+      if (prepared.kind !== "message") throw new Error("unreachable");
+      expect(prepared.text).toBe("已在 bank.example.org 填好两步验证码，接下来点验证按钮。");
+      expect(filled).toHaveLength(1);
+      expect(filled[0]).toMatch(/^\d{6}$/);
+      expect(prepared.text).not.toContain(filled[0]!);
+      expect(JSON.stringify(prepared)).not.toContain(TOTP);
+      expect(filledSecretsFor(runtime, "hob")).toContain(filled[0]);
     } finally {
       spy.mockRestore();
       disposeSpy.mockRestore();

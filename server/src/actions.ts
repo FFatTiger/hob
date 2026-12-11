@@ -524,11 +524,13 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   } else {
     try {
       const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl);
-      nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : option.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
+      nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${option.key === "C" ? "以后都允许" : "这次允许"}` : option.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
       if (option.key === "C") rememberAutoLogin(runtime, candidate!, result.scope);
       reply = result.kind === "username"
         ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
-        : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
+        : result.kind === "totp"
+          ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
+          : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };

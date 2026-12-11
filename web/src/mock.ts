@@ -3831,6 +3831,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ] as [string, string, boolean][]).map(([name, description, readOnlyHint]) => ({ name, toolName: `email_${name}`, enabled: true, description, inputSchema: {}, annotations: { readOnlyHint } }));
   const vault = makePlugin("vault", "builtin");
   vault.manifest = pluginCatalog[3]!.manifest;
+  vault.plugin.fillTotp = false;
   vault.missing = [];
   vault.services[0]!.status = "connected";
   vault.services[0]!.missing = [];
@@ -3849,6 +3850,20 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
+  // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）
+  const bitwarden: PluginView = {
+    plugin: { id: "bitwarden", version: "2.0.3", source: "official", sourceName: "Hob 官方", enabled: true, runMode: "resident", fillTotp: true, assistants: ["hob", "page"], tools: {}, config: {} },
+    canSleep: true,
+    manifest: { name: "Bitwarden", displayName: "Bitwarden", description: L("连接 Bitwarden 密码库，登录网站时由 Hob 直接填写密码。", "Connect your Bitwarden vault so Hob fills logins directly."), mockIcon: bitwardenIcon, extensions: { "com.hob.plugins": { publisher: "Bitwarden", categories: ["productivity"] } } },
+    config: {},
+    missing: [],
+    credentialRoles: ["list", "secret", "generate", "save"],
+    services: [{ pluginId: "bitwarden", name: "bitwarden", status: "connected", missing: [], tools: [] }],
+  };
+  const mockBitwardenLogins: PluginLoginView[] = [
+    { id: "bw-mail", name: "Example 邮箱", username: "lin@example.org", uris: ["https://mail.example.org"], folder: "生活", hasPassword: true, hasTotp: true },
+    { id: "bw-cloud", name: "Example 网盘", username: "lin@example.org", uris: ["https://cloud.example.org"], hasPassword: true, hasTotp: false },
+  ];
   for (const plugin of [github, gmail, email, vault, custom]) plugin.plugin.assistants = ["hob", "page"];
   const isProviderScene = scene.startsWith("provider-");
   const mockHost: import("../../shared/types.ts").ProviderHostStatusView = {
@@ -4469,7 +4484,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       pluginViews.push(copilotPlugin, zcodePlugin, github, vault);
     }
   } else {
-    pluginViews.push(github, gmail, email, vault, custom);
+    pluginViews.push(github, gmail, email, vault, bitwarden, custom);
   }
   // 297：本地装的头像系列插件（画廊里有它的「森林小队」，插件详情里列出来）
   if (scene.startsWith("avatar-")) {
@@ -5635,7 +5650,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "plugin-updates", updates: mockPluginUpdates() });
       return clone(p);
     },
-    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
+    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.fillTotp !== undefined) p.plugin.fillTotp = patch.fillTotp; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
     savePluginConfig: async (id, values) => { const p = mockPlugin(id); for (const [key, value] of Object.entries(values)) { const field = p.config[key]; if (!field) throw new Error(`未声明的配置项 ${key}`); if (field.sensitive) field.configured = value !== null && value !== ""; else { field.value = value; if (value === null) delete p.plugin.config[key]; else p.plugin.config[key] = value; } } p.missing = Object.entries(p.config).filter(([, field]) => field.required && !(field.sensitive ? field.configured : field.value !== undefined && field.value !== null && field.value !== "")).map(([key]) => key); for (const service of p.services) { service.status = p.missing.length ? "pending_config" : service.oauth?.declared && !service.oauth.loggedIn ? "needs_login" : "connected"; service.missing = p.missing; } return clone(p); },
     addPluginProfile: async (id, name) => { const p = mockPlugin(id); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(profile => profile.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); const profile = { id: `email-profile-${Date.now()}`, name: name.trim(), config: Object.fromEntries(Object.entries(p.config).map(([key, field]) => [key, { ...field, ...(field.sensitive ? { configured: false } : {}) }])), missing: Object.entries(p.config).filter(([, field]) => field.required).map(([key]) => key) }; (p.profiles ??= []).push(profile); return clone(p); },
     updatePluginProfile: async (id, profileId, name) => { const p = mockPlugin(id); const profile = p.profiles?.find(item => item.id === profileId); if (!profile) throw new Error("配置不存在"); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(item => item.id !== profileId && item.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); profile.name = name.trim(); return clone(p); },
@@ -5660,7 +5675,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true as const, status: { signedIn: false } };
     },
     removePluginLoginAuto: async (id, host, username) => { const p = mockPlugin(id); p.autoLogins = (p.autoLogins ?? []).filter(entry => entry.host !== host || entry.username !== username); return clone(p); },
-    pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
+    pluginLogins: async id => { const p = mockPlugin(id); const logins = id === "vault" ? mockVaultLogins : id === "bitwarden" ? mockBitwardenLogins : []; return { service: p.services[0]?.name ?? id, logins: clone(logins), folders: [...new Set(logins.flatMap(login => login.folder ? [login.folder] : []))] }; },
     pluginLoginSecret: async (_id, loginId) => { const totp = mockVaultTotps.get(loginId); return { username: mockVaultLogins.find(login => login.id === loginId)?.username ?? "", password: "mock-vault-secret", ...(totp ? { totp } : {}) }; },
     savePluginLogin: async (id, body) => { const p = mockPlugin(id); const savedId = body.id ?? `vault-${mockVaultLogins.length + 1}`; if (id === "vault") { const existing = mockVaultLogins.find(login => login.id === body.id); if (existing) Object.assign(existing, { name: body.name, username: body.username, uris: body.uris, folder: body.folder, ...(body.totp !== undefined ? { hasTotp: Boolean(body.totp) } : {}) }); else mockVaultLogins.push({ id: savedId, name: body.name, username: body.username, uris: body.uris, ...(body.folder ? { folder: body.folder } : {}), hasPassword: true, hasTotp: Boolean(body.totp) }); if (body.totp !== undefined) { if (body.totp) mockVaultTotps.set(existing?.id ?? savedId, body.totp); else mockVaultTotps.delete(existing?.id ?? savedId); } } return { id: body.id ?? (id === "vault" ? savedId : `mock-${p.plugin.id}`) }; },
     deletePluginLogin: async (_id, loginId) => { const index = mockVaultLogins.findIndex(login => login.id === loginId); if (index >= 0) mockVaultLogins.splice(index, 1); mockVaultTotps.delete(loginId); return { ok: true as const }; },

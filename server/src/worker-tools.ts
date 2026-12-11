@@ -5,6 +5,7 @@ import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 function ok(text: string) {
@@ -144,7 +145,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
     name: "login",
     label: "登录",
     description: credentials
-      ? "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号或验证码这类只能用户本人完成的，请用户在云桌面里自己登录。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。"
+      ? "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号这类只能用户本人完成的，请用户在云桌面里自己登录；网站要两步验证码的也交给 login：密码管理器里存了两步验证密钥、插件开了「代填两步验证码」时 Hob 算出验证码填好，填不了时出卡请用户自己填，卡上写明原因。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。"
       : "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；登录信息所有助手共用，登一次就行。site 写哪个网站，reason 一句话写为什么要登录。",
     parameters: Type.Object({
       site: Type.String({ description: "网站网址或名称" }),
@@ -163,6 +164,29 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
         const card = loginCard(prepared, site, reason);
         return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, ...(card.detail ? { detail: card.detail } : {}), options: card.options, login: card.login }, signal));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
+}
+
+/** Worker 的存两步验证密钥工具：Hob 从页面读密钥、存进密码管理器、填确认码，密钥和验证码不经过模型。 */
+export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+  return {
+    name: "save_2fa_secret",
+    label: "存两步验证密钥",
+    description: SAVE_2FA_DESCRIPTION,
+    parameters: Type.Object({
+      site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+      account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+    }),
+    execute: async (_id, params: any, _signal) => {
+      if (sediment) return ok("沉淀时无需调用：把存两步验证密钥这一步写进技能，交给助手处理。");
+      const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+      const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+      try {
+        return ok(await saveTotpFromPage(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
       }

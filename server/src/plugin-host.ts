@@ -261,6 +261,10 @@ export class PluginHost {
   credentialRolesForPlugin(pluginId: string): PluginCredentialRole[] {
     return [...new Set(this.providersForPlugin(pluginId).map(provider => provider.role))];
   }
+  /** 这个凭据插件有没有开「代填两步验证码」：Hob 用存着的密钥算出验证码填进页面前先看它。 */
+  fillsTotp(pluginId: string): boolean {
+    return this.store.fillTotp(pluginId);
+  }
   private providersForPlugin(pluginId: string, role?: PluginCredentialRole): CredentialProvider[] {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return [];

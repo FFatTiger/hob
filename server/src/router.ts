@@ -1335,6 +1335,8 @@ export class RouterManager {
           showPageEnabled: tools.some((tool) => tool.name === "show_page"),
           desktopEnabled: desktopEnabled,
           credentialsEnabled: desktopEnabled && this.runtime.plugins.hasCredentialProvider(assistant.id),
+          // 和工具清单一致：有 save_2fa_secret 才讲开启两步验证怎么做
+          totpSetupEnabled: tools.some((tool) => tool.name === "save_2fa_secret"),
           models: this.promptModels(assistant.id, place),
           skills: visibleSkills(this.runtime, assistant.id, group),
           thinkingChoice: this.runtime.settings.settings.models.thinkingChoice,

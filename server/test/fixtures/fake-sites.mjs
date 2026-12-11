@@ -1,11 +1,22 @@
-// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页，给填写登录的端到端测试用。
+// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页、开启两步验证的页，给填写登录的端到端测试用。
 // 每个站点只显示「收到的值对不对」，不回显密码；收到的值留在内存里，由 startFakeSites() 的返回值交给测试核对。
 // 用法：node fake-sites.mjs --port 31882   或 import { startFakeSites } 后 await startFakeSites({ expected })。
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-const STYLE = `<style>body{font:16px/1.6 system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 20px;color:#222}label{display:block;margin:14px 0 4px}input{font:inherit;padding:6px 8px;width:100%;box-sizing:border-box}button{font:inherit;margin-top:16px;padding:6px 14px}.ok{color:#1a7f37}.bad{color:#c62828}.rule{color:#555;font-size:14px}</style>`;
+const STYLE = `<style>body{font:16px/1.6 system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 20px;color:#222}label{display:block;margin:14px 0 4px}input{font:inherit;padding:6px 8px;width:100%;box-sizing:border-box}button{font:inherit;margin-top:16px;padding:6px 14px}.ok{color:#1a7f37}.bad{color:#c62828}.rule{color:#555;font-size:14px}code{font:15px/1.5 ui-monospace,monospace;background:#f3f3f3;padding:2px 6px}</style>`;
+
+/** Example 银行（bank.example.org）的两步验证密钥：登录后出验证码页、开启两步验证的页都按它核对。 */
+export const BANK_TOTP = "KRSXG5CTMVRXEZLUKE3TG6ZA";
+
+/** 假网站自己算验证码（RFC 6238，SHA1，6 位，30 秒）：收当前和上一个周期的码，填和提交之间跨过周期也算对。 */
+export function bankTotpCodes(now = Date.now()) {
+  const decode = (text) => { const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0, value = 0; const bytes = []; for (const char of text.replace(/[\s=-]/g, "").toUpperCase()) { value = (value << 5) | A.indexOf(char); bits += 5; if (bits >= 8) { bits -= 8; bytes.push((value >>> bits) & 0xff); } } return Buffer.from(bytes); };
+  const counter = Math.floor(now / 30_000);
+  return [counter - 1, counter].map((count) => { const message = Buffer.alloc(8); message.writeBigUInt64BE(BigInt(count)); const digest = createHmac("sha1", decode(BANK_TOTP)).update(message).digest(); const offset = digest[digest.length - 1] & 0x0f; const binary = ((digest[offset] & 0x7f) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3]; return String(binary % 1_000_000).padStart(6, "0"); });
+}
 
 /** 一组站点各自的正确凭据：{ forum: { username, password }, community, books }，由调用方（假密码库）给。 */
 export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = {}, onReceived = () => {} } = {}) {
@@ -210,11 +221,42 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       return send(302, "", { location: "/" });
     }
 
-    // ---------- bank.example.org：登录以后出验证码页（只有验证码框） ----------
+    // ---------- bank.example.org：登录以后出验证码页（只有验证码框）；/login?mode=single 时账号、密码、验证码在同一页；/account/2fa 是开启两步验证的页 ----------
     if (site === "bank.example.org") {
-      if (url.pathname === "/login" && req.method === "GET") return send(200, page("Example 银行 · 登录", form("/verify", [["用户名", `<input type="text" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]], "下一步")));
-      if (url.pathname === "/verify" && req.method === "POST") { const id = `b${++sessionCounter}`; sessions.set(id, body.user); return send(200, page("Example 银行 · 验证码", form("/verify", [["短信验证码", `<input type="text" name="otp" autocomplete="one-time-code" required>`]], "验证")), { "set-cookie": "step=" + id + "; Path=/" }); }
-      if (url.pathname === "/verify" && req.method === "GET") return send(200, page("Example 银行 · 验证码", form("/verify", [["短信验证码", `<input type="text" name="otp" autocomplete="one-time-code" required>`]], "验证")));
+      const want = expected.bank ?? {};
+      const otpField = ["两步验证码", `<input type="text" name="otp" autocomplete="one-time-code" inputmode="numeric" required>`];
+      if (url.pathname === "/login" && req.method === "GET") {
+        if (url.searchParams.get("mode") === "single") return send(200, page("Example 银行 · 登录", form("/login", [["用户名", `<input type="text" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`], otpField])));
+        return send(200, page("Example 银行 · 登录", form("/verify", [["用户名", `<input type="text" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]], "下一步")));
+      }
+      // 同一页的登录：账号、密码、验证码一起核对
+      if (url.pathname === "/login" && req.method === "POST") {
+        const usernameOk = !want.username || body.user === want.username;
+        const passwordOk = Boolean(want.password) && body.password === want.password;
+        const otpOk = bankTotpCodes().includes(body.otp);
+        record("login", { username: body.user, usernameOk, passwordOk, passwordLength: body.password?.length ?? 0, otpOk });
+        if (usernameOk && passwordOk && otpOk) { const id = `b${++sessionCounter}`; sessions.set(id, body.user); return send(200, page("Example 银行 · 账户", `<p>验证通过，欢迎 ${body.user}。余额：1,024.50</p>`), { "set-cookie": `session=${id}; Path=/` }); }
+        return send(200, page("Example 银行 · 登录", `<p>登录失败：</p><ul><li>用户名 ${mark(usernameOk)}</li><li>密码 ${mark(passwordOk)}</li><li>两步验证码 ${mark(otpOk)}</li></ul><p><a href="/login?mode=single">重试</a></p>`));
+      }
+      if (url.pathname === "/verify" && req.method === "POST" && body.otp === undefined) { const id = `b${++sessionCounter}`; sessions.set(id, body.user); return send(200, page("Example 银行 · 验证码", form("/verify", [otpField], "验证")), { "set-cookie": "step=" + id + "; Path=/" }); }
+      if (url.pathname === "/verify" && req.method === "GET") return send(200, page("Example 银行 · 验证码", form("/verify", [otpField], "验证")));
+      // 验证码页提交：按密钥算当前（和上一个）周期的码核对
+      if (url.pathname === "/verify" && req.method === "POST") {
+        const otpOk = bankTotpCodes().includes(body.otp);
+        record("verify", { otpOk });
+        return send(200, page("Example 银行 · 验证码", otpOk ? `<p class="ok">验证通过，欢迎 ${sessions.get(cookies.step ?? "") ?? ""}。余额：1,024.50</p>` : "<p class=\"bad\">验证码不对。</p>"));
+      }
+      if (url.pathname === "/account/2fa" && req.method === "GET") {
+        const groups = BANK_TOTP.match(/.{4}/g).join(" ");
+        // ?qr=1 时只显示二维码，没有文字密钥也没有 otpauth:// 链接
+        const text = url.searchParams.get("qr") === "1" ? "" : `<p>扫不了二维码？<a href="otpauth://totp/Example%20%E9%93%B6%E8%A1%8C:lin%40example.com?secret=${BANK_TOTP}&issuer=Example%20%E9%93%B6%E8%A1%8C">手动输入密钥</a>，或者复制这串字：</p><p><code>${groups}</code></p>`;
+        return send(200, page("Example 银行 · 开启两步验证", `<p>用验证器应用扫描二维码，或者手动输入下面的密钥，然后填一次当前的验证码确认。</p><p><img alt="二维码" width="120" height="120" src="data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27120%27 height=%27120%27><rect width=%27120%27 height=%27120%27 fill=%27%23eee%27/></svg>"></p>${text}${form("/account/2fa", [["当前的验证码", `<input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" required>`]], "确认开启")}`));
+      }
+      if (url.pathname === "/account/2fa" && req.method === "POST") {
+        const otpOk = bankTotpCodes().includes(body.code);
+        record("2fa", { otpOk });
+        return send(200, page("Example 银行 · 开启两步验证", otpOk ? "<p class=\"ok\">两步验证已开启。</p>" : "<p class=\"bad\">验证码不对，没有开启。</p>"));
+      }
       return send(302, "", { location: "/login" });
     }
 

@@ -28,7 +28,6 @@ import {
   setJobKeepWork,
   shallow,
   togglePreviewFull,
-  stopJob,
   useApp,
   useAppSelect,
   type PanelPage,
@@ -38,6 +37,7 @@ import { fmtBytes, fmtDuration, fmtElapsed, fmtTokens, fmtWhen } from "../util.t
 import { Markdown } from "./Markdown.tsx";
 import { PanelHead } from "./PanelHead.tsx";
 import { Brief } from "./Brief.tsx";
+import { StopJobButton } from "./StopJobButton.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useDesktopScreens } from "../desktop-screens.ts";
 import { JOB_STATUS, StatusTag, jobStatusIcon, jobStatusMeta, sedimentText } from "./status-meta.tsx";
@@ -450,9 +450,7 @@ function ReplyBox({ job }: { job: Job }) {
           }}
         />
         {stop ? (
-          <button className="sendbtn stop" title={t("停止")} aria-label={t("停止")} onClick={() => void stopJob(job.id)}>
-            <Icon name="stop" size={16} />
-          </button>
+          <StopJobButton jobId={job.id} iconSize={16} variant="composer" />
         ) : (
           <button className="sendbtn" title={t("发送")} aria-label={t("发送")} disabled={!sendable} onClick={submit}>
             <Icon name="send" size={16} />

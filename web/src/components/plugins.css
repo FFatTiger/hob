@@ -10,6 +10,8 @@
 .plugin-market-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
 .plugin-source-filter { margin-top: var(--sp-8); flex-wrap: wrap; }
 .plugin-source-list { padding: var(--sp-3); background: var(--field); border-radius: var(--r-lg); }
+.plugin-source-confirm { display: flex; flex-direction: column; gap: var(--sp-4); margin-top: var(--sp-6); padding: var(--sp-6); border-radius: var(--r-md); background: var(--field); font-size: var(--fs-md); line-height: 1.5; }
+.plugin-source-confirm-actions { display: flex; justify-content: flex-end; gap: var(--sp-4); }
 .plugin-source-row { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-5); }
 .plugin-source-label { flex: 0 1 auto; max-width: 48%; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .plugin-source-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -2163,9 +2163,11 @@ svg.i {
 .jobcard .job-reply { background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 .jobcard .job-reply.selected { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
 .jobcard .job-stop { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.jobcard .job-stop.confirming { color: #fff; background: var(--danger); }
 @media (hover: hover) {
   .jobcard .job-reply:not(:disabled):hover { background: color-mix(in srgb, var(--text) var(--tint-3), transparent); }
   .jobcard .job-stop:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 18%, transparent); }
+  .jobcard .job-stop.confirming:not(:disabled):hover { background: var(--danger); opacity: 0.9; }
 }
 .att {
   display: flex;
@@ -4233,6 +4235,19 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   color: var(--text3);
   word-break: break-word;
 }
+.toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  max-width: min(520px, calc(100vw - 32px));
+  z-index: var(--z-toast);
+  pointer-events: none;
+}
 .toast {
   position: fixed;
   left: 50%;
@@ -4248,6 +4263,35 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
   z-index: var(--z-toast);
   animation: toast-in var(--t-mid) var(--ease-in);
+}
+.toast-stack > .toast {
+  position: static;
+  transform: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  max-width: 100%;
+  pointer-events: auto;
+  animation: toast-stack-in var(--t-mid) var(--ease-in);
+}
+.toast-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.toast-action {
+  flex: none;
+  padding: var(--sp-1) var(--sp-4);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--utext) 16%, transparent);
+  color: var(--utext);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .toast-action:hover {
+    background: color-mix(in srgb, var(--utext) 24%, transparent);
+  }
 }
 .push-prompt {
   position: fixed;
@@ -4418,6 +4462,9 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 @keyframes toast-in {
   from { opacity: 0; transform: translate(-50%, 8px) scale(0.96); }
+}
+@keyframes toast-stack-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
 }
 @keyframes drawer-out {
   to { opacity: 0; transform: translateX(26px); }
@@ -6956,6 +7003,20 @@ button.screen,
   background: var(--user);
   color: var(--utext);
   cursor: pointer;
+}
+.jd-comp .sendbtn.stop.confirming {
+  width: auto;
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  background: var(--danger);
+  color: #fff;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
 }
 .jd-comp .sendbtn:disabled {
   background: var(--sel);

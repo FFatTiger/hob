@@ -1,5 +1,6 @@
 // 设置整页：桌面左侧分栏导航 + 右侧内容，手机先列表再进入。
 import { Select } from "./Select.tsx";
+import { DialogShell } from "./DialogShell.tsx";
 import { Empty } from "./Empty.tsx";
 import { EmptyState } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
@@ -90,6 +91,7 @@ import {
   loadRules,
   loadFeedWatch,
   saveRules,
+  deleteGlobalRule,
   loadUsage,
   loadSkills,
   loadSkillImports,
@@ -428,7 +430,7 @@ function RulesSection() {
     {rules === null ? (error ? <ErrorState title={t("全局规则加载失败")} error={error} onRetry={() => void loadRules()} /> : <DelayedSkeleton kind="list" />) :
       <Group>
         <div className="group-card settings-card rules-card">
-          {rules.map((rule) => <GlobalRuleRow key={rule.id} rule={rule} busy={busy} onSave={(text) => change(rules.map((item) => item.id === rule.id ? { ...item, text } : item))} onDelete={() => void change(rules.filter((item) => item.id !== rule.id))} />)}
+          {rules.map((rule) => <GlobalRuleRow key={rule.id} rule={rule} busy={busy} onSave={(text) => change(rules.map((item) => item.id === rule.id ? { ...item, text } : item))} onDelete={() => void deleteGlobalRule(rule.id)} />)}
           <RuleAdd busy={busy} onAdd={(text) => change([...rules, { text }])} />
         </div>
       </Group>}
@@ -3373,14 +3375,20 @@ export function SkillsSection() {
 
 function SkillDetail({ skill, onDeleted, onRolledBack }: { skill: SkillView | undefined; onDeleted: (message: string) => void; onRolledBack: () => void }) {
   const [error, setError] = useState<string | null>(null);
+  const [rolledBack, setRolledBack] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  useEffect(() => {
+    setError(null);
+    setRolledBack(false);
+    setArchiving(false);
+  }, [skill?.name]);
   if (!skill) return <><SubBack label={t("技能")} /><div className="note">{t("技能不存在或已删除。")}</div></>;
   const remove = async () => {
-    if (!window.confirm(t("把技能「{name}」移到归档？它将不再出现在技能列表中，文件仍保留在归档目录。", { name: skill.title || skill.name }))) return;
+    setArchiving(false);
     try { await deleteSkill(skill.name); onDeleted(t("已把「{name}」移到归档", { name: skill.title || skill.name })); } catch (e) { setError(errText(e)); }
   };
   const rollback = async () => {
-    if (!window.confirm(t("把技能「{name}」回退到上一版？当前版本将保留在历史记录中。", { name: skill.title || skill.name }))) return;
-    try { await rollbackGeneralSkill(skill.name); setError(null); onRolledBack(); } catch (e) { setError(errText(e)); }
+    try { await rollbackGeneralSkill(skill.name); setError(null); setRolledBack(true); onRolledBack(); } catch (e) { setError(errText(e)); }
   };
   return (
     <>
@@ -3388,11 +3396,29 @@ function SkillDetail({ skill, onDeleted, onRolledBack }: { skill: SkillView | un
       <PageHead title={skill.title || skill.name} desc={skill.description} />
       <div className="sline">{skillSourceLabel(skill.source)}{skill.version ? t(" · 第 {version} 版", { version: skill.version }) : ""}{skill.updatedAt ? t(" · {when} 更新", { when: fmtWhen(skill.updatedAt) }) : ""}{skill.overridden ? t(" · 被优先级更高的同名技能覆盖") : ""}{skill.enabled ? "" : t(" · 已停用")}</div>
       <Markdown className="skill-doc fp-md markdown-body" text={skill.content} />
+      {rolledBack ? <div className="okline" role="status">{t("已回退到上一版，再点一次「回退到上一版」可恢复刚才的版本。")}</div> : null}
       {skill.source === "hob" ? (
         <SaveRow saved={false} error={error}>
           {skill.rollbackable ? <button className="hob-btn" onClick={() => void rollback()}>{t("回退到上一版")}</button> : null}
-          <button className="hob-btn hob-btn-danger" onClick={() => void remove()}>{t("移到归档")}</button>
+          <button className="hob-btn hob-btn-danger" onClick={() => setArchiving(true)}>{t("移到归档")}</button>
         </SaveRow>
+      ) : null}
+      {archiving ? (
+        <DialogShell
+          label={t("移到归档")}
+          title={t("移到归档")}
+          className="topic-mode-dialog"
+          onClose={() => setArchiving(false)}
+          onSubmit={(event) => { event.preventDefault(); void remove(); }}
+          actions={
+            <>
+              <button type="button" className="hob-btn" onClick={() => setArchiving(false)}>{t("取消")}</button>
+              <button type="submit" className="hob-btn hob-btn-danger">{t("确认归档")}</button>
+            </>
+          }
+        >
+          <div className="topic-mode-body">{t("把技能「{name}」移到归档？它将不再出现在技能列表中，文件仍保留在归档目录。", { name: skill.title || skill.name })}</div>
+        </DialogShell>
       ) : null}
     </>
   );

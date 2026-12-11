@@ -24,7 +24,7 @@ import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
 import { useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
-import { setSideCrowded, backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
+import { setSideCrowded, backPanel, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type NoticeItem, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
 import { sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
@@ -131,6 +131,7 @@ function pickAppShell(s: State) {
     phase: s.phase,
     error: s.error,
     notice: s.notice,
+    notices: s.notices,
     offline: s.offline,
     updateReady: s.updateReady,
     page: s.page,
@@ -257,12 +258,6 @@ function AppShell() {
       s.groups.reduce((sum, g) => sum + g.unread, 0);
     document.title = n > 0 ? `(${n}) Hob` : "Hob";
   }, [s.assistants, s.assistantTopics, s.groups]);
-
-  useEffect(() => {
-    if (!s.notice) return;
-    const timer = setTimeout(() => clearNotice(), 6000);
-    return () => clearTimeout(timer);
-  }, [s.notice]);
 
   // 桌面全局快捷键：⌘\ 切左栏、⌘. 切右栏、⇧⌘H 回首页、Alt+1~9 切置顶对话
   useEffect(() => {
@@ -418,8 +413,24 @@ function AppShell() {
 
   if (s.phase === "loading") return <div className="boot"><div className="boot-loading"><Avatar sprite="hob" size={92} motion="think" /><span className="activity-shimmer">{t("正在连接 Hob…")}</span></div></div>;
 
-  const toast = s.notice ? (
-    <div className="toast">{s.notice}</div>
+  const toastItems: NoticeItem[] = s.notices?.length ? s.notices : s.notice ? [{ id: 0, text: s.notice }] : [];
+  const toast = toastItems.length ? (
+    <div className="toast-stack" role="status" aria-live="polite">
+      {toastItems.map((item) => (
+        <div className="toast" key={item.id}>
+          <span className="toast-text">{item.text}</span>
+          {item.action ? (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => item.action?.onClick()}
+            >
+              {item.action.label}
+            </button>
+          ) : null}
+        </div>
+      ))}
+    </div>
   ) : s.updateReady ? (
     <button type="button" className="upd" onClick={() => void applyUpdate()}>
       {t("有新版本，点击更新")}

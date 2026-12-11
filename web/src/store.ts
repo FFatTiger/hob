@@ -186,6 +186,17 @@ export interface ScrollTarget {
   nonce: number;
 }
 
+export interface NoticeAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface NoticeItem {
+  id: number;
+  text: string;
+  action?: NoticeAction;
+}
+
 export interface State {
   stars: StarredMessage[];
   starsLoaded: boolean;
@@ -235,7 +246,8 @@ export interface State {
   storage: { stats: StorageStats | null; refreshing: boolean; cleaning: boolean; lastResult: CleanupRunResult | null; error: string | null };
   phase: "loading" | "login" | "ready" | "error";
   error: string | null; // 致命错误（无法连接后端）
-  notice: string | null; // 一次性的操作失败提示
+  notice: string | null; // 一次性的操作失败提示（兼容只读最后一条的调用方）
+  notices: NoticeItem[]; // 最多同时叠 3 条，各自计时
   offline: string | null; // 实时连接断开
   assistants: AssistantSummary[];
   assistantTopics: AssistantTopicSummary[];
@@ -466,6 +478,7 @@ function initial(): State {
     phase: "loading",
     error: null,
     notice: null,
+    notices: [],
     offline: null,
     assistants: [],
     assistantTopics: [],
@@ -666,8 +679,41 @@ function mobileWantsChat(): boolean {
 let themeExplicit = MOCK || themeFromUrl || storedTheme() !== null;
 const listeners = new Set<() => void>();
 
+let nextNoticeId = 1;
+const noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function cancelNoticeTimer(id: number) {
+  const timer = noticeTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+}
+
+function appendNoticeEntry(current: NoticeItem[], text: string, action?: NoticeAction): { notices: NoticeItem[]; id: number } {
+  const id = nextNoticeId++;
+  const next = [...current, { id, text, ...(action ? { action } : {}) }];
+  const trimmed = next.length > 3 ? next.slice(-3) : next;
+  if (next.length > 3) {
+    for (const dropped of next.slice(0, next.length - 3)) cancelNoticeTimer(dropped.id);
+  }
+  noticeTimers.set(id, setTimeout(() => dismissNotice(id), 6000));
+  return { notices: trimmed, id };
+}
+
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
-  state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+  const resolved = typeof patch === "function" ? patch(state) : patch;
+  if ("notice" in resolved && !("notices" in resolved)) {
+    if (resolved.notice) {
+      const { notices } = appendNoticeEntry(state.notices, resolved.notice);
+      state = { ...state, ...resolved, notices };
+    } else {
+      for (const item of state.notices) cancelNoticeTimer(item.id);
+      state = { ...state, ...resolved, notices: [] };
+    }
+  } else {
+    state = { ...state, ...resolved };
+  }
   listeners.forEach((l) => l());
 }
 
@@ -884,6 +930,19 @@ export async function loadModelsResult(): Promise<{ ok: true; view: ModelsView }
 /* ---------------- 全局规则 ---------------- */
 
 let rulesGeneration = 0;
+let rulesWrite: Promise<void> = Promise.resolve();
+
+function queueRulesWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = rulesWrite.then(fn, fn);
+  rulesWrite = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function insertAt<T>(list: T[], index: number, item: T): T[] {
+  const pos = Math.max(0, Math.min(index, list.length));
+  return [...list.slice(0, pos), item, ...list.slice(pos)];
+}
+
 export async function loadRules() {
   const generation = ++rulesGeneration;
   try {
@@ -898,12 +957,77 @@ export async function saveRules(rules: { id?: string; text: string }[]): Promise
   if (state.globalRules.busy) return false;
   set((s) => ({ globalRules: { ...s.globalRules, busy: true, error: null } }));
   try {
-    const saved = await api.saveRules(rules);
+    const saved = await queueRulesWrite(() => api.saveRules(rules));
     ++rulesGeneration;
     set({ globalRules: { rules: saved.rules, error: null, busy: false } });
     return true;
   } catch (e) {
     set((s) => ({ globalRules: { ...s.globalRules, busy: false, error: t("保存失败：{error}", { error: errText(e) }) } }));
+    return false;
+  }
+}
+
+async function restoreDeletedGlobalRule(rule: Rule, index: number): Promise<void> {
+  const before = state.globalRules.rules;
+  if (!before) return;
+  if (!before.some((item) => item.id === rule.id)) {
+    set((s) => ({ globalRules: { ...s.globalRules, rules: insertAt(s.globalRules.rules ?? [], index, rule), error: null } }));
+  }
+  try {
+    const saved = await queueRulesWrite(async () => {
+      const current = state.globalRules.rules ?? [];
+      const payload = current.some((item) => item.id === rule.id) ? current : insertAt(current, index, rule);
+      const next = await api.saveRules(payload.map((item) => ({ id: item.id, text: item.text })));
+      ++rulesGeneration;
+      return next;
+    });
+    set((s) => ({ globalRules: { ...s.globalRules, rules: saved.rules, error: null } }));
+  } catch (e) {
+    const message = t("恢复失败：{error}", { error: errText(e) });
+    set((s) => ({
+      globalRules: { ...s.globalRules, rules: (s.globalRules.rules ?? []).filter((item) => item.id !== rule.id), error: message },
+      notice: message,
+    }));
+  }
+}
+
+/** 立刻删除全局规则，并在提示条提供 6 秒撤销，点撤销把规则放回原位置。 */
+export async function deleteGlobalRule(id: string): Promise<boolean> {
+  const current = state.globalRules.rules;
+  if (!current) return false;
+  const index = current.findIndex((rule) => rule.id === id);
+  if (index < 0) return false;
+  const removed = current[index]!;
+  set((s) => ({
+    globalRules: { ...s.globalRules, rules: (s.globalRules.rules ?? []).filter((rule) => rule.id !== id), error: null },
+  }));
+  let undone = false;
+  const noticeId = setNotice(t("已删除规则"), {
+    label: t("撤销"),
+    onClick: () => {
+      undone = true;
+      dismissNotice(noticeId);
+      void restoreDeletedGlobalRule(removed, index);
+    },
+  });
+  try {
+    const saved = await queueRulesWrite(async () => {
+      const latest = state.globalRules.rules ?? [];
+      const next = await api.saveRules(latest.map((item) => ({ id: item.id, text: item.text })));
+      ++rulesGeneration;
+      return next;
+    });
+    if (!undone) set((s) => ({ globalRules: { ...s.globalRules, rules: saved.rules, error: null } }));
+    return true;
+  } catch (e) {
+    if (!undone) {
+      dismissNotice(noticeId);
+      set((s) => {
+        const existing = s.globalRules.rules ?? [];
+        const next = existing.some((item) => item.id === removed.id) ? existing : insertAt(existing, index, removed);
+        return { globalRules: { ...s.globalRules, rules: next, error: t("保存失败：{error}", { error: errText(e) }) } };
+      });
+    }
     return false;
   }
 }
@@ -5266,13 +5390,24 @@ export function closeSheet() {
   set({ sheet: false });
 }
 
-export function clearNotice() {
-  set({ notice: null });
+export function dismissNotice(id?: number) {
+  if (id === undefined) {
+    for (const item of state.notices) cancelNoticeTimer(item.id);
+    set({ notice: null, notices: [] });
+    return;
+  }
+  cancelNoticeTimer(id);
+  const next = state.notices.filter((item) => item.id !== id);
+  set({ notices: next, notice: next.at(-1)?.text ?? null });
 }
 
-/** 一次性提示（操作失败的原因等），由底部浮层显示。 */
-export function setNotice(text: string) {
-  set({ notice: text });
+export const clearNotice = dismissNotice;
+
+/** 一次性提示（操作失败的原因等），由底部浮层显示；支持带一个操作按钮。 */
+export function setNotice(text: string, action?: NoticeAction): number {
+  const { notices, id } = appendNoticeEntry(state.notices, text, action);
+  set({ notice: text, notices });
+  return id;
 }
 
 /** 新版本已就绪：只提示，等用户点更新。 */

@@ -48,6 +48,7 @@ export const pluginsEn = {
   "添加插件源": "Add plugin source",
   "检查更新": "Check for updates",
   "移除": "Remove",
+  "确认移除": "Confirm removal",
   "移除「{name}」？已经装上的插件不受影响。": "Remove “{name}”? Installed plugins won't be affected.",
   "仓库地址或索引 JSON 地址": "Repository or index JSON URL",
   "fork 官方仓库 FFatTiger/hob-plugins 就能建自己的源。": "Fork the official FFatTiger/hob-plugins repository to create your own source.",

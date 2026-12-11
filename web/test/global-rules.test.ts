@@ -80,4 +80,32 @@ describe("全局规则设置", () => {
     expect(load).toHaveBeenCalledTimes(1);
     stop();
   });
+
+  it("删除全局规则立即移除并在提示条给撤销，点撤销把规则放回原位", async () => {
+    let rules = [
+      { id: "r1", text: "第一条", changedAt: "2026-01-01T00:00:00.000Z" },
+      { id: "r2", text: "第二条", changedAt: "2026-01-01T00:00:00.000Z" },
+      { id: "r3", text: "第三条", changedAt: "2026-01-01T00:00:00.000Z" },
+    ];
+    vi.spyOn(realApi, "rules").mockImplementation(async () => ({ rules: structuredClone(rules) }));
+    const save = vi.spyOn(realApi, "saveRules").mockImplementation(async (next) => {
+      rules = next.map((rule, i) => ({ ...rule, id: rule.id ?? `new-${i}`, changedAt: new Date().toISOString() }));
+      return { rules: structuredClone(rules) };
+    });
+    const store = await import("../src/store.ts");
+    setLocale("zh-CN");
+    store.clearNotice();
+    await store.loadRules();
+
+    expect(await store.deleteGlobalRule("r2")).toBe(true);
+    expect(store.getState().globalRules.rules?.map((r) => r.id)).toEqual(["r1", "r3"]);
+    const undoNotice = store.getState().notices.at(-1);
+    expect(undoNotice?.text).toBe("已删除规则");
+    expect(undoNotice?.action?.label).toBe("撤销");
+
+    undoNotice!.action!.onClick();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(store.getState().globalRules.rules?.map((r) => r.id)).toEqual(["r1", "r2", "r3"]);
+    expect(store.getState().notices).toHaveLength(0);
+  });
 });

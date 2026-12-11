@@ -580,4 +580,55 @@ describe("CardView", () => {
     expect(html).toContain("hob-btn hob-btn-ghost");
     expect(html).toContain("hob-btn hob-btn-primary");
   });
+
+  it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{
+          id: "c-fixes",
+          owner: { type: "assistant", assistantId: "hob" },
+          status: "open",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          card: {
+            schema: "2.0",
+            header: { title: "交互细节检查" },
+            body: {
+              elements: [
+                {
+                  tag: "form",
+                  name: "check_form",
+                  elements: [
+                    {
+                      tag: "select_static",
+                      name: "room",
+                      label: "活动室",
+                      options: [
+                        { text: "南馆多功能厅 · 40 座 · 带双屏投影", value: "south" },
+                        { text: "东馆阶梯教室 · 28 座 · 带无线麦", value: "east" },
+                      ],
+                      initial_option: "south",
+                    },
+                    { tag: "checker", name: "same1", text: "对外开放社区居民报名", checked: true },
+                    { tag: "checker", name: "same2", label: "开启提醒", text: "开启提醒" },
+                    { tag: "checker", name: "diff", label: "通知方式", text: "活动开始前 1 小时提醒" },
+                  ],
+                },
+              ],
+            },
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    // 单选列表行只有左侧圆点，不再在右侧画重复的对勾
+    expect(html).toContain('hc-radio-dot on');
+    expect(html).not.toMatch(/hc-option-row active[\s\S]*?<svg/);
+    // 开关无独立 label 或 label 与 text 相同时只显示一次
+    expect(html.match(/对外开放社区居民报名/g)?.length).toBe(1);
+    expect(html.match(/开启提醒/g)?.length).toBe(1);
+    // 开关 label 与 text 不同时两者都保留
+    expect(html).toContain("通知方式");
+    expect(html).toContain("活动开始前 1 小时提醒");
+  });
 });

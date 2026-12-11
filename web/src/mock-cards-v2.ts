@@ -1,7 +1,7 @@
 import type { Card, CardRecord } from "../../shared/types.ts";
 
 /**
- * ?mock=1&scene=cards-v2 / cards-v2-dark（配合 &cardshell=a|b|c）：
+ * ?mock=1&scene=cards-v2 / cards-v2-dark：
  * 覆盖全部新语义组件（stat、badge、item、progress、callout）和升级后的表格/表单/按钮，
  * 并包含「气泡 → 卡片 → 气泡」连在一起的回复效果。所有内容均现编、跨多个领域。
  */

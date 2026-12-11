@@ -199,7 +199,7 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
   | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired"
-  // 407：新语义组件与三种卡片外壳演示（浅色、深色、群聊头像对齐）
+  // 407：新语义组件卡片演示（浅色、深色、群聊头像对齐）
   | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */

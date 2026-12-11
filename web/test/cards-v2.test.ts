@@ -65,13 +65,26 @@ describe("407 卡片样式与手机交互", () => {
     await server?.close();
   });
 
-  it("桌面端演示场景出现全部新组件，三种外壳参数切换样式明显不同", async () => {
+  it("桌面端演示场景出现全部新组件，使用白底细边框圆角卡片样式", async () => {
     const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
     const page = await context.newPage();
     page.setDefaultTimeout(60_000);
     try {
-      await page.goto(`${base}/?mock=1&scene=cards-v2&cardshell=b`, { waitUntil: "load" });
+      await page.goto(`${base}/?mock=1&scene=cards-v2`, { waitUntil: "load" });
       await page.waitForSelector(".msgs .hc");
+
+      const shell = await page.evaluate(() => {
+        const el = document.querySelector<HTMLElement>(".msgs .hc")!;
+        const cs = getComputedStyle(el);
+        return {
+          bg: cs.backgroundColor,
+          borderWidth: cs.borderTopWidth,
+          radius: cs.borderTopLeftRadius,
+        };
+      });
+      expect(shell.bg).toBe("rgb(255, 255, 255)");
+      expect(shell.borderWidth).toBe("1px");
+      expect(shell.radius).toBe("20px");
 
       const seen = new Set<string>();
       const scroller = page.locator(".msgs").first();
@@ -104,42 +117,19 @@ describe("407 卡片样式与手机交互", () => {
       ]) {
         expect(seen.has(expected), `演示场景里缺少 ${expected}`).toBe(true);
       }
-
-      const shellStyle = async (shell: "a" | "b" | "c") => {
-        await page.goto(`${base}/?mock=1&scene=cards-v2&cardshell=${shell}`, { waitUntil: "load" });
-        await page.waitForSelector(".msgs .hc");
-        return page.evaluate(() => {
-          const el = document.querySelector<HTMLElement>(".msgs .hc")!;
-          const cs = getComputedStyle(el);
-          return {
-            attr: document.documentElement.dataset.cardshell,
-            bg: cs.backgroundColor,
-            borderWidth: cs.borderTopWidth,
-          };
-        });
-      };
-      const a = await shellStyle("a");
-      const b = await shellStyle("b");
-      const c = await shellStyle("c");
-      expect(a.attr).toBe("a");
-      expect(b.attr).toBe("b");
-      expect(c.attr).toBe("c");
-      expect(a.bg).not.toBe(b.bg);
-      expect(b.borderWidth).toBe("1px");
-      expect(c.bg).toBe("rgba(0, 0, 0, 0)");
     } finally {
       await context.close();
     }
   }, TIMEOUT);
 
-  it("手机端点击区不小于 44px、输入框字号不小于 16px、宽表首列固定、长选项弹出底部面板", async () => {
+  it("手机端点击区不小于 44px、输入框字号不小于 16px、宽表首列固定、长选项底部面板盖住顶栏、单选与开关不重复", async () => {
     const context = await browser.newContext({ viewport: PHONE, hasTouch: true, locale: "zh-CN" });
     const page = await context.newPage();
     page.setDefaultTimeout(60_000);
     await page.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
     await useTouchMedia(page);
     try {
-      await page.goto(`${base}/?mock=1&scene=cards-v2&cardshell=b`, { waitUntil: "load" });
+      await page.goto(`${base}/?mock=1&scene=cards-v2`, { waitUntil: "load" });
       await page.waitForSelector(".mmsgs .hc");
 
       // 检查宽表格首列粘性固定
@@ -147,7 +137,7 @@ describe("407 卡片样式与手机交互", () => {
       const stickyPos = await tableCard.locator(".hc-table-sticky th:first-child").evaluate((el) => getComputedStyle(el).position);
       expect(stickyPos).toBe("sticky");
 
-      // 检查表单卡片的输入框字号、触屏点击区高度、校验提示、以及长选项底部选择面板
+      // 检查表单卡片的输入框字号、触屏点击区高度、单选无重复勾、开关无重复标题、校验提示、以及底部选择面板覆盖顶栏
       const formCard = await scrollToCard(page, ".mmsgs", "科普分享会场地预约");
       const metrics = await formCard.evaluate((card) => {
         const inputs = [...card.querySelectorAll<HTMLElement>(".hc-input, .hc-select-button, .hc-date")].map((el) => ({
@@ -167,8 +157,14 @@ describe("407 卡片样式与手机交互", () => {
           const hitHeight = after.content && after.content !== "none" ? rect.height - top - bottom : rect.height;
           return { text: el.textContent?.trim() ?? "", hitHeight };
         });
-        return { inputs, controls, chips };
+        const radioSvgs = card.querySelectorAll(".hc-option-row.active > svg").length;
+        const checkerField = card.querySelector(".hc-field:has(.hc-checker)");
+        const checkerOuterLabel = checkerField?.querySelector(".hc-label")?.textContent?.trim() ?? null;
+        return { inputs, controls, chips, radioSvgs, checkerOuterLabel };
       });
+
+      expect(metrics.radioSvgs).toBe(0);
+      expect(metrics.checkerOuterLabel).toBeNull();
 
       expect(metrics.inputs.length).toBeGreaterThan(0);
       for (const item of metrics.inputs) {
@@ -182,9 +178,26 @@ describe("407 卡片样式与手机交互", () => {
         expect(chip.hitHeight, `胶囊「${chip.text}」点击区高度小于 44px`).toBeGreaterThanOrEqual(43.5);
       }
 
-      // 点击 8 个选项的单选：弹出底部面板并选一项
+      // 点击 8 个选项的单选：弹出底部面板并验证遮罩盖住顶栏头像和返回键
       await formCard.locator(".hc-field", { hasText: "可选时段" }).locator(".hc-select-button").click();
       await page.waitForSelector(".hc-sheet");
+      const maskCoversHeader = await page.evaluate(() => {
+        const back = document.querySelector<HTMLElement>(".chead.mobile .chead-btn.left");
+        const av = document.querySelector<HTMLElement>(".chead.mobile .ccap-face");
+        const hitAt = (el: HTMLElement | null) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.className ?? null;
+        };
+        return {
+          z: Number(getComputedStyle(document.querySelector(".hc-sheet-mask")!).zIndex),
+          backHit: hitAt(back),
+          avHit: hitAt(av),
+        };
+      });
+      expect(maskCoversHeader.z).toBeGreaterThanOrEqual(1300);
+      expect(maskCoversHeader.backHit).toBe("hc-sheet-mask");
+      expect(maskCoversHeader.avHit).toBe("hc-sheet-mask");
       expect(await page.locator(".hc-sheet-opt").count()).toBe(8);
       await page.locator(".hc-sheet-opt", { hasText: "周六 14:00" }).click();
       await page.waitForSelector(".hc-sheet", { state: "detached" });

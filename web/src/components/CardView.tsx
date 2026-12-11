@@ -632,7 +632,7 @@ function CardInputControl({
   }
   if (element.tag === "multi_select_static") {
     const options = element.options ?? [];
-    const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 8 && options.every((option: any) => cardText(option.text).length <= 8));
+    const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 6 && options.every((option: any) => cardText(option.text).length <= 8));
     if (compact) {
       const selected = Array.isArray(value) ? value.map(String) : [];
       return <>

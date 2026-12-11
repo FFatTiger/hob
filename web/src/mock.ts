@@ -132,6 +132,7 @@ import { faceById } from "../../shared/faces.ts";
 import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
+import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.28.0" };
@@ -197,7 +198,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 380：卡片答完、结束以后保留内容的三种状态对照（单问题卡、多问题卡、助手表单卡）
   | "cards-380-single-pending" | "cards-380-single-answered" | "cards-380-single-expired"
   | "cards-380-multi-pending" | "cards-380-multi-answered" | "cards-380-multi-expired"
-  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired";
+  | "cards-380-form-pending" | "cards-380-form-answered" | "cards-380-form-expired"
+  // 407：新语义组件与三种卡片外壳演示（浅色、深色、群聊头像对齐）
+  | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -207,6 +210,10 @@ export const SCENE_UI: Record<
   "cards-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "cards-gallery": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-gallery-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "cards-v2": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-v2-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "cards-v2-group": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "cards-v2-group-dark": { sel: null, gsel: "g-home", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -2805,6 +2812,42 @@ cp now.txt "$seen"`,
       { kind: "assistant" as const, id: `gallery-label-${index}`, at: minsAgo(60 - index), text: `${index + 1}. ${GALLERY[index]!.label}` },
       { kind: "card" as const, id: `gallery-item-${index}`, at: minsAgo(60 - index), cardId: record.id },
     ]);
+  }
+
+  if (scene === "cards-v2" || scene === "cards-v2-dark") {
+    const now = new Date().toISOString();
+    const records = cardsV2Records(now);
+    for (const record of records) cards[record.id] = record;
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    const flow: Item[] = [];
+    CARDS_V2_ENTRIES.forEach((entry, index) => {
+      const baseMin = 40 - index * 5;
+      if (entry.userBefore) flow.push({ kind: "user", id: `${entry.id}-u`, at: minsAgo(baseMin), text: entry.userBefore });
+      if (entry.bubbleBefore) flow.push({ kind: "assistant", id: `${entry.id}-b1`, at: minsAgo(baseMin), text: entry.bubbleBefore });
+      flow.push({ kind: "card", id: `${entry.id}-c`, at: minsAgo(baseMin), cardId: entry.id });
+      if (entry.bubbleAfter) flow.push({ kind: "assistant", id: `${entry.id}-b2`, at: minsAgo(baseMin), text: entry.bubbleAfter });
+    });
+    items.hob = flow;
+  }
+
+  if (scene === "cards-v2-group" || scene === "cards-v2-group-dark") {
+    const now = new Date().toISOString();
+    const records = cardsV2Records(now, "g-home");
+    for (const record of records) cards[record.id] = record;
+    homeItems.length = 0;
+    const first = CARDS_V2_ENTRIES[0]!;
+    const second = CARDS_V2_ENTRIES[1]!;
+    homeItems.push(
+      { kind: "user", id: "gv2-u1", at: minsAgo(15), text: first.userBefore!, speaker: "user" },
+      { kind: "assistant", id: "gv2-b1", at: minsAgo(14), text: first.bubbleBefore!, speaker: "hob" },
+      { kind: "card", id: "gv2-c1", at: minsAgo(14), cardId: first.id, speaker: "hob" },
+      { kind: "assistant", id: "gv2-b2", at: minsAgo(14), text: first.bubbleAfter!, speaker: "hob" },
+      { kind: "user", id: "gv2-u2", at: minsAgo(8), text: second.userBefore!, speaker: "user" },
+      { kind: "assistant", id: "gv2-b3", at: minsAgo(7), text: "我按仓单逐项核对了一遍，当前备货状态如下：", speaker: "house" },
+      { kind: "card", id: "gv2-c2", at: minsAgo(7), cardId: second.id, speaker: "house" },
+      { kind: "assistant", id: "gv2-b4", at: minsAgo(7), text: "提袋那项点「补订」后我会直接联系包装厂加急发同城闪送。", speaker: "house" },
+    );
   }
 
   if (scene === "cards-doc" || scene === "cards-doc-dark") {

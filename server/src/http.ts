@@ -62,6 +62,7 @@ import { deleteTopicRule, hiddenRules as topicHiddenRules, resetTopicRule, setTo
 import { verifyPassword } from "./password.ts";
 import { webhookError } from "./webhooks.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
+import { replyPlainText } from "../../shared/inline-cards.ts";
 import type { WebhookInput, WebhookPatch } from "../../shared/webhooks.ts";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_PATH_PREFIX } from "../../shared/webhooks.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -317,7 +318,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     } while (!item && before);
     if (!item || (item.kind !== "user" && item.kind !== "assistant") || !item.text.trim() || (item.kind === "assistant" && item.streaming)) return c.json({ error: "原消息已不在，或不能收藏" }, 404);
     const speaker = "speaker" in item ? String(item.speaker) : item.kind === "user" ? "user" : assistantTopic ? assistantTopic.assistantId : ref.id;
-    const star = store.saveStar({ conversation: ref, itemId: item.id, speaker, at: item.at, starredAt: new Date().toISOString(), text: item.text });
+    // 助手回复里写的卡片换成文字：收藏的是用户看得到的内容
+    const star = store.saveStar({ conversation: ref, itemId: item.id, speaker, at: item.at, starredAt: new Date().toISOString(), text: item.kind === "assistant" ? replyPlainText(item.text) : item.text });
     bus.emit({ type: "stars" });
     return c.json({ star });
   });

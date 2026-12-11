@@ -316,8 +316,8 @@ describe("react 工具", () => {
       const baseOpts = { timezone: "Asia/Shanghai", aboutYou: { name: "", language: "", notes: "" }, memory: "off" as const };
       const singlePrompt = buildSystemPrompt(hob.runtime.store, "hob", baseOpts);
       const memberPrompt = buildSystemPrompt(hob.runtime.store, "analyst", { ...baseOpts, group });
-      expect(singlePrompt).toContain(`没有这样的话就不写，直接结束这一轮。\n\n${expected}`);
-      expect(memberPrompt).toContain(`没有这样的话就不写，直接结束这一轮。\n\n${expected}`);
+      expect(singlePrompt).toContain(`卡片之外只写卡片里没有、又需要现在告诉用户的话。\n\n${expected}`);
+      expect(memberPrompt).toContain(`卡片之外只写卡片里没有、又需要现在告诉用户的话。\n\n${expected}`);
     } finally {
       hob.close();
     }

@@ -450,7 +450,8 @@ function saveGroupPrefs(prefs: Record<string, GroupPrefs>) {
   localStorage.setItem(GROUP_PREFS_KEY, JSON.stringify(prefs));
 }
 
-const themeFromUrl = params.get("dark") === "1";
+/** 演示和截图可以用 ?dark=1 / ?light=1 固定主题（不然跟随系统）。 */
+const themeFromUrl = params.get("dark") === "1" ? "dark" : params.get("light") === "1" ? "light" : undefined;
 /** 手机打开先看首页；演示和测试可以用 ?tab=chats / ?tab=me 指定。 */
 function initialTab(): MobileTab {
   const tab = params.get("tab");
@@ -667,7 +668,7 @@ function initial(): State {
   const pParam = params.get("panel");
   if (pParam) { const panel = parsePanel(pParam); state.panelStack = panel.kind === "now" ? [] : [panel]; }
   if (params.get("collapsed") === "1") state.collapsed = true;
-  if (themeFromUrl) state.theme = "dark";
+  if (themeFromUrl) state.theme = themeFromUrl;
   return state;
 }
 

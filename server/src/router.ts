@@ -47,7 +47,8 @@ import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
-import { cardInteractive, cardSummary, cardTitle } from "./cards.ts";
+import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
+import { cardIsInteractive, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -107,7 +108,6 @@ const TERMINATING_TOOLS = new Set([
   "login",
   "fill_new_password",
   "request_secret",
-  "send_card",
   "message_assistant",
   "message_group",
   "hand_back",
@@ -225,7 +225,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_card", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
+  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
   "open_topic", "close_topic", "report_back",
 ]);
@@ -1789,11 +1789,11 @@ export class RouterManager {
     if (event.type === "message_end" && event.message.role === "assistant") {
       const rawText = errorEcho(event.message) ? "" : messageText(event.message.content).trim();
       const text = redactWebhookSecrets(rawText);
-      // 推送正文用用户看得到的文字：NO_REPLY 这个词不出现；以它收尾的一轮整轮不出声
+      // 推送正文用用户看得到的文字：NO_REPLY 这个词不出现；以它收尾的一轮整轮不出声；正文里的卡片换成它的文字
       if (text) {
         state.turnSilent = saysNoReply(text);
         const shown = stripNoReply(text);
-        if (shown && !state.turnSilent) state.turnLastText = shown;
+        if (shown && !state.turnSilent) state.turnLastText = replyPlainText(shown);
       }
       if (!state.place.groupId && state.memoryTurn && !state.memoryTurn.skip) {
         if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
@@ -1805,12 +1805,13 @@ export class RouterManager {
             const silent = saysNoReply(text);
             state.memoryTurn.silent = silent;
             const shown = stripNoReply(text);
-            if (shown && !silent) state.memoryTurn.replyParts.push(shown);
+            if (shown && !silent) state.memoryTurn.replyParts.push(replyPlainText(shown));
           }
         }
       }
       if (state.place.groupId) {
-        this.runtime.groups?.settle(state.place.groupId, state.assistantId, text);
+        // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
+        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text)) state.turnDispatched = true;
         return;
       }
       const streaming = state.streaming;
@@ -1826,8 +1827,34 @@ export class RouterManager {
         if (!state.place.groupId) setTimeout(() => this.syncSessionHead(assistantId, state.place), 0);
         return;
       }
-      // pi 在 message_end 之后才把消息写进会话文件，等一拍再按条目发，内容和 id 才和刷新后一致
-      setTimeout(() => this.emitSettledAssistant(assistantId, clean, streaming?.itemId, state.place), 0);
+      // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+      const parsed = parseReply(clean);
+      const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
+      const interactiveIds: string[] = [];
+      const cards = parsed.segments.flatMap((s) => {
+        if (s.type !== "card") return [];
+        if (!cardIsInteractive(s.card)) return [null];
+        const id = this.recordInlineCard(assistantId, state.place, s.card);
+        interactiveIds.push(id);
+        return [id];
+      });
+      this.noteCardIssues(state, parsed.issues);
+      // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
+      if (interactiveIds.length) {
+        state.turnDispatched = true;
+        for (const id of interactiveIds) {
+          const record = this.store.card(id);
+          if (record) pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: id, place: state.place, title: cardTitle(record.card) });
+        }
+      }
+      // pi 在 message_end 之后才把消息写进会话文件，等一拍再追加卡片记录的对应关系（要排在消息后面）并按条目发，内容和 id 才和刷新后一致
+      setTimeout(() => {
+        if (cards.some((id) => id !== null) && state.manager) {
+          state.manager.appendCustomEntry(ITEM_UPDATE_TYPE, { id: itemId, cards });
+          this.itemCache.delete(state.key);
+        }
+        this.emitSettledAssistant(assistantId, clean, itemId, state.place);
+      }, 0);
     }
   }
 
@@ -2371,6 +2398,38 @@ export class RouterManager {
     const safe = redactDeep(record);
     this.store.saveCard(safe);
     this.bus.emit({ type: "card", card: safe });
+  }
+
+  /**
+   * 回复正文里写的一张交互卡片：建记录（状态、提交的值都在它上面），不另往时间线加条目——卡片就在那条回复里显示。
+   * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
+   */
+  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
+    const validated = validateCard(card);
+    const record: CardRecord = {
+      id: newId("c-"),
+      owner: { type: "assistant", assistantId },
+      ...placeFields(place),
+      card: validated.ok ? validated.value.card : card,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    const safe = redactDeep(record);
+    this.store.saveCard(safe);
+    this.bus.emit({ type: "card", card: safe });
+    return record.id;
+  }
+
+  /** 卡片写法上的问题：记进会话（不开一轮），模型下一轮看得到哪里写错了、该怎么写。没有问题就什么都不记。 */
+  private noteCardIssues(state: RouterState, issues: Parameters<typeof formatCardIssues>[0]): void {
+    const note = formatCardIssues(issues);
+    if (!note || !state.session) return;
+    const assistantId = state.assistantId;
+    const place = state.place;
+    setTimeout(() => {
+      if (state.disposed || this.disposed || !state.session) return;
+      state.session!.sendCustomMessage({ customType: CONTEXT_TYPE, content: `${nowBlock(this.runtime, assistantId, place)}\n\n[hob-event] ${note}`, display: false }, { triggerTurn: false }).catch((error) => console.error("记卡片写法问题失败：", error));
+    }, 0);
   }
 
   /** 插件出的卡（回调卡、MCP 表单卡）放进对话，返回卡片 id；之后用 actions 的 settlePluginCard 结算。 */
@@ -3482,7 +3541,7 @@ export class RouterManager {
       page.filter((item) => item.kind === "question").map((item) => (item as { approvalId: string }).approvalId),
     );
     const cardIds = new Set(
-      page.filter((item) => item.kind === "card").map((item) => (item as { cardId: string }).cardId),
+      page.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
     );
     const ids = new Set(page.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
     const delegations = ids.size ? this.store.delegations().filter((item) => ids.has(item.id)) : [];

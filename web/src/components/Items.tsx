@@ -68,6 +68,8 @@ import { Disclosure } from "./Disclosure.tsx";
 import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
+import type { CardRecord } from "../../../shared/types.ts";
+import { cardIsInteractive, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -994,6 +996,33 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
   return card ? <CardView record={card} fresh={fresh} itemId={itemId} /> : null;
 });
 
+/**
+ * 回复正文里写的一张卡片。交互卡片按服务端记录显示（提交后锁成「已提交」，刷新了也还是）；
+ * 记录还没建好（正在写）或是纯展示的卡片时，直接用解析出来的内容画，不能操作。
+ */
+const InlineCard = memo(function InlineCard({ card, recordId, streaming }: { card: CardRecord["card"]; recordId: string | null; streaming: boolean }) {
+  const record = useAppSelect((s) => (recordId ? s.cards[recordId] : undefined));
+  if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
+  const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
+  return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
+});
+
+/** 助手的一条回复切成几块：文字照旧走表格拆分，正文里的 `<card>` 按顺序画成卡片（气泡 → 卡片 → 气泡）。 */
+function replyParts(text: string, streaming: boolean): { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] {
+  const { segments } = parseReply(text, { streaming });
+  const out: { part: { table: boolean; md: string }; card: Extract<ReplySegment, { type: "card" }> | null; cardIndex: number }[] = [];
+  let cards = 0;
+  for (const segment of segments) {
+    if (segment.type === "card") {
+      out.push({ part: { table: false, md: "" }, card: segment, cardIndex: cards });
+      cards += 1;
+      continue;
+    }
+    for (const part of splitTables(segment.text)) out.push({ part, card: null, cardIndex: -1 });
+  }
+  return out;
+}
+
 const ItemView = memo(function ItemView({
   item,
   inlineDraftId,
@@ -1100,6 +1129,7 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
+    const parts = item.streaming || item.text.includes("<card") ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
     return (
       <>
         {item.routine ? (
@@ -1112,21 +1142,21 @@ const ItemView = memo(function ItemView({
         <div className="message-row" data-item-id={item.id} onPointerDown={startTouch} onContextMenu={preventMenu}>
           {swipeIcon}
           <div className={`hov msg${enter}`}>
-          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；第一块接住滑动回复和菜单定位 */}
-          {splitTables(item.text).map((part, i, parts) =>
-            part.table ? (
-              <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-                <Markdown text={part.md} />
-              </div>
-            ) : (
-              <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
-                {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
-                <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
-                {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
-              </div>
-            ),
-          )}
-          <Tools text={item.text} itemId={item.id} />
+          {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
+          {parts.map(({ part, card, cardIndex }, i) => card ? (
+            <InlineCard key={`c${i}`} card={card.card} recordId={item.cards?.[cardIndex] ?? null} streaming={card.streaming} />
+          ) : part.table ? (
+            <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+              <Markdown text={part.md} />
+            </div>
+          ) : (
+            <div key={i} className={`b${inlineDraftId && i === parts.length - 1 ? " wide" : ""}`} ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
+              {i === 0 && item.quote ? <button className={`quote${quoteSenderName ? " named" : ""}`} onClick={(event) => jumpToQuote(event, item.quote!.itemId)}>{quoteSenderName ? t("{name}：", { name: quoteSenderName }) : ""}{item.quote.text}</button> : null}
+              <Markdown text={part.md} streaming={item.streaming && i === parts.length - 1} mentions={mentions} />
+              {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
+            </div>
+          ))}
+          <Tools text={item.text.includes("<card") ? replyPlainText(item.text) : item.text} itemId={item.id} />
           </div>
         </div>
       </>

@@ -314,7 +314,7 @@ describe("票 D 回流：任务、提问、超时与跨会话管理", () => {
 });
 
 describe("票 D 回流：提问卡、卡片、文件、图片、页面与知识库", () => {
-  it("话题 A 的 ask_user、send_card 记 topicId 且答案/操作回到话题 A；文件、生图、页面与上传进话题并带知识库 source.topicId", async () => {
+  it("话题 A 的 ask_user、正文里的交互卡片记 topicId 且答案/操作回到话题 A；文件、生图、页面与上传进话题并带知识库 source.topicId", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const aid = "writer";
@@ -339,15 +339,19 @@ describe("票 D 回流：提问卡、卡片、文件、图片、页面与知识�
       expect(hob.runtime.router.items(aid, {}, { topicId: topicA.id }).items.some((item) => item.kind === "assistant" && item.text.includes("按 Markdown 处理"))).toBe(true);
       expect(hob.runtime.router.items(aid).items).toEqual([]);
 
-      // 2. send_card 记 topicId 且交互结果回到话题 A
-      const cardRes = await toolIn(hob, aid, "send_card", topicA.id).execute("card1", {
-        markdown: "# 确认单\n\n::button[同意]{primary}",
-      });
-      expect(said(cardRes)).toContain("卡片已显示给用户");
-      const card = hob.runtime.store.cards().find((item) => item.topicId === topicA.id)!;
-      expect(card).toBeDefined();
+      // 2. 正文里写的交互卡片记 topicId 且操作结果回到话题 A
+      hob.faux.setResponses([text('确认单在下面，同意就点一下。\n\n<card title="确认单">\n<button primary submit>同意</button>\n</card>')]);
+      await hob.runtime.router.send(aid, { text: "给我一张确认单" }, { topicId: topicA.id });
+      await hob.runtime.router.waitIdle(aid, 10_000, { topicId: topicA.id });
+      const topicItems = hob.runtime.router.items(aid, {}, { topicId: topicA.id }).items;
+      const reply = topicItems.find((item) => item.kind === "assistant" && item.text.includes("确认单在下面"));
+      const cardId = reply?.kind === "assistant" ? reply.cards?.[0] : undefined;
+      expect(cardId).toMatch(/^c-/);
+      const card = hob.runtime.store.card(cardId!)!;
+      expect(card).toMatchObject({ topicId: topicA.id, status: "open" });
+      expect(hob.runtime.router.items(aid, {}, { topicId: topicA.id }).cards?.map((item) => item.id)).toEqual([cardId]);
       hob.faux.setResponses([text("收到你在卡片上的同意操作")]);
-      const cardAns = await answerCard(hob.runtime, card.id, { action: { tag: "button", text: "同意" } });
+      const cardAns = await answerCard(hob.runtime, card.id, { action: { tag: "button" }, button_text: "同意" });
       expect(cardAns.status).toBe(200);
       await hob.runtime.router.waitIdle(aid, 10_000, { topicId: topicA.id });
       expect(hob.runtime.router.items(aid, {}, { topicId: topicA.id }).items.some((item) => item.kind === "assistant" && item.text.includes("收到你在卡片上的同意操作"))).toBe(true);

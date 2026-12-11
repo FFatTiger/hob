@@ -841,6 +841,9 @@ export function CardView({
   onSubmit,
   disableIncompleteSubmit = false,
   bare = false,
+  readOnly = false,
+  skeleton = false,
+  className = "",
 }: {
   record: CardRecord;
   fresh: boolean;
@@ -848,6 +851,11 @@ export function CardView({
   onSubmit?: (request: CardActionRequest) => Promise<void> | void;
   disableIncompleteSubmit?: boolean;
   bare?: boolean;
+  /** 只展示、不能操作（回复正文里没建记录的卡片） */
+  readOnly?: boolean;
+  /** 回复还在写：标题没出来前显示骨架 */
+  skeleton?: boolean;
+  className?: string;
 }) {
   const plugin = record.owner.type === "plugin";
   const isSecretCard = Boolean(record.secret);
@@ -878,8 +886,8 @@ export function CardView({
   const title = cardText(record.card.header?.title) || t("未命名卡片");
   const subtitle = cardText(record.card.header?.subtitle);
   const isDone = record.status === "done";
-  const disabled = busy || isDone || Boolean(record.processing);
-  const doneState = isDone ? resolveCardDoneState(record.card, record.result) : undefined;
+  const disabled = readOnly || busy || isDone || Boolean(record.processing);
+  const doneState = isDone && !readOnly ? resolveCardDoneState(record.card, record.result) : undefined;
   const displayValues = doneState ? doneState.values : values;
   const unmatchedValues = doneState ? doneState.unmatchedValues : {};
   const openUrl = (url: string) => { if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener"); };
@@ -914,12 +922,12 @@ export function CardView({
   const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
   const visibleExtraFields = (doneState?.extraFields ?? []).filter(([key]) => !isSecretCard || key !== record.secret?.label);
   const errorCount = Object.keys(errors).length;
-  const body = <div ref={cardRef} className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
+  const body = <div ref={cardRef} className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${skeleton ? " hc-skeleton" : ""}${bare && fresh ? " enter" : ""}${className ? ` ${className}` : ""}`}>
     {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : isSecretCard ? <div className="hc-source"><Icon name="key" size={16} />{t("Hob · 设置密钥")}<span className="hc-lock"><Icon name="lock" size={16} />{t("内容只保存到本机，助手看不到")}</span></div> : null}
     <div className="hc-head">
-      <div className="qt">{title}</div>
+      <div className="qt">{skeleton && !record.card.header?.title ? <span className="hc-skeleton-title" aria-label={t("正在写卡片…")} /> : title}</div>
       {record.card.header?.badge ? <CardBadgeView badge={record.card.header.badge} /> : null}
-      {isDone && !doneState?.ended && !record.card.header?.badge ? <span className="hc-badge hc-badge-success hc-done-badge">{t("已提交")}</span> : null}
+      {!readOnly && isDone && !doneState?.ended && !record.card.header?.badge ? <span className="hc-badge hc-badge-success hc-done-badge">{t("已提交")}</span> : null}
       {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}

@@ -464,7 +464,7 @@ describe("推送触发全路径回归", () => {
     }
   });
 
-  it("交互路径：answerEvent 回流推送、交互卡片推送且不重复、纯展示卡片标题兜底", async () => {
+  it("交互路径：answerEvent 回流推送、正文里的交互卡片推送且不重复、纯展示卡片用文字推", async () => {
     const hob = makeHob({}, { memory: "off" });
     try {
       const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
@@ -480,11 +480,10 @@ describe("推送触发全路径回归", () => {
         "assistant:hob",
       ]);
 
-      // 2. send_card 发交互卡片（即使有 running 任务）-> 触发 pushInteractiveCard 且 finishTurn 不重复推第二条
+      // 2. 正文里写了交互卡片（即使有 running 任务）-> 触发 pushInteractiveCard 且 finishTurn 不重复推第二条
       hob.faux.setResponses([
         fauxAssistantMessage([
-          fauxText("请填写以下配置："),
-          fauxToolCall("send_card", { markdown: "# 发布确认\n\n::button[确认发布]{primary}" }),
+          fauxText("发布前确认一下：\n\n<card title=\"发布确认\">\n<button primary submit>确认发布</button>\n</card>"),
         ]),
       ]);
       await hob.runtime.router.send("hob", { text: "给我发确认卡" });
@@ -495,44 +494,42 @@ describe("推送触发全路径回归", () => {
         "assistant:hob",
       ]);
 
-      // 3. send_card 发纯展示卡片且模型无气泡文字 -> finishTurn 用卡片标题作为推送正文兜底
+      // 3. 只写了一张展示卡片、没有气泡文字 -> 推送正文是卡片的文字（不带标签）
       hob.faux.setResponses([
-        call("send_card", { markdown: "# 本周数据概览\n\n请求量增长 20%" }),
-        text(""),
+        text('<card title="本周数据概览">\n<stat label="请求量" value="+20%" note="较上周" tone="good" />\n</card>'),
       ]);
       await hob.runtime.router.send("hob", { text: "发一张数据卡片" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(3);
       expect(push.mock.calls[2]?.slice(0, 2)).toEqual([
-        expect.objectContaining({ title: "Hob", body: "本周数据概览", url: "/?a=hob" }),
+        expect.objectContaining({ title: "Hob", body: "本周数据概览 请求量：+20%（较上周）", url: "/?a=hob" }),
         "assistant:hob",
       ]);
+      expect(JSON.stringify(push.mock.calls[2]?.[0])).not.toMatch(/<card|<stat/);
 
-      // 4. send_card 发纯展示卡片且模型随后回 NO_REPLY -> 不挂 👀、不隐藏推送，仍用卡片标题推送
+      // 4. 气泡 + 展示卡片 -> 推送正文是气泡加卡片文字，不挂 👀
       hob.faux.setResponses([
-        call("send_card", { markdown: "# 四家供应商比价\n\n华盛包装综合最划算" }),
-        text("NO_REPLY"),
+        text("华盛包装综合最划算。\n\n<card title=\"四家供应商比价\">\n<item icon=\"check\" title=\"华盛包装\" value=\"4.80 元/个\" />\n</card>"),
       ]);
       const sent = await hob.runtime.router.send("hob", { text: "给我发比价卡片" });
       await hob.runtime.router.waitIdle("hob");
       expect(push).toHaveBeenCalledTimes(4);
       expect(push.mock.calls[3]?.slice(0, 2)).toEqual([
-        expect.objectContaining({ title: "Hob", body: "四家供应商比价", url: "/?a=hob" }),
+        expect.objectContaining({ title: "Hob", body: "华盛包装综合最划算。 四家供应商比价 华盛包装 4.80 元/个", url: "/?a=hob" }),
         "assistant:hob",
       ]);
       const userItem = hob.runtime.router.items("hob").items.find((item) => item.id === sent.id);
       expect(userItem?.kind === "user" ? userItem.reactions : undefined).toBeUndefined();
 
-      // 5. 群聊 send_card 发纯展示卡片且模型随后回 NO_REPLY -> 不挂 👀、群波次照常推送卡片标题
+      // 5. 群聊里写展示卡片 -> 群波次照常推送，正文是文字版
       const grp = hob.runtime.groups.create({ name: "比价群", purpose: "比价", ownerId: "hob", members: ["hob"] });
       hob.faux.setResponses([
-        call("send_card", { markdown: "# 采购对账结果\n\n28 笔已核对" }),
-        text("NO_REPLY"),
+        text('<card title="采购对账结果">\n<stat label="已核对" value="28 笔" />\n</card>'),
       ]);
       const groupSent = await hob.runtime.groups.send(grp.id, { text: "把对账结果发一下" });
       await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0 && push.mock.calls.length === 5);
       expect(push.mock.calls[4]?.slice(0, 2)).toEqual([
-        expect.objectContaining({ title: "比价群", body: "采购对账结果", url: `/#/group/${grp.id}` }),
+        expect.objectContaining({ title: "比价群", body: "采购对账结果 已核对：28 笔", url: `/#/group/${grp.id}` }),
         `group:${grp.id}`,
       ]);
       const groupUser = hob.runtime.groups.items(grp.id).items.find((item) => item.id === (groupSent as { id: string }).id);

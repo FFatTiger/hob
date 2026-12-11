@@ -765,7 +765,7 @@ function AssistantWatch({ aid }: { aid: string }) {
   useEffect(ensureFeedWatch, []);
   return (
     <>
-      <div className="note">{t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。")}</div>
+      <div className="note">{t("助手列出来、代码定时去查的东西。不需要的可以直接取消关注；想新增或修改，在对话里跟助手说。")}</div>
       <FeedWatchList view={s.feedWatch} error={s.feedWatchError} assistantId={aid} />
     </>
   );

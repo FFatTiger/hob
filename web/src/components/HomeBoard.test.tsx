@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantSummary } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
 
-const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn() }));
+const actions = vi.hoisted(() => ({ chatFeed: vi.fn(), reactFeed: vi.fn(), seenFeed: vi.fn(), starFeed: vi.fn(), unwatchFeed: vi.fn() }));
 const feed = vi.hoisted(() => ({ posts: [] as FeedPost[] }));
 
 vi.mock("../store.ts", () => ({

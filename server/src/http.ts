@@ -333,8 +333,18 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
 
   // 首页动态：新的在前；标「不感兴趣」或撤销；看过（点「聊聊」时带 chat: true）
   app.get("/api/feed", (c) => c.json({ posts: runtime.feed.posts() }));
-  // 设置 → 后台功能 → 动态：只读的「正在关注」，按助手分组
+  // 动态页与右栏「正在关注」：按助手分组列出、取消关注与撤销放回原位
   app.get("/api/feed/watch", (c) => c.json(runtime.feed.watchView()));
+  app.delete("/api/feed/watch/:assistantId/:id", (c) => {
+    const result = runtime.feed.removeWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!result) return c.json({ error: "这条关注已不在" }, 404);
+    return c.json(result.view);
+  });
+  app.post("/api/feed/watch/:assistantId/:id/restore", (c) => {
+    const result = runtime.feed.restoreWatchItem(c.req.param("assistantId"), c.req.param("id"));
+    if (!result) return c.json({ error: "这条关注已无法撤销" }, 404);
+    return c.json(result.view);
+  });
   app.post("/api/feed/:id/reaction", async (c) => {
     const body = await c.req.json().catch(() => null) as { reaction?: unknown } | null;
     const reaction = body?.reaction;

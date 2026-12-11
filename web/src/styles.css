@@ -99,19 +99,30 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 /* 分组卡里的按钮同理：默认灰底会跟卡片融在一起，用页面底色 */
 .hob-group .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger),
 .group-card .hob-btn:not(.hob-btn-primary):not(.hob-btn-danger) { background: var(--bg); }
-/* 只读的「正在关注」清单：动态页按助手分组，右栏只列当前助手 */
+/* 「正在关注」清单：动态页按助手分组，右栏只列当前助手 */
 .watch-groups { display: flex; flex-direction: column; gap: var(--sp-8); }
 .watch-group { display: flex; flex-direction: column; gap: var(--sp-4); }
 .watch-head { padding: 0 var(--sp-2); font-size: var(--fs-md); color: var(--text2); font-weight: 500; }
 .watch-card { padding: var(--sp-2) var(--sp-6); }
-.watch-item { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-5) 0; border-top: 1px solid var(--line); }
+.watch-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--sp-3) var(--sp-4); padding: var(--sp-5) 0; border-top: 1px solid var(--line); }
 .watch-item:first-child { border-top: 0; }
-.watch-kind { flex: none; width: 7.5em; margin-top: 1px; padding: 1px 7px; text-align: center; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--text2); font-size: var(--fs-xs); white-space: nowrap; }
+.watch-kind { width: 7.5em; margin-top: 1px; padding: 1px 7px; text-align: center; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--text2); font-size: var(--fs-xs); white-space: nowrap; }
 .watch-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
 .watch-target { color: var(--text); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .watch-why { color: var(--text2); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .watch-status { color: var(--text3); font-size: var(--fs-xs); }
 .watch-status-error { color: var(--danger); }
+.watch-unwatch { justify-self: end; align-self: center; color: var(--text2); }
+.sidebar-card-group .watch-item { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.sidebar-card-group .watch-kind { grid-row: 1; grid-column: 1; justify-self: start; margin-top: 0; }
+.sidebar-card-group .watch-unwatch { grid-row: 1; grid-column: 2; }
+.sidebar-card-group .watch-main { grid-row: 2; grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .watch-item { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .watch-kind { grid-row: 1; grid-column: 1; justify-self: start; margin-top: 0; }
+  .watch-unwatch { grid-row: 1; grid-column: 2; }
+  .watch-main { grid-row: 2; grid-column: 1 / -1; }
+}
 .sidebar-page-watch .note { margin-bottom: var(--sp-5); padding: 0; }
 .hob-row .rmain, .hob-row .main, .hob-row .history-content { flex: 1; min-width: 0; }
 /* 行操作（删除、更多）只在有鼠标时出现；触屏常亮 */
@@ -9677,7 +9688,7 @@ main.home { align-items: flex-start; }
   gap: 0 16px;
   margin-top: 26px;
 }
-.masonry-i { align-self: start; min-width: 0; }
+.masonry-i { width: 100%; align-self: start; min-width: 0; }
 .feed-head {
   display: flex;
   align-items: baseline;
@@ -9706,8 +9717,10 @@ main.home { align-items: flex-start; }
   background: var(--field);
 }
 .feed-card:has(.hf-less) {
-  padding: var(--sp-6) var(--sp-8);
-  background: transparent;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--r-xl);
+  background: color-mix(in srgb, var(--text) var(--tint-1), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 75%, transparent);
 }
 .feed-card .hf-text {
   margin-top: var(--sp-3);
@@ -11161,7 +11174,8 @@ main.home { align-items: flex-start; }
   .draft-mode-seg > button,
   .hc-table-switch,
   .iv-bar button,
-  .filechip button {
+  .filechip button,
+  .toast-action {
     position: relative; /* 伪元素的定位基准；自己就是 absolute 的图标键（.chead-btn、.side-expand、.series-ref .hob-icon-btn、.category-dots）不能放进来，不然被挤回文档流 */
   }
   .hs-opt { overflow: visible; }
@@ -11201,7 +11215,8 @@ main.home { align-items: flex-start; }
   .iv-bar button::after,
   .comp-thumb button::after,
   .filechip button::after,
-  .series-ref .hob-icon-btn::after {
+  .series-ref .hob-icon-btn::after,
+  .toast-action::after {
     content: "";
     position: absolute;
   }
@@ -11241,6 +11256,7 @@ main.home { align-items: flex-start; }
   .knowledge-chip-dots::after { inset: -13px -8px -13px -1px; }
   .fold::after { inset: -1px 0; } /* 42 → 44 */
   .feed-watch-entry::after { inset: -5px 0; } /* 35 → 45 */
+  .toast-action::after { inset: -10px -4px; } /* 高 24 → 44 */
   .knowledge-filters .select-trigger::after { inset: -3px 0; } /* 38 → 44 */
   .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
   .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */

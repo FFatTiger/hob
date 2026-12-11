@@ -5,7 +5,8 @@ import type { FeedPost } from "../../shared/types.ts";
 
 const storage = new Map<string, string>();
 const api = vi.hoisted(() => ({
-  feed: vi.fn(), feedReaction: vi.fn(), feedSeen: vi.fn(), stars: vi.fn(), addStar: vi.fn(), deleteStar: vi.fn(),
+  feed: vi.fn(), feedReaction: vi.fn(), feedSeen: vi.fn(), unwatchFeed: vi.fn(), restoreWatchFeed: vi.fn(),
+  stars: vi.fn(), addStar: vi.fn(), deleteStar: vi.fn(),
   items: vi.fn(), profile: vi.fn(),
 }));
 
@@ -103,5 +104,34 @@ describe("首页动态的三个动作", () => {
     store.goHome();
     expect(store.getState().page).toBe("main");
     expect(store.getState().sel).toBe(null);
+  });
+
+  it("取消关注立刻从清单消失并提供撤销提示条，点撤销放回原位且状态不丢", async () => {
+    const first = { id: "w-1", kind: "github" as const, target: "acme/a", why: "原因一", createdAt: "2026-12-01T00:00:00Z", foundAt: "2026-12-03T01:00:00Z" };
+    const second = { id: "w-2", kind: "rss" as const, target: "https://example.test/b.xml", why: "原因二", createdAt: "2026-12-01T00:00:00Z", checkedAt: "2026-12-03T02:00:00Z" };
+    store.getState().feedWatch = {
+      groups: [{ assistantId: "hob", assistantName: "Hob", items: [first, second] }],
+    };
+    store.dismissNotice();
+    api.unwatchFeed.mockResolvedValue({
+      groups: [{ assistantId: "hob", assistantName: "Hob", items: [second] }],
+    });
+    api.restoreWatchFeed.mockResolvedValue({
+      groups: [{ assistantId: "hob", assistantName: "Hob", items: [first, second] }],
+    });
+
+    const ok = await store.unwatchFeed("hob", "w-1");
+    expect(ok).toBe(true);
+    expect(api.unwatchFeed).toHaveBeenCalledWith("hob", "w-1");
+    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-2"]);
+    const notice = store.getState().notices.at(-1);
+    expect(notice?.text).toBe("已取消关注");
+    expect(notice?.action?.label).toBe("撤销");
+
+    notice?.action?.onClick();
+    // 立刻放回原位，随后请求恢复接口
+    expect(store.getState().feedWatch?.groups[0]!.items.map((item) => item.id)).toEqual(["w-1", "w-2"]);
+    expect(store.getState().feedWatch?.groups[0]!.items[0]!.foundAt).toBe("2026-12-03T01:00:00Z");
+    await vi.waitFor(() => expect(api.restoreWatchFeed).toHaveBeenCalledWith("hob", "w-1"));
   });
 });

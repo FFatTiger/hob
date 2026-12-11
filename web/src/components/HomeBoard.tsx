@@ -234,7 +234,7 @@ export function FeedPage({ full = false, standalone = false }: { full?: boolean;
   );
 }
 
-/** 动态页下面的一层：完整的只读关注清单，按助手分组；桌面可点上方「动态」返回，手机有顶栏返回。 */
+/** 动态页下面的一层：完整的关注清单，按助手分组、支持取消关注；桌面可点上方「动态」返回，手机有顶栏返回。 */
 export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
   const s = useApp();
   useEffect(() => {
@@ -247,7 +247,7 @@ export function FeedWatchPage({ narrow = false }: { narrow?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const note = t("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。");
+  const note = t("助手列出来、代码定时去查的东西。不需要的可以直接取消关注；想新增或修改，在对话里跟助手说。");
   return (
     <main className={`feedpage setpage feed-watch-page${narrow ? " narrow" : ""}`}>
       {narrow ? (

@@ -39,6 +39,7 @@ import type {
   Draft,
   ExportedMarkdown,
   FileMeta,
+  FeedWatchItem,
   Group,
   GroupItem,
   GroupItemsPage,
@@ -4754,16 +4755,115 @@ export function ensureFeedWatch(): void {
   if (!state.feedWatch && !state.feedWatchLoading) void loadFeedWatch();
 }
 
+let feedWatchSeq = 0;
+let feedWatchWrite: Promise<void> = Promise.resolve();
+
+function queueFeedWatchWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = feedWatchWrite.then(fn, fn);
+  feedWatchWrite = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function removeWatchItemFromView(view: FeedWatchView, assistantId: string, itemId: string): FeedWatchView {
+  return {
+    groups: view.groups
+      .map((group) => group.assistantId === assistantId ? { ...group, items: group.items.filter((entry) => entry.id !== itemId) } : group)
+      .filter((group) => group.items.length > 0),
+  };
+}
+
+function insertWatchItemAt(
+  view: FeedWatchView,
+  assistantId: string,
+  assistantName: string,
+  groupIndex: number,
+  itemIndex: number,
+  item: FeedWatchItem,
+): FeedWatchView {
+  const groups = view.groups.map((group) => ({ ...group, items: [...group.items] }));
+  const existingIndex = groups.findIndex((group) => group.assistantId === assistantId);
+  if (existingIndex >= 0) {
+    const group = groups[existingIndex]!;
+    if (!group.items.some((entry) => entry.id === item.id)) {
+      group.items = insertAt(group.items, itemIndex, item);
+    }
+    return { groups };
+  }
+  return {
+    groups: insertAt(groups, groupIndex, { assistantId, assistantName, items: [item] }),
+  };
+}
+
 export async function loadFeedWatch(): Promise<{ ok: true; view: FeedWatchView } | { ok: false; error: string }> {
+  const seq = ++feedWatchSeq;
   set((s) => ({ feedWatchLoading: s.feedWatch === null, feedWatchError: null }));
   try {
     const view = await api.feedWatch();
-    set({ feedWatch: view, feedWatchLoading: false, feedWatchError: null });
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchLoading: false, feedWatchError: null });
     return { ok: true, view };
   } catch (error) {
     const message = errText(error);
-    set({ feedWatchLoading: false, feedWatchError: message });
+    if (seq === feedWatchSeq) set({ feedWatchLoading: false, feedWatchError: message });
     return { ok: false, error: message };
+  }
+}
+
+async function restoreUnwatchedFeed(
+  assistantId: string,
+  assistantName: string,
+  groupIndex: number,
+  itemIndex: number,
+  item: FeedWatchItem,
+): Promise<void> {
+  const seq = ++feedWatchSeq;
+  if (state.feedWatch) {
+    set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, assistantName, groupIndex, itemIndex, item), feedWatchError: null });
+  }
+  try {
+    const view = await queueFeedWatchWrite(() => api.restoreWatchFeed(assistantId, item.id));
+    if (seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+  } catch (error) {
+    if (state.feedWatch) {
+      set({ feedWatch: removeWatchItemFromView(state.feedWatch, assistantId, item.id) });
+    }
+    setNotice(t("恢复失败：{error}", { error: errText(error) }));
+  }
+}
+
+/** 立刻取消关注某一项，并在底部提示条提供 6 秒撤销；点撤销放回原位置且不丢巡查状态。 */
+export async function unwatchFeed(assistantId: string, itemId: string): Promise<boolean> {
+  const current = state.feedWatch;
+  if (!current) return false;
+  const groupIndex = current.groups.findIndex((group) => group.assistantId === assistantId);
+  if (groupIndex < 0) return false;
+  const group = current.groups[groupIndex]!;
+  const itemIndex = group.items.findIndex((item) => item.id === itemId);
+  if (itemIndex < 0) return false;
+  const removed = group.items[itemIndex]!;
+  const seq = ++feedWatchSeq;
+  set({ feedWatch: removeWatchItemFromView(current, assistantId, itemId), feedWatchError: null });
+  let undone = false;
+  const noticeId = setNotice(t("已取消关注"), {
+    label: t("撤销"),
+    onClick: () => {
+      undone = true;
+      dismissNotice(noticeId);
+      void restoreUnwatchedFeed(assistantId, group.assistantName, groupIndex, itemIndex, removed);
+    },
+  });
+  try {
+    const view = await queueFeedWatchWrite(() => api.unwatchFeed(assistantId, itemId));
+    if (!undone && seq === feedWatchSeq) set({ feedWatch: view, feedWatchError: null });
+    return true;
+  } catch (error) {
+    if (!undone) {
+      dismissNotice(noticeId);
+      if (state.feedWatch) {
+        set({ feedWatch: insertWatchItemAt(state.feedWatch, assistantId, group.assistantName, groupIndex, itemIndex, removed) });
+      }
+      setNotice(t("取消关注失败：{error}", { error: errText(error) }));
+    }
+    return false;
   }
 }
 

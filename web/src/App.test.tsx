@@ -81,22 +81,21 @@ describe("桌面文件预览", () => {
     }
   });
 
-  it("知识库独占页面，预览嵌入知识库页",  () => {
+  it("知识库盖在主界面上且预览嵌入知识库页，主界面保活并设为 inert", () => {
     state.page = "knowledge";
     state.panelStack = [];
     let html = renderToStaticMarkup(<App />);
     expect(html).toContain("助手产出");
     expect(html).toContain("对话上传");
     expect(html).toContain("测试文档.md");
-    expect(html).not.toContain('class="chat"');
-    expect(html).not.toContain('class="panelwrap');
-    expect(html).not.toContain('class="side"');
+    expect(html).toContain('<div class="sidestack" inert="" aria-hidden="true">');
+    expect(html).toContain('<div class="panelwrap off" inert="" aria-hidden="true">');
     expect(html).toContain("返回 Hob");
     expect(html).toContain('class="setnav"');
     state.panelStack = [{ kind: "file", path: "/mock/page.html", full: false }];
     html = renderToStaticMarkup(<App />);
-    expect(html).not.toContain('class="side"');
     expect(html).toContain('class="knowledge-preview"><div class="fp-embedded"');
+    expect(html).not.toContain('<div class="panel-layer');
   });
 
   it("收起根页时仍可打开任务", () => {

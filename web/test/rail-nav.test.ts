@@ -64,15 +64,15 @@ describe("电脑竖栏", () => {
     expect(await page.locator("main.chat").count()).toBe(0);
   }, TIMEOUT);
 
-  it("点「动态」：整页，不带对话列表；竖栏固定在左边", async () => {
+  it("点「动态」：整页盖住对话列表；竖栏保持在最左边", async () => {
     await open();
     await page.locator(".side-feed").click();
     await page.waitForSelector(".feedpage.setpage .feed-card");
     // 整页从右边滑进来：等它落定再量位置
     await page.waitForTimeout(500);
     expect(await page.locator(".rail .side-feed").getAttribute("aria-current")).toBe("page");
-    expect(await page.locator(".side").count()).toBe(0);
-    const rail = await page.locator(".rail.fixed").boundingBox();
+    expect(await page.locator(".sidestack").getAttribute("aria-hidden")).toBe("true");
+    const rail = await page.locator(".rail").boundingBox();
     expect(Math.round(rail!.x)).toBe(0);
     const feed = await page.locator(".feedpage").boundingBox();
     expect(Math.round(feed!.x)).toBe(72);
@@ -94,12 +94,12 @@ describe("电脑竖栏", () => {
     await open();
     await page.locator(".rail-apps").click();
     await page.waitForSelector(".setpage.apps-page");
-    expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
+    expect(await page.locator(".rail").isVisible()).toBe(true);
 
     await page.locator(".rail-settings").click();
     await page.waitForSelector(".setpage.settings-page");
-    expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
-    const rail = await page.locator(".rail.fixed").boundingBox();
+    expect(await page.locator(".rail").isVisible()).toBe(true);
+    const rail = await page.locator(".rail").boundingBox();
     expect(Math.round(rail!.x)).toBe(0);
   }, TIMEOUT);
 
@@ -114,8 +114,8 @@ describe("电脑竖栏", () => {
       await open("&starsDemo=1");
       await page.locator(button).click();
       await page.waitForSelector(ready);
-      expect(await page.locator(`.rail.fixed ${button}.on`).count()).toBe(1);
-      expect(await page.locator(".rail.fixed").isVisible()).toBe(true);
+      expect(await page.locator(`.rail ${button}.on`).count()).toBe(1);
+      expect(await page.locator(".rail").isVisible()).toBe(true);
     }
   }, TIMEOUT);
 });

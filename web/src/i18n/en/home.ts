@@ -12,6 +12,8 @@ export const homeEn: Record<string, TranslationEntry> = {
   "进行中的任务，和它此刻在做的那一步": "Jobs in progress and the step each one is on",
   "今天完成的任务和接下来的定时任务": "Jobs done today and the schedules still to run",
   "助手替你运行着的应用": "Apps your assistants keep running for you",
+  "应用分页": "App pages",
+  "第 {n} 页": "Page {n}",
   "去回答": "Answer",
   "准备中": "Getting ready",
   "还有 {n} 件": { one: "{n} more", other: "{n} more" },

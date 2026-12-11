@@ -97,8 +97,10 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
   /** 这次按下有没有真拖过：拖过就跟一次点击，别顺手打开对话 */
   const moved = useRef(false);
   const velocity = useRef(new VelocityTracker());
-  /** 上一回量到的每一格在格子里的位置：先后变了以后比一比，挪了的从原位平移过来 */
+  /** 上一回量到的每一格在格子里的位置（相对 grid 容器）：先后变了以后比一比，挪了的从原位平移过来 */
   const slots = useRef(new Map<string, { left: number; top: number }>());
+  const prevIds = useRef<string | null>(null);
+  const prevGridWidth = useRef(0);
   /** 刚松手的那一格，下一帧从松手的地方落回格子 */
   const drop = useRef<Drop | null>(null);
 
@@ -189,32 +191,44 @@ export function usePinDrag<T extends { id: string }>(pins: T[], locked = false):
     };
   }, [press, pos, order]);
 
-  // 先后变了（拖动中让位、松手落位、别处增减）：和上一回量的位置比，挪了格子的从原位平移过来；
-  // 松手的那一格从松手的地方滑回格子。正在拖的那一格跟着指针走，不在这里动。
+  // 只在置顶成员或先后真的变了、或刚松手落位时做 FLIP；数据刷新（未读/最后一句）、父层滑走（.away/.back）或栏宽变化都不晃。
+  // 坐标相对 grid 容器本身算，避免祖先的 translateX(-30%) 或滚动偏移混进 slots。
+  const idsKey = order.map((item) => item.id).join("\0");
   useLayoutEffect(() => {
     const root = grid.current;
     if (!root) return;
+    const base = root.getBoundingClientRect();
+    if (!base.width) return;
     const dragged = press?.active ? press.id : null;
     const dropped = drop.current;
     drop.current = null;
-    const still = prefersReducedMotion();
+    const reordered = prevIds.current !== null && prevIds.current !== idsKey;
+    const resized = prevGridWidth.current > 0 && Math.abs(base.width - prevGridWidth.current) >= 1;
+    const hidden = Boolean(root.closest(".away, .back, [inert], [hidden]"));
+    const animate = !prefersReducedMotion() && !hidden && !resized && (Boolean(dropped) || reordered);
     const next = new Map<string, { left: number; top: number }>();
     for (const el of root.querySelectorAll<HTMLElement>("[data-pin]")) {
       const id = el.dataset.pin ?? "";
       const r = measure(el);
       // 藏着的页（手机上没切到的标签）量出来全是 0：不记，也不拿它当起点
       if (!r.width) continue;
-      next.set(id, { left: r.left, top: r.top });
-      if (id === dragged || still) continue;
-      const was = dropped?.id === id ? { left: dropped.x, top: dropped.y } : slots.current.get(id);
+      const left = r.left - base.left;
+      const top = r.top - base.top;
+      next.set(id, { left, top });
+      if (!animate || id === dragged) continue;
+      const was = dropped?.id === id
+        ? { left: dropped.x - base.left, top: dropped.y - base.top }
+        : slots.current.get(id);
       if (!was) continue;
-      const dx = was.left - r.left;
-      const dy = was.top - r.top;
+      const dx = was.left - left;
+      const dy = was.top - top;
       if (Math.hypot(dx, dy) < 1) continue;
       settleInto(el, dx, dy, dropped?.id === id ? dropped : undefined);
     }
     slots.current = next;
-  }, [order, press?.active]);
+    prevIds.current = idsKey;
+    prevGridWidth.current = base.width;
+  }, [idsKey, press?.active]);
 
   const target = (id: string): PinDragTarget => ({
     handlers: {

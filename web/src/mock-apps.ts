@@ -89,6 +89,7 @@ export function demoApps(at: When, ago: Ago, scene = "", L: Say = (zh) => zh): A
     { id: "stock", name: "库存盘点", summary: "扫一件记一件，月底和货架对一遍。", assistantId: "hob", status: "running", since: at(6, 14, 30), autostart: true, web: { access: "private" }, unavailable: "应用端口 30149 没对外开放：compose 里只映射了 30148，外面连不上这个端口。" },
     // 群里建的：归那个群，右栏在群（和它的话题）里，每行带助手名
     { id: "nas-panel", name: "状态板", summary: "存储、备份和下载任务一眼看完，有异常的标红。", assistantId: "house", status: "running", since: at(2, 9, 0), autostart: true, place: { groupId: "g-home" }, web: { access: "private" }, url: `${MOCK_APPS_BASE}/nas-panel/`, icon: { kind: "preset", name: "monitor", color: "slate" } },
+    { id: "reading-notes", name: L("读书笔记", "Reading notes"), summary: L("记下在读的书和摘录，每周整理成清单。", "Track books you are reading and weekly highlights."), assistantId: "page", status: "running", since: at(4, 20, 15), autostart: true, web: { access: "private" }, url: `${MOCK_APPS_BASE}/reading-notes/`, visitsToday: 3, icon: { kind: "preset", name: "reading", color: "blue" } },
     { id: "news-digest", name: "订阅摘要", summary: "每小时把订阅的几个网站过一遍，挑出新文章。", assistantId: "bird", status: "failed", since: ago(40), autostart: true, icon: { kind: "preset", name: "reading", color: "purple" } },
     { id: "photo-dedupe", name: "照片去重", summary: "把相册里重复的照片挪进一个文件夹，等你过目再删。", assistantId: "house", status: "stopped", since: at(1, 2, 18), autostart: false },
     // 话题里建的：只在多话题场景里有，那边才有这个话题
@@ -130,6 +131,11 @@ export function demoAppLog(id: string, at: When, ago: Ago, L: Say = (zh) => zh):
       { at: at(2, 9, 0), text: "listening on 127.0.0.1:30149" },
       { at: ago(300), text: "backup: photos 完成，用时 42 分钟" },
       { at: ago(80), text: "smart: disk 2 重映射扇区 +1，标红" },
+    ],
+    "reading-notes": [
+      { at: at(4, 20, 15), text: "listening on 127.0.0.1:30149" },
+      { at: ago(150), text: "note: 《设计心理学》第 4 章摘录已保存" },
+      { at: ago(30), text: "GET / 200" },
     ],
     packlist: [
       { at: at(0, 9, 20), text: "listening on 127.0.0.1:30149" },
@@ -220,6 +226,14 @@ export function demoAppStats(id: string, ago: Ago): AppStats {
       });
     case "stock":
       return mockStats({ days: NO_VISITS, monthVisits: 0, visitors: [0, 0, 0], requests: [0, 0, 0], restartsWeek: 1 });
+    case "reading-notes":
+      return mockStats({
+        days: [1, 2, 0, 2, 1, 3, 2, 1, 2, 0, 1, 2, 1, 3],
+        monthVisits: 42,
+        visitors: [1, 2, 3],
+        requests: [18, 84, 210],
+        lastVisitAt: ago(30),
+      });
     case "news-digest":
       return mockStats({ days: NO_VISITS, monthVisits: 0, visitors: [0, 0, 0], requests: [0, 0, 0], restartsWeek: 3 });
     default:

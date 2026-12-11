@@ -386,16 +386,17 @@ function AppShell() {
     !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
   ).awake;
-  const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
+  const mainTop = s.page === "main" ? top : undefined;
+  const fullPage = (mainTop?.kind === "file" || mainTop?.kind === "job") && mainTop.full;
   // 任务、文件这类宽页打开时优先右栏变宽、把对话区挤窄；但如果左栏收起后对话仍会小于 420px（视口 < 852px），就改成从图标栏右缘盖在对话上，底下保持原宽不重排
-  const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs";
+  const widePage = mainTop?.kind === "file" || mainTop?.kind === "job" || mainTop?.kind === "jobs";
   const overlayNeeded = pageOverlayNeeded(viewport.width);
   const pageOverlay = widePage && !fullPage && overlayNeeded;
   // 桌面没打开对话就是首页：右栏收起，点开的任务、文件在够宽时照样并排撑开，放不下时盖上来
   const home = !s.sel && !s.gsel;
   const panelMode: PanelMode = fullPage ? "full" : widePage && !pageOverlay ? "page" : home || s.collapsed ? "off" : desktopFocus ? "focus" : s.nowWide ? "wide" : "normal";
   // 三栏摆不下时左栏先让位（side-fit.ts）；渲染期即同步得出 sideHidden，避免 useEffect 晚一帧触发对话区反向宽度抖动
-  const crowded = !narrow && s.page === "main" && sideCrowded({ viewportWidth: viewport.width, viewportHeight: viewport.height, sideWidth, panel: panelMode, deskWidth: desktopWidth });
+  const crowded = !narrow && sideCrowded({ viewportWidth: viewport.width, viewportHeight: viewport.height, sideWidth, panel: panelMode, deskWidth: desktopWidth });
   useEffect(() => setSideCrowded(crowded), [crowded]);
   const effectiveSideOverride = crowded === s.sideCrowded ? s.sideOverride : false;
   const sideHidden = sideHiddenOf({ sideCollapsed: s.sideCollapsed, sideCrowded: crowded, sideOverride: effectiveSideOverride }) && !home;
@@ -465,56 +466,38 @@ function AppShell() {
 
   const commandPalette = <CommandPalette />;
 
-  // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
+  // 拖文件进窗口：只在界面里接管，登录页/连不上时不管；知识库自己能拖文件进分类，不接管全局拖放
   const drop = <DropFiles />;
+  const overlayActive = s.page !== "main";
+  const showDrop = s.page === "main" || settings.mounted;
 
-  if (settings.mounted) {
-    return (
-      <>
-        {narrow ? null : <Rail fixed />}
-        <SettingsPage narrow={narrow} leaving={settings.leaving} />
-        {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
-        {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
-        {drop}
-        {toast}
-        {loginOverlay}
-        {commandPalette}
-      </>
-    );
-  }
-
-  const rail = narrow ? null : <Rail fixed />;
-  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
-  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
-  if (s.page === "feed") {
-    return (
-      <>
-        {rail}
-        {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
-        {toast}{loginOverlay}{commandPalette}
-      </>
-    );
-  }
-  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{loginOverlay}{commandPalette}</>;
-
-  if (knowledge.mounted) {
-    return (
-      <>
-        {/* 知识库自己能拖文件进分类，这里不接管，免得一次拖放传两份 */}
-        {rail}
-        <Knowledge narrow={narrow} leaving={knowledge.leaving} />
-        {narrow ? mobileLayers : null}
-        {toast}
-        {loginOverlay}
-        {commandPalette}
-      </>
-    );
-  }
+  // 整页（设置、插件、知识库、收藏、应用、动态）盖在主界面上，主界面和左栏置顶区保持挂载，返回首页不重建、不闪白
+  const overlays = (
+    <>
+      {settings.mounted ? (
+        <>
+          <SettingsPage narrow={narrow} leaving={settings.leaving} />
+          {/* 设置 → 工作 → 查看全部任务：任务记录直接盖在设置页上 */}
+          {s.page === "settings" ? (narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>) : null}
+        </>
+      ) : null}
+      {s.page === "stars" ? <Stars narrow={narrow} /> : null}
+      {s.page === "apps" ? <Apps narrow={narrow} /> : null}
+      {s.page === "feed" ? (s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />) : null}
+      {plugins.mounted ? <Plugins narrow={narrow} leaving={plugins.leaving} /> : null}
+      {knowledge.mounted ? (
+        <>
+          <Knowledge narrow={narrow} leaving={knowledge.leaving} />
+          {s.page === "knowledge" && narrow ? mobileLayers : null}
+        </>
+      ) : null}
+    </>
+  );
 
   if (narrow) {
     return (
       <>
-        <div className="mapp">
+        <div className="mapp" inert={overlayActive} aria-hidden={overlayActive || undefined}>
           <div className={`mpane list${s.mobile === "list" ? "" : " back"}`}>
             <MobileRoot />
           </div>
@@ -531,10 +514,11 @@ function AppShell() {
             </div>
           ) : null}
           {sheet.mounted ? <Sheet leaving={sheet.leaving} page={null} /> : null}
-          {mobileLayers}
+          {!overlayActive ? mobileLayers : null}
         </div>
+        {overlays}
         <AssistantMenu />
-        {drop}
+        {showDrop ? drop : null}
         {toast}
         {loginOverlay}
         {commandPalette}
@@ -556,7 +540,8 @@ function AppShell() {
         ref={sidestack}
         className={`sidestack${panelOpen ? " panel-open" : ""}`}
         style={!sideHidden && sideWidth ? { ["--side-width" as string]: `${sideWidth}px` } : undefined}
-        inert={sideHidden}
+        inert={sideHidden || overlayActive}
+        aria-hidden={overlayActive || undefined}
       >
         <div className={`sidepane home${hasSecondarySide ? " away" : ""}`} inert={hasSecondarySide} aria-hidden={hasSecondarySide ? true : undefined}>
           <Sidebar />
@@ -589,18 +574,20 @@ function AppShell() {
           />
         ) : null}
       </div>
-      {home ? <Home /> : <Chat />}
+      {home ? <Home covered={overlayActive} /> : <Chat covered={overlayActive} />}
       {/* 右栏宽度跟根页走（收起、云桌面展开），够宽时宽页（任务、文件）打开也即时就位、把对话挤窄；放不下（视口 < 852px）时右栏与对话保持原宽，宽页以 .panel-layer.wide.overlay 纯 transform 滑入盖在上面 */}
       <div
         ref={panelwrap}
         className={`panelwrap${fullPage ? " full" : widePage && !pageOverlay ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`}
         data-side-hidden={sideHidden ? "" : undefined}
         style={panelWrapStyle}
+        inert={overlayActive}
+        aria-hidden={overlayActive || undefined}
       >
         {desktopFocus && (!widePage || pageOverlay) && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
-        {layers.map(({ page, leaving, leaveWidth }) => {
+        {!overlayActive ? layers.map(({ page, leaving, leaveWidth }) => {
           const wideLayer = page.kind === "file" || page.kind === "job" || page.kind === "jobs";
           const overlayLayer = wideLayer && overlayNeeded && !(page.kind !== "jobs" && page.full);
           return (
@@ -616,11 +603,12 @@ function AppShell() {
                 : <Panel page={page} leaving={leaving} />}
             </LayerBox>
           );
-        })}
+        }) : null}
       </div>
+      {overlays}
       <AssistantMenu />
       {s.offline ? <div className="toast">{s.offline}</div> : null}
-      {drop}
+      {showDrop ? drop : null}
       {toast}
       {loginOverlay}
       {commandPalette}

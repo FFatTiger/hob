@@ -1,8 +1,12 @@
 /** Hob card JSON 2.0 subset shared by the server and web client. */
 
 export type CardText = string | { tag: "plain_text" | "lark_md"; content: string };
-export type CardButtonType = "primary_filled" | "default" | "danger";
+export type CardButtonType = "primary_filled" | "default" | "danger" | "text";
 export type CardInputType = "text" | "multiline_text" | "password" | "number";
+export type CardBadgeTone = "success" | "active" | "warning" | "danger" | "neutral";
+export type CardStatTone = "good" | "bad" | "neutral";
+export type CardCalloutTone = "info" | "warning" | "danger";
+export type CardProgressStepStatus = "done" | "current" | "todo";
 export type CardBehavior =
   | { type: "callback"; value?: Record<string, unknown> }
   | { type: "open_url"; default_url: string };
@@ -163,6 +167,7 @@ export interface CardDateTimePicker extends CardElementBase {
 export interface CardChecker extends CardElementBase {
   tag: "checker";
   name?: string;
+  label?: CardText;
   text: CardText;
   checked?: boolean;
 }
@@ -188,6 +193,59 @@ export interface CardOverflow extends CardElementBase {
   options: CardOverflowOption[];
 }
 
+export interface CardBadgeValue {
+  text: CardText;
+  tone?: CardBadgeTone;
+}
+
+export interface CardBadge extends CardElementBase {
+  tag: "badge";
+  text: CardText;
+  tone?: CardBadgeTone;
+}
+
+export interface CardStat extends CardElementBase {
+  tag: "stat";
+  label: CardText;
+  value: CardText;
+  unit?: CardText;
+  note?: CardText;
+  tone?: CardStatTone;
+}
+
+export interface CardItem extends CardElementBase {
+  tag: "item";
+  title: CardText;
+  description?: CardText;
+  icon?: string;
+  thumb?: string;
+  badge?: CardBadgeValue;
+  value?: CardText;
+  button?: CardButton;
+  behaviors?: CardBehavior[];
+}
+
+export interface CardProgressStep {
+  label: CardText;
+  status: CardProgressStepStatus;
+}
+
+export interface CardProgress extends CardElementBase {
+  tag: "progress";
+  label?: CardText;
+  steps?: CardProgressStep[];
+  current?: number;
+  total?: number;
+  unit?: CardText;
+}
+
+export interface CardCallout extends CardElementBase {
+  tag: "callout";
+  tone?: CardCalloutTone;
+  title?: CardText;
+  content: CardText;
+}
+
 export type CardElement =
   | CardMarkdown
   | CardDiv
@@ -206,11 +264,17 @@ export type CardElement =
   | CardDateTimePicker
   | CardChecker
   | CardButton
-  | CardOverflow;
+  | CardOverflow
+  | CardBadge
+  | CardStat
+  | CardItem
+  | CardProgress
+  | CardCallout;
 
 export interface CardHeader {
   title: CardText | { content: CardText };
   subtitle?: CardText | { content: CardText };
+  badge?: CardBadgeValue;
 }
 
 export interface Card {

@@ -8,9 +8,33 @@ import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
 import { useMenu } from "./use-menu.ts";
-import { Icon } from "../icons.tsx";
+import { Icon, isIconName, type IconName } from "../icons.tsx";
 
 const MASKED_VALUE = "••••••";
+const NUMERIC_CELL_RE = /^[+-]?\s*(?:[¥$€£]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*(?:\.\d+)?)?(?:\s*(?:%|‰|元|万元|万|亿|千|单|项|人|次|个|份|分|秒|小时|天|年|月|周|k|K|M|G|KB|MB|GB|ms|s))?$/;
+
+function isNumericCell(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && NUMERIC_CELL_RE.test(trimmed);
+}
+
+function isBadgeValue(value: unknown): value is { tag: "badge"; text: unknown; tone?: string } {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && (value as { tag?: unknown }).tag === "badge");
+}
+
+function columnIsNumeric(rows: any[], name: string): boolean {
+  let hasValue = false;
+  for (const row of rows) {
+    const cell = row?.[name];
+    if (cell === undefined || cell === null || cell === "") continue;
+    if (typeof cell === "boolean" || isBadgeValue(cell)) return false;
+    if (!isNumericCell(cell)) return false;
+    hasValue = true;
+  }
+  return hasValue;
+}
 
 function cardText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -21,6 +45,7 @@ function cardText(value: unknown): string {
 function cardElementChildren(element: any): CardElement[] {
   if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") return element.elements ?? [];
   if (element.tag === "column_set") return (element.columns ?? []).flatMap((column: any) => column.elements ?? []);
+  if (element.tag === "item" && element.button) return [element.button];
   return [];
 }
 
@@ -343,8 +368,13 @@ function formatDateValue(value: string): string {
   return new Intl.DateTimeFormat(lang, { month: "short", day: "numeric", weekday: "short" }).format(date);
 }
 
+function isNarrowViewport(): boolean {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches);
+}
+
 function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { element: any; value: unknown; fallbackValue?: unknown; onChange: (value: unknown) => void; disabled: boolean }) {
   const menu = useMenu();
+  const [sheetOpen, setSheetOpen] = useState(false);
   const multi = element.tag === "multi_select_static";
   const options = element.options ?? [];
   const selected: string[] | string = multi ? (Array.isArray(value) ? value.map(String) : []) : String(value ?? "");
@@ -354,17 +384,73 @@ function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { 
     : "";
   const displayText = labels.length ? labels.join("、") : fallbackText;
   const label = displayText ? <span>{displayText}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("请选择")}</span>;
+  const title = cardLabel(element) || t("请选择");
+
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.stopPropagation(); setSheetOpen(false); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [sheetOpen]);
+
+  const toggleOption = (optionValue: string, closeAfter: boolean) => {
+    if (Array.isArray(selected)) {
+      const active = selected.includes(optionValue);
+      onChange(active ? selected.filter((item: string) => item !== optionValue) : [...selected, optionValue]);
+    } else {
+      onChange(optionValue);
+      if (closeAfter) {
+        menu.close();
+        setSheetOpen(false);
+      }
+    }
+  };
+
   return <>
-    <button type="button" className={`hc-select-button${disabled && displayText ? " has-value" : ""}`} disabled={disabled} aria-expanded={menu.menu?.id === element.name} onClick={(event) => menu.toggle(element.name || element.tag, event.currentTarget)}>{label}<Icon name="down" size={15} /></button>
+    <button
+      type="button"
+      className={`hc-select-button${disabled && displayText ? " has-value" : ""}`}
+      disabled={disabled}
+      aria-expanded={sheetOpen || menu.menu?.id === element.name}
+      onClick={(event) => {
+        if (isNarrowViewport()) setSheetOpen(true);
+        else menu.toggle(element.name || element.tag, event.currentTarget);
+      }}
+    >{label}<Icon name="down" size={15} /></button>
     {menu.menu ? createPortal(<div className="amenu hc-card-menu" ref={menu.box} role="menu">
       {options.map((option: any) => {
         const active = Array.isArray(selected) ? selected.includes(option.value) : selected === option.value;
-        return <button type="button" role="menuitem" className={active ? "selected" : ""} key={option.value} onClick={() => {
-          if (Array.isArray(selected)) onChange(active ? selected.filter((item: string) => item !== option.value) : [...selected, option.value]);
-          else { onChange(option.value); menu.close(); }
-        }}>{active ? <Icon name="check" size={14} /> : <span className="hc-menu-empty" />}{cardText(option.text)}</button>;
+        return <button type="button" role="menuitem" className={active ? "selected" : ""} key={option.value} onClick={() => toggleOption(option.value, true)}>{active ? <Icon name="check" size={14} /> : <span className="hc-menu-empty" />}{cardText(option.text)}</button>;
       })}
     </div>, document.body) : null}
+    {sheetOpen ? createPortal(
+      <div className="hc-sheet-mask" role="dialog" aria-modal="true" aria-label={title} onPointerDown={(event) => { if (event.target === event.currentTarget) setSheetOpen(false); }}>
+        <div className="hc-sheet">
+          <div className="hc-sheet-handle" aria-hidden="true" />
+          <div className="hc-sheet-head">
+            <div className="hc-sheet-title">
+              <span>{title}</span>
+              {multi && Array.isArray(selected) && selected.length ? <small>{t("已选 {count} 项", { count: selected.length })}</small> : null}
+            </div>
+            <button type="button" className="hc-sheet-close" onClick={() => setSheetOpen(false)}>{multi ? t("完成") : t("取消")}</button>
+          </div>
+          <div className="hc-sheet-list" role={multi ? "group" : "radiogroup"} aria-label={title}>
+            {options.map((option: any) => {
+              const active = Array.isArray(selected) ? selected.includes(option.value) : selected === option.value;
+              return <button type="button" className={`hc-sheet-opt${active ? " active" : ""}`} aria-pressed={active} key={option.value} onClick={() => toggleOption(option.value, !multi)}>
+                <span className={multi ? `hc-check-box${active ? " on" : ""}` : `hc-radio-dot${active ? " on" : ""}`} aria-hidden="true">
+                  {multi && active ? <Icon name="check" size={12} w={2.4} /> : null}
+                </span>
+                <span className="hc-sheet-opt-text">{cardText(option.text)}</span>
+              </button>;
+            })}
+          </div>
+        </div>
+      </div>,
+      document.body,
+    ) : null}
   </>;
 }
 
@@ -375,9 +461,85 @@ function CardDateControl({ element, value, onChange, disabled }: { element: any;
   return <span className="hc-date">{formatted ? <span>{formatted}</span> : <span className="hc-empty">{cardText(element.placeholder) || t("选择日期")}</span>}<Icon name="cal" size={15} /><input aria-label={cardLabel(element)} className="hc-date-native" type="date" disabled={disabled} value={text} onClick={(event) => { if (disabled) return; try { event.currentTarget.showPicker(); } catch { /* 不支持或不在用户操作里：退回浏览器默认 */ } }} onChange={(event) => onChange(event.target.value)} /></span>;
 }
 
+function CardBadgeView({ badge }: { badge: { text: unknown; tone?: string } }) {
+  const tone = badge.tone === "success" || badge.tone === "active" || badge.tone === "warning" || badge.tone === "danger" || badge.tone === "neutral"
+    ? badge.tone
+    : "neutral";
+  return <span className={`hc-badge hc-badge-${tone}`}>{cardText(badge.text)}</span>;
+}
+
+function CardStatView({ element }: { element: any }) {
+  const tone = element.tone === "good" || element.tone === "bad" ? element.tone : "neutral";
+  const unit = element.unit ? cardText(element.unit) : "";
+  const note = element.note ? cardText(element.note) : "";
+  return <div className="hc-stat">
+    <div className="hc-stat-label">{cardText(element.label)}</div>
+    <div className="hc-stat-main">
+      <span className={`hc-stat-value hc-stat-${tone}`}>{cardText(element.value)}</span>
+      {unit ? <span className="hc-stat-unit">{unit}</span> : null}
+    </div>
+    {note ? <div className="hc-stat-note">{note}</div> : null}
+  </div>;
+}
+
+function CardProgressView({ element }: { element: any }) {
+  const label = element.label ? cardText(element.label) : "";
+  if (Array.isArray(element.steps) && element.steps.length) {
+    const steps: { label: unknown; status: string }[] = element.steps;
+    const doneCount = steps.filter((step) => step.status === "done").length;
+    const vertical = steps.length > 4;
+    return <div className={`hc-progress hc-progress-steps${vertical ? " vertical" : ""}`}>
+      {label ? <div className="hc-progress-head"><span className="hc-progress-label">{label}</span><span className="hc-progress-count"><b>{doneCount}</b> / {steps.length}</span></div> : null}
+      <div className="hc-steps" role="list">
+        {steps.map((step, index) => {
+          const status = step.status === "done" || step.status === "current" ? step.status : "todo";
+          return <div className={`hc-step hc-step-${status}`} role="listitem" key={index}>
+            <span className="hc-step-dot" aria-hidden="true">{status === "done" ? <Icon name="check" size={11} w={2.4} /> : null}</span>
+            <span className="hc-step-label">{cardText(step.label)}</span>
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+  const current = typeof element.current === "number" ? element.current : 0;
+  const total = typeof element.total === "number" && element.total > 0 ? element.total : 1;
+  const clamped = Math.max(0, Math.min(current, total));
+  const unit = element.unit ? cardText(element.unit) : "";
+  const segmented = total <= 12;
+  return <div className="hc-progress hc-progress-count-mode">
+    <div className="hc-progress-head">
+      {label ? <span className="hc-progress-label">{label}</span> : <span />}
+      <span className="hc-progress-count"><b>{clamped}</b> / {total}{unit ? <span className="hc-progress-unit">{unit}</span> : null}</span>
+    </div>
+    {segmented ? (
+      <div className="hc-progress-segs" aria-hidden="true">
+        {Array.from({ length: total }, (_, index) => <span key={index} className={index < clamped ? "on" : ""} />)}
+      </div>
+    ) : (
+      <div className="hc-progress-track" aria-hidden="true">
+        <span style={{ width: `${(clamped / total) * 100}%` }} />
+      </div>
+    )}
+  </div>;
+}
+
+function CardCalloutView({ element }: { element: any }) {
+  const tone = element.tone === "warning" || element.tone === "danger" ? element.tone : "info";
+  const icon: IconName = tone === "info" ? "info" : "alert";
+  const title = element.title ? cardText(element.title) : "";
+  return <div className={`hc-callout hc-callout-${tone}`}>
+    <span className="hc-callout-ic"><Icon name={icon} size={16} /></span>
+    <div className="hc-callout-body">
+      {title ? <div className="hc-callout-title">{title}</div> : null}
+      <Markdown className="hc-callout-text" text={cardText(element.content)} inline={!cardText(element.content).includes("\n")} />
+    </div>
+  </div>;
+}
+
 function CardTableValue({ value, disabled }: { value: unknown; disabled?: boolean }) {
   const [checked, setChecked] = useState(typeof value === "boolean" ? value : false);
   if (typeof value === "boolean") return <button type="button" className={`hc-table-switch${checked ? " on" : ""}`} role="switch" aria-checked={checked} disabled={disabled} onClick={() => setChecked((current) => !current)}><span /></button>;
+  if (isBadgeValue(value)) return <CardBadgeView badge={value} />;
   if (value === undefined || value === null || value === "") return <span className="hc-empty">—</span>;
   return <span>{String(value)}</span>;
 }
@@ -416,10 +578,11 @@ function CardInputControl({
     ? <div className="hc-result hc-fallback-answer"><Icon name="check" size={14} /><span>{Array.isArray(unmatchedValue) ? unmatchedValue.join("、") : String(unmatchedValue)}</span></div>
     : null;
   if (element.tag === "checker") {
+    const rowText = cardText(element.text) || cardText(element.label) || element.name || "";
     if (unmatchedValue !== undefined && unmatchedValue !== null && unmatchedValue !== "") {
-      return <div className="hc-checker"><span>{cardLabel(element)}</span><span className="hc-empty">{String(unmatchedValue)}</span></div>;
+      return <div className="hc-checker"><span>{rowText}</span><span className="hc-empty">{String(unmatchedValue)}</span></div>;
     }
-    return <label className="hc-checker"><span>{cardLabel(element)}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
+    return <label className="hc-checker"><span>{rowText}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
   }
   if (element.tag === "select_static") {
     const options = element.options ?? [];
@@ -460,9 +623,9 @@ function CardInputControl({
       <div className="hc-option-rows">
         {options.map((option: any) => {
           const active = selected === option.value;
-          return <button type="button" className={`hc-option-row${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}><span>{cardText(option.text)}</span>{active ? <Icon name="check" size={15} /> : null}</button>;
+          return <button type="button" className={`hc-option-row${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}><span className="hc-option-row-main"><span className={`hc-radio-dot${active ? " on" : ""}`} aria-hidden="true" /><span>{cardText(option.text)}</span></span></button>;
         })}
-        {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span>{customSelected ? <Icon name="check" size={15} /> : null}</button> : null}
+        {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-row-main"><span className={`hc-radio-dot${customSelected ? " on" : ""}`} aria-hidden="true" /><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span></span></button> : null}
       </div>
       {customInput}
       {fallbackDisplay}
@@ -470,7 +633,7 @@ function CardInputControl({
   }
   if (element.tag === "multi_select_static") {
     const options = element.options ?? [];
-    const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 8 && options.every((option: any) => cardText(option.text).length <= 8));
+    const compact = element.display === "chips" || (element.display !== "dropdown" && options.length <= 6 && options.every((option: any) => cardText(option.text).length <= 8));
     if (compact) {
       const selected = Array.isArray(value) ? value.map(String) : [];
       return <>
@@ -506,6 +669,18 @@ type Submit = (element?: any, formElements?: any[], directValue?: unknown) => vo
 function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const result: ReactNode[] = [];
   for (let index = 0; index < elements.length;) {
+    if (elements[index]?.tag === "stat") {
+      const stats: any[] = [];
+      while (elements[index]?.tag === "stat") stats.push(elements[index++]);
+      result.push(<div className="hc-stats" data-count={stats.length} key={`stats-${index}`}>{stats.map((element, statIndex) => <CardStatView key={element.element_id ?? statIndex} element={element} />)}</div>);
+      continue;
+    }
+    if (elements[index]?.tag === "item") {
+      const items: any[] = [];
+      while (elements[index]?.tag === "item") items.push(elements[index++]);
+      result.push(<div className="hc-items" key={`items-${index}`}>{items.map((element, itemIndex) => <CardElementView key={element.element_id ?? itemIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      continue;
+    }
     if (elements[index]?.tag === "button") {
       const buttons: any[] = [];
       // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点；密钥卡保留提交按钮用于展示选择结果
@@ -558,7 +733,35 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   }
   if (element.tag === "hr") return <hr className="hc-hr" />;
   if (element.tag === "img") return <img className="hc-img" src={element.src} alt={cardText(element.alt)} />;
-  if (element.tag === "table") return <div className="hc-table-wrap"><table className="hc-table"><thead><tr>{(element.columns ?? []).map((column: any) => <th key={column.name}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{(element.rows ?? []).map((row: any, index: number) => <tr key={index}>{(element.columns ?? []).map((column: any) => <td key={column.name}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
+  if (element.tag === "badge") return <div className="hc-badge-line"><CardBadgeView badge={element} /></div>;
+  if (element.tag === "stat") return <div className="hc-stats" data-count={1}><CardStatView element={element} /></div>;
+  if (element.tag === "progress") return <CardProgressView element={element} />;
+  if (element.tag === "callout") return <CardCalloutView element={element} />;
+  if (element.tag === "item") {
+    const desc = element.description ? cardText(element.description) : "";
+    const hasClick = !disabled && Boolean(element.behaviors?.length);
+    const onItemClick = () => {
+      if (!hasClick) return;
+      const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url;
+      if (url) openUrl(url);
+      else submit(element, formElements);
+    };
+    const iconName: IconName | undefined = typeof element.icon === "string" && isIconName(element.icon) ? element.icon : undefined;
+    return <div className={`hc-item${hasClick ? " hc-clickable" : ""}`} onClick={hasClick ? onItemClick : undefined}>
+      {element.thumb ? <img className="hc-item-thumb" src={element.thumb} alt="" /> : iconName ? <span className="hc-item-ic"><Icon name={iconName} size={17} /></span> : null}
+      <div className="hc-item-main">
+        <div className="hc-item-title">{cardText(element.title)}</div>
+        {desc ? <div className="hc-item-desc">{desc}</div> : null}
+      </div>
+      {element.badge ? <div className="hc-item-aside"><CardBadgeView badge={element.badge} /></div> : element.value !== undefined ? <div className="hc-item-aside"><span className="hc-item-value">{cardText(element.value)}</span></div> : element.button ? <div className="hc-item-aside" onClick={(event) => event.stopPropagation()}><CardElementView element={{ ...element.button, tag: "button" }} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div> : null}
+    </div>;
+  }
+  if (element.tag === "table") {
+    const columns: any[] = element.columns ?? [];
+    const rows: any[] = element.rows ?? [];
+    const numericCols = new Set(columns.filter((column) => columnIsNumeric(rows, column.name)).map((column) => column.name));
+    return <div className={`hc-table-wrap${columns.length >= 4 ? " hc-table-sticky" : ""}`}><table className="hc-table"><thead><tr>{columns.map((column: any) => <th key={column.name} className={numericCols.has(column.name) ? "num" : undefined}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{rows.map((row: any, index: number) => <tr key={index}>{columns.map((column: any) => <td key={column.name} className={numericCols.has(column.name) ? "num" : undefined}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
+  }
   if (element.tag === "form") {
     const children: any[] = element.elements ?? [];
     const incomplete = Boolean(disableIncompleteSubmit && !isFormComplete(children, values));
@@ -590,19 +793,29 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     if (isDone && !keepSubmitOnDone && element.form_action_type === "submit") return null;
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
     const chosen = isDone && chosenButton === element;
-    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${element.type === "primary_filled" ? " hob-btn-primary" : element.type === "danger" ? " hob-btn-danger" : ""}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
+    const buttonTypeClass = element.type === "primary_filled"
+      ? " hob-btn-primary"
+      : element.type === "danger"
+        ? " hob-btn-danger"
+        : element.type === "text"
+          ? " hob-btn-ghost"
+          : "";
+    return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${buttonTypeClass}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
   }
   if (interactive && field) {
     const change = (value: unknown) => { setValue(field, value); if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value); };
     const commit = inForm ? undefined : () => { if (element.tag === "input") submit({ ...element, value: undefined }, undefined, values[field]); };
-    const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow";
+    const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow" || element.tag === "checker";
     const Wrapper = isChoiceGroup ? "div" : "label";
     const hint = element.hint ? cardText(element.hint) : "";
+    const fieldLabel = element.tag === "checker" ? cardText(element.label) : cardLabel(element);
+    const checkerRowText = element.tag === "checker" ? (cardText(element.text) || fieldLabel || element.name || "") : "";
+    const showLabel = element.tag === "checker" ? Boolean(fieldLabel && fieldLabel !== checkerRowText) : true;
     return <Wrapper className={`hc-field${errors[field] ? " has-error" : ""}`}>
-      <span className="hc-label">
-        <span>{cardLabel(element)}{element.required && !isDone ? <b>*</b> : null}</span>
+      {showLabel ? <span className="hc-label">
+        <span>{fieldLabel}{element.required && !isDone ? <b>*</b> : null}</span>
         {element.min_length !== undefined ? <span className="hc-aside">{t("至少 {count} 位", { count: element.min_length })}</span> : element.tag === "multi_select_static" ? <span className="hc-aside">{t("可多选")}</span> : null}
-      </span>
+      </span> : null}
       {hint ? <span className="hc-hint">{hint}</span> : null}
       <CardInputControl
         element={element}
@@ -615,7 +828,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         customValue={values[`${field}__custom`]}
         onCustomChange={(value) => setValue(`${field}__custom`, value)}
       />
-      {errors[field] ? <span className="hc-error">{errors[field]}</span> : null}
+      {errors[field] ? <span className="hc-error" role="alert"><Icon name="alert" size={13} /><span>{errors[field]}</span></span> : null}
     </Wrapper>;
   }
   return null;
@@ -641,6 +854,7 @@ export function CardView({
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(record.card));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
   const [busy, setBusy] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
   const previousCard = useRef(record.card);
   useEffect(() => {
     const previous = fieldDefinitions(previousCard.current);
@@ -674,7 +888,13 @@ export function CardView({
     if (disableIncompleteSubmit && formElements && !isFormComplete(formElements, values)) return;
     const shouldValidate = !element || element.tag === "form" || element.form_action_type === "submit";
     const validation = shouldValidate ? validateElements(formElements ?? (element ? [element] : []), values) : {};
-    if (Object.keys(validation).length) { setErrors((current) => ({ ...current, ...validation })); return; }
+    if (Object.keys(validation).length) {
+      setErrors((current) => ({ ...current, ...validation }));
+      window.requestAnimationFrame?.(() => {
+        cardRef.current?.querySelector(".hc-field.has-error")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      });
+      return;
+    }
     if (element && directValue !== undefined) setValues((current) => ({ ...current, ...(element.name ? { [element.name]: directValue } : {}) }));
     const actionElement = element ?? { tag: "button" };
     const action = actionFor(actionElement, directValue);
@@ -693,15 +913,19 @@ export function CardView({
   const showTopUnavailable = !isDone && Boolean(unavailable);
   const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
   const visibleExtraFields = (doneState?.extraFields ?? []).filter(([key]) => !isSecretCard || key !== record.secret?.label);
-  const body = <div className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
+  const errorCount = Object.keys(errors).length;
+  const body = <div ref={cardRef} className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${bare && fresh ? " enter" : ""}`}>
     {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : isSecretCard ? <div className="hc-source"><Icon name="key" size={16} />{t("Hob · 设置密钥")}<span className="hc-lock"><Icon name="lock" size={16} />{t("内容只保存到本机，助手看不到")}</span></div> : null}
     <div className="hc-head">
       <div className="qt">{title}</div>
+      {record.card.header?.badge ? <CardBadgeView badge={record.card.header.badge} /> : null}
+      {isDone && !doneState?.ended && !record.card.header?.badge ? <span className="hc-badge hc-badge-success hc-done-badge">{t("已提交")}</span> : null}
       {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
     <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={isSecretCard} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    {!isDone && errorCount > 0 ? <div className="hc-error-summary" role="alert"><Icon name="alert" size={14} /><span>{t("有 {count} 项需要检查", { count: errorCount })}</span></div> : null}
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}
     {showEndedReason ? <div className="hc-unavailable">{unavailable}</div> : null}

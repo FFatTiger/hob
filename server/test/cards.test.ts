@@ -63,4 +63,76 @@ describe("card JSON validation", () => {
     const tooMany = validateCard({ body: { elements: Array.from({ length: 201 }, () => ({ tag: "hr" })) } });
     expect(tooMany).toMatchObject({ ok: false, error: { error: expect.stringContaining("超过 200 个组件") } });
   });
+
+  it("accepts the semantic v2 components (stat, badge, item, progress, callout) and text button", () => {
+    const result = validateCard({
+      schema: "2.0",
+      header: { title: "本周汇总", badge: { text: "进行中", tone: "active" } },
+      body: {
+        elements: [
+          { tag: "stat", label: "支出", value: "14,860", unit: "元", note: "比上月多 620 元", tone: "bad" },
+          { tag: "badge", text: "已核对", tone: "success" },
+          { tag: "item", icon: "doc", title: "月度预算表", description: "昨天更新", badge: { text: "已定", tone: "success" } },
+          { tag: "item", thumb: "https://example.com/a.png", title: "路线图", value: "4.2 km" },
+          { tag: "item", title: "退款申请", button: { tag: "button", text: "查看", type: "text" } },
+          { tag: "progress", label: "发布流程", steps: [{ label: "构建", status: "done" }, { label: "灰度", status: "current" }, { label: "全量", status: "todo" }] },
+          { tag: "progress", label: "迁移条目", current: 8, total: 12, unit: "项" },
+          { tag: "callout", tone: "warning", title: "注意", content: "切换前请先备份配置。" },
+          { tag: "table", columns: [{ name: "a", display_name: "事项" }, { name: "b", display_name: "状态" }], rows: [{ a: "接口", b: { tag: "badge", text: "通过", tone: "success" } }] },
+        ],
+      },
+    });
+    expect(result).toMatchObject({ ok: true, value: { interactive: true, componentCount: 9 } });
+  });
+
+  it("rejects invalid shapes on semantic v2 components with clear errors", () => {
+    expect(validateCard({ header: { title: "卡", badge: { text: "好", tone: "purple" } }, body: { elements: [] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("tone 只能是") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "stat", label: "支出", value: "100", tone: "great" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("tone 只能是 good、bad、neutral") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "stat", label: "缺值" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("value 无效") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "item", title: "条目", badge: { text: "ok" }, value: "10" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("右侧只能放一样") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "item", title: "条目", thumb: "javascript:alert(1)" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("thumb 只支持 https:// 或 data:image/") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "item", title: "条目", icon: "../bad" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("icon 无效") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "progress", steps: [{ label: "A", status: "current" }, { label: "B", status: "current" }] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("最多只能有一步是 current") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "progress", current: 15, total: 12 }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("current 不能大于 total") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "progress", current: 0, total: 0 }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("total 至少为 1") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "progress" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("要么写 steps") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "callout", tone: "fatal", content: "x" }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("tone 只能是 info、warning、danger") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "table", columns: [{ name: "s", display_name: "状态" }], rows: [{ s: { tag: "badge", text: "坏", tone: "nope" } }] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("tone 只能是") },
+    });
+  });
 });

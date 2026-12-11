@@ -713,39 +713,34 @@ async function verifyLoginFill(
 ): Promise<string | undefined> {
   const frame = frameOf(page, info);
   const read = () => frame.locator("input").evaluateAll((elements, arg: { usernameIndex?: number; passwordIndex?: number }) => {
+    // 这段要在网页里跑：里面不定义任何带名字的函数（`const x = () => …`、`function x() {}` 都不行）。Hob 用 tsx 跑，esbuild 的 keepNames
+    // 会给它们塞一个 __name(...)，序列化到页面里就是 ReferenceError（密码填完了核不对）。只用直接当参数传的匿名箭头。
     const list = elements as HTMLInputElement[];
     const usernameEl = arg.usernameIndex === undefined ? undefined : list[arg.usernameIndex];
     const passwordEl = arg.passwordIndex === undefined ? undefined : list[arg.passwordIndex];
     const targetEl = passwordEl ?? usernameEl;
     const form = targetEl?.form ?? null;
     const root = form ?? targetEl?.ownerDocument ?? document;
-    const visible = (el: Element): boolean => {
+    let candidates = Array.from(root.querySelectorAll("button, input[type=submit], [role=button]")).filter((el) => {
       const style = window.getComputedStyle(el);
       return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
-    };
-    const isDisabled = (el: Element): boolean => (el as HTMLButtonElement).disabled === true || el.getAttribute("aria-disabled") === "true";
-    const isExplicitSubmit = (el: Element): boolean => {
-      const tag = el.tagName.toLowerCase();
-      if (tag === "input") return (el as HTMLInputElement).type.toLowerCase() === "submit";
-      if (tag !== "button") return false;
-      const type = (el.getAttribute("type") ?? "").toLowerCase();
-      return type === "submit" || (Boolean(form) && !type);
-    };
-    const isLoginButton = (el: Element): boolean => {
-      const text = `${el.textContent ?? ""} ${(el as HTMLInputElement).value ?? ""} ${el.getAttribute("aria-label") ?? ""}`;
-      return /登录|登入|登陆|sign\s*in|log\s*in|continue|next|submit|继续|下一步/i.test(text);
-    };
-    let candidates = Array.from(root.querySelectorAll("button, input[type=submit], [role=button]")).filter(visible);
+    });
     if (!form && targetEl) {
       // 没有 <form> 时只看目标框之后的按钮，避免把页头搜索按钮算进来
       const after = candidates.filter((el) => Boolean(targetEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
       if (after.length) candidates = after;
     }
-    const submitBtn = candidates.find(isExplicitSubmit) ?? candidates.find(isLoginButton);
+    const submitBtn = candidates.find((el) => {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "input") return (el as HTMLInputElement).type.toLowerCase() === "submit";
+      if (tag !== "button") return false;
+      const type = (el.getAttribute("type") ?? "").toLowerCase();
+      return type === "submit" || (Boolean(form) && !type);
+    }) ?? candidates.find((el) => /登录|登入|登陆|sign\s*in|log\s*in|continue|next|submit|继续|下一步/i.test(`${el.textContent ?? ""} ${(el as HTMLInputElement).value ?? ""} ${el.getAttribute("aria-label") ?? ""}`));
     return {
       username: usernameEl ? usernameEl.value : undefined,
       passwordLength: passwordEl && passwordEl.type.toLowerCase() === "password" ? passwordEl.value.length : undefined,
-      submitDisabled: submitBtn ? isDisabled(submitBtn) : false,
+      submitDisabled: submitBtn ? (submitBtn as HTMLButtonElement).disabled === true || submitBtn.getAttribute("aria-disabled") === "true" : false,
     };
   }, { usernameIndex: fields.usernameIndex, passwordIndex: fields.passwordIndex });
 

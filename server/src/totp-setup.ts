@@ -20,19 +20,18 @@ export type TotpCandidate = { value: string; where: "link" | "input" | "text"; h
 
 /**
  * 在页面里找显示出来的两步验证密钥：otpauth:// 链接、输入框里的值、文字里像 base32 的那串。
- * 这个函数原样送进页面执行，不能引用外面的东西；只返回候选，不判断哪个是。
+ * 这个函数原样送进页面执行，不能引用外面的东西；只返回候选，不判断哪个是。里面不定义任何带名字的函数（Hob 用 tsx 跑，
+ * esbuild 的 keepNames 会塞 __name(...)，到页面里就是 ReferenceError）：周围文字每处现算一遍。
  */
 function collectInPage(): TotpCandidate[] {
   const out: TotpCandidate[] = [];
-  const context = (element: Element | null): string => ((element?.closest("p, li, dd, td, label, section, form, div") ?? element)?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
-  const looksLikeKey = (value: string): boolean => /^otpauth:\/\//i.test(value) || (/^[A-Za-z2-7][A-Za-z2-7 -]{11,}$/.test(value) && /[2-7]/.test(value));
   for (const link of Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
-    if (/^otpauth:\/\//i.test(link.href)) out.push({ value: link.href, where: "link", hint: context(link) });
+    if (/^otpauth:\/\//i.test(link.href)) out.push({ value: link.href, where: "link", hint: (link.closest("p, li, dd, td, label, section, form, div") ?? link).textContent?.replace(/\s+/g, " ").trim().slice(0, 160) ?? "" });
   }
   for (const field of Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"))) {
     if (field.type === "hidden" || field.type === "password") continue;
     const value = (field.value ?? "").trim();
-    if (value && looksLikeKey(value)) out.push({ value, where: "input", hint: context(field) });
+    if (value && (/^otpauth:\/\//i.test(value) || (/^[A-Za-z2-7][A-Za-z2-7 -]{11,}$/.test(value) && /[2-7]/.test(value)))) out.push({ value, where: "input", hint: (field.closest("p, li, dd, td, label, section, form, div") ?? field).textContent?.replace(/\s+/g, " ").trim().slice(0, 160) ?? "" });
   }
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let node: Node | null;
@@ -41,9 +40,10 @@ function collectInPage(): TotpCandidate[] {
     if (!element || element.closest("script, style, noscript, option")) continue;
     const text = node.nodeValue ?? "";
     if (!/[A-Za-z2-7]{4}/.test(text)) continue;
-    for (const match of text.matchAll(/otpauth:\/\/[^\s"'<>]+/gi)) out.push({ value: match[0], where: "text", hint: context(element) });
-    for (const match of text.matchAll(/\b[A-Za-z2-7]{4}(?:[ -][A-Za-z2-7]{4}){2,15}\b/g)) out.push({ value: match[0], where: "text", hint: context(element) });
-    for (const match of text.matchAll(/\b[A-Za-z2-7]{16,}\b/g)) out.push({ value: match[0], where: "text", hint: context(element) });
+    const hint = (element.closest("p, li, dd, td, label, section, form, div") ?? element).textContent?.replace(/\s+/g, " ").trim().slice(0, 160) ?? "";
+    for (const match of text.matchAll(/otpauth:\/\/[^\s"'<>]+/gi)) out.push({ value: match[0], where: "text", hint });
+    for (const match of text.matchAll(/\b[A-Za-z2-7]{4}(?:[ -][A-Za-z2-7]{4}){2,15}\b/g)) out.push({ value: match[0], where: "text", hint });
+    for (const match of text.matchAll(/\b[A-Za-z2-7]{16,}\b/g)) out.push({ value: match[0], where: "text", hint });
   }
   return out;
 }

@@ -364,6 +364,10 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       return value as CardElement;
     }
     if (tag === "checker") {
+      if (value.label !== undefined) {
+        const labelError = requireText(value, "label", path);
+        if (labelError) return labelError;
+      }
       const textError = requireText(value, "text", path);
       if (textError) return textError;
       if (value.checked !== undefined && typeof value.checked !== "boolean") return typeFailure(path, "checked");

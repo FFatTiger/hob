@@ -167,6 +167,7 @@ export interface CardDateTimePicker extends CardElementBase {
 export interface CardChecker extends CardElementBase {
   tag: "checker";
   name?: string;
+  label?: CardText;
   text: CardText;
   checked?: boolean;
 }

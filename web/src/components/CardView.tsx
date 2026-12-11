@@ -578,10 +578,11 @@ function CardInputControl({
     ? <div className="hc-result hc-fallback-answer"><Icon name="check" size={14} /><span>{Array.isArray(unmatchedValue) ? unmatchedValue.join("、") : String(unmatchedValue)}</span></div>
     : null;
   if (element.tag === "checker") {
+    const rowText = cardText(element.text) || cardText(element.label) || element.name || "";
     if (unmatchedValue !== undefined && unmatchedValue !== null && unmatchedValue !== "") {
-      return <div className="hc-checker"><span>{cardLabel(element)}</span><span className="hc-empty">{String(unmatchedValue)}</span></div>;
+      return <div className="hc-checker"><span>{rowText}</span><span className="hc-empty">{String(unmatchedValue)}</span></div>;
     }
-    return <label className="hc-checker"><span>{cardLabel(element)}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
+    return <label className="hc-checker"><span>{rowText}</span><input type="checkbox" checked={Boolean(isDone ? value : (value ?? element.checked))} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /></label>;
   }
   if (element.tag === "select_static") {
     const options = element.options ?? [];
@@ -622,9 +623,9 @@ function CardInputControl({
       <div className="hc-option-rows">
         {options.map((option: any) => {
           const active = selected === option.value;
-          return <button type="button" className={`hc-option-row${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}><span className="hc-option-row-main"><span className={`hc-radio-dot${active ? " on" : ""}`} aria-hidden="true" /><span>{cardText(option.text)}</span></span>{active ? <Icon name="check" size={15} /> : null}</button>;
+          return <button type="button" className={`hc-option-row${active ? " active" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}><span className="hc-option-row-main"><span className={`hc-radio-dot${active ? " on" : ""}`} aria-hidden="true" /><span>{cardText(option.text)}</span></span></button>;
         })}
-        {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span>{customSelected ? <Icon name="check" size={15} /> : null}</button> : null}
+        {allowCustom ? <button type="button" className={`hc-option-row hc-option-custom${customSelected ? " active" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><span className="hc-option-row-main"><span className={`hc-radio-dot${customSelected ? " on" : ""}`} aria-hidden="true" /><span className="hc-option-custom-label"><Icon name="edit" size={13} />{t("自己写")}</span></span></button> : null}
       </div>
       {customInput}
       {fallbackDisplay}
@@ -804,14 +805,17 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   if (interactive && field) {
     const change = (value: unknown) => { setValue(field, value); if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value); };
     const commit = inForm ? undefined : () => { if (element.tag === "input") submit({ ...element, value: undefined }, undefined, values[field]); };
-    const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow";
+    const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow" || element.tag === "checker";
     const Wrapper = isChoiceGroup ? "div" : "label";
     const hint = element.hint ? cardText(element.hint) : "";
+    const fieldLabel = element.tag === "checker" ? cardText(element.label) : cardLabel(element);
+    const checkerRowText = element.tag === "checker" ? (cardText(element.text) || fieldLabel || element.name || "") : "";
+    const showLabel = element.tag === "checker" ? Boolean(fieldLabel && fieldLabel !== checkerRowText) : true;
     return <Wrapper className={`hc-field${errors[field] ? " has-error" : ""}`}>
-      <span className="hc-label">
-        <span>{cardLabel(element)}{element.required && !isDone ? <b>*</b> : null}</span>
+      {showLabel ? <span className="hc-label">
+        <span>{fieldLabel}{element.required && !isDone ? <b>*</b> : null}</span>
         {element.min_length !== undefined ? <span className="hc-aside">{t("至少 {count} 位", { count: element.min_length })}</span> : element.tag === "multi_select_static" ? <span className="hc-aside">{t("可多选")}</span> : null}
-      </span>
+      </span> : null}
       {hint ? <span className="hc-hint">{hint}</span> : null}
       <CardInputControl
         element={element}

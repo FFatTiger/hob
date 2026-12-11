@@ -10722,11 +10722,18 @@ main.home { align-items: flex-start; }
 .hc-sheet-mask {
   position: fixed;
   inset: 0;
-  z-index: var(--z-dialog);
+  z-index: var(--z-toast);
   display: flex;
   align-items: flex-end;
-  background: rgba(0, 0, 0, 0.36);
+  background: rgba(0, 0, 0, 0.5);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  overscroll-behavior: contain;
+  touch-action: none;
   animation: enter-fade var(--t-mid) var(--ease-in);
+}
+.dark .hc-sheet-mask {
+  background: rgba(0, 0, 0, 0.64);
 }
 .hc-sheet {
   width: 100%;
@@ -10737,6 +10744,7 @@ main.home { align-items: flex-start; }
   background: var(--bg);
   box-shadow: 0 -8px 32px var(--composer-shadow);
   padding-bottom: max(var(--sp-7), env(safe-area-inset-bottom, 0px));
+  touch-action: auto;
   animation: sheet-up var(--t-slow) var(--ease-in);
 }
 .dark .hc-sheet {

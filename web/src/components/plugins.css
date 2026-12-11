@@ -8,10 +8,11 @@
 .plugin-tool .plugin-tool-name { font-size: var(--fs-md); }
 .plugin-series-errors { display: block; margin-top: var(--sp-1); color: var(--danger, #d93f2f); font-size: var(--fs-sm); }
 .plugin-market-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); flex-wrap: wrap; }
-.hob-chips.plugin-source-filter { padding: var(--sp-4) 0 0; flex-wrap: wrap; }
 .plugin-chip-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; opacity: .7; }
-.hob-chip:not(.on) .plugin-chip-count { color: var(--text3); opacity: 1; }
-.hob-chip.is-empty:not(.on) { opacity: .45; }
+.hob-chip:not(.on) .plugin-chip-count,
+.plugin-type-seg > button:not(.on) .plugin-chip-count { color: var(--text3); opacity: 1; }
+.hob-chip.is-empty:not(.on),
+.plugin-type-seg > button.is-empty:not(.on) { opacity: .45; }
 .plugin-label-count { margin-left: var(--sp-2); color: var(--text3); font-variant-numeric: tabular-nums; }
 .plugin-source-list { padding: var(--sp-3); background: var(--field); border-radius: var(--r-lg); }
 .plugin-source-confirm { display: flex; flex-direction: column; gap: var(--sp-4); margin-top: var(--sp-6); padding: var(--sp-6); border-radius: var(--r-md); background: var(--field); font-size: var(--fs-md); line-height: 1.5; }
@@ -180,7 +181,11 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
 .plugins .setmain > .plugin-content:has(.plugin-grid) { max-width: var(--content-max); }
 .plugin-search,
 .plugin-market-content .knowledge-search.plugin-search { flex: none; margin-top: var(--sp-8); }
-.hob-chips.plugin-type-filter { padding: var(--sp-6) 0 0; flex-wrap: wrap; }
+.plugin-market-bar { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-6); }
+.plugin-type-seg { flex: none; }
+.plugin-type-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); height: 30px; padding: 0 var(--sp-5); font-size: var(--fs-sm); }
+.plugin-market-bar-end { display: inline-flex; align-items: center; gap: var(--sp-3); margin-left: auto; flex: none; }
+.plugin-source-select { height: 34px; padding: 0 var(--sp-5); border: 0; border-radius: var(--r-md); background: var(--field); color: var(--text2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .hob-chips.plugin-category-filter { padding: var(--sp-4) 0 0; }
 .plugin-grid-stage { flex: 1 1 0; min-height: 0; margin-top: var(--sp-7); overflow-x: clip; }
 .plugin-grid { display: grid; grid-template-columns: repeat(var(--plugin-cols, 3), minmax(0, 1fr)); gap: var(--sp-5); margin-top: 0; }
@@ -216,15 +221,20 @@ button.plugin-list-row:not(:disabled):active { transform: none; background: colo
   .plugin-local-install { margin-top: 0; margin-bottom: var(--sp-6); }
   .plugin-search,
   .plugin-market-content .knowledge-search.plugin-search { flex: none; margin-top: 0; }
+  .plugin-market-bar { margin-top: var(--sp-4); gap: var(--sp-3); overflow-x: auto; scrollbar-width: none; padding: 5px 0; margin-bottom: -5px; }
+  .plugin-market-bar::-webkit-scrollbar { display: none; }
+  .setmain .plugin-type-seg { display: inline-grid; width: auto; }
+  .setmain .plugin-type-seg > button { height: 30px; min-height: 30px; padding: 0 var(--sp-4); font-size: var(--fs-sm); white-space: nowrap; }
+  .plugin-source-select { height: 34px; padding: 0 var(--sp-4); }
   .plugin-grid-stage { margin-top: var(--sp-6); }
   .plugin-grid { grid-template-columns: 1fr; gap: var(--sp-4); }
   .plugin-card { gap: var(--sp-3); height: 134px; padding: var(--sp-6) var(--sp-7); }
   .plugin-card-desc { height: 2.9em; }
 }
 @media (pointer: coarse), (max-width: 767px) {
-  .hob-chips.plugin-type-filter { padding: var(--sp-4) 0 7px; margin-bottom: -5px; }
-  .hob-chips.plugin-category-filter,
-  .hob-chips.plugin-source-filter { padding: var(--sp-3) 0 7px; margin-bottom: -5px; }
+  .hob-chips.plugin-category-filter { padding: var(--sp-3) 0 7px; margin-bottom: -5px; }
+  .plugin-source-select { position: relative; }
+  .plugin-source-select::after { content: ""; position: absolute; inset: -5px 0; }
   .plugin-pager { gap: var(--sp-4); }
   .plugin-page-nums { gap: var(--sp-4); }
   .plugin-page-btn { position: relative; }

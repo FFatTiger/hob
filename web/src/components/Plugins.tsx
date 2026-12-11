@@ -14,6 +14,7 @@ import { EmptyState, FilterEmpty } from "./EmptyState.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { PluginDetail } from "./PluginDetail.tsx";
 import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
+import { Select } from "./Select.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
 import { computeMarketGrid, filterMarket, pluginCategories, remapPageAfterResize, type MarketGridMetrics } from "./plugin-market.ts";
@@ -503,13 +504,35 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("从 zip 安装插件")}</button>
     </div>
     <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
-    <div className="hob-chips plugin-type-filter" role="tablist" aria-label={t("市场类型")}>
-      <button role="tab" aria-selected={typeFilter === "all"} className={`hob-chip${typeFilter === "all" ? " on" : ""}${catalog && typeCounts.all === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("all")}>{t("全部")}{catalog ? <span className="plugin-chip-count">{typeCounts.all}</span> : null}</button>
-      <button role="tab" aria-selected={typeFilter === "plugins"} className={`hob-chip${typeFilter === "plugins" ? " on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
-      <button role="tab" aria-selected={typeFilter === "apps"} className={`hob-chip${typeFilter === "apps" ? " on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("apps")}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
+    <div className="plugin-market-bar">
+      <div
+        className="seg plugin-type-seg"
+        role="tablist"
+        aria-label={t("市场类型")}
+        style={{ "--seg-count": 3, "--seg-index": typeFilter === "all" ? 0 : typeFilter === "plugins" ? 1 : 2 } as CSSProperties}
+      >
+        <button type="button" role="tab" aria-selected={typeFilter === "all"} className={`${typeFilter === "all" ? "on" : ""}${catalog && typeCounts.all === 0 ? " is-empty" : ""}`.trim()} onClick={() => updateTypeFilter("all")}>{t("全部")}{catalog ? <span className="plugin-chip-count">{typeCounts.all}</span> : null}</button>
+        <button type="button" role="tab" aria-selected={typeFilter === "plugins"} className={`${typeFilter === "plugins" ? "on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`.trim()} onClick={() => updateTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
+        <button type="button" role="tab" aria-selected={typeFilter === "apps"} className={`${typeFilter === "apps" ? "on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`.trim()} onClick={() => updateTypeFilter("apps")}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
+      </div>
+      {sources.length > 1 ? (
+        <div className="plugin-market-bar-end">
+          <Select
+            className="plugin-source-select"
+            aria-label={t("插件源")}
+            align="right"
+            value={sourceFilter}
+            displayLabel={`${sourceFilter === "all" ? t("全部来源") : sourceName(sources.find((source) => source.id === sourceFilter) ?? { id: sourceFilter, name: sourceFilter })} ${sourceCounts[sourceFilter] ?? 0}`}
+            onChange={updateSourceFilter}
+            options={[
+              { value: "all", label: t("全部来源"), meta: String(sourceCounts.all ?? 0) },
+              ...sources.map((source) => ({ value: source.id, label: sourceName(source), meta: String(sourceCounts[source.id] ?? 0) })),
+            ]}
+          />
+        </div>
+      ) : null}
     </div>
     {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
-    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}${(sourceCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateSourceFilter("all")}>{t("全部来源")}<span className="plugin-chip-count">{sourceCounts.all ?? 0}</span></button>{sources.map(source => { const count = sourceCounts[source.id] ?? 0; return <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateSourceFilter(source.id)}>{sourceName(source)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
       <DelayedSkeleton kind="cards" count={4} />
     ) : !catalog && (catalogError || error) ? (

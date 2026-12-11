@@ -65,34 +65,37 @@ describe("插件页分类数量与市场分页", () => {
     expect(navInstalledCount).toBeGreaterThan(0);
 
     // 默认状态下类型按钮数量之和与分页总条数一致
-    const allCount = Number(await page.locator(".plugin-type-filter button").nth(0).locator(".plugin-chip-count").textContent());
-    const pluginsCount = Number(await page.locator(".plugin-type-filter button").nth(1).locator(".plugin-chip-count").textContent());
-    const appsCount = Number(await page.locator(".plugin-type-filter button").nth(2).locator(".plugin-chip-count").textContent());
+    const allCount = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
+    const pluginsCount = Number(await page.locator(".plugin-type-seg button").nth(1).locator(".plugin-chip-count").textContent());
+    const appsCount = Number(await page.locator(".plugin-type-seg button").nth(2).locator(".plugin-chip-count").textContent());
     expect(allCount).toBe(pluginsCount + appsCount);
     expect(pluginsCount).toBeGreaterThan(20);
     expect(appsCount).toBeGreaterThan(0);
     expect(await countAllPages()).toBe(allCount);
 
     // 切换来源为「社区插件源」，再验证类型、分类与实际条数一致
-    const communityBtn = page.locator(".plugin-source-filter button", { hasText: "社区插件源" });
-    const expectedCommunity = Number(await communityBtn.locator(".plugin-chip-count").textContent());
-    await communityBtn.click();
-    const communityAll = Number(await page.locator(".plugin-type-filter button").nth(0).locator(".plugin-chip-count").textContent());
+    const sourceSelect = page.locator(".plugin-source-select");
+    await sourceSelect.click();
+    const communityOption = page.locator('.select-popup [role="option"]', { hasText: "社区插件源" });
+    const expectedCommunity = Number(await communityOption.locator(".select-meta").textContent());
+    await communityOption.click();
+    const communityAll = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
     expect(communityAll).toBe(expectedCommunity);
     expect(await countAllPages()).toBe(expectedCommunity);
 
-    // 再切到「应用」类型，验证条数与来源排按钮数量一致
-    const appsTab = page.locator(".plugin-type-filter button", { hasText: "应用" });
+    // 再切到「应用」类型，验证条数与来源下拉按钮数量一致
+    const appsTab = page.locator(".plugin-type-seg button", { hasText: "应用" });
     const expectedCommunityApps = Number(await appsTab.locator(".plugin-chip-count").textContent());
     await appsTab.click();
     expect(await page.locator(".plugin-grid .plugin-card").count()).toBe(expectedCommunityApps);
-    expect(Number(await communityBtn.locator(".plugin-chip-count").textContent())).toBe(expectedCommunityApps);
+    expect(await sourceSelect.textContent()).toContain(String(expectedCommunityApps));
 
     // 回到全部来源 + 全部类型，输入搜索词「代码」，核对类型、分类、来源数量
-    await page.locator(".plugin-source-filter button").first().click();
-    await page.locator(".plugin-type-filter button").first().click();
+    await sourceSelect.click();
+    await page.locator('.select-popup [role="option"]', { hasText: "全部来源" }).click();
+    await page.locator(".plugin-type-seg button").first().click();
     await page.locator(".plugin-search input").fill("代码");
-    const searchAll = Number(await page.locator(".plugin-type-filter button").nth(0).locator(".plugin-chip-count").textContent());
+    const searchAll = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
     expect(searchAll).toBeGreaterThan(0);
     expect(await countAllPages()).toBe(searchAll);
 
@@ -237,7 +240,7 @@ describe("插件页分类数量与市场分页", () => {
     expect(await page.locator(".plugin-page-status").textContent()).toMatch(new RegExp(`^${lastPageNum}\\s*/`));
 
     // 改筛选条件回到第 1 页
-    await page.locator(".plugin-type-filter button", { hasText: "插件" }).click();
+    await page.locator(".plugin-type-seg button", { hasText: "插件" }).click();
     await expect.poll(() => page.locator(".plugin-page-status").textContent()).toMatch(/^1\s*\//);
 
     // 再翻到第 2 页，输入搜索词也会回到第 1 页

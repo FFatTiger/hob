@@ -11030,8 +11030,8 @@ main.home { align-items: flex-start; }
   .hob-btn::after { inset: -6px 0; } /* 高 32 → 44 */
   .hob-btn-sm::after { inset: -7px 0; } /* 高 30 → 44 */
   .hob-btn-lg::after { inset: -3px 0; } /* 高 38 → 44 */
-  :is(button, a, [role="button"]).hob-chip::after { inset: -7px -1.5px; } /* 高 30 → 44，横向留 1px 不压住隔 4px 的相邻胶囊 */
-  .followup-strip .hob-chip::after { inset: -3px -1.5px; } /* 折行时行距 6px，纵向扩到中线 */
+  :is(button, a, [role="button"]).hob-chip::after { inset: -7px 0; } /* 高 30 → 44，横向不外扩以免撑大 scrollWidth 并贴紧隔 4px 的相邻胶囊 */
+  .followup-strip .hob-chip::after { inset: -3px 0; } /* 折行时行距 6px，纵向扩到中线 */
   .more::after { inset: -13.5px -10px; } /* 「全部」24×17 → 44×44 */
   .home-order-bar .more::after { inset: -13.5px -6px; } /* 「编辑」与「最近活跃」隔 12px，横向扩到中线 */
   .sg::after { inset: -7px -2.5px; } /* 高 30 → 44 */
@@ -11046,8 +11046,8 @@ main.home { align-items: flex-start; }
   .knowledge-source::after { inset: -6px 0; } /* 知识库「出处」40×33 → 40×45 */
   .knowledge-card-bar .knowledge-source::after,
   .knowledge-card-bar .knowledge-dots::after { inset: -9px -2px; } /* 网格卡片右上角间距 4px */
-  .knowledge-chip-label::after { inset: -14px -10px; }
-  .knowledge-chip-label:not(:only-child)::after { inset: -14px -1px -14px -10px; }
+  .knowledge-chip-label::after { inset: -14px 0; } /* 水平已 >= 59px，不外扩以免撑大 scrollWidth */
+  .knowledge-chip-label:not(:only-child)::after { inset: -14px -1px -14px 0; }
   .knowledge-chip-dots::after { inset: -13px -8px -13px -1px; }
   .fold::after { inset: -1px 0; } /* 42 → 44 */
   .feed-watch-entry::after { inset: -5px 0; } /* 35 → 45 */

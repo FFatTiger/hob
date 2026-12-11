@@ -72,6 +72,7 @@ import { DelayedSkeleton } from "./Skeleton.tsx";
 import { ErrorState } from "./ErrorState.tsx";
 import { ComposerPlus } from "./ComposerPlus.tsx";
 import { Disclosure } from "./Disclosure.tsx";
+import { PushPrompt } from "./PushPrompt.tsx";
 
 const EMPTY_CHAT_ITEMS: Item[] = [];
 const EMPTY_RUNNING_JOBS: RunningJob[] = [];
@@ -840,6 +841,7 @@ export const Chat = memo(function Chat() {
           </div>
         ) : null}
       </div>
+      <PushPrompt narrow={false} />
       <ConversationBody
         className="msgs"
         scrollRef={scrollRef}
@@ -1153,6 +1155,7 @@ export const ChatPage = memo(function ChatPage() {
           </button>
         </div>
       </div>
+      <PushPrompt narrow />
       <ConversationBody
         className="mmsgs"
         scrollRef={scrollRef}

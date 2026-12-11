@@ -4294,22 +4294,23 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   }
 }
 .push-prompt {
-  position: fixed;
-  right: 20px;
-  bottom: 84px;
-  z-index: var(--z-toast);
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-4) var(--sp-7);
-  width: min(400px, calc(100vw - 40px));
-  padding: var(--sp-5) var(--sp-6) var(--sp-5) var(--sp-7);
+  gap: var(--sp-3) var(--sp-6);
+  width: min(656px, calc(100% - 28px));
+  margin: var(--head-h) auto 0;
+  padding: var(--sp-4) var(--sp-5) var(--sp-4) var(--sp-6);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--card);
+  background: var(--field);
   color: var(--text);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14);
   animation: enter-fade var(--t-mid) var(--ease-in);
+}
+.push-prompt + .msgs,
+.push-prompt + .mmsgs {
+  padding-top: var(--sp-4);
 }
 .push-prompt-main {
   flex: 1 1 200px;
@@ -4331,18 +4332,12 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 }
 @media (max-width: 767px) {
   .push-prompt {
-    left: 14px;
-    right: 14px;
-    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     width: auto;
-    align-items: flex-start;
-    flex-direction: column;
-    gap: var(--sp-4);
-    padding: var(--sp-6);
+    margin: var(--head-h) var(--sp-6) 0;
+    gap: var(--sp-3) var(--sp-4);
+    padding: var(--sp-4) var(--sp-5);
   }
-  .push-prompt-main { flex-basis: auto; }
-  .push-prompt-actions { width: 100%; }
-  .push-prompt-actions .hob-btn { flex: 1; }
+  .push-prompt-main { flex: 1 1 160px; }
 }
 /* 新版本提示：放顶部，避开输入框，好点 */
 .upd {

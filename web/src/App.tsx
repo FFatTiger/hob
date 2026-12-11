@@ -12,7 +12,6 @@ import { Knowledge } from "./components/Knowledge.tsx";
 import { Plugins } from "./components/Plugins.tsx";
 import { MobileRoot, Sheet } from "./components/Mobile.tsx";
 import { Panel } from "./components/Panel.tsx";
-import { PushPrompt } from "./components/PushPrompt.tsx";
 import { SettingsPage } from "./components/Settings.tsx";
 import { Stars } from "./components/Stars.tsx";
 import { Apps } from "./components/Apps.tsx";
@@ -437,7 +436,6 @@ function AppShell() {
     </button>
   ) : null;
 
-  const pushPrompt = <PushPrompt narrow={narrow} />;
   const commandPalette = <CommandPalette />;
 
   // 拖文件进窗口：只在界面里接管，登录页/连不上时不管
@@ -452,7 +450,6 @@ function AppShell() {
         {narrow ? mobileLayers : <><JobOverlay /><FilePreviewOverlay /></>}
         {drop}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -460,18 +457,18 @@ function AppShell() {
   }
 
   const rail = narrow ? null : <Rail fixed />;
-  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
-  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (s.page === "stars") return <>{rail}<Stars narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
+  if (s.page === "apps") return <>{rail}<Apps narrow={narrow} />{toast}{loginOverlay}{commandPalette}</>;
   if (s.page === "feed") {
     return (
       <>
         {rail}
         {s.feedWatchOpen ? <FeedWatchPage narrow={narrow} /> : <FeedPage full={!narrow} standalone={narrow} />}
-        {toast}{pushPrompt}{loginOverlay}{commandPalette}
+        {toast}{loginOverlay}{commandPalette}
       </>
     );
   }
-  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{pushPrompt}{loginOverlay}{commandPalette}</>;
+  if (plugins.mounted) return <>{rail}<Plugins narrow={narrow} leaving={plugins.leaving} />{toast}{loginOverlay}{commandPalette}</>;
 
   if (knowledge.mounted) {
     return (
@@ -481,7 +478,6 @@ function AppShell() {
         <Knowledge narrow={narrow} leaving={knowledge.leaving} />
         {narrow ? mobileLayers : null}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -513,7 +509,6 @@ function AppShell() {
         <AssistantMenu />
         {drop}
         {toast}
-        {pushPrompt}
         {loginOverlay}
         {commandPalette}
       </>
@@ -594,7 +589,6 @@ function AppShell() {
       {s.offline ? <div className="toast">{s.offline}</div> : null}
       {drop}
       {toast}
-      {pushPrompt}
       {loginOverlay}
       {commandPalette}
     </div>

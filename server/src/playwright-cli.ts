@@ -27,13 +27,18 @@ if (!metadataOnly && (!endpoint || !headers)) {
   console.error("云桌面没有开启。");
   process.exit(1);
 }
-const [{ minimist }, { readFileSync, readdirSync, statSync, writeFileSync }, { join }] = await Promise.all([import(${JSON.stringify(parserUrl)}), import("node:fs"), import("node:path")]);
+const [{ minimist }, { existsSync, readFileSync, readdirSync, statSync, writeFileSync }, { join }] = await Promise.all([import(${JSON.stringify(parserUrl)}), import("node:fs"), import("node:path")]);
 const help = JSON.parse(readFileSync(${JSON.stringify(helpPath)}, "utf8"));
 const args = minimist(process.argv.slice(2), { boolean: [...help.booleanOptions, "all", "g", "help", "json", "raw", "version"], string: ["_"] });
 if (args._?.[0] === "kill-all" && !args.help && !args.h && !args.version && !args.v) {
   console.error("kill-all 会终止其他浏览器会话；关闭本会话请用 close 或 close-all。");
   process.exit(1);
 }
+const exit = process.exit.bind(process);
+const exitToken = Symbol("hob-exit");
+let exitCode;
+let inProgram = false;
+let flush = async () => {};
 if (!metadataOnly) {
   let relay;
   try {
@@ -52,16 +57,15 @@ if (!metadataOnly) {
   const chunks = [];
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)); return true; };
-  const exit = process.exit.bind(process);
-  let flushed = false;
-  const flush = async () => {
-    if (flushed) return;
-    flushed = true;
+  let flushing;
+  flush = () => (flushing ??= (async () => {
     process.stdout.write = write;
     let text = chunks.join("");
     try {
       const dir = join(process.cwd(), ".playwright-cli");
-      const files = readdirSync(dir).filter((name) => !name.startsWith("._") && /\\.(ya?ml|md|json)$/.test(name)).map((name) => join(dir, name)).filter((path) => { try { const st = statSync(path); return st.isFile() && st.mtimeMs >= startedAt; } catch { return false; } });
+      const files = existsSync(dir)
+        ? readdirSync(dir).filter((name) => !name.startsWith("._") && /\\.(ya?ml|md|json)$/.test(name)).map((name) => join(dir, name)).filter((path) => { try { const st = statSync(path); return st.isFile() && st.mtimeMs >= startedAt; } catch { return false; } })
+        : [];
       const contents = files.map((path) => readFileSync(path, "utf8"));
       if (!text && !contents.length) return;
       const response = await fetch(relay.url, { method: "POST", headers: { ...relay.headers, "content-type": "application/json" }, body: JSON.stringify({ texts: [text, ...contents] }), signal: AbortSignal.timeout(10_000) });
@@ -73,12 +77,30 @@ if (!metadataOnly) {
       // 转发入口不在了（会话已结束）：照原样输出
     }
     if (text) write(text);
+  })());
+  process.exit = (code) => {
+    exitCode = code ?? process.exitCode ?? 0;
+    // playwright 默认 process.exit 不会返回：抛内部标记立刻打断后续执行，等 flush 完成再真正退出
+    if (inProgram) throw { [exitToken]: true };
+    void flush().finally(() => exit(exitCode));
   };
-  process.exit = (code) => { void flush().finally(() => exit(code)); };
-  process.on("beforeExit", () => { if (!flushed) void flush(); });
+  process.on("beforeExit", () => { if (!flushing) void flush(); });
 }
 const { program } = await import(${JSON.stringify(moduleUrl)});
-await program();
+inProgram = true;
+try {
+  await program();
+} catch (error) {
+  if (!error || typeof error !== "object" || !(exitToken in error)) {
+    inProgram = false;
+    await flush();
+    throw error;
+  }
+} finally {
+  inProgram = false;
+}
+await flush();
+if (exitCode !== undefined) exit(exitCode);
 `;
   mkdirSync(binDir, { recursive: true });
   if (!existsSync(target) || readFileSync(target, "utf8") !== source) writeFileSync(target, source, { mode: 0o755 });

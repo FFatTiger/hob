@@ -10671,7 +10671,131 @@ main.home { align-items: flex-start; }
 .hc-toast.warning { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 .hc-unavailable { margin-top: var(--sp-4); color: var(--text3); font-size: var(--fs-md); }
 .hc-loading { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-4); color: var(--text2); font-size: var(--fs-md); }
-@media (max-width: 767px) { .hc { width: 100%; flex-basis: 100%; } .hc-columns { flex-direction: row; } }
+/* 卡片宽度：电脑上比气泡略宽（最多 680px），手机上占满对话栏宽度 */
+.hov:has(> .hc) {
+  width: min(680px, 100%);
+  max-width: min(680px, 100%);
+}
+.hov:has(> .hc) > .hc {
+  width: 100%;
+  flex: 1 1 auto;
+}
+@media (min-width: 768px) {
+  .hov:has(> .hc) {
+    width: min(88%, 680px);
+    max-width: min(88%, 680px);
+  }
+}
+.mmsgs .hov:has(> .hc),
+.mmsgs .gblock-main .hov:has(> .hc) {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* 三种卡片外壳（通过 ?cardshell=a|b|c 切换，选定后删掉其余外壳） */
+/* A：保留灰底气泡壳，只改层级和组件（默认即此基调） */
+html[data-cardshell="a"] .hc,
+.hc {
+  --hc-surface: var(--bubble);
+}
+html[data-cardshell="a"] .hc {
+  background: var(--bubble);
+  border: 0;
+  border-radius: var(--r-xl);
+}
+/* B：白底（暗色用 --panel）、1px 细边框、大圆角，和灰底气泡明显分开 */
+html[data-cardshell="b"] .hc {
+  --hc-surface: var(--bg);
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--text) var(--tint-3), transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) var(--tint-1), transparent);
+  border-radius: 20px;
+  padding: var(--sp-8) var(--sp-9);
+}
+html.dark[data-cardshell="b"] .hc {
+  --hc-surface: var(--panel);
+  background: var(--panel);
+  box-shadow: none;
+}
+/* C：不要外壳，组件直接排在对话栏里，只靠标题和留白分组 */
+html[data-cardshell="c"] .hc {
+  --hc-surface: var(--bg);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: var(--sp-5) 0;
+}
+html[data-cardshell="c"] .hov:has(> .hc) {
+  margin-top: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+.hc .hc-step-dot {
+  background: var(--hc-surface);
+}
+.hc .hc-step-done .hc-step-dot {
+  background: var(--ok);
+}
+.hc .hc-step-current .hc-step-dot {
+  background: var(--hc-surface);
+}
+/* 委派卡内嵌的确认卡保持在灰底之上，不被外壳 C 弄透 */
+.delegation-card .b.q.hc {
+  --hc-surface: var(--bubble);
+  background: var(--bubble);
+  border: 0;
+  box-shadow: none;
+  border-radius: var(--r-xl);
+  padding: var(--sp-6) var(--sp-7) var(--sp-7);
+}
+/* B 和 C 卡片底色不是灰底气泡：内部输入控件、折叠、文件行、选项行改用 --field，避免白底套白块 */
+html:is([data-cardshell="b"], [data-cardshell="c"]) .hc :is(
+  .hc-input,
+  .hc-select,
+  .hc-select-button,
+  .hc-input-wrap,
+  .hc-generate,
+  .hc-number,
+  .hc-date,
+  .hc-checker,
+  .hc-option-rows,
+  .hc-collapse,
+  .hc-group,
+  .hc-interactive,
+  .hc-file-row,
+  .hc-result-list
+) {
+  background: var(--field);
+}
+html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-input-wrap .hc-input,
+html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-number .hc-input,
+html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-group > *,
+html:is([data-cardshell="b"], [data-cardshell="c"]) .hc .hc-group > .hc-collapse {
+  background: transparent;
+}
+html:is([data-cardshell="b"], [data-cardshell="c"]) .delegation-card .b.q.hc :is(
+  .hc-input,
+  .hc-select,
+  .hc-select-button,
+  .hc-input-wrap,
+  .hc-generate,
+  .hc-number,
+  .hc-date,
+  .hc-checker,
+  .hc-option-rows,
+  .hc-collapse,
+  .hc-group,
+  .hc-interactive,
+  .hc-file-row,
+  .hc-result-list
+) {
+  background: var(--card);
+}
+
+@media (max-width: 767px) {
+  .hc { width: 100%; flex-basis: 100%; }
+  .hc-columns { flex-direction: row; }
+  html[data-cardshell="b"] .hc { padding: var(--sp-7) var(--sp-7); border-radius: var(--r-xl); }
+}
 
 /* 助手草稿卡对话方式切换、转多话题确认框 */
 .draft-mode-seg {

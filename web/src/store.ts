@@ -341,6 +341,13 @@ const params = new URLSearchParams(location.search);
 export const MOCK = params.get("mock") === "1";
 const sceneParam = params.get("scene") as SceneId | null;
 const scene: SceneId = sceneParam && sceneParam in SCENE_UI ? sceneParam : "s1";
+const cardShellParam = params.get("cardshell")?.toLowerCase();
+export type CardShell = "a" | "b" | "c";
+export const CARD_SHELL: CardShell | null =
+  cardShellParam === "a" || cardShellParam === "b" || cardShellParam === "c" ? cardShellParam : null;
+if (CARD_SHELL && typeof document !== "undefined") {
+  document.documentElement.dataset.cardshell = CARD_SHELL;
+}
 const THEME_KEY = "hob.theme";
 const LOCALE_KEY = "hob.locale";
 const HOME_FILTER_KEY = "hob.home.filter";

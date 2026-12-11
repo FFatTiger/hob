@@ -4489,30 +4489,89 @@ export async function loadStars() {
   catch (error) { set({ starsLoading: false, starsError: errText(error) }); }
 }
 
+function sameStar(star: StarredMessage, conversation: ConversationRef, itemId: string): boolean {
+  return star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId;
+}
+
 export async function toggleStar(conversation: ConversationRef, itemId: string, knownStarred?: boolean) {
-  try {
-    const exists = knownStarred ?? isItemStarred(state, conversation, itemId);
-    const key = conversationStarKey(conversation);
-    if (exists) {
+  const exists = knownStarred ?? isItemStarred(state, conversation, itemId);
+  const key = conversationStarKey(conversation);
+  const hadConvKey = Object.prototype.hasOwnProperty.call(state.conversationStars, key);
+  const prevConvIds = state.conversationStars[key];
+  const removedIndex = exists ? state.stars.findIndex((star) => sameStar(star, conversation, itemId)) : -1;
+  const removedStar = removedIndex >= 0 ? state.stars[removedIndex] : undefined;
+  const prevFeedStarred = conversation.kind === "feed" ? state.feed.find((post) => post.id === itemId)?.starred : undefined;
+
+  if (exists) {
+    set((s) => ({
+      stars: s.stars.filter((star) => !sameStar(star, conversation, itemId)),
+      ...(s.conversationStars[key]
+        ? { conversationStars: { ...s.conversationStars, [key]: s.conversationStars[key].filter((id) => id !== itemId) } }
+        : {}),
+      ...(conversation.kind === "feed"
+        ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: false } : post)) }
+        : {}),
+    }));
+    try {
       await api.deleteStar({ conversation, itemId });
-      set((s) => ({
-        stars: s.stars.filter((star) => !(star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId)),
-        ...(s.conversationStars[key] ? { conversationStars: { ...s.conversationStars, [key]: s.conversationStars[key].filter((id) => id !== itemId) } } : {}),
-      }));
-    } else {
-      const res = await api.addStar({ conversation, itemId });
-      const created = res?.star;
-      set((s) => ({
-        ...(s.starsLoaded && created?.itemId
-          ? { stars: [created, ...s.stars.filter((star) => !(star.conversation.kind === conversation.kind && star.conversation.id === conversation.id && star.itemId === itemId))] }
-          : {}),
-        ...(s.conversationStars[key]
-          ? { conversationStars: { ...s.conversationStars, [key]: mergeStarIds(s.conversationStars[key], [itemId]) } }
-          : {}),
-      }));
-      if (state.page === "stars" && !created?.itemId) await loadStars();
+    } catch (error) {
+      set((s) => {
+        const nextStars = removedStar && !s.stars.some((star) => sameStar(star, conversation, itemId))
+          ? [...s.stars.slice(0, removedIndex), removedStar, ...s.stars.slice(removedIndex)]
+          : s.stars;
+        const nextConv = prevConvIds
+          ? { ...s.conversationStars, [key]: mergeStarIds(s.conversationStars[key], prevConvIds.includes(itemId) ? [itemId] : []) }
+          : s.conversationStars;
+        return {
+          stars: nextStars,
+          ...(prevConvIds ? { conversationStars: nextConv } : {}),
+          ...(conversation.kind === "feed"
+            ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: prevFeedStarred } : post)) }
+            : {}),
+          notice: t("收藏操作失败：{error}", { error: errText(error) }),
+        };
+      });
     }
-  } catch (error) { set({ notice: t("收藏操作失败：{error}", { error: errText(error) }) }); }
+    return;
+  }
+
+  set((s) => {
+    const baseIds = s.conversationStars[key] ?? s.stars.filter((star) => star.conversation.kind === conversation.kind && star.conversation.id === conversation.id).map((star) => star.itemId);
+    return {
+      conversationStars: { ...s.conversationStars, [key]: mergeStarIds(baseIds, [itemId]) },
+      ...(conversation.kind === "feed"
+        ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: true } : post)) }
+        : {}),
+    };
+  });
+  try {
+    const res = await api.addStar({ conversation, itemId });
+    const created = res?.star;
+    set((s) => ({
+      ...(s.starsLoaded && created?.itemId
+        ? { stars: [created, ...s.stars.filter((star) => !sameStar(star, conversation, itemId))] }
+        : {}),
+    }));
+    if (state.page === "stars" && !created?.itemId) await loadStars();
+  } catch (error) {
+    set((s) => {
+      const nextConv = { ...s.conversationStars };
+      if (!hadConvKey && !(prevConvIds?.length)) {
+        const current = nextConv[key]?.filter((id) => id !== itemId);
+        if (current?.length) nextConv[key] = current;
+        else delete nextConv[key];
+      } else if (nextConv[key] && !prevConvIds?.includes(itemId)) {
+        nextConv[key] = nextConv[key].filter((id) => id !== itemId);
+      }
+      return {
+        conversationStars: nextConv,
+        ...(conversation.kind === "feed"
+          ? { feed: s.feed.map((post) => (post.id === itemId ? { ...post, starred: prevFeedStarred } : post)) }
+          : {}),
+        notice: t("收藏操作失败：{error}", { error: errText(error) }),
+      };
+    });
+  }
 }
 
 export function searchHistory(query: string) { return api.searchHistory(query); }
@@ -4580,10 +4639,9 @@ export async function seenFeed(id: string, chat = false) {
   catch { /* 看过没记上不影响看，下次滚动还会再试 */ }
 }
 
-/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手。 */
+/** 收藏一条动态：复用收藏，会话 kind 是 feed、id 是发这条的助手，只改本地这一条不重拉整页。 */
 export async function starFeed(post: FeedPost) {
-  await toggleStar({ kind: "feed", id: post.assistantId }, post.id, post.starred);
-  await loadFeed();
+  await toggleStar({ kind: "feed", id: post.assistantId }, post.id, Boolean(post.starred));
 }
 
 /** 聊聊：打开发这条的助手的对话，把动态作为引用放进输入框，不直接发。 */

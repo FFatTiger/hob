@@ -1,5 +1,6 @@
 // 首页动态的三个动作：不感兴趣（可撤销）、收藏（走现有收藏，会话 kind 是 feed）、聊聊（打开助手对话并把动态放进引用）。
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "../../shared/i18n.ts";
 import type { FeedPost } from "../../shared/types.ts";
 
 const storage = new Map<string, string>();
@@ -27,11 +28,13 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setLocale("zh-CN");
   const state = store.getState();
   state.assistants = [{ id: "hob", name: "Hob", duty: "", primary: true, hidden: false, unread: 0, createdAt: "2026-01-01" }] as typeof state.assistants;
   state.assistantTopics = [];
   state.feed = [{ ...post }];
   state.stars = [];
+  state.conversationStars = {};
   state.sel = null;
   state.gsel = null;
   state.composerDrafts = new Map();
@@ -58,13 +61,25 @@ describe("首页动态的三个动作", () => {
     expect(api.feedSeen).toHaveBeenCalledWith("f-1", false);
   });
 
-  it("收藏走现有收藏：会话 kind 是 feed，id 是发这条的助手", async () => {
-    api.addStar.mockResolvedValue({ star: {} });
-    api.stars.mockResolvedValue({ stars: [{ conversation: { kind: "feed", id: "hob" }, itemId: "f-1", speaker: "hob", at: post.at, starredAt: post.at, text: post.text }] });
-    api.feed.mockResolvedValue({ posts: [{ ...post, starred: true }] });
-    await store.starFeed(post);
-    expect(api.addStar).toHaveBeenCalledWith({ conversation: { kind: "feed", id: "hob" }, itemId: "f-1" });
+  it("收藏走现有收藏：会话 kind 是 feed，id 是发这条的助手，先亮且不整页重拉", async () => {
+    let resolveAdd!: (value: { star: Record<string, unknown> }) => void;
+    api.addStar.mockImplementationOnce(() => new Promise((resolve) => { resolveAdd = resolve; }));
+    const pending = store.starFeed(post);
     expect(store.getState().feed[0]!.starred).toBe(true);
+    expect(api.feed).not.toHaveBeenCalled();
+    resolveAdd({ star: {} });
+    await pending;
+    expect(api.addStar).toHaveBeenCalledWith({ conversation: { kind: "feed", id: "hob" }, itemId: "f-1" });
+    expect(api.feed).not.toHaveBeenCalled();
+    expect(store.getState().feed[0]!.starred).toBe(true);
+  });
+
+  it("收藏动态失败时退回原状并提示原因", async () => {
+    api.addStar.mockRejectedValueOnce(new Error("网络超时"));
+    await store.starFeed(post);
+    expect(store.getState().feed[0]!.starred).toBeUndefined();
+    expect(store.getState().notice).toContain("收藏操作失败：网络超时");
+    expect(api.feed).not.toHaveBeenCalled();
   });
 
   it("聊聊打开那个助手的对话，把动态作为引用放进输入框，不直接发", async () => {

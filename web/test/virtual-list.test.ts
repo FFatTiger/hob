@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
@@ -7,9 +10,12 @@ const TIMEOUT = 60_000;
 let server: ViteDevServer;
 let browser: Browser;
 let base: string;
+let cacheDir: string;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
+  // 每个文件用自己的依赖缓存，免得并发时几个 vite 服务互相顶掉预构建结果（504 Outdated Optimize Dep）
+  cacheDir = mkdtempSync(join(tmpdir(), "hob-virtual-list-vite-"));
+  server = await createServer({ cacheDir, server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const addr = server.httpServer!.address();
   if (!addr || typeof addr === "string") throw new Error("no vite port");
@@ -20,6 +26,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await server?.close();
+  if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
 async function newDesktopPage(): Promise<Page> {

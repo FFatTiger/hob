@@ -400,6 +400,21 @@ export interface PluginLoginView {
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
+/**
+ * 凭据协议里的一条通行密钥（字段名对齐 Bitwarden 登录条目的 fido2Credentials，方便外部插件直接映射）：
+ * credentialId、userHandle 是 base64，keyValue 是 PKCS#8 的 ECDSA P-256 私钥（base64），counter 是签名计数（每次验证加一，存回密码管理器），
+ * rpId 是这把钥匙属于哪个网站，discoverable 是不是可发现（驻留）密钥，userName 是注册时网站记的用户名。
+ */
+export interface PasskeyCredential {
+  credentialId: string;
+  rpId: string;
+  userHandle: string;
+  keyValue: string;
+  counter: number;
+  discoverable: boolean;
+  userName?: string;
+}
+
 export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {

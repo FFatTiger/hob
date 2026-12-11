@@ -666,15 +666,17 @@ Hob 是常驻助手。你只跟助手说话；几步就能完成的事助手自�
 
 ## 填写登录
 
-Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；条目里的备注和密码一起加密存着。`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。密码库的 `save_login` 卡片有「备注」（多行，选填，助手可以预填这个账号用来做什么），`list_logins` 只把登录概况交给助手、不出卡片，也不返回备注，`credentials_secret` 返回 `notes`。
+Hob 首次启动会安装自带的「密码库」插件，默认对所有助手开启，不需要账号。密码库把登录记录写入 `HOB_HOME/plugin-data/vault/vault.json`，用同目录随机生成的 32 字节 `vault.key` 以 AES-256-GCM 加密，两个文件都是 0600 并原子写入；条目里的备注、两步验证密钥和密码一起加密存着，通行密钥也存在登录条目的 `fido2Credentials` 里、和密码一起加密。`system/seeded.json` 记下只安装一次，用户停用或卸载后不会自动补回。Bitwarden 等外部插件可以同时启用，Hob 按同一凭据协议分别查找。密码库的 `save_login` 卡片有「备注」（多行，选填，助手可以预填这个账号用来做什么），`list_logins` 只把登录概况交给助手、不出卡片，也不返回备注，`credentials_secret` 返回 `notes`。
 
 所有声明 `list` 角色的凭据提供者都会在插件详情页显示登录列表。列表只通过 app-only 的 `list` 角色读取概况；密码显示、复制、编辑、删除和 CSV 导入分别调用 `secret`、`save`、`delete`，密码只在这一次请求和界面内存中经过，不写入 Hob 文件、事件、日志或会话。详情页支持 Bitwarden、Chrome 和 1Password 的 CSV 表头（备注列认 `notes`、`Notes`、`note`），文件只在浏览器内存里解析，重复的名称、用户名和网址会跳过。编辑登录时备注从 `secret` 取，和密码一样只在这一次请求和界面内存里经过。
 
-密码管理插件可以在 MCP 工具的 `_meta["hob/credentials"]` 上声明 `list`、`secret`、`generate`、`save` 四个角色；这些工具同时带 `_meta.ui.visibility: ["app"]`，不进入助手和任务的模型工具列表。Hob 按角色调用它们，`list` 只拿登录概况（含 `hasTotp`：这条登录存没存两步验证密钥），`secret` 只在一次填写操作中拿账号、密码、备注和可选的两步验证密钥（`totp`），`delete` 是只给界面用的 app-only 角色；模型只看到插件提供的 `list_logins` 和 `save_login`。凭据协议里 `save` 接受可选的 `notes`（不传就保留原来的），`secret` 可以返回 `notes`，`list` **不返回备注**：用户常把恢复码、密保答案写在备注里，模型和列表都看不到。`list` 返回的每条登录的 `uris` 既可以是纯字符串（兼容老插件和自带密码库），也可以是 `{ uri, match }`，其中 `match` 沿用 Bitwarden 取值：`0` 基础域名、`1` 主机（主机名加端口）、`2` 开始于、`3` 精确、`4` 正则、`5` 从不；不带 `match` 或为 `null` 时按基础域名（`0`）判断。默认匹配方式由凭据服务商插件自己决定并在返回每条网址时填进 `match`（例如 Bitwarden 插件在自身配置里提供「默认匹配方式」）。
+密码管理插件可以在 MCP 工具的 `_meta["hob/credentials"]` 上声明 `list`、`secret`、`generate`、`save` 四个角色（字符串，或带通行密钥声明的对象 `{ role, passkeys: true }`，见下文）；这些工具同时带 `_meta.ui.visibility: ["app"]`，不进入助手和任务的模型工具列表。Hob 按角色调用它们，`list` 只拿登录概况（含 `hasTotp`：这条登录存没存两步验证密钥；`hasPasskey` / `rpIds`：存没存通行密钥、属于哪些网站，没有私钥），`secret` 只在一次填写操作中拿账号、密码、备注、可选的两步验证密钥（`totp`）和可选的通行密钥列表（`passkeys`，见下文「通行密钥」），`delete` 是只给界面用的 app-only 角色；模型只看到插件提供的 `list_logins` 和 `save_login`。凭据协议里 `save` 接受可选的 `notes`（不传就保留原来的），`secret` 可以返回 `notes`，`list` **不返回备注**：用户常把恢复码、密保答案写在备注里，模型和列表都看不到。`list` 返回的每条登录的 `uris` 既可以是纯字符串（兼容老插件和自带密码库），也可以是 `{ uri, match }`，其中 `match` 沿用 Bitwarden 取值：`0` 基础域名、`1` 主机（主机名加端口）、`2` 开始于、`3` 精确、`4` 正则、`5` 从不；不带 `match` 或为 `null` 时按基础域名（`0`）判断。默认匹配方式由凭据服务商插件自己决定并在返回每条网址时填进 `match`（例如 Bitwarden 插件在自身配置里提供「默认匹配方式」）。
 
 每个凭据插件（声明了 `hob/credentials` 角色的插件，含自带密码库）的详情页有一个开关「代填两步验证码」，默认关：存在 `plugins.json` 里这个插件自己的记录上（`fillTotp`，和运行方式 `runMode` 一样的存法，只在打开时写），接口是 `PATCH /api/plugins/:id { fillTotp }`，界面只对凭据插件显示。打开以后 Hob 才会用密码管理器里存的两步验证密钥算出验证码填进页面、在网站上开启两步验证时把密钥存进密码管理器（见下文「两步验证码」）；密码和第二个验证因素都由 Hob 拿着是用户自己的取舍，所以默认关。
 
 声明了能存取通行密钥的凭据插件详情页另有一个开关「使用通行密钥」，同样默认关、同样存在插件自己的记录上（`usePasskeys`，接口 `PATCH /api/plugins/:id { usePasskeys }`）。能力声明写在凭据工具的 `_meta["hob/credentials"]` 上：角色是字符串（`"list"`），带通行密钥的插件写成对象 `{ "role": "secret", "passkeys": true }`；`list`、`secret`、`save` 三个角色都写了 `passkeys: true` 的插件，`PluginView.supportsPasskeys` 才为真、界面才显示这个开关（`generate`、`delete` 不涉及）。打开以后 Hob 才会在用户批准时用存着的通行密钥代为登录、给网站注册新的通行密钥并把它存进密码管理器（见下文「通行密钥」）；这样登录的钥匙也由 Hob 拿着，所以默认关。
+
+通行密钥在凭据协议里的形状（契约 `PasskeyCredential`，字段名对齐 Bitwarden 登录条目的 `fido2Credentials`，外部插件可以直接映射）：`credentialId`、`rpId`（这把钥匙属于哪个网站）、`userHandle`（base64，可空）、`keyValue`（PKCS#8 的 ECDSA P-256 私钥，base64）、`counter`（签名计数，每次验证加一）、`discoverable`（是不是可发现 / 驻留密钥）、`userName`（注册时网站记的用户名，可选）。`save` 接受可选的 `passkeys` 数组并按 `credentialId` 合并：同一把钥匙用给出的字段更新（出示以后 Hob 只改 `counter`），新的加到这条登录上，没提到的保留；不给就保留原来的。通行密钥的私钥和密码一样只在 Hob 出示、注册的那一次调用的内存里经过：界面用的读密码接口（`POST /api/plugins/:id/logins/secret`）把它去掉，保存登录的卡片也不让用户填。
 
 网址匹配逻辑统一收口在 `server/src/uri-match.ts`，供候选查找、页面核对、填写前复查和 `fill_new_password` 共用：
 

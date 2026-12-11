@@ -660,7 +660,9 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       const service = typeof body.service === "string" ? body.service : undefined;
       const provider = runtime.plugins.credentialProvidersForPlugin(id, "secret").find(item => !service || item.service === service);
       if (!provider) throw new Error("这个插件没有可用的密码读取工具");
-      return c.json(await runtime.plugins.callCredential(provider, { id: body.id }));
+      // 通行密钥的私钥只在 Hob 出示通行密钥时经过内存，界面不看它
+      const { passkeys: _passkeys, ...secret } = await runtime.plugins.callCredential(provider, { id: body.id });
+      return c.json(secret);
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
   app.post("/api/plugins/:id/logins", async c => {

@@ -10487,10 +10487,15 @@ main.home { align-items: flex-start; }
 
 .hc-steps { display: flex; align-items: flex-start; gap: 0; list-style: none; padding: 0; margin: 0; }
 .hc-step { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); text-align: center; padding: 0 var(--sp-2); }
-.hc-step::before { content: ""; position: absolute; top: 9px; left: 0; right: 0; height: 2px; background: var(--line); }
-.hc-step:first-child::before { left: 50%; }
-.hc-step:last-child::before { right: 50%; }
-.hc-step-done::before { background: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.hc-step::before,
+.hc-step::after { content: ""; position: absolute; top: 9px; height: 2px; background: var(--line); }
+.hc-step::before { left: 0; right: 50%; }
+.hc-step::after { left: 50%; right: 0; }
+.hc-step:first-child::before { display: none; }
+.hc-step:last-child::after { display: none; }
+.hc-step-done::before,
+.hc-step-done::after,
+.hc-step-current::before { background: color-mix(in srgb, var(--ok) 48%, var(--line)); }
 .hc-step-dot {
   position: relative;
   z-index: 1;
@@ -10513,9 +10518,9 @@ main.home { align-items: flex-start; }
 
 .hc-progress-steps.vertical .hc-steps { flex-direction: column; align-items: stretch; gap: var(--sp-4); }
 .hc-progress-steps.vertical .hc-step { flex-direction: row; align-items: center; text-align: left; padding: 0; gap: var(--sp-4); }
-.hc-progress-steps.vertical .hc-step::before { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
-.hc-progress-steps.vertical .hc-step:first-child::before { left: 9px; }
-.hc-progress-steps.vertical .hc-step:last-child::before { display: none; }
+.hc-progress-steps.vertical .hc-step::before { display: none; }
+.hc-progress-steps.vertical .hc-step::after { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
+.hc-progress-steps.vertical .hc-step:last-child::after { display: none; }
 
 .hc-callout {
   display: flex;
@@ -10992,9 +10997,9 @@ html:is([data-cardshell="b"], [data-cardshell="c"]) .delegation-card .b.q.hc :is
   /* 阶段进度在手机上统一竖排，步骤名不挤在一起 */
   .hc-progress-steps .hc-steps { flex-direction: column; align-items: stretch; gap: var(--sp-4); }
   .hc-progress-steps .hc-step { flex-direction: row; align-items: center; text-align: left; padding: 0; gap: var(--sp-4); }
-  .hc-progress-steps .hc-step::before { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
-  .hc-progress-steps .hc-step:first-child::before { left: 9px; }
-  .hc-progress-steps .hc-step:last-child::before { display: none; }
+  .hc-progress-steps .hc-step::before { display: none; }
+  .hc-progress-steps .hc-step::after { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
+  .hc-progress-steps .hc-step:last-child::after { display: none; }
 
   /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语 */
   .hc-table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
@@ -11010,6 +11015,10 @@ html:is([data-cardshell="b"], [data-cardshell="c"]) .delegation-card .b.q.hc :is
   }
   .hc-table-sticky td:not(:first-child) {
     min-width: 5.5em;
+  }
+  .hc-table-sticky th:last-child,
+  .hc-table-sticky td:last-child {
+    padding-right: var(--sp-3);
   }
 
   /* 输入框字号 >= 16px，避免 iOS 聚焦时自动放大 */

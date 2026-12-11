@@ -213,7 +213,7 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
 
     const routine = hob.runtime.routines.create({
       assistantId: "hob",
-      name: "超时后恢复补跑",
+      name: "超时后补跑",
       instruction: "补充检查",
       schedules: ["0 10 * * *"],
       once: true,
@@ -246,23 +246,39 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
     await hob.runtime.routines.fire(routine.id);
     expect(hob.runtime.store.routine(routine.id)?.active).toBe(true);
 
-    // 等超时触发
-    await waitFor(() => !hob.runtime.draining);
-    expect(exitCount).toBe(0);
+    // 到点：打断并退出（回合停在步骤边界，可能要等一会儿）
+    await waitFor(() => exitCount === 1, 30_000);
     expect(logs.warn.length).toBe(1);
-    expect(logs.warn[0]).toContain("放弃排空并恢复正常");
+    expect(logs.warn[0]).toContain("打断并退出");
     expect(logs.warn[0]).toContain("助手「Hob」");
     expect(logs.warn[0]).toContain("任务「耗时报表」");
+    // 被打断的回合记进了关机记录
+    expect(existsSync(join(hob.home, "system", "interrupted-turns.json"))).toBe(true);
 
-    // 恢复正常后，未被打断的任务和对话都能正常完成，推迟的定时也自动补跑
-    const eventSpy = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    // 放行原来在跑的：这一轮已经被打断，剩下的交给重启
     jobGate.resolve();
     turnGate.resolve();
-    await hob.runtime.jobs.waitIdle();
-    await waitFor(() => !hob.runtime.router.hasActiveWork());
-    await waitFor(() => hob.runtime.store.routine(routine.id)?.active === false);
-    expect(eventSpy).toHaveBeenCalled();
     drain.stop();
+
+    // 模拟重启：被打断的那一轮续上，推迟的定时补跑
+    const faux2 = fauxProvider({
+      provider: "hob-faux",
+      models: [{ id: "faux-1", contextWindow: 200_000 }],
+      tokensPerSecond: 200_000,
+    });
+    faux2.setResponses([text("收到"), text("重启后已补跑定时任务")]);
+    const pi2 = new PiHost({
+      home: hob.home,
+      engineDir: join(hob.home, "system", "engine"),
+      nativeProviders: [faux2.provider],
+      retry: { maxRetries: 1, baseDelayMs: 5 },
+    });
+    const restarted = await startHob({ home: hob.home, port: 0, pi: pi2 });
+    cleanups.push(async () => { await restarted.close(); });
+
+    await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("收到"));
+    await waitFor(() => restarted.runtime.store.routine(routine.id)?.active === false);
+    expect(restarted.runtime.store.routine(routine.id)?.stopReason).toBe("hit");
   });
 
   it("立即关闭（SIGINT/SIGTERM 路径）仍记录被打断的回合，行为不变", async () => {

@@ -107,66 +107,58 @@ describe("插件页分类数量与市场分页", () => {
     expect(await countAllPages()).toBe(expectedDev);
   });
 
-  it("每页数量随窗口变化，不出现垂直滚动条，卡片尺寸一致，且缩放留在包含原首卡的那一页", async () => {
+  it("每页固定 24 条、卡片尺寸一致、换页后滚回列表顶部，手机端翻页点击区不小于 44px", async () => {
     await openMarket(1440, 900);
 
-    const measureView = () =>
-      page.evaluate(() => {
-        const main = document.querySelector<HTMLElement>(".plugin-main-market")!;
-        const cards = [...document.querySelectorAll<HTMLElement>(".plugin-grid .plugin-card")].map((el) => {
+    const measureCards = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>(".plugin-grid .plugin-card")].map((el) => {
           const r = el.getBoundingClientRect();
           return {
             title: el.querySelector(".name")?.textContent?.trim() ?? "",
             width: Math.round(r.width),
             height: Math.round(r.height),
           };
-        });
-        return {
-          clientHeight: main.clientHeight,
-          scrollHeight: main.scrollHeight,
-          cards,
-        };
-      });
+        }),
+      );
 
-    const m1440 = await measureView();
-    expect(m1440.scrollHeight).toBeLessThanOrEqual(m1440.clientHeight);
-    expect(m1440.cards.length).toBeGreaterThanOrEqual(6);
-    // 所有卡片宽高完全一致
-    expect(new Set(m1440.cards.map((c) => c.width)).size).toBe(1);
-    expect(new Set(m1440.cards.map((c) => c.height)).size).toBe(1);
+    const cards1440 = await measureCards();
+    expect(cards1440.length).toBe(24);
+    expect(new Set(cards1440.map((c) => c.width)).size).toBe(1);
+    expect(new Set(cards1440.map((c) => c.height)).size).toBe(1);
 
-    // 翻到第 3 页并记录该页第一张卡片
+    // 向下滚动再翻到第 2 页，页面自动滚回顶部
+    await page.evaluate(() => {
+      const main = document.querySelector<HTMLElement>(".plugin-main")!;
+      main.scrollTop = main.scrollHeight;
+    });
+    expect(await page.evaluate(() => document.querySelector<HTMLElement>(".plugin-main")!.scrollTop)).toBeGreaterThan(0);
     await page.getByRole("button", { name: "下一页" }).click();
-    await page.getByRole("button", { name: "下一页" }).click();
-    await expect.poll(() => page.locator(".plugin-page-status").textContent()).toMatch(/^3\s*\//);
-    const page3FirstTitle = (await page.locator(".plugin-grid .plugin-card .name").first().textContent())?.trim();
-    expect(page3FirstTitle).toBeTruthy();
+    await expect.poll(() => page.locator(".plugin-page-status").textContent()).toMatch(/^2\s*\//);
+    expect(await page.evaluate(() => document.querySelector<HTMLElement>(".plugin-main")!.scrollTop)).toBe(0);
+    expect((await measureCards()).length).toBe(24);
 
-    // 缩小到 1280×720：每页条数减少、仍无滚动条、且当前页包含原来的首卡
+    // 缩小到 1280×720：每页数量仍是固定 24 条
     await page.setViewportSize({ width: 1280, height: 720 });
-    await expect.poll(async () => (await measureView()).cards.length).toBeLessThan(m1440.cards.length);
-    const m1280 = await measureView();
-    expect(m1280.scrollHeight).toBeLessThanOrEqual(m1280.clientHeight);
-    expect(m1280.cards.map((c) => c.title)).toContain(page3FirstTitle);
-    expect(new Set(m1280.cards.map((c) => c.height)).size).toBe(1);
+    const cards1280 = await measureCards();
+    expect(cards1280.length).toBe(24);
+    expect(new Set(cards1280.map((c) => c.height)).size).toBe(1);
 
-    // 手机 390×844：顶栏「已安装」「市场」带数量、市场无滚动条、翻页按钮点击区不小于 44px
+    // 手机 390×844：顶栏「已安装」「市场」带数量、每页同样固定 24 条、翻页按钮点击区不小于 44px
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForSelector(".plugin-categories .hob-chip");
     const mobileTabs = page.locator(".plugin-categories .hob-chip");
     const mobileInstalledCount = Number(await mobileTabs.nth(0).locator(".plugin-chip-count").textContent());
     const mobileMarketCount = Number(await mobileTabs.nth(1).locator(".plugin-chip-count").textContent());
     expect(mobileInstalledCount).toBeGreaterThan(0);
-    expect(mobileMarketCount).toBeGreaterThan(20);
-    // 手机上默认如果在市场页，核对单列无滚动条与点击区
+    expect(mobileMarketCount).toBeGreaterThan(48);
     if (!(await mobileTabs.nth(1).evaluate((el) => el.classList.contains("on")))) {
       await mobileTabs.nth(1).click();
     }
     await page.waitForSelector(".plugin-grid .plugin-card");
-    const m390 = await measureView();
-    expect(m390.scrollHeight).toBeLessThanOrEqual(m390.clientHeight);
-    expect(m390.cards.length).toBeLessThan(m1280.cards.length);
-    expect(new Set(m390.cards.map((c) => c.height)).size).toBe(1);
+    const cards390 = await measureCards();
+    expect(cards390.length).toBe(24);
+    expect(new Set(cards390.map((c) => c.height)).size).toBe(1);
 
     // 核对手机上翻页按钮 ::after 扩出的点击区至少 44×44
     const hitSizes = await page.evaluate(() =>

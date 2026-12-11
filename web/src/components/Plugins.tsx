@@ -17,7 +17,7 @@ import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDeta
 import { Select } from "./Select.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
-import { computeMarketGrid, filterMarket, pluginCategories, remapPageAfterResize, type MarketGridMetrics } from "./plugin-market.ts";
+import { MARKET_PAGE_SIZE, filterMarket, pluginCategories } from "./plugin-market.ts";
 import "./plugins.css";
 
 export function pluginName(manifest: Record<string, unknown>, id: string) {
@@ -280,18 +280,14 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const [installing, setInstalling] = useState<{ item: CatalogPluginItem; done: boolean; error?: string } | null>(null);
   const [installBusy, setInstallBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [paging, setPaging] = useState<{ grid: MarketGridMetrics; page: number }>(() => ({
-    grid: { cols: narrow ? 1 : 3, rows: 3, pageSize: narrow ? 3 : 9 },
-    page: 1,
-  }));
-  const stageRef = useRef<HTMLDivElement>(null);
+  const [marketPage, setMarketPage] = useState(1);
+  const mainRef = useRef<HTMLElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const pageDirRef = useRef<number>(0);
   const pageAnimRef = useRef<Animation | null>(null);
-  const totalItemsRef = useRef(0);
   const resetPage = () => {
     pageDirRef.current = 0;
-    setPaging((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+    setMarketPage(1);
   };
   const updateQuery = (next: string) => { setQuery(next); resetPage(); };
   const updateTypeFilter = (next: "all" | "plugins" | "apps") => {
@@ -389,48 +385,25 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     ...shownApps.map((item, index) => ({ kind: "app" as const, item, index })),
   ];
   const totalItems = marketItems.length;
-  totalItemsRef.current = totalItems;
   const inSubView = Boolean(s.pluginId || marketDetail || marketAppDetail || installing);
   const isMarketTab = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow);
   const showMarketView = !inSubView && isMarketTab;
-  const showGrid = showMarketView && Boolean(catalog) && totalItems > 0;
-  const totalPages = Math.max(1, Math.ceil(totalItems / paging.grid.pageSize));
-  const safePage = Math.min(paging.page, totalPages);
-  const pageStart = (safePage - 1) * paging.grid.pageSize;
-  const pageItems = marketItems.slice(pageStart, pageStart + paging.grid.pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalItems / MARKET_PAGE_SIZE));
+  const safePage = Math.min(marketPage, totalPages);
+  const pageStart = (safePage - 1) * MARKET_PAGE_SIZE;
+  const pageItems = marketItems.slice(pageStart, pageStart + MARKET_PAGE_SIZE);
   const goPage = (next: number) => {
     const clamped = Math.max(1, Math.min(totalPages, next));
     if (clamped === safePage) return;
     pageDirRef.current = clamped > safePage ? 1 : -1;
-    setPaging((prev) => ({ ...prev, page: clamped }));
+    setMarketPage(clamped);
   };
-
-  useLayoutEffect(() => {
-    if (!showGrid) return;
-    const el = stageRef.current;
-    if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 1 || rect.height < 1) return;
-      const next = computeMarketGrid(rect.width, rect.height, narrow);
-      setPaging((prev) => {
-        if (prev.grid.cols === next.cols && prev.grid.rows === next.rows) return prev;
-        pageDirRef.current = 0;
-        const nextPage = remapPageAfterResize(prev.page, prev.grid.pageSize, next.pageSize, totalItemsRef.current);
-        return { grid: next, page: nextPage };
-      });
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [showGrid, narrow]);
 
   useLayoutEffect(() => {
     const dir = pageDirRef.current;
     if (dir === 0) return;
     pageDirRef.current = 0;
+    mainRef.current?.scrollTo({ top: 0 });
     const el = gridRef.current;
     if (!el || typeof el.animate !== "function" || prefersReducedMotion()) return;
     pageAnimRef.current?.cancel();
@@ -549,8 +522,8 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       )
     ) : (
       <>
-        <div className="plugin-grid-stage" ref={stageRef}>
-          <div className="plugin-grid" ref={gridRef} style={{ "--plugin-cols": paging.grid.cols } as CSSProperties}>
+        <div className="plugin-grid-wrap">
+          <div className="plugin-grid" ref={gridRef}>
             {pageItems.map((entry) => {
               if (entry.kind === "plugin") {
                 const { item, index } = entry;
@@ -644,7 +617,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   return <main className={`setpage plugins${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
     {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
     {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
-    <section className={`setmain plugin-main${showMarketView ? " plugin-main-market" : ""}`}>{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className={`plugin-content${showMarketView ? " plugin-market-content" : ""}`}>{landing}</div>}</section>
+    <section ref={mainRef} className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
     {sourceDialog && <SourceDialog sources={sources} refresh={refresh} onClose={() => setSourceDialog(false)} />}
   </main>;
 }

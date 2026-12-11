@@ -1,0 +1,127 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { CardRecord, Item } from "../../../shared/types.ts";
+
+const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
+
+vi.mock("../store.ts", () => {
+  const get = () => ({
+    assistants: [], approvals: {}, drafts: {}, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0,
+    settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } },
+    jobs: {}, cards: state.cards,
+  });
+  return {
+    useApp: get,
+    useAppSelect: <T,>(fn: (s: ReturnType<typeof get>) => T) => fn(get()),
+    shallow: Object.is,
+    getState: get,
+    pendingOf: () => undefined,
+    pendingKeyOf: () => null,
+    photoUrl: (path: string) => path, fileUrl: (path: string) => path,
+  };
+});
+vi.mock("./Markdown.tsx", () => ({ Markdown: ({ text }: { text: string }) => <span className="md-text">{text}</span> }));
+vi.mock("./ImageGen.tsx", () => ({ ImageGenCard: () => null }));
+
+import { ItemList } from "./Items.tsx";
+
+const at = "2026-01-01T00:00:00Z";
+const DISPLAY = '<card title="本周汇总" badge="需关注" tone="warning">\n<stat label="平均棚温" value="24.6°C" note="达标" tone="good" />\n</card>';
+const FORM = '<card title="通风安排">\n<choice name="vent" label="什么时候放风" options="今天|明天" required />\n<button primary submit>定下来</button>\n</card>';
+const reply = `四棚这周整体正常。\n\n${DISPLAY}\n\n要不要我这两天盯着通风？\n\n${FORM}`;
+
+function render(item: Item) {
+  vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+  try { return renderToStaticMarkup(<ItemList items={[item]} />); }
+  finally { vi.unstubAllGlobals(); }
+}
+
+/** 按出现顺序取这块是什么：气泡文字、表格卡、卡片 */
+function order(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/class="(b q hc|tablecard|b)[^"]*"/g)) out.push(m[1] === "b q hc" ? "card" : m[1] === "tablecard" ? "table" : "bubble");
+  return out;
+}
+
+describe("回复正文里的卡片", () => {
+  it("一条回复按「文字 → 卡片 → 文字 → 卡片」的顺序显示，卡片里没有标签原文", () => {
+    const html = render({ kind: "assistant", id: "a-1", at, text: reply, cards: [null, null] });
+    expect(order(html)).toEqual(["bubble", "card", "bubble", "card"]);
+    expect(html).toContain("本周汇总");
+    expect(html).toContain("平均棚温");
+    expect(html).toContain("需关注");
+    expect(html).toContain("通风安排");
+    expect(html).not.toContain("&lt;card");
+    expect(html).not.toContain("<card");
+    expect(html).not.toContain("hc-skeleton");
+    // 复制用的文字里也没有标签
+    expect(html).not.toContain("&lt;stat");
+  });
+
+  it("交互卡片按服务端记录显示：提交后是「已提交」、填了什么；记录没就位前先只读地画出来", () => {
+    const record: CardRecord = {
+      id: "c-1", owner: { type: "assistant", assistantId: "hob" }, status: "done",
+      card: { schema: "2.0", header: { title: "通风安排" }, body: { elements: [
+        { tag: "select_static", name: "vent", label: "什么时候放风", options: [{ text: "今天", value: "今天" }, { text: "明天", value: "明天" }], required: true },
+        { tag: "button", text: "定下来", type: "primary_filled", form_action_type: "submit" },
+      ] } },
+      result: { action: { tag: "button" }, buttonText: "定下来", fields: { vent: "明天" } },
+      createdAt: at,
+    };
+    state.cards = { "c-1": record };
+    const done = render({ kind: "assistant", id: "a-1", at, text: reply, cards: [null, "c-1"] });
+    expect(done.match(/class="b q hc/g)).toHaveLength(2);
+    expect(done).toContain("已提交");
+    expect(done).toContain("什么时候放风");
+    expect(done).toContain("明天");
+    expect(done).not.toContain("hc-skeleton");
+    // 记录还没建好（流式里）或是纯展示：不能操作，按钮禁用但不消失
+    state.cards = {};
+    const live = render({ kind: "assistant", id: "a-1", at, text: reply, streaming: true });
+    expect(live.match(/class="b q hc/g)).toHaveLength(2);
+    expect(live).toContain("hc-disabled");
+    expect(live).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>定下来<\/button>/);
+    expect(live).not.toContain("已提交");
+    state.cards = {};
+  });
+
+  it("流式生成中途：写完的卡片直接显示，正在写的那张标题有了显示标题、半截标签不闪出来，标题没出来前显示骨架", () => {
+    const partial = `汇总出来了。\n\n${DISPLAY}\n\n另外，通风这样安排：\n\n<card title="通风安排">\n<choice name="vent" label="什么时候放风" options="今天|明`;
+    const html = render({ kind: "assistant", id: "a-1", at, text: partial, streaming: true });
+    expect(order(html)).toEqual(["bubble", "card", "bubble", "card"]);
+    expect(html).toContain("本周汇总");
+    expect(html).toContain("通风安排");
+    expect(html).not.toContain("<card");
+    expect(html).not.toContain("&lt;card");
+    expect(html).not.toContain("&lt;choice");
+    // 只有标题、还没写出组件的卡片
+    const bare = render({ kind: "assistant", id: "a-2", at, text: '先看结论。\n\n<card title="生成中">', streaming: true });
+    expect(bare).toContain("生成中");
+    expect(bare.match(/class="b q hc/g)).toHaveLength(1);
+    // 标题还没出来：骨架
+    const skeleton = render({ kind: "assistant", id: "a-3", at, text: "先看结论。\n\n<card>\n<stat label=\"a\" value=\"1\" />", streaming: true });
+    expect(skeleton).toContain("hc-skeleton-title");
+    // 末尾是半截 `<ca`：不进气泡
+    const tail = render({ kind: "assistant", id: "a-4", at, text: "先给结论。\n\n<ca", streaming: true });
+    expect(tail).not.toContain("&lt;ca");
+    expect(tail).toContain("先给结论");
+  });
+
+  it("没写卡片的回复照旧是气泡（表格还是单独一张卡），代码块里的 <card> 不动", () => {
+    const plain = render({ kind: "assistant", id: "a-1", at, text: "一句话。\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n结尾。" });
+    expect(order(plain)).toEqual(["bubble", "table", "bubble"]);
+    const code = render({ kind: "assistant", id: "a-2", at, text: "比如：\n\n```html\n<card title=\"不是卡片\"><stat label=\"a\" value=\"1\" /></card>\n<stat label=\"b\" value=\"2\" />\n```\n" });
+    expect(code).not.toContain("b q hc");
+    expect(code).toContain("不是卡片");
+  });
+
+  it("群里的回复同样按顺序显示（群时间线的条目走同一个 ItemView）", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    try {
+      const groupItem = { kind: "assistant", id: "g-1", at, speaker: "hob", text: reply, cards: [null, null] } as unknown as Item;
+      const html = renderToStaticMarkup(<ItemList items={[groupItem]} />);
+      expect(order(html)).toEqual(["bubble", "card", "bubble", "card"]);
+      expect(html).not.toContain("<card");
+    } finally { vi.unstubAllGlobals(); }
+  });
+});

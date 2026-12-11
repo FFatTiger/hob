@@ -318,7 +318,8 @@ export interface PluginInstallProgress {
 export type PluginRunMode = "resident" | "idle";
 
 export interface PluginView {
-  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关） */
+  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
   canSleep?: boolean;
   manifest: Record<string, unknown>;
   config: Record<string, Record<string, unknown>>;
@@ -394,7 +395,7 @@ export interface PluginLoginView {
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
-export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
+export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
   provider: string;
@@ -1208,6 +1209,8 @@ export interface FillLoginCandidate {
   username: string;
   folder?: string;
   uris: CredentialUri[];
+  /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
+  hasTotp?: boolean;
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";

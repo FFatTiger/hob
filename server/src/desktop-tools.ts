@@ -90,8 +90,9 @@ export function rememberFilledSecret(runtime: HobRuntime, assistantId: string, .
   byScreen.set(screen, list.slice(-20));
 }
 
+/** 把 Hob 填进页面的密码和验证码从文字里抹掉；纯数字的验证码只在前后都不是数字时才抹，免得把页面上别的长数字挖掉一截。 */
 export function redactSecrets(text: string, secrets: string[]): string {
-  return secrets.filter(Boolean).reduce((result, secret) => result.split(secret).join("••••"), text);
+  return secrets.filter(Boolean).reduce((result, secret) => /^\d{6,8}$/.test(secret) ? result.replace(new RegExp(`(?<!\\d)${secret}(?!\\d)`, "g"), "••••") : result.split(secret).join("••••"), text);
 }
 
 export function filledSecretsFor(runtime: HobRuntime, assistantId: string): string[] {

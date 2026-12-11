@@ -134,6 +134,15 @@ it("connects proactively on enable and config save, switches runMode, and reject
     expect((await toIdle.json() as { plugin: { runMode: string } }).plugin.runMode).toBe("idle");
     const toResident = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ runMode: "resident" }) });
     expect(toResident.status).toBe(200);
+
+    // 399：凭据插件的「代填两步验证码」开关，存在插件自己的记录里；不是布尔的值拒掉
+    const toOn = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ fillTotp: true }) });
+    expect(toOn.status).toBe(200);
+    expect((await toOn.json() as { plugin: { fillTotp?: boolean } }).plugin.fillTotp).toBe(true);
+    expect(hob.runtime.plugins.fillsTotp("cfgdemo")).toBe(true);
+    expect((await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ fillTotp: "on" }) })).status).toBe(400);
+    const toOff = await app.request("/api/plugins/cfgdemo", { method: "PATCH", headers, body: JSON.stringify({ fillTotp: false }) });
+    expect((await toOff.json() as { plugin: { fillTotp?: boolean } }).plugin.fillTotp).toBe(false);
     expect((await toResident.json() as { plugin: { runMode: string } }).plugin.runMode).toBe("resident");
 
     // keepAlive: true plugin rejects runMode change

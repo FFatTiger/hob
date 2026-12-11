@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { PluginView } from '../../../shared/types.ts';
 vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) }));
 vi.mock('./Plugins.tsx', () => ({}));
-import { configGroups, FileField, MoreSettings, PluginRunModeRow, ToolPluginLoginRow } from './PluginDetail.tsx';
+import { configGroups, FileField, MoreSettings, PluginRunModeRow, PluginTotpRow, ToolPluginLoginRow } from './PluginDetail.tsx';
 import { DeviceCodeLoginCard } from './DeviceCodeCard.tsx';
 import { pluginOverallStatus } from './plugin-meta.ts';
 
@@ -180,5 +180,20 @@ describe('plugin run mode row', () => {
   it('reflects idle selection on the segmented control', () => {
     const html = renderToStaticMarkup(<PluginRunModeRow value="idle" onChange={() => {}} />);
     expect(html).toContain('--seg-index:1');
+  });
+});
+
+describe('plugin fill-2FA row', () => {
+  it('explains what the switch does and why it is off by default, and reflects the current state', () => {
+    const off = renderToStaticMarkup(<PluginTotpRow value={false} onChange={() => {}} />);
+    expect(off).toContain('代填两步验证码');
+    expect(off).toContain('所以默认关');
+    expect(off).toContain('role="switch"');
+    expect(off).toContain('aria-checked="false"');
+    const on = renderToStaticMarkup(<PluginTotpRow value onChange={() => {}} />);
+    expect(on).toContain('aria-checked="true"');
+    expect(on).not.toContain('tog off');
+    // 开关是卡片文案，不是给模型的提示词：不写「必须」「绝不」这类重话
+    expect(off).not.toMatch(/必须|绝不|一定/);
   });
 });

@@ -26,6 +26,7 @@ import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeFields, placeOf, samePlace } from "./place.ts";
@@ -415,6 +416,7 @@ export function buildRouterTools(
     const desktop = runtime.desktop.view();
     return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasPasswordGenerator(assistantId);
   })();
+  const save2faAvailable = totpSetupAvailable(runtime, assistantId);
   const topicScope = isGroupTopic ? ("group" as const) : isAssistantTopic ? ("assistant" as const) : undefined;
   const scopeSchema = topicScope
     ? Type.Union([Type.Literal("topic"), Type.Literal(topicScope)], {
@@ -722,7 +724,7 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
       name: "login",
       label: "登录",
       description: credentialsAvailable
-        ? "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号或验证码这类只能用户本人完成的，请用户在云桌面里自己登录。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。"
+        ? "登录云桌面浏览器里当前打开的网站，先打开网站的登录页再调用。用户的密码管理器里存了这个网站的账号时，Hob 核对网址、请用户批准后，把账号和密码直接填进页面；没存的，请用户在卡片上填一次，存进密码管理器再填；页面要扫码、第三方账号这类只能用户本人完成的，请用户在云桌面里自己登录；网站要两步验证码的也交给 login：密码管理器里存了两步验证密钥、插件开了「代填两步验证码」时 Hob 算出验证码填好，填不了时出卡请用户自己填，卡上写明原因。密码不经过你。填好以后由你点登录按钮；分两步的登录页（先填用户名、点下一步才出密码框），点完下一步再调一次。site 写网站网址或名称，比如 forum.example.net 或「Example 论坛」；同一个网站存了几个账号时，account 写要用的用户名或邮箱，不确定就不填，用户在卡上选；reason 一句话写为什么要登录，显示在卡上；self 填 true 时不填账号，直接请用户在云桌面里自己登录。"
         : "请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；登录信息所有助手共用，登一次就行。site 写哪个网站，reason 一句话写为什么要登录。",
       parameters: Type.Object({
         site: Type.String({ description: "网站网址或名称" }),
@@ -763,6 +765,24 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         }
       },
     },
+    ...(save2faAvailable ? [{
+      name: "save_2fa_secret",
+      label: "存两步验证密钥",
+      description: SAVE_2FA_DESCRIPTION,
+      parameters: Type.Object({
+        site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+        account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+      }),
+      execute: async (_id: string, params: any, _signal?: AbortSignal) => {
+        const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+        const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+        try {
+          return ok(await saveTotpFromPage(runtime, assistantId, site, account));
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+    }] : []),
     ...(fillNewPasswordAvailable ? [{
       name: "fill_new_password",
       label: "生成并填写新密码",

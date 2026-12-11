@@ -177,6 +177,9 @@ describe("自带技能 hob-guide", () => {
       hob.runtime.desktop.view = () => ({ revision: 1, enabled: true, url: "http://127.0.0.1:6080", deployed: false, tokenConfigured: true });
       hob.runtime.plugins.hasCredentialProvider = () => true;
       hob.runtime.plugins.hasPasswordGenerator = () => true;
+      // 399：开了「代填两步验证码」的凭据插件在场时才有 save_2fa_secret
+      hob.runtime.plugins.credentialProviders = (_assistant: string, role?: string) => role === "save" ? [{ pluginId: "vault", providerName: "密码库", service: "vault", tool: "credentials_save", role: "save" as const }] : [];
+      hob.runtime.plugins.fillsTotp = () => true;
       hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" });
 
       const realTools = new Set<string>([

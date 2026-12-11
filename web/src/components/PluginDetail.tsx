@@ -66,6 +66,31 @@ export function PluginRunModeRow({
   );
 }
 
+/** 凭据插件的「代填两步验证码」开关：打开后 Hob 用密码管理器里存的两步验证密钥算出验证码填进页面，开启两步验证时也由 Hob 把密钥存进去。 */
+export function PluginTotpRow({
+  value,
+  busy = false,
+  onChange,
+}: {
+  value: boolean;
+  busy?: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <section className="plugin-section">
+      <div className="plugin-list">
+        <div className="plugin-tool plugin-totp">
+          <div className="tool-info">
+            <div className="tool-name">{t("代填两步验证码")}</div>
+            <div className="tool-desc">{t("打开后，网站要两步验证码时 Hob 用这里存的密钥算出来填好，在网站上开启两步验证时也由 Hob 把密钥存进这里。这样密码和验证码都在 Hob 手里，所以默认关。")}</div>
+          </div>
+          <button type="button" role="switch" className={`tog${value ? "" : " off"}`} aria-label={t("代填两步验证码")} aria-checked={value} disabled={busy} onClick={() => onChange(!value)} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function ToolPluginLoginRow({
   status,
   toolSummary,
@@ -551,6 +576,14 @@ export function PluginDetail({ id }: { id: string }) {
     ) : null}
 
     {loginData ? <PluginLogins id={id} data={loginData} canSave={item.credentialRoles?.includes("save") ?? false} canDelete={item.credentialRoles?.includes("delete") ?? false} browse={item.plugin.source === "builtin"} reload={async () => { const value = await loadPluginLogins(id, loginData.service); setLoginData(value); }} /> : null}
+
+    {item.credentialRoles?.length ? (
+      <PluginTotpRow
+        value={item.plugin.fillTotp === true}
+        busy={busy}
+        onChange={(next) => void run(() => patchPlugin(id, { fillTotp: next }))}
+      />
+    ) : null}
 
     {item.canSleep ? (
       <PluginRunModeRow

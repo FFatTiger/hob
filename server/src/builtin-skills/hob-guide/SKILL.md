@@ -20,7 +20,7 @@ metadata:
 - **记忆**：本地记忆、Kioku、Lore 与关闭、记忆共享与自动提取、导入记忆 —— `references/memory.md`
 - **知识库**：知识库页管理、上传与分类、指定助手可用、向量模型（关闭时按关键词检索） —— `references/knowledge.md`
 - **联网搜索与图像生成**：多服务商兜底搜索与网页抓取、兼容接口图像生成与测试图片 —— `references/search-and-image.md`
-- **云桌面与填写登录**：部署连接与接管、网页操作、密码库填写登录与录入卡 —— `references/desktop-and-login.md`
+- **云桌面与填写登录**：部署与接管、网页操作、密码库填写登录、两步验证码 —— `references/desktop-and-login.md`
 - **插件与市场**：安装与搜索插件、自定义 MCP、服务商插件登录、多套配置与市场源 —— `references/plugins-and-market.md`
 - **应用**：长期程序与网页应用、状态数据日志、访问控制、四种对外地址 —— `references/apps.md`
 - **动态、关注清单与主动联系**：动态页阅读与反馈、关注清单、主动联系与安静时段、后台功能开关与花费 —— `references/feed-and-proactive.md`

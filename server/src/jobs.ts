@@ -47,7 +47,8 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { totpSetupAvailable } from "./totp-setup.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -610,6 +611,7 @@ export class JobManager {
     const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
     customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
     if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
+    if (desktop && totpSetupAvailable(this.runtime, job.assistantId)) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
     if (desktop) customTools.push(...desktop.tools());
     const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报

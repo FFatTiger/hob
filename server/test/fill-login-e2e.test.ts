@@ -182,6 +182,8 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, "utf8")), displayName: "测试密码库" }, null, 2));
     await host.start();
     expect(host.credentialProviders("hob").map((provider) => provider.role).sort()).toEqual(["generate", "list", "save", "secret"]);
+    // 399：工具清单在会话打开时定下来，先把「代填两步验证码」打开；哪个用例要测关着的样子自己再关
+    host.store.patch("vault", { fillTotp: true });
     for (const level of ["log", "error", "warn", "info"] as const) vi.spyOn(console, level).mockImplementation((...parts: unknown[]) => { logs.push(parts.map((part) => (part instanceof Error ? part.stack ?? part.message : typeof part === "string" ? part : JSON.stringify(part))).join(" ")); });
     hob.runtime.bus.subscribe((event) => events.push(event));
     harness = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
@@ -561,6 +563,7 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     const host = hob.runtime.plugins;
     await host.callCredential(host.credentialProviders("hob", "save")[0]!, { name: "Example 银行", uris: ["https://bank.example.org/"], username: "lin@example.com", password: PASSWORDS.bank, totp: BANK_TOTP });
     secrets.push(PASSWORDS.bank);
+    hob.runtime.plugins.store.patch("vault", { fillTotp: false });
     await goto("http://bank.example.org/login");
     await page.locator('input[name="user"]').fill("lin@example.com");
     await page.locator('input[name="password"]').fill(PASSWORDS.bank);
@@ -649,6 +652,61 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expect(pending().at(-1)).toMatchObject({ title: "需要登录：bank.example.org", options: [{ key: "A", label: "已登录" }] });
     await approve({ key: "A" });
     expect(await inputs()).toMatchObject([{ name: "otp", value: "" }]);
+  });
+
+  it("开启两步验证：Hob 从页面读出密钥存进这条登录（其余不变），再把当前的验证码填进确认框；密钥和验证码不经过模型", async () => {
+    secrets.push(BANK_TOTP);
+    // 插件没开代填：不存不填，告诉模型开关在哪
+    hob.runtime.plugins.store.patch("vault", { fillTotp: false });
+    await goto("http://bank.example.org/account/2fa");
+    const off = await turn("save_2fa_secret", { site: "bank.example.org", account: "lin.alt" }, "帮我把银行卡的两步验证开起来");
+    expect(off.isError).toBe(false);
+    expect(off.text).toBe("测试密码库没开「代填两步验证码」，Hob 不能替用户存密钥、填验证码。告诉用户：要 Hob 代办，到「插件 → 测试密码库」打开「代填两步验证码」；不打开就请用户自己把密钥填进验证器应用。");
+    expect(itemByName("Example 银行（没存密钥）")[0]!.login.totp).toBeUndefined();
+    expect(await inputs()).toMatchObject([{ name: "code", value: "" }]);
+
+    hob.runtime.plugins.store.patch("vault", { fillTotp: true });
+    const result = await turn("save_2fa_secret", { site: "bank.example.org", account: "lin.alt" }, "开关打开了，再试一次");
+    expect(result.isError).toBe(false);
+    expect(result.text).toBe("已把 bank.example.org 的两步验证密钥存进 测试密码库（Example 银行（没存密钥） · lin.alt@example.com），其余信息不变，并把当前的验证码填进了页面上的验证码框。接下来点确认按钮；网站说验证码不对就告诉用户，并让用户核对密码管理器里这条登录的两步验证密钥。");
+    expect(result.text).not.toContain(BANK_TOTP);
+    const [item] = itemByName("Example 银行（没存密钥）");
+    expect(item.login).toMatchObject({ username: "lin.alt@example.com", password: PASSWORDS.alt, totp: BANK_TOTP, uris: [{ uri: "https://bank.example.org/" }] });
+    const code = (await inputs())[0]!.value;
+    expect(code).toMatch(/^\d{6}$/);
+    secrets.push(code);
+    expect(JSON.stringify(events)).not.toContain(BANK_TOTP);
+    expect(JSON.stringify(events)).not.toContain(code);
+
+    const submitted = await submit();
+    expect(submitted.text).toContain("两步验证已开启");
+    expect(sites.received.at(-1)).toMatchObject({ site: "bank.example.org", kind: "2fa", otpOk: true });
+    expectNoSecrets();
+  }, 60_000);
+
+  it("开启两步验证的页面上还显示着密钥：助手自己的浏览器命令里，快照和 eval 读到的都是「••••」", async () => {
+    const tool = await cli("totp-setup-cli-work");
+    try {
+      await tool.run(["open"]);
+      await tool.run(["goto", "http://bank.example.org/account/2fa"]);
+      expect(page.url()).toBe("http://bank.example.org/account/2fa");
+      const groups = BANK_TOTP.match(/.{4}/g)!.join(" ");
+      expect(await page.locator("code").innerText()).toBe(groups);
+      const snapshot = await tool.run(["snapshot"]);
+      expect(snapshot).toContain("••••");
+      expect(snapshot).not.toContain(groups);
+      expect(snapshot).not.toContain(BANK_TOTP);
+      expect(await tool.run(["eval", "document.querySelector('code').textContent"])).not.toContain(groups);
+    } finally { await tool.dispose(); }
+    expectNoSecrets();
+  }, 90_000);
+
+  it("开启两步验证的页面上只有二维码（没有文字密钥）：不存，告诉模型怎么办", async () => {
+    await goto("http://bank.example.org/account/2fa?qr=1");
+    const result = await turn("save_2fa_secret", { account: "lin.alt" }, "帮我把两步验证开起来");
+    expect(result.isError).toBe(true);
+    expect(result.text).toBe("调用失败：当前页面（http://bank.example.org/account/2fa?qr=1）上没有找到文字或 otpauth:// 链接形式的密钥（只显示二维码的页面现在读不了）。请用户在网站上点「无法扫码／手动输入」把密钥显示成文字后再调一次，或者让用户自己把密钥填进验证器应用。");
+    expect(await inputs()).toMatchObject([{ name: "code", value: "" }]);
   });
 
   it("用户说要自己登录（self）：存了账号也直接出自己登录卡，不取密码、不填", async () => {

@@ -248,7 +248,9 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       }
       if (url.pathname === "/account/2fa" && req.method === "GET") {
         const groups = BANK_TOTP.match(/.{4}/g).join(" ");
-        return send(200, page("Example 银行 · 开启两步验证", `<p>用验证器应用扫描二维码，或者手动输入下面的密钥，然后填一次当前的验证码确认。</p><p><img alt="二维码" width="120" height="120" src="data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27120%27 height=%27120%27><rect width=%27120%27 height=%27120%27 fill=%27%23eee%27/></svg>"></p><p>扫不了二维码？<a href="otpauth://totp/Example%20%E9%93%B6%E8%A1%8C:lin%40example.com?secret=${BANK_TOTP}&issuer=Example%20%E9%93%B6%E8%A1%8C">手动输入密钥</a>，或者复制这串字：</p><p><code>${groups}</code></p>${form("/account/2fa", [["当前的验证码", `<input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" required>`]], "确认开启")}`));
+        // ?qr=1 时只显示二维码，没有文字密钥也没有 otpauth:// 链接
+        const text = url.searchParams.get("qr") === "1" ? "" : `<p>扫不了二维码？<a href="otpauth://totp/Example%20%E9%93%B6%E8%A1%8C:lin%40example.com?secret=${BANK_TOTP}&issuer=Example%20%E9%93%B6%E8%A1%8C">手动输入密钥</a>，或者复制这串字：</p><p><code>${groups}</code></p>`;
+        return send(200, page("Example 银行 · 开启两步验证", `<p>用验证器应用扫描二维码，或者手动输入下面的密钥，然后填一次当前的验证码确认。</p><p><img alt="二维码" width="120" height="120" src="data:image/svg+xml;utf8,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%27120%27 height=%27120%27><rect width=%27120%27 height=%27120%27 fill=%27%23eee%27/></svg>"></p>${text}${form("/account/2fa", [["当前的验证码", `<input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" required>`]], "确认开启")}`));
       }
       if (url.pathname === "/account/2fa" && req.method === "POST") {
         const otpOk = bankTotpCodes().includes(body.code);

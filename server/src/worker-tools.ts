@@ -5,6 +5,7 @@ import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 function ok(text: string) {
@@ -163,6 +164,29 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
         const card = loginCard(prepared, site, reason);
         return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, ...(card.detail ? { detail: card.detail } : {}), options: card.options, login: card.login }, signal));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
+}
+
+/** Worker 的存两步验证密钥工具：Hob 从页面读密钥、存进密码管理器、填确认码，密钥和验证码不经过模型。 */
+export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+  return {
+    name: "save_2fa_secret",
+    label: "存两步验证密钥",
+    description: SAVE_2FA_DESCRIPTION,
+    parameters: Type.Object({
+      site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+      account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+    }),
+    execute: async (_id, params: any, _signal) => {
+      if (sediment) return ok("沉淀时无需调用：把存两步验证密钥这一步写进技能，交给助手处理。");
+      const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+      const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+      try {
+        return ok(await saveTotpFromPage(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
       }

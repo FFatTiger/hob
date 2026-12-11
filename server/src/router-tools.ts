@@ -26,6 +26,7 @@ import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { loginCard, prepareLogin } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
 import { newId } from "./ids.ts";
 import { isValidTopicId, placeFields, placeOf, samePlace } from "./place.ts";
@@ -415,6 +416,7 @@ export function buildRouterTools(
     const desktop = runtime.desktop.view();
     return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasPasswordGenerator(assistantId);
   })();
+  const save2faAvailable = totpSetupAvailable(runtime, assistantId);
   const topicScope = isGroupTopic ? ("group" as const) : isAssistantTopic ? ("assistant" as const) : undefined;
   const scopeSchema = topicScope
     ? Type.Union([Type.Literal("topic"), Type.Literal(topicScope)], {
@@ -763,6 +765,24 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         }
       },
     },
+    ...(save2faAvailable ? [{
+      name: "save_2fa_secret",
+      label: "存两步验证密钥",
+      description: SAVE_2FA_DESCRIPTION,
+      parameters: Type.Object({
+        site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+        account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+      }),
+      execute: async (_id: string, params: any, _signal?: AbortSignal) => {
+        const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+        const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+        try {
+          return ok(await saveTotpFromPage(runtime, assistantId, site, account));
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+    }] : []),
     ...(fillNewPasswordAvailable ? [{
       name: "fill_new_password",
       label: "生成并填写新密码",

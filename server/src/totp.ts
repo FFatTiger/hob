@@ -31,6 +31,22 @@ export function decodeBase32(text: string): Buffer {
   return Buffer.from(bytes);
 }
 
+export function encodeBase32(key: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let text = "";
+  for (const byte of key) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      text += BASE32[(value >>> bits) & 31];
+    }
+  }
+  if (bits) text += BASE32[(value << (5 - bits)) & 31];
+  return text;
+}
+
 /** 把插件给的 totp 字段解析成能算码的东西；不是密钥也不是验证码时报错（错误里不带原值）。 */
 export function parseTotpSecret(value: string): TotpSecret {
   const text = value.trim();

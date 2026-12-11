@@ -27,7 +27,7 @@ import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage
 import { setSideCrowded, backPanel, clearNotice, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type PanelPage, type State } from "./store.ts";
 import { conversations, pinList } from "./home.ts";
 import { isEditableElement, resolveDesktopShortcut } from "./shortcuts.ts";
-import { sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
+import { pageOverlayNeeded, sideCrowded, sideHiddenOf, type PanelMode } from "./side-fit.ts";
 import { clampSideWidth, SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN, sideWidthForKey } from "./sidebar-resize.ts";
 import { isNarrow, updateStatusColor } from "./theme.ts";
 import { useDesktopScreens } from "./desktop-screens.ts";
@@ -371,11 +371,13 @@ function AppShell() {
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
   ).awake;
   const fullPage = (top?.kind === "file" || top?.kind === "job") && top.full;
-  // 任务、文件这类宽页打开时右栏自己变宽，把对话区挤窄，不盖在对话上
+  // 任务、文件这类宽页打开时优先右栏变宽、把对话区挤窄；但如果左栏收起后对话仍会小于 420px（视口 < 852px），就改成从图标栏右缘盖在对话上，底下保持原宽不重排
   const widePage = top?.kind === "file" || top?.kind === "job" || top?.kind === "jobs";
-  // 桌面没打开对话就是首页：右栏收起，点开的任务、文件照样盖上来
+  const overlayNeeded = pageOverlayNeeded(viewport.width);
+  const pageOverlay = widePage && !fullPage && overlayNeeded;
+  // 桌面没打开对话就是首页：右栏收起，点开的任务、文件在够宽时照样并排撑开，放不下时盖上来
   const home = !s.sel && !s.gsel;
-  const panelMode: PanelMode = fullPage ? "full" : widePage ? "page" : home || s.collapsed ? "off" : desktopFocus ? "focus" : s.nowWide ? "wide" : "normal";
+  const panelMode: PanelMode = fullPage ? "full" : widePage && !pageOverlay ? "page" : home || s.collapsed ? "off" : desktopFocus ? "focus" : s.nowWide ? "wide" : "normal";
   // 三栏摆不下时左栏先让位（side-fit.ts）；渲染期即同步得出 sideHidden，避免 useEffect 晚一帧触发对话区反向宽度抖动
   const crowded = !narrow && s.page === "main" && sideCrowded({ viewportWidth: viewport.width, viewportHeight: viewport.height, sideWidth, panel: panelMode, deskWidth: desktopWidth });
   useEffect(() => setSideCrowded(crowded), [crowded]);
@@ -385,7 +387,10 @@ function AppShell() {
   const effectiveSideMax = Math.max(248, (Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1440) - 72 - (panelOpen ? 780 : 420));
   const effectiveSideW = Math.min(sideWidth ?? SIDE_WIDTH_DEFAULT, effectiveSideMax);
   const currentPanelWidth = computePanelWidth(panelMode, viewport.width, viewport.height, effectiveSideW, sideHidden, desktopWidth);
-  const layers = useLayers(s.panelStack, s.sel, currentPanelWidth);
+  const activeLayerWidth = pageOverlay
+    ? Math.max(360, Math.round((Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 1440) - 72))
+    : currentPanelWidth;
+  const layers = useLayers(s.panelStack, s.sel, activeLayerWidth);
   const isCoveredJob = (page: PanelPage, leaving: boolean) => {
     if (leaving || (page.kind !== "job" && page.kind !== "jobs")) return false;
     const key = pageKey(page);
@@ -557,27 +562,31 @@ function AppShell() {
         ) : null}
       </div>
       {home ? <Home /> : <Chat />}
-      {/* 右栏宽度跟根页走（收起、云桌面展开），宽页（任务、文件）打开时即时就位，上面的页纯 transform 滑入滑出 */}
+      {/* 右栏宽度跟根页走（收起、云桌面展开），够宽时宽页（任务、文件）打开也即时就位、把对话挤窄；放不下（视口 < 852px）时右栏与对话保持原宽，宽页以 .panel-layer.wide.overlay 纯 transform 滑入盖在上面 */}
       <div
         ref={panelwrap}
-        className={`panelwrap${fullPage ? " full" : widePage ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`}
+        className={`panelwrap${fullPage ? " full" : widePage && !pageOverlay ? " wide page" : home || s.collapsed ? " off" : desktopFocus ? " wide focus" : s.nowWide ? " wide" : ""}`}
         data-side-hidden={sideHidden ? "" : undefined}
         style={panelWrapStyle}
       >
-        {desktopFocus && !widePage && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}
+        {desktopFocus && (!widePage || pageOverlay) && !fullPage && !home && !s.collapsed ? <div className="panel-resize" role="separator" aria-orientation="vertical" aria-label={t("拖动调整云桌面宽度")} onPointerDown={startResize} /> : null}
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
-        {layers.map(({ page, leaving, leaveWidth }) => (
-          <div
-            key={pageKey(page)}
-            className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}
-            style={leaving && leaveWidth ? { ["--leave-w" as string]: `${leaveWidth}px` } : undefined}
-          >
-            {page.kind === "file" ? <FilePreviewOverlay embedded page={page} leaving={leaving} />
-              : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
-              : <Panel page={page} leaving={leaving} />}
-          </div>
-        ))}
+        {layers.map(({ page, leaving, leaveWidth }) => {
+          const wideLayer = page.kind === "file" || page.kind === "job" || page.kind === "jobs";
+          const overlayLayer = wideLayer && overlayNeeded && !(page.kind !== "jobs" && page.full);
+          return (
+            <div
+              key={pageKey(page)}
+              className={`panel-layer${wideLayer ? " wide" : ""}${overlayLayer ? " overlay" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}
+              style={leaving && leaveWidth ? { ["--leave-w" as string]: `${leaveWidth}px` } : undefined}
+            >
+              {page.kind === "file" ? <FilePreviewOverlay embedded page={page} leaving={leaving} />
+                : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
+                : <Panel page={page} leaving={leaving} />}
+            </div>
+          );
+        })}
       </div>
       <AssistantMenu />
       {s.offline ? <div className="toast">{s.offline}</div> : null}

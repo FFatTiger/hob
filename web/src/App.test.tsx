@@ -62,6 +62,25 @@ describe("桌面文件预览", () => {
     expect(html).toContain('value="草稿"');
   });
 
+  it("中等宽度（768、820）打开宽页时盖在对话上，右栏保持原态；900 及以上照旧并排挤对话", () => {
+    for (const vw of [768, 820]) {
+      vi.stubGlobal("window", { innerWidth: vw, innerHeight: 1024 });
+      state.collapsed = true;
+      state.panelStack = [{ kind: "job", id: "t-1" }];
+      const html = renderToStaticMarkup(<App />);
+      expect(html).toContain('class="panelwrap off"');
+      expect(html).toContain('class="panel-layer wide overlay"');
+    }
+
+    for (const vw of [900, 1024]) {
+      vi.stubGlobal("window", { innerWidth: vw, innerHeight: 768 });
+      state.panelStack = [{ kind: "job", id: "t-1" }];
+      const html = renderToStaticMarkup(<App />);
+      expect(html).toContain('class="panelwrap wide page"');
+      expect(html).not.toContain('panel-layer wide overlay');
+    }
+  });
+
   it("知识库独占页面，预览嵌入知识库页",  () => {
     state.page = "knowledge";
     state.panelStack = [];

@@ -391,7 +391,7 @@ describe("playwright-cli", () => {
     }
   });
 
-  it("浏览器会话没开时退出前先 flush，保留 playwright 原提示且不抛 TypeError", async () => {
+  it("浏览器会话没开时先接上云桌面的浏览器：接不上就说原因、不抛 TypeError，原来的命令不跑；只看帮助、list、close 不去接", async () => {
     const home = mkdtempSync(join(tmpdir(), "hob-cli-not-open-"));
     homes.push(home);
     mkdirSync(join(home, ".playwright-cli"));
@@ -400,6 +400,7 @@ describe("playwright-cli", () => {
     ensurePlaywrightCli(engine);
     const executable = join(engine, "bin", "playwright-cli");
     const flushedTexts: string[][] = [];
+    let upgrades = 0;
     const relay = createServer((req, res) => {
       if (req.method === "GET") { res.writeHead(200).end("ok"); return; }
       let body = "";
@@ -410,6 +411,8 @@ describe("playwright-cli", () => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ texts: parsed.texts ?? [] }));
       });
     });
+    // 这个假入口不做 WebSocket 升级：attach 一定接不上浏览器
+    relay.on("upgrade", (req, socket) => { upgrades += 1; socket.destroy(); });
     relay.listen(0, "127.0.0.1");
     await once(relay, "listening");
     try {
@@ -434,10 +437,12 @@ describe("playwright-cli", () => {
       });
       const missing = await runCli(["-s=missing-session", "click", "e1"]);
       expect(missing.code).toBe(1);
-      expect(missing.stdout).toContain("The browser 'missing-session' is not open, please run open first");
-      expect(missing.stderr).not.toContain("TypeError");
+      expect(missing.stdout).toContain("浏览器会话不在了，接上云桌面的浏览器失败：");
+      expect(missing.stdout).not.toContain("not open, please run open first");
       expect(missing.stdout).not.toContain("TypeError");
+      expect(missing.stderr).not.toContain("TypeError");
       expect(flushedTexts.length).toBeGreaterThan(0);
+      expect(upgrades).toBe(1);
 
       const unknown = await runCli(["unknown-subcommand"]);
       expect(unknown.code).toBe(1);
@@ -448,6 +453,13 @@ describe("playwright-cli", () => {
       expect(help.code).toBe(0);
       expect(help.stdout).toContain("playwright-cli click");
       expect(help.stderr).not.toContain("TypeError");
+      const list = await runCli(["list"]);
+      expect(list.code).toBe(0);
+      expect(list.stdout).toContain("(no browsers)");
+      const close = await runCli(["close"]);
+      expect(close.code).toBe(0);
+      expect(close.stdout).toContain("is not open");
+      expect(upgrades).toBe(1);
     } finally {
       await new Promise<void>((resolve) => relay.close(() => resolve()));
     }

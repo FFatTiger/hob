@@ -1831,11 +1831,18 @@ cp now.txt "$seen"`,
     approvals["ap-login-approve"] = { ...base, id: "ap-login-approve", title: "在 forum.example.net 登录", detail: "Hob 从 密码库、Bitwarden 取出密码，直接填进登录页，助手看不到。", login: { site: "Example 论坛", reason: "查看新私信", fillLogin: { host: "forum.example.net", state: "pending", candidates: [candidate("vault", "密码库", "v1", "lin@example.com"), candidate("bitwarden", "Bitwarden", "b1", "reader@example.net", "读书账号")] } } };
     approvals["ap-login-entry"] = { ...base, id: "ap-login-entry", title: "在 wiki.example.org 登录", detail: "密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进密码库再填进登录页，助手看不到。", options: [{ key: "A", label: "不登录" }, { key: "B", label: "保存并登录" }], login: { site: "Example 百科", reason: "查看收藏", entry: { host: "wiki.example.org", state: "pending", providers: [{ provider: "vault", providerName: "密码库" }, { provider: "bitwarden", providerName: "Bitwarden" }] } } };
     approvals["ap-login-self"] = { ...base, id: "ap-login-self", title: "需要登录：chat.example.org", detail: "这个网站只能用第三方账号登录", options: [{ key: "A", label: "已登录" }], recommended: "A", login: { site: "chat.example.org", reason: "这个网站只能用第三方账号登录" } };
+    // 400：用通行密钥登录的批准卡、给账号添加通行密钥的批准卡（没有「以后都允许」、没有「我自己登录」）
+    const photo = { provider: "vault", providerName: "密码库", id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true, rpIds: ["photo.example.org"] };
+    approvals["ap-login-passkey"] = { ...base, id: "ap-login-passkey", title: "用通行密钥登录 photo.example.org", detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", login: { site: "摄影社区", reason: "看最新的约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [photo] } } };
+    approvals["ap-add-passkey"] = { ...base, id: "ap-add-passkey", title: "在 photo.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "摄影社区", reason: "给账号加一个通行密钥", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: [], register: true }, candidates: [photo] } } };
     items.hob = [
       { kind: "user", id: "lc-1", at: minsAgo(5), text: "去 Example 论坛看看有没有新私信" },
       { kind: "question", id: "lc-2", at: minsAgo(4), approvalId: "ap-login-approve" },
       { kind: "question", id: "lc-3", at: minsAgo(3), approvalId: "ap-login-entry" },
       { kind: "question", id: "lc-4", at: minsAgo(2), approvalId: "ap-login-self" },
+      { kind: "user", id: "lc-5u", at: minsAgo(1), text: "登录摄影社区看看最新的约拍贴" },
+      { kind: "question", id: "lc-5", at: minsAgo(1), approvalId: "ap-login-passkey" },
+      { kind: "question", id: "lc-6", at: minsAgo(0), approvalId: "ap-add-passkey" },
     ];
   }
 
@@ -3832,6 +3839,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const vault = makePlugin("vault", "builtin");
   vault.manifest = pluginCatalog[3]!.manifest;
   vault.plugin.fillTotp = false;
+  vault.plugin.usePasskeys = false;
+  vault.supportsPasskeys = true;
   vault.missing = [];
   vault.services[0]!.status = "connected";
   vault.services[0]!.missing = [];
@@ -3843,21 +3852,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   ] as [string, string, boolean][]).map(([name, description, readOnlyHint]) => ({ name, toolName: `vault_${name}`, enabled: true, description, inputSchema: {}, annotations: { readOnlyHint: Boolean(readOnlyHint) } }));
   const mockVaultLogins: PluginLoginView[] = scene === "vault-empty" ? [] : [
     { id: "vault-forum", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net/login"], folder: "论坛账号", hasPassword: true, hasTotp: true },
-    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: true, hasTotp: false },
+    { id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], folder: "论坛账号", hasPassword: false, hasTotp: false, hasPasskey: true, rpIds: ["photo.example.org"] },
     { id: "vault-books", name: "二手书市", username: "lin@example.com", uris: ["https://books.example.com"], folder: "论坛账号", hasPassword: true, hasTotp: false },
     { id: "vault-shop", name: "Example 商城", username: "lin@example.com", uris: ["https://shop.example.com"], folder: "购物", hasPassword: true, hasTotp: false },
     { id: "vault-water", name: "水电缴费", username: "13800000000", uris: ["https://pay.example.cn"], folder: "生活", hasPassword: true, hasTotp: false },
     { id: "vault-router", name: "家里路由器", username: "admin", uris: ["http://192.168.1.1"], folder: "家里", hasPassword: true, hasTotp: false },
   ];
   const mockVaultTotps = new Map<string, string>(scene === "vault-empty" ? [] : [["vault-forum", "JBSWY3DPEHPK3PXP"]]);
-  // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）
+  // 399：一个外部凭据插件（Bitwarden），和自带密码库一样有「代填两步验证码」开关（这里演示打开的样子）；400：两个都声明了能存取通行密钥，有「使用通行密钥」开关
   const bitwarden: PluginView = {
-    plugin: { id: "bitwarden", version: "2.0.3", source: "official", sourceName: "Hob 官方", enabled: true, runMode: "resident", fillTotp: true, assistants: ["hob", "page"], tools: {}, config: {} },
+    plugin: { id: "bitwarden", version: "2.0.3", source: "official", sourceName: "Hob 官方", enabled: true, runMode: "resident", fillTotp: true, usePasskeys: true, assistants: ["hob", "page"], tools: {}, config: {} },
     canSleep: true,
     manifest: { name: "Bitwarden", displayName: "Bitwarden", description: L("连接 Bitwarden 密码库，登录网站时由 Hob 直接填写密码。", "Connect your Bitwarden vault so Hob fills logins directly."), mockIcon: bitwardenIcon, extensions: { "com.hob.plugins": { publisher: "Bitwarden", categories: ["productivity"] } } },
     config: {},
     missing: [],
     credentialRoles: ["list", "secret", "generate", "save"],
+    supportsPasskeys: true,
     services: [{ pluginId: "bitwarden", name: "bitwarden", status: "connected", missing: [], tools: [] }],
   };
   const mockBitwardenLogins: PluginLoginView[] = [
@@ -5677,7 +5687,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       emit({ type: "plugin-updates", updates: mockPluginUpdates() });
       return clone(p);
     },
-    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.fillTotp !== undefined) p.plugin.fillTotp = patch.fillTotp; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
+    patchPlugin: async (id, patch) => { const p = mockPlugin(id); if (patch.enabled !== undefined) p.plugin.enabled = patch.enabled; if (patch.runMode !== undefined) p.plugin.runMode = patch.runMode; if (patch.fillTotp !== undefined) p.plugin.fillTotp = patch.fillTotp; if (patch.usePasskeys !== undefined) p.plugin.usePasskeys = patch.usePasskeys; if (patch.assistants !== undefined) p.plugin.assistants = patch.assistants ?? undefined; if (patch.tools) { p.plugin.tools = patch.tools; for (const service of p.services) for (const tool of service.tools) tool.enabled = p.plugin.tools[tool.name]?.enabled !== false; } return clone(p); },
     savePluginConfig: async (id, values) => { const p = mockPlugin(id); for (const [key, value] of Object.entries(values)) { const field = p.config[key]; if (!field) throw new Error(`未声明的配置项 ${key}`); if (field.sensitive) field.configured = value !== null && value !== ""; else { field.value = value; if (value === null) delete p.plugin.config[key]; else p.plugin.config[key] = value; } } p.missing = Object.entries(p.config).filter(([, field]) => field.required && !(field.sensitive ? field.configured : field.value !== undefined && field.value !== null && field.value !== "")).map(([key]) => key); for (const service of p.services) { service.status = p.missing.length ? "pending_config" : service.oauth?.declared && !service.oauth.loggedIn ? "needs_login" : "connected"; service.missing = p.missing; } return clone(p); },
     addPluginProfile: async (id, name) => { const p = mockPlugin(id); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(profile => profile.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); const profile = { id: `email-profile-${Date.now()}`, name: name.trim(), config: Object.fromEntries(Object.entries(p.config).map(([key, field]) => [key, { ...field, ...(field.sensitive ? { configured: false } : {}) }])), missing: Object.entries(p.config).filter(([, field]) => field.required).map(([key]) => key) }; (p.profiles ??= []).push(profile); return clone(p); },
     updatePluginProfile: async (id, profileId, name) => { const p = mockPlugin(id); const profile = p.profiles?.find(item => item.id === profileId); if (!profile) throw new Error("配置不存在"); if (!name.trim()) throw new Error("名称不能为空"); if ((p.profiles ?? []).some(item => item.id !== profileId && item.name === name.trim())) throw new Error(`已经有叫「${name.trim()}」的配置了`); profile.name = name.trim(); return clone(p); },

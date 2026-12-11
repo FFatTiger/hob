@@ -23,7 +23,17 @@ import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
 export type PluginConnectionStatus = "pending_config" | "connecting" | "idle" | "connected" | "needs_login" | "needs_relogin" | "error";
 export interface PluginServiceState { pluginId: string; name: string; status: PluginConnectionStatus; missing?: string[]; error?: string; tools: Tool[]; toolErrors?: { name: string; reason: string }[]; oauth?: { declared: boolean; loggedIn: boolean }; login?: { roles: PluginLoginRole[]; status?: PluginToolLoginStatus } }
-export interface CredentialProvider { pluginId: string; providerName: string; service: string; tool: string; role: PluginCredentialRole }
+export interface CredentialProvider { pluginId: string; providerName: string; service: string; tool: string; role: PluginCredentialRole; /** 这个工具声明了 passkeys: true */ passkeys?: boolean }
+
+/**
+ * 凭据工具的角色声明：老写法是字符串（`"list"`），带通行密钥的写法是对象（`{ role: "secret", passkeys: true }`）。
+ * 不是这两种、或者角色不认识的，当作没声明。
+ */
+export function credentialDeclaration(value: unknown): { role: PluginCredentialRole; passkeys?: boolean } | undefined {
+  const role = typeof value === "string" ? value : isObject(value) ? value.role : undefined;
+  if (role !== "list" && role !== "secret" && role !== "generate" && role !== "save" && role !== "delete") return undefined;
+  return { role, ...(isObject(value) && value.passkeys === true ? { passkeys: true } : {}) };
+}
 export interface LoginToolProvider { pluginId: string; service: string; tool: string; role: PluginLoginRole }
 type ActiveCallContext = {
   onElicitation: PluginElicitationHandler;
@@ -265,6 +275,14 @@ export class PluginHost {
   fillsTotp(pluginId: string): boolean {
     return this.store.fillTotp(pluginId);
   }
+  /** 这个凭据插件有没有开「使用通行密钥」：Hob 用存着的通行密钥登录、给网站注册新的以前先看它。 */
+  usesPasskeys(pluginId: string): boolean {
+    return this.store.usePasskeys(pluginId);
+  }
+  /** 这个凭据插件的 list、secret、save 三个角色都声明了 `passkeys: true`（能列出、取出、存回通行密钥）。 */
+  supportsPasskeys(pluginId: string): boolean {
+    return (["list", "secret", "save"] as PluginCredentialRole[]).every((role) => this.providersForPlugin(pluginId, role).some((provider) => provider.passkeys));
+  }
   private providersForPlugin(pluginId: string, role?: PluginCredentialRole): CredentialProvider[] {
     const plugin = this.store.list().find(item => item.id === pluginId);
     if (!plugin?.enabled) return [];
@@ -273,10 +291,10 @@ export class PluginHost {
       if (service.pluginId !== plugin.id || !["connected", "idle", "connecting"].includes(service.state.status)) continue;
       for (const tool of service.state.tools) {
         const meta = isObject(tool._meta) ? tool._meta : undefined;
-        const value = meta?.["hob/credentials"];
-        if (!["list", "secret", "generate", "save", "delete"].includes(String(value)) || (role && value !== role)) continue;
+        const value = credentialDeclaration(meta?.["hob/credentials"]);
+        if (!value || (role && value.role !== role)) continue;
         if (plugin.tools[tool.name]?.enabled === false) continue;
-        providers.push({ pluginId: plugin.id, providerName: this.displayName(plugin.id), service: service.name, tool: tool.name, role: value as PluginCredentialRole });
+        providers.push({ pluginId: plugin.id, providerName: this.displayName(plugin.id), service: service.name, tool: tool.name, role: value.role, passkeys: value.passkeys });
       }
     }
     return providers;

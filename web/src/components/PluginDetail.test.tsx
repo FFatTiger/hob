@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { PluginView } from '../../../shared/types.ts';
 vi.mock('../store.ts', () => ({ MOCK: false, useApp: () => ({ assistants: [] }) }));
 vi.mock('./Plugins.tsx', () => ({}));
-import { configGroups, FileField, MoreSettings, PluginRunModeRow, PluginTotpRow, ToolPluginLoginRow } from './PluginDetail.tsx';
+import { configGroups, FileField, MoreSettings, PluginPasskeyRow, PluginRunModeRow, PluginTotpRow, ToolPluginLoginRow } from './PluginDetail.tsx';
 import { DeviceCodeLoginCard } from './DeviceCodeCard.tsx';
 import { pluginOverallStatus } from './plugin-meta.ts';
 
@@ -194,6 +194,23 @@ describe('plugin fill-2FA row', () => {
     expect(on).toContain('aria-checked="true"');
     expect(on).not.toContain('tog off');
     // 开关是卡片文案，不是给模型的提示词：不写「必须」「绝不」这类重话
+    expect(off).not.toMatch(/必须|绝不|一定/);
+  });
+});
+
+describe('plugin passkey row', () => {
+  it('says what the switch lets the assistant do, that it needs approval, and why it is off by default', () => {
+    const off = renderToStaticMarkup(<PluginPasskeyRow value={false} onChange={() => {}} />);
+    expect(off).toContain('使用通行密钥');
+    // 讲清三件事：批准后才用、登录用、添加通行密钥也存进来
+    expect(off).toContain('在你批准后');
+    expect(off).toContain('登录');
+    expect(off).toContain('添加通行密钥');
+    expect(off).toContain('所以默认关');
+    expect(off).toContain('role="switch"');
+    expect(off).toContain('aria-checked="false"');
+    const on = renderToStaticMarkup(<PluginPasskeyRow value onChange={() => {}} />);
+    expect(on).toContain('aria-checked="true"');
     expect(off).not.toMatch(/必须|绝不|一定/);
   });
 });

@@ -13,6 +13,7 @@ import { PiHost } from "../src/pi.ts";
 import { hashPassword } from "../src/password.ts";
 import { createRuntime, type HobRuntime } from "../src/runtime.ts";
 import { stopLoginCaptures } from "../src/login-capture.ts";
+import { stopPasskeySessions } from "../src/passkey.ts";
 import { defaultSettings } from "../src/settings.ts";
 
 const TEST_PASSWORD_HASH = hashPassword("test");
@@ -202,6 +203,7 @@ export function makeHob(overrides: Partial<HobConfig> = {}, options: MakeHobOpti
       runtime.desktopEvents.stop();
       runtime.desktopControl.dispose();
       stopLoginCaptures(runtime);
+      stopPasskeySessions(runtime);
       runtime.cleanup.stop();
       runtime.jobs.disposeAll();
       runtime.router.disposeAll();

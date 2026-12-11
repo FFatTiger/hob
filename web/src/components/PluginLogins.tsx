@@ -214,6 +214,7 @@ export function PluginLogins({ id, data, canSave, canDelete, browse, reload }: {
         <span className="plugin-login-avatar">{login.name.slice(0, 1).toUpperCase() || "?"}</span>
         <div className="plugin-login-info"><div className="plugin-login-name">{login.name}</div><div className={`plugin-login-meta${shownPassword ? " secret" : ""}`}>{shownPassword ?? `${login.username || t("无用户名")} · ${login.uris[0] ? host(login.uris[0]) : t("无网址")}`}</div></div>
         {login.folder ? <span className="plugin-login-folder">{login.folder}</span> : null}
+        {login.hasPasskey ? <span className="plugin-login-folder">{t("通行密钥")}</span> : null}
         <button className="hob-icon-btn" type="button" title={t("更多")} aria-label={t("更多")} onClick={event => menu.toggle(login.id, event.currentTarget)}><Icon name="more" size={16} /></button>
       </div>
       {edit?.id === login.id ? <LoginEditForm edit={edit} canSave={editSecretReady} onChange={setEdit} onSave={() => void saveEdit()} onCancel={cancelEdit} /> : null}

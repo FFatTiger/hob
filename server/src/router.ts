@@ -49,6 +49,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle } from "./cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
+import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
 import { modelCallFailureText } from "./text.ts";
 import { mayBeNoReply, saysNoReply, stripNoReply } from "../../shared/no-reply.ts";
@@ -1337,6 +1338,7 @@ export class RouterManager {
           credentialsEnabled: desktopEnabled && this.runtime.plugins.hasCredentialProvider(assistant.id),
           // 和工具清单一致：有 save_2fa_secret 才讲开启两步验证怎么做
           totpSetupEnabled: tools.some((tool) => tool.name === "save_2fa_secret"),
+          passkeysEnabled: desktopEnabled && passkeysAvailable(this.runtime, assistant.id),
           models: this.promptModels(assistant.id, place),
           skills: visibleSkills(this.runtime, assistant.id, group),
           thinkingChoice: this.runtime.settings.settings.models.thinkingChoice,

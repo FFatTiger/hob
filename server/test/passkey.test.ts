@@ -1,0 +1,46 @@
+import { generateKeyPairSync } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { PasskeyCredential } from "../../shared/types.ts";
+import { fromCdpCredential, passkeysForHost, passkeyWaitMs, toCdpCredential, usablePasskeys } from "../src/passkey.ts";
+import { readPasskeys } from "../src/login.ts";
+
+const pkcs8 = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+const key = (overrides: Partial<PasskeyCredential> = {}): PasskeyCredential => ({ credentialId: "a2V5LTE=", rpId: "example.org", userHandle: "bGlu", keyValue: pkcs8(), counter: 4, discoverable: true, userName: "lin@example.org", ...overrides });
+
+describe("passkey credentials", () => {
+  it("maps the protocol shape to the CDP credential and back", () => {
+    const value = pkcs8();
+    const cdp = toCdpCredential(key({ keyValue: value }));
+    expect(cdp).toEqual({ credentialId: "a2V5LTE=", rpId: "example.org", privateKey: value, userHandle: "bGlu", signCount: 4, isResidentCredential: true, userName: "lin@example.org" });
+    expect(cdp.privateKey).toMatch(/^MIGH/);
+    expect(fromCdpCredential(cdp)).toEqual({ credentialId: "a2V5LTE=", rpId: "example.org", userHandle: "bGlu", keyValue: value, counter: 4, discoverable: true, userName: "lin@example.org" });
+    // 不是可发现密钥、没有用户名
+    expect(toCdpCredential(key({ discoverable: false, userName: undefined }))).toMatchObject({ isResidentCredential: false });
+    expect("userName" in toCdpCredential(key({ userName: undefined }))).toBe(false);
+  });
+
+  it("reads passkeys from a provider's secret, dropping malformed entries", () => {
+    const good = key();
+    const read = readPasskeys([good, { ...good, credentialId: "" }, { ...good, keyValue: 5 }, { ...good, counter: -1 }, null, "x", { ...good, counter: "7" }]);
+    expect(read).toHaveLength(1);
+    expect(read[0]).toEqual(good);
+    expect(readPasskeys(undefined)).toEqual([]);
+    expect(readPasskeys({ passkeys: [] })).toEqual([]);
+  });
+
+  it("only loads keys whose rpId is the page host or a parent of it, and only usable P-256 keys", () => {
+    const keys = [key(), key({ credentialId: "b3RoZXI=", rpId: "login.example.org" }), key({ credentialId: "YmFk=", rpId: "other.test" }), key({ credentialId: "YnJva2Vu", keyValue: "bm90IGEga2V5" })];
+    // 页面 login.example.org：rpId 是它自己的、它上级域名 example.org 的都装（坏私钥在这一步不挑，挂的时候才挑）；别的网站的不装
+    expect(passkeysForHost(keys, "login.example.org").map((item) => item.credentialId).sort()).toEqual(["a2V5LTE=", "b3RoZXI=", "YnJva2Vu"].sort());
+    // 反过来不行：example.org 的页面用不了 login.example.org 的钥匙
+    expect(passkeysForHost(keys, "example.org").map((item) => item.credentialId)).toEqual(["a2V5LTE=", "YnJva2Vu"]);
+    const { ok, broken } = usablePasskeys(keys);
+    expect(ok).toHaveLength(3);
+    expect(broken).toBe(1);
+    expect(usablePasskeys([key({ keyValue: "bm90IGEga2V5" }), key({ keyValue: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64") })]).ok).toEqual([]);
+  });
+
+  it("waits two minutes by default (HOB_PASSKEY_WAIT_MS overrides it; the e2e test sets it to keep the timeout case short)", () => {
+    expect(passkeyWaitMs()).toBe(120_000);
+  });
+});

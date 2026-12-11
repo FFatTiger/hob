@@ -318,14 +318,16 @@ export interface PluginInstallProgress {
 export type PluginRunMode = "resident" | "idle";
 
 export interface PluginView {
-  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关） */
-  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
+  /** fillTotp：凭据插件的「代填两步验证码」开关（默认关）；usePasskeys：凭据插件的「使用通行密钥」开关（默认关）；supportsPasskeys：插件按凭据协议声明了能存取通行密钥（有这一项的凭据插件才显示那个开关） */
+  plugin: { id: string; version: string; source: string; sourceName?: string; enabled: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[]; tools: Record<string, { enabled?: boolean }>; config: Record<string, unknown>; profiles?: { id: string; name: string; config: Record<string, unknown> }[]; needsApproval?: boolean; capabilityChanges?: string[]; updateError?: string };
   canSleep?: boolean;
   manifest: Record<string, unknown>;
   config: Record<string, Record<string, unknown>>;
   profiles?: PluginProfileView[];
   missing: string[];
   credentialRoles?: PluginCredentialRole[];
+  /** 这个凭据插件的 list / secret / save 都声明了 passkeys: true：能存取通行密钥 */
+  supportsPasskeys?: boolean;
   /** 工具插件通过 _meta["hob/login"] 声明的登录能力与状态 */
   login?: PluginToolLoginView;
   skills?: string[];
@@ -392,10 +394,28 @@ export interface PluginLoginView {
   folder?: string;
   hasPassword: boolean;
   hasTotp: boolean;
+  /** 这条登录存了通行密钥（只是有没有）和它们所属的网站（rpId）；私钥不进列表 */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 export interface PluginLoginsView { service: string; logins: PluginLoginView[]; folders: string[] }
 
-export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
+/**
+ * 凭据协议里的一条通行密钥（字段名对齐 Bitwarden 登录条目的 fido2Credentials，方便外部插件直接映射）：
+ * credentialId、userHandle 是 base64，keyValue 是 PKCS#8 的 ECDSA P-256 私钥（base64），counter 是签名计数（每次验证加一，存回密码管理器），
+ * rpId 是这把钥匙属于哪个网站，discoverable 是不是可发现（驻留）密钥，userName 是注册时网站记的用户名。
+ */
+export interface PasskeyCredential {
+  credentialId: string;
+  rpId: string;
+  userHandle: string;
+  keyValue: string;
+  counter: number;
+  discoverable: boolean;
+  userName?: string;
+}
+
+export interface PluginPatch { enabled?: boolean; runMode?: PluginRunMode; fillTotp?: boolean; usePasskeys?: boolean; assistants?: string[] | null; tools?: Record<string, { enabled?: boolean }> }
 
 export interface LoginAutoEntry {
   provider: string;
@@ -1211,6 +1231,9 @@ export interface FillLoginCandidate {
   uris: CredentialUri[];
   /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
   hasTotp?: boolean;
+  /** 这条登录存了通行密钥（凭据插件 list 返回的 hasPasskey）和它们属于哪些网站（rpIds） */
+  hasPasskey?: boolean;
+  rpIds?: string[];
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";
@@ -1238,6 +1261,8 @@ export interface FillLoginApproval {
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
+  /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
+  passkey?: { rpIds: string[]; register?: boolean };
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;

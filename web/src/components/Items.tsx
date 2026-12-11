@@ -638,7 +638,7 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
   const chosenKey = !expired && approval.status === "answered" && fill.state !== "self" ? approval.chosen : undefined;
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
-      <div className="qfill-source"><Icon name="key" size={16} />{t("Hob · 填写登录")}</div>
+      <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
       <div className="hc-head">
         <div className="qt">{approval.title}</div>
         {expired ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
@@ -661,10 +661,12 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
           {fill.candidates.length > 1 ? <div className="opts qfill-options">{fill.candidates.map((candidate) => { const id = `${candidate.provider}:${candidate.id}`; const active = activeCandidateId === id; return <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={id} onClick={() => setSelected(id)}><span className="key">{candidate.username.slice(0, 1).toUpperCase()}</span><span className="olabel">{candidate.username}{candidate.folder ? ` · ${candidate.folder}` : ""}</span>{active ? <span className="ck"><Icon name="check" size={16} /></span> : null}</button>; })}</div> : null}
           {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" ? null : <Icon name="check" size={15} />}{status}</div> : null}
           <div className="qfoot qacts">
-            <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />
+            {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
+            {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />}
             <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
-            <button className={`hob-btn${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{t("这次允许")}</button>
-            <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>
+            <button className={`hob-btn${fill.passkey?.register ? " hob-btn-primary" : ""}${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+            {/* 添加通行密钥是一次性的事，没有「以后都允许」 */}
+            {fill.passkey?.register ? null : <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>}
           </div>
         </>
       )}

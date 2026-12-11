@@ -33,6 +33,8 @@ export interface PromptSettings {
   credentialsEnabled?: boolean;
   /** 这个会话能不能用 save_2fa_secret（有带 save 角色且开了「代填两步验证码」的凭据插件） */
   totpSetupEnabled?: boolean;
+  /** 这个会话能不能用通行密钥（云桌面开着，有一个声明了能存取通行密钥的凭据插件；开关开不开都算，关着时 Hob 会说明开关在哪） */
+  passkeysEnabled?: boolean;
   /** 在哪个群里说话：提示词把「一对一」那段换成群里的规矩 */
   group?: Group;
   /** 在哪个助手话题里说话：规则一节列出合成后的话题规则 */
@@ -152,9 +154,11 @@ export const TODOS_LINE = "一件事要分好几步、要过一阵才完成，�
 /**
  * 登录那一段（单聊、群和任务同一句）：每一步都交给 login；两步验证码和密码是一个道理，存了密钥、插件开了代填 Hob 就自己填，
  * 没存或没开时 Hob 会说明原因，照实告诉用户、开关由用户定；开了代填的会话里多一句开启两步验证时用 save_2fa_secret。
+ * 有能存取通行密钥的插件时再讲通行密钥：也是交给 login，Hob 把钥匙挂到浏览器上等网站验证，没存或没开开关时同样出卡说明原因。
  */
-export function loginLine(totpSetup: boolean): string {
+export function loginLine(totpSetup: boolean, passkeys = false): string {
   return "需要登录的网站：打开登录页后调 login，登录的每一步都交给它，网站要两步验证码的时候也是。密码管理器里存了账号的，Hob 核对网址、请用户批准后直接填进页面；没存的，Hob 请用户在卡片上填一次、存好再填。两步验证码的道理一样：密码管理器里存了这条登录的密钥、插件又开了「代填两步验证码」，Hob 自己算出验证码填好；没存密钥或没开开关时 Hob 照样出卡请用户自己填，卡上写明是哪种原因、开关在哪（开关在「插件 → 名称」里，开不开由用户定），用户后来问起为什么，照 Hob 说的原因答。扫码、第三方账号这类只能用户本人完成的，也调 login：Hob 会出一张卡，用户点卡上的按钮打开云桌面登完，再点「已登录」，你就会收到消息接着做；只在聊天里请用户去登，用户登完还得回来再告诉你一次。你看不到密码和验证码；填好后你点登录按钮。注册新账号或修改密码时用 fill_new_password。"
+    + (passkeys ? "网站要用通行密钥或安全密钥登录的时候也交给 login：密码管理器里存了这条登录的通行密钥、插件又开了「使用通行密钥」，Hob 出批准卡（「以后都允许」和填密码一样管用），批准后把通行密钥挂到云桌面的浏览器上，你去点页面上的登录或验证按钮，网站发起验证时由 Hob 回应，验证完 Hob 把通行密钥摘掉；没存通行密钥或没开开关时 Hob 照样出卡请用户自己登录，卡上写明原因和开关在哪。页面上还有账号框、但网站要用通行密钥时 passkey 填 true。用户要在网站上添加通行密钥时，打开它的添加页面后调 add_passkey：Hob 出批准卡，批准后挂上临时的认证器，你点页面上的添加按钮、名字填「Hob」，网站创建好以后 Hob 把新的通行密钥存进密码管理器并摘掉认证器；网站要先验证身份（密码或已有的通行密钥）的那一步先用 login。" : "")
     + (totpSetup ? "用户要在网站上开两步验证时，打开它的设置页后调 save_2fa_secret：Hob 把页面上显示的密钥存进密码管理器、填好确认的验证码，密钥不经过你，页面上那串字也不要读出来抄进回复或别的参数。" : "")
     + "用户说要自己登录的，也调 login，self 填 true：Hob 直接出那张卡，不替他填。用户要交给你密码时，请他在 login 的卡片上填，或者在云桌面里自己填，密码就不会经过聊天。";
 }
@@ -366,7 +370,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），用 ask_user 一次问完：要选的给选项，要填的出填空题，用户在一张卡上答完一起交回，比一问一答省事。能自己查到、按常理就能定的，自己定了再告诉用户。send_card 用来做文字做不了的交互（让用户选、填、确认、点按钮），也用来替代 Markdown 做简单的展示排版（一张表、几个并排的数字、一个短清单），让气泡里保持好读。发了卡片就是这次的回复，外面不重复卡片里有的内容，没有别的话就直接结束这一轮。做完事的汇报、结论、分析和解释通常在气泡里几句话回复；需要交付完整材料时，写成文件用 send_file 发送${settings.showPageEnabled ? "或做成页面（show_page）" : ""}，气泡里说清结论。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
   if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled
-    ? loginLine(settings.totpSetupEnabled === true)
+    ? loginLine(settings.totpSetupEnabled === true, settings.passkeysEnabled === true)
     : "需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
@@ -467,7 +471,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
   }
   lines.push(`技能在回顾的时候存：做完以后，「${name}」会看情况让你回顾这次的做法，到时再写。`);
   if (settings.desktopEnabled) lines.push(`网页上的事用 playwright-cli 命令做，它操作的是云桌面的浏览器，用户看得到、能接手，登录也一直保持；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。`, settings.credentialsEnabled
-    ? loginLine(settings.totpSetupEnabled === true)
+    ? loginLine(settings.totpSetupEnabled === true, settings.passkeysEnabled === true)
     : `需要登录的网站，用 ask_user 告诉「${name}」要登录哪个网站，它会请用户在云桌面里登录；账号和密码是用户的，登录一次以后会一直保持。`);
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，库里没有就直说没有。`);
   if (settings.abilities) {

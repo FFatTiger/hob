@@ -47,8 +47,9 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAddPasskeyTool, registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
+import { passkeysAvailable } from "./passkey.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -613,6 +614,7 @@ export class JobManager {
     if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
     const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
     if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
+    if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
     if (desktop) customTools.push(...desktop.tools());
     const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
@@ -675,6 +677,7 @@ export class JobManager {
           desktopEnabled: !!desktop,
           credentialsEnabled,
           totpSetupEnabled: totpSetup,
+          passkeysEnabled: !!desktop && passkeysAvailable(this.runtime, job.assistantId),
           knowledgeNames: knowledge.map((collection) => collection.name),
           // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
           apps: this.runtime.apps.manageable(job.assistantId),

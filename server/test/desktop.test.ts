@@ -593,6 +593,10 @@ describe("云桌面配置", () => {
       expect(redactSecrets('textbox "密码" [ref=e7]: Forum-Lantern#42', secrets)).toBe('textbox "密码" [ref=e7]: ••••');
       expect(redactSecrets("没有密码的文字", secrets)).toBe("没有密码的文字");
       expect(redactSecrets("a b a", ["a"])).toBe("•••• b ••••");
+      // 399：填进去的验证码是纯数字，只抹独立出现的那串，页面上别的长数字不动
+      expect(redactSecrets('textbox "短信验证码" [ref=e3]: 482913', ["482913"])).toBe('textbox "短信验证码" [ref=e3]: ••••');
+      expect(redactSecrets("订单 1482913 和 48291356，验证码 482913。", ["482913"])).toBe("订单 1482913 和 48291356，验证码 ••••。");
+      expect(redactSecrets("密码 a482913b", ["482913"])).toBe("密码 a••••b");
     } finally { hob.close(); }
   });
 });

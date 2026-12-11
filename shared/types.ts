@@ -1209,6 +1209,8 @@ export interface FillLoginCandidate {
   username: string;
   folder?: string;
   uris: CredentialUri[];
+  /** 这条登录存了两步验证密钥（凭据插件 list 返回的 hasTotp） */
+  hasTotp?: boolean;
 }
 
 export type PasswordCharacter = "lowercase" | "uppercase" | "numbers" | "symbols";

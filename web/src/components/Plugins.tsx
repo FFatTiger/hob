@@ -287,8 +287,20 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const gridRef = useRef<HTMLDivElement>(null);
   const pageDirRef = useRef<number>(0);
   const pageAnimRef = useRef<Animation | null>(null);
-  const filterMountedRef = useRef(false);
   const totalItemsRef = useRef(0);
+  const resetPage = () => {
+    pageDirRef.current = 0;
+    setPaging((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  };
+  const updateQuery = (next: string) => { setQuery(next); resetPage(); };
+  const updateTypeFilter = (next: "all" | "plugins" | "apps") => {
+    setTypeFilter(next);
+    if (next === "apps") setCategory("all");
+    resetPage();
+  };
+  const updateCategory = (next: string) => { setCategory(next); resetPage(); };
+  const updateSourceFilter = (next: string) => { setSourceFilter(next); resetPage(); };
+  const resetFilters = () => { setQuery(""); setSourceFilter("all"); setTypeFilter("all"); setCategory("all"); resetPage(); };
   const refresh = async () => {
     setLoading(true);
     setViewError("");
@@ -321,7 +333,10 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     return () => window.clearTimeout(timer);
   }, [catalog]);
   useEffect(() => {
-    if (sourceFilter !== "all" && catalog?.sources && !catalog.sources.some(source => source.id === sourceFilter)) setSourceFilter("all");
+    if (sourceFilter !== "all" && catalog?.sources && !catalog.sources.some(source => source.id === sourceFilter)) {
+      setSourceFilter("all");
+      resetPage();
+    }
   }, [catalog, sourceFilter]);
   const startInstall = async (item: CatalogPluginItem) => {
     const providerPlugin = hasProviderContribution(item.manifest, item.hasProviders);
@@ -388,15 +403,6 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     pageDirRef.current = clamped > safePage ? 1 : -1;
     setPaging((prev) => ({ ...prev, page: clamped }));
   };
-
-  useEffect(() => {
-    if (!filterMountedRef.current) {
-      filterMountedRef.current = true;
-      return;
-    }
-    pageDirRef.current = 0;
-    setPaging((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
-  }, [query, typeFilter, category, sourceFilter]);
 
   useLayoutEffect(() => {
     if (!showGrid) return;
@@ -496,21 +502,21 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <input ref={zipInput} type="file" accept=".zip,application/zip" hidden onChange={(event) => { void uploadZip(event.target.files?.[0]); event.target.value = ""; }} />
       <button type="button" className="hob-btn" disabled={uploading} onClick={() => zipInput.current?.click()}>{uploading ? t("正在安装…") : t("从 zip 安装插件")}</button>
     </div>
-    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => setQuery(event.target.value)} /></label>
+    <label className="knowledge-search plugin-search"><Icon name="search" size={16} /><input value={query} placeholder={t("搜索插件或应用")} onChange={(event) => updateQuery(event.target.value)} /></label>
     <div className="hob-chips plugin-type-filter" role="tablist" aria-label={t("市场类型")}>
-      <button role="tab" aria-selected={typeFilter === "all"} className={`hob-chip${typeFilter === "all" ? " on" : ""}${catalog && typeCounts.all === 0 ? " is-empty" : ""}`} onClick={() => setTypeFilter("all")}>{t("全部")}{catalog ? <span className="plugin-chip-count">{typeCounts.all}</span> : null}</button>
-      <button role="tab" aria-selected={typeFilter === "plugins"} className={`hob-chip${typeFilter === "plugins" ? " on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`} onClick={() => setTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
-      <button role="tab" aria-selected={typeFilter === "apps"} className={`hob-chip${typeFilter === "apps" ? " on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`} onClick={() => { setTypeFilter("apps"); setCategory("all"); }}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
+      <button role="tab" aria-selected={typeFilter === "all"} className={`hob-chip${typeFilter === "all" ? " on" : ""}${catalog && typeCounts.all === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("all")}>{t("全部")}{catalog ? <span className="plugin-chip-count">{typeCounts.all}</span> : null}</button>
+      <button role="tab" aria-selected={typeFilter === "plugins"} className={`hob-chip${typeFilter === "plugins" ? " on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
+      <button role="tab" aria-selected={typeFilter === "apps"} className={`hob-chip${typeFilter === "apps" ? " on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`} onClick={() => updateTypeFilter("apps")}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
     </div>
-    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => setCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => setCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
-    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}${(sourceCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => setSourceFilter("all")}>{t("全部来源")}<span className="plugin-chip-count">{sourceCounts.all ?? 0}</span></button>{sources.map(source => { const count = sourceCounts[source.id] ?? 0; return <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => setSourceFilter(source.id)}>{sourceName(source)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
+    {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
+    {sources.length > 1 && <div className="hob-chips plugin-source-filter"><button className={`hob-chip${sourceFilter === "all" ? " on" : ""}${(sourceCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateSourceFilter("all")}>{t("全部来源")}<span className="plugin-chip-count">{sourceCounts.all ?? 0}</span></button>{sources.map(source => { const count = sourceCounts[source.id] ?? 0; return <button key={source.id} className={`hob-chip${sourceFilter === source.id ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateSourceFilter(source.id)}>{sourceName(source)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
       <DelayedSkeleton kind="cards" count={4} />
     ) : !catalog && (catalogError || error) ? (
       <ErrorState title={t("插件市场加载失败")} error={catalogError || error} onRetry={() => void refresh()} />
     ) : catalog && !shown.length && !shownApps.length ? (
       (query.trim() || sourceFilter !== "all" || typeFilter !== "all" || category !== "all") ? (
-        <FilterEmpty onReset={() => { setQuery(""); setSourceFilter("all"); setTypeFilter("all"); setCategory("all"); }} />
+        <FilterEmpty onReset={resetFilters} />
       ) : (
         <EmptyState
           icon="plugin"

@@ -9513,7 +9513,10 @@ main.home { align-items: flex-start; }
   .hf-link:hover { background: color-mix(in srgb, var(--text) var(--tint-1), var(--bg)); }
 }
 
-/* 应用：缩略图，下面名字和状态点 */
+/* 应用：缩略图，下面名字和状态点；超过 4 个按页横向轮播，各页同高避免最后一页不满时跳动 */
+.ha-viewport { overflow: hidden; margin: -3px -2px -1px; }
+.ha-track { display: flex; transition: transform var(--t-slow) var(--ease-in); transform: translateX(calc(var(--ha-page, 0) * -100%)); }
+.ha-page { flex: 0 0 100%; min-width: 0; padding: 3px 2px 1px; box-sizing: border-box; }
 .ha-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: var(--sp-8) var(--sp-7); }
 .ha { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; padding: 0; color: var(--text); text-align: left; }
 .ha-frame { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; border-radius: var(--r-lg); background: var(--bg); color: var(--text3); box-shadow: 0 0 0 .5px var(--line); transition: transform var(--t-mid) var(--ease-out); }
@@ -9524,8 +9527,17 @@ main.home { align-items: flex-start; }
 .ha-dot.running { background: var(--ok); }
 .ha-dot.failed { background: var(--danger); }
 .ha-sub { color: var(--text3); font-size: var(--fs-sm); }
+.ha-dots { display: flex; align-items: center; justify-content: center; gap: var(--sp-1); margin-top: var(--sp-5); }
+.ha-dot-btn { display: inline-flex; align-items: center; justify-content: center; padding: var(--sp-2); border-radius: var(--r-pill); }
+.ha-dot-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ha-dot-pill { display: block; width: 6px; height: 6px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) 22%, transparent); transition: width var(--t-mid) var(--ease-in), background-color var(--t-fast) var(--ease-out); }
+.ha-dot-btn.on .ha-dot-pill { width: 16px; background: var(--text); }
 @media (hover: hover) {
   .ha:hover .ha-frame { transform: translateY(-2px); }
+  .ha-dot-btn:not(.on):hover .ha-dot-pill { background: color-mix(in srgb, var(--text) 42%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ha-track, .ha-dot-pill { transition: none; }
 }
 
 /* 编辑首页：模块描一圈虚线、左上角一颗收起按钮，按住拖动换位置；模块里的东西这时不响应点击；底下列着收起的模块 */
@@ -11257,6 +11269,8 @@ main.home { align-items: flex-start; }
   .fold::after { inset: -1px 0; } /* 42 → 44 */
   .feed-watch-entry::after { inset: -5px 0; } /* 35 → 45 */
   .toast-action::after { inset: -10px -4px; } /* 高 24 → 44 */
+  .ha-dots { gap: 0; margin-top: 0; margin-bottom: -10px; }
+  .ha-dot-btn { min-width: 44px; min-height: 44px; }
   .knowledge-filters .select-trigger::after { inset: -3px 0; } /* 38 → 44 */
   .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
   .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */

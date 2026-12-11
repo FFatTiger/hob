@@ -1,6 +1,9 @@
 // 票 349：手机上缺的入口和几处显示。
 // 群信息从群页和群对话的「…」都能进；应用和收藏页有来源筛选；对话页浮着的头部和输入框下面不露消息；知识库分类是整颗胶囊。
 // 浮层那两条要真的看画出来的像素：气泡本身还在消息流里，只量 DOM 位置看不出有没有被盖住。
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, BrowserContext, Page } from "playwright-core";
@@ -18,9 +21,13 @@ let browser: Browser;
 let context: BrowserContext;
 let page: Page;
 let base: string;
+let cacheDir: string;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
+  // 每个文件用自己的依赖缓存：并发跑的时候几个 vite 服务共用 node_modules/.vite，
+  // 一个重新预构建就把别人的缓存顶过期，页面拿到 504（Outdated Optimize Dep）就挂不起来
+  cacheDir = mkdtempSync(join(tmpdir(), "hob-phone-parity-vite-"));
+  server = await createServer({ cacheDir, server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   const address = server.httpServer!.address();
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
@@ -45,6 +52,7 @@ afterAll(async () => {
   await context?.close();
   await browser?.close();
   await server?.close();
+  if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
 const nextFrame = () => page.evaluate(async () => {

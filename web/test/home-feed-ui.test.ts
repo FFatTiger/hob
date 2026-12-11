@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
 import { launchTestBrowser, freezeClock } from "./chrome.ts";
@@ -24,10 +27,13 @@ const probe = <T>(fn: (p: Probe) => T): Promise<T> =>
 let server: ViteDevServer;
 let browser: Browser;
 let page: Page;
+let cacheDir: string;
 const BROWSER_TEST_TIMEOUT = 90_000;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
+  // 每个文件用自己的依赖缓存，免得并发时几个 vite 服务互相顶掉预构建结果（504 Outdated Optimize Dep）
+  cacheDir = mkdtempSync(join(tmpdir(), "hob-home-feed-vite-"));
+  server = await createServer({ cacheDir, server: { port: 0, host: "127.0.0.1" } });
   await server.listen();
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
@@ -41,6 +47,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await server?.close();
+  if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
 async function fixture(scene: string, keep = false) {

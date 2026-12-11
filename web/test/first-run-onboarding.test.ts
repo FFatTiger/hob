@@ -305,6 +305,7 @@ describe("全新安装首次配模型端到端", () => {
       await page.locator(".provider-model").first().getByRole("button", { name: "加入模型" }).click();
       await page.getByRole("button", { name: "保存", exact: true }).click();
 
+      await page.waitForSelector(".setpage.settings-page", { state: "detached" });
       await page.waitForSelector(".mpane.chat .mmsgs");
       expect(await page.locator(".mpane.chat .setup").count()).toBe(0);
 

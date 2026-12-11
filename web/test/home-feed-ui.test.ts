@@ -46,8 +46,11 @@ async function fixture(scene: string, keep = false) {
   if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
   await page.goto(`http://127.0.0.1:${address.port}/test/home-feed-fixture.html?mock=1&scene=${scene}${keep ? "&keep=1" : ""}`);
   await page.waitForFunction(() => Boolean((window as unknown as { __homeFeed?: Probe }).__homeFeed));
-  // 首页头部总在；模块可能有也可能一块都没有（空状态）
-  await page.waitForFunction(() => Boolean(document.querySelector(".home-head")));
+  // 首页头部总在；有模块的场景等 HomeBoard 下一帧挂载完成再探针
+  await page.waitForFunction(
+    (expectBoard) => Boolean(document.querySelector(".home-head")) && (!expectBoard || Boolean(document.querySelector(".hboard"))),
+    scene !== "home-empty",
+  );
 }
 
 describe("电脑首页的模块", () => {

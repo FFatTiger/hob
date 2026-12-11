@@ -9974,6 +9974,7 @@ main.home { align-items: flex-start; }
 /* 「应用」标签：应用页本来是盖满屏幕的整页，放进标签里就跟着标签页排 */
 .mtabpage.mapps .setpage {
   position: static;
+  z-index: auto;
   flex: 1;
   min-height: 0;
   animation: none;

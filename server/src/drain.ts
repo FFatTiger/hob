@@ -1,4 +1,5 @@
-// 排空后重启：停止触发新的后台活，等当前进行中的对话与任务全部结束后正常退出（码 0）；超时则恢复正常并记录谁在忙。
+// 排空后重启：停止触发新的后台活，等当前进行中的对话与任务全部结束后正常退出（码 0）；
+// 超时就打断：把还在跑的回合停在步骤边界，记下来留给重启续跑，再正常退出。
 import { resolveDrainTimeoutMs } from "./config.ts";
 import type { HobRuntime } from "./runtime.ts";
 
@@ -46,6 +47,7 @@ export class DrainController {
   private pollTimer?: NodeJS.Timeout;
   private timeoutTimer?: NodeJS.Timeout;
   private exiting = false;
+  private onReadyToExit?: () => void;
 
   constructor(
     private readonly runtime: HobRuntime,
@@ -59,6 +61,7 @@ export class DrainController {
   requestDrain(onReadyToExit: () => void, options: { timeoutMs?: number; pollMs?: number } = {}): boolean {
     if (this.exiting || this.runtime.draining) return false;
     this.runtime.draining = true;
+    this.onReadyToExit = onReadyToExit;
     const timeoutMs = resolveDrainTimeoutMs(this.runtime.config, this.env, options.timeoutMs);
     this.log.info(`[drain] 收到排空请求，不再启动新后台任务，等待进行中的对话与任务结束（超时 ${Math.round(timeoutMs / 1000)} 秒）…`);
 
@@ -103,12 +106,18 @@ export class DrainController {
   private onTimeout(timeoutMs: number): void {
     this.clearTimers();
     const reasons = collectBusyReasons(this.runtime);
-    this.runtime.draining = false;
     const waitLabel = timeoutMs >= 60_000
       ? `${(timeoutMs / 60_000).toFixed(timeoutMs % 60_000 === 0 ? 0 : 1)} 分钟`
       : `${Math.round(timeoutMs / 1000)} 秒`;
-    this.log.warn(`[drain] 等待排空超时（${waitLabel}），放弃排空并恢复正常。仍在忙：${reasons.join("；") || "未知活动"}`);
-    void this.runtime.proactive.releaseDeferred().catch((error) => console.error("恢复排空推迟的定时任务失败：", error));
+    this.log.warn(`[drain] 超时（${waitLabel}），打断并退出：${reasons.join("；") || "未知活动"}`);
+    const exit = this.onReadyToExit;
+    // 先记再停：回合一停下 running 归零，关机记录就数不到它了；
+    // 记的是「stoppedAt 这一刻它还在跑」，停在步骤边界、重启后续跑
+    this.runtime.router.recordShutdownTurns();
+    void this.runtime.router
+      .stopBusyTurns()
+      .catch((error) => console.error("排空超时打断回合失败：", error))
+      .then(exit);
   }
 
   stop(): void {

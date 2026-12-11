@@ -191,6 +191,21 @@ interface PendingEvent {
   waiters: ((success: boolean) => void)[];
 }
 
+/** 排队回合的原始输入：写进关机记录，会话文件为空（模型第一次响应还没落盘）时重启靠它续上。 */
+interface QueuedNote {
+  text: string;
+  quote?: { itemId: string; text: string };
+  files?: string[];
+}
+
+/** 排空期间排下、还没开始的一轮：run 到点开这一轮（和正常开始同一条路）；note 写进关机记录。 */
+interface QueuedTurn {
+  run: () => Promise<unknown>;
+  note: QueuedNote;
+  userInitiated?: boolean;
+  externalDriven?: boolean;
+}
+
 export type NewItem = Item extends infer T ? (T extends Item ? Omit<T, "id" | "at"> : never) : never;
 
 /** 自定义消息不会经过普通用户输入的图片缩放。无法内联的文件仍以路径交给接手助手。 */
@@ -302,6 +317,8 @@ interface RouterState {
   eventDispatch?: Promise<void>;
   /** 正在判断这一轮停没停下来（abortOrForget）：这期间排着的事件先不送 */
   stopping?: number;
+  /** 排空期间排下、还没开始的一轮：排空取消或重启后按顺序开起来 */
+  queuedTurns?: QueuedTurn[];
   knowledgeNames?: string[];
   delegationReply?: string[];
   terminatingTools?: Set<string>;
@@ -371,7 +388,7 @@ interface InterruptedInspection {
   interruptedToolNames: string[];
   eventDetails?: EventDetails;
   turnOrigin: { userInitiated: boolean; externalDriven: boolean };
-  undeliveredUser?: UndeliveredUser;
+  undeliveredUsers: UndeliveredUser[];
   lastUserMessageAt?: number;
   alreadyNoted: boolean;
   alreadyDeclinedResume: boolean;
@@ -383,6 +400,8 @@ interface ShutdownTurnRecord {
   stoppedAt: string;
   userInitiated?: boolean;
   externalDriven?: boolean;
+  /** 排空期间排下、还没开始的回合的原始输入：会话文件为空时重启靠它续上 */
+  pending?: QueuedNote[];
 }
 
 interface ResumeTask {
@@ -520,28 +539,27 @@ function inspectInterruptedSession(
     }
   }
 
-  let undeliveredUser: UndeliveredUser | undefined;
-  const lastHobUserIdx = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === USER_TYPE);
-  if (lastHobUserIdx >= 0) {
-    const entry = branch[lastHobUserIdx]!;
-    const data = (entry.type === "custom" ? entry.data : undefined) as { text?: string; quote?: { itemId: string; text: string }; files?: string[]; from?: unknown; forwardedFrom?: unknown } | undefined;
-    if (data && !data.from && !data.forwardedFrom) {
-      const trailing = branch.slice(lastHobUserIdx + 1);
-      const handled = trailing.some((item) =>
-        (item.type === "message" && item.message.role === "user") ||
-        item.type === "compaction" ||
-        item.type === "branch_summary" ||
-        (item.type === "custom" && item.customType === ITEM_TYPE && (item.data as { kind?: string } | undefined)?.kind === "note"),
-      );
-      if (!handled) {
-        undeliveredUser = {
-          text: typeof data.text === "string" ? data.text : "",
-          ...(data.quote ? { quote: data.quote } : {}),
-          ...(data.files?.length ? { files: data.files } : {}),
-          timestamp: parseEntryTimestamp(entry.timestamp) ?? Date.now(),
-        };
-      }
-    }
+  // 还没开成回合的用户消息（排空期间排的队、或发出后被打断在送模型之前）：逐条按顺序找
+  const undeliveredUsers: UndeliveredUser[] = [];
+  for (let i = 0; i < branch.length; i += 1) {
+    const entry = branch[i]!;
+    if (entry.type !== "custom" || entry.customType !== USER_TYPE) continue;
+    const data = entry.data as { text?: string; quote?: { itemId: string; text: string }; files?: string[]; from?: unknown; forwardedFrom?: unknown } | undefined;
+    if (!data || data.from || data.forwardedFrom) continue;
+    const trailing = branch.slice(i + 1);
+    const handled = trailing.some((item) =>
+      (item.type === "message" && item.message.role === "user") ||
+      item.type === "compaction" ||
+      item.type === "branch_summary" ||
+      (item.type === "custom" && item.customType === ITEM_TYPE && (item.data as { kind?: string } | undefined)?.kind === "note"),
+    );
+    if (handled) continue;
+    undeliveredUsers.push({
+      text: typeof data.text === "string" ? data.text : "",
+      ...(data.quote ? { quote: data.quote } : {}),
+      ...(data.files?.length ? { files: data.files } : {}),
+      timestamp: parseEntryTimestamp(entry.timestamp) ?? Date.now(),
+    });
   }
 
   const isTurnEntry = (proj: ProjectedSessionEntry): boolean => {
@@ -606,12 +624,19 @@ function inspectInterruptedSession(
     }
   }
 
-  const hasInterruptedExistingTurn = Boolean(interruptedReason);
-  if (!interruptedReason && (undeliveredUser || fromShutdown)) {
-    interruptedReason = undeliveredUser ? "user_message" : "shutdown";
+  // 关机记录说明这个回合在 stoppedAt 那一刻还活着：事件回合里可能一条用户消息都没有，
+  // 拿记录的时间当「最近活动」的依据，续跑的新近性判断才有的算
+  if (fromShutdown) {
+    const recordAt = parseEntryTimestamp(options.shutdownRecord?.stoppedAt);
+    if (recordAt !== undefined) lastUserMessageAt = Math.max(lastUserMessageAt ?? 0, recordAt);
   }
 
-  if (undeliveredUser && !hasInterruptedExistingTurn && !fromShutdown) {
+  const hasInterruptedExistingTurn = Boolean(interruptedReason);
+  if (!interruptedReason && (undeliveredUsers.length > 0 || fromShutdown)) {
+    interruptedReason = undeliveredUsers.length > 0 ? "user_message" : "shutdown";
+  }
+
+  if (undeliveredUsers.length > 0 && !hasInterruptedExistingTurn && !fromShutdown) {
     // 待续跑的是已结束回合之后的独立新用户消息，跳过旧已完成回合回溯，避免被上轮 Webhook 误降权
     return {
       danglingTools,
@@ -619,7 +644,7 @@ function inspectInterruptedSession(
       interruptedToolNames,
       eventDetails,
       turnOrigin: { userInitiated: true, externalDriven: false },
-      undeliveredUser,
+      undeliveredUsers,
       lastUserMessageAt,
       alreadyNoted,
       alreadyDeclinedResume,
@@ -718,7 +743,7 @@ function inspectInterruptedSession(
   const externalDriven = Boolean(eventExternalDriven || options.shutdownRecord?.externalDriven);
   let userInitiated = false;
   if (!externalDriven) {
-    if (undeliveredUser) {
+    if (undeliveredUsers.length > 0) {
       userInitiated = true;
     } else if (sawTrigger) {
       userInitiated = (sawUserTrigger || eventUserInitiated) && options.shutdownRecord?.userInitiated !== false;
@@ -733,7 +758,7 @@ function inspectInterruptedSession(
     interruptedToolNames,
     eventDetails,
     turnOrigin: { userInitiated, externalDriven },
-    undeliveredUser,
+    undeliveredUsers,
     lastUserMessageAt,
     alreadyNoted,
     alreadyDeclinedResume,
@@ -2571,6 +2596,8 @@ export class RouterManager {
       console.error(`事件投递失败：会话未打开（${state.key}）`);
       return false;
     }
+    // 同 deliver：排不排空以事件到达那一刻为准
+    const draining = this.runtime.draining;
     try {
       this.touch(state);
       this.armStall(state);
@@ -2603,6 +2630,16 @@ export class RouterManager {
         await session.sendCustomMessage(message, { deliverAs: "followUp" });
         if (memoryInitial) this.markMemoryInitialInjected(state);
         await session.waitForIdle();
+      } else if (draining) {
+        // 排空期间不开始新的一轮：事件正文已存进会话（不叫模型），排着等重启后（或排空取消后）再开
+        await session.sendCustomMessage(message, { triggerTurn: false });
+        if (memoryInitial) this.markMemoryInitialInjected(state);
+        this.enqueueQueuedTurn(state, {
+          run: () => this.pushEventNow(state, text, details, knowledgeQuery, onOutcome),
+          note: { text: this.eventText(text, details) },
+          userInitiated: Boolean(details?.userInitiated),
+          externalDriven: Boolean(details?.externalDriven || details?.webhookId),
+        });
       } else {
         state.turnWorkDone = details?.workDone !== false;
         state.turnOnOutcome = onOutcome;
@@ -2949,6 +2986,7 @@ export class RouterManager {
     const received = () => { state.turnUserItem = id; };
     this.setInFlight(assistantId, target, true);
     void this.deliver(state, basePrompt, {
+      ...(body.quote ? { quote: body.quote } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
       knowledgeQuery: body.text,
       memoryRecallQuery: body.text,
@@ -3050,7 +3088,7 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
+    options: { quote?: { itemId: string; text: string }; files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
   ): Promise<TurnOutcome | undefined> {
     this.clearSuggestions(state.assistantId, state.place);
     const previousDelivery = state.pendingDelivery;
@@ -3060,6 +3098,8 @@ export class RouterManager {
 
     this.touch(state);
     state.running += 1;
+    // 排不排空以消息到达那一刻为准：下面的 await 期间排空才开始的话，这条消息照样开轮
+    const draining = this.runtime.draining;
     this.setInFlight(state.assistantId, state.place, true);
     const rawUserText = options.memoryUserText?.trim();
     if (!state.session?.isStreaming) {
@@ -3125,6 +3165,20 @@ export class RouterManager {
         }
         queued = true;
         releaseDelivery();
+      } else if (draining) {
+        // 排空期间不开始新的一轮：消息已经存进对话、照常显示，排着等重启后（或排空取消后）再开
+        this.enqueueQueuedTurn(state, {
+          run: () => this.deliver(state, text, options),
+          note: {
+            text: rawUserText ?? "",
+            ...(options.quote ? { quote: options.quote } : {}),
+            ...(options.files?.length ? { files: options.files } : {}),
+          },
+          userInitiated: true,
+          externalDriven: false,
+        });
+        queued = true;
+        releaseDelivery();
       } else {
         // 新开独立回合：直接覆盖回合来源标志，避免继承上轮残留的 turnUserInitiated / turnExternalDriven
         state.turnWorkDone = options.workDone ?? true;
@@ -3187,6 +3241,34 @@ export class RouterManager {
       this.setActivity(state, null);
     }
     if (state) await this.abortOrForget(state);
+  }
+
+  /** 排空期间排下的回合：先不开新的一轮，记下来，排空取消或重启后按顺序开。 */
+  private enqueueQueuedTurn(state: RouterState, item: QueuedTurn): void {
+    (state.queuedTurns ??= []).push(item);
+  }
+
+  /** 排空取消：恢复正常运行，排着的回合马上按顺序开起来，不丢。 */
+  async flushQueuedTurns(): Promise<void> {
+    for (const state of [...this.routers.values()]) {
+      const queued = state.queuedTurns;
+      if (!queued?.length) continue;
+      while (queued.length) {
+        if (state.disposed || this.routers.get(state.key) !== state) break;
+        const item = queued.shift()!;
+        await item.run().catch((error) => console.error("排队的回合开轮失败：", error));
+      }
+    }
+  }
+
+  /** 排空超时：还在跑的对话回合都停在步骤边界（工具在跑就等它返回，有上限），记下来重启后续跑。 */
+  async stopBusyTurns(): Promise<void> {
+    for (const state of [...this.routers.values()]) {
+      if (state.disposed) continue;
+      // 不走 stop()：stalled 是「用户按了停止」的标记，关机记录会跳过它；
+      // 这里只要停在步骤边界，剩下交给 recordShutdownTurns 记、重启后续
+      if (state.running > 0 || state.session?.isStreaming) await this.abortOrForget(state);
+    }
   }
 
   /**
@@ -3675,6 +3757,7 @@ export class RouterManager {
     const now = new Date().toISOString();
     for (const state of this.routers.values()) {
       if (state.stalled || state.disposed) continue;
+      const queued = state.queuedTurns ?? [];
       if (state.running > 0 || state.session?.isStreaming || Boolean(state.opening)) {
         records.set(state.key, {
           assistantId: state.assistantId,
@@ -3682,6 +3765,17 @@ export class RouterManager {
           stoppedAt: now,
           userInitiated: state.turnUserInitiated,
           externalDriven: state.turnExternalDriven,
+          ...(queued.length ? { pending: queued.map((item) => item.note) } : {}),
+        });
+      } else if (queued.length) {
+        // 排空期间排下、一轮都没开始的会话：也记下来，重启后从这里续
+        records.set(state.key, {
+          assistantId: state.assistantId,
+          place: placeOf(state.place),
+          stoppedAt: now,
+          userInitiated: queued[0].userInitiated,
+          externalDriven: queued[0].externalDriven,
+          pending: queued.map((item) => item.note),
         });
       }
     }
@@ -3697,12 +3791,30 @@ export class RouterManager {
     }
     const file = join(systemDir(this.runtime.home), SHUTDOWN_TURNS_FILE);
     if (!records.size) {
+      // 排空超时时先记过一次，关机时再记可能一条不剩：留着先前的记录
+      return;
+    }
+    // 与本次关机已写入的记录合并（排空超时与关机各记一次，新的覆盖同会话的旧记录）
+    const merged = new Map<string, ShutdownTurnRecord>();
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (!item || typeof item !== "object") continue;
+          const rec = item as ShutdownTurnRecord;
+          if (typeof rec.assistantId !== "string") continue;
+          merged.set(sessionKey(rec.assistantId, placeOf(rec.place)), rec);
+        }
+      }
+    } catch { /* 旧记录坏了就用这次的 */ }
+    for (const [key, rec] of records) merged.set(key, rec);
+    if (!merged.size) {
       rmSync(file, { force: true });
       return;
     }
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify([...records.values()], null, 2)}\n`);
+    writeFileSync(tmp, `${JSON.stringify([...merged.values()], null, 2)}\n`);
     renameSync(tmp, file);
   }
 
@@ -3723,6 +3835,7 @@ export class RouterManager {
           stoppedAt: typeof rec.stoppedAt === "string" ? rec.stoppedAt : "",
           ...(typeof rec.userInitiated === "boolean" ? { userInitiated: rec.userInitiated } : {}),
           ...(typeof rec.externalDriven === "boolean" ? { externalDriven: rec.externalDriven } : {}),
+          ...(Array.isArray(rec.pending) && rec.pending.length ? { pending: rec.pending.filter((item) => item && typeof item.text === "string") } : {}),
         });
       }
       return map;
@@ -3838,7 +3951,33 @@ export class RouterManager {
                   userInitiated: Boolean(shutdownRecord?.userInitiated) && !shutdownRecord?.externalDriven,
                   externalDriven: Boolean(shutdownRecord?.externalDriven),
                 },
+                undeliveredUsers: [],
                 lastUserMessageAt,
+                alreadyNoted: false,
+                alreadyDeclinedResume: false,
+              },
+            });
+          } else if (fromShutdown && shutdownRecord?.pending?.length) {
+            // 会话文件还是空的（停在模型第一次响应落盘之前）：关机记录里的原始输入就是续跑的依据
+            const at = parseEntryTimestamp(shutdownRecord.stoppedAt) ?? now;
+            detected.push({
+              ...target,
+              key,
+              inspection: {
+                danglingTools: [],
+                interruptedReason: "user_message",
+                interruptedToolNames: [],
+                turnOrigin: {
+                  userInitiated: shutdownRecord.userInitiated !== false && !shutdownRecord.externalDriven,
+                  externalDriven: Boolean(shutdownRecord.externalDriven),
+                },
+                undeliveredUsers: shutdownRecord.pending.map((item) => ({
+                  text: item.text,
+                  ...(item.quote ? { quote: item.quote } : {}),
+                  ...(item.files?.length ? { files: item.files } : {}),
+                  timestamp: at,
+                })),
+                lastUserMessageAt: at,
                 alreadyNoted: false,
                 alreadyDeclinedResume: false,
               },
@@ -3864,6 +4003,16 @@ export class RouterManager {
           isGroup: Boolean(target.place.groupId),
           ...(shutdownRecord ? { shutdownRecord } : {}),
         });
+        // 关机记录里有排着的输入（排空期间排的队）：以它为准，比会话文件里找到的更全（含每条没送到的）
+        if (shutdownRecord?.pending?.length) {
+          const at = parseEntryTimestamp(shutdownRecord.stoppedAt) ?? now;
+          inspection.undeliveredUsers = shutdownRecord.pending.map((item) => ({
+            text: item.text,
+            ...(item.quote ? { quote: item.quote } : {}),
+            ...(item.files?.length ? { files: item.files } : {}),
+            timestamp: at,
+          }));
+        }
         if (inspection.danglingTools.length > 0) {
           for (const tool of inspection.danglingTools) {
             manager.appendMessage({
@@ -3964,22 +4113,25 @@ export class RouterManager {
         });
         return;
       }
-      if (inspection.undeliveredUser) {
+      if (inspection.undeliveredUsers.length > 0) {
         const state = await this.ensure(assistantId, place);
         if (this.disposed || token.cancelled) return;
-        const lines = [inspection.undeliveredUser.text];
-        if (inspection.undeliveredUser.quote) lines.unshift(`（引用我之前的话：「${inspection.undeliveredUser.quote.text}」）`);
-        if (inspection.undeliveredUser.files?.length) lines.push(`附件：${inspection.undeliveredUser.files.join("、")}`);
-        const prompt = `${nowBlock(this.runtime, assistantId, place)}\n\n${lines.filter(Boolean).join("\n")}\n\n[hob-event] ${resumePrompt}`;
-        await this.deliver(state, prompt, {
-          ...(inspection.undeliveredUser.files?.length ? { files: inspection.undeliveredUser.files } : {}),
-          knowledgeQuery: inspection.undeliveredUser.text,
-          memoryRecallQuery: inspection.undeliveredUser.text,
-          memoryUserText: inspection.undeliveredUser.text,
-          userInitiated: !origin.externalDriven,
-          ...(origin.externalDriven ? { externalDriven: true } : {}),
-          bypassBusy: true,
-        });
+        for (const undelivered of inspection.undeliveredUsers) {
+          if (this.disposed || token.cancelled) return;
+          const lines = [undelivered.text];
+          if (undelivered.quote) lines.unshift(`（引用我之前的话：「${undelivered.quote.text}」）`);
+          if (undelivered.files?.length) lines.push(`附件：${undelivered.files.join("、")}`);
+          const prompt = `${nowBlock(this.runtime, assistantId, place)}\n\n${lines.filter(Boolean).join("\n")}\n\n[hob-event] ${resumePrompt}`;
+          await this.deliver(state, prompt, {
+            ...(undelivered.files?.length ? { files: undelivered.files } : {}),
+            knowledgeQuery: undelivered.text,
+            memoryRecallQuery: undelivered.text,
+            memoryUserText: undelivered.text,
+            userInitiated: !origin.externalDriven,
+            ...(origin.externalDriven ? { externalDriven: true } : {}),
+            bypassBusy: true,
+          });
+        }
         return;
       }
       await this.pushEvent(

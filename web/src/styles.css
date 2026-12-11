@@ -7086,9 +7086,7 @@ button.screen,
 .iv-img:active {
   cursor: grabbing;
 }
-.iv-anim {
-  transition: transform var(--t-slow) var(--ease-in);
-}
+/* 过渡（双击、按钮、松手滑一段）的时长由 ImageViewer 写在 style 上，每次不一样；曲线都是减速的那条 */
 .iv-wait {
   position: absolute;
   inset: 16px;

@@ -12,7 +12,7 @@ hands longer work to background jobs, and checks with you when your rules say a 
 ![Requires Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Website](https://hob-bot.com) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
+[Website](https://hob-bot.com) · [WeChat Group](https://github.com/FFatTiger/hob/issues/69) · [中文说明](README.zh-CN.md) · [Quick start](#quick-start) · [Deploy](#deploy) · [Architecture](docs/architecture.md)
 
 </div>
 
@@ -221,3 +221,5 @@ Official tool plugins (MCP) and OpenCode-compatible provider plugins live in [FF
 [MIT](LICENSE). The bundled noVNC client is licensed under MPL-2.0 and Playwright under Apache-2.0.
 
 This open-source project is linked with and endorses the [LINUX DO community](https://linux.do).
+
+Join the [WeChat community group](https://github.com/FFatTiger/hob/issues/69) for discussions, feedback, and plugin sharing.

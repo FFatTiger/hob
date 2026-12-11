@@ -12,7 +12,7 @@
 ![需要 Node.js 22 或更高版本](https://img.shields.io/badge/node-%E2%89%A5%2022-339933)
 [![MIT 许可证](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[官网](https://hob-bot.com) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
+[官网](https://hob-bot.com) · [微信交流群](https://github.com/FFatTiger/hob/issues/69) · [English](README.md) · [快速开始](#快速开始) · [部署](#部署) · [架构说明](docs/architecture.md)
 
 </div>
 
@@ -219,3 +219,5 @@ npm run typecheck
 [MIT](LICENSE)。内置的 noVNC 客户端使用 MPL-2.0 许可证，Playwright 使用 Apache-2.0。
 
 本开源项目已链接并认可 [LINUX DO 社区](https://linux.do)。
+
+欢迎加入[微信交流群](https://github.com/FFatTiger/hob/issues/69)一起交流使用经验、反馈问题或分享插件。

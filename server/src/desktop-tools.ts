@@ -78,6 +78,16 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
   return users;
 }
 
+/**
+ * Hob 送进网页执行的函数（`evaluate`、`evaluateAll`）都先过这一层。
+ * 线上用 tsx 跑，它让 esbuild 把函数里的具名函数编成 `__name(fn, "名字")`；网页里没有 `__name`，一执行就 ReferenceError。
+ * playwright 用 `String(fn)` 把源码送进网页，这里换成在源码外面补一个 `__name` 的版本。
+ */
+export function pageFunction<F extends (...args: never[]) => unknown>(fn: F): F {
+  const source = `(...args) => { const __name = (f) => f; return (${fn})(...args); }`;
+  return Object.assign(((...args: Parameters<F>) => fn(...args)) as F, { toString: () => source });
+}
+
 /** 这个助手的屏幕上 Hob 刚填进去的密码：只放在 Hob 进程的内存里，用来从浏览器命令的输出里抹掉。 */
 const filledSecrets = new WeakMap<HobRuntime, Map<string, string[]>>();
 
@@ -467,7 +477,7 @@ export async function currentPage(pages: Page[]): Promise<Page | undefined> {
     states.push({
       page,
       ...(await Promise.race([
-        page.evaluate(() => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" })).catch(() => ({ focus: false, visible: false })),
+        page.evaluate(pageFunction(() => ({ focus: document.hasFocus(), visible: document.visibilityState === "visible" }))).catch(() => ({ focus: false, visible: false })),
         new Promise<{ focus: false; visible: false }>((resolve) => setTimeout(() => resolve({ focus: false, visible: false }), 2_000)),
       ])),
     });

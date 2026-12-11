@@ -325,6 +325,69 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
     expectNoSecrets();
   });
 
+  // 404：上一轮助手用 playwright-cli 打开登录页、Hob 填好密码后停在这一轮；会话释放时（空闲、设置或插件变了）Hob 关掉这一轮的浏览器命令守护进程，
+  // 云桌面里的标签页照旧开着。下一轮会话重新打开、换了会话名，第一条命令找不到守护进程：启动器先 attach 到这块屏幕的浏览器再执行，页面停在原处。
+  it("会话释放后新一轮的第一条浏览器命令接着上一轮的页面：不报没开、不重新打开，填过的密码照样抹掉；另一位助手接的是自己的屏幕", async () => {
+    const open = vi.spyOn(hob.runtime.pi, "open");
+    ensurePlaywrightCli(join(hob.home, "system", "engine"));
+    const startedAt = Date.now();
+    hob.faux.setResponses([call("bash", { command: "playwright-cli open http://forum.example.net/login 2>&1" }), call("login", { site: "forum.example.net", reason: "看私信要先登录" }), text("等你批准。")]);
+    await hob.runtime.router.send("hob", { text: "帮我登录论坛看私信" });
+    await hob.runtime.router.waitIdle("hob", 60_000);
+    const openedBeforeRelease = open.mock.calls.length;
+    expect(lastResult("bash").text).toContain("Page URL: http://forum.example.net/login");
+    expect(lastResult("login").text).toBe("已请用户批准在 forum.example.net 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。");
+    // 这一轮结束时会话被释放（这里是设置变了；空闲 30 分钟、插件工具变了、Hob 重启都一样）
+    hob.runtime.router.releaseSession("hob");
+
+    const approval = pending().at(-1)!;
+    const before = toolResults("bash").length;
+    hob.faux.setResponses([call("bash", { command: "playwright-cli snapshot 2>&1" }), text("看到了，我来点登录。")]);
+    const response = await answerApproval(hob.runtime, approval.id, { key: "B", candidateId: "vault:login-forum" });
+    expect(response.status).toBe(200);
+    await hob.runtime.router.waitIdle("hob", 60_000);
+    // 会话重新打开了（新的浏览器命令会话），命令没有报没开
+    expect(open).toHaveBeenCalledTimes(openedBeforeRelease + 1);
+    expect(toolResults("bash").length).toBe(before + 1);
+    const snapshot = lastResult("bash").text;
+    expect(snapshot).not.toContain("not open");
+    expect(snapshot).toContain("已重新接上云桌面里当前的标签页");
+    expect(snapshot).toContain("Page URL: http://forum.example.net/login");
+    expect(snapshot).toContain("••••");
+    expect(snapshot).not.toContain(PASSWORDS.forum);
+    // attach 时拍的那张快照文件也在 .playwright-cli 里，同样抹掉了密码
+    const work = join(hob.home, "assistants", "hob", "work", ".playwright-cli");
+    const files = readdirSync(work).filter((name) => /\.ya?ml$/.test(name) && statSync(join(work, name)).mtimeMs >= startedAt);
+    expect(files.length).toBeGreaterThan(1);
+    for (const name of files) expect(readFileSync(join(work, name), "utf8")).not.toContain(PASSWORDS.forum);
+    // 页面停在原处：上一轮填好的账号密码还在，点登录就进去了
+    hob.faux.setResponses([call("bash", { command: "playwright-cli click \"getByRole('button', { name: '登录' })\" 2>&1" }), text("进去了。")]);
+    await hob.runtime.router.send("hob", { text: "点登录" });
+    await hob.runtime.router.waitIdle("hob", 60_000);
+    expect(open).toHaveBeenCalledTimes(openedBeforeRelease + 1);
+    expect(lastResult("bash").text).toContain("Page URL: http://forum.example.net/inbox");
+    expect(sites.received.at(-1)).toMatchObject({ kind: "login", usernameOk: true, passwordOk: true });
+    open.mockRestore();
+    // 这个会话的守护进程还连着它的转发入口（后面的用例数屏幕使用者）：释放会话，等它断开
+    hob.runtime.router.releaseSession("hob");
+    await waitFor(() => !desktopScreenUsers(hob.runtime).hob, 15_000);
+
+    // 另一位助手的会话换了会话名，它接的是自己屏幕的浏览器（经自己的转发入口占用自己那块屏幕）
+    const other = new DesktopToolSession(hob.runtime, "other");
+    try {
+      const env = await other.preparePlaywrightCli();
+      const execFileAsync = promisify(execFile);
+      const work = join(tmp, "other-work");
+      mkdirSync(work, { recursive: true });
+      const result = await execFileAsync(process.execPath, [join(hob.home, "system", "engine", "bin", "playwright-cli"), "snapshot"], { cwd: work, env: { ...process.env, ...env }, encoding: "utf8", timeout: 90_000 });
+      expect(result.stderr).toContain("已重新接上云桌面里当前的标签页");
+      expect(desktopScreenUsers(hob.runtime)).toEqual({ other: [{ assistantId: "other", place: {} }] });
+    } finally {
+      await other.dispose();
+    }
+    expectNoSecrets();
+  }, 180_000);
+
   it("仿冒页：对不上就不填，不出批准卡，也不去密码库取密码", async () => {
     const secretCalls = fixtureCalls().filter((name) => name === "credentials_secret").length;
     await goto("http://forum-example.net.verify-login.io/login");

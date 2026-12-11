@@ -1,6 +1,6 @@
 import type { Frame, Page } from "playwright-core";
 import type { HobRuntime } from "./runtime.ts";
-import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
+import { DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
 import { credentialCandidates, fillInputAt, hideSecrets, matchingCandidates, pageInfo } from "./login.ts";
 import { credentialUriText, displayHostOf } from "./uri-match.ts";
 import { encodeBase32, parseTotpSecret, totpCode } from "./totp.ts";
@@ -50,7 +50,7 @@ function collectInPage(): TotpCandidate[] {
 
 /** 扫一个 frame；跳走或已卸载的 frame 当没有。 */
 export async function scanTotpSecret(frame: Frame): Promise<TotpCandidate[]> {
-  try { return await frame.evaluate(collectInPage); } catch { return []; }
+  try { return await frame.evaluate(pageFunction(collectInPage)); } catch { return []; }
 }
 
 const HINT = /secret|key|密钥|密匙|手动|manual|totp|2fa|两步|验证器|authenticator|otpauth/i;

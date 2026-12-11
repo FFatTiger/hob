@@ -137,3 +137,39 @@ export function filterMarket(input: MarketFilterInput): MarketFilterResult {
     sourceCounts,
   };
 }
+
+export interface MarketGridMetrics {
+  cols: number;
+  rows: number;
+  pageSize: number;
+}
+
+export const DESKTOP_CARD_MIN_WIDTH = 260;
+export const DESKTOP_CARD_HEIGHT = 148;
+export const DESKTOP_GRID_GAP = 10;
+export const MOBILE_CARD_HEIGHT = 134;
+export const MOBILE_GRID_GAP = 8;
+
+/** 按可用宽高计算市场网格的列数、行数和每页条数，让一页卡片正好放进首屏。 */
+export function computeMarketGrid(width: number, height: number, narrow: boolean): MarketGridMetrics {
+  const gap = narrow ? MOBILE_GRID_GAP : DESKTOP_GRID_GAP;
+  const cardHeight = narrow ? MOBILE_CARD_HEIGHT : DESKTOP_CARD_HEIGHT;
+  const cols = narrow ? 1 : Math.max(1, Math.floor((Math.max(0, width) + gap) / (DESKTOP_CARD_MIN_WIDTH + gap)));
+  const rows = Math.max(1, Math.floor((Math.max(0, height) + gap) / (cardHeight + gap)));
+  return { cols, rows, pageSize: cols * rows };
+}
+
+/** 窗口变化导致每页条数改变时，留在包含原来第一张卡片的那一页（1-indexed）。 */
+export function remapPageAfterResize(
+  currentPage: number,
+  oldPageSize: number,
+  newPageSize: number,
+  totalItems: number,
+): number {
+  if (totalItems <= 0 || newPageSize <= 0) return 1;
+  const safeOldSize = Math.max(1, oldPageSize);
+  const firstIndex = Math.max(0, (Math.max(1, currentPage) - 1) * safeOldSize);
+  const clampedFirst = Math.min(firstIndex, totalItems - 1);
+  const totalPages = Math.max(1, Math.ceil(totalItems / newPageSize));
+  return Math.min(totalPages, Math.floor(clampedFirst / newPageSize) + 1);
+}

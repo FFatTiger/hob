@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CatalogAppItem, PluginCatalogView } from "../../../shared/types.ts";
-import { filterMarket, type CatalogPluginItem, type MarketTypeFilter } from "./plugin-market.ts";
+import type { CatalogAppItem, PluginCatalogView } from "../../shared/types.ts";
+import { computeMarketGrid, filterMarket, remapPageAfterResize, type CatalogPluginItem, type MarketTypeFilter } from "../src/components/plugin-market.ts";
 
 const sources: NonNullable<PluginCatalogView["sources"]> = [
   { id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true },
@@ -136,5 +136,35 @@ describe("filterMarket counts", () => {
   it("adds providers category automatically and sorts by CATEGORY_ORDER", () => {
     const res = runFilter();
     expect(res.categories).toEqual(["providers", "communication", "productivity", "development"]);
+  });
+});
+
+describe("computeMarketGrid and remapPageAfterResize", () => {
+  it("computes columns and rows to fit available desktop and mobile viewport dimensions", () => {
+    // 1440×900 typical stage: 920×500 -> 3 cols × 3 rows = 9
+    expect(computeMarketGrid(920, 500, false)).toEqual({ cols: 3, rows: 3, pageSize: 9 });
+    // 1280×720 typical stage: 920×320 -> 3 cols × 2 rows = 6
+    expect(computeMarketGrid(920, 320, false)).toEqual({ cols: 3, rows: 2, pageSize: 6 });
+    // Narrower desktop stage: 560×320 -> 2 cols × 2 rows = 4
+    expect(computeMarketGrid(560, 320, false)).toEqual({ cols: 2, rows: 2, pageSize: 4 });
+    // Mobile 390×844 typical stage: 362×436 -> 1 col × 3 rows = 3
+    expect(computeMarketGrid(362, 436, true)).toEqual({ cols: 1, rows: 3, pageSize: 3 });
+    // Very short viewport still yields at least 1 row
+    expect(computeMarketGrid(920, 80, false)).toEqual({ cols: 3, rows: 1, pageSize: 3 });
+  });
+
+  it("stays on the page containing the previous page's first item when page size changes", () => {
+    // Page 2 of 9-per-page starts at item index 9
+    // Shrinking to 6-per-page: index 9 is in page 2 (indices 6..11)
+    expect(remapPageAfterResize(2, 9, 6, 36)).toBe(2);
+    // Page 3 of 9-per-page starts at item index 18
+    // Shrinking to 6-per-page: index 18 is in page 4 (indices 18..23)
+    expect(remapPageAfterResize(3, 9, 6, 36)).toBe(4);
+    // Growing from page 4 of 6-per-page (index 18) back to 9-per-page -> page 3 (indices 18..26)
+    expect(remapPageAfterResize(4, 6, 9, 36)).toBe(3);
+    // Growing from page 2 of 9-per-page (index 9) to 12-per-page -> page 1 (indices 0..11)
+    expect(remapPageAfterResize(2, 9, 12, 36)).toBe(1);
+    // Page 1 always maps to page 1
+    expect(remapPageAfterResize(1, 9, 3, 36)).toBe(1);
   });
 });

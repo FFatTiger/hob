@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { t } from "../../../shared/i18n.ts";
 import { newerPluginVersion } from "../../../shared/plugin-version.ts";
 import type { CatalogAppItem, PluginCatalogView, PluginServiceStatus, PluginUpdate, PluginsView } from "../../../shared/types.ts";
@@ -6,6 +6,7 @@ import { BrandIcon } from "../brand-icons.tsx";
 import type { Brand } from "../brand-recognition.ts";
 import { SetNavHead, UpdateDot } from "./SettingsParts.tsx";
 import { Icon, type IconName } from "../icons.tsx";
+import { prefersReducedMotion } from "../motion.ts";
 import { fmtWhen } from "../util.ts";
 import { addCustomPlugin, addPluginSource, clearPluginInstallProgress, deletePluginSource, refreshPluginSources, closePlugins, installMarketApp, installPlugin, updatePlugin, loadPluginCatalog, loadPlugins, openApp, openPlugins, uploadPluginZip, useApp, MOCK, type PluginPage } from "../store.ts";
 import { DialogShell } from "./DialogShell.tsx";
@@ -15,7 +16,7 @@ import { PluginDetail } from "./PluginDetail.tsx";
 import { AppMarketCard, AppMarketDetail, PluginInstallView, PluginPreInstallDetail, type CatalogPluginItem } from "./PluginMarketViews.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { hasProviderContribution, hobExtension, isUnofficialPlugin, pluginOverallStatus, pluginPublisher, pluginSummaryText, pluginUpdateVersion, type PluginBadgeStatus } from "./plugin-meta.ts";
-import { filterMarket, pluginCategories } from "./plugin-market.ts";
+import { computeMarketGrid, filterMarket, pluginCategories, remapPageAfterResize, type MarketGridMetrics } from "./plugin-market.ts";
 import "./plugins.css";
 
 export function pluginName(manifest: Record<string, unknown>, id: string) {
@@ -278,6 +279,16 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const [installing, setInstalling] = useState<{ item: CatalogPluginItem; done: boolean; error?: string } | null>(null);
   const [installBusy, setInstallBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [paging, setPaging] = useState<{ grid: MarketGridMetrics; page: number }>(() => ({
+    grid: { cols: narrow ? 1 : 3, rows: 3, pageSize: narrow ? 3 : 9 },
+    page: 1,
+  }));
+  const stageRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const pageDirRef = useRef<number>(0);
+  const pageAnimRef = useRef<Animation | null>(null);
+  const filterMountedRef = useRef(false);
+  const totalItemsRef = useRef(0);
   const refresh = async () => {
     setLoading(true);
     setViewError("");
@@ -312,17 +323,6 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   useEffect(() => {
     if (sourceFilter !== "all" && catalog?.sources && !catalog.sources.some(source => source.id === sourceFilter)) setSourceFilter("all");
   }, [catalog, sourceFilter]);
-  useEffect(() => {
-    if (s.page !== "plugins") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.matches("input, textarea, select, [contenteditable=true]") || target?.closest("[role=dialog], .amenu")) return;
-      closePlugins();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [s.page]);
   const startInstall = async (item: CatalogPluginItem) => {
     const providerPlugin = hasProviderContribution(item.manifest, item.hasProviders);
     if (providerPlugin) {
@@ -368,6 +368,98 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     getCategoryName: categoryName,
   });
   const hasProviderCards = shown.some((item) => hasProviderContribution(item.manifest, item.hasProviders));
+  const marketItems: ({ kind: "plugin"; item: CatalogPluginItem; index: number } | { kind: "app"; item: CatalogAppItem; index: number })[] = [
+    ...shown.map((item, index) => ({ kind: "plugin" as const, item, index })),
+    ...shownApps.map((item, index) => ({ kind: "app" as const, item, index })),
+  ];
+  const totalItems = marketItems.length;
+  totalItemsRef.current = totalItems;
+  const inSubView = Boolean(s.pluginId || marketDetail || marketAppDetail || installing);
+  const isMarketTab = s.pluginPage === "market" || (s.pluginPage === "installed" && !narrow);
+  const showMarketView = !inSubView && isMarketTab;
+  const showGrid = showMarketView && Boolean(catalog) && totalItems > 0;
+  const totalPages = Math.max(1, Math.ceil(totalItems / paging.grid.pageSize));
+  const safePage = Math.min(paging.page, totalPages);
+  const pageStart = (safePage - 1) * paging.grid.pageSize;
+  const pageItems = marketItems.slice(pageStart, pageStart + paging.grid.pageSize);
+  const goPage = (next: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, next));
+    if (clamped === safePage) return;
+    pageDirRef.current = clamped > safePage ? 1 : -1;
+    setPaging((prev) => ({ ...prev, page: clamped }));
+  };
+
+  useEffect(() => {
+    if (!filterMountedRef.current) {
+      filterMountedRef.current = true;
+      return;
+    }
+    pageDirRef.current = 0;
+    setPaging((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  }, [query, typeFilter, category, sourceFilter]);
+
+  useLayoutEffect(() => {
+    if (!showGrid) return;
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      const next = computeMarketGrid(rect.width, rect.height, narrow);
+      setPaging((prev) => {
+        if (prev.grid.cols === next.cols && prev.grid.rows === next.rows) return prev;
+        pageDirRef.current = 0;
+        const nextPage = remapPageAfterResize(prev.page, prev.grid.pageSize, next.pageSize, totalItemsRef.current);
+        return { grid: next, page: nextPage };
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [showGrid, narrow]);
+
+  useLayoutEffect(() => {
+    const dir = pageDirRef.current;
+    if (dir === 0) return;
+    pageDirRef.current = 0;
+    const el = gridRef.current;
+    if (!el || typeof el.animate !== "function" || prefersReducedMotion()) return;
+    pageAnimRef.current?.cancel();
+    pageAnimRef.current = el.animate(
+      [
+        { opacity: 0.45, transform: `translateX(${dir * 14}px)` },
+        { opacity: 1, transform: "translateX(0)" },
+      ],
+      { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }, [safePage]);
+
+  useEffect(() => () => pageAnimRef.current?.cancel(), []);
+
+  useEffect(() => {
+    if (s.page !== "plugins") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches("input, textarea, select, [contenteditable=true]") || target?.closest("[role=dialog], .amenu")) return;
+      if (event.key === "Escape") {
+        closePlugins();
+        return;
+      }
+      if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (!showMarketView || sourceDialog || totalPages <= 1) return;
+        const next = event.key === "ArrowLeft" ? safePage - 1 : safePage + 1;
+        if (next >= 1 && next <= totalPages) {
+          event.preventDefault();
+          goPage(next);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [s.page, showMarketView, sourceDialog, safePage, totalPages]);
   const startInstallApp = async (item: CatalogAppItem, opts: { assistantId: string; values: Record<string, unknown>; start: boolean }) => {
     setInstallBusy(true);
     try {
@@ -428,23 +520,70 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       )
     ) : (
       <>
-        <div className="plugin-grid">
-          {shown.map((item, index) => {
-            const installedVersion = view?.plugins.find(plugin => plugin.plugin.id === item.id && plugin.plugin.source === item.source)?.plugin.version;
-            const update = Boolean(item.installed && !item.error && installedVersion && newerPluginVersion(item.version, installedVersion));
-            const sourceLabel = item.source === "builtin" ? t("Hob 自带") : sources.length > 1 ? sourceName({ id: item.source ?? "", name: item.sourceName ?? "" }) : undefined;
-            return <PluginCard key={`plugin:${item.source}:${item.id}:${index}`} item={item} sourceLabel={sourceLabel} update={update} onOpen={item.error ? undefined : item.installed ? () => openPlugins(item.id) : () => { setError(""); setMarketAppDetail(null); setMarketDetail(item); }} onInstall={() => void startInstall(item)} onUpdate={() => run(() => updatePlugin(item.id))} />;
-          })}
-          {shownApps.map((item, index) => (
-            <AppMarketCard
-              key={`app:${item.source}:${item.id}:${index}`}
-              item={item}
-              sourceLabel={sourceName({ id: item.source, name: item.sourceName })}
-              onOpen={item.error ? undefined : () => { setError(""); setMarketDetail(null); setMarketAppDetail(item); }}
-            />
-          ))}
+        <div className="plugin-grid-stage" ref={stageRef}>
+          <div className="plugin-grid" ref={gridRef} style={{ "--plugin-cols": paging.grid.cols } as CSSProperties}>
+            {pageItems.map((entry) => {
+              if (entry.kind === "plugin") {
+                const { item, index } = entry;
+                const installedVersion = view?.plugins.find(plugin => plugin.plugin.id === item.id && plugin.plugin.source === item.source)?.plugin.version;
+                const update = Boolean(item.installed && !item.error && installedVersion && newerPluginVersion(item.version, installedVersion));
+                const sourceLabel = item.source === "builtin" ? t("Hob 自带") : sources.length > 1 ? sourceName({ id: item.source ?? "", name: item.sourceName ?? "" }) : undefined;
+                return <PluginCard key={`plugin:${item.source}:${item.id}:${index}`} item={item} sourceLabel={sourceLabel} update={update} onOpen={item.error ? undefined : item.installed ? () => openPlugins(item.id) : () => { setError(""); setMarketAppDetail(null); setMarketDetail(item); }} onInstall={() => void startInstall(item)} onUpdate={() => run(() => updatePlugin(item.id))} />;
+              }
+              const { item, index } = entry;
+              return (
+                <AppMarketCard
+                  key={`app:${item.source}:${item.id}:${index}`}
+                  item={item}
+                  sourceLabel={sourceName({ id: item.source, name: item.sourceName })}
+                  onOpen={item.error ? undefined : () => { setError(""); setMarketDetail(null); setMarketAppDetail(item); }}
+                />
+              );
+            })}
+          </div>
         </div>
-        {hasProviderCards ? <div className="plugin-note">{t("带模型的社区插件采用非官方接入方式，可能触发厂商限制；安装前可点击卡片查看审核版本与权限说明。")}</div> : null}
+        {totalPages > 1 ? (
+          <nav className="plugin-pager" aria-label={t("市场分页")}>
+            <button
+              type="button"
+              className="hob-btn plugin-page-btn plugin-page-nav"
+              disabled={safePage <= 1}
+              onClick={() => goPage(safePage - 1)}
+            >
+              <Icon name="left" size={14} />
+              <span>{t("上一页")}</span>
+            </button>
+            {(!narrow && totalPages <= 7) || (narrow && totalPages <= 3) ? (
+              <div className="plugin-page-nums">
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`hob-btn plugin-page-btn plugin-page-num${n === safePage ? " on" : ""}`}
+                    aria-current={n === safePage ? "page" : undefined}
+                    aria-label={t("第 {page} 页", { page: n })}
+                    onClick={() => goPage(n)}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <span className="plugin-page-status" aria-live="polite" aria-label={t("第 {page} 页，共 {total} 页", { page: safePage, total: totalPages })}>
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="hob-btn plugin-page-btn plugin-page-nav"
+              disabled={safePage >= totalPages}
+              onClick={() => goPage(safePage + 1)}
+            >
+              <span>{t("下一页")}</span>
+              <Icon name="chev" size={14} />
+            </button>
+          </nav>
+        ) : null}
+        {hasProviderCards ? <div className="plugin-note plugin-market-note">{t("带模型的社区插件采用非官方接入方式，可能触发厂商限制；安装前可点击卡片查看审核版本与权限说明。")}</div> : null}
       </>
     )}
   </> : s.pluginPage === "new" ? <>
@@ -473,11 +612,10 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
       <div className="plugin-list">{available.map((item, index) => <PluginRow key={`${item.source}:${item.id}:${index}`} id={item.id} manifest={item.manifest} source={item.source} onOpen={() => { setError(""); setMarketDetail(item); }} action={{ label: t("安装"), onClick: () => void startInstall(item) }} />)}</div>
     </section> : null}
   </>;
-  const inSubView = Boolean(s.pluginId || marketDetail || marketAppDetail || installing);
   return <main className={`setpage plugins${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
     {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
     {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
-    <section className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
+    <section className={`setmain plugin-main${showMarketView ? " plugin-main-market" : ""}`}>{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className={`plugin-content${showMarketView ? " plugin-market-content" : ""}`}>{landing}</div>}</section>
     {sourceDialog && <SourceDialog sources={sources} refresh={refresh} onClose={() => setSourceDialog(false)} />}
   </main>;
 }

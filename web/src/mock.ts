@@ -3763,7 +3763,8 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     db.groups = []; db.jobs = {}; db.approvals = {}; db.delegations = {}; db.routines = []; db.items = {};
   }
   const pluginViews: PluginView[] = [];
-  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins" }];
+  const pluginSources: import("../../shared/types.ts").PluginSourceView[] = [{ id: "official", name: "Hob 官方", url: "https://github.com/FFatTiger/hob-plugins", official: true }];
+  const pluginAppsCatalog: import("../../shared/types.ts").CatalogAppItem[] = [];
   const pluginCatalog: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
     { id: "github", version: scene === "plugin-demo" ? "1.0.0" : "1.2.0", manifest: { name: "GitHub", description: "查看和管理代码仓库、议题与拉取请求。", mockIcon: githubIcon, extensions: { "com.hob.plugins": { publisher: "GitHub", categories: ["development"] } } }, installed: false },
     { id: "gmail", version: "1.0.0", manifest: { name: "Gmail", description: "查找邮件、创建草稿并管理邮件。", mockIcon: gmailIcon, extensions: { "com.hob.plugins": { publisher: "Google", categories: ["communication"] } } }, installed: false },
@@ -4495,6 +4496,102 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     }
   } else {
     pluginViews.push(github, gmail, email, vault, bitwarden, custom);
+    if (scene !== "plugin-demo") {
+      pluginSources[0]!.updatedAt = new Date(Date.now() - 18 * 60_000).toISOString();
+      pluginSources.push({
+        id: "community",
+        name: L("社区插件源", "Community source"),
+        subtitle: L("Hob 社区整理的常用工具与应用", "Community-curated plugins and apps for Hob"),
+        url: "https://github.com/hob-community/hob-plugins",
+        updatedAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+      });
+      const extraPlugins: import("../../shared/types.ts").PluginCatalogView["plugins"] = [
+        { id: "bitwarden", version: "2.0.3", manifest: bitwarden.manifest, installed: false },
+        { id: "cloudflare", version: "1.1.0", manifest: { name: "Cloudflare", description: L("管理 DNS 解析、Workers 与 Pages 部署记录，查看站点流量与证书状态。", "Manage DNS records, Workers, and Pages deployments, and inspect traffic and certificates."), mockIcon: cloudflareIcon, extensions: { "com.hob.plugins": { publisher: "Cloudflare", categories: ["development"] } } }, installed: false },
+        { id: "copilot", version: "1.0.1", hasProviders: true, manifest: { name: "copilot", displayName: "GitHub Copilot", description: L("使用 GitHub Copilot 订阅接入主流推理与编程模型，支持多账号与额度查询。", "Use your GitHub Copilot subscription for chat and coding models with quota tracking."), mockIcon: copilotIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers", "development"], unofficial: true, reviewedVersion: "1.0.1", permissions: ["network", "bun_runtime"], providers: [{ package: "@magpie-community/copilot-auth", version: "1.0.1" }] } } }, installed: false },
+        { id: "chatgpt", version: "1.0.1", hasProviders: true, manifest: { name: "chatgpt", displayName: "ChatGPT", description: L("接入 ChatGPT 订阅模型。", "Connect models included in your ChatGPT subscription."), mockIcon: chatgptIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "4.4.0", permissions: ["network", "bun_runtime"], providers: [{ package: "opencode-openai-codex-auth", version: "4.4.0" }] } } }, installed: false },
+        { id: "zcode", version: "1.0.1", hasProviders: true, manifest: { name: "zcode", displayName: "ZCode", description: L("接入智谱 GLM 编程套餐与团队席位，支持网页登录与额度查询。", "Connect GLM coding plans and team seats with web sign-in and quota tracking."), mockIcon: zcodeIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "0.1.69", permissions: ["network", "bun_runtime"], providers: [{ package: "@magpie-community/opencode-zcode-auth", version: "0.1.69" }] } } }, installed: false },
+        { id: "agy-cli", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), hasProviders: true, manifest: { name: "agy-cli", displayName: "Antigravity", description: L("通过本机命令行接入 Antigravity 模型与多档思考配置。", "Connect Antigravity models and thinking levels through the local CLI."), mockIcon: agyCliIcon, extensions: { "com.hob.plugins": { publisher: "magpie-community", categories: ["providers"], unofficial: true, reviewedVersion: "0.1.115", permissions: ["network", "subprocess", "local_credentials", "bun_runtime"], providers: [{ package: "@magpie-community/opencode-agy-cli-auth", version: "0.1.115" }] } } }, installed: false },
+        { id: "slack", version: "1.3.0", manifest: { name: "Slack", description: L("读取频道消息、搜索历史讨论，并在确认后发送通知到指定频道。", "Read channel threads, search past discussions, and post updates after confirmation."), extensions: { "com.hob.plugins": { publisher: "Slack", categories: ["communication"] } } }, installed: false },
+        { id: "telegram-bot", version: "1.0.4", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Telegram", description: L("转发群组摘要和定时提醒。", "Forward group digests and scheduled alerts."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["communication"] } } }, installed: false },
+        { id: "discord-bridge", version: "1.1.2", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "Discord", description: L("查看服务器频道动态、整理社区反馈并回复公告帖。", "Monitor server channels, summarize community feedback, and reply to announcements."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["communication"] } } }, installed: false },
+        { id: "notion", version: "1.4.0", manifest: { name: "Notion", description: L("检索工作区页面、查询数据库条目，并按模板创建项目周报和会议纪要。", "Search workspace pages, query databases, and draft meeting notes from templates."), extensions: { "com.hob.plugins": { publisher: "Notion", categories: ["productivity"] } } }, installed: false },
+        { id: "linear", version: "1.2.1", manifest: { name: "Linear", description: L("查看迭代进度、筛选缺陷单，并创建或更新任务状态。", "Inspect sprint progress, filter bug reports, and create or update issues."), extensions: { "com.hob.plugins": { publisher: "Linear", categories: ["development", "productivity"] } } }, installed: false },
+        { id: "jira", version: "1.0.8", manifest: { name: "Jira", description: L("查询项目工单和看板列，汇总每周延期事项。", "Query project tickets and board columns and summarize overdue items."), extensions: { "com.hob.plugins": { publisher: "Atlassian", categories: ["development", "productivity"] } } }, installed: false },
+        { id: "gitlab", version: "1.1.0", manifest: { name: "GitLab", description: L("检查合并请求、流水线状态与发布标签，支持自托管实例。", "Inspect merge requests, CI pipelines, and release tags on self-hosted instances."), extensions: { "com.hob.plugins": { publisher: "GitLab", categories: ["development"] } } }, installed: false },
+        { id: "sentry", version: "1.0.5", manifest: { name: "Sentry", description: L("拉取线上报错堆栈、受影响用户数与最近发布关联。", "Pull production stack traces, affected user counts, and recent release links."), extensions: { "com.hob.plugins": { publisher: "Sentry", categories: ["development", "data"] } } }, installed: false },
+        { id: "postgres", version: "1.2.0", manifest: { name: "PostgreSQL", description: L("以只读方式查看表结构并执行统计查询，辅助定位数据异常。", "Inspect schemas and run read-only analytical queries to diagnose data anomalies."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["data", "development"] } } }, installed: false },
+        { id: "bigquery", version: "1.0.2", manifest: { name: "BigQuery", description: L("查询分析数据集并导出汇总结果。", "Query analytics datasets and export summary tables."), extensions: { "com.hob.plugins": { publisher: "Google", categories: ["data"] } } }, installed: false },
+        { id: "duckdb-local", version: "0.9.4", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "DuckDB", description: L("直接对本地 CSV 和 Parquet 文件做聚合分析，无需搭建数据库服务。", "Run SQL aggregations directly over local CSV and Parquet files with no server setup."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["data"] } } }, installed: false },
+        { id: "brave-search", version: "1.1.0", manifest: { name: "Brave Search", description: L("实时检索网页和新闻摘要，补充公开文档与最新动态。", "Search web pages and news summaries for up-to-date public documentation."), extensions: { "com.hob.plugins": { publisher: "Brave", categories: ["search"] } } }, installed: false },
+        { id: "arxiv-reader", version: "1.0.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "arXiv", description: L("按主题和作者检索预印本论文，提取摘要与引用信息。", "Search preprints by topic or author and extract abstracts and citations."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["search", "data"] } } }, installed: false },
+        { id: "figma", version: "1.2.3", manifest: { name: "Figma", description: L("读取设计稿节点、组件标注与设计变量，方便前端核对间距与配色。", "Inspect design frames, component specs, and tokens for front-end handoff."), extensions: { "com.hob.plugins": { publisher: "Figma", categories: ["design"] } } }, installed: false },
+        { id: "svg-craft", version: "1.0.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "SVG 优化器", description: L("清理多余路径与元数据，压缩图标和插画体积。", "Strip redundant paths and metadata to shrink icons and vector artwork."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["design"] } } }, installed: false },
+        { id: "podcast-notes", version: "1.0.3", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("播客笔记", "Podcast Notes"), description: L("拉取订阅节目的单集列表与章节时间戳，整理收听要点。", "Fetch subscribed podcast episodes with chapter timestamps and key takeaways."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["media"] } } }, installed: false },
+        { id: "youtube-transcript", version: "1.1.1", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: "YouTube 字幕", description: L("获取公开视频的字幕文稿与章节分段，快速提炼重点。", "Fetch public video transcripts and chapters to summarize long talks."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["media", "search"] } } }, installed: false },
+        { id: "stripe", version: "1.0.6", manifest: { name: "Stripe", description: L("查看订单收入、订阅续费与退款记录，生成月度对账摘要。", "Review revenue, subscription renewals, and refunds to prepare monthly summaries."), extensions: { "com.hob.plugins": { publisher: "Stripe", categories: ["finance"] } } }, installed: false },
+        { id: "exchange-rates", version: "1.0.0", source: "community", sourceName: L("社区插件源", "Community source"), manifest: { name: L("汇率换算", "Exchange Rates"), description: L("查询多币种实时与历史汇率，辅助报销与跨境账单核对。", "Look up live and historical currency rates for expense reports and invoices."), extensions: { "com.hob.plugins": { publisher: "Community", categories: ["finance"] } } }, installed: false },
+        { id: "home-assistant", version: "1.3.1", manifest: { name: "Home Assistant", description: L("读取家中传感器状态、电耗统计与自动化场景，并按规则执行控制。", "Read home sensors, energy stats, and scenes, and trigger actions by rule."), extensions: { "com.hob.plugins": { publisher: "Home Assistant", categories: ["home"] } } }, installed: false },
+        { id: "weather-desk", version: "1.0.2", manifest: { name: L("气象预报", "Weather Forecast"), description: L("获取未来 7 天逐小时天气、降水概率与空气质量。", "Fetch hourly 7-day forecasts, precipitation chances, and air quality."), extensions: { "com.hob.plugins": { publisher: "Hob", categories: ["home", "other"] } } }, installed: false },
+      ];
+      pluginCatalog.push(...extraPlugins);
+      pluginAppsCatalog.push(
+        {
+          id: "focus-timer",
+          version: "1.2.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "focus-timer", version: "1.2.0", name: L("番茄专注", "Focus Timer"), description: L("带网页的专注计时器，记录每日完成时段并生成每周专注曲线。", "Web focus timer that tracks daily sessions and charts weekly focus trends."), run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+        },
+        {
+          id: "expense-ledger",
+          version: "1.0.4",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: ["hob"],
+          manifest: { id: "expense-ledger", version: "1.0.4", name: L("日常账本", "Expense Ledger"), description: L("轻量记账面板，支持分类预算提醒和月底导出表格。", "Lightweight expense tracker with category budgets and monthly CSV exports."), run: "node server.mjs", web: true, autostart: true, license: "MIT" },
+        },
+        {
+          id: "rss-digest",
+          version: "0.9.2",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "rss-digest", version: "0.9.2", name: L("订阅聚合", "RSS Digest"), description: L("后台定时拉取 RSS 源并去重，新文章汇总后推送到对话。", "Fetches and deduplicates RSS feeds in the background and sends summaries."), run: "node worker.mjs", web: false, autostart: true, license: "MIT" },
+        },
+        {
+          id: "uptime-watch",
+          version: "1.1.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          official: true,
+          installedAssistants: [],
+          manifest: { id: "uptime-watch", version: "1.1.0", name: L("站点巡检", "Uptime Watch"), description: L("周期探测接口可用性与证书到期日，异常时立刻转交助手排查。", "Monitors endpoint availability and TLS expiry, handing off outages immediately."), run: "node server.mjs", web: true, autostart: true, license: "Apache-2.0" },
+        },
+        {
+          id: "oncall-roster",
+          version: "1.0.1",
+          source: "community",
+          sourceName: L("社区插件源", "Community source"),
+          official: false,
+          installedAssistants: [],
+          manifest: { id: "oncall-roster", version: "1.0.1", name: L("值班排班表", "On-call Roster"), description: L("团队轮值日历与交接清单，支持一键换班和临近提醒。", "Team rotation calendar and handoff checklist with quick shift swaps."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+        },
+        {
+          id: "pantry-inventory",
+          version: "0.8.5",
+          source: "community",
+          sourceName: L("社区插件源", "Community source"),
+          official: false,
+          installedAssistants: [],
+          manifest: { id: "pantry-inventory", version: "0.8.5", name: L("家庭物资清单", "Home Inventory"), description: L("记录常备耗材数量与保质期，临期或低库存时提醒补货。", "Tracks household supplies and expiry dates with low-stock reminders."), run: "node server.mjs", web: true, autostart: false, license: "MIT" },
+        },
+      );
+    }
   }
   // 297：本地装的头像系列插件（画廊里有它的「森林小队」，插件详情里列出来）
   if (scene.startsWith("avatar-")) {
@@ -5674,7 +5771,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     pluginCatalog: async () => clone({
       sources: pluginSources,
       plugins: pluginCatalog.map(p => ({ ...p, source: p.source ?? "official", sourceName: p.sourceName ?? "Hob 官方", installed: pluginViews.some(v => v.plugin.id === p.id && v.plugin.source === (p.source ?? "official")) })),
-      apps: [],
+      apps: pluginAppsCatalog,
     }),
     refreshPluginSources: async () => ({ ok: true }),
     addPluginSource: async url => { const source = { id: `source-${pluginSources.length}`, url, name: url }; pluginSources.push(source); return clone(source); },

@@ -1,21 +1,31 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const PLAYWRIGHT_CLI_MODULE = fileURLToPath(new URL("../../node_modules/playwright-core/lib/tools/cli-client/program.js", import.meta.url));
+const PLAYWRIGHT_CLI_DIR = fileURLToPath(new URL("../../node_modules/playwright-core/lib/tools/cli-client/", import.meta.url));
+const PLAYWRIGHT_CLI_MODULE = join(PLAYWRIGHT_CLI_DIR, "program.js");
 
 /**
  * Hob's engine prepends its bin directory to every shell's PATH. Keep one
  * launcher there so commands in the assistant, a job, or a script all use the
  * same Playwright CLI implementation.
+ *
+ * Hob closes the CLI daemon when the Hob session that opened it is released
+ * (turn ended and the conversation session idle, settings or plugins changed,
+ * job finished); the browser on the cloud desktop stays. The next Hob session
+ * gets a new session name, so its first command finds no daemon. The launcher
+ * attaches to the screen's browser first (same tab, nothing navigated) and
+ * then runs the command.
  */
 export function ensurePlaywrightCli(engineDir: string): void {
   const binDir = join(engineDir, "bin");
   const target = join(binDir, "playwright-cli");
   const moduleUrl = pathToFileURL(PLAYWRIGHT_CLI_MODULE).href;
-  const parserUrl = pathToFileURL(join(dirname(PLAYWRIGHT_CLI_MODULE), "minimist.js")).href;
-  const helpPath = join(dirname(PLAYWRIGHT_CLI_MODULE), "help.json");
+  const parserUrl = pathToFileURL(join(PLAYWRIGHT_CLI_DIR, "minimist.js")).href;
+  const registryUrl = pathToFileURL(join(PLAYWRIGHT_CLI_DIR, "registry.js")).href;
+  const sessionUrl = pathToFileURL(join(PLAYWRIGHT_CLI_DIR, "session.js")).href;
+  const helpPath = join(PLAYWRIGHT_CLI_DIR, "help.json");
   const source = `#!/usr/bin/env node
 const command = process.argv[2];
 const metadataOnly = ["--version", "-v", "--help", "-h"].includes(command);
@@ -36,6 +46,7 @@ if (args._?.[0] === "kill-all" && !args.help && !args.h && !args.version && !arg
 }
 const exit = process.exit.bind(process);
 const exitToken = Symbol("hob-exit");
+const { program } = await import(${JSON.stringify(moduleUrl)});
 let exitCode;
 let inProgram = false;
 let flush = async () => {};
@@ -55,8 +66,9 @@ if (!metadataOnly) {
   // Hob 填进页面的密码只留在 Hob 进程里：命令的输出和它写进 .playwright-cli 的快照文件先送回 Hob 抹掉密码，再给模型
   const startedAt = Date.now();
   const chunks = [];
+  let buffer = chunks;
   const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)); return true; };
+  process.stdout.write = (chunk) => { buffer.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)); return true; };
   let flushing;
   flush = () => (flushing ??= (async () => {
     process.stdout.write = write;
@@ -92,8 +104,53 @@ if (!metadataOnly) {
   };
   process.on("uncaughtException", exitFromCallback);
   process.on("unhandledRejection", exitFromCallback);
+
+  // Hob 在会话结束时关掉这个会话的浏览器命令守护进程，云桌面里的标签页照旧开着；新会话换了会话名，第一条命令找不到守护进程。
+  // 这时先 attach 到这块屏幕的浏览器（接上当前的标签页，不新开也不导航），再执行原来的命令。
+  // open、attach、close、list 这些自己处理没开的情况；只看帮助、版本的也不要浏览器。
+  const name = args._?.[0];
+  const noBrowser = ["open", "attach", "close", "close-all", "delete-data", "detach", "kill-all", "install", "install-browser", "list", "show"];
+  const needsBrowser = !args.help && !args.h && !args.version && !args.v && Object.hasOwn(help.commands, name) && (!noBrowser.includes(name) || (name === "show" && args.annotate));
+  const sessionName = args.session ?? args.s ?? process.env.PLAYWRIGHT_CLI_SESSION ?? "default";
+  let attached = false;
+  if (needsBrowser) {
+    let open = true;
+    try {
+      const [{ Registry, createClientInfo }, { Session }] = await Promise.all([import(${JSON.stringify(registryUrl)}), import(${JSON.stringify(sessionUrl)})]);
+      const registry = await Registry.load();
+      const entry = registry.entry(createClientInfo(), sessionName);
+      open = entry ? await new Session(entry).canConnect() : false;
+    } catch {
+      // 查不了会话表就照原样执行，命令自己会说浏览器没开
+    }
+    if (!open) {
+      const attachOutput = [];
+      const argv = process.argv;
+      process.argv = [argv[0], argv[1], ...(args.session !== undefined ? [\`--session=\${args.session}\`] : args.s !== undefined ? [\`-s=\${args.s}\`] : []), "attach", \`--cdp=\${endpoint}\`];
+      const exitCodeBefore = exitCode;
+      buffer = attachOutput;
+      inProgram = true;
+      let failure;
+      try {
+        await program();
+      } catch (error) {
+        if (!error || typeof error !== "object" || !(exitToken in error)) failure = error;
+      } finally {
+        inProgram = false;
+        buffer = chunks;
+        process.argv = argv;
+      }
+      if (failure || exitCode !== exitCodeBefore) {
+        // 接不上（云桌面连不上、屏幕在休眠、别的任务在用）就说原因，原来的命令不跑
+        chunks.push(\`浏览器会话不在了，接上云桌面的浏览器失败：\${failure ? failure.message : attachOutput.join("")}\`.trim() + "\\n");
+        await flush();
+        exit(1);
+      }
+      attached = true;
+    }
+  }
+  if (attached) console.error("浏览器命令会话在上一轮结束时断开了，已重新接上云桌面里当前的标签页；上一轮快照里的 ref 可能对不上，对不上就先 snapshot。");
 }
-const { program } = await import(${JSON.stringify(moduleUrl)});
 inProgram = true;
 try {
   await program();
@@ -117,8 +174,8 @@ if (exitCode !== undefined) exit(exitCode);
 /** Close only this Hob session's CLI daemons, including named sessions from other working directories. */
 export async function closePlaywrightSessions(cacheDir: string): Promise<void> {
   if (!existsSync(join(cacheDir, "ms-playwright", "daemon"))) return;
-  const registry = join(dirname(PLAYWRIGHT_CLI_MODULE), "registry.js");
-  const session = join(dirname(PLAYWRIGHT_CLI_MODULE), "session.js");
+  const registry = join(PLAYWRIGHT_CLI_DIR, "registry.js");
+  const session = join(PLAYWRIGHT_CLI_DIR, "session.js");
   const source = `const { Registry } = require(${JSON.stringify(registry)}); const { Session } = require(${JSON.stringify(session)}); (async () => { for (const entries of (await Registry.load()).entryMap().values()) for (const entry of entries) await new Session(entry).stop(); })().catch(error => { console.error(error); process.exitCode = 1; });`;
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cacheDir };
   for (const key of ["HOB_DESKTOP_TOKEN", "HOB_DESKTOP_TOKEN_FILE", "HOB_DESKTOP_URL", "PWTEST_DAEMON_SESSION_DIR"]) delete env[key];

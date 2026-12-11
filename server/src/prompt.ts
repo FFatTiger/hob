@@ -365,7 +365,7 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
   );
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），用 ask_user 一次问完：要选的给选项，要填的出填空题，用户在一张卡上答完一起交回，比一问一答省事。能自己查到、按常理就能定的，自己定了再告诉用户。send_card 用来做文字做不了的交互（让用户选、填、确认、点按钮），也用来替代 Markdown 做简单的展示排版（一张表、几个并排的数字、一个短清单），让气泡里保持好读。发了卡片就是这次的回复，外面不重复卡片里有的内容，没有别的话就直接结束这一轮。做完事的汇报、结论、分析和解释通常在气泡里几句话回复；需要交付完整材料时，写成文件用 send_file 发送${settings.showPageEnabled ? "或做成页面（show_page）" : ""}，气泡里说清结论。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
-  if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled
+  if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled
     ? loginLine(settings.totpSetupEnabled === true)
     : "需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
@@ -466,7 +466,7 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     lines.push(`技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「${name}」会安排把技能改对。`);
   }
   lines.push(`技能在回顾的时候存：做完以后，「${name}」会看情况让你回顾这次的做法，到时再写。`);
-  if (settings.desktopEnabled) lines.push(`网页上的事用 playwright-cli 命令做，它操作的是云桌面的浏览器，用户看得到、能接手，登录也一直保持。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。`, settings.credentialsEnabled
+  if (settings.desktopEnabled) lines.push(`网页上的事用 playwright-cli 命令做，它操作的是云桌面的浏览器，用户看得到、能接手，登录也一直保持；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。`, settings.credentialsEnabled
     ? loginLine(settings.totpSetupEnabled === true)
     : `需要登录的网站，用 ask_user 告诉「${name}」要登录哪个网站，它会请用户在云桌面里登录；账号和密码是用户的，登录一次以后会一直保持。`);
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，库里没有就直说没有。`);

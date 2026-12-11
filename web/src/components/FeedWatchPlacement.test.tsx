@@ -184,6 +184,7 @@ vi.mock("../store.ts", () => ({
   reactFeed: vi.fn(),
   seenFeed: vi.fn(),
   starFeed: vi.fn(),
+  unwatchFeed: vi.fn(),
   patchAssistant: vi.fn(async () => null),
   patchAssistantTopicConfig: vi.fn(async () => null),
   patchGroup: vi.fn(async () => null),
@@ -276,9 +277,10 @@ describe("动态页关注入口与清单页", () => {
     expect(emptyHtml).not.toContain("正在关注");
   });
 
-  it("清单页按助手分组展示，包含说明、用户可读报错和失败时间", () => {
+  it("清单页按助手分组展示，包含说明、取消关注按钮、用户可读报错和失败时间", () => {
     const html = renderToStaticMarkup(<FeedWatchPage />);
-    expect(html).toContain("助手列出来、代码定时去查的东西。只读；想改就在对话里跟助手说。");
+    expect(html).toContain("助手列出来、代码定时去查的东西。不需要的可以直接取消关注；想新增或修改，在对话里跟助手说。");
+    expect(html).toContain("取消关注");
     expect(html).toContain("Hob");
     expect(html).toContain("旅行助手");
     expect(html).toContain("acme/planner");
@@ -311,13 +313,14 @@ describe("右栏助手信息的关注行与子面板", () => {
     expect(groupHtml).not.toContain("<span>关注</span>");
   });
 
-  it("关注子面板只列出当前助手的关注项", () => {
+  it("关注子面板只列出当前助手的关注项并带取消关注按钮", () => {
     state.page = "main";
     state.sel = "hob";
     state.panelStack = [{ kind: "watch" }];
     const html = renderToStaticMarkup(<Panel />);
     expect(html).toContain("acme/planner");
     expect(html).toContain("https://example.test/feed.xml");
+    expect(html).toContain("取消关注");
     expect(html).not.toContain("https://example.test/rail");
     expect(html).not.toContain("旅行助手");
   });
@@ -325,6 +328,7 @@ describe("右栏助手信息的关注行与子面板", () => {
   it("FeedWatchList 在单个助手与全部助手间共用组件", () => {
     const single = renderToStaticMarkup(<FeedWatchList view={sampleWatch} error={null} assistantId="travel" />);
     expect(single).toContain("https://example.test/rail");
+    expect(single).toContain("取消关注");
     expect(single).not.toContain("acme/planner");
   });
 });

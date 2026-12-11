@@ -186,8 +186,12 @@ export interface HobApi {
   deleteStar(body: StarRequest): Promise<{ ok: true }>;
   /** 首页的动态：助手按用户聊过的事找来的东西，新的在前 */
   feed(): Promise<{ posts: FeedPost[] }>;
-  /** 设置页只读的「正在关注」：每个助手现在盯的清单和最近状态 */
+  /** 「正在关注」：每个助手现在盯的清单和最近状态 */
   feedWatch(): Promise<FeedWatchView>;
+  /** 取消关注某一项，返回更新后的关注清单 */
+  unwatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
+  /** 撤销刚刚取消关注的那一项，放回原位置并保留巡查状态 */
+  restoreWatchFeed(assistantId: string, itemId: string): Promise<FeedWatchView>;
   /** 标「不感兴趣」（less）或撤销（null） */
   feedReaction(id: string, reaction: "less" | null): Promise<{ post: FeedPost }>;
   /** 看过这条；点「聊聊」时 chat 填 true，下一轮知道它被拿去聊过 */
@@ -520,6 +524,10 @@ export const realApi: HobApi = {
   deleteStar: (body) => req<{ ok: true }>("/api/stars", json(body, "DELETE")),
   feed: () => req<{ posts: FeedPost[] }>("/api/feed"),
   feedWatch: () => req<FeedWatchView>("/api/feed/watch"),
+  unwatchFeed: (assistantId, itemId) =>
+    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
+  restoreWatchFeed: (assistantId, itemId) =>
+    req<FeedWatchView>(`/api/feed/watch/${encodeURIComponent(assistantId)}/${encodeURIComponent(itemId)}/restore`, { method: "POST" }),
   feedReaction: (id, reaction) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/reaction`, json({ reaction })),
   feedSeen: (id, chat) => req<{ post: FeedPost }>(`/api/feed/${encodeURIComponent(id)}/seen`, json({ chat: chat === true })),
   apps: () => req<{ apps: AppSummary[] }>("/api/apps"),

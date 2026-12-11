@@ -5011,6 +5011,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   for (const post of feedPosts.filter((item) => item.starred)) {
     stars = [{ conversation: { kind: "feed", id: post.assistantId }, itemId: post.id, speaker: post.assistantId, at: post.at, starredAt: post.at, text: post.text }, ...stars];
   }
+  const watchGroups: import("../../shared/types.ts").FeedWatchGroup[] = [
+    {
+      assistantId: "hob",
+      assistantName: L("Hob", "Hob"),
+      items: [
+        { id: "w-demo-1", kind: "github" as const, target: "acme/planner", why: L("你说过在等这个项目修掉导出乱码", "You said you were waiting for this project to fix garbled exports"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8), foundAt: minsAgo(2 * 60) },
+        { id: "w-demo-2", kind: "rss" as const, target: "https://example.test/notices/feed.xml", why: L("你在等这份公告的下一版", "You are waiting for the next version of this notice"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8) },
+      ],
+    },
+    {
+      assistantId: "travel",
+      assistantName: L("旅行助手", "Travel"),
+      items: [
+        { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
+      ],
+    },
+  ];
+  const removedWatch = new Map<string, { assistantId: string; assistantName: string; groupIndex: number; itemIndex: number; item: import("../../shared/types.ts").FeedWatchItem }>();
   // 头像生成（演示）：开一个 run，每隔一会儿推进一步，最后拿一只现成的像素动物当结果
   const startAvatarGen = async (seriesId: string, faces: string[]) => {
     if (scene === "avatar-nogen") throw new ApiError(400, "尚未配置图像生成：请在「设置 → 图像生成」中配置。");
@@ -5088,26 +5106,35 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       return { ok: true };
     },
     feed: async () => ({ posts: clone(feedPosts) }),
-    // 设置 → 后台功能 → 动态里的只读清单（票 361）
-    feedWatch: async () => ({
-      groups: [
-        {
-          assistantId: "hob",
-          assistantName: L("Hob", "Hob"),
-          items: [
-            { id: "w-demo-1", kind: "github" as const, target: "acme/planner", why: L("你说过在等这个项目修掉导出乱码", "You said you were waiting for this project to fix garbled exports"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8), foundAt: minsAgo(2 * 60) },
-            { id: "w-demo-2", kind: "rss" as const, target: "https://example.test/notices/feed.xml", why: L("你在等这份公告的下一版", "You are waiting for the next version of this notice"), createdAt: minsAgo(3 * 24 * 60), checkedAt: minsAgo(8) },
-          ],
-        },
-        {
-          assistantId: "travel",
-          assistantName: L("旅行助手", "Travel"),
-          items: [
-            { id: "w-demo-3", kind: "page" as const, target: "https://example.test/rail/updates", why: L("你说想确认带自行车上车的规则", "You wanted to confirm the bike-on-train rules"), createdAt: minsAgo(2 * 24 * 60), checkedAt: minsAgo(30), error: "请求超时", failedAt: minsAgo(30) },
-          ],
-        },
-      ],
-    }),
+    feedWatch: async () => ({ groups: clone(watchGroups) }),
+    unwatchFeed: async (assistantId, itemId) => {
+      const groupIndex = watchGroups.findIndex((g) => g.assistantId === assistantId);
+      if (groupIndex < 0) throw new ApiError(404, "这条关注已不在");
+      const group = watchGroups[groupIndex]!;
+      const itemIndex = group.items.findIndex((entry) => entry.id === itemId);
+      if (itemIndex < 0) throw new ApiError(404, "这条关注已不在");
+      const [removed] = group.items.splice(itemIndex, 1);
+      removedWatch.set(`${assistantId}\0${itemId}`, { assistantId, assistantName: group.assistantName, groupIndex, itemIndex, item: removed! });
+      if (!group.items.length) watchGroups.splice(groupIndex, 1);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
+    restoreWatchFeed: async (assistantId, itemId) => {
+      const key = `${assistantId}\0${itemId}`;
+      const stashed = removedWatch.get(key);
+      if (!stashed) throw new ApiError(404, "这条关注已无法撤销");
+      let group = watchGroups.find((g) => g.assistantId === assistantId);
+      if (!group) {
+        group = { assistantId, assistantName: stashed.assistantName, items: [] };
+        watchGroups.splice(Math.min(stashed.groupIndex, watchGroups.length), 0, group);
+      }
+      if (!group.items.some((entry) => entry.id === stashed.item.id)) {
+        group.items.splice(Math.min(stashed.itemIndex, group.items.length), 0, stashed.item);
+      }
+      removedWatch.delete(key);
+      emit({ type: "feed-watch" });
+      return { groups: clone(watchGroups) };
+    },
     feedReaction: async (id, reaction) => {
       const post = feedPosts.find((entry) => entry.id === id);
       if (!post) throw new ApiError(404, "这条动态已不在");

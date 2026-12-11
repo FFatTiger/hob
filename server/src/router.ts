@@ -108,7 +108,6 @@ const TERMINATING_TOOLS = new Set([
   "login",
   "fill_new_password",
   "request_secret",
-  "send_card",
   "message_assistant",
   "message_group",
   "hand_back",
@@ -211,7 +210,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_card", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
+  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
   "open_topic", "close_topic", "report_back",
 ]);

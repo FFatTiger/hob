@@ -23,7 +23,7 @@ import { DEFAULT_AVATAR_SERIES, avatarName, canGenerateAvatars, getAvatarSeries,
 import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
-import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
+import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
@@ -53,8 +53,6 @@ import { askOptions, cleanRecommended, unnumber } from "./worker-tools.ts";
 import { handOffTodos, readTodos, sessionTodosPath, updateTodosTool } from "./todos.ts";
 import { searchHistory } from "./history.ts";
 import { saveSkillTool } from "./save-skill.ts";
-import { validateCard } from "./cards.ts";
-import { markdownToCard } from "./card-markdown.ts";
 import { existingTopicCwdImmutable, isWorkspaceCwdChanged, normalizeWorkspaceCwdInput, resolveWorkspaceCwd, topicCwdLockedByAssistant } from "./workspace.ts";
 import { deleteTopicRule, setTopicRule } from "./topic-config.ts";
 
@@ -680,45 +678,6 @@ export function buildRouterTools(
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }
-      },
-    },
-    {
-      name: "send_card",
-      label: "发送卡片",
-      description: `在对话里发一张卡片，用于放让用户填写、选择或点按钮的交互组件，或放气泡里排不好的简单展示内容（一张表、几个并排的数字、一个短清单）。卡片里有能操作的东西时，这一轮在这里结束，用户操作完，结果会作为系统消息回到对话；只有展示内容的卡片不结束这一轮。你发的卡片不能有密码框：密码、密钥这类值要用插件的卡片收，不经过你。
-
-markdown 里普通的 Markdown（小标题、列表、表格、代码块、链接）照常写。卡片标题、分栏、折叠、输入框、选择、日期、开关、按钮和表单各有写法，在技能 hob-cards 里，用到这些之前读一遍：${hobBuiltinSkillFile("hob-cards")}`,
-      parameters: Type.Object({
-        markdown: Type.String({ description: "卡片内容，Markdown" }),
-      }),
-      execute: async (_id, params: { markdown?: unknown }) => {
-        if (typeof params.markdown !== "string" || !params.markdown.trim()) {
-          return fail("卡片内容不能为空。");
-        }
-        const cardsSkillHint = `用法见技能 hob-cards：${hobBuiltinSkillFile("hob-cards")}`;
-        const { card, warnings, errors } = markdownToCard(params.markdown);
-        if (errors.length) return fail(`卡片格式不对：${errors.join("；")}。${cardsSkillHint}`);
-        const result = validateCard(card);
-        if (!result.ok) {
-          const error = result.error.error.startsWith("卡片不能有")
-            ? `你发的${result.error.error}`
-            : `卡片格式不对：${result.error.error}。${cardsSkillHint}`;
-          return fail(error);
-        }
-        const record: CardRecord = {
-          id: newId("c-"),
-          owner: { type: "assistant", assistantId },
-          ...placeFields(place),
-          card: result.value.card,
-          status: "open",
-          createdAt: new Date().toISOString(),
-        };
-        await router.addCard(assistantId, record, place);
-        const shown = result.value.interactive
-          ? "卡片已显示给用户，用户操作完结果会回到对话。"
-          : "卡片已显示给用户，里面的内容用户已经看到。";
-        const reply = warnings.length ? `${shown}注意：${warnings.join("；")}。` : shown;
-        return result.value.interactive ? endTurn(reply) : ok(reply);
       },
     },
     {

@@ -611,7 +611,8 @@ export class JobManager {
     const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
     customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
     if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
-    if (desktop && totpSetupAvailable(this.runtime, job.assistantId)) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
+    const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
+    if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
     if (desktop) customTools.push(...desktop.tools());
     const cliEnvironment = desktop ? await desktop.preparePlaywrightCli() : undefined;
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
@@ -673,6 +674,7 @@ export class JobManager {
           abilities: promptAbilities,
           desktopEnabled: !!desktop,
           credentialsEnabled,
+          totpSetupEnabled: totpSetup,
           knowledgeNames: knowledge.map((collection) => collection.name),
           // 任务也看得到名下已有的应用：「## 应用」一节和助手那边同一份
           apps: this.runtime.apps.manageable(job.assistantId),

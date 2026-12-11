@@ -1,8 +1,9 @@
 {
   "name": "hob-bot",
-  "version": "1.26.1",
+  "version": "1.27.0",
   "description": "A self-hosted personal assistant that runs real work as background jobs.",
   "license": "MIT",
+  "homepage": "https://hob-bot.com",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/FFatTiger/hob.git"

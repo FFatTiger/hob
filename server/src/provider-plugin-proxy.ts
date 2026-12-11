@@ -1,5 +1,5 @@
 // 仅限本机（127.0.0.1）+ 随机令牌保护的内部模型端点：
-// pi-ai 按 OpenAI Completions / Responses / Anthropic Messages 发请求到这里，
+// pi-ai 按 OpenAI Completions / Responses / Anthropic Messages / Google Generative AI 发请求到这里，
 // 代理再通过共享 Bun 宿主转给供应商插件的 loader.fetch，并把流式响应和取消一路传回。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -85,6 +85,9 @@ export function computeUpstreamUrl(params: {
     base += "/v1";
   }
 
+  if (protocol === "google-generative-ai" && restPath.startsWith("/v1beta/") && base.endsWith("/v1beta")) {
+    return `${base}${restPath.slice("/v1beta".length)}`;
+  }
   if (restPath.startsWith("/v1/")) {
     if (protocol === "anthropic-messages" && !base.endsWith("/v1")) {
       return `${base}${restPath}`;
@@ -106,7 +109,7 @@ function tokenEquals(expected: string, actual: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-function extractPresentedToken(req: IncomingMessage): { token: string; header: "authorization" | "x-api-key" | "x-hob-internal-token" } | null {
+function extractPresentedToken(req: IncomingMessage): { token: string; header: "authorization" | "x-api-key" | "x-goog-api-key" | "x-hob-internal-token" } | null {
   const auth = req.headers.authorization;
   if (typeof auth === "string" && auth.toLowerCase().startsWith("bearer ")) {
     return { token: auth.slice(7).trim(), header: "authorization" };
@@ -114,6 +117,10 @@ function extractPresentedToken(req: IncomingMessage): { token: string; header: "
   const apiKey = req.headers["x-api-key"];
   if (typeof apiKey === "string" && apiKey.trim()) {
     return { token: apiKey.trim(), header: "x-api-key" };
+  }
+  const googApiKey = req.headers["x-goog-api-key"];
+  if (typeof googApiKey === "string" && googApiKey.trim()) {
+    return { token: googApiKey.trim(), header: "x-goog-api-key" };
   }
   const custom = req.headers["x-hob-internal-token"];
   if (typeof custom === "string" && custom.trim()) {
@@ -189,8 +196,9 @@ export class ProviderPluginProxy {
   baseUrlFor(pluginId: string, providerId: string, api: ProviderApi): string {
     if (!this.listeningPort) throw new Error("内部模型端点尚未启动");
     const prefix = `http://127.0.0.1:${this.listeningPort}/p/${encodeURIComponent(pluginId)}/${encodeURIComponent(providerId)}`;
-    // OpenAI SDK 会拼 /chat/completions 或 /responses；Anthropic SDK 会拼 /v1/messages
-    return api === "anthropic-messages" ? prefix : `${prefix}/v1`;
+    // OpenAI SDK 会拼 /chat/completions 或 /responses；
+    // Anthropic SDK 会拼 /v1/messages；Google GenAI SDK（apiVersion=""）会拼 /models/<id>:streamGenerateContent
+    return api === "anthropic-messages" || api === "google-generative-ai" ? prefix : `${prefix}/v1`;
   }
 
   async close(): Promise<void> {
@@ -244,6 +252,17 @@ export class ProviderPluginProxy {
         const parsed = JSON.parse(body.toString("utf8")) as { model?: unknown };
         if (typeof parsed.model === "string") modelId = parsed.model;
       } catch { /* 非 JSON 请求体保持空 modelId */ }
+    }
+    if (!modelId) {
+      const pathOnly = restPath.split("?", 1)[0];
+      const modelMatch = /(?:^|\/)models\/(.+):[^/:]+$/.exec(pathOnly);
+      if (modelMatch) {
+        try {
+          modelId = decodeURIComponent(modelMatch[1]);
+        } catch {
+          modelId = modelMatch[1];
+        }
+      }
     }
 
     const headers: Record<string, string> = {};

@@ -896,4 +896,92 @@ describe("助手多话题：异常回滚与路径别名校验", () => {
       hob.close();
     }
   });
+
+  it("AssistantTopicSummary 返回各自 readAt，已读与用户发消息只推进当前会话且后续助手回复仍计入未读", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const aid = "writer";
+      addAssistant(hob, aid, { topics: { enabledAt: "2026-11-26T00:00:00.000Z" } });
+      const { get, post } = await loggedIn(hob.runtime, hob.home);
+
+      const oldMainReadAt = "2026-11-26T00:05:00.000Z";
+      const oldTopicAReadAt = "2026-11-26T00:10:00.000Z";
+      const oldTopicBReadAt = "2026-11-26T00:12:00.000Z";
+      hob.runtime.store.saveState(aid, { readAt: oldMainReadAt });
+
+      const topicA = ((await (await post(`/api/assistants/${aid}/topics`, { title: "搬家安排" })).json()) as { topic: AssistantTopicSummary }).topic;
+      const topicB = ((await (await post(`/api/assistants/${aid}/topics`, { title: "周报核对" })).json()) as { topic: AssistantTopicSummary }).topic;
+      hob.runtime.store.saveAssistantTopicState(aid, topicA.id, { readAt: oldTopicAReadAt });
+      hob.runtime.store.saveAssistantTopicState(aid, topicB.id, { readAt: oldTopicBReadAt });
+
+      // bootstrap 和 GET /topics 都返回每个话题各自的 readAt
+      const boot = (await (await get("/api/bootstrap")).json()) as Bootstrap;
+      expect(boot.assistantTopics.find((t) => t.id === topicA.id)?.readAt).toBe(oldTopicAReadAt);
+      expect(boot.assistantTopics.find((t) => t.id === topicB.id)?.readAt).toBe(oldTopicBReadAt);
+      const listed = (await (await get(`/api/assistants/${aid}/topics`)).json()) as AssistantTopicSummary[];
+      expect(listed.find((t) => t.id === topicA.id)?.readAt).toBe(oldTopicAReadAt);
+
+      // 话题 A 里有一个曾受阻的任务
+      const stuckEndedAt = new Date(Date.now() - 5_000).toISOString();
+      hob.runtime.store.saveJob({
+        id: "t-topic-stuck",
+        assistantId: aid,
+        topicId: topicA.id,
+        title: "核对清单",
+        instruction: "核对",
+        status: "stuck",
+        createdAt: new Date(Date.now() - 10_000).toISOString(),
+        endedAt: stuckEndedAt,
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+      });
+
+      // 1. 系统事件不会误推进话题 A 的 readAt
+      hob.faux.setResponses([text("任务受阻，请指示。")]);
+      await hob.runtime.router.event(aid, "任务「核对清单」受阻", undefined, { topicId: topicA.id });
+      await hob.runtime.router.waitIdle(aid, 10_000, { topicId: topicA.id });
+      const afterEvent = hob.runtime.assistantTopics.summary(aid, topicA.id);
+      expect(afterEvent.readAt).toBe(oldTopicAReadAt);
+      expect(afterEvent.unread).toBe(1);
+
+      // 2. 用户在话题 A 发新消息：推进话题 A 的 readAt 盖过旧受阻任务，主对话与话题 B 的 readAt 不动，且本轮助手回复仍计为 1 条未读
+      hob.faux.setResponses([text("好的，我按新方向继续。")]);
+      const sendRes = await post(`/api/assistants/${aid}/topics/${topicA.id}/messages`, { text: "换一种方案再试" });
+      expect(sendRes.status).toBe(202);
+      await hob.runtime.router.waitIdle(aid, 10_000, { topicId: topicA.id });
+
+      const afterSendA = hob.runtime.assistantTopics.summary(aid, topicA.id);
+      expect(afterSendA.readAt).toBeTruthy();
+      expect(afterSendA.readAt! >= stuckEndedAt).toBe(true);
+      expect(afterSendA.unread).toBe(1);
+      expect(hob.runtime.store.state(aid).readAt).toBe(oldMainReadAt);
+      expect(hob.runtime.assistantTopics.summary(aid, topicB.id).readAt).toBe(oldTopicBReadAt);
+
+      // 3. POST /topics/:tid/read 推进话题 A 的 readAt 并广播带新 readAt 的 assistant_topic 事件
+      const events: HobEvent[] = [];
+      const off = hob.runtime.bus.subscribe((ev) => events.push(ev));
+      const readTopicRes = await post(`/api/assistants/${aid}/topics/${topicA.id}/read`);
+      expect(readTopicRes.status).toBe(200);
+      const afterReadA = hob.runtime.assistantTopics.summary(aid, topicA.id);
+      expect(afterReadA.unread).toBe(0);
+      expect(afterReadA.readAt! >= afterSendA.readAt!).toBe(true);
+      const topicReadEv = events.find(
+        (ev): ev is Extract<HobEvent, { type: "assistant_topic" }> =>
+          ev.type === "assistant_topic" && ev.topic.id === topicA.id && ev.topic.unread === 0,
+      );
+      expect(topicReadEv?.topic.readAt).toBe(afterReadA.readAt);
+
+      // 4. POST /assistants/:id/read 推进主对话 readAt 并广播 assistant 事件
+      const readMainRes = await post(`/api/assistants/${aid}/read`);
+      expect(readMainRes.status).toBe(200);
+      off();
+      const afterReadMain = hob.runtime.router.summary(hob.runtime.store.assistant(aid)!);
+      expect(afterReadMain.readAt! > oldMainReadAt).toBe(true);
+      expect(
+        events.some((ev) => ev.type === "assistant" && ev.assistant.id === aid && ev.assistant.readAt === afterReadMain.readAt),
+      ).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
 });

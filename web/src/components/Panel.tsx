@@ -8,7 +8,7 @@ import { ErrorState } from "./ErrorState.tsx";
 import { DelayedSkeleton } from "./Skeleton.tsx";
 import { SaveMessage, useSaveMessage } from "./SaveMessage.tsx";
 import { DetailRow } from "./DetailRow.tsx";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMenu } from "./use-menu.ts";
 import { skillUsage } from "../skill-usage.ts";
@@ -136,7 +136,7 @@ function assistantPickTitle(field: AssistantPick): string {
   return t("代表色");
 }
 
-export function Panel({ mobile = false, page }: { mobile?: boolean; page?: PanelPage | null }) {
+export const Panel = memo(function Panel({ mobile = false, page }: { mobile?: boolean; page?: PanelPage | null; leaving?: boolean }) {
   const s = useApp();
   const top = page === undefined ? s.panelStack.at(-1) : page;
   const panel = top && top.kind !== "job" && top.kind !== "jobs" && top.kind !== "file" ? top : { kind: "now" as const };
@@ -190,7 +190,10 @@ export function Panel({ mobile = false, page }: { mobile?: boolean; page?: Panel
       </div>
     </aside>
   );
-}
+}, (prev, next) => {
+  if (next.leaving) return true;
+  return prev.mobile === next.mobile && prev.page === next.page && prev.leaving === next.leaving;
+});
 
 function TopicModelsRow({ assistantId, topic }: { assistantId: string; topic: AssistantTopicSummary }) {
   const s = useApp();

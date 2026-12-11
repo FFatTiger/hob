@@ -71,10 +71,12 @@ describe("助手说明界面", () => {
     await page.goto(`${base}/?mock=1&scene=readme-cards`);
     const preview = page.locator(".draft-instructions");
     const disclosure = page.locator(".draft-instructions-disclosure > .disclosure-row");
-    await preview.waitFor();
+    await disclosure.waitFor();
     expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(await preview.count()).toBe(0);
     await disclosure.click();
     expect(await disclosure.getAttribute("aria-expanded")).toBe("true");
+    await preview.waitFor();
     expect(await preview.innerText()).toContain("遇到不确定的归属时列出问题。");
     await disclosure.click();
     expect(await disclosure.getAttribute("aria-expanded")).toBe("false");

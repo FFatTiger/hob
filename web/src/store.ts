@@ -1,7 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
-import { homeLayout, type HomeLayout } from "./home.ts";
+import { homeLayout, sessionEndedMark, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
 import { setGeneratedAvatarCharacters } from "../../shared/avatar-series.ts";
@@ -2044,21 +2044,37 @@ function withoutActivity(map: State["groupActivity"], groupId: string, speaker: 
 function latestIso(a?: string, b?: string): string | undefined {
   if (!a) return b;
   if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) return ta >= tb ? a : b;
   return a >= b ? a : b;
+}
+
+function isoAtOrBefore(at: string | undefined, readAt: string): boolean {
+  if (!at) return true;
+  const ta = Date.parse(at);
+  const tr = Date.parse(readAt);
+  if (Number.isFinite(ta) && Number.isFinite(tr)) return ta <= tr;
+  return at <= readAt;
+}
+
+function hasUnseenSessionEnd(assistantId: string, topicId: string | undefined, readAt: string | undefined): boolean {
+  return sessionEndedMark(assistantId, topicId, readAt, Object.values(state.jobs), Object.values(state.delegations)) !== undefined;
 }
 
 /** 已读先在本地生效；服务端请求完成前到达的旧摘要仍按这个时间点合并。 */
 function markAssistantRead(id: string): void {
   const readAt = new Date().toISOString();
   set((s) => ({
-    assistants: s.assistants.map((a) => a.id === id ? { ...a, unread: 0, readAt } : a),
+    assistants: s.assistants.map((a) => a.id === id ? { ...a, unread: 0, readAt: latestIso(a.readAt, readAt) } : a),
   }));
   void api.markRead(id).catch(() => {});
 }
 
 function mergeAssistantEvent(current: AssistantSummary | undefined, incoming: AssistantSummary, read: boolean): AssistantSummary {
-  const readAt = read ? new Date().toISOString() : latestIso(current?.readAt, incoming.readAt);
-  const oldMessage = Boolean(current?.readAt && (incoming.last?.at ?? "") <= current.readAt);
+  const merged = latestIso(current?.readAt, incoming.readAt);
+  const readAt = read ? latestIso(merged, new Date().toISOString()) : merged;
+  const oldMessage = Boolean(current?.readAt && isoAtOrBefore(incoming.last?.at, current.readAt));
   return {
     ...incoming,
     ...(readAt ? { readAt } : {}),
@@ -2070,7 +2086,7 @@ function mergeAssistantSummaries(incoming: AssistantSummary[]): AssistantSummary
   return incoming.map((assistant) => {
     const current = state.assistants.find((item) => item.id === assistant.id);
     if (!current?.readAt) return assistant;
-    const oldMessage = (assistant.last?.at ?? "") <= current.readAt;
+    const oldMessage = isoAtOrBefore(assistant.last?.at, current.readAt);
     return {
       ...assistant,
       readAt: latestIso(current.readAt, assistant.readAt),
@@ -2079,32 +2095,36 @@ function mergeAssistantSummaries(incoming: AssistantSummary[]): AssistantSummary
   });
 }
 
-const topicReadAt: Record<string, string> = {};
-
 function mergeTopicEvent(current: AssistantTopicSummary | undefined, incoming: AssistantTopicSummary, read: boolean): AssistantTopicSummary {
-  const prevReadAt = topicReadAt[incoming.id];
-  const nextReadAt = read ? new Date().toISOString() : prevReadAt;
-  if (nextReadAt) topicReadAt[incoming.id] = nextReadAt;
-  const oldMessage = Boolean(prevReadAt && (incoming.last?.at ?? "") <= prevReadAt);
+  const merged = latestIso(current?.readAt, incoming.readAt);
+  const readAt = read ? latestIso(merged, new Date().toISOString()) : merged;
+  const oldMessage = Boolean(current?.readAt && isoAtOrBefore(incoming.last?.at, current.readAt));
   return {
     ...incoming,
+    ...(readAt ? { readAt } : {}),
     ...(read || oldMessage ? { unread: 0 } : {}),
   };
 }
 
 function mergeAssistantTopicSummaries(incoming: AssistantTopicSummary[]): AssistantTopicSummary[] {
   return incoming.map((topic) => {
-    const prevReadAt = topicReadAt[topic.id];
-    if (!prevReadAt) return topic;
-    const oldMessage = (topic.last?.at ?? "") <= prevReadAt;
-    return oldMessage ? { ...topic, unread: 0 } : topic;
+    const current = state.assistantTopics.find((item) => item.id === topic.id);
+    if (!current?.readAt) return topic;
+    const oldMessage = isoAtOrBefore(topic.last?.at, current.readAt);
+    return {
+      ...topic,
+      readAt: latestIso(current.readAt, topic.readAt),
+      ...(oldMessage ? { unread: 0 } : {}),
+    };
   });
 }
 
 function markAssistantTopicRead(assistantId: string, topicId: string): void {
-  topicReadAt[topicId] = new Date().toISOString();
+  const readAt = new Date().toISOString();
   set((s) => ({
-    assistantTopics: s.assistantTopics.map((t) => (t.id === topicId && t.assistantId === assistantId ? { ...t, unread: 0 } : t)),
+    assistantTopics: s.assistantTopics.map((t) =>
+      t.id === topicId && t.assistantId === assistantId ? { ...t, unread: 0, readAt: latestIso(t.readAt, readAt) } : t,
+    ),
   }));
   void api.readAssistantTopic(assistantId, topicId).catch(() => {});
 }
@@ -2165,15 +2185,15 @@ export function reportVisibility(opts?: { force?: boolean; visible?: boolean; ke
 
 function onVisibilityReturn(): void {
   reportVisibility();
-  // 切回来时正开着的那个助手 / 群攒下的未读算看过了
+  // 切回来时正开着的那个助手 / 群攒下的未读或新结束的任务算看过了
   if (state.sel && state.tsel) {
     const topic = state.assistantTopics.find((t) => t.id === state.tsel && t.assistantId === state.sel);
-    if (topic && topic.unread > 0 && viewingTopic(topic.assistantId, topic.id)) {
+    if (topic && viewingTopic(topic.assistantId, topic.id) && (topic.unread > 0 || hasUnseenSessionEnd(topic.assistantId, topic.id, topic.readAt))) {
       markAssistantTopicRead(topic.assistantId, topic.id);
     }
   } else if (state.sel && !state.newTopic) {
     const a = state.assistants.find((x) => x.id === state.sel);
-    if (a && a.unread > 0 && viewing(a.id)) {
+    if (a && viewing(a.id) && (a.unread > 0 || hasUnseenSessionEnd(a.id, undefined, a.readAt))) {
       markAssistantRead(a.id);
     }
   }
@@ -2540,8 +2560,8 @@ export function applyRoute(hash: string) {
       const alreadyHere = state.gsel === null && state.sel === route.sel && (state.tsel ?? null) === topicId && !state.newTopic && state.items[key] !== undefined;
       if (alreadyHere) {
         set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, sideHome: topicId ? false : !assistant.topics, ...CLEAR_APP_STATE, settingsReturn: null });
-        if (topic && topic.unread > 0) markAssistantTopicRead(route.sel, topic.id);
-        else if (!topic && assistant.unread > 0) markAssistantRead(route.sel);
+        if (topic && (topic.unread > 0 || hasUnseenSessionEnd(route.sel, topic.id, topic.readAt))) markAssistantTopicRead(route.sel, topic.id);
+        else if (!topic && (assistant.unread > 0 || hasUnseenSessionEnd(route.sel, undefined, assistant.readAt))) markAssistantRead(route.sel);
       } else {
         set({ page: "main", viewer: null, sheet: false, panelStack, scrollTarget: null, newTopic: null, newTopicBusy: false, newTopicError: null, ...CLEAR_APP_STATE, settingsReturn: null });
         if (topic) void openAssistantTopic(route.sel, topic.id, true, true);
@@ -2582,7 +2602,7 @@ export async function select(id: string, nav = true, keepStack = false, forceCha
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
-  if (a && a.unread > 0 && !opensTopics) {
+  if (a && !opensTopics && (a.unread > 0 || hasUnseenSessionEnd(id, undefined, a.readAt))) {
     markAssistantRead(id);
   }
   await Promise.all([skipLoad ? Promise.resolve() : loadItems(id), loadProfile(id)]);
@@ -2615,7 +2635,7 @@ export async function openAssistantTopic(aid: string, tid: string, nav = true, k
     ...CLEAR_FEED_STATE,
     settingsReturn: null,
   }));
-  if (topic && topic.unread > 0) {
+  if (topic && (topic.unread > 0 || hasUnseenSessionEnd(aid, tid, topic.readAt))) {
     markAssistantTopicRead(aid, tid);
   }
   await Promise.all([skipLoad ? Promise.resolve() : loadItems(aid, tid), loadProfile(aid)]);
@@ -4159,10 +4179,15 @@ export async function resetAssistantTopicRule(assistantId: string, topicId: stri
 
 /* ---------------- 任务详情 / 任务记录 ---------------- */
 
-/** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。 */
-export async function loadTranscript(jobId: string) {
+/** 详情页要全文时拉 transcript（从任务会话推导，长输出已落盘）。minWaitMs 用于避开抽屉滑入动画帧，防止回包恰好撞在动画中段。 */
+export async function loadTranscript(jobId: string, minWaitMs = 0) {
+  const started = minWaitMs > 0 ? performance.now() : 0;
   try {
     const { job, steps } = await api.transcript(jobId);
+    if (minWaitMs > 0) {
+      const remain = minWaitMs - (performance.now() - started);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
+    }
     set((s) => ({
       jobs: { ...s.jobs, [job.id]: job },
       steps: { ...s.steps, [job.id]: s.steps[job.id] ? mergeSteps(s.steps[job.id], steps) : steps },
@@ -4175,7 +4200,8 @@ export async function loadTranscript(jobId: string) {
 /** instant：和换对话一起打开，跟着对话直接出现，不再滑入 */
 export function openJob(id: string, round?: number, instant = false, jumpApprovalId?: string) {
   set((s) => ({ panelStack: pushPage(s.panelStack, { kind: "job", id, round, ...(instant ? { instant } : {}), ...(jumpApprovalId ? { jumpApprovalId } : {}) }) }));
-  void loadTranscript(id);
+  const animate = !instant && typeof window !== "undefined" && typeof window.matchMedia === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  void loadTranscript(id, animate ? 250 : 0);
 }
 
 /** 任务记录：从右栏进来时只看这个助手的，从首页「全部」进来看所有助手的。 */

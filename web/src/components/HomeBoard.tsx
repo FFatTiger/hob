@@ -6,11 +6,11 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type R
 import { currentLocale, t, tIn } from "../../../shared/i18n.ts";
 import type { AppSummary, Approval, Job } from "../../../shared/types.ts";
 import type { FeedPost } from "../api.ts";
-import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
+import { addModule, hiddenModules, homeFeed, moveModule, removeModule, type HomeColumn, type HomeFeed, type HomeLayout, type HomeModuleId, type HomeUpcoming } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { AppIcon } from "./AppIcon.tsx";
 import { Avatar } from "../sprites.tsx";
-import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, starFeed, useApp } from "../store.ts";
+import { chatFeed, closeFeedWatch, goHome, loadFeed, loadFeedWatch, loadHomeLayout, openApp, openApps, openFeedWatch, openJob, openRoutine, reactFeed, saveHomeLayout, seenFeed, select, shallow, starFeed, useApp, useAppSelect, type State } from "../store.ts";
 import { clock, fmtWhen } from "../util.ts";
 import { AppShot } from "./Apps.tsx";
 import { EmptyState } from "./EmptyState.tsx";
@@ -305,25 +305,76 @@ function Apps({ apps }: { apps: AppSummary[] }) {
   );
 }
 
+type BoardSource = {
+  assistants: State["assistants"];
+  groups: State["groups"];
+  jobs: State["jobs"];
+  approvals: State["approvals"];
+  routines: State["routines"];
+  apps: State["apps"];
+  query: State["query"];
+  tick: State["tick"];
+};
+const NOOP_BOARD: BoardSource = {
+  assistants: [],
+  groups: [],
+  jobs: {},
+  approvals: {},
+  routines: [],
+  apps: [],
+  query: "",
+  tick: 0,
+};
+const pickNoopBoard = (): BoardSource => NOOP_BOARD;
+const pickBoardSource = (s: State): BoardSource => ({
+  assistants: s.assistants,
+  groups: s.groups,
+  jobs: s.jobs,
+  approvals: s.approvals,
+  routines: s.routines,
+  apps: s.apps,
+  query: s.query,
+  tick: s.tick,
+});
+
 /**
  * 输入框下面的两栏。平时只摆有内容的模块，一栏都空了另一栏就居中独占；
  * 编辑时每个模块都摆出来，可以拖、可以收起，底下列着收起的模块，点一下加回来。
  */
-export function HomeBoard({ editing }: { editing: boolean }) {
-  const s = useApp();
-  const [layout, setLayout] = useState(loadHomeLayout);
+export function HomeBoard({
+  editing,
+  feed,
+  now: nowProp,
+  layout: layoutProp,
+  onChangeLayout,
+  animateIn = false,
+}: {
+  editing: boolean;
+  feed?: HomeFeed;
+  now?: number;
+  layout?: HomeLayout;
+  onChangeLayout?: (next: (current: HomeLayout) => HomeLayout) => void;
+  animateIn?: boolean;
+}) {
+  const storeSource = useAppSelect(feed ? pickNoopBoard : pickBoardSource, shallow);
+  const [localLayout, setLocalLayout] = useState(loadHomeLayout);
   const [dragging, setDragging] = useState<HomeModuleId | null>(null);
   // 只有用户动过才存：没排过的人以后跟着默认排布走
   const touched = useRef(false);
   useEffect(() => {
-    if (touched.current) saveHomeLayout(layout);
-  }, [layout]);
+    if (!layoutProp && touched.current) saveHomeLayout(localLayout);
+  }, [layoutProp, localLayout]);
+  const layout = layoutProp ?? localLayout;
   const change = (next: (current: HomeLayout) => HomeLayout) => {
+    if (onChangeLayout) {
+      onChangeLayout(next);
+      return;
+    }
     touched.current = true;
-    setLayout(next);
+    setLocalLayout(next);
   };
-  const now = Date.now();
-  const data = homeFeed(s, now);
+  const now = nowProp ?? Date.now();
+  const data = feed ?? homeFeed(storeSource, now);
   const has: Record<HomeModuleId, boolean> = {
     asks: data.asks.length > 0,
     live: data.live.length > 0,
@@ -357,7 +408,7 @@ export function HomeBoard({ editing }: { editing: boolean }) {
   if (!shown.length) return null;
   const hidden = hiddenModules(layout);
   return (
-    <div className={`hboard${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
+    <div className={`hboard${animateIn ? " hboard-in" : ""}${editing ? " editing" : ""}${shown.length === 1 ? " single" : ""}`}>
       {shown.map(({ column, ids }) => (
         <div key={column} className={`hcol hcol-${column}`}>
           {ids.map((id) => editing ? (

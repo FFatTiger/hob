@@ -980,13 +980,19 @@ export const Composer = memo(function Composer({ variant = "desktop", todos, job
     attach(files);
   };
 
-  // 输入框浮在消息上：量出它的高度写到 .chat 上，消息区底部照这个留白
+  // 输入框浮在消息上：量出它的高度写到 .chat 上，消息区底部照这个留白；高度未变化时跳过写入避免触发 .chat 继承属性重算
   const wrap = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = wrap.current;
     const host = el?.closest<HTMLElement>(".chat");
     if (!el || !host) return;
-    const ro = new ResizeObserver(() => host.style.setProperty("--comp-h", `${el.offsetHeight}px`));
+    let lastH = -1;
+    const ro = new ResizeObserver(() => {
+      const h = el.offsetHeight;
+      if (h === lastH) return;
+      lastH = h;
+      host.style.setProperty("--comp-h", `${h}px`);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [variant]);

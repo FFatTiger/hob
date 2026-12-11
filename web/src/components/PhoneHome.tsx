@@ -2,12 +2,12 @@
 // 从上往下：问候和日期；三个数字小方块（等你处理、进行中、今天做完），点了跳到下面那一块；
 // 跟助手说话的入口和推荐胶囊；等你处理一张张横着滑，选项直接点；进行中一行一件；今天接下来的定时和做完的。
 // 方块、区段、行和卡都是两端共用的（HomeBits），这里只排顺序和间距。
-import { useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 import { currentLocale, t } from "../../../shared/i18n.ts";
-import { hasConfiguredChatModel, homeFeed, homeSuggestions } from "../home.ts";
+import { hasConfiguredChatModel, homeFeed, homeSuggestions, type HomeFeed } from "../home.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar } from "../sprites.tsx";
-import { openJob, openRoutine, select, send, useApp } from "../store.ts";
+import { openJob, openRoutine, select, send, shallow, useAppSelect, type State } from "../store.ts";
 import { clock } from "../util.ts";
 import { examples, sendName } from "./Chat.tsx";
 import { greeting } from "./Home.tsx";
@@ -15,13 +15,37 @@ import { AskCard, HomeModelCard, HomeSec, HomeTiles, LiveRow, type HomeTile } fr
 
 type Part = "asks" | "live" | "today";
 
-export function PhoneHome() {
-  const s = useApp();
+const pickPhoneHome = (s: State) => ({
+  assistants: s.assistants,
+  groups: s.groups,
+  jobs: s.jobs,
+  approvals: s.approvals,
+  routines: s.routines,
+  apps: s.apps,
+  query: s.query,
+  homeSuggestions: s.homeSuggestions,
+  settings: s.settings,
+  tick: s.tick,
+});
+
+const EMPTY_FEED: HomeFeed = { asks: [], live: [], done: [], routines: [], apps: [], empty: true };
+
+export const PhoneHome = memo(function PhoneHome({ active = true }: { active?: boolean }) {
+  const s = useAppSelect(pickPhoneHome, shallow);
   const page = useRef<HTMLElement>(null);
-  const now = Date.now();
-  const data = homeFeed(s, now);
+  const cached = useRef<{ now: number; data: HomeFeed }>({ now: Date.now(), data: EMPTY_FEED });
+  const { now, data } = useMemo(() => {
+    if (!active) return cached.current;
+    const ts = Date.now();
+    const next = { now: ts, data: homeFeed(s, ts) };
+    cached.current = next;
+    return next;
+  }, [active, s.assistants, s.groups, s.jobs, s.approvals, s.routines, s.apps, s.query, s.tick]);
   const primary = s.assistants.find((a) => a.primary) ?? s.assistants[0];
-  const suggestions = homeSuggestions(s.assistants, examples(), s.homeSuggestions);
+  const suggestions = useMemo(
+    () => (active ? homeSuggestions(s.assistants, examples(), s.homeSuggestions) : []),
+    [active, s.assistants, s.homeSuggestions],
+  );
   const ready = hasConfiguredChatModel(s.settings?.settings?.models);
   const date = new Date(now).toLocaleDateString(currentLocale() === "en" ? "en-US" : "zh-CN", { month: "long", day: "numeric", weekday: "long" });
   const jump = (part: Part) => page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
@@ -107,4 +131,4 @@ export function PhoneHome() {
       ) : null}
     </main>
   );
-}
+});

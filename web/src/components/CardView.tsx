@@ -530,7 +530,7 @@ function CardElementList({ elements, values, unmatchedValues, setValue, errors, 
 
 function CardCollapse({ title, expanded, children }: { title: string; expanded: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(expanded);
-  return <Disclosure className="hc-collapse" label={title} open={open} onToggle={() => setOpen((value) => !value)}><div className="hc-collapse-body">{children}</div></Disclosure>;
+  return <Disclosure className="hc-collapse" label={title} open={open} onToggle={() => setOpen((value) => !value)} keepMounted><div className="hc-collapse-body">{children}</div></Disclosure>;
 }
 
 function actionFor(element: any, value?: unknown): Record<string, unknown> {

@@ -302,7 +302,7 @@ export interface HobApi {
   pluginProviderUsage(id: string, providerId: string, accountId?: string): Promise<PluginProviderUsageView>;
   setPluginActiveAccount(id: string, providerId: string, accountId: string): Promise<PluginView>;
   deletePluginAccount(id: string, providerId: string, accountId: string): Promise<PluginView>;
-  pluginAuthPrompt(id: string, providerId: string, body: { methodIndex: number; inputs?: Record<string, string>; validateKey?: string; validateValue?: string }): Promise<{ prompt?: PluginAuthPromptView | null; error?: string | null }>;
+  pluginAuthPrompt(id: string, providerId: string, body: { methodIndex: number; inputs?: Record<string, string>; validateKey?: string; validateValue?: string }): Promise<{ prompt?: PluginAuthPromptView | null; hasAuthorize?: boolean; error?: string | null }>;
   pluginAuthApiKey(id: string, providerId: string, body: { methodIndex: number; key?: string; displayName?: string; inputs?: Record<string, string>; accountId?: string }): Promise<{ accountId: string; models: PluginProviderModelView[]; modelsError?: string; plugin: PluginView }>;
   pluginAuthStart(id: string, providerId: string, body: { methodIndex: number; inputs?: Record<string, string>; accountId?: string }): Promise<PluginSignInSessionView>;
   pluginAuthSession(id: string, providerId: string, sessionId: string): Promise<PluginSignInSessionView>;
@@ -607,7 +607,7 @@ export const realApi: HobApi = {
   pluginProviderUsage: (id, providerId, accountId) => req<PluginProviderUsageView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/usage${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ""}`),
   setPluginActiveAccount: (id, providerId, accountId) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/active`, json({ accountId })),
   deletePluginAccount: (id, providerId, accountId) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" }),
-  pluginAuthPrompt: (id, providerId, body) => req<{ prompt?: PluginAuthPromptView | null; error?: string | null }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/prompt`, json(body)),
+  pluginAuthPrompt: (id, providerId, body) => req<{ prompt?: PluginAuthPromptView | null; hasAuthorize?: boolean; error?: string | null }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/prompt`, json(body)),
   pluginAuthApiKey: (id, providerId, body) => req<{ accountId: string; models: PluginProviderModelView[]; modelsError?: string; plugin: PluginView }>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/api-key`, json(body)),
   pluginAuthStart: (id, providerId, body) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/start`, json(body)),
   pluginAuthSession: (id, providerId, sessionId) => req<PluginSignInSessionView>(`/api/plugins/${encodeURIComponent(id)}/providers/${encodeURIComponent(providerId)}/auth/session/${encodeURIComponent(sessionId)}`),

@@ -9,11 +9,8 @@ const state = vi.hoisted(() => ({
   keepWork: undefined as boolean | undefined,
   workCleaned: undefined as Job["workCleaned"],
 }));
-vi.mock("../store.ts", () => ({
-  backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), setJobKeepWork: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
-  loadWorklog: vi.fn(), moreWorklog: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(),
-  replyJob: vi.fn(), select: vi.fn(), selectGroup: vi.fn(), stopJob: vi.fn(),
-  useApp: () => ({
+vi.mock("../store.ts", () => {
+  const get = () => ({
     page: "main", panelStack: [{ kind: "job", id: "t-1" }],
     jobs: {
       "t-1": {
@@ -24,9 +21,17 @@ vi.mock("../store.ts", () => ({
         ...(state.workCleaned ? { workCleaned: state.workCleaned } : {}),
       },
     },
-    steps: { "t-1": state.steps }, assistants: [], worklog: null,
-  }),
-}));
+    steps: { "t-1": state.steps }, assistants: [], groups: [], locale: "zh-CN", worklog: null,
+  });
+  return {
+    backPanel: vi.fn(), closePanelPages: vi.fn(), closeSheet: vi.fn(), collapsePanel: vi.fn(), sedimentJob: vi.fn(), setJobKeepWork: vi.fn(), togglePreviewFull: vi.fn(), fetchFileMeta: vi.fn(), loadJobFiles: vi.fn(), loadModels: vi.fn(),
+    loadWorklog: vi.fn(), moreWorklog: vi.fn(), openFilePreview: vi.fn(), openJob: vi.fn(),
+    replyJob: vi.fn(), select: vi.fn(), selectGroup: vi.fn(), stopJob: vi.fn(),
+    useApp: get,
+    useAppSelect: <T,>(fn: (s: ReturnType<typeof get>) => T) => fn(get()),
+    shallow: Object.is,
+  };
+});
 
 import { JobOverlay, openWorklogJob } from "./JobDetail.tsx";
 import { openJob, select, selectGroup } from "../store.ts";

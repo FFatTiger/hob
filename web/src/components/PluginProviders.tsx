@@ -69,6 +69,19 @@ function localizedPromptMessage(prompt: PluginAuthPromptView): string {
   return prompt.message;
 }
 
+function localizedPromptOptionLabel(opt: NonNullable<PluginAuthPromptView["options"]>[number]): string {
+  const locale = currentLocale();
+  if (opt.labels) {
+    const preferred = locale === "en"
+      ? [opt.labels.en, opt.labels["en-US"], opt.labels.zh, opt.labels["zh-CN"]]
+      : [opt.labels.zh, opt.labels["zh-CN"], opt.labels.en, opt.labels["en-US"]];
+    for (const candidate of preferred) {
+      if (candidate?.trim()) return candidate.trim();
+    }
+  }
+  return opt.label;
+}
+
 function thinkingLevelName(level: ThinkingLevel): string {
   return ({
     off: t("关闭"),
@@ -530,7 +543,11 @@ export function ProviderSignInCard({
   const [authCode, setAuthCode] = useState("");
   const [prompt, setPrompt] = useState<PluginAuthPromptView | null>(null);
   const [promptInputs, setPromptInputs] = useState<Record<string, string>>({});
+  const [promptHistory, setPromptHistory] = useState<Array<{ prompt: PluginAuthPromptView; value: string; inputs: Record<string, string> }>>([]);
   const [promptVal, setPromptVal] = useState("");
+  const [showPromptSecret, setShowPromptSecret] = useState(false);
+  const [promptHasAuthorize, setPromptHasAuthorize] = useState<boolean | undefined>(undefined);
+  const [apiPromptsDone, setApiPromptsDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -544,6 +561,16 @@ export function ProviderSignInCard({
   const isCliProvider = Boolean(cli?.declared || provider.cli?.declared || session?.kind === "local_cli");
   const effectiveCli = cli ?? provider.cli;
 
+  const resetPromptState = () => {
+    setPrompt(null);
+    setPromptInputs({});
+    setPromptHistory([]);
+    setPromptVal("");
+    setShowPromptSecret(false);
+    setPromptHasAuthorize(undefined);
+    setApiPromptsDone(false);
+  };
+
   const handleCancel = async () => {
     setError("");
     if (session && (session.status === "waiting" || session.status === "pending")) {
@@ -556,32 +583,76 @@ export function ProviderSignInCard({
       }
     }
     onSessionChange(undefined);
-    setPrompt(null);
-    setPromptInputs({});
+    setApiKey("");
+    setShowKey(false);
+    resetPromptState();
     onCancel();
   };
 
-  const beginOAuth = async (targetIdx = methodIdx, inputs: Record<string, string> = {}) => {
+  const completeApiSignIn = async (targetIdx: number, inputs: Record<string, string>, key?: string) => {
+    await signInPluginApiKey(pluginId, provider.providerId, {
+      methodIndex: targetIdx,
+      ...(key !== undefined ? { key } : {}),
+      ...(Object.keys(inputs).length ? { inputs } : {}),
+      ...(accountName.trim() ? { displayName: accountName.trim() } : {}),
+      ...(reloginAccountId ? { accountId: reloginAccountId } : {}),
+    });
+    setApiKey("");
+    setAccountName("");
+    setShowKey(false);
+    resetPromptState();
+    onSessionChange(undefined);
+    onDone();
+  };
+
+  const beginSignIn = async (
+    targetIdx = methodIdx,
+    inputs: Record<string, string> = {},
+    nextHistory: Array<{ prompt: PluginAuthPromptView; value: string; inputs: Record<string, string> }> = [],
+    knownHasAuthorize?: boolean,
+  ) => {
     setBusy(true);
     setError("");
     try {
       const target = methods[targetIdx];
+      let resolvedHasAuthorize = knownHasAuthorize ?? target?.hasAuthorize;
       if (target?.hasPrompts) {
         const res = await promptPluginAuth(pluginId, provider.providerId, { methodIndex: targetIdx, inputs });
+        if (typeof res.hasAuthorize === "boolean") {
+          resolvedHasAuthorize = res.hasAuthorize;
+          setPromptHasAuthorize(res.hasAuthorize);
+        }
         if (res.prompt) {
           setPrompt(res.prompt);
           setPromptInputs(inputs);
+          setPromptHistory(nextHistory);
           setPromptVal(res.prompt.options?.[0]?.value ?? "");
-          setBusy(false);
+          setShowPromptSecret(false);
+          setApiPromptsDone(false);
           return;
         }
       }
-      setPrompt(null);
+      if (target?.type === "api") {
+        // api + prompts 且无 authorize（如 LiteLLM）：收集完提问后仍需填通用 API 密钥，两者一并提交。
+        // api + prompts 且带 authorize 或 keyless（如 Cloudflare Workers AI / SAP AI Core / Junie Refresh token）：
+        // 凭据已由提问框收集，直接提交 inputs 完成登录，不再另要通用 API 密钥框。
+        if (!target.keyless && resolvedHasAuthorize === false) {
+          setPrompt(null);
+          setPromptInputs(inputs);
+          setPromptHistory(nextHistory);
+          setShowPromptSecret(false);
+          setApiPromptsDone(true);
+          return;
+        }
+        await completeApiSignIn(targetIdx, inputs);
+        return;
+      }
       const next = await startPluginSignIn(pluginId, provider.providerId, {
         methodIndex: targetIdx,
         inputs,
         ...(reloginAccountId ? { accountId: reloginAccountId } : {}),
       });
+      resetPromptState();
       onSessionChange(next);
       if (next.status === "completed") onDone();
     } catch (e) {
@@ -607,11 +678,24 @@ export function ProviderSignInCard({
         return;
       }
       const nextInputs = { ...promptInputs, [prompt.key]: promptVal };
-      await beginOAuth(methodIdx, nextInputs);
+      const nextHistory = [...promptHistory, { prompt, value: promptVal, inputs: promptInputs }];
+      await beginSignIn(methodIdx, nextInputs, nextHistory, promptHasAuthorize);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
+  };
+
+  const goBackPromptStep = () => {
+    const prev = promptHistory[promptHistory.length - 1];
+    if (!prev) return;
+    setError("");
+    setApiPromptsDone(false);
+    setPrompt(prev.prompt);
+    setPromptInputs(prev.inputs);
+    setPromptVal(prev.value);
+    setPromptHistory(promptHistory.slice(0, -1));
+    setShowPromptSecret(false);
   };
 
   const submitApiKey = async () => {
@@ -623,16 +707,7 @@ export function ProviderSignInCard({
     setBusy(true);
     setError("");
     try {
-      await signInPluginApiKey(pluginId, provider.providerId, {
-        methodIndex: methodIdx,
-        ...(method.keyless ? {} : { key: apiKey.trim() }),
-        ...(accountName.trim() ? { displayName: accountName.trim() } : {}),
-        ...(reloginAccountId ? { accountId: reloginAccountId } : {}),
-      });
-      setApiKey("");
-      setAccountName("");
-      onSessionChange(undefined);
-      onDone();
+      await completeApiSignIn(methodIdx, promptInputs, method.keyless ? undefined : apiKey.trim());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -716,8 +791,7 @@ export function ProviderSignInCard({
       void cancelPluginSignIn(pluginId, provider.providerId, session.sessionId).catch(() => {});
       onSessionChange(undefined);
     }
-    setPrompt(null);
-    setPromptInputs({});
+    resetPromptState();
     setError("");
     setMethodIdx(idx);
   };
@@ -836,7 +910,7 @@ export function ProviderSignInCard({
                 {t("安装 {name}", { name: cliName })}
               </button>
             ) : methods.length > 0 ? (
-              <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void beginOAuth(methodIdx)}>
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void beginSignIn(methodIdx)}>
                 {busy ? <Icon name="spin" size={14} className="spin" /> : null}
                 {t("开始登录")}
               </button>
@@ -870,7 +944,7 @@ export function ProviderSignInCard({
             error={session.error}
             actionError={error || undefined}
             busy={busy}
-            onRestart={() => void beginOAuth(methodIdx)}
+            onRestart={() => void beginSignIn(methodIdx)}
             onCancel={() => void handleCancel()}
           />
         </section>
@@ -985,7 +1059,7 @@ export function ProviderSignInCard({
               </a>
             ) : null}
             {session.status === "expired" || session.status === "failed" ? (
-              <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void beginOAuth(methodIdx)}>
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void beginSignIn(methodIdx)}>
                 {t("重新发起")}
               </button>
             ) : null}
@@ -999,47 +1073,101 @@ export function ProviderSignInCard({
     );
   }
 
-  // Interactive prompt step before OAuth
+  // Interactive prompt step for both OAuth and API methods
   if (prompt) {
     return (
       <section className="plugin-section">
         <h2>{t("登录账号")}</h2>
         {switcher}
-        <div className="plugin-login-card">
-          <div className="plugin-login-title">{localizedMethodLabel(method)}</div>
+        <form className="plugin-login-card" onSubmit={(e) => { e.preventDefault(); void submitPromptStep(); }}>
+          <div className="plugin-login-head">
+            <div className="plugin-login-title">{method ? localizedMethodLabel(method) : t("登录账号")}</div>
+            {promptHistory.length > 0 ? <span className="plugin-state">{t("第 {n} 步", { n: promptHistory.length + 1 })}</span> : null}
+          </div>
           <label className="lbl">
             {localizedPromptMessage(prompt)}
             {prompt.type === "select" && prompt.options ? (
               <select className="field" value={promptVal} onChange={(e) => { setPromptVal(e.target.value); setError(""); }}>
                 {prompt.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  <option key={opt.value} value={opt.value}>{localizedPromptOptionLabel(opt)}</option>
                 ))}
               </select>
+            ) : prompt.type === "password" ? (
+              <div className="plugin-pw">
+                <input
+                  type={showPromptSecret ? "text" : "password"}
+                  value={promptVal}
+                  placeholder={prompt.placeholder}
+                  autoComplete="off"
+                  onChange={(e) => { setPromptVal(e.target.value); setError(""); }}
+                />
+                <button
+                  type="button"
+                  className="hob-icon-btn"
+                  title={showPromptSecret ? t("隐藏密钥") : t("显示密钥")}
+                  aria-label={showPromptSecret ? t("隐藏密钥") : t("显示密钥")}
+                  onClick={() => setShowPromptSecret((v) => !v)}
+                >
+                  <Icon name={showPromptSecret ? "eyeoff" : "eye"} size={16} />
+                </button>
+              </div>
             ) : (
               <input
                 className="field"
                 value={promptVal}
                 placeholder={prompt.placeholder}
+                autoComplete="off"
                 onChange={(e) => { setPromptVal(e.target.value); setError(""); }}
               />
             )}
           </label>
           {error ? <div className="badline" role="alert">{error}</div> : null}
           <div className="plugin-actions">
-            <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void submitPromptStep()}>
+            <button type="submit" className="hob-btn hob-btn-primary" disabled={busy}>
+              {busy ? <Icon name="spin" size={14} className="spin" /> : null}
               {t("继续")}
             </button>
+            {promptHistory.length > 0 ? (
+              <button type="button" className="hob-btn plugin-btn-white" disabled={busy} onClick={goBackPromptStep}>
+                {t("上一步")}
+              </button>
+            ) : null}
             <button type="button" className="hob-btn plugin-btn-white" disabled={busy} onClick={() => void handleCancel()}>
               {t("取消")}
             </button>
           </div>
-        </div>
+        </form>
       </section>
     );
   }
 
-  // Flow 4: API key or Keyless (07d)
+  // Flow 4: API key, API with prompts, or Keyless (07d)
   if (method?.type === "api") {
+    if (method.hasPrompts && !apiPromptsDone) {
+      return (
+        <section className="plugin-section">
+          <h2>{t("登录账号")}</h2>
+          {switcher}
+          <div className="plugin-login-card">
+            <div className="plugin-login-title">{localizedMethodLabel(method)}</div>
+            <div className="plugin-login-desc">
+              {t("点击下方按钮按提示填写 {name} 的登录信息。凭据只保存在本机凭据库中，不写入日志，也不会发给模型。", { name: provider.name })}
+            </div>
+            {error ? <div className="badline" role="alert">{error}</div> : null}
+            <div className="plugin-actions">
+              <button type="button" className="hob-btn hob-btn-primary" disabled={busy} onClick={() => void beginSignIn(methodIdx)}>
+                {busy ? <Icon name="spin" size={14} className="spin" /> : null}
+                {t("开始登录")}
+              </button>
+              <button type="button" className="hob-btn plugin-btn-white" disabled={busy} onClick={() => void handleCancel()}>
+                {t("取消")}
+              </button>
+            </div>
+          </div>
+        </section>
+      );
+    }
+
     if (method.keyless) {
       return (
         <section className="plugin-section">
@@ -1068,7 +1196,10 @@ export function ProviderSignInCard({
         <h2>{t("登录账号")}</h2>
         {switcher}
         <form className="plugin-login-card" onSubmit={(e) => { e.preventDefault(); void submitApiKey(); }}>
-          <div className="plugin-login-title">{t("使用 API 密钥登录")}</div>
+          <div className="plugin-login-head">
+            <div className="plugin-login-title">{t("使用 API 密钥登录")}</div>
+            {promptHistory.length > 0 ? <span className="plugin-state">{t("第 {n} 步", { n: promptHistory.length + 1 })}</span> : null}
+          </div>
           <div className="plugin-login-desc">
             {t("输入你的 {name} 密钥。密钥只保存在本机凭据库中，不写入日志，也不会发给模型。", { name: provider.name })}
           </div>
@@ -1108,6 +1239,11 @@ export function ProviderSignInCard({
               {busy ? <Icon name="spin" size={14} className="spin" /> : null}
               {t("保存并登录")}
             </button>
+            {promptHistory.length > 0 ? (
+              <button type="button" className="hob-btn plugin-btn-white" disabled={busy} onClick={goBackPromptStep}>
+                {t("上一步")}
+              </button>
+            ) : null}
             <button type="button" className="hob-btn plugin-btn-white" disabled={busy} onClick={() => void handleCancel()}>
               {t("取消")}
             </button>
@@ -1130,7 +1266,7 @@ export function ProviderSignInCard({
         </div>
         {error ? <div className="badline" role="alert">{error}</div> : null}
         <div className="plugin-actions">
-          <button type="button" className="hob-btn hob-btn-primary" disabled={busy || !method} onClick={() => void beginOAuth(methodIdx)}>
+          <button type="button" className="hob-btn hob-btn-primary" disabled={busy || !method} onClick={() => void beginSignIn(methodIdx)}>
             {busy ? <Icon name="spin" size={14} className="spin" /> : null}
             {t("开始登录")}
           </button>

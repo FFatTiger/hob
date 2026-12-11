@@ -78,7 +78,7 @@ function VectorPart({ part }: { part: RenderedVectorPart }) {
 export type AvatarMark = "busy" | "ask" | "stuck" | "done";
 /** 头像右下角标记里画什么：在跑是三个点，做完没看是对勾，等你处理是「?」，受阻是「!」。助手头像和群的叠放头像共用。 */
 export function markIcon(mark: AvatarMark) {
-  if (mark === "busy") return <svg viewBox="0 0 13 5"><circle className="av-dot" cx="2.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="6.5" cy="2.5" r="1.5" /><circle className="av-dot" cx="10.5" cy="2.5" r="1.5" /></svg>;
+  if (mark === "busy") return <span className="av-dots" aria-hidden="true"><span className="av-dot" /><span className="av-dot" /><span className="av-dot" /></span>;
   if (mark === "done") return <svg viewBox="0 0 16 16" fill="none"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
   return mark === "ask" ? "?" : "!";
 }
@@ -165,7 +165,8 @@ export function Avatar({
       ? `${((slot ?? 0) % PEEK_TURNS) * PEEK_GAP_S}s`
       : `${-([...delaySeed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 9973, 7) % 4000) / 1000}s`
     : undefined;
-  // 眼睛动画的步长：四个方向分开，按这个角色眼睛周围能挪的范围算；图片系列用同一个延迟变量错开全身动作
+  // 眼睛动画的步长：四个方向分开，按这个角色眼睛周围能挪的范围算（保留 16 格原始值供外层读取，覆盖层通过 --eye-scale 换算成 CSS px）；图片系列用同一个延迟变量错开全身动作
+  const svgRatio = free ? 0.96 : 0.78;
   const vars: Record<string, string> = { "--av-size": `${size}px`, "--av-bg": rendered.bg };
   if (rendered.kind === "pixel") {
     vars["--eye-l"] = `${rendered.eyeStep.l}px`;
@@ -174,6 +175,28 @@ export function Avatar({
     vars["--eye-d"] = `${rendered.eyeStep.d}px`;
   } else if (eyeDelay) {
     vars["--eye-delay"] = eyeDelay;
+  }
+
+  const eyeScale = rendered.kind === "pixel"
+    ? (size * svgRatio) / rendered.size
+    : rendered.kind === "vector"
+      ? (size * svgRatio) / rendered.viewBoxSize
+      : 1;
+  const eyeStyle: CSSProperties = {
+    ...(eyeDelay ? { ["--eye-delay" as string]: eyeDelay } : {}),
+    ["--eye-scale" as string]: Number(eyeScale.toFixed(4)),
+  };
+
+  let pixelEyeOriginY = 50;
+  if (rendered.kind === "pixel" && split && split.eyes.length > 0) {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [, y] of split.eyes) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const centerInSvg = ((minY + maxY + 1) / 2 - rendered.offset[1]) / rendered.size;
+    pixelEyeOriginY = ((1 - svgRatio) / 2 + centerInSvg * svgRatio) * 100;
   }
 
   return (
@@ -186,47 +209,63 @@ export function Avatar({
       {rendered.kind === "image" ? (
         <img className={`av-img${imageMotion ? ` av-img-motion av-img-${imageMotion}` : ""}`} src={rendered.src} alt="" draggable={false} />
       ) : rendered.kind === "pixel" ? (
-        <svg
-          viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}
-          shapeRendering="crispEdges"
-          aria-hidden="true"
-          style={eyeDelay ? ({ "--eye-delay": eyeDelay } as CSSProperties) : undefined}
-        >
-          {split && split.eyes.length > 0 ? (
-            <>
+        split && split.eyes.length > 0 ? (
+          <>
+            <svg
+              viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}
+              shapeRendering="crispEdges"
+              aria-hidden="true"
+            >
               <SpritePixels art={{ rows: split.body, pal: rendered.pal }} />
-              <g className="av-eyes">
-                <g className="av-blink">
+            </svg>
+            <span className="av-eyes" aria-hidden="true" style={eyeStyle}>
+              <span className="av-blink" style={{ transformOrigin: `50% ${pixelEyeOriginY.toFixed(1)}%` }}>
+                <svg
+                  viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}
+                  shapeRendering="crispEdges"
+                  aria-hidden="true"
+                >
                   {split.eyes.map(([x, y]) => (
                     <rect key={`${x}-${y}`} x={x} y={y} width={1.02} height={1.02} fill={rendered.pal.e} />
                   ))}
-                </g>
-              </g>
-            </>
-          ) : (
+                </svg>
+              </span>
+            </span>
+          </>
+        ) : (
+          <svg
+            viewBox={`${rendered.offset[0]} ${rendered.offset[1]} ${rendered.size} ${rendered.size}`}
+            shapeRendering="crispEdges"
+            aria-hidden="true"
+          >
             <SpritePixels art={rendered} />
-          )}
-        </svg>
-      ) : (
-        <svg
-          viewBox={`0 0 ${rendered.viewBoxSize} ${rendered.viewBoxSize}`}
-          aria-hidden="true"
-          style={eyeDelay ? ({ "--eye-delay": eyeDelay } as CSSProperties) : undefined}
-        >
-          {rendered.bodyParts.map((part, idx) => (
-            <VectorPart key={`b-${idx}`} part={part} />
-          ))}
-          {useMotion && rendered.eyeParts.length > 0 ? (
-            <g className="av-eyes">
-              <g className="av-blink">
+          </svg>
+        )
+      ) : useMotion && rendered.eyeParts.length > 0 ? (
+        <>
+          <svg viewBox={`0 0 ${rendered.viewBoxSize} ${rendered.viewBoxSize}`} aria-hidden="true">
+            {rendered.bodyParts.map((part, idx) => (
+              <VectorPart key={`b-${idx}`} part={part} />
+            ))}
+          </svg>
+          <span className="av-eyes" aria-hidden="true" style={eyeStyle}>
+            <span className="av-blink">
+              <svg viewBox={`0 0 ${rendered.viewBoxSize} ${rendered.viewBoxSize}`} aria-hidden="true">
                 {rendered.eyeParts.map((part, idx) => (
                   <VectorPart key={`e-${idx}`} part={part} />
                 ))}
-              </g>
-            </g>
-          ) : (
-            rendered.eyeParts.map((part, idx) => <VectorPart key={`e-${idx}`} part={part} />)
-          )}
+              </svg>
+            </span>
+          </span>
+        </>
+      ) : (
+        <svg viewBox={`0 0 ${rendered.viewBoxSize} ${rendered.viewBoxSize}`} aria-hidden="true">
+          {rendered.bodyParts.map((part, idx) => (
+            <VectorPart key={`b-${idx}`} part={part} />
+          ))}
+          {rendered.eyeParts.map((part, idx) => (
+            <VectorPart key={`e-${idx}`} part={part} />
+          ))}
         </svg>
       )}
       <span className={`av-mark${mark ? " present" : ""}${displayedMark ? ` ${displayedMark}` : ""}`} aria-label={mark ? t(MARK_LABEL[mark]) : undefined} aria-hidden={!mark}><span key={displayedMark} className="av-mark-icon">{displayedMark ? markIcon(displayedMark) : null}</span></span>

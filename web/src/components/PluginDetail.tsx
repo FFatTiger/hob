@@ -153,7 +153,7 @@ export function FileField({ configured, onChange }: { configured: boolean; onCha
 
 export function MoreSettings({ initialOpen, children }: { initialOpen: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(initialOpen);
-  return <Disclosure className="plugin-more" label={t("选填设置")} count={t("{n} 项", { n: Children.count(children) })} open={open} onToggle={() => setOpen(value => !value)}>{children}</Disclosure>;
+  return <Disclosure className="plugin-more" label={t("选填设置")} count={t("{n} 项", { n: Children.count(children) })} open={open} onToggle={() => setOpen(value => !value)} keepMounted>{children}</Disclosure>;
 }
 
 export function configGroups(config: PluginView["config"], values: Record<string, unknown>) {

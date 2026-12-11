@@ -106,11 +106,14 @@ export class AssistantTopicManager {
   summaryOf(topic: AssistantTopic): AssistantTopicSummary {
     const place: Place = { topicId: topic.id };
     const last = this.runtime.router.last(topic.assistantId, place);
+    const unread = this.runtime.router.unread(topic.assistantId, place);
+    const readAt = this.store.assistantTopicState(topic.assistantId, topic.id).readAt;
     const suggestions = this.runtime.router.suggestionsFor(topic.assistantId, place);
     return {
       ...topic,
       ...(last ? { last } : {}),
-      unread: this.runtime.router.unread(topic.assistantId, place),
+      unread,
+      ...(readAt ? { readAt } : {}),
       busy: this.runtime.router.isBusy(topic.assistantId, place),
       activity: this.runtime.router.activityOf(topic.assistantId, place),
       todos: readTodos(assistantTopicTodosPath(this.runtime.home, topic.assistantId, topic.id)),
@@ -199,8 +202,6 @@ export class AssistantTopicManager {
     this.store.saveAssistantTopic(topic);
 
     if (text || files.length) {
-      // 先初始化 topic 的 readAt，确保随后到来的首条助手回复能正确计入未读
-      this.summaryOf(topic);
       try {
         const item = await this.runtime.router.send(
           aid,

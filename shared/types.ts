@@ -126,7 +126,7 @@ export interface PluginAuthPromptOption {
 }
 
 export interface PluginAuthPromptView {
-  type: "text" | "select";
+  type: "text" | "password" | "select";
   key: string;
   message: string;
   messages?: Record<string, string>;
@@ -143,6 +143,8 @@ export interface PluginAuthMethodView {
   keyless?: boolean;
   placeholder?: string;
   hasPrompts?: boolean;
+  /** 该方式是否声明了 authorize 函数：api + prompts 有 authorize 时凭据由 prompts 收集，不再另要通用 API Key 输入框。 */
+  hasAuthorize?: boolean;
 }
 
 /** 供应商插件的一个已登录账号（不含任何密钥或令牌）。 */
@@ -804,6 +806,7 @@ export interface AssistantTopic {
 export interface AssistantTopicSummary extends AssistantTopic {
   last?: { text: string; at: Iso };
   unread: number;
+  readAt?: Iso; // 上次看这个话题的时间：之前结束的任务不再挂完成/受阻标记
   busy: boolean; // 这个话题的会话正在回复
   activity?: RouterActivity | null;
   todos?: TodoItem[];

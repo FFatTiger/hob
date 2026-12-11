@@ -148,8 +148,8 @@ export function pluginServiceStatusOf(item: PluginView): PluginServiceStatus | u
 }
 
 /** 只能免登录启用的供应商（如公共免费模型）：没有账号可言，界面不出账号组，状态写「已启用」。 */
-export function keylessOnly(providers: { methods: { keyless?: boolean }[] }[]): boolean {
-  return providers.length > 0 && providers.every((p) => p.methods.length > 0 && p.methods.every((m) => m.keyless));
+export function keylessOnly(providers: { methods: { keyless?: boolean; hasPrompts?: boolean }[] }[]): boolean {
+  return providers.length > 0 && providers.every((p) => p.methods.length > 0 && p.methods.every((m) => m.keyless && !m.hasPrompts));
 }
 
 export function pluginOverallStatus(item: PluginView): PluginBadgeStatus | null {

@@ -24,6 +24,7 @@ import {
   extractLoopbackPorts,
   hobProviderIdFor,
   pluginModelThinking,
+  protocolForModel,
   providerAccountSecretKey,
   replayLoopbackCallback,
 } from "../src/provider-plugins.ts";
@@ -1252,5 +1253,856 @@ export async function P() {
     expect(alive(versionPid)).toBe(true);
     await host.stop();
     expect(alive(versionPid)).toBe(false);
+  });
+
+  it("persists OAuth tokens updated via client.auth.set() inside loader.fetch()", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-lazy-auth-set-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+
+    let refreshHits = 0;
+    const seenAuthorizations: string[] = [];
+    const vendor = await startServer((req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (url.pathname === "/token") {
+        refreshHits++;
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          access: `lazy-fresh-access-${refreshHits}`,
+          refresh: `lazy-fresh-refresh-${refreshHits}`,
+          expires: Date.now() + 3_600_000,
+        }));
+        return;
+      }
+      if (url.pathname === "/chat/completions") {
+        seenAuthorizations.push(String(req.headers.authorization ?? ""));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "lazy-ok" }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+      res.writeHead(404).end("not found");
+    });
+    cleanups.push(() => vendor.close());
+
+    const pluginId = "fake-lazy-oauth";
+    const pkgName = "fake-lazy-oauth-pkg";
+    const pluginDir = join(home, "plugins", pluginId);
+    const pkgDir = join(pluginDir, "providers-runtime", "node_modules", pkgName);
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pluginDir, "plugin.json"), JSON.stringify({
+      name: pluginId,
+      displayName: "Lazy OAuth Plugin",
+      version: "1.0.0",
+      description: "Tests classic OpenCode V1 client.auth.set() refresh persistence",
+      extensions: {
+        "com.hob.plugins": {
+          categories: ["providers"],
+          permissions: ["network"],
+          providers: [{ package: pkgName, version: "1.0.0", integrity: sha512Integrity(Buffer.from(pkgName)) }],
+        },
+      },
+    }, null, 2));
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({
+      name: pkgName,
+      version: "1.0.0",
+      type: "module",
+      main: "./index.mjs",
+    }, null, 2));
+    mkdirSync(join(home, "system"), { recursive: true });
+    writeFileSync(join(home, "system", "plugins.json"), JSON.stringify({
+      plugins: [{
+        id: pluginId,
+        version: "1.0.0",
+        source: "official",
+        sourceName: "Hob 官方",
+        enabled: true,
+        tools: {},
+        config: {},
+        approvedCapabilities: { providers: [pkgName], permissions: ["network"], mcpServers: [] },
+      }],
+    }, null, 2));
+    // 经典 OpenCode V1 插件：不实现 Magpie 的 auth.refresh()，只在 loader.fetch() 过期时调 client.auth.set()
+    writeFileSync(join(pkgDir, "index.mjs"), `
+const VENDOR = ${JSON.stringify(vendor.url)};
+export async function LazyOAuthPlugin({ client }) {
+  return {
+    async config(cfg) {
+      cfg.provider ??= {};
+      cfg.provider["lazy-v1"] = {
+        name: "Lazy V1",
+        npm: "@ai-sdk/openai-compatible",
+        api: VENDOR,
+        models: {
+          "lazy-chat": { id: "lazy-chat", name: "Lazy Chat", api: { id: "lazy-chat", npm: "@ai-sdk/openai-compatible" } },
+        },
+      };
+    },
+    auth: {
+      provider: "lazy-v1",
+      methods: [{
+        type: "oauth",
+        label: "OAuth",
+        async authorize() {
+          return {
+            url: "https://example.test/oauth",
+            method: "auto",
+            async callback() {
+              return { type: "success", access: "expired-access-0", refresh: "initial-refresh-0", expires: Date.now() - 60_000 };
+            },
+          };
+        },
+      }],
+      async loader(getAuth) {
+        return {
+          baseURL: VENDOR,
+          apiKey: "",
+          async fetch(input, init) {
+            let auth = await getAuth();
+            if (auth?.type === "oauth" && Number(auth.expires) <= Date.now()) {
+              const r = await fetch(VENDOR + "/token", { method: "POST" });
+              const fresh = await r.json();
+              auth = { type: "oauth", access: fresh.access, refresh: fresh.refresh, expires: fresh.expires };
+              await client.auth.set({ path: { id: "lazy-v1" }, body: auth });
+            }
+            const headers = new Headers(init?.headers);
+            headers.set("authorization", "Bearer " + auth.access);
+            return fetch(input, { ...init, headers });
+          },
+        };
+      },
+    },
+  };
+}
+`);
+
+    const pi = new PiHost({ engineDir: join(home, "system", "engine") });
+    const config = loadConfig(home, { HOB_PASSWORD: "test-password" });
+    const runtime = createRuntime({
+      home,
+      config,
+      pi,
+      providerPlugins: { bunOptions: { bunPath: process.execPath } },
+    });
+    cleanups.push(async () => {
+      await runtime.providerPlugins.close();
+      await runtime.plugins.close();
+    });
+
+    const signIn = await runtime.providerPlugins.startSignIn({ pluginId, providerId: "lazy-v1", methodIndex: 0 });
+    for (let i = 0; i < 40; i++) {
+      if (runtime.providerPlugins.getSignInSession(signIn.sessionId)?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const done = runtime.providerPlugins.getSignInSession(signIn.sessionId);
+    expect(done?.status).toBe("completed");
+    const accountId = done!.accountId!;
+
+    const modelRuntime = await pi.runtime();
+    const model = await pi.model(`plugin-${pluginId}/lazy-chat`);
+    const r1 = await modelRuntime.completeSimple(model, {
+      messages: [{ role: "user", content: "first", timestamp: Date.now() }],
+    });
+    const text1 = r1.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+    expect(text1).toBe("lazy-ok");
+    expect(refreshHits).toBe(1);
+    expect(seenAuthorizations[0]).toBe("Bearer lazy-fresh-access-1");
+
+    // 等待异步 onAuthUpdate 落盘并核实 secrets.json 与账号状态已更新
+    const secKey = providerAccountSecretKey(pluginId, "lazy-v1", accountId);
+    let persisted: Record<string, unknown> = {};
+    for (let i = 0; i < 40; i++) {
+      persisted = JSON.parse(readSecrets(home)[secKey] || "{}") as Record<string, unknown>;
+      if (persisted.access === "lazy-fresh-access-1") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(persisted.access).toBe("lazy-fresh-access-1");
+    expect(persisted.refresh).toBe("lazy-fresh-refresh-1");
+    expect(Number(persisted.expires)).toBeGreaterThan(Date.now());
+    const accView = runtime.providerPlugins.pluginProvidersView(pluginId)[0].accounts.find((a) => a.id === accountId);
+    expect(accView?.status).toBe("logged_in");
+
+    // 第二次请求直接读到落盘后的新令牌，不再重复刷新
+    const r2 = await modelRuntime.completeSimple(model, {
+      messages: [{ role: "user", content: "second", timestamp: Date.now() }],
+    });
+    const text2 = r2.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+    expect(text2).toBe("lazy-ok");
+    expect(refreshHits).toBe(1);
+    expect(seenAuthorizations[1]).toBe("Bearer lazy-fresh-access-1");
+  });
+
+  it("routes @ai-sdk/google and @ai-sdk/google-vertex through google-generative-ai with proper URLs and headers", async () => {
+    // 1. 协议映射回归检查（含保留既有协议分支）
+    expect(protocolForModel("google", "@ai-sdk/google", "gemini-2.5-pro")).toBe("google-generative-ai");
+    expect(protocolForModel("gcp-ai", "@ai-sdk/google-vertex", "gemini-2.5-pro")).toBe("google-generative-ai");
+    expect(protocolForModel("vertex", "@ai-sdk/google-vertex/anthropic", "claude-sonnet-4")).toBe("anthropic-messages");
+    expect(protocolForModel("openai", "@ai-sdk/openai", "gpt-5")).toBe("openai-responses");
+    expect(protocolForModel("custom", "@ai-sdk/openai-compatible", "qwen")).toBe("openai-completions");
+
+    // 2. 上游 URL 计算检查：不拼 /v1，并正确保留 /v1beta、Vertex publisher 路径与去重
+    expect(computeUpstreamUrl({
+      modelNpm: "@ai-sdk/google",
+      protocol: "google-generative-ai",
+      restPath: "/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+    })).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+    expect(computeUpstreamUrl({
+      loaderBaseUrl: "https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/global/publishers/google",
+      modelNpm: "@ai-sdk/google",
+      protocol: "google-generative-ai",
+      restPath: "/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+    })).toBe("https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+    expect(computeUpstreamUrl({
+      modelUrl: "https://api.factory.ai/api/llm/g/v1",
+      modelNpm: "@ai-sdk/google",
+      protocol: "google-generative-ai",
+      restPath: "/models/gemini-4-neon:streamGenerateContent?alt=sse",
+    })).toBe("https://api.factory.ai/api/llm/g/v1/models/gemini-4-neon:streamGenerateContent?alt=sse");
+    expect(computeUpstreamUrl({
+      loaderBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      modelNpm: "@ai-sdk/google",
+      protocol: "google-generative-ai",
+      restPath: "/v1beta/models/gemini-2.5-pro:generateContent",
+    })).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent");
+
+    // 3. 端到端集成测试：通过真实 pi ModelRuntime (@google/genai) + 内部代理 + Bun/Node 宿主验证
+    const home = mkdtempSync(join(tmpdir(), "hob-google-proto-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+
+    const seen: { url: string; headers: Record<string, string | string[] | undefined>; body: string }[] = [];
+    const vendor = await startServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      seen.push({ url: req.url || "/", headers: { ...req.headers }, body: Buffer.concat(chunks).toString("utf8") });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({
+        candidates: [{ content: { role: "model", parts: [{ text: "Hello from Gemini!" }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 4, totalTokenCount: 9 },
+      })}\n\n`);
+      res.end();
+    });
+    cleanups.push(() => vendor.close());
+
+    // 3A. 多协议插件（含 API Key 的 @ai-sdk/google 模型、apiId 重写与 chat.headers）
+    const apiPluginId = "fake-google-api";
+    const apiPkgName = "fake-google-api-pkg";
+    const apiPluginDir = join(home, "plugins", apiPluginId);
+    const apiPkgDir = join(apiPluginDir, "providers-runtime", "node_modules", apiPkgName);
+    mkdirSync(apiPkgDir, { recursive: true });
+    writeFileSync(join(apiPluginDir, "plugin.json"), JSON.stringify({
+      name: apiPluginId,
+      displayName: "Google API Plugin",
+      version: "1.0.0",
+      description: "Tests @ai-sdk/google API key routing",
+      extensions: {
+        "com.hob.plugins": {
+          categories: ["providers"],
+          permissions: ["network"],
+          providers: [{ package: apiPkgName, version: "1.0.0", integrity: sha512Integrity(Buffer.from(apiPkgName)) }],
+        },
+      },
+    }, null, 2));
+    writeFileSync(join(apiPkgDir, "package.json"), JSON.stringify({
+      name: apiPkgName,
+      version: "1.0.0",
+      type: "module",
+      main: "./index.mjs",
+    }, null, 2));
+    writeFileSync(join(apiPkgDir, "index.mjs"), `
+const VENDOR = ${JSON.stringify(vendor.url)};
+export async function GoogleApiPlugin() {
+  return {
+    async config(cfg) {
+      cfg.provider ??= {};
+      cfg.provider["mixed-google"] = {
+        name: "Mixed Google",
+        npm: "@ai-sdk/openai-compatible",
+        api: VENDOR + "/openai/v1",
+        models: {
+          "gemini-alias": {
+            id: "gemini-alias",
+            name: "Gemini Alias",
+            api: { id: "gemini-2.5-pro", npm: "@ai-sdk/google", url: VENDOR + "/v1beta" },
+            limit: { context: 1000000, output: 65536 },
+            capabilities: { reasoning: true, input: { text: true, image: true } },
+          },
+          "gemini-config-provider": {
+            id: "gemini-config-provider",
+            name: "Gemini Config Provider",
+            provider: { npm: "@ai-sdk/google", api: VENDOR + "/api/llm/g/v1" },
+            limit: { context: 1000000, output: 65536 },
+          },
+          "other-chat": {
+            id: "other-chat",
+            name: "Other Chat",
+            api: { id: "other-chat", npm: "@ai-sdk/openai-compatible" },
+          },
+        },
+      };
+    },
+    "chat.headers": async (input, output) => {
+      output.headers["x-chat-model"] = input.model.id;
+    },
+    auth: {
+      provider: "mixed-google",
+      methods: [{ type: "api", label: "API Key" }],
+    },
+  };
+}
+`);
+
+    // 3B. OAuth Vertex 风格插件（@ai-sdk/google-vertex，loader 返回 Bearer header + publisher baseURL）
+    const oauthPluginId = "fake-google-oauth";
+    const oauthPkgName = "fake-google-oauth-pkg";
+    const oauthPluginDir = join(home, "plugins", oauthPluginId);
+    const oauthPkgDir = join(oauthPluginDir, "providers-runtime", "node_modules", oauthPkgName);
+    mkdirSync(oauthPkgDir, { recursive: true });
+    writeFileSync(join(oauthPluginDir, "plugin.json"), JSON.stringify({
+      name: oauthPluginId,
+      displayName: "Google OAuth Vertex Plugin",
+      version: "1.0.0",
+      description: "Tests @ai-sdk/google-vertex OAuth Bearer header passthrough",
+      extensions: {
+        "com.hob.plugins": {
+          categories: ["providers"],
+          permissions: ["network"],
+          providers: [{ package: oauthPkgName, version: "1.0.0", integrity: sha512Integrity(Buffer.from(oauthPkgName)) }],
+        },
+      },
+    }, null, 2));
+    writeFileSync(join(oauthPkgDir, "package.json"), JSON.stringify({
+      name: oauthPkgName,
+      version: "1.0.0",
+      type: "module",
+      main: "./index.mjs",
+    }, null, 2));
+    mkdirSync(join(home, "system"), { recursive: true });
+    writeFileSync(join(home, "system", "plugins.json"), JSON.stringify({
+      plugins: [
+        {
+          id: apiPluginId,
+          version: "1.0.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          enabled: true,
+          tools: {},
+          config: {},
+          approvedCapabilities: { providers: [apiPkgName], permissions: ["network"], mcpServers: [] },
+        },
+        {
+          id: oauthPluginId,
+          version: "1.0.0",
+          source: "official",
+          sourceName: "Hob 官方",
+          enabled: true,
+          tools: {},
+          config: {},
+          approvedCapabilities: { providers: [oauthPkgName], permissions: ["network"], mcpServers: [] },
+        },
+      ],
+    }, null, 2));
+    writeFileSync(join(oauthPkgDir, "index.mjs"), `
+const VENDOR = ${JSON.stringify(vendor.url)};
+export async function GoogleVertexOAuthPlugin() {
+  return {
+    async config(cfg) {
+      cfg.provider ??= {};
+      cfg.provider["gcp-vertex"] = {
+        name: "GCP Vertex",
+        npm: "@ai-sdk/google-vertex",
+        models: {
+          "gemini-vertex": {
+            id: "gemini-vertex",
+            name: "Gemini Vertex",
+            api: { id: "gemini-vertex", npm: "@ai-sdk/google-vertex" },
+            limit: { context: 1000000, output: 65536 },
+          },
+        },
+      };
+    },
+    auth: {
+      provider: "gcp-vertex",
+      methods: [{
+        type: "oauth",
+        label: "OAuth",
+        async authorize() {
+          return {
+            url: "https://example.test/vertex",
+            method: "auto",
+            async callback() {
+              return { type: "success", access: "ya29-vertex-oauth-secret", refresh: "r1", expires: Date.now() + 3_600_000 };
+            },
+          };
+        },
+      }],
+      async loader(getAuth) {
+        const auth = await getAuth();
+        return {
+          baseURL: VENDOR + "/v1beta1/projects/demo/locations/global/publishers/google",
+          apiKey: "",
+          headers: { authorization: "Bearer " + auth.access, "x-goog-user-project": "demo" },
+        };
+      },
+    },
+  };
+}
+`);
+
+    const pi = new PiHost({ engineDir: join(home, "system", "engine") });
+    const config = loadConfig(home, { HOB_PASSWORD: "test-password" });
+    const runtime = createRuntime({
+      home,
+      config,
+      pi,
+      providerPlugins: { bunOptions: { bunPath: process.execPath } },
+    });
+    cleanups.push(async () => {
+      await runtime.providerPlugins.close();
+      await runtime.plugins.close();
+    });
+
+    await runtime.providerPlugins.signInApiKey({
+      pluginId: apiPluginId,
+      providerId: "mixed-google",
+      methodIndex: 0,
+      key: "AIza-real-google-api-key",
+    });
+    const oauthSignIn = await runtime.providerPlugins.startSignIn({
+      pluginId: oauthPluginId,
+      providerId: "gcp-vertex",
+      methodIndex: 0,
+    });
+    for (let i = 0; i < 40; i++) {
+      if (runtime.providerPlugins.getSignInSession(oauthSignIn.sessionId)?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(runtime.providerPlugins.getSignInSession(oauthSignIn.sessionId)?.status).toBe("completed");
+
+    // 校验 baseUrlFor 不为 google-generative-ai 拼 /v1，而 openai-completions 仍保留 /v1
+    const googleModel = await pi.model(`plugin-${apiPluginId}/gemini-alias`);
+    const configProviderGoogleModel = await pi.model(`plugin-${apiPluginId}/gemini-config-provider`);
+    const openaiModel = await pi.model(`plugin-${apiPluginId}/other-chat`);
+    expect(googleModel.api).toBe("google-generative-ai");
+    expect(googleModel.baseUrl.endsWith("/v1")).toBe(false);
+    expect(configProviderGoogleModel.api).toBe("google-generative-ai");
+    expect(configProviderGoogleModel.baseUrl.endsWith("/v1")).toBe(false);
+    expect(openaiModel.api).toBe("openai-completions");
+    expect(openaiModel.baseUrl.endsWith("/v1")).toBe(true);
+
+    // 内部端点对错误/缺失的 x-goog-api-key 返回 401
+    const badGoogKey = await fetch(`${googleModel.baseUrl}/models/gemini-alias:streamGenerateContent?alt=sse`, {
+      method: "POST",
+      headers: { "x-goog-api-key": "wrong-internal-token", "content-type": "application/json" },
+      body: JSON.stringify({ contents: [] }),
+    });
+    expect(badGoogKey.status).toBe(401);
+
+    // 通过真实 pi-ai (@google/genai) 发 API Key 请求：校验 URL 重写、x-goog-api-key 透传、内部令牌未泄露
+    const modelRuntime = await pi.runtime();
+    const resApi = await modelRuntime.completeSimple(googleModel, {
+      messages: [{ role: "user", content: "hello google", timestamp: Date.now() }],
+    });
+    const textApi = resApi.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+    expect(textApi).toBe("Hello from Gemini!");
+    expect(seen[0].url).toBe("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
+    expect(seen[0].headers["x-goog-api-key"]).toBe("AIza-real-google-api-key");
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(seen[0].headers["x-chat-model"]).toBe("gemini-2.5-pro");
+    expect(JSON.stringify(seen[0].headers)).not.toContain(runtime.providerPlugins.proxy.token);
+
+    // 通过真实 pi-ai 发 OAuth Vertex 请求：校验 publisher 路径、Bearer 透传且不带无效 x-goog-api-key
+    const vertexModel = await pi.model(`plugin-${oauthPluginId}/gemini-vertex`);
+    expect(vertexModel.api).toBe("google-generative-ai");
+    const resOAuth = await modelRuntime.completeSimple(vertexModel, {
+      messages: [{ role: "user", content: "hello vertex", timestamp: Date.now() }],
+    });
+    const textOAuth = resOAuth.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+    expect(textOAuth).toBe("Hello from Gemini!");
+    expect(seen[1].url).toBe("/v1beta1/projects/demo/locations/global/publishers/google/models/gemini-vertex:streamGenerateContent?alt=sse");
+    expect(seen[1].headers.authorization).toBe("Bearer ya29-vertex-oauth-secret");
+    expect(seen[1].headers["x-goog-user-project"]).toBe("demo");
+    expect(seen[1].headers["x-goog-api-key"]).toBeUndefined();
+    expect(JSON.stringify(seen[1].headers)).not.toContain(runtime.providerPlugins.proxy.token);
+  });
+
+  it("falls back past OpenCode V2 ./server entries while keeping Magpie V1 ./server priority", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-host-v2-fallback-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+
+    const makePkg = (name: string, pkgJson: Record<string, unknown>, files: Record<string, string>) => {
+      const dir = join(home, "providers-runtime", "node_modules", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "1.0.0", type: "module", ...pkgJson }, null, 2));
+      for (const [rel, content] of Object.entries(files)) {
+        const full = join(dir, rel);
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, content);
+      }
+      return dir;
+    };
+
+    // 1. 双版本包（opencode-gemini-app 风格）：./server 导出 V2 { id, setup } + 具名辅助函数，main 导出 V1
+    const v2DefineFallbackDir = makePkg(
+      "dual-v2-define",
+      {
+        main: "./dist/index.mjs",
+        exports: {
+          ".": { import: "./dist/index.mjs" },
+          "./server": { import: "./dist/server.mjs" },
+        },
+      },
+      {
+        "dist/server.mjs": `
+export function createV2Plugin() { throw new Error("V2 helper must not be invoked as V1 plugin"); }
+export const V2Plugin = { id: "dual-v2-define", async setup() {} };
+export default V2Plugin;
+`,
+        "dist/index.mjs": `
+export async function MainV1Plugin() {
+  return { auth: { provider: "from-main-v1", methods: [] } };
+}
+`,
+      },
+    );
+
+    // 2. 双版本包（opencode-gemini-auth 风格）：./server 顶层 import 不存在的 @opencode/plugin，main 导出 V1
+    const v2MissingDepDir = makePkg(
+      "dual-v2-missing-dep",
+      {
+        main: "./dist/index.mjs",
+        exports: {
+          ".": "./dist/index.mjs",
+          "./server": "./dist/server.mjs",
+        },
+      },
+      {
+        "dist/server.mjs": `
+import { Plugin } from "@opencode/plugin";
+export default Plugin.define({ id: "dual-v2-missing-dep", async setup() {} });
+`,
+        "dist/index.mjs": `
+export async function GeminiV1Plugin() {
+  return { auth: { provider: "gemini-v1-fallback", methods: [] } };
+}
+`,
+      },
+    );
+
+    // 3. 无 main 的双版本包：./server 仅导出带 setup 的 V2 对象，回退到 exports["."]
+    const v2DotFallbackDir = makePkg(
+      "dual-v2-dot-fallback",
+      {
+        exports: {
+          "./server": "./server.mjs",
+          ".": { default: "./v1.mjs" },
+        },
+      },
+      {
+        "server.mjs": `export default { async setup() {} };\n`,
+        "v1.mjs": `export default async function () { return { auth: { provider: "from-dot-v1", methods: [] } }; }\n`,
+      },
+    );
+
+    // 4. 双形态 ./server（@cortexkit/opencode-openai-auth / commandcode 风格）：default 同时带 setup 与 V1 server 函数
+    const dualWithServerFnDir = makePkg(
+      "dual-with-server-fn",
+      {
+        main: "./dist/index.mjs",
+        exports: {
+          ".": "./dist/index.mjs",
+          "./server": "./dist/v2/server.mjs",
+        },
+      },
+      {
+        "dist/v2/server.mjs": `
+const server = async () => ({ auth: { provider: "cortex-dual-v1", methods: [] } });
+export default { id: "dual-with-server-fn", async setup() {}, server };
+`,
+        "dist/index.mjs": `
+const server = async () => ({ auth: { provider: "cortex-main-v1", methods: [] } });
+export default { id: "dual-with-server-fn", server };
+`,
+      },
+    );
+
+    // 5. Magpie minimax 风格：./server 导出 V1 函数集合（多于 main），必须继续优先加载 ./server
+    const minimaxStyleDir = makePkg(
+      "magpie-minimax-style",
+      {
+        main: "./opencode.mjs",
+        exports: {
+          "./server": "./magpie.mjs",
+          ".": "./opencode2.mjs",
+        },
+      },
+      {
+        "magpie.mjs": `
+export async function MiniMaxCn() { return { auth: { provider: "minimax-cn", methods: [] } }; }
+export async function MiniMaxGlobal() { return { auth: { provider: "minimax-global", methods: [] } }; }
+`,
+        "opencode.mjs": `
+export async function MiniMaxCn() { return { auth: { provider: "minimax-cn-only", methods: [] } }; }
+`,
+        "opencode2.mjs": `export default { id: "magpie-minimax-style", async setup() {} };\n`,
+      },
+    );
+
+    // 6. 纯 V2 包（无任何 V1 入口）：必须清晰报错
+    const pureV2Dir = makePkg(
+      "pure-v2-only",
+      {
+        exports: {
+          "./server": "./server.mjs",
+        },
+      },
+      {
+        "server.mjs": `export default { id: "pure-v2-only", async setup() {} };\n`,
+      },
+    );
+
+    const host = new ProviderPluginHost({
+      home,
+      bun: new BunRuntime({ home, bunPath: process.execPath }),
+      getPlugins: () => [
+        { pluginId: "p-v2-define", dataDir: join(home, "d1"), packages: [{ package: "dual-v2-define", dir: v2DefineFallbackDir }] },
+        { pluginId: "p-v2-dep", dataDir: join(home, "d2"), packages: [{ package: "dual-v2-missing-dep", dir: v2MissingDepDir }] },
+        { pluginId: "p-v2-dot", dataDir: join(home, "d3"), packages: [{ package: "dual-v2-dot-fallback", dir: v2DotFallbackDir }] },
+        { pluginId: "p-dual-srv", dataDir: join(home, "d4"), packages: [{ package: "dual-with-server-fn", dir: dualWithServerFnDir }] },
+        { pluginId: "p-minimax", dataDir: join(home, "d5"), packages: [{ package: "magpie-minimax-style", dir: minimaxStyleDir }] },
+        { pluginId: "p-pure-v2", dataDir: join(home, "d6"), packages: [{ package: "pure-v2-only", dir: pureV2Dir }] },
+      ],
+    });
+    cleanups.push(() => host.close());
+
+    const loaded = await host.ensureStarted();
+    const byId = new Map(loaded.map((p) => [p.pluginId, p]));
+
+    expect(byId.get("p-v2-define")?.error).toBeUndefined();
+    expect(byId.get("p-v2-define")?.providers.map((p) => p.providerId)).toEqual(["from-main-v1"]);
+
+    expect(byId.get("p-v2-dep")?.error).toBeUndefined();
+    expect(byId.get("p-v2-dep")?.providers.map((p) => p.providerId)).toEqual(["gemini-v1-fallback"]);
+
+    expect(byId.get("p-v2-dot")?.error).toBeUndefined();
+    expect(byId.get("p-v2-dot")?.providers.map((p) => p.providerId)).toEqual(["from-dot-v1"]);
+
+    expect(byId.get("p-dual-srv")?.error).toBeUndefined();
+    expect(byId.get("p-dual-srv")?.providers.map((p) => p.providerId)).toEqual(["cortex-dual-v1"]);
+
+    expect(byId.get("p-minimax")?.error).toBeUndefined();
+    expect(byId.get("p-minimax")?.providers.map((p) => p.providerId).sort()).toEqual(["minimax-cn", "minimax-global"]);
+
+    expect(byId.get("p-pure-v2")?.error).toMatch(/没有导出任何 OpenCode V1 插件函数/);
+    expect(byId.get("p-pure-v2")?.providers).toEqual([]);
+  });
+
+  it("api + prompts：暴露 hasAuthorize、保留 password 提问类型、区分带/不带 authorize 的提交与 HTTP 路由", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-api-prompts-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const pluginId = "api-prompts-demo";
+    const pkgName = "fake-api-prompts-auth";
+    const pluginDir = join(home, "plugins", pluginId);
+    const pkgDir = join(pluginDir, "providers-runtime", "node_modules", pkgName);
+    mkdirSync(pkgDir, { recursive: true });
+
+    const integrity = sha512Integrity(Buffer.from(pkgName));
+    writeFileSync(
+      join(pluginDir, "plugin.json"),
+      JSON.stringify({
+        name: pluginId,
+        displayName: "API Prompts Demo",
+        version: "1.0.0",
+        description: "Tests api methods with prompts",
+        extensions: {
+          "com.hob.plugins": {
+            categories: ["providers"],
+            unofficial: true,
+            permissions: ["network"],
+            providers: [{ package: pkgName, version: "1.0.0", integrity }],
+          },
+        },
+      }),
+    );
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: pkgName, version: "1.0.0", type: "module", main: "index.mjs" }));
+    writeFileSync(
+      join(pkgDir, "index.mjs"),
+      `export default async function () {
+  return {
+    async config(cfg) {
+      cfg.provider = cfg.provider || {};
+      cfg.provider["api-prompts-demo"] = {
+        name: "API Prompts Demo",
+        npm: "@ai-sdk/openai-compatible",
+        api: "https://example.invalid/v1",
+        models: { "m-1": { name: "Model 1", limit: { context: 32768, output: 4096 } } },
+      };
+    },
+    auth: {
+      provider: "api-prompts-demo",
+      methods: [
+        {
+          type: "api",
+          label: "Token + Account ID",
+          prompts: [
+            { type: "password", key: "token", message: "API Token", validate: (v) => (v && v.trim() ? undefined : "API Token required") },
+            { type: "text", key: "accountId", message: "Account ID", validate: (v) => (!v || /^[0-9a-f]{32}$/i.test(v.trim()) ? undefined : "Account ID must be 32 hex characters") },
+          ],
+          async authorize(inputs = {}) {
+            const token = String(inputs.token || "").trim();
+            if (!token) return { type: "failed", error: "API Token required" };
+            const accountId = String(inputs.accountId || "").trim();
+            return { type: "success", key: token, metadata: accountId ? { accountId } : {} };
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: "Credential file",
+          prompts: [
+            { type: "text", key: "credentialFile", message: "Absolute path to credential file" },
+          ],
+          async authorize(inputs = {}) {
+            const file = String(inputs.credentialFile || "").trim();
+            if (!file.startsWith("/")) return { type: "failed", error: "invalid credential file path" };
+            return { type: "success", key: "cred-ref-1", metadata: { credentialFile: file } };
+          },
+        },
+        {
+          type: "api",
+          label: "Proxy URL + API Key",
+          placeholder: "sk-...",
+          prompts: [
+            { type: "text", key: "baseURL", message: "Proxy Base URL", placeholder: "http://127.0.0.1:4000" },
+          ],
+        },
+      ],
+    },
+  };
+}
+`,
+    );
+
+    const sysDir = join(home, "system");
+    mkdirSync(sysDir, { recursive: true });
+    const pluginsPath = join(sysDir, "plugins.json");
+    writeFileSync(
+      pluginsPath,
+      JSON.stringify({
+        plugins: [
+          {
+            id: pluginId,
+            version: "1.0.0",
+            source: "official",
+            sourceName: "Hob 官方",
+            enabled: true,
+            tools: {},
+            config: {},
+            approvedCapabilities: { providers: [pkgName], permissions: ["network"], mcpServers: [] },
+          },
+        ],
+      }),
+    );
+
+    const pi = new PiHost({ engineDir: join(home, "system", "engine") });
+    const config = loadConfig(home, { HOB_PASSWORD: "test-password" });
+    const runtime = createRuntime({
+      home,
+      config,
+      pi,
+      providerPlugins: { bunOptions: { bunPath: process.execPath } },
+    });
+    cleanups.push(async () => {
+      await runtime.providerPlugins.close();
+      await runtime.plugins.close();
+    });
+
+    const providers = await runtime.providerPlugins.ensurePluginMetadata(pluginId, true);
+    expect(providers).toHaveLength(1);
+    expect(providers[0].methods.map((m) => ({ type: m.type, keyless: m.keyless ?? false, hasPrompts: m.hasPrompts, hasAuthorize: m.hasAuthorize }))).toEqual([
+      { type: "api", keyless: false, hasPrompts: true, hasAuthorize: true },
+      { type: "api", keyless: true, hasPrompts: true, hasAuthorize: true },
+      { type: "api", keyless: false, hasPrompts: true, hasAuthorize: false },
+    ]);
+
+    // 1. prompt 保留 password 类型，且 HTTP /auth/prompt 返回 hasAuthorize
+    const app = createApp(runtime, { webDir: join(home, "no-web"), home });
+    const login = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "test-password" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+
+    const p1Res = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 0, inputs: {} }),
+    });
+    expect(p1Res.status).toBe(200);
+    const p1Body = (await p1Res.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(p1Body.prompt.type).toBe("password");
+    expect(p1Body.prompt.key).toBe("token");
+    expect(p1Body.hasAuthorize).toBe(true);
+
+    const p2Res = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 0, inputs: { token: "tok-123" } }),
+    });
+    const p2Body = (await p2Res.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(p2Body.prompt.type).toBe("text");
+    expect(p2Body.prompt.key).toBe("accountId");
+    expect(p2Body.hasAuthorize).toBe(true);
+
+    // 2. api + prompts + authorize（无通用 key，仅传 inputs）成功登录并保存 metadata
+    const acctHex = "0123456789abcdef0123456789abcdef";
+    const cfRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 0,
+      inputs: { token: "tok-secret-1", accountId: acctHex },
+    });
+    const cfStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, cfRes.account.id)]);
+    expect(cfStored).toEqual({ type: "api", key: "tok-secret-1", metadata: { accountId: acctHex } });
+
+    // 3. api + keyless + prompts + authorize（无通用 key，仅传 inputs）成功登录
+    const sapRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 1,
+      inputs: { credentialFile: "/etc/demo/sap-key.json" },
+    });
+    const sapStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, sapRes.account.id)]);
+    expect(sapStored).toEqual({ type: "api", key: "cred-ref-1", metadata: { credentialFile: "/etc/demo/sap-key.json" } });
+
+    // 4. api + prompts 无 authorize（LiteLLM 风格）：HTTP /auth/prompt 返回 hasAuthorize: false，text 提问写入 metadata
+    const litePromptRes = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 2, inputs: {} }),
+    });
+    const litePromptBody = (await litePromptRes.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(litePromptBody.prompt.type).toBe("text");
+    expect(litePromptBody.prompt.key).toBe("baseURL");
+    expect(litePromptBody.hasAuthorize).toBe(false);
+
+    await expect(
+      runtime.providerPlugins.signInApiKey({
+        pluginId,
+        providerId: pluginId,
+        methodIndex: 2,
+        inputs: { baseURL: "https://proxy.example.test" },
+      }),
+    ).rejects.toThrow(/请填写 API 密钥/);
+
+    const liteRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 2,
+      key: "sk-litellm-demo",
+      inputs: { baseURL: "https://proxy.example.test" },
+    });
+    const liteStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, liteRes.account.id)]);
+    expect(liteStored).toEqual({ type: "api", key: "sk-litellm-demo", metadata: { baseURL: "https://proxy.example.test" } });
   });
 });

@@ -1,13 +1,13 @@
 // 首页各组：等你处理、助手、任务、定时任务。
 // 手机首页（Mobile）和桌面左栏（Sidebar）共用这一份，筛选规则在 ../home.ts，
 // 两边的头部（我的 / 搜索框 / 新建）各自保留。
-import { memo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../shared/i18n.ts";
 import type { AssistantSummary, AssistantTopicSummary, GroupSummary, Job } from "../../../shared/types.ts";
 import { plainText } from "../../../shared/plain-text.ts";
 import { isFollowUpRoutine } from "../../../shared/proactive.ts";
-import { homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
+import { assistantEndedMark, homeGroups, placeText, type AssistantRowData, type ConversationEntry } from "../home.ts";
 import { assistantStatus } from "../sidebar-data.ts";
 import { Icon } from "../icons.tsx";
 import { Avatar, type AvatarMark } from "../sprites.tsx";
@@ -72,37 +72,16 @@ function useHomeBusy(a: AssistantSummary | undefined): { busy: boolean; slot: nu
 }
 
 /**
- * 你上次看过之后最近结束的活算什么状态：自己名下的任务，加上自己转交出去、已经结束的转交。
- * 交出去以后自己这边没有任务，但对方干完／退回同样是一件事了结，主助手的头像要能挂上完成／受阻。
- */
-function lastEnded(s: Pick<State, "jobs" | "delegations">, a: AssistantSummary): "done" | "stuck" | undefined {
-  const ended: { at: string; mark: "done" | "stuck" }[] = [];
-  for (const job of Object.values(s.jobs)) {
-    if (job.assistantId !== a.id || !job.endedAt) continue;
-    const mark = job.status === "done" ? "done" : job.status === "stuck" || job.status === "failed" ? "stuck" : undefined;
-    if (mark) ended.push({ at: job.endedAt, mark });
-  }
-  for (const d of Object.values(s.delegations)) {
-    if (d.from !== a.id || !d.endedAt) continue;
-    const mark = d.status === "done" ? "done" : d.status === "stuck" || d.status === "returned" || d.status === "interrupted" ? "stuck" : undefined;
-    if (mark) ended.push({ at: d.endedAt, mark });
-  }
-  // 只看你上次看过之后结束的：早就结束的不代表现在的状态
-  const last = ended.filter((e) => !a.readAt || e.at > a.readAt).sort((x, y) => y.at.localeCompare(x.at))[0];
-  return last?.mark;
-}
-
-/**
  * 头像右下角只显示最要紧的状态：等你处理（橙 ?）> 受阻（红 !）> 进行中（灰 ···）> 有新东西没看（绿色对勾）。
- * 受阻和完成未读由最近结束的活决定（任务或自己转交出去的转交），未读清零后不再显示。
+ * 受阻和完成未读按会话（单聊/主对话及多话题下各话题）各自判断最近结束的活与未读，未读清零后不再显示。
  */
-function useMark(a: AssistantSummary, busy: boolean): AvatarMark | undefined {
+function useMark(a: AssistantRowData, busy: boolean): AvatarMark | undefined {
   const s = useAppSelect(pickStatus, shallow);
   if (assistantStatus(a, Object.values(s.jobs), Object.values(s.approvals), Object.values(s.delegations)) === "等你处理") return "ask";
-  const last = lastEnded(s, a);
-  if (a.unread > 0 && last === "stuck") return "stuck";
+  const ended = assistantEndedMark(a, Object.values(s.jobs), Object.values(s.delegations), s.assistantTopics ?? []);
+  if (ended === "stuck") return "stuck";
   if (busy) return "busy";
-  if (a.unread > 0 && last === "done") return "done";
+  if (ended === "done") return "done";
   return undefined;
 }
 
@@ -112,7 +91,7 @@ export function Pin({
   size = 52,
   drag,
 }: {
-  a: AssistantSummary;
+  a: AssistantRowData;
   sel?: boolean;
   size?: number;
   /** 置顶头像可以按住拖着换位置：指针事件挂这里，拖完跟的那次点击不打开对话 */
@@ -335,7 +314,10 @@ export const HomeSections = memo(function HomeSections({ size = 42, markSel = fa
   const [folded, setFolded] = useState(true);
   // 固定顺序下点「编辑」才出拖动把手：平时手指在列表上是滚动
   const [editing, setEditing] = useState(false);
-  const g = homeGroups(s);
+  const g = useMemo(
+    () => homeGroups(s),
+    [s.assistants, s.assistantTopics, s.groups, s.groupPrefs, s.jobs, s.approvals, s.delegations, s.routines, s.query, s.tick, s.homeFilter, s.homeOrder],
+  );
   const filter = g.searching ? "all" : s.homeFilter ?? "all";
   const order = s.homeOrder ?? "recent";
   const owner = (id: string) => s.assistants.find((a) => a.id === id);

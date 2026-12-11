@@ -80,7 +80,7 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
     expect(resolveDrainTimeoutMs({ drainTimeoutMinutes: 12 }, { HOB_DRAIN_TIMEOUT_MINUTES: "5", HOB_DRAIN_TIMEOUT_MS: "1500" })).toBe(1500);
   });
 
-  it("有对话轮次进行中时不退出，排空期间停发新后台活且用户消息照常处理，轮次结束后退出并在重启后补跑定时", async () => {
+  it("有对话轮次进行中时不退出，排空期间停发新后台活且用户消息排队不叫模型，轮次结束后退出、重启后续上并补跑定时", async () => {
     const { home, faux, pi } = makeTempHome();
     const prevEnvPassword = process.env.HOB_PASSWORD;
     process.env.HOB_PASSWORD = "test";
@@ -94,13 +94,20 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
 
     server.runtime.assistantLook.autoWrite = false;
 
-    const turnGate = deferred<void>();
+    // 先起一个任务把排空挂住：对话这边空闲着，用户消息发来才是「排队」而不是插进正在跑的回合
+    const jobGate = deferred<void>();
+    let workerCalls = 0;
+    let wakeCalls = 0;
     faux.setResponses([
       async () => {
-        await turnGate.promise;
-        return text("第一轮完成了");
+        workerCalls += 1;
+        await jobGate.promise;
+        return call("report", { outcome: "done", result: "报表好了" });
       },
-      text("排空期间的用户消息也处理了"),
+      async () => {
+        wakeCalls += 1;
+        return text("交差了");
+      },
     ]);
 
     // 先准备一个已结束任务（测技能沉淀会被挡住）和一个定时任务（测到点会推迟到重启后补跑）
@@ -122,9 +129,8 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
       once: true,
     });
 
-    // 启动一轮对话，让假模型停在中间
-    await server.runtime.router.send("hob", { text: "开始处理" });
-    await waitFor(() => server.runtime.router.isBusy("hob"));
+    const job = await server.runtime.jobs.start("hob", { title: "耗时任务", instruction: "生成报表" });
+    await waitFor(() => workerCalls === 1 && server.runtime.jobs.hasActiveWork());
 
     let exitCalled = 0;
     expect(server.requestDrain(() => { exitCalled += 1; })).toBe(true);
@@ -149,17 +155,24 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
     await server.runtime.router.compactIdleSessions();
     expect(() => server.runtime.jobs.startSediment("job-ended")).toThrow("服务正在准备重启");
 
-    // 排空期间用户发来的新消息照常处理
+    // 排空期间用户发来的新消息：存进对话、照常显示，只是不叫模型
     await server.runtime.router.send("hob", { text: "补充一句" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(wakeCalls).toBe(0);
+    expect(JSON.stringify(server.runtime.router.sessionEntries("hob"))).toContain("补充一句");
 
-    // 放行第一轮：两轮都跑完后才触发退出回调
-    turnGate.resolve();
+    // 任务做完（report 不是终止工具，任务还会再叫一次模型收尾，这条回复是它的）；
+    // 叫醒助手的事件排着不叫模型；对话空闲，排空才退出
+    jobGate.resolve();
+    await server.runtime.jobs.waitIdle();
+    expect(server.runtime.store.job(job.id)?.status).toBe("done");
     await waitFor(() => exitCalled === 1);
     expect(server.runtime.router.hasActiveWork()).toBe(false);
     expect(server.runtime.jobs.hasActiveWork()).toBe(false);
 
     await server.close();
-    expect(existsSync(join(home, "system", "interrupted-turns.json"))).toBe(false);
+    // 排着的回合（用户消息和任务叫醒）都记进了关机记录，重启后续跑
+    expect(existsSync(join(home, "system", "interrupted-turns.json"))).toBe(true);
 
     // 模拟重启：新实例启动时自动补跑排空期间被推迟的定时任务
     const faux2 = fauxProvider({
@@ -167,7 +180,7 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
       models: [{ id: "faux-1", contextWindow: 200_000 }],
       tokensPerSecond: 200_000,
     });
-    faux2.setResponses([text("重启后已补跑定时任务")]);
+    faux2.setResponses([text("补充一句在重启后得到了回复"), text("交差了"), text("重启后已补跑定时任务")]);
     const pi2 = new PiHost({
       home,
       engineDir: join(home, "system", "engine"),
@@ -177,12 +190,13 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
     const restarted = await startHob({ home, port: 0, pi: pi2 });
     cleanups.push(async () => { await restarted.close(); });
 
+    await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("补充一句在重启后得到了回复"));
     await waitFor(() => restarted.runtime.store.routine(routine.id)?.active === false);
     expect(restarted.runtime.store.routine(routine.id)?.stopReason).toBe("hit");
     expect(restarted.runtime.proactive.state().deferred).toEqual([]);
   });
 
-  it("排空超时后放弃排空并恢复正常，日志写明正在忙的助手回合与任务，不强行打断", async () => {
+  it("排空超时：到点打断并退出，日志写明正在忙的助手回合与任务；被打断的回合记下来，重启后续上", async () => {
     const hob = makeHob();
     cleanups.push(() => hob.close());
 
@@ -199,7 +213,7 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
 
     const routine = hob.runtime.routines.create({
       assistantId: "hob",
-      name: "超时后恢复补跑",
+      name: "超时后补跑",
       instruction: "补充检查",
       schedules: ["0 10 * * *"],
       once: true,
@@ -232,23 +246,39 @@ describe("排空后重启 (SIGUSR2 / DrainController)", () => {
     await hob.runtime.routines.fire(routine.id);
     expect(hob.runtime.store.routine(routine.id)?.active).toBe(true);
 
-    // 等超时触发
-    await waitFor(() => !hob.runtime.draining);
-    expect(exitCount).toBe(0);
+    // 到点：打断并退出（回合停在步骤边界，可能要等一会儿）
+    await waitFor(() => exitCount === 1, 30_000);
     expect(logs.warn.length).toBe(1);
-    expect(logs.warn[0]).toContain("放弃排空并恢复正常");
+    expect(logs.warn[0]).toContain("打断并退出");
     expect(logs.warn[0]).toContain("助手「Hob」");
     expect(logs.warn[0]).toContain("任务「耗时报表」");
+    // 被打断的回合记进了关机记录
+    expect(existsSync(join(hob.home, "system", "interrupted-turns.json"))).toBe(true);
 
-    // 恢复正常后，未被打断的任务和对话都能正常完成，推迟的定时也自动补跑
-    const eventSpy = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    // 放行原来在跑的：这一轮已经被打断，剩下的交给重启
     jobGate.resolve();
     turnGate.resolve();
-    await hob.runtime.jobs.waitIdle();
-    await waitFor(() => !hob.runtime.router.hasActiveWork());
-    await waitFor(() => hob.runtime.store.routine(routine.id)?.active === false);
-    expect(eventSpy).toHaveBeenCalled();
     drain.stop();
+
+    // 模拟重启：被打断的那一轮续上，推迟的定时补跑
+    const faux2 = fauxProvider({
+      provider: "hob-faux",
+      models: [{ id: "faux-1", contextWindow: 200_000 }],
+      tokensPerSecond: 200_000,
+    });
+    faux2.setResponses([text("收到"), text("重启后已补跑定时任务")]);
+    const pi2 = new PiHost({
+      home: hob.home,
+      engineDir: join(hob.home, "system", "engine"),
+      nativeProviders: [faux2.provider],
+      retry: { maxRetries: 1, baseDelayMs: 5 },
+    });
+    const restarted = await startHob({ home: hob.home, port: 0, pi: pi2 });
+    cleanups.push(async () => { await restarted.close(); });
+
+    await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("收到"));
+    await waitFor(() => restarted.runtime.store.routine(routine.id)?.active === false);
+    expect(restarted.runtime.store.routine(routine.id)?.stopReason).toBe("hit");
   });
 
   it("立即关闭（SIGINT/SIGTERM 路径）仍记录被打断的回合，行为不变", async () => {

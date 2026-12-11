@@ -35,6 +35,7 @@ export interface MarketFilterInput {
   typeFilter: MarketTypeFilter;
   category: string;
   sourceFilter: string;
+  showInstalled: boolean;
   getPluginName: (manifest: Record<string, unknown>, id: string) => string;
   getPluginDescription: (manifest: Record<string, unknown>, id: string) => string;
   getCategoryName: (slug: string) => string;
@@ -55,7 +56,9 @@ export interface MarketFilterResult {
  * 保证点进去以后看到的卡片数和按钮上的数字一致。
  */
 export function filterMarket(input: MarketFilterInput): MarketFilterResult {
-  const { plugins, apps, sources, query, typeFilter, category, sourceFilter, getPluginName, getPluginDescription, getCategoryName } = input;
+  const { plugins, apps, sources, query, typeFilter, category, sourceFilter, showInstalled, getPluginName, getPluginDescription, getCategoryName } = input;
+  const visiblePlugins = showInstalled ? plugins : plugins.filter((item) => !item.installed);
+  const visibleApps = showInstalled ? apps : apps.filter((item) => item.installedAssistants.length === 0);
   const usable = plugins.filter((item) => !item.error);
   const categories = [...new Set(usable.flatMap((item) => pluginCategories(item.manifest, item.hasProviders)))].sort(
     (a, b) => (CATEGORY_ORDER.indexOf(a) + 1 || 99) - (CATEGORY_ORDER.indexOf(b) + 1 || 99),
@@ -80,8 +83,8 @@ export function filterMarket(input: MarketFilterInput): MarketFilterResult {
       ),
     );
 
-  const queryPlugins = plugins.filter(matchesPluginQuery);
-  const queryApps = apps.filter(matchesAppQuery);
+  const queryPlugins = visiblePlugins.filter(matchesPluginQuery);
+  const queryApps = visibleApps.filter(matchesAppQuery);
 
   const matchCategory = (item: CatalogPluginItem, cat: string) =>
     cat === "all" || pluginCategories(item.manifest, item.hasProviders).includes(cat);

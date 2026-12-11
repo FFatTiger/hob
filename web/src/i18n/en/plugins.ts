@@ -322,4 +322,6 @@ export const pluginsEn = {
   "下一页": "Next",
   "第 {page} 页": "Page {page}",
   "第 {page} 页，共 {total} 页": "Page {page} of {total}",
+  "显示已安装": "Show installed",
+  "市场里的插件和应用都已安装": "Everything in the marketplace is already installed",
 };

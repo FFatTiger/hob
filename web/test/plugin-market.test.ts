@@ -67,12 +67,12 @@ const apps: CatalogAppItem[] = [
     source: "team",
     sourceName: "团队仓库",
     official: false,
-    installedAssistants: [],
+    installedAssistants: ["hob"],
     manifest: { id: "team-board", version: "1.1.0", name: "研发看板", description: "汇总团队每日构建与代码状态", web: true, autostart: false, license: "MIT" },
   },
 ];
 
-const runFilter = (opts: { query?: string; typeFilter?: MarketTypeFilter; category?: string; sourceFilter?: string } = {}) =>
+const runFilter = (opts: { query?: string; typeFilter?: MarketTypeFilter; category?: string; sourceFilter?: string; showInstalled?: boolean } = {}) =>
   filterMarket({
     plugins,
     apps,
@@ -81,46 +81,67 @@ const runFilter = (opts: { query?: string; typeFilter?: MarketTypeFilter; catego
     typeFilter: opts.typeFilter ?? "all",
     category: opts.category ?? "all",
     sourceFilter: opts.sourceFilter ?? "all",
+    showInstalled: opts.showInstalled ?? false,
     getPluginName: (m, id) => String(m.displayName ?? m.name ?? id),
     getPluginDescription: (m) => String(m.description ?? ""),
     getCategoryName: (slug) => slug,
   });
 
 describe("filterMarket counts", () => {
-  it("computes counts matching displayed items for every combination of query, type, category, and source", () => {
+  it("computes counts matching displayed items for every combination of query, type, category, source, and showInstalled", () => {
     const queries = ["", "代码", "团队", "不存在的关键词"];
     const types: MarketTypeFilter[] = ["all", "plugins", "apps"];
-    const base = runFilter();
+    const base = runFilter({ showInstalled: true });
     const catChoices = ["all", ...base.categories];
     const srcChoices = ["all", ...sources.map((s) => s.id)];
 
-    for (const query of queries) {
-      for (const typeFilter of types) {
-        for (const category of catChoices) {
-          for (const sourceFilter of srcChoices) {
-            const state = runFilter({ query, typeFilter, category, sourceFilter });
+    for (const showInstalled of [false, true]) {
+      for (const query of queries) {
+        for (const typeFilter of types) {
+          for (const category of catChoices) {
+            for (const sourceFilter of srcChoices) {
+              const state = runFilter({ query, typeFilter, category, sourceFilter, showInstalled });
 
-            // Clicking any type tab yields exactly typeCounts[t]
-            for (const nextType of types) {
-              const next = runFilter({ query, typeFilter: nextType, category, sourceFilter });
-              expect(next.shownPlugins.length + next.shownApps.length).toBe(state.typeCounts[nextType]);
-            }
+              // Clicking any type tab yields exactly typeCounts[t]
+              for (const nextType of types) {
+                const next = runFilter({ query, typeFilter: nextType, category, sourceFilter, showInstalled });
+                expect(next.shownPlugins.length + next.shownApps.length).toBe(state.typeCounts[nextType]);
+              }
 
-            // Clicking any category chip yields exactly categoryCounts[c]
-            for (const nextCat of catChoices) {
-              const next = runFilter({ query, typeFilter, category: nextCat, sourceFilter });
-              expect(next.shownPlugins.length + next.shownApps.length).toBe(state.categoryCounts[nextCat]);
-            }
+              // Clicking any category chip yields exactly categoryCounts[c]
+              for (const nextCat of catChoices) {
+                const next = runFilter({ query, typeFilter, category: nextCat, sourceFilter, showInstalled });
+                expect(next.shownPlugins.length + next.shownApps.length).toBe(state.categoryCounts[nextCat]);
+              }
 
-            // Clicking any source chip yields exactly sourceCounts[s]
-            for (const nextSrc of srcChoices) {
-              const next = runFilter({ query, typeFilter, category, sourceFilter: nextSrc });
-              expect(next.shownPlugins.length + next.shownApps.length).toBe(state.sourceCounts[nextSrc]);
+              // Clicking any source chip yields exactly sourceCounts[s]
+              for (const nextSrc of srcChoices) {
+                const next = runFilter({ query, typeFilter, category, sourceFilter: nextSrc, showInstalled });
+                expect(next.shownPlugins.length + next.shownApps.length).toBe(state.sourceCounts[nextSrc]);
+              }
             }
           }
         }
       }
     }
+  });
+
+  it("hides installed plugins and apps by default and reveals them when showInstalled is enabled", () => {
+    const hidden = runFilter({ showInstalled: false });
+    expect(hidden.shownPlugins.map((p) => p.id)).toEqual(["gmail", "linear", "copilot"]);
+    expect(hidden.shownApps.map((a) => a.id)).toEqual(["focus-timer"]);
+    expect(hidden.typeCounts).toEqual({ all: 4, plugins: 3, apps: 1 });
+    expect(hidden.categoryCounts.development).toBe(2);
+    expect(hidden.sourceCounts.official).toBe(3);
+    expect(hidden.sourceCounts.team).toBe(1);
+
+    const shown = runFilter({ showInstalled: true });
+    expect(shown.shownPlugins.map((p) => p.id)).toEqual(["github", "gmail", "linear", "copilot", "vault"]);
+    expect(shown.shownApps.map((a) => a.id)).toEqual(["focus-timer", "team-board"]);
+    expect(shown.typeCounts).toEqual({ all: 7, plugins: 5, apps: 2 });
+    expect(shown.categoryCounts.development).toBe(3);
+    expect(shown.sourceCounts.official).toBe(4);
+    expect(shown.sourceCounts.team).toBe(2);
   });
 
   it("reports zero counts for categories with no matches under the active search and source", () => {

@@ -60,16 +60,16 @@ export function PluginIcon({ name: _name, id, manifest, source }: { name: string
   return <div className="plugin-icon">{src && !failed ? <img alt="" src={src} onError={() => setFailed(true)} /> : <Icon name={id === "vault" ? "key" : "plugin"} size={22} />}</div>;
 }
 
-export function PluginNav({ narrow, page, pluginId, view, catalog, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
+export function PluginNav({ narrow, page, pluginId, view, catalog, marketCount, pluginUpdates, onSelectMarket }: { narrow: boolean; page: PluginPage; pluginId: string | null; view: PluginsView | null; catalog?: PluginCatalogView | null; marketCount?: number | null; pluginUpdates?: PluginUpdate[]; onSelectMarket?: () => void }) {
   const choose = (next: PluginPage) => { onSelectMarket?.(); openPlugins(null, next); };
   const installedCount = view?.plugins.length ?? 0;
-  const marketCount = (catalog?.plugins.length ?? 0) + (catalog?.apps?.length ?? 0);
+  const shownMarketCount = marketCount ?? ((catalog?.plugins.length ?? 0) + (catalog?.apps?.length ?? 0));
   if (narrow) return <nav className="hob-chips plugin-categories" aria-label={t("插件分类")}>
     <button className={`hob-chip${page === "installed" ? " on" : ""}`} onClick={() => choose("installed")}>
       {t("已安装")}{view ? <span className="plugin-chip-count">{installedCount}</span> : null}
     </button>
     <button className={`hob-chip${page === "market" ? " on" : ""}`} onClick={() => choose("market")}>
-      {t("市场")}{catalog ? <span className="plugin-chip-count">{marketCount}</span> : null}
+      {t("市场")}{catalog ? <span className="plugin-chip-count">{shownMarketCount}</span> : null}
     </button>
   </nav>;
   return <nav className="setnav" aria-label={t("插件分类")}>
@@ -275,6 +275,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const [typeFilter, setTypeFilter] = useState<"all" | "plugins" | "apps">("all");
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
+  const [showInstalled, setShowInstalled] = useState(false);
   const [marketDetail, setMarketDetail] = useState<CatalogPluginItem | null>(null);
   const [marketAppDetail, setMarketAppDetail] = useState<CatalogAppItem | null>(null);
   const [installing, setInstalling] = useState<{ item: CatalogPluginItem; done: boolean; error?: string } | null>(null);
@@ -297,6 +298,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   };
   const updateCategory = (next: string) => { setCategory(next); resetPage(); };
   const updateSourceFilter = (next: string) => { setSourceFilter(next); resetPage(); };
+  const updateShowInstalled = (next: boolean) => { setShowInstalled(next); resetPage(); };
   const resetFilters = () => { setQuery(""); setSourceFilter("all"); setTypeFilter("all"); setCategory("all"); resetPage(); };
   const refresh = async () => {
     setLoading(true);
@@ -367,6 +369,12 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   const installed = sortInstalled(view?.plugins ?? []);
   const available = (catalog?.plugins ?? []).filter(item => !item.installed && !item.error);
   const sources = catalog?.sources ?? [];
+  const installedMarketCount = (catalog?.plugins ?? []).filter((item) => item.installed).length + (catalog?.apps ?? []).filter((item) => item.installedAssistants.length > 0).length;
+  const marketTabCount = catalog
+    ? (showInstalled
+      ? catalog.plugins.length + (catalog.apps?.length ?? 0)
+      : catalog.plugins.filter((item) => !item.installed).length + (catalog.apps ?? []).filter((item) => item.installedAssistants.length === 0).length)
+    : null;
   const { categories, shownPlugins: shown, shownApps, typeCounts, categoryCounts, sourceCounts } = filterMarket({
     plugins: catalog?.plugins ?? [],
     apps: catalog?.apps ?? [],
@@ -375,6 +383,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     typeFilter,
     category,
     sourceFilter,
+    showInstalled,
     getPluginName: pluginName,
     getPluginDescription: pluginDescription,
     getCategoryName: categoryName,
@@ -488,8 +497,18 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
         <button type="button" role="tab" aria-selected={typeFilter === "plugins"} className={`${typeFilter === "plugins" ? "on" : ""}${catalog && typeCounts.plugins === 0 ? " is-empty" : ""}`.trim()} onClick={() => updateTypeFilter("plugins")}>{t("插件")}{catalog ? <span className="plugin-chip-count">{typeCounts.plugins}</span> : null}</button>
         <button type="button" role="tab" aria-selected={typeFilter === "apps"} className={`${typeFilter === "apps" ? "on" : ""}${catalog && typeCounts.apps === 0 ? " is-empty" : ""}`.trim()} onClick={() => updateTypeFilter("apps")}>{t("应用")}{catalog ? <span className="plugin-chip-count">{typeCounts.apps}</span> : null}</button>
       </div>
-      {sources.length > 1 ? (
-        <div className="plugin-market-bar-end">
+      <div className="plugin-market-bar-end">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={showInstalled}
+          className={`hob-chip plugin-installed-toggle${showInstalled ? " on" : ""}`}
+          onClick={() => updateShowInstalled(!showInstalled)}
+        >
+          {t("显示已安装")}
+          {catalog && installedMarketCount > 0 ? <span className="plugin-chip-count">{installedMarketCount}</span> : null}
+        </button>
+        {sources.length > 1 ? (
           <Select
             className="plugin-source-select"
             aria-label={t("插件源")}
@@ -502,8 +521,8 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
               ...sources.map((source) => ({ value: source.id, label: sourceName(source), meta: String(sourceCounts[source.id] ?? 0) })),
             ]}
           />
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
     {typeFilter !== "apps" && categories.length > 1 && <div className="hob-chips plugin-category-filter"><button className={`hob-chip${category === "all" ? " on" : ""}${(categoryCounts.all ?? 0) === 0 ? " is-empty" : ""}`} onClick={() => updateCategory("all")}>{t("全部")}<span className="plugin-chip-count">{categoryCounts.all ?? 0}</span></button>{categories.map(slug => { const count = categoryCounts[slug] ?? 0; return <button key={slug} className={`hob-chip${category === slug ? " on" : ""}${count === 0 ? " is-empty" : ""}`} onClick={() => updateCategory(slug)}>{categoryName(slug)}<span className="plugin-chip-count">{count}</span></button>; })}</div>}
     {!catalog && loading ? (
@@ -513,6 +532,12 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
     ) : catalog && !shown.length && !shownApps.length ? (
       (query.trim() || sourceFilter !== "all" || typeFilter !== "all" || category !== "all") ? (
         <FilterEmpty onReset={resetFilters} />
+      ) : !showInstalled && installedMarketCount > 0 ? (
+        <EmptyState
+          icon="plugin"
+          title={t("市场里的插件和应用都已安装")}
+          action={{ label: t("显示已安装"), onClick: () => updateShowInstalled(true) }}
+        />
       ) : (
         <EmptyState
           icon="plugin"
@@ -616,7 +641,7 @@ export function Plugins({ narrow, leaving }: { narrow: boolean; leaving: boolean
   </>;
   return <main className={`setpage plugins${narrow ? " narrow" : ""}${leaving ? " leaving" : ""}`}>
     {narrow ? <div className="sethead"><button className="hob-icon-btn" title={inSubView ? t("返回插件") : t("返回 Hob")} aria-label={inSubView ? t("返回插件") : t("返回 Hob")} onClick={() => installing ? (clearPluginInstallProgress(installing.item.id), setInstalling(null)) : marketAppDetail ? setMarketAppDetail(null) : marketDetail ? setMarketDetail(null) : s.pluginId ? openPlugins() : closePlugins()}><Icon name="left" size={17} /></button><span className="t">{t("插件")}</span>{!inSubView && (s.pluginPage === "market" ? plus : s.pluginPage === "installed" ? <button className="hob-icon-btn" title={t("添加自定义 MCP")} aria-label={t("添加自定义 MCP")} onClick={() => openPlugins(null, "new")}><Icon name="plus" size={18} /></button> : null)}</div> : null}
-    {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
+    {(!narrow || !inSubView) ? <PluginNav narrow={narrow} page={s.pluginPage} pluginId={s.pluginId} view={view} catalog={catalog} marketCount={marketTabCount} pluginUpdates={s.pluginUpdates} onSelectMarket={() => { setMarketDetail(null); setMarketAppDetail(null); if (installing) { clearPluginInstallProgress(installing.item.id); setInstalling(null); } }} /> : null}
     <section ref={mainRef} className="setmain plugin-main">{s.pluginId ? <PluginDetail id={s.pluginId} /> : installing ? <PluginInstallView item={installing.item} progress={s.pluginInstall[installing.item.id]} host={view?.providerHost} done={installing.done} error={installing.error} onBack={() => { clearPluginInstallProgress(installing.item.id); setInstalling(null); }} onOpenPlugin={() => { const id = installing.item.id; clearPluginInstallProgress(id); setInstalling(null); openPlugins(id); }} onRetry={() => void startInstall(installing.item)} /> : marketAppDetail ? <AppMarketDetail item={marketAppDetail} sourceLabel={sourceName({ id: marketAppDetail.source, name: marketAppDetail.sourceName })} assistants={s.assistants} busy={installBusy} error={error} onBack={() => setMarketAppDetail(null)} onInstall={(opts) => void startInstallApp(marketAppDetail, opts)} /> : marketDetail ? <PluginPreInstallDetail item={marketDetail} sourceLabel={sourceName({ id: marketDetail.source ?? "", name: marketDetail.sourceName ?? "" })} sourceSubtitle={marketDetail.sourceSubtitle} error={error} busy={installBusy} onBack={() => setMarketDetail(null)} onInstall={() => void startInstall(marketDetail)} /> : <div className="plugin-content">{landing}</div>}</section>
     {sourceDialog && <SourceDialog sources={sources} refresh={refresh} onClose={() => setSourceDialog(false)} />}
   </main>;

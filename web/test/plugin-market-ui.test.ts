@@ -90,11 +90,11 @@ describe("插件页分类数量与市场分页", () => {
     expect(await page.locator(".plugin-grid .plugin-card").count()).toBe(expectedCommunityApps);
     expect(await sourceSelect.textContent()).toContain(String(expectedCommunityApps));
 
-    // 回到全部来源 + 全部类型，输入搜索词「代码」，核对类型、分类、来源数量
+    // 回到全部来源 + 全部类型，输入搜索词「日志」，核对类型、分类、来源数量
     await sourceSelect.click();
     await page.locator('.select-popup [role="option"]', { hasText: "全部来源" }).click();
     await page.locator(".plugin-type-seg button").first().click();
-    await page.locator(".plugin-search input").fill("代码");
+    await page.locator(".plugin-search input").fill("日志");
     const searchAll = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
     expect(searchAll).toBeGreaterThan(0);
     expect(await countAllPages()).toBe(searchAll);
@@ -105,6 +105,42 @@ describe("插件页分类数量与市场分页", () => {
     const expectedDev = Number(await devCatBtn.locator(".plugin-chip-count").textContent());
     await devCatBtn.click();
     expect(await countAllPages()).toBe(expectedDev);
+  });
+
+  it("默认不显示已安装的插件和应用，打开「显示已安装」后显示并同步更新各选项数量", async () => {
+    await openMarket(1440, 900);
+
+    const installedToggle = page.locator(".plugin-installed-toggle");
+    expect(await installedToggle.getAttribute("aria-checked")).toBe("false");
+
+    // 默认状态下已安装的插件（GitHub、Gmail、密码库、Bitwarden）不出现在市场列表
+    const initialAll = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
+    const initialPlugins = Number(await page.locator(".plugin-type-seg button").nth(1).locator(".plugin-chip-count").textContent());
+    const initialApps = Number(await page.locator(".plugin-type-seg button").nth(2).locator(".plugin-chip-count").textContent());
+    expect(await page.locator(".plugin-grid .plugin-card .plugin-state", { hasText: "已安装" }).count()).toBe(0);
+    expect(await page.locator(".plugin-grid .plugin-card .name", { hasText: /^GitHub$/ }).count()).toBe(0);
+
+    // 默认切到「应用」也不显示已安装的「日常账本」
+    await page.locator(".plugin-type-seg button", { hasText: "应用" }).click();
+    expect(await page.locator(".plugin-grid .plugin-card").count()).toBe(initialApps);
+    expect(await page.locator(".plugin-grid .plugin-card .name", { hasText: "日常账本" }).count()).toBe(0);
+
+    // 打开「显示已安装」：已安装应用出现，类型数量同步增加
+    await installedToggle.click();
+    expect(await installedToggle.getAttribute("aria-checked")).toBe("true");
+    const expandedApps = Number(await page.locator(".plugin-type-seg button").nth(2).locator(".plugin-chip-count").textContent());
+    expect(expandedApps).toBeGreaterThan(initialApps);
+    expect(await page.locator(".plugin-grid .plugin-card").count()).toBe(expandedApps);
+    expect(await page.locator(".plugin-grid .plugin-card .name", { hasText: "日常账本" }).count()).toBe(1);
+
+    // 切回「全部」：已安装插件（如 GitHub、Gmail）也出现，总数等于未安装 + 已安装
+    await page.locator(".plugin-type-seg button").first().click();
+    const expandedAll = Number(await page.locator(".plugin-type-seg button").nth(0).locator(".plugin-chip-count").textContent());
+    const expandedPlugins = Number(await page.locator(".plugin-type-seg button").nth(1).locator(".plugin-chip-count").textContent());
+    expect(expandedPlugins).toBeGreaterThan(initialPlugins);
+    expect(expandedAll).toBeGreaterThan(initialAll);
+    expect(await page.locator(".plugin-grid .plugin-card .name", { hasText: /^GitHub$/ }).count()).toBe(1);
+    expect(await countAllPages()).toBe(expandedAll);
   });
 
   it("每页固定 24 条、卡片尺寸一致、换页后滚回列表顶部，手机端翻页点击区不小于 44px", async () => {

@@ -66,29 +66,31 @@ export function PluginRunModeRow({
   );
 }
 
-/** 凭据插件的「代填两步验证码」开关：打开后 Hob 用密码管理器里存的两步验证密钥算出验证码填进页面，开启两步验证时也由 Hob 把密钥存进去。 */
-export function PluginTotpRow({
-  value,
-  busy = false,
-  onChange,
-}: {
-  value: boolean;
-  busy?: boolean;
-  onChange: (next: boolean) => void;
-}) {
+/** 凭据插件详情页上的一个开关：名字、一两句说明和一个开关。说明要换行（见 plugins.css 的 plugin-switch）。 */
+function CredentialSwitchRow({ name, description, value, busy = false, onChange }: { name: string; description: string; value: boolean; busy?: boolean; onChange: (next: boolean) => void }) {
   return (
     <section className="plugin-section">
       <div className="plugin-list">
-        <div className="plugin-tool plugin-totp">
+        <div className="plugin-tool plugin-switch">
           <div className="tool-info">
-            <div className="tool-name">{t("代填两步验证码")}</div>
-            <div className="tool-desc">{t("打开后，网站要两步验证码时 Hob 用这里存的密钥算出来填好，在网站上开启两步验证时也由 Hob 把密钥存进这里。这样密码和验证码都在 Hob 手里，所以默认关。")}</div>
+            <div className="tool-name">{name}</div>
+            <div className="tool-desc">{description}</div>
           </div>
-          <button type="button" role="switch" className={`tog${value ? "" : " off"}`} aria-label={t("代填两步验证码")} aria-checked={value} disabled={busy} onClick={() => onChange(!value)} />
+          <button type="button" role="switch" className={`tog${value ? "" : " off"}`} aria-label={name} aria-checked={value} disabled={busy} onClick={() => onChange(!value)} />
         </div>
       </div>
     </section>
   );
+}
+
+/** 凭据插件的「代填两步验证码」开关：打开后 Hob 用密码管理器里存的两步验证密钥算出验证码填进页面，开启两步验证时也由 Hob 把密钥存进去。 */
+export function PluginTotpRow({ value, busy = false, onChange }: { value: boolean; busy?: boolean; onChange: (next: boolean) => void }) {
+  return <CredentialSwitchRow name={t("代填两步验证码")} description={t("打开后，网站要两步验证码时 Hob 用这里存的密钥算出来填好，在网站上开启两步验证时也由 Hob 把密钥存进这里。这样密码和验证码都在 Hob 手里，所以默认关。")} value={value} busy={busy} onChange={onChange} />;
+}
+
+/** 声明了能存取通行密钥的凭据插件的「使用通行密钥」开关：打开后 Hob 在用户批准时用这里存的通行密钥代为登录，给网站添加通行密钥时也存进这里。 */
+export function PluginPasskeyRow({ value, busy = false, onChange }: { value: boolean; busy?: boolean; onChange: (next: boolean) => void }) {
+  return <CredentialSwitchRow name={t("使用通行密钥")} description={t("打开后，网站要通行密钥（或安全密钥）时，Hob 在你批准后用这里存的通行密钥登录；你让助手给网站添加通行密钥时，新密钥也存进这里。这样登录的钥匙也在 Hob 手里，所以默认关。")} value={value} busy={busy} onChange={onChange} />;
 }
 
 export function ToolPluginLoginRow({
@@ -582,6 +584,13 @@ export function PluginDetail({ id }: { id: string }) {
         value={item.plugin.fillTotp === true}
         busy={busy}
         onChange={(next) => void run(() => patchPlugin(id, { fillTotp: next }))}
+      />
+    ) : null}
+    {item.supportsPasskeys ? (
+      <PluginPasskeyRow
+        value={item.plugin.usePasskeys === true}
+        busy={busy}
+        onChange={(next) => void run(() => patchPlugin(id, { usePasskeys: next }))}
       />
     ) : null}
 

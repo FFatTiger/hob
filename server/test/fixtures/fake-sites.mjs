@@ -1,7 +1,7 @@
-// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页、开启两步验证的页，给填写登录的端到端测试用。
+// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页、开启两步验证的页、只用通行密钥登录的站，给填写登录的端到端测试用。
 // 每个站点只显示「收到的值对不对」，不回显密码；收到的值留在内存里，由 startFakeSites() 的返回值交给测试核对。
 // 用法：node fake-sites.mjs --port 31882   或 import { startFakeSites } 后 await startFakeSites({ expected })。
-import { createHmac } from "node:crypto";
+import { createHmac, createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
@@ -18,15 +18,70 @@ export function bankTotpCodes(now = Date.now()) {
   return [counter - 1, counter].map((count) => { const message = Buffer.alloc(8); message.writeBigUInt64BE(BigInt(count)); const digest = createHmac("sha1", decode(BANK_TOTP)).update(message).digest(); const offset = digest[digest.length - 1] & 0x0f; const binary = ((digest[offset] & 0x7f) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3]; return String(binary % 1_000_000).padStart(6, "0"); });
 }
 
+/**
+ * 最小的 CBOR 读法（只够解 attestationObject：map、text、bytes、整数、嵌套 map）。
+ * 浏览器在 create() 以后不给单独的 authenticatorData（Chrome 里 response.authenticatorData 是空的），要从 attestationObject 里取。
+ */
+export function readCbor(buffer) {
+  let offset = 0;
+  const head = () => { const byte = buffer[offset++]; return { major: byte >> 5, info: byte & 0x1f }; };
+  const length = (info) => {
+    if (info < 24) return info;
+    const bytes = info === 24 ? 1 : info === 25 ? 2 : info === 26 ? 4 : 8;
+    const value = buffer.subarray(offset, offset + bytes); offset += bytes;
+    return info === 24 ? value[0] : info === 25 ? value.readUInt16BE(0) : info === 26 ? value.readUInt32BE(0) : Number(value.readBigUInt64BE(0));
+  };
+  const item = () => {
+    const { major, info } = head();
+    if (major === 0) return length(info);
+    if (major === 1) return -1 - length(info);
+    if (major === 3) { const size = length(info); const text = buffer.subarray(offset, offset + size).toString("utf8"); offset += size; return text; }
+    if (major === 2) { const size = length(info); const bytes = Buffer.from(buffer.subarray(offset, offset + size)); offset += size; return bytes; }
+    if (major === 4) { const size = length(info); return Array.from({ length: size }, item); }
+    if (major === 5) { const size = length(info); const out = {}; for (let index = 0; index < size; index += 1) { const key = item(); out[typeof key === "string" ? key : String(key)] = item(); } return out; }
+    if (major === 7) { if (info === 20) return false; if (info === 21) return true; if (info === 22) return null; if (info === 23) return undefined; return null; }
+    throw new Error(`CBOR major type ${major} not supported`);
+  };
+  return item();
+}
+
+/** authenticatorData：rpIdHash(32) flags(1) signCount(4) [aaguid(16) credIdLen(2) credId]。 */
+export function parseAuthenticatorData(authData) {
+  const flags = authData[32];
+  const hasAttestedCredential = Boolean(flags & 0x40);
+  const idLength = hasAttestedCredential ? authData.readUInt16BE(53) : 0;
+  return {
+    rpIdHash: authData.subarray(0, 32),
+    flags,
+    userPresent: Boolean(flags & 0x01),
+    userVerified: Boolean(flags & 0x04),
+    backupEligible: Boolean(flags & 0x08),
+    backupState: Boolean(flags & 0x10),
+    signCount: authData.readUInt32BE(33),
+    ...(hasAttestedCredential ? { credentialId: authData.subarray(55, 55 + idLength) } : {}),
+  };
+}
+
+/** 网站验签：authData || sha256(clientDataJSON)，ES256，DER 签名。 */
+export function verifyAssertion({ publicKey, authData, clientDataJSON, signature }) {
+  const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
+  const signed = Buffer.concat([Buffer.from(authData, "base64"), createHash("sha256").update(Buffer.from(clientDataJSON, "base64")).digest()]);
+  try { return verify("sha256", signed, key, Buffer.from(signature, "base64")); } catch { return false; }
+}
+
 /** 一组站点各自的正确凭据：{ forum: { username, password }, community, books }，由调用方（假密码库）给。 */
 export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = {}, onReceived = () => {} } = {}) {
   const received = [];
   const page = (title, body, status = 200) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title>${STYLE}</head><body><h1>${title}</h1>${body}</body></html>`;
   const mark = (ok) => `<span class="${ok ? "ok" : "bad"}">${ok ? "✓ 正确" : "✗ 不正确"}</span>`;
   const form = (action, fields, button = "登录") => `<form method="post" action="${action}">${fields.map(([label, input]) => `<label>${label}${input}</label>`).join("")}<button type="submit">${button}</button></form>`;
-  const readBody = (req) => new Promise((resolve) => { let data = ""; req.on("data", (chunk) => { data += chunk; }); req.on("end", () => resolve(Object.fromEntries(new URLSearchParams(data)))); });
+  const readRawBody = (req) => new Promise((resolve) => { let data = ""; req.on("data", (chunk) => { data += chunk; }); req.on("end", () => resolve(data)); });
   const sessions = new Map();
   let sessionCounter = 0;
+  // passkey.example.org：通行密钥按网站存的公钥和计数（测试用 seedPasskey 预置），登录态另放一份
+  const passkeyStore = new Map();
+  const passkeyUsers = new Map();
+  const passkeyChallenges = new Map();
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -34,7 +89,10 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
     const send = (status, body, headers = {}) => { res.writeHead(status, { "content-type": "text/html; charset=utf-8", ...headers }); res.end(body); };
     if (url.pathname === "/__received") return send(200, JSON.stringify(received), { "content-type": "application/json" });
     const cookies = Object.fromEntries((req.headers.cookie ?? "").split(";").map((part) => part.trim().split("=")).filter((pair) => pair[0]));
-    const body = req.method === "POST" ? await readBody(req) : {};
+    // 表单提交按键值对解，JSON 提交（通行密钥那几步）按 JSON 解
+    const rawBody = req.method === "POST" ? await readRawBody(req) : "";
+    const isJson = String(req.headers["content-type"] ?? "").includes("json");
+    const body = req.method === "POST" ? (isJson ? JSON.parse(rawBody || "{}") : Object.fromEntries(new URLSearchParams(rawBody))) : {};
     const record = (kind, values) => { const entry = { site, kind, at: new Date().toISOString(), ...values }; received.push(entry); onReceived(entry); return entry; };
 
     // ---------- portal.example.net：外层页面在 A 主机，登录框在 accounts.example.org（或 sso.example.org）的跨域 iframe 里 ----------
@@ -323,6 +381,124 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
       }
       return send(404, page("Example 包仓库", "<p>没有这个页面</p>"));
     }
+    // ---------- passkey.example.org：只用通行密钥登录的站。/login?mode=password 是第一次登录用的密码页；登录后 /account/passkeys 添加通行密钥；/login 默认只有一个「用通行密钥登录」按钮 ----------
+    if (site === "passkey.example.org") {
+      const want = expected.passkey ?? {};
+      const rpId = site;
+      const origin = `http://${site}`;
+      const user = () => passkeyUsers.get(cookies.psession ?? "") ?? "";
+      const b64 = (buffer) => Buffer.from(buffer).toString("base64");
+      const script = (extra) => `<script>
+        const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+        const unb64 = (text) => { const b = text.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(b.padEnd(Math.ceil(b.length / 4) * 4, "=")), (c) => c.charCodeAt(0)); };
+        const status = (text) => { document.getElementById("status").textContent = text; };
+        ${extra}
+      </script>`;
+      const newChallenge = () => { const bytes = randomBytes(32); const id = randomBytes(8).toString("hex"); passkeyChallenges.set(id, bytes); return { id, bytes }; };
+      const clientData = (body) => { try { return JSON.parse(Buffer.from(body.clientDataJSON, "base64").toString("utf8")); } catch { return undefined; } };
+      // clientDataJSON 里的 challenge 是 base64url
+      const clientChallenge = (data) => Buffer.from(String(data?.challenge ?? "").replace(/-/g, "+").replace(/_/g, "/"), "base64");
+      if (url.pathname === "/__passkeys" && req.method === "GET") return send(200, JSON.stringify([...passkeyStore.values()]), { "content-type": "application/json" });
+      // 每次点按钮现取一个 challenge（用一次就作废，和真网站一样）
+      if (url.pathname === "/challenge" && req.method === "GET") { const challenge = newChallenge(); return send(200, JSON.stringify({ id: challenge.id, challenge: b64(challenge.bytes) }), { "content-type": "application/json" }); }
+      if (url.pathname === "/logout") return send(302, "", { "set-cookie": "psession=; Path=/; Max-Age=0", location: "/login" });
+      if (url.pathname === "/login" && req.method === "GET") {
+        if (user()) return send(200, page("Example 钥匙站 · 账户", `<p>已登录：${user()}。</p><p><a href="/account/passkeys">通行密钥</a> · <a href="/logout">退出</a></p>`));
+        if (url.searchParams.get("mode") === "password") return send(200, page("Example 钥匙站 · 登录", form("/login", [["用户名", `<input type="email" name="user" autocomplete="username" required>`], ["密码", `<input type="password" name="password" autocomplete="current-password" required>`]])));
+        return send(200, page("Example 钥匙站 · 登录", `<p>这个站只用通行密钥登录，没有密码框。</p><button type="button" id="signin">用通行密钥登录</button><p id="status"></p>${script(`
+          document.getElementById("signin").onclick = async () => {
+            try {
+              const { id: challengeId, challenge } = await (await fetch("/challenge")).json();
+              const credential = await navigator.credentials.get({ publicKey: { challenge: unb64(challenge), timeout: 60000, userVerification: "required" } });
+              const response = credential.response;
+              const res = await fetch("/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId, id: b64(credential.rawId), userHandle: response.userHandle ? b64(response.userHandle) : "", authData: b64(response.authenticatorData), clientDataJSON: b64(response.clientDataJSON), signature: b64(response.signature) }) });
+              const result = await res.json();
+              status(result.ok ? "登录成功，欢迎 " + result.user + "。" : "登录失败：" + result.reason);
+            } catch (error) { status("没有验成：" + error.name); }
+          };
+        `)}`));
+      }
+      // 密码页提交（表单）
+      if (url.pathname === "/login" && req.method === "POST" && !isJson) {
+        const ok = (!want.username || body.user === want.username) && Boolean(want.password) && body.password === want.password;
+        record("login", { username: body.user, usernameOk: ok, passwordOk: ok, passwordLength: body.password?.length ?? 0 });
+        if (!ok) return send(200, page("Example 钥匙站 · 登录", "<p>用户名或密码不对。</p>"));
+        const id = `p${++sessionCounter}`; passkeyUsers.set(id, body.user);
+        return send(302, "", { "set-cookie": `psession=${id}; Path=/`, location: "/account/passkeys" });
+      }
+      // 通行密钥登录提交（JSON）：验签、核计数
+      if (url.pathname === "/login" && req.method === "POST") {
+        const challenge = passkeyChallenges.get(String(body.challengeId ?? ""));
+        passkeyChallenges.delete(String(body.challengeId ?? ""));
+        const data = clientData(body);
+        const fail = (reason) => { record("passkey-login", { ok: false, reason, userHandle: body.userHandle }); return send(200, JSON.stringify({ ok: false, reason }), { "content-type": "application/json" }); };
+        if (!challenge || !data || data.type !== "webauthn.get" || !challenge.equals(clientChallenge(data))) return fail("challenge 不对");
+        if (data.origin !== origin) return fail(`origin 不对：${data.origin}`);
+        const authData = Buffer.from(body.authData ?? "", "base64");
+        if (authData.length < 37) return fail("authenticatorData 太短");
+        const parsed = parseAuthenticatorData(authData);
+        if (!parsed.rpIdHash.equals(createHash("sha256").update(rpId).digest())) return fail("rpId 对不上");
+        if (!parsed.userPresent || !parsed.userVerified) return fail("用户不在场或没验证");
+        const stored = [...passkeyStore.values()].find((entry) => entry.userHandle === body.userHandle && entry.credentialId === body.id);
+        if (!stored) return fail("没有这把通行密钥");
+        if (parsed.signCount <= stored.counter) return fail(`计数没有增加（${parsed.signCount} ≤ ${stored.counter}）`);
+        if (!verifyAssertion({ publicKey: stored.publicKey, authData: body.authData, clientDataJSON: body.clientDataJSON, signature: body.signature })) return fail("签名不对");
+        stored.counter = parsed.signCount;
+        const id = `p${++sessionCounter}`; passkeyUsers.set(id, stored.userName);
+        record("passkey-login", { ok: true, userHandle: body.userHandle, signCount: parsed.signCount, user: stored.userName });
+        return send(200, JSON.stringify({ ok: true, user: stored.userName }), { "content-type": "application/json", "set-cookie": `psession=${id}; Path=/` });
+      }
+      if (url.pathname === "/account/passkeys" && req.method === "GET") {
+        if (!user()) return send(302, "", { location: "/login" });
+        const handle = b64(createHash("sha256").update(user()).digest().subarray(0, 16));
+        const mine = [...passkeyStore.values()].filter((entry) => entry.userName === user()).map((entry) => `<li>${entry.name}</li>`).join("");
+        return send(200, page("Example 钥匙站 · 通行密钥", `<p>已登录：${user()}。</p><p>已有的通行密钥：</p><ul>${mine || "<li>（没有）</li>"}</ul><form id="add" onsubmit="return false"><label>给新密钥起个名字<input type="text" name="name" value="" placeholder="比如 Hob" required></label><button type="button" id="addkey">添加通行密钥</button></form><p id="status"></p>${script(`
+          document.getElementById("addkey").onclick = async () => {
+            const name = document.querySelector('#add input[name=name]').value.trim();
+            if (!name) { status("先给密钥起个名字"); return; }
+            try {
+              const { id: challengeId, challenge } = await (await fetch("/challenge")).json();
+              const credential = await navigator.credentials.create({ publicKey: {
+                challenge: unb64(challenge), rp: { id: location.hostname, name: "Example 钥匙站" },
+                user: { id: unb64(${JSON.stringify(handle)}), name: ${JSON.stringify(user())}, displayName: ${JSON.stringify(user())} },
+                pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: 60000,
+                authenticatorSelection: { residentKey: "required", userVerification: "required" }, attestation: "none",
+              } });
+              const response = credential.response;
+              const res = await fetch("/account/passkeys", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId, name, id: b64(credential.rawId), attestationObject: b64(response.attestationObject), clientDataJSON: b64(response.clientDataJSON), publicKey: b64(response.getPublicKey()) }) });
+              const result = await res.json();
+              status(result.ok ? "通行密钥「" + name + "」已添加" : "没有添加：" + result.reason);
+            } catch (error) { status("没有创建：" + error.name); }
+          };
+        `)}`));
+      }
+      // 添加通行密钥提交（JSON）：从 attestationObject 里取 authenticatorData 核对，存下公钥
+      if (url.pathname === "/account/passkeys" && req.method === "POST") {
+        const currentUser = user();
+        if (!currentUser) return send(401, JSON.stringify({ ok: false, reason: "没有登录" }), { "content-type": "application/json" });
+        const challenge = passkeyChallenges.get(String(body.challengeId ?? ""));
+        passkeyChallenges.delete(String(body.challengeId ?? ""));
+        const data = clientData(body);
+        const fail = (reason) => { record("passkey-register", { ok: false, reason, name: body.name }); return send(200, JSON.stringify({ ok: false, reason }), { "content-type": "application/json" }); };
+        if (!challenge || !data || data.type !== "webauthn.create" || !challenge.equals(clientChallenge(data))) return fail("challenge 不对");
+        if (data.origin !== origin) return fail(`origin 不对：${data.origin}`);
+        let attestation;
+        try { attestation = readCbor(Buffer.from(body.attestationObject ?? "", "base64")); } catch { return fail("attestationObject 解不开"); }
+        const authData = attestation?.authData;
+        if (!Buffer.isBuffer(authData) || authData.length < 37) return fail("authenticatorData 太短");
+        const parsed = parseAuthenticatorData(authData);
+        if (!parsed.rpIdHash.equals(createHash("sha256").update(rpId).digest())) return fail("rpId 对不上");
+        if (!parsed.userPresent || !parsed.userVerified || !parsed.credentialId) return fail("flags 不对");
+        if (b64(parsed.credentialId) !== body.id) return fail("credentialId 对不上");
+        const existing = [...passkeyStore.values()].find((entry) => entry.userName === currentUser);
+        const userHandleBytes = existing?.userHandleBytes ?? createHash("sha256").update(currentUser).digest().subarray(0, 16);
+        passkeyStore.set(String(body.id), { credentialId: String(body.id), publicKey: String(body.publicKey), counter: parsed.signCount, name: String(body.name), userName: currentUser, userHandle: b64(userHandleBytes), userHandleBytes });
+        record("passkey-register", { ok: true, name: body.name, signCount: parsed.signCount, user: currentUser });
+        return send(200, JSON.stringify({ ok: true }), { "content-type": "application/json" });
+      }
+      return send(404, page("Example 钥匙站", "<p>没有这个页面</p>"));
+    }
+
     return send(404, page("没有这个站点", `<p>${site}${url.pathname}</p>`));
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, host, resolve); });
@@ -330,6 +506,9 @@ export async function startFakeSites({ port = 0, host = "127.0.0.1", expected = 
   return {
     url: `http://${host}:${actual}`,
     received,
+    /** 给 passkey.example.org 预置一把通行密钥（网站这边的公钥和计数；私钥由测试自己生成并写进假密码库）。 */
+    seedPasskey: ({ userHandle, credentialId, publicKey, counter = 0, userName }) => { passkeyStore.set(String(credentialId), { credentialId: String(credentialId), publicKey: String(publicKey), counter: Number(counter), name: "预置", userName, userHandle: String(userHandle), userHandleBytes: Buffer.from(String(userHandle), "base64") }); },
+    passkeys: () => [...passkeyStore.values()].map(({ userHandleBytes: _bytes, ...entry }) => ({ ...entry })),
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
 }

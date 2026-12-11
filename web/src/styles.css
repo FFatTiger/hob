@@ -4710,24 +4710,20 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .app.preview-full > .chat { display: none; }
 /* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页保持原宽纯 transform 滑出去。
    宽页（任务、文件）打开时右栏即时变宽（.panelwrap.wide），对话区不被盖住。z-index 要压过根页吸顶的头部和标签（2）。 */
-.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-base); width: max(100%, 360px); will-change: transform; animation: layer-in var(--t-slow) var(--ease-in); }
+.panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-base); width: max(100%, 360px); will-change: transform; }
 .panel-layer.wide { width: 100%; }
-.panel-layer.instant:not(.leaving) { animation: none; }
 .panelwrap.off .panel-layer { box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 /* 退场层无论回到普通右栏还是回首页，都锁定退出前的精确像素宽度，绝不跟着父容器重排 */
 .panelwrap:not(.full) > .panel-layer.leaving { width: var(--leave-w, 360px); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 @media (min-width: 768px) and (max-width: 1040px) {
   .panelwrap:not(.off):not(.full):not(.wide) { width: clamp(280px, 34vw, 360px); }
 }
-.panel-layer.leaving, .mlayer.leaving { animation: layer-out var(--t-mid) var(--ease-out) forwards; }
 /* 滑出去的层不接点击：盖一层透明的，不用 pointer-events（它会往下继承，长任务几千个节点都得重算样式） */
 .panel-layer.leaving::after, .mlayer.leaving::after { content: ""; position: absolute; inset: 0; z-index: var(--z-menu); }
 .panel-layer .panel { width: 100%; height: 100%; }
-.mlayer { position: fixed; inset: 0; z-index: var(--z-float); will-change: transform; animation: layer-in var(--t-slow) var(--ease-in); }
+.mlayer { position: fixed; inset: 0; z-index: var(--z-float); will-change: transform; }
 .jd-covered { flex: 1; min-height: 0; background: var(--panel); }
 .mlayer .mfull, .mlayer .fpwrap, .mlayer .jd-overlay .jd, .mlayer .fp { animation: none; }
-@keyframes layer-in { from { transform: translateX(100%); } }
-@keyframes layer-out { to { transform: translateX(100%); } }
 .panelwrap > .panel {
   position: absolute;
   right: 0;
@@ -4843,15 +4839,17 @@ button:not(:disabled):active {
   transform: translateX(100%);
   transition: transform var(--t-mid) var(--ease-out), opacity var(--t-mid) var(--ease-out);
 }
-.mfull {
-  animation: sheet-up var(--t-slow) var(--ease-in);
-}
 .mfull.leaving {
   pointer-events: none;
-  animation: sheet-out var(--t-mid) var(--ease-out) forwards;
 }
 
 /* 设置整页：桌面左侧分栏导航 + 右侧内容；手机先列表再进入 */
+@keyframes page-out {
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
 .setpage {
   position: fixed;
   inset: 0;
@@ -4861,7 +4859,7 @@ button:not(:disabled):active {
 }
 .setpage.leaving {
   pointer-events: none;
-  animation: drawer-out var(--t-mid) var(--ease-out) forwards;
+  animation: page-out var(--t-mid) var(--ease-out) forwards;
 }
 /* 电脑上这些整页是竖栏上平级的去处：原地淡入淡出，不从右边滑进来（那是手机「点进下一层」的动作） */
 @keyframes leave-fade {
@@ -7541,7 +7539,7 @@ button.screen,
     opacity: 1;
   }
   .upd:not(:disabled):active { transform: translateX(-50%); }
-  .mpane.chat:not(.out), .setpage:not(.leaving), .mfull:not(.leaving),
+  .mpane.chat:not(.out), .setpage:not(.leaving),
   .jd-overlay:not(.leaving) .jd, .jd-embedded, .fp-embedded, .fpwrap:not(.leaving) .fp, .tools.menu,
   .amenu, .tzlist, .toast, .hov.enter, .hov.enter-right, .b.enter, .att.enter, .imgcard.enter {
     animation: enter-fade var(--t-fast) linear !important;

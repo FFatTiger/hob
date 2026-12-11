@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { getAvatarSeries } from "../../shared/avatar-series.ts";
 import { t } from "../../shared/i18n.ts";
 import { AssistantMenu } from "./components/AssistantMenu.tsx";
@@ -20,7 +20,7 @@ import { AssistantSidebar, GroupSidebar, MobileAssistantTopics, MobileTopics } f
 import { Home } from "./components/Home.tsx";
 import { FeedPage, FeedWatchPage } from "./components/HomeBoard.tsx";
 import { assistantSidebarFor, groupSidebarFor } from "./topics.ts";
-import { useLeave } from "./motion.ts";
+import { useLayerMotion, useLeave } from "./motion.ts";
 import { applyUpdate } from "./pwa.ts";
 import { gonePages, layerList, pageKey, panelAssistant, panelDesk, type GonePage } from "./panel-stack.ts";
 import { setSideCrowded, backPanel, closeLoginDesktop, finishLoginDesktop, panelLogin, goHome, loadDesktopWidth, loadSideWidth, openAssistant, openGroup, saveDesktopWidth, saveSideWidth, shallow, start, tick, togglePanel, toggleSideCollapsed, useAppSelect, type NoticeItem, type PanelPage, type State } from "./store.ts";
@@ -57,6 +57,28 @@ function useLayers(stack: PanelPage[], owner: string | null, panelWidth: number)
     ...entry,
     leaveWidth: entry.leaving ? widthByKey.get(pageKey(entry.page)) : undefined,
   }));
+}
+
+function LayerBox({
+  className,
+  style,
+  leaving,
+  instant,
+  children,
+}: {
+  className: string;
+  style?: CSSProperties;
+  leaving: boolean;
+  instant?: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayerMotion(ref, { kind: "layer", leaving, instant });
+  return (
+    <div ref={ref} className={className} style={style}>
+      {children}
+    </div>
+  );
 }
 
 function isOpaqueWidePage(page: PanelPage): boolean {
@@ -387,11 +409,11 @@ function AppShell() {
     return idx >= 0 && s.panelStack.slice(idx + 1).some(isOpaqueWidePage);
   };
   const mobileLayers = layers.map(({ page, leaving }) => (
-    <div key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`}>
+    <LayerBox key={pageKey(page)} className={`mlayer${leaving ? " leaving" : ""}`} leaving={leaving}>
       {page.kind === "file" ? <FilePreviewOverlay page={page} leaving={leaving} />
         : page.kind === "job" || page.kind === "jobs" ? <JobOverlay page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
         : <Sheet page={page} leaving={leaving} />}
-    </div>
+    </LayerBox>
   ));
   if (s.phase === "login") return <Login />;
 
@@ -574,15 +596,17 @@ function AppShell() {
         {/* 首页右栏是收起的：不渲染根页，免得回首页那一刻在滑出去的面板里重画一遍主助手的资料 */}
         {home ? null : <Panel page={null} />}
         {layers.map(({ page, leaving, leaveWidth }) => (
-          <div
+          <LayerBox
             key={pageKey(page)}
             className={`panel-layer${page.kind === "file" || page.kind === "job" || page.kind === "jobs" ? " wide" : ""}${page.kind === "job" && page.instant ? " instant" : ""}${leaving ? " leaving" : ""}`}
             style={leaving && leaveWidth ? { ["--leave-w" as string]: `${leaveWidth}px` } : undefined}
+            leaving={leaving}
+            instant={page.kind === "job" && Boolean(page.instant)}
           >
             {page.kind === "file" ? <FilePreviewOverlay embedded page={page} leaving={leaving} />
               : page.kind === "job" || page.kind === "jobs" ? <JobOverlay embedded page={page} leaving={leaving} covered={isCoveredJob(page, leaving)} />
               : <Panel page={page} leaving={leaving} />}
-          </div>
+          </LayerBox>
         ))}
       </div>
       <AssistantMenu />

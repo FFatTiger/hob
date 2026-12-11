@@ -21,4 +21,7 @@ export const cardsEn: Record<string, string> = {
   "选择日期": "Select date",
   "Hob · 设置密钥": "Hob · Set Secret",
   "内容只保存到本机，助手看不到": "Saved locally only; not visible to the assistant",
+  "已提交": "Submitted",
+  "已选 {count} 项": "{count} selected",
+  "有 {count} 项需要检查": "{count} field(s) need attention",
 };

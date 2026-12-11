@@ -4869,6 +4869,7 @@ button:not(:disabled):active {
 .setpage {
   position: fixed;
   inset: 0;
+  z-index: var(--z-float);
   display: flex;
   background: var(--bg);
   animation: page-in var(--t-slow) var(--ease-in);
@@ -4877,11 +4878,12 @@ button:not(:disabled):active {
   pointer-events: none;
   animation: page-out var(--t-mid) var(--ease-out) forwards;
 }
-/* 电脑上这些整页是竖栏上平级的去处：原地淡入淡出，不从右边滑进来（那是手机「点进下一层」的动作） */
+/* 电脑上这些整页是竖栏上平级的去处：让出左边 72px 竖栏，原地淡入淡出，不从右边滑进来（那是手机「点进下一层」的动作） */
 @keyframes leave-fade {
   to { opacity: 0; }
 }
 .setpage:not(.narrow) {
+  left: 72px;
   animation: enter-fade var(--t-mid) var(--ease-in);
 }
 .setpage.leaving:not(.narrow) {

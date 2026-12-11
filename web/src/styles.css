@@ -4638,15 +4638,18 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .focus-job span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .focus-job small { white-space: nowrap; }
 .side-expand { position: absolute; left: 16px; top: 12px; pointer-events: auto; }
-/* 任务、文件打开时的宽度：给左栏和对话区（至少 420）留够，剩下的给右栏，360 到 640 之间 */
+/* 任务、文件打开时的宽度：视口够宽（>= 852px）时给左栏和对话区（至少 420）留够，剩下的给右栏，360 到 640 之间 */
 .panelwrap.wide.page { width: clamp(360px, calc(100vw - 72px - min(var(--panel-side-w, 296px), max(248px, calc(100vw - 72px - 780px))) - 420px), 640px); }
 .panelwrap.wide.page[data-side-hidden] { width: clamp(360px, calc(100vw - 72px - 420px), 640px); }
 .panelwrap.full { flex: 1; width: auto; min-width: 0; }
 .app.preview-full > .chat { display: none; }
 /* 右栏的页一层层盖上去：只有新页从右边滑进来，下面那页不动、不隐藏；退出时这一页保持原宽纯 transform 滑出去。
-   宽页（任务、文件）打开时右栏即时变宽（.panelwrap.wide），对话区不被盖住。z-index 要压过根页吸顶的头部和标签（2）。 */
+   宽页（任务、文件）在视口 >= 852px 时右栏即时变宽（.panelwrap.wide.page），对话区不被盖住；
+   视口 < 852px（左栏收起后加上 420px 对话与 360px 宽页仍放不下）时，宽页加上 .overlay 从左边图标栏右缘（72px）盖到窗口右缘，对话保持原宽不重排。
+   z-index 要压过根页吸顶的头部和标签（2）。 */
 .panel-layer { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-base); width: max(100%, 360px); will-change: transform; animation: layer-in var(--t-slow) var(--ease-in); }
 .panel-layer.wide { width: 100%; }
+.panelwrap:not(.full) > .panel-layer.wide.overlay { z-index: var(--z-float); width: calc(100vw - 72px); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 .panel-layer.instant:not(.leaving) { animation: none; }
 .panelwrap.off .panel-layer { box-shadow: -18px 0 48px rgba(0, 0, 0, 0.1); }
 /* 退场层无论回到普通右栏还是回首页，都锁定退出前的精确像素宽度，绝不跟着父容器重排 */
@@ -10644,6 +10647,18 @@ main.home { align-items: flex-start; }
     border-left: 0;
     box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-xs);
   }
+  html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer.wide.overlay:not(.leaving) {
+    top: 8px;
+    bottom: 8px;
+    right: 8px;
+    left: auto;
+    height: calc(100% - 16px);
+    width: calc(100vw - 72px - 8px);
+    border-radius: var(--r-xl);
+    border-left: 0;
+    box-shadow: inset 0 0 0 0.5px var(--surface-hairline), var(--shadow-sm), -18px 0 48px rgba(0, 0, 0, 0.1);
+    overflow: hidden;
+  }
   html:not([data-layout="flat"]) .panelwrap:not(.full) > .panel-layer.leaving {
     top: 8px;
     bottom: 8px;
@@ -10923,29 +10938,73 @@ main.home { align-items: flex-start; }
 .app-config pre { margin: 0; padding: var(--sp-2) var(--sp-7) var(--sp-6); overflow-x: auto; color: var(--text2); font-size: var(--fs-sm); line-height: 1.6; }
 
 /* ---------------- 触屏点击区 ----------------
-   手机上的图标按钮、发送键、开关、小叉往往只有 20–40px。可点范围补到 44×44，
+   触屏或窄屏上的图标按钮、筛选胶囊、发送键、操作文字链接往往只有 17–40px。可点范围补到 44×44，
    样子一点不变：透明的一层伪元素盖在控件周围，命中区变大，画出来的还是原来那个。
-   横排里前后只隔几像素的（头部图标、分段、翻页、图片查看条）只往上下扩，横向不动，
-   不然两个控件的命中区会互相盖住，点左边那个反而落到右边。 */
-@media (max-width: 767px) {
+   横排或竖排相邻控件间距不够两边各扩一半时，只扩到中线或只把高度撑到 44，不让一个控件吃掉旁边控件的点击；
+   横向滚动容器内向下垫出与负边距抵消，避免伪元素被裁切。 */
+@media (pointer: coarse), (max-width: 767px) {
   .me,
-  .hob-icon-btn:not(.chead-btn, .side-expand),
+  .hob-icon-btn:not(.chead-btn, .side-expand, .series-ref .hob-icon-btn),
+  .comp .pl,
+  .mcomp .pl,
   .comp .sendbtn,
   .mcomp .sendbtn,
   .hob-btn,
+  :is(button, a, [role="button"]).hob-chip,
+  .more,
+  .sg,
+  .hs-who,
+  .hs-opt,
+  .hf-foot button,
+  .hf-actions button,
+  .hf-undo,
+  .todobar,
+  .plugin-link,
+  .knowledge-dots:not(.category-dots),
+  .knowledge-source,
+  .knowledge-chip-label,
+  .knowledge-chip-dots,
+  .fold,
+  .feed-watch-entry,
+  .knowledge-filters .select-trigger,
   .seg > button,
   .draft-mode-seg > button,
   .hc-table-switch,
   .iv-bar button,
   .filechip button {
-    position: relative; /* 伪元素的定位基准；自己就是 absolute 的图标键（对话顶栏 .chead-btn、展开左栏 .side-expand）不能放进来，不然被挤回文档流（对话顶栏的返回键跑到中间） */
+    position: relative; /* 伪元素的定位基准；自己就是 absolute 的图标键（.chead-btn、.side-expand、.series-ref .hob-icon-btn、.category-dots）不能放进来，不然被挤回文档流 */
   }
+  .hs-opt { overflow: visible; }
+  /* 横向滚动条（overflow-x: auto）会同时裁掉垂直溢出：下边留足扩出的空间，再用负边距抵消，位置丝毫不挪 */
+  .hob-chips { padding-bottom: 7px; margin-bottom: -5px; }
+  .hob-chips.plugin-categories { padding-bottom: 7px; margin-bottom: -7px; }
+  .ph-sug { padding-top: 5px; padding-bottom: 5px; margin-top: calc(var(--sp-5) - 5px); margin-bottom: -5px; }
+  .knowledge-categories { padding-bottom: 7px; margin-bottom: -5px; }
   .me::after,
   .hob-icon-btn::after,
   .chead-btn::after,
+  .comp .pl::after,
+  .mcomp .pl::after,
   .comp .sendbtn::after,
   .mcomp .sendbtn::after,
   .hob-btn::after,
+  :is(button, a, [role="button"]).hob-chip::after,
+  .more::after,
+  .sg::after,
+  .hs-who::after,
+  .hs-opt::after,
+  .hf-foot button::after,
+  .hf-actions button::after,
+  .hf-undo::after,
+  .todobar::after,
+  .plugin-link::after,
+  .knowledge-dots::after,
+  .knowledge-source::after,
+  .knowledge-chip-label::after,
+  .knowledge-chip-dots::after,
+  .fold::after,
+  .feed-watch-entry::after,
+  .knowledge-filters .select-trigger::after,
   .seg > button::after,
   .draft-mode-seg > button::after,
   .hc-table-switch::after,
@@ -10959,11 +11018,40 @@ main.home { align-items: flex-start; }
   .me::after { inset: -6px; } /* 32 → 44 */
   .hob-icon-btn::after { inset: -5px; } /* 34 → 44 */
   .chead-btn::after { inset: -2px; } /* 40 → 44 */
-  .comp .sendbtn::after { inset: -4px; } /* 36 → 44 */
-  .mcomp .sendbtn::after { inset: -5px; } /* 34 → 44 */
+  .comp .pl::after { inset: -5px -4px -5px -6px; } /* 34 → 44，右侧只扩 4px 到与输入框 8px 间距的中线 */
+  .mcomp .pl::after { inset: -6px -4px -6px -8px; } /* 32 → 44，右侧只扩 4px 到中线 */
+  .comp .sendbtn::after { inset: -4px; } /* 36 → 44，与输入框间距 8px */
+  .mcomp .sendbtn::after { inset: -5px -6px -5px -4px; } /* 34 → 44，左侧只扩 4px 到与输入框 8px 间距的中线 */
+  .todobar::after { inset: -14px 0 -1px; } /* 高 29 → 44；上方待办条与发送键只隔 3px，向下只扩 1px 避免交叉 */
+  .todostrip + .comp-main .pl::after { inset: -2px -4px -10px -8px; }
+  .comp .todostrip + .comp-main .pl::after { inset: -2px -4px -8px -6px; }
+  .todostrip + .comp-main .sendbtn::after { inset: -1px -6px -9px -4px; }
+  .comp .todostrip + .comp-main .sendbtn::after { inset: -1px -4px -7px -4px; }
   .hob-btn::after { inset: -6px 0; } /* 高 32 → 44 */
   .hob-btn-sm::after { inset: -7px 0; } /* 高 30 → 44 */
   .hob-btn-lg::after { inset: -3px 0; } /* 高 38 → 44 */
+  :is(button, a, [role="button"]).hob-chip::after { inset: -7px 0; } /* 高 30 → 44，横向不外扩以免撑大 scrollWidth 并贴紧隔 4px 的相邻胶囊 */
+  .followup-strip .hob-chip::after { inset: -3px 0; } /* 折行时行距 6px，纵向扩到中线 */
+  .more::after { inset: -13.5px -10px; } /* 「全部」24×17 → 44×44 */
+  .home-order-bar .more::after { inset: -13.5px -6px; } /* 「编辑」与「最近活跃」隔 12px，横向扩到中线 */
+  .sg::after { inset: -7px -2.5px; } /* 高 30 → 44 */
+  .ph-sug .sg::after { inset: -5px -2.5px; } /* 手机首页推荐胶囊高 34 → 44，间距 6px */
+  .hs-who::after { inset: -11px 0; } /* 高 22 → 44 */
+  .hs-opt::after { inset: -3px; } /* 等你处理按钮高 38 → 44，间距 8px */
+  .hf-foot button::after { inset: -5px -2px; } /* 动态「聊聊/收藏/不感兴趣」高 34 → 44，间距 4px */
+  .hf-actions button::after { inset: -10px -1px; }
+  .hf-undo::after { inset: -11px -5px; } /* 「撤销」34×22 → 44×44 */
+  .plugin-link::after { inset: -20px -6px -6px; } /* 「去市场」57×18 → 69×44，下方列表隔 12px，向下只扩 6px 到中线 */
+  .knowledge-dots::after { inset: -9px 0; } /* 知识库「…」34×26 → 34×44，紧贴左侧「出处」不横向压住 */
+  .knowledge-source::after { inset: -6px 0; } /* 知识库「出处」40×33 → 40×45 */
+  .knowledge-card-bar .knowledge-source::after,
+  .knowledge-card-bar .knowledge-dots::after { inset: -9px -2px; } /* 网格卡片右上角间距 4px */
+  .knowledge-chip-label::after { inset: -14px 0; } /* 水平已 >= 59px，不外扩以免撑大 scrollWidth */
+  .knowledge-chip-label:not(:only-child)::after { inset: -14px -1px -14px 0; }
+  .knowledge-chip-dots::after { inset: -13px -8px -13px -1px; }
+  .fold::after { inset: -1px 0; } /* 42 → 44 */
+  .feed-watch-entry::after { inset: -5px 0; } /* 35 → 45 */
+  .knowledge-filters .select-trigger::after { inset: -3px 0; } /* 38 → 44 */
   .seg > button::after { inset: -5px 0; } /* 高 34 → 44 */
   .draft-mode-seg > button::after { inset: -9px 0; } /* 高 26 → 44 */
   .hc-table-switch::after { inset: -12.5px -6px; } /* 32×19 → 44×44 */
@@ -10973,8 +11061,10 @@ main.home { align-items: flex-start; }
   .series-ref .hob-icon-btn::after { inset: -12px; } /* 20 → 44 */
   /* 开关的 ::after 是那个圆点，命中区用 ::before */
   .tog::before { content: ""; position: absolute; inset: -11px -3px; } /* 38×22 → 44×44 */
-  /* 头部那排图标只隔 8px：横向各扩 4px 刚好贴着，再扩就互相压住了 */
+  /* 头部与收藏卡片那排图标间距小：横向只扩到中线，不互相压住；最右边那颗右侧无邻接键，可补足 44 */
   .mhead .hob-icon-btn::after { inset: -5px -4px; } /* 34 → 42×44 */
+  .mhead .hob-icon-btn:last-child::after { inset: -5px -6px -5px -4px; } /* 34 → 44×44 */
+  .star-actions .hob-icon-btn::after { inset: -5px 0; } /* 无间距 → 34×44 */
   /* 卡片操作竖着排时只隔 6px，上下各扩 6px 会盖住下面那个按钮 */
   .hc-actions.stack .hob-btn::after { content: none; }
 }

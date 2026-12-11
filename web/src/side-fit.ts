@@ -7,9 +7,13 @@ import { SIDE_WIDTH_DEFAULT, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-re
 const RAIL_WIDTH = 72;
 /**
  * 对话区读得舒服的最窄宽度：比这窄就让出左栏。
- * 和 styles.css 里给对话留的 420px 不是一回事：那是用户硬要三栏都开着时挤到底的下限。
+ * 和对话区硬性下限（420px）不是一回事：那是左栏收起后或用户硬要三栏都开着时挤到底的下限。
  */
 export const CHAT_COMFORT_WIDTH = 520;
+/** 对话区硬性下限：宽页并排挤对话时，左栏收起后至少要留给对话的宽度。 */
+export const CHAT_MIN_WIDTH = 420;
+/** 宽页（任务、任务列表、文件）并排打开时的最窄宽度（styles.css 的 .panelwrap.wide.page clamp 下限）。 */
+export const PAGE_MIN_WIDTH = 360;
 
 /** 右栏现在是哪一种：关着、普通、「正在做」展开、任务和文件这类宽页、云桌面、整页预览。 */
 export type PanelMode = "off" | "normal" | "wide" | "page" | "focus" | "full";
@@ -42,4 +46,13 @@ export function sideCrowded(input: { viewportWidth: number; viewportHeight: numb
 /** 左栏现在藏没藏：用户自己收起的，或者三栏摆不下、用户也没硬要开着的。界面上的展开按钮、快捷键、命令面板都看这个。 */
 export function sideHiddenOf(s: { sideCollapsed: boolean; sideCrowded: boolean; sideOverride: boolean }): boolean {
   return s.sideCollapsed || (s.sideCrowded && !s.sideOverride);
+}
+
+/**
+ * 宽页（任务、任务列表、文件）并排打开时，左栏收起后对话区是否会窄过 420px（视口 < 72 + 360 + 420 = 852px）。
+ * 不够就不再挤对话，改由宽页从图标栏右缘盖在对话上。
+ */
+export function pageOverlayNeeded(viewportWidth: number): boolean {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return false;
+  return viewportWidth - RAIL_WIDTH - PAGE_MIN_WIDTH < CHAT_MIN_WIDTH;
 }

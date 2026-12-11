@@ -1895,4 +1895,214 @@ export async function MiniMaxCn() { return { auth: { provider: "minimax-cn-only"
     expect(byId.get("p-pure-v2")?.error).toMatch(/没有导出任何 OpenCode V1 插件函数/);
     expect(byId.get("p-pure-v2")?.providers).toEqual([]);
   });
+
+  it("api + prompts：暴露 hasAuthorize、保留 password 提问类型、区分带/不带 authorize 的提交与 HTTP 路由", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-api-prompts-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const pluginId = "api-prompts-demo";
+    const pkgName = "fake-api-prompts-auth";
+    const pluginDir = join(home, "plugins", pluginId);
+    const pkgDir = join(pluginDir, "providers-runtime", "node_modules", pkgName);
+    mkdirSync(pkgDir, { recursive: true });
+
+    const integrity = sha512Integrity(Buffer.from(pkgName));
+    writeFileSync(
+      join(pluginDir, "plugin.json"),
+      JSON.stringify({
+        name: pluginId,
+        displayName: "API Prompts Demo",
+        version: "1.0.0",
+        description: "Tests api methods with prompts",
+        extensions: {
+          "com.hob.plugins": {
+            categories: ["providers"],
+            unofficial: true,
+            permissions: ["network"],
+            providers: [{ package: pkgName, version: "1.0.0", integrity }],
+          },
+        },
+      }),
+    );
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: pkgName, version: "1.0.0", type: "module", main: "index.mjs" }));
+    writeFileSync(
+      join(pkgDir, "index.mjs"),
+      `export default async function () {
+  return {
+    async config(cfg) {
+      cfg.provider = cfg.provider || {};
+      cfg.provider["api-prompts-demo"] = {
+        name: "API Prompts Demo",
+        npm: "@ai-sdk/openai-compatible",
+        api: "https://example.invalid/v1",
+        models: { "m-1": { name: "Model 1", limit: { context: 32768, output: 4096 } } },
+      };
+    },
+    auth: {
+      provider: "api-prompts-demo",
+      methods: [
+        {
+          type: "api",
+          label: "Token + Account ID",
+          prompts: [
+            { type: "password", key: "token", message: "API Token", validate: (v) => (v && v.trim() ? undefined : "API Token required") },
+            { type: "text", key: "accountId", message: "Account ID", validate: (v) => (!v || /^[0-9a-f]{32}$/i.test(v.trim()) ? undefined : "Account ID must be 32 hex characters") },
+          ],
+          async authorize(inputs = {}) {
+            const token = String(inputs.token || "").trim();
+            if (!token) return { type: "failed", error: "API Token required" };
+            const accountId = String(inputs.accountId || "").trim();
+            return { type: "success", key: token, metadata: accountId ? { accountId } : {} };
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: "Credential file",
+          prompts: [
+            { type: "text", key: "credentialFile", message: "Absolute path to credential file" },
+          ],
+          async authorize(inputs = {}) {
+            const file = String(inputs.credentialFile || "").trim();
+            if (!file.startsWith("/")) return { type: "failed", error: "invalid credential file path" };
+            return { type: "success", key: "cred-ref-1", metadata: { credentialFile: file } };
+          },
+        },
+        {
+          type: "api",
+          label: "Proxy URL + API Key",
+          placeholder: "sk-...",
+          prompts: [
+            { type: "text", key: "baseURL", message: "Proxy Base URL", placeholder: "http://127.0.0.1:4000" },
+          ],
+        },
+      ],
+    },
+  };
+}
+`,
+    );
+
+    const sysDir = join(home, "system");
+    mkdirSync(sysDir, { recursive: true });
+    const pluginsPath = join(sysDir, "plugins.json");
+    writeFileSync(
+      pluginsPath,
+      JSON.stringify({
+        plugins: [
+          {
+            id: pluginId,
+            version: "1.0.0",
+            source: "official",
+            sourceName: "Hob 官方",
+            enabled: true,
+            tools: {},
+            config: {},
+            approvedCapabilities: { providers: [pkgName], permissions: ["network"], mcpServers: [] },
+          },
+        ],
+      }),
+    );
+
+    const pi = new PiHost({ engineDir: join(home, "system", "engine") });
+    const config = loadConfig(home, { HOB_PASSWORD: "test-password" });
+    const runtime = createRuntime({
+      home,
+      config,
+      pi,
+      providerPlugins: { bunOptions: { bunPath: process.execPath } },
+    });
+    cleanups.push(async () => {
+      await runtime.providerPlugins.close();
+      await runtime.plugins.close();
+    });
+
+    const providers = await runtime.providerPlugins.ensurePluginMetadata(pluginId, true);
+    expect(providers).toHaveLength(1);
+    expect(providers[0].methods.map((m) => ({ type: m.type, keyless: m.keyless ?? false, hasPrompts: m.hasPrompts, hasAuthorize: m.hasAuthorize }))).toEqual([
+      { type: "api", keyless: false, hasPrompts: true, hasAuthorize: true },
+      { type: "api", keyless: true, hasPrompts: true, hasAuthorize: true },
+      { type: "api", keyless: false, hasPrompts: true, hasAuthorize: false },
+    ]);
+
+    // 1. prompt 保留 password 类型，且 HTTP /auth/prompt 返回 hasAuthorize
+    const app = createApp(runtime, { webDir: join(home, "no-web"), home });
+    const login = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "test-password" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+
+    const p1Res = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 0, inputs: {} }),
+    });
+    expect(p1Res.status).toBe(200);
+    const p1Body = (await p1Res.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(p1Body.prompt.type).toBe("password");
+    expect(p1Body.prompt.key).toBe("token");
+    expect(p1Body.hasAuthorize).toBe(true);
+
+    const p2Res = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 0, inputs: { token: "tok-123" } }),
+    });
+    const p2Body = (await p2Res.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(p2Body.prompt.type).toBe("text");
+    expect(p2Body.prompt.key).toBe("accountId");
+    expect(p2Body.hasAuthorize).toBe(true);
+
+    // 2. api + prompts + authorize（无通用 key，仅传 inputs）成功登录并保存 metadata
+    const acctHex = "0123456789abcdef0123456789abcdef";
+    const cfRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 0,
+      inputs: { token: "tok-secret-1", accountId: acctHex },
+    });
+    const cfStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, cfRes.account.id)]);
+    expect(cfStored).toEqual({ type: "api", key: "tok-secret-1", metadata: { accountId: acctHex } });
+
+    // 3. api + keyless + prompts + authorize（无通用 key，仅传 inputs）成功登录
+    const sapRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 1,
+      inputs: { credentialFile: "/etc/demo/sap-key.json" },
+    });
+    const sapStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, sapRes.account.id)]);
+    expect(sapStored).toEqual({ type: "api", key: "cred-ref-1", metadata: { credentialFile: "/etc/demo/sap-key.json" } });
+
+    // 4. api + prompts 无 authorize（LiteLLM 风格）：HTTP /auth/prompt 返回 hasAuthorize: false，text 提问写入 metadata
+    const litePromptRes = await app.request(`/api/plugins/${pluginId}/providers/${pluginId}/auth/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ methodIndex: 2, inputs: {} }),
+    });
+    const litePromptBody = (await litePromptRes.json()) as { prompt: { type: string; key: string }; hasAuthorize: boolean };
+    expect(litePromptBody.prompt.type).toBe("text");
+    expect(litePromptBody.prompt.key).toBe("baseURL");
+    expect(litePromptBody.hasAuthorize).toBe(false);
+
+    await expect(
+      runtime.providerPlugins.signInApiKey({
+        pluginId,
+        providerId: pluginId,
+        methodIndex: 2,
+        inputs: { baseURL: "https://proxy.example.test" },
+      }),
+    ).rejects.toThrow(/请填写 API 密钥/);
+
+    const liteRes = await runtime.providerPlugins.signInApiKey({
+      pluginId,
+      providerId: pluginId,
+      methodIndex: 2,
+      key: "sk-litellm-demo",
+      inputs: { baseURL: "https://proxy.example.test" },
+    });
+    const liteStored = JSON.parse(readSecrets(home)[providerAccountSecretKey(pluginId, pluginId, liteRes.account.id)]);
+    expect(liteStored).toEqual({ type: "api", key: "sk-litellm-demo", metadata: { baseURL: "https://proxy.example.test" } });
+  });
 });

@@ -203,6 +203,64 @@ describe("供应商插件五种登录界面", () => {
     expect(html).toContain("取消");
   });
 
+  it("4b. 带提问框的 API 登录（keyless: false 与 keyless: true）：走统一提问入口，不误出通用密钥框或免登录卡片", () => {
+    const cfHtml = renderToStaticMarkup(
+      <ProviderSignInCard
+        pluginId="cloudflare-workers-ai"
+        provider={baseProvider({
+          name: "Cloudflare Workers AI",
+          providerId: "cloudflare-workers-ai",
+          methods: [{ index: 0, type: "api", label: "Cloudflare API Token", hasPrompts: true, hasAuthorize: true }],
+        })}
+        onSessionChange={noop}
+        onCliChange={noop}
+        onDone={noop}
+        onCancel={noop}
+      />,
+    );
+    expect(cfHtml).toContain("Cloudflare API Token");
+    expect(cfHtml).toContain("按提示填写 Cloudflare Workers AI 的登录信息");
+    expect(cfHtml).toContain("开始登录");
+    expect(cfHtml).not.toContain("API 密钥 *");
+    expect(cfHtml).not.toContain("立即启用");
+
+    const sapHtml = renderToStaticMarkup(
+      <ProviderSignInCard
+        pluginId="sap-aicore"
+        provider={baseProvider({
+          name: "SAP AI Core",
+          providerId: "sap-aicore",
+          methods: [{ index: 0, type: "api", label: "SAP AI Core credential file", keyless: true, hasPrompts: true, hasAuthorize: true }],
+        })}
+        onSessionChange={noop}
+        onCliChange={noop}
+        onDone={noop}
+        onCancel={noop}
+      />,
+    );
+    expect(sapHtml).toContain("SAP AI Core credential file");
+    expect(sapHtml).toContain("开始登录");
+    expect(sapHtml).not.toContain("此供应商支持免登录直接启用");
+    expect(sapHtml).not.toContain("立即启用");
+
+    const pureKeylessHtml = renderToStaticMarkup(
+      <ProviderSignInCard
+        pluginId="zen-free"
+        provider={baseProvider({
+          name: "Zen Free",
+          providerId: "zen-free",
+          methods: [{ index: 0, type: "api", label: "免费使用", keyless: true, hasPrompts: false }],
+        })}
+        onSessionChange={noop}
+        onCliChange={noop}
+        onDone={noop}
+        onCancel={noop}
+      />,
+    );
+    expect(pureKeylessHtml).toContain("此供应商支持免登录直接启用");
+    expect(pureKeylessHtml).toContain("立即启用");
+  });
+
   it("5. 本机客户端检测：写明这是运行 Hob 机器上的登录、安装/重新检测/取消按钮", () => {
     const html = renderToStaticMarkup(
       <ProviderSignInCard
@@ -270,11 +328,19 @@ describe("额度异常、模型缓存回退、更新权限确认与安装视图"
     expect(strip).not.toMatch(/未启动|运行中/);
   });
 
-  it("只能免登录启用的供应商：状态写「已启用」，不说已登录", () => {
+  it("只能免登录启用的供应商：状态写「已启用」，不说已登录；带提问的 keyless 仍视为账号登录", () => {
     const keyless = baseProvider({ methods: [{ index: 0, type: "api", label: "免费使用", keyless: true }], accounts: [{ id: "public", providerId: "demo", authType: "api", displayName: "Public", status: "logged_in", active: true, createdAt: nowIso, updatedAt: nowIso }] });
     const strip = renderToStaticMarkup(<ProviderStatusStrip providers={[keyless]} toolCount={0} />);
     expect(strip).toContain("已启用");
     expect(strip).not.toContain("已登录");
+
+    const keylessWithPrompts = baseProvider({
+      methods: [{ index: 0, type: "api", label: "Credential file", keyless: true, hasPrompts: true, hasAuthorize: true }],
+      accounts: [{ id: "cred-1", providerId: "demo", authType: "api", displayName: "SAP Prod", status: "logged_in", active: true, createdAt: nowIso, updatedAt: nowIso }],
+    });
+    const promptStrip = renderToStaticMarkup(<ProviderStatusStrip providers={[keylessWithPrompts]} toolCount={0} />);
+    expect(promptStrip).toContain("已登录");
+    expect(promptStrip).not.toContain("已启用");
   });
 
   it("模型拉取失败时保留上次缓存模型并显示失败原因", () => {

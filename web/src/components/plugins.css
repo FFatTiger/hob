@@ -297,6 +297,9 @@
 .plugin-err-card { margin-top: var(--sp-6); }
 
 .plugin-seg-wrap { margin-top: var(--sp-6); }
+.plugin-login-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
+.plugin-login-head .plugin-login-title { min-width: 0; }
+.plugin-login-head .plugin-state { flex: none; }
 .plugin-pw { display: flex; align-items: center; gap: var(--sp-4); background: var(--bg); border-radius: var(--r-md); padding: 0 var(--sp-4) 0 var(--sp-6); height: 40px; margin-top: var(--sp-3); }
 .plugin-pw input { border: 0; background: transparent; padding: 0; flex: 1; font-size: var(--fs-base); outline: 0; min-width: 0; }
 .plugin-remote-note { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); background: var(--bg); font-size: var(--fs-sm); color: var(--text2); line-height: 1.55; margin-top: var(--sp-6); }

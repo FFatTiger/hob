@@ -126,7 +126,7 @@ export interface PluginAuthPromptOption {
 }
 
 export interface PluginAuthPromptView {
-  type: "text" | "select";
+  type: "text" | "password" | "select";
   key: string;
   message: string;
   messages?: Record<string, string>;
@@ -143,6 +143,8 @@ export interface PluginAuthMethodView {
   keyless?: boolean;
   placeholder?: string;
   hasPrompts?: boolean;
+  /** 该方式是否声明了 authorize 函数：api + prompts 有 authorize 时凭据由 prompts 收集，不再另要通用 API Key 输入框。 */
+  hasAuthorize?: boolean;
 }
 
 /** 供应商插件的一个已登录账号（不含任何密钥或令牌）。 */

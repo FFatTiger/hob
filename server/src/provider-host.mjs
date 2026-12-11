@@ -325,6 +325,7 @@ function methodsOf(auth) {
       ...(m?.keyless === true ? { keyless: true } : {}),
       ...(typeof m?.placeholder === "string" && m.placeholder ? { placeholder: m.placeholder } : {}),
       hasPrompts: (Array.isArray(m?.prompts) && m.prompts.length > 0) || typeof m?.ask === "function",
+      hasAuthorize: typeof m?.authorize === "function",
     };
   });
 }
@@ -705,7 +706,7 @@ const handlers = {
       if (!appliesPrompt(q, inputs)) continue;
       return {
         prompt: {
-          type: q.type === "select" ? "select" : "text",
+          type: q.type === "select" ? "select" : q.type === "password" ? "password" : "text",
           key: q.key,
           message: q.message ?? q.key,
           ...(q.messages && typeof q.messages === "object" ? { messages: q.messages } : {}),
@@ -744,7 +745,8 @@ const handlers = {
       if (!params.key) return { ok: false, error: "请填写 API 密钥" };
       const plain = {};
       for (const [k, v] of Object.entries(inputs)) {
-        if ((m.prompts ?? []).some((q) => q?.key === k && q.type === "select")) plain[k] = v;
+        const q = (m.prompts ?? []).find((item) => item?.key === k);
+        if (q && q.type !== "password") plain[k] = v;
       }
       const auth = { type: "api", key: params.key, ...(Object.keys(plain).length ? { metadata: plain } : {}) };
       return { ok: true, provider: p.providerId, auth, accountInfo: extractAccountInfo(auth, auth) };

@@ -974,7 +974,8 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         ? Object.fromEntries(Object.entries(body.inputs as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>
         : {};
       const prompt = await runtime.providerPlugins.nextPrompt({ pluginId: id, providerId, methodIndex: body.methodIndex, inputs });
-      return c.json({ prompt });
+      const method = runtime.providerPlugins.pluginProvidersView(id).find((p) => p.providerId === providerId)?.methods[body.methodIndex];
+      return c.json({ prompt, ...(typeof method?.hasAuthorize === "boolean" ? { hasAuthorize: method.hasAuthorize } : {}) });
     } catch (error) { return c.json({ error: pluginError(error) }, 400); }
   });
   app.post("/api/plugins/:id/providers/:providerId/auth/api-key", async c => {

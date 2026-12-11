@@ -118,6 +118,10 @@
 .plugin-tool .tog { border: 0; cursor: pointer; }
 .plugin-tool .tog.off { background: var(--text3); }
 .plugin-tool .tog.off::after { right: auto; left: 3px; }
+/* 凭据插件的「代填两步验证码」：说明有两句，要换行 */
+.plugin-tool.plugin-totp { align-items: flex-start; }
+.plugin-tool.plugin-totp .tog { margin-top: var(--sp-1); }
+.plugin-tool.plugin-totp .tool-desc { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.55; margin-top: var(--sp-2); }
 .plugin-tools-head { display: flex; align-items: baseline; gap: var(--sp-6); }
 .plugin-tools-head h2 { margin: 0; }
 .plugin-filter { margin-left: auto; padding: 0; }

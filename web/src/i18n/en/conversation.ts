@@ -169,6 +169,7 @@ export const conversationEn: Record<string, TranslationEntry> = {
   "网站": "Website",
   "账号": "Account",
   "不允许": "Don't allow",
+  "允许": "Allow",
   "这次允许": "Allow this time",
   "这个网站以后都允许": "Always allow this website",
   "已拒绝": "Denied",

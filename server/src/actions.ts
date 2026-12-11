@@ -15,7 +15,7 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -486,6 +486,7 @@ function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResul
   const { store, bus } = runtime;
   const login = approval.login!;
   if (!login.fillLogin && !login.entry) return { status: 400, body: { error: "这张卡没有「我自己登录」" } };
+  if (login.fillLogin?.passkey?.register) return { status: 400, body: { error: "添加通行密钥的卡没有「我自己登录」" } };
   const switched: Approval = {
     ...approval,
     login: {
@@ -521,7 +522,18 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   let nextFill = { ...fill, ...(selectedId ? { chosenId: selectedId } : {}) };
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
-    reply = `用户没有允许在 ${fill.host} ${fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
+    reply = `用户没有允许在 ${fill.host} ${fill.passkey?.register ? "添加通行密钥" : fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
+  } else if (fill.passkey?.register) {
+    // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
+    try {
+      const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"));
+      nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
+      reply = text;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
+      reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
+    }
   } else if (fill.passkey) {
     // 用通行密钥登录：把这条登录的通行密钥挂到云桌头的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
     try {
@@ -555,9 +567,9 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   return { status: 200, body: { approval: answered } };
 }
 
-/** 通行密钥挂出去以后网站回应了或者超时：结果写在卡上（卡已经答完，只改那一行文字），要让模型知道的事（超时、存不回去、断了）再送一句回助手。 */
-async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome): Promise<void> {
-  const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome);
+/** 通行密钥挂出去以后网站回应了或者超时：结果写在卡上（卡已经答完，只改那一行文字），要让模型知道的事再送一句回助手（出示顺利时不送，注册成功要送）。 */
+async function settlePasskeyApproval(runtime: HobRuntime, approval: Approval, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome, purpose: "present" | "register" = "present"): Promise<void> {
+  const { result, tell } = await settlePasskeyOutcome(runtime, approval.assistantId, candidate, host, outcome, purpose);
   const current = runtime.store.approval(approval.id);
   const fill = current?.login?.fillLogin;
   if (current && fill) {

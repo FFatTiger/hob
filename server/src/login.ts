@@ -4,7 +4,7 @@ import type { Approval, ApprovalOption, FillLoginApproval, FillLoginCandidate, L
 import type { HobRuntime } from "./runtime.ts";
 import { DesktopToolSession, openDesktopBrowser, rememberFilledSecret } from "./desktop-tools.ts";
 import { readLoginAuto, saveLoginAuto } from "./login-auto.ts";
-import { PasskeySession, passkeyWaitMs, trackPasskeySession, type PasskeyOutcome } from "./passkey.ts";
+import { PasskeySession, fromCdpCredential, passkeyWaitMs, trackPasskeySession, type PasskeyOutcome } from "./passkey.ts";
 import { totpCode } from "./totp.ts";
 import {
   URI_MATCH_BASE_DOMAIN,
@@ -476,11 +476,20 @@ export async function presentPasskeyLogin(runtime: HobRuntime, assistantId: stri
   const secret = await runtime.plugins.callCredential(reader, { id: candidate.id });
   const passkeys = readPasskeys(secret.passkeys);
   if (!passkeys.length) throw new Error(`${candidate.providerName} 里这条登录没有存通行密钥。`);
-  const session = await PasskeySession.mount(runtime, assistantId, { uris: candidate.uris, expectedUrl, host, passkeys });
+  const session = await PasskeySession.mount(runtime, assistantId, { uris: candidate.uris, expectedUrl, host, passkeys, purpose: "present" });
   trackPasskeySession(runtime, key, session);
   const scope = matchCandidateUris(candidate.uris, expectedUrl ?? host)?.scope ?? host;
   void session.done.then((outcome) => onOutcome(outcome)).catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
   return { scope, text: passkeyMountedText(candidate.username, host) };
+}
+
+/** 给网站添加通行密钥（add_passkey）：批准后挂上空的认证器，网站创建新钥匙时由它生成私钥，Hob 收到以后存进这条登录。 */
+export async function registerPasskey(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, host: string, expectedUrl: string | undefined, key: string, onOutcome: (outcome: PasskeyOutcome) => Promise<void>): Promise<string> {
+  const session = await PasskeySession.mount(runtime, assistantId, { uris: candidate.uris, expectedUrl, host, passkeys: [], purpose: "create" });
+  trackPasskeySession(runtime, key, session);
+  void session.done.then((outcome) => onOutcome(outcome)).catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
+  const minutes = Math.max(1, Math.round(passkeyWaitMs() / 60_000));
+  return `用户允许了在 ${host} 给 ${candidate.username} 添加通行密钥，Hob 已在这个页面上挂好临时的认证器（${minutes} 分钟内有效）。现在去点页面上的「添加通行密钥」按钮，网站让给密钥起名时填「Hob」；网站要先验证身份（密码或已有的通行密钥）时用 login 完成那一步。网站创建好以后 Hob 会把新钥匙存进 ${candidate.providerName} 的这条登录并摘掉认证器，没等到会告诉你。`;
 }
 
 /** 把通行密钥存回这条登录（合并：出示以后改计数，注册以后加一把）；其余字段先取回来原样带回去，密码只在这次调用的内存里经过。 */
@@ -502,12 +511,22 @@ async function savePasskeys(runtime: HobRuntime, assistantId: string, candidate:
 }
 
 /**
- * 网站回应了或者超时以后：出示 → 把新的计数存回密码管理器；挂出来等登录时网站却注册了一把新钥匙 → 也存回去（不丢）；超时、连接断了 → 只摘掉。
- * result 写在卡上，tell 是要让模型知道的事（存不回去、超时、断了；顺利验证不用告诉模型，它自己看得到页面）。
+ * 网站回应了或者超时以后：出示 → 把新的计数存回密码管理器；注册 → 把网站刚创建的钥匙存进这条登录；挂出来等登录时网站却注册了一把新钥匙 → 也存回去（不丢）；
+ * 超时、连接断了 → 只摘掉。result 写在卡上，tell 是要让模型知道的事（注册成功也要告诉模型，它才知道可以接着做；出示顺利时不打扰模型，它自己看得到页面）。
  */
-export async function settlePasskeyOutcome(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome): Promise<{ result: string; tell?: string }> {
+export async function settlePasskeyOutcome(runtime: HobRuntime, assistantId: string, candidate: FillLoginCandidate, host: string, outcome: PasskeyOutcome, purpose: "present" | "register" = "present"): Promise<{ result: string; tell?: string }> {
   const minutes = Math.max(1, Math.round(passkeyWaitMs() / 60_000));
   const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+  if (outcome.kind === "created") {
+    try {
+      await savePasskeys(runtime, assistantId, candidate, [fromCdpCredential(outcome.credential)]);
+      if (purpose === "register") return { result: `新的通行密钥已存进 ${candidate.providerName}`, tell: `Hob 已把 ${host} 新创建的通行密钥存进 ${candidate.providerName} 的这条登录（${candidate.name} · ${candidate.username}），认证器已摘掉。接下来按页面上的提示做完（有的网站要再验证一次）。` };
+      return { result: `网站创建了一把新的通行密钥 · 已存进 ${candidate.providerName}`, tell: `${host} 没有发起验证，而是创建了一把新的通行密钥（点到的可能是「添加通行密钥」而不是登录），Hob 已把它存进 ${candidate.providerName} 的这条登录，认证器已摘掉。要登录的话回到登录页再调一次 login。` };
+    } catch (error) {
+      const reason = reasonOf(error);
+      return { result: `网站创建了新的通行密钥，但没存进密码管理器：${reason}`, tell: `${host} 创建了一把新的通行密钥，但没存进 ${candidate.providerName}：${reason}。告诉用户在网站上删掉这把密钥，再试一次。` };
+    }
+  }
   if (outcome.kind === "asserted") {
     const { credential } = outcome;
     try {
@@ -518,17 +537,9 @@ export async function settlePasskeyOutcome(runtime: HobRuntime, assistantId: str
       return { result: `已用通行密钥登录，但计数没存回：${reason}`, tell: `${host} 已经用通行密钥验证通过，但新的计数没存进 ${candidate.providerName}：${reason}。告诉用户到密码管理器里核对这条登录的通行密钥，下次验证可能被网站拒。` };
     }
   }
-  if (outcome.kind === "created") {
-    const { credential } = outcome;
-    try {
-      await savePasskeys(runtime, assistantId, candidate, [{ credentialId: credential.credentialId, rpId: credential.rpId, userHandle: credential.userHandle ?? "", keyValue: credential.privateKey, counter: credential.signCount, discoverable: credential.isResidentCredential !== false, ...(credential.userName ? { userName: credential.userName } : {}) }]);
-      return { result: `网站创建了一把新的通行密钥 · 已存进 ${candidate.providerName}`, tell: `${host} 没有发起验证，而是创建了一把新的通行密钥（点到的可能是「添加通行密钥」而不是登录），Hob 已把它存进 ${candidate.providerName} 的这条登录，认证器已摘掉。要登录的话回到登录页再调一次 login。` };
-    } catch (error) {
-      const reason = reasonOf(error);
-      return { result: `网站创建了新的通行密钥，但没存进密码管理器：${reason}`, tell: `${host} 创建了一把新的通行密钥，但没存进 ${candidate.providerName}：${reason}。告诉用户在网站上删掉这把密钥，再试一次。` };
-    }
-  }
-  if (outcome.kind === "timeout") return { result: `${minutes} 分钟内网站没有发起通行密钥验证 · 已摘掉`, tell: `Hob 等了 ${minutes} 分钟，${host} 没有发起通行密钥验证，通行密钥已经摘掉。要再试一次就再调一次 login；网站用的是别的登录方式就照常继续。` };
+  if (outcome.kind === "timeout") return purpose === "register"
+    ? { result: `${minutes} 分钟内网站没有创建通行密钥 · 已摘掉`, tell: `Hob 等了 ${minutes} 分钟，${host} 没有创建新的通行密钥，认证器已摘掉。网站要先验证身份（密码或已有的通行密钥）的话，先用 login 完成那一步，回到添加通行密钥的页面再调一次 add_passkey。` }
+    : { result: `${minutes} 分钟内网站没有发起通行密钥验证 · 已摘掉`, tell: `Hob 等了 ${minutes} 分钟，${host} 没有发起通行密钥验证，通行密钥已经摘掉。要再试一次就再调一次 login；网站用的是别的登录方式就照常继续。` };
   return { result: "连接断了 · 通行密钥已摘掉", tell: `${outcome.reason}，${host} 的通行密钥已经摘掉。用户在接管云桌面的话等他登完；要 Hob 再出示就再调一次 login。` };
 }
 
@@ -592,6 +603,39 @@ export async function preparePasskeyLogin(runtime: HobRuntime, assistantId: stri
   };
 }
 
+/** add_passkey 工具的说明（单聊、群和任务同一句）：只写做什么、参数怎么填。 */
+export const ADD_PASSKEY_DESCRIPTION = "用户让你在网站上给他添加通行密钥（或安全密钥）时用：先打开网站的「添加通行密钥 / 安全密钥」页面再调用，Hob 请用户批准后给这个页面挂上临时的认证器，你去点页面上的添加按钮，网站让给密钥起名时填一个认得出来的名字（比如 Hob）。网站创建好以后 Hob 把新的通行密钥存进密码管理器里这个网站的登录并摘掉认证器，私钥不经过你。网站要先验证身份（密码或已有的通行密钥）时，先用 login 完成那一步。site 写网站网址或名称，不填就按当前页面的网址找；同一个网站存了几个账号时 account 写用户名。";
+
+/**
+ * add_passkey 的决定：要有能存通行密钥的密码管理插件，并且开了「使用通行密钥」；密码管理器里要有这个网站的登录（新钥匙存到它上面）。
+ * 每次都要用户批准（不给「以后都允许」）：批准卡上写清在哪个网站、给哪个账号、存进哪。site 不给就按当前页面的网址找。
+ */
+export async function preparePasskeyAdd(runtime: HobRuntime, assistantId: string, site: string | undefined, account: string | undefined): Promise<LoginPreparation> {
+  const providers = runtime.plugins.credentialProviders(assistantId, "list").filter((provider) => runtime.plugins.credentialRolesForPlugin(provider.pluginId).includes("save") && runtime.plugins.supportsPasskeys(provider.pluginId));
+  if (!providers.length) return { kind: "message", text: "没有能存通行密钥的密码管理插件，Hob 存不了新的通行密钥。请用户在网站上自己添加，用手机或 USB 安全密钥。" };
+  const ready = providers.filter((provider) => runtime.plugins.usesPasskeys(provider.pluginId));
+  if (!ready.length) {
+    const names = [...new Set(providers.map((provider) => provider.providerName))].join("、");
+    return { kind: "message", text: `${names}没开「使用通行密钥」，Hob 不能替用户注册通行密钥。告诉用户：要 Hob 代办，到「插件 → ${names}」打开「使用通行密钥」；不打开就请用户自己在网站上添加，用手机或 USB 安全密钥。` };
+  }
+  const info = await inspect(runtime, assistantId);
+  const siteHost = displayHostOf(info.url) ?? info.host;
+  let candidates = await credentialCandidates(runtime, assistantId, (site ?? "").trim() || info.host, account, info.url);
+  if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+  const matched = matchingCandidates(candidates, info.url).filter((candidate) => ready.some((provider) => provider.pluginId === candidate.provider));
+  if (!matched.length) {
+    if (candidates.length) return { kind: "message", text: `密码管理器里有 ${site} 的登录，但保存的网址（${savedHostsOf(candidates)}）和当前页面 ${siteHost} 对不上，Hob 没有挂认证器。先把网站添加通行密钥的页面打开再调一次。` };
+    return { kind: "message", text: `密码管理器里没有 ${siteHost} 的登录，不知道把新的通行密钥存到哪一条。先用 login 登录一次（没存账号时 Hob 会请用户在卡片上填，存进密码管理器），再回到添加通行密钥的页面调一次。` };
+  }
+  return {
+    kind: "approval",
+    approval: { host: siteHost, pageUrl: info.url, candidates: matched, state: "pending", passkey: { rpIds: [], register: true } },
+    title: t("在 {site} 添加通行密钥", { site: siteHost }),
+    detail: t("Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 {providers} 里的这条登录，助手看不到私钥。", { providers: providerNamesOf(matched) }),
+    passkey: true,
+  };
+}
+
 export function entryDetail(providerName: string): string {
   return `密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进${providerName}再填进登录页，助手看不到。`;
 }
@@ -619,7 +663,9 @@ export function loginCard(prepared: Exclude<LoginPreparation, { kind: "message" 
       options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }],
       login: { site, reason, fillLogin: prepared.approval },
       endTurn: prepared.passkey
-        ? `已请用户批准用通行密钥登录 ${prepared.approval.host}，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。`
+        ? prepared.approval.passkey?.register
+          ? `已请用户批准在 ${prepared.approval.host} 添加通行密钥，这一轮先到这里；用户批准后 Hob 会挂上认证器并告诉你。`
+          : `已请用户批准用通行密钥登录 ${prepared.approval.host}，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。`
         : prepared.totp
           ? `已请用户批准在 ${prepared.approval.host} 填两步验证码，这一轮先到这里；用户批准后 Hob 会填好并告诉你。`
           : `已请用户批准在 ${prepared.approval.host} 填写登录，这一轮先到这里；用户批准后 Hob 会填好并告诉你。`,

@@ -1261,8 +1261,8 @@ export interface FillLoginApproval {
   currentHost?: string;
   candidates: FillLoginCandidate[];
   chosenId?: string;
-  /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证 */
-  passkey?: { rpIds: string[] };
+  /** 用通行密钥登录的批准卡（不是填密码）：批准后 Hob 把这条登录的通行密钥挂到云桌面的浏览器上，等网站发起验证；register 是 add_passkey 的批准卡：挂上空的认证器等网站创建新钥匙，再存进这条登录 */
+  passkey?: { rpIds: string[]; register?: boolean };
   /** self：用户在卡上点了「我自己登录」，卡换成「自己登录」卡的样子，等用户登完 */
   state?: "pending" | "filled" | "rejected" | "mismatch" | "failed" | "self";
   result?: string;

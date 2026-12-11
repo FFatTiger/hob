@@ -152,9 +152,9 @@ export class PasskeySession {
 
   /**
    * 连上当前页面，核对网址（用户批准期间页面可能跳走，对不上按仿冒页处理），挂上认证器，装上这个网站的钥匙。
-   * 坏的私钥不装；一把都装不上时报错。
+   * 坏的私钥不装；出示时一把都装不上报错，注册（purpose 是 create）时挂的就是空的认证器。
    */
-  static async mount(runtime: HobRuntime, assistantId: string, options: { uris: CredentialUri[]; expectedUrl?: string; host: string; passkeys: PasskeyCredential[] }): Promise<PasskeySession> {
+  static async mount(runtime: HobRuntime, assistantId: string, options: { uris: CredentialUri[]; expectedUrl?: string; host: string; passkeys: PasskeyCredential[]; purpose: "present" | "create" }): Promise<PasskeySession> {
     const session = new DesktopToolSession(runtime, assistantId);
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
     try {
@@ -169,11 +169,20 @@ export class PasskeySession {
       const samePage = currentHost === expectedHost && (expectedPort === undefined || (parsed ? portOfUrl(parsed) : "") === expectedPort) && matchCandidateUris(options.uris, currentUrl) !== null;
       if (!samePage) throw new Error(`当前页面是 ${displayHostOf(currentUrl) ?? currentHost}，和保存的网址对不上，可能是仿冒的页面。`);
       const { ok, broken } = usablePasskeys(passkeysForHost(options.passkeys, currentHost));
-      if (!ok.length) throw new Error(broken ? "密码管理器里这条登录的通行密钥不是能用的 P-256 私钥，挂不上。" : `密码管理器里这条登录没有存 ${currentHost} 的通行密钥。`);
+      // Chrome 的虚拟认证器一个网站、一个用户只收一把可发现钥匙（第二把 addCredential 报错，实测）：同一 (rpId, userHandle) 只装列表里的第一把
+      const seenResident = new Set<string>();
+      const loadable = ok.filter((passkey) => {
+        if (passkey.discoverable === false) return true;
+        const key = `${passkey.rpId.toLowerCase()}:${passkey.userHandle}`;
+        if (seenResident.has(key)) return false;
+        seenResident.add(key);
+        return true;
+      });
+      if (!loadable.length && options.purpose !== "create") throw new Error(broken ? "密码管理器里这条登录的通行密钥不是能用的 P-256 私钥，挂不上。" : `密码管理器里这条登录没有存 ${currentHost} 的通行密钥。`);
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("WebAuthn.enable");
       const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-      for (const passkey of ok) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: toCdpCredential(passkey) });
+      for (const passkey of loadable) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: toCdpCredential(passkey) });
       const mounted = new PasskeySession(session, handle.close, cdp, handle.browser, authenticatorId, passkeyWaitMs());
       void mounted.done.then(() => { void mounted.dispose(); });
       return mounted;

@@ -221,6 +221,8 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "{names}里的这条登录没有存两步验证密钥，两步验证码只能你自己填。": "This login in {names} has no 2FA secret stored, so you have to enter the code yourself.",
   "Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。": "Hob takes the 2FA secret from {providers}, works out the current code and fills it in. Assistants never see it.",
   "用通行密钥登录 {site}": "Sign in to {site} with a passkey",
+  "在 {site} 添加通行密钥": "Add a passkey for {site}",
+  "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 {providers} 里的这条登录，助手看不到私钥。": "Once you approve, Hob attaches a temporary authenticator to this page and the assistant clicks the site's “Add passkey”; when the site has created the key, Hob stores it in this login in {providers}. Assistants never see the private key.",
   "Hob 从 {providers} 取出 {site} 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。": "Hob takes the passkey for {site} from {providers} and, once you approve, hands it to the cloud desktop's browser to answer the site. Assistants never see it.",
   "{names}里存了 {site} 的通行密钥，但没开「使用通行密钥」，请你自己登录。要 Hob 以后代办，到「插件 → {names}」打开这个开关。": "{names} holds a passkey for {site}, but “Use passkeys” is off, so please sign in yourself. To let Hob do it from now on, turn the switch on under “Plugins → {names}”.",
   "{names}里的这条登录没有存通行密钥，请你自己登录。": "This login in {names} has no passkey stored, so please sign in yourself.",

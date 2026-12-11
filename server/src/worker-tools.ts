@@ -3,7 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalOption } from "../../shared/types.ts";
 import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
-import { LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -185,6 +185,32 @@ export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment
       const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
       try {
         return ok(await saveTotpFromPage(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account));
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+      }
+    },
+  };
+}
+
+/** Worker 的添加通行密钥工具：批准后 Hob 挂上空的认证器，网站创建好以后存进密码管理器，私钥不经过模型。 */
+export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+  return {
+    name: "add_passkey",
+    label: "添加通行密钥",
+    description: ADD_PASSKEY_DESCRIPTION,
+    parameters: Type.Object({
+      site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+      account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+    }),
+    execute: async (_id, params: any, signal) => {
+      if (sediment) return ok("沉淀时无需调用：把添加通行密钥这一步写进技能，交给助手处理。");
+      const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+      const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+      try {
+        const prepared = await preparePasskeyAdd(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account);
+        if (prepared.kind !== "approval") return prepared.kind === "failed" ? { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true } : ok((prepared as { text: string }).text);
+        const card = loginCard(prepared, prepared.approval.host, prepared.detail);
+        return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, detail: card.detail, options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: prepared.approval.host, reason: card.detail!, fillLogin: prepared.approval } }, signal));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
       }

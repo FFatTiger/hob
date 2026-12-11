@@ -24,8 +24,9 @@ import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CardRecord, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
-import { LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
+import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
 import { newId } from "./ids.ts";
@@ -776,6 +777,38 @@ markdown 里普通的 Markdown（小标题、列表、表格、代码块、链�
         const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
         try {
           return ok(await saveTotpFromPage(runtime, assistantId, site, account));
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : String(error));
+        }
+      },
+    }] : []),
+    ...(passkeysAvailable(runtime, assistantId) ? [{
+      name: "add_passkey",
+      label: "添加通行密钥",
+      description: ADD_PASSKEY_DESCRIPTION,
+      parameters: Type.Object({
+        site: Type.Optional(Type.String({ description: "网站网址或名称，不填就按当前页面的网址找" })),
+        account: Type.Optional(Type.String({ description: "用户名或邮箱，同一个网站存了几个账号时写" })),
+      }),
+      execute: async (_id: string, params: any, signal?: AbortSignal) => {
+        const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
+        const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
+        try {
+          const prepared = await preparePasskeyAdd(runtime, assistantId, site, account);
+          if (prepared.kind !== "approval") return prepared.kind === "failed" ? fail(prepared.text) : ok((prepared as { text: string }).text);
+          const card = loginCard(prepared, prepared.approval.host, prepared.detail);
+          const approval: Approval = {
+            id: newId("q-"), assistantId, title: card.title, detail: card.detail,
+            options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }],
+            status: "pending", source: "router", ...placeFields(place),
+            login: { site: prepared.approval.host, reason: card.detail!, fillLogin: prepared.approval },
+            createdAt: new Date().toISOString(),
+          };
+          store.saveApproval(approval);
+          const delegationId = router.currentDelegation(assistantId, place);
+          if (delegationId) runtime.delegations.addApproval(delegationId, approval.id);
+          await presentApproval(approval, signal);
+          return endTurn(card.endTurn);
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }

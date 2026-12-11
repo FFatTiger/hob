@@ -1,4 +1,4 @@
-// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页、开启两步验证的页，给填写登录的端到端测试用。
+// 假网站：登录、两步登录、注册、改密码、仿冒登录页、只有第三方登录按钮的页、验证码页、开启两步验证的页、只用通行密钥登录的站，给填写登录的端到端测试用。
 // 每个站点只显示「收到的值对不对」，不回显密码；收到的值留在内存里，由 startFakeSites() 的返回值交给测试核对。
 // 用法：node fake-sites.mjs --port 31882   或 import { startFakeSites } 后 await startFakeSites({ expected })。
 import { createHmac, createHash, createPublicKey, randomBytes, verify } from "node:crypto";

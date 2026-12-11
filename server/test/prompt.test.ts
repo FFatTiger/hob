@@ -296,6 +296,14 @@ describe("系统提示词", () => {
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true })).toContain(credentialsPrompt);
       expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
       expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, totpSetupEnabled: true })).toContain(loginLine(true));
+      // 400：有能存取通行密钥的插件时多讲通行密钥（也是交给 login；添加用 add_passkey；没存或没开开关照样出卡说明原因），没有时不提
+      expect(credentialsPrompt).not.toContain("通行密钥");
+      const passkeyPrompt = loginLine(false, true);
+      expect(passkeyPrompt).toContain("网站要用通行密钥或安全密钥登录的时候也交给 login");
+      expect(passkeyPrompt).toContain("没存通行密钥或没开开关时 Hob 照样出卡请用户自己登录，卡上写明原因和开关在哪");
+      expect(passkeyPrompt).toContain("打开它的添加页面后调 add_passkey");
+      expect(buildSystemPrompt(hob.runtime.store, "hob", { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
+      expect(buildWorkerPrompt(hob.runtime.store, job.id, { ...options, desktopEnabled: true, credentialsEnabled: true, passkeysEnabled: true })).toContain(passkeyPrompt);
     } finally { hob.close(); }
   });
 

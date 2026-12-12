@@ -17,7 +17,7 @@ const ELEMENT_ID = /^[A-Za-z][A-Za-z0-9_]{0,19}$/;
 const CARD_TAGS = new Set([
   "markdown", "div", "hr", "img", "table", "form", "column_set", "collapsible_panel", "interactive_container",
   "button", "input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow",
-  "badge", "stat", "item", "progress", "callout", "share",
+  "badge", "stat", "item", "progress", "callout", "share", "trend", "bars", "timeline",
 ]);
 const FIELD_TAGS = new Set(["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"]);
 const INPUT_TYPES = new Set(["text", "multiline_text", "password", "number"]);
@@ -264,6 +264,10 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       if (error) return error;
     }
     if (value.tone !== undefined && !STAT_TONES.has(value.tone as string)) return failure(path, "的 tone 只能是 good、bad、neutral");
+    if (value.trend !== undefined) {
+      if (!Array.isArray(value.trend) || value.trend.length < 3) return failure(path, "的 trend 至少要 3 个数字（近几期的数），少于 3 个不画走势线");
+      if (value.trend.some((point: unknown) => typeof point !== "number" || !Number.isFinite(point))) return typeFailure(path, "trend");
+    }
     return value as CardElement;
   }
   if (tag === "item") {
@@ -362,6 +366,80 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       sum += item.value;
     }
     if (sum <= 0) return failure(path, "各项的 value 之和必须大于 0");
+    return value as CardElement;
+  }
+  if (tag === "trend") {
+    for (const field of ["title", "unit"] as const) if (value[field] !== undefined) {
+      const error = requireText(value, field, path);
+      if (error) return error;
+    }
+    if (value.style !== undefined && value.style !== "line" && value.style !== "bar") return failure(path, "的 style 只能是 line 或 bar");
+    if (!Array.isArray(value.series) || !value.series.length) return typeFailure(path, "series");
+    let pointCount = 0;
+    for (const [index, series] of value.series.entries()) {
+      const seriesPath = `${path}的第 ${index + 1} 条线`;
+      if (!isObject(series)) return failure(seriesPath, "不是对象");
+      if (series.label !== undefined) {
+        const labelError = requireText(series, "label", seriesPath);
+        if (labelError) return labelError;
+      }
+      if (!Array.isArray(series.points) || !series.points.length) return typeFailure(seriesPath, "points");
+      for (const [pointIndex, point] of series.points.entries()) {
+        const pointPath = `${seriesPath}的第 ${pointIndex + 1} 个点`;
+        if (!isObject(point)) return failure(pointPath, "不是对象");
+        const labelError = requireText(point, "label", pointPath);
+        if (labelError) return labelError;
+        if (typeof point.value !== "number" || !Number.isFinite(point.value)) return typeFailure(pointPath, "value");
+        if (point.raw_value !== undefined && typeof point.raw_value !== "string") return typeFailure(pointPath, "raw_value");
+        pointCount += 1;
+      }
+    }
+    if (pointCount < 3) return failure(path, "至少要 3 个数据点才画趋势图（一两个点用条目或一句话说清）");
+    return value as CardElement;
+  }
+  if (tag === "bars") {
+    for (const field of ["title", "unit"] as const) if (value[field] !== undefined) {
+      const error = requireText(value, field, path);
+      if (error) return error;
+    }
+    if (value.sort !== undefined && value.sort !== "asc" && value.sort !== "desc") return failure(path, "的 sort 只能是 asc 或 desc");
+    if (!Array.isArray(value.items) || value.items.length < 2) return failure(path, "的 items 至少要有两项才画条形图");
+    let span = 0;
+    for (const [index, item] of value.items.entries()) {
+      const itemPath = `${path}的第 ${index + 1} 项`;
+      if (!isObject(item)) return failure(itemPath, "不是对象");
+      const labelError = requireText(item, "label", itemPath);
+      if (labelError) return labelError;
+      if (typeof item.value !== "number" || !Number.isFinite(item.value)) return typeFailure(itemPath, "value");
+      if (item.raw_value !== undefined && typeof item.raw_value !== "string") return typeFailure(itemPath, "raw_value");
+      if (item.note !== undefined) {
+        const noteError = requireText(item, "note", itemPath);
+        if (noteError) return noteError;
+      }
+      span += Math.abs(item.value);
+    }
+    if (span === 0) return failure(path, "各项都是 0，没法比大小");
+    return value as CardElement;
+  }
+  if (tag === "timeline") {
+    if (value.title !== undefined) {
+      const error = requireText(value, "title", path);
+      if (error) return error;
+    }
+    if (!Array.isArray(value.events) || !value.events.length) return typeFailure(path, "events");
+    for (const [index, event] of value.events.entries()) {
+      const eventPath = `${path}的第 ${index + 1} 件`;
+      if (!isObject(event)) return failure(eventPath, "不是对象");
+      for (const field of ["time", "title"] as const) {
+        const error = requireText(event, field, eventPath);
+        if (error) return error;
+      }
+      if (event.note !== undefined) {
+        const noteError = requireText(event, "note", eventPath);
+        if (noteError) return noteError;
+      }
+      if (event.tone !== undefined && !BADGE_TONES.has(event.tone as string)) return failure(eventPath, "的 tone 只能是 success、active、warning、danger、neutral");
+    }
     return value as CardElement;
   }
   if (FIELD_TAGS.has(tag)) {

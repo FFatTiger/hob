@@ -8,6 +8,8 @@ export type CardStatTone = "good" | "bad" | "neutral";
 export type CardCalloutTone = "info" | "warning" | "danger";
 export type CardProgressStepStatus = "done" | "current" | "todo";
 export type CardShareStyle = "ring" | "bar";
+export type CardTrendStyle = "line" | "bar";
+export type CardBarsSort = "asc" | "desc";
 export type CardBehavior =
   | { type: "callback"; value?: Record<string, unknown> }
   | { type: "open_url"; default_url: string };
@@ -212,6 +214,8 @@ export interface CardStat extends CardElementBase {
   unit?: CardText;
   note?: CardText;
   tone?: CardStatTone;
+  /** Hob 扩展：近几期的数，数字下面画一条小走势线（少于 3 个点不画）。 */
+  trend?: number[];
 }
 
 export interface CardItem extends CardElementBase {
@@ -264,6 +268,56 @@ export interface CardShare extends CardElementBase {
   items: CardShareItem[];
 }
 
+export interface CardTrendPoint {
+  label: CardText;
+  value: number;
+  /** 模型写的原始数值文本（如 "21.5"、"22℃"），原样显示 */
+  raw_value?: string;
+}
+
+export interface CardTrendSeries {
+  label?: CardText;
+  points: CardTrendPoint[];
+}
+
+export interface CardTrend extends CardElementBase {
+  tag: "trend";
+  title?: CardText;
+  unit?: CardText;
+  style?: CardTrendStyle;
+  series: CardTrendSeries[];
+}
+
+export interface CardBarItem {
+  label: CardText;
+  value: number;
+  /** 模型写的原始数值文本（如 "128"、"-12"、"32%"），原样显示 */
+  raw_value?: string;
+  note?: CardText;
+}
+
+export interface CardBars extends CardElementBase {
+  tag: "bars";
+  title?: CardText;
+  unit?: CardText;
+  /** 按数值大小排序；不写时保持模型写的顺序 */
+  sort?: CardBarsSort;
+  items: CardBarItem[];
+}
+
+export interface CardTimelineEvent {
+  time: CardText;
+  title: CardText;
+  note?: CardText;
+  tone?: CardBadgeTone;
+}
+
+export interface CardTimeline extends CardElementBase {
+  tag: "timeline";
+  title?: CardText;
+  events: CardTimelineEvent[];
+}
+
 export type CardElement =
   | CardMarkdown
   | CardDiv
@@ -288,7 +342,10 @@ export type CardElement =
   | CardItem
   | CardProgress
   | CardCallout
-  | CardShare;
+  | CardShare
+  | CardTrend
+  | CardBars
+  | CardTimeline;
 
 export interface CardHeader {
   title: CardText | { content: CardText };

@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadgeTone, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStatTone, CardTable, CardText } from "./cards.ts";
+import type { Card, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -85,12 +85,18 @@ const CALLOUT_TONES: Record<string, CardCalloutTone> = {
 /** `<card>` 和各组件认识的属性；别的忽略并记一条，帮模型下次写对。 */
 const KNOWN_ATTRS: Record<string, Set<string>> = {
   card: new Set(["title", "subtitle", "badge", "tone", "badge-tone"]),
-  stat: new Set(["label", "value", "note", "unit", "tone"]),
+  stat: new Set(["label", "value", "note", "unit", "tone", "trend"]),
   badge: new Set(["tone", "text"]),
   item: new Set(["title", "sub", "description", "icon", "thumb", "badge", "tone", "value"]),
   progress: new Set(["label", "steps", "current", "value", "total", "unit"]),
   share: new Set(["title", "unit", "total-label", "style"]),
   part: new Set(["label", "value", "sub", "note", "description"]),
+  trend: new Set(["title", "unit", "style", "type", "labels", "values", "label"]),
+  series: new Set(["label", "name", "title", "values", "unit", "labels"]),
+  point: new Set(["label", "name", "value", "series", "unit"]),
+  bars: new Set(["title", "unit", "sort", "order", "labels"]),
+  timeline: new Set(["title"]),
+  event: new Set(["time", "when", "at", "date", "title", "sub", "note", "description", "label", "tone"]),
   callout: new Set(["tone", "title"]),
   columns: new Set(["weights"]),
   col: new Set(),
@@ -174,6 +180,9 @@ const trim = (s: string | undefined): string | undefined => {
   const t = s?.trim();
   return t ? t : undefined;
 };
+
+/** 卡片里的文本（字符串或 { content }）取成普通字符串。 */
+const textOf = (value: CardText | undefined): string => (typeof value === "string" ? value : value?.content ?? "");
 
 const splitPipe = (raw: string | undefined): string[] =>
   raw ? raw.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean) : [];
@@ -295,7 +304,22 @@ function findCardEnd(src: string, from: number): { body: string; end: number; cl
   return { body: src.slice(from), end: len, closed: false, beforeNext: false };
 }
 
-/** 块级容器（callout、details、columns、col、form）漏了结束标签时，内容到下一个同级组件的开头为止，不把后面的组件吞进去。 */
+/** 带子项的容器里，哪些子标签不算「下一个块级组件」（漏了结束标签时不在子项前截断）。 */
+const CHILD_TAGS_OF: Record<string, string[]> = {
+  share: ["part", "item", "slice"],
+  chart: ["part", "item", "slice", "series", "point"],
+  pie: ["part", "item", "slice"],
+  donut: ["part", "item", "slice"],
+  trend: ["series", "point"],
+  line: ["series", "point"],
+  trendline: ["series", "point"],
+  bars: ["part", "item", "bar"],
+  bar: ["part", "item", "bar"],
+  ranking: ["part", "item", "bar"],
+  timeline: ["event", "item", "step"],
+  events: ["event", "item", "step"],
+};
+
 function findMatchingClose(src: string, from: number, name: string, streaming = false): { body: string; end: number; closed: boolean } {
   const code = new CodeTracker(src);
   let depth = 1;
@@ -322,8 +346,10 @@ function findMatchingClose(src: string, from: number, name: string, streaming = 
   }
   // 没等到结束标签：在下一个块级组件前截断（后面那些不属于这个容器，不管是在写还是写完了）
   if (name !== "card") {
-    const re = (name === "share" || name === "chart" || name === "pie" || name === "donut")
-      ? /\n[ \t]*<(?!\/?(?:part|item|slice)(?=[\s/>]))[a-z][\w-]*(?=[\s/>])/i
+    // 这些容器的子标签不算「下一个块级组件」：漏了结束标签时别在子项前截断
+    const childTags = CHILD_TAGS_OF[name];
+    const re = childTags
+      ? new RegExp(`\\n[ \\t]*<(?!\\/?(?:${childTags.join("|")})(?=[\\s/>]))[a-z][\\w-]*(?=[\\s/>])`, "i")
       : /\n[ \t]*<[a-z][\w-]*(?=[\s/>])/i;
     const cut = src.slice(from).search(re);
     if (cut > 0) return { body: src.slice(from, from + cut), end: from + cut, closed: false };
@@ -498,6 +524,23 @@ function badgeTone(ctx: Ctx, raw: string | undefined, tag: string): CardBadgeTon
     return "neutral";
   }
   return mapped;
+}
+
+function statTrend(ctx: Ctx, raw: string | undefined): number[] | undefined {
+  const trimmed = trim(raw);
+  if (!trimmed) return undefined;
+  const tokens = trimmed.split(/[|｜,，;；\s]+/).map((item) => item.trim()).filter(Boolean);
+  const values = tokens.map((token) => parseNumericToken(token)?.num);
+  const bad = tokens.filter((_, idx) => values[idx] === undefined);
+  if (bad.length) {
+    issue(ctx, "stat_trend_invalid", `<stat> 的 trend 里有不是数字的（${bad.join("、")}），已忽略；写成 trend="12,15,11,18"`);
+    return undefined;
+  }
+  if (values.length < 3) {
+    issue(ctx, "stat_trend_short", `<stat> 的 trend 只有 ${values.length} 个点，少于 3 个不画走势线；要画就写近 3 期以上，趋势长就写进 <trend>`);
+    return undefined;
+  }
+  return values as number[];
 }
 
 function statTone(ctx: Ctx, raw: string | undefined): CardStatTone {
@@ -698,7 +741,7 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
 }
 
 const SHARE_VALUE_RE = /^([+-]?\d[\d,]*(?:\.\d+)?)\s*(%)?$/;
-const SHARE_CHILD_TAGS = new Set(["part", "item", "slice"]);
+const SHARE_CHILD_TAGS = new Set(["part", "item", "slice", "bar"]);
 /** 占比组件最多单独展示的项数：超过时前 7 项照常画，后面的合成「其他」。 */
 export const SHARE_MAX_VISIBLE = 8;
 
@@ -767,13 +810,124 @@ export interface ShareDisplayItem {
   mergedCount?: number;
 }
 
+/** 解析一个数值写法：数字可带千分位、正负号，后面可跟 % 或单位；取数字部分，原文留着照原样显示。 */
+export function parseNumericToken(raw: string | undefined): { num: number; raw: string; suffix: string } | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(/^([+-]?\d[\d,]*(?:\.\d+)?)\s*(.*)$/);
+  if (!m) return null;
+  const num = Number(m[1]!.replace(/,/g, ""));
+  if (!Number.isFinite(num)) return null;
+  return { num, raw: trimmed, suffix: (m[2] ?? "").trim() };
+}
+
+export interface TrendPointDisplay {
+  label: string;
+  value: number;
+  raw_value?: string;
+  valueText: string;
+}
+
+export interface TrendSeriesDisplay {
+  label?: string;
+  points: TrendPointDisplay[];
+}
+
+/** 供渲染使用：把趋势的点整理成显示文本，数值照模型写的原样拼上单位。 */
+export function prepareTrendSeries(series: CardTrendSeries[], unit?: string): TrendSeriesDisplay[] {
+  return series.map((item) => ({
+    ...(item.label ? { label: textOf(item.label) } : {}),
+    points: item.points.map((point) => ({
+      label: textOf(point.label),
+      value: point.value,
+      ...(point.raw_value ? { raw_value: point.raw_value } : {}),
+      valueText: formatShareValue(point, unit),
+    })),
+  }));
+}
+
+/** 趋势图的纵轴范围：按数据的最小最大值上下留一点空；只有一个值的在它上下各留一点。 */
+export function trendDomain(series: Array<{ points: Array<{ value: number }> }>): { min: number; max: number } {
+  const values = series.flatMap((item) => item.points.map((point) => point.value)).filter((value) => Number.isFinite(value));
+  if (!values.length) return { min: 0, max: 1 };
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  if (min === max) {
+    const pad = Math.abs(min) * 0.1 || 1;
+    return { min: min - pad, max: max + pad };
+  }
+  const pad = (max - min) * 0.12;
+  return { min: min - pad, max: max + pad };
+}
+
+/** 把刻度取成 1、2、5 乘 10 的幂这样的整数步长，上下各扩到这个步长的整数倍。 */
+export function tidyTrendDomain(domain: { min: number; max: number }): { min: number; max: number } {
+  const span = domain.max - domain.min;
+  if (!(span > 0)) return domain;
+  const rough = span / 4;
+  const exp = Math.floor(Math.log10(rough));
+  const base = rough / 10 ** exp;
+  const step = (base <= 1 ? 1 : base <= 2 ? 2 : base <= 5 ? 5 : 10) * 10 ** exp;
+  return { min: Math.floor(domain.min / step) * step, max: Math.ceil(domain.max / step) * step };
+}
+
+/** 横轴标签最多显示几个：点太多时隔几个显示一个，第一个和最后一个总是显示。 */
+export function trendLabelIndices(count: number, maxLabels = 6): number[] {
+  if (count <= 0) return [];
+  if (count <= maxLabels) return Array.from({ length: count }, (_, idx) => idx);
+  const out = [0];
+  const stride = Math.ceil((count - 1) / (maxLabels - 1));
+  for (let idx = stride; idx < count - 1; idx += stride) out.push(idx);
+  out.push(count - 1);
+  return out;
+}
+
+export interface BarDisplayItem {
+  label: string;
+  value: number;
+  raw_value?: string;
+  note?: string;
+  valueText: string;
+  /** 条形从零轴到数值端占整条轨道的比例（0..1） */
+  ratio: number;
+  /** 条形起点在轨道上的位置（0..1）；负数的条从零轴往左 */
+  start: number;
+}
+
+/**
+ * 供渲染使用：横向条形的长度按绝对值最大的那一项算满格，零轴按正负两侧的比例放。
+ * 负数从零轴往左画；全是 0 时 span 为 0，调用方退回条目列表。
+ */
+export function prepareBarItems(items: CardBarItem[], unit?: string, sort?: "asc" | "desc"): { display: BarDisplayItem[]; span: number; zeroAt: number } {
+  const ordered = sort
+    ? [...items].sort((a, b) => (sort === "asc" ? a.value - b.value : b.value - a.value))
+    : items;
+  const posMax = Math.max(0, ...ordered.map((item) => item.value));
+  const negAbs = Math.max(0, ...ordered.map((item) => -item.value));
+  const span = posMax + negAbs;
+  // 零轴在轨道上的位置：负数占左边，正数占右边
+  const zeroAt = span > 0 ? negAbs / span : 0;
+  const display = ordered.map((item) => {
+    const ratio = span > 0 ? Math.abs(item.value) / span : 0;
+    return {
+      label: textOf(item.label),
+      value: item.value,
+      ...(item.raw_value ? { raw_value: item.raw_value } : {}),
+      ...(item.note ? { note: textOf(item.note) } : {}),
+      valueText: formatShareValue(item, unit),
+      ratio,
+      start: item.value >= 0 ? zeroAt : zeroAt - ratio,
+    };
+  });
+  return { display, span, zeroAt };
+}
+
 /** 供渲染使用：超过 SHARE_MAX_VISIBLE（8）项时前 7 项照常，剩余项合成「其他」，再算百分比。 */
 export function prepareShareItems(
   items: CardShareItem[],
   unit: string | undefined,
   otherLabel: string,
 ): { display: ShareDisplayItem[]; total: number; totalText: string } {
-  const textOf = (v: CardText | undefined): string => (typeof v === "string" ? v : v?.content ?? "");
   const u = unit?.trim();
   const total = items.reduce((sum, item) => sum + (item.value > 0 ? item.value : 0), 0);
   const allPercentRaw = items.length > 0 && items.every((item) => item.raw_value?.trim().endsWith("%"));
@@ -858,6 +1012,285 @@ function parseShareChildren(inner: string, ctx: Ctx): ParsedSharePart[] {
   return parts;
 }
 
+const TREND_STYLES: Record<string, CardTrendStyle> = {
+  line: "line", lines: "line", curve: "line", smooth: "line",
+  bar: "bar", bars: "bar", column: "bar", columns: "bar",
+};
+
+function trendStyle(ctx: Ctx, raw: string | undefined): CardTrendStyle {
+  if (!raw) return "line";
+  const mapped = TREND_STYLES[raw.trim().toLowerCase()];
+  if (!mapped) {
+    issue(ctx, "invalid_style", `<trend> 的 style="${raw}" 不认识，按折线显示（可选 line、bar）`);
+    return "line";
+  }
+  return mapped;
+}
+
+/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分。 */
+const splitTrendList = (raw: string | undefined): string[] => {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [];
+  if (/[|｜;；]/.test(trimmed)) return trimmed.split(/[|｜;；]+/).map((item) => item.trim()).filter(Boolean);
+  // 整串就是一个带千分位的数（如 1,240）时不拆
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return [trimmed];
+  return trimmed.split(/[,，]+/).map((item) => item.trim()).filter(Boolean);
+};
+
+interface RawTrendEntry { label?: string; token: string }
+interface RawTrendSeries { label?: string; entries: RawTrendEntry[] }
+
+const TREND_POINT_TAGS = new Set(["point", "dot", "value", "data"]);
+const TREND_SERIES_TAGS = new Set(["series", "line"]);
+const BARS_CHILD_TAGS = new Set(["part", "item", "bar", "slice"]);
+const TIMELINE_EVENT_TAGS = new Set(["event", "item", "step", "milestone"]);
+
+/** 数值写坏了或点太少时：照条目把数据和说明列出来，不画图。 */
+function trendFallback(title: string | undefined, labels: string[], series: RawTrendSeries[], unit: string | undefined): CardElement[] {
+  const els: CardElement[] = [];
+  if (title) els.push({ tag: "div", text: title });
+  for (const raw of series) {
+    raw.entries.forEach((entry, idx) => {
+      const label = entry.label ?? labels[idx] ?? String(idx + 1);
+      els.push({
+        tag: "item",
+        title: raw.label ? `${textOf(raw.label)} · ${label}` : label,
+        value: formatShareValue({ value: 0, raw_value: entry.token }, unit),
+      });
+    });
+  }
+  return els;
+}
+
+/** 解析趋势组件：`values`+`labels` 一条线，或 `<series label values>` 几条线，或 `<point label value>` 列表。 */
+function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | undefined): CardElement[] {
+  if (alias) issue(ctx, "tag_alias", `用 <${alias}> 写了趋势，规范写法是 <trend>，已兼容`);
+  unknownAttrs(ctx, "trend", attrs);
+  const title = trim(attrStr(attrs, "title", "label"));
+  const unit = trim(attrStr(attrs, "unit"));
+  const style = trendStyle(ctx, trim(attrStr(attrs, "style", "type")));
+  let labels = splitTrendList(attrStr(attrs, "labels"));
+  const series: RawTrendSeries[] = [];
+  const loosePoints: Array<{ label?: string; token: string; series?: string }> = [];
+
+  let k = 0;
+  while (k < inner.length) {
+    if (inner[k] === "<") {
+      const child = scanTagAt(inner, k);
+      if (child && TREND_SERIES_TAGS.has(child.name)) {
+        let cInner = "";
+        let next = child.end;
+        if (!child.selfClosing) {
+          const found = findMatchingClose(inner, child.end, child.name, ctx.streaming);
+          cInner = found.closed ? found.body : "";
+          next = found.end;
+        }
+        unknownAttrs(ctx, "series", child.attrs);
+        const seriesLabel = trim(attrStr(child.attrs, "label", "name", "title"));
+        const seriesLabels = splitTrendList(attrStr(child.attrs, "labels"));
+        if (!labels.length && seriesLabels.length) labels = seriesLabels;
+        const values = splitTrendList(attrStr(child.attrs, "values"));
+        const points = values.length ? [] : trendPointEntries(cInner, ctx);
+        series.push({
+          ...(seriesLabel ? { label: seriesLabel } : {}),
+          entries: values.length
+            ? values.map((token): RawTrendEntry => ({ token }))
+            : points.map((point): RawTrendEntry => ({ ...(point.label ? { label: point.label } : {}), token: point.token })),
+        });
+        k = next;
+        continue;
+      }
+      if (child && TREND_POINT_TAGS.has(child.name)) {
+        let next = child.end;
+        if (!child.selfClosing) {
+          const found = findMatchingClose(inner, child.end, child.name, ctx.streaming);
+          next = found.end;
+        }
+        unknownAttrs(ctx, "point", child.attrs);
+        loosePoints.push({
+          label: trim(attrStr(child.attrs, "label", "name")),
+          token: trim(attrStr(child.attrs, "value")) ?? "",
+          series: trim(attrStr(child.attrs, "series")),
+        });
+        k = next;
+        continue;
+      }
+    }
+    k += 1;
+  }
+
+  if (!series.length && loosePoints.length) {
+    const named = loosePoints.some((point) => point.series);
+    for (const point of loosePoints) {
+      const seriesLabel = point.series;
+      let bucket = series.find((item) => item.label === seriesLabel);
+      if (!bucket) {
+        bucket = { ...(seriesLabel ? { label: seriesLabel } : {}), entries: [] };
+        series.push(bucket);
+      }
+      bucket.entries.push({ ...(point.label ? { label: point.label } : {}), token: point.token });
+    }
+    if (named) issue(ctx, "trend_series_points", "<trend> 里用 <point series=\"名字\"> 分了几条线，已兼容；规范写法是 <series label=\"名字\" values=\"12|15|11\" />");
+  } else if (!series.length) {
+    const values = splitTrendList(attrStr(attrs, "values"));
+    if (values.length) series.push({ entries: values.map((token): RawTrendEntry => ({ token })) });
+  }
+
+  if (!series.length || series.every((item) => !item.entries.length)) {
+    issue(ctx, "trend_empty", '<trend> 里没有写数据；写成 <trend labels="1月|2月|3月" values="12|15|11" unit="℃" />');
+    return [];
+  }
+
+  const bad: string[] = [];
+  const points: CardTrendSeries[] = [];
+  let labelsShort = false;
+  for (const raw of series) {
+    const built: CardTrendPoint[] = [];
+    raw.entries.forEach((entry, idx) => {
+      const label = entry.label ?? labels[idx] ?? String(idx + 1);
+      const parsed = parseNumericToken(entry.token);
+      if (!parsed) bad.push(`${label}=${entry.token || "（空）"}`);
+      else built.push({ label, value: parsed.num, ...(parsed.raw ? { raw_value: parsed.raw } : {}) });
+    });
+    if (raw.entries.some((entry) => entry.label === undefined) && labels.length < raw.entries.length) labelsShort = true;
+    points.push({ ...(raw.label ? { label: raw.label } : {}), points: built });
+  }
+  if (labelsShort) {
+    if (!labels.length) issue(ctx, "trend_labels_missing", '<trend> 没写 labels（横轴的时间），已用序号顶替；写成 labels="1月|2月|3月"');
+    else issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+  }
+  if (bad.length) {
+    issue(ctx, "trend_invalid_values", `<trend> 里有不是数字的值（${bad.join("、")}），没法画图，已按条目列出；value 请填数字`);
+    return trendFallback(title, labels, series, unit);
+  }
+  const longest = Math.max(...points.map((item) => item.points.length));
+  if (longest < 3 && !ctx.streaming) return trendFallback(title, labels, series, unit);
+  if (series.length > 3) issue(ctx, "trend_too_many_series", `<trend> 画了 ${series.length} 条线，超过三条会挤在一起看不清；留一到三条主线的数据`);
+  return [{ tag: "trend", ...(title ? { title } : {}), ...(unit ? { unit } : {}), style, series: points }];
+}
+
+/** 解析条形组件：`<bars>` 里一组 `<part label value sub />`，可以按大小排序、可以有负数。 */
+function barsElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | undefined): CardElement[] {
+  if (alias) issue(ctx, "tag_alias", `用 <${alias}> 写了条形，规范写法是 <bars>，已兼容`);
+  unknownAttrs(ctx, "bars", attrs);
+  const title = trim(attrStr(attrs, "title"));
+  const unit = trim(attrStr(attrs, "unit"));
+  const sortRaw = trim(attrStr(attrs, "sort", "order"))?.toLowerCase();
+  let sort: "asc" | "desc" | undefined;
+  if (sortRaw) {
+    if (["asc", "ascending", "升序"].includes(sortRaw)) sort = "asc";
+    else if (["desc", "descending", "降序"].includes(sortRaw)) sort = "desc";
+    else issue(ctx, "invalid_sort", `<bars> 的 sort="${sortRaw}" 不认识，按填写的顺序显示（可选 desc、asc）`);
+  }
+  const parts = parseShareChildren(inner, ctx).filter((part) => BARS_CHILD_TAGS.has(part.tagName));
+  if (!parts.length) {
+    issue(ctx, "bars_empty", '<bars> 里没有写 <part label="名" value="数" />，已忽略');
+    return [];
+  }
+  const bad: string[] = [];
+  const items: CardBarItem[] = [];
+  for (const part of parts) {
+    const label = part.label || "—";
+    const parsed = parseNumericToken(part.rawVal);
+    if (!parsed) bad.push(`${label}=${part.rawVal ?? "（空）"}`);
+    else items.push({ label, value: parsed.num, ...(parsed.raw ? { raw_value: parsed.raw } : {}), ...(part.note ? { note: part.note } : {}) });
+  }
+  const span = items.reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const tooFew = !ctx.streaming && items.length < 2;
+  if (bad.length || span === 0 || tooFew) {
+    if (bad.length) issue(ctx, "bars_invalid_values", `<bars> 里有不是数字的值（${bad.join("、")}），没法画条形图，已按条目列出；value 请填数字`);
+    else if (span === 0) issue(ctx, "bars_invalid_values", `<bars> 各项都是 0，没法比大小，已按条目列出；请填有差别的数值`);
+    const els: CardElement[] = [];
+    if (title) els.push({ tag: "div", text: title });
+    for (const part of parts) {
+      els.push({
+        tag: "item",
+        title: part.label || "—",
+        ...(part.note ? { description: part.note } : {}),
+        ...(part.rawVal ? { value: formatShareValue({ value: 0, raw_value: part.rawVal }, unit) } : {}),
+      });
+    }
+    return els;
+  }
+  return [{ tag: "bars", ...(title ? { title } : {}), ...(unit ? { unit } : {}), ...(sort ? { sort } : {}), items }];
+}
+
+/** 解析时间线组件：`<timeline>` 里一组 `<event time title sub tone />`，竖排按时间先后。 */
+function timelineElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | undefined): CardElement[] {
+  if (alias) issue(ctx, "tag_alias", `用 <${alias}> 写了时间线，规范写法是 <timeline>，已兼容`);
+  unknownAttrs(ctx, "timeline", attrs);
+  const title = trim(attrStr(attrs, "title"));
+  const events: CardTimelineEvent[] = [];
+  let missingTime = false;
+  let k = 0;
+  while (k < inner.length) {
+    if (inner[k] === "<") {
+      const child = scanTagAt(inner, k);
+      if (child && TIMELINE_EVENT_TAGS.has(child.name)) {
+        let cInner = "";
+        let next = child.end;
+        if (!child.selfClosing) {
+          const found = findMatchingClose(inner, child.end, child.name, ctx.streaming);
+          cInner = found.closed && !found.body.includes(`<${child.name}`) ? found.body.trim() : "";
+          next = found.end;
+        }
+        unknownAttrs(ctx, "event", child.attrs);
+        const time = trim(attrStr(child.attrs, "time", "when", "at", "date"));
+        const titleAttr = trim(attrStr(child.attrs, "title", "label"));
+        const eventTitle = titleAttr ?? trim(cInner);
+        const note = trim(attrStr(child.attrs, "sub", "note", "description")) ?? (titleAttr ? trim(cInner) : undefined);
+        if (!time) missingTime = true;
+        if (!eventTitle) issue(ctx, "event_missing_title", `<event> 没写 title，已跳过这一件；写成 <event time="10:20" title="发生了什么" />`);
+        else {
+          events.push({
+            time: time ?? "",
+            title: eventTitle,
+            ...(note ? { note } : {}),
+            ...(trim(attrStr(child.attrs, "tone")) ? { tone: badgeTone(ctx, attrStr(child.attrs, "tone"), "event") } : {}),
+          });
+        }
+        k = next;
+        continue;
+      }
+    }
+    k += 1;
+  }
+  if (missingTime) issue(ctx, "event_missing_time", '<event> 没写 time（什么时候发生的），已留空；写成 <event time="10:20" title="…" />');
+  if (!events.length) {
+    issue(ctx, "timeline_empty", '<timeline> 里没有写 <event time="…" title="…" />，已忽略');
+    return [];
+  }
+  return [{ tag: "timeline", ...(title ? { title } : {}), events }];
+}
+
+/** `<trend>` 里的点：`<point label="1月" value="12" />`，同一个系列可以用 series="名字" 分开。 */
+function trendPointEntries(inner: string, ctx: Ctx): Array<{ label?: string; token: string; series?: string }> {
+  const out: Array<{ label?: string; token: string; series?: string }> = [];
+  let k = 0;
+  while (k < inner.length) {
+    if (inner[k] === "<") {
+      const child = scanTagAt(inner, k);
+      if (child && TREND_POINT_TAGS.has(child.name)) {
+        let next = child.end;
+        if (!child.selfClosing) {
+          const found = findMatchingClose(inner, child.end, child.name, ctx.streaming);
+          next = found.end;
+        }
+        unknownAttrs(ctx, "point", child.attrs);
+        out.push({
+          label: trim(attrStr(child.attrs, "label", "name")),
+          token: trim(attrStr(child.attrs, "value")) ?? "",
+          series: trim(attrStr(child.attrs, "series")),
+        });
+        k = next;
+        continue;
+      }
+    }
+    k += 1;
+  }
+  return out;
+}
+
 /** 卡片正文 → 组件；字段名去重、缺提交按钮补一个、多个主按钮留第一个。 */
 function parseBody(body: string, ctx: Ctx): CardElement[] {
   const raw: RawEl[] = [];
@@ -935,12 +1368,14 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           unknownAttrs(ctx, "stat", open.attrs);
           const label = trim(attrStr(open.attrs, "label"));
           const value = trim(attrStr(open.attrs, "value"));
+          const unit = trim(attrStr(open.attrs, "unit"));
           const note = trim(attrStr(open.attrs, "note")) ?? trim(inner);
           if (!label || !value) {
             issue(ctx, "stat_missing_attr", `<stat> 缺少必填的 ${!label && !value ? "label 和 value" : !label ? "label" : "value"}，按普通文字显示`);
             prose += [label, value, note].filter(Boolean).join("：") + "\n";
           } else {
-            push({ tag: "stat", label, value, ...(note ? { note } : {}), tone: statTone(ctx, attrStr(open.attrs, "tone")) });
+            const trend = statTrend(ctx, attrStr(open.attrs, "trend"));
+            push({ tag: "stat", label, value, ...(unit ? { unit } : {}), ...(note ? { note } : {}), tone: statTone(ctx, attrStr(open.attrs, "tone")), ...(trend ? { trend } : {}) });
           }
           i = next;
           continue;
@@ -1055,12 +1490,118 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           i = next;
           continue;
         }
+        case "series":
+        case "point": {
+          // 落单的 <series>/<point>（没写在 <trend> 里）：连着写的几条并成一个趋势
+          let cursor = i;
+          let groupRaw = "";
+          while (cursor < len) {
+            let k = cursor;
+            while (k < len && /\s/.test(body[k]!)) k += 1;
+            const tag = scanTagAt(body, k);
+            if (!tag || (tag.name !== "series" && tag.name !== "point" && tag.name !== "line")) break;
+            let tagInner = "";
+            let tagNext = tag.end;
+            if (!tag.selfClosing) {
+              const found = findMatchingClose(body, tag.end, tag.name, ctx.streaming);
+              tagInner = found.closed ? found.body : "";
+              tagNext = found.end;
+            }
+            groupRaw += `${tag.raw}${tagInner}${tag.selfClosing ? "" : `</${tag.name}>`}\n`;
+            cursor = tagNext;
+          }
+          const els = trendElements(ctx, {}, groupRaw, undefined);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = cursor;
+          continue;
+        }
+        case "trend":
+        case "line":
+        case "trendline": {
+          const { inner, next, closed } = readInner();
+          const trimmedInner = ctx.streaming && !closed ? trimPartialTag(inner) : inner;
+          const els = trendElements(ctx, open.attrs, trimmedInner, open.name === "trend" ? undefined : open.rawName);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = next;
+          continue;
+        }
+        case "bars":
+        case "bar":
+        case "ranking": {
+          const { inner, next, closed } = readInner();
+          const trimmedInner = ctx.streaming && !closed ? trimPartialTag(inner) : inner;
+          const els = barsElements(ctx, open.attrs, trimmedInner, open.name === "bars" ? undefined : open.rawName);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = next;
+          continue;
+        }
+        case "event": {
+          // 落单的 <event>（没写在 <timeline> 里）：连着写的几件并成一条时间线
+          let cursor = i;
+          let groupRaw = "";
+          while (cursor < len) {
+            let k = cursor;
+            while (k < len && /\s/.test(body[k]!)) k += 1;
+            const tag = scanTagAt(body, k);
+            if (tag?.name !== "event") break;
+            let tagInner = "";
+            let tagNext = tag.end;
+            if (!tag.selfClosing) {
+              const found = findMatchingClose(body, tag.end, "event", ctx.streaming);
+              tagInner = found.closed ? found.body : "";
+              tagNext = found.end;
+            }
+            groupRaw += `${tag.raw}${tagInner}${tag.selfClosing ? "" : "</event>"}\n`;
+            cursor = tagNext;
+          }
+          const els = timelineElements(ctx, {}, groupRaw, undefined);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = cursor;
+          continue;
+        }
+        case "timeline":
+        case "events": {
+          const { inner, next, closed } = readInner();
+          const trimmedInner = ctx.streaming && !closed ? trimPartialTag(inner) : inner;
+          const els = timelineElements(ctx, open.attrs, trimmedInner, open.name === "timeline" ? undefined : open.rawName);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = next;
+          continue;
+        }
         case "share":
         case "chart":
         case "pie":
         case "donut": {
           const { inner, next, closed } = readInner();
           const trimmedInner = ctx.streaming && !closed ? trimPartialTag(inner) : inner;
+          // <chart> 有两种写：带时间轴（labels/values、series、point）的算趋势，其余照旧按占比
+          const timeAxis = trim(attrStr(open.attrs, "labels")) !== undefined
+            || trim(attrStr(open.attrs, "values")) !== undefined
+            || /<\s*(?:series|point|dot)\b/i.test(trimmedInner);
+          if (open.name !== "pie" && open.name !== "donut" && open.name !== "share" && timeAxis) {
+            const els = trendElements(ctx, open.attrs, trimmedInner, open.rawName);
+            if (els.length) {
+              flushProse();
+              for (const el of els) push(el);
+            }
+            i = next;
+            continue;
+          }
           const parts = parseShareChildren(trimmedInner, ctx);
           if (!parts.length) {
             if (ctx.streaming && !closed) {
@@ -1543,7 +2084,7 @@ export function cardPlainText(card: Card): string {
       switch (el.tag) {
         case "markdown": lines.push(t(el.content)); break;
         case "div": lines.push(t(el.text)); break;
-        case "stat": lines.push(`${t(el.label)}：${t(el.value)}${el.note ? `（${t(el.note)}）` : ""}`); break;
+        case "stat": lines.push(`${t(el.label)}：${t(el.value)}${el.unit ? ` ${t(el.unit)}` : ""}${el.note ? `（${t(el.note)}）` : ""}`); break;
         case "badge": lines.push(`[${t(el.text)}]`); break;
         case "item": lines.push(`- ${t(el.title)}${el.description ? `：${t(el.description)}` : ""}${el.badge ? ` [${t(el.badge.text)}]` : el.value ? ` ${t(el.value)}` : el.button ? ` ${t(el.button.text)}` : ""}`); break;
         case "progress": lines.push(`${el.label ? `${t(el.label)}：` : ""}${el.steps ? el.steps.map((s) => `${t(s.label)}${s.status === "done" ? "✓" : s.status === "current" ? "●" : "○"}`).join(" → ") : `${el.current ?? 0} / ${el.total ?? 0}`}`); break;
@@ -1559,6 +2100,27 @@ export function cardPlainText(card: Card): string {
           break;
         }
         case "callout": lines.push(`${el.title ? `${t(el.title)}：` : ""}${t(el.content)}`); break;
+        case "trend": {
+          if (el.title) lines.push(t(el.title));
+          const u = el.unit ? t(el.unit) : undefined;
+          for (const item of el.series) {
+            const name = item.label ? `${t(item.label)}：` : "";
+            lines.push(`${name}${item.points.map((point) => `${t(point.label)} ${formatShareValue(point, u)}`).join("、")}`);
+          }
+          break;
+        }
+        case "bars": {
+          if (el.title) lines.push(t(el.title));
+          const u = el.unit ? t(el.unit) : undefined;
+          const { display } = prepareBarItems(el.items, u, el.sort);
+          for (const item of display) lines.push(`${item.label} ${item.valueText}${item.note ? `（${item.note}）` : ""}`);
+          break;
+        }
+        case "timeline": {
+          if (el.title) lines.push(t(el.title));
+          for (const event of el.events) lines.push(`${t(event.time)} ${t(event.title)}${event.note ? `：${t(event.note)}` : ""}`);
+          break;
+        }
         case "table": lines.push(el.columns.map((c) => t(c.display_name)).join(" | ")); for (const row of el.rows) lines.push(el.columns.map((c) => (typeof row[c.name] === "object" ? t((row[c.name] as { text?: unknown }).text) : String(row[c.name] ?? ""))).join(" | ")); break;
         case "img": lines.push(t(el.alt)); break;
         case "hr": break;

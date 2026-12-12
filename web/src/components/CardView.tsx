@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
-import { prepareShareItems } from "../../../shared/inline-cards.ts";
+import { formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
 import { answerCard } from "../store.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -476,16 +476,55 @@ function CardBadgeView({ badge }: { badge: { text: unknown; tone?: string } }) {
   return <span className={`hc-badge hc-badge-${tone}`}>{cardText(badge.text)}</span>;
 }
 
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const apply = () => setWidth(el.clientWidth);
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/** 关键数字下面的小走势线：只有点数够（≥ 3）时才画。 */
+function Sparkline({ values, tone }: { values: number[]; tone: string }) {
+  if (values.length < 3 || values.some((value) => !Number.isFinite(value))) return null;
+  const width = 76;
+  const height = 22;
+  const pad = 2;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const coords = values.map((value, index) => {
+    const x = pad + (index / (values.length - 1)) * (width - pad * 2);
+    const y = height - pad - ((value - min) / span) * (height - pad * 2);
+    return [x, y] as const;
+  });
+  const last = coords[coords.length - 1]!;
+  return <svg className={`hc-spark hc-spark-${tone}`} viewBox={`0 0 ${width} ${height}`} width={width} height={height} aria-hidden="true">
+    <path d={coords.map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")} fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx={last[0].toFixed(1)} cy={last[1].toFixed(1)} r="2" />
+  </svg>;
+}
+
 function CardStatView({ element }: { element: any }) {
   const tone = element.tone === "good" || element.tone === "bad" ? element.tone : "neutral";
   const unit = element.unit ? cardText(element.unit) : "";
   const note = element.note ? cardText(element.note) : "";
+  const trend = Array.isArray(element.trend) ? element.trend.filter((value: unknown) => typeof value === "number") as number[] : [];
   return <div className="hc-stat">
     <div className="hc-stat-label">{cardText(element.label)}</div>
     <div className="hc-stat-main">
       <span className={`hc-stat-value hc-stat-${tone}`}>{cardText(element.value)}</span>
       {unit ? <span className="hc-stat-unit">{unit}</span> : null}
     </div>
+    {trend.length >= 3 ? <div className="hc-stat-spark"><Sparkline values={trend} tone={tone} /></div> : null}
     {note ? <div className="hc-stat-note">{note}</div> : null}
   </div>;
 }
@@ -638,6 +677,148 @@ function CardShareView({ element }: { element: any }) {
         })}
       </div>
     </div>
+  </div>;
+}
+
+function CardBarsView({ element }: { element: any }) {
+  const items = Array.isArray(element.items) ? element.items : [];
+  if (!items.length) return null;
+  const title = element.title ? cardText(element.title) : "";
+  const unit = element.unit ? cardText(element.unit) : undefined;
+  const sort = element.sort === "asc" || element.sort === "desc" ? element.sort : undefined;
+  const { display, span, zeroAt } = prepareBarItems(items, unit, sort);
+  if (span <= 0) return null;
+  const hasNegative = display.some((item) => item.value < 0);
+  return <div className="hc-bars" role="img" aria-label={title || t("条形图")}>
+    {title ? <div className="hc-bars-title">{title}</div> : null}
+    <div className="hc-bars-list">
+      {display.map((item, index) => <div className="hc-bars-row" key={index}>
+        <div className="hc-bars-head">
+          <span className="hc-bars-name">{item.label}</span>
+          <span className="hc-bars-value">{item.valueText}</span>
+        </div>
+        {item.note ? <div className="hc-bars-note">{item.note}</div> : null}
+        <div className="hc-bars-track" aria-hidden="true">
+          {hasNegative && zeroAt > 0 && zeroAt < 1 ? <span className="hc-bars-zero" style={{ left: `${zeroAt * 100}%` }} /> : null}
+          <span
+            className={`hc-bars-fill${item.value < 0 ? " neg" : ""}`}
+            style={{ left: `${item.start * 100}%`, width: `${Math.max(item.ratio * 100, item.value === 0 ? 0 : 0.8)}%` }}
+          />
+        </div>
+      </div>)}
+    </div>
+  </div>;
+}
+
+function CardTimelineView({ element }: { element: any }) {
+  const events = Array.isArray(element.events) ? element.events : [];
+  if (!events.length) return null;
+  const title = element.title ? cardText(element.title) : "";
+  return <div className="hc-timeline">
+    {title ? <div className="hc-timeline-title">{title}</div> : null}
+    <div className="hc-timeline-list" role="list">
+      {events.map((event: any, index: number) => {
+        const tone = ["success", "active", "warning", "danger"].includes(event.tone) ? event.tone : "neutral";
+        return <div className={`hc-tl-event hc-tl-${tone}`} role="listitem" key={index}>
+          <div className="hc-tl-time">{cardText(event.time)}</div>
+          <div className="hc-tl-rail" aria-hidden="true"><span className="hc-tl-dot" /></div>
+          <div className="hc-tl-body">
+            <div className="hc-tl-title">{cardText(event.title)}</div>
+            {event.note ? <div className="hc-tl-note">{cardText(event.note)}</div> : null}
+          </div>
+        </div>;
+      })}
+    </div>
+  </div>;
+}
+
+function CardTrendView({ element }: { element: any }) {
+  const rawSeries: any[] = Array.isArray(element.series) ? element.series : [];
+  const series = rawSeries.filter((item) => Array.isArray(item?.points) && item.points.length);
+  if (!series.length) return null;
+  const title = element.title ? cardText(element.title) : "";
+  const unit = element.unit ? cardText(element.unit) : undefined;
+  const style = element.style === "bar" ? "bar" : "line";
+  const prepared = prepareTrendSeries(series, unit);
+  const values = prepared.flatMap((item) => item.points.map((point) => point.value));
+  const allNonNegative = values.every((value) => value >= 0);
+  const domain = tidyTrendDomain(allNonNegative && style === "bar" ? { min: 0, max: Math.max(...values) } : trendDomain(prepared));
+  const span = domain.max - domain.min || 1;
+  const maxPoints = Math.max(...prepared.map((item) => item.points.length));
+  const [ref, width] = useElementWidth<HTMLDivElement>();
+  const chartWidth = width || 340;
+  const narrow = chartWidth < 420;
+  const gutter = narrow ? 40 : Math.min(58, Math.max(44, Math.round(chartWidth * 0.14)));
+  const rightPad = 4;
+  const plotWidth = Math.max(40, chartWidth - gutter - rightPad);
+  const height = 168;
+  const padTop = 12;
+  const padBottom = 10;
+  const plotHeight = height - padTop - padBottom;
+  const xAt = (index: number) => gutter + (maxPoints > 1 ? (index / (maxPoints - 1)) * plotWidth : plotWidth / 2);
+  const yAt = (value: number) => padTop + (1 - (value - domain.min) / span) * plotHeight;
+  const ticks = [domain.max, (domain.max + domain.min) / 2, domain.min];
+  const zeroY = domain.min < 0 && domain.max > 0 ? yAt(0) : undefined;
+  const labelIdx = new Set(trendLabelIndices(maxPoints, narrow ? 4 : 6));
+  const xLabels = prepared.reduce((longest, item) => (item.points.length > longest.points.length ? item : longest), prepared[0]!).points;
+  const zeroPct = ((0 - domain.min) / span) * 100;
+  const showDots = maxPoints <= 12;
+
+  const plot = style === "bar" ? <div className="hc-trend-cols" aria-hidden="true" style={{ left: gutter, width: plotWidth, top: padTop, height: plotHeight }}>
+    {Array.from({ length: maxPoints }, (_, index) => <div className="hc-trend-col-slot" key={index}>
+      {prepared.map((item, seriesIndex) => {
+        const point = item.points[index];
+        if (!point) return null;
+        const ratio = Math.abs(point.value) / span;
+        const bottom = point.value >= 0 ? zeroPct : zeroPct - ratio * 100;
+        const groupWidth = 100 / prepared.length;
+        return <span
+          key={seriesIndex}
+          className={`hc-trend-col${point.value < 0 ? " neg" : ""}`}
+          style={{
+            left: `${prepared.length === 1 ? 20 : seriesIndex * groupWidth}%`,
+            width: `${prepared.length === 1 ? 60 : groupWidth * 0.68}%`,
+            bottom: `${bottom}%`,
+            height: `${Math.max(ratio * 100, point.value === 0 ? 0 : 1)}%`,
+            background: prepared.length === 1 ? SHARE_COLORS[0] : SHARE_COLORS[seriesIndex % SHARE_COLORS.length],
+          }}
+        />;
+      })}
+    </div>)}
+  </div> : <svg className="hc-trend-svg" width={chartWidth} height={height} viewBox={`0 0 ${chartWidth} ${height}`} aria-hidden="true">
+    {ticks.map((tick, index) => <line key={index} className="hc-trend-gridline" x1={gutter} x2={gutter + plotWidth} y1={yAt(tick)} y2={yAt(tick)} />)}
+    {zeroY !== undefined ? <line className="hc-trend-zeroline" x1={gutter} x2={gutter + plotWidth} y1={zeroY} y2={zeroY} /> : null}
+    {prepared.map((item, seriesIndex) => {
+      const color = prepared.length === 1 ? SHARE_COLORS[0] : SHARE_COLORS[seriesIndex % SHARE_COLORS.length];
+      const path = item.points.map((point, index) => `${index ? "L" : "M"}${xAt(index).toFixed(1)} ${yAt(point.value).toFixed(1)}`).join(" ");
+      return <g key={seriesIndex}>
+        <path d={path} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        {showDots ? item.points.map((point, index) => <circle key={index} cx={xAt(index).toFixed(1)} cy={yAt(point.value).toFixed(1)} r="2.6" fill={color} />) : null}
+      </g>;
+    })}
+  </svg>;
+
+  return <div className={`hc-trend hc-trend-${style}`} ref={ref} role="img" aria-label={title || t("趋势图")}>
+    {title ? <div className="hc-trend-title">{title}</div> : null}
+    <div className="hc-trend-body" style={{ height }}>
+      {plot}
+      <div className="hc-trend-yaxis" aria-hidden="true" style={{ width: gutter }}>
+        {ticks.map((tick, index) => <span key={index} className={index === 1 ? "mid" : undefined} style={{ top: `${yAt(tick)}px` }}>{formatShareNumber(tick)}{index === 0 && unit ? ` ${unit}` : ""}</span>)}
+      </div>
+    </div>
+    <div className="hc-trend-xaxis" aria-hidden="true" style={{ marginLeft: gutter }}>
+      {xLabels.map((point, index) => labelIdx.has(index) ? <span
+        key={index}
+        className={`hc-trend-xlabel${index === 0 ? " first" : index === xLabels.length - 1 ? " last" : ""}`}
+        style={{ left: `${((xAt(index) - gutter) / Math.max(1, plotWidth)) * 100}%` }}
+      >{point.label}</span> : null)}
+    </div>
+    {prepared.length > 1 ? <div className="hc-trend-legend">
+      {prepared.map((item, index) => <span className="hc-trend-legend-item" key={index}>
+        <span className="hc-share-dot" style={{ background: SHARE_COLORS[index % SHARE_COLORS.length] }} aria-hidden="true" />
+        <span>{item.label ?? `${index + 1}`}</span>
+      </span>)}
+    </div> : null}
   </div>;
 }
 
@@ -855,6 +1036,9 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   if (element.tag === "stat") return <div className="hc-stats" data-count={1}><CardStatView element={element} /></div>;
   if (element.tag === "progress") return <CardProgressView element={element} />;
   if (element.tag === "share") return <CardShareView element={element} />;
+  if (element.tag === "trend") return <CardTrendView element={element} />;
+  if (element.tag === "bars") return <CardBarsView element={element} />;
+  if (element.tag === "timeline") return <CardTimelineView element={element} />;
   if (element.tag === "callout") return <CardCalloutView element={element} />;
   if (element.tag === "item") {
     const desc = element.description ? cardText(element.description) : "";

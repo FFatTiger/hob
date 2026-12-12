@@ -7,6 +7,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/apps.test.ts",
   "server/test/assistant-skills.test.ts",
   "server/test/assistant-topic-routing.test.ts",
+  "server/test/avatar-gen-data.test.ts",
   "server/test/boot.test.ts",
   "server/test/cards-plugin.test.ts",
   "server/test/claude-bridge.test.ts",

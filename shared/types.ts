@@ -60,6 +60,7 @@ export type {
   CardValidationError,
   CardValidationMode,
   CardValidationResult,
+  CardValuesRequest,
   ValidatedCard,
 } from "./cards.ts";
 

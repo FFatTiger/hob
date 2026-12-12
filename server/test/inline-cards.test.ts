@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { validateCard } from "../src/cards.ts";
 import {
   cardIsInteractive,
+  cardIsLive,
+  cardIsQuickChoice,
+  cardNeedsRecord,
   cardHistorySummary,
   cardPlainText,
   computeSharePercentages,
@@ -274,7 +277,7 @@ describe("正文里的卡片：宽松规则", () => {
     expect(validateCard(card).ok).toBe(true);
   });
 
-  it("多字段没写按钮时补「提交」；一个单选没按钮时点选即交；progress/choice 写错按文字显示", () => {
+  it("有字段没写按钮是活卡片，不补提交按钮、不报 missing_submit_button；一道单选没按钮是快捷提问", () => {
     const res = parseReply(`
 <card title="信息补充">
 <progress label="完成度" percent="60" />
@@ -284,12 +287,40 @@ describe("正文里的卡片：宽松规则", () => {
 </card>
 `);
     const card = cards(res.segments)[0]!.card;
-    expect(res.issues.map((i) => i.code)).toEqual(expect.arrayContaining(["unknown_attr", "progress_invalid", "choice_missing_options", "missing_submit_button"]));
-    expect(card.body.elements.at(-1)).toEqual({ tag: "button", text: "提交", type: "primary_filled", form_action_type: "submit" });
+    expect(res.issues.map((i) => i.code)).toEqual(expect.arrayContaining(["unknown_attr", "progress_invalid", "choice_missing_options"]));
+    expect(res.issues.map((i) => i.code)).not.toContain("missing_submit_button");
+    expect(card.body.elements.some((el) => el.tag === "button")).toBe(false);
+    expect(cardIsLive(card)).toBe(true);
+    expect(cardIsQuickChoice(card)).toBe(false);
+    expect(cardIsInteractive(card)).toBe(false);
+    expect(cardNeedsRecord(card)).toBe(true);
     expect(card.body.elements.slice(0, 2)).toEqual([{ tag: "markdown", content: "完成度" }, { tag: "markdown", content: "空选项" }]);
+
+    // 一份纯开关清单也是活卡片
+    const checklist = parseReply('<card title="出发清单"><toggle name="passport" label="护照" /><toggle name="charger" label="充电器" /></card>');
+    const checklistCard = cards(checklist.segments)[0]!.card;
+    expect(checklist.issues).toEqual([]);
+    expect(cardIsLive(checklistCard)).toBe(true);
+    expect(cardIsInteractive(checklistCard)).toBe(false);
+    expect(cardNeedsRecord(checklistCard)).toBe(true);
+
+    // 一道单选、没别的字段、没按钮 = 快捷提问
     const lone = parseReply('<card title="选一个"><choice name="plan" label="方案" options="甲|乙" /></card>');
-    expect(cards(lone.segments)[0]!.card.body.elements).toEqual([{ tag: "select_static", name: "plan", label: "方案", options: [{ text: "甲", value: "甲" }, { text: "乙", value: "乙" }] }]);
+    const loneCard = cards(lone.segments)[0]!.card;
+    expect(loneCard.body.elements).toEqual([{ tag: "select_static", name: "plan", label: "方案", options: [{ text: "甲", value: "甲" }, { text: "乙", value: "乙" }] }]);
     expect(lone.issues).toEqual([]);
+    expect(cardIsQuickChoice(loneCard)).toBe(true);
+    expect(cardIsLive(loneCard)).toBe(false);
+    expect(cardIsInteractive(loneCard)).toBe(true);
+    expect(cardNeedsRecord(loneCard)).toBe(true);
+
+    // 一道单选但带了按钮 = 问题卡，不是快捷提问
+    const choiceWithBtn = parseReply('<card title="选一个"><choice name="plan" label="方案" options="甲|乙" /><button primary submit>确认</button></card>');
+    const choiceWithBtnCard = cards(choiceWithBtn.segments)[0]!.card;
+    expect(cardIsQuickChoice(choiceWithBtnCard)).toBe(false);
+    expect(cardIsLive(choiceWithBtnCard)).toBe(false);
+    expect(cardIsInteractive(choiceWithBtnCard)).toBe(true);
+    expect(cardNeedsRecord(choiceWithBtnCard)).toBe(true);
   });
 
   it("第一张卡片没闭合时在下一张卡片前补上", () => {

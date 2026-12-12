@@ -7,7 +7,15 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { chromium, type Browser, type Page } from "playwright-core";
-import type { DesktopScreenUser, Place } from "../../shared/types.ts";
+import type {
+  DesktopAppLogLine,
+  DesktopAppStatus,
+  DesktopAppSummary,
+  DesktopScreenMeta,
+  DesktopScreenUser,
+  Place,
+} from "../../shared/types.ts";
+import { DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS, DesktopHttpError } from "./desktop.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
@@ -21,20 +29,51 @@ import {
   pullFileFromScreen,
   pushFileToScreen,
 } from "./desktop-files.ts";
+import {
+  captureDesktopScreenshot,
+  closeDesktopWindow,
+  desktopActionParams,
+  desktopScreenshotParams,
+  desktopWindowParams,
+  executeDesktopAction,
+  focusDesktopWindow,
+  formatScreenshotResultText,
+  formatWindowLine,
+  formatWindowList,
+  listDesktopWindows,
+  setDesktopWindowGeometry,
+  type DesktopActionParamsInput,
+  type DesktopScreenshotMeta,
+  type DesktopScreenshotParamsInput,
+  type DesktopWindowParamsInput,
+} from "./desktop-windows.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
 const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
+const EXEC_DISABLED = "当前助手未开启执行能力，不能操作云桌面。";
+export const DESKTOP_APPS_CAPABILITY = "desktop-apps";
+export const UPGRADE_DESKTOP_APPS_ERROR = "当前云桌面镜像版本不支持非浏览器 GUI 常驻应用托管（缺少 desktop-apps 能力），请升级 hob-desktop 镜像。";
+export const UPGRADE_DESKTOP_EXEC_ERROR = "当前云桌面镜像版本不支持命令执行（exec），请升级 hob-desktop 镜像。";
+const DESKTOP_APP_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const DESKTOP_APP_STATUS_LABEL: Record<DesktopAppStatus, string> = {
+  running: "运行中",
+  restarting: "重启退避中",
+  stopped: "已停止",
+  failed: "出错熔断",
+};
+
+const DESKTOP_EXEC_HTTP_FINISH_MS = 15_000;
+/** 吸收 undici fastTimer 约 500ms 精度偏差，确保 AbortSignal.timeout 优先于底层 headersTimeout 触发。 */
+const DESKTOP_EXEC_HEADERS_TIMEOUT_SLACK_MS = 5_000;
+
+/** 仅当单次 desktop_exec 的 HTTP 等待预算可能触及或超过默认 5 分钟 headersTimeout 时返回按请求预算。 */
+export function desktopExecHeadersTimeoutMs(timeoutSec: number): number | undefined {
+  const budgetMs = timeoutSec * 1000 + DESKTOP_EXEC_HTTP_FINISH_MS + DESKTOP_EXEC_HEADERS_TIMEOUT_SLACK_MS;
+  return budgetMs > DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS ? budgetMs : undefined;
+}
+
 const CDP_GENERATION_PATH_RE = /^\/cdp\/[a-z0-9-]{1,64}\/g\d+$/;
 const PLAYWRIGHT_CACHE_ENTRY_RE = /^hob-[a-f0-9]+(?:-g\d+)?$/;
-const point = Type.Object({ x: Type.Integer(), y: Type.Integer() });
-const action = Type.Object({
-  type: Type.Union([Type.Literal("click"), Type.Literal("move"), Type.Literal("drag"), Type.Literal("type"), Type.Literal("key"), Type.Literal("scroll"), Type.Literal("wait")]),
-  x: Type.Optional(Type.Integer()), y: Type.Optional(Type.Integer()),
-  from: Type.Optional(point), to: Type.Optional(point),
-  button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
-  count: Type.Optional(Type.Integer()), text: Type.Optional(Type.String()), keys: Type.Optional(Type.String()),
-  dy: Type.Optional(Type.Integer()), dx: Type.Optional(Type.Integer()), ms: Type.Optional(Type.Integer()),
-});
 
 type Release = () => void;
 type Claim = (screen?: string) => Release;
@@ -119,6 +158,8 @@ export interface DesktopToolUser {
 export interface DesktopToolSessionOptions {
   screenId?: string;
   ownerJobId?: string;
+  /** 是否允许执行桌面控制工具（对应 abilities.exec；false 时不暴露并拦截桌面窗口/截图/输入操作） */
+  allowExec?: boolean | (() => boolean);
 }
 
 export interface DesktopFilesToolOptions {
@@ -202,6 +243,22 @@ export function redactSecrets(text: string, secrets: string[]): string {
 
 export function filledSecretsFor(runtime: HobRuntime, screenId: string): string[] {
   return [...(filledSecrets.get(runtime)?.get(desktopProfile(screenId)) ?? [])];
+}
+
+/** 对云桌面输出、日志与告警文本做统一脱敏：抹掉桌面访问令牌和对应屏幕刚代填的凭据。 */
+export function redactDesktopOutput(runtime: HobRuntime, screenIds: string | string[], text: string): string {
+  let output = text;
+  const token = runtime.desktop.token();
+  if (token) output = output.split(token).join("[已隐藏]");
+  const ids = Array.isArray(screenIds) ? screenIds : [screenIds];
+  const secrets: string[] = [];
+  for (const id of ids) {
+    if (!id) continue;
+    for (const secret of filledSecretsFor(runtime, id)) {
+      if (!secrets.includes(secret)) secrets.push(secret);
+    }
+  }
+  return redactSecrets(output, secrets);
 }
 
 /** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
@@ -452,6 +509,7 @@ export class DesktopToolSession {
   private currentScreenId: string;
   private generation = 1;
   private readonly _ownerJobId?: string;
+  private readonly allowExec: boolean | (() => boolean);
   private readonly trackedCacheDirs = new Set<string>();
 
   constructor(
@@ -466,10 +524,15 @@ export class DesktopToolSession {
   ) {
     this.currentScreenId = options?.screenId ?? desktopProfile(assistantId);
     this._ownerJobId = options?.ownerJobId ?? user?.jobId;
+    this.allowExec = options?.allowExec ?? true;
     this.trackedCacheDirs.add(this.cacheDir);
     let sessions = activeSessions.get(runtime);
     if (!sessions) activeSessions.set(runtime, sessions = new Set());
     sessions.add(this);
+  }
+
+  private execAllowed(): boolean {
+    return typeof this.allowExec === "function" ? this.allowExec() : this.allowExec;
   }
 
   get screenId(): string { return this.currentScreenId; }
@@ -659,37 +722,408 @@ export class DesktopToolSession {
     }
   }
 
-  /** 非网页设备操作仍由任务使用桌面工具。 */
+  /** 云桌面非浏览器 GUI 应用常驻托管单工具（受 abilities.exec 约束，Router 含群聊与 Worker 共用）。 */
+  appTool(): ToolDefinition<any, any> {
+    const bounded = (signal?: AbortSignal, ms = 15_000) => {
+      const timeout = AbortSignal.timeout(ms);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
+    const ensureDesktopEnabled = () => {
+      if (this.disposed) throw new Error("任务已结束。");
+      const desktop = this.runtime.desktop.view();
+      if (!desktop.enabled || !desktop.url || !desktop.tokenConfigured) throw new Error("云桌面没有开启。");
+    };
+    const ensureAppsCapability = async (signal?: AbortSignal) => {
+      if (this.runtime.desktopScreens.capabilities() === undefined) {
+        await this.runtime.desktopScreens.refreshHealth(bounded(signal, 10_000));
+      }
+      if (!this.runtime.desktopScreens.hasCapability(DESKTOP_APPS_CAPABILITY)) {
+        throw new Error(UPGRADE_DESKTOP_APPS_ERROR);
+      }
+    };
+    const describeScreen = (meta: DesktopScreenMeta) => (meta.name ? `「${meta.name}」（${meta.id}）` : meta.id);
+    const resolveOwnedScreen = (rawScreenId: unknown): DesktopScreenMeta => {
+      const id = typeof rawScreenId === "string" && rawScreenId.trim() ? rawScreenId.trim() : this.currentScreenId;
+      const meta = this.runtime.desktopScreens.resolve(id);
+      if (!meta) throw new Error(`云桌面屏幕不存在：${id}。`);
+      if (meta.assistantId !== this.assistantId) {
+        throw new Error(`屏幕 ${id} 不属于当前助手，不能跨助手查看或操作其他助手的屏幕及应用。`);
+      }
+      return meta;
+    };
+    const validateAppId = (raw: unknown): string => {
+      const id = typeof raw === "string" ? raw.trim() : "";
+      if (!id) throw new Error("请填写应用 id。");
+      if (!DESKTOP_APP_ID_RE.test(id)) {
+        throw new Error("应用 id 格式无效：只能包含小写字母、数字和连字符（1–64 字符）。");
+      }
+      return id;
+    };
+    const fetchOwnedApp = async (
+      id: string,
+      signal: AbortSignal | undefined,
+      lines: number,
+    ): Promise<{ app: DesktopAppSummary; logs: DesktopAppLogLine[]; screen: DesktopScreenMeta }> => {
+      const res = await this.runtime.desktop.request(
+        `/api/desktop-apps/${encodeURIComponent(id)}?lines=${lines}`,
+        { signal: bounded(signal, 15_000) },
+      );
+      const data = await res.json() as { app?: DesktopAppSummary; logs?: DesktopAppLogLine[] };
+      if (!data?.app || typeof data.app.screenId !== "string") {
+        throw new Error("云桌面返回了无效的应用信息。");
+      }
+      const screen = this.runtime.desktopScreens.resolve(data.app.screenId);
+      if (!screen || screen.assistantId !== this.assistantId) {
+        throw new Error(`应用「${id}」属于其他助手的屏幕，不能跨助手查看或操作。`);
+      }
+      return {
+        app: data.app,
+        logs: Array.isArray(data.logs) ? data.logs : [],
+        screen,
+      };
+    };
+    const formatAppLine = (app: DesktopAppSummary): string => {
+      const meta = this.runtime.desktopScreens.resolve(app.screenId);
+      const screenText = meta ? describeScreen(meta) : app.screenId;
+      const statusText = DESKTOP_APP_STATUS_LABEL[app.status] ?? app.status;
+      const parts = [
+        `${app.name}（id=${app.id}）`,
+        `屏幕=${screenText}`,
+        `状态=${statusText}`,
+        app.pid ? `pid=${app.pid}` : null,
+        `自启=${app.autostart ? "是" : "否"}`,
+        `重启策略=${app.restartPolicy}`,
+        app.restartCount > 0 ? `已重启=${app.restartCount}次` : null,
+        app.lastError ? `最近错误=${app.lastError}` : null,
+      ].filter(Boolean);
+      return `- ${parts.join(" · ")}`;
+    };
+
+    return {
+      name: "desktop_app",
+      label: "云桌面应用",
+      description:
+        "托管运行在云桌面容器 X11 屏幕内的非浏览器 GUI 程序（支持自动退避重启、开机自启与保活防空闲回收；与 Hob 本机的 start_app 区分）。" +
+        "action=list 列出本助手屏幕上的应用；start 注册并启动（传入已有 id 时更新配置并重启）；stop 停止；restart 重启；logs 查看状态与最近输出日志；remove 停止并移除注册项。" +
+        "默认绑定当前会话屏幕，也可传 screen_id 指定本助手名下其他存活屏幕；临时屏（ephemeral）禁止 autostart=true，一次性 GUI 程序可设 autostart=false 与 restart=\"never\"。",
+      parameters: Type.Object({
+        action: Type.Union(
+          [
+            Type.Literal("list"),
+            Type.Literal("start"),
+            Type.Literal("stop"),
+            Type.Literal("restart"),
+            Type.Literal("logs"),
+            Type.Literal("remove"),
+          ],
+          { description: "操作类型：list / start / stop / restart / logs / remove。" },
+        ),
+        id: Type.Optional(Type.String({ description: "应用 ID：stop / restart / logs / remove 必填；start 更新已有应用或自定义 ID 时选填。" })),
+        name: Type.Optional(Type.String({ description: "应用名称（1–40 字）：start 新建时必填。" })),
+        command: Type.Optional(Type.String({ description: "容器内启动命令（自动绑定目标屏幕 DISPLAY）：start 新建时必填。" })),
+        cwd: Type.Optional(Type.String({ description: "容器内工作目录（绝对路径），默认 /data/home。" })),
+        env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "附加环境变量（禁止 DESKTOP_* / HOB_* / PATH）。" })),
+        screen_id: Type.Optional(Type.String({ description: "本助手名下的目标屏幕 ID；不填默认当前绑定屏幕，list 不填时列出本助手全部屏幕的应用。" })),
+        autostart: Type.Optional(Type.Boolean({ description: "容器重启后是否自动拉起，默认 true；临时屏（ephemeral）禁止为 true。" })),
+        restart: Type.Optional(
+          Type.Union(
+            [Type.Literal("on-failure"), Type.Literal("always"), Type.Literal("never")],
+            { description: "异常退出重启策略：on-failure（默认）、always 或 never。" },
+          ),
+        ),
+        lines: Type.Optional(Type.Integer({ minimum: 0, maximum: 200, description: "logs 查看最近日志行数，默认 50，上限 200。" })),
+      }),
+      execute: async (_id, params: any = {}, signal) => {
+        const ownedScreens = this.runtime.desktopScreens.listForAssistant(this.assistantId);
+        const ownedIds = ownedScreens.map((s) => s.id);
+        const operation = (async () => {
+          try {
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            ensureDesktopEnabled();
+            signal?.throwIfAborted();
+            await ensureAppsCapability(signal);
+            signal?.throwIfAborted();
+
+            const act = params?.action;
+            if (act === "list") {
+              if (typeof params?.screen_id === "string" && params.screen_id.trim()) {
+                const target = resolveOwnedScreen(params.screen_id);
+                const res = await this.runtime.desktop.request(
+                  `/api/desktop-apps?screenId=${encodeURIComponent(target.id)}`,
+                  { signal: bounded(signal, 15_000) },
+                );
+                const data = await res.json() as { apps?: DesktopAppSummary[] };
+                const apps = (Array.isArray(data?.apps) ? data.apps : []).filter((a) => a.screenId === target.id);
+                const text = apps.length
+                  ? `屏幕 ${describeScreen(target)} 上共有 ${apps.length} 个云桌面托管应用：\n${apps.map(formatAppLine).join("\n")}`
+                  : `屏幕 ${describeScreen(target)} 上当前没有云桌面托管应用。`;
+                return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, target.id, text) }], details: undefined };
+              }
+              const ownedSet = new Set(ownedIds);
+              const res = await this.runtime.desktop.request("/api/desktop-apps", { signal: bounded(signal, 15_000) });
+              const data = await res.json() as { apps?: DesktopAppSummary[] };
+              const apps = (Array.isArray(data?.apps) ? data.apps : []).filter((a) => ownedSet.has(a.screenId));
+              const text = apps.length
+                ? `本助手名下共有 ${apps.length} 个云桌面托管应用：\n${apps.map(formatAppLine).join("\n")}`
+                : "本助手名下当前没有云桌面托管应用。";
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, ownedIds, text) }], details: undefined };
+            }
+
+            if (act === "logs") {
+              const id = validateAppId(params?.id);
+              const lines = typeof params?.lines === "number" && Number.isFinite(params.lines)
+                ? Math.min(200, Math.max(0, Math.floor(params.lines)))
+                : 50;
+              const { app, logs, screen } = await fetchOwnedApp(id, signal, lines);
+              const header = [
+                `应用：${app.name}（id=${app.id}）`,
+                `屏幕：${describeScreen(screen)}`,
+                `状态：${DESKTOP_APP_STATUS_LABEL[app.status] ?? app.status}${app.pid ? `（pid=${app.pid}）` : ""}`,
+                `命令：${app.command}`,
+                `目录：${app.cwd}`,
+                `自启：${app.autostart ? "是" : "否"} · 重启策略：${app.restartPolicy} · 已重启：${app.restartCount} 次`,
+                app.startedAt ? `最近启动：${app.startedAt}` : null,
+                app.lastExitCode !== null || app.lastSignal ? `最近退出：code=${app.lastExitCode ?? "null"}${app.lastSignal ? ` signal=${app.lastSignal}` : ""}` : null,
+                app.lastError ? `最近错误：${app.lastError}` : null,
+              ].filter(Boolean).join("\n");
+              const logBody = logs.length
+                ? logs.map((line) => `[${line.at}] [${line.stream}] ${line.text}`).join("\n")
+                : "（暂无输出）";
+              const text = `${header}\n\n最近日志（${logs.length} 行）：\n${logBody}`;
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, app.screenId, text) }], details: undefined };
+            }
+
+            if (act === "start") {
+              let explicitId: string | undefined;
+              let existingApp: DesktopAppSummary | undefined;
+              if (params?.id !== undefined && params.id !== "") {
+                explicitId = validateAppId(params.id);
+                try {
+                  const res = await this.runtime.desktop.request(
+                    `/api/desktop-apps/${encodeURIComponent(explicitId)}?lines=0`,
+                    { signal: bounded(signal, 15_000) },
+                  );
+                  const data = await res.json() as { app?: DesktopAppSummary };
+                  if (data?.app) {
+                    const existingScreen = this.runtime.desktopScreens.resolve(data.app.screenId);
+                    if (!existingScreen || existingScreen.assistantId !== this.assistantId) {
+                      throw new Error(`应用「${explicitId}」属于其他助手，不能跨助手修改或覆盖。`);
+                    }
+                    existingApp = data.app;
+                  }
+                } catch (err) {
+                  if (!(err instanceof DesktopHttpError && err.status === 404)) throw err;
+                }
+              }
+
+              const targetScreen = typeof params?.screen_id === "string" && params.screen_id.trim()
+                ? resolveOwnedScreen(params.screen_id)
+                : existingApp
+                  ? resolveOwnedScreen(existingApp.screenId)
+                  : resolveOwnedScreen(undefined);
+
+              if (!existingApp) {
+                const name = typeof params?.name === "string" ? params.name.trim() : "";
+                if (!name) throw new Error("新建云桌面应用时 name 不能为空。");
+                const command = typeof params?.command === "string" ? params.command.trim() : "";
+                if (!command) throw new Error("新建云桌面应用时 command 不能为空。");
+              }
+
+              const effectiveAutostart = typeof params?.autostart === "boolean"
+                ? params.autostart
+                : (existingApp ? existingApp.autostart : true);
+              const effectiveRestart = params?.restart !== undefined
+                ? params.restart
+                : (existingApp ? existingApp.restartPolicy : "on-failure");
+              if (targetScreen.kind === "ephemeral" && (effectiveAutostart || effectiveRestart !== "never")) {
+                throw new Error(
+                  "临时屏幕会随任务或会话结束自动销毁，禁止绑定 autostart=true 或自动重启（restart != \"never\"）的常驻桌面应用；请改用长期屏幕或主屏，或将 autostart 设为 false 且 restart 设为 \"never\" 运行一次性 GUI 程序。",
+                );
+              }
+
+              this.check(targetScreen.id);
+              if (existingApp && existingApp.screenId !== targetScreen.id) {
+                this.check(existingApp.screenId);
+              }
+
+              await this.runtime.desktopScreens.ensureScreenReady(targetScreen.id, "screen", bounded(signal, 30_000));
+              this.check(targetScreen.id);
+              signal?.throwIfAborted();
+
+              const hasConfigUpdate =
+                params?.name !== undefined
+                || params?.command !== undefined
+                || params?.cwd !== undefined
+                || params?.env !== undefined
+                || params?.autostart !== undefined
+                || params?.restart !== undefined
+                || (typeof params?.screen_id === "string" && params.screen_id.trim() !== "" && params.screen_id.trim() !== existingApp?.screenId);
+
+              if (existingApp && !hasConfigUpdate) {
+                const res = await this.runtime.desktop.request(
+                  `/api/desktop-apps/${encodeURIComponent(existingApp.id)}/start`,
+                  { method: "POST", signal: bounded(signal, 30_000) },
+                );
+                const data = await res.json() as { app: DesktopAppSummary };
+                const app = data.app ?? existingApp;
+                const text = [
+                  `已启动云桌面应用「${app.name}」（id=${app.id}）。`,
+                  `屏幕：${describeScreen(targetScreen)} · 状态：${DESKTOP_APP_STATUS_LABEL[app.status] ?? app.status}${app.pid ? `（pid=${app.pid}）` : ""}`,
+                  `自启：${app.autostart ? "是（容器重启后自动拉起）" : "否（不随容器重启自动拉起）"} · 重启策略：${app.restartPolicy}`,
+                ].join("\n");
+                return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, targetScreen.id, text) }], details: undefined };
+              }
+
+              const body: Record<string, unknown> = { screenId: targetScreen.id };
+              if (explicitId) body.id = explicitId;
+              if (params?.name !== undefined) body.name = params.name;
+              if (params?.command !== undefined) body.command = params.command;
+              if (params?.cwd !== undefined) body.cwd = params.cwd;
+              if (params?.env !== undefined) body.env = params.env;
+              if (params?.autostart !== undefined) body.autostart = params.autostart;
+              if (params?.restart !== undefined) body.restartPolicy = params.restart;
+
+              const res = await this.runtime.desktop.request("/api/desktop-apps", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+                signal: bounded(signal, 30_000),
+              });
+              const data = await res.json() as { app: DesktopAppSummary; created?: boolean };
+              const app = data.app;
+              const verb = data.created === false ? "已更新并重启" : "已注册并启动";
+              const text = [
+                `${verb}云桌面应用「${app.name}」（id=${app.id}）。`,
+                `屏幕：${describeScreen(targetScreen)} · 状态：${DESKTOP_APP_STATUS_LABEL[app.status] ?? app.status}${app.pid ? `（pid=${app.pid}）` : ""}`,
+                `自启：${app.autostart ? "是（容器重启后自动拉起）" : "否（不随容器重启自动拉起）"} · 重启策略：${app.restartPolicy}`,
+              ].join("\n");
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, targetScreen.id, text) }], details: undefined };
+            }
+
+            if (act === "stop") {
+              const id = validateAppId(params?.id);
+              const { app, screen } = await fetchOwnedApp(id, signal, 0);
+              this.check(app.screenId);
+              signal?.throwIfAborted();
+              const res = await this.runtime.desktop.request(
+                `/api/desktop-apps/${encodeURIComponent(id)}/stop`,
+                { method: "POST", signal: bounded(signal, 20_000) },
+              );
+              const data = await res.json() as { app: DesktopAppSummary };
+              const stopped = data.app ?? app;
+              const text = `已停止云桌面应用「${stopped.name}」（id=${stopped.id}，屏幕 ${describeScreen(screen)}）。`;
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, app.screenId, text) }], details: undefined };
+            }
+
+            if (act === "restart") {
+              const id = validateAppId(params?.id);
+              const { app, screen } = await fetchOwnedApp(id, signal, 0);
+              this.check(app.screenId);
+              await this.runtime.desktopScreens.ensureScreenReady(app.screenId, "screen", bounded(signal, 30_000));
+              this.check(app.screenId);
+              signal?.throwIfAborted();
+              const res = await this.runtime.desktop.request(
+                `/api/desktop-apps/${encodeURIComponent(id)}/restart`,
+                { method: "POST", signal: bounded(signal, 30_000) },
+              );
+              const data = await res.json() as { app: DesktopAppSummary };
+              const restarted = data.app ?? app;
+              const text = `已重启云桌面应用「${restarted.name}」（id=${restarted.id}，屏幕 ${describeScreen(screen)}，状态=${DESKTOP_APP_STATUS_LABEL[restarted.status] ?? restarted.status}${restarted.pid ? `，pid=${restarted.pid}` : ""}）。`;
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, app.screenId, text) }], details: undefined };
+            }
+
+            if (act === "remove") {
+              const id = validateAppId(params?.id);
+              const { app, screen } = await fetchOwnedApp(id, signal, 0);
+              this.check(app.screenId);
+              signal?.throwIfAborted();
+              await this.runtime.desktop.request(
+                `/api/desktop-apps/${encodeURIComponent(id)}`,
+                { method: "DELETE", signal: bounded(signal, 20_000) },
+              );
+              const text = `已停止并移除云桌面应用「${app.name}」（id=${app.id}，屏幕 ${describeScreen(screen)}）。软件本体与用户数据文件保留不变。`;
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, app.screenId, text) }], details: undefined };
+            }
+
+            throw new Error(`不支持的 action：${String(act)}`);
+          } catch (error) {
+            const raw = error instanceof Error ? error.message : String(error);
+            return {
+              content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, ownedIds, raw) }],
+              details: undefined,
+              isError: true,
+            };
+          }
+        })();
+        this.active.add(operation);
+        try { return await operation; } finally { this.active.delete(operation); }
+      },
+    };
+  }
+
+  /** 非浏览器图形界面桌面工具：窗口管理、裁剪/缩放截图与定向输入（受 abilities.exec 约束）。 */
   tools(canSeeImages = this.canSeeImages): ToolDefinition<any, any>[] {
-    const make = (name: string, label: string, description: string, parameters: any, run: (params: any, signal?: AbortSignal) => Promise<string | Buffer>): ToolDefinition<any, any> => ({
+    if (!this.execAllowed()) return [];
+    const saveScreenshot = (png: Buffer): string => {
+      const dir = resolve(this.screenshotDir);
+      mkdirSync(dir, { recursive: true });
+      const files = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
+      const last = files.at(-1);
+      const lastTime = last ? Date.parse(`${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6, 8)}T${last.slice(9, 11)}:${last.slice(11, 13)}:${last.slice(13, 15)}.${last.slice(15, 18)}Z`) : 0;
+      let time = Math.max(Date.now(), lastTime + 1);
+      let filePath: string;
+      while (true) {
+        filePath = join(dir, `${new Date(time++).toISOString().replace(/[-:.Z]/g, "")}.png`);
+        try { writeFileSync(filePath, png, { flag: "wx" }); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
+      const saved = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
+      for (const name of saved.slice(0, -20)) unlinkSync(join(dir, name));
+      return filePath;
+    };
+    const make = (
+      name: string,
+      label: string,
+      description: string,
+      parameters: any,
+      run: (params: any, ctx: { screen: string; verifyCurrent: () => void; signal?: AbortSignal }) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta }>,
+    ): ToolDefinition<any, any> => ({
       name, label, description, parameters,
       execute: async (_id, params, signal) => {
         const operation = (async () => {
+          let release: Release | undefined;
+          const screen = this.currentScreenId;
+          const generation = this.generation;
+          const verifyCurrent = () => {
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
           try {
-            this.check();
+            verifyCurrent();
+            release = this.claim(screen);
             signal?.throwIfAborted();
-            const value = await run(params ?? {}, signal);
+            const value = await run(params ?? {}, { screen, verifyCurrent, signal });
             signal?.throwIfAborted();
-            if (!Buffer.isBuffer(value)) return { content: [{ type: "text" as const, text: value }], details: undefined };
-            const dir = resolve(this.screenshotDir);
-            mkdirSync(dir, { recursive: true });
-            const files = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
-            const last = files.at(-1);
-            const lastTime = last ? Date.parse(`${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6, 8)}T${last.slice(9, 11)}:${last.slice(11, 13)}:${last.slice(13, 15)}.${last.slice(15, 18)}Z`) : 0;
-            let time = Math.max(Date.now(), lastTime + 1);
-            let path: string;
-            while (true) {
-              path = join(dir, `${new Date(time++).toISOString().replace(/[-:.Z]/g, "")}.png`);
-              try { writeFileSync(path, value, { flag: "wx" }); break; }
-              catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+            if (typeof value === "string") {
+              return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, screen, value) }], details: undefined };
             }
-            const saved = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
-            for (const name of saved.slice(0, -20)) unlinkSync(join(dir, name));
-            const send = this.router ? "使用 send_file 发送" : "在 report 时放进 files";
-            if (!(typeof canSeeImages === "function" ? canSeeImages() : canSeeImages)) return { content: [{ type: "text" as const, text: `当前模型无法查看图片。截图已保存到 ${path}：要发送给用户，${send}。` }], details: undefined };
-            return { content: [{ type: "image" as const, data: value.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text: `截图已保存到 ${path}。要发送给用户，${send}。` }], details: undefined };
+            verifyCurrent();
+            const filePath = saveScreenshot(value.png);
+            const seesImages = typeof canSeeImages === "function" ? canSeeImages() : canSeeImages;
+            const text = redactDesktopOutput(
+              this.runtime,
+              screen,
+              formatScreenshotResultText({ path: filePath, meta: value.meta, canSeeImages: seesImages, isRouter: this.router }),
+            );
+            if (!seesImages) return { content: [{ type: "text" as const, text }], details: undefined };
+            return { content: [{ type: "image" as const, data: value.png.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text }], details: undefined };
           } catch (error) {
-            return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, screen, rawMessage) }], details: undefined, isError: true };
+          } finally {
+            release?.();
           }
         })();
         this.active.add(operation);
@@ -701,31 +1135,77 @@ export class DesktopToolSession {
       return signal ? AbortSignal.any([signal, timeout]) : timeout;
     };
     return [
-      make("desktop_screenshot", "桌面截图", "截取整个云桌面。", Type.Object({}), async (_params, signal) => {
-        const screen = this.currentScreenId;
-        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        return Buffer.from(await (await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/screenshot`, { signal: bounded(signal) })).arrayBuffer());
-      }),
-      make("desktop_action", "操作桌面", "按顺序执行桌面动作：click、move、drag、type、key、scroll、wait。", Type.Object({ actions: Type.Array(action, { minItems: 1, maxItems: 100 }) }), async ({ actions }, signal) => {
-        const screen = this.currentScreenId;
-        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        const health = await (await this.runtime.desktop.request("/api/health", { signal: bounded(signal) })).json() as { screens?: { id: string; browserRunning: boolean }[] };
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        if (Array.isArray(health.screens) && health.screens.some((item) => item.id === screen && item.browserRunning)) {
-          await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/focus`, { method: "POST", signal: bounded(signal) });
-        }
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/input`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actions }), signal: bounded(signal, 60_000) });
-        return "桌面操作已完成。";
-      }),
+      make(
+        "desktop_screenshot",
+        "桌面截图",
+        "截取当前云桌面屏幕、指定窗口或指定区域，支持按 max_width 等比缩小；返回图片（视觉模型可见）及落盘路径、区域原点、原始/输出尺寸和坐标换算说明。",
+        desktopScreenshotParams,
+        async (params: DesktopScreenshotParamsInput, { screen, verifyCurrent, signal }) => {
+          return await captureDesktopScreenshot(this.runtime, screen, params, {
+            ensureScreen: async () => {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+            },
+            verifyCurrent,
+            signal,
+          });
+        },
+      ),
+      make(
+        "desktop_action",
+        "操作桌面",
+        "按顺序执行桌面动作：click、move、drag、type（中文与非 ASCII 自动走剪贴板粘贴）、paste（支持自定义快捷键）、key、scroll、wait。可选指定 window_id 先聚焦目标窗口、coord_space（screen/window）与 coord_scale；不会自动切回浏览器。",
+        desktopActionParams,
+        async (params: DesktopActionParamsInput, { screen, verifyCurrent, signal }) => {
+          return await executeDesktopAction(this.runtime, screen, params, {
+            ensureScreen: async () => {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+            },
+            verifyCurrent,
+            signal,
+          });
+        },
+      ),
+      make(
+        "desktop_window",
+        "桌面窗口",
+        "查看或操作当前云桌面屏幕上的普通应用窗口（网页操作仍用 playwright-cli）：list 列出可见窗口（稳定 ID、标题、类别、位置尺寸、聚焦与最小化状态）；focus 聚焦置前；geometry 移动/调整尺寸或切换 normal/maximized/minimized 状态；close 请求正常关闭窗口。",
+        desktopWindowParams,
+        async (params: DesktopWindowParamsInput, { screen, verifyCurrent, signal }) => {
+          const actionName = params.action;
+          if (actionName === "list") {
+            const listed = await listDesktopWindows(this.runtime, screen, { signal, verifyCurrent });
+            verifyCurrent();
+            return formatWindowList(screen, listed);
+          }
+          if (typeof params.window_id !== "string" || !params.window_id.trim()) {
+            throw new Error(`${actionName} 操作必须提供 window_id（可先用 action="list" 获取）。`);
+          }
+          if (actionName === "focus") {
+            const focused = await focusDesktopWindow(this.runtime, screen, params.window_id, { signal, verifyCurrent });
+            verifyCurrent();
+            return `已聚焦窗口：\n${formatWindowLine(focused.window)}`;
+          }
+          if (actionName === "geometry") {
+            const updated = await setDesktopWindowGeometry(this.runtime, screen, params.window_id, {
+              x: params.x,
+              y: params.y,
+              width: params.width,
+              height: params.height,
+              state: params.state,
+            }, { signal, verifyCurrent });
+            verifyCurrent();
+            return `已更新窗口几何/状态：\n${formatWindowLine(updated.window)}`;
+          }
+          if (actionName === "close") {
+            const closed = await closeDesktopWindow(this.runtime, screen, params.window_id, { signal, verifyCurrent });
+            verifyCurrent();
+            return closed.closed
+              ? `已关闭窗口 ${closed.windowId}。`
+              : `已向窗口 ${closed.windowId} 发送正常关闭请求，但窗口仍然打开（可能在等待保存确认，可截图或聚焦查看）。`;
+          }
+          throw new Error("不支持的 action：仅支持 list、focus、geometry 或 close。");
+        },
+      ),
     ];
   }
 
@@ -842,6 +1322,137 @@ export class DesktopToolSession {
     };
   }
 
+  /** 在云桌面容器当前屏幕内执行 bash 命令（受 abilities.exec、接管锁与镜像能力约束）。 */
+  execTool(): ToolDefinition<any, any> {
+    const bounded = (signal?: AbortSignal, ms = 10_000) => {
+      const timeout = AbortSignal.timeout(ms);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
+    return {
+      name: "desktop_exec",
+      label: "云桌面命令",
+      description: "在云桌面容器内执行 bash 命令（自动绑定当前屏幕的 DISPLAY）。需要长期驻留运行的桌面程序请用 desktop_app，不要在这里放后台进程。",
+      parameters: Type.Object({
+        command: Type.String({
+          description: "要在云桌面容器内执行的 bash 命令（自动绑定当前屏幕的 DISPLAY）。需要长期驻留运行的桌面程序请用 desktop_app，不要在这里放后台进程。",
+        }),
+        cwd: Type.Optional(Type.String({ description: "工作目录，默认 /data/home。" })),
+        timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 600, description: "超时秒数，默认 60，上限 600。" })),
+      }),
+      execute: async (_id, rawParams, signal) => {
+        const params = (rawParams ?? {}) as { command?: unknown; cwd?: unknown; timeout?: unknown };
+        const operation = (async () => {
+          const screen = this.screenId;
+          try {
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            const command = typeof params.command === "string" ? params.command : "";
+            if (!command.trim()) throw new Error("command 不能为空。");
+            if (params.cwd !== undefined && typeof params.cwd !== "string") throw new Error("cwd 须为字符串。");
+            const timeoutSec = params.timeout === undefined ? 60 : params.timeout;
+            if (typeof timeoutSec !== "number" || !Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 600) {
+              throw new Error("timeout 须为 1–600 之间的整数秒。");
+            }
+            const timeoutMs = timeoutSec * 1000;
+
+            this.check(screen);
+            signal?.throwIfAborted();
+
+            if (this.runtime.desktopScreens.capabilities() === undefined) {
+              await this.runtime.desktopScreens.refreshHealth(bounded(signal));
+              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+              signal?.throwIfAborted();
+            }
+            if (!this.runtime.desktopScreens.hasCapability("exec")) {
+              throw new Error(UPGRADE_DESKTOP_EXEC_ERROR);
+            }
+
+            const release = this.claim(screen);
+            try {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal, 30_000));
+              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+              signal?.throwIfAborted();
+
+              const httpTimeoutMs = timeoutMs + DESKTOP_EXEC_HTTP_FINISH_MS;
+              const httpTimeout = AbortSignal.timeout(httpTimeoutMs);
+              const requestSignal = signal ? AbortSignal.any([signal, httpTimeout]) : httpTimeout;
+              const headersTimeoutMs = desktopExecHeadersTimeoutMs(timeoutSec);
+              const response = await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/exec`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  command,
+                  ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
+                  timeoutMs,
+                }),
+                signal: requestSignal,
+                ...(headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
+              });
+              signal?.throwIfAborted();
+
+              const data = await response.json() as {
+                execId?: unknown;
+                exitCode?: unknown;
+                signal?: unknown;
+                timedOut?: unknown;
+                stdout?: unknown;
+                stderr?: unknown;
+                truncated?: unknown;
+                durationMs?: unknown;
+              };
+              const execId = typeof data?.execId === "string" ? data.execId : undefined;
+              const exitCode = typeof data?.exitCode === "number" ? data.exitCode : null;
+              const exitSignal = typeof data?.signal === "string" ? data.signal : null;
+              const timedOut = Boolean(data?.timedOut);
+              const truncated = Boolean(data?.truncated);
+              const durationMs = typeof data?.durationMs === "number" ? data.durationMs : undefined;
+              const stdout = redactDesktopOutput(this.runtime, screen, typeof data?.stdout === "string" ? data.stdout : "");
+              const stderr = redactDesktopOutput(this.runtime, screen, typeof data?.stderr === "string" ? data.stderr : "");
+
+              const parts: string[] = [];
+              if (stdout) parts.push(stdout);
+              if (stderr) parts.push(`[stderr]\n${stderr}`);
+              let output = parts.length === 2
+                ? `${parts[0]}${parts[0]!.endsWith("\n") ? "" : "\n"}${parts[1]}`
+                : (parts[0] ?? "");
+              const notes: string[] = [];
+              if (truncated) notes.push("[输出已截断（超过单流 128 KiB 上限）]");
+              if (timedOut) notes.push(`[命令超时（${timeoutSec} 秒），已终止进程组]`);
+              else if (exitSignal) notes.push(`[命令被信号 ${exitSignal} 终止]`);
+              else if (exitCode !== 0) notes.push(`[退出码：${exitCode ?? "未知"}]`);
+              if (notes.length) {
+                output = output
+                  ? `${output}${output.endsWith("\n") ? "" : "\n"}${notes.join("\n")}`
+                  : notes.join("\n");
+              }
+              if (!output) output = "(无输出，退出码 0)";
+
+              const failed = timedOut || exitSignal !== null || exitCode !== 0;
+              return {
+                content: [{ type: "text" as const, text: output }],
+                details: { execId, exitCode, signal: exitSignal, timedOut, truncated, durationMs },
+                ...(failed ? { isError: true } : {}),
+              };
+            } finally {
+              release();
+            }
+          } catch (error) {
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            const safeMessage = redactDesktopOutput(this.runtime, screen, rawMessage);
+            return {
+              content: [{ type: "text" as const, text: safeMessage }],
+              details: undefined,
+              isError: true,
+            };
+          }
+        })();
+        this.active.add(operation);
+        try { return await operation; } finally { this.active.delete(operation); }
+      },
+    };
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     if (this.relay) {
@@ -905,7 +1516,7 @@ export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantI
 export async function availableDesktopTools(
   runtime: HobRuntime,
   profile: string,
-  canSeeImages: boolean,
+  canSeeImages: boolean | (() => boolean),
   jobTitle?: string,
   screenshotDir?: string,
   user?: DesktopToolUser,

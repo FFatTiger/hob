@@ -8,6 +8,7 @@ import { SETTINGS_AREAS } from "../src/settings-areas.ts";
 import { STATIC_KIOKU_TOOLS } from "../src/memory/providers/kioku-tools.ts";
 import { buildSystemPrompt } from "../src/prompt.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
+import { DesktopToolSession } from "../src/desktop-tools.ts";
 import { searchTools } from "../src/search.ts";
 import { hobBuiltinSkillFile, hobBuiltinSkillsDir, visibleSkills } from "../src/skills.ts";
 import { makeHob } from "./helpers.ts";
@@ -150,7 +151,7 @@ describe("自带技能 hob-guide", () => {
     }
   });
 
-  it("手册中提到的工具名均为真实存在的工具", () => {
+  it("手册中提到的工具名均为真实存在的工具", async () => {
     const hob = makeHob();
     try {
       const store = hob.runtime.store;
@@ -185,15 +186,19 @@ describe("自带技能 hob-guide", () => {
       hob.runtime.plugins.supportsPasskeys = () => true;
       hob.runtime.settings.setImage(hob.runtime.settings.get().revision, { source: "openai", baseUrl: "http://127.0.0.1:8080/v1", model: "gpt-image-1" });
 
+      const desktopSession = new DesktopToolSession(hob.runtime, "hob");
       const realTools = new Set<string>([
         ...buildRouterTools(hob.runtime, "hob").map((t) => t.name),
         ...buildRouterTools(hob.runtime, "worker").map((t) => t.name),
         ...buildRouterTools(hob.runtime, "worker", { topicId: topic.id }).map((t) => t.name),
         ...buildRouterTools(hob.runtime, "hob", { groupId: group.id }).map((t) => t.name),
         ...buildRouterTools(hob.runtime, "hob", { groupId: groupTopic.id }).map((t) => t.name),
+        ...desktopSession.tools().map((t) => t.name),
+        desktopSession.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] }).name,
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),
       ]);
+      await desktopSession.dispose();
 
       const files = [
         hobBuiltinSkillFile("hob-guide"),

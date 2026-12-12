@@ -218,6 +218,26 @@ describe("login safety boundaries", () => {
     expect(await ids("wiki.example.org")).toEqual([]);
   });
 
+  it("deduplicates identical provider+id entries while preserving distinct entries that share a username", async () => {
+    const runtime = {
+      plugins: {
+        credentialProviders: () => [
+          { pluginId: "bitwarden", providerName: "Bitwarden" },
+          { pluginId: "bitwarden", providerName: "Bitwarden" },
+        ],
+        callCredential: async () => ({
+          logins: [
+            { id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+            { id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+            { id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+          ],
+        }),
+      },
+    } as any;
+    const list = await credentialCandidates(runtime, "hob", "cloud.example.org");
+    expect(list.map((candidate) => `${candidate.provider}:${candidate.id}`)).toEqual(["bitwarden:bw-1", "bitwarden:bw-2"]);
+  });
+
   it("filters same-IP different-port accounts when provider returns Host match, while supporting legacy strings and other match modes", async () => {
     const makeRuntime = (logins: unknown[]) => ({
       plugins: { credentialProviders: () => [{ pluginId: "bitwarden", providerName: "Bitwarden" }], callCredential: async () => ({ logins }) },
@@ -1361,6 +1381,100 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
       expect((midResult as { isError?: boolean }).isError).toBe(true);
       expect((midResult.content[0] as { text: string }).text).toContain("已切换屏幕");
       expect(hob.runtime.store.approvals()).toHaveLength(beforeApprovals);
+
+      // 4. 过期 / 拒绝 / 已答 / 切屏后转自己登录：均不走错屏，不回退主屏，不写 login-auto
+      seenScreens.length = 0;
+      credentialCalls = 0;
+      hob.runtime.desktopScreens.setSessionScreen("hob", "hob");
+      const now = new Date().toISOString();
+      hob.runtime.store.saveApproval({
+        id: "q-iso-expired",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "expired",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "已过期卡",
+          screenId: screenA.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" },
+        },
+        createdAt: now,
+      });
+      expect((await answerApproval(hob.runtime, "q-iso-expired", { key: "B" })).status).toBe(409);
+      expect(seenScreens).toEqual([]);
+      expect(credentialCalls).toBe(0);
+
+      // 切到主屏后拒绝独立屏挂起卡：零浏览器访问、零 login-auto，且重复答复返回 409
+      hob.runtime.store.saveApproval({
+        id: "q-iso-reject",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "拒绝独立屏卡",
+          screenId: screenA.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" },
+        },
+        createdAt: now,
+      });
+      const rejectedRes = await answerApproval(hob.runtime, "q-iso-reject", { key: "A" });
+      expect(rejectedRes.status).toBe(200);
+      expect(hob.runtime.store.approval("q-iso-reject")?.login?.fillLogin?.state).toBe("rejected");
+      expect(hob.runtime.store.approval("q-iso-reject")?.login?.screenId).toBe(screenA.id);
+      expect((await answerApproval(hob.runtime, "q-iso-reject", { key: "B" })).status).toBe(409);
+      expect(seenScreens).toEqual([]);
+      expect(credentialCalls).toBe(0);
+      expect(readLoginAuto(hob.home)).toEqual([]);
+
+      // 已答卡重复提交返回 409 且不触碰任何屏幕
+      expect((await answerApproval(hob.runtime, "q-switched-session", { key: "B" })).status).toBe(409);
+      expect(seenScreens).toEqual([]);
+
+      // 会话切回主屏后在独立屏挂起卡上点「我自己登录」：保留原 screenA.id，不串主屏；重复候选在独立屏下自动去重且正常填表
+      hob.runtime.store.saveApproval({
+        id: "q-iso-self-switch",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "切屏后转自己登录",
+          screenId: screenA.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate, candidate], state: "pending" },
+        },
+        createdAt: now,
+      });
+      const selfRes = await answerApproval(hob.runtime, "q-iso-self-switch", { self: true });
+      expect(selfRes.status).toBe(200);
+      expect(hob.runtime.store.approval("q-iso-self-switch")?.login?.screenId).toBe(screenA.id);
+      expect(hob.runtime.store.approval("q-iso-self-switch")?.login?.fillLogin?.state).toBe("self");
+
+      // 重复 provider:id 的旧挂起卡不传 candidateId 时也能正常在目标独立屏填表，且不触碰主屏
+      hob.runtime.store.saveApproval({
+        id: "q-iso-dup-legacy",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "重复候选自动选择",
+          screenId: screenA.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate, candidate], state: "pending" },
+        },
+        createdAt: now,
+      });
+      const dupAns = await answerApproval(hob.runtime, "q-iso-dup-legacy", { key: "B" });
+      expect(dupAns.status).toBe(200);
+      expect(seenScreens).toEqual([screenA.id]);
     } finally {
       (hob.runtime as any).plugins = origPlugins;
       withPageSpy.mockRestore();

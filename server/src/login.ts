@@ -317,7 +317,17 @@ export async function credentialCandidates(runtime: HobRuntime, assistantId: str
       });
     }
   }
-  return result.filter((candidate) => candidate.id).sort((a, b) => b.rank - a.rank).map(({ rank: _rank, ...candidate }) => candidate);
+  const seen = new Set<string>();
+  return result
+    .filter((candidate) => candidate.id)
+    .sort((a, b) => b.rank - a.rank)
+    .filter((candidate) => {
+      const key = candidateKey(candidate);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map(({ rank: _rank, ...candidate }) => candidate);
 }
 
 export function matchingCandidates(candidates: FillLoginCandidate[], pageUrl: string): FillLoginCandidate[] {

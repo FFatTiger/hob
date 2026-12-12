@@ -256,6 +256,29 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
       const command = String(args.command ?? "");
       return { at: new Date().toISOString(), verb: "跑", text: browserCommandLabel(command) ?? trim(commandSummary(command), 120) };
     }
+    case "desktop_exec": {
+      const command = trim(commandSummary(String(args.command ?? "")), 120);
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: command ? t("{label}：{text}", { label: t("云桌面运行"), text: command }) : t("云桌面运行"),
+      };
+    }
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = trim(String(args.name ?? args.id ?? ""), 80);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: target ? t("{label}：{text}", { label, text: target }) : label,
+      };
+    }
     case "edit":
       return { at: new Date().toISOString(), verb: "改", text: path };
     case "write":
@@ -642,7 +665,10 @@ export class JobManager {
     let primaryDestroyed = Boolean(primaryJobScreen && !this.runtime.desktopScreens.resolve(primaryJobScreen));
     for (const screenId of screenIds) {
       try {
-        await this.runtime.desktopScreens.deleteScreen(screenId, { ignoreJobId: job.id });
+        await this.runtime.desktopScreens.deleteScreen(screenId, {
+          ignoreJobId: job.id,
+          allowStopEphemeralApps: true,
+        });
         if (screenId === primaryJobScreen) primaryDestroyed = true;
       } catch (error) {
         console.error(`销毁任务临时云桌面屏幕失败（${job.id} / ${screenId}）：`, error instanceof Error ? error.message : String(error));
@@ -683,15 +709,27 @@ export class JobManager {
     if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
     const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
+    let workerSession: AgentSession | undefined;
+    const workerCanSeeImages = () => {
+      if (workerSession?.model) return Boolean(workerSession.model.input?.includes("image"));
+      return Boolean(this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"));
+    };
     const desktop = screenId
       ? await availableDesktopTools(
           this.runtime,
           job.assistantId,
-          !!this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"),
+          workerCanSeeImages,
           job.title,
           join(this.store.workDir(job.id), "screenshots"),
           { jobId: job.id, place: placeOf(job) },
-          { screenId, ownerJobId: job.id },
+          {
+            screenId,
+            ownerJobId: job.id,
+            allowExec: () => {
+              const current = this.store.assistant(job.assistantId);
+              return current ? current.abilities?.exec !== false : abilities.exec !== false;
+            },
+          },
         )
       : undefined;
     try {
@@ -702,7 +740,11 @@ export class JobManager {
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
       if (desktop) {
-        customTools.push(...desktop.tools());
+        if (abilities.exec !== false) {
+          customTools.push(...desktop.tools());
+          customTools.push(desktop.execTool());
+          customTools.push(desktop.appTool());
+        }
         customTools.push(desktop.filesTool({
           cwd: workerCwd,
           allowedWriteRoots: workerWriteRoots,
@@ -821,6 +863,7 @@ export class JobManager {
       },
       toolSearch,
     });
+    workerSession = opened.session;
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
     } catch (error) {
       await desktop?.dispose();

@@ -702,7 +702,8 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     }
   }
   if (!option) return { status: 400, body: { error: "没有这个选项" } };
-  const selectedId = input.candidateId || fill.chosenId || (fill.candidates.length === 1 ? candidateId(fill.candidates[0]!) : undefined);
+  const uniqueIds = new Set(fill.candidates.map(candidateId));
+  const selectedId = input.candidateId || fill.chosenId || (uniqueIds.size === 1 ? candidateId(fill.candidates[0]!) : undefined);
   const candidate = selectedId ? fill.candidates.find((item) => candidateId(item) === selectedId) : undefined;
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
   let reply: string;

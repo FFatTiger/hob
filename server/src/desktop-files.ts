@@ -15,6 +15,9 @@ export const DESKTOP_FILES_CAPABILITY = "screen-files";
 export const UPGRADE_DESKTOP_FILES_ERROR = "当前云桌面镜像版本不支持桌面文件传输，请升级 hob-desktop 镜像。";
 export const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
 export const DEFAULT_MAX_SCREEN_FILES_BYTES = 1024 * 1024 * 1024; // 1 GiB
+export const MULTIPART_MIN_OVERHEAD_BYTES = 16 * 1024; // 16 KiB
+export const MULTIPART_MAX_OVERHEAD_BYTES = 2 * 1024 * 1024; // 2 MiB
+export const MULTIPART_HARD_MAX_BYTES = DEFAULT_MAX_FILE_BYTES + MULTIPART_MAX_OVERHEAD_BYTES; // 102 MiB
 export const FILE_TRANSFER_TIMEOUT_MS = 5 * 60_000;
 export const FILE_META_TIMEOUT_MS = 15_000;
 
@@ -23,6 +26,7 @@ const MAX_SEGMENT_BYTES = 255;
 const MAX_DEPTH = 16;
 const RESERVED_ROOT_DIRS = new Set(["inbox", "downloads"]);
 const TEMP_FILE_RE = /^\.hob-up-[0-9a-f]+\.tmp$/i;
+const PULL_TEMP_FILE_RE = /^\.hob-pull-[0-9a-f]+\.tmp$/i;
 const INCOMPLETE_DOWNLOAD_RE = /\.(?:crdownload|part|tmp)$/i;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const DESKTOP_FILES_ABS_RE = /^\/data\/files\/([^/]+)(?:\/(.*))?$/;
@@ -161,15 +165,33 @@ function trimUtf8ToBytes(str: string, maxBytes: number): string {
   return out;
 }
 
+/**
+ * 计算单次 multipart/form-data 请求的内存读取预算上限：
+ * 按单文件上限加少量表单开销并设硬总量封顶，不拿整屏磁盘配额（如 1 GiB）当作内存预算。
+ */
+export function multipartRequestLimitBytes(limits: DesktopFileLimits): number {
+  const base = Math.max(0, Math.min(limits.maxFileBytes, limits.maxScreenFilesBytes));
+  const overhead = Math.min(
+    MULTIPART_MAX_OVERHEAD_BYTES,
+    Math.max(MULTIPART_MIN_OVERHEAD_BYTES, Math.floor(base * 0.05)),
+  );
+  return Math.min(MULTIPART_HARD_MAX_BYTES, base + overhead);
+}
+
 function trimUtf8Filename(filename: string, maxBytes: number): string {
   if (Buffer.byteLength(filename, "utf8") <= maxBytes) return filename;
   const { stem, ext } = splitNameAndExt(filename);
   const extBytes = Buffer.byteLength(ext, "utf8");
   if (extBytes > 0 && extBytes < maxBytes) {
-    const safeStem = trimUtf8ToBytes(stem, maxBytes - extBytes) || "file";
-    return `${safeStem}${ext}`;
+    const safeStem = trimUtf8ToBytes(stem, maxBytes - extBytes);
+    if (safeStem) {
+      const candidate = `${safeStem}${ext}`;
+      if (candidate !== "." && candidate !== "..") return candidate;
+    }
   }
-  return trimUtf8ToBytes(filename, maxBytes) || "file";
+  const trimmed = trimUtf8ToBytes(filename, maxBytes);
+  if (trimmed && trimmed !== "." && trimmed !== "..") return trimmed;
+  return "file";
 }
 
 export function formatBytes(bytes: number): string {
@@ -213,7 +235,11 @@ export function sanitizeUploadFilename(raw: string | undefined): string {
   if (!cleaned || cleaned === "." || cleaned === ".." || TEMP_FILE_RE.test(cleaned)) {
     return "file";
   }
-  return trimUtf8Filename(cleaned, MAX_SEGMENT_BYTES);
+  const bounded = trimUtf8Filename(cleaned, MAX_SEGMENT_BYTES);
+  if (!bounded || bounded === "." || bounded === ".." || TEMP_FILE_RE.test(bounded)) {
+    return "file";
+  }
+  return bounded;
 }
 
 function sanitizeHeaderValue(value: string | null | undefined, fallback: string): string {
@@ -374,22 +400,43 @@ function checkPushLocalPath(runtime: HobRuntime, candidatePath: string, env: Nod
   }
 }
 
+function isReservedLocalCandidate(name: string): boolean {
+  return !name || name === "." || name === ".." || TEMP_FILE_RE.test(name) || PULL_TEMP_FILE_RE.test(name);
+}
+
 function pickLocalTarget(parentDir: string, originalName: string): string {
   const initial = join(parentDir, originalName);
   if (!lstatOrNull(initial)) return initial;
   const { stem, ext } = splitNameAndExt(originalName);
+
+  // 按 UTF-8 完整字符边界拼装 stem' + suffix + ext'，恒保证单段文件名 <= 255 字节；
+  // 当扩展名过长挤占 stem 空间时截断扩展名，避免重命名后超长触发 ENAMETOOLONG。
+  const buildCandidate = (suffix: string): string => {
+    let budget = MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8");
+    let extPart = ext;
+    if (Buffer.byteLength(extPart, "utf8") > budget) {
+      extPart = trimUtf8ToBytes(extPart, budget);
+    }
+    budget -= Buffer.byteLength(extPart, "utf8");
+    const stemPart = Buffer.byteLength(stem, "utf8") > budget ? trimUtf8ToBytes(stem, budget) : stem;
+    return `${stemPart}${suffix}${extPart}`;
+  };
+
   for (let n = 2; n <= 10_000; n++) {
-    const suffix = `-${n}${ext}`;
-    const maxStemBytes = Math.max(1, MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8"));
-    const safeStem = Buffer.byteLength(stem, "utf8") > maxStemBytes ? trimUtf8ToBytes(stem, maxStemBytes) : stem;
-    const candidate = join(parentDir, `${safeStem}${suffix}`);
+    const candidateName = buildCandidate(`-${n}`);
+    if (isReservedLocalCandidate(candidateName)) continue;
+    const candidate = join(parentDir, candidateName);
     if (!lstatOrNull(candidate)) return candidate;
   }
-  const rand = randomBytes(4).toString("hex");
-  const suffix = `-${rand}${ext}`;
-  const maxStemBytes = Math.max(1, MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8"));
-  const safeStem = Buffer.byteLength(stem, "utf8") > maxStemBytes ? trimUtf8ToBytes(stem, maxStemBytes) : stem;
-  return join(parentDir, `${safeStem}${suffix}`);
+  // 随机后缀带非十六进制标记 "r"，避免与 .hob-pull-<hex>.tmp / .hob-up-<hex>.tmp 相撞
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const rand = randomBytes(4).toString("hex");
+    const candidateName = buildCandidate(`-r${rand}`);
+    if (isReservedLocalCandidate(candidateName)) continue;
+    const candidate = join(parentDir, candidateName);
+    if (!lstatOrNull(candidate)) return candidate;
+  }
+  throw new DesktopScreenError(409, "file_exists", `目标目录同名文件过多，无法生成不冲突的文件名：${originalName}`);
 }
 
 /**

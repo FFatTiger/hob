@@ -52,6 +52,7 @@ import {
   ensureScreenFilesReady,
   formatBytes,
   listScreenFiles,
+  multipartRequestLimitBytes,
   normalizeDesktopRelPath,
   openScreenFileDownload,
   sanitizeUploadFilename,
@@ -195,6 +196,88 @@ async function readLimitedBody(req: Request, maxBytes: number): Promise<Buffer> 
     throw webhookError(400, "读取请求正文失败");
   } finally {
     reader.releaseLock();
+  }
+}
+
+/**
+ * 边读边控量解析 multipart/form-data 请求：无论有无 Content-Length，
+ * 累计字节一旦超过 maxBytes 立即取消底层流并抛 413，绝不误吞为 400 或无界缓冲。
+ */
+async function readBoundedMultipartFormData(
+  req: Request,
+  contentType: string,
+  maxBytes: number,
+): Promise<FormData> {
+  const source = req.body;
+  if (!source) {
+    throw new DesktopScreenError(400, "bad_multipart", "上传表单格式无效。");
+  }
+  const reader = source.getReader();
+  let released = false;
+  let doneReading = false;
+  let readBytes = 0;
+  let limitError: DesktopScreenError | undefined;
+  const release = () => {
+    if (!released) {
+      released = true;
+      reader.releaseLock();
+    }
+  };
+  const cancelSource = async (reason?: unknown) => {
+    try {
+      await reader.cancel(reason);
+    } catch {
+      // 忽略底层流已关闭或重复取消异常
+    } finally {
+      release();
+    }
+  };
+
+  const limited = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            doneReading = true;
+            controller.close();
+            release();
+            return;
+          }
+          if (!value || value.byteLength === 0) continue;
+          readBytes += value.byteLength;
+          if (readBytes > maxBytes) {
+            limitError = new DesktopScreenError(
+              413,
+              "file_too_large",
+              `表单上传总大小超过单次上传上限（${formatBytes(maxBytes)}），大批量文件请按单个文件顺序提交。`,
+            );
+            await cancelSource(limitError);
+            controller.error(limitError);
+            return;
+          }
+          controller.enqueue(value);
+          return;
+        }
+      } catch (error) {
+        await cancelSource(error);
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      await cancelSource(reason);
+    },
+  });
+
+  try {
+    return await new Response(limited, { headers: { "content-type": contentType } }).formData();
+  } catch (error) {
+    if (!doneReading) {
+      await cancelSource(limitError ?? error);
+    }
+    if (limitError) throw limitError;
+    if (req.signal.aborted) throw error;
+    throw new DesktopScreenError(400, "bad_multipart", "上传表单格式无效。");
   }
 }
 
@@ -415,12 +498,14 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   };
   const desktopFilesErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
     if (error instanceof DesktopScreenError) {
-      return c.json({ error: error.message, code: error.code }, error.status as 400);
+      const headers = error.status === 413 || error.status === 507 ? { connection: "close" } : undefined;
+      return c.json({ error: error.message, code: error.code }, error.status as 400, headers);
     }
     if (error instanceof DesktopHttpError) {
       const passthrough = [400, 403, 404, 409, 413, 429, 507].includes(error.status);
       const status = passthrough ? error.status : fallback;
-      return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400);
+      const headers = status === 413 || status === 507 ? { connection: "close" } : undefined;
+      return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400, headers);
     }
     return c.json({ error: error instanceof Error ? error.message : String(error) }, fallback as 400);
   };
@@ -428,14 +513,26 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (!raw.includes("%")) return raw;
     try { return decodeURIComponent(raw); } catch { return raw; }
   };
+  const pickNonEmpty = (...candidates: Array<string | undefined>): string | undefined => {
+    for (const candidate of candidates) {
+      const trimmed = candidate?.trim();
+      if (trimmed) return trimmed;
+    }
+    return undefined;
+  };
   const filenameFromDisposition = (raw: string | undefined): string | undefined => {
     if (!raw) return undefined;
-    const extMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(raw);
-    if (extMatch?.[1]) return decodeHeaderFilename(extMatch[1]);
-    const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(raw);
-    if (quotedMatch?.[1]) return quotedMatch[1];
-    const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(raw);
-    return bareMatch?.[1];
+    const extMatch = /(?:^|[;\s])filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(raw);
+    const extVal = extMatch?.[1] ? decodeHeaderFilename(extMatch[1]).trim() : "";
+    if (extVal) return extVal;
+    const quotedMatch = /(?:^|[;\s])filename\s*=\s*"([^"]*)"/i.exec(raw);
+    if (quotedMatch) {
+      const quotedVal = quotedMatch[1]?.trim() ?? "";
+      return quotedVal || undefined;
+    }
+    const bareMatch = /(?:^|[;\s])filename\s*=\s*([^";\s]+)/i.exec(raw);
+    const bareVal = bareMatch?.[1]?.trim() ?? "";
+    return bareVal || undefined;
   };
   app.get("/api/desktop/screens", (c) => {
     const maxScreens = runtime.desktopScreens.maxScreens();
@@ -525,22 +622,31 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         uploadDir = normalizeDesktopRelPath(id, dirRaw, { allowEmpty: false, stripTrailingSlash: true });
       }
       const { limits } = await ensureScreenFilesReady(runtime, id, c.req.raw.signal);
-      const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+      const rawContentType = c.req.header("content-type") ?? "";
+      const isMultipart = /^multipart\/form-data(?:\s*;|$)/i.test(rawContentType.trim());
 
-      if (contentType.startsWith("multipart/form-data")) {
+      if (isMultipart) {
+        const multipartLimit = multipartRequestLimitBytes(limits);
         const rawLength = c.req.header("content-length")?.trim();
-        if (rawLength && /^\d+$/.test(rawLength)) {
+        if (rawLength !== undefined && rawLength !== "") {
+          if (!/^\d+$/.test(rawLength)) {
+            await c.req.raw.body?.cancel().catch(() => {});
+            return c.json({ error: "Content-Length 无效。" }, 400);
+          }
           const totalBytes = Number(rawLength);
-          if (totalBytes > limits.maxScreenFilesBytes + 16 * 1024 * 1024) {
-            return c.json({ error: "上传内容超出屏幕配额上限。", code: "file_too_large" }, 413);
+          if (totalBytes > multipartLimit) {
+            await c.req.raw.body?.cancel().catch(() => {});
+            return c.json(
+              {
+                error: `表单上传总大小（${formatBytes(totalBytes)}）超过单次上传上限（${formatBytes(multipartLimit)}），大批量文件请按单个文件顺序提交。`,
+                code: "file_too_large",
+              },
+              413,
+              { connection: "close" },
+            );
           }
         }
-        let formData: FormData;
-        try {
-          formData = await c.req.raw.formData();
-        } catch {
-          return c.json({ error: "上传表单格式无效。" }, 400);
-        }
+        const formData = await readBoundedMultipartFormData(c.req.raw, rawContentType, multipartLimit);
         const files = [...formData.values()].filter((value): value is File => value instanceof File);
         if (!files.length) return c.json({ error: "没有收到文件。" }, 400);
         for (const file of files) {
@@ -551,6 +657,7 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
                 code: "file_too_large",
               },
               413,
+              { connection: "close" },
             );
           }
         }
@@ -574,28 +681,34 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
         return c.json({ ...uploaded[0]!, file: uploaded[0]!, files: uploaded }, 201);
       }
 
-      const rawFilename = (
-        c.req.query("filename")
-        ?? c.req.query("name")
-        ?? (c.req.header("x-file-name") ? decodeHeaderFilename(c.req.header("x-file-name")!) : undefined)
-        ?? (c.req.header("x-filename") ? decodeHeaderFilename(c.req.header("x-filename")!) : undefined)
-        ?? filenameFromDisposition(c.req.header("content-disposition"))
-      )?.trim();
+      const rawFilename = pickNonEmpty(
+        c.req.query("filename"),
+        c.req.query("name"),
+        c.req.header("x-file-name") ? decodeHeaderFilename(c.req.header("x-file-name")!) : undefined,
+        c.req.header("x-filename") ? decodeHeaderFilename(c.req.header("x-filename")!) : undefined,
+        filenameFromDisposition(c.req.header("content-disposition")),
+      );
       if (!rawFilename) {
+        await c.req.raw.body?.cancel().catch(() => {});
         return c.json({ error: "缺少文件名（请通过 filename 查询参数或 X-File-Name 请求头传入）。" }, 400);
       }
       const rawLength = c.req.header("content-length")?.trim();
       let parsedLength: number | undefined;
       if (rawLength !== undefined && rawLength !== "") {
-        if (!/^\d+$/.test(rawLength)) return c.json({ error: "Content-Length 无效。" }, 400);
+        if (!/^\d+$/.test(rawLength)) {
+          await c.req.raw.body?.cancel().catch(() => {});
+          return c.json({ error: "Content-Length 无效。" }, 400);
+        }
         parsedLength = Number(rawLength);
         if (parsedLength > limits.maxFileBytes) {
+          await c.req.raw.body?.cancel().catch(() => {});
           return c.json(
             {
               error: `上传文件过大（${formatBytes(parsedLength)}），超过云桌面单文件上限（${formatBytes(limits.maxFileBytes)}）。`,
               code: "file_too_large",
             },
             413,
+            { connection: "close" },
           );
         }
       }

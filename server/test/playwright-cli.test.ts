@@ -175,7 +175,7 @@ describe("playwright-cli", () => {
     const session = new DesktopToolSession(hob.runtime, "hob", true, "截图", false, dir);
     try {
       const tools = session.tools();
-      expect(tools.map((tool) => tool.name)).toEqual(["desktop_screenshot", "desktop_action"]);
+      expect(tools.map((tool) => tool.name)).toEqual(["desktop_screenshot", "desktop_action", "desktop_window"]);
       const result = await tools[0].execute("shot", {});
       expect(result.isError).not.toBe(true);
       expect(result.content.some((item) => item.type === "image")).toBe(true);

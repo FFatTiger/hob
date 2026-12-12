@@ -2113,27 +2113,39 @@ svg.i {
   padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-2);
 }
 .qfill-row {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  row-gap: var(--sp-1);
+  align-items: baseline;
   gap: var(--sp-5);
-  padding: var(--sp-4) var(--sp-5);
+  padding: var(--sp-3) var(--sp-5);
   border-radius: var(--r-md);
   font-size: var(--fs-base);
 }
-.qfill-label { color: var(--text2); width: 76px; flex: none; font-size: var(--fs-md); }
-.qfill-value { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qfill-provider { color: var(--text2); font-size: var(--fs-sm); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-2); }
+.qfill-row:has(.qfill-inputwrap, .qfill-selectwrap) {
+  align-items: center;
+}
+.qfill-row:has(.qfill-notes) {
+  align-items: flex-start;
+}
+.qfill-label { color: var(--text2); width: 72px; flex: none; font-size: var(--fs-md); line-height: 1.5; }
+.qfill-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.qfill-value { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; }
+.qfill-provider { color: var(--text2); font-size: var(--fs-sm); line-height: 1.4; display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; overflow-wrap: anywhere; }
 .qfill-selectwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); color: var(--text2); }
 .qfill-select { flex: 1; min-width: 0; appearance: none; border: 0; background: transparent; color: var(--text); font: inherit; padding: 0; outline: none; }
-.qfill-ok, .qfill-bad { display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; font-size: var(--fs-sm); }
+.qfill-ok, .qfill-bad { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.4; }
+.qfill-ok svg, .qfill-bad svg, .qfill-provider svg { flex: none; }
 .qfill-ok { color: var(--ok); }
 .qfill-bad, .qfill-result.bad { color: var(--danger); }
 .qfill-options { margin-top: var(--sp-4); }
+.qfill-options .opt { align-items: flex-start; }
+.qfill-options .opt .key { margin-top: 1px; }
+.qfill-options .opt .olabel { display: flex; flex-direction: column; gap: var(--sp-1); text-align: left; }
+.qfill-opt-user { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qfill-opt-meta { display: block; font-size: var(--fs-sm); color: var(--text2); line-height: 1.4; overflow-wrap: anywhere; }
+.qfill-options .opt .ck { align-self: center; }
 .qfill-hint { color: var(--text3); font-size: var(--fs-sm); line-height: 1.55; margin-top: var(--sp-5); }
 .qfill-entry-error { margin-top: var(--sp-5); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 10%, var(--card)); color: var(--danger); font-size: var(--fs-md); }
 /* 自己登录卡上抓到登录以后多出来的一块：用户名可改、备注选填、选存到哪个提供者 */
@@ -2152,6 +2164,33 @@ svg.i {
   .hob-btn.hob-btn-ghost:not(:disabled):hover { background: transparent; color: var(--text); }
 }
 .qacts .qfill-self { margin-right: auto; }
+/* 手机上登录批准按钮改整齐排：四颗排 1+2+1（主操作置顶），独立屏三颗排 2+1，「我自己登录」安静置底 */
+.mmsgs .qfill .qacts.qfill-acts-multi,
+.mmsgs .qfill .qacts.qfill-acts-three {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn,
+.mmsgs .qfill .qacts.qfill-acts-three .hob-btn {
+  width: 100%;
+  min-width: 0;
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn-primary {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self,
+.mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-right: 0;
+  background: transparent;
+}
+.mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
+  grid-row: 2;
+}
+.mmsgs .qfill-label { width: 64px; }
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */
 .qfill-form { display: flex; flex-direction: column; gap: var(--sp-4); }
 .qfill-inputwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
@@ -4080,14 +4119,15 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   margin-top: var(--sp-4);
 }
 /*
- * 几张图片（微信的做法）：默认叠成一摞，第一张在上，后两张往右错开、略转；左边一颗「展开 N」。
- * 展开后一张张竖着排，每张单独圆角；文字另起一个普通气泡放在下面。
+ * 几张图片（微信的做法）：默认叠成一摞，第一张在上，后两张往右错开、略转；
+ * 展开胶囊放在图下面、靠气泡一侧（右侧），窄屏下不被图挤压；展开后一张张竖着排在胶囊下面。
  */
 .u-album {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
   gap: var(--sp-6);
+  margin-top: var(--sp-4);
 }
 /* 发件箱：没发出去的消息左边红色感叹号（iMessage），下面一行「未送达 · 重试 · 删除」；带附件发送中左边转圈 */
 .send-failed,
@@ -4152,8 +4192,27 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   width: fit-content;
   margin: var(--sp-2) 0 0 auto;
 }
-.album-disclosure { min-width: 110px; }
-.album-disclosure .disclosure-row { min-height: 36px; padding: var(--sp-3) var(--sp-5); border-radius: var(--r-pill); background: var(--bubble); color: var(--text2); font-size: var(--fs-md); }
+.album-disclosure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.album-disclosure > .disclosure-row {
+  width: auto;
+  min-height: 36px;
+  padding: var(--sp-3) var(--sp-5);
+  gap: var(--sp-4);
+  border-radius: var(--r-pill);
+  background: var(--bubble);
+  color: var(--text2);
+  font-size: var(--fs-md);
+  white-space: nowrap;
+}
+.album-disclosure > .disclosure-row .disclosure-label {
+  flex: none;
+  white-space: nowrap;
+}
+.album-disclosure > .expand { width: 100%; }
 .album-disclosure .expand > div { padding-top: var(--sp-2); }
 /* --d 是这张在第几层（拖动时后面的会小于整数，往上浮）；--dx / --rot 只给最上面那张，跟着手指 */
 .album-stack {
@@ -4210,9 +4269,6 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   max-width: 100%;
   max-height: min(60vh, 520px);
   object-fit: contain;
-}
-.u-album.open {
-  align-items: flex-start;
 }
 @media (min-width: 768px) {
   .album-stack { --w: 200px; }

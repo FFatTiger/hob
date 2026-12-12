@@ -192,7 +192,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -278,6 +278,7 @@ export const SCENE_UI: Record<
   "ask-cards-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "login-cards": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "login-cards-screens": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "plugin-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-signed-out": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-device": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
@@ -703,10 +704,14 @@ export function desktopMockMulti(): boolean {
   return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop") === "multi";
 }
 
+function desktopMockLoginScreens(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("scene") === "login-cards-screens";
+}
+
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
   if (value === "ready" || value === "deployed" || value === "failed") return value;
-  if (desktopMockMulti()) return "ready";
+  if (desktopMockMulti() || desktopMockLoginScreens()) return "ready";
   return "none";
 }
 
@@ -720,7 +725,7 @@ const DESKTOP_HEALTH = {
 
 export function initialMockDesktopScreens(): DesktopScreensView {
   const scene = desktopMockScene();
-  if (desktopMockMulti()) {
+  if (desktopMockMulti() || desktopMockLoginScreens()) {
     return {
       screens: [
         { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
@@ -1899,6 +1904,7 @@ cp now.txt "$seen"`,
       { kind: "user", id: "bubble-user-file", at: minsAgo(1), text: "帮我看看这份报告", files: ["/mock/u-k2m9xq-季度报告.pdf"] },
       { kind: "user", id: "bubble-user-2", at: minsAgo(1), text: "画个简单的表格给我，有几种方式？" },
       asst("bubble-table", minsAgo(0), "主要有四种：\n\n| 方式 | 适合什么情况 | 能不能改 |\n| --- | --- | --- |\n| 聊天里直接画 | 简单的表，看一眼就行 | 让我重画 |\n| 发 Excel 或 CSV 文件 | 要下载、自己改或者算 | 能 |\n| 做成页面 | 能排序、筛选，以后还要更新 | 能 |\n| 做成图片 | 要转发给别人或者发朋友圈 | 不能 |\n\n想要哪种？告诉我放什么内容。"),
+      { kind: "user", id: "bubble-album-4", at: minsAgo(0), text: "这四张帮我挑一张当封面", files: ["/mock/photo.jpg", "/mock/photo2.jpg", "/mock/desktop.jpg", "/mock/avatar-gen/fitness-2-pass.png"] },
     ];
   }
 
@@ -1983,6 +1989,48 @@ cp now.txt "$seen"`,
     const photo = { provider: "vault", providerName: "密码库", id: "vault-photo", name: "摄影社区", username: "linphoto", uris: ["https://photo.example.org"], hasPasskey: true, rpIds: ["photo.example.org"] };
     approvals["ap-login-passkey"] = { ...base, id: "ap-login-passkey", title: "用通行密钥登录 photo.example.org", detail: "Hob 从 密码库 取出 photo.example.org 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", login: { site: "摄影社区", reason: "看最新的约拍贴", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: ["photo.example.org"] }, candidates: [photo] } } };
     approvals["ap-add-passkey"] = { ...base, id: "ap-add-passkey", title: "在 photo.example.org 添加通行密钥", detail: "Hob 在你批准后给这个页面挂上临时的认证器，助手去点网站的「添加通行密钥」；网站创建好以后 Hob 把新钥匙存进 密码库 里的这条登录，助手看不到私钥。", options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: "摄影社区", reason: "给账号加一个通行密钥", fillLogin: { host: "photo.example.org", state: "pending", passkey: { rpIds: [], register: true }, candidates: [photo] } } };
+    // 428：同一个用户名对应两条不同条目（待答）、以及答完「这个网站以后都允许」以后的登录批准卡
+    approvals["ap-login-same-account"] = {
+      ...base,
+      id: "ap-login-same-account",
+      title: "在 cloud.example.org 登录",
+      detail: "Hob 从 Bitwarden 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 云盘",
+        reason: "同步本周资料",
+        fillLogin: {
+          host: "cloud.example.org",
+          state: "pending",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org"] },
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org"] },
+          ],
+        },
+      },
+    };
+    approvals["ap-login-answered"] = {
+      ...base,
+      id: "ap-login-answered",
+      status: "answered",
+      chosen: "C",
+      answeredAt: minsAgo(0),
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 Bitwarden、密码库 取出密码，直接填进登录页，助手看不到。",
+      login: {
+        site: "Example 门户",
+        reason: "查看公告栏",
+        fillLogin: {
+          host: "portal.example.org",
+          state: "filled",
+          chosenId: "bitwarden:bw-a1",
+          result: "已登录 · 以后都允许",
+          candidates: [
+            { provider: "bitwarden", providerName: "Bitwarden", id: "bw-a1", name: "门户（个人）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+            { provider: "vault", providerName: "密码库", id: "v-a1", name: "门户（团队）", username: "13900139000@example.org", uris: ["https://portal.example.org"] },
+          ],
+        },
+      },
+    };
     items.hob = [
       { kind: "user", id: "lc-1", at: minsAgo(5), text: "去 Example 论坛看看有没有新私信" },
       { kind: "question", id: "lc-2", at: minsAgo(4), approvalId: "ap-login-approve" },
@@ -1990,7 +2038,94 @@ cp now.txt "$seen"`,
       { kind: "question", id: "lc-4", at: minsAgo(2), approvalId: "ap-login-self" },
       { kind: "user", id: "lc-5u", at: minsAgo(1), text: "登录摄影社区看看最新的约拍贴" },
       { kind: "question", id: "lc-5", at: minsAgo(1), approvalId: "ap-login-passkey" },
-      { kind: "question", id: "lc-6", at: minsAgo(0), approvalId: "ap-add-passkey" },
+      { kind: "question", id: "lc-6", at: minsAgo(1), approvalId: "ap-add-passkey" },
+      { kind: "user", id: "lc-7u", at: minsAgo(0), text: "去云盘同步一下资料，再顺手看一眼门户公告" },
+      { kind: "question", id: "lc-7", at: minsAgo(0), approvalId: "ap-login-same-account" },
+      { kind: "question", id: "lc-8", at: minsAgo(0), approvalId: "ap-login-answered" },
+    ];
+  }
+
+  if (scene === "login-cards-screens") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    // 427 + 428：同一虚拟站点、同一虚拟账号在独立登录屏与共享登录屏下的待答与已答对照
+    const sameAccount = { provider: "vault", providerName: "密码库", id: "v-portal", name: "Example 门户", username: "alex@example.org", uris: ["https://portal.example.org"] };
+    const sharedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }];
+    const isolatedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }];
+    approvals["ap-iso-pending"] = {
+      id: "ap-iso-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(3),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-pending"] = {
+      id: "ap-shared-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(2),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-iso-answered"] = {
+      id: "ap-iso-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "answered",
+      chosen: "B",
+      source: "router",
+      createdAt: minsAgo(1),
+      answeredAt: minsAgo(1),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 这次允许", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-answered"] = {
+      id: "ap-shared-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "answered",
+      chosen: "C",
+      source: "router",
+      createdAt: minsAgo(0),
+      answeredAt: minsAgo(0),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 以后都允许", candidates: [sameAccount] },
+      },
+    };
+    items.hob = [
+      { kind: "user", id: "lcs-u1", at: minsAgo(4), text: "分别在独立登录屏和共享登录屏打开 portal.example.org，登录 alex@example.org。" },
+      { kind: "question", id: "lcs-q1", at: minsAgo(3), approvalId: "ap-iso-pending" },
+      { kind: "question", id: "lcs-q2", at: minsAgo(2), approvalId: "ap-shared-pending" },
+      { kind: "question", id: "lcs-q3", at: minsAgo(1), approvalId: "ap-iso-answered" },
+      { kind: "question", id: "lcs-q4", at: minsAgo(0), approvalId: "ap-shared-answered" },
     ];
   }
 
@@ -4269,7 +4404,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -7995,6 +8130,24 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       } else if (answer.key) ap.chosen = answer.key;
       else ap.answerText = (answer.text ?? "").trim();
       ap.answeredAt = new Date().toISOString();
+      if (ap.login?.fillLogin && ap.login.fillLogin.state !== "self") {
+        const fill = ap.login.fillLogin;
+        if (answer.candidateId) fill.chosenId = answer.candidateId;
+        else if (!fill.chosenId && fill.candidates.length === 1) fill.chosenId = `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}`;
+        if (answer.key === "A") {
+          fill.state = "rejected";
+          fill.result = "已拒绝";
+        } else if (fill.passkey?.register) {
+          fill.state = "filled";
+          fill.result = "认证器已挂上 · 等网站创建通行密钥";
+        } else if (fill.passkey) {
+          fill.state = "filled";
+          fill.result = "通行密钥已挂上 · 等网站验证";
+        } else {
+          fill.state = "filled";
+          fill.result = answer.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许";
+        }
+      }
       const option = ap.options.find((o) => o.key === answer.key);
       if (option?.always && ap.ruleText) {
         const rules = (db.rules[ap.assistantId] ??= []);

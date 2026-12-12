@@ -15,6 +15,7 @@ services:
       # 令牌（默认首次启动自动生成并写进 /data/token）：DESKTOP_TOKEN: 自定义令牌
       # 空闲回收时间（分钟，可用小数）：DESKTOP_IDLE_MINUTES: 30
       # 同时运行的屏幕上限：DESKTOP_MAX_SCREENS: 6
+      # 孤儿临时屏回收时间（分钟，默认 60，可用小数）：DESKTOP_EPHEMERAL_ORPHAN_MINUTES: 60
     ports:
       # 默认只监听本机：Hob 部署在同机时填 http://127.0.0.1:6080。
       # 改成 "6080:6080" 会对局域网监听——令牌是明文 Bearer，跨机器请走 HTTPS 反代或内网/隧道。

@@ -917,19 +917,16 @@ Hob 首次启动会安装自带的「密码库」插件，默认对所有助手�
 
 ## 部署与上线
 
-- **判断「只改了前端」的规则**：对比本次上线与上次上线之间的文件变更。只改了 `web/`、`docs/`、`.scratch/` 时算「只改了前端」，无需重启服务；改了 `shared/`（前后端共用契约）、`server/`、`bin/`、`scripts/`、`package.json` 或依赖锁文件等任何一项时，都算前后端改动，需要走排空重启。
+- **判断「只改了前端」的规则**：对比本次上线与上次上线之间的文件变更。只改了 `web/`、`docs/`、`.scratch/` 时算「只改了前端」，无需重启服务；改了 `shared/`（前后端共用契约）、`server/`、`bin/`、`scripts/`、`package.json` 或依赖锁文件等任何一项时，都算动了服务端，需要重启服务。
 - **只改前端（不重启直接切换，`scripts/build-web-release.mjs`）**：
   - 执行 `npm run build:web-release`：先把前端编进 `dist/web-releases/<构建号>/` 的临时目录，确认生成 `index.html` 后，通过软链接 + `rename` 原子切换 `dist/web` 指向它（构建失败时 `dist/web` 保持不变）。首次从真实目录切换为软链接时，会先把旧目录内容备份进 `dist/web-releases/` 再切换。
   - 默认保留最近 3 个版本目录，更早的自动清理；服务端静态中间件（`server/src/http.ts`、`server/src/web-release.ts`）在当前 `dist/web` 找不到 `/assets/*` 时回退到最近保留的 `dist/web-releases/`，确保已经打开的旧页面按需加载旧 chunk 不会 404。
   - `npm run build`（以及 `prepack` / npm 打包）会在构建前清理软链接，照旧输出普通目录 `dist/web`，不影响命令行安装与正式打包。
   - 服务端监听 `dist/web` 指向变化并通过实时通道广播 `web-update`（重连时也由 `GET /api/bootstrap` 返回 `webVersion` 比对）；前端在竖栏底部（桌面）或右下角（手机）展示紧凑的「刷新」控件，用户正在输入时不自动刷新。
-- **需要重启（排空后退出，`server/src/drain.ts`）**：
-  - 向运行中的 Hob 进程发送 `SIGUSR2`（进程 PID 可从 `HOB_HOME/system/hob.lock` 读取）：
-    1. 停止启动新的后台活：定时任务、动态巡查、主动联系、闲置整理、技能沉淀（以及首页推荐、自动清理、定时备份、后台头像写特征）不再触发；排空期间到点的定时任务写入 `HOB_HOME/system/proactive.json` 的推迟队列，重启后照常补跑不丢；
-    2. 排空开始后到达的新回合不再叫模型：用户新发来的消息、任务完成后的叫醒、转交送达和群成员回复，照常存进会话、界面上照常显示，只是排着等重启（或排空取消）后再开；进行中的那一轮里用户插话，仍然引导（steer）当前轮，不另开一轮。排队与引导的判断以消息到达那一刻为准，避免在异步等待里被排空抢跑；
-    3. 等所有进行中的对话轮次、后台任务、沉淀与收尾完成后，以退出码 `0` 正常退出，由外部进程管理器拉起新版本；
-    4. 超时（默认 30 分钟，可通过 `HOB_HOME/system/config.json` 的 `drainTimeoutMinutes`、环境变量 `HOB_DRAIN_TIMEOUT_MINUTES` 或 `HOB_DRAIN_TIMEOUT_MS` 配置）仍未空下来时，在步骤边界停下正在跑的轮次，把被中断的轮次（含还排着的回合）记入 `HOB_HOME/system/interrupted-turns.json`，以退出码 `0` 退出，重启后续上，不再放弃排空。日志写明「[drain] 超时（…），打断并退出：…」以及当时正在忙的助手回合与任务。
-- **立即停止（`SIGINT` / `SIGTERM`）**：保持原行为不变，立即停止调度与任务、将进行中的对话回合写入 `HOB_HOME/system/interrupted-turns.json`，重启后自动恢复或标出中断。
+- **动了服务端（部署脚本在外部等空闲再重启）**：
+  - 部署属于开发流程，不侵入应用本身：应用内不改变收到消息或后台调度的行为。
+  - 部署脚本在应用外面等线上空闲（没有进行中的对话轮和任务），再向进程发 `SIGTERM`（进程 PID 可从 `HOB_HOME/system/hob.lock` 读取），由 pm2 拉起新代码。
+- **正常关机（`SIGINT` / `SIGTERM`）**：立即停止调度与任务、将进行中的对话回合写入 `HOB_HOME/system/interrupted-turns.json`、正在跑的任务标成失败，重启后自动续上被打断的对话轮（悬空工具调用补失败结果）或标出中断。
 
 ## 不做（v1）
 

@@ -7,6 +7,7 @@ import { commandSummary } from "../../shared/command.ts";
 import { redactDeep, redactWebhookSecrets } from "../../shared/redact.ts";
 import type { JobStep } from "../../shared/types.ts";
 import { showPath } from "./text.ts";
+import { desktopActionLabel, desktopScreenshotLabel, desktopWindowLabel } from "./desktop-windows.ts";
 
 /** 沉淀技能那一轮发给任务的话的开头：任务详情里这句显示成「沉淀技能」。 */
 export const SEDIMENT_PROMPT_HEAD = "回顾刚才的过程，看看有没有能复用的做法。这类事以后还会再做的，把做法写成技能";
@@ -227,12 +228,9 @@ export function toolTitle(
     case "browser_press": return t("浏览器 · 按键");
     case "browser_back": return t("浏览器 · 返回");
     case "browser_screenshot": return t("浏览器 · 截图");
-    case "desktop_screenshot": return t("桌面 · 截图");
-    case "desktop_action": {
-      const names: Record<string, string> = { click: "点击", move: "移动", drag: "拖动", type: "输入", key: "按键", scroll: "滚动", wait: "等待" };
-      const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;
-      return `${t("桌面 · {action}", { action: names[first?.type ?? ""] ?? "操作" })}`;
-    }
+    case "desktop_screenshot": return desktopScreenshotLabel(args);
+    case "desktop_action": return desktopActionLabel(args);
+    case "desktop_window": return desktopWindowLabel(args);
     case "desktop_files": return desktopFilesLabel(args);
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });
     case "list_mcp_resources": return t("列出 MCP 资源");

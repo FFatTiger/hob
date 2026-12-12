@@ -21,20 +21,30 @@ import {
   pullFileFromScreen,
   pushFileToScreen,
 } from "./desktop-files.ts";
+import {
+  captureDesktopScreenshot,
+  closeDesktopWindow,
+  desktopActionParams,
+  desktopScreenshotParams,
+  desktopWindowParams,
+  executeDesktopAction,
+  focusDesktopWindow,
+  formatScreenshotResultText,
+  formatWindowLine,
+  formatWindowList,
+  listDesktopWindows,
+  setDesktopWindowGeometry,
+  type DesktopActionParamsInput,
+  type DesktopScreenshotMeta,
+  type DesktopScreenshotParamsInput,
+  type DesktopWindowParamsInput,
+} from "./desktop-windows.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
 const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
+const EXEC_DISABLED = "当前助手未开启执行能力，不能操作云桌面。";
 const CDP_GENERATION_PATH_RE = /^\/cdp\/[a-z0-9-]{1,64}\/g\d+$/;
 const PLAYWRIGHT_CACHE_ENTRY_RE = /^hob-[a-f0-9]+(?:-g\d+)?$/;
-const point = Type.Object({ x: Type.Integer(), y: Type.Integer() });
-const action = Type.Object({
-  type: Type.Union([Type.Literal("click"), Type.Literal("move"), Type.Literal("drag"), Type.Literal("type"), Type.Literal("key"), Type.Literal("scroll"), Type.Literal("wait")]),
-  x: Type.Optional(Type.Integer()), y: Type.Optional(Type.Integer()),
-  from: Type.Optional(point), to: Type.Optional(point),
-  button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
-  count: Type.Optional(Type.Integer()), text: Type.Optional(Type.String()), keys: Type.Optional(Type.String()),
-  dy: Type.Optional(Type.Integer()), dx: Type.Optional(Type.Integer()), ms: Type.Optional(Type.Integer()),
-});
 
 type Release = () => void;
 type Claim = (screen?: string) => Release;
@@ -119,6 +129,8 @@ export interface DesktopToolUser {
 export interface DesktopToolSessionOptions {
   screenId?: string;
   ownerJobId?: string;
+  /** 是否允许执行桌面控制工具（对应 abilities.exec；false 时不暴露并拦截桌面窗口/截图/输入操作） */
+  allowExec?: boolean | (() => boolean);
 }
 
 export interface DesktopFilesToolOptions {
@@ -446,6 +458,7 @@ export class DesktopToolSession {
   private currentScreenId: string;
   private generation = 1;
   private readonly _ownerJobId?: string;
+  private readonly allowExec: boolean | (() => boolean);
   private readonly trackedCacheDirs = new Set<string>();
 
   constructor(
@@ -460,10 +473,15 @@ export class DesktopToolSession {
   ) {
     this.currentScreenId = options?.screenId ?? desktopProfile(assistantId);
     this._ownerJobId = options?.ownerJobId ?? user?.jobId;
+    this.allowExec = options?.allowExec ?? true;
     this.trackedCacheDirs.add(this.cacheDir);
     let sessions = activeSessions.get(runtime);
     if (!sessions) activeSessions.set(runtime, sessions = new Set());
     sessions.add(this);
+  }
+
+  private execAllowed(): boolean {
+    return typeof this.allowExec === "function" ? this.allowExec() : this.allowExec;
   }
 
   get screenId(): string { return this.currentScreenId; }
@@ -653,37 +671,54 @@ export class DesktopToolSession {
     }
   }
 
-  /** 非网页设备操作仍由任务使用桌面工具。 */
+  /** 非浏览器图形界面桌面工具：窗口管理、裁剪/缩放截图与定向输入（受 abilities.exec 约束）。 */
   tools(canSeeImages = this.canSeeImages): ToolDefinition<any, any>[] {
-    const make = (name: string, label: string, description: string, parameters: any, run: (params: any, signal?: AbortSignal) => Promise<string | Buffer>): ToolDefinition<any, any> => ({
+    if (this.allowExec === false) return [];
+    const saveScreenshot = (png: Buffer): string => {
+      const dir = resolve(this.screenshotDir);
+      mkdirSync(dir, { recursive: true });
+      const files = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
+      const last = files.at(-1);
+      const lastTime = last ? Date.parse(`${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6, 8)}T${last.slice(9, 11)}:${last.slice(11, 13)}:${last.slice(13, 15)}.${last.slice(15, 18)}Z`) : 0;
+      let time = Math.max(Date.now(), lastTime + 1);
+      let filePath: string;
+      while (true) {
+        filePath = join(dir, `${new Date(time++).toISOString().replace(/[-:.Z]/g, "")}.png`);
+        try { writeFileSync(filePath, png, { flag: "wx" }); break; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
+      const saved = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
+      for (const name of saved.slice(0, -20)) unlinkSync(join(dir, name));
+      return filePath;
+    };
+    const make = (
+      name: string,
+      label: string,
+      description: string,
+      parameters: any,
+      run: (params: any, signal?: AbortSignal) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta }>,
+    ): ToolDefinition<any, any> => ({
       name, label, description, parameters,
       execute: async (_id, params, signal) => {
         const operation = (async () => {
+          let release: Release | undefined;
           try {
-            this.check();
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            const screen = this.currentScreenId;
+            release = this.claim(screen);
             signal?.throwIfAborted();
             const value = await run(params ?? {}, signal);
             signal?.throwIfAborted();
-            if (!Buffer.isBuffer(value)) return { content: [{ type: "text" as const, text: value }], details: undefined };
-            const dir = resolve(this.screenshotDir);
-            mkdirSync(dir, { recursive: true });
-            const files = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
-            const last = files.at(-1);
-            const lastTime = last ? Date.parse(`${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6, 8)}T${last.slice(9, 11)}:${last.slice(11, 13)}:${last.slice(13, 15)}.${last.slice(15, 18)}Z`) : 0;
-            let time = Math.max(Date.now(), lastTime + 1);
-            let path: string;
-            while (true) {
-              path = join(dir, `${new Date(time++).toISOString().replace(/[-:.Z]/g, "")}.png`);
-              try { writeFileSync(path, value, { flag: "wx" }); break; }
-              catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-            }
-            const saved = readdirSync(dir).filter((name) => /^\d{8}T\d{9}\.png$/.test(name)).sort();
-            for (const name of saved.slice(0, -20)) unlinkSync(join(dir, name));
-            const send = this.router ? "使用 send_file 发送" : "在 report 时放进 files";
-            if (!(typeof canSeeImages === "function" ? canSeeImages() : canSeeImages)) return { content: [{ type: "text" as const, text: `当前模型无法查看图片。截图已保存到 ${path}：要发送给用户，${send}。` }], details: undefined };
-            return { content: [{ type: "image" as const, data: value.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text: `截图已保存到 ${path}。要发送给用户，${send}。` }], details: undefined };
+            if (typeof value === "string") return { content: [{ type: "text" as const, text: value }], details: undefined };
+            const filePath = saveScreenshot(value.png);
+            const seesImages = typeof canSeeImages === "function" ? canSeeImages() : canSeeImages;
+            const text = formatScreenshotResultText({ path: filePath, meta: value.meta, canSeeImages: seesImages, isRouter: this.router });
+            if (!seesImages) return { content: [{ type: "text" as const, text }], details: undefined };
+            return { content: [{ type: "image" as const, data: value.png.toString("base64"), mimeType: "image/png" }, { type: "text" as const, text }], details: undefined };
           } catch (error) {
             return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+          } finally {
+            release?.();
           }
         })();
         this.active.add(operation);
@@ -695,31 +730,95 @@ export class DesktopToolSession {
       return signal ? AbortSignal.any([signal, timeout]) : timeout;
     };
     return [
-      make("desktop_screenshot", "桌面截图", "截取整个云桌面。", Type.Object({}), async (_params, signal) => {
-        const screen = this.currentScreenId;
-        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        return Buffer.from(await (await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/screenshot`, { signal: bounded(signal) })).arrayBuffer());
-      }),
-      make("desktop_action", "操作桌面", "按顺序执行桌面动作：click、move、drag、type、key、scroll、wait。", Type.Object({ actions: Type.Array(action, { minItems: 1, maxItems: 100 }) }), async ({ actions }, signal) => {
-        const screen = this.currentScreenId;
-        await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        const health = await (await this.runtime.desktop.request("/api/health", { signal: bounded(signal) })).json() as { screens?: { id: string; browserRunning: boolean }[] };
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        if (Array.isArray(health.screens) && health.screens.some((item) => item.id === screen && item.browserRunning)) {
-          await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/focus`, { method: "POST", signal: bounded(signal) });
-        }
-        if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-        this.check(screen);
-        signal?.throwIfAborted();
-        await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/input`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actions }), signal: bounded(signal, 60_000) });
-        return "桌面操作已完成。";
-      }),
+      make(
+        "desktop_screenshot",
+        "桌面截图",
+        "截取当前云桌面屏幕、指定窗口或指定区域，支持按 max_width 等比缩小；返回图片（视觉模型可见）及落盘路径、区域原点、原始/输出尺寸和坐标换算说明。",
+        desktopScreenshotParams,
+        async (params: DesktopScreenshotParamsInput, signal) => {
+          const screen = this.currentScreenId;
+          const verifyCurrent = () => {
+            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
+          return await captureDesktopScreenshot(this.runtime, screen, params, {
+            ensureScreen: async () => {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+            },
+            verifyCurrent,
+            signal,
+          });
+        },
+      ),
+      make(
+        "desktop_action",
+        "操作桌面",
+        "按顺序执行桌面动作：click、move、drag、type（中文与非 ASCII 自动走剪贴板粘贴）、paste（支持自定义快捷键）、key、scroll、wait。可选指定 window_id 先聚焦目标窗口、coord_space（screen/window）与 coord_scale；不会自动切回浏览器。",
+        desktopActionParams,
+        async (params: DesktopActionParamsInput, signal) => {
+          const screen = this.currentScreenId;
+          const verifyCurrent = () => {
+            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
+          return await executeDesktopAction(this.runtime, screen, params, {
+            ensureScreen: async () => {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
+            },
+            verifyCurrent,
+            signal,
+          });
+        },
+      ),
+      make(
+        "desktop_window",
+        "桌面窗口",
+        "查看或操作当前云桌面屏幕上的普通应用窗口（网页操作仍用 playwright-cli）：list 列出可见窗口（稳定 ID、标题、类别、位置尺寸、聚焦与最小化状态）；focus 聚焦置前；geometry 移动/调整尺寸或切换 normal/maximized/minimized 状态；close 请求正常关闭窗口。",
+        desktopWindowParams,
+        async (params: DesktopWindowParamsInput, signal) => {
+          const screen = this.currentScreenId;
+          const verifyCurrent = () => {
+            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
+          const actionName = params.action;
+          if (actionName === "list") {
+            const listed = await listDesktopWindows(this.runtime, screen, signal);
+            verifyCurrent();
+            return formatWindowList(screen, listed);
+          }
+          if (typeof params.window_id !== "string" || !params.window_id.trim()) {
+            throw new Error(`${actionName} 操作必须提供 window_id（可先用 action="list" 获取）。`);
+          }
+          if (actionName === "focus") {
+            const focused = await focusDesktopWindow(this.runtime, screen, params.window_id, signal);
+            verifyCurrent();
+            return `已聚焦窗口：\n${formatWindowLine(focused.window)}`;
+          }
+          if (actionName === "geometry") {
+            const updated = await setDesktopWindowGeometry(this.runtime, screen, params.window_id, {
+              x: params.x,
+              y: params.y,
+              width: params.width,
+              height: params.height,
+              state: params.state,
+            }, signal);
+            verifyCurrent();
+            return `已更新窗口几何/状态：\n${formatWindowLine(updated.window)}`;
+          }
+          if (actionName === "close") {
+            const closed = await closeDesktopWindow(this.runtime, screen, params.window_id, signal);
+            verifyCurrent();
+            return closed.closed
+              ? `已关闭窗口 ${closed.windowId}。`
+              : `已向窗口 ${closed.windowId} 发送正常关闭请求，但窗口仍然打开（可能在等待保存确认，可截图或聚焦查看）。`;
+          }
+          throw new Error("不支持的 action：仅支持 list、focus、geometry 或 close。");
+        },
+      ),
     ];
   }
 
@@ -899,7 +998,7 @@ export async function openDesktopBrowser(runtime: HobRuntime, screenOrAssistantI
 export async function availableDesktopTools(
   runtime: HobRuntime,
   profile: string,
-  canSeeImages: boolean,
+  canSeeImages: boolean | (() => boolean),
   jobTitle?: string,
   screenshotDir?: string,
   user?: DesktopToolUser,

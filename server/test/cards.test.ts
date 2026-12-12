@@ -135,4 +135,53 @@ describe("card JSON validation", () => {
       error: { error: expect.stringContaining("tone 只能是") },
     });
   });
+
+  it("validates share elements (ring/bar) and rejects bad shapes", () => {
+    const ok = validateCard({
+      schema: "2.0",
+      header: { title: "年度开支结构" },
+      body: {
+        elements: [
+          {
+            tag: "share",
+            title: "主要分项",
+            unit: "元",
+            total_label: "全年合计",
+            style: "ring",
+            items: [
+              { label: "房租", value: 48000, raw_value: "48,000", note: "含物业" },
+              { label: "餐饮", value: 24000, raw_value: "24,000" },
+              { label: "交通", value: 8000, raw_value: "8,000" },
+            ],
+          },
+          {
+            tag: "share",
+            style: "bar",
+            items: [
+              { label: "甲", value: 60, raw_value: "60%" },
+              { label: "乙", value: 40, raw_value: "40%" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(ok).toMatchObject({ ok: true, value: { interactive: false, componentCount: 2 } });
+
+    expect(validateCard({ body: { elements: [{ tag: "share", style: "line", items: [{ label: "A", value: 1 }] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("style 只能是 ring 或 bar") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "share", items: [] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("items 无效") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "share", items: [{ label: "A", value: -2 }] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("非负数字") },
+    });
+    expect(validateCard({ body: { elements: [{ tag: "share", items: [{ label: "A", value: 0 }, { label: "B", value: 0 }] }] } })).toMatchObject({
+      ok: false,
+      error: { error: expect.stringContaining("之和必须大于 0") },
+    });
+  });
 });

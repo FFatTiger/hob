@@ -17,7 +17,7 @@ const ELEMENT_ID = /^[A-Za-z][A-Za-z0-9_]{0,19}$/;
 const CARD_TAGS = new Set([
   "markdown", "div", "hr", "img", "table", "form", "column_set", "collapsible_panel", "interactive_container",
   "button", "input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow",
-  "badge", "stat", "item", "progress", "callout",
+  "badge", "stat", "item", "progress", "callout", "share",
 ]);
 const FIELD_TAGS = new Set(["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"]);
 const INPUT_TYPES = new Set(["text", "multiline_text", "password", "number"]);
@@ -27,6 +27,7 @@ const BADGE_TONES = new Set(["success", "active", "warning", "danger", "neutral"
 const STAT_TONES = new Set(["good", "bad", "neutral"]);
 const CALLOUT_TONES = new Set(["info", "warning", "danger"]);
 const STEP_STATUSES = new Set(["done", "current", "todo"]);
+const SHARE_STYLES = new Set(["ring", "bar"]);
 const ITEM_ICON = /^[a-z][A-Za-z0-9]{0,23}$/;
 const URL_PROTOCOL = /^(?:https?:\/\/)/i;
 const IMAGE_URL = /^(?:https:\/\/|data:image\/)/i;
@@ -337,6 +338,30 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       if (error) return error;
     }
     if (value.tone !== undefined && !CALLOUT_TONES.has(value.tone as string)) return failure(path, "的 tone 只能是 info、warning、danger");
+    return value as CardElement;
+  }
+  if (tag === "share") {
+    for (const field of ["title", "unit", "total_label"] as const) if (value[field] !== undefined) {
+      const error = requireText(value, field, path);
+      if (error) return error;
+    }
+    if (value.style !== undefined && !SHARE_STYLES.has(value.style as string)) return failure(path, "的 style 只能是 ring 或 bar");
+    if (!Array.isArray(value.items) || !value.items.length) return typeFailure(path, "items");
+    let sum = 0;
+    for (const [index, item] of value.items.entries()) {
+      const itemPath = `${path}的第 ${index + 1} 项`;
+      if (!isObject(item)) return failure(itemPath, "不是对象");
+      const labelError = requireText(item, "label", itemPath);
+      if (labelError) return labelError;
+      if (typeof item.value !== "number" || !Number.isFinite(item.value) || item.value < 0) return failure(itemPath, "的 value 必须是非负数字");
+      if (item.raw_value !== undefined && typeof item.raw_value !== "string") return typeFailure(itemPath, "raw_value");
+      if (item.note !== undefined) {
+        const noteError = requireText(item, "note", itemPath);
+        if (noteError) return noteError;
+      }
+      sum += item.value;
+    }
+    if (sum <= 0) return failure(path, "各项的 value 之和必须大于 0");
     return value as CardElement;
   }
   if (FIELD_TAGS.has(tag)) {

@@ -7,6 +7,7 @@ export type CardBadgeTone = "success" | "active" | "warning" | "danger" | "neutr
 export type CardStatTone = "good" | "bad" | "neutral";
 export type CardCalloutTone = "info" | "warning" | "danger";
 export type CardProgressStepStatus = "done" | "current" | "todo";
+export type CardShareStyle = "ring" | "bar";
 export type CardBehavior =
   | { type: "callback"; value?: Record<string, unknown> }
   | { type: "open_url"; default_url: string };
@@ -246,6 +247,23 @@ export interface CardCallout extends CardElementBase {
   content: CardText;
 }
 
+export interface CardShareItem {
+  label: CardText;
+  value: number;
+  /** 模型写的原始数值文本（如 "90"、"60%"），原样显示 */
+  raw_value?: string;
+  note?: CardText;
+}
+
+export interface CardShare extends CardElementBase {
+  tag: "share";
+  title?: CardText;
+  unit?: CardText;
+  total_label?: CardText;
+  style?: CardShareStyle;
+  items: CardShareItem[];
+}
+
 export type CardElement =
   | CardMarkdown
   | CardDiv
@@ -269,7 +287,8 @@ export type CardElement =
   | CardStat
   | CardItem
   | CardProgress
-  | CardCallout;
+  | CardCallout
+  | CardShare;
 
 export interface CardHeader {
   title: CardText | { content: CardText };

@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadgeTone, CardButton, CardCalloutTone, CardElement, CardItem, CardStatTone, CardTable, CardText } from "./cards.ts";
+import type { Card, CardBadgeTone, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStatTone, CardTable, CardText } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -89,6 +89,8 @@ const KNOWN_ATTRS: Record<string, Set<string>> = {
   badge: new Set(["tone", "text"]),
   item: new Set(["title", "sub", "description", "icon", "thumb", "badge", "tone", "value"]),
   progress: new Set(["label", "steps", "current", "value", "total", "unit"]),
+  share: new Set(["title", "unit", "total-label", "style"]),
+  part: new Set(["label", "value", "sub", "note", "description"]),
   callout: new Set(["tone", "title"]),
   columns: new Set(["weights"]),
   col: new Set(),
@@ -320,7 +322,10 @@ function findMatchingClose(src: string, from: number, name: string, streaming = 
   }
   // 没等到结束标签：在下一个块级组件前截断（后面那些不属于这个容器，不管是在写还是写完了）
   if (name !== "card") {
-    const cut = src.slice(from).search(/\n[ \t]*<[a-z][\w-]*(?=[\s/>])/i);
+    const re = (name === "share" || name === "chart" || name === "pie" || name === "donut")
+      ? /\n[ \t]*<(?!\/?(?:part|item|slice)(?=[\s/>]))[a-z][\w-]*(?=[\s/>])/i
+      : /\n[ \t]*<[a-z][\w-]*(?=[\s/>])/i;
+    const cut = src.slice(from).search(re);
     if (cut > 0) return { body: src.slice(from, from + cut), end: from + cut, closed: false };
   }
   return { body: src.slice(from), end: len, closed: false };
@@ -692,6 +697,167 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
   };
 }
 
+const SHARE_VALUE_RE = /^([+-]?\d[\d,]*(?:\.\d+)?)\s*(%)?$/;
+const SHARE_CHILD_TAGS = new Set(["part", "item", "slice"]);
+/** 占比组件最多单独展示的项数：超过时前 7 项照常画，后面的合成「其他」。 */
+export const SHARE_MAX_VISIBLE = 8;
+
+/** 解析占比项的数值：支持整数、小数、千分位逗号和末尾 %；负数或非数字返回 null。 */
+function parseShareNumber(raw: string | undefined): { num: number; raw: string; percent: boolean } | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const m = trimmed.match(SHARE_VALUE_RE);
+  if (!m) return null;
+  const num = Number(m[1]!.replace(/,/g, ""));
+  if (!Number.isFinite(num)) return null;
+  return { num, raw: trimmed, percent: Boolean(m[2]) };
+}
+
+/** 按最大余数法算整数百分比，保证合计 100%；原值 > 0 但四舍五入为 0 的项，显示层另标 `<1%`。 */
+export function computeSharePercentages(values: number[]): number[] {
+  const total = values.reduce((sum, v) => sum + (v > 0 ? v : 0), 0);
+  if (total <= 0) return values.map(() => 0);
+  const exact = values.map((v) => (v > 0 ? (v / total) * 100 : 0));
+  const floors = exact.map((x) => Math.floor(x));
+  let remainder = 100 - floors.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((x, idx) => ({ idx, frac: x - floors[idx]!, val: values[idx]! }))
+    .filter((entry) => entry.val > 0)
+    .sort((a, b) => b.frac - a.frac || b.val - a.val || a.idx - b.idx);
+  for (let k = 0; k < order.length && remainder > 0; k += 1) {
+    floors[order[k]!.idx]! += 1;
+    remainder -= 1;
+  }
+  return floors;
+}
+
+/** 格式化百分比文字：非零极小项显示 `<1%`，避免把真实占比画成 `0%`。 */
+export function formatSharePercent(pct: number, value: number): string {
+  if (value > 0 && pct === 0) return "<1%";
+  return `${pct}%`;
+}
+
+/** 格式化数字（去掉浮点尾噪，按千分位排版）。 */
+export function formatShareNumber(value: number): string {
+  const clean = Number(value.toFixed(6));
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(clean);
+}
+
+/** 格式化占比项的数值：照模型写的原样显示，不重复拼单位。 */
+export function formatShareValue(item: { value: number; raw_value?: string }, unit?: string): string {
+  const base = item.raw_value?.trim() || formatShareNumber(item.value);
+  const u = unit?.trim();
+  if (!u) return base;
+  if (base.endsWith(u)) return base;
+  if (u === "%" || u === "‰" || u.startsWith("°")) return `${base}${u}`;
+  return `${base} ${u}`;
+}
+
+export interface ShareDisplayItem {
+  label: string;
+  value: number;
+  raw_value?: string;
+  note?: string;
+  pct: number;
+  pctText: string;
+  valueText: string;
+  /** 是否为超过 8 项后合并出来的「其他」 */
+  merged?: boolean;
+  /** 合并了多少项 */
+  mergedCount?: number;
+}
+
+/** 供渲染使用：超过 SHARE_MAX_VISIBLE（8）项时前 7 项照常，剩余项合成「其他」，再算百分比。 */
+export function prepareShareItems(
+  items: CardShareItem[],
+  unit: string | undefined,
+  otherLabel: string,
+): { display: ShareDisplayItem[]; total: number; totalText: string } {
+  const textOf = (v: CardText | undefined): string => (typeof v === "string" ? v : v?.content ?? "");
+  const u = unit?.trim();
+  const total = items.reduce((sum, item) => sum + (item.value > 0 ? item.value : 0), 0);
+  const allPercentRaw = items.length > 0 && items.every((item) => item.raw_value?.trim().endsWith("%"));
+  const totalText = u === "%" || (!u && allPercentRaw)
+    ? `${formatShareNumber(total)}%`
+    : formatShareNumber(total);
+
+  let grouped: Array<{ label: string; value: number; raw_value?: string; note?: string; merged?: boolean; mergedCount?: number }>;
+  if (items.length > SHARE_MAX_VISIBLE) {
+    const head = items.slice(0, SHARE_MAX_VISIBLE - 1).map((item) => ({
+      label: textOf(item.label),
+      value: item.value,
+      raw_value: item.raw_value,
+      note: item.note ? textOf(item.note) : undefined,
+    }));
+    const tail = items.slice(SHARE_MAX_VISIBLE - 1);
+    const tailSum = tail.reduce((sum, item) => sum + (item.value > 0 ? item.value : 0), 0);
+    grouped = [
+      ...head,
+      {
+        label: otherLabel,
+        value: tailSum,
+        raw_value: allPercentRaw ? `${formatShareNumber(tailSum)}%` : formatShareNumber(tailSum),
+        merged: true,
+        mergedCount: tail.length,
+      },
+    ];
+  } else {
+    grouped = items.map((item) => ({
+      label: textOf(item.label),
+      value: item.value,
+      raw_value: item.raw_value,
+      note: item.note ? textOf(item.note) : undefined,
+    }));
+  }
+
+  const pcts = computeSharePercentages(grouped.map((g) => g.value));
+  const display: ShareDisplayItem[] = grouped.map((g, idx) => ({
+    ...g,
+    pct: pcts[idx]!,
+    pctText: formatSharePercent(pcts[idx]!, g.value),
+    valueText: formatShareValue(g, u),
+  }));
+  return { display, total, totalText };
+}
+
+interface ParsedSharePart {
+  label?: string;
+  rawVal?: string;
+  note?: string;
+  tagName: string;
+}
+
+function parseShareChildren(inner: string, ctx: Ctx): ParsedSharePart[] {
+  const parts: ParsedSharePart[] = [];
+  let k = 0;
+  while (k < inner.length) {
+    if (inner[k] === "<") {
+      const child = scanTagAt(inner, k);
+      if (child && SHARE_CHILD_TAGS.has(child.name)) {
+        let cInner = "";
+        let next = child.end;
+        if (!child.selfClosing) {
+          const found = findMatchingClose(inner, child.end, child.name, ctx.streaming);
+          if (found.closed && !found.body.includes(`<${child.name}`)) {
+            cInner = found.body.trim();
+            next = found.end;
+          }
+        }
+        unknownAttrs(ctx, "part", child.attrs);
+        const attrLabel = trim(attrStr(child.attrs, "label", "title", "name"));
+        const label = attrLabel ?? trim(cInner);
+        const note = trim(attrStr(child.attrs, "sub", "note", "description")) ?? (attrLabel ? trim(cInner) : undefined);
+        const rawVal = trim(attrStr(child.attrs, "value"));
+        parts.push({ label, rawVal, note, tagName: child.name });
+        k = next;
+        continue;
+      }
+    }
+    k += 1;
+  }
+  return parts;
+}
+
 /** 卡片正文 → 组件；字段名去重、缺提交按钮补一个、多个主按钮留第一个。 */
 function parseBody(body: string, ctx: Ctx): CardElement[] {
   const raw: RawEl[] = [];
@@ -885,6 +1051,117 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           } else {
             issue(ctx, "progress_invalid", "<progress> 要么写 steps 和 current（走到第几步），要么写 value 和 total（几个里的几个），没有依据的百分比不画；按普通文字显示");
             if (label) prose += `${label}\n`;
+          }
+          i = next;
+          continue;
+        }
+        case "share":
+        case "chart":
+        case "pie":
+        case "donut": {
+          const { inner, next, closed } = readInner();
+          const trimmedInner = ctx.streaming && !closed ? trimPartialTag(inner) : inner;
+          const parts = parseShareChildren(trimmedInner, ctx);
+          if (!parts.length) {
+            if (ctx.streaming && !closed) {
+              i = next;
+              continue;
+            }
+            if (open.name !== "share" && trimmedInner.trim()) {
+              issue(ctx, "unknown_tag", `不认识的标签 <${open.rawName}>，按普通文字显示；如果要画占比，用 <share><part label="名" value="数" /></share>`);
+              prose += trimmedInner.trim();
+              i = next;
+              continue;
+            }
+            flushProse();
+            if (open.name !== "share") issue(ctx, "tag_alias", `用 <${open.name}> 写了占比，规范写法是 <share>，已兼容`);
+            issue(ctx, "share_empty", `<share> 里没有写 <part label="名" value="数" />，已忽略`);
+            i = next;
+            continue;
+          }
+          flushProse();
+          if (open.name !== "share") issue(ctx, "tag_alias", `用 <${open.name}> 写了占比，规范写法是 <share>，已兼容`);
+          unknownAttrs(ctx, "share", open.attrs);
+          const shareTitle = trim(attrStr(open.attrs, "title"));
+          const unit = trim(attrStr(open.attrs, "unit"));
+          const totalLabel = trim(attrStr(open.attrs, "total-label"));
+          const rawStyle = trim(attrStr(open.attrs, "style"))?.toLowerCase();
+          let style: CardShareStyle | undefined;
+          if (rawStyle) {
+            if (rawStyle === "ring" || rawStyle === "bar") style = rawStyle;
+            else {
+              issue(ctx, "invalid_style", `<share> 的 style="${rawStyle}" 不认识，按 ring 显示（可选 ring、bar）`);
+              style = "ring";
+            }
+          } else if (open.name === "pie" || open.name === "donut") {
+            style = "ring";
+          }
+          const badNonNumeric: string[] = [];
+          const badNegative: string[] = [];
+          const parsedItems: CardShareItem[] = [];
+          let sum = 0;
+          for (const part of parts) {
+            const label = part.label || "—";
+            const parsedNum = parseShareNumber(part.rawVal);
+            if (!parsedNum) {
+              badNonNumeric.push(`${label}=${part.rawVal ?? "（空）"}`);
+            } else if (parsedNum.num < 0) {
+              badNegative.push(`${label}=${part.rawVal}`);
+            } else {
+              sum += parsedNum.num;
+              parsedItems.push({
+                label,
+                value: parsedNum.num,
+                raw_value: parsedNum.raw,
+                ...(part.note ? { note: part.note } : {}),
+              });
+            }
+          }
+          if (badNonNumeric.length || badNegative.length || sum <= 0) {
+            if (badNegative.length) {
+              issue(ctx, "share_invalid_values", `<share> 里有负数（${badNegative.join("、")}），占比不能是负数，已按条目列出；请填非负数字`);
+            } else if (badNonNumeric.length) {
+              issue(ctx, "share_invalid_values", `<share> 里有不是数字的值（${badNonNumeric.join("、")}），没法画占比图，已按条目列出；value 请填数字（或百分比）`);
+            } else {
+              issue(ctx, "share_invalid_values", `<share> 各项数值之和为 0，没法画占比图，已按条目列出；请填大于 0 的数值`);
+            }
+            if (shareTitle) push({ tag: "div", text: shareTitle });
+            for (const part of parts) {
+              const displayVal = part.rawVal
+                ? (unit && !part.rawVal.endsWith(unit) ? (unit === "%" || unit === "‰" || unit.startsWith("°") ? `${part.rawVal}${unit}` : `${part.rawVal} ${unit}`) : part.rawVal)
+                : undefined;
+              push({
+                tag: "item",
+                title: part.label || "—",
+                ...(part.note ? { description: part.note } : {}),
+                ...(displayVal ? { value: displayVal } : {}),
+              }, "item");
+            }
+          } else {
+            const shareEl: CardShare = {
+              tag: "share",
+              ...(shareTitle ? { title: shareTitle } : {}),
+              ...(unit ? { unit } : {}),
+              ...(totalLabel ? { total_label: totalLabel } : {}),
+              ...(style ? { style } : {}),
+              items: parsedItems,
+            };
+            push(shareEl);
+          }
+          i = next;
+          continue;
+        }
+        case "part": {
+          // 落单的 <part>（不在 <share> 里）：退回为普通条目并提示
+          flushProse();
+          const { inner, next } = readLeaf();
+          issue(ctx, "stray_part", "<part> 要写在 <share>…</share> 里面，已按条目显示");
+          const attrLabel = trim(attrStr(open.attrs, "label", "title", "name"));
+          const label = attrLabel ?? trim(inner);
+          const note = trim(attrStr(open.attrs, "sub", "note", "description")) ?? (attrLabel ? trim(inner) : undefined);
+          const val = trim(attrStr(open.attrs, "value"));
+          if (label) {
+            push({ tag: "item", title: label, ...(note ? { description: note } : {}), ...(val ? { value: val } : {}) }, "item");
           }
           i = next;
           continue;
@@ -1270,6 +1547,17 @@ export function cardPlainText(card: Card): string {
         case "badge": lines.push(`[${t(el.text)}]`); break;
         case "item": lines.push(`- ${t(el.title)}${el.description ? `：${t(el.description)}` : ""}${el.badge ? ` [${t(el.badge.text)}]` : el.value ? ` ${t(el.value)}` : el.button ? ` ${t(el.button.text)}` : ""}`); break;
         case "progress": lines.push(`${el.label ? `${t(el.label)}：` : ""}${el.steps ? el.steps.map((s) => `${t(s.label)}${s.status === "done" ? "✓" : s.status === "current" ? "●" : "○"}`).join(" → ") : `${el.current ?? 0} / ${el.total ?? 0}`}`); break;
+        case "share": {
+          if (el.title) lines.push(t(el.title));
+          const u = el.unit ? t(el.unit) : undefined;
+          const pcts = computeSharePercentages(el.items.map((item) => item.value));
+          el.items.forEach((item, idx) => {
+            const valText = formatShareValue(item, u);
+            const pctText = formatSharePercent(pcts[idx]!, item.value);
+            lines.push(`${t(item.label)} ${valText}（${pctText}）`);
+          });
+          break;
+        }
         case "callout": lines.push(`${el.title ? `${t(el.title)}：` : ""}${t(el.content)}`); break;
         case "table": lines.push(el.columns.map((c) => t(c.display_name)).join(" | ")); for (const row of el.rows) lines.push(el.columns.map((c) => (typeof row[c.name] === "object" ? t((row[c.name] as { text?: unknown }).text) : String(row[c.name] ?? ""))).join(" | ")); break;
         case "img": lines.push(t(el.alt)); break;

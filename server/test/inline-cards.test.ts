@@ -3,8 +3,11 @@ import { validateCard } from "../src/cards.ts";
 import {
   cardIsInteractive,
   cardHistorySummary,
+  cardPlainText,
+  computeSharePercentages,
   formatCardIssues,
   parseReply,
+  prepareShareItems,
   replyCards,
   replyPlainText,
   type ReplySegment,
@@ -409,5 +412,143 @@ describe("正文里的卡片：文字版和给模型的摘要", () => {
     expect(list[0]!.interactive).toBe(true);
     expect(replyCards('<card title="只看"><stat label="a" value="1" /></card>')[0]!.interactive).toBe(false);
     expect(replyCards("没有卡片")).toEqual([]);
+  });
+});
+
+describe("正文里的卡片：占比组件 <share>", () => {
+  it("支持默认环形和分段横条，保留原样数值与单位，百分比直接当数值写也能画", () => {
+    const reply = [
+      '<card title="展览预算分配">',
+      '<share title="场馆预算" unit="万元" total-label="总预算">',
+      '<part label="布展施工" value="18" sub="含灯光与展柜" />',
+      '<part label="展品运输" value="9.5" />',
+      '<part label="宣传物料" value="4.5" />',
+      "</share>",
+      '<share style="bar" unit="分">',
+      '<part label="结构" value="90" sub="承重与稳固" />',
+      '<part label="工艺" value="45" sub="打磨和漆面" />',
+      '<part label="外观" value="15" />',
+      "</share>",
+      '<share style="bar">',
+      '<part label="国内客群" value="68%" />',
+      '<part label="海外客群" value="32%" />',
+      "</share>",
+      "</card>",
+    ].join("\n");
+    const res = parseReply(reply);
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!.card;
+    expect(validateCard(card).ok).toBe(true);
+    expect(cardIsInteractive(card)).toBe(false);
+    expect(card.body.elements).toEqual([
+      {
+        tag: "share",
+        title: "场馆预算",
+        unit: "万元",
+        total_label: "总预算",
+        items: [
+          { label: "布展施工", value: 18, raw_value: "18", note: "含灯光与展柜" },
+          { label: "展品运输", value: 9.5, raw_value: "9.5" },
+          { label: "宣传物料", value: 4.5, raw_value: "4.5" },
+        ],
+      },
+      {
+        tag: "share",
+        unit: "分",
+        style: "bar",
+        items: [
+          { label: "结构", value: 90, raw_value: "90", note: "承重与稳固" },
+          { label: "工艺", value: 45, raw_value: "45", note: "打磨和漆面" },
+          { label: "外观", value: 15, raw_value: "15" },
+        ],
+      },
+      {
+        tag: "share",
+        style: "bar",
+        items: [
+          { label: "国内客群", value: 68, raw_value: "68%" },
+          { label: "海外客群", value: 32, raw_value: "32%" },
+        ],
+      },
+    ]);
+  });
+
+  it("兼容 <chart>、<pie>、<donut> 别名并提示规范写法", () => {
+    for (const alias of ["chart", "pie", "donut"]) {
+      const res = parseReply(`<card title="t"><${alias} unit="GB"><part label="照片" value="120" /><part label="视频" value="80" /></${alias}></card>`);
+      const card = cards(res.segments)[0]!.card;
+      expect(card.body.elements[0]).toMatchObject({
+        tag: "share",
+        unit: "GB",
+        items: [
+          { label: "照片", value: 120, raw_value: "120" },
+          { label: "视频", value: 80, raw_value: "80" },
+        ],
+      });
+      expect(res.issues.some((i) => i.code === "tag_alias" && i.message.includes("<share>"))).toBe(true);
+      expect(validateCard(card).ok).toBe(true);
+    }
+  });
+
+  it("坏数值（非数字、负数、全为 0）不画图，按条目列出并记 issue", () => {
+    const nonNum = parseReply('<card title="t"><share unit="元"><part label="房租" value="约三千" sub="估数" /><part label="水电" value="400" /></share></card>');
+    expect(cards(nonNum.segments)[0]!.card.body.elements).toEqual([
+      { tag: "item", title: "房租", description: "估数", value: "约三千 元" },
+      { tag: "item", title: "水电", value: "400 元" },
+    ]);
+    expect(nonNum.issues.some((i) => i.code === "share_invalid_values")).toBe(true);
+    expect(validateCard(cards(nonNum.segments)[0]!.card).ok).toBe(true);
+
+    const negative = parseReply('<card title="t"><share><part label="收入" value="100" /><part label="退款" value="-20" /></share></card>');
+    expect(cards(negative.segments)[0]!.card.body.elements.every((e) => e.tag === "item")).toBe(true);
+    expect(negative.issues.some((i) => i.code === "share_invalid_values" && i.message.includes("负数"))).toBe(true);
+
+    const allZero = parseReply('<card title="t"><share><part label="甲" value="0" /><part label="乙" value="0" /></share></card>');
+    expect(cards(allZero.segments)[0]!.card.body.elements.every((e) => e.tag === "item")).toBe(true);
+    expect(allZero.issues.some((i) => i.code === "share_invalid_values" && i.message.includes("为 0"))).toBe(true);
+  });
+
+  it("流式只写了一半的 <share> 不闪出标签原文、不报缺结束标签", () => {
+    const partial1 = '如下：\n\n<card title="成本占比">\n<share unit="元">\n<part label="材料" value="1200" />\n<part label="人';
+    const r1 = parseReply(partial1, { streaming: true });
+    expect(r1.issues).toEqual([]);
+    const c1 = cards(r1.segments)[0]!;
+    expect(c1.streaming).toBe(true);
+    expect(c1.card.body.elements).toEqual([
+      { tag: "share", unit: "元", items: [{ label: "材料", value: 1200, raw_value: "1200" }] },
+    ]);
+
+    const partial2 = '如下：\n\n<card title="成本占比">\n<share unit="元">\n<part lab';
+    const r2 = parseReply(partial2, { streaming: true });
+    expect(r2.issues).toEqual([]);
+    expect(cards(r2.segments)[0]!.card.body.elements).toEqual([]);
+  });
+
+  it("百分比按最大余数法合计 100%，超 8 项合并为其他，文字摘要按「名字 数值（百分比）」输出", () => {
+    expect(computeSharePercentages([90, 24, 18, 9, 9])).toEqual([60, 16, 12, 6, 6]);
+    expect(computeSharePercentages([1, 1, 1])).toEqual([34, 33, 33]);
+    expect(computeSharePercentages([95, 3, 2])).toEqual([95, 3, 2]);
+
+    const tenItems = Array.from({ length: 10 }, (_, idx) => ({
+      label: `分类${idx + 1}`,
+      value: 10 - idx,
+      raw_value: String(10 - idx),
+    }));
+    const prepared = prepareShareItems(tenItems, "件", "其他");
+    expect(prepared.display).toHaveLength(8);
+    expect(prepared.display[7]).toMatchObject({ label: "其他", value: 6, merged: true, mergedCount: 3 });
+    expect(prepared.display.reduce((sum, item) => sum + item.pct, 0)).toBe(100);
+
+    const parsed = parseReply([
+      '<card title="展馆面积">',
+      '<share unit="㎡">',
+      '<part label="主展厅" value="90" />',
+      '<part label="特展室" value="45" />',
+      '<part label="互动区" value="15" />',
+      "</share>",
+      "</card>",
+    ].join("\n"));
+    const plain = cardPlainText(cards(parsed.segments)[0]!.card);
+    expect(plain).toBe(["展馆面积", "主展厅 90 ㎡（60%）", "特展室 45 ㎡（30%）", "互动区 15 ㎡（10%）"].join("\n"));
   });
 });

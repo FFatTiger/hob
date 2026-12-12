@@ -304,15 +304,8 @@ export class BackupService {
     this.cron = new Cron(
       backupCronExpression(settings.time),
       { timezone: this.timezone },
-      () => {
-        if (this.runtime.draining) return;
-        void this.runNow().catch((error) => console.error("定期备份失败：", error));
-      },
+      () => void this.runNow().catch((error) => console.error("定期备份失败：", error)),
     );
-  }
-
-  isBusy(): boolean {
-    return this.running;
   }
 
   saveConfig(body: BackupSaveBody): BackupView | undefined {

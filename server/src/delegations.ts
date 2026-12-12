@@ -11,10 +11,6 @@ export class DelegationManager {
   recovering = false;
   private delivering = new Set<string>();
 
-  hasActiveWork(): boolean {
-    return this.delivering.size > 0;
-  }
-
   constructor(private readonly runtime: HobRuntime) {
     runtime.bus.subscribe((event) => {
       if (this.recovering) return;

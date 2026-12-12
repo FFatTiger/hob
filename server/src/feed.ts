@@ -743,19 +743,13 @@ export class FeedService {
       .sort((a, b) => (rounds[a.id] ?? "").localeCompare(rounds[b.id] ?? ""));
   }
 
-  isBusy(): boolean {
-    return this.running;
-  }
-
   /** 每一拍：先巡查（代码，不调模型），再判断新东西，最后最多起一个每日一轮。 */
   async look(now: Date = new Date()): Promise<void> {
-    if (!this.settings().enabled || this.running || this.runtime.draining) return;
+    if (!this.settings().enabled || this.running) return;
     this.running = true;
     try {
       await this.patrol(now);
-      if (this.runtime.draining) return;
       await this.judge(now);
-      if (this.runtime.draining) return;
       await this.dailyRound(now);
     } finally {
       this.running = false;

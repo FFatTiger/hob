@@ -12,6 +12,7 @@ import {
   prepareTrendSeries,
   trendDomain,
   trendLabelIndices,
+  tidyTrendDomain,
   replyCards,
   replyPlainText,
   type ReplySegment,
@@ -770,6 +771,9 @@ describe("正文里的卡片：关键数字的小走势线 <stat trend>", () => 
     expect(cards(ok.segments)[0]!.card.body.elements[0]).toMatchObject({ tag: "stat", label: "本周订单", trend: [1120, 1180, 1200, 1240] });
     expect(validateCard(cards(ok.segments)[0]!.card).ok).toBe(true);
 
+    const withUnit = parseReply('<card title="t"><stat label="a" value="1" unit="次" /></card>');
+    expect(cards(withUnit.segments)[0]!.card.body.elements[0]).toEqual({ tag: "stat", label: "a", value: "1", unit: "次", tone: "neutral" });
+
     const short = parseReply('<card title="t"><stat label="a" value="1" trend="12,15" /></card>');
     expect(short.issues.some((i) => i.code === "stat_trend_short")).toBe(true);
     expect(cards(short.segments)[0]!.card.body.elements[0]).toEqual({ tag: "stat", label: "a", value: "1", tone: "neutral" });
@@ -810,6 +814,9 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
     expect(trendDomain([{ points: [{ value: 20 }, { value: 26 }] }])).toEqual({ min: 19.28, max: 26.72 });
     expect(trendDomain([{ points: [{ value: 5 }] }])).toEqual({ min: 4.5, max: 5.5 });
     expect(trendDomain([{ points: [] }])).toEqual({ min: 0, max: 1 });
+    expect(tidyTrendDomain({ min: 19.28, max: 26.72 })).toEqual({ min: 18, max: 28 });
+    expect(tidyTrendDomain({ min: 948.8, max: 1271.2 })).toEqual({ min: 900, max: 1300 });
+    expect(tidyTrendDomain({ min: 0, max: 6 })).toEqual({ min: 0, max: 6 });
     expect(trendLabelIndices(5)).toEqual([0, 1, 2, 3, 4]);
     expect(trendLabelIndices(7)).toEqual([0, 2, 4, 6]);
     expect(trendLabelIndices(30)).toEqual([0, 6, 12, 18, 24, 29]);
@@ -823,11 +830,11 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
       { label: "丙", value: 5, raw_value: "5" },
     ], "件", "desc");
     expect(span).toBe(15);
-    expect(zeroAt).toBeCloseTo(2 / 3);
+    expect(zeroAt).toBeCloseTo(1 / 3);
     expect(display.map((item) => item.label)).toEqual(["甲", "丙", "乙"]);
-    expect(display[0]).toMatchObject({ valueText: "10 件", ratio: 2 / 3, start: 2 / 3 });
+    expect(display[0]).toMatchObject({ valueText: "10 件", ratio: 2 / 3, start: 1 / 3 });
     expect(display[2]).toMatchObject({ valueText: "-5 件", ratio: 1 / 3 });
-    expect(display[2]!.start).toBeCloseTo(1 / 3);
+    expect(display[2]!.start).toBeCloseTo(0);
     const asc = prepareBarItems([{ label: "甲", value: 10 }, { label: "乙", value: 2 }], undefined, "asc");
     expect(asc.display.map((item) => item.label)).toEqual(["乙", "甲"]);
   });

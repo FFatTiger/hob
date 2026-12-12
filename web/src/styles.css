@@ -10460,6 +10460,14 @@ main.home { align-items: flex-start; }
 .hc-stat-bad { color: var(--danger); }
 .hc-stat-unit { font-size: var(--fs-md); font-weight: 500; color: var(--text2); }
 .hc-stat-note { font-size: var(--fs-sm); color: var(--text3); line-height: 1.45; }
+.hc-stat-spark { line-height: 0; margin-top: var(--sp-1); }
+.hc-spark { display: block; overflow: visible; }
+.hc-spark path { stroke: var(--text3); }
+.hc-spark circle { fill: var(--text3); }
+.hc-spark-good path { stroke: var(--ok); }
+.hc-spark-good circle { fill: var(--ok); }
+.hc-spark-bad path { stroke: var(--danger); }
+.hc-spark-bad circle { fill: var(--danger); }
 
 .hc-items { display: flex; flex-direction: column; }
 .hc-item {
@@ -10545,8 +10553,10 @@ main.home { align-items: flex-start; }
 .hc-progress-steps.vertical .hc-step::after { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
 .hc-progress-steps.vertical .hc-step:last-child::after { display: none; }
 
-/* 占比组件（环形 / 分段横条）：固定 8 色，浅色与深色各自保证清晰度 */
-.hc-share {
+/* 占比组件（环形 / 分段横条）和趋势、条形的色板：固定 8 色，浅色与深色各自保证清晰度 */
+.hc-share,
+.hc-trend,
+.hc-bars {
   --share-c0: #3b76c4;
   --share-c1: #1f9d74;
   --share-c2: #d97706;
@@ -10559,7 +10569,9 @@ main.home { align-items: flex-start; }
   flex-direction: column;
   gap: var(--sp-5);
 }
-.dark .hc-share {
+.dark .hc-share,
+.dark .hc-trend,
+.dark .hc-bars {
   --share-c0: #5b94e0;
   --share-c1: #34b88a;
   --share-c2: #eb9428;
@@ -10699,6 +10711,97 @@ main.home { align-items: flex-start; }
   color: var(--text2);
   line-height: 1.4;
 }
+
+/* 趋势（折线 / 柱子）：刻度由组件算，浅色与深色共用占比组件的色板 */
+.hc-trend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.hc-trend-title { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.hc-trend-body { position: relative; width: 100%; }
+.hc-trend-svg { display: block; }
+.hc-trend-gridline { stroke: var(--line); stroke-width: 1; }
+.hc-trend-zeroline { stroke: color-mix(in srgb, var(--text) var(--tint-2), transparent); stroke-dasharray: 3 3; }
+.hc-trend-yaxis {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.hc-trend-yaxis > span {
+  position: absolute;
+  right: var(--sp-3);
+  transform: translateY(-50%);
+  font-size: var(--fs-xs);
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+.hc-trend-yaxis > span.mid { color: color-mix(in srgb, var(--text3) 70%, transparent); }
+.hc-trend-cols { position: absolute; display: flex; align-items: flex-end; gap: 2px; }
+.hc-trend-col-slot { position: relative; flex: 1; height: 100%; min-width: 0; display: flex; justify-content: center; gap: 2px; }
+.hc-trend-col { position: absolute; bottom: 0; max-width: 22px; min-width: 2px; border-radius: 2px 2px 0 0; }
+.hc-trend-xaxis { position: relative; height: 16px; }
+.hc-trend-xlabel {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text3);
+  line-height: 1.3;
+}
+.hc-trend-xlabel.first { transform: none; }
+.hc-trend-xlabel.last { transform: translateX(-100%); }
+.hc-trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-6);
+  font-size: var(--fs-sm);
+  color: var(--text2);
+}
+.hc-trend-legend-item { display: inline-flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.hc-trend-legend .hc-share-dot { margin-top: 0; }
+
+/* 条形：几样各自独立的数，长度按绝对值最大的那一项算满格 */
+.hc-bars { display: flex; flex-direction: column; gap: var(--sp-5); }
+.hc-bars-title { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.hc-bars-list { display: flex; flex-direction: column; gap: var(--sp-5); }
+.hc-bars-row { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.hc-bars-head { display: flex; align-items: baseline; gap: var(--sp-4); min-width: 0; }
+.hc-bars-name { flex: 1; min-width: 0; font-size: var(--fs-base); font-weight: 500; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+.hc-bars-value { flex: none; font-size: var(--fs-base); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hc-bars-note { font-size: var(--fs-sm); color: var(--text2); line-height: 1.4; overflow-wrap: anywhere; }
+.hc-bars-track { position: relative; height: 8px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); overflow: hidden; }
+.hc-bars-zero { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--text3); opacity: 0.5; }
+.hc-bars-fill { position: absolute; top: 0; bottom: 0; border-radius: var(--r-pill); background: var(--share-c0); }
+.hc-bars-fill.neg { background: var(--share-c4); }
+
+/* 时间线：时间 + 发生了什么，竖排 */
+.hc-timeline { display: flex; flex-direction: column; gap: var(--sp-4); }
+.hc-timeline-title { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.hc-timeline-list { display: flex; flex-direction: column; }
+.hc-tl-event { display: grid; grid-template-columns: 76px 14px minmax(0, 1fr); align-items: start; gap: var(--sp-3); padding: var(--sp-3) 0; }
+.hc-tl-event:first-child { padding-top: 0; }
+.hc-tl-event:last-child { padding-bottom: 0; }
+.hc-tl-time { padding-top: 1px; font-size: var(--fs-sm); color: var(--text3); font-variant-numeric: tabular-nums; line-height: 1.45; overflow-wrap: anywhere; }
+.hc-tl-rail { position: relative; align-self: stretch; display: flex; justify-content: center; padding-top: 5px; }
+.hc-tl-rail::before { content: ""; position: absolute; top: 5px; bottom: calc(-1 * var(--sp-3) - 3px); left: 50%; width: 2px; transform: translateX(-50%); background: var(--line); }
+.hc-tl-event:last-child .hc-tl-rail::before { display: none; }
+.hc-tl-dot { position: relative; z-index: 1; width: 10px; height: 10px; border-radius: 50%; background: var(--text3); border: 2px solid var(--bg); box-sizing: content-box; }
+.hc-tl-success .hc-tl-dot { background: var(--ok); }
+.hc-tl-active .hc-tl-dot { background: var(--live); }
+.hc-tl-warning .hc-tl-dot { background: var(--warn); }
+.hc-tl-danger .hc-tl-dot { background: var(--danger); }
+.hc-tl-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.hc-tl-title { font-size: var(--fs-base); font-weight: 500; color: var(--text); line-height: 1.45; overflow-wrap: anywhere; }
+.hc-tl-note { font-size: var(--fs-sm); color: var(--text2); line-height: 1.45; overflow-wrap: anywhere; }
 
 .hc-callout {
   display: flex;
@@ -11149,6 +11252,11 @@ main.home { align-items: flex-start; }
   /* 占比环形在手机上的两种排法：A 环左图例右（环缩小），B 环上图例下（默认） */
   .hc-share-ring .hc-share-ring-body { flex-direction: column; align-items: stretch; gap: var(--sp-6); }
   .hc-share-ring .hc-share-donut { align-self: center; width: 136px; height: 136px; }
+
+  /* 趋势、条形、时间线在手机上：标签少显示几个，时间列窄一点 */
+  .hc-trend-xlabel { max-width: 60px; }
+  .hc-tl-event { grid-template-columns: 62px 12px minmax(0, 1fr); gap: var(--sp-3); }
+  .hc-tl-rail::before { bottom: calc(-1 * var(--sp-3)); }
 
   /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语 */
   .hc-table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }

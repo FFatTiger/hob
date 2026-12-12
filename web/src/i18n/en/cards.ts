@@ -26,6 +26,8 @@ export const cardsEn: Record<string, string> = {
   "已选 {count} 项": "{count} selected",
   "有 {count} 项需要检查": "{count} field(s) need attention",
   "总计": "Total",
+  "趋势图": "Trend chart",
+  "条形图": "Bar chart",
   "其他": "Other",
   "其余 {count} 项": "{count} others",
 };

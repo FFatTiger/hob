@@ -860,6 +860,17 @@ export function trendDomain(series: Array<{ points: Array<{ value: number }> }>)
   return { min: min - pad, max: max + pad };
 }
 
+/** 把刻度取成 1、2、5 乘 10 的幂这样的整数步长，上下各扩到这个步长的整数倍。 */
+export function tidyTrendDomain(domain: { min: number; max: number }): { min: number; max: number } {
+  const span = domain.max - domain.min;
+  if (!(span > 0)) return domain;
+  const rough = span / 4;
+  const exp = Math.floor(Math.log10(rough));
+  const base = rough / 10 ** exp;
+  const step = (base <= 1 ? 1 : base <= 2 ? 2 : base <= 5 ? 5 : 10) * 10 ** exp;
+  return { min: Math.floor(domain.min / step) * step, max: Math.ceil(domain.max / step) * step };
+}
+
 /** 横轴标签最多显示几个：点太多时隔几个显示一个，第一个和最后一个总是显示。 */
 export function trendLabelIndices(count: number, maxLabels = 6): number[] {
   if (count <= 0) return [];
@@ -894,7 +905,8 @@ export function prepareBarItems(items: CardBarItem[], unit?: string, sort?: "asc
   const posMax = Math.max(0, ...ordered.map((item) => item.value));
   const negAbs = Math.max(0, ...ordered.map((item) => -item.value));
   const span = posMax + negAbs;
-  const zeroAt = span > 0 ? posMax / span : 0;
+  // 零轴在轨道上的位置：负数占左边，正数占右边
+  const zeroAt = span > 0 ? negAbs / span : 0;
   const display = ordered.map((item) => {
     const ratio = span > 0 ? Math.abs(item.value) / span : 0;
     return {
@@ -1356,13 +1368,14 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           unknownAttrs(ctx, "stat", open.attrs);
           const label = trim(attrStr(open.attrs, "label"));
           const value = trim(attrStr(open.attrs, "value"));
+          const unit = trim(attrStr(open.attrs, "unit"));
           const note = trim(attrStr(open.attrs, "note")) ?? trim(inner);
           if (!label || !value) {
             issue(ctx, "stat_missing_attr", `<stat> 缺少必填的 ${!label && !value ? "label 和 value" : !label ? "label" : "value"}，按普通文字显示`);
             prose += [label, value, note].filter(Boolean).join("：") + "\n";
           } else {
             const trend = statTrend(ctx, attrStr(open.attrs, "trend"));
-            push({ tag: "stat", label, value, ...(note ? { note } : {}), tone: statTone(ctx, attrStr(open.attrs, "tone")), ...(trend ? { trend } : {}) });
+            push({ tag: "stat", label, value, ...(unit ? { unit } : {}), ...(note ? { note } : {}), tone: statTone(ctx, attrStr(open.attrs, "tone")), ...(trend ? { trend } : {}) });
           }
           i = next;
           continue;
@@ -2016,7 +2029,7 @@ export function cardPlainText(card: Card): string {
       switch (el.tag) {
         case "markdown": lines.push(t(el.content)); break;
         case "div": lines.push(t(el.text)); break;
-        case "stat": lines.push(`${t(el.label)}：${t(el.value)}${el.note ? `（${t(el.note)}）` : ""}`); break;
+        case "stat": lines.push(`${t(el.label)}：${t(el.value)}${el.unit ? ` ${t(el.unit)}` : ""}${el.note ? `（${t(el.note)}）` : ""}`); break;
         case "badge": lines.push(`[${t(el.text)}]`); break;
         case "item": lines.push(`- ${t(el.title)}${el.description ? `：${t(el.description)}` : ""}${el.badge ? ` [${t(el.badge.text)}]` : el.value ? ` ${t(el.value)}` : el.button ? ` ${t(el.button.text)}` : ""}`); break;
         case "progress": lines.push(`${el.label ? `${t(el.label)}：` : ""}${el.steps ? el.steps.map((s) => `${t(s.label)}${s.status === "done" ? "✓" : s.status === "current" ? "●" : "○"}`).join(" → ") : `${el.current ?? 0} / ${el.total ?? 0}`}`); break;

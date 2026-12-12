@@ -134,6 +134,7 @@ import { parseSprite } from "../../shared/sprites.ts";
 import type { AvatarRole } from "../../shared/avatar-roles.ts";
 import { DOC_REPORT_CARD, GALLERY, galleryRecords } from "./mock-cards-gallery.ts";
 import { CARDS_V2_ENTRIES, cardsV2Records } from "./mock-cards-v2.ts";
+import { CHARTS_SCENES } from "./mock-cards-charts.ts";
 import { demoAppLog, demoApps, demoAppStats, MOCK_APPS_BASE, MOCK_APPS_PORT, MOCK_HOST, mockSubdomainUrl } from "./mock-apps.ts";
 
 const mockUpdate: UpdateCheck = { status: "available", latest: "1.28.0" };
@@ -206,7 +207,12 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "inline-cards" | "inline-cards-dark" | "inline-cards-streaming"
   // 414：占比组件演示（环形、分段横条、边界情况：9+ 项、长名字、一项占 95%）
   | "share-ring" | "share-ring-dark" | "share-bar" | "share-bar-dark"
-  | "share-edge-many" | "share-edge-long" | "share-edge-dominant";
+  | "share-edge-many" | "share-edge-long" | "share-edge-dominant"
+  // 417：趋势、条形、时间线、关键数字的小走势线（浅色、深色、边界情况）
+  | "charts-trend" | "charts-trend-dark" | "charts-trend-columns" | "charts-trend-columns-dark"
+  | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
+  | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
+  | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -230,6 +236,20 @@ export const SCENE_UI: Record<
   "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-trend-columns": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-trend-columns-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-bars-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-timeline-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-stat": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-stat-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "charts-stat-mixed": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -2965,6 +2985,20 @@ cp now.txt "$seen"`,
     if (scene === "inline-cards-streaming" && hob) hob.busy = true;
   }
 
+  const chartsEntry = CHARTS_SCENES[scene];
+  if (chartsEntry) {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: `${scene}-u`, at: minsAgo(6), text: chartsEntry.user },
+      { kind: "assistant", id: `${scene}-a`, at: minsAgo(5), text: chartsEntry.reply },
+    ];
+  }
+
   if (
     scene === "share-ring" || scene === "share-ring-dark"
     || scene === "share-bar" || scene === "share-bar-dark"
@@ -3990,7 +4024,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

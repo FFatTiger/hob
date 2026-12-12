@@ -171,6 +171,7 @@ function pickAppShell(s: State) {
     sheet: s.sheet,
     viewer: s.viewer,
     desktopLogin: s.desktopLogin,
+    deskTake: s.deskTake,
     feedWatchOpen: s.feedWatchOpen,
     panelStack: s.panelStack,
     assistants: s.assistants ?? EMPTY_LIST,
@@ -379,7 +380,7 @@ function AppShell() {
     handle.addEventListener("pointercancel", up);
   };
   // 右栏展开成云桌面（助手唤醒自动展开、用户点展开、接管、去登录）：要在下面的提前返回之前算，钩子顺序才不变
-  const desktopFocus = Boolean(panelLogin(s)) || s.nowWide && (!s.gsel || !top || top.kind === "member") && panelDesk(
+  const desktopFocus = Boolean(panelLogin(s)) || s.nowWide && (!s.gsel || !top || top.kind === "member") && (Boolean(s.deskTake) || panelDesk(
     s.panelStack,
     s.sel,
     s.gsel,
@@ -387,7 +388,7 @@ function AppShell() {
     desktop,
     !s.gsel && s.tsel ? { topicId: s.tsel } : undefined,
     Boolean(!s.gsel && !s.tsel && s.assistants.find((a) => a.id === panelAssistant(s.panelStack, s.sel))?.topics),
-  ).awake;
+  ).awake);
   const mainTop = s.page === "main" ? top : undefined;
   const fullPage = (mainTop?.kind === "file" || mainTop?.kind === "job") && mainTop.full;
   // 任务、文件这类宽页打开时优先右栏变宽、把对话区挤窄；但如果左栏收起后对话仍会小于 420px（视口 < 852px），就改成从图标栏右缘盖在对话上，底下保持原宽不重排

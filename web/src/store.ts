@@ -1176,6 +1176,14 @@ export const importSelectedSkills = (source: import("../../shared/skills.ts").Sk
 export const deleteSkill = (id: string) => api.deleteSkill(id);
 export const rollbackGeneralSkill = (name: string) => api.rollbackGeneralSkill(name);
 export const loadDesktop = () => api.desktop();
+export const loadDesktopScreenFiles = (screenId: string, opts?: import("./api.ts").DesktopScreenFilesQuery) =>
+  api.desktopScreenFiles(screenId, opts);
+export const uploadDesktopScreenFile = (screenId: string, file: File, opts?: import("./api.ts").DesktopScreenFileUploadOptions) =>
+  api.uploadDesktopScreenFile(screenId, file, opts);
+export const desktopScreenFileDownloadUrl = (screenId: string, relPath: string) =>
+  api.desktopScreenFileDownloadUrl(screenId, relPath);
+export const deleteDesktopScreenFile = (screenId: string, relPath: string) =>
+  api.deleteDesktopScreenFile(screenId, relPath);
 export async function saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }) {
   const view = await api.saveDesktop(body);
   set({ settings: await api.settings() });

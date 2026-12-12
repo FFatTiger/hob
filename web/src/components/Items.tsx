@@ -71,7 +71,7 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardIsInteractive, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
+import { cardIsInteractive, cardRecordPlainText, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -141,11 +141,13 @@ function isStarredInState(
 
 const Tools = memo(function Tools({
   text,
+  getCopyText,
   itemId,
   menu = false,
   close,
 }: {
   text: string;
+  getCopyText?: () => string;
   itemId: string;
   menu?: boolean;
   close?: () => void;
@@ -164,7 +166,7 @@ const Tools = memo(function Tools({
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const copy = async () => {
-    if (!(await copyText(text))) {
+    if (!(await copyText(getCopyText ? getCopyText() : text))) {
       setNotice(t("复制失败：浏览器不允许写入剪贴板"));
       return;
     }
@@ -1191,7 +1193,7 @@ const ItemView = memo(function ItemView({
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}
-          <Tools text={item.text.includes("<card") ? replyPlainText(item.text) : item.text} itemId={item.id} />
+          <Tools text={item.cards?.length || /<card\b/i.test(item.text) ? replyPlainText(item.text) : item.text} getCopyText={() => itemCopyText(item)} itemId={item.id} />
           </div>
         </div>
       </>
@@ -1276,6 +1278,25 @@ const GestureCard = memo(function GestureCard({ item, touch, onTouchStartItem, c
 function opensGroup(prev: Item | undefined, cur: Item): boolean {
   if (!prev) return false;
   return (prev.kind === "user") !== (cur.kind === "user") || Boolean(cur.lead);
+}
+
+/** 复制当前消息的文字版：助手消息里的卡片按当前值（open）或定格快照（done）生成，不改写原始历史。 */
+export function itemCopyText(item: Item | GroupItem): string {
+  const st = typeof getState === "function" ? getState() : undefined;
+  if (item.kind === "job") return st?.jobs[item.jobId]?.title ?? "";
+  if (item.kind === "question") return st?.approvals[item.approvalId]?.title ?? "";
+  if (item.kind === "card") {
+    const rec = st?.cards[item.cardId];
+    return rec ? cardRecordPlainText(rec) : "";
+  }
+  if (item.kind === "image") return t("图片");
+  if (item.kind === "file") return item.name;
+  if (item.kind === "assistant") {
+    if (!item.cards?.length && !/<card\b/i.test(item.text)) return item.text;
+    const records = item.cards?.map((id) => (id ? st?.cards[id] : undefined));
+    return replyPlainText(item.text, records);
+  }
+  return "text" in item ? item.text : "";
 }
 
 /**
@@ -1363,8 +1384,7 @@ function useItemGestures() {
     if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
-    const st = typeof getState === "function" ? getState() : undefined;
-    const text = item.kind === "job" ? st?.jobs[item.jobId]?.title ?? "" : item.kind === "question" ? st?.approvals[item.approvalId]?.title ?? "" : item.kind === "image" ? t("图片") : item.kind === "file" ? item.name : "text" in item ? item.text : "";
+    const text = itemCopyText(item);
     const { clientX: x, clientY: y, pointerId } = event;
     const timer = window.setTimeout(() => {
       press.current = null;

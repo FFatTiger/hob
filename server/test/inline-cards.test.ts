@@ -7,6 +7,7 @@ import {
   cardNeedsRecord,
   cardHistorySummary,
   cardPlainText,
+  cardRecordPlainText,
   computeSharePercentages,
   formatCardIssues,
   parseReply,
@@ -1066,5 +1067,77 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
     const allNegLine = tidyTrendDomain(trendDomain([{ points: [{ value: -101 }, { value: -102 }, { value: -103 }] }], "line"));
     expect(allNegLine.max).toBeLessThan(0);
     expect(allNegLine.min).toBeLessThanOrEqual(-103);
+  });
+
+  it("427-5：文字版保留开关勾选、副标题和标题状态；复制时显式区分原始、当前值与定格快照", () => {
+    const src = [
+      "排班表如下：",
+      "",
+      '<card title="值班排班" subtitle="下周一至周三" badge="待确认" tone="warning">',
+      '<toggle name="night" checked label="夜班" />',
+      '<toggle name="backup" label="备勤" />',
+      '<choice name="room" label="值班室" options="东楼|西楼" />',
+      '<input name="note" label="备注" default="无" />',
+      "<button primary submit>确认排班</button>",
+      "</card>",
+    ].join("\n");
+    const parsedCard = cards(parseReply(src).segments)[0]!.card;
+
+    // 原始模式（用于历史搜索/收藏）：保留标题状态、副标题、checked 状态，不混入后来答案
+    const original = cardPlainText(parsedCard);
+    expect(original).toBe([
+      "值班排班 [待确认]",
+      "下周一至周三",
+      "☑ 夜班",
+      "☐ 备勤",
+      "值班室：东楼 / 西楼",
+      "备注：无",
+    ].join("\n"));
+
+    // 活卡当前值模式：使用当前 values
+    const liveRecord = {
+      id: "c-live",
+      owner: { type: "assistant" as const, assistantId: "hob" },
+      card: parsedCard,
+      status: "open" as const,
+      values: { night: false, backup: true, room: "西楼", note: "提前交接" },
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const currentText = cardRecordPlainText(liveRecord);
+    expect(currentText).toBe([
+      "值班排班 [待确认]",
+      "下周一至周三",
+      "☐ 夜班",
+      "☑ 备勤",
+      "值班室：西楼",
+      "备注：提前交接",
+    ].join("\n"));
+
+    // 定格快照模式：使用 result.values 快照和已提交标记，不采纳外部的 values 变动
+    const doneRecord = {
+      ...liveRecord,
+      id: "c-done",
+      status: "done" as const,
+      values: { night: true, backup: false, room: "东楼", note: "后来改动不应污染快照" },
+      result: {
+        action: { tag: "button" },
+        buttonText: "确认排班",
+        values: { night: false, backup: true, room: "西楼", note: "提交时备注" },
+      },
+    };
+    const snapshotText = cardRecordPlainText(doneRecord);
+    expect(snapshotText).toBe([
+      "值班排班 [已提交]",
+      "下周一至周三",
+      "☐ 夜班",
+      "☑ 备勤",
+      "值班室：西楼",
+      "备注：提交时备注",
+      "［确认排班］",
+    ].join("\n"));
+
+    // replyPlainText 不传 records 时保持原始历史；传入 records 时使用对应记录的当前/快照值
+    expect(replyPlainText(src)).toContain("值班排班 [待确认]\n下周一至周三\n☑ 夜班");
+    expect(replyPlainText(src, [doneRecord])).toContain("值班排班 [已提交]\n下周一至周三\n☐ 夜班\n☑ 备勤\n值班室：西楼\n备注：提交时备注\n［确认排班］");
   });
 });

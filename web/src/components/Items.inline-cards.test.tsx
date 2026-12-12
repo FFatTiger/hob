@@ -23,7 +23,7 @@ vi.mock("../store.ts", () => {
 vi.mock("./Markdown.tsx", () => ({ Markdown: ({ text }: { text: string }) => <span className="md-text">{text}</span> }));
 vi.mock("./ImageGen.tsx", () => ({ ImageGenCard: () => null }));
 
-import { ItemList } from "./Items.tsx";
+import { ItemList, itemCopyText } from "./Items.tsx";
 
 const at = "2026-01-01T00:00:00Z";
 const DISPLAY = '<card title="本周汇总" badge="需关注" tone="warning">\n<stat label="平均棚温" value="24.6°C" note="达标" tone="good" />\n</card>';
@@ -133,5 +133,54 @@ describe("回复正文里的卡片", () => {
     expect(html).toContain("原料");
     expect(html).not.toContain("&lt;share");
     expect(html).not.toContain("&lt;part");
+  });
+
+  it("427-5：复制助手卡片消息时按当前值或定格快照生成文字，用户消息保留原文", () => {
+    const rawUserSyntax = '<card title="排班"><toggle name="shift" checked label="夜班" /></card>';
+    expect(itemCopyText({ kind: "user", id: "u-1", at, text: rawUserSyntax })).toBe(rawUserSyntax);
+
+    const cardReply = '请核对：\n\n<card title="排班" subtitle="下周" badge="待确认" tone="warning"><toggle name="shift" checked label="夜班" /><button primary submit>确认</button></card>';
+    const cardDef: CardRecord["card"] = {
+      schema: "2.0",
+      header: { title: "排班", subtitle: "下周", badge: { text: "待确认", tone: "warning" } },
+      body: {
+        elements: [
+          { tag: "checker", name: "shift", text: "夜班", checked: true },
+          { tag: "button", text: "确认", type: "primary_filled", form_action_type: "submit" },
+        ],
+      },
+    };
+
+    // 活卡：复制用当前修改后的值
+    state.cards = {
+      "c-open": {
+        id: "c-open",
+        owner: { type: "assistant", assistantId: "hob" },
+        card: cardDef,
+        status: "open",
+        values: { shift: false },
+        createdAt: at,
+      },
+    };
+    expect(itemCopyText({ kind: "assistant", id: "a-open", at, text: cardReply, cards: ["c-open"] })).toBe(
+      "请核对：\n\n排班 [待确认]\n下周\n☐ 夜班",
+    );
+
+    // 已定格卡：复制用定格时的快照
+    state.cards = {
+      "c-done": {
+        id: "c-done",
+        owner: { type: "assistant", assistantId: "hob" },
+        card: cardDef,
+        status: "done",
+        values: { shift: false },
+        result: { action: { tag: "button" }, buttonText: "确认", values: { shift: true } },
+        createdAt: at,
+      },
+    };
+    expect(itemCopyText({ kind: "assistant", id: "a-done", at, text: cardReply, cards: ["c-done"] })).toBe(
+      "请核对：\n\n排班 [已提交]\n下周\n☑ 夜班\n［确认］",
+    );
+    state.cards = {};
   });
 });

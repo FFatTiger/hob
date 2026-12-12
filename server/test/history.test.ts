@@ -103,4 +103,37 @@ describe("收藏和历史搜索", () => {
       expect(filtered.stars.map((s) => s.itemId)).toEqual(["g-1"]);
     } finally { hob.close(); }
   });
+
+  it("427-5：历史搜索只把助手消息里的卡片转文字，用户贴的卡片语法按原文搜", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const userCardSyntax = '<card title="排班"><toggle name="shift" checked label="夜班"/></card>';
+      const assistantCard = '<card title="排班" subtitle="下周轮班表" badge="待确认" tone="warning"><toggle name="shift" checked label="夜班"/><toggle name="backup" label="备勤"/></card>';
+      const file = hob.runtime.store.routerFile("hob");
+      writeFileSync(
+        file,
+        [
+          { type: "session", version: 3, id: "sess-card", timestamp: "2026-01-01T00:00:00.000Z", cwd: hob.home },
+          { type: "custom", customType: "hob.user", id: "u-card", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", data: { text: `帮我解释这段：${userCardSyntax}` } },
+          { type: "message", id: "m-card", parentId: "u-card", timestamp: "2026-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: assistantCard }] } },
+        ].map((line) => JSON.stringify(line)).join("\n") + "\n",
+      );
+      const group = hob.runtime.groups.create({ name: "值班群", purpose: "排班", ownerId: "hob", members: ["hob"] });
+      hob.runtime.store.appendGroupItem(group.id, { kind: "user", id: "gu-1", speaker: "user", at: "2026-01-01T00:00:03.000Z", text: userCardSyntax });
+      hob.runtime.store.appendGroupItem(group.id, { kind: "assistant", id: "ga-1", speaker: "hob", at: "2026-01-01T00:00:04.000Z", text: assistantCard });
+
+      // 搜字段名 shift：只命中用户贴的原文（单聊 + 群聊），不把助手卡片标签属性搜出来
+      const byAttr = await searchHistory(hob.runtime.store, { query: "shift" });
+      expect(byAttr.results.map((r) => r.itemId).sort()).toEqual(["gu-1", "u-card"]);
+      expect(byAttr.results.every((r) => r.speaker === "user")).toBe(true);
+
+      // 搜助手卡片的副标题、状态和已勾选开关文字：都能命中助手消息
+      const bySub = await searchHistory(hob.runtime.store, { query: "下周轮班表" });
+      expect(bySub.results.map((r) => r.itemId).sort()).toEqual(["a-1", "ga-1"]);
+      const byBadge = await searchHistory(hob.runtime.store, { query: "[待确认]" });
+      expect(byBadge.results.map((r) => r.itemId).sort()).toEqual(["a-1", "ga-1"]);
+      const byChecked = await searchHistory(hob.runtime.store, { query: "☑ 夜班" });
+      expect(byChecked.results.map((r) => r.itemId).sort()).toEqual(["a-1", "ga-1"]);
+    } finally { hob.close(); }
+  });
 });

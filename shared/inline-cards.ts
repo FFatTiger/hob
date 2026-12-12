@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
+import type { Card, CardActionResult, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardRecord, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -2239,7 +2239,7 @@ export function formatCardIssues(issues: CardIssue[]): string {
 }
 
 /** 卡片的文字版：复制、收藏、搜索历史和给模型看的摘要都用它。 */
-const t = (v: unknown): string => (typeof v === "string" ? v : v && typeof v === "object" && typeof (v as { content?: unknown }).content === "string" ? (v as { content: string }).content : "");
+const t = (v: unknown): string => (typeof v === "string" ? v : v && typeof v === "object" && "content" in v ? t((v as { content?: unknown }).content) : "");
 
 /** 表格单元格的文字版：徽标写成 `[词]`，混写的按先后排。 */
 function tableCellText(value: unknown): string {
@@ -2250,9 +2250,37 @@ function tableCellText(value: unknown): string {
   return `[${t((value as { text?: unknown }).text)}]`;
 }
 
-export function cardPlainText(card: Card): string {
-  const header = card.header?.title ? t(card.header.title) : "";
-  const lines: string[] = header ? [header] : [];
+export interface CardPlainTextOptions {
+  /**
+   * 明确指定使用哪一份内容：
+   * - `"original"`（默认）：只用原始卡片定义（用于历史搜索、收藏和原始历史，不混入后来的用户答案）
+   * - `"current"`：未定格卡片复制时使用当前字段值 `values`
+   * - `"snapshot"`：已定格卡片复制时使用提交时的定格快照 `result`
+   */
+  mode?: "original" | "current" | "snapshot";
+  values?: Record<string, unknown>;
+  result?: CardActionResult;
+  status?: CardRecord["status"];
+}
+
+export function cardPlainText(card: Card, options: CardPlainTextOptions = {}): string {
+  const mode = options.mode ?? "original";
+  const useState = mode === "current" || mode === "snapshot";
+  const values = useState ? options.values : undefined;
+  const hasVal = (name?: string): boolean => Boolean(useState && name && values && Object.prototype.hasOwnProperty.call(values, name));
+  const valOf = (name?: string): unknown => (name && values ? values[name] : undefined);
+
+  const title = card.header?.title ? t(card.header.title) : "";
+  const subtitle = card.header?.subtitle ? t(card.header.subtitle) : "";
+  const ended = mode === "snapshot" && options.result?.action?.kind === "ended";
+  const badgeText = mode === "snapshot" && options.status === "done"
+    ? (ended ? "已结束" : "已提交")
+    : card.header?.badge ? t(card.header.badge.text) : "";
+  const headerLine = title && badgeText ? `${title} [${badgeText}]` : title || (badgeText ? `[${badgeText}]` : "");
+  const lines: string[] = [];
+  if (headerLine) lines.push(headerLine);
+  if (subtitle) lines.push(subtitle);
+
   const visit = (elements: CardElement[]) => {
     for (const el of elements) {
       switch (el.tag) {
@@ -2301,22 +2329,113 @@ export function cardPlainText(card: Card): string {
         case "form": visit(el.elements); break;
         case "column_set": for (const c of el.columns) visit(c.elements); break;
         case "collapsible_panel": lines.push(typeof el.header.title === "string" ? el.header.title : t(el.header.title.content)); visit(el.elements); break;
-        case "input": lines.push(`${t(el.label) || el.name || ""}：${el.default_value !== undefined ? String(el.default_value) : "______"}`); break;
-        case "select_static": case "multi_select_static": case "overflow": lines.push(`${t(el.label) || el.name || ""}：${el.options.map((o) => t(o.text)).join(" / ")}`); break;
-        case "date_picker": case "picker_time": case "picker_datetime": lines.push(`${t(el.label) || el.name || ""}：______`); break;
-        case "checker": lines.push(`☐ ${t(el.text) || t(el.label) || ""}`); break;
+        case "input": {
+          const v = hasVal(el.name) ? valOf(el.name) : el.default_value;
+          const empty = v === undefined || v === null || String(v) === "";
+          const shown = el.input_type === "password" ? (empty ? "______" : "••••••") : (empty ? "______" : String(v));
+          lines.push(`${t(el.label) || el.name || ""}：${shown}`);
+          break;
+        }
+        case "select_static":
+        case "overflow": {
+          const label = t(el.label) || el.name || "";
+          if (useState) {
+            const raw = hasVal(el.name) ? valOf(el.name) : (el.tag === "select_static" ? el.initial_option : undefined);
+            if (raw === "__custom__") {
+              const customText = el.name && values ? String(values[`${el.name}__custom`] ?? "").trim() : "";
+              lines.push(`${label}：${customText || "（没填）"}`);
+              break;
+            }
+            if (raw !== undefined && raw !== null && String(raw) !== "") {
+              const matched = el.options.find((o) => o.value === String(raw));
+              lines.push(`${label}：${matched ? t(matched.text) : String(raw)}`);
+              break;
+            }
+          }
+          lines.push(`${label}：${el.options.map((o) => t(o.text)).join(" / ")}`);
+          break;
+        }
+        case "multi_select_static": {
+          const label = t(el.label) || el.name || "";
+          if (useState) {
+            const raw = hasVal(el.name) ? valOf(el.name) : el.initial_options;
+            if (Array.isArray(raw) && raw.length) {
+              const chosen = raw.map((v) => {
+                const matched = el.options.find((o) => o.value === String(v));
+                return matched ? t(matched.text) : String(v);
+              });
+              lines.push(`${label}：${chosen.join("、")}`);
+              break;
+            }
+            if (typeof raw === "string" && raw) {
+              lines.push(`${label}：${raw}`);
+              break;
+            }
+          }
+          lines.push(`${label}：${el.options.map((o) => t(o.text)).join(" / ")}`);
+          break;
+        }
+        case "date_picker":
+        case "picker_time":
+        case "picker_datetime": {
+          const init = el.tag === "date_picker" ? el.initial_date : el.tag === "picker_time" ? el.initial_time : el.initial_datetime;
+          const v = hasVal(el.name) ? valOf(el.name) : init;
+          const shown = v !== undefined && v !== null && String(v) !== "" ? String(v) : "______";
+          lines.push(`${t(el.label) || el.name || ""}：${shown}`);
+          break;
+        }
+        case "checker": {
+          const checked = hasVal(el.name) ? Boolean(valOf(el.name)) : Boolean(el.checked);
+          lines.push(`${checked ? "☑" : "☐"} ${t(el.text) || t(el.label) || ""}`);
+          break;
+        }
         case "button": if (el.form_action_type !== "submit") lines.push(`［${t(el.text)}］`); break;
         case "interactive_container": visit(el.elements); break;
       }
     }
   };
   visit(card.body.elements);
+  if (mode === "snapshot" && options.result?.buttonText) {
+    const btnLine = `［${options.result.buttonText}］`;
+    if (!lines.includes(btnLine)) lines.push(btnLine);
+  }
   return lines.filter((l) => l.trim()).join("\n");
 }
 
-/** 一条回复的文字版：气泡照旧，卡片换成 cardPlainText。 */
-export function replyPlainText(source: string): string {
-  return parseReply(source).segments.map((s) => (s.type === "text" ? s.text : cardPlainText(s.card))).join("\n\n");
+/**
+ * 复制当前卡片记录的文字版：
+ * - 已定格（status === "done"）：显式使用 `mode: "snapshot"`（定格时的 `record.result` 快照）；
+ * - 未定格（status === "open"）：显式使用 `mode: "current"`（当前用户已改的值 `record.values`）。
+ */
+export function cardRecordPlainText(record: CardRecord): string {
+  if (record.status === "done") {
+    const snapshotValues = record.result?.values ?? record.result?.fields;
+    return cardPlainText(record.card, {
+      mode: "snapshot",
+      values: snapshotValues,
+      result: record.result,
+      status: "done",
+    });
+  }
+  return cardPlainText(record.card, {
+    mode: "current",
+    values: record.values,
+    status: "open",
+  });
+}
+
+/**
+ * 一条回复的文字版：气泡照旧，卡片换成文字。
+ * 不传 `records` 时只用原始卡片定义（历史搜索、收藏等不混入后来的答案）；
+ * 传入 `records`（复制当前消息时）对有记录的卡片显式按当前值或定格快照输出。
+ */
+export function replyPlainText(source: string, records?: ReadonlyArray<CardRecord | undefined>): string {
+  let cardIdx = 0;
+  return parseReply(source).segments.map((s) => {
+    if (s.type === "text") return s.text;
+    const record = records?.[cardIdx++];
+    return record ? cardRecordPlainText(record) : cardPlainText(s.card);
+  }).join("\n\n");
 }
 
 /** 给模型看的摘要：一行标题，再加卡片里最要紧的一两句（和旧卡片的历史行一样）。 */

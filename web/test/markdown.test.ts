@@ -118,6 +118,19 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown('<img src=x onerror="alert(1)">')).not.toContain("<img");
   });
 
+  it("行内写的 <badge> 画成徽标、跟着文字排；没配对的、代码里的当文字", () => {
+    const list = renderMarkdown("- 血常规：<badge tone=\"success\">正常</badge>\n- 牙结石：<badge>轻度</badge>");
+    expect(list).toContain('<li>血常规：<span class="hc-badge hc-badge-success">正常</span></li>');
+    expect(list).toContain('<span class="hc-badge hc-badge-neutral">轻度</span>');
+    expect(renderMarkdown('<badge tone="info">进行中</badge>')).toContain('class="hc-badge hc-badge-active"');
+    expect(renderMarkdown('<badge tone="neon">待定</badge>')).toContain('class="hc-badge hc-badge-neutral"');
+    expect(renderMarkdown('状态 <badge tone="warning" text="下月到期" /> 正常')).toContain('<span class="hc-badge hc-badge-warning">下月到期</span>');
+    // 写坏了（没配对）和代码里的照旧当文字
+    expect(renderMarkdown('<badge tone="success">正常')).toContain("&lt;badge tone=&quot;success&quot;&gt;正常");
+    expect(renderMarkdown("`<badge>正常</badge>`")).toContain("&lt;badge&gt;正常&lt;/badge&gt;");
+    expect(renderMarkdown("```\n<badge>正常</badge>\n```")).not.toContain("hc-badge");
+  });
+
   it("链接仍然生成，并且新窗口打开", () => {
     const html = renderMarkdown("[点这里](http://a.b/c)");
     expect(html).toContain('<a target="_blank" rel="noreferrer" href="http://a.b/c">点这里</a>');

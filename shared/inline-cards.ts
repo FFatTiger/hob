@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
+import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -526,6 +526,12 @@ function badgeTone(ctx: Ctx, raw: string | undefined, tag: string): CardBadgeTon
   return mapped;
 }
 
+/** 徽标的语气：认识的归一，不认识的当 neutral（行内徽标渲染时用，不记 issue）。 */
+export function badgeToneName(raw: string | undefined): CardBadgeTone {
+  const key = raw?.trim().toLowerCase();
+  return (key ? BADGE_TONES[key] : undefined) ?? "neutral";
+}
+
 function statTrend(ctx: Ctx, raw: string | undefined): number[] | undefined {
   const trimmed = trim(raw);
   if (!trimmed) return undefined;
@@ -582,10 +588,16 @@ function splitCells(line: string): string[] {
   return line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 }
 
-/** 表格单元格里可以放 `<badge tone="…">词</badge>`：文字给纯文本、徽标单独给。 */
-function tableCell(raw: string, ctx: Ctx): string | { tag: "badge"; text: CardText; tone?: CardBadgeTone } {
-  const badges: Array<{ tag: "badge"; text: CardText; tone?: CardBadgeTone }> = [];
+/** 表格单元格：文字、徽标（可混写）都行；整格只有一颗徽标就给徽标，混写按先后排。 */
+function tableCell(raw: string, ctx: Ctx): string | CardBadge | CardTextWithBadges {
+  const parts: Array<string | CardBadge> = [];
   let out = "";
+  const flushText = () => {
+    if (!out) return;
+    const text = stripInline(out);
+    out = "";
+    if (text) parts.push(text);
+  };
   let i = 0;
   while (i < raw.length) {
     if (raw[i] === "<") {
@@ -600,8 +612,11 @@ function tableCell(raw: string, ctx: Ctx): string | { tag: "badge"; text: CardTe
           next = close.end;
         }
         if (label) {
-          badges.push({ tag: "badge", text: label, tone: badgeTone(ctx, attrStr(open.attrs, "tone"), "badge") });
-          out += label;
+          flushText();
+          parts.push({ tag: "badge", text: label, tone: badgeTone(ctx, attrStr(open.attrs, "tone"), "badge") });
+        } else {
+          // 空的徽标当没写
+          out += "";
         }
         i = next;
         continue;
@@ -610,9 +625,12 @@ function tableCell(raw: string, ctx: Ctx): string | { tag: "badge"; text: CardTe
     out += raw[i]!;
     i += 1;
   }
-  const clean = stripInline(out);
-  if (badges.length === 1 && clean === badges[0]!.text) return badges[0]!;
-  return clean;
+  flushText();
+  if (!parts.length) return "";
+  if (parts.length === 1) return parts[0]!;
+  // 只有文字（中间夹了空徽标之类）时还是一句话
+  if (parts.every((part) => typeof part === "string")) return parts.join("");
+  return { tag: "text_with_badges", parts };
 }
 
 /** 普通 Markdown 段：GFM 表格转 table，单独一行的图片转 img，单独一行 --- 转 hr，其余留给 markdown。 */
@@ -885,6 +903,15 @@ export function trendLabelIndices(count: number, maxLabels = 6): number[] {
   return out;
 }
 
+/** 横轴标签（也是柱子）在绘图区里的横向位置，px：折线对着点，柱子对着柱子中心。 */
+export function trendXPositions(count: number, plotWidth: number, style: CardTrendStyle, gap = 2): number[] {
+  if (count <= 0) return [];
+  if (style !== "bar") return Array.from({ length: count }, (_, index) => (count > 1 ? (index / (count - 1)) * plotWidth : plotWidth / 2));
+  // 柱子是等宽槽位排的（槽位之间留 gap），每个标签对着自己那个槽位的中心
+  const slot = Math.max(1, (plotWidth - (count - 1) * gap) / count);
+  return Array.from({ length: count }, (_, index) => index * (slot + gap) + slot / 2);
+}
+
 export interface BarDisplayItem {
   label: string;
   value: number;
@@ -934,9 +961,10 @@ export function prepareShareItems(
   const u = unit?.trim();
   const total = items.reduce((sum, item) => sum + (item.value > 0 ? item.value : 0), 0);
   const allPercentRaw = items.length > 0 && items.every((item) => item.raw_value?.trim().endsWith("%"));
+  // 环形中间的总数也带上单位（写了 unit 的话），和图例里的数一致，不用看图例才知道是什么单位
   const totalText = u === "%" || (!u && allPercentRaw)
     ? `${formatShareNumber(total)}%`
-    : formatShareNumber(total);
+    : u ? `${formatShareNumber(total)} ${u}` : formatShareNumber(total);
 
   let grouped: Array<{ label: string; value: number; raw_value?: string; note?: string; merged?: boolean; mergedCount?: number }>;
   if (items.length > SHARE_MAX_VISIBLE) {
@@ -1347,6 +1375,8 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
       }
       if (close?.name === "br") { prose += "\n"; i = close.end; continue; }
       if (open.name === "br") { prose += "\n"; i = open.end; continue; }
+      // 行内徽标（`血常规：<badge tone="success">正常</badge>`）：这一行前面已经有字，就留在这一行里跟着文字排，不单独占一块
+      if (open.name === "badge" && prose.slice(prose.lastIndexOf("\n") + 1).trim()) { prose += body[i]!; i += 1; continue; }
 
       const readInner = (): { inner: string; next: number; closed: boolean } => {
         if (open.selfClosing) return { inner: "", next: open.end, closed: true };
@@ -2103,6 +2133,15 @@ export function formatCardIssues(issues: CardIssue[]): string {
 /** 卡片的文字版：复制、收藏、搜索历史和给模型看的摘要都用它。 */
 const t = (v: unknown): string => (typeof v === "string" ? v : v && typeof v === "object" && typeof (v as { content?: unknown }).content === "string" ? (v as { content: string }).content : "");
 
+/** 表格单元格的文字版：徽标写成 `[词]`，混写的按先后排。 */
+function tableCellText(value: unknown): string {
+  if (typeof value !== "object" || value === null) return String(value ?? "");
+  if ((value as { tag?: unknown }).tag === "text_with_badges") {
+    return ((value as { parts?: unknown[] }).parts ?? []).map((part) => (typeof part === "string" ? part : `[${t((part as { text?: unknown }).text)}]`)).join(" ");
+  }
+  return `[${t((value as { text?: unknown }).text)}]`;
+}
+
 export function cardPlainText(card: Card): string {
   const header = card.header?.title ? t(card.header.title) : "";
   const lines: string[] = header ? [header] : [];
@@ -2148,7 +2187,7 @@ export function cardPlainText(card: Card): string {
           for (const event of el.events) lines.push(`${t(event.time)} ${t(event.title)}${event.note ? `：${t(event.note)}` : ""}`);
           break;
         }
-        case "table": lines.push(el.columns.map((c) => t(c.display_name)).join(" | ")); for (const row of el.rows) lines.push(el.columns.map((c) => (typeof row[c.name] === "object" ? t((row[c.name] as { text?: unknown }).text) : String(row[c.name] ?? ""))).join(" | ")); break;
+        case "table": lines.push(el.columns.map((c) => t(c.display_name)).join(" | ")); for (const row of el.rows) lines.push(el.columns.map((c) => tableCellText(row[c.name])).join(" | ")); break;
         case "img": lines.push(t(el.alt)); break;
         case "hr": break;
         case "form": visit(el.elements); break;

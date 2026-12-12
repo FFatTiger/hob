@@ -4113,14 +4113,15 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   margin-top: var(--sp-4);
 }
 /*
- * 几张图片（微信的做法）：默认叠成一摞，第一张在上，后两张往右错开、略转；左边一颗「展开 N」。
- * 展开后一张张竖着排，每张单独圆角；文字另起一个普通气泡放在下面。
+ * 几张图片（微信的做法）：默认叠成一摞，第一张在上，后两张往右错开、略转；
+ * 展开胶囊放在图下面、靠气泡一侧（右侧），窄屏下不被图挤压；展开后一张张竖着排在胶囊下面。
  */
 .u-album {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
   gap: var(--sp-6);
+  margin-top: var(--sp-4);
 }
 /* 发件箱：没发出去的消息左边红色感叹号（iMessage），下面一行「未送达 · 重试 · 删除」；带附件发送中左边转圈 */
 .send-failed,
@@ -4185,8 +4186,27 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   width: fit-content;
   margin: var(--sp-2) 0 0 auto;
 }
-.album-disclosure { min-width: 110px; }
-.album-disclosure .disclosure-row { min-height: 36px; padding: var(--sp-3) var(--sp-5); border-radius: var(--r-pill); background: var(--bubble); color: var(--text2); font-size: var(--fs-md); }
+.album-disclosure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.album-disclosure > .disclosure-row {
+  width: auto;
+  min-height: 36px;
+  padding: var(--sp-3) var(--sp-5);
+  gap: var(--sp-4);
+  border-radius: var(--r-pill);
+  background: var(--bubble);
+  color: var(--text2);
+  font-size: var(--fs-md);
+  white-space: nowrap;
+}
+.album-disclosure > .disclosure-row .disclosure-label {
+  flex: none;
+  white-space: nowrap;
+}
+.album-disclosure > .expand { width: 100%; }
 .album-disclosure .expand > div { padding-top: var(--sp-2); }
 /* --d 是这张在第几层（拖动时后面的会小于整数，往上浮）；--dx / --rot 只给最上面那张，跟着手指 */
 .album-stack {
@@ -4243,9 +4263,6 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
   max-width: 100%;
   max-height: min(60vh, 520px);
   object-fit: contain;
-}
-.u-album.open {
-  align-items: flex-start;
 }
 @media (min-width: 768px) {
   .album-stack { --w: 200px; }

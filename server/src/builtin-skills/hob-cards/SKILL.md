@@ -3,8 +3,8 @@ name: hob-cards
 description: 在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。
 metadata:
   title: 写卡片
-  # 2026-12-12 核过：421 让表格单元格混写徽标、行内徽标跟着文字排，技能里补上这两句
-  checked: 2026-12-12
+  # 2026-12-13 核过：427 仅改造 actions.ts 登录审批按 screenId 路由，与正文内联卡片无关
+  checked: 2026-12-13
   sources: shared/cards.ts shared/inline-cards.ts server/src/cards.ts server/src/actions.ts
 ---
 

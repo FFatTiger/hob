@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { canonicalTotp, pickTotpSecret, totpSetupAvailable, type TotpCandidate } from "../src/totp-setup.ts";
+import { describe, expect, it, vi } from "vitest";
+import { DesktopToolSession, filledSecretsFor } from "../src/desktop-tools.ts";
+import { canonicalTotp, pickTotpSecret, saveTotpFromPage, totpSetupAvailable, type TotpCandidate } from "../src/totp-setup.ts";
 import { parseTotpSecret } from "../src/totp.ts";
 import { makeHob } from "./helpers.ts";
 
@@ -39,5 +40,60 @@ describe("save_2fa_secret", () => {
     expect(canonicalTotp(parseTotpSecret(custom) as { kind: "key" }, custom)).toBe(custom);
     const candidates: TotpCandidate[] = [{ value: custom, where: "link", hint: "密钥" }];
     expect(pickTotpSecret(candidates)).toEqual({ value: custom, shown: [custom] });
+  });
+
+  it("saveTotpFromPage operates on explicit screenId with ownerJobId and records secrets only on target screenId", async () => {
+    const hob = makeHob({}, { env: { HOB_DESKTOP_URL: "http://127.0.0.1:1", HOB_DESKTOP_TOKEN: "t" } });
+    const filled: string[] = [];
+    const seenSessions: Array<{ screenId: string; ownerJobId?: string }> = [];
+    const savedCalls: Record<string, unknown>[] = [];
+    const fakeFrame = {
+      url: () => "https://bank.example.org/account/2fa",
+      locator: () => ({
+        evaluateAll: async () => [{ type: "text", autocomplete: "one-time-code", name: "otp", id: "otp", value: "", index: 0 }],
+        nth: () => ({ fill: async (value: string) => { filled.push(value); } }),
+      }),
+      evaluate: async () => [{ value: `otpauth://totp/Bank:alt%40example.com?secret=${KEY}`, where: "link", hint: "手动输入密钥" }],
+    };
+    const fakePage = {
+      url: () => "https://bank.example.org/account/2fa",
+      mainFrame: () => fakeFrame,
+      frames: () => [fakeFrame],
+    };
+    const spy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async function (this: DesktopToolSession, run) {
+      seenSessions.push({ screenId: this.screenId, ownerJobId: this.ownerJobId });
+      return run(fakePage as any);
+    });
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const runtime = {
+        ...hob.runtime,
+        plugins: {
+          credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
+          fillsTotp: () => true,
+          callCredential: async (provider: { role: string }, args: Record<string, unknown>) => {
+            if (provider.role === "list") return { logins: [{ id: "bank-alt", name: "Example 银行", username: "alt@example.com", uris: ["https://bank.example.org/"] }] };
+            if (provider.role === "secret") return { username: "alt@example.com", password: "bank-alt-password" };
+            savedCalls.push(args);
+            return { id: "bank-alt" };
+          },
+        },
+      } as any;
+
+      const reply = await saveTotpFromPage(runtime, "hob", "bank.example.org", "alt@example.com", { screenId: "sc-totp427", ownerJobId: "t-totp427" });
+      expect(reply).toContain("已把 bank.example.org 的两步验证密钥存进 测试密码库");
+      expect(seenSessions).toEqual([{ screenId: "sc-totp427", ownerJobId: "t-totp427" }]);
+      expect(savedCalls).toHaveLength(1);
+      expect(savedCalls[0]).toMatchObject({ id: "bank-alt", totp: KEY });
+      expect(filled).toHaveLength(1);
+      expect(filled[0]).toMatch(/^\d{6}$/);
+      // 脱敏仅记在目标 screenId，不串到主屏 hob
+      expect(filledSecretsFor(runtime, "sc-totp427")).toEqual(expect.arrayContaining([KEY, filled[0]]));
+      expect(filledSecretsFor(runtime, "hob")).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
   });
 });

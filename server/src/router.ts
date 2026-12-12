@@ -3656,6 +3656,11 @@ export class RouterManager {
     return this.routers.get(sessionKey(assistantId, place))?.activity ?? null;
   }
 
+  /** 当前活跃会话绑定的云桌面会话（如有）。 */
+  sessionDesktop(assistantId: string, place?: Place): DesktopToolSession | undefined {
+    return this.routers.get(sessionKey(assistantId, place))?.desktop;
+  }
+
   private suggestionKey(assistantId: string, place?: Place): string {
     return place?.groupId ? `group:${place.groupId}` : place?.topicId ? `topic:${place.topicId}` : assistantId;
   }

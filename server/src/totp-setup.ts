@@ -1,7 +1,7 @@
 import type { Frame, Page } from "playwright-core";
 import type { HobRuntime } from "./runtime.ts";
-import { DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
-import { credentialCandidates, fillInputAt, hideSecrets, matchingCandidates, pageInfo } from "./login.ts";
+import { desktopProfile, DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
+import { credentialCandidates, fillInputAt, hideSecrets, matchingCandidates, pageInfo, type LoginDesktopTarget } from "./login.ts";
 import { credentialUriText, displayHostOf } from "./uri-match.ts";
 import { encodeBase32, parseTotpSecret, totpCode } from "./totp.ts";
 
@@ -115,7 +115,13 @@ async function findSecretOnPage(page: Page): Promise<PickedTotpSecret | undefine
  * 用户让助手在网站上开启两步验证时用：Hob 从当前页面读出网站显示的密钥，存进密码管理器里这个网站的登录（其余字段保留原值），
  * 再把当前的验证码填进页面上的验证码框。密钥和验证码不经过模型：返回给模型的那句不带它们，报错里也不带。
  */
-export async function saveTotpFromPage(runtime: HobRuntime, assistantId: string, site: string | undefined, account: string | undefined): Promise<string> {
+export async function saveTotpFromPage(
+  runtime: HobRuntime,
+  assistantId: string,
+  site: string | undefined,
+  account: string | undefined,
+  target: LoginDesktopTarget = {},
+): Promise<string> {
   const savers = runtime.plugins.credentialProviders(assistantId, "save");
   const providers = savers.filter((provider) => runtime.plugins.fillsTotp(provider.pluginId));
   if (!providers.length) {
@@ -124,7 +130,17 @@ export async function saveTotpFromPage(runtime: HobRuntime, assistantId: string,
       ? `${names}没开「代填两步验证码」，Hob 不能替用户存密钥、填验证码。告诉用户：要 Hob 代办，到「插件 → ${names}」打开「代填两步验证码」；不打开就请用户自己把密钥填进验证器应用。`
       : "没有能存登录的密码管理插件，Hob 存不了两步验证密钥。请用户自己把密钥填进验证器应用。";
   }
-  const session = new DesktopToolSession(runtime, assistantId);
+  const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+  const session = new DesktopToolSession(
+    runtime,
+    assistantId,
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    { screenId, ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}) },
+  );
   const secrets: string[] = [];
   try {
     return await session.withCurrentPage(async (page) => {
@@ -149,7 +165,7 @@ export async function saveTotpFromPage(runtime: HobRuntime, assistantId: string,
       // 页面上显示这串密钥的几种原样（链接、分组文字）都记下：助手后面的快照里要抹掉；报错里也不带
       const shown = [...new Set(totp.shown.flatMap((value) => [value, value.replace(/[\s-]/g, "")]))];
       secrets.push(...shown);
-      rememberFilledSecret(runtime, assistantId, ...shown);
+      rememberFilledSecret(runtime, screenId, ...shown);
       await runtime.plugins.callCredential(provider, {
         id: candidate.id,
         name: candidate.name,
@@ -166,7 +182,7 @@ export async function saveTotpFromPage(runtime: HobRuntime, assistantId: string,
       if (after.otpIndex === undefined) return `${saved}。页面上没有验证码框；网站要输入一次当前验证码确认时，调 login 让 Hob 填。`;
       const code = (await totpCode(totp.value)).code;
       secrets.push(code);
-      rememberFilledSecret(runtime, assistantId, code);
+      rememberFilledSecret(runtime, screenId, code);
       await fillInputAt(page, after, after.otpIndex, code);
       return `${saved}，并把当前的验证码填进了页面上的验证码框。接下来点确认按钮；网站说验证码不对就告诉用户，并让用户核对密码管理器里这条登录的两步验证密钥。`;
     });

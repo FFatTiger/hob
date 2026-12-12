@@ -1,7 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import type { Browser, CDPSession } from "playwright-core";
-import type { CredentialUri, PasskeyCredential } from "../../shared/types.ts";
-import { DesktopToolSession } from "./desktop-tools.ts";
+import type { CredentialUri, PasskeyCredential, Place } from "../../shared/types.ts";
+import { desktopProfile, DesktopToolSession } from "./desktop-tools.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { displayHostOf, hostsMatch, matchCandidateUris, portOfUrl, parseUrl } from "./uri-match.ts";
 
@@ -150,12 +150,41 @@ export class PasskeySession {
     this.resolveDone(outcome);
   }
 
+  /** 挂载所在的云桌面屏幕 id。 */
+  get screenId(): string { return this.session.screenId; }
+
   /**
    * 连上当前页面，核对网址（用户批准期间页面可能跳走，对不上按仿冒页处理），挂上认证器，装上这个网站的钥匙。
    * 坏的私钥不装；出示时一把都装不上报错，注册（purpose 是 create）时挂的就是空的认证器。
    */
-  static async mount(runtime: HobRuntime, assistantId: string, options: { uris: CredentialUri[]; expectedUrl?: string; host: string; passkeys: PasskeyCredential[]; purpose: "present" | "create" }): Promise<PasskeySession> {
-    const session = new DesktopToolSession(runtime, assistantId);
+  static async mount(
+    runtime: HobRuntime,
+    assistantId: string,
+    options: {
+      uris: CredentialUri[];
+      expectedUrl?: string;
+      host: string;
+      passkeys: PasskeyCredential[];
+      purpose: "present" | "create";
+      screenId?: string;
+      ownerJobId?: string;
+      place?: Place;
+    },
+  ): Promise<PasskeySession> {
+    const screenId = options.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+    const user = options.ownerJobId || options.place
+      ? { ...(options.ownerJobId ? { jobId: options.ownerJobId } : {}), ...(options.place ? { place: options.place } : {}) }
+      : undefined;
+    const session = new DesktopToolSession(
+      runtime,
+      assistantId,
+      false,
+      undefined,
+      false,
+      undefined,
+      user,
+      { screenId, ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}) },
+    );
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
     try {
       handle = await session.openCurrentPage();

@@ -1,8 +1,10 @@
 import { generateKeyPairSync } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PasskeyCredential } from "../../shared/types.ts";
-import { fromCdpCredential, passkeysForHost, passkeyWaitMs, toCdpCredential, usablePasskeys } from "../src/passkey.ts";
+import { DesktopToolSession } from "../src/desktop-tools.ts";
+import { fromCdpCredential, PasskeySession, passkeysForHost, passkeyWaitMs, toCdpCredential, usablePasskeys } from "../src/passkey.ts";
 import { readPasskeys } from "../src/login.ts";
+import { makeHob } from "./helpers.ts";
 
 const pkcs8 = () => generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
 const key = (overrides: Partial<PasskeyCredential> = {}): PasskeyCredential => ({ credentialId: "a2V5LTE=", rpId: "example.org", userHandle: "bGlu", keyValue: pkcs8(), counter: 4, discoverable: true, userName: "lin@example.org", ...overrides });
@@ -42,5 +44,51 @@ describe("passkey credentials", () => {
 
   it("waits two minutes by default (HOB_PASSKEY_WAIT_MS overrides it; the e2e test sets it to keep the timeout case short)", () => {
     expect(passkeyWaitMs()).toBe(120_000);
+  });
+
+  it("PasskeySession.mount targets explicit screenId and ownerJobId without defaulting to primary screen", async () => {
+    const hob = makeHob();
+    const mountedTargets: Array<{ screenId: string; ownerJobId?: string }> = [];
+    const cdpSent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const fakeCdp = {
+      send: async (method: string, params?: Record<string, unknown>) => {
+        cdpSent.push({ method, params });
+        if (method === "WebAuthn.addVirtualAuthenticator") return { authenticatorId: "auth-sc-1" };
+        return {};
+      },
+      on: () => {},
+      off: () => {},
+      detach: async () => {},
+    };
+    const fakeBrowser = { on: () => {}, off: () => {} };
+    const fakePage = {
+      url: () => "https://example.org/login",
+      context: () => ({ newCDPSession: async () => fakeCdp }),
+    };
+    const openSpy = vi.spyOn(DesktopToolSession.prototype, "openCurrentPage").mockImplementation(async function (this: DesktopToolSession) {
+      mountedTargets.push({ screenId: this.screenId, ownerJobId: this.ownerJobId });
+      return { page: fakePage as any, browser: fakeBrowser as any, close: async () => {} };
+    });
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    try {
+      const session = await PasskeySession.mount(hob.runtime, "hob", {
+        uris: ["https://example.org/"],
+        expectedUrl: "https://example.org/login",
+        host: "example.org",
+        passkeys: [key()],
+        purpose: "present",
+        screenId: "ep-pk427",
+        ownerJobId: "t-pk427",
+        place: { topicId: "tp-1" },
+      });
+      expect(session.screenId).toBe("ep-pk427");
+      expect(mountedTargets).toEqual([{ screenId: "ep-pk427", ownerJobId: "t-pk427" }]);
+      expect(cdpSent.map((c) => c.method)).toEqual(["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.addCredential"]);
+      await session.dispose();
+    } finally {
+      openSpy.mockRestore();
+      disposeSpy.mockRestore();
+      hob.close();
+    }
   });
 });

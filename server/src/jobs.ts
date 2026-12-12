@@ -695,11 +695,11 @@ export class JobManager {
       : undefined;
     try {
       const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
-      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
-      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
+      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled, desktop));
+      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment, desktop));
       const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
-      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
-      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
+      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
+      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
       if (desktop) customTools.push(...desktop.tools());
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报

@@ -1,6 +1,6 @@
 import type { FillLoginCandidate, FillNewPasswordApproval, PasswordCharacter } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type PageInfo } from "./login.ts";
+import { credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type LoginDesktopTarget, type PageInfo } from "./login.ts";
 import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
 import { displayHostOf, parseUrl, portOfUrl, urisMatchUrl } from "./uri-match.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -96,8 +96,9 @@ export async function prepareFillNewPassword(
   length?: number,
   characters?: PasswordCharacter[],
   name?: string,
+  target: LoginDesktopTarget = {},
 ): Promise<FillNewPasswordPreparation> {
-  const info = await inspectCurrentPage(runtime, assistantId);
+  const info = await inspectCurrentPage(runtime, assistantId, target);
   const passwordInputs = info.inputs.filter((input) => input.type === "password");
   if (!passwordInputs.length) return { kind: "message", text: `当前页面（${info.url}）上没有找到密码框。先打开注册或修改密码的表单再调 fill_new_password。` };
   const pageOrigin = originOf(info.url);
@@ -164,7 +165,13 @@ export function passwordTargets(info: PageInfo, mode: FillNewPasswordApproval["m
   return (passwords.length >= 3 ? passwords.slice(1) : passwords).map((input) => input.index);
 }
 
-export async function generateSaveAndFill(runtime: HobRuntime, assistantId: string, approval: FillNewPasswordApproval, folder?: string): Promise<void> {
+export async function generateSaveAndFill(
+  runtime: HobRuntime,
+  assistantId: string,
+  approval: FillNewPasswordApproval,
+  folder?: string,
+  target: LoginDesktopTarget = {},
+): Promise<void> {
   const generateProvider = providerFor(runtime, assistantId, "generate", approval.provider);
   const saveProvider = providerFor(runtime, assistantId, "save", approval.provider);
   if (!generateProvider || !saveProvider) throw new NewPasswordError(`${approval.providerName} 的凭据工具现在不可用。`, false, approval.providerName, approval.name);
@@ -201,7 +208,17 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
     saved = true;
     const savedFolder = approval.mode === "change" ? approval.candidate?.folder : folder || undefined;
     rememberRecent(runtime.home, { provider: approval.provider, itemId: savedId, host: approval.host, username: approval.username, name: approval.name, ...(savedFolder ? { folder: savedFolder } : {}) });
-    const session = new DesktopToolSession(runtime, assistantId);
+    const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId);
+    const session = new DesktopToolSession(
+      runtime,
+      assistantId,
+      false,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      { ...(screenId ? { screenId } : {}), ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}) },
+    );
     try {
       await session.withCurrentPage(async (page) => {
         const current = await pageInfo(page);
@@ -222,7 +239,7 @@ export async function generateSaveAndFill(runtime: HobRuntime, assistantId: stri
         }
         for (const index of targets) await fillInputAt(page, current, index, password);
         // 页面上现在有这些密码：助手的浏览器命令（快照、读值）输出里要把它们抹掉
-        rememberFilledSecret(runtime, assistantId, password, oldPassword);
+        rememberFilledSecret(runtime, screenId ?? assistantId, password, oldPassword);
       });
     } finally {
       await session.dispose();

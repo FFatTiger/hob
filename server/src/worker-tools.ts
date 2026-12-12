@@ -3,6 +3,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ApprovalOption } from "../../shared/types.ts";
 import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
+import type { DesktopToolSession } from "./desktop-tools.ts";
 import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
@@ -139,8 +140,18 @@ export function registerAskTool(runtime: HobRuntime, jobId: string, sediment = f
   };
 }
 
+function workerDesktopTarget(runtime: HobRuntime, jobId: string, desktop?: DesktopToolSession): { assistantId: string; screenId: string; ownerJobId: string } {
+  const job = runtime.store.job(jobId);
+  const assistantId = job?.assistantId ?? "";
+  const activeDesktop = desktop ?? runtime.jobs.workerDesktop(jobId);
+  const screenId = activeDesktop?.screenId
+    ?? job?.desktop?.screenId
+    ?? runtime.desktopScreens.primaryScreenId(assistantId);
+  return { assistantId, screenId, ownerJobId: jobId };
+}
+
 /** Worker 的登录工具：Hob 看过页面和密码管理器以后决定出哪张卡，卡片和答复走 ask_user 的路（交给助手，由助手请用户办）。凭据只在 Hob 内存和当前页面之间经过。 */
-export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment = false, credentials = false): ToolDefinition<any, any> {
+export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment = false, credentials = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "login",
     label: "登录",
@@ -157,10 +168,11 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
       const account = typeof params.account === "string" ? params.account.trim() : undefined;
       if (!site || !reason) return { content: [{ type: "text" as const, text: "site 和 reason 都要填写清楚。" }], details: undefined, isError: true };
       try {
-        const prepared = await prepareLogin(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account, params.self === true, { passkey: params.passkey === true });
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, screenId, ownerJobId });
         if (prepared.kind === "message" || prepared.kind === "mismatch") return ok(prepared.text);
         if (prepared.kind === "failed") return { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true };
-        const card = loginCard(prepared, site, reason);
+        const card = loginCard(prepared, site, reason, screenId);
         return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, ...(card.detail ? { detail: card.detail } : {}), options: card.options, login: card.login }, signal));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
@@ -170,7 +182,7 @@ export function registerLoginTool(runtime: HobRuntime, jobId: string, sediment =
 }
 
 /** Worker 的存两步验证密钥工具：Hob 从页面读密钥、存进密码管理器、填确认码，密钥和验证码不经过模型。 */
-export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "save_2fa_secret",
     label: "存两步验证密钥",
@@ -184,7 +196,8 @@ export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment
       const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
       const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
       try {
-        return ok(await saveTotpFromPage(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account));
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        return ok(await saveTotpFromPage(runtime, assistantId, site, account, { screenId, ownerJobId }));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
       }
@@ -193,7 +206,7 @@ export function registerSave2faTool(runtime: HobRuntime, jobId: string, sediment
 }
 
 /** Worker 的添加通行密钥工具：批准后 Hob 挂上空的认证器，网站创建好以后存进密码管理器，私钥不经过模型。 */
-export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "add_passkey",
     label: "添加通行密钥",
@@ -207,10 +220,11 @@ export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sedim
       const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
       const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
       try {
-        const prepared = await preparePasskeyAdd(runtime, runtime.store.job(jobId)?.assistantId ?? "", site, account);
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const prepared = await preparePasskeyAdd(runtime, assistantId, site, account, { screenId, ownerJobId });
         if (prepared.kind !== "approval") return prepared.kind === "failed" ? { content: [{ type: "text" as const, text: prepared.text }], details: undefined, isError: true } : ok((prepared as { text: string }).text);
-        const card = loginCard(prepared, prepared.approval.host, prepared.detail);
-        return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, detail: card.detail, options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: prepared.approval.host, reason: card.detail!, fillLogin: prepared.approval } }, signal));
+        const card = loginCard(prepared, prepared.approval.host, prepared.detail, screenId);
+        return ok(await runtime.jobs.askQuestion(jobId, { title: card.title, detail: card.detail, options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }], login: { site: prepared.approval.host, reason: card.detail!, screenId, fillLogin: prepared.approval } }, signal));
       } catch (error) {
         return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
       }
@@ -219,7 +233,7 @@ export function registerAddPasskeyTool(runtime: HobRuntime, jobId: string, sedim
 }
 
 /** Worker 的生成并填写新密码工具：凭据只在 Hob 内存和当前页面之间经过。 */
-export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, sediment = false): ToolDefinition<any, any> {
+export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, sediment = false, desktop?: DesktopToolSession): ToolDefinition<any, any> {
   return {
     name: "fill_new_password",
     label: "生成并填写新密码",
@@ -236,13 +250,14 @@ export function registerFillNewPasswordTool(runtime: HobRuntime, jobId: string, 
       if (!username) return { content: [{ type: "text" as const, text: "username 要填写注册或登录用的用户名或邮箱。" }], details: undefined, isError: true };
       try {
         const characters = Array.isArray(params.characters) ? params.characters as ("lowercase" | "uppercase" | "numbers" | "symbols")[] : undefined;
-        const prepared = await prepareFillNewPassword(runtime, runtime.store.job(jobId)?.assistantId ?? "", username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined);
+        const { assistantId, screenId, ownerJobId } = workerDesktopTarget(runtime, jobId, desktop);
+        const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined, { screenId, ownerJobId });
         if (prepared.kind === "message") return ok(prepared.text);
         const answer = await runtime.jobs.askQuestion(jobId, {
           title: prepared.title,
           detail: prepared.detail,
           options: [{ key: "A", label: "不允许" }, { key: "B", label: "生成并填写" }],
-          login: { site: prepared.approval.host, reason: prepared.detail, fillNewPassword: prepared.approval },
+          login: { site: prepared.approval.host, reason: prepared.detail, screenId, fillNewPassword: prepared.approval },
         }, signal);
         return ok(answer);
       } catch (error) {

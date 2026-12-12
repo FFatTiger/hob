@@ -15,7 +15,11 @@ import { mkdirSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type { Approval, HobEvent } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
-import { DesktopToolSession, desktopScreenUsers } from "../src/desktop-tools.ts";
+import { once } from "node:events";
+import { WebSocket, WebSocketServer } from "ws";
+import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
+import { DesktopToolSession, desktopScreenUsers, filledSecretsFor } from "../src/desktop-tools.ts";
+import { inspectCurrentPage } from "../src/login.ts";
 import { readLoginAuto } from "../src/login-auto.ts";
 import { ensurePlaywrightCli } from "../src/playwright-cli.ts";
 import { answerLoginCapture, loginCaptureReady } from "../src/login-capture.ts";
@@ -1400,4 +1404,448 @@ describe("fake desktopd", () => {
       await expect((await fetch(`${fake.url}/api/screens/hob/browser/start`, { method: "POST", headers: { Authorization: "Bearer t" } })).json()).resolves.toEqual({ cdp: "/cdp/hob" });
     } finally { await fake.close(); }
   });
+});
+
+describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427，真 Chrome）", () => {
+  let hob: TestHob;
+  let chromePrimary: ChildProcess | undefined;
+  let chromeSecondary: ChildProcess | undefined;
+  let desktopdServer: HttpServer | undefined;
+  let desktopdWss: WebSocketServer | undefined;
+  let sites: Awaited<ReturnType<typeof startFakeSites>>;
+  let sitesProxy: HttpServer | undefined;
+  let harnessPrimary: Browser;
+  let harnessSecondary: Browser;
+  let pagePrimary: Page;
+  let pageSecondary: Page;
+  let tmp: string;
+  let vaultPath: string;
+  let logPath: string;
+  let failPath: string;
+  const desktopReqs: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
+  const screenCdpMap = new Map<string, string>();
+  let cdpPrimaryUrl = "";
+  let cdpSecondaryUrl = "";
+  let seededPasskey: { credentialId: string; userHandle: string; keyValue: string; publicKey: string; counter: number };
+
+  const vault = () => JSON.parse(readFileSync(vaultPath, "utf8")) as {
+    items: Array<{ id: string; name: string; folderId?: string; login: { username: string; password: string; totp?: string; uris: { uri: string }[]; fido2Credentials?: Array<{ credentialId: string; rpId: string; userHandle: string; keyValue: string; counter: number; discoverable?: boolean }> } }>;
+  };
+
+  async function launchChrome(cdpPort: number, proxyPort: number, profileDir: string): Promise<ChildProcess> {
+    const proc = spawn(chromePath!, [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-sandbox",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers",
+      "--unsafely-treat-insecure-origin-as-secure=http://passkey.example.org",
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${profileDir}`,
+      `--proxy-server=http://127.0.0.1:${proxyPort}`,
+      "--proxy-bypass-list=<-loopback>",
+      "about:blank",
+    ], { stdio: "ignore", detached: true });
+    for (const started = Date.now(); !(await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then((r) => r.ok, () => false));) {
+      if (Date.now() - started > 15_000) throw new Error(`Chrome 调试口 ${cdpPort} 15 秒没起来`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return proc;
+  }
+
+  async function stopChrome(proc: ChildProcess | undefined): Promise<void> {
+    if (!proc || !proc.pid) return;
+    const exited = new Promise((resolve) => proc.once("exit", resolve));
+    try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill("SIGTERM"); }
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  }
+
+  beforeAll(async () => {
+    tmp = mkdtempSync(join(tmpdir(), "hob-fill-ms-427-"));
+    vaultPath = join(tmp, "vault.json");
+    logPath = join(tmp, "vault.log");
+    failPath = join(tmp, "vault.fail");
+    const cdpPrimaryPort = await freePort();
+    const cdpSecondaryPort = await freePort();
+    const desktopPort = await freePort();
+    const proxyPort = await freePort();
+    cdpPrimaryUrl = `http://127.0.0.1:${cdpPrimaryPort}`;
+    cdpSecondaryUrl = `http://127.0.0.1:${cdpSecondaryPort}`;
+    screenCdpMap.set("hob", cdpPrimaryUrl);
+
+    sites = await startFakeSites({
+      expected: {
+        forum: { username: "lin@example.com", password: PASSWORDS.forum },
+        community: { username: "reader@example.net", password: PASSWORDS.community },
+        passkey: { username: "lin@example.com", password: PASSWORDS.passkey },
+      },
+    });
+    const sitesPort = new URL(sites.url).port;
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const spki = publicKey.export({ format: "der", type: "spki" });
+    seededPasskey = {
+      credentialId: randomBytes(32).toString("base64"),
+      userHandle: createHash("sha256").update("lin@example.com").digest().subarray(0, 16).toString("base64"),
+      keyValue: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+      publicKey: spki.toString("base64"),
+      counter: 1,
+    };
+    sites.seedPasskey({ userHandle: seededPasskey.userHandle, credentialId: seededPasskey.credentialId, publicKey: seededPasskey.publicKey, counter: seededPasskey.counter, userName: "lin@example.com" });
+
+    sitesProxy = createHttpServer((req, res) => {
+      const target = new URL(req.url ?? "/");
+      const upstream = httpRequest({ hostname: "127.0.0.1", port: Number(sitesPort), method: req.method, path: `${target.pathname}${target.search}`, headers: { ...req.headers, host: target.hostname } }, (up) => {
+        res.writeHead(up.statusCode ?? 502, up.headers);
+        up.pipe(res);
+      });
+      upstream.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      req.pipe(upstream);
+    });
+    await new Promise<void>((resolve) => sitesProxy!.listen(proxyPort, "127.0.0.1", resolve));
+
+    writeFileSync(vaultPath, `${JSON.stringify({
+      items: [
+        { id: "login-forum", type: 1, name: "Example 论坛", login: { username: "lin@example.com", password: PASSWORDS.forum, uris: [{ uri: "https://forum.example.net/" }] } },
+        { id: "login-forum-alt", type: 1, name: "Example 论坛（小号）", login: { username: "lin.alt@example.com", password: PASSWORDS.alt, uris: [{ uri: "https://forum.example.net/" }] } },
+        { id: "login-community", type: 1, name: "Example 社区", login: { username: "reader@example.net", password: PASSWORDS.community, uris: [{ uri: "https://example.net/" }] } },
+        { id: "login-bank-alt", type: 1, name: "Example 银行", login: { username: "lin.alt@example.com", password: PASSWORDS.alt, uris: [{ uri: "https://bank.example.org/" }] } },
+        { id: "login-passkey", type: 1, name: "Example 钥匙站", login: { username: "lin@example.com", password: PASSWORDS.passkey, uris: [{ uri: "https://passkey.example.org/" }], fido2Credentials: [{ credentialId: seededPasskey.credentialId, rpId: "passkey.example.org", userHandle: seededPasskey.userHandle, keyValue: seededPasskey.keyValue, counter: seededPasskey.counter, discoverable: true, userName: "lin@example.com" }] } },
+      ],
+    }, null, 2)}\n`);
+
+    chromePrimary = await launchChrome(cdpPrimaryPort, proxyPort, join(tmp, "chrome-primary"));
+    chromeSecondary = await launchChrome(cdpSecondaryPort, proxyPort, join(tmp, "chrome-secondary"));
+
+    const token = "ms-e2e-token-427";
+    desktopdWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 * 1024 });
+    desktopdServer = createHttpServer(async (req, res) => {
+      const json = (status: number, value: unknown) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+      if (req.headers.authorization !== `Bearer ${token}`) return json(401, { error: { code: "unauthorized", message: "unauthorized" } });
+      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      let body: Record<string, unknown> | null = null;
+      if (chunks.length) { try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>; } catch { body = null; } }
+      desktopReqs.push({ method: req.method ?? "GET", pathname, body });
+      if (req.method === "GET" && pathname === "/api/health") {
+        return json(200, { version: "2.0.0-e2e", display: { width: 1280, height: 800 }, maxScreens: 6, capabilities: [...MULTI_SCREEN_CAPABILITIES], screens: [] });
+      }
+      if (req.method === "DELETE" && /^\/api\/screens\/([a-z0-9-]{1,64})$/.test(pathname)) {
+        return json(200, { deleted: true });
+      }
+      const route = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|stop|browser\/(?:start|stop|focus|sync))$/.exec(pathname);
+      if (route && req.method === "POST") {
+        const [, id, action] = route;
+        return json(200, action === "browser/start" ? { cdp: `/cdp/${id}` } : {});
+      }
+      return json(404, { error: { code: "not_found", message: pathname } });
+    });
+    desktopdServer.on("upgrade", (req, socket, head) => {
+      if (req.headers.authorization !== `Bearer ${token}`) { socket.destroy(); return; }
+      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const match = /^\/cdp\/([a-z0-9-]{1,64})$/.exec(pathname);
+      if (!match) { socket.destroy(); return; }
+      const screenId = match[1]!;
+      const cdpTarget = screenCdpMap.get(screenId) ?? cdpSecondaryUrl;
+      fetch(`${cdpTarget}/json/version`)
+        .then((r) => r.json() as Promise<{ webSocketDebuggerUrl?: string }>)
+        .then((version) => {
+          if (socket.destroyed || typeof version.webSocketDebuggerUrl !== "string") { socket.destroy(); return; }
+          const upstream = new WebSocket(version.webSocketDebuggerUrl, { perMessageDeflate: false });
+          upstream.once("error", () => { if (!socket.destroyed) socket.destroy(); });
+          upstream.once("open", () => {
+            if (socket.destroyed) { upstream.close(); return; }
+            desktopdWss!.handleUpgrade(req, socket, head, (ws) => {
+              ws.on("message", (data, binary) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
+              upstream.on("message", (data, binary) => { if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary }); });
+              const close = () => { ws.close(); upstream.close(); };
+              ws.once("close", close);
+              ws.once("error", close);
+              upstream.once("close", close);
+              upstream.once("error", close);
+            });
+          });
+        })
+        .catch(() => { if (!socket.destroyed) socket.destroy(); });
+    });
+    await new Promise<void>((resolve) => desktopdServer!.listen(desktopPort, "127.0.0.1", resolve));
+
+    process.env.HOB_DESKTOP_URL = `http://127.0.0.1:${desktopPort}`;
+    process.env.HOB_DESKTOP_TOKEN = token;
+    hob = makeHob({}, { memory: "off" });
+    await hob.runtime.desktopScreens.refreshHealth();
+    const host = hob.runtime.plugins;
+    host.store.addCustom("vault", { command: process.execPath, args: [join(import.meta.dirname, "fixtures", "credentials-fixture.mjs")], env: { HOB_FAKE_VAULT: vaultPath, HOB_FAKE_LOG: logPath, HOB_FAKE_FAIL_FILE: failPath } });
+    const manifestPath = join(hob.home, "plugins", "vault", "plugin.json");
+    writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, "utf8")), displayName: "测试密码库" }, null, 2));
+    await host.start();
+    host.store.patch("vault", { fillTotp: true, usePasskeys: true });
+
+    harnessPrimary = await chromium.connectOverCDP(cdpPrimaryUrl);
+    harnessSecondary = await chromium.connectOverCDP(cdpSecondaryUrl);
+    pagePrimary = harnessPrimary.contexts()[0]!.pages()[0]!;
+    pageSecondary = harnessSecondary.contexts()[0]!.pages()[0]!;
+  }, 60_000);
+
+  afterAll(async () => {
+    delete process.env.HOB_DESKTOP_URL;
+    delete process.env.HOB_DESKTOP_TOKEN;
+    await harnessPrimary?.close().catch(() => {});
+    await harnessSecondary?.close().catch(() => {});
+    await hob?.runtime.plugins.close();
+    hob?.close();
+    for (const client of desktopdWss?.clients ?? []) client.terminate();
+    if (desktopdWss) await new Promise<void>((resolve) => desktopdWss!.close(() => resolve()));
+    if (desktopdServer) {
+      desktopdServer.closeAllConnections();
+      await new Promise<void>((resolve) => desktopdServer!.close(() => resolve()));
+    }
+    await sites?.close();
+    if (sitesProxy) {
+      sitesProxy.closeAllConnections();
+      await new Promise<void>((resolve) => sitesProxy!.close(() => resolve()));
+    }
+    await stopChrome(chromePrimary);
+    await stopChrome(chromeSecondary);
+    try { rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* ignore */ }
+  }, 60_000);
+
+  const pendingApprovals = () => hob.runtime.store.approvals().filter((a) => a.status === "pending");
+
+  async function routerTurn(tool: string, args: Record<string, unknown>, prompt = "继续") {
+    let result: { text: string; isError: boolean } | undefined;
+    const unsub = hob.runtime.bus.subscribe((event) => {
+      if (event.type === "router-activity" && event.activity?.phase === "tool" && event.activity.tool === tool) return;
+      if (event.type === "assistant-stream") return;
+    });
+    hob.faux.setResponses([
+      call(tool, args),
+      (context: { messages: unknown[] }) => {
+        const msg = [...context.messages].reverse().find((m) => (m as { role?: string }).role === "toolResult") as { content?: { type?: string; text?: string }[]; isError?: boolean } | undefined;
+        result = { text: msg?.content?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n") ?? "", isError: Boolean(msg?.isError) };
+        return text("好。");
+      },
+    ]);
+    await hob.runtime.router.send("hob", prompt);
+    await hob.runtime.router.waitIdle("hob");
+    unsub();
+    return result!;
+  }
+
+  async function approveLatest(body: Parameters<typeof answerApproval>[2]) {
+    const approval = pendingApprovals().at(-1)!;
+    hob.faux.setResponses([text("好。")]);
+    const res = await answerApproval(hob.runtime, approval.id, body);
+    await hob.runtime.router.waitIdle("hob");
+    return res;
+  }
+
+  it("非主屏（named isolated + ephemeral）全链路：密码、两步、录入、抓密、新密码、2FA、通行密钥全部精准落到副屏且主屏零污染", async () => {
+    const scIso = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "独立副屏", loginIsolation: "isolated" });
+    screenCdpMap.set(scIso.id, cdpSecondaryUrl);
+
+    // 1. 先在主屏授权「以后都允许」（lin@example.com）
+    await pagePrimary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+    await pageSecondary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+    hob.runtime.desktopScreens.setSessionScreen("hob", "hob");
+    await routerTurn("login", { site: "forum.example.net", reason: "主屏登录" });
+    expect(pendingApprovals().at(-1)?.login?.screenId).toBe("hob");
+    await approveLatest({ key: "C", candidateId: "vault:login-forum" });
+    expect(readLoginAuto(hob.home).some((e) => e.itemId === "login-forum")).toBe(true);
+    // 清空主屏表单，验证后续副屏操作绝不会动主屏
+    await pagePrimary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+
+    // 2. 切到独立副屏 scIso：跳过主屏「以后都允许」，弹审批卡，且填到 Chrome #2，脱敏落 scIso
+    await hob.runtime.router.sessionDesktop("hob")?.switchScreen(scIso.id);
+    await routerTurn("login", { site: "forum.example.net", reason: "副屏登录小号" });
+    const isoAppr = pendingApprovals().at(-1)!;
+    expect(isoAppr.login?.screenId).toBe(scIso.id);
+    expect(desktopScreenUsers(hob.runtime)[scIso.id]).toEqual([{ assistantId: "hob", place: {} }]);
+    expect(desktopScreenUsers(hob.runtime).hob).toBeUndefined();
+    const isoAns = await approveLatest({ key: "B", candidateId: "vault:login-forum-alt" });
+    expect(isoAns.status).toBe(200);
+    expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("lin.alt@example.com");
+    expect(await pageSecondary.locator('input[name="password"]').inputValue()).toBe(PASSWORDS.alt);
+    expect(await pagePrimary.locator('input[name="email"]').inputValue()).toBe("");
+    expect(await pagePrimary.locator('input[name="password"]').inputValue()).toBe("");
+    expect(filledSecretsFor(hob.runtime, scIso.id)).toContain(PASSWORDS.alt);
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.alt);
+
+    // 3. 独立副屏两步登录：第一步填用户名记 scIso recentFor，第二步同屏自动填密码、主屏不串屏
+    await pagePrimary.goto("http://login.example.net/", { waitUntil: "domcontentloaded" });
+    await pageSecondary.goto("http://login.example.net/", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "login.example.net", reason: "副屏两步登录" });
+    expect(pendingApprovals().at(-1)?.login?.screenId).toBe(scIso.id);
+    await approveLatest({ key: "B" });
+    await Promise.all([pageSecondary.waitForLoadState("domcontentloaded"), pageSecondary.locator('button[type="submit"]').click()]);
+    const step2 = await routerTurn("login", { site: "login.example.net", reason: "副屏两步登录第二步" });
+    expect(step2.text).toContain("已在 login.example.net 填好 reader@example.net 的账号和密码");
+    expect(await pageSecondary.locator('input[type="password"]').inputValue()).toBe(PASSWORDS.community);
+    expect(filledSecretsFor(hob.runtime, scIso.id)).toContain(PASSWORDS.community);
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.community);
+
+    // 4. 切到会话临时屏 ep：测录入卡、自己登录抓密、新密码、2FA、通行密钥注册与登录
+    const ep = await hob.runtime.desktopScreens.createScreen({
+      assistantId: "hob",
+      kind: "ephemeral",
+      name: "副屏临时会话",
+      loginIsolation: "shared",
+      owner: { kind: "session", sessionKey: "hob", place: {} },
+    });
+    screenCdpMap.set(ep.id, cdpSecondaryUrl);
+    await hob.runtime.router.sessionDesktop("hob")?.switchScreen(ep.id);
+
+    // 4a. 录入账号卡（wiki.example.org）
+    await pageSecondary.goto("http://wiki.example.org/login", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "wiki.example.org", reason: "录入百科账号" });
+    const entryAppr = pendingApprovals().at(-1)!;
+    expect(entryAppr.login?.screenId).toBe(ep.id);
+    expect(entryAppr.login?.entry?.state).toBe("pending");
+    await approveLatest({ key: "B", username: "wiki-ms@example.org", password: PASSWORDS.entry, provider: "vault" });
+    expect(await pageSecondary.locator('input[type="password"]').inputValue()).toBe(PASSWORDS.entry);
+    expect(filledSecretsFor(hob.runtime, ep.id)).toContain(PASSWORDS.entry);
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.entry);
+    // 审批完成后会话临时屏仍存活
+    expect(hob.runtime.desktopScreens.resolve(ep.id)).toBeDefined();
+
+    // 4b. 自己登录抓密（mail.example.org）
+    await pageSecondary.goto("http://mail.example.org/login", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "http://mail.example.org/login", reason: "用户自己登录邮箱", self: true });
+    const selfAppr = pendingApprovals().at(-1)!;
+    expect(selfAppr.login?.screenId).toBe(ep.id);
+    expect(desktopScreenUsers(hob.runtime)[ep.id]).toEqual([{ assistantId: "hob", place: {} }]);
+    await waitFor(() => loginCaptureReady(hob.runtime, selfAppr.id), 10_000);
+    // LoginCaptureWatcher 走 ensureScreenReady(ep.id, "browser")，带 ephemeral: true
+    expect(desktopReqs.some((r) => r.pathname === `/api/screens/${ep.id}/browser/start` && r.body?.ephemeral === true)).toBe(true);
+    await pageSecondary.locator('input[type="email"], input[name="user"], input[name="email"]').first().fill("mail-ms@example.org");
+    await pageSecondary.locator('input[type="password"]').fill(PASSWORDS.mail);
+    await Promise.all([pageSecondary.waitForLoadState("domcontentloaded"), pageSecondary.locator('button[type="submit"]').click()]);
+    await waitFor(() => hob.runtime.store.approval(selfAppr.id)?.login?.capture?.state === "pending", 10_000);
+    expect(filledSecretsFor(hob.runtime, ep.id)).toContain(PASSWORDS.mail);
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(PASSWORDS.mail);
+    const saveCap = await answerLoginCapture(hob.runtime, selfAppr.id, { action: "save", provider: "vault" });
+    expect(saveCap.status).toBe(200);
+    expect(hob.runtime.store.approval(selfAppr.id)?.login?.capture?.state).toBe("saved");
+    await approveLatest({ key: "A" });
+
+    // 4c. 生成并填写新密码（shop.example.com/register）
+    await pageSecondary.goto("http://shop.example.com/register", { waitUntil: "domcontentloaded" });
+    await routerTurn("fill_new_password", { username: "shop-ms@example.com", length: 12, characters: ["lowercase", "numbers"] });
+    const npAppr = pendingApprovals().at(-1)!;
+    expect(npAppr.login?.screenId).toBe(ep.id);
+    await approveLatest({ key: "B" });
+    const newPwVal = await pageSecondary.locator('input[type="password"]').first().inputValue();
+    expect(newPwVal).toMatch(/^[a-z0-9]{12}$/);
+    expect(filledSecretsFor(hob.runtime, ep.id)).toContain(newPwVal);
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(newPwVal);
+
+    // 4d. 保存 2FA 密钥（bank.example.org/account/2fa）
+    await pageSecondary.goto("http://bank.example.org/account/2fa", { waitUntil: "domcontentloaded" });
+    const totpRes = await routerTurn("save_2fa_secret", { site: "bank.example.org", account: "lin.alt@example.com" });
+    expect(totpRes.isError).toBe(false);
+    expect(totpRes.text).toContain("已把 bank.example.org 的两步验证密钥存进 测试密码库");
+    const otpFilled = await pageSecondary.locator('input[name="otp"], input[autocomplete="one-time-code"]').first().inputValue();
+    expect(otpFilled).toMatch(/^\d{6}$/);
+    expect(filledSecretsFor(hob.runtime, ep.id)).toEqual(expect.arrayContaining([BANK_TOTP, otpFilled]));
+    expect(filledSecretsFor(hob.runtime, "hob")).not.toContain(BANK_TOTP);
+
+    // 4e. 注册与登录通行密钥（passkey.example.org）
+    await pageSecondary.goto("http://passkey.example.org/login?mode=password", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "passkey.example.org", reason: "先密码登录钥匙站" });
+    if (pendingApprovals().length) await approveLatest({ key: "B" });
+    await Promise.all([pageSecondary.waitForURL("http://passkey.example.org/account/passkeys"), pageSecondary.locator('button[type="submit"]').click()]);
+    expect(pageSecondary.url()).toBe("http://passkey.example.org/account/passkeys");
+
+    await routerTurn("add_passkey", { site: "passkey.example.org" });
+    const regAppr = pendingApprovals().at(-1)!;
+    expect(regAppr.login?.screenId).toBe(ep.id);
+    await approveLatest({ key: "B" });
+    expect(passkeySessions(hob.runtime)).toHaveLength(1);
+    expect(passkeySessions(hob.runtime)[0]!.screenId).toBe(ep.id);
+    expect(desktopScreenUsers(hob.runtime)[ep.id]).toEqual([{ assistantId: "hob", place: {} }]);
+    hob.faux.setResponses([text("好。")]);
+    await pageSecondary.locator('#add input[name="name"]').fill("Hob-MS");
+    await pageSecondary.click("#addkey");
+    await pageSecondary.waitForFunction(() => document.querySelector("#status")?.textContent === "通行密钥「Hob-MS」已添加", undefined, { timeout: 15_000 });
+    await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
+
+    await pageSecondary.goto("http://passkey.example.org/logout", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "passkey.example.org", reason: "副屏通行密钥登录" });
+    const pkAppr = pendingApprovals().at(-1)!;
+    expect(pkAppr.login?.screenId).toBe(ep.id);
+    await approveLatest({ key: "B" });
+    expect(passkeySessions(hob.runtime)).toHaveLength(1);
+    expect(passkeySessions(hob.runtime)[0]!.screenId).toBe(ep.id);
+    await pageSecondary.click("#signin");
+    await pageSecondary.waitForFunction(() => document.querySelector("#status")?.textContent === "登录成功，欢迎 lin@example.com。", undefined, { timeout: 15_000 });
+    await waitFor(() => passkeySessions(hob.runtime).length === 0, 10_000);
+    expect(vault().items.find((i) => i.id === "login-passkey")?.login.fido2Credentials?.length).toBeGreaterThanOrEqual(2);
+  }, 150_000);
+
+  it("Worker 临时屏同任务活跃 playwright-cli 连接下调用 login 不自锁，跨任务互斥；临时屏销毁后答复审批返回 409 不回退主屏", async () => {
+    await pagePrimary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+    await pageSecondary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+
+    // 等模拟 playwright-cli 的活跃 WebSocket 先连上，再让模型调 login，确保 prepareLogin 和 answerApproval 全程在活跃连接下无自锁
+    const relay = vi.spyOn(hob.runtime.router, "event").mockResolvedValue(true);
+    let releaseTurn!: () => void;
+    const readyForLogin = new Promise<void>((resolve) => { releaseTurn = resolve; });
+    try {
+      hob.faux.setResponses([
+        async () => {
+          await readyForLogin;
+          return call("login", { site: "forum.example.net", reason: "任务副屏登录" });
+        },
+        call("report", { outcome: "done", result: "任务登录完成" }),
+      ]);
+      const job = await hob.runtime.jobs.start("hob", {
+        title: "副屏后台任务",
+        instruction: "在独立副屏上登录论坛",
+        desktop: { mode: "ephemeral", loginIsolation: "isolated" },
+      });
+      await waitFor(() => Boolean(hob.runtime.jobs.workerDesktop(job.id)), 5_000);
+      const workerDesktop = hob.runtime.jobs.workerDesktop(job.id)!;
+      const epWorkerId = workerDesktop.screenId;
+      expect(epWorkerId).toMatch(/^ep-/);
+      const cliEnv = workerDesktop.cliEnvironment();
+      const liveCliWs = new WebSocket(cliEnv.PLAYWRIGHT_MCP_CDP_ENDPOINT, {
+        headers: { Authorization: cliEnv.PLAYWRIGHT_MCP_CDP_HEADERS.slice("Authorization: ".length) },
+      });
+      await once(liveCliWs, "open");
+      releaseTurn();
+      try {
+        await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting", 10_000);
+        const jobAppr = hob.runtime.store.approvals().find((a) => a.jobId === job.id && a.status === "pending")!;
+        expect(jobAppr.login?.screenId).toBe(epWorkerId);
+        // 跨任务访问同一屏幕仍互斥
+        await expect(inspectCurrentPage(hob.runtime, "hob", { screenId: epWorkerId, ownerJobId: "t-another" })).rejects.toThrow("任务「副屏后台任务」正在用浏览器");
+        // 同任务答复审批（liveCliWs 仍连着）：不触发自锁，精准填到 Chrome #2，主屏空白
+        const ans = await answerApproval(hob.runtime, jobAppr.id, { key: "B", candidateId: "vault:login-forum-alt" });
+        expect(ans.status).toBe(200);
+        expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("lin.alt@example.com");
+        expect(await pagePrimary.locator('input[name="email"]').inputValue()).toBe("");
+      } finally {
+        liveCliWs.close();
+      }
+      await hob.runtime.jobs.waitIdle(10_000);
+      expect(hob.runtime.store.job(job.id)?.status).toBe("done");
+    } finally {
+      relay.mockRestore();
+    }
+
+    // 临时屏销毁后答复挂起审批卡：返回 409 中文报错且不回退主屏
+    const epDoomed = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "ephemeral", name: "将销毁屏", loginIsolation: "isolated" });
+    screenCdpMap.set(epDoomed.id, cdpSecondaryUrl);
+    await hob.runtime.router.sessionDesktop("hob")?.switchScreen(epDoomed.id);
+    await pageSecondary.goto("http://forum.example.net/login", { waitUntil: "domcontentloaded" });
+    await routerTurn("login", { site: "forum.example.net", reason: "销毁测试" });
+    const doomedAppr = pendingApprovals().at(-1)!;
+    expect(doomedAppr.login?.screenId).toBe(epDoomed.id);
+    await hob.runtime.desktopScreens.deleteScreen(epDoomed.id, { force: true });
+    const res = await answerApproval(hob.runtime, doomedAppr.id, { key: "B", candidateId: "vault:login-forum" });
+    expect(res.status).toBe(409);
+    expect((res.body as { error: string }).error).toContain("屏幕已关闭或销毁");
+    expect(await pagePrimary.locator('input[name="email"]').inputValue()).toBe("");
+  }, 120_000);
 });

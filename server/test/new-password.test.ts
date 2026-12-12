@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   candidates: vi.fn(),
   pageInfo: vi.fn(),
   fills: [] as { index: number; value: string }[],
+  sessionArgs: [] as unknown[][],
+  remembered: [] as { screenId: string; secrets: string[] }[],
 }));
 
 vi.mock("../src/login.ts", () => ({
@@ -21,9 +23,13 @@ vi.mock("../src/login.ts", () => ({
 }));
 
 vi.mock("../src/desktop-tools.ts", () => ({
-  rememberFilledSecret: () => {},
+  rememberFilledSecret: (_runtime: unknown, screenId: string, ...secrets: string[]) => {
+    mocks.remembered.push({ screenId, secrets });
+  },
   DesktopToolSession: class {
-    constructor(..._args: unknown[]) {}
+    constructor(...args: unknown[]) {
+      mocks.sessionArgs.push(args);
+    }
     async withCurrentPage(run: (page: unknown) => Promise<unknown>) {
       const page = { locator: () => ({ nth: (index: number) => ({ fill: async (value: string) => mocks.fills.push({ index, value }) }) }) };
       return run(page);
@@ -150,6 +156,54 @@ describe("fill_new_password", () => {
       expect(result.approval.mode).toBe("register");
       expect(result.approval.candidate).toBeUndefined();
       expect(result.approval.host).toBe("10.0.0.5:8080");
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it("forwards explicit screenId and ownerJobId to inspectCurrentPage, DesktopToolSession, and rememberFilledSecret", async () => {
+    const home = mkdtempSync(join(tmpdir(), "hob-new-password-"));
+    const generated = "ScreenScopedPass#427";
+    try {
+      mocks.inspect.mockClear();
+      mocks.sessionArgs.length = 0;
+      mocks.remembered.length = 0;
+      mocks.fills.length = 0;
+      mocks.inspect.mockResolvedValue({
+        url: "https://shop.example.test/register",
+        host: "shop.example.test",
+        port: "443",
+        inputs: [{ index: 0, type: "password", autocomplete: "new-password", name: "password", value: "", beforePassword: true }],
+      });
+      mocks.candidates.mockResolvedValue([]);
+      mocks.pageInfo.mockResolvedValue({
+        url: "https://shop.example.test/register",
+        host: "shop.example.test",
+        port: "443",
+        inputs: [
+          { index: 0, type: "email", autocomplete: "username", name: "email", value: "", beforePassword: true },
+          { index: 1, type: "password", autocomplete: "new-password", name: "password", value: "", beforePassword: false },
+        ],
+        usernameIndex: 0,
+        passwordIndex: 1,
+      });
+      const provider = (role: string) => ({ pluginId: "bitwarden", providerName: "Bitwarden", service: "bw", tool: role, role });
+      const runtime = {
+        home,
+        plugins: {
+          hasPasswordGenerator: () => true,
+          credentialProviders: (_assistant: string, role: string) => [provider(role)],
+          callCredential: async (selected: { role: string }) => selected.role === "generate" ? { password: generated } : { id: "new-item-sc" },
+        },
+      } as any;
+
+      const prepared = await prepareFillNewPassword(runtime, "hob", "alt@example.com", 18, ["lowercase", "uppercase", "numbers"], undefined, { screenId: "ep-427abc", ownerJobId: "t-job427" });
+      assert.equal(prepared.kind, "approval");
+      expect(mocks.inspect).toHaveBeenCalledWith(runtime, "hob", { screenId: "ep-427abc", ownerJobId: "t-job427" });
+
+      if (prepared.kind !== "approval") return;
+      await generateSaveAndFill(runtime, "hob", prepared.approval, undefined, { screenId: "ep-427abc", ownerJobId: "t-job427" });
+      expect(mocks.sessionArgs).toHaveLength(1);
+      expect(mocks.sessionArgs[0]?.[7]).toEqual({ screenId: "ep-427abc", ownerJobId: "t-job427" });
+      expect(mocks.remembered).toEqual([{ screenId: "ep-427abc", secrets: [generated, ""] }]);
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });

@@ -4,6 +4,7 @@ import type { ApprovalOption } from "../../shared/types.ts";
 import { generateImage } from "./image.ts";
 import { submitAppRelease } from "./app-publish.ts";
 import type { DesktopToolSession } from "./desktop-tools.ts";
+import { buildWorkerDesktopScreenTool } from "./desktop-screen-tools.ts";
 import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage } from "./totp-setup.ts";
@@ -329,4 +330,13 @@ export function registerImageTool(runtime: HobRuntime, jobId: string): ToolDefin
       }
     },
   };
+}
+
+/** Worker 的受限版云桌面屏幕管理工具：仅允许 list / use / create(ephemeral) / close(本任务 ephemeral)。 */
+export function registerDesktopScreenTool(
+  runtime: HobRuntime,
+  jobId: string,
+  desktop: DesktopToolSession,
+): ToolDefinition<any, any> {
+  return buildWorkerDesktopScreenTool(runtime, jobId, desktop);
 }

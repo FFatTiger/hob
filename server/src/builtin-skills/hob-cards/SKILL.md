@@ -3,7 +3,7 @@ name: hob-cards
 description: 在回复正文里写卡片时读：标签写法、组件属性、图标名和表单细节。只用速查里那几个组件的简单卡片不用读。
 metadata:
   title: 写卡片
-  # 2026-12-13 核过：427 补修 actions.ts 独立登录屏禁用「以后都允许」与屏幕归属校验，与正文内联卡片无关
+  # 2026-12-13 核过：428 在 actions.ts 新增长期云桌面屏幕删除确认卡答复分支，与正文内联卡片无关
   checked: 2026-12-13
   sources: shared/cards.ts shared/inline-cards.ts server/src/cards.ts server/src/actions.ts
 ---

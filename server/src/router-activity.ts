@@ -2,7 +2,7 @@ import { t } from "../../shared/i18n.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
-import { browserCommandLabel, desktopFilesLabel } from "./transcript.ts";
+import { browserCommandLabel, desktopFilesLabel, desktopScreenLabel } from "./transcript.ts";
 
 /** 把 Router 工具和流式参数压成界面上的一句话。 */
 export function activityLabel(
@@ -50,6 +50,7 @@ export function activityLabel(
     case "browser_back": labelText = t("浏览器 · 返回"); break;
     case "browser_screenshot": labelText = t("浏览器 · 截图"); break;
     case "desktop_files": labelText = desktopFilesLabel(args); break;
+    case "desktop_screen": labelText = desktopScreenLabel(args); break;
     case "generate_image": labelText = t("生成图片"); break;
     case "overview": labelText = t("查看工作概况"); break;
     case "show_settings": labelText = t("查看设置"); break;

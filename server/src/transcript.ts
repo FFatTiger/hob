@@ -190,6 +190,26 @@ export function desktopFilesLabel(args: Record<string, unknown>): string {
   }
 }
 
+/** 识别 desktop_screen 工具的活动标签（供任务过程与对话正在做共用）。 */
+export function desktopScreenLabel(args: Record<string, unknown>): string {
+  const action = typeof args.action === "string" ? args.action.trim() : "";
+  switch (action) {
+    case "list":
+      return t("桌面 · 查看屏幕");
+    case "create": {
+      const name = typeof args.name === "string" ? oneLine(args.name, 40) : "";
+      if (name) return t("桌面 · 创建屏幕 {name}", { name });
+      return args.kind === "named" ? t("桌面 · 创建长期屏幕") : t("桌面 · 创建临时屏幕");
+    }
+    case "use":
+      return args.screen_id === "primary" ? t("桌面 · 切回主屏") : t("桌面 · 切换屏幕");
+    case "close":
+      return t("桌面 · 关闭屏幕");
+    default:
+      return t("桌面 · 屏幕管理");
+  }
+}
+
 /** 一行中文：「运行 `npm test`」「修改 server/src/jobs.ts」「读取 README.md」。 */
 export function toolTitle(
   name: string,
@@ -234,6 +254,7 @@ export function toolTitle(
       return `${t("桌面 · {action}", { action: names[first?.type ?? ""] ?? "操作" })}`;
     }
     case "desktop_files": return desktopFilesLabel(args);
+    case "desktop_screen": return desktopScreenLabel(args);
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });
     case "list_mcp_resources": return t("列出 MCP 资源");
     case "list_mcp_resource_templates": return t("列出 MCP 资源模板");

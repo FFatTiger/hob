@@ -25,6 +25,7 @@ import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
 import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { buildRouterDesktopScreenTool, formatStartJobDesktopNote, isDesktopEnabled, parseStartJobDesktopOption, START_JOB_DESKTOP_SCHEMA } from "./desktop-screen-tools.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
@@ -407,14 +408,9 @@ export function buildRouterTools(
     detectImageMimeType: async (path) => IMAGE_TYPES[extname(checkFile(path)).toLowerCase()],
   } }) as unknown as Tool;
   delete (read as { promptSnippet?: unknown }).promptSnippet; // 用了自定义系统提示词，引擎自带的这段不进提示词
-  const credentialsAvailable = (() => {
-    const desktop = runtime.desktop.view();
-    return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasCredentialProvider(assistantId);
-  })();
-  const fillNewPasswordAvailable = (() => {
-    const desktop = runtime.desktop.view();
-    return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasPasswordGenerator(assistantId);
-  })();
+  const desktopEnabled = isDesktopEnabled(runtime);
+  const credentialsAvailable = desktopEnabled && runtime.plugins.hasCredentialProvider(assistantId);
+  const fillNewPasswordAvailable = desktopEnabled && runtime.plugins.hasPasswordGenerator(assistantId);
   const save2faAvailable = totpSetupAvailable(runtime, assistantId);
   const activeScreenId = (): string =>
     router.sessionDesktop(assistantId, place)?.screenId
@@ -599,12 +595,15 @@ export function buildRouterTools(
         ...(modelSettings.thinkingChoice === "fixed" ? {} : {
           thinking: Type.Optional(Type.String({ description: "可选：思考档以可分派模型列表里每个模型标的为准。不填用模型的默认思考档。" })),
         }),
+        ...(desktopEnabled ? { desktop: START_JOB_DESKTOP_SCHEMA } : {}),
       }),
       execute: async (_id, params: any, signal) => {
         try {
           if (params.expect_minutes != null && (!Number.isInteger(params.expect_minutes) || params.expect_minutes < 1 || params.expect_minutes > 10080)) return fail("expect_minutes 要在 1 到 10080 之间");
           const note = String(params.note ?? "").trim();
           if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
+          const parsedDesktop = parseStartJobDesktopOption(params.desktop);
+          if ("error" in parsedDesktop) return fail(parsedDesktop.error);
           const files = Array.isArray(params.files) ? params.files.map((file: unknown) => resolve(cwd, String(file))) : [];
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
@@ -624,19 +623,21 @@ export function buildRouterTools(
             ...(files.length ? { files } : {}),
             ...(params.model ? { model: String(params.model) } : {}),
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),
+            ...(parsedDesktop.config ? { desktop: parsedDesktop.config } : {}),
             ...(router.currentDelegation(assistantId, place) ? { delegationId: router.currentDelegation(assistantId, place) } : {}),
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
             ...(origin.externalDriven ? { externalDriven: true } : {}),
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
+          const desktopNote = formatStartJobDesktopNote(runtime, job);
           const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
-          if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}结果会回到这里。`);
+          if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {
             const titles = job.after.map((id) => `「${store.job(id)?.title ?? id}」`).join("、");
-            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。`);
+            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${desktopNote}`);
           }
           return ok(
-            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。`,
+            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${desktopNote}`,
           );
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -829,6 +830,7 @@ export function buildRouterTools(
         }
       },
     }] : []),
+    ...(desktopEnabled ? [buildRouterDesktopScreenTool(runtime, assistantId, place, presentApproval)] : []),
     {
       name: "ask_user",
       label: "询问用户",

@@ -17,6 +17,7 @@ import {
   clearFilledSecrets,
   desktopProfile,
   desktopScreenUsers,
+  type DesktopToolSession,
 } from "./desktop-tools.ts";
 import { clearLoginScreenCache } from "./login.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -81,6 +82,8 @@ export interface DeleteDesktopScreenOptions {
   force?: boolean;
   /** 忽略指定任务自身（任务结束自动销毁自有临时屏时使用） */
   ignoreJobId?: string;
+  /** 忽略指定会话自身（会话主动关闭自己当前所在屏前的预检使用） */
+  ignoreSession?: DesktopToolSession;
 }
 
 export interface DeleteDesktopScreenResult {
@@ -409,6 +412,26 @@ export class DesktopScreenManager {
     return MULTI_SCREEN_CAPABILITIES.every((cap) => this.hasCapability(cap));
   }
 
+  /** 校验当前 desktopd 镜像具备多屏幕与独立登录能力；能力不足时直接报错，不静默降级。 */
+  async ensureMultiScreenSupported(signal?: AbortSignal): Promise<void> {
+    if (!this.healthLoaded) {
+      await this.refreshHealth(signal);
+    }
+    if (!this.supportsMultiScreen()) {
+      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
+    }
+  }
+
+  /** 是否已完成至少一次健康探测（用于工具展示镜像能力状态）。 */
+  isHealthLoaded(): boolean {
+    return this.healthLoaded;
+  }
+
+  /** 返回当前多屏逻辑配额上限。 */
+  screenQuotas() {
+    return this.quotas();
+  }
+
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
   async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits }> {
     signal?.throwIfAborted();
@@ -476,12 +499,7 @@ export class DesktopScreenManager {
 
   /** 注册一块新的长期屏幕或临时屏幕（校验镜像能力、名称/用途规范、助手存在和逻辑配额）。 */
   async createScreen(input: CreateDesktopScreenInput): Promise<DesktopScreenMeta> {
-    if (!this.healthLoaded) {
-      await this.refreshHealth();
-    }
-    if (!this.supportsMultiScreen()) {
-      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
-    }
+    await this.ensureMultiScreenSupported();
     const assistant = this.runtime.store.assistant(input.assistantId);
     if (!assistant) {
       throw new DesktopScreenError(404, "assistant_not_found", "助手不存在。");
@@ -599,7 +617,13 @@ export class DesktopScreenManager {
     return Boolean(job && LIVE_JOB_STATUSES.has(job.status));
   }
 
+  activeJobOnScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    return this.hasActiveJobOnScreen(screenId, ignoreJobId);
+  }
+
   private hasActiveJobOnScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    const activeWorkerJob = this.runtime.jobs?.activeJobUsingScreen?.(screenId, ignoreJobId);
+    if (activeWorkerJob) return activeWorkerJob;
     for (const job of this.runtime.store.jobs()) {
       if (ignoreJobId && job.id === ignoreJobId) continue;
       if (!LIVE_JOB_STATUSES.has(job.status) && !this.runtime.jobs?.isActive(job.id)) continue;
@@ -624,7 +648,7 @@ export class DesktopScreenManager {
     return undefined;
   }
 
-  private hasPendingLoginApproval(screenId: string): boolean {
+  hasPendingLoginApproval(screenId: string): boolean {
     for (const approval of this.runtime.store.approvals()) {
       if (approval.status !== "pending" || !approval.login) continue;
       const target = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
@@ -657,12 +681,7 @@ export class DesktopScreenManager {
     if (!meta) throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
 
     if (meta.kind !== "primary" || meta.loginIsolation === "isolated") {
-      if (!this.healthLoaded) {
-        await this.refreshHealth(signal);
-      }
-      if (!this.supportsMultiScreen()) {
-        throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
-      }
+      await this.ensureMultiScreenSupported(signal);
     }
 
     const path = kind === "browser"
@@ -791,15 +810,13 @@ export class DesktopScreenManager {
   }
 
   /**
-   * 删除屏幕：
-   * 1. 拒绝删除活跃助手主屏（除非 allowPrimary: true）；
-   * 2. 检查镜像删除能力（离线允许落 deleting tombstone，已连旧镜像则诚实报错）；
-   * 3. 校验无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
-   * 4. 清理接管锁、内存脱敏凭据与会话绑定，写入 deleting tombstone 并广播事件；
-   * 5. 尝试远程 DELETE /api/screens/:id（200/404 清除 tombstone，离线/网络失败保留待重连补删）。
+   * 校验屏幕当前是否可安全删除（不执行任何删除或状态变更）：
+   * 1. 校验屏幕存在且非主屏（除非 allowPrimary）；
+   * 2. 检查镜像删除能力（离线允许走 tombstone，旧镜像直接报错）；
+   * 3. 校验无活跃任务、无 CDP 占用、无待答登录卡、无他人接管。
    */
-  async deleteScreen(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DeleteDesktopScreenResult> {
-    const meta = this.resolve(screenId);
+  async assertDeletable(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DesktopScreenMeta> {
+    let meta = this.resolve(screenId);
     if (!meta) {
       throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
     }
@@ -815,6 +832,14 @@ export class DesktopScreenManager {
           // desktopd 离线或暂不可达：允许走离线 tombstone 队列，待重连后 reconcile 补删
         }
       }
+      // await 之后重新解析，防止并发删除重复进入
+      meta = this.resolve(screenId);
+      if (!meta) {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (meta.kind === "primary" && !options.allowPrimary) {
+        throw new DesktopScreenError(409, "cannot_delete_primary", "默认主屏不能删除。");
+      }
       if (this.healthLoaded && !this.hasCapability("screen-delete")) {
         throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
       }
@@ -824,8 +849,10 @@ export class DesktopScreenManager {
         throw new DesktopScreenError(409, "screen_in_use", `屏幕正在被任务「${activeJob.title}」使用，请等任务结束后再删除。`);
       }
 
-      const connections = activeDesktopScreenConnections(this.runtime, screenId)
-        .filter((user) => !options.ignoreJobId || user.jobId !== options.ignoreJobId);
+      const connections = activeDesktopScreenConnections(this.runtime, screenId, {
+        ignoreJobId: options.ignoreJobId,
+        ignoreSession: options.ignoreSession,
+      });
       if (connections.length > 0) {
         throw new DesktopScreenError(409, "screen_in_use", "屏幕当前有正在连接的浏览器会话，请先结束后再删除。");
       }
@@ -839,6 +866,20 @@ export class DesktopScreenManager {
         throw new DesktopScreenError(409, "screen_taken", "另一位用户正在接管该屏幕，请等对方交还后再删除。");
       }
     }
+
+    return meta;
+  }
+
+  /**
+   * 删除屏幕：
+   * 1. 拒绝删除活跃助手主屏（除非 allowPrimary: true）；
+   * 2. 检查镜像删除能力（离线允许落 deleting tombstone，已连旧镜像则诚实报错）；
+   * 3. 校验无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
+   * 4. 清理接管锁、内存脱敏凭据与会话绑定，写入 deleting tombstone 并广播事件；
+   * 5. 尝试远程 DELETE /api/screens/:id（200/404 清除 tombstone，离线/网络失败保留待重连补删）。
+   */
+  async deleteScreen(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DeleteDesktopScreenResult> {
+    const meta = await this.assertDeletable(screenId, options);
 
     this.runtime.desktopControl.clearScreen(screenId);
     clearFilledSecrets(this.runtime, screenId);
@@ -865,6 +906,7 @@ export class DesktopScreenManager {
     this.screens.set(screenId, tombstone);
     this.save();
     this.runtime.desktopEvents?.emit();
+    await this.runtime.router?.resetDeletedDesktopScreen?.(screenId);
 
     let remoteDeleted = false;
     if (this.hasCapability("screen-delete")) {

@@ -1361,6 +1361,12 @@ export interface AppReleaseApproval {
   invalidReason?: string;
 }
 
+export interface DesktopScreenDeleteApproval {
+  screenId: string;
+  name: string;
+  loginIsolation: DesktopLoginIsolation;
+}
+
 export interface Approval {
   id: string;
   assistantId: string; // 提问的助手
@@ -1385,6 +1391,7 @@ export interface Approval {
   login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
+  desktopScreenDelete?: DesktopScreenDeleteApproval; // 删除长期云桌面屏幕确认卡：选 A 确认删除，选 B 保留
   createdAt: Iso;
   answeredAt?: Iso;
 }

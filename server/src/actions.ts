@@ -17,6 +17,7 @@ import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
+import { DesktopScreenError } from "./desktop-screens.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
@@ -904,6 +905,133 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
   return { status: 200, body: { approval: answered } };
 }
 
+const desktopScreenDeleteInFlight = new Set<string>();
+
+/** 答复长期云桌面屏幕删除确认卡：仅选 A 执行删除（仍复检归属与占用），选 B 保留。 */
+async function answerDesktopScreenDeleteApproval(
+  runtime: HobRuntime,
+  approval: Approval,
+  input: AnswerApprovalBody,
+): Promise<ActionResult> {
+  const { store, bus } = runtime;
+  const spec = approval.desktopScreenDelete;
+  if (!spec) return { status: 400, body: { error: "屏幕删除确认卡数据不完整" } };
+  if (input.key !== "A" && input.key !== "B") {
+    return { status: 400, body: { error: "没有这个选项" } };
+  }
+  if (desktopScreenDeleteInFlight.has(approval.id)) {
+    return { status: 409, body: { error: "这个审批正在处理中" } };
+  }
+  desktopScreenDeleteInFlight.add(approval.id);
+  try {
+    const latest = store.approval(approval.id);
+    if (!latest || latest.status !== "pending") {
+      return { status: 409, body: { error: "这个审批已答复" } };
+    }
+    const delegation = approval.source === "job"
+      ? undefined
+      : store.delegations().find((item) => item.approvalIds?.includes(approval.id));
+    const delegationId = delegation && runtime.delegations.resume(delegation.id) ? delegation.id : undefined;
+
+    if (input.key === "B") {
+      const answered: Approval = {
+        ...latest,
+        status: "answered",
+        chosen: "B",
+        answeredAt: new Date().toISOString(),
+      };
+      store.saveApproval(answered);
+      if (answered.groupId) runtime.groups.publish(answered.groupId);
+      bus.emit({ type: "approval", approval: answered });
+      await routeAnswer(
+        runtime,
+        approval,
+        `用户取消了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕已保留。`,
+        delegationId,
+      );
+      return { status: 200, body: { approval: answered } };
+    }
+
+    const meta = runtime.desktopScreens.resolve(spec.screenId);
+    if (!meta) {
+      const answered: Approval = {
+        ...latest,
+        status: "answered",
+        chosen: "A",
+        answeredAt: new Date().toISOString(),
+      };
+      store.saveApproval(answered);
+      if (answered.groupId) runtime.groups.publish(answered.groupId);
+      bus.emit({ type: "approval", approval: answered });
+      await routeAnswer(
+        runtime,
+        approval,
+        `用户确认了删除长期屏幕「${spec.name}」（${spec.screenId}），该屏幕此前已删除。`,
+        delegationId,
+      );
+      return { status: 200, body: { approval: answered } };
+    }
+    if (meta.assistantId !== approval.assistantId || meta.kind !== "named") {
+      return { status: 409, body: { error: t("目标屏幕归属或类型不匹配，无法删除。") } };
+    }
+
+    const requestingDesktop = runtime.router.sessionDesktop(approval.assistantId, placeOf(approval));
+    try {
+      await runtime.desktopScreens.assertDeletable(meta.id, { ignoreSession: requestingDesktop });
+    } catch (error) {
+      if (error instanceof DesktopScreenError) {
+        return { status: error.status, body: { error: error.message } };
+      }
+      return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+    }
+
+    const primaryId = runtime.desktopScreens.primaryScreenId(approval.assistantId);
+    const switchedSelf = requestingDesktop?.screenId === meta.id;
+    if (switchedSelf) {
+      await requestingDesktop.switchScreen(primaryId);
+    }
+    try {
+      await runtime.desktopScreens.deleteScreen(meta.id);
+    } catch (error) {
+      if (switchedSelf && !requestingDesktop.isDisposed && runtime.desktopScreens.resolve(meta.id)) {
+        await requestingDesktop.switchScreen(meta.id).catch(() => undefined);
+      }
+      if (error instanceof DesktopScreenError) {
+        return { status: error.status, body: { error: error.message } };
+      }
+      return { status: 502, body: { error: error instanceof Error ? error.message : String(error) } };
+    }
+
+    // 同屏幕若还有其他待答删除确认卡，一并标记失效避免重复卡片滞留
+    for (const pending of store.pendingApprovals()) {
+      if (pending.id === approval.id || pending.status !== "pending") continue;
+      if (pending.desktopScreenDelete?.screenId !== meta.id) continue;
+      const expired: Approval = { ...pending, status: "expired" };
+      store.saveApproval(expired);
+      bus.emit({ type: "approval", approval: expired });
+    }
+
+    const answered: Approval = {
+      ...latest,
+      status: "answered",
+      chosen: "A",
+      answeredAt: new Date().toISOString(),
+    };
+    store.saveApproval(answered);
+    if (answered.groupId) runtime.groups.publish(answered.groupId);
+    bus.emit({ type: "approval", approval: answered });
+    await routeAnswer(
+      runtime,
+      approval,
+      `用户确认删除了长期屏幕「${meta.name ?? spec.name}」（${meta.id}），已删除并清除其浏览器数据。${switchedSelf ? `当前会话已切回主屏（${primaryId}）。` : ""}`,
+      delegationId,
+    );
+    return { status: 200, body: { approval: answered } };
+  } finally {
+    desktopScreenDeleteInFlight.delete(approval.id);
+  }
+}
+
 /** 答复审批卡：记答案、写 always 规则、叫醒阻塞的 Worker 或把答案推回 Router。 */
 export async function answerApproval(runtime: HobRuntime, approvalId: string, input: AnswerApprovalBody): Promise<ActionResult> {
   const { store, bus, router, jobs } = runtime;
@@ -912,6 +1040,7 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
   if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
   if (approval.app) return runtime.apps.answerAccess(approval, input.key);
   if (approval.appRelease) return answerAppReleaseApproval(runtime, approval, input.key);
+  if (approval.desktopScreenDelete) return answerDesktopScreenDeleteApproval(runtime, approval, input);
   if (input.self && approval.login) return switchLoginToSelf(runtime, approval);
   if (approval.login?.fillNewPassword) return answerFillNewPasswordApproval(runtime, approval, input);
   if (approval.login?.fillLogin) return answerFillLoginApproval(runtime, approval, input);

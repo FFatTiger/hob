@@ -31,6 +31,7 @@ import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
+import { validateStartJobDesktopConfig } from "./desktop-screen-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
@@ -48,7 +49,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAddPasskeyTool, registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAddPasskeyTool, registerAskTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { scriptToolList } from "./script-tools.ts";
@@ -438,6 +439,35 @@ export class JobManager {
       ...(hasImageFiles(input.files) ? { hasImages: true } : {}),
     });
     const id = this.nextJobId();
+    let resolvedDesktop: JobDesktopConfig | undefined;
+    let createdEphemeralId: string | undefined;
+    if (input.desktop) {
+      const validatedDesktop = await validateStartJobDesktopConfig(this.runtime, assistantId, input.desktop, {
+        checkCapability: true,
+        signal,
+      });
+      signal?.throwIfAborted();
+      const waitingOnPredecessors = after.some((depId) => this.store.job(depId)?.status !== "done");
+      if (validatedDesktop?.mode === "ephemeral" && !waitingOnPredecessors) {
+        const created = await this.runtime.desktopScreens.createScreen({
+          assistantId,
+          kind: "ephemeral",
+          name: this.jobScreenName(input.title),
+          loginIsolation: validatedDesktop.loginIsolation ?? "shared",
+          owner: { kind: "job", jobId: id, title: input.title },
+        });
+        createdEphemeralId = created.id;
+        resolvedDesktop = { mode: "ephemeral", screenId: created.id, loginIsolation: created.loginIsolation };
+      } else {
+        resolvedDesktop = validatedDesktop;
+      }
+      if (signal?.aborted) {
+        if (createdEphemeralId) {
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id }).catch(() => undefined);
+        }
+        signal.throwIfAborted();
+      }
+    }
     const durations = input.routineId ? (this.store.routine(input.routineId)?.runs ?? [])
       .filter((run) => run.status === "done" && run.durationMs !== undefined && Number.isFinite(run.durationMs) && run.durationMs >= 0)
       .slice(0, 5).map((run) => run.durationMs!).sort((a, b) => a - b) : [];
@@ -473,12 +503,19 @@ export class JobManager {
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       ...(input.appPublish ? { appPublish: input.appPublish } : {}),
-      ...(input.desktop ? { desktop: { ...input.desktop } } : {}),
+      ...(resolvedDesktop ? { desktop: resolvedDesktop } : {}),
     };
     this.store.saveJob(job);
     input.onEnqueued?.();
     if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
-    await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    try {
+      await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    } catch (error) {
+      if (createdEphemeralId) {
+        await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id }).catch(() => undefined);
+      }
+      throw error;
+    }
     if (signal?.aborted) {
       await this.finish(job.id, "stopped", undefined, t("创建任务调用已中止"));
       signal.throwIfAborted();
@@ -708,6 +745,9 @@ export class JobManager {
           allowedWriteRoots: workerWriteRoots,
           canWrite: sediment || abilities.write,
         }));
+        if (!sediment) {
+          customTools.push(registerDesktopScreenTool(this.runtime, job.id, desktop));
+        }
       }
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
@@ -1411,6 +1451,18 @@ export class JobManager {
 
   workerDesktop(jobId: string): DesktopToolSession | undefined {
     return this.workers.get(jobId)?.desktop;
+  }
+
+  /** 返回当前活跃 Worker 中正在绑定某块云桌面屏幕的任务（供删屏占用护栏使用）。 */
+  activeJobUsingScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    for (const [id, worker] of this.workers) {
+      if (ignoreJobId && id === ignoreJobId) continue;
+      if (worker.stopped) continue;
+      if (worker.desktop?.screenId === screenId) {
+        return this.store.job(id) ?? worker.job;
+      }
+    }
+    return undefined;
   }
 
   /** 钉住或取消钉住任务工作目录；已清理过的任务不能再打开。 */

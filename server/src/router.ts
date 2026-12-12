@@ -1845,14 +1845,19 @@ export class RouterManager {
       const parsed = parseReply(clean);
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
       const interactiveIds: string[] = [];
+      const issues = [...parsed.issues];
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
         if (!cardNeedsRecord(s.card)) return [null];
-        const id = this.recordInlineCard(assistantId, state.place, s.card);
-        if (cardIsInteractive(s.card)) interactiveIds.push(id);
-        return [id];
+        const recorded = this.recordInlineCard(assistantId, state.place, s.card);
+        if (!recorded.ok) {
+          issues.push({ severity: "error", code: "card_invalid", message: `卡片「${cardTitle(s.card) || "未命名"}」未通过校验，已按只读显示：${recorded.error}` });
+          return [null];
+        }
+        if (cardIsInteractive(s.card)) interactiveIds.push(recorded.id);
+        return [recorded.id];
       });
-      this.noteCardIssues(state, parsed.issues);
+      this.noteCardIssues(state, issues);
       // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
       if (interactiveIds.length) {
         state.turnDispatched = true;
@@ -2441,12 +2446,13 @@ export class RouterManager {
   }
 
   /**
-   * 回复正文里写的一张交互卡片：建记录（状态、提交的值都在它上面），不另往时间线加条目——卡片就在那条回复里显示。
+   * 回复正文里写的一张交互卡片：先做完整校验，校验失败不建可交互记录（前端按只读显示），返回失败原因记给模型下一轮看。
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
-  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
+  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): { ok: true; id: string } | { ok: false; error: string } {
     const validated = validateCard(card);
-    const prepared = prepareCardActions(validated.ok ? validated.value.card : card);
+    if (!validated.ok) return { ok: false, error: validated.error.error };
+    const prepared = prepareCardActions(validated.value.card);
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "assistant", assistantId },
@@ -2460,7 +2466,7 @@ export class RouterManager {
     const safe = redactDeep(record);
     this.store.saveCard(safe);
     this.bus.emit({ type: "card", card: safe });
-    return record.id;
+    return { ok: true, id: record.id };
   }
 
   /** 查出这个对话里自助手上一轮以后被用户改过的卡片字段（问题卡、活卡片都算），拼成发给模型的事实。 */

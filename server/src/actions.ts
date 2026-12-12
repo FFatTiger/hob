@@ -15,7 +15,7 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, describeCardActions, validateCard, type PluginCardSettlement } from "./cards.ts";
+import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
@@ -591,6 +591,21 @@ function validateCardSubmitRequired(record: CardRecord, combined: Record<string,
   return undefined;
 }
 
+function jsonByteLength(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function checkFieldByteLimit(name: string, value: unknown): string | undefined {
+  if (jsonByteLength(value) > MAX_CARD_FIELD_BYTES) {
+    return `卡片字段「${name}」内容不能超过 ${MAX_CARD_FIELD_BYTES} 字节`;
+  }
+  return undefined;
+}
+
 /** 保存助手卡片的字段值：只存值并同步给其他设备，不叫醒模型。 */
 export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardValuesRequest): ActionResult {
   const { store, bus } = runtime;
@@ -599,9 +614,14 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
   if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` } };
+  }
 
   const entries = Object.entries(input.values);
   for (const [name, value] of entries) {
+    const sizeErr = checkFieldByteLimit(name, value);
+    if (sizeErr) return { status: 413, body: { error: sizeErr } };
     const error = validateCardFieldValue(record, name, value);
     if (error) return { status: 400, body: { error } };
   }
@@ -631,6 +651,9 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
     valuesEditedAt: nextEditedAt,
     updatedAt: now,
   };
+  if (jsonByteLength(updated) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
+  }
   store.saveCard(updated);
   recordCardPatchClient(runtime, cardId, updated.version!, typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined);
   bus.emit({ type: "card", card: updated });
@@ -688,6 +711,9 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
   if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (jsonByteLength(input) > MAX_CARD_ACTION_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` } };
+  }
   if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
   if (input.version !== undefined && (typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 0)) {
@@ -726,6 +752,8 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   }
   if (fields) {
     for (const [fieldName, fieldVal] of Object.entries(fields)) {
+      const sizeErr = checkFieldByteLimit(fieldName, fieldVal);
+      if (sizeErr) return { status: 413, body: { error: sizeErr } };
       const err = validateCardFieldValue(record, fieldName, fieldVal, { strict: false });
       if (err) return { status: 400, body: { error: err } };
     }
@@ -803,6 +831,9 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
     pendingDelivery,
     updatedAt: now,
   };
+  if (jsonByteLength(publicCardRecord(answered)) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
+  }
   store.saveCard(answered);
   const publicAnswered = { ...answered };
   delete publicAnswered.pendingDelivery;

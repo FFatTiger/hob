@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { formatCardIssues } from "../../shared/inline-cards.ts";
 import { answerCard, saveCardValues } from "../src/actions.ts";
+import { createApp } from "../src/http.ts";
 import { createRuntime } from "../src/runtime.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
@@ -446,6 +448,105 @@ describe("425 卡片作答完整性 · 服务端", () => {
       expect(locked.values?.plan__custom).toBeUndefined();
       expect(locked.result?.values?.plan__custom).toBeUndefined();
       expect(locked.result?.fields?.plan__custom).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("第 9 条：两个接口分别限制请求体、单个字段与合并后整条记录大小", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: "test" }),
+      });
+      const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+      const fieldsXml = Array.from({ length: 12 }, (_, i) => `<input name="f${i}" label="字段${i}" type="multiline" />`).join("\n");
+      const reply = `<card title="容量测试卡">\n${fieldsXml}\n<button primary submit>提交</button>\n</card>`;
+      hob.faux.setResponses([text(reply)]);
+      await hob.runtime.router.send("hob", { text: "发一张多字段卡" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+      const btnId = record.actions![0]!.id;
+
+      // 1. 两个 HTTP 接口分别限制请求体（超过 64 KB 返回 413）
+      const hugeBody = JSON.stringify({ values: { f0: "x".repeat(70 * 1024) } });
+      const patchTooLarge = await app.request(`/api/cards/${record.id}/values`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: hugeBody,
+      });
+      expect(patchTooLarge.status).toBe(413);
+
+      const postTooLarge = await app.request(`/api/cards/${record.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ action: { tag: "button" }, action_id: btnId, form_value: { f0: "x".repeat(70 * 1024) } }),
+      });
+      expect(postTooLarge.status).toBe(413);
+
+      // 2. 单个字段超过上限（16 KB）被两个接口拒绝（413）
+      const overField = "a".repeat(20 * 1024);
+      expect(saveCardValues(hob.runtime, record.id, { values: { f0: overField } }).status).toBe(413);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: btnId, form_value: { f0: overField } })).status).toBe(413);
+
+      // 3. 单个字段合规但多次合并后整条记录超过上限（160 KB）时拒绝（413）
+      const chunk = "b".repeat(15 * 1024);
+      let hitLimit = false;
+      for (let i = 0; i < 12; i += 1) {
+        const res = saveCardValues(hob.runtime, record.id, { values: { [`f${i}`]: chunk } });
+        if (res.status === 413) {
+          hitLimit = true;
+          break;
+        }
+        expect(res.status).toBe(200);
+      }
+      expect(hitLimit).toBe(true);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("第 9 条：建记录前校验失败时不建可交互记录（只读显示），原因写进下一轮反馈；长反馈合并同类错误", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
+      const toggles = Array.from({ length: 201 }, (_, i) => `<toggle name="t${i}" label="第 ${i} 项" />`).join("\n");
+      const oversizedCard = `<card title="超大清单">\n${toggles}\n</card>`;
+      hob.faux.setResponses([text(oversizedCard)]);
+      await hob.runtime.router.send("hob", { text: "列 201 项" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+
+      // 校验失败：不建记录、不推交互通知、原因记入 hob.context
+      expect(hob.runtime.store.cards()).toEqual([]);
+      expect(push.mock.calls.some((call) => (call[0] as { body?: string }).body?.includes("等待你的操作"))).toBe(false);
+      await waitFor(() => {
+        const raw = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+        return raw.includes("hob.context") && raw.includes("200");
+      });
+
+      // 群聊路径同样不建可交互记录
+      const grp = hob.runtime.groups.create({ name: "校验群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([text(oversizedCard)]);
+      await hob.runtime.groups.send(grp.id, { text: "群里也列 201 项" });
+      await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && !item.streaming));
+      await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+      expect(hob.runtime.store.cards()).toEqual([]);
+
+      // 长写法反馈合并同类错误并控制总长度
+      const manyIssues = [
+        ...Array.from({ length: 30 }, () => ({ severity: "warning" as const, code: "unknown_attr", message: "不认识属性 foo，已忽略" })),
+        ...Array.from({ length: 40 }, (_, i) => ({ severity: "warning" as const, code: "unknown_icon", message: `图标 icon-${i} 不在常用列表里，已省略` })),
+      ];
+      const formatted = formatCardIssues(manyIssues);
+      expect(formatted).toContain("共 30 处");
+      expect(formatted).toContain("另有");
+      expect(formatted.length).toBeLessThanOrEqual(2000);
     } finally {
       hob.close();
     }

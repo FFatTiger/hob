@@ -17,6 +17,11 @@ export type PluginCardSettlement = { result: CardActionResult } | { unavailable:
 
 export const MAX_CARD_BYTES = 100 * 1024;
 export const MAX_CARD_ELEMENTS = 200;
+/** 卡片提交/存值接口的请求体、单字段与合并后记录大小上限。 */
+export const MAX_CARD_ACTION_BODY_BYTES = 64 * 1024;
+export const MAX_CARD_VALUES_BODY_BYTES = 64 * 1024;
+export const MAX_CARD_FIELD_BYTES = 16 * 1024;
+export const MAX_CARD_RECORD_BYTES = 160 * 1024;
 const ELEMENT_ID = /^[A-Za-z][A-Za-z0-9_]{0,19}$/;
 const CARD_TAGS = new Set([
   "markdown", "div", "hr", "img", "table", "form", "column_set", "collapsible_panel", "interactive_container",

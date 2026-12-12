@@ -1524,10 +1524,15 @@ export class GroupManager {
     const cardSegments = parsed.segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
     if (!cardSegments.length) return { cards: [], interactive: false };
     let interactive = false;
+    const issues = [...parsed.issues];
     const cards = cardSegments.map((segment) => {
       if (!cardNeedsRecord(segment.card)) return null;
       const validated = validateCard(segment.card);
-      const prepared = prepareCardActions(validated.ok ? validated.value.card : segment.card);
+      if (!validated.ok) {
+        issues.push({ severity: "error", code: "card_invalid", message: `卡片「${cardTitle(segment.card) || "未命名"}」未通过校验，已按只读显示：${validated.error.error}` });
+        return null;
+      }
+      const prepared = prepareCardActions(validated.value.card);
       const record: CardRecord = {
         id: newId("c-"),
         owner: { type: "assistant", assistantId },
@@ -1547,7 +1552,7 @@ export class GroupManager {
       }
       return record.id;
     });
-    const note = formatCardIssues(parsed.issues);
+    const note = formatCardIssues(issues);
     if (note) void this.runtime.router.remember(assistantId, note, { groupId: gid }).catch((error) => console.error("记卡片写法问题失败：", error));
     return { cards, interactive };
   }

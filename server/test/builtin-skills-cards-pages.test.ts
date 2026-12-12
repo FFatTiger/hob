@@ -67,6 +67,19 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
   <part label="测试" value="10" sub="含回归" />
   <part label="文档" value="6" />
 </share>
+<trend title="每日订单" unit="单" labels="周一|周二|周三|周四" values="86|74|92|101" />
+<trend style="bar" unit="杯" labels="第1周|第2周|第3周">
+  <series label="白班" values="620|655|611" />
+  <series label="晚班" values="380|420|455" />
+</trend>
+<bars title="各片区排班" unit="人" sort="desc">
+  <part label="东区" value="24" sub="含两名新同事" />
+  <part label="西区" value="18" />
+</bars>
+<timeline title="发布经过">
+  <event time="20:12" title="灰度出现告警" tone="danger" />
+  <event time="20:26" title="停掉灰度" tone="active" />
+</timeline>
 <item icon="doc" title="接口联调" sub="已完成" badge="完成" tone="success" />
 <item icon="alert" title="集成测试" sub="还差 3 个用例" value="80%" />
 <item icon="clock" title="补测试" sub="明天开始">
@@ -126,6 +139,7 @@ describe("自带技能 hob-cards 与 hob-pages", () => {
     collect(card!.body.elements);
     expect(tags).toEqual(new Set([
       "stat", "progress", "share", "item", "callout", "table", "hr", "column_set", "markdown", "collapsible_panel",
+      "trend", "bars", "timeline",
       "select_static", "multi_select_static", "input", "date_picker", "picker_time", "picker_datetime", "checker", "button",
     ]));
     // 技能里提到的图标名都能用

@@ -1490,6 +1490,34 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           i = next;
           continue;
         }
+        case "series":
+        case "point": {
+          // 落单的 <series>/<point>（没写在 <trend> 里）：连着写的几条并成一个趋势
+          let cursor = i;
+          let groupRaw = "";
+          while (cursor < len) {
+            let k = cursor;
+            while (k < len && /\s/.test(body[k]!)) k += 1;
+            const tag = scanTagAt(body, k);
+            if (!tag || (tag.name !== "series" && tag.name !== "point" && tag.name !== "line")) break;
+            let tagInner = "";
+            let tagNext = tag.end;
+            if (!tag.selfClosing) {
+              const found = findMatchingClose(body, tag.end, tag.name, ctx.streaming);
+              tagInner = found.closed ? found.body : "";
+              tagNext = found.end;
+            }
+            groupRaw += `${tag.raw}${tagInner}${tag.selfClosing ? "" : `</${tag.name}>`}\n`;
+            cursor = tagNext;
+          }
+          const els = trendElements(ctx, {}, groupRaw, undefined);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = cursor;
+          continue;
+        }
         case "trend":
         case "line":
         case "trendline": {
@@ -1514,6 +1542,33 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             for (const el of els) push(el);
           }
           i = next;
+          continue;
+        }
+        case "event": {
+          // 落单的 <event>（没写在 <timeline> 里）：连着写的几件并成一条时间线
+          let cursor = i;
+          let groupRaw = "";
+          while (cursor < len) {
+            let k = cursor;
+            while (k < len && /\s/.test(body[k]!)) k += 1;
+            const tag = scanTagAt(body, k);
+            if (tag?.name !== "event") break;
+            let tagInner = "";
+            let tagNext = tag.end;
+            if (!tag.selfClosing) {
+              const found = findMatchingClose(body, tag.end, "event", ctx.streaming);
+              tagInner = found.closed ? found.body : "";
+              tagNext = found.end;
+            }
+            groupRaw += `${tag.raw}${tagInner}${tag.selfClosing ? "" : "</event>"}\n`;
+            cursor = tagNext;
+          }
+          const els = timelineElements(ctx, {}, groupRaw, undefined);
+          if (els.length) {
+            flushProse();
+            for (const el of els) push(el);
+          }
+          i = cursor;
           continue;
         }
         case "timeline":

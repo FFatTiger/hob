@@ -268,10 +268,11 @@ export interface HobApi {
   rollbackGeneralSkill(name: string): Promise<AssistantSkill>;
   desktop(): Promise<DesktopView>;
   desktopScreens(): Promise<DesktopScreensView>;
+  deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
-  openDesktopBrowser(assistantId: string): Promise<{ ok: true }>;
+  openDesktopBrowser(target: string | { assistantId?: string; screen?: string }): Promise<{ ok: true }>;
   plugins(): Promise<PluginsView>;
   pluginCatalog(): Promise<PluginCatalogView>;
   installPlugin(id: string, source?: string): Promise<PluginView>;
@@ -566,6 +567,11 @@ export const realApi: HobApi = {
   rollbackGeneralSkill: (name) => req<AssistantSkill>(`/api/skills/${encodeURIComponent(name)}/rollback`, { method: "POST" }),
   desktop: () => req<DesktopView>("/api/desktop"),
   desktopScreens: () => req<DesktopScreensView>("/api/desktop/screens"),
+  deleteDesktopScreen: (id, client) =>
+    req<{ ok: true; remoteDeleted: boolean }>(
+      `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
+      { method: "DELETE" },
+    ),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),
   testDesktop: () => req<DesktopTestResult>("/api/desktop/test", json({})),
   backup: () => req<BackupView>("/api/backup"),
@@ -581,7 +587,14 @@ export const realApi: HobApi = {
   inspectBackupArchive: (archiveName, password) => req<BackupInspectResult>("/api/backup/inspect", json({ archiveName, ...(password ? { password } : {}) })),
   restoreBackup: (body) => req<{ pending: BackupPendingRestore; preRestoreArchiveName?: string; view: BackupView }>("/api/backup/restore", json(body)),
   cancelBackupRestore: () => req<{ view: BackupView }>("/api/backup/restore", { method: "DELETE" }),
-  openDesktopBrowser: (assistantId) => req<{ ok: true }>("/api/desktop/browser", json({ assistantId })),
+  openDesktopBrowser: (target) => {
+    const body = typeof target === "string"
+      ? { assistantId: target }
+      : target.screen
+        ? { screen: target.screen }
+        : { assistantId: target.assistantId };
+    return req<{ ok: true }>("/api/desktop/browser", json(body));
+  },
   plugins: () => req<PluginsView>("/api/plugins"),
   pluginCatalog: () => req<PluginCatalogView>("/api/plugins/catalog"),
   installPlugin: (id, source) => req<PluginView>(`/api/plugins/${encodeURIComponent(id)}/install`, json({ source })),

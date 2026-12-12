@@ -525,3 +525,86 @@ describe("426-4: 写完等用户的卡，这一轮就停", () => {
     }
   });
 });
+
+describe("426-5: 自动修复不能改变交互", () => {
+  it("展示类宽容修复（# 标题、生造图标、漏写展示闭合标签、单卡代码围栏）不破坏交互", async () => {
+    const fencedDisplayRepair = [
+      "```xml",
+      "<card>",
+      "# 巡检确认",
+      '<item icon="nonexistent" title="节点 A" value="正常" />',
+      '<callout tone="warning">注意磁盘水位',
+      '<choice name="act" options="扩容|观察" />',
+      "<button primary submit>确定</button>",
+      "</card>",
+      "```",
+    ].join("\n");
+    const parsed = parseReply(fencedDisplayRepair);
+    const seg = parsed.segments[0]!;
+    if (seg.type !== "card") throw new Error("expected card");
+    expect(seg.closed).toBe(true);
+    expect(seg.interactionBroken).toBe(false);
+
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([text(fencedDisplayRepair)]);
+      await hob.runtime.router.send("hob", { text: "帮我确认" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.cards?.length));
+      expect(hob.runtime.store.cards()).toHaveLength(1);
+      expect(hob.runtime.store.cards()[0]?.card.header?.title).toBe("巡检确认");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("自动修复改变了按钮类型、字段集合或数值对应位置时，交互部分只读并记 issue", async () => {
+    const brokenCases: Array<{ name: string; markup: string; expectedIssue: string }> = [
+      {
+        name: "按钮同时写 url 和 action",
+        markup: '<card title="审批"><input name="note" /><button url="https://example.org/" action="approve">通过</button></card>',
+        expectedIssue: "button_url_submit_conflict",
+      },
+      {
+        name: "未知容器吞掉内部字段",
+        markup: '<card title="审批"><fieldset><input name="extra" label="补充" /></fieldset><choice name="ok" options="同意|拒绝" /></card>',
+        expectedIssue: "unknown_tag",
+      },
+      {
+        name: "趋势图 values 有空位导致数值错位",
+        markup: '<card title="预算审批"><trend labels="一月|二月|三月|四月" values="10||20|30" /><button primary>批准</button></card>',
+        expectedIssue: "trend_empty_slot",
+      },
+      {
+        name: "趋势图 labels 与 values 数量对不上",
+        markup: '<card title="预算审批"><trend labels="一月|二月|三月|四月" values="10|20|30" /><button primary>批准</button></card>',
+        expectedIssue: "trend_labels_mismatch",
+      },
+      {
+        name: "stat trend 有空位导致走势错位",
+        markup: '<card title="指标确认"><stat label="日活" value="120" trend="100,,110,120" /><button primary>确认</button></card>',
+        expectedIssue: "stat_trend_empty_slot",
+      },
+    ];
+
+    for (const tc of brokenCases) {
+      const parsed = parseReply(tc.markup);
+      const seg = parsed.segments[0]!;
+      if (seg.type !== "card") throw new Error(`${tc.name}: expected card`);
+      expect(seg.interactionBroken, tc.name).toBe(true);
+      expect(parsed.issues.some((i) => i.code === tc.expectedIssue), tc.name).toBe(true);
+      expect(parsed.issues.some((i) => i.code === "interaction_readonly"), tc.name).toBe(true);
+
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        hob.faux.setResponses([text(tc.markup)]);
+        await hob.runtime.router.send("hob", { text: "请看" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+        expect(hob.runtime.store.cards(), tc.name).toEqual([]);
+      } finally {
+        hob.close();
+      }
+    }
+  });
+});

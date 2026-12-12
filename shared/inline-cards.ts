@@ -600,6 +600,10 @@ export function badgeToneName(raw: string | undefined): CardBadgeTone {
 function statTrend(ctx: Ctx, raw: string | undefined): number[] | undefined {
   const trimmed = trim(raw);
   if (!trimmed) return undefined;
+  if (!ctx.streaming && (/[|｜,，;；]\s*[|｜,，;；]|^[|｜,，;；]|[|｜,，;；]$/.test(trimmed))) {
+    issue(ctx, "stat_trend_empty_slot", `<stat> 的 trend 里有空位（${trimmed}），可能改变数值对应的位置；请去掉空位或改用列表`);
+    ctx.interactionBroken = true;
+  }
   const tokens = trimmed.split(/[|｜,，;；\s]+/).map((item) => item.trim()).filter(Boolean);
   const values = tokens.map((token) => parseNumericToken(token)?.num);
   const bad = tokens.filter((_, idx) => values[idx] === undefined);
@@ -826,6 +830,7 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
   const hasUrl = Object.prototype.hasOwnProperty.call(attrs, "url");
   const rawUrl = trim(attrStr(attrs, "url"));
   const hasSubmit = attrFlag(attrs, "submit");
+  const action = trim(attrStr(attrs, "action"));
   const variant = trim(attrStr(attrs, "variant"))?.toLowerCase();
   let type: CardButton["type"] | undefined;
   if (attrFlag(attrs, "danger") || variant === "danger") type = "danger";
@@ -833,8 +838,9 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
   else if (attrFlag(attrs, "ghost") || variant === "text" || variant === "ghost") type = "text";
   else if (variant && variant !== "secondary" && variant !== "default") issue(ctx, "invalid_variant", `<button> 的 variant="${variant}" 不认识，按次要按钮显示（可选 primary、secondary、text、danger）`);
   if (hasUrl) {
-    if (hasSubmit) {
-      issue(ctx, "button_url_submit_conflict", `按钮「${label}」同时写了 url 和 submit：链接只打开网址、不会提交表单，已按链接处理`);
+    if (hasSubmit || action) {
+      const conflict = hasSubmit && action ? "submit 和 action" : hasSubmit ? "submit" : "action";
+      issue(ctx, "button_url_submit_conflict", `按钮「${label}」同时写了 url 和 ${conflict}：链接只打开网址、不会提交表单或回传动作，已按链接处理`);
       ctx.interactionBroken = true;
     }
     if (rawUrl && HTTP_URL.test(rawUrl)) {
@@ -853,7 +859,6 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
       invalid_url: rawUrl ?? "",
     };
   }
-  const action = trim(attrStr(attrs, "action"));
   return {
     tag: "button",
     text: label,
@@ -1160,14 +1165,18 @@ function trendStyle(ctx: Ctx, raw: string | undefined): CardTrendStyle {
   return mapped;
 }
 
-/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分。 */
-const splitTrendList = (raw: string | undefined): string[] => {
+/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分；同时记下是否折叠了空位。 */
+const splitTrendRaw = (raw: string | undefined): { items: string[]; hasEmptySlot: boolean } => {
   const trimmed = raw?.trim();
-  if (!trimmed) return [];
-  if (/[|｜;；]/.test(trimmed)) return trimmed.split(/[|｜;；]+/).map((item) => item.trim()).filter(Boolean);
+  if (!trimmed) return { items: [], hasEmptySlot: false };
+  if (/[|｜;；]/.test(trimmed)) {
+    const parts = trimmed.split(/[|｜;；]/).map((item) => item.trim());
+    return { items: parts.filter(Boolean), hasEmptySlot: parts.some((item) => !item) };
+  }
   // 整串就是一个带千分位的数（如 1,240）时不拆
-  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return [trimmed];
-  return trimmed.split(/[,，]+/).map((item) => item.trim()).filter(Boolean);
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return { items: [trimmed], hasEmptySlot: false };
+  const parts = trimmed.split(/[,，]/).map((item) => item.trim());
+  return { items: parts.filter(Boolean), hasEmptySlot: parts.some((item) => !item) };
 };
 
 interface RawTrendEntry { label?: string; token: string }
@@ -1202,7 +1211,9 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
   const title = trim(attrStr(attrs, "title", "label"));
   const unit = trim(attrStr(attrs, "unit"));
   const style = trendStyle(ctx, trim(attrStr(attrs, "style", "type")));
-  let labels = splitTrendList(attrStr(attrs, "labels"));
+  const parsedLabels = splitTrendRaw(attrStr(attrs, "labels"));
+  let labels = parsedLabels.items;
+  let hasEmptySlot = parsedLabels.hasEmptySlot;
   const series: RawTrendSeries[] = [];
   const loosePoints: Array<{ label?: string; token: string; series?: string }> = [];
 
@@ -1220,9 +1231,12 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
         }
         unknownAttrs(ctx, "series", child.attrs);
         const seriesLabel = trim(attrStr(child.attrs, "label", "name", "title"));
-        const seriesLabels = splitTrendList(attrStr(child.attrs, "labels"));
-        if (!labels.length && seriesLabels.length) labels = seriesLabels;
-        const values = splitTrendList(attrStr(child.attrs, "values"));
+        const parsedSeriesLabels = splitTrendRaw(attrStr(child.attrs, "labels"));
+        if (parsedSeriesLabels.hasEmptySlot) hasEmptySlot = true;
+        if (!labels.length && parsedSeriesLabels.items.length) labels = parsedSeriesLabels.items;
+        const parsedValues = splitTrendRaw(attrStr(child.attrs, "values"));
+        if (parsedValues.hasEmptySlot) hasEmptySlot = true;
+        const values = parsedValues.items;
         const points = values.length ? [] : trendPointEntries(cInner, ctx);
         series.push({
           ...(seriesLabel ? { label: seriesLabel } : {}),
@@ -1265,8 +1279,14 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
     }
     if (named) issue(ctx, "trend_series_points", "<trend> 里用 <point series=\"名字\"> 分了几条线，已兼容；规范写法是 <series label=\"名字\" values=\"12|15|11\" />");
   } else if (!series.length) {
-    const values = splitTrendList(attrStr(attrs, "values"));
-    if (values.length) series.push({ entries: values.map((token): RawTrendEntry => ({ token })) });
+    const parsedValues = splitTrendRaw(attrStr(attrs, "values"));
+    if (parsedValues.hasEmptySlot) hasEmptySlot = true;
+    if (parsedValues.items.length) series.push({ entries: parsedValues.items.map((token): RawTrendEntry => ({ token })) });
+  }
+
+  if (hasEmptySlot && !ctx.streaming) {
+    issue(ctx, "trend_empty_slot", "<trend> 的 labels 或 values 里有空位，折叠后会改变数值对应的位置；缺测请写清或改用列表");
+    ctx.interactionBroken = true;
   }
 
   if (!series.length || series.every((item) => !item.entries.length)) {
@@ -1277,6 +1297,7 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
   const bad: string[] = [];
   const points: CardTrendSeries[] = [];
   let labelsShort = false;
+  let labelsLong = false;
   for (const raw of series) {
     const built: CardTrendPoint[] = [];
     raw.entries.forEach((entry, idx) => {
@@ -1285,12 +1306,21 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
       if (!parsed) bad.push(`${label}=${entry.token || "（空）"}`);
       else built.push({ label, value: parsed.num, ...(parsed.raw ? { raw_value: parsed.raw } : {}) });
     });
-    if (raw.entries.some((entry) => entry.label === undefined) && labels.length < raw.entries.length) labelsShort = true;
+    const usesOuterLabels = raw.entries.some((entry) => entry.label === undefined);
+    if (usesOuterLabels && labels.length < raw.entries.length) labelsShort = true;
+    if (usesOuterLabels && labels.length > raw.entries.length) labelsLong = true;
     points.push({ ...(raw.label ? { label: raw.label } : {}), points: built });
   }
   if (labelsShort) {
     if (!labels.length) issue(ctx, "trend_labels_missing", '<trend> 没写 labels（横轴的时间），已用序号顶替；写成 labels="1月|2月|3月"');
-    else issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+    else {
+      issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+      if (!ctx.streaming) ctx.interactionBroken = true;
+    }
+  }
+  if (labelsLong && !ctx.streaming) {
+    issue(ctx, "trend_labels_mismatch", "<trend> 的 labels 比数据点多，数值和标签位置可能对不上；labels 用 | 隔开，和点一样多");
+    ctx.interactionBroken = true;
   }
   if (bad.length) {
     issue(ctx, "trend_invalid_values", `<trend> 里有不是数字的值（${bad.join("、")}），没法画图，已按条目列出；value 请填数字`);
@@ -2054,6 +2084,9 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             prose += readable || open.raw;
           } else {
             const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
+            if (found.closed && /<(?:input|choice|select|multiselect|date|time|datetime|toggle|checkbox|button|form)(?=[\s/>]|$)/i.test(found.body)) {
+              ctx.interactionBroken = true;
+            }
             prose += (found.closed ? found.body.trim() : open.raw);
             if (found.closed) { i = found.end; continue; }
           }

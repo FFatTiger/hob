@@ -3,7 +3,6 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { HobRuntime } from "./runtime.ts";
 import { validCookie } from "./http.ts";
-import { desktopProfile } from "./desktop-tools.ts";
 
 const CLIENT = /^[a-f0-9-]{36}$/;
 // 云桌面已启动的屏幕升级是毫秒级的。浏览器对同一 host:port 的 WebSocket 握手排队，这里挂着就会挡住 /api/events/ws，
@@ -18,8 +17,11 @@ export class DesktopControl {
     if (!screen) { screen = { owner: null, connections: new Map() }; this.screens.set(id, screen); }
     return screen;
   }
-  state(client: string, id = "hob") { const screen = this.screen(id); return { taken: screen.owner !== null, mine: screen.owner === client }; }
-  private emit(id: string) { this.runtime.bus.emit({ type: "desktop-control", screen: id, taken: this.screen(id).owner !== null }); }
+  state(client: string, id = "hob") {
+    const screen = this.screens.get(id);
+    return { taken: Boolean(screen && screen.owner !== null), mine: Boolean(screen && screen.owner !== null && screen.owner === client) };
+  }
+  private emit(id: string) { this.runtime.bus.emit({ type: "desktop-control", screen: id, taken: Boolean(this.screens.get(id)?.owner) }); }
   take(client: string, id = "hob") {
     const screen = this.screen(id);
     if (!CLIENT.test(client) || !screen.connections.has(client)) throw new Error("请先打开云桌面。");
@@ -30,11 +32,12 @@ export class DesktopControl {
     this.emit(id);
   }
   release(client: string, id = "hob") {
-    const screen = this.screen(id);
-    if (screen.owner !== client) throw new Error("当前设备没有接管云桌面。");
+    const screen = this.screens.get(id);
+    if (!screen || screen.owner !== client) throw new Error("当前设备没有接管云桌面。");
     screen.owner = null;
     if (screen.timer) clearTimeout(screen.timer);
     screen.timer = undefined;
+    if (!screen.connections.size) this.screens.delete(id);
     this.emit(id);
   }
   connected(client: string, id = "hob") {
@@ -43,18 +46,38 @@ export class DesktopControl {
     if (screen.owner === client && screen.timer) { clearTimeout(screen.timer); screen.timer = undefined; }
   }
   disconnected(client: string, id = "hob") {
-    const screen = this.screen(id);
+    const screen = this.screens.get(id);
+    if (!screen) return;
     const count = (screen.connections.get(client) ?? 1) - 1;
     if (count > 0) screen.connections.set(client, count);
     else {
       screen.connections.delete(client);
       if (screen.owner === client) {
-        screen.timer = setTimeout(() => { if (screen.owner === client && !screen.connections.has(client)) { screen.owner = null; this.emit(id); } }, 60_000);
+        screen.timer = setTimeout(() => {
+          const current = this.screens.get(id);
+          if (current === screen && screen.owner === client && !screen.connections.has(client)) {
+            screen.owner = null;
+            screen.timer = undefined;
+            if (!screen.connections.size) this.screens.delete(id);
+            this.emit(id);
+          }
+        }, 60_000);
         screen.timer.unref();
+      } else if (screen.owner === null && !screen.connections.size && !screen.timer) {
+        this.screens.delete(id);
       }
     }
   }
-  get taken() { return this.screen("hob").owner !== null; }
+  /** 删屏或归档助手时立刻清掉该屏幕的接管锁、连接计数与延迟释放定时器。 */
+  clearScreen(id: string) {
+    const screen = this.screens.get(id);
+    if (!screen) return;
+    const wasTaken = screen.owner !== null;
+    if (screen.timer) clearTimeout(screen.timer);
+    this.screens.delete(id);
+    if (wasTaken) this.runtime.bus.emit({ type: "desktop-control", screen: id, taken: false });
+  }
+  get taken() { return Boolean(this.screens.get("hob")?.owner); }
   dispose() { for (const screen of this.screens.values()) if (screen.timer) clearTimeout(screen.timer); this.screens.clear(); }
 }
 
@@ -125,7 +148,7 @@ export function createDesktopUpgrade(runtime: HobRuntime, options?: { handshakeT
     // 右栏预览：带标记只推画面，desktopd 不把它算作观看者；不带标记照旧算在看。
     const preview = requestUrl.searchParams.get("preview") === "1";
     if (!CLIENT.test(client) || !/^[a-z0-9-]{1,64}$/.test(screen)) return reject("400 Bad Request");
-    if (!runtime.store.assistants().some((assistant) => desktopProfile(assistant.id) === screen)) return reject("404 Not Found");
+    if (!runtime.desktopScreens.resolve(screen)) return reject("404 Not Found");
     let connection: { url: string; token: string };
     try { connection = runtime.desktop.connection(); } catch { return reject("503 Service Unavailable"); }
     const target = new URL(`/vnc/${screen}`, connection.url);

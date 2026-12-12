@@ -44,7 +44,8 @@ import { setPassword, assistantFilesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
-import { desktopProfile, desktopScreenUsers, openDesktopBrowser } from "./desktop-tools.ts";
+import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
+import { DesktopScreenError, SCREEN_ID_RE } from "./desktop-screens.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
@@ -394,19 +395,50 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return settingsErr(c, error);
     }
   });
-  const validScreen = (id: string) => runtime.store.assistants().some((assistant) => desktopProfile(assistant.id) === id);
-  app.get("/api/desktop/screens", (c) => c.json({
-    screens: runtime.desktopEvents.screens,
-    profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, desktopProfile(assistant.id)])),
-    users: desktopScreenUsers(runtime),
-    connected: runtime.desktopEvents.connected,
-  }));
+  const validScreen = (id: string) => Boolean(runtime.desktopScreens.resolve(id));
+  const desktopErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
+    const status = error instanceof DesktopScreenError ? error.status : fallback;
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
+  };
+  app.get("/api/desktop/screens", (c) => {
+    const maxScreens = runtime.desktopScreens.maxScreens();
+    const capabilities = runtime.desktopScreens.capabilities();
+    return c.json({
+      screens: runtime.desktopEvents.screens,
+      profiles: Object.fromEntries(runtime.store.assistants().map((assistant) => [assistant.id, runtime.desktopScreens.primaryScreenId(assistant.id)])),
+      catalog: runtime.desktopScreens.catalog(),
+      users: desktopScreenUsers(runtime),
+      connected: runtime.desktopEvents.connected,
+      ...(maxScreens !== undefined ? { maxScreens } : {}),
+      ...(capabilities !== undefined ? { capabilities } : {}),
+    });
+  });
   app.post("/api/desktop/screens/:id/start", async (c) => {
     const id = c.req.param("id");
-    if (!/^[a-z0-9-]{1,64}$/.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
     if (!validScreen(id)) return c.json({ error: "屏幕不存在。" }, 404);
-    try { await runtime.desktop.request(`/api/screens/${id}/start`, { method: "POST" }); return c.json({ ok: true }); }
-    catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
+    try { await runtime.desktopScreens.ensureScreenReady(id, "screen"); return c.json({ ok: true }); }
+    catch (error) { return desktopErr(c, error, 502); }
+  });
+  app.delete("/api/desktop/screens/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const body = await c.req.json().catch(() => ({})) as { client?: unknown };
+    const queryClient = c.req.query("client");
+    const allowReleaseClient = typeof queryClient === "string" && queryClient
+      ? queryClient
+      : typeof body.client === "string" && body.client
+        ? body.client
+        : undefined;
+    try {
+      const result = await runtime.desktopScreens.deleteScreen(id, {
+        allowPrimary: false,
+        ...(allowReleaseClient ? { allowReleaseClient } : {}),
+      });
+      return c.json({ ok: true, remoteDeleted: result.remoteDeleted });
+    } catch (error) {
+      return desktopErr(c, error, 502);
+    }
   });
   app.get("/api/desktop/control", (c) => {
     const screen = c.req.query("screen") ?? "hob";
@@ -416,12 +448,13 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/desktop/control", async (c) => {
     const body = await c.req.json().catch(() => ({})) as { client?: string; action?: string; screen?: string };
     const screen = typeof body.screen === "string" ? body.screen : "hob";
+    if (!validScreen(screen)) return c.json({ error: "屏幕不存在。" }, 404);
     try {
       if (body.action === "take") {
         runtime.desktopControl.take(body.client ?? "", screen);
       } else if (body.action === "release") {
         runtime.desktopControl.release(body.client ?? "", screen);
-        await runtime.desktop.request(`/api/screens/${screen}/browser/sync`, { method: "POST" });
+        await runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/browser/sync`, { method: "POST" });
       } else throw new Error("操作无效。");
       return c.json(runtime.desktopControl.state(body.client ?? "", screen));
     } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 409); }
@@ -431,17 +464,27 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     if (typeof body.client !== "string" || typeof body.screen !== "string" || !validScreen(body.screen) || typeof body.text !== "string" || !body.text || body.text.includes("\0") || new TextEncoder().encode(body.text).length > 512 * 1024) return c.json({ error: "文字或屏幕无效。" }, 400);
     if (!runtime.desktopControl.state(body.client, body.screen).mine) return c.json({ error: "当前设备没有接管云桌面。" }, 403);
     try {
-      await runtime.desktop.request(`/api/screens/${body.screen}/paste`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: body.text }) });
+      await runtime.desktop.request(`/api/screens/${encodeURIComponent(body.screen)}/paste`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: body.text }) });
       return c.json({ ok: true });
     } catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
   });
   // 用户接管时打开同一 profile 的 CDP 浏览器，浏览器和页面在接管期间保持不变。
   app.post("/api/desktop/browser", async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { assistantId?: unknown };
-    const id = typeof body.assistantId === "string" ? body.assistantId : "";
-    if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
-    try { await openDesktopBrowser(runtime, id); return c.json({ ok: true }); }
-    catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 502); }
+    const body = await c.req.json().catch(() => ({})) as { screen?: unknown; assistantId?: unknown };
+    let screenId = "";
+    if (typeof body.screen === "string" && body.screen.trim()) {
+      const target = body.screen.trim();
+      if (!validScreen(target)) return c.json({ error: "屏幕不存在。" }, 404);
+      screenId = target;
+    } else if (body.screen !== undefined && body.screen !== null && body.screen !== "") {
+      return c.json({ error: "屏幕 id 无效。" }, 400);
+    } else {
+      const id = typeof body.assistantId === "string" ? body.assistantId : "";
+      if (!runtime.store.assistant(id)) return c.json({ error: "助手不存在" }, 404);
+      screenId = runtime.desktopScreens.primaryScreenId(id);
+    }
+    try { await openDesktopBrowserScreen(runtime, screenId); return c.json({ ok: true }); }
+    catch (error) { return desktopErr(c, error, 502); }
   });
   app.post("/api/desktop/test", async (c) => c.json(await testDesktopConnection(settingsCtx)));
 

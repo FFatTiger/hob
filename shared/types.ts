@@ -1186,6 +1186,8 @@ export interface Job {
   workCleaned?: { at: Iso; reason: "age" | "disk"; bytes: number };
   /** 发布应用到市场任务的参数与已导出信息 */
   appPublish?: JobAppPublish;
+  /** 本任务使用的云桌面屏幕配置（缺省使用助手主屏） */
+  desktop?: JobDesktopConfig;
   activity: ActivityLine[]; // 最近 200 行
 }
 
@@ -1380,7 +1382,7 @@ export interface Approval {
   groupId?: string; // 在群里提的问题：卡片进群的时间线
   topicId?: string; // 在助手话题里提的问题：答案回话题
   ruleText?: string; // always 选项要写进规则的文字，如 "发布公众号"
-  login?: { site: string; reason: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
+  login?: { site: string; reason: string; screenId?: string; fillLogin?: FillLoginApproval; entry?: LoginEntryApproval; fillNewPassword?: FillNewPasswordApproval; capture?: LoginCapture }; // login 工具的交接信息：自己登录卡、批准卡、录入卡、新密码批准卡，或抓到的登录
   app?: { id: string; access?: AppAccess }; // 谁能打开的确认卡：选 A 才把这个应用改成 access（没写就是公开）
   appRelease?: AppReleaseApproval; // 发布应用确认卡：选 A 核对哈希导出并继续推送，选 B 取消
   createdAt: Iso;
@@ -2117,16 +2119,67 @@ export interface DesktopView {
  */
 export interface Place { groupId?: string; topicId?: string }
 
-export interface DesktopScreen { id: string; running: boolean; browserRunning: boolean; viewers: number; lastActiveAt: string | null }
+export type DesktopScreenKind = "primary" | "named" | "ephemeral";
+export type DesktopLoginIsolation = "shared" | "isolated";
+
+export type DesktopScreenOwner =
+  | { kind: "job"; jobId: string; title?: string }
+  | { kind: "session"; sessionKey: string; place: Place };
+
+export interface DesktopScreenMeta {
+  id: string;
+  assistantId: string;
+  kind: DesktopScreenKind;
+  name?: string;
+  purpose?: string;
+  loginIsolation: DesktopLoginIsolation;
+  owner?: DesktopScreenOwner;
+  instanceId?: string;
+  createdAt?: Iso;
+}
+
+export interface DesktopScreen {
+  id: string;
+  running: boolean;
+  browserRunning: boolean;
+  viewers: number;
+  lastActiveAt: string | null;
+  isolated?: boolean;
+  ephemeral?: boolean;
+}
+
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }
-/** GET /api/desktop/screens：助手到屏幕的对应固定，connected 是 Hob 当刻有没有连着 desktopd。 */
+
+/** GET /api/desktop/screens：返回运行态快照、主屏映射与全量屏幕元数据，connected 是 Hob 当刻有没有连着 desktopd。 */
 export interface DesktopScreensView {
   screens: DesktopScreen[];
   profiles: Record<string, string>;
+  catalog: DesktopScreenMeta[];
   users?: Record<string, DesktopScreenUser[]>;
   connected: boolean;
+  maxScreens?: number;
+  capabilities?: string[];
 }
-export type DesktopTestResult = { ok: true; health: { version: string; display: { width: number; height: number }; screens: DesktopScreen[] } } | { ok: false; error: string };
+
+export interface JobDesktopConfig {
+  mode: "primary" | "ephemeral" | "named";
+  screenId?: string;
+  loginIsolation?: DesktopLoginIsolation;
+  destroyedAt?: Iso;
+}
+
+export type DesktopTestResult =
+  | {
+      ok: true;
+      health: {
+        version: string;
+        display: { width: number; height: number };
+        screens: DesktopScreen[];
+        maxScreens?: number;
+        capabilities?: string[];
+      };
+    }
+  | { ok: false; error: string };
 
 export interface SettingsFile {
   revision: number;
@@ -2285,7 +2338,15 @@ export type HobEvent =
   | { type: "feed-watch" } // 关注清单或某一项的巡查结果变了
   | { type: "rules" }
   | { type: "desktop-control"; screen: string; taken: boolean }
-  | { type: "desktop-screens"; screens: DesktopScreen[]; users?: Record<string, DesktopScreenUser[]>; connected?: boolean }
+  | {
+      type: "desktop-screens";
+      screens: DesktopScreen[];
+      catalog?: DesktopScreenMeta[];
+      users?: Record<string, DesktopScreenUser[]>;
+      connected?: boolean;
+      maxScreens?: number;
+      capabilities?: string[];
+    }
   | ({ type: "page-live" } & PageLive)
   | { type: "assistant"; assistant: AssistantSummary } // 新建或变化
   | { type: "assistant_removed"; id: string }

@@ -73,9 +73,17 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
   for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
   for (const approval of runtime.store.approvals()) {
     if (approval.status !== "pending" || !approval.login) continue;
-    add(desktopProfile(approval.assistantId), { assistantId: approval.assistantId, ...(approval.jobId ? { jobId: approval.jobId } : {}), place: placeOf(approval) });
+    const screen = approval.login.screenId ?? desktopProfile(approval.assistantId);
+    add(screen, { assistantId: approval.assistantId, ...(approval.jobId ? { jobId: approval.jobId } : {}), place: placeOf(approval) });
   }
   return users;
+}
+
+/** 当前正连着这块屏幕的活跃浏览器会话（用于删屏占用检查与 429 让位判定）。 */
+export function activeDesktopScreenConnections(runtime: HobRuntime, screenId: string): DesktopScreenUser[] {
+  const entries = jobConnections.get(runtime)?.get(screenId);
+  if (!entries) return [];
+  return [...entries.values()].map((entry) => entry.user);
 }
 
 /**
@@ -107,6 +115,15 @@ export function redactSecrets(text: string, secrets: string[]): string {
 
 export function filledSecretsFor(runtime: HobRuntime, assistantId: string): string[] {
   return [...(filledSecrets.get(runtime)?.get(desktopProfile(assistantId)) ?? [])];
+}
+
+/** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
+export function clearFilledSecrets(runtime: HobRuntime, screenId: string): void {
+  const byScreen = filledSecrets.get(runtime);
+  if (!byScreen) return;
+  byScreen.delete(screenId);
+  const normalized = desktopProfile(screenId);
+  if (normalized !== screenId) byScreen.delete(normalized);
 }
 
 /**
@@ -505,11 +522,15 @@ export async function currentPage(pages: Page[]): Promise<Page | undefined> {
   return states.find((state) => state.focus)?.page ?? states.find((state) => state.visible)?.page ?? pages.at(-1);
 }
 
-/** 在云桌面里打开（或提到最前）这个助手的浏览器，供用户接管并手动登录。 */
+/** 在云桌面里打开（或提到最前）指定屏幕的浏览器，供用户接管并手动登录。 */
+export async function openDesktopBrowserScreen(runtime: HobRuntime, screenId: string): Promise<void> {
+  await runtime.desktopScreens.ensureScreenReady(screenId, "browser");
+  await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/browser/focus`, { method: "POST" });
+}
+
+/** 在云桌面里打开（或提到最前）这个助手的主屏浏览器，供用户接管并手动登录。 */
 export async function openDesktopBrowser(runtime: HobRuntime, assistantId: string): Promise<void> {
-  const profile = encodeURIComponent(desktopProfile(assistantId));
-  await runtime.desktop.request(`/api/screens/${profile}/browser/start`, { method: "POST" });
-  await runtime.desktop.request(`/api/screens/${profile}/browser/focus`, { method: "POST" });
+  await openDesktopBrowserScreen(runtime, runtime.desktopScreens.primaryScreenId(assistantId));
 }
 
 export async function availableDesktopTools(

@@ -2,6 +2,18 @@ import { readFileSync } from "node:fs";
 import { readSecrets } from "./secrets.ts";
 import type { SettingsStore } from "./settings.ts";
 
+export class DesktopHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string | undefined,
+    public readonly detail: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DesktopHttpError";
+  }
+}
+
 export class DesktopService {
   constructor(private home: string, private settings: SettingsStore, private env: NodeJS.ProcessEnv = process.env) {}
 
@@ -56,9 +68,15 @@ export class DesktopService {
       redirect: "error",
     });
     if (!response.ok) {
-      const body = await response.json().catch(() => null) as { error?: { message?: unknown } } | null;
+      const body = await response.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+      const code = typeof body?.error?.code === "string" ? body.error.code : undefined;
       const detail = typeof body?.error?.message === "string" ? body.error.message.replaceAll(token, "[已隐藏]") : "";
-      throw new Error(`云桌面请求失败（HTTP ${response.status}）${detail ? `：${detail}` : "。"}`);
+      throw new DesktopHttpError(
+        response.status,
+        code,
+        detail,
+        `云桌面请求失败（HTTP ${response.status}）${detail ? `：${detail}` : "。"}`,
+      );
     }
     return response;
   }

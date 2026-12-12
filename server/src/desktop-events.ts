@@ -7,6 +7,7 @@ import type { HobRuntime } from "./runtime.ts";
 export class DesktopEvents {
   private socket?: WebSocket;
   private timer?: NodeJS.Timeout;
+  private healthAbort?: AbortController;
   private generation = 0;
   private delay = 1000;
   screens: DesktopScreen[] = [];
@@ -27,14 +28,27 @@ export class DesktopEvents {
     this.generation++;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    this.healthAbort?.abort();
+    this.healthAbort = undefined;
     this.socket?.terminate();
     this.socket = undefined;
     this.open = false;
+    this.runtime.desktopScreens.resetHealth();
     this.publish([]);
   }
 
   emit() {
-    this.runtime.bus.emit({ type: "desktop-screens", screens: this.screens, users: desktopScreenUsers(this.runtime), connected: this.connected });
+    const maxScreens = this.runtime.desktopScreens.maxScreens();
+    const capabilities = this.runtime.desktopScreens.capabilities();
+    this.runtime.bus.emit({
+      type: "desktop-screens",
+      screens: this.screens,
+      catalog: this.runtime.desktopScreens.catalog(),
+      users: desktopScreenUsers(this.runtime),
+      connected: this.connected,
+      ...(maxScreens !== undefined ? { maxScreens } : {}),
+      ...(capabilities !== undefined ? { capabilities } : {}),
+    });
   }
 
   get connected() { return this.open; }
@@ -44,6 +58,24 @@ export class DesktopEvents {
     this.emit();
   }
 
+  private async syncHealth(generation: number) {
+    this.healthAbort?.abort();
+    const controller = new AbortController();
+    this.healthAbort = controller;
+    try {
+      const health = await this.runtime.desktopScreens.refreshHealth(
+        AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      );
+      if (generation !== this.generation || !this.open) return;
+      this.emit();
+      await this.runtime.desktopScreens.reconcile(health.screens);
+    } catch {
+      /* 健康检查失败时保留当前连接，重连或显式探测时再同步 */
+    } finally {
+      if (this.healthAbort === controller) this.healthAbort = undefined;
+    }
+  }
+
   private connect(generation: number) {
     let connection: { url: string; token: string };
     try { connection = this.runtime.desktop.connection(); } catch { this.retry(generation); return; }
@@ -51,7 +83,11 @@ export class DesktopEvents {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${connection.token}` } });
     this.socket = socket;
-    socket.on("open", () => { this.open = true; });
+    socket.on("open", () => {
+      if (generation !== this.generation) return;
+      this.open = true;
+      void this.syncHealth(generation);
+    });
     socket.on("message", (data) => {
       if (generation !== this.generation) return;
       try {
@@ -62,8 +98,11 @@ export class DesktopEvents {
     socket.on("error", () => {});
     socket.on("close", () => {
       if (generation !== this.generation) return;
+      this.healthAbort?.abort();
+      this.healthAbort = undefined;
       this.socket = undefined;
       this.open = false;
+      this.runtime.desktopScreens.resetHealth();
       this.publish([]);
       this.retry(generation);
     });

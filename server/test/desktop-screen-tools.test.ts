@@ -5,8 +5,9 @@ import { setLocale } from "../../shared/i18n.ts";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
 import { DesktopScreenManager, MULTI_SCREEN_CAPABILITIES, UPGRADE_DESKTOP_IMAGE_ERROR } from "../src/desktop-screens.ts";
-import { DESKTOP_APPS_CAPABILITY, DesktopToolSession } from "../src/desktop-tools.ts";
+import { DESKTOP_APPS_CAPABILITY, DesktopToolSession, rememberFilledSecret } from "../src/desktop-tools.ts";
 import { DESKTOP_FILES_CAPABILITY } from "../src/desktop-files.ts";
+import { DESKTOP_WINDOWS_CAPABILITY } from "../src/desktop-windows.ts";
 import { readLoginAuto } from "../src/login-auto.ts";
 import { answerLoginCapture } from "../src/login-capture.ts";
 import { PasskeySession, passkeySessions, trackPasskeySession } from "../src/passkey.ts";
@@ -48,12 +49,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
 async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
   const token = options.token ?? "test-428-token";
   let capabilities = options.capabilities === undefined
-    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY, "exec", DESKTOP_APPS_CAPABILITY]
+    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY, "exec", DESKTOP_APPS_CAPABILITY, DESKTOP_WINDOWS_CAPABILITY]
     : options.capabilities;
   let offline = false;
   const maxScreens = options.maxScreens ?? 6;
   const screens = new Map<string, FakeDesktopdScreen>();
   const managedAppsByScreen = new Map<string, string[]>();
+  const windowTitlesByScreen = new Map<string, string>();
   const requests: Array<{ method: string; pathname: string; search: string; body: Record<string, unknown> | null }> = [];
 
   const sendJson = (res: ServerResponse, status: number, body: unknown) => {
@@ -140,6 +142,71 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
       });
     }
 
+    const windowsMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/windows$/.exec(pathname);
+    if (windowsMatch && req.method === "GET") {
+      const id = windowsMatch[1]!;
+      return sendJson(res, 200, {
+        screenRunning: true,
+        display: { width: 1280, height: 800 },
+        activeWindowId: "0x01c00001",
+        windows: [
+          {
+            id: "0x01c00001",
+            title: windowTitlesByScreen.get(id) ?? `Window on ${id}`,
+            wmClass: "demo.Demo",
+            pid: 1234,
+            x: 10,
+            y: 20,
+            width: 800,
+            height: 600,
+            active: true,
+            minimized: false,
+            maximized: false,
+          },
+        ],
+      });
+    }
+
+    const winFocusMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/windows\/(0x[0-9a-fA-F]+)\/focus$/.exec(pathname);
+    if (winFocusMatch && req.method === "POST") {
+      const [, id, wid] = winFocusMatch;
+      return sendJson(res, 200, {
+        ok: true,
+        window: {
+          id: wid,
+          title: windowTitlesByScreen.get(id!) ?? `Window on ${id}`,
+          wmClass: "demo.Demo",
+          pid: 1234,
+          x: 10,
+          y: 20,
+          width: 800,
+          height: 600,
+          active: true,
+          minimized: false,
+          maximized: false,
+        },
+      });
+    }
+
+    const inputMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/input$/.exec(pathname);
+    if (inputMatch && req.method === "POST") {
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const execMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/exec$/.exec(pathname);
+    if (execMatch && req.method === "POST") {
+      return sendJson(res, 200, {
+        execId: "exec-1",
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout: `ran on ${execMatch[1]}\n`,
+        stderr: "",
+        truncated: false,
+        durationMs: 5,
+      });
+    }
+
     const startMatch = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|browser\/start|stop)$/.exec(pathname);
     if (startMatch && req.method === "POST") {
       const [, id, action] = startMatch;
@@ -196,6 +263,9 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
           ephemeral: screenId.startsWith("ep-"),
         });
       }
+    },
+    setWindowTitle(screenId: string, title: string) {
+      windowTitlesByScreen.set(screenId, title);
     },
     close: () => new Promise<void>((resolve) => {
       server.closeAllConnections();
@@ -2110,7 +2180,16 @@ describe("ticket 428 QA remediation regressions", () => {
       expect(groupSession).toBeDefined();
       expect(topicSession).toBeDefined();
 
-      const expectedTools = ["desktop_screen", "desktop_files", "desktop_exec", "desktop_app", "login"];
+      const expectedTools = [
+        "desktop_screen",
+        "desktop_files",
+        "desktop_exec",
+        "desktop_app",
+        "desktop_window",
+        "desktop_screenshot",
+        "desktop_action",
+        "login",
+      ];
       for (const session of [groupSession, topicSession]) {
         expect(session.allowed).toEqual(expect.arrayContaining(expectedTools));
         expect(session.custom).toEqual(expect.arrayContaining(expectedTools));
@@ -2118,6 +2197,185 @@ describe("ticket 428 QA remediation regressions", () => {
           expect(session.allowed.filter((n) => n === name), `duplicate allowed tool ${name}`).toHaveLength(1);
           expect(session.custom.filter((n) => n === name), `duplicate custom tool ${name}`).toHaveLength(1);
         }
+      }
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+
+  it("Cross-integration: #427/#428 screen security on desktop_window/desktop_exec (A->B->A generation, per-screen takeover & redaction, exec=false group gating)", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      await hob.runtime.desktopScreens.refreshHealth();
+
+      // 开启 Router 会话以取得真实 DesktopToolSession 与全部工具
+      await hob.runtime.router.ensure("hob");
+      const routerDesktop = hob.runtime.router.sessionDesktop("hob")!;
+      const screenTool = buildRouterTools(hob.runtime, "hob").find((t) => t.name === "desktop_screen")!;
+      const [shotTool, actionTool, winTool] = routerDesktop.tools();
+      const execTool = routerDesktop.execTool();
+
+      const namedRes = await screenTool.execute("c-named", {
+        action: "create",
+        kind: "named",
+        name: "窗口隔离屏",
+        isolated: true,
+        switch: false,
+      });
+      expect(namedRes.isError).toBeFalsy();
+      const screenB = extractScreenId(resultText(namedRes), "sc-");
+
+      // 1. A -> B -> A 切屏代次失效：通过真实 desktop_screen(use) 往返切屏，挂起中的 desktop_window / desktop_screenshot / desktop_action / desktop_exec 均被拦在发出实际请求前
+      const ops: Array<{ label: string; run: () => Promise<any>; endpoint: RegExp }> = [
+        {
+          label: "desktop_window.focus",
+          run: () => winTool!.execute("aba-win", { action: "focus", window_id: "0x01c00001" }),
+          endpoint: /^\/api\/screens\/hob\/windows\/0x01c00001\/focus$/,
+        },
+        {
+          label: "desktop_screenshot",
+          run: () => shotTool!.execute("aba-shot", {}),
+          endpoint: /^\/api\/screens\/hob\/screenshot$/,
+        },
+        {
+          label: "desktop_action",
+          run: () => actionTool!.execute("aba-act", { actions: [{ type: "click", x: 10, y: 10 }] }),
+          endpoint: /^\/api\/screens\/hob\/input$/,
+        },
+        {
+          label: "desktop_exec",
+          run: () => execTool.execute("aba-exec", { command: "echo hi" }),
+          endpoint: /^\/api\/screens\/hob\/exec$/,
+        },
+      ];
+
+      for (const op of ops) {
+        desktopd.requests.length = 0;
+        let entered!: () => void;
+        let release!: () => void;
+        const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+
+        let spy: ReturnType<typeof vi.spyOn>;
+        if (op.label === "desktop_window.focus") {
+          hob.runtime.desktopScreens.resetHealth();
+          const origRefresh = hob.runtime.desktopScreens.refreshHealth.bind(hob.runtime.desktopScreens);
+          let blockedOnce = false;
+          spy = vi.spyOn(hob.runtime.desktopScreens, "refreshHealth").mockImplementation(async (sig) => {
+            if (!blockedOnce) {
+              blockedOnce = true;
+              entered();
+              await gate;
+            }
+            return origRefresh(sig);
+          });
+        } else {
+          const origReady = hob.runtime.desktopScreens.ensureScreenReady.bind(hob.runtime.desktopScreens);
+          let blockedOnce = false;
+          spy = vi.spyOn(hob.runtime.desktopScreens, "ensureScreenReady").mockImplementation(async (id, mode, sig) => {
+            if (!blockedOnce) {
+              blockedOnce = true;
+              entered();
+              await gate;
+            }
+            return origReady(id, mode, sig);
+          });
+        }
+
+        const pending = op.run();
+        await enteredPromise;
+        // 经由 #428 desktop_screen 真实执行 A -> B -> A 切屏
+        const toB = await screenTool.execute("use-b", { action: "use", screen_id: screenB });
+        expect(toB.isError).toBeFalsy();
+        const backA = await screenTool.execute("use-a", { action: "use", screen_id: "primary" });
+        expect(backA.isError).toBeFalsy();
+        expect(routerDesktop.screenId).toBe("hob");
+
+        release();
+        const res = await pending;
+        spy.mockRestore();
+
+        expect(res.isError, `${op.label} should fail on A->B->A`).toBe(true);
+        expect(resultText(res)).toContain("当前会话已切换云桌面屏幕");
+        expect(desktopd.requests.some((r) => op.endpoint.test(r.pathname))).toBe(false);
+      }
+
+      // 2. 按屏接管隔离与按屏脱敏（#427）：接管 B 不影响主屏 A，切到 B 后受 B 接管保护；A/B 窗口标题仅抹除对应屏幕的已填密钥
+      rememberFilledSecret(hob.runtime, "hob", "PrimaryOnlySecret#99");
+      rememberFilledSecret(hob.runtime, screenB, "IsolatedOnlySecret#88");
+      desktopd.setWindowTitle("hob", "Inbox PrimaryOnlySecret#99 & IsolatedOnlySecret#88");
+      desktopd.setWindowTitle(screenB, "Portal IsolatedOnlySecret#88 & PrimaryOnlySecret#99");
+
+      const clientB = takeScreen(hob, screenB, "22222222-2222-4222-8222-222222222222");
+      // 主屏未被接管，可列出主屏窗口，且只脱敏主屏密钥
+      const listA = await winTool!.execute("list-a", { action: "list" });
+      expect(listA.isError).toBeFalsy();
+      expect(resultText(listA)).not.toContain("PrimaryOnlySecret#99");
+      expect(resultText(listA)).toContain("••••");
+      expect(resultText(listA)).toContain("IsolatedOnlySecret#88");
+
+      // 切到 B 后 B 正在被用户接管：窗口、截图、动作、命令均被拒
+      await screenTool.execute("use-b-2", { action: "use", screen_id: screenB });
+      for (const [id, tool, params] of [
+        ["tk-w", winTool!, { action: "list" }],
+        ["tk-s", shotTool!, {}],
+        ["tk-a", actionTool!, { actions: [{ type: "click", x: 5, y: 5 }] }],
+        ["tk-e", execTool, { command: "pwd" }],
+      ] as const) {
+        const res = await tool.execute(id, params);
+        expect(res.isError).toBe(true);
+        expect(resultText(res)).toContain("用户正在操作云桌面");
+      }
+
+      // 释放 B 接管后，列出 B 窗口仅脱敏 B 密钥
+      hob.runtime.desktopControl.release(clientB, screenB);
+      hob.runtime.desktopControl.disconnected(clientB, screenB);
+      const listB = await winTool!.execute("list-b", { action: "list" });
+      expect(listB.isError).toBeFalsy();
+      expect(resultText(listB)).not.toContain("IsolatedOnlySecret#88");
+      expect(resultText(listB)).toContain("••••");
+      expect(resultText(listB)).toContain("PrimaryOnlySecret#99");
+
+      // 3. 群聊中 exec=false 的成员隐藏 desktop_window/desktop_screenshot/desktop_action/desktop_exec/desktop_app，但保留 desktop_screen/desktop_files/login
+      const base = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({
+        ...base,
+        id: "noexec",
+        name: "无执行助手",
+        duty: "纯沟通与文档",
+        primary: false,
+        pinned: false,
+        abilities: { exec: false, write: false, image: false },
+      });
+      const grp = hob.runtime.groups.create({
+        name: "权限边界群",
+        purpose: "验证 exec=false 群工具裁剪",
+        ownerId: "hob",
+        members: ["hob", "noexec"],
+      });
+      const opened: Array<{ file: string; allowed: string[]; custom: string[] }> = [];
+      const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
+      vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
+        opened.push({
+          file: options.file,
+          allowed: [...(options.tools ?? [])],
+          custom: (options.customTools ?? []).map((t) => t.name),
+        });
+        return origOpen(options);
+      });
+      await hob.runtime.router.ensure("noexec", { groupId: grp.id });
+      const noexecGroup = opened.find((o) => o.file.includes(`/groups/${grp.id}/`) && o.file.includes("noexec"))!;
+      expect(noexecGroup).toBeDefined();
+      for (const kept of ["desktop_screen", "desktop_files", "login"]) {
+        expect(noexecGroup.allowed.filter((n) => n === kept)).toHaveLength(1);
+        expect(noexecGroup.custom.filter((n) => n === kept)).toHaveLength(1);
+      }
+      for (const hidden of ["desktop_window", "desktop_screenshot", "desktop_action", "desktop_exec", "desktop_app"]) {
+        expect(noexecGroup.allowed).not.toContain(hidden);
+        expect(noexecGroup.custom).not.toContain(hidden);
       }
     } finally {
       hob.close();

@@ -69,7 +69,8 @@ async function startFakeDesktopdServer(options: FakeDesktopdOptions = {}) {
     for (const ws of eventClients) if (ws.readyState === WebSocket.OPEN) ws.send(msg);
   };
   const sendJson = (res: ServerResponse, status: number, value: unknown) => {
-    res.writeHead(status, { "content-type": "application/json" });
+    // 禁用 HTTP keep-alive 复用：避免测试里同端口重建假 desktopd 时 undici 命中已关闭的旧池连接报 ECONNRESET
+    res.writeHead(status, { "content-type": "application/json", connection: "close" });
     res.end(JSON.stringify(value));
   };
 
@@ -196,8 +197,9 @@ async function startFakeDesktopdServer(options: FakeDesktopdOptions = {}) {
     async close() {
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
+      await closed;
     },
   };
 }
@@ -282,33 +284,47 @@ describe("DesktopScreenManager 注册表与生命周期（票 425）", () => {
       await expect(mgr.createScreen({ assistantId: "hob", kind: "named", name: "合法名称", purpose: "说".repeat(121) })).rejects.toThrow("120");
       await expect(mgr.createScreen({ assistantId: "missing", kind: "named", name: "测试" })).rejects.toThrow("助手不存在");
 
-      // 创建长期屏与临时屏（验证 ID 格式、instanceId 缺省与显式保留）
-      const named1 = await mgr.createScreen({
-        assistantId: "hob",
-        kind: "named",
-        name: "客户B后台",
-        purpose: "维护独立客户账号会话",
-        loginIsolation: "isolated",
+      // 创建长期屏与临时屏（使用单调递增时间戳，避免同一毫秒内创建落入随机 ID 字母序导致脆弱排序断言）
+      let seqMs = Date.parse("2026-12-13T00:00:00.000Z");
+      const origToIso = Date.prototype.toISOString;
+      const isoSpy = vi.spyOn(Date.prototype, "toISOString").mockImplementation(() => {
+        seqMs += 1_000;
+        return origToIso.call(new Date(seqMs));
       });
-      const named2 = await mgr.createScreen({
-        assistantId: "hob",
-        kind: "named",
-        name: "测试工作台",
-        instanceId: "pool-a",
-      });
-      const ep1 = await mgr.createScreen({
-        assistantId: "hob",
-        kind: "ephemeral",
-        name: "并行查询",
-        loginIsolation: "shared",
-        owner: { kind: "session", sessionKey: "hob", place: {} },
-      });
-      const ep2 = await mgr.createScreen({
-        assistantId: "hob",
-        kind: "ephemeral",
-        loginIsolation: "isolated",
-        owner: { kind: "job", jobId: "t-1001", title: "访客验证" },
-      });
+      let named1: Awaited<ReturnType<typeof mgr.createScreen>>;
+      let named2: Awaited<ReturnType<typeof mgr.createScreen>>;
+      let ep1: Awaited<ReturnType<typeof mgr.createScreen>>;
+      let ep2: Awaited<ReturnType<typeof mgr.createScreen>>;
+      try {
+        named1 = await mgr.createScreen({
+          assistantId: "hob",
+          kind: "named",
+          name: "客户B后台",
+          purpose: "维护独立客户账号会话",
+          loginIsolation: "isolated",
+        });
+        named2 = await mgr.createScreen({
+          assistantId: "hob",
+          kind: "named",
+          name: "测试工作台",
+          instanceId: "pool-a",
+        });
+        ep1 = await mgr.createScreen({
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: "并行查询",
+          loginIsolation: "shared",
+          owner: { kind: "session", sessionKey: "hob", place: {} },
+        });
+        ep2 = await mgr.createScreen({
+          assistantId: "hob",
+          kind: "ephemeral",
+          loginIsolation: "isolated",
+          owner: { kind: "job", jobId: "t-1001", title: "访客验证" },
+        });
+      } finally {
+        isoSpy.mockRestore();
+      }
 
       expect(named1.id).toMatch(/^sc-[a-z0-9]{8}$/);
       expect("instanceId" in named1).toBe(false);

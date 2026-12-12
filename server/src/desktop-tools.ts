@@ -1108,6 +1108,10 @@ export class DesktopToolSession {
           const verifyCurrent = () => {
             if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
             if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            const meta = this.runtime.desktopScreens.resolve(screen);
+            if (!meta || meta.assistantId !== this.assistantId) {
+              throw new Error("当前云桌面屏幕不存在或不属于当前助手。");
+            }
             this.check(screen);
             signal?.throwIfAborted();
           };
@@ -1353,7 +1357,18 @@ export class DesktopToolSession {
       execute: async (_id, rawParams, signal) => {
         const params = (rawParams ?? {}) as { command?: unknown; cwd?: unknown; timeout?: unknown };
         const operation = (async () => {
-          const screen = this.screenId;
+          const screen = this.currentScreenId;
+          const generation = this.generation;
+          const verifyCurrent = () => {
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            const meta = this.runtime.desktopScreens.resolve(screen);
+            if (!meta || meta.assistantId !== this.assistantId) {
+              throw new Error("当前云桌面屏幕不存在或不属于当前助手。");
+            }
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
           try {
             if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
             const command = typeof params.command === "string" ? params.command : "";
@@ -1365,14 +1380,11 @@ export class DesktopToolSession {
             }
             const timeoutMs = timeoutSec * 1000;
 
-            this.check(screen);
-            signal?.throwIfAborted();
+            verifyCurrent();
 
             if (this.runtime.desktopScreens.capabilities() === undefined) {
               await this.runtime.desktopScreens.refreshHealth(bounded(signal));
-              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
-              this.check(screen);
-              signal?.throwIfAborted();
+              verifyCurrent();
             }
             if (!this.runtime.desktopScreens.hasCapability("exec")) {
               throw new Error(UPGRADE_DESKTOP_EXEC_ERROR);
@@ -1381,9 +1393,7 @@ export class DesktopToolSession {
             const release = this.claim(screen);
             try {
               await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal, 30_000));
-              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
-              this.check(screen);
-              signal?.throwIfAborted();
+              verifyCurrent();
 
               const httpTimeoutMs = timeoutMs + DESKTOP_EXEC_HTTP_FINISH_MS;
               const httpTimeout = AbortSignal.timeout(httpTimeoutMs);

@@ -250,6 +250,7 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       const behaviorError = validateBehavior(value.behaviors, path);
       if (behaviorError) return behaviorError;
     }
+    if (value.invalid_url !== undefined && typeof value.invalid_url !== "string") return typeFailure(path, "invalid_url");
     if (value.confirm !== undefined) {
       if (!isObject(value.confirm)) return typeFailure(path, "confirm");
       const titleError = requireText(value.confirm, "title", `${path}的 confirm`);

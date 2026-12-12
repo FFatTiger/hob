@@ -713,8 +713,25 @@ type Button = Extract<CardElement, { tag: "button" }>;
 const isField = (el: CardElement): el is Field =>
   ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag);
 
+export type CardButtonAction =
+  | { kind: "link"; url: string }
+  | { kind: "invalid_link"; rawUrl: string }
+  | { kind: "action" };
+
+/** 按钮的统一行为判定：分类和点击共用。链接优先于 submit，无效链接保留链接意图，不当作回话动作。 */
+export function cardButtonAction(button: Pick<CardButton, "behaviors" | "invalid_url">): CardButtonAction {
+  if (typeof button.invalid_url === "string") {
+    return { kind: "invalid_link", rawUrl: button.invalid_url };
+  }
+  const url = button.behaviors?.find((b) => b.type === "open_url")?.default_url;
+  if (url !== undefined) {
+    return HTTP_URL.test(url) ? { kind: "link", url } : { kind: "invalid_link", rawUrl: url };
+  }
+  return { kind: "action" };
+}
+
 const isActionButton = (button: Button): boolean =>
-  button.form_action_type === "submit" || !button.behaviors?.some((b) => b.type === "open_url");
+  cardButtonAction(button).kind === "action";
 
 /** 递归收集字段和按钮 */
 function collect(elements: CardElement[], fields: Field[], buttons: Button[]): void {
@@ -752,24 +769,43 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
     ctx.interactionBroken = true;
     return null;
   }
-  let url = trim(attrStr(attrs, "url"));
-  if (url && !HTTP_URL.test(url)) {
-    issue(ctx, "invalid_url", `按钮「${label}」的 url 不是 http(s)://，已去掉`);
-    url = undefined;
-  }
+  const hasUrl = Object.prototype.hasOwnProperty.call(attrs, "url");
+  const rawUrl = trim(attrStr(attrs, "url"));
+  const hasSubmit = attrFlag(attrs, "submit");
   const variant = trim(attrStr(attrs, "variant"))?.toLowerCase();
   let type: CardButton["type"] | undefined;
   if (attrFlag(attrs, "danger") || variant === "danger") type = "danger";
   else if (attrFlag(attrs, "primary") || variant === "primary") type = "primary_filled";
   else if (attrFlag(attrs, "ghost") || variant === "text" || variant === "ghost") type = "text";
   else if (variant && variant !== "secondary" && variant !== "default") issue(ctx, "invalid_variant", `<button> 的 variant="${variant}" 不认识，按次要按钮显示（可选 primary、secondary、text、danger）`);
+  if (hasUrl) {
+    if (hasSubmit) {
+      issue(ctx, "button_url_submit_conflict", `按钮「${label}」同时写了 url 和 submit：链接只打开网址、不会提交表单，已按链接处理`);
+      ctx.interactionBroken = true;
+    }
+    if (rawUrl && HTTP_URL.test(rawUrl)) {
+      return {
+        tag: "button",
+        text: label,
+        ...(type ? { type } : {}),
+        behaviors: [{ type: "open_url" as const, default_url: rawUrl }],
+      };
+    }
+    issue(ctx, "invalid_url", `按钮「${label}」的 url${rawUrl ? `「${rawUrl}」` : ""}不是 http(s)://，已显示成不能点的文字，不会提交`);
+    return {
+      tag: "button",
+      text: label,
+      ...(type ? { type } : {}),
+      invalid_url: rawUrl ?? "",
+    };
+  }
   const action = trim(attrStr(attrs, "action"));
   return {
     tag: "button",
     text: label,
     ...(type ? { type } : {}),
-    ...(attrFlag(attrs, "submit") ? { form_action_type: "submit" as const } : {}),
-    ...(url ? { behaviors: [{ type: "open_url" as const, default_url: url }] } : action ? { behaviors: [{ type: "callback" as const, value: { action } }] } : {}),
+    ...(hasSubmit ? { form_action_type: "submit" as const } : {}),
+    ...(action ? { behaviors: [{ type: "callback" as const, value: { action } }] } : {}),
   };
 }
 

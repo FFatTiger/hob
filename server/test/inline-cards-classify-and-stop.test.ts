@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { parseReply, cardIsInteractive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
+import { parseReply, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
@@ -220,6 +220,69 @@ describe("426-1: 写到一半或损坏的交互卡不能变成可交的卡", () 
         expect(cardSegs).toHaveLength(1);
         expect(cardNeedsRecord(cardSegs[0]!.card)).toBe(true);
       }
+    }
+  });
+});
+
+describe("426-2: 链接按钮和回话按钮分开", () => {
+  it("覆盖四种组合：纯链接、带字段、地址缺协议、url 与 submit 冲突", async () => {
+    // 1. 纯合法链接：不建记录、不算交互、无 issue
+    const pureLink = parseReply('<card title="文档"><button url="https://example.org/">阅读</button></card>');
+    expect(pureLink.issues).toEqual([]);
+    const pureSeg = pureLink.segments[0]!;
+    if (pureSeg.type !== "card") throw new Error("expected card");
+    expect(cardNeedsRecord(pureSeg.card)).toBe(false);
+    expect(cardIsInteractive(pureSeg.card)).toBe(false);
+
+    // 2. 合法链接 + 字段：字段按活卡片处理，链接不当作提交/动作按钮
+    const linkWithField = parseReply('<card title="反馈"><input name="note" label="备注" /><button url="https://example.org/">查看说明</button></card>');
+    expect(linkWithField.issues).toEqual([]);
+    const fieldSeg = linkWithField.segments[0]!;
+    if (fieldSeg.type !== "card") throw new Error("expected card");
+    expect(cardIsLive(fieldSeg.card)).toBe(true);
+    expect(cardIsInteractive(fieldSeg.card)).toBe(false);
+    expect(cardNeedsRecord(fieldSeg.card)).toBe(true);
+
+    // 3. 地址缺协议（无效地址）：保留链接意图，记 invalid_url，绝不降成普通动作按钮
+    const badPure = parseReply('<card title="文档"><button url="example.org">阅读</button></card>');
+    expect(badPure.issues.some((i) => i.code === "invalid_url")).toBe(true);
+    const badPureSeg = badPure.segments[0]!;
+    if (badPureSeg.type !== "card") throw new Error("expected card");
+    expect(cardNeedsRecord(badPureSeg.card)).toBe(false);
+    expect(cardIsInteractive(badPureSeg.card)).toBe(false);
+    expect(badPureSeg.card.body.elements[0]).toMatchObject({ tag: "button", text: "阅读", invalid_url: "example.org" });
+
+    // 地址缺协议 + 字段：链接不变成提交按钮
+    const badWithField = parseReply('<card title="反馈"><input name="note" label="备注" /><button url="example.org">阅读</button></card>');
+    expect(badWithField.issues.some((i) => i.code === "invalid_url")).toBe(true);
+    const badFieldSeg = badWithField.segments[0]!;
+    if (badFieldSeg.type !== "card") throw new Error("expected card");
+    expect(cardIsLive(badFieldSeg.card)).toBe(true);
+    expect(cardIsInteractive(badFieldSeg.card)).toBe(false);
+
+    // 4. url 和 submit 冲突：记 issue，按链接处理（不带 form_action_type），和渲染一致
+    const conflictPure = parseReply('<card title="文档"><button url="https://example.org/" submit>阅读</button></card>');
+    expect(conflictPure.issues.some((i) => i.code === "button_url_submit_conflict")).toBe(true);
+    const conflictPureSeg = conflictPure.segments[0]!;
+    if (conflictPureSeg.type !== "card") throw new Error("expected card");
+    expect(cardNeedsRecord(conflictPureSeg.card)).toBe(false);
+    expect(cardIsInteractive(conflictPureSeg.card)).toBe(false);
+    expect(conflictPureSeg.card.body.elements[0]).toEqual({
+      tag: "button",
+      text: "阅读",
+      behaviors: [{ type: "open_url", default_url: "https://example.org/" }],
+    });
+
+    // url + submit 冲突同时带字段：因为按钮类型冲突被改，交互部分只读不建记录
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([text('<card title="确认"><choice name="x" options="甲|乙" /><button url="https://example.org/" submit>确认</button></card>')]);
+      await hob.runtime.router.send("hob", { text: "请确认" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+      expect(hob.runtime.store.cards()).toEqual([]);
+    } finally {
+      hob.close();
     }
   });
 });

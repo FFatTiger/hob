@@ -134,4 +134,39 @@ describe("回复正文里的卡片", () => {
     expect(html).not.toContain("&lt;share");
     expect(html).not.toContain("&lt;part");
   });
+
+  it("纯展示卡里的合法链接可以点；地址无效的链接显示成不能点的文字；url 与 submit 冲突按链接渲染", () => {
+    // 纯合法链接：没建记录（只读展示卡），但链接按钮不是 disabled
+    const validLink = render({
+      kind: "assistant",
+      id: "a-link-1",
+      at,
+      text: '<card title="文档"><button url="https://example.org/">阅读</button></card>',
+    });
+    expect(validLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(validLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+
+    // 地址缺协议：显示成不能点的文字，不渲染成 <button>
+    const badLink = render({
+      kind: "assistant",
+      id: "a-link-2",
+      at,
+      text: '<card title="文档"><button url="example.org">阅读</button></card>',
+    });
+    expect(badLink).toContain("hc-invalid-link");
+    expect(badLink).toContain("阅读");
+    expect(badLink).toContain("链接无效");
+    expect(badLink).not.toMatch(/<button[^>]*>阅读<\/button>/);
+
+    // url 和 submit 同时写：按链接按钮渲染（type="button" 且可点）
+    const conflictLink = render({
+      kind: "assistant",
+      id: "a-link-3",
+      at,
+      text: '<card title="文档"><button url="https://example.org/" submit>阅读</button></card>',
+    });
+    expect(conflictLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*type="submit"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+  });
 });

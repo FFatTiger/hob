@@ -182,6 +182,8 @@ export interface CardButton extends CardElementBase {
   form_action_type?: "submit" | "reset";
   behaviors?: CardBehavior[];
   confirm?: CardConfirm;
+  /** 链接按钮写了无效地址（如缺协议）：保留链接意图，只显示成不能点的文字，不当作回话动作。 */
+  invalid_url?: string;
 }
 
 export interface CardOverflowOption {

@@ -398,12 +398,14 @@ describe("正文里的卡片：宽松规则", () => {
     expect(res.issues.some((i) => i.code === "unclosed_card")).toBe(true);
   });
 
-  it("属性值支持单引号、中文引号、裸值；坏链接去掉；只有网址按钮的卡片不算交互", () => {
+  it("属性值支持单引号、中文引号、裸值；坏链接保留链接意图不当动作按钮；只有网址按钮的卡片不算交互", () => {
     const res = parseReply('<card title=“版本说明” badge=已发布 tone=success><button url="https://example.com/a">查看公告</button><button url=\'javascript:alert(1)\'>坏链接</button></card>');
     const card = cards(res.segments)[0]!.card;
     expect(card.header).toEqual({ title: "版本说明", badge: { text: "已发布", tone: "success" } });
     expect(card.body.elements[0]).toEqual({ tag: "button", text: "查看公告", behaviors: [{ type: "open_url", default_url: "https://example.com/a" }] });
-    expect(card.body.elements[1]).toEqual({ tag: "button", text: "坏链接" });
+    expect(card.body.elements[1]).toEqual({ tag: "button", text: "坏链接", invalid_url: "javascript:alert(1)" });
+    expect(cardIsInteractive(card)).toBe(false);
+    expect(cardNeedsRecord(card)).toBe(false);
     expect(res.issues.some((i) => i.code === "invalid_url")).toBe(true);
     const urlOnly = parseReply('<card title="文档"><button url="https://example.com">打开</button></card>');
     expect(urlOnly.issues).toEqual([]);

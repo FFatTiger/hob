@@ -93,7 +93,14 @@ function compareContinuation(prev: CapturedRequest, next: CapturedRequest) {
   };
 }
 
-async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
+type VendorReply =
+  | { kind: "text"; text: string }
+  | { kind: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+
+async function startCaptureVendor(
+  captured: CapturedRequest[],
+  scriptedReplies: VendorReply[] = [],
+): Promise<{ server: Server; url: string; close: () => Promise<void> }> {
   let replyIndex = 0;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -120,16 +127,25 @@ async function startCaptureVendor(captured: CapturedRequest[]): Promise<{ server
         const body = raw ? JSON.parse(raw) : {};
         captured.push({ headers: { ...req.headers }, body });
         replyIndex++;
-        const replyText = `第 ${replyIndex} 轮已收到。`;
+        const next = scriptedReplies.shift();
         res.writeHead(200, { "content-type": "text/event-stream" });
-        const events = [
-          { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
-          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: replyText } },
-          { type: "content_block_stop", index: 0 },
-          { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } },
-          { type: "message_stop" },
-        ];
+        const events = next?.kind === "tool_use"
+          ? [
+              { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
+              { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: next.id, name: next.name, input: {} } },
+              { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(next.input) } },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 16 } },
+              { type: "message_stop" },
+            ]
+          : [
+              { type: "message_start", message: { id: `msg_${replyIndex}`, type: "message", role: "assistant", content: [], model: "fake-neon", stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } },
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: next?.text ?? `第 ${replyIndex} 轮已收到。` } },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } },
+              { type: "message_stop" },
+            ];
         for (const ev of events) res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
         res.end();
         return;
@@ -251,25 +267,27 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     PI_MEMORY_DIR: process.env.PI_MEMORY_DIR,
     LORE_HOME: process.env.LORE_HOME,
-    PI_MEMORY_EXIT_SUMMARY: process.env.PI_MEMORY_EXIT_SUMMARY,
+    PI_MEMORY_IMPORT_LEGACY: process.env.PI_MEMORY_IMPORT_LEGACY,
+    PI_MEMORY_AUTO_CAPTURE: process.env.PI_MEMORY_AUTO_CAPTURE,
   };
 
   let home = "";
   let vendor!: Awaited<ReturnType<typeof startCaptureVendor>>;
   let runtime!: HobRuntime;
   const captured: CapturedRequest[] = [];
-  const memoryEntry = "<!-- 2026-11-24 06:02:18 [01a20d38] -->\nUser prefers concise summary tables.";
+  const scriptedReplies: VendorReply[] = [];
+  const memoryFact = "User prefers concise summary tables.";
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "hob-plugin-cache-"));
     applyEngineEnv(process.env, home);
 
-    // 写入长期记忆，确保本地记忆插件 pi-memory 在每轮真实注入 ## Memory 快照
+    // 写入长期记忆，确保本地记忆插件 @tea-agent/pi-agent-memory 在每轮真实注入长期记忆段落
     const memDir = join(home, "system", "memory");
     mkdirSync(memDir, { recursive: true });
-    writeFileSync(join(memDir, "MEMORY.md"), `${memoryEntry}\n`);
+    writeFileSync(join(memDir, "MEMORY.md"), `# Memory\n\n## Preferences\n- ${memoryFact}\n`);
 
-    vendor = await startCaptureVendor(captured);
+    vendor = await startCaptureVendor(captured, scriptedReplies);
     writeFakeAnthropicPlugin({
       home,
       pluginId: "fake-cache",
@@ -332,7 +350,7 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     }
   });
 
-  it("单聊连续三轮与 releaseSessions() 重开后，body.system、首条消息与历史前缀均稳定", async () => {
+  it("单聊连续三轮与 releaseSessions() 重开后记忆未变时 body.system 无时间戳抖动；记忆变更后下一轮自动更新", async () => {
     const start = captured.length;
     await runtime.router.send("hob", { text: "第一轮：看下本周计划" });
     await runtime.router.waitIdle("hob", 20_000);
@@ -343,26 +361,46 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
     await runtime.router.send("hob", { text: "第三轮：顺便记一下截止时间" });
     await runtime.router.waitIdle("hob", 20_000);
 
-    // 跨过秒级边界再释放重开，验证 pi-memory 重建快照不会改变 body.system
+    // 跨过秒级边界再释放重开，验证 @tea-agent/pi-agent-memory 在记忆未变化时不会产生时间戳抖动
     await new Promise((resolve) => setTimeout(resolve, 1100));
     runtime.router.releaseSessions();
 
     await runtime.router.send("hob", { text: "第四轮：重开会话后继续刚才的话题" });
     await runtime.router.waitIdle("hob", 20_000);
 
-    const turns = captured.slice(start);
-    expect(turns).toHaveLength(4);
+    // 在同一会话内通过 memory_write 写入新记忆，验证新插件无会话内快照冻结，下一轮自动注入最新记忆
+    const updatedFact = "User prefers dark mode for dashboards.";
+    scriptedReplies.push(
+      {
+        kind: "tool_use",
+        id: "toolu_mem_write_1",
+        name: "memory_write",
+        input: { section: "Preferences", content: updatedFact, mode: "append" },
+      },
+      { kind: "text", text: "已经记下你的深色模式偏好。" },
+    );
+    await runtime.router.send("hob", { text: "第五轮：记住我偏好深色模式看板" });
+    await runtime.router.waitIdle("hob", 20_000);
 
-    // 确认 pi-memory 确实注入了记忆且去掉了会变的快照原因/时间戳及英文说明，保留了正文条目时间标记
+    // 第六轮不改记忆，应看到第五轮写入的新记忆；第七轮继续不改记忆，应与第六轮字节稳定
+    await runtime.router.send("hob", { text: "第六轮：继续确认一下界面偏好" });
+    await runtime.router.waitIdle("hob", 20_000);
+
+    await runtime.router.send("hob", { text: "第七轮：再聊一句不改记忆的话" });
+    await runtime.router.waitIdle("hob", 20_000);
+
+    // turns[0..3] 为前四轮，turns[4..5] 为第五轮（tool_use + 最终回复），turns[6] 为第六轮，turns[7] 为第七轮
+    const turns = captured.slice(start);
+    expect(turns).toHaveLength(8);
+
+    // 确认 @tea-agent/pi-agent-memory 注入了长期记忆且无动态快照时间戳头
     const sys1 = extractSystemText(turns[0].body.system);
-    expect(sys1).toContain("## Memory");
-    expect(sys1).not.toContain("Use memory_search");
-    expect(sys1).not.toContain("The following memory files have been loaded");
-    expect(sys1).toContain(memoryEntry);
+    expect(sys1).toContain("## Long-term Memory");
+    expect(sys1).toContain(memoryFact);
     expect(sys1).not.toMatch(/Snapshot [^\n.]* at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
 
-    // 连续 1->2、2->3 以及 releaseSessions() 重开后的 3->4 均满足同一对话延续
-    for (let i = 0; i < turns.length - 1; i++) {
+    // 记忆未变化时，连续 1->2、2->3 以及 releaseSessions() 重开后的 3->4 均满足同一对话延续（无时间戳抖动）
+    for (let i = 0; i < 3; i++) {
       const cmp = compareContinuation(turns[i], turns[i + 1]);
       expect(cmp, `turn ${i + 1} -> ${i + 2}`).toMatchObject({
         sameSystem: true,
@@ -371,6 +409,24 @@ describe("供应商插件缓存键稳定性（票 262）", () => {
         isHistoryPrefix: true,
       });
     }
+
+    // 记忆变化后的第六轮：每轮注入随记忆变化更新
+    const sys6 = extractSystemText(turns[6].body.system);
+    expect(sys6).toContain(memoryFact);
+    expect(sys6).toContain(updatedFact);
+    expect(compareContinuation(turns[3], turns[6])).toMatchObject({
+      sameSystem: false,
+      sameFirstMessage: true,
+      isHistoryPrefix: true,
+    });
+
+    // 记忆更新后再次保持不变：第六轮 -> 第七轮恢复字节稳定（无时间戳抖动）
+    expect(compareContinuation(turns[6], turns[7])).toMatchObject({
+      sameSystem: true,
+      sameFirstMessage: true,
+      sameConversationKey: true,
+      isHistoryPrefix: true,
+    });
   }, 30_000);
 
   it("群主综合会话在别的话题有新发言与待办变化后保持稳定；开新话题后 system 变化（对照）", async () => {

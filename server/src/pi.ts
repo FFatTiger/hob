@@ -20,13 +20,12 @@ import type { ClaudeCodeSettings, MemoryProvider } from "../../shared/types.ts";
 import { claudeStatus } from "./claude-status.ts";
 import type { ThinkingLevel } from "./config.ts";
 import { bundledPluginEntry } from "./memory/plugin-entry.ts";
-import { stabilizeMemorySnapshot } from "./memory/providers/local.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { limitToolCalls } from "./tool-timeout.ts";
 import { retryStalledModel } from "./model-stall.ts";
 import { protectedFileTools } from "./write-protection.ts";
 
-export { bundledPluginEntry, stabilizeMemorySnapshot };
+export { bundledPluginEntry };
 
 export interface PiHostOptions {
   /** Hob 数据根目录（HOB_HOME）；缺省时按 engineDir 向上两级回退兼容旧测试 */

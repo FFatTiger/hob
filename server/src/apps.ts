@@ -649,7 +649,7 @@ export class AppHost {
     };
     const env = scriptTools.environment(
       {
-        ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), settings.settings.general),
+        ...proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory, { home }), settings.settings.general),
         ...configEnv,
         HOB_APP_DATA: dataDir,
         PORT: String(port),

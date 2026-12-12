@@ -40,6 +40,7 @@ import {
 } from "./backup-scope.ts";
 import { systemDir } from "./config.ts";
 import { isNewerVersion, readCurrentVersion } from "./update-check.ts";
+import { tryUserToolsHomeExcludeDir } from "./user-tools.ts";
 
 interface PendingRestorePlan extends BackupPendingRestore {
   includeAssistantWork?: boolean;
@@ -341,8 +342,11 @@ function syncHomeWithScope(
   destHome: string,
   plan: PendingRestorePlan,
   selected: Set<BackupCategory>,
+  env: NodeJS.ProcessEnv = process.env,
 ): void {
   const includeAssistantWork = Boolean(plan.includeAssistantWork);
+  const customUserToolsDir = tryUserToolsHomeExcludeDir(destHome, env);
+  const excludeRealDirs = customUserToolsDir ? [tryRealpath(customUserToolsDir)] : undefined;
   const deliverableSet = new Set(
     (plan.deliverables ?? []).map((d) => d.archivePath.replace(/^home\//, "")),
   );
@@ -381,7 +385,10 @@ function syncHomeWithScope(
 
   const isCoveredForRestore = (relPosix: string, fullPath: string): boolean => {
     if (deliverableSet.has(relPosix)) return true;
-    if (isExcludedHomePath(relPosix, { includeAssistantWork })) return false;
+    if (isExcludedHomePath(relPosix, {
+      includeAssistantWork,
+      ...(excludeRealDirs ? { excludeRealDirs, realPath: tryRealpath(fullPath) } : {}),
+    })) return false;
     if (isProtectedAppPath(fullPath)) return false;
     return true;
   };
@@ -461,6 +468,7 @@ function syncHomeWithScope(
 export interface ApplyPendingRestoreOptions {
   /** 测试用：在应用某个类别之前注入故障，以验证中途失败保留 .restore-pending 且拒绝启动。 */
   beforeCategory?: (category: BackupCategory) => void;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -501,7 +509,7 @@ export function applyPendingRestore(
       if (cat !== "apps") options.beforeCategory?.(cat);
     }
 
-    syncHomeWithScope(srcHome, home, plan, selected);
+    syncHomeWithScope(srcHome, home, plan, selected, options.env);
 
     if (selected.has("apps")) {
       options.beforeCategory?.("apps");

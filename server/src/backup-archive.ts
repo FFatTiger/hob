@@ -38,6 +38,7 @@ import {
   type TarEntryInput,
 } from "./backup-tar.ts";
 import { readCurrentVersion } from "./update-check.ts";
+import { userToolsHomeExcludeDir } from "./user-tools.ts";
 
 export { calculateAssistantWorkBytes };
 
@@ -49,6 +50,7 @@ export interface CreateBackupStreamOptions {
   includeAssistantWork: boolean;
   includeJobWork?: boolean;
   excludeDirs?: string[];
+  env?: NodeJS.ProcessEnv;
   hobVersion?: string;
   createdAt?: Date;
   preRestore?: boolean;
@@ -99,7 +101,13 @@ export function createBackupStream(options: CreateBackupStreamOptions): BackupSt
   const createdAt = options.createdAt ?? new Date();
   const archiveName = formatBackupFilename(createdAt, options.encrypt, Boolean(options.preRestore));
 
-  const realExcludeDirs = (options.excludeDirs ?? []).map((dir) => tryRealpath(dir));
+  const customUserToolsDir = userToolsHomeExcludeDir(options.home, options.env);
+  const realExcludeDirs = [
+    ...new Set([
+      ...(options.excludeDirs ?? []),
+      ...(customUserToolsDir ? [customUserToolsDir] : []),
+    ].map((dir) => tryRealpath(dir))),
+  ];
   const selected = new Set<BackupCategory>(options.categories ?? BACKUP_CATEGORIES);
   const includeJobWork = Boolean(options.includeJobWork);
   const deliverables = (selected.has("conversations") || includeJobWork)

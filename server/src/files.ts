@@ -4,11 +4,12 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileKind, isTextKind, mimeOf } from "../../shared/files.ts";
 import type { FileKind, JobFileEntry, JobFilesView } from "../../shared/types.ts";
 import { resolveMovedPath } from "./layout.ts";
+import { tryUserToolsHomeExcludeDir } from "./user-tools.ts";
 
 /** 数据目录根上不对页面开放的文件：半搬的老目录里也可能有这些。 */
 const DENY_ROOT_FILE = /^(secrets|config|settings|push)\.json/i;
-/** 数据目录根上整个不对页面开放的目录：配置、凭据、引擎、Lore、记忆都在 system/ 里。 */
-const DENY_ROOT_DIRS = new Set(["system"]);
+/** 数据目录根上整个不对页面开放的目录：配置、凭据、引擎、Lore、记忆在 system/，持久化用户工具在 local/。 */
+const DENY_ROOT_DIRS = new Set(["system", "local"]);
 /** 迁移前的备份里面有整份凭据：不自动删，但也不给页面看。 */
 const DENY_ROOT_PREFIX = /^backup/i;
 /** 备份文件一律不给（凭据的备份也在里面）。 */
@@ -46,6 +47,15 @@ function denied(root: string, path: string): boolean {
   const parts = rel.split(sep);
   const top = parts[0] ?? "";
   if (DENY_ROOT_DIRS.has(top) || DENY_ROOT_PREFIX.test(top)) return true;
+  const customToolsDir = tryUserToolsHomeExcludeDir(root);
+  if (customToolsDir) {
+    const resolvedCustom = resolve(customToolsDir);
+    const realCustom = existsSync(resolvedCustom) ? realpathSync(resolvedCustom) : resolvedCustom;
+    if (
+      path === resolvedCustom || path.startsWith(`${resolvedCustom}${sep}`)
+      || path === realCustom || path.startsWith(`${realCustom}${sep}`)
+    ) return true;
+  }
   // 根上的凭据文件（含 settings.json.1234.tmp 这种原子写临时文件）
   if (parts.length === 1 && DENY_ROOT_FILE.test(top)) return true;
   return DENY_ANY_FILE.test(basename(path));

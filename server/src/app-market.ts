@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { newerPluginVersion } from "../../shared/plugin-version.ts";
 import type { AppSourceRef, AppSummary, AppUpdate } from "../../shared/types.ts";
 import { currentHobVersion, parseAppManifest, type AppManifest } from "./app-manifest.ts";
@@ -14,6 +14,7 @@ import { validatePluginValues, type PluginConfig, type PluginConfigValue } from 
 import type { PluginSources, SourceAppEntry } from "./plugin-sources.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
+import { prependPath } from "./script-tools.ts";
 import { killProcessGroup, resolvePosixShell } from "./shell.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 
@@ -129,11 +130,13 @@ function runSetupCommand(
     for (const secret of secrets) if (secret) out = out.replaceAll(secret, "[已隐藏]");
     return out;
   };
-  const env = {
-    ...proxyEnvironment(scrubSubprocessEnv(process.env, runtime.memory), runtime.settings.settings.general),
-    ...extraEnv,
-    PATH: [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId), process.env.PATH ?? ""].filter(Boolean).join(delimiter),
-  };
+  const env = prependPath(
+    {
+      ...proxyEnvironment(scrubSubprocessEnv(process.env, runtime.memory, { home: runtime.home }), runtime.settings.settings.general),
+      ...extraEnv,
+    },
+    [join(engineDir(runtime.home), "bin"), ...runtime.plugins.binDirsForAssistant(rec.assistantId)],
+  );
   runtime.apps.pushLog(rec, `$ ${command}`, false);
   return new Promise((resolve) => {
     let settled = false;

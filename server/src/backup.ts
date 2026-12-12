@@ -39,6 +39,7 @@ import { systemDir } from "./config.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { readSecrets, writeSecret } from "./secrets.ts";
 import { readCurrentVersion } from "./update-check.ts";
+import { userToolsHomeExcludeDir } from "./user-tools.ts";
 
 export const BACKUP_PASSWORD_SECRET = "backup:password";
 export const BACKUP_SSH_PASSWORD_SECRET = "backup:sshPassword";
@@ -576,6 +577,8 @@ export class BackupService {
       const excludeDirs = settings.targetType === "local" && settings.local.path.trim()
         ? [validateLocalBackupPath(settings.local.path, this.home)]
         : [];
+      const customUserToolsDir = userToolsHomeExcludeDir(this.home, this.env);
+      if (customUserToolsDir) excludeDirs.push(customUserToolsDir);
 
       const { archiveName, stream } = createBackupStream({
         home: this.home,
@@ -585,6 +588,7 @@ export class BackupService {
         includeAssistantWork: settings.includeAssistantWork,
         includeJobWork: options.preRestore ? false : settings.includeJobWork,
         excludeDirs,
+        env: this.env,
         createdAt: startedAt,
         preRestore: Boolean(options.preRestore),
       });

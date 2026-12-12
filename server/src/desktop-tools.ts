@@ -191,7 +191,13 @@ const desktopFilesParams = Type.Object({
  */
 export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopScreenUser[]> {
   const users: Record<string, DesktopScreenUser[]> = {};
-  const add = (screen: string, user: DesktopScreenUser) => { (users[screen] ??= []).push(user); };
+  const seen = new Set<string>();
+  const add = (screen: string, user: DesktopScreenUser) => {
+    const key = `${screen}\0${user.assistantId}\0${user.jobId ?? ""}\0${user.place.groupId ?? ""}\0${user.place.topicId ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    (users[screen] ??= []).push(user);
+  };
   for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
   for (const approval of runtime.store.approvals()) {
     if (approval.status !== "pending" || !approval.login) continue;
@@ -202,10 +208,20 @@ export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopS
 }
 
 /** 当前正连着这块屏幕的活跃浏览器会话（用于删屏占用检查与 429 让位判定）。 */
-export function activeDesktopScreenConnections(runtime: HobRuntime, screenId: string): DesktopScreenUser[] {
+export function activeDesktopScreenConnections(
+  runtime: HobRuntime,
+  screenId: string,
+  options?: { ignoreJobId?: string; ignoreSession?: DesktopToolSession },
+): DesktopScreenUser[] {
   const entries = jobConnections.get(runtime)?.get(screenId);
   if (!entries) return [];
-  return [...entries.values()].map((entry) => entry.user);
+  const result: DesktopScreenUser[] = [];
+  for (const [session, entry] of entries) {
+    if (options?.ignoreSession && session === options.ignoreSession) continue;
+    if (options?.ignoreJobId && (entry.ownerJobId === options.ignoreJobId || entry.user.jobId === options.ignoreJobId)) continue;
+    result.push(entry.user);
+  }
+  return result;
 }
 
 /**
@@ -531,6 +547,7 @@ export class DesktopToolSession {
 
   get screenId(): string { return this.currentScreenId; }
   get ownerJobId(): string | undefined { return this._ownerJobId; }
+  get isDisposed(): boolean { return this.disposed; }
 
   private get sessionName(): string { return `${this.sessionBase}-g${this.generation}`; }
   private get cacheDir(): string { return join(this.runtime.home, "cache", "playwright", this.sessionName); }
@@ -1091,6 +1108,10 @@ export class DesktopToolSession {
           const verifyCurrent = () => {
             if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
             if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            const meta = this.runtime.desktopScreens.resolve(screen);
+            if (!meta || meta.assistantId !== this.assistantId) {
+              throw new Error("当前云桌面屏幕不存在或不属于当前助手。");
+            }
             this.check(screen);
             signal?.throwIfAborted();
           };
@@ -1336,7 +1357,18 @@ export class DesktopToolSession {
       execute: async (_id, rawParams, signal) => {
         const params = (rawParams ?? {}) as { command?: unknown; cwd?: unknown; timeout?: unknown };
         const operation = (async () => {
-          const screen = this.screenId;
+          const screen = this.currentScreenId;
+          const generation = this.generation;
+          const verifyCurrent = () => {
+            if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            const meta = this.runtime.desktopScreens.resolve(screen);
+            if (!meta || meta.assistantId !== this.assistantId) {
+              throw new Error("当前云桌面屏幕不存在或不属于当前助手。");
+            }
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
           try {
             if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
             const command = typeof params.command === "string" ? params.command : "";
@@ -1348,14 +1380,11 @@ export class DesktopToolSession {
             }
             const timeoutMs = timeoutSec * 1000;
 
-            this.check(screen);
-            signal?.throwIfAborted();
+            verifyCurrent();
 
             if (this.runtime.desktopScreens.capabilities() === undefined) {
               await this.runtime.desktopScreens.refreshHealth(bounded(signal));
-              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
-              this.check(screen);
-              signal?.throwIfAborted();
+              verifyCurrent();
             }
             if (!this.runtime.desktopScreens.hasCapability("exec")) {
               throw new Error(UPGRADE_DESKTOP_EXEC_ERROR);
@@ -1364,9 +1393,7 @@ export class DesktopToolSession {
             const release = this.claim(screen);
             try {
               await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal, 30_000));
-              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
-              this.check(screen);
-              signal?.throwIfAborted();
+              verifyCurrent();
 
               const httpTimeoutMs = timeoutMs + DESKTOP_EXEC_HTTP_FINISH_MS;
               const httpTimeout = AbortSignal.timeout(httpTimeoutMs);

@@ -3,7 +3,7 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
-  # 2026-12-13 核过：仅在 routines.ts 给 scrubSubprocessEnv 补传 home，与检查脚本写法无关
+  # 2026-12-13 核过：428 接入 start_job desktop 选项与 desktop_screen 工具（不进入 scriptToolList/check.script），与检查脚本写法无关
   checked: 2026-12-13
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---

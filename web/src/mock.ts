@@ -93,7 +93,7 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
+import { ApiError, type DesktopScreenFileEntry, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
 import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
 
 function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
@@ -192,7 +192,7 @@ const CAST_ROLES: AvatarRole[] = [
 /** 302 选角角色的英文名（README 英文版的全家福截图用）。 */
 const CAST_ROLE_NAMES_EN = ["Tin Captain", "Paper-roll Typewriter", "Rack Keeper", "Antenna Scout"];
 
-export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
+export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "cards-doc" | "cards-doc-dark" | "ask-cards-single" | "ask-cards-multi" | "ask-cards-multi-answered" | "ask-cards-job" | "ask-cards-mobile" | "ask-cards-dark" | "login-cards" | "login-cards-screens" | "plugin-demo" | "tool-login-signed-out" | "tool-login-device" | "tool-login-signed-in" | "tool-login-optional" | "provider-demo" | "provider-install-progress" | "provider-install-done" | "provider-errors" | "provider-login-device" | "provider-login-web" | "provider-login-paste" | "provider-login-apikey" | "provider-login-cli" | "provider-update-confirm" | "vault" | "vault-empty" | "g-owns" | "g-owns-dark" | "topic-panel" | "readme-chat" | "readme-cards" | "readme-interactive-cards" | "readme-plugins" | "readme-desktop" | "readme-assistant" | "readme-apps" | "readme-knowledge" | "readme-profile" | "readme-group-now" | "readme-mobile-list" | "readme-mobile-chat" | "readme-mobile-todos" | "image" | "act-demo" | "act-think" | "act-tool" | "act-dark" | "act-home" | "boot" | "bubbles" | "bubbles-dark" | "code-highlight" | "code-highlight-dark" | "card-130" | "card-130-dark" | "job-after" | "job-after-dark" | "routine-check-dark" | "routine-once" | "routine-once-dark" | "routine-once-list" | "ask-rounds" | "ask-rounds-answered" | "ask-rounds-group" | "ask-rounds-dark" | "ask-rounds-mobile" | "s1" | "home-attention" | "s2" | "s3" | "s4" | "s6" | "mlist" | "mchat" | "d-running" | "d-waiting" | "d-done" | "d-dark" | "d-source" | "d-mobile" | "h-hob" | "h-dark" | "h-source" | "h-settings" | "h-mobile" | "g-chat" | "g-mention" | "g-mobile" | "g-dark" | "g-team" | "todo-chat" | "todo-topic" | "todo-job" | "topics" | "topics-plain" | "read-receipt" | "read-receipt-hub" | "read-receipt-chat" | "workspace-cwd" | "workspace-cwd-dark" | "group-reply-all" | "group-reply-all-dark" | "assistant-topics" | "assistant-topics-dark" | "assistant-topics-main" | "assistant-topics-new" | "assistant-topics-closed" | "assistant-topics-home" | "assistant-topics-rules" | "assistant-topics-models" | "assistant-topics-settings" | "assistant-topics-single-settings" | "assistant-topics-draft" | "avatar-gallery" | "avatar-gallery-dark" | "avatar-home" | "avatar-home-dark" | "avatar-group" | "avatar-group-dark" | "avatar-mobile" | "avatar-clay" | "avatar-pixel" | "avatar-nogen"
   // 302：新的头像设计流程，停在第一步、看选角、定基准、全家福
   // 321：主动联系（主对话里一条主动消息、定时列表里的跟进标记）
   | "cast-new" | "cast-review" | "cast-base" | "cast-lineup"
@@ -278,6 +278,7 @@ export const SCENE_UI: Record<
   "ask-cards-mobile": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "ask-cards-dark": { sel: "hob", panel: "now", collapsed: false, dark: true, mobile: "chat" },
   "login-cards": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
+  "login-cards-screens": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
   "plugin-demo": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-signed-out": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
   "tool-login-device": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "list" },
@@ -703,10 +704,14 @@ export function desktopMockMulti(): boolean {
   return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop") === "multi";
 }
 
+function desktopMockLoginScreens(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("scene") === "login-cards-screens";
+}
+
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
   if (value === "ready" || value === "deployed" || value === "failed") return value;
-  if (desktopMockMulti()) return "ready";
+  if (desktopMockMulti() || desktopMockLoginScreens()) return "ready";
   return "none";
 }
 
@@ -720,7 +725,7 @@ const DESKTOP_HEALTH = {
 
 export function initialMockDesktopScreens(): DesktopScreensView {
   const scene = desktopMockScene();
-  if (desktopMockMulti()) {
+  if (desktopMockMulti() || desktopMockLoginScreens()) {
     return {
       screens: [
         { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
@@ -756,7 +761,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
       },
       connected: scene !== "failed",
       maxScreens: 6,
-      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"],
     };
   }
   const connected = scene === "ready" || scene === "deployed";
@@ -2037,6 +2042,90 @@ cp now.txt "$seen"`,
       { kind: "user", id: "lc-7u", at: minsAgo(0), text: "去云盘同步一下资料，再顺手看一眼门户公告" },
       { kind: "question", id: "lc-7", at: minsAgo(0), approvalId: "ap-login-same-account" },
       { kind: "question", id: "lc-8", at: minsAgo(0), approvalId: "ap-login-answered" },
+    ];
+  }
+
+  if (scene === "login-cards-screens") {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) { hob.busy = false; hob.activity = undefined; }
+    // 427 + 428：同一虚拟站点、同一虚拟账号在独立登录屏与共享登录屏下的待答与已答对照
+    const sameAccount = { provider: "vault", providerName: "密码库", id: "v-portal", name: "Example 门户", username: "alex@example.org", uris: ["https://portal.example.org"] };
+    const sharedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }];
+    const isolatedOptions: Approval["options"] = [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }];
+    approvals["ap-iso-pending"] = {
+      id: "ap-iso-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(3),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-pending"] = {
+      id: "ap-shared-pending",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(2),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "pending", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-iso-answered"] = {
+      id: "ap-iso-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: isolatedOptions,
+      status: "answered",
+      chosen: "B",
+      source: "router",
+      createdAt: minsAgo(1),
+      answeredAt: minsAgo(1),
+      login: {
+        site: "Example 门户",
+        reason: "在独立登录屏里登录门户账号",
+        screenId: "sc-demo01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 这次允许", candidates: [sameAccount] },
+      },
+    };
+    approvals["ap-shared-answered"] = {
+      id: "ap-shared-answered",
+      assistantId: "hob",
+      title: "在 portal.example.org 登录",
+      detail: "Hob 从 密码库 取出密码，直接填进登录页，助手看不到。",
+      options: sharedOptions,
+      status: "answered",
+      chosen: "C",
+      source: "router",
+      createdAt: minsAgo(0),
+      answeredAt: minsAgo(0),
+      login: {
+        site: "Example 门户",
+        reason: "在共享登录屏里登录门户账号",
+        screenId: "ep-task01",
+        fillLogin: { host: "portal.example.org", state: "filled", chosenId: "vault:v-portal", result: "已登录 · 以后都允许", candidates: [sameAccount] },
+      },
+    };
+    items.hob = [
+      { kind: "user", id: "lcs-u1", at: minsAgo(4), text: "分别在独立登录屏和共享登录屏打开 portal.example.org，登录 alex@example.org。" },
+      { kind: "question", id: "lcs-q1", at: minsAgo(3), approvalId: "ap-iso-pending" },
+      { kind: "question", id: "lcs-q2", at: minsAgo(2), approvalId: "ap-shared-pending" },
+      { kind: "question", id: "lcs-q3", at: minsAgo(1), approvalId: "ap-iso-answered" },
+      { kind: "question", id: "lcs-q4", at: minsAgo(0), approvalId: "ap-shared-answered" },
     ];
   }
 
@@ -4315,7 +4404,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") || scene.startsWith("card-showcase-") || scene === "login-cards-screens" ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -5681,6 +5770,65 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
   let mockDesktopState: DesktopScreensView = clone(initialMockDesktopScreens());
+  const mockDesktopFileEntry = (
+    screenId: string,
+    relPath: string,
+    size: number,
+    modifiedAt: string,
+    incomplete?: boolean,
+  ): DesktopScreenFileEntry => {
+    const slash = relPath.lastIndexOf("/");
+    const name = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+    const dir = slash >= 0 ? relPath.slice(0, slash) : "";
+    return {
+      path: relPath,
+      desktopPath: `/data/files/${screenId}/${relPath}`,
+      name,
+      dir,
+      type: "file",
+      size,
+      modifiedAt,
+      mtime: modifiedAt,
+      ...(incomplete ? { incomplete: true } : {}),
+    };
+  };
+  const mockDesktopFiles: Record<string, DesktopScreenFileEntry[]> = {
+    hob: [
+      mockDesktopFileEntry("hob", "downloads/release-notes.pdf", 1_482_240, minsAgo(12)),
+      mockDesktopFileEntry("hob", "downloads/example-report.csv", 49_766, minsAgo(35)),
+      mockDesktopFileEntry("hob", "downloads/demo-bundle.zip.crdownload", 19_293_798, minsAgo(1), true),
+      mockDesktopFileEntry("hob", "inbox/contract-draft.docx", 221_184, minsAgo(18)),
+      mockDesktopFileEntry("hob", "inbox/design-tokens.json", 14_540, minsAgo(64)),
+    ],
+    "sc-demo01": [
+      mockDesktopFileEntry("sc-demo01", "downloads/release-notes.pdf", 1_482_240, minsAgo(6)),
+      mockDesktopFileEntry("sc-demo01", "downloads/example-report.csv", 49_766, minsAgo(24)),
+      mockDesktopFileEntry("sc-demo01", "downloads/dataset-export.tar.gz.crdownload", 13_421_772, minsAgo(1), true),
+      mockDesktopFileEntry("sc-demo01", "inbox/contract-draft.docx", 221_184, minsAgo(10)),
+      mockDesktopFileEntry("sc-demo01", "inbox/demo-banner.png", 393_216, minsAgo(42)),
+    ],
+    "ep-task01": [
+      mockDesktopFileEntry("ep-task01", "downloads/site-audit-summary.csv", 33_178, minsAgo(2)),
+      mockDesktopFileEntry("ep-task01", "inbox/docs-checklist.md", 6_963, minsAgo(3)),
+    ],
+  };
+  const mockDesktopDownloadUrls = new Map<string, string>();
+  const pickMockUploadName = (screenId: string, dir: string, rawName: string, conflict: "rename" | "overwrite" | "fail"): string => {
+    const list = mockDesktopFiles[screenId] ?? [];
+    const safeName = rawName.split(/[/\\]/).filter(Boolean).pop() || "file";
+    const exists = (name: string) => list.some((entry) => entry.path === `${dir}/${name}`);
+    if (!exists(safeName)) return safeName;
+    if (conflict === "overwrite") return safeName;
+    if (conflict === "fail") throw new ApiError(409, `目标文件已存在：${dir}/${safeName}`);
+    const dot = safeName.lastIndexOf(".");
+    const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
+    const ext = dot > 0 ? safeName.slice(dot) : "";
+    for (let n = 2; n <= 999; n++) {
+      const candidate = `${stem}-${n}${ext}`;
+      if (!exists(candidate)) return candidate;
+    }
+    return `${stem}-${Date.now()}${ext}`;
+  };
   const providersView = (): ProvidersView => ({
     providers: db.settings.settings.providers.map((provider) => ({ ...provider, keyConfigured: keys.has(provider.id) })),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
@@ -6419,10 +6567,78 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         catalog: mockDesktopState.catalog.filter((item) => item.id !== id),
         users: Object.fromEntries(Object.entries(mockDesktopState.users ?? {}).filter(([key]) => key !== id)),
       };
+      delete mockDesktopFiles[id];
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
       }
       return { ok: true as const, remoteDeleted: true };
+    },
+    desktopScreenFiles: async (screenId, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const all = mockDesktopFiles[screenId] ?? [];
+      const dir = (opts.dir ?? "").replace(/^\/+|\/+$/g, "");
+      let entries = dir
+        ? all.filter((entry) => entry.path === dir || entry.path.startsWith(`${dir}/`))
+        : [...all];
+      if (opts.prefix) {
+        entries = entries.filter((entry) =>
+          dir
+            ? entry.path.slice(dir.length + 1).startsWith(opts.prefix!) || entry.path.startsWith(opts.prefix!)
+            : entry.path.startsWith(opts.prefix!),
+        );
+      }
+      entries.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
+      const limit = opts.limit ?? 200;
+      const truncated = entries.length > limit;
+      const sliced = truncated ? entries.slice(0, limit) : entries;
+      const totalBytes = all.reduce((sum, entry) => sum + (entry.type === "file" ? entry.size : 0), 0);
+      return {
+        root: `/data/files/${screenId}`,
+        dir,
+        entries: clone(sliced),
+        truncated,
+        totalBytes,
+      };
+    },
+    uploadDesktopScreenFile: async (screenId, file, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const dir = (opts.dir ?? "inbox").replace(/^\/+|\/+$/g, "") || "inbox";
+      const conflict = opts.conflict ?? "rename";
+      const finalName = pickMockUploadName(screenId, dir, file.name, conflict);
+      const relPath = `${dir}/${finalName}`;
+      const now = new Date().toISOString();
+      const entry = mockDesktopFileEntry(screenId, relPath, file.size, now, /\.(?:crdownload|part|tmp)$/i.test(finalName));
+      const prev = mockDesktopFiles[screenId] ?? [];
+      mockDesktopFiles[screenId] = [entry, ...prev.filter((item) => item.path !== relPath)];
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        mockDesktopDownloadUrls.set(`${screenId}:${relPath}`, URL.createObjectURL(file));
+      }
+      const uploaded = {
+        path: relPath,
+        desktopPath: entry.desktopPath,
+        name: finalName,
+        size: file.size,
+        sha256: "0".repeat(64),
+      };
+      return { ...uploaded, file: uploaded, files: [uploaded] };
+    },
+    desktopScreenFileDownloadUrl: (screenId, relPath) =>
+      mockDesktopDownloadUrls.get(`${screenId}:${relPath}`)
+      ?? `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock desktop file: /data/files/${screenId}/${relPath}\n`)}`,
+    deleteDesktopScreenFile: async (screenId, relPath) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const clean = relPath.replace(/^\/+|\/+$/g, "");
+      if (clean === "inbox" || clean === "downloads") {
+        throw new ApiError(400, `不能删除顶层目录 ${clean}。`);
+      }
+      const prev = mockDesktopFiles[screenId] ?? [];
+      const next = prev.filter((item) => item.path !== clean);
+      mockDesktopFiles[screenId] = next;
+      mockDesktopDownloadUrls.delete(`${screenId}:${clean}`);
+      return { deleted: next.length !== prev.length };
     },
     saveDesktop: async (body) => {
       desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };

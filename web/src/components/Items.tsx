@@ -752,6 +752,8 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
     : chosen
       ? [chosen.providerName, chosen.folder].filter(Boolean).join(" · ")
       : "";
+  const hasAlwaysOption = !fill.passkey?.register && approval.options.some((option) => option.key === "C" || option.always);
+  const allowAlways = hasAlwaysOption && !screenInfo?.isolated;
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
@@ -795,13 +797,13 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
           ) : null}
           {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" || fill.state === "rejected" ? null : <Icon name="check" size={15} />}{status}</div> : null}
           {pending ? (
-            <div className={`qfoot qacts${fill.passkey?.register ? "" : " qfill-acts-multi"}`}>
+            <div className={`qfoot qacts${allowAlways ? " qfill-acts-multi" : !fill.passkey?.register ? " qfill-acts-three" : ""}`}>
               {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
               {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} />}
               <button className="hob-btn" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button>
-              <button className={`hob-btn${fill.passkey?.register ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
-              {/* 添加通行密钥是一次性的事，没有「以后都允许」 */}
-              {fill.passkey?.register ? null : <button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button>}
+              <button className={`hob-btn${!allowAlways ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+              {/* 添加通行密钥与独立登录屏不支持「以后都允许」 */}
+              {allowAlways ? <button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button> : null}
             </div>
           ) : null}
         </>

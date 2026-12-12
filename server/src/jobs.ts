@@ -31,6 +31,7 @@ import { placeFields, placeOf, samePlace } from "./place.ts";
 import { appTools } from "./apps-tools.ts";
 import { resolveMovedPath } from "./layout.ts";
 import { availableDesktopTools, browserShellEnv, cleanupStalePlaywrightCaches, type DesktopToolSession } from "./desktop-tools.ts";
+import { validateStartJobDesktopConfig } from "./desktop-screen-tools.ts";
 import { imageConfigured } from "./image.ts";
 import { boundKnowledge, findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { pluginCommandToolsForAssistant, pluginToolDisplayNames, pluginToolsForAssistant, type PluginToolOptions } from "./plugin-host.ts";
@@ -48,9 +49,10 @@ import type { HobRuntime } from "./runtime.ts";
 import { modelCallFailureText, showPath } from "./text.ts";
 import { monthDayText, monthDayTimeText } from "./time.ts";
 import { SEDIMENT_PROMPT_HEAD, STEP_EVENT_LIMIT, JOB_REMINDER_LEAD, browserCommandLabel, deriveSteps, reminderStep, textOfContent, toolStep, withOutput } from "./transcript.ts";
-import { registerAddPasskeyTool, registerAskTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
+import { registerAddPasskeyTool, registerAskTool, registerDesktopScreenTool, registerFillNewPasswordTool, registerImageTool, registerLoginTool, registerReportTool, registerSave2faTool, registerSubmitAppReleaseTool } from "./worker-tools.ts";
 import { totpSetupAvailable } from "./totp-setup.ts";
-import { passkeysAvailable } from "./passkey.ts";
+import { disposePasskeySessionsForJob, passkeysAvailable } from "./passkey.ts";
+import { stopLoginCaptureForApproval } from "./login-capture.ts";
 import { scriptToolList } from "./script-tools.ts";
 import { proxyEnvironment } from "./network-proxy.ts";
 import { searchTools } from "./search.ts";
@@ -300,6 +302,8 @@ export class JobManager {
   private queue: string[] = [];
   private followUps = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
+  private stoppingJobs = new Set<string>();
+  private inFlightApprovals = new Map<string, { approvalId: string; jobId?: string; done: Promise<void> }>();
   private sediments = new Map<string, SedimentState>();
 
   private watchdog?: NodeJS.Timeout;
@@ -461,6 +465,35 @@ export class JobManager {
       ...(hasImageFiles(input.files) ? { hasImages: true } : {}),
     });
     const id = this.nextJobId();
+    let resolvedDesktop: JobDesktopConfig | undefined;
+    let createdEphemeralId: string | undefined;
+    if (input.desktop) {
+      const validatedDesktop = await validateStartJobDesktopConfig(this.runtime, assistantId, input.desktop, {
+        checkCapability: true,
+        signal,
+      });
+      signal?.throwIfAborted();
+      const waitingOnPredecessors = after.some((depId) => this.store.job(depId)?.status !== "done");
+      if (validatedDesktop?.mode === "ephemeral" && !waitingOnPredecessors) {
+        const created = await this.runtime.desktopScreens.createScreen({
+          assistantId,
+          kind: "ephemeral",
+          name: this.jobScreenName(input.title),
+          loginIsolation: validatedDesktop.loginIsolation ?? "shared",
+          owner: { kind: "job", jobId: id, title: input.title },
+        });
+        createdEphemeralId = created.id;
+        resolvedDesktop = { mode: "ephemeral", screenId: created.id, loginIsolation: created.loginIsolation };
+      } else {
+        resolvedDesktop = validatedDesktop;
+      }
+      if (signal?.aborted) {
+        if (createdEphemeralId) {
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id, allowStopEphemeralApps: true }).catch(() => undefined);
+        }
+        signal.throwIfAborted();
+      }
+    }
     const durations = input.routineId ? (this.store.routine(input.routineId)?.runs ?? [])
       .filter((run) => run.status === "done" && run.durationMs !== undefined && Number.isFinite(run.durationMs) && run.durationMs >= 0)
       .slice(0, 5).map((run) => run.durationMs!).sort((a, b) => a - b) : [];
@@ -496,12 +529,19 @@ export class JobManager {
       ...(!input.groupId && input.topicId ? { topicId: input.topicId } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       ...(input.appPublish ? { appPublish: input.appPublish } : {}),
-      ...(input.desktop ? { desktop: { ...input.desktop } } : {}),
+      ...(resolvedDesktop ? { desktop: resolvedDesktop } : {}),
     };
     this.store.saveJob(job);
     input.onEnqueued?.();
     if (job.delegationId) this.runtime.delegations.addJob(job.delegationId, job.id);
-    await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    try {
+      await this.runtime.router.addItem(assistantId, { kind: "job", jobId: job.id }, placeOf(job));
+    } catch (error) {
+      if (createdEphemeralId) {
+        await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: id, allowStopEphemeralApps: true }).catch(() => undefined);
+      }
+      throw error;
+    }
     if (signal?.aborted) {
       await this.finish(job.id, "stopped", undefined, t("创建任务调用已中止"));
       signal.throwIfAborted();
@@ -734,11 +774,11 @@ export class JobManager {
       : undefined;
     try {
       const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
-      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
-      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
+      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled, desktop));
+      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment, desktop));
       const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
-      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
-      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
+      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
+      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
       if (desktop) {
         if (abilities.exec !== false) {
           customTools.push(...desktop.tools());
@@ -750,6 +790,9 @@ export class JobManager {
           allowedWriteRoots: workerWriteRoots,
           canWrite: sediment || abilities.write,
         }));
+        if (!sediment) {
+          customTools.push(registerDesktopScreenTool(this.runtime, job.id, desktop));
+        }
       }
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
@@ -883,6 +926,8 @@ export class JobManager {
     const { session, manager, mcpServers, desktop, scriptRevokes } = await this.openWorkerSession(running);
     const latestJob = this.store.job(running.id);
     if (latestJob?.status !== "running") {
+      this.expireJobApprovals(running.id);
+      await disposePasskeySessionsForJob(this.runtime, running.id);
       session.dispose();
       await desktop?.dispose();
       const destroyed = await this.destroyJobEphemeralScreens(latestJob ?? running);
@@ -1174,25 +1219,40 @@ export class JobManager {
   private async finishOnce(jobId: string, status: JobStatus, summary?: string, reason?: string, files?: string[], publishedUrl?: string): Promise<void> {
     const job = this.store.job(jobId);
     if (!job || ENDED.includes(job.status)) return;
-    const worker = this.workers.get(jobId);
-    if (worker) worker.stopped = true;
-    if (worker?.finishTimer) clearTimeout(worker.finishTimer);
-    this.followUps.delete(jobId);
-    worker?.scriptRevokes?.forEach((revoke) => revoke());
-    await worker?.desktop?.dispose();
-    const latestJob = this.store.job(jobId) ?? job;
-    const primaryDestroyed = await this.destroyJobEphemeralScreens(latestJob);
-    const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
-      ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
-      : latestJob;
-    await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
+    this.stoppingJobs.add(jobId);
+    try {
+      const worker = this.workers.get(jobId);
+      if (worker) {
+        worker.stopped = true;
+        if (worker.finishTimer) clearTimeout(worker.finishTimer);
+        const pendingAsk = worker.ask;
+        worker.ask = undefined;
+        pendingAsk?.("（任务已结束）");
+      }
+      this.followUps.delete(jobId);
+      worker?.scriptRevokes?.forEach((revoke) => revoke());
+      // 先失效该任务的非在途待答卡，等待正在执行的审批安全退出后再兜底失效并清理认证器与桌面资源
+      this.expireJobApprovals(jobId, { skipInFlight: true });
+      await this.waitInFlightApprovals(jobId);
+      this.expireJobApprovals(jobId);
+      await disposePasskeySessionsForJob(this.runtime, jobId);
+      await worker?.desktop?.dispose();
+      const latestJob = this.store.job(jobId) ?? job;
+      const primaryDestroyed = await this.destroyJobEphemeralScreens(latestJob);
+      const settledJob: Job = latestJob.desktop?.mode === "ephemeral" && primaryDestroyed && !latestJob.desktop.destroyedAt
+        ? { ...latestJob, desktop: { ...latestJob.desktop, destroyedAt: new Date().toISOString() } }
+        : latestJob;
+      await this.settle(settledJob, status, { summary, reason, files, lastText: worker?.lastText, publishedUrl });
 
-    if (worker?.session) {
-      worker.session.dispose();
+      if (worker?.session) {
+        worker.session.dispose();
+      }
+      this.workers.delete(jobId);
+      await this.blockDependents(this.store.job(jobId) ?? job);
+      this.pump();
+    } finally {
+      this.stoppingJobs.delete(jobId);
     }
-    this.workers.delete(jobId);
-    await this.blockDependents(this.store.job(jobId) ?? job);
-    this.pump();
   }
 
   /** 写 report.md、工作日志、推事件。 */
@@ -1402,7 +1462,7 @@ export class JobManager {
       } catch (error) {
         this.store.saveJob(job);
         if (createdEphemeralId) {
-          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: job.id }).catch(() => undefined);
+          await this.runtime.desktopScreens.deleteScreen(createdEphemeralId, { ignoreJobId: job.id, allowStopEphemeralApps: true }).catch(() => undefined);
         }
         throw error;
       }
@@ -1427,12 +1487,16 @@ export class JobManager {
     // 任务卡在 ask_user 等答复：用户在对话里回的话就是答复，不然插话要等提问返回才读得到，任务永远等下去
     const asking = worker.ask ? this.store.pendingApprovals().find((item) => item.jobId === jobId && item.status === "pending" && !item.appRelease) : undefined;
     if (asking) {
-      const answered: Approval = source === "user"
-        ? { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() }
-        : { ...asking, status: "expired" };
-      this.store.saveApproval(answered);
-      this.bus.emit({ type: "approval", approval: answered });
-      this.resolveAsk(answered, source === "user" ? `用户没有选给出的选项，而是在对话里回复：${text}` : `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」回复：${text}`);
+      if (source === "user") {
+        const answered: Approval = { ...asking, status: "answered", answerText: text, answeredAt: new Date().toISOString() };
+        this.store.saveApproval(answered);
+        if (answered.groupId) this.runtime.groups.publish(answered.groupId);
+        this.bus.emit({ type: "approval", approval: answered });
+        this.resolveAsk(answered, `用户没有选给出的选项，而是在对话里回复：${text}`);
+      } else {
+        const expired = this.expireApproval(asking.id) ?? { ...asking, status: "expired" as const };
+        this.resolveAsk(expired, `「${this.store.assistant(job.assistantId)?.name ?? job.assistantId}」回复：${text}`);
+      }
       return;
     }
     // 先显示出来：任务在跑命令时要等这一步做完才读到，界面上标着「等待读取」
@@ -1454,6 +1518,18 @@ export class JobManager {
 
   workerDesktop(jobId: string): DesktopToolSession | undefined {
     return this.workers.get(jobId)?.desktop;
+  }
+
+  /** 返回当前活跃 Worker 中正在绑定某块云桌面屏幕的任务（供删屏占用护栏使用）。 */
+  activeJobUsingScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    for (const [id, worker] of this.workers) {
+      if (ignoreJobId && id === ignoreJobId) continue;
+      if (worker.stopped) continue;
+      if (worker.desktop?.screenId === screenId) {
+        return this.store.job(id) ?? worker.job;
+      }
+    }
+    return undefined;
   }
 
   /** 钉住或取消钉住任务工作目录；已清理过的任务不能再打开。 */
@@ -1603,19 +1679,87 @@ export class JobManager {
     }
   }
 
+  /** 判断任务是否正在终止或已结束（仅对真实存在或正在终止的任务返回 true）。 */
+  isStoppingOrEnded(jobId: string): boolean {
+    if (this.stoppingJobs.has(jobId)) return true;
+    if (this.workers.get(jobId)?.stopped) return true;
+    if (this.finishing.has(jobId)) return true;
+    const job = this.store.job(jobId);
+    return Boolean(job && ENDED.includes(job.status));
+  }
+
+  /** 登记单张审批卡的在途答复锁；同一审批卡并发答复返回 null。 */
+  beginApprovalAnswer(approvalId: string, jobId?: string): (() => void) | null {
+    if (this.inFlightApprovals.has(approvalId)) return null;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    this.inFlightApprovals.set(approvalId, { approvalId, ...(jobId ? { jobId } : {}), done });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlightApprovals.delete(approvalId);
+      resolveDone();
+    };
+  }
+
+  isApprovalInFlight(approvalId: string): boolean {
+    return this.inFlightApprovals.has(approvalId);
+  }
+
+  async waitInFlightApprovals(jobId: string): Promise<void> {
+    while (true) {
+      const pending = [...this.inFlightApprovals.values()].filter((entry) => entry.jobId === jobId);
+      if (!pending.length) return;
+      await Promise.all(pending.map((entry) => entry.done));
+    }
+  }
+
+  /** 安全失效单张待答审批卡，并同步清理登录抓取会话与群待办计数。 */
+  expireApproval(approvalId: string): Approval | undefined {
+    const current = this.store.approval(approvalId);
+    this.deliveredQuestions.delete(approvalId);
+    stopLoginCaptureForApproval(this.runtime, approvalId);
+    if (!current || current.status !== "pending") return undefined;
+    const expired: Approval = { ...current, status: "expired" };
+    this.store.saveApproval(expired);
+    if (expired.groupId) this.runtime.groups.publish(expired.groupId);
+    this.bus.emit({ type: "approval", approval: expired });
+    return expired;
+  }
+
+  private expireJobApprovals(jobId: string, options?: { skipInFlight?: boolean }): number {
+    let count = 0;
+    for (const approval of this.store.pendingApprovals()) {
+      if (approval.status !== "pending" || approval.source !== "job" || approval.jobId !== jobId) continue;
+      if (options?.skipInFlight && this.inFlightApprovals.has(approval.id)) continue;
+      if (this.expireApproval(approval.id)) count += 1;
+    }
+    return count;
+  }
+
   async stop(jobId: string, reason = "你停止了"): Promise<void> {
     const job = this.store.job(jobId);
     if (!job) throw new Error("没有这个任务。");
-    const worker = this.workers.get(jobId);
-    if (worker) {
-      // 先标记再 abort：终止命令的过程中模型可能接着把 report 跑完，那不能把 stopped 改成完成
-      worker.stopped = true;
-      worker.ask?.("（任务已停止）");
-      worker.ask = undefined;
-      // abort 会把正在执行的工具（bash 子进程）一起终止
-      await worker.session?.abort().catch(() => undefined);
+    this.stoppingJobs.add(jobId);
+    try {
+      const worker = this.workers.get(jobId);
+      if (worker) {
+        // 先标记再失效非在途待答卡、唤醒阻塞提问并 abort：避免终止过程中模型跑完 report 或滞留待答卡
+        worker.stopped = true;
+      }
+      this.expireJobApprovals(jobId, { skipInFlight: true });
+      if (worker) {
+        const pendingAsk = worker.ask;
+        worker.ask = undefined;
+        pendingAsk?.("（任务已停止）");
+        // abort 会把正在执行的工具（bash 子进程）一起终止
+        await worker.session?.abort().catch(() => undefined);
+      }
+      await this.finish(jobId, "stopped", undefined, reason);
+    } finally {
+      this.stoppingJobs.delete(jobId);
     }
-    await this.finish(jobId, "stopped", undefined, reason);
   }
 
   /** 发布应用确认卡：直接把确认卡放进任务所在会话，让任务进入 waiting 等待用户点击「发布」或「取消」。 */
@@ -1627,6 +1771,9 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error(`任务不存在：${jobId}`);
     const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || this.isStoppingOrEnded(jobId) || signal?.aborted) {
+      return !worker ? "（任务未在运行）" : "（任务已停止）";
+    }
     const approval: Approval = {
       id: newId("q-"),
       assistantId: job.assistantId,
@@ -1642,11 +1789,11 @@ export class JobManager {
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);
-    if (!worker) {
-      this.store.saveApproval({ ...approval, status: "expired" });
-      return "（任务未在运行）";
-    }
     await this.runtime.router.addItem(job.assistantId, { kind: "question", approvalId: approval.id }, placeOf(job));
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) {
+      this.expireApproval(approval.id);
+      return "（发布确认已中止）";
+    }
     this.bus.emit({ type: "approval", approval });
     const resumeTimeout = pauseToolTimeoutForUser(signal);
     let resolveAnswer!: (answer: string) => void;
@@ -1656,18 +1803,17 @@ export class JobManager {
     });
     this.beginWait(worker);
     const cancel = () => {
-      if (worker.ask !== resolveAnswer) return;
-      worker.ask = undefined;
-      const pending = this.store.approval(approval.id);
-      if (pending?.status === "pending") {
-        const expired = { ...pending, status: "expired" as const };
-        this.store.saveApproval(expired);
-        this.bus.emit({ type: "approval", approval: expired });
+      const wasCurrent = worker.ask === resolveAnswer;
+      if (wasCurrent) worker.ask = undefined;
+      if (!this.inFlightApprovals.has(approval.id)) {
+        this.expireApproval(approval.id);
       }
-      this.endWait(worker);
-      resolveAnswer("（发布确认已中止）");
+      if (wasCurrent) {
+        this.endWait(worker);
+        resolveAnswer("（发布确认已中止）");
+      }
     };
-    if (signal?.aborted) { cancel(); return answer; }
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) { cancel(); return answer; }
     signal?.addEventListener("abort", cancel, { once: true });
     try { return await answer; } finally { signal?.removeEventListener("abort", cancel); resumeTimeout(); }
   }
@@ -1681,6 +1827,9 @@ export class JobManager {
     const job = this.store.job(jobId);
     if (!job) throw new Error(`任务不存在：${jobId}`);
     const worker = this.workers.get(jobId);
+    if (!worker || worker.stopped || this.isStoppingOrEnded(jobId) || signal?.aborted) {
+      return !worker ? "（任务未在运行）" : "（任务已停止）";
+    }
     const approval: Approval = {
       id: newId("q-"),
       assistantId: job.assistantId,
@@ -1697,7 +1846,6 @@ export class JobManager {
       createdAt: new Date().toISOString(),
     };
     this.store.saveApproval(approval);
-    if (!worker) { this.store.saveApproval({ ...approval, status: "expired" }); return "（任务未在运行）"; }
     // 任务里问的卡也要当场出现在界面上（自己登录卡还要靠这条事件开始盯浏览器）
     this.bus.emit({ type: "approval", approval });
     const resumeTimeout = pauseToolTimeoutForUser(signal);
@@ -1709,19 +1857,18 @@ export class JobManager {
     const delegationId = !job.routineId && job.delegationId && this.runtime.delegations.resume(job.delegationId) ? job.delegationId : undefined;
     this.beginWait(worker);
     const cancel = () => {
-      if (worker.ask !== resolveAnswer) return;
-      worker.ask = undefined;
-      const pending = this.store.approval(approval.id);
-      if (pending?.status === "pending") {
-        const expired = { ...pending, status: "expired" as const };
-        this.store.saveApproval(expired);
-        this.bus.emit({ type: "approval", approval: expired });
+      const wasCurrent = worker.ask === resolveAnswer;
+      if (wasCurrent) worker.ask = undefined;
+      if (!this.inFlightApprovals.has(approval.id)) {
+        this.expireApproval(approval.id);
       }
       this.deliveredQuestions.delete(approval.id);
-      this.endWait(worker);
-      resolveAnswer("（提问已中止）");
+      if (wasCurrent) {
+        this.endWait(worker);
+        resolveAnswer("（提问已中止）");
+      }
     };
-    if (signal?.aborted) { cancel(); return answer; }
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) { cancel(); return answer; }
     signal?.addEventListener("abort", cancel, { once: true });
     const sentence = (value: string) => /[。！？.!?]\s*$/.test(value) ? value : `${value}。`;
     const text = `任务「${job.title}」（${job.id}）在等你回复：${sentence(input.title)}${input.detail ? sentence(input.detail) : ""}选项：${input.options.map((option) => `${option.key} ${option.label}${option.key === input.recommended ? "（推荐）" : ""}`).join("、")}。`;
@@ -1743,7 +1890,9 @@ export class JobManager {
         return false;
       });
     }
-    if (!signal?.aborted && delivered === false) {
+    if (signal?.aborted || worker.stopped || this.isStoppingOrEnded(jobId)) {
+      cancel();
+    } else if (delivered === false) {
       await this.finishUnsentQuestion(jobId, approval, "没有送到助手");
       cancel();
     }
@@ -1773,21 +1922,14 @@ export class JobManager {
       const approval = this.store.pendingApprovals().find((item) => item.jobId === job.id && item.status === "pending");
       if (!approval || !this.deliveredQuestions.delete(approval.id)) continue;
       const question = approval.title;
-      const expired = { ...approval, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
+      this.expireApproval(approval.id);
       await this.finish(job.id, "stuck", undefined, `提问没有得到答复：${question}`);
     }
   }
 
   /** 任务提问投递失败时立即收尾，原因写进任务报告和结果事件。 */
   private async finishUnsentQuestion(jobId: string, approval: Approval, detail?: string): Promise<void> {
-    const current = this.store.approval(approval.id);
-    if (current?.status === "pending") {
-      const expired = { ...current, status: "expired" as const };
-      this.store.saveApproval(expired);
-      this.bus.emit({ type: "approval", approval: expired });
-    }
+    this.expireApproval(approval.id);
     await this.finish(jobId, "stuck", undefined, `提问没有得到答复：${approval.title}${detail ? `（${detail}）` : ""}`);
   }
 
@@ -1821,8 +1963,9 @@ export class JobManager {
 
   /** Worker 的 ask_user 等答案时，审批被答复（answer 是回给模型的那句）。 */
   resolveAsk(approval: Approval, answer: string): void {
-    const worker = approval.jobId ? this.workers.get(approval.jobId) : undefined;
-    if (!worker?.ask) return;
+    if (!approval.jobId) return;
+    const worker = this.workers.get(approval.jobId);
+    if (!worker?.ask || worker.stopped || this.isStoppingOrEnded(approval.jobId)) return;
     worker.ask(answer);
     worker.ask = undefined;
     this.endWait(worker);

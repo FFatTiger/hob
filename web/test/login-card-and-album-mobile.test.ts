@@ -5,6 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { launchTestBrowser } from "./chrome.ts";
 
 const PHONE = { width: 390, height: 844 };
+const NARROW_PHONE = { width: 320, height: 667 };
 const DESKTOP = { width: 1440, height: 900 };
 const TIMEOUT = 90_000;
 
@@ -222,6 +223,130 @@ describe("428 手机上的登录批准卡和多图展开按钮", () => {
           expect(item.pillTop).toBeGreaterThanOrEqual(item.stackBottom - 1);
           expect(item.rightAlignedDiff).toBeLessThanOrEqual(2);
         }
+      } finally {
+        await context.close();
+      }
+    }
+  }, TIMEOUT);
+
+  it("独立登录与共享登录（同站点同账号）：待答按钮布局在 390 与 320 窄屏及桌面均整齐，已答收起按钮并保留屏幕与结果", async () => {
+    for (const [size, dark] of [[PHONE, true], [PHONE, false], [NARROW_PHONE, true], [NARROW_PHONE, false], [DESKTOP, false]] as const) {
+      const { context, page, scroller } = await openScene("login-cards-screens", size, dark);
+      try {
+        await page.waitForSelector(`${scroller} .b.q.qfill`);
+
+        const metrics = await page.evaluate((scrollerSelector) => {
+          const box = document.querySelector<HTMLElement>(scrollerSelector)!;
+          const cards = [...box.querySelectorAll<HTMLElement>(".b.q.qfill")];
+          if (cards.length < 4) throw new Error(`预期 4 张对照卡，实际只有 ${cards.length} 张`);
+
+          const inspectCard = (card: HTMLElement) => {
+            const alignments = [...card.querySelectorAll<HTMLElement>(".qfill-row")].flatMap((row) => {
+              const value = row.querySelector<HTMLElement>(".qfill-value");
+              const sub = row.querySelector<HTMLElement>(".qfill-ok, .qfill-bad, .qfill-provider");
+              if (!value || !sub) return [];
+              const vRect = value.getBoundingClientRect();
+              const sRect = sub.getBoundingClientRect();
+              return [{
+                leftDiff: Math.abs(sRect.left - vRect.left),
+                subBelowValue: sRect.top >= vRect.bottom - 1,
+              }];
+            });
+            const buttons = [...card.querySelectorAll<HTMLElement>(".qacts button")].map((button) => {
+              const rect = button.getBoundingClientRect();
+              return {
+                text: button.textContent?.trim() ?? "",
+                primary: button.classList.contains("hob-btn-primary"),
+                top: Math.round(rect.top),
+                left: Math.round(rect.left),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+                overflow: button.scrollWidth - button.clientWidth,
+              };
+            });
+            const cardRect = card.getBoundingClientRect();
+            return {
+              text: card.textContent?.replace(/\s+/g, " ").trim() ?? "",
+              status: card.querySelector(".qfill-result")?.textContent?.trim() ?? "",
+              alignments,
+              buttons,
+              cardOverflow: card.scrollWidth - card.clientWidth,
+              rightOverflow: Math.max(0, ...buttons.map((b) => (b.left + b.width) - Math.ceil(cardRect.right))),
+            };
+          };
+
+          return cards.slice(0, 4).map(inspectCard);
+        }, scroller);
+
+        const [isoPending, sharedPending, isoAnswered, sharedAnswered] = metrics as [typeof metrics[0], typeof metrics[0], typeof metrics[0], typeof metrics[0]];
+        for (const card of [isoPending, sharedPending, isoAnswered, sharedAnswered]) {
+          expect(card.text).toContain("portal.example.org");
+          expect(card.text).toContain("alex@example.org");
+          expect(card.cardOverflow).toBeLessThanOrEqual(1);
+          expect(card.rightOverflow).toBeLessThanOrEqual(1);
+          expect(card.alignments.length).toBeGreaterThanOrEqual(3);
+          for (const row of card.alignments) {
+            expect(row.leftDiff).toBeLessThanOrEqual(1.5);
+            expect(row.subBelowValue).toBe(true);
+          }
+        }
+
+        // 独立登录待答：标注独立登录，无「以后都允许」，「这次允许」为主按钮
+        expect(isoPending.text).toContain("项目演示后台");
+        expect(isoPending.text).toContain("独立登录");
+        expect(isoPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许"]);
+        expect(isoPending.buttons.find((b) => b.text === "这次允许")?.primary).toBe(true);
+        for (const btn of isoPending.buttons) {
+          expect(btn.height).toBeLessThanOrEqual(36);
+          expect(btn.overflow).toBeLessThanOrEqual(1);
+        }
+
+        // 共享登录待答：标注共享登录，保留「这个网站以后都允许」为主按钮
+        expect(sharedPending.text).toContain("临时 · 文档站核查");
+        expect(sharedPending.text).toContain("共享登录");
+        expect(sharedPending.buttons.map((b) => b.text)).toEqual(["我自己登录", "不允许", "这次允许", "这个网站以后都允许"]);
+        expect(sharedPending.buttons.find((b) => b.text === "这个网站以后都允许")?.primary).toBe(true);
+        for (const btn of sharedPending.buttons) {
+          expect(btn.height).toBeLessThanOrEqual(36);
+          expect(btn.overflow).toBeLessThanOrEqual(1);
+        }
+
+        // 手机（含 390 与 320 窄屏）：独立屏三颗排 2+1，共享屏四颗排 1+2+1
+        if (size.width < 768) {
+          const groupRows = (buttons: typeof isoPending.buttons) => {
+            const rows = new Map<number, typeof buttons>();
+            for (const btn of buttons) {
+              const existingKey = [...rows.keys()].find((top) => Math.abs(top - btn.top) <= 4);
+              const key = existingKey ?? btn.top;
+              rows.set(key, [...(rows.get(key) ?? []), btn]);
+            }
+            return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list.sort((a, b) => a.left - b.left));
+          };
+
+          const isoRows = groupRows(isoPending.buttons);
+          expect(isoRows.map((row) => row.length)).toEqual([2, 1]);
+          expect(isoRows[0]!.map((b) => b.text)).toEqual(["不允许", "这次允许"]);
+          expect(isoRows[1]![0]!.text).toBe("我自己登录");
+          expect(Math.abs(isoRows[0]![0]!.width - isoRows[0]![1]!.width)).toBeLessThanOrEqual(2);
+
+          const sharedRows = groupRows(sharedPending.buttons);
+          expect(sharedRows.map((row) => row.length)).toEqual([1, 2, 1]);
+          expect(sharedRows[0]![0]!.text).toBe("这个网站以后都允许");
+          expect(sharedRows[1]!.map((b) => b.text)).toEqual(["不允许", "这次允许"]);
+          expect(sharedRows[2]![0]!.text).toBe("我自己登录");
+          expect(Math.abs(sharedRows[1]![0]!.width - sharedRows[1]![1]!.width)).toBeLessThanOrEqual(2);
+        }
+
+        // 独立登录与共享登录已答卡：均隐藏按钮，分别显示「已登录 · 这次允许」与「已登录 · 以后都允许」
+        expect(isoAnswered.buttons).toHaveLength(0);
+        expect(isoAnswered.text).toContain("项目演示后台");
+        expect(isoAnswered.text).toContain("独立登录");
+        expect(isoAnswered.status).toBe("已登录 · 这次允许");
+
+        expect(sharedAnswered.buttons).toHaveLength(0);
+        expect(sharedAnswered.text).toContain("临时 · 文档站核查");
+        expect(sharedAnswered.text).toContain("共享登录");
+        expect(sharedAnswered.status).toBe("已登录 · 以后都允许");
       } finally {
         await context.close();
       }

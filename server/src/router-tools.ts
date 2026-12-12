@@ -24,13 +24,14 @@ import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
-import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { buildRouterDesktopScreenTool, formatStartJobDesktopNote, isDesktopEnabled, parseStartJobDesktopOption, START_JOB_DESKTOP_SCHEMA } from "./desktop-screen-tools.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
 import { cronToChinese, timePointText } from "./cron-text.ts";
 import { newId } from "./ids.ts";
-import { isValidTopicId, placeFields, placeOf, samePlace } from "./place.ts";
+import { isValidTopicId, placeFields, placeOf, samePlace, sessionKey } from "./place.ts";
 import { findKnowledgeTool, searchKnowledgeTool } from "./knowledge-tools.ts";
 import { generateImage, imageConfigured } from "./image.ts";
 import { updateAssistant } from "./actions.ts";
@@ -407,15 +408,22 @@ export function buildRouterTools(
     detectImageMimeType: async (path) => IMAGE_TYPES[extname(checkFile(path)).toLowerCase()],
   } }) as unknown as Tool;
   delete (read as { promptSnippet?: unknown }).promptSnippet; // 用了自定义系统提示词，引擎自带的这段不进提示词
-  const credentialsAvailable = (() => {
-    const desktop = runtime.desktop.view();
-    return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasCredentialProvider(assistantId);
-  })();
-  const fillNewPasswordAvailable = (() => {
-    const desktop = runtime.desktop.view();
-    return desktop.enabled && Boolean(desktop.url && desktop.tokenConfigured) && runtime.plugins.hasPasswordGenerator(assistantId);
-  })();
+  const desktopEnabled = isDesktopEnabled(runtime);
+  const credentialsAvailable = desktopEnabled && runtime.plugins.hasCredentialProvider(assistantId);
+  const fillNewPasswordAvailable = desktopEnabled && runtime.plugins.hasPasswordGenerator(assistantId);
   const save2faAvailable = totpSetupAvailable(runtime, assistantId);
+  const activeScreenId = (): string =>
+    router.sessionDesktop(assistantId, place)?.screenId
+    ?? runtime.desktopScreens.sessionScreen(sessionKey(assistantId, place), assistantId);
+  const assertScreenUnchanged = (expectedScreenId: string) => () => {
+    const meta = runtime.desktopScreens.resolve(expectedScreenId);
+    if (!meta || meta.assistantId !== assistantId) {
+      throw new Error("目标云桌面屏幕已关闭或不再属于当前助手，本次登录操作已取消。");
+    }
+    if (activeScreenId() !== expectedScreenId) {
+      throw new Error("当前会话在登录操作期间已切换屏幕，本次登录操作已取消，请在新屏幕确认页面后再试。");
+    }
+  };
   const topicScope = isGroupTopic ? ("group" as const) : isAssistantTopic ? ("assistant" as const) : undefined;
   const scopeSchema = topicScope
     ? Type.Union([Type.Literal("topic"), Type.Literal(topicScope)], {
@@ -587,12 +595,15 @@ export function buildRouterTools(
         ...(modelSettings.thinkingChoice === "fixed" ? {} : {
           thinking: Type.Optional(Type.String({ description: "可选：思考档以可分派模型列表里每个模型标的为准。不填用模型的默认思考档。" })),
         }),
+        ...(desktopEnabled ? { desktop: START_JOB_DESKTOP_SCHEMA } : {}),
       }),
       execute: async (_id, params: any, signal) => {
         try {
           if (params.expect_minutes != null && (!Number.isInteger(params.expect_minutes) || params.expect_minutes < 1 || params.expect_minutes > 10080)) return fail("expect_minutes 要在 1 到 10080 之间");
           const note = String(params.note ?? "").trim();
           if (!note) return fail("note 不能为空：写清交接说明后再调用一次。");
+          const parsedDesktop = parseStartJobDesktopOption(params.desktop);
+          if ("error" in parsedDesktop) return fail(parsedDesktop.error);
           const files = Array.isArray(params.files) ? params.files.map((file: unknown) => resolve(cwd, String(file))) : [];
           // 群里可以指名成员：任务以它的身份跑（提示词、技能、记忆、默认模型都算它的），结果回到这个会话
           const assignee = assigneeOf(groupId ? params.assistantId : undefined);
@@ -612,19 +623,21 @@ export function buildRouterTools(
             ...(files.length ? { files } : {}),
             ...(params.model ? { model: String(params.model) } : {}),
             ...(params.thinking ? { thinking: String(params.thinking) } : {}),
+            ...(parsedDesktop.config ? { desktop: parsedDesktop.config } : {}),
             ...(router.currentDelegation(assistantId, place) ? { delegationId: router.currentDelegation(assistantId, place) } : {}),
             ...(router.currentRoutineId(assistantId, place) ? { routineId: router.currentRoutineId(assistantId, place) } : {}),
             ...(origin.externalDriven ? { externalDriven: true } : {}),
           }, signal);
           if (job.status === "failed") return fail(`任务启动失败：${job.statusReason ?? "原因不明"}`);
+          const desktopNote = formatStartJobDesktopNote(runtime, job);
           const usedModel = job.model ? `用的模型：${job.model}${job.thinking ? ` · 思考档 ${job.thinking}` : ""}（${params.model ? "你指定的" : `${nameOf(assignee.id)}在这里的模型`}）。` : "";
-          if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}结果会回到这里。`);
+          if (assignee.id !== assistantId) return ok(`已派给「${nameOf(assignee.id)}」：${job.title}（${job.id}）。${usedModel}${desktopNote}结果会回到这里。`);
           if (job.after?.length) {
             const titles = job.after.map((id) => `「${store.job(id)?.title ?? id}」`).join("、");
-            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。`);
+            return ok(`任务「${job.title}」（${job.id}）已排上，等${titles}做完就开始。${desktopNote}`);
           }
           return ok(
-            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。`,
+            `任务「${job.title}」（${job.id}）已开始，预计 ${job.expect?.minutes ?? 10} 分钟${params.expect_minutes == null ? "（默认）" : ""}。${desktopNote}`,
           );
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
@@ -695,20 +708,23 @@ export function buildRouterTools(
         const account = typeof params.account === "string" ? params.account.trim() : undefined;
         if (!site || !reason) return fail("site 和 reason 都要填写清楚。");
         try {
-          const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, place });
+          const screenId = activeScreenId();
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, place, screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind === "message") return ok(prepared.text);
           if (prepared.kind === "failed") return fail(prepared.text);
+          checkScreen();
           if (prepared.kind === "mismatch") {
             const approval: Approval = {
               id: newId("q-"), assistantId, title: "没有填写密码", detail: prepared.text, options: [], status: "answered", source: "router",
-              ...placeFields(place), login: { site, reason, fillLogin: prepared.approval }, createdAt: new Date().toISOString(), answeredAt: new Date().toISOString(),
+              ...placeFields(place), login: { site, reason, screenId, fillLogin: prepared.approval }, createdAt: new Date().toISOString(), answeredAt: new Date().toISOString(),
             };
             store.saveApproval(approval);
             await router.addItem(assistantId, { kind: "question", approvalId: approval.id }, place);
             bus.emit({ type: "approval", approval });
             return ok(prepared.text);
           }
-          const card = loginCard(prepared, site, reason);
+          const card = loginCard(prepared, site, reason, screenId, isIsolatedScreen(runtime, screenId));
           const approval: Approval = {
             id: newId("q-"), assistantId, title: card.title, ...(card.detail ? { detail: card.detail } : {}),
             options: card.options, status: "pending", source: "router", ...placeFields(place), login: card.login, createdAt: new Date().toISOString(),
@@ -735,7 +751,8 @@ export function buildRouterTools(
         const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
         const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
         try {
-          return ok(await saveTotpFromPage(runtime, assistantId, site, account));
+          const screenId = activeScreenId();
+          return ok(await saveTotpFromPage(runtime, assistantId, site, account, { screenId, assertScreenUnchanged: assertScreenUnchanged(screenId) }));
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }
@@ -753,14 +770,17 @@ export function buildRouterTools(
         const site = typeof params.site === "string" && params.site.trim() ? params.site.trim() : undefined;
         const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
         try {
-          const prepared = await preparePasskeyAdd(runtime, assistantId, site, account);
+          const screenId = activeScreenId();
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await preparePasskeyAdd(runtime, assistantId, site, account, { screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind !== "approval") return prepared.kind === "failed" ? fail(prepared.text) : ok((prepared as { text: string }).text);
-          const card = loginCard(prepared, prepared.approval.host, prepared.detail);
+          checkScreen();
+          const card = loginCard(prepared, prepared.approval.host, prepared.detail, screenId, isIsolatedScreen(runtime, screenId));
           const approval: Approval = {
             id: newId("q-"), assistantId, title: card.title, detail: card.detail,
-            options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }],
+            options: card.options,
             status: "pending", source: "router", ...placeFields(place),
-            login: { site: prepared.approval.host, reason: card.detail!, fillLogin: prepared.approval },
+            login: { site: prepared.approval.host, reason: card.detail!, screenId, fillLogin: prepared.approval },
             createdAt: new Date().toISOString(),
           };
           store.saveApproval(approval);
@@ -788,13 +808,16 @@ export function buildRouterTools(
         if (!username) return fail("username 要填写注册或登录用的用户名或邮箱。");
         const characters = Array.isArray(params.characters) ? params.characters as ("lowercase" | "uppercase" | "numbers" | "symbols")[] : undefined;
         try {
-          const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined);
+          const screenId = activeScreenId();
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined, { screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind === "message") return ok(prepared.text);
+          checkScreen();
           const approval: Approval = {
             id: newId("q-"), assistantId, title: prepared.title, detail: prepared.detail,
             options: [{ key: "A", label: "不允许" }, { key: "B", label: "生成并填写" }],
             status: "pending", source: "router", ...placeFields(place),
-            login: { site: prepared.approval.host, reason: prepared.detail, fillNewPassword: prepared.approval },
+            login: { site: prepared.approval.host, reason: prepared.detail, screenId, fillNewPassword: prepared.approval },
             createdAt: new Date().toISOString(),
           };
           store.saveApproval(approval);
@@ -807,6 +830,7 @@ export function buildRouterTools(
         }
       },
     }] : []),
+    ...(desktopEnabled ? [buildRouterDesktopScreenTool(runtime, assistantId, place, presentApproval)] : []),
     {
       name: "ask_user",
       label: "询问用户",

@@ -9,6 +9,7 @@ import type {
   DesktopScreenOwner,
   Iso,
   Job,
+  Place,
 } from "../../shared/types.ts";
 import { desktopScreensPath } from "./config.ts";
 import { DesktopHttpError } from "./desktop.ts";
@@ -17,7 +18,10 @@ import {
   clearFilledSecrets,
   desktopProfile,
   desktopScreenUsers,
+  type DesktopToolSession,
 } from "./desktop-tools.ts";
+import { clearLoginScreenCache } from "./login.ts";
+import { placeOf, sessionKey } from "./place.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
@@ -84,6 +88,8 @@ export interface DeleteDesktopScreenOptions {
   allowStopEphemeralApps?: boolean;
   /** 忽略指定任务自身（任务结束自动销毁自有临时屏时使用） */
   ignoreJobId?: string;
+  /** 忽略指定会话自身（会话主动关闭自己当前所在屏前的预检使用） */
+  ignoreSession?: DesktopToolSession;
 }
 
 export interface DeleteDesktopScreenResult {
@@ -413,6 +419,26 @@ export class DesktopScreenManager {
     return MULTI_SCREEN_CAPABILITIES.every((cap) => this.hasCapability(cap));
   }
 
+  /** 校验当前 desktopd 镜像具备多屏幕与独立登录能力；能力不足时直接报错，不静默降级。 */
+  async ensureMultiScreenSupported(signal?: AbortSignal): Promise<void> {
+    if (!this.healthLoaded) {
+      await this.refreshHealth(signal);
+    }
+    if (!this.supportsMultiScreen()) {
+      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
+    }
+  }
+
+  /** 是否已完成至少一次健康探测（用于工具展示镜像能力状态）。 */
+  isHealthLoaded(): boolean {
+    return this.healthLoaded;
+  }
+
+  /** 返回当前多屏逻辑配额上限。 */
+  screenQuotas() {
+    return this.quotas();
+  }
+
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
   async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits }> {
     signal?.throwIfAborted();
@@ -480,12 +506,7 @@ export class DesktopScreenManager {
 
   /** 注册一块新的长期屏幕或临时屏幕（校验镜像能力、名称/用途规范、助手存在和逻辑配额）。 */
   async createScreen(input: CreateDesktopScreenInput): Promise<DesktopScreenMeta> {
-    if (!this.healthLoaded) {
-      await this.refreshHealth();
-    }
-    if (!this.supportsMultiScreen()) {
-      throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
-    }
+    await this.ensureMultiScreenSupported();
     const assistant = this.runtime.store.assistant(input.assistantId);
     if (!assistant) {
       throw new DesktopScreenError(404, "assistant_not_found", "助手不存在。");
@@ -603,7 +624,13 @@ export class DesktopScreenManager {
     return Boolean(job && LIVE_JOB_STATUSES.has(job.status));
   }
 
+  activeJobOnScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    return this.hasActiveJobOnScreen(screenId, ignoreJobId);
+  }
+
   private hasActiveJobOnScreen(screenId: string, ignoreJobId?: string): Job | undefined {
+    const activeWorkerJob = this.runtime.jobs?.activeJobUsingScreen?.(screenId, ignoreJobId);
+    if (activeWorkerJob) return activeWorkerJob;
     for (const job of this.runtime.store.jobs()) {
       if (ignoreJobId && job.id === ignoreJobId) continue;
       if (!LIVE_JOB_STATUSES.has(job.status) && !this.runtime.jobs?.isActive(job.id)) continue;
@@ -628,7 +655,7 @@ export class DesktopScreenManager {
     return undefined;
   }
 
-  private hasPendingLoginApproval(screenId: string): boolean {
+  hasPendingLoginApproval(screenId: string): boolean {
     for (const approval of this.runtime.store.approvals()) {
       if (approval.status !== "pending" || !approval.login) continue;
       const target = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
@@ -661,12 +688,7 @@ export class DesktopScreenManager {
     if (!meta) throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
 
     if (meta.kind !== "primary" || meta.loginIsolation === "isolated") {
-      if (!this.healthLoaded) {
-        await this.refreshHealth(signal);
-      }
-      if (!this.supportsMultiScreen()) {
-        throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
-      }
+      await this.ensureMultiScreenSupported(signal);
     }
 
     const path = kind === "browser"
@@ -804,23 +826,19 @@ export class DesktopScreenManager {
   }
 
   /**
-   * 删除屏幕：
-   * 1. 拒绝删除活跃助手主屏（除非 allowPrimary: true）；
-   * 2. 检查镜像删除能力（离线允许落 deleting tombstone，已连旧镜像则诚实报错）；
-   * 3. 校验无运行中常驻应用、无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
-   * 4. 清理接管锁、内存脱敏凭据与会话绑定，写入 deleting tombstone 并广播事件；
-   * 5. 尝试远程 DELETE /api/screens/:id（force 时带 ?force=1；200/404 清除 tombstone，离线/网络失败保留待重连补删）。
+   * 校验屏幕当前是否可安全删除（不执行任何删除或状态变更）：
+   * 1. 校验屏幕存在且非主屏（除非 allowPrimary）；
+   * 2. 检查镜像删除能力（离线允许走 tombstone，旧镜像直接报错）；
+   * 3. 校验无运行中常驻应用（除非对 ephemeral 屏显式传 allowStopEphemeralApps）、无活跃任务、无 CDP 占用、无待答登录卡、无他人接管。
    */
-  async deleteScreen(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DeleteDesktopScreenResult> {
-    const meta = this.resolve(screenId);
+  async assertDeletable(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DesktopScreenMeta> {
+    let meta = this.resolve(screenId);
     if (!meta) {
       throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
     }
     if (meta.kind === "primary" && !options.allowPrimary) {
       throw new DesktopScreenError(409, "cannot_delete_primary", "默认主屏不能删除。");
     }
-
-    const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
 
     if (!options.force) {
       let remoteScreens: DesktopScreen[] | undefined;
@@ -831,10 +849,19 @@ export class DesktopScreenManager {
           // desktopd 离线或暂不可达：允许走离线 tombstone 队列，待重连后 reconcile 补删
         }
       }
+      // await 之后重新解析，防止并发删除重复进入
+      meta = this.resolve(screenId);
+      if (!meta) {
+        throw new DesktopScreenError(404, "screen_not_found", "屏幕不存在。");
+      }
+      if (meta.kind === "primary" && !options.allowPrimary) {
+        throw new DesktopScreenError(409, "cannot_delete_primary", "默认主屏不能删除。");
+      }
       if (this.healthLoaded && !this.hasCapability("screen-delete")) {
         throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
       }
 
+      const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
       if (!allowCascadeEphemeralApps) {
         const liveScreen = (remoteScreens ?? this.runtime.desktopEvents.screens).find((s) => s.id === screenId);
         if ((liveScreen?.managedAppsRunning ?? 0) > 0) {
@@ -852,8 +879,10 @@ export class DesktopScreenManager {
         throw new DesktopScreenError(409, "screen_in_use", `屏幕正在被任务「${activeJob.title}」使用，请等任务结束后再删除。`);
       }
 
-      const connections = activeDesktopScreenConnections(this.runtime, screenId)
-        .filter((user) => !options.ignoreJobId || user.jobId !== options.ignoreJobId);
+      const connections = activeDesktopScreenConnections(this.runtime, screenId, {
+        ignoreJobId: options.ignoreJobId,
+        ignoreSession: options.ignoreSession,
+      });
       if (connections.length > 0) {
         throw new DesktopScreenError(409, "screen_in_use", "屏幕当前有正在连接的浏览器会话，请先结束后再删除。");
       }
@@ -868,8 +897,24 @@ export class DesktopScreenManager {
       }
     }
 
+    return meta;
+  }
+
+  /**
+   * 删除屏幕：
+   * 1. 拒绝删除活跃助手主屏（除非 allowPrimary: true）；
+   * 2. 检查镜像删除能力（离线允许落 deleting tombstone，已连旧镜像则诚实报错）；
+   * 3. 校验无运行中常驻应用（ephemeral 传入 allowStopEphemeralApps 可级联停掉一次性应用）、无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
+   * 4. 清理接管锁、内存脱敏凭据与会话绑定，写入 deleting tombstone 并广播事件；
+   * 5. 尝试远程 DELETE /api/screens/:id（force 时带 ?force=1；200/404 清除 tombstone，离线/网络失败保留待重连补删）。
+   */
+  async deleteScreen(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DeleteDesktopScreenResult> {
+    const meta = await this.assertDeletable(screenId, options);
+    const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
+
     this.runtime.desktopControl.clearScreen(screenId);
     clearFilledSecrets(this.runtime, screenId);
+    clearLoginScreenCache(this.runtime, screenId);
     this.clearBindingsForScreens(new Set([screenId]));
 
     const now = new Date().toISOString();
@@ -894,6 +939,7 @@ export class DesktopScreenManager {
     this.screens.set(screenId, tombstone);
     this.save();
     this.runtime.desktopEvents?.emit();
+    await this.runtime.router?.resetDeletedDesktopScreen?.(screenId);
 
     let remoteDeleted = false;
     if (this.hasCapability("screen-delete")) {
@@ -902,24 +948,69 @@ export class DesktopScreenManager {
     return { deleted: true, remoteDeleted };
   }
 
+  private isRouterSessionValid(assistantId: string, place: Place, activeAssistants: Set<string>): boolean {
+    if (!activeAssistants.has(assistantId)) return false;
+    if (place.groupId) {
+      const group = this.runtime.store.group(place.groupId);
+      return Boolean(group && group.members.includes(assistantId));
+    }
+    if (place.topicId) {
+      return Boolean(this.runtime.store.assistantTopic(assistantId, place.topicId));
+    }
+    return true;
+  }
+
   /**
    * 进程启动恢复（必须在 jobs.recover() 之后执行）：
    * - 清理所属助手已不存在的残留屏；
    * - 清理死亡/已完成任务的 ephemeral 屏；
-   * - 保护仍有 pending 登录审批卡的会话临时屏，无登录卡的会话临时屏标为 deleting；
-   * - 清理失效的 sessionBindings，保留未完成的 deleting tombstone 等待 reconcile 补删。
+   * - 仅保护归属匹配的待答 Router 登录审批卡对应的会话临时屏，并精确恢复其会话绑定（多待答按最新卡）；
+   * - 无有效待答登录卡、已过期或归属已变化的临时屏标为 deleting（forceDelete），绝不无条件保留；
+   * - 清理失效或跨助手错配的 sessionBindings，保留未完成的 deleting tombstone 等待 reconcile 补删。
    */
   recover(): void {
     const now = new Date().toISOString();
     const activeAssistants = new Set(this.runtime.store.assistants().map((a) => a.id));
-    const pendingLoginScreens = new Set<string>();
+    type PendingRouterLogin = {
+      assistantId: string;
+      sessionKey: string;
+      createdAt: string;
+      approvalId: string;
+    };
+    const pendingRouterLoginsByScreen = new Map<string, PendingRouterLogin[]>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login) continue;
-      pendingLoginScreens.add(approval.login.screenId ?? this.primaryScreenId(approval.assistantId));
+      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      const place = placeOf(approval);
+      if (!this.isRouterSessionValid(approval.assistantId, place, activeAssistants)) continue;
+      const screenId = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
+      const sKey = sessionKey(approval.assistantId, place);
+      const list = pendingRouterLoginsByScreen.get(screenId) ?? [];
+      list.push({
+        assistantId: approval.assistantId,
+        sessionKey: sKey,
+        createdAt: approval.createdAt ?? "",
+        approvalId: approval.id,
+      });
+      pendingRouterLoginsByScreen.set(screenId, list);
     }
 
     let changed = false;
     const removedScreenIds = new Set<string>();
+    const restoredBindings = new Map<string, { screenId: string; approvalAt: string; screenCreatedAt: string }>();
+    const registerRestoredBinding = (sKey: string, screenId: string, approvalAt: string, screenCreatedAt: string) => {
+      const current = restoredBindings.get(sKey);
+      if (!current) {
+        restoredBindings.set(sKey, { screenId, approvalAt, screenCreatedAt });
+        return;
+      }
+      const cmp = approvalAt.localeCompare(current.approvalAt)
+        || screenCreatedAt.localeCompare(current.screenCreatedAt)
+        || screenId.localeCompare(current.screenId);
+      if (cmp > 0) {
+        restoredBindings.set(sKey, { screenId, approvalAt, screenCreatedAt });
+      }
+    };
+
     for (const [id, record] of this.screens) {
       if (record.status === "deleting") {
         if (!record.deletingSince) {
@@ -949,22 +1040,40 @@ export class DesktopScreenManager {
               this.runtime.store.saveJob({ ...job, desktop: { ...job.desktop, destroyedAt: now } });
             }
           }
-        } else if (!pendingLoginScreens.has(id)) {
-          record.status = "deleting";
-          record.deletingSince = now;
-          record.forceDelete = true;
-          removedScreenIds.add(id);
-          changed = true;
+        } else {
+          const candidates = (pendingRouterLoginsByScreen.get(id) ?? []).filter((item) => {
+            if (item.assistantId !== record.assistantId) return false;
+            if (record.owner?.kind === "session") {
+              return item.sessionKey === record.owner.sessionKey;
+            }
+            return true;
+          });
+          if (candidates.length > 0) {
+            for (const match of candidates) {
+              registerRestoredBinding(match.sessionKey, id, match.createdAt, record.createdAt);
+            }
+          } else {
+            record.status = "deleting";
+            record.deletingSince = now;
+            record.forceDelete = true;
+            removedScreenIds.add(id);
+            changed = true;
+          }
         }
       }
     }
 
     this.ephemeralSessionBindings.clear();
+    for (const [sKey, entry] of restoredBindings) {
+      this.ephemeralSessionBindings.set(sKey, entry.screenId);
+    }
     if (removedScreenIds.size > 0 && this.clearBindingsForScreens(removedScreenIds)) {
       changed = true;
     }
     for (const [key, screenId] of this.sessionBindings) {
-      if (!this.resolve(screenId)) {
+      const meta = this.resolve(screenId);
+      const inferred = key.includes("@") ? key.slice(0, key.indexOf("@")) : key;
+      if (!meta || (inferred && activeAssistants.has(inferred) && meta.assistantId !== inferred)) {
         this.sessionBindings.delete(key);
         changed = true;
       }
@@ -1056,6 +1165,7 @@ export class DesktopScreenManager {
     for (const id of screenIds) {
       this.runtime.desktopControl.clearScreen(id);
       clearFilledSecrets(this.runtime, id);
+      clearLoginScreenCache(this.runtime, id);
     }
     const bindingsChanged = this.clearBindingsForScreens(screenIds, assistantId);
 

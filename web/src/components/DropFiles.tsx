@@ -2,7 +2,7 @@
 // 监听挂在 window 上：拖到哪里松手都算，顺便挡住浏览器「把文件当成要打开的页面」的默认动作。
 import { t } from "../../../shared/i18n.ts";
 import { useEffect, useRef, useState } from "react";
-import { droppedFiles, isFileDrag } from "../dropped-files.ts";
+import { droppedFiles, isDesktopDropTarget, isFileDrag } from "../dropped-files.ts";
 import { attach, useApp } from "../store.ts";
 
 /** 这么久没有任何拖动事件就当已经拖出去了：拖到窗口外松手时有些浏览器只补 dragleave，不补 drop，计数会停在半路。 */
@@ -17,21 +17,28 @@ export function DropFiles() {
   const idle = useRef(0);
 
   useEffect(() => {
+    const clear = () => {
+      depth.current = 0;
+      clearTimeout(idle.current);
+      setOver(false);
+    };
     const wake = () => {
       setOver(true);
       clearTimeout(idle.current);
-      idle.current = window.setTimeout(() => {
-        depth.current = 0;
-        setOver(false);
-      }, IDLE);
+      idle.current = window.setTimeout(clear, IDLE);
     };
     const onEnter = (event: DragEvent) => {
       if (!isFileDrag(event.dataTransfer)) return;
+      if (isDesktopDropTarget(event.target)) {
+        clear();
+        return;
+      }
       depth.current += 1;
       wake();
     };
     const onLeave = (event: DragEvent) => {
       if (!isFileDrag(event.dataTransfer)) return;
+      if (isDesktopDropTarget(event.target)) return;
       depth.current = Math.max(0, depth.current - 1);
       if (depth.current) return;
       clearTimeout(idle.current);
@@ -40,16 +47,22 @@ export function DropFiles() {
     // 不拦 dragover，浏览器会把窗口当成「打开这个文件」的目标，松手整页就换成文件内容了
     const onOver = (event: DragEvent) => {
       if (!isFileDrag(event.dataTransfer)) return;
+      if (isDesktopDropTarget(event.target)) {
+        clear();
+        return;
+      }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       wake();
     };
     const onDrop = (event: DragEvent) => {
       if (!isFileDrag(event.dataTransfer)) return;
+      if (isDesktopDropTarget(event.target)) {
+        clear();
+        return;
+      }
       event.preventDefault();
-      depth.current = 0;
-      clearTimeout(idle.current);
-      setOver(false);
+      clear();
       const files = droppedFiles(event.dataTransfer);
       if (files.length) attach(files);
     };

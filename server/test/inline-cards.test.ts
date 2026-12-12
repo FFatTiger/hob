@@ -528,6 +528,7 @@ describe("正文里的卡片：占比组件 <share>", () => {
     expect(computeSharePercentages([90, 24, 18, 9, 9])).toEqual([60, 16, 12, 6, 6]);
     expect(computeSharePercentages([1, 1, 1])).toEqual([34, 33, 33]);
     expect(computeSharePercentages([95, 3, 2])).toEqual([95, 3, 2]);
+    expect(computeSharePercentages([95, 3.2, 1.4, 0.4])).toEqual([95, 3, 2, 0]);
 
     const tenItems = Array.from({ length: 10 }, (_, idx) => ({
       label: `分类${idx + 1}`,

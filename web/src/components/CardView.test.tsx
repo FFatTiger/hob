@@ -631,4 +631,105 @@ describe("CardView", () => {
     expect(html).toContain("通知方式");
     expect(html).toContain("活动开始前 1 小时提醒");
   });
+
+  it("renders share component (ring & bar) with computed percentages, fixed palette order, and >8 item grouping", () => {
+    const shareCard: CardRecord = {
+      id: "c-share",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "占比渲染检查" },
+        body: {
+          elements: [
+            {
+              tag: "share",
+              title: "预算拆分",
+              unit: "万元",
+              total_label: "总预算",
+              style: "ring",
+              items: [
+                { label: "布展", value: 18, raw_value: "18" },
+                { label: "运输", value: 9, raw_value: "9" },
+                { label: "物料", value: 3, raw_value: "3" },
+              ],
+            },
+            {
+              tag: "share",
+              style: "bar",
+              unit: "分",
+              items: [
+                { label: "结构", value: 90, raw_value: "90", note: "承重测试" },
+                { label: "工艺", value: 60, raw_value: "60" },
+              ],
+            },
+            {
+              tag: "share",
+              style: "bar",
+              items: Array.from({ length: 10 }, (_, idx) => ({
+                label: `项${idx + 1}`,
+                value: 10 - idx,
+                raw_value: String(10 - idx),
+              })),
+            },
+          ],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={shareCard} fresh={false} bare />);
+    expect(html).toContain("hc-share hc-share-ring");
+    expect(html).toContain("hc-share hc-share-bar");
+    expect(html).toContain("总预算");
+    expect(html).toContain(">30<");
+    expect(html).toContain("18 万元");
+    expect(html).toContain("60%");
+    expect(html).toContain("30%");
+    expect(html).toContain("10%");
+    expect(html).toContain("承重测试");
+    expect(html).toContain("90 分");
+    // 固定调色板顺序：c0, c1, c2 ... c7
+    expect(html).toContain("var(--share-c0)");
+    expect(html).toContain("var(--share-c1)");
+    expect(html).toContain("var(--share-c2)");
+    expect(html).toContain("var(--share-c7)");
+    // 10 项合并为前 7 项 + 其他（其余 3 项）
+    expect(html).toContain("项7");
+    expect(html).not.toContain("项8");
+    expect(html).toContain("其他");
+    expect(html).toContain("其余 3 项");
+  });
+
+  it("deduplicates percentage display when model writes percentages directly as values", () => {
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{
+          id: "c-share-pct",
+          owner: { type: "assistant", assistantId: "hob" },
+          status: "open",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          card: {
+            schema: "2.0",
+            header: { title: "客群比例" },
+            body: {
+              elements: [
+                {
+                  tag: "share",
+                  style: "bar",
+                  items: [
+                    { label: "国内", value: 68, raw_value: "68%" },
+                    { label: "海外", value: 32, raw_value: "32%" },
+                  ],
+                },
+              ],
+            },
+          },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(html.match(/68%/g)?.length).toBe(2); // 1 in title attr, 1 in visible pct-main (no duplicate val-sub)
+    expect(html).not.toContain("hc-share-val-sub");
+  });
 });

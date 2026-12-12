@@ -10545,6 +10545,161 @@ main.home { align-items: flex-start; }
 .hc-progress-steps.vertical .hc-step::after { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
 .hc-progress-steps.vertical .hc-step:last-child::after { display: none; }
 
+/* 占比组件（环形 / 分段横条）：固定 8 色，浅色与深色各自保证清晰度 */
+.hc-share {
+  --share-c0: #3b76c4;
+  --share-c1: #1f9d74;
+  --share-c2: #d97706;
+  --share-c3: #7c5cf0;
+  --share-c4: #e05263;
+  --share-c5: #0e94a8;
+  --share-c6: #a17c3a;
+  --share-c7: #7b8794;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+.dark .hc-share {
+  --share-c0: #5b94e0;
+  --share-c1: #34b88a;
+  --share-c2: #eb9428;
+  --share-c3: #957bf5;
+  --share-c4: #ec6e7d;
+  --share-c5: #2cb4c8;
+  --share-c6: #c49e56;
+  --share-c7: #8d99a6;
+}
+.hc-share-title { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.hc-share-ring-body { display: flex; align-items: center; gap: var(--sp-9); }
+.hc-share-donut { position: relative; flex: none; width: 132px; height: 132px; }
+.hc-share-donut svg { display: block; width: 100%; height: 100%; }
+.hc-share-donut-bg { stroke: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
+.hc-share-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--sp-5);
+  text-align: center;
+  pointer-events: none;
+}
+.hc-share-total {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hc-share-total-sm { font-size: 16px; }
+.hc-share-total-label {
+  margin-top: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text2);
+  line-height: 1.3;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hc-share-bar-track {
+  display: flex;
+  gap: var(--sp-2);
+  height: 22px;
+  width: 100%;
+}
+.hc-share-bar-seg {
+  display: block;
+  min-width: 4px;
+  height: 100%;
+  border-radius: var(--r-sm);
+}
+.hc-share-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.hc-share-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+.hc-share-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 6px;
+  border-radius: 50%;
+}
+.hc-share-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hc-share-name {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.hc-share-sub {
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.hc-share-nums {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+.hc-share-nums-stack {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+.hc-share-val {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+}
+.hc-share-pct {
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  line-height: 1.45;
+  min-width: 3em;
+}
+.hc-share-pct-main {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+}
+.hc-share-val-sub {
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  line-height: 1.4;
+}
+
 .hc-callout {
   display: flex;
   align-items: flex-start;
@@ -10990,6 +11145,17 @@ main.home { align-items: flex-start; }
   .hc-progress-steps .hc-step::before { display: none; }
   .hc-progress-steps .hc-step::after { top: 20px; bottom: calc(-1 * var(--sp-4)); left: 9px; right: auto; width: 2px; height: auto; }
   .hc-progress-steps .hc-step:last-child::after { display: none; }
+
+  /* 占比环形在手机上的两种排法：A 环左图例右（环缩小），B 环上图例下（默认） */
+  .hc-share-ring-m-a .hc-share-ring-body { gap: var(--sp-5); align-items: center; }
+  .hc-share-ring-m-a .hc-share-donut { width: 96px; height: 96px; }
+  .hc-share-ring-m-a .hc-share-center { padding: 0 var(--sp-3); }
+  .hc-share-ring-m-a .hc-share-total { font-size: 16px; }
+  .hc-share-ring-m-a .hc-share-total-sm { font-size: 13px; }
+  .hc-share-ring-m-a .hc-share-nums { flex-direction: column; align-items: flex-end; gap: 0; }
+  .hc-share-ring-m-a .hc-share-pct { min-width: 0; font-size: var(--fs-xs); }
+  .hc-share-ring-m-b .hc-share-ring-body { flex-direction: column; align-items: stretch; gap: var(--sp-6); }
+  .hc-share-ring-m-b .hc-share-donut { align-self: center; width: 136px; height: 136px; }
 
   /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语 */
   .hc-table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }

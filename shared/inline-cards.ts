@@ -721,7 +721,7 @@ export function computeSharePercentages(values: number[]): number[] {
   const floors = exact.map((x) => Math.floor(x));
   let remainder = 100 - floors.reduce((a, b) => a + b, 0);
   const order = exact
-    .map((x, idx) => ({ idx, frac: x - floors[idx]!, val: values[idx]! }))
+    .map((x, idx) => ({ idx, frac: Math.round((x - floors[idx]!) * 1e9), val: values[idx]! }))
     .filter((entry) => entry.val > 0)
     .sort((a, b) => b.frac - a.frac || b.val - a.val || a.idx - b.idx);
   for (let k = 0; k < order.length && remainder > 0; k += 1) {

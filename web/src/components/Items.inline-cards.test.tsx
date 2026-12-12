@@ -124,4 +124,14 @@ describe("回复正文里的卡片", () => {
       expect(html).not.toContain("<card");
     } finally { vi.unstubAllGlobals(); }
   });
+
+  it("流式写到一半的 <share> 不闪出标签原文", () => {
+    const partial = '看下占比：\n\n<card title="成本占比">\n<share unit="元">\n<part label="原料" value="120" />\n<part label="人工" val';
+    const html = render({ kind: "assistant", id: "a-share", at, text: partial, streaming: true });
+    expect(html).toContain("成本占比");
+    expect(html).toContain("hc-share");
+    expect(html).toContain("原料");
+    expect(html).not.toContain("&lt;share");
+    expect(html).not.toContain("&lt;part");
+  });
 });

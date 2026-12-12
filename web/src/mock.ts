@@ -203,7 +203,10 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   // 407：新语义组件卡片演示（浅色、深色、群聊头像对齐）
   | "cards-v2" | "cards-v2-dark" | "cards-v2-group" | "cards-v2-group-dark"
   // 412：回复正文里写的卡片（气泡 → 卡片 → 气泡，最后一张要用户选）；-streaming 停在写到一半
-  | "inline-cards" | "inline-cards-dark" | "inline-cards-streaming";
+  | "inline-cards" | "inline-cards-dark" | "inline-cards-streaming"
+  // 414：占比组件演示（环形、分段横条、边界情况：9+ 项、长名字、一项占 95%）
+  | "share-ring" | "share-ring-dark" | "share-bar" | "share-bar-dark"
+  | "share-edge-many" | "share-edge-long" | "share-edge-dominant";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -220,6 +223,13 @@ export const SCENE_UI: Record<
   "inline-cards": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "inline-cards-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "inline-cards-streaming": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-ring": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-ring-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "share-bar": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-bar-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
+  "share-edge-many": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-edge-long": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "share-edge-dominant": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -2955,6 +2965,154 @@ cp now.txt "$seen"`,
     if (scene === "inline-cards-streaming" && hob) hob.busy = true;
   }
 
+  if (
+    scene === "share-ring" || scene === "share-ring-dark"
+    || scene === "share-bar" || scene === "share-bar-dark"
+    || scene === "share-edge-many" || scene === "share-edge-long" || scene === "share-edge-dominant"
+  ) {
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) hob.busy = false;
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    if (scene === "share-ring" || scene === "share-ring-dark") {
+      items.hob = [
+        { kind: "user", id: "sr-u1", at: minsAgo(6), text: "社区烘焙坊十月份的原材料采购一共花了多少？各项各占多少给我画一下。" },
+        {
+          kind: "assistant",
+          id: "sr-a1",
+          at: minsAgo(5),
+          text: [
+            "十月原材料合计 11,000 元，黄油一项占了四成以上，比上月涨了 7 个点。",
+            "",
+            '<card title="十月原材料采购占比" subtitle="社区烘焙坊 · 10 月入库单汇总">',
+            '<share unit="元" total-label="月度原料">',
+            '<part label="进口发酵黄油" value="4,800" />',
+            '<part label="高筋与全麦面粉" value="2,600" />',
+            '<part label="动物淡奶油" value="1,900" />',
+            '<part label="核桃与蔓越莓干" value="1,100" />',
+            '<part label="白砂糖与鲜酵母" value="600" />',
+            "</share>",
+            "</card>",
+            "",
+            "如果下月准备换国产黄油试烘一批可颂，我可以先按现在用量帮你算省出多少。",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-bar" || scene === "share-bar-dark") {
+      items.hob = [
+        { kind: "user", id: "sb-u1", at: minsAgo(6), text: "春季城郊徒步全程 33 公里，各段路况和里程占比整理一张卡给我发群里。" },
+        {
+          kind: "assistant",
+          id: "sb-a1",
+          at: minsAgo(5),
+          text: [
+            "沿江绿道占了一半以上，坡度集中在半山林径那一段，整体对新手友好。",
+            "",
+            '<card title="春季城郊徒步分段里程">',
+            '<share style="bar" unit="公里">',
+            '<part label="沿江绿道" value="18" sub="平缓柏油步道，适合热身拉速" />',
+            '<part label="古桥老街" value="6.5" sub="青石板慢行段，沿途有补水点" />',
+            '<part label="半山林径" value="4.5" sub="碎石缓坡，累计爬升 240 米" />',
+            '<part label="水库环线" value="3" sub="木栈道与湖边土路" />',
+            '<part label="终点草坪" value="1" sub="拉伸放松与返程集合区" />',
+            "</share>",
+            "",
+            "来源：徒步协会春季勘线轨迹（实测 GPX 汇总）。",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-many") {
+      items.hob = [
+        { kind: "user", id: "sm-u1", at: minsAgo(6), text: "把开源影像工具集 11 个模块的代码行数占比列出来，看看超过 8 项时怎么显示。" },
+        {
+          kind: "assistant",
+          id: "sm-a1",
+          at: minsAgo(5),
+          text: [
+            "超过 8 项时前 7 项单独列出，后面 4 个小模块自动合并成「其他」。",
+            "",
+            '<card title="影像工具集代码占比（11 个模块）">',
+            '<share unit="千行" total-label="总行数">',
+            '<part label="RAW 解码引擎" value="42" />',
+            '<part label="色彩管理管线" value="28" />',
+            '<part label="GPU 滤镜着色器" value="21" />',
+            '<part label="镜头畸变校正" value="16" />',
+            '<part label="元数据读写" value="12" />',
+            '<part label="缩略图缓存服务" value="9" />',
+            '<part label="命令行批处理" value="7" />',
+            '<part label="导出插件接口" value="4" />',
+            '<part label="快捷键映射" value="3" />',
+            '<part label="本地化词库" value="2" />',
+            '<part label="测试夹具脚本" value="1" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-long") {
+      items.hob = [
+        { kind: "user", id: "sl-u1", at: minsAgo(6), text: "把这次高原长途自驾的油费路桥费明细做成占比卡，类目名字都写完整。" },
+        {
+          kind: "assistant",
+          id: "sl-a1",
+          at: minsAgo(5),
+          text: [
+            '<card title="长名字换行测试 · 高原环线交通开支">',
+            '<share unit="元" total-label="交通合计">',
+            '<part label="川西高海拔连续爬坡与垭口盘山路段 95 号汽油全程加注费用" value="2,460" sub="含康定至理塘、稻城至香格里拉两段高油耗区间及中途补油" />',
+            '<part label="跨省高速公路分段通行费及特长隧道群桥梁附加收费" value="1,320" sub="ETC 账单核对已扣 95 折" />',
+            '<part label="景区摆渡车换乘与城区地下车库过夜停车费" value="540" />',
+            '<part label="出发前机油防冻液更换与备胎动平衡整备" value="680" />',
+            "</share>",
+            "",
+            "---",
+            "",
+            '<share style="bar" unit="元">',
+            '<part label="川西高海拔连续爬坡与垭口盘山路段 95 号汽油全程加注费用" value="2,460" sub="含康定至理塘、稻城至香格里拉两段高油耗区间及中途补油" />',
+            '<part label="跨省高速公路分段通行费及特长隧道群桥梁附加收费" value="1,320" sub="ETC 账单核对已扣 95 折" />',
+            '<part label="景区摆渡车换乘与城区地下车库过夜停车费" value="540" />',
+            '<part label="出发前机油防冻液更换与备胎动平衡整备" value="680" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    } else if (scene === "share-edge-dominant") {
+      items.hob = [
+        { kind: "user", id: "sd-u1", at: minsAgo(6), text: "冷库去年的用电结构拉一下，压缩机是不是几乎占了全部？" },
+        {
+          kind: "assistant",
+          id: "sd-a1",
+          at: minsAgo(5),
+          text: [
+            "对，制冷压缩机占了 95%，其余三项加起来只占 5%，门禁照明不到 1%。",
+            "",
+            '<card title="冷库全年用电去向（单项占 95%）">',
+            '<share style="bar" unit="万度">',
+            '<part label="主压缩机制冷机组" value="95" sub="24 小时恒温运行" />',
+            '<part label="冷风机与库内照明" value="3.2" />',
+            '<part label="定期除霜电加热" value="1.4" />',
+            '<part label="门禁监控与值班室" value="0.4" />',
+            "</share>",
+            "",
+            "---",
+            "",
+            '<share style="ring" unit="万度" total-label="年总耗电">',
+            '<part label="主压缩机制冷机组" value="95" />',
+            '<part label="冷风机与库内照明" value="3.2" />',
+            '<part label="定期除霜电加热" value="1.4" />',
+            '<part label="门禁监控与值班室" value="0.4" />',
+            "</share>",
+            "</card>",
+          ].join("\n"),
+        },
+      ];
+    }
+  }
+
   if (scene === "readme-interactive-cards") {
     const hob = assistants.find((item) => item.id === "hob")!;
     hob.busy = false;
@@ -3832,7 +3990,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;

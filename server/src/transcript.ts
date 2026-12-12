@@ -67,6 +67,12 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   switch (name) {
     case "bash":
       return { command: String(raw.command ?? "") };
+    case "desktop_exec":
+      return {
+        command: String(raw.command ?? ""),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.timeout !== undefined ? { timeout: raw.timeout } : {}),
+      };
     case "read":
       return {
         path,
@@ -228,6 +234,7 @@ export function toolTitle(
     case "browser_back": return t("浏览器 · 返回");
     case "browser_screenshot": return t("浏览器 · 截图");
     case "desktop_screenshot": return t("桌面 · 截图");
+    case "desktop_exec": return `${t("桌面 · 运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
     case "desktop_action": {
       const names: Record<string, string> = { click: "点击", move: "移动", drag: "拖动", type: "输入", key: "按键", scroll: "滚动", wait: "等待" };
       const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;

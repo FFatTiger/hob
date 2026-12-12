@@ -24,6 +24,7 @@ import {
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
 const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
+export const UPGRADE_DESKTOP_EXEC_ERROR = "当前云桌面镜像版本不支持命令执行（exec），请升级 hob-desktop 镜像。";
 const CDP_GENERATION_PATH_RE = /^\/cdp\/[a-z0-9-]{1,64}\/g\d+$/;
 const PLAYWRIGHT_CACHE_ENTRY_RE = /^hob-[a-f0-9]+(?:-g\d+)?$/;
 const point = Type.Object({ x: Type.Integer(), y: Type.Integer() });
@@ -196,6 +197,14 @@ export function redactSecrets(text: string, secrets: string[]): string {
 
 export function filledSecretsFor(runtime: HobRuntime, screenId: string): string[] {
   return [...(filledSecrets.get(runtime)?.get(desktopProfile(screenId)) ?? [])];
+}
+
+/** 对云桌面输出文本做统一脱敏：抹掉桌面访问令牌和当前屏幕刚代填的凭据。 */
+export function redactDesktopOutput(runtime: HobRuntime, screenId: string, text: string): string {
+  let out = text;
+  const token = runtime.desktop.token();
+  if (token) out = out.split(token).join("[已隐藏]");
+  return redactSecrets(out, filledSecretsFor(runtime, screenId));
 }
 
 /** 删屏或归档助手时清掉该屏幕在内存里留着的脱敏凭据。 */
@@ -828,6 +837,133 @@ export class DesktopToolSession {
             return { content: [{ type: "text" as const, text }], details: undefined };
           } catch (error) {
             return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+          }
+        })();
+        this.active.add(operation);
+        try { return await operation; } finally { this.active.delete(operation); }
+      },
+    };
+  }
+
+  /** 在云桌面容器当前屏幕内执行 bash 命令（受 abilities.exec、接管锁与镜像能力约束）。 */
+  execTool(): ToolDefinition<any, any> {
+    const bounded = (signal?: AbortSignal, ms = 10_000) => {
+      const timeout = AbortSignal.timeout(ms);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
+    return {
+      name: "desktop_exec",
+      label: "云桌面命令",
+      description: "在云桌面容器内执行 bash 命令（自动绑定当前屏幕的 DISPLAY）。需要长期驻留运行的桌面程序请用 desktop_app，不要在这里放后台进程。",
+      parameters: Type.Object({
+        command: Type.String({
+          description: "要在云桌面容器内执行的 bash 命令（自动绑定当前屏幕的 DISPLAY）。需要长期驻留运行的桌面程序请用 desktop_app，不要在这里放后台进程。",
+        }),
+        cwd: Type.Optional(Type.String({ description: "工作目录，默认 /data/home。" })),
+        timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 600, description: "超时秒数，默认 60，上限 600。" })),
+      }),
+      execute: async (_id, rawParams, signal) => {
+        const params = (rawParams ?? {}) as { command?: unknown; cwd?: unknown; timeout?: unknown };
+        const operation = (async () => {
+          const screen = this.screenId;
+          try {
+            const command = typeof params.command === "string" ? params.command : "";
+            if (!command.trim()) throw new Error("command 不能为空。");
+            if (params.cwd !== undefined && typeof params.cwd !== "string") throw new Error("cwd 须为字符串。");
+            const timeoutSec = params.timeout === undefined ? 60 : params.timeout;
+            if (typeof timeoutSec !== "number" || !Number.isInteger(timeoutSec) || timeoutSec < 1 || timeoutSec > 600) {
+              throw new Error("timeout 须为 1–600 之间的整数秒。");
+            }
+            const timeoutMs = timeoutSec * 1000;
+
+            this.check(screen);
+            signal?.throwIfAborted();
+
+            if (this.runtime.desktopScreens.capabilities() === undefined) {
+              await this.runtime.desktopScreens.refreshHealth(bounded(signal));
+              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+              signal?.throwIfAborted();
+            }
+            if (!this.runtime.desktopScreens.hasCapability("exec")) {
+              throw new Error(UPGRADE_DESKTOP_EXEC_ERROR);
+            }
+
+            const release = this.claim(screen);
+            try {
+              await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal, 30_000));
+              if (this.screenId !== screen) throw new Error(SCREEN_SWITCHED);
+              this.check(screen);
+              signal?.throwIfAborted();
+
+              const httpTimeout = AbortSignal.timeout(timeoutMs + 15_000);
+              const requestSignal = signal ? AbortSignal.any([signal, httpTimeout]) : httpTimeout;
+              const response = await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/exec`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  command,
+                  ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
+                  timeoutMs,
+                }),
+                signal: requestSignal,
+              });
+              signal?.throwIfAborted();
+
+              const data = await response.json() as {
+                execId?: unknown;
+                exitCode?: unknown;
+                signal?: unknown;
+                timedOut?: unknown;
+                stdout?: unknown;
+                stderr?: unknown;
+                truncated?: unknown;
+                durationMs?: unknown;
+              };
+              const execId = typeof data?.execId === "string" ? data.execId : undefined;
+              const exitCode = typeof data?.exitCode === "number" ? data.exitCode : null;
+              const exitSignal = typeof data?.signal === "string" ? data.signal : null;
+              const timedOut = Boolean(data?.timedOut);
+              const truncated = Boolean(data?.truncated);
+              const durationMs = typeof data?.durationMs === "number" ? data.durationMs : undefined;
+              const stdout = redactDesktopOutput(this.runtime, screen, typeof data?.stdout === "string" ? data.stdout : "");
+              const stderr = redactDesktopOutput(this.runtime, screen, typeof data?.stderr === "string" ? data.stderr : "");
+
+              const parts: string[] = [];
+              if (stdout) parts.push(stdout);
+              if (stderr) parts.push(`[stderr]\n${stderr}`);
+              let output = parts.length === 2
+                ? `${parts[0]}${parts[0]!.endsWith("\n") ? "" : "\n"}${parts[1]}`
+                : (parts[0] ?? "");
+              const notes: string[] = [];
+              if (truncated) notes.push("[输出已截断（超过单流 128 KiB 上限）]");
+              if (timedOut) notes.push(`[命令超时（${timeoutSec} 秒），已终止进程组]`);
+              else if (exitSignal) notes.push(`[命令被信号 ${exitSignal} 终止]`);
+              else if (exitCode !== 0) notes.push(`[退出码：${exitCode ?? "未知"}]`);
+              if (notes.length) {
+                output = output
+                  ? `${output}${output.endsWith("\n") ? "" : "\n"}${notes.join("\n")}`
+                  : notes.join("\n");
+              }
+              if (!output) output = "(无输出，退出码 0)";
+
+              const failed = timedOut || exitSignal !== null || exitCode !== 0;
+              return {
+                content: [{ type: "text" as const, text: output }],
+                details: { execId, exitCode, signal: exitSignal, timedOut, truncated, durationMs },
+                ...(failed ? { isError: true } : {}),
+              };
+            } finally {
+              release();
+            }
+          } catch (error) {
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            const safeMessage = redactDesktopOutput(this.runtime, screen, rawMessage);
+            return {
+              content: [{ type: "text" as const, text: safeMessage }],
+              details: undefined,
+              isError: true,
+            };
           }
         })();
         this.active.add(operation);

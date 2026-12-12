@@ -706,7 +706,8 @@ function CardInputControl({
     const customSelected = allowCustom && selected === CUSTOM_OPTION_VALUE;
     if (quickChoice) {
       const totalChars = options.reduce((sum: number, option: any) => sum + cardText(option.text).length, 0) + (allowCustom ? 3 : 0);
-      const stack = options.length + (allowCustom ? 1 : 0) >= 3 || totalChars > 20;
+      const hasLong = options.some((option: any) => cardText(option.text).length > 10);
+      const stack = options.length + (allowCustom ? 1 : 0) > 4 || hasLong || totalChars > 26;
       const quickCustomInput = customSelected ? (
         disabled
           ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>

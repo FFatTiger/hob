@@ -58,7 +58,7 @@ describe("手机从对话返回首页时列表位置", () => {
     }
     const result = await runPromise;
     const positions = [result.beforeReturn, ...result.frames].map(signature);
-    expect(new Set(positions).size).toBe(1);
+    expect(new Set(positions).size, positions.join("\n")).toBe(1);
     expect(result.beforeReturn.map((row) => row.id)).toEqual(["recent", "done", "quiet"]);
   }, 90_000);
 });

@@ -108,6 +108,8 @@ export interface CardInput extends CardElementBase {
 export interface CardSelectOption {
   text: CardText;
   value: string;
+  /** 建记录时由服务端分配的稳定动作标识（快捷提问用）。 */
+  action_id?: string;
 }
 
 export interface CardSelectStatic extends CardElementBase {
@@ -125,6 +127,8 @@ export interface CardSelectStatic extends CardElementBase {
   /** Hob 扩展：允许不选预设项、改为自己写一句（提问卡用）。 */
   allow_custom?: boolean;
   custom_placeholder?: CardText;
+  /** 快捷提问开启 allow_custom 时，自定义项的稳定动作标识。 */
+  custom_action_id?: string;
 }
 
 export interface CardMultiSelectStatic extends CardElementBase {
@@ -182,6 +186,8 @@ export interface CardButton extends CardElementBase {
   form_action_type?: "submit" | "reset";
   behaviors?: CardBehavior[];
   confirm?: CardConfirm;
+  /** 建记录时由服务端分配的稳定动作标识。 */
+  action_id?: string;
 }
 
 export interface CardOverflowOption {
@@ -398,6 +404,26 @@ export interface CardOwnerPlugin {
 
 export type CardOwner = CardOwnerAssistant | CardOwnerPlugin;
 
+/** 建记录时为卡片上每个按钮或快捷提问选项分配的稳定动作描述。 */
+export interface CardActionDescriptor {
+  id: string;
+  kind: "button" | "choice";
+  /** 按钮或选项的可见文字。 */
+  label: string;
+  /** 按钮声明的 action 名（如有）。 */
+  actionName?: string;
+  /** 所属 item 的标题（按钮挂在条目上时）。 */
+  itemTitle?: string;
+  /** 按钮是否声明了 submit（提交前校验必填与范围）。 */
+  submit?: boolean;
+  /** 快捷提问的字段名。 */
+  fieldName?: string;
+  /** 快捷提问的选项值（自定义项为 "__custom__"）。 */
+  optionValue?: string;
+  /** 按钮声明的 element_id（如有）。 */
+  elementId?: string;
+}
+
 export interface CardRecord {
   id: string;
   owner: CardOwner;
@@ -408,6 +434,8 @@ export interface CardRecord {
   groupId?: string;
   topicId?: string;
   card: Card;
+  /** 建记录时由服务端生成的合法动作列表（旧记录可能没有）。 */
+  actions?: CardActionDescriptor[];
   status: "open" | "done";
   /** 助手卡片的当前字段值（用户改字段时随时保存，刷新和跨设备同步都读它）。 */
   values?: Record<string, unknown>;
@@ -427,7 +455,13 @@ export interface CardRecord {
 
 export interface CardActionResult {
   action: Record<string, unknown>;
+  /** 触发动作的稳定标识（旧记录可能没有）。 */
+  actionId?: string;
   buttonText?: string;
+  /** 触发按钮所属的条目标题（如有）。 */
+  itemTitle?: string;
+  /** 触发按钮声明的动作名（如有）。 */
+  actionName?: string;
   fields?: Record<string, unknown>;
   /** 控件原始值（如选项 value、自定义输入）；旧数据没有时回退用 fields 匹配。 */
   values?: Record<string, unknown>;
@@ -435,6 +469,8 @@ export interface CardActionResult {
 
 export interface CardActionRequest {
   action: Record<string, unknown>;
+  /** 触发按钮或快捷选项的稳定标识。 */
+  action_id?: string;
   form_value?: Record<string, unknown>;
   button_text?: string;
 }

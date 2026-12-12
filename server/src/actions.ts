@@ -5,7 +5,7 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
 import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -15,7 +15,7 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
+import { cardTitle, describeCardActions, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
@@ -474,6 +474,50 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   return { status: 200, body: { card: updated } };
 }
 
+/** 解析一次助手卡点击对应的动作描述：优先按 action_id 精确命中，旧请求按动作名、element_id 或唯一按钮文字匹配。 */
+function resolveCardAction(record: CardRecord, input: CardActionRequest): CardActionDescriptor | undefined {
+  const actions = record.actions ?? describeCardActions(record.card);
+  const action = input.action;
+  const requestedId = typeof input.action_id === "string" && input.action_id.trim()
+    ? input.action_id.trim()
+    : typeof action.action_id === "string" && action.action_id.trim()
+      ? action.action_id.trim()
+      : undefined;
+  if (requestedId) return actions.find((item) => item.id === requestedId);
+
+  const tag = typeof action.tag === "string" ? action.tag : "";
+  if (tag === "button") {
+    const buttons = actions.filter((item) => item.kind === "button");
+    if (!buttons.length) return undefined;
+    const actionName = typeof action.action === "string" && action.action.trim() ? action.action.trim() : undefined;
+    const elementId = typeof action.element_id === "string" && action.element_id.trim() ? action.element_id.trim() : undefined;
+    const buttonText = typeof input.button_text === "string" && input.button_text.trim()
+      ? input.button_text.trim()
+      : typeof action.text === "string" && action.text.trim()
+        ? action.text.trim()
+        : undefined;
+    let matches = buttons;
+    if (elementId) matches = matches.filter((item) => item.elementId === elementId);
+    if (actionName) matches = matches.filter((item) => item.actionName === actionName);
+    if (buttonText) matches = matches.filter((item) => item.label === buttonText);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (tag === "select_static") {
+    const name = typeof action.name === "string" ? action.name : undefined;
+    const rawValue = action.option ?? action.value;
+    if (typeof rawValue !== "string") return undefined;
+    return actions.find((item) => item.kind === "choice" && (!name || item.fieldName === name) && item.optionValue === rawValue);
+  }
+  return undefined;
+}
+
+/** 按钮回执首句：写清卡片标题、条目标题、按钮文字和动作名。 */
+function buttonReceiptPrefix(title: string, buttonText: string, descriptor?: CardActionDescriptor): string {
+  const itemPart = descriptor?.itemTitle ? `的条目「${descriptor.itemTitle}」` : "";
+  const actionPart = descriptor?.actionName ? `（动作：${descriptor.actionName}）` : "";
+  return `用户在卡片「${title}」${itemPart}上点了「${buttonText}」${actionPart}`;
+}
+
 /** 用户操作助手发的卡片：按按钮（或快捷提问点选项）时锁卡、带上整张卡的值，并以事件消息回到原来的助手。 */
 export async function answerCard(runtime: HobRuntime, cardId: string, input: CardActionRequest): Promise<ActionResult> {
   const { store, bus, router } = runtime;
@@ -489,42 +533,52 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const name = typeof action.name === "string" ? action.name : undefined;
   const title = cardTitle(record.card) || "未命名卡片";
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : undefined;
+  const descriptor = resolveCardAction(record, input);
   const now = new Date().toISOString();
   let text: string;
   let result: CardActionResult;
   let mergedValues: Record<string, unknown> | undefined = record.values;
-  if (tag === "button") {
-    const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
+  if (tag === "button" || descriptor?.kind === "button") {
+    const buttonText = descriptor?.label || input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
     const defaults = cardDefaultValues(record);
     const combined = { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
     const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
+    const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
+    const resultMeta = {
+      ...(descriptor && record.actions ? { actionId: descriptor.id } : {}),
+      buttonText,
+      ...(descriptor?.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
+      ...(descriptor?.actionName ? { actionName: descriptor.actionName } : {}),
+    };
     if (hasFields) {
       mergedValues = combined;
       const lines = cardFormFields(record, combined);
-      text = `用户在卡片「${title}」上点了「${buttonText}」，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-      result = { action, buttonText, fields: combined, values: combined };
+      text = `${prefix}，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
+      result = { action, ...resultMeta, fields: combined, values: combined };
     } else {
-      text = `用户在卡片「${title}」上点了「${buttonText}」。`;
-      result = { action, buttonText };
+      text = `${prefix}。`;
+      result = { action, ...resultMeta };
     }
-  } else if (tag === "select_static" && cardIsQuickChoice(record.card)) {
-    const field = cardField(record, name);
+  } else if ((tag === "select_static" || descriptor?.kind === "choice") && cardIsQuickChoice(record.card)) {
+    const fieldName = descriptor?.fieldName ?? name;
+    const field = cardField(record, fieldName);
     if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = action.option ?? action.value;
+    const rawValue = descriptor?.optionValue ?? action.option ?? action.value;
     const isCustom = rawValue === CUSTOM_OPTION_VALUE;
-    const customText = isCustom && name && typeof fields?.[`${name}__custom`] === "string" ? String(fields[`${name}__custom`]).trim() : "";
-    const selected = isCustom ? (customText || "（没填）") : cardOption(record, name, rawValue);
+    const customText = isCustom && fieldName && typeof fields?.[`${fieldName}__custom`] === "string" ? String(fields[`${fieldName}__custom`]).trim() : "";
+    const selected = isCustom ? (customText || "（没填）") : cardOption(record, fieldName, rawValue);
     text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
     const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
-    if (name) {
-      nextVals[name] = rawValue;
-      if (isCustom) nextVals[`${name}__custom`] = customText;
+    if (fieldName) {
+      nextVals[fieldName] = rawValue;
+      if (isCustom) nextVals[`${fieldName}__custom`] = customText;
     }
-    mergedValues = name ? nextVals : record.values;
+    mergedValues = fieldName ? nextVals : record.values;
     result = {
       action,
-      fields: name ? { [name]: selected } : undefined,
-      values: name ? (isCustom ? { [name]: CUSTOM_OPTION_VALUE, [`${name}__custom`]: customText } : { [name]: rawValue }) : undefined,
+      ...(descriptor && record.actions ? { actionId: descriptor.id } : {}),
+      fields: fieldName ? { [fieldName]: selected } : undefined,
+      values: fieldName ? (isCustom ? { [fieldName]: CUSTOM_OPTION_VALUE, [`${fieldName}__custom`]: customText } : { [fieldName]: rawValue }) : undefined,
     };
   } else {
     return { status: 400, body: { error: "卡片操作类型无效" } };

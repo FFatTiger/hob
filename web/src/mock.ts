@@ -8091,6 +8091,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (Object.keys(merged).length) card.values = merged;
       card.result = {
         action: clone(action.action),
+        ...(action.action_id ? { actionId: action.action_id } : {}),
         ...(action.button_text ? { buttonText: action.button_text } : {}),
         ...(Object.keys(merged).length ? { fields: merged, values: merged } : {}),
       };

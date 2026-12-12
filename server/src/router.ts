@@ -47,7 +47,7 @@ import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
-import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
+import { cardInteractive, cardSummary, cardTitle, prepareCardActions, validateCard } from "./cards.ts";
 import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
 import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
@@ -2431,11 +2431,13 @@ export class RouterManager {
    */
   recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
     const validated = validateCard(card);
+    const prepared = prepareCardActions(validated.ok ? validated.value.card : card);
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "assistant", assistantId },
       ...placeFields(place),
-      card: validated.ok ? validated.value.card : card,
+      card: prepared.card,
+      ...(prepared.actions.length ? { actions: prepared.actions } : {}),
       status: "open",
       createdAt: new Date().toISOString(),
     };

@@ -31,7 +31,7 @@ import { extractMentions } from "../../shared/mention.ts";
 import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
-import { cardHistoryLine, cardTitle, validateCard } from "./cards.ts";
+import { cardHistoryLine, cardTitle, prepareCardActions, validateCard } from "./cards.ts";
 import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
@@ -1496,11 +1496,13 @@ export class GroupManager {
     const cards = cardSegments.map((segment) => {
       if (!cardNeedsRecord(segment.card)) return null;
       const validated = validateCard(segment.card);
+      const prepared = prepareCardActions(validated.ok ? validated.value.card : segment.card);
       const record: CardRecord = {
         id: newId("c-"),
         owner: { type: "assistant", assistantId },
         groupId: gid,
-        card: validated.ok ? validated.value.card : segment.card,
+        card: prepared.card,
+        ...(prepared.actions.length ? { actions: prepared.actions } : {}),
         status: "open",
         createdAt: new Date().toISOString(),
       };

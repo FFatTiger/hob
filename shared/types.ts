@@ -9,6 +9,7 @@ import type { Face } from "./faces.ts";
 export type { Face };
 export type {
   Card,
+  CardActionDescriptor,
   CardActionRequest,
   CardActionResult,
   CardBadge,

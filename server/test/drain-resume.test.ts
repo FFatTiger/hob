@@ -144,11 +144,18 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
     });
     server.runtime.assistantLook.autoWrite = false;
 
-    // 让模型发起一条要跑 5 秒的命令，趁它还在跑就停掉
+    // 让模型发起一条要跑 5 秒的命令，等到 bash 工具调用已落进会话再立刻停掉，不靠固定 sleep 猜
     faux.setResponses([call("bash", { command: "sleep 5" })]);
     await server.runtime.router.send("hob", { text: "跑一条命令" });
-    await waitFor(() => server.runtime.router.isBusy("hob"));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await waitFor(() =>
+      server.runtime.router.sessionEntries("hob").some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message.role === "assistant" &&
+          Array.isArray(entry.message.content) &&
+          entry.message.content.some((part) => part.type === "toolCall" && part.name === "bash"),
+      ),
+    );
     await server.close();
 
     const pi2 = restartPi(home, "faux-1", [text("接着做完了")]);

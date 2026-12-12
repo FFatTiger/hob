@@ -256,6 +256,14 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
       const command = String(args.command ?? "");
       return { at: new Date().toISOString(), verb: "跑", text: browserCommandLabel(command) ?? trim(commandSummary(command), 120) };
     }
+    case "desktop_exec": {
+      const command = trim(commandSummary(String(args.command ?? "")), 120);
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: command ? t("{label}：{text}", { label: t("云桌面运行"), text: command }) : t("云桌面运行"),
+      };
+    }
     case "edit":
       return { at: new Date().toISOString(), verb: "改", text: path };
     case "write":
@@ -701,6 +709,7 @@ export class JobManager {
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
       if (desktop) customTools.push(...desktop.tools());
+      if (desktop && abilities.exec !== false) customTools.push(desktop.execTool());
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));

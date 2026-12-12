@@ -18,6 +18,11 @@ const keyPath = path.join(tempDir, "key.pem");
 // 自签证书给假的 HTTPS 代理用；SAN 带上 127.0.0.1，桥按 IP 连时证书校验能过
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" });
 const cert = fs.readFileSync(certPath);
+// 另一张给 IPv6 上游用：SAN 里是 IP 地址 ::1（TLS 按 IP SAN 校验，不认 servername）
+const cert6Path = path.join(tempDir, "cert6.pem");
+const key6Path = path.join(tempDir, "key6.pem");
+execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key6Path, "-out", cert6Path, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:::1"], { stdio: "ignore" });
+const cert6 = fs.readFileSync(cert6Path);
 
 const openServers = [];
 after(async () => {
@@ -29,14 +34,14 @@ after(async () => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-function listen(server) {
+function listen(server, host = "127.0.0.1") {
   const sockets = new Set();
   server.on("connection", (socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
   });
   return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, host, () => {
       const { port } = server.address();
       openServers.push({ server, sockets });
       resolve(port);
@@ -705,4 +710,329 @@ test("close() 停掉监听、断掉在跑的隧道、端口不再有人听", asy
     /ECONNREFUSED|EADDRNOTAVAIL|EPERM|EADDRINUSE/,
     "端口不再有人监听",
   );
+});
+
+// ---------------------------------------------------------------------------
+// 独立复核提出的回归：请求体分包、SOCKS5 域名格式应答、IPv6、脱敏前缀重叠、
+// 客户端早断、上游超时和异常应答。全部还在 127.0.0.1/::1 上用假上游跑。
+// ---------------------------------------------------------------------------
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 经桥发绝对形态请求：请求头先发出去，请求体按 chunks 分成几包、每包之间隔一会儿再发，
+ * 模拟慢客户端和 TCP 分片（真实浏览器常常就是这么发的）。chunked 时 chunks 是原始帧字节。
+ */
+function proxyRequestInParts(port, url, { method = "POST", chunks = [], chunked = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let buffer = Buffer.alloc(0);
+    let headText = "";
+    let headDone = false;
+    let settled = false;
+    const timer = setTimeout(() => finish(new Error("分片请求测试超时")), 10_000);
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) return reject(error);
+      resolve({ status: Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(headText)?.[1] ?? 0), body: buffer.toString("utf8") });
+    };
+    socket.on("error", finish);
+    socket.on("close", () => finish());
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (headDone) return;
+      const match = /\r?\n\r?\n/.exec(buffer.toString("latin1"));
+      if (!match) return;
+      headDone = true;
+      headText = buffer.toString("latin1").slice(0, match.index);
+      buffer = buffer.subarray(match.index + match[0].length);
+    });
+    socket.once("connect", async () => {
+      const length = chunks.reduce((sum, chunk) => sum + Buffer.byteLength(chunk), 0);
+      const framing = chunked ? "Transfer-Encoding: chunked\r\n" : `Content-Length: ${length}\r\n`;
+      socket.write(`${method} ${url} HTTP/1.1\r\nHost: origin.example.test\r\n${framing}\r\n`);
+      await delay(30); // 请求体一定落在头之后的包里
+      for (const chunk of chunks) {
+        socket.write(chunk);
+        await delay(15);
+      }
+    });
+  });
+}
+
+/** 假 SOCKS5 代理：握手照 RFC 1928 走，CONNECT 应答的绑定地址字节由调用方给定。 */
+async function startSocks5ReplyProxy({ replyAddress, toPort, delayMs = 0 } = {}) {
+  const log = { requests: [], replies: 0, bytesAfterReply: 0, closed: 0 };
+  const onConnection = async (socket) => {
+    socket.on("close", () => {
+      log.closed++;
+    });
+    try {
+      const reader = byteReader(socket);
+      await reader.read(1); // 版本号
+      const count = (await reader.read(1))[0];
+      await reader.read(count);
+      socket.write(Buffer.from([0x05, 0x00]));
+      const head = await reader.read(4);
+      const atyp = head[3];
+      if (atyp === 0x01) await reader.read(4);
+      else if (atyp === 0x04) await reader.read(16);
+      else {
+        const length = (await reader.read(1))[0];
+        await reader.read(length);
+      }
+      await reader.read(2); // 目标端口
+      log.requests.push({ atyp });
+      if (delayMs) await delay(delayMs);
+      socket.write(replyAddress);
+      log.replies++;
+      const peer = net.connect(toPort, "127.0.0.1");
+      peer.pipe(socket);
+      socket.on("data", (chunk) => {
+        log.bytesAfterReply += chunk.length; // 桥在握手之后还往上游写了多少字节
+      });
+      socket.pipe(peer);
+      socket.on("error", () => peer.destroy());
+      peer.on("error", () => socket.destroy());
+    } catch {
+      socket.destroy();
+    }
+  };
+  return { port: await listen(net.createServer(onConnection)), log };
+}
+
+const IPV4_REPLY = Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1]), Buffer.from([0x0b, 0xb8])]);
+const DOMAIN_REPLY = Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x03, 9]), Buffer.from("localhost"), Buffer.from([0x0b, 0xb8])]);
+const IPV6_REPLY = Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x04]), Buffer.alloc(16), Buffer.from([0x0b, 0xb8])]);
+
+test("请求体和请求头分开发送：Content-Length 分包不丢最后一块", async () => {
+  const origin = await startOrigin();
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const cases = [["0123456789"], ["01234", "56789"], ["0", "12345", "6789"], ["01234567", "89"], ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]];
+    for (const chunks of cases) {
+      const response = await proxyRequestInParts(bridge.port, "http://origin.example.test/echo", { chunks });
+      assert.equal(response.status, 200, `分包 ${chunks.length} 段应该 200`);
+      assert.equal(response.body, "origin POST /echo body=0123456789", `分包 ${chunks.join("|")} 的正文不对`);
+    }
+    assert.equal(origin.seen.length, cases.length);
+    for (const entry of origin.seen) assert.equal(entry.headers["content-length"], "10");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("chunked 请求体分片发送：块头和块体跨包也不错位", async () => {
+  const origin = await startOrigin();
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const cases = [
+      ["5\r\nhello\r\n0\r\n\r\n"], // 对照：整帧一包
+      ["5\r\nhe", "llo\r\n0\r\n\r\n"], // 块体跨包
+      ["5\r\nh", "e", "llo\r\n", "0\r\n\r\n"], // 块头也跨包
+      ["5\r\nhello\r\n0\r\n", "\r\n"], // 终止块跨包
+      ["5\r\nhello\r\n", "0\r\n\r\n"],
+    ];
+    for (const chunks of cases) {
+      const response = await proxyRequestInParts(bridge.port, "http://origin.example.test/chunked", { chunks, chunked: true });
+      assert.equal(response.status, 200, `分包 ${chunks.length} 段应该 200`);
+      assert.equal(response.body, "origin POST /chunked body=hello", `分包 ${chunks.join("|")} 的正文不对`);
+    }
+    assert.equal(origin.seen.length, cases.length);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游 socks5 应答的绑定地址是域名或 IPv6：不多读字节，隧道照常建起来", async () => {
+  const origin = await startOrigin();
+  for (const replyAddress of [IPV4_REPLY, DOMAIN_REPLY, IPV6_REPLY]) {
+    const proxy = await startSocks5ReplyProxy({ replyAddress, toPort: origin.port });
+    const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`, { timeoutMs: 2_000 });
+    try {
+      const response = await proxyRequest(bridge.port, "http://origin.example.test/hello");
+      assert.equal(response.status, 200, `绑定地址 ATYP=0x${replyAddress[3].toString(16)} 应该 200`);
+      assert.equal(response.body, "origin GET /hello body=-");
+      assert.equal(proxy.log.requests.length, 1);
+    } finally {
+      await bridge.close();
+    }
+  }
+});
+
+// 进程里记下来的弃用警告：IPv6 字面量被当成 TLS servername 时 Node 会报 DEP0123
+const deprecationWarnings = [];
+process.on("warning", (warning) => deprecationWarnings.push(warning));
+
+test("上游是 IPv6 字面量的 https 代理：不把 IP 当 servername，隧道照常建起来", async () => {
+  const origin = await startOrigin();
+  const handler = httpProxyHandler({ toPort: origin.port });
+  const server = tls.createServer({ cert: cert6, key: fs.readFileSync(key6Path) }, handler);
+  const proxyPort = await listen(server, "::1");
+  const before = deprecationWarnings.length;
+  // 校验关掉是因为这台机器上 Node 对 IPv6 的 IP SAN 比对不通过（IPv4 的能过）；
+  // 这个用例要验的是「IP 字面量不当 servername」和「IPv6 上游整条链路能走通」，
+  // 前者靠下面的弃用警告断言，后者靠这里的真流量。
+  const bridge = await createProxyBridge(`https://[::1]:${proxyPort}`, {
+    tls: { ca: cert6, rejectUnauthorized: false },
+  });
+  try {
+    const response = await proxyRequest(bridge.port, "http://origin.example.test/hello");
+    assert.equal(response.status, 200);
+    assert.equal(response.body, "origin GET /hello body=-");
+    const ipv6ServerNameWarnings = deprecationWarnings
+      .slice(before)
+      .filter((warning) => /TLS ServerName/i.test(warning.message));
+    assert.deepEqual(ipv6ServerNameWarnings, [], "IPv6 字面量被当成 TLS servername 了（DEP0123）");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("CONNECT 目标是 IPv6：转发给上游时保留方括号", async () => {
+  const seen = [];
+  const server = net.createServer((socket) => {
+    socket.on("data", (chunk) => {
+      seen.push(chunk.toString("latin1"));
+      socket.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+      socket.end();
+    });
+    socket.on("error", () => socket.destroy());
+  });
+  const port = await listen(server);
+  const bridge = await createProxyBridge(`http://127.0.0.1:${port}`);
+  try {
+    // 上游没建隧道，桥该回 502；这里连响应头一起收下来看
+    const text = await new Promise((resolve, reject) => {
+      const socket = net.connect(bridge.port, "127.0.0.1");
+      let buffer = Buffer.alloc(0);
+      const timer = setTimeout(() => {
+        socket.destroy();
+        resolve(buffer.toString("latin1"));
+      }, 5_000);
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        clearTimeout(timer);
+        resolve(buffer.toString("latin1"));
+      });
+      socket.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+      });
+      socket.once("connect", () => socket.write("CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\n\r\n"));
+    });
+    assert.match(text, /502/, "上游没建隧道时桥该回 502");
+    const requestLine = seen.join("").split("\r\n")[0];
+    assert.equal(requestLine, "CONNECT [2001:db8::1]:443 HTTP/1.1", "IPv6 目标要带方括号，否则上游分不清地址和端口");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("脱敏：用户名是密码的前缀时不留密码尾巴", () => {
+  const parsed = { protocol: "socks5", host: "exit.example.net", port: 1080, username: "user", password: "user12345" };
+  const redacted = redactProxySecrets("auth failed for user12345 and 127.0.0.1", parsed);
+  assert.equal(redacted, "auth failed for [已隐藏] and 127.0.0.1");
+  assert.ok(!redacted.includes("12345"), "密码的尾巴留在日志里了");
+});
+
+test("脱敏：很短的字面只在独立出现时才擦，不把 IP 和单词切碎", () => {
+  const parsed = { protocol: "socks5", host: "exit.example.net", port: 1080, username: "12", password: "a" };
+  const redacted = redactProxySecrets("127.0.0.1 failed with a and 12", parsed);
+  assert.equal(redacted, "127.0.0.1 failed with [已隐藏] and [已隐藏]");
+  // 独立出现的短凭据照样擦得掉
+  assert.equal(redactProxySecrets("user:12 pass:a host", { protocol: "socks5", host: "h", port: 1, username: "12", password: "a" }), "user:[已隐藏] pass:[已隐藏] host");
+});
+
+test("客户端在上游握手期间断开：桥不再往上游发请求", async () => {
+  const origin = await startOrigin();
+  const proxy = await startSocks5ReplyProxy({ replyAddress: IPV4_REPLY, toPort: origin.port, delayMs: 250 });
+  const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`, { timeoutMs: 2_000 });
+  try {
+    const socket = net.connect(bridge.port, "127.0.0.1");
+    socket.on("connect", () => {
+      socket.write("GET http://origin.example.test/hello HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
+      setTimeout(() => socket.destroy(), 40); // 上游还没握手完，客户端先走了
+    });
+    await new Promise((resolve) => socket.once("close", resolve));
+    await delay(500); // 等上游那边的握手慢慢做完，看桥会不会继续发
+    assert.equal(proxy.log.bytesAfterReply, 0, "客户端都走了，桥还往上游隧道里写请求");
+    assert.equal(origin.seen.length, 0, "目标站不该收到这个请求");
+    assert.ok(proxy.log.closed >= 1, "上游那条连接没被释放");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游迟迟不应答：到 timeoutMs 就回 502，报错里没有凭据", async () => {
+  const proxy = await startSocks5ReplyProxy({ replyAddress: Buffer.alloc(0), toPort: 1, delayMs: 5_000 }); // 永远不回
+  const errors = [];
+  const bridge = await createProxyBridge(`socks5://${USER}:${PASSWORD}@127.0.0.1:${proxy.port}`, {
+    timeoutMs: 300,
+    onError: (error) => errors.push(error),
+  });
+  try {
+    const response = await proxyRequest(bridge.port, "http://origin.example.test/hello");
+    assert.equal(response.status, 502);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, /超时/);
+    for (const secret of [USER, PASSWORD, BASIC]) {
+      assert.ok(!errors[0].message.includes(secret), `报错里还留着 ${secret}`);
+    }
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游回的不是 HTTP：报 bad response 并回 502，不挂死", async () => {
+  const server = net.createServer((socket) => {
+    socket.on("data", () => {
+      socket.write("gibberish not http at all\r\n\r\n");
+      socket.end();
+    });
+    socket.on("error", () => socket.destroy());
+  });
+  const port = await listen(server);
+  const errors = [];
+  const bridge = await createProxyBridge(`http://127.0.0.1:${port}`, { onError: (error) => errors.push(error) });
+  try {
+    const response = await proxyRequest(bridge.port, "http://origin.example.test/hello");
+    assert.equal(response.status, 502);
+    assert.equal(errors[0].code, "upstream_bad_response");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("代理地址末尾空着的 ? 和 # 也拒掉", () => {
+  for (const bad of ["socks5://exit.example.net:1080?", "http://exit.example.net:3128?", "http://exit.example.net:3128#", "socks5://exit.example.net:1080?x=1"]) {
+    assert.throws(() => parseProxyUrl(bad), (error) => {
+      assert.equal(error.code, "invalid_proxy_url");
+      assert.match(error.message, /代理地址不合法/);
+      return true;
+    }, `${bad} 该被拒掉`);
+  }
+});
+
+test("大流量下载照常流完：2 MiB 响应一字不少", async () => {
+  const payload = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  const origin = http.createServer((request, response) => {
+    response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": payload.length });
+    response.end(payload);
+  });
+  const originPort = await listen(origin);
+  const proxy = await startHttpProxy({ toPort: originPort });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await proxyRequest(bridge.port, "http://origin.example.test/big");
+    assert.equal(response.status, 200);
+    assert.equal(Buffer.byteLength(response.body), payload.length, "响应字节数不对");
+    assert.equal(response.body, payload.toString("utf8"));
+  } finally {
+    await bridge.close();
+  }
 });

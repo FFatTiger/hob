@@ -83,13 +83,14 @@ describe("421 卡片展示集的显示问题", () => {
       expect(await card.evaluate((el) => getComputedStyle(el).isolation)).toBe("isolate");
       expect(await page.evaluate(() => getComputedStyle(document.querySelector(".mcomp-wrap")!).zIndex)).toBe("1");
 
-      // 右边还有列时压一层渐隐；滑到最右就没有了
+      // 右边还有列时压一层渐隐；滑到最右就没有了；首列粘性固定时左侧不叠渐隐以免遮字
       const shell = card.locator(".hc-table-shell").first();
       expect(await shell.evaluate((el) => el.classList.contains("more-right"))).toBe(true);
       await card.locator(".hc-table-wrap").first().evaluate((el) => { el.scrollLeft = el.scrollWidth; });
       await page.waitForTimeout(150);
       expect(await shell.evaluate((el) => el.classList.contains("more-right"))).toBe(false);
       expect(await shell.evaluate((el) => el.classList.contains("more-left"))).toBe(true);
+      expect(await shell.evaluate((el) => getComputedStyle(el, "::before").display)).toBe("none");
 
       // 把宽表挪到输入栏后面，重叠那一块点到的是输入栏，不是表格
       await page.evaluate(() => {
@@ -119,7 +120,7 @@ describe("421 卡片展示集的显示问题", () => {
     }
   }, TIMEOUT);
 
-  it("2、11、13：手机上分栏上下排、三个关键数字不留半行空、环形总数带单位", async () => {
+  it("2、3、11、13：手机上分栏上下排、省略标签仍对着柱子、三个关键数字三列并排、环形总数带单位", async () => {
     const { context, page, scroller } = await openScene("card-showcase-glm", PHONE);
     try {
       const columnsCard = await scrollToCard(page, scroller, "90㎡ 旧房翻新方案对比");
@@ -132,11 +133,33 @@ describe("421 卡片展示集的显示问题", () => {
         return { columns, nestedStats };
       });
       expect(layout.columns).toHaveLength(2);
-      // 上下排：两栏左边缘对齐，第二栏在第一栏下面
+      // 上下排：两栏左边缘对齐，第二栏在第一栏下面，且栏间留出明显分隔
       expect(Math.abs(layout.columns[0]!.left - layout.columns[1]!.left)).toBeLessThanOrEqual(1);
-      expect(layout.columns[1]!.top).toBeGreaterThanOrEqual(layout.columns[0]!.bottom - 1);
+      expect(layout.columns[1]!.top - layout.columns[0]!.bottom).toBeGreaterThanOrEqual(12);
       // 栏里嵌套的关键数字跟着排好：不再挤在 150px 里
       expect(Math.min(...layout.nestedStats)).toBeGreaterThan(120);
+
+      // 3（手机省略标签）：6 根柱子只显示 4 个标签时，每个标签仍对着自己的柱子中心
+      const marathonCard = await scrollToCard(page, scroller, "半年半马备战总览");
+      const mobileBar = await marathonCard.evaluate((card) => {
+        const trend = card.querySelector<HTMLElement>(".hc-trend-bar")!;
+        const labels = [...trend.querySelectorAll<HTMLElement>(".hc-trend-xlabel")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left + r.width / 2;
+        });
+        const bars = [...trend.querySelectorAll<HTMLElement>(".hc-trend-col-slot")].map((slot) => {
+          const bar = slot.querySelector<HTMLElement>(".hc-trend-col")!;
+          const r = bar.getBoundingClientRect();
+          return r.left + r.width / 2;
+        });
+        return { labels, bars };
+      });
+      const mobileIdx = trendLabelIndices(mobileBar.bars.length, 4);
+      expect(mobileIdx.length).toBeLessThan(mobileBar.bars.length);
+      expect(mobileBar.labels).toHaveLength(mobileIdx.length);
+      mobileIdx.forEach((index, order) => {
+        expect(Math.abs(mobileBar.labels[order]! - mobileBar.bars[index]!), `手机省略后第 ${index + 1} 根柱子标签偏了`).toBeLessThanOrEqual(2);
+      });
 
       const gardenCard = await scrollToCard(page, scroller, "阳台菜园 · 春季种植计划");
       const stats = await gardenCard.evaluate((card) => {
@@ -148,9 +171,10 @@ describe("421 卡片展示集的显示问题", () => {
         return { groupWidth: group.getBoundingClientRect().width, rects };
       });
       expect(stats.rects).toHaveLength(3);
-      // 第三个占满整行：右边不留半行空白
-      expect(stats.rects[2]!.right - stats.rects[2]!.left).toBeGreaterThan(stats.groupWidth * 0.9);
-      expect(stats.rects[2]!.top).toBeGreaterThan(stats.rects[0]!.top);
+      // 三个关键数字在手机上排成三列同一行：不出现 2 + 1 右边留白
+      expect(Math.abs(stats.rects[0]!.top - stats.rects[2]!.top)).toBeLessThanOrEqual(1);
+      expect(stats.rects[1]!.left).toBeGreaterThan(stats.rects[0]!.right - 1);
+      expect(stats.rects[2]!.left).toBeGreaterThan(stats.rects[1]!.right - 1);
 
       // 环形中间的总数带上写的单位
       const ringTotal = await gardenCard.evaluate((card) => card.querySelector(".hc-share-total")?.textContent ?? "");
@@ -228,7 +252,17 @@ describe("421 卡片展示集的显示问题", () => {
         return { index, gap: textRect(cells[index + 1]!).left - textRect(cells[index]!).right };
       });
       expect(gap.index).toBeGreaterThanOrEqual(0);
-      expect(gap.gap).toBeGreaterThanOrEqual(18);
+      expect(gap.gap).toBeGreaterThanOrEqual(20);
+
+      // 10（关键数字接小标题）：栏内关键数字和后面的「核心亮点」之间留出明显间距
+      const columns = await scrollToCard(page, scroller, "90㎡ 旧房翻新方案对比");
+      const statSubheadGap = await columns.evaluate((card) => {
+        const col = card.querySelector(".hc-column")!;
+        const stats = col.querySelector(".hc-stats")!;
+        const subhead = stats.nextElementSibling!;
+        return subhead.getBoundingClientRect().top - stats.getBoundingClientRect().bottom;
+      });
+      expect(statSubheadGap).toBeGreaterThanOrEqual(13);
     } finally {
       await context.close();
     }
@@ -270,12 +304,16 @@ describe("421 卡片展示集的显示问题", () => {
     const { context, page, scroller } = await openScene("card-showcase-deepseek", DESKTOP);
     try {
       const projects = await scrollToCard(page, scroller, "老旧小区微改造项目");
-      // 9. 同一组条目里有一项带图标，其余项也留出图标的位置（拿掉一项的图标，看它是否还对齐）
-      const before = await projects.evaluate((card) => [...card.querySelectorAll<HTMLElement>(".hc-item-title")].map((el) => Math.round(el.getBoundingClientRect().left)));
-      expect(new Set(before).size).toBe(1);
-      await projects.evaluate((card) => card.querySelector(".hc-item .hc-item-ic")!.remove());
-      const after = await projects.evaluate((card) => [...card.querySelectorAll<HTMLElement>(".hc-item-title")].map((el) => Math.round(el.getBoundingClientRect().left)));
-      expect(new Set(after).size, `条目的文字左边缘没对齐：${after.join("、")}`).toBe(1);
+      // 9. deepseek s18 前两项图标名写错（wrench / leaf）被丢掉，后两项带图标：整组文字左边缘仍对齐
+      const itemAlignment = await projects.evaluate((card) => {
+        const items = [...card.querySelectorAll<HTMLElement>(".hc-item")];
+        const withIcon = items.filter((item) => item.querySelector(".hc-item-ic")).length;
+        const lefts = items.map((item) => Math.round(item.querySelector<HTMLElement>(".hc-item-title")!.getBoundingClientRect().left));
+        return { total: items.length, withIcon, lefts };
+      });
+      expect(itemAlignment.total).toBe(4);
+      expect(itemAlignment.withIcon).toBe(2);
+      expect(new Set(itemAlignment.lefts).size, `条目的文字左边缘没对齐：${itemAlignment.lefts.join("、")}`).toBe(1);
 
       // 10. 条目接条形：两块之间比同类的行组之间松一点
       const itemGap = await projects.evaluate((card) => {
@@ -283,7 +321,7 @@ describe("421 卡片展示集的显示问题", () => {
         const bars = card.querySelector(".hc-bars")!;
         return bars.getBoundingClientRect().top - items.getBoundingClientRect().bottom;
       });
-      expect(itemGap).toBeGreaterThanOrEqual(13);
+      expect(itemGap).toBeGreaterThanOrEqual(15);
 
       const vendor = await scrollToCard(page, scroller, "礼盒供应商比价 · 首批下单");
       const barsGap = await vendor.evaluate((card) => {
@@ -291,7 +329,7 @@ describe("421 卡片展示集的显示问题", () => {
         const table = card.querySelector(".hc-table-shell")!;
         return table.getBoundingClientRect().top - bars.getBoundingClientRect().bottom;
       });
-      expect(barsGap).toBeGreaterThanOrEqual(13);
+      expect(barsGap).toBeGreaterThanOrEqual(15);
 
       // 12. 没有小字的条形行压紧；有小字的保持可读
       const clubs = await scrollToCard(page, scroller, "社区文化馆 · 14 个兴趣社团");

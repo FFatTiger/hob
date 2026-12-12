@@ -254,9 +254,10 @@ describe("正文里的卡片：表格和行内徽标", () => {
   });
 
   it("单元格里的徽标写坏了当文字显示，不吃亏", () => {
-    const res = parseReply('<card title="t">\n| a | b |\n| --- | --- |\n| 1 | <badge tone="neon">待定</badge> |\n</card>');
+    const res = parseReply('<card title="t">\n| a | b |\n| --- | --- |\n| 1 | <badge tone="neon">待定</badge> |\n| 2 | 5.6 kg <badge tone="warning" |\n</card>');
     const table = cards(res.segments)[0]!.card.body.elements[0] as { rows: Record<string, unknown>[] };
     expect(table.rows[0]!.c1).toEqual({ tag: "badge", text: "待定", tone: "neutral" });
+    expect(table.rows[1]!.c1).toBe('5.6 kg <badge tone="warning"');
     expect(res.issues.some((i) => i.code === "invalid_tone")).toBe(true);
   });
 

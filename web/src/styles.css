@@ -10399,8 +10399,11 @@ main.home { align-items: flex-start; }
 .hc-elements { display: flex; flex-direction: column; gap: var(--sp-5); margin-top: var(--sp-5); }
 .hc-elements > .hc-form { margin-top: var(--sp-1); }
 .hc-elements > .hc-actions { margin-top: var(--sp-2); }
-/* 两种不同的组件挨在一起（条目接条形、条形接表格）：比同类的行组之间多留一点，看得出是两段 */
-.hc-elements > * + :is(.hc-bars, .hc-trend, .hc-share, .hc-timeline, .hc-callout, .hc-progress, .hc-table-shell) { margin-top: var(--sp-2); }
+/* 几种不同的组件挨在一起（条目接条形、条形接表格、关键数字接小标题）：比同类行之间多留一点，看得出是两段 */
+:is(.hc-elements, .hc-column, .hc-collapse-body) > :not(.hc-hr) + :is(.hc-bars, .hc-trend, .hc-share, .hc-timeline, .hc-callout, .hc-progress, .hc-table-shell),
+:is(.hc-elements, .hc-column, .hc-collapse-body) > :is(.hc-stats, .hc-items, .hc-bars, .hc-trend, .hc-share, .hc-timeline, .hc-table-shell) + .hc-md:not(:has(> :is(h1, h2, h3, h4):first-child)) {
+  margin-top: var(--sp-3);
+}
 .hc-div { white-space: pre-wrap; line-height: 1.55; }
 /* 结果行：勾 + 灰字（div 带 icon: check） */
 .hc-result { display: flex; align-items: center; gap: var(--sp-3); color: var(--text2); font-size: var(--fs-base); }
@@ -10411,9 +10414,9 @@ main.home { align-items: flex-start; }
 .hc-table-shell { position: relative; }
 /* 框里还有看不到的列时，边上压一层渐隐：看得出这张表可以往右滑 */
 .hc-table-shell::before,
-.hc-table-shell::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 28px; pointer-events: none; opacity: 0; transition: opacity var(--t-fast) var(--ease-in); }
-.hc-table-shell::before { left: 0; background: linear-gradient(to right, var(--hc-surface), transparent); }
-.hc-table-shell::after { right: 0; background: linear-gradient(to left, var(--hc-surface), transparent); }
+.hc-table-shell::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 2; width: 32px; pointer-events: none; opacity: 0; transition: opacity var(--t-fast) var(--ease-in); }
+.hc-table-shell::before { left: 0; background: linear-gradient(to right, var(--hc-surface) 16%, transparent); }
+.hc-table-shell::after { right: 0; background: linear-gradient(to left, var(--hc-surface) 16%, transparent); }
 .hc-table-shell.more-left::before,
 .hc-table-shell.more-right::after { opacity: 1; }
 .hc-table-wrap { overflow-x: auto; background: transparent; border-radius: 0; }
@@ -10427,7 +10430,7 @@ main.home { align-items: flex-start; }
 .hc-table tr:first-child td { border-top: 0; }
 .hc-table th.num, .hc-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 右对齐的数字列紧挨着左对齐的文字列：两个对齐边贴在一起会粘连，中间多留一点 */
-.hc-table th.num + th:not(.num), .hc-table td.num + td:not(.num) { padding-left: calc(var(--sp-4) + var(--sp-3)); }
+.hc-table th.num + th:not(.num), .hc-table td.num + td:not(.num) { padding-left: var(--sp-8); }
 .hc-table-switch { width: 32px; height: 19px; padding: 0; border-radius: var(--r-pill); background: var(--text3); }
 .hc-table-switch span { display: block; width: 14px; height: 14px; margin: var(--sp-1); border-radius: 50%; background: var(--bg); transition: transform .15s ease; }
 .hc-table-switch.on { background: var(--text); }
@@ -10801,7 +10804,7 @@ main.home { align-items: flex-start; }
 .hc-bars-note { font-size: var(--fs-sm); color: var(--text2); line-height: 1.4; overflow-wrap: anywhere; }
 .hc-bars-track { position: relative; height: 8px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) var(--tint-1), transparent); }
 /* 正负条形的零轴：画在条形上面，上下伸到行间的空白里，几行连起来像一条轴 */
-.hc-bars-zero { position: absolute; top: -4px; bottom: -4px; z-index: 1; width: 1px; background: var(--text2); opacity: 0.45; }
+.hc-bars-zero { position: absolute; top: -3px; bottom: -3px; z-index: 1; width: 1.5px; background: color-mix(in srgb, var(--text) 36%, transparent); }
 .hc-bars-fill { position: absolute; top: 0; bottom: 0; border-radius: var(--r-pill); background: var(--share-c0); }
 .hc-bars-fill.neg { background: var(--share-c4); }
 
@@ -11283,22 +11286,26 @@ main.home { align-items: flex-start; }
 @media (max-width: 767px) {
   .hc { width: 100%; flex-basis: 100%; padding: var(--sp-7) var(--sp-7); border-radius: var(--r-xl); }
 
-  /* 关键数字窄屏两列排，单个占满 */
-  .hc-stats[data-count]:not([data-count="1"]) {
+  /* 关键数字窄屏两列排，单个占满；三个时三列并排，不折成「2 + 1」右边空一块 */
+  .hc-stats[data-count]:not([data-count="1"]):not([data-count="3"]) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-5) var(--sp-6);
   }
-  /* 三个时最后一个占满整行：不留「2 + 1」右边那块空 */
-  .hc-stats[data-count="3"] > .hc-stat:last-child { grid-column: 1 / -1; }
+  .hc-stats[data-count="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-5) var(--sp-4);
+  }
   .hc-stat-value { font-size: 20px; }
+  .hc-stats[data-count="3"] .hc-stat-value { font-size: 18px; }
+  .hc-stats[data-count="3"] .hc-spark { max-width: 100%; height: auto; }
 
   /* 分栏在窄屏上下排，栏里的关键数字、折叠、条目跟着排好；行组里的分栏是一行「标签 + 内容」，仍是一行 */
-  .hc-columns { flex-direction: column; }
-  .hc-columns > .hc-column { flex: none; }
-  .hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; }
-  .hc-group > .hc-columns > .hc-column { flex: 1; }
+  .hc-columns { flex-direction: column; gap: var(--sp-7); }
+  .hc-columns > .hc-column { flex: none !important; }
+  .hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--sp-4); }
+  .hc-group > .hc-columns > .hc-column { flex: 1 !important; }
   .hc-group > .hc-columns:has(> .hc-column:nth-child(3)) > .hc-column {
-    flex: 1 1 calc(50% - var(--sp-4));
+    flex: 1 1 calc(50% - var(--sp-4)) !important;
   }
 
   /* 阶段进度在手机上统一竖排，步骤名不挤在一起 */
@@ -11317,7 +11324,8 @@ main.home { align-items: flex-start; }
   .hc-tl-event { grid-template-columns: 62px 12px minmax(0, 1fr); gap: var(--sp-3); }
   .hc-tl-rail::before { bottom: calc(-1 * var(--sp-3)); }
 
-  /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语 */
+  /* 宽表格（4 列及以上）在手机上横向滑动 + 第一列粘性固定，不丢行主语；首列已有右阴影，左侧不叠渐隐以免遮字 */
+  .hc-table-shell:has(> .hc-table-sticky)::before { display: none; }
   .hc-table-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
   .hc-table-sticky th:first-child,
   .hc-table-sticky td:first-child {

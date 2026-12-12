@@ -610,8 +610,8 @@ describe("CardView", () => {
 
     // 手机上分栏上下排；行组里的分栏是一行「标签 + 内容」，不被竖向排掉
     const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-    expect(css).toContain(".hc-columns { flex-direction: column; }");
-    expect(css).toContain(".hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; }");
+    expect(css).toContain(".hc-columns { flex-direction: column; gap: var(--sp-7); }");
+    expect(css).toContain(".hc-group > .hc-columns { flex-direction: row; flex-wrap: wrap; gap: var(--sp-4); }");
   });
 
   it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {

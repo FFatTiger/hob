@@ -140,13 +140,14 @@ export class DesktopEvents {
     if (!meta) return;
     if (!this.runtime.store.assistant(meta.assistantId)) return;
 
+    const dedupeKey = `${screenId}\0${id}`;
     const now = Date.now();
     for (const [key, at] of this.failedAlertAt) {
       if (now - at >= this.failedAlertDedupeMs) this.failedAlertAt.delete(key);
     }
-    const prev = this.failedAlertAt.get(id);
+    const prev = this.failedAlertAt.get(dedupeKey);
     if (prev !== undefined && now - prev < this.failedAlertDedupeMs) return;
-    this.failedAlertAt.set(id, now);
+    this.failedAlertAt.set(dedupeKey, now);
 
     let place: Place | undefined;
     if (meta.owner?.kind === "session") {

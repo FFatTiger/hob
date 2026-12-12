@@ -1,8 +1,9 @@
 import { t } from "../../shared/i18n.ts";
+import { commandSummary } from "../../shared/command.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
-import { browserCommandLabel } from "./transcript.ts";
+import { browserCommandLabel, desktopFilesLabel } from "./transcript.ts";
 
 /** 把 Router 工具和流式参数压成界面上的一句话。 */
 export function activityLabel(
@@ -17,6 +18,7 @@ export function activityLabel(
   switch (name) {
     case "read": labelText = withValue(t("正在读取"), basename(value("path"))); break;
     case "bash": labelText = browserCommandLabel(value("command")) ?? withValue(t("正在运行"), value("command")); break;
+    case "desktop_exec": labelText = withValue(t("云桌面运行"), commandSummary(value("command")).split(/\r?\n/, 1)[0]?.trim() ?? ""); break;
     case "edit": labelText = withValue(t("正在修改"), basename(value("path"))); break;
     case "write": labelText = withValue(t("正在写入"), basename(value("path"))); break;
     case "start_job": labelText = withValue(t("分派任务"), value("title")); break;
@@ -60,6 +62,7 @@ export function activityLabel(
       else labelText = t("查看桌面应用");
       break;
     }
+    case "desktop_files": labelText = desktopFilesLabel(args); break;
     case "generate_image": labelText = t("生成图片"); break;
     case "overview": labelText = t("查看工作概况"); break;
     case "show_settings": labelText = t("查看设置"); break;

@@ -14,6 +14,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { pointerEventLength } from "./pointer-event.mjs";
 import { ensureLocale } from "./locale.mjs";
 import { DEFAULT_RUNTIME_DIR, dockChildEnv, parseBoolEnv, probeSudoAvailable, screenExecEnv } from "./env.mjs";
+import { ExecError, ScreenExecManager, handleScreenExecRequest } from "./exec.mjs";
 import { PackageError, PackageManager, ensureSystemPackageDirs, isValidPackageName } from "./packages.mjs";
 import { DesktopAppError, DesktopAppManager, handleDesktopAppsRequest, parseAppTimingFromEnv } from "./apps.mjs";
 import { SharedLoginStore, changedCookies, cookieSite, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies } from "./shared-login.mjs";
@@ -40,7 +41,7 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "desktop-apps"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps"];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
@@ -131,6 +132,10 @@ const packageManager = new PackageManager({
   dataDir: DATA_DIR,
   isSudoAvailable: () => sudoAvailable,
   onStateChange: publishPackagesRestore,
+});
+const execManager = new ScreenExecManager({
+  dataDir: DATA_DIR,
+  isSudoAvailable: () => sudoAvailable,
 });
 
 // ---------- 令牌 ----------
@@ -251,13 +256,14 @@ function withScreenFilesDir(screen) {
   return { ...screen, filesDir: screenFilesRoot(DATA_DIR, screen.id) };
 }
 
-function execEnvFor(screen = context.getStore(), extraEnv) {
+function execEnvFor(screen = context.getStore(), extraEnv, extraOpts = {}) {
   return screenExecEnv(withScreenFilesDir(screen), extraEnv, {
     baseEnv: process.env,
     dataDir: DATA_DIR,
     runtimeDir: RUNTIME_DIR,
     tz: TZ,
     lang: LANG_SETTING,
+    ...extraOpts,
   });
 }
 
@@ -805,6 +811,7 @@ async function stopScreen(id, failed = false, { skipMetaStopUpdate = false, forc
   if (s.stopping) return s.stopping;
   s.stopping = (async () => {
     if (!failed) await s.ready.catch(() => {});
+    await execManager.killScreen(id);
     await stopBrowser(id);
     for (const ws of s.sockets) ws.terminate();
     for (const stop of s.services) stop();
@@ -832,6 +839,7 @@ async function deleteScreen(id, { onlyIfStopped = false, force = false } = {}) {
   const task = (async () => {
     if (onlyIfStopped && (screens.has(id) || browsers.has(id) || appManager.managedAppsRunningCount(id) > 0)) return { deleted: false };
     const removedApps = await appManager.removeAppsForScreen(id);
+    await execManager.killScreen(id);
     const wasRunning = screens.has(id) || browsers.has(id);
     if (wasRunning) {
       await stopScreen(id, false, { skipMetaStopUpdate: true, internal: true });
@@ -1464,6 +1472,7 @@ const server = http.createServer(async (req, res) => {
   const isDock = !isMaster && dockAuthorized(req, pathname);
   if (!isMaster && !isDock) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
   const route = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|stop|screenshot|input|paste|browser\/(?:start|stop|focus|sync))$/.exec(pathname);
+  const execRoute = /^\/api\/screens\/([^/]+)\/exec(?:\/([^/]+)\/kill)?$/.exec(pathname);
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
@@ -1493,6 +1502,22 @@ const server = http.createServer(async (req, res) => {
         appManager,
       });
       if (handled) return;
+    }
+    if (execRoute) {
+      if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
+      await handleScreenExecRequest(req, res, {
+        screenId: execRoute[1],
+        killExecId: execRoute[2] ?? null,
+        execManager,
+        profileRe: PROFILE_RE,
+        readJson,
+        sendJson,
+        ensureScreen: (id) => ensureScreen(id, requestTimezone(req)),
+        isScreenStopping: (id, s) => s.stopping || deletingScreens.has(id) || screens.get(id) !== s,
+        execEnvFor: (s, extraEnv) => execEnvFor(s, extraEnv, { rejectForbiddenExtraEnv: true }),
+        touch,
+      });
+      return;
     }
     if (filesRoute) {
       if (!isMaster) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
@@ -1662,7 +1687,7 @@ const server = http.createServer(async (req, res) => {
       res.destroy();
       return;
     }
-    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError) {
+    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError || e instanceof ExecError) {
       return sendError(res, e.status, e.code, e.message);
     }
     if (e instanceof PackageError) {
@@ -1873,9 +1898,7 @@ function shutdown() {
   shuttingDown = true;
   console.log("desktopd: 收到停止信号，关闭中");
   server.close();
-  appManager
-    .shutdown()
-    .catch(console.error)
+  Promise.allSettled([execManager.killAll(), appManager.shutdown()])
     .then(() => Promise.all([...screens.keys()].map((id) => stopScreen(id, false, { internal: true }))))
     .catch(console.error)
     .finally(() => process.exit(0));

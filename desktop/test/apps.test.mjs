@@ -597,6 +597,15 @@ test("ephemeral 临时屏拒绑 autostart: true，允许 autostart: false + neve
   assert.equal(rejectedExplicit.status, 400);
   assert.equal(rejectedExplicit.json.error.code, "ephemeral_screen_not_allowed");
 
+  // 临时屏同样禁止自动重启（autostart: false + on-failure / always）
+  for (const policy of ["on-failure", "always"]) {
+    const rejectedRestart = await srv.req("POST", "/api/desktop-apps", {
+      body: { name: `BadRestart-${policy}`, screenId: "ep-job1", command: "sleep 30", autostart: false, restartPolicy: policy },
+    });
+    assert.equal(rejectedRestart.status, 400);
+    assert.equal(rejectedRestart.json.error.code, "ephemeral_screen_not_allowed");
+  }
+
   // autostart: false + restartPolicy: "never" 允许在临时屏运行
   const allowed = await srv.req("POST", "/api/desktop-apps", {
     body: {
@@ -882,4 +891,81 @@ test("restartPolicy=always 退出码 0 同样退避重启并在第 4 次熔断�
   assert.ok(sudoCalls.some((c) => c[0] === "sudo" && c.includes("-TERM") && c.includes("-999999")));
   assert.ok(sudoCalls.some((c) => c[0] === "sudo" && c.includes("-KILL") && c.includes("-999999")));
 });
+
+test("不同屏同名应用互不串扰，且 exec + files + desktop-apps 同屏协同与清理顺序正确", async (t) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "hob-apps-integ-"));
+  const dataDir = path.join(rootDir, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const binDir = createMockBinDir(rootDir, dataDir);
+  const srv = await startDesktopd({
+    rootDir,
+    dataDir,
+    binDir,
+    extraEnv: { DESKTOP_APP_STOP_GRACE_MS: "250" },
+  });
+  t.after(async () => {
+    await srv.stop();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  // 1. capabilities 同时包含 exec、screen-files、desktop-apps 等全部能力
+  const health = await srv.req("GET", "/api/health");
+  assert.equal(health.status, 200);
+  for (const cap of ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps"]) {
+    assert.ok(health.json.capabilities.includes(cap), `missing capability ${cap}`);
+  }
+
+  // 2. 不同屏幕（s1、s2）注册同名应用（无显式 id），ID 自动区分且互不干扰
+  const s1App = await srv.req("POST", "/api/desktop-apps", {
+    body: { name: "Mail", screenId: "s1", command: "sleep 60" },
+  });
+  const s2App = await srv.req("POST", "/api/desktop-apps", {
+    body: { name: "Mail", screenId: "s2", command: "sleep 60" },
+  });
+  assert.equal(s1App.status, 201);
+  assert.equal(s2App.status, 201);
+  assert.notEqual(s1App.json.app.id, s2App.json.app.id);
+  assert.equal(s1App.json.app.screenId, "s1");
+  assert.equal(s2App.json.app.screenId, "s2");
+
+  const listS1 = await srv.req("GET", "/api/desktop-apps?screenId=s1");
+  const listS2 = await srv.req("GET", "/api/desktop-apps?screenId=s2");
+  assert.deepEqual(listS1.json.apps.map((a) => a.id), [s1App.json.app.id]);
+  assert.deepEqual(listS2.json.apps.map((a) => a.id), [s2App.json.app.id]);
+
+  // 3. 同屏同时可用 exec、screen-files 与 desktop-apps
+  const execRes = await srv.req("POST", "/api/screens/s1/exec", {
+    body: { command: "echo hello-from-exec; echo $DESKTOP_SCREEN" },
+  });
+  assert.equal(execRes.status, 200);
+  assert.equal(execRes.json.exitCode, 0);
+  assert.ok(execRes.json.stdout.includes("hello-from-exec"));
+  assert.ok(execRes.json.stdout.includes("s1"));
+
+  const filesRes = await srv.req("GET", "/api/screens/s1/files");
+  assert.equal(filesRes.status, 200);
+  assert.ok(Array.isArray(filesRes.json.entries));
+
+  // 4. 在 s1 启动长耗时 exec 进程后用 DELETE ?force=1 删 s1：s1 应用与 exec 全部清理，s2 同名应用不受影响
+  const pidFile = path.join(dataDir, "s1-exec-pid.txt");
+  const longExecPromise = srv.req("POST", "/api/screens/s1/exec", {
+    body: { command: `echo $$ > ${JSON.stringify(pidFile)}; exec sleep 60`, timeoutMs: 30_000 },
+  }).catch(() => null);
+  await waitFor(() => fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, "utf8").trim()) > 0, { label: "exec pid recorded" });
+  const execPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+  const s1AppPid = s1App.json.app.pid;
+  const s2AppPid = s2App.json.app.pid;
+
+  const delS1 = await srv.req("DELETE", "/api/screens/s1?force=1");
+  assert.equal(delS1.status, 200);
+  await longExecPromise;
+  await waitFor(() => !isPidAlive(execPid) && !isPidAlive(s1AppPid), { label: "s1 exec and app cleaned up" });
+
+  // s2 的同名应用完全不受影响
+  assert.equal(isPidAlive(s2AppPid), true);
+  const s2Detail = await srv.req("GET", `/api/desktop-apps/${s2App.json.app.id}`);
+  assert.equal(s2Detail.status, 200);
+  assert.equal(s2Detail.json.app.status, "running");
+});
+
 

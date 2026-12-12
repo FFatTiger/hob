@@ -13,11 +13,13 @@ import {
   DESKTOP_APPS_CAPABILITY,
   DesktopToolSession,
   UPGRADE_DESKTOP_APPS_ERROR,
+  redactDesktopOutput,
   rememberFilledSecret,
 } from "../src/desktop-tools.ts";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { strictTools } from "../src/pi.ts";
 import { activityLabel } from "../src/router-activity.ts";
+import { toolArgs, toolTitle } from "../src/transcript.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
@@ -418,7 +420,7 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
         expect(removeRes.isError).not.toBe(true);
         expect(fake.apps.has("mail-client")).toBe(false);
 
-        // 10. ephemeral 临时屏前置拦截 autostart: true，允许 autostart: false + restart: "never"
+        // 10. ephemeral 临时屏前置拦截 autostart: true 及自动重启（on-failure/always），允许 autostart: false + restart: "never"
         fake.requests.length = 0;
         const badEph = await tool.execute("eph-bad", {
           action: "start",
@@ -428,6 +430,25 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
         });
         expect(badEph.isError).toBe(true);
         expect(badEph.content[0].text).toContain("临时屏幕");
+        const badEphRestart = await tool.execute("eph-bad-restart", {
+          action: "start",
+          name: "非法自动重启",
+          command: "gimp",
+          screen_id: ephem.id,
+          autostart: false,
+          restart: "on-failure",
+        });
+        expect(badEphRestart.isError).toBe(true);
+        expect(badEphRestart.content[0].text).toContain("临时屏幕");
+        const badEphAlways = await tool.execute("eph-bad-always", {
+          action: "start",
+          name: "非法always重启",
+          command: "gimp",
+          screen_id: ephem.id,
+          autostart: false,
+          restart: "always",
+        });
+        expect(badEphAlways.isError).toBe(true);
         expect(fake.requests.some((r) => r.pathname === "/api/desktop-apps" && r.method === "POST")).toBe(false);
 
         const okEph = await tool.execute("eph-ok", {
@@ -805,17 +826,20 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
     }
   });
 
-  it("Router（单聊与群聊）及 Worker 均按 abilities.exec 门禁暴露 desktop_app，且 activityLabel 中英文文案正常", async () => {
-    const fake = await startFakeDesktopd();
+  it("Router（单聊与群聊）及 Worker 均按独立权限门禁暴露 desktop_app / desktop_exec / desktop_files，且脱敏与活动标签正常", async () => {
+    const fake = await startFakeDesktopd({
+      capabilities: [...MULTI_SCREEN_CAPABILITIES, "screen-files", "exec", DESKTOP_APPS_CAPABILITY],
+    });
     const hob = makeHob();
     try {
       configureDesktop(hob, fake.url, fake.token);
-      addAssistant(hob, "noexec", "只读助手", { exec: false, write: true, image: true });
+      addAssistant(hob, "noexec", "只读执行助手", { exec: false, write: true, image: true });
+      addAssistant(hob, "nowrite", "无写入助手", { exec: true, write: false, image: true });
       const group = hob.runtime.groups.create({
         name: "协作群",
         purpose: "桌面协作",
         ownerId: "hob",
-        members: ["hob", "noexec"],
+        members: ["hob", "noexec", "nowrite"],
       });
 
       const opened: Array<{ file: string; names: string[] }> = [];
@@ -828,35 +852,49 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
         return originalOpen(options);
       });
 
-      // Router 单聊（hob: exec=true）
+      // Router 单聊（hob: exec=true, write=true）
       await hob.runtime.router.ensure("hob");
-      // Router 群聊（hob: exec=true -> GROUP_TOOL_NAMES 含 desktop_app）
+      // Router 群聊（hob: GROUP_TOOL_NAMES 同时含 desktop_app / desktop_exec / desktop_files）
       await hob.runtime.router.ensure("hob", { groupId: group.id });
-      // Router 单聊（noexec: exec=false -> 不暴露 desktop_app）
+      // Router 单聊（noexec: exec=false -> 无 desktop_app/desktop_exec，但保留 desktop_files）
       await hob.runtime.router.ensure("noexec");
+      // Router 单聊（nowrite: exec=true, write=false -> 有 desktop_app/desktop_exec/desktop_files）
+      await hob.runtime.router.ensure("nowrite");
 
-      // Worker（hob: exec=true vs noexec: exec=false）
+      // Worker（hob vs noexec vs nowrite）
       hob.faux.setResponses([
         call("report", { outcome: "done", result: "ok" }),
         text("完成"),
         call("report", { outcome: "done", result: "ok" }),
         text("完成"),
+        call("report", { outcome: "done", result: "ok" }),
+        text("完成"),
       ]);
-      await hob.runtime.jobs.start("hob", { title: "有执行权限任务", instruction: "测试" });
+      await hob.runtime.jobs.start("hob", { title: "全权限任务", instruction: "测试" });
       await hob.runtime.jobs.start("noexec", { title: "无执行权限任务", instruction: "测试" });
+      await hob.runtime.jobs.start("nowrite", { title: "无写权限任务", instruction: "测试" });
       await hob.runtime.jobs.waitIdle();
 
       const routerHobDirect = opened.find((o) => o.file.includes("/assistants/hob/") && o.file.endsWith("router.jsonl"))!;
       const routerHobGroup = opened.find((o) => o.file.includes(`/groups/${group.id}/`) && o.file.includes("hob"))!;
       const routerNoExec = opened.find((o) => o.file.includes("/assistants/noexec/") && o.file.endsWith("router.jsonl"))!;
+      const routerNoWrite = opened.find((o) => o.file.includes("/assistants/nowrite/") && o.file.endsWith("router.jsonl"))!;
       const workerHob = opened.find((o) => o.file.includes("/assistants/hob/jobs/") && o.file.endsWith("worker.jsonl"))!;
       const workerNoExec = opened.find((o) => o.file.includes("/assistants/noexec/jobs/") && o.file.endsWith("worker.jsonl"))!;
+      const workerNoWrite = opened.find((o) => o.file.includes("/assistants/nowrite/jobs/") && o.file.endsWith("worker.jsonl"))!;
 
-      expect(routerHobDirect.names).toContain("desktop_app");
-      expect(routerHobGroup.names).toContain("desktop_app");
+      expect(routerHobDirect.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files"]));
+      expect(routerHobGroup.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files"]));
+      expect(routerNoExec.names).toContain("desktop_files");
       expect(routerNoExec.names).not.toContain("desktop_app");
-      expect(workerHob.names).toContain("desktop_app");
+      expect(routerNoExec.names).not.toContain("desktop_exec");
+      expect(routerNoWrite.names).toEqual(expect.arrayContaining(["desktop_app", "desktop_exec", "desktop_files"]));
+
+      expect(workerHob.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_files", "desktop_exec", "desktop_app"]));
+      expect(workerNoExec.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_files"]));
       expect(workerNoExec.names).not.toContain("desktop_app");
+      expect(workerNoExec.names).not.toContain("desktop_exec");
+      expect(workerNoWrite.names).toEqual(expect.arrayContaining(["desktop_screenshot", "desktop_action", "desktop_files", "desktop_exec", "desktop_app"]));
 
       // strictTools 严格校验参数（拒绝未知字段，允许合法 env 键值）
       const sessionForSchema = new DesktopToolSession(hob.runtime, "hob");
@@ -878,17 +916,237 @@ describe("P2B-3: desktop_app 工具、LRU/删屏护栏与熔断告警", () => {
         await sessionForSchema.dispose();
       }
 
-      // activityLabel 中英文文案
+      // 统一 redactDesktopOutput 同时支持单屏与多屏脱敏，先抹总令牌再抹凭据
+      rememberFilledSecret(hob.runtime, "hob", "PwdOne123!");
+      const redacted = redactDesktopOutput(hob.runtime, ["hob", "other"], `tok=${fake.token} pwd=PwdOne123!`);
+      expect(redacted).toBe("tok=[已隐藏] pwd=••••");
+
+      // transcript.toolArgs 对 desktop_app 剥离 env 明文值，仅保留 envKeys
+      const safeArgs = toolArgs("desktop_app", {
+        action: "start",
+        name: "Client",
+        command: "run-client",
+        env: { API_SECRET: "raw-secret-value" },
+      });
+      expect(safeArgs).toEqual({
+        action: "start",
+        name: "Client",
+        command: "run-client",
+        envKeys: ["API_SECRET"],
+      });
+      expect(JSON.stringify(safeArgs)).not.toContain("raw-secret-value");
+      expect(toolTitle("desktop_app", { action: "start", name: "Client" })).toBe("启动桌面应用：Client");
+      expect(toolTitle("desktop_exec", { command: "echo ok" })).toContain("桌面 · 运行");
+      expect(toolTitle("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
+
+      // activityLabel 中英文文案同时覆盖 desktop_app / desktop_exec / desktop_files
       expect(activityLabel("desktop_app", { action: "list" })).toBe("查看桌面应用");
       expect(activityLabel("desktop_app", { action: "start", name: "Thunderbird" })).toBe("启动桌面应用：Thunderbird");
       expect(activityLabel("desktop_app", { action: "stop", id: "mail" })).toBe("停止桌面应用：mail");
       expect(activityLabel("desktop_app", { action: "restart", id: "mail" })).toBe("重启桌面应用：mail");
       expect(activityLabel("desktop_app", { action: "logs", id: "mail" })).toBe("查看桌面应用日志：mail");
       expect(activityLabel("desktop_app", { action: "remove", id: "mail" })).toBe("移除桌面应用：mail");
+      expect(activityLabel("desktop_exec", { command: "ls -la" })).toBe("云桌面运行：ls -la");
+      expect(activityLabel("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
 
       setLocale("en");
       expect(activityLabel("desktop_app", { action: "start", name: "Mail" })).toBe("Starting desktop app: M…");
       expect(activityLabel("desktop_app", { action: "list" })).toBe("Viewing desktop apps");
+      expect(activityLabel("desktop_exec", { command: "ls" })).toBe("Desktop run: ls");
+      expect(activityLabel("desktop_files", { action: "list" })).toBe("Desktop · List files");
+    } finally {
+      hob.close();
+      await fake.close();
+    }
+  });
+
+  it("临时屏一次性 GUI 随任务结束/停止自动清理，同时保护他人占用/接管/待答登录卡，且不放宽长期屏保护", async () => {
+    const fake = await startFakeDesktopd({
+      capabilities: [...MULTI_SCREEN_CAPABILITIES, "screen-files", "exec", DESKTOP_APPS_CAPABILITY],
+    });
+    const hob = makeHob();
+    try {
+      configureDesktop(hob, fake.url, fake.token);
+      await hob.runtime.desktopScreens.refreshHealth();
+
+      // 1. 任务正常结束（report done）时未手动停一次性 GUI 应用 -> 自动带 ?force=1 清理临时应用与临时屏
+      hob.faux.setResponses([
+        call("desktop_app", {
+          action: "start",
+          id: "job1-oneshot",
+          name: "临时修图",
+          command: "sleep 60",
+          autostart: false,
+          restart: "never",
+        }),
+        call("report", { outcome: "done", result: "处理完成" }),
+        text("完成"),
+      ]);
+      const job1 = await hob.runtime.jobs.start("hob", {
+        title: "一次性GUI正常结束",
+        instruction: "打开临时GUI后汇报",
+        desktop: { mode: "ephemeral" },
+      });
+      await hob.runtime.jobs.waitIdle();
+      const settled1 = hob.runtime.store.job(job1.id)!;
+      const ep1 = settled1.desktop?.screenId;
+      expect(ep1).toMatch(/^ep-/);
+      expect(settled1.desktop?.destroyedAt).toBeTruthy();
+      expect(hob.runtime.desktopScreens.resolve(ep1!)).toBeUndefined();
+      expect(fake.apps.has("job1-oneshot")).toBe(false);
+      expect(fake.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${ep1}` && r.search === "?force=1")).toBe(true);
+
+      // 2. 任务运行中启动一次性 GUI 后被 stop() 停止 -> 同样完整清理临时应用与临时屏
+      let releaseTurn!: () => void;
+      const waitGate = new Promise<void>((resolve) => { releaseTurn = resolve; });
+      hob.faux.setResponses([
+        call("desktop_app", {
+          action: "start",
+          id: "job2-oneshot",
+          name: "临时预览",
+          command: "sleep 60",
+          autostart: false,
+          restart: "never",
+        }),
+        async () => {
+          await waitGate;
+          return text("不会到达");
+        },
+      ]);
+      const job2 = await hob.runtime.jobs.start("hob", {
+        title: "一次性GUI被手动停止",
+        instruction: "运行一次性GUI",
+        desktop: { mode: "ephemeral" },
+      });
+      await waitFor(() => fake.apps.has("job2-oneshot"));
+      const running2 = hob.runtime.store.job(job2.id)!;
+      const ep2 = running2.desktop!.screenId!;
+      expect(fake.apps.get("job2-oneshot")?.summary.screenId).toBe(ep2);
+
+      const stopPromise = hob.runtime.jobs.stop(job2.id, "手动取消");
+      releaseTurn();
+      await stopPromise;
+      await hob.runtime.jobs.waitIdle();
+      const settled2 = hob.runtime.store.job(job2.id)!;
+      expect(settled2.status).toBe("stopped");
+      expect(settled2.desktop?.destroyedAt).toBeTruthy();
+      expect(hob.runtime.desktopScreens.resolve(ep2)).toBeUndefined();
+      expect(fake.apps.has("job2-oneshot")).toBe(false);
+      expect(fake.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${ep2}` && r.search === "?force=1")).toBe(true);
+
+      // 3. 临时屏正被用户接管（taken）或有待答登录卡时：allowStopEphemeralApps 仍保护屏幕不被销毁
+      const epProtected = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "受保护临时屏",
+        owner: { kind: "job", jobId: "t-fake-owner", title: "受保护任务" },
+      });
+      const sessP = new DesktopToolSession(hob.runtime, "hob", false, undefined, false, undefined, undefined, { screenId: epProtected.id });
+      await sessP.appTool().execute("p1", {
+        action: "start",
+        id: "ep-prot-app",
+        name: "临时应用",
+        command: "sleep 60",
+        autostart: false,
+        restart: "never",
+      });
+      await sessP.dispose();
+
+      const clientId = "22222222-2222-2222-2222-222222222222";
+      hob.runtime.desktopControl.connected(clientId, epProtected.id);
+      hob.runtime.desktopControl.take(clientId, epProtected.id);
+      await expect(hob.runtime.desktopScreens.deleteScreen(epProtected.id, {
+        ignoreJobId: "t-fake-owner",
+        allowStopEphemeralApps: true,
+      })).rejects.toSatisfy((err: unknown) => err instanceof DesktopScreenError && err.status === 409 && err.code === "screen_taken");
+      expect(fake.apps.has("ep-prot-app")).toBe(true);
+      hob.runtime.desktopControl.release(clientId, epProtected.id);
+      hob.runtime.desktopControl.disconnected(clientId, epProtected.id);
+
+      // 待答登录审批卡同样保护临时屏
+      hob.runtime.store.saveApproval({
+        id: "q-ep-login",
+        assistantId: "hob",
+        title: "请登录",
+        options: [{ key: "A", label: "已完成" }],
+        status: "pending",
+        createdAt: new Date().toISOString(),
+        login: { site: "example.com", screenId: epProtected.id },
+      });
+      await expect(hob.runtime.desktopScreens.deleteScreen(epProtected.id, {
+        ignoreJobId: "t-fake-owner",
+        allowStopEphemeralApps: true,
+      })).rejects.toSatisfy((err: unknown) => err instanceof DesktopScreenError && err.status === 409 && err.code === "screen_in_use");
+      expect(fake.apps.has("ep-prot-app")).toBe(true);
+
+      // 了结登录卡后，若有其他活跃任务正在使用该临时屏，同样保护不被销毁
+      hob.runtime.store.saveApproval({
+        id: "q-ep-login",
+        assistantId: "hob",
+        title: "请登录",
+        options: [{ key: "A", label: "已完成" }],
+        status: "answered",
+        createdAt: new Date().toISOString(),
+        login: { site: "example.com", screenId: epProtected.id },
+      });
+      hob.runtime.store.saveJob({
+        id: "t-other-active",
+        assistantId: "hob",
+        title: "其他活跃任务",
+        instruction: "继续处理",
+        status: "running",
+        createdAt: new Date().toISOString(),
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+        desktop: { mode: "ephemeral", screenId: epProtected.id },
+      });
+      await expect(hob.runtime.desktopScreens.deleteScreen(epProtected.id, {
+        ignoreJobId: "t-fake-owner",
+        allowStopEphemeralApps: true,
+      })).rejects.toSatisfy((err: unknown) => err instanceof DesktopScreenError && err.status === 409 && err.code === "screen_in_use");
+      expect(fake.apps.has("ep-prot-app")).toBe(true);
+
+      // 4. 长期屏即使传入 allowStopEphemeralApps: true 也绝不放宽常驻应用删屏保护
+      const named = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "named",
+        name: "常驻长期屏",
+      });
+      const sessN = new DesktopToolSession(hob.runtime, "hob", false, undefined, false, undefined, undefined, { screenId: named.id });
+      await sessN.appTool().execute("n1", {
+        action: "start",
+        id: "named-persistent",
+        name: "常驻程序",
+        command: "sleep 60",
+      });
+      await sessN.dispose();
+      await expect(hob.runtime.desktopScreens.deleteScreen(named.id, { allowStopEphemeralApps: true }))
+        .rejects.toSatisfy((err: unknown) => err instanceof DesktopScreenError && err.status === 409 && err.code === "screen_has_managed_apps");
+      expect(fake.apps.has("named-persistent")).toBe(true);
+
+      // 5. 故障重启恢复（recover + reconcile）：死亡任务的残留临时屏落 forceDelete tombstone，重连后带 ?force=1 完整清理
+      const epCrash = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "崩溃残留临时屏",
+        owner: { kind: "job", jobId: "t-dead-job", title: "已死任务" },
+      });
+      const sessC = new DesktopToolSession(hob.runtime, "hob", false, undefined, false, undefined, undefined, { screenId: epCrash.id });
+      await sessC.appTool().execute("c1", {
+        action: "start",
+        id: "crash-orphan-app",
+        name: "残留临时应用",
+        command: "sleep 60",
+        autostart: false,
+        restart: "never",
+      });
+      await sessC.dispose();
+      hob.runtime.desktopScreens.recover();
+      expect(hob.runtime.desktopScreens.pendingDeletions().some((t) => t.id === epCrash.id && t.forceDelete)).toBe(true);
+      fake.requests.length = 0;
+      await hob.runtime.desktopScreens.reconcile();
+      expect(fake.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${epCrash.id}` && r.search === "?force=1")).toBe(true);
+      expect(fake.apps.has("crash-orphan-app")).toBe(false);
     } finally {
       hob.close();
       await fake.close();

@@ -211,9 +211,8 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  * 群里给做事、沟通和管理本群规则、定时、技能的工具；页面按助手存，进群要另做。
  */
 const GROUP_TOOL_NAMES = new Set([
-  "read", "bash", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
-  "desktop_app",
-  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
+  "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
+  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files",
   "open_topic", "close_topic", "report_back",
 ]);
 
@@ -1285,8 +1284,25 @@ export class RouterManager {
     state.memoryBoot = openedBoot && (openedBoot.stablePrompt || openedBoot.initialContext)
       ? { ...openedBoot, initialInjected: false }
       : undefined;
+    const writeRoots = () => [
+      ...new Set([
+        sessionCwd,
+        ownWorkDir,
+        ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
+      ]),
+    ];
     const customTools = buildRouterTools(this.runtime, assistant.id, place, sessionCwd, ownWorkDir);
-    if (state.desktop && abilities.exec !== false) customTools.push(state.desktop.appTool());
+    if (state.desktop) {
+      customTools.push(state.desktop.filesTool({
+        cwd: sessionCwd,
+        allowedWriteRoots: writeRoots,
+        canWrite: abilities.write,
+      }));
+    }
+    if (state.desktop && abilities.exec !== false) {
+      customTools.push(state.desktop.execTool());
+      customTools.push(state.desktop.appTool());
+    }
     const memoryTools = await this.runtime.memory.getCustomTools(openMemoryCtx);
     const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search"]);
     const pluginTools = pluginToolsForAssistant(this.runtime.plugins, assistant.id, existingNames, {
@@ -1322,13 +1338,7 @@ export class RouterManager {
       agentsFiles,
       writeGuard: {
         home: this.runtime.home,
-        roots: () => [
-          ...new Set([
-            sessionCwd,
-            ownWorkDir,
-            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
-          ]),
-        ],
+        roots: writeRoots,
       },
       model: pick.ref,
       thinking: thinkingForPick(pick, this.runtime.models),
@@ -1992,7 +2002,7 @@ export class RouterManager {
     }
     for (const meta of screens) {
       if (pendingLoginScreens.has(meta.id)) continue;
-      await this.runtime.desktopScreens.deleteScreen(meta.id).catch((error) => {
+      await this.runtime.desktopScreens.deleteScreen(meta.id, { allowStopEphemeralApps: true }).catch((error) => {
         console.error(`清理会话临时云桌面屏幕失败（${meta.id}）：`, error instanceof Error ? error.message : String(error));
       });
     }

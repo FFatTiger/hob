@@ -1,4 +1,5 @@
 import { Select } from "./Select.tsx";
+import { DialogShell } from "./DialogShell.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
@@ -6,8 +7,10 @@ import { Icon } from "../icons.tsx";
 import { desktopMockScene } from "../mock.ts";
 import { MOCK, subscribeConnection, subscribeEvents, useApp } from "../store.ts";
 import { characterKeysym, compositionInput, isPasteShortcut, keyboardKeysym, textInputMethod } from "../desktop-input.ts";
-import { startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
+import { deleteDesktopScreen, startDesktopScreen, useDesktopScreens } from "../desktop-screens.ts";
+import { desktopCatalogOf, desktopUserWhere } from "../panel-stack.ts";
 import { desktopVncUrl } from "../desktop-vnc.ts";
+import type { DesktopScreenMeta } from "../../../shared/types.ts";
 import { t } from "../../../shared/i18n.ts";
 
 type Control = { taken: boolean; mine: boolean };
@@ -93,14 +96,50 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [tip, setTip] = useState(false);
-  const assistants = useApp().assistants;
+  const s = useApp();
+  const assistants = s.assistants;
   const desktop = useDesktopScreens();
+  const catalog = desktopCatalogOf(desktop);
   const [screen, setScreen] = useState(initialScreen);
+  const [vanished, setVanished] = useState<{ kind: "ephemeral" | "named"; assistantId: string; name?: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const currentScreen = useRef(screen);
   const viewActive = useRef(false);
+  const lastKnownMeta = useRef<DesktopScreenMeta | null>(null);
+  const deletingScreen = useRef<string | null>(null);
   currentScreen.current = screen;
+  const currentMeta = catalog.find((item) => item.id === screen);
   // 触摸屏在接管时提示一次手势；鼠标操作不需要
   const [touch] = useState(() => window.matchMedia("(hover: none)").matches);
+
+  useEffect(() => {
+    if (currentMeta) {
+      lastKnownMeta.current = currentMeta;
+      if (vanished) setVanished(null);
+      return;
+    }
+    if (
+      desktop.catalog &&
+      desktop.catalog.length > 0 &&
+      lastKnownMeta.current?.id === screen &&
+      lastKnownMeta.current.kind !== "primary" &&
+      deletingScreen.current !== screen
+    ) {
+      setConfirmDelete(false);
+      setDeleteError("");
+      setVanished({
+        kind: lastKnownMeta.current.kind,
+        assistantId: lastKnownMeta.current.assistantId,
+        name: lastKnownMeta.current.name,
+      });
+      setControl({ taken: false, mine: false });
+      mine.current = false;
+      rfb.current?.disconnect();
+      rfb.current = null;
+    }
+  }, [currentMeta, desktop.catalog, screen, vanished]);
 
   useEffect(() => {
     if (!control.mine || !touch) return;
@@ -154,6 +193,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }, [control.mine]);
 
   useEffect(() => {
+    if (vanished) return;
     let active = true;
     viewActive.current = true;
     let client: RFB | undefined;
@@ -237,7 +277,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       if (rfb.current === client) rfb.current = null;
       client?.disconnect();
     };
-  }, [id, screen, attempt, takeOver]);
+  }, [id, screen, attempt, takeOver, vanished]);
 
   async function send(action: "take" | "release", targetScreen = screen) {
     const res = await fetch("/api/desktop/control", {
@@ -353,33 +393,146 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }
 
   const takenByOther = control.taken && !control.mine;
-  const canToggle = control.mine || (MOCK ? !takenByOther : phase === "ready" && !takenByOther);
+  const canToggle = !vanished && (control.mine || (MOCK ? !takenByOther : phase === "ready" && !takenByOther));
+
+  const primaryFor = (assistantId?: string): string => {
+    if (assistantId) {
+      const fromProfiles = desktop.profiles[assistantId];
+      if (fromProfiles) return fromProfiles;
+      const fromCatalog = catalog.find((item) => item.assistantId === assistantId && item.kind === "primary")?.id;
+      if (fromCatalog) return fromCatalog;
+    }
+    return catalog.find((item) => item.kind === "primary")?.id ?? Object.values(desktop.profiles)[0] ?? "hob";
+  };
+
+  const selectScreen = (next: string) => {
+    setVanished(null);
+    setConfirmDelete(false);
+    setDeleteError("");
+    setScreen(next);
+  };
+
+  async function confirmRemove(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!currentMeta || currentMeta.kind === "primary" || deleting) return;
+    const targetId = currentMeta.id;
+    const fallback = primaryFor(currentMeta.assistantId);
+    setDeleting(true);
+    setDeleteError("");
+    deletingScreen.current = targetId;
+    try {
+      await deleteDesktopScreen(targetId, id);
+      setConfirmDelete(false);
+      setVanished(null);
+      setControl({ taken: false, mine: false });
+      mine.current = false;
+      setScreen(fallback);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      deletingScreen.current = null;
+      setDeleting(false);
+    }
+  }
+
+  const activeUsers = desktop.users[screen] ?? [];
+  const liveUsedBy = activeUsers.length > 0
+    ? ((activeUsers[0]!.jobId && s.jobs[activeUsers[0]!.jobId]?.title) || desktopUserWhere(activeUsers[0]!, s.groups, s.assistants, s.gsel, s.assistantTopics))
+    : (screen === initialScreen ? usedBy : undefined);
+
+  const screenOptions = (() => {
+    const list: { value: string; label: string; meta?: string }[] = [];
+    const covered = new Set<string>();
+    const isRunning = (sid: string) => desktop.screens.some((entry) => entry.id === sid && entry.running);
+    const byAssistant = new Map<string, DesktopScreenMeta[]>();
+    for (const item of catalog) {
+      const arr = byAssistant.get(item.assistantId) ?? [];
+      arr.push(item);
+      byAssistant.set(item.assistantId, arr);
+    }
+    const kindOrder: Record<DesktopScreenMeta["kind"], number> = { primary: 0, named: 1, ephemeral: 2 };
+    const assistantOrder = [
+      ...assistants,
+      ...[...byAssistant.keys()]
+        .filter((aid) => !assistants.some((a) => a.id === aid))
+        .map((aid) => ({ id: aid, name: aid })),
+    ];
+    for (const assistant of assistantOrder) {
+      const items = byAssistant.get(assistant.id);
+      if (!items?.length) continue;
+      const sorted = [...items].sort((a, b) => kindOrder[a.kind] - kindOrder[b.kind]);
+      const singlePrimary = sorted.length === 1 && sorted[0]!.kind === "primary";
+      for (const item of sorted) {
+        covered.add(item.id);
+        const running = isRunning(item.id);
+        const stateText = running ? t("运行中") : t("未启动");
+        if (singlePrimary) {
+          list.push({ value: item.id, label: `${assistant.name} · ${stateText}` });
+        } else if (item.kind === "primary") {
+          list.push({ value: item.id, label: `${assistant.name} · ${t("主屏")}`, meta: stateText });
+        } else if (item.kind === "named") {
+          const suffix = item.loginIsolation === "isolated" ? t("（独立）") : "";
+          list.push({ value: item.id, label: `${assistant.name} · ${item.name || item.id}${suffix}`, meta: stateText });
+        } else {
+          const tag = item.name || (item.owner?.kind === "job" ? item.owner.title : undefined);
+          const base = tag ? t("临时（{name}）", { name: tag }) : t("临时");
+          const suffix = item.loginIsolation === "isolated" ? t("（独立）") : "";
+          list.push({ value: item.id, label: `${assistant.name} · ${base}${suffix}`, meta: stateText });
+        }
+      }
+    }
+    if (screen && !covered.has(screen)) {
+      const fallbackLabel = vanished?.kind === "ephemeral"
+        ? (vanished.name ? t("临时（{name}）", { name: vanished.name }) : t("临时"))
+        : (vanished?.name ?? screen);
+      list.unshift({ value: screen, label: fallbackLabel });
+    }
+    return list;
+  })();
 
   const view = (
     <div className={`desktop-overlay${embedded ? " embedded" : ""}`} role={embedded ? "region" : "dialog"} aria-label={t("云桌面")}>
       <div className="desktop-bar">
         <span className="desktop-title">{t("云桌面")}</span>
         <span className={`hob-tag${control.mine ? " live" : ""}`}>{control.mine ? t("你在操作") : t("只看")}</span>
-        {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && usedBy ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: usedBy })}</span> : null}
+        {currentMeta?.kind === "ephemeral" ? <span className="hob-tag desktop-screen-tag">{t("临时")}</span> : null}
+        {currentMeta && currentMeta.kind !== "primary" && currentMeta.loginIsolation === "isolated" ? (
+          <span className="hob-tag desktop-screen-tag desktop-iso-tag"><Icon name="lock" size={12} />{t("独立登录")}</span>
+        ) : null}
+        {takenByOther ? <span className="desktop-note">{t("其他人正在接管")}</span> : !control.mine && liveUsedBy && !vanished ? <span className="desktop-note">{t("正在被「{where}」使用，接管会打断那边", { where: liveUsedBy })}</span> : null}
         {control.mine && clipboard ? <span className="desktop-clipboard">{t("云桌面复制了文字")} <button className="hob-btn" onClick={() => {
           if (!navigator.clipboard) return setError(t("复制失败，请使用支持剪贴板的安全连接。"));
           void navigator.clipboard.writeText(clipboard).then(() => setClipboard("")).catch(() => setError(t("复制失败，请检查浏览器的剪贴板权限。")));
         }}>{t("复制到本机")}</button></span> : null}
-        {phase === "ready" && error ? <span className="desktop-note bad" role="alert">{error}</span> : null}
+        {phase === "ready" && error && !vanished ? <span className="desktop-note bad" role="alert">{error}</span> : null}
         <span className="sp" />
-        <Select className="desktop-open" aria-label={t("屏幕")} value={screen} onChange={setScreen} options={[
-          ...(!Object.values(desktop.profiles).includes(screen) ? [{ value: screen, label: screen }] : []),
-          ...assistants.filter((assistant) => desktop.profiles[assistant.id]).map((assistant) => {
-            const id = desktop.profiles[assistant.id];
-            const running = desktop.screens.some((entry) => entry.id === id && entry.running);
-            return { value: id, label: `${assistant.name} · ${running ? t("运行中") : t("未启动")}` };
-          }),
-        ]} />
+        <Select
+          className="desktop-open"
+          aria-label={t("屏幕")}
+          value={screen}
+          onChange={selectScreen}
+          options={screenOptions}
+          align="right"
+          minPopupWidth={screenOptions.some((option) => Boolean(option.meta)) ? 320 : 0}
+        />
+        {currentMeta && currentMeta.kind !== "primary" && !vanished ? (
+          <button
+            type="button"
+            className="hob-btn hob-btn-danger-quiet desktop-del-btn"
+            disabled={deleting}
+            title={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+            aria-label={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+            onClick={() => { setDeleteError(""); setConfirmDelete(true); }}
+          >
+            <Icon name="trash" size={14} />
+            <span>{currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}</span>
+          </button>
+        ) : null}
         {control.mine && touch ? <button className="hob-btn" onClick={() => input.current?.focus()}>{t("键盘")}</button> : null}
         <button
           className="hob-btn hob-btn-primary"
           disabled={!canToggle}
-          title={takenByOther ? t("其他人正在接管") : !control.mine && usedBy ? t("接管会打断「{where}」的操作", { where: usedBy }) : undefined}
+          title={takenByOther ? t("其他人正在接管") : !control.mine && liveUsedBy ? t("接管会打断「{where}」的操作", { where: liveUsedBy }) : undefined}
           onClick={() => onDone && control.mine ? onDone() : void toggle()}
         >
           {onDone && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
@@ -440,8 +593,17 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
               event.currentTarget.value = "";
             }}
           /> : null}
-          {MOCK && phase === "ready" ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
-          {phase === "ready" ? null : (
+          {MOCK && phase === "ready" && !vanished ? <img className="desktop-shot" src={MOCK_SHOT} alt="" /> : null}
+          {vanished ? (
+            <div className="desktop-msg desktop-vanished" role="status">
+              <Icon name="info" size={22} />
+              <span>{vanished.kind === "ephemeral" ? t("该临时屏幕已随任务结束关闭") : t("该屏幕已被删除")}</span>
+              <div className="desktop-msg-acts">
+                <button type="button" className="hob-btn hob-btn-primary" onClick={() => selectScreen(primaryFor(vanished.assistantId))}>{t("切回主屏")}</button>
+                <button type="button" className="hob-btn" onClick={onClose}>{t("关闭")}</button>
+              </div>
+            </div>
+          ) : phase === "ready" ? null : (
             <div className="desktop-msg">
               {phase === "connecting" ? (
                 <>
@@ -459,6 +621,33 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         </div>
       </div>
       {tip ? <div className="desktop-tip">{t("双指缩放，单指拖动画面")}</div> : null}
+      {confirmDelete && currentMeta && currentMeta.kind !== "primary" ? (
+        <DialogShell
+          label={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+          title={currentMeta.kind === "named"
+            ? t("删除屏幕「{name}」？", { name: currentMeta.name || currentMeta.id })
+            : currentMeta.name
+              ? t("关闭临时屏幕「{name}」？", { name: currentMeta.name })
+              : t("关闭这个临时屏幕？")}
+          onClose={() => { if (!deleting) { setConfirmDelete(false); setDeleteError(""); } }}
+          onSubmit={(event) => void confirmRemove(event)}
+          actions={
+            <>
+              <button type="button" className="hob-btn" disabled={deleting} onClick={() => { setConfirmDelete(false); setDeleteError(""); }}>{t("取消")}</button>
+              <button type="submit" className="hob-btn hob-btn-danger" disabled={deleting}>
+                {deleting ? t("正在处理…") : currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+              </button>
+            </>
+          }
+        >
+          <div className="gcreate-note">
+            {currentMeta.kind === "named"
+              ? t("删除后将清除该屏幕保存的浏览器登录态与标签页，无法恢复。")
+              : t("将立即停止并销毁该临时环境。")}
+          </div>
+          {deleteError ? <div className="gcreate-error" role="alert">{deleteError}</div> : null}
+        </DialogShell>
+      ) : null}
     </div>
   );
   return embedded ? view : createPortal(view, document.body);

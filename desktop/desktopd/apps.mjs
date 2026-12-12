@@ -434,12 +434,12 @@ export class DesktopAppManager {
     return Boolean(meta?.ephemeral);
   }
 
-  _assertNotEphemeralAutostart(screenId, autostart) {
-    if (autostart && this._isEphemeralScreen(screenId)) {
+  _assertEphemeralPolicy(screenId, autostart, restartPolicy) {
+    if (this._isEphemeralScreen(screenId) && (autostart || restartPolicy !== "never")) {
       throw new DesktopAppError(
         400,
         "ephemeral_screen_not_allowed",
-        "临时屏幕会随任务结束自动销毁，不能绑定开机自启的常驻桌面应用；请先创建长期屏幕或绑定主屏，或将 autostart 设为 false。",
+        "临时屏幕会随任务或会话结束自动销毁，不能绑定开机自启或自动重启的常驻桌面应用；请改用长期屏幕/主屏，或将 autostart 设为 false 且 restartPolicy 设为 never 运行一次性 GUI 程序。",
       );
     }
   }
@@ -848,8 +848,8 @@ export class DesktopAppManager {
       const autostart = body.autostart !== undefined ? body.autostart : (existing ? existing.autostart : true);
       const restartPolicy = normalizeRestartPolicy(body.restartPolicy, existing ? existing.restartPolicy : "on-failure");
 
-      // 核心不变量：严禁 autostart: true 绑到 ephemeral 临时屏
-      this._assertNotEphemeralAutostart(screenId, autostart);
+      // 核心不变量：临时屏严禁开机自启或自动重启，只允许一次性托管进程（autostart: false + restartPolicy: "never"）
+      this._assertEphemeralPolicy(screenId, autostart, restartPolicy);
 
       // 唤醒屏幕后再提交新建记录，避免 429 留下僵尸注册项
       await this.ensureScreen(screenId);
@@ -917,7 +917,7 @@ export class DesktopAppManager {
       this.runtimes.set(id, rt);
       rt.bootTouched = true;
 
-      this._assertNotEphemeralAutostart(record.screenId, record.autostart);
+      this._assertEphemeralPolicy(record.screenId, record.autostart, record.restartPolicy);
 
       if (rt.status === "running" && rt.child) {
         if (record.desiredState !== "running") {
@@ -971,7 +971,7 @@ export class DesktopAppManager {
       this.runtimes.set(id, rt);
       rt.bootTouched = true;
 
-      this._assertNotEphemeralAutostart(record.screenId, record.autostart);
+      this._assertEphemeralPolicy(record.screenId, record.autostart, record.restartPolicy);
 
       if (rt.child || rt.timer) {
         await this._stopRuntimeUnlocked(record, rt, { preserveDesiredState: true });

@@ -80,6 +80,8 @@ export interface DeleteDesktopScreenOptions {
   allowReleaseClient?: string;
   /** 内部清理路径（归档助手等）跳过常规占用与能力拒绝 */
   force?: boolean;
+  /** 仅对 ephemeral 临时屏生效：在通过全部占用/接管/登录卡校验后，允许级联停止并清理该屏的一次性托管应用（严禁放宽主屏与长期屏保护） */
+  allowStopEphemeralApps?: boolean;
   /** 忽略指定任务自身（任务结束自动销毁自有临时屏时使用） */
   ignoreJobId?: string;
 }
@@ -87,6 +89,11 @@ export interface DeleteDesktopScreenOptions {
 export interface DeleteDesktopScreenResult {
   deleted: true;
   remoteDeleted: boolean;
+}
+
+export interface DesktopFileLimits {
+  maxFileBytes: number;
+  maxScreenFilesBytes: number;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -190,6 +197,7 @@ export class DesktopScreenManager {
   private healthLoaded = false;
   private _capabilities?: string[];
   private _maxScreens?: number;
+  private _fileLimits?: DesktopFileLimits;
   private reconcileInFlight?: Promise<void>;
   private pendingReconcileScreens?: DesktopScreen[];
   private reconcileQueued = false;
@@ -353,8 +361,8 @@ export class DesktopScreenManager {
     if (this.sessionBindings.delete(sessionKey)) this.save();
   }
 
-  /** 同步 desktopd /api/health 返回的能力集与最大并发屏幕上限。 */
-  updateHealth(health: { capabilities?: unknown; maxScreens?: unknown }): void {
+  /** 同步 desktopd /api/health 返回的能力集、最大并发屏幕上限与文件传输配额。 */
+  updateHealth(health: { capabilities?: unknown; maxScreens?: unknown; limits?: unknown }): void {
     this.healthLoaded = true;
     this._capabilities = Array.isArray(health.capabilities)
       ? health.capabilities.filter((item): item is string => typeof item === "string")
@@ -362,12 +370,27 @@ export class DesktopScreenManager {
     this._maxScreens = typeof health.maxScreens === "number" && Number.isFinite(health.maxScreens) && health.maxScreens > 0
       ? Math.floor(health.maxScreens)
       : undefined;
+    if (health.limits && typeof health.limits === "object" && !Array.isArray(health.limits)) {
+      const raw = health.limits as { maxFileBytes?: unknown; maxScreenFilesBytes?: unknown };
+      const maxFileBytes = typeof raw.maxFileBytes === "number" && Number.isSafeInteger(raw.maxFileBytes) && raw.maxFileBytes > 0
+        ? raw.maxFileBytes
+        : undefined;
+      const maxScreenFilesBytes = typeof raw.maxScreenFilesBytes === "number" && Number.isSafeInteger(raw.maxScreenFilesBytes) && raw.maxScreenFilesBytes > 0
+        ? raw.maxScreenFilesBytes
+        : undefined;
+      this._fileLimits = maxFileBytes !== undefined && maxScreenFilesBytes !== undefined
+        ? { maxFileBytes, maxScreenFilesBytes }
+        : undefined;
+    } else {
+      this._fileLimits = undefined;
+    }
   }
 
   resetHealth(): void {
     this.healthLoaded = false;
     this._capabilities = undefined;
     this._maxScreens = undefined;
+    this._fileLimits = undefined;
   }
 
   capabilities(): string[] | undefined {
@@ -376,6 +399,10 @@ export class DesktopScreenManager {
 
   maxScreens(): number | undefined {
     return this._maxScreens;
+  }
+
+  fileLimits(): DesktopFileLimits | undefined {
+    return this._fileLimits ? { ...this._fileLimits } : undefined;
   }
 
   hasCapability(capability: string): boolean {
@@ -387,7 +414,7 @@ export class DesktopScreenManager {
   }
 
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
-  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number }> {
+  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits }> {
     signal?.throwIfAborted();
     const response = await this.runtime.desktop.request("/api/health", { signal });
     signal?.throwIfAborted();
@@ -399,13 +426,15 @@ export class DesktopScreenManager {
     const data = raw as {
       capabilities?: unknown;
       maxScreens?: unknown;
+      limits?: unknown;
       screens?: unknown;
     };
-    this.updateHealth({ capabilities: data.capabilities, maxScreens: data.maxScreens });
+    this.updateHealth({ capabilities: data.capabilities, maxScreens: data.maxScreens, limits: data.limits });
     return {
       screens: Array.isArray(data.screens) ? data.screens as DesktopScreen[] : undefined,
       capabilities: this.capabilities() ?? [],
       maxScreens: this._maxScreens,
+      ...(this._fileLimits ? { limits: this.fileLimits() } : {}),
     };
   }
 
@@ -791,6 +820,8 @@ export class DesktopScreenManager {
       throw new DesktopScreenError(409, "cannot_delete_primary", "默认主屏不能删除。");
     }
 
+    const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
+
     if (!options.force) {
       let remoteScreens: DesktopScreen[] | undefined;
       if ((!this.healthLoaded || this.hasCapability("desktop-apps")) && this.isDesktopConfigured()) {
@@ -804,14 +835,16 @@ export class DesktopScreenManager {
         throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
       }
 
-      const liveScreen = (remoteScreens ?? this.runtime.desktopEvents.screens).find((s) => s.id === screenId);
-      if ((liveScreen?.managedAppsRunning ?? 0) > 0) {
-        const names = liveScreen?.managedAppNames?.length ? `（${liveScreen.managedAppNames.join("、")}）` : "";
-        throw new DesktopScreenError(
-          409,
-          "screen_has_managed_apps",
-          `屏幕上仍有 ${liveScreen!.managedAppsRunning} 个运行中的常驻应用${names}，请先停掉后再删除。`,
-        );
+      if (!allowCascadeEphemeralApps) {
+        const liveScreen = (remoteScreens ?? this.runtime.desktopEvents.screens).find((s) => s.id === screenId);
+        if ((liveScreen?.managedAppsRunning ?? 0) > 0) {
+          const names = liveScreen?.managedAppNames?.length ? `（${liveScreen.managedAppNames.join("、")}）` : "";
+          throw new DesktopScreenError(
+            409,
+            "screen_has_managed_apps",
+            `屏幕上仍有 ${liveScreen!.managedAppsRunning} 个运行中的常驻应用${names}，请先停掉后再删除。`,
+          );
+        }
       }
 
       const activeJob = this.hasActiveJobOnScreen(screenId, options.ignoreJobId);
@@ -841,7 +874,7 @@ export class DesktopScreenManager {
 
     const now = new Date().toISOString();
     const existing = this.screens.get(screenId);
-    const forceDelete = Boolean(options.force || existing?.forceDelete);
+    const forceDelete = Boolean(options.force || allowCascadeEphemeralApps || existing?.forceDelete);
     const tombstone: StoredDesktopScreen = existing
       ? { ...existing, status: "deleting", deletingSince: existing.deletingSince ?? now, ...(forceDelete ? { forceDelete: true } : {}) }
       : {
@@ -898,6 +931,7 @@ export class DesktopScreenManager {
       if (!activeAssistants.has(record.assistantId)) {
         record.status = "deleting";
         record.deletingSince = now;
+        record.forceDelete = true;
         removedScreenIds.add(id);
         changed = true;
         continue;
@@ -907,6 +941,7 @@ export class DesktopScreenManager {
           if (!this.isJobLive(record.owner.jobId)) {
             record.status = "deleting";
             record.deletingSince = now;
+            record.forceDelete = true;
             removedScreenIds.add(id);
             changed = true;
             const job = this.runtime.store.job(record.owner.jobId);
@@ -917,6 +952,7 @@ export class DesktopScreenManager {
         } else if (!pendingLoginScreens.has(id)) {
           record.status = "deleting";
           record.deletingSince = now;
+          record.forceDelete = true;
           removedScreenIds.add(id);
           changed = true;
         }

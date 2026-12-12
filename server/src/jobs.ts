@@ -256,6 +256,29 @@ function activityFor(toolName: string, args: Record<string, unknown>, cwd = ""):
       const command = String(args.command ?? "");
       return { at: new Date().toISOString(), verb: "跑", text: browserCommandLabel(command) ?? trim(commandSummary(command), 120) };
     }
+    case "desktop_exec": {
+      const command = trim(commandSummary(String(args.command ?? "")), 120);
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: command ? t("{label}：{text}", { label: t("云桌面运行"), text: command }) : t("云桌面运行"),
+      };
+    }
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = trim(String(args.name ?? args.id ?? ""), 80);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return {
+        at: new Date().toISOString(),
+        verb: "跑",
+        text: target ? t("{label}：{text}", { label, text: target }) : label,
+      };
+    }
     case "edit":
       return { at: new Date().toISOString(), verb: "改", text: path };
     case "write":
@@ -642,7 +665,10 @@ export class JobManager {
     let primaryDestroyed = Boolean(primaryJobScreen && !this.runtime.desktopScreens.resolve(primaryJobScreen));
     for (const screenId of screenIds) {
       try {
-        await this.runtime.desktopScreens.deleteScreen(screenId, { ignoreJobId: job.id });
+        await this.runtime.desktopScreens.deleteScreen(screenId, {
+          ignoreJobId: job.id,
+          allowStopEphemeralApps: true,
+        });
         if (screenId === primaryJobScreen) primaryDestroyed = true;
       } catch (error) {
         console.error(`销毁任务临时云桌面屏幕失败（${job.id} / ${screenId}）：`, error instanceof Error ? error.message : String(error));
@@ -669,6 +695,7 @@ export class JobManager {
     const knowledge = await boundKnowledge(this.runtime, job.assistantId);
     const ownDir = this.store.workDir(job.id, job.assistantId);
     const workerCwd = job.cwd ?? ownDir;
+    const workerWriteRoots = () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])];
     const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
     const customTools = [
       registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish)),
@@ -700,8 +727,18 @@ export class JobManager {
       const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
-      if (desktop) customTools.push(...desktop.tools());
-      if (desktop && abilities.exec) customTools.push(desktop.appTool());
+      if (desktop) {
+        customTools.push(...desktop.tools());
+        customTools.push(desktop.filesTool({
+          cwd: workerCwd,
+          allowedWriteRoots: workerWriteRoots,
+          canWrite: sediment || abilities.write,
+        }));
+      }
+      if (desktop && abilities.exec !== false) {
+        customTools.push(desktop.execTool());
+        customTools.push(desktop.appTool());
+      }
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
@@ -747,7 +784,7 @@ export class JobManager {
       file: this.store.workerFile(job.id),
       cwd: job.cwd ?? homedir(),
       agentsFiles,
-      writeGuard: { home: this.runtime.home, roots: () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])] },
+      writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
       thinking: job.thinking ?? this.runtime.settings.settings.models.work.thinking,
       memory: memoryProvider,

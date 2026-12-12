@@ -67,6 +67,29 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
   switch (name) {
     case "bash":
       return { command: String(raw.command ?? "") };
+    case "desktop_exec":
+      return {
+        command: String(raw.command ?? ""),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.timeout !== undefined ? { timeout: raw.timeout } : {}),
+      };
+    case "desktop_app": {
+      const envObj = raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+        ? Object.keys(raw.env as Record<string, unknown>)
+        : undefined;
+      return {
+        ...(raw.action !== undefined ? { action: String(raw.action) } : {}),
+        ...(raw.id !== undefined ? { id: String(raw.id) } : {}),
+        ...(raw.name !== undefined ? { name: String(raw.name) } : {}),
+        ...(raw.command !== undefined ? { command: String(raw.command) } : {}),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.screen_id !== undefined ? { screen_id: String(raw.screen_id) } : {}),
+        ...(raw.autostart !== undefined ? { autostart: raw.autostart } : {}),
+        ...(raw.restart !== undefined ? { restart: raw.restart } : {}),
+        ...(raw.lines !== undefined ? { lines: raw.lines } : {}),
+        ...(envObj && envObj.length ? { envKeys: envObj } : {}),
+      };
+    }
     case "read":
       return {
         path,
@@ -161,6 +184,35 @@ function mcpToolDisplay(name: string, mcpServers: Record<string, string> | undef
   return `${server} · ${tool}`;
 }
 
+function desktopFileTargetName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().replace(/[/\\]+$/, "");
+  if (!trimmed) return "";
+  const leaf = trimmed.split(/[/\\]/).filter(Boolean).pop() ?? "";
+  return oneLine(leaf, 60);
+}
+
+/** 识别 desktop_files 工具的活动标签（供任务过程与对话正在做共用）。 */
+export function desktopFilesLabel(args: Record<string, unknown>): string {
+  const action = typeof args.action === "string" ? args.action.trim() : "";
+  switch (action) {
+    case "list":
+      return t("桌面 · 列出文件");
+    case "push": {
+      const name = desktopFileTargetName(args.local_path ?? args.remote_path);
+      return name ? t("桌面 · 上传 {name}", { name }) : t("桌面 · 上传文件");
+    }
+    case "pull": {
+      const name = desktopFileTargetName(args.remote_path ?? args.local_path);
+      return name ? t("桌面 · 拉取 {name}", { name }) : t("桌面 · 拉取文件");
+    }
+    case "delete":
+      return t("桌面 · 删除文件");
+    default:
+      return t("桌面 · 文件操作");
+  }
+}
+
 /** 一行中文：「运行 `npm test`」「修改 server/src/jobs.ts」「读取 README.md」。 */
 export function toolTitle(
   name: string,
@@ -199,6 +251,7 @@ export function toolTitle(
     case "browser_back": return t("浏览器 · 返回");
     case "browser_screenshot": return t("浏览器 · 截图");
     case "desktop_screenshot": return t("桌面 · 截图");
+    case "desktop_exec": return `${t("桌面 · 运行")} ${tick(commandSummary(String(args.command ?? "")))}`;
     case "desktop_action": {
       const names: Record<string, string> = { click: "点击", move: "移动", drag: "拖动", type: "输入", key: "按键", scroll: "滚动", wait: "等待" };
       const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;
@@ -215,6 +268,7 @@ export function toolTitle(
         : t("查看桌面应用");
       return target ? t("{label}：{text}", { label, text: target }) : label;
     }
+    case "desktop_files": return desktopFilesLabel(args);
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });
     case "list_mcp_resources": return t("列出 MCP 资源");
     case "list_mcp_resource_templates": return t("列出 MCP 资源模板");

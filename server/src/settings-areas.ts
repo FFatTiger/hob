@@ -480,6 +480,12 @@ export function upsertDesktopProxyPreset(
   if (input.clearCredentials !== undefined && typeof input.clearCredentials !== "boolean") {
     throw new SettingsActionError("clearCredentials 须为布尔值。", 400);
   }
+  if (
+    (input.username !== undefined && typeof input.username !== "string")
+    || (input.password !== undefined && typeof input.password !== "string")
+  ) {
+    throw new SettingsActionError("代理用户名和密码须为字符串。", 400);
+  }
   if (clearCredentials && hasUserOrPass) {
     throw new SettingsActionError("不能同时清除凭据并传入新的用户名或密码。", 400);
   }

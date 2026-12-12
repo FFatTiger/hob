@@ -1023,7 +1023,14 @@ export function buildRouterDesktopScreenTool(
               }
             }
             if (meta.kind !== "primary") {
-              await runtime.desktopScreens.ensureMultiScreenSupported(signal);
+              await runtime.desktopScreens.ensureCapabilities(
+                {
+                  multiScreen: true,
+                  proxy: Boolean(meta.proxy),
+                  locale: Boolean(meta.timezone || meta.lang),
+                },
+                signal,
+              );
             }
 
             const prevId = currentScreenId();
@@ -1258,7 +1265,14 @@ export function buildWorkerDesktopScreenTool(
               }
             }
             if (meta.kind !== "primary") {
-              await runtime.desktopScreens.ensureMultiScreenSupported(signal);
+              await runtime.desktopScreens.ensureCapabilities(
+                {
+                  multiScreen: true,
+                  proxy: Boolean(meta.proxy),
+                  locale: Boolean(meta.timezone || meta.lang),
+                },
+                signal,
+              );
             }
 
             if (desktop.screenId === meta.id) {

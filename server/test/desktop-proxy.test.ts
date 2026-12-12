@@ -1459,4 +1459,191 @@ describe("P2A-5 代理缺失/更新/删除/引用关系与长期屏更新占用�
     expect(redactedOut).not.toContain("eu-user");
     expect(redactedOut).not.toContain(sim.token);
   });
+
+  it("非字符串凭据明确 400、更新预设后改时区语言同步脱敏快照、切屏前预检代理/区域能力", async () => {
+    const sim = await startSimDesktopd({ capabilities: FULL_CAPABILITIES });
+    const hob = makeTempHob();
+    configureDesktop(hob, sim.url, sim.token);
+    const app = createApp(hob.runtime, { home: hob.home });
+    const cookie = await loginCookie(app);
+
+    // 1. PUT /api/desktop/proxies/:id 拒绝非字符串 username/password，明确 400 且不写盘
+    for (const badPayload of [
+      { name: "坏预设1", protocol: "http", host: "proxy-a.example.test", port: 8080, username: 12345 },
+      { name: "坏预设2", protocol: "http", host: "proxy-a.example.test", port: 8080, password: true },
+      { name: "坏预设3", protocol: "http", host: "proxy-a.example.test", port: 8080, username: null },
+      { name: "坏预设4", protocol: "http", host: "proxy-a.example.test", port: 8080, password: { secret: "x" } },
+      { name: "坏预设5", protocol: "http", host: "proxy-a.example.test", port: 8080, hasAuth: false, username: 99 },
+    ]) {
+      const res = await app.request("/api/desktop/proxies/bad-type", {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(badPayload),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("须为字符串");
+    }
+    expect(hob.runtime.desktop.proxyPreset("bad-type")).toBeUndefined();
+
+    // 2. 创建合法预设与长期独立屏，并检验 PATCH /api/desktop/screens/:id 拒绝非字符串 username/password
+    const createPreset = await app.request("/api/desktop/proxies/edge-jp", {
+      method: "PUT",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "东京旧节点",
+        protocol: "socks5",
+        host: "jp-old.example.test",
+        port: 1080,
+        hasAuth: true,
+        username: "demo-user",
+        password: "demo-pass-initial",
+      }),
+    });
+    expect(createPreset.status).toBe(200);
+
+    const named = await hob.runtime.desktopScreens.createScreen({
+      assistantId: "hob",
+      kind: "named",
+      name: "区域同步测试屏",
+      loginIsolation: "isolated",
+      proxyPresetId: "edge-jp",
+      timezone: "Asia/Tokyo",
+      lang: "ja-JP",
+    });
+
+    for (const badProxy of [
+      { protocol: "http", host: "direct.example.test", port: 8080, username: 123 },
+      { protocol: "http", host: "direct.example.test", port: 8080, password: false },
+      { protocol: "http", host: "direct.example.test", port: 8080, username: ["u"] },
+      { protocol: "http", host: "direct.example.test", port: 8080, clearCredentials: "yes" },
+    ]) {
+      const res = await app.request(`/api/desktop/screens/${named.id}`, {
+        method: "PATCH",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ proxy: badProxy }),
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // 3. 更新预设 host/port/name 后，仅改名不停屏；仅改 timezone/lang 时同步刷新 desktop-screens.json 与远端脱敏快照
+    await hob.runtime.desktopScreens.ensureScreenReady(named.id, "screen");
+    const updatePreset = await app.request("/api/desktop/proxies/edge-jp", {
+      method: "PUT",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "东京新节点",
+        protocol: "socks5",
+        host: "jp-new.example.test",
+        port: 2080,
+        hasAuth: true,
+      }),
+    });
+    expect(updatePreset.status).toBe(200);
+
+    // 仅改名保持 immediate_metadata，不因预设变更误停运行中屏幕
+    sim.screens.get(named.id)!.managedAppsRunning = 1;
+    const renameRes = await app.request(`/api/desktop/screens/${named.id}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "区域同步改名屏" }),
+    });
+    expect(renameRes.status).toBe(200);
+    expect((await renameRes.json() as { effectiveTiming: string }).effectiveTiming).toBe("immediate_metadata");
+    sim.screens.get(named.id)!.managedAppsRunning = 0;
+
+    // 空闲时仅更新 timezone（未再传 proxyPresetId）→ 同步落盘脱敏新预设快照并推送到 desktopd
+    sim.requests.length = 0;
+    const tzRes = await app.request(`/api/desktop/screens/${named.id}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ timezone: "Asia/Singapore" }),
+    });
+    expect(tzRes.status).toBe(200);
+    const persistedRaw = readFileSync(desktopScreensPath(hob.home), "utf8");
+    expect(persistedRaw).not.toContain("demo-pass-initial");
+    expect(persistedRaw).not.toContain("demo-user");
+    const persisted = JSON.parse(persistedRaw) as { screens: Array<{ id: string; proxy?: { host: string; port: number; presetName?: string } }> };
+    const storedScreen = persisted.screens.find((item) => item.id === named.id)!;
+    expect(storedScreen.proxy?.host).toBe("jp-new.example.test");
+    expect(storedScreen.proxy?.port).toBe(2080);
+    expect(storedScreen.proxy?.presetName).toBe("东京新节点");
+    const metaPatchReq = sim.requests.find((r) => r.method === "PATCH" && r.path === `/api/screens/${named.id}/meta`);
+    expect(metaPatchReq?.body).toMatchObject({
+      timezone: "Asia/Singapore",
+      proxy: { protocol: "socks5", host: "jp-new.example.test", port: 2080, hasAuth: true },
+    });
+
+    // 4. desktop_screen(action="use") 切屏前预检目标屏 proxy/locale 能力：旧镜像提前拦截且不改当前绑定，切主屏照常
+    const localeOnlyScreen = await hob.runtime.desktopScreens.createScreen({
+      assistantId: "hob",
+      kind: "named",
+      name: "仅时区屏",
+      loginIsolation: "shared",
+      timezone: "Europe/Berlin",
+    });
+
+    // 模拟降级到仅支持多屏、缺 screen-proxy 与 screen-locale 的旧镜像
+    sim.setCapabilities([...MULTI_SCREEN_CAPABILITIES, "exec"]);
+    hob.runtime.desktopScreens.resetHealth();
+
+    const routerTools = buildRouterTools(hob.runtime, "hob");
+    const routerScreenTool = routerTools.find((item) => item.name === "desktop_screen")!;
+
+    const routerUseProxy = await routerScreenTool.execute("u-proxy", { action: "use", screen_id: named.id });
+    expect(routerUseProxy.isError).toBe(true);
+    expect(toolText(routerUseProxy)).toContain(UPGRADE_DESKTOP_PROXY_ERROR);
+    expect(hob.runtime.desktopScreens.sessionScreen("hob")).toBe("hob");
+
+    const routerUseLocale = await routerScreenTool.execute("u-locale", { action: "use", screen_id: localeOnlyScreen.id });
+    expect(routerUseLocale.isError).toBe(true);
+    expect(toolText(routerUseLocale)).toContain(UPGRADE_DESKTOP_LOCALE_ERROR);
+    expect(hob.runtime.desktopScreens.sessionScreen("hob")).toBe("hob");
+
+    // 仅具备 screen-locale、缺 screen-proxy 时：仅时区屏可切，代理屏仍被预检拦截且保留当前绑定
+    sim.setCapabilities([...MULTI_SCREEN_CAPABILITIES, DESKTOP_LOCALE_CAPABILITY, "exec"]);
+    hob.runtime.desktopScreens.resetHealth();
+    const routerUseLocaleOk = await routerScreenTool.execute("u-locale-ok", { action: "use", screen_id: localeOnlyScreen.id });
+    expect(routerUseLocaleOk.isError).not.toBe(true);
+    expect(toolText(routerUseLocaleOk)).toContain("已切换到");
+    expect(hob.runtime.desktopScreens.sessionScreen("hob")).toBe(localeOnlyScreen.id);
+
+    const routerUseProxyStillBlocked = await routerScreenTool.execute("u-proxy-2", { action: "use", screen_id: named.id });
+    expect(routerUseProxyStillBlocked.isError).toBe(true);
+    expect(toolText(routerUseProxyStillBlocked)).toContain(UPGRADE_DESKTOP_PROXY_ERROR);
+    expect(hob.runtime.desktopScreens.sessionScreen("hob")).toBe(localeOnlyScreen.id);
+
+    // 切回主屏在旧镜像下始终允许
+    sim.setCapabilities([...MULTI_SCREEN_CAPABILITIES, "exec"]);
+    hob.runtime.desktopScreens.resetHealth();
+    const routerBackPrimary = await routerScreenTool.execute("u-primary", { action: "use", screen_id: "primary" });
+    expect(routerBackPrimary.isError).not.toBe(true);
+    expect(toolText(routerBackPrimary)).toContain("已切换到");
+    expect(hob.runtime.desktopScreens.sessionScreen("hob")).toBe("hob");
+
+    // Worker 侧 desktop_screen(action="use") 同样预检目标屏 proxy/locale 能力且不篡改绑定
+    const workerJob: Job = {
+      id: "j-use-precheck",
+      assistantId: "hob",
+      title: "预检测试任务",
+      instruction: "检查",
+      status: "running",
+      createdAt: new Date().toISOString(),
+      stats: { reads: 0, commands: 0, edits: 0 },
+      activity: [],
+    };
+    hob.runtime.store.saveJob(workerJob);
+    const workerDesktop = new DesktopToolSession(hob.runtime, "hob", false, workerJob.title, false, undefined, { jobId: workerJob.id }, { ownerJobId: workerJob.id });
+    activeCleanups.push(() => workerDesktop.dispose());
+    const workerScreenTool = buildWorkerDesktopScreenTool(hob.runtime, workerJob.id, workerDesktop);
+
+    const workerUseProxy = await workerScreenTool.execute("wu-proxy", { action: "use", screen_id: named.id });
+    expect(workerUseProxy.isError).toBe(true);
+    expect(toolText(workerUseProxy)).toContain(UPGRADE_DESKTOP_PROXY_ERROR);
+    expect(workerDesktop.screenId).toBe("hob");
+
+    const workerUseLocale = await workerScreenTool.execute("wu-locale", { action: "use", screen_id: localeOnlyScreen.id });
+    expect(workerUseLocale.isError).toBe(true);
+    expect(toolText(workerUseLocale)).toContain(UPGRADE_DESKTOP_LOCALE_ERROR);
+    expect(workerDesktop.screenId).toBe("hob");
+  });
 });

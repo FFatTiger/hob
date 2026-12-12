@@ -689,7 +689,16 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
           return c.json({ error: "proxy 对象不支持 proxyUrl/url 字段，请分字段填写 protocol、host、port。" }, 400);
         }
         const clearCreds = pObj.clearCredentials === true;
+        if (pObj.clearCredentials !== undefined && typeof pObj.clearCredentials !== "boolean") {
+          return c.json({ error: "clearCredentials 须为布尔值。" }, 400);
+        }
         const hasCredInput = pObj.username !== undefined || pObj.password !== undefined;
+        if (
+          (pObj.username !== undefined && typeof pObj.username !== "string")
+          || (pObj.password !== undefined && typeof pObj.password !== "string")
+        ) {
+          return c.json({ error: "代理用户名和密码须为字符串。" }, 400);
+        }
         if (clearCreds && hasCredInput) {
           return c.json({ error: "不能同时清除凭据并传入新的用户名或密码。" }, 400);
         }

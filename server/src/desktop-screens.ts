@@ -1094,6 +1094,16 @@ export class DesktopScreenManager {
       langChanged = nextLang !== initialRecord.lang;
     }
 
+    if (
+      (patch.timezone !== undefined || patch.lang !== undefined)
+      && patch.proxyPresetId === undefined
+      && patch.proxy === undefined
+      && patch.proxyCredentials === undefined
+      && prevProxy?.presetId
+    ) {
+      nextProxy = this.resolveLiveProxyInfo(prevProxy);
+    }
+
     const prevRemoteProxy = prevProxy ? toRemoteDesktopProxyMeta(prevProxy) : null;
     const nextRemoteProxy = nextProxy ? toRemoteDesktopProxyMeta(nextProxy) : null;
     const remoteProxyChanged = !remoteProxyMetaEqual(prevRemoteProxy, nextRemoteProxy);
@@ -1173,7 +1183,12 @@ export class DesktopScreenManager {
     if (patch.lang !== undefined) {
       remotePatch.lang = nextLang ?? null;
     }
-    if (patch.proxyPresetId !== undefined || patch.proxy !== undefined || patch.proxyCredentials !== undefined) {
+    if (
+      patch.proxyPresetId !== undefined
+      || patch.proxy !== undefined
+      || patch.proxyCredentials !== undefined
+      || remoteProxyChanged
+    ) {
       remotePatch.proxy = nextRemoteProxy;
     }
 

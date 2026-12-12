@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_NO_PROXY,
   DEFAULT_RUNTIME_DIR,
   buildPersistentPath,
   dockChildEnv,
@@ -251,4 +252,52 @@ test("probeSudoAvailable 根据 sudo -n true 结果返回布尔值且不抛错",
     execFileFn: (_cmd, _args, _opts, cb) => cb(Object.assign(new Error("a password is required"), { code: 1 })),
   });
   assert.equal(denied, false);
+});
+
+test("screenExecEnv 与 dockChildEnv 注入每屏回环代理、完整 NO_PROXY、每屏语言/时区并拒绝带凭据代理地址", () => {
+  const screen = {
+    id: "sc-jp",
+    display: ":5",
+    timezone: "Asia/Tokyo",
+    langSetting: { tag: "ja-JP", LANG: "ja_JP.UTF-8", LANGUAGE: "ja_JP:ja", acceptLanguage: "ja-JP,ja" },
+    localProxyUrl: "http://127.0.0.1:43210",
+    filesDir: "/data/files/sc-jp",
+  };
+  const env = screenExecEnv(screen, undefined, {
+    baseEnv: { ...BASE_DIRTY_ENV, NO_PROXY: "corp.internal", no_proxy: "corp.internal" },
+  });
+  assert.equal(env.HTTP_PROXY, "http://127.0.0.1:43210");
+  assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:43210");
+  assert.equal(env.ALL_PROXY, "http://127.0.0.1:43210");
+  assert.equal(env.http_proxy, "http://127.0.0.1:43210");
+  assert.equal(env.https_proxy, "http://127.0.0.1:43210");
+  assert.equal(env.all_proxy, "http://127.0.0.1:43210");
+  assert.equal(env.NO_PROXY, DEFAULT_NO_PROXY);
+  assert.equal(env.no_proxy, DEFAULT_NO_PROXY);
+  assert.equal(env.TZ, "Asia/Tokyo");
+  assert.equal(env.LANG, "ja_JP.UTF-8");
+  assert.equal(env.LANGUAGE, "ja_JP:ja");
+
+  const dockEnv = dockChildEnv(screen, { baseEnv: BASE_DIRTY_ENV, dockToken: "dock-jp", port: 6080 });
+  assert.equal(dockEnv.HTTP_PROXY, "http://127.0.0.1:43210");
+  assert.equal(dockEnv.NO_PROXY, DEFAULT_NO_PROXY);
+  assert.equal(dockEnv.TZ, "Asia/Tokyo");
+  assert.equal(dockEnv.LANG, "ja_JP.UTF-8");
+  assert.equal(dockEnv.DESKTOP_DOCK_TOKEN, "dock-jp");
+  assert.equal(Object.hasOwn(dockEnv, "DESKTOP_TOKEN"), false);
+
+  // 带凭据的代理地址严禁注入子进程 env，且报错不回显凭据
+  assert.throws(
+    () => screenExecEnv({ id: "bad", localProxyUrl: "http://secretUser:secretPass99@127.0.0.1:8080" }, undefined, { baseEnv: BASE_DIRTY_ENV }),
+    (err) => {
+      assert.match(err.message, /不允许注入带凭据的代理地址/);
+      assert.equal(err.message.includes("secretUser"), false);
+      assert.equal(err.message.includes("secretPass99"), false);
+      return true;
+    },
+  );
+  assert.throws(
+    () => screenExecEnv({ id: "bad2", proxy: { http: "socks5://u1:p1@127.0.0.1:1080" } }, undefined, { baseEnv: BASE_DIRTY_ENV }),
+    (err) => !err.message.includes("u1") && !err.message.includes("p1"),
+  );
 });

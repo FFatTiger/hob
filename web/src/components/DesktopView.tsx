@@ -1,6 +1,7 @@
 import { Select } from "./Select.tsx";
 import { DialogShell } from "./DialogShell.tsx";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useMenu } from "./use-menu.ts";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import RFB from "@novnc/novnc";
 import { Icon, type IconName } from "../icons.tsx";
@@ -132,9 +133,19 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const catalog = desktopCatalogOf(desktop);
   const [screen, setScreen] = useState(initialScreen);
   const [vanished, setVanished] = useState<{ kind: "ephemeral" | "named"; assistantId: string; name?: string } | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<DesktopScreenMeta | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const moreMenu = useMenu("right");
+  const moreOpen = Boolean(moreMenu.menu);
+  const closeMoreMenu = moreMenu.close;
+  const moreOpenRef = useRef(false);
+  const closeMoreMenuRef = useRef(closeMoreMenu);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const downloadsTabRef = useRef<HTMLButtonElement>(null);
+  const inboxTabRef = useRef<HTMLButtonElement>(null);
+  moreOpenRef.current = moreOpen;
+  closeMoreMenuRef.current = closeMoreMenu;
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTab, setFileTab] = useState<FileTab>("downloads");
   const [fileList, setFileList] = useState<DesktopScreenFileList | null>(null);
@@ -164,7 +175,10 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   filesOpenRef.current = filesOpen;
   const currentMeta = catalog.find((item) => item.id === screen);
   const hasScreenFiles = Boolean(desktop.capabilities?.includes("screen-files"));
-  const filesEnabled = hasScreenFiles && desktop.connected !== false && !vanished && Boolean(screen) && (catalog.length === 0 || Boolean(currentMeta));
+  const hasScreenDelete = desktop.connected === false || desktop.capabilities === undefined || desktop.capabilities.includes("screen-delete");
+  const filesEnabled = hasScreenFiles && desktop.connected !== false && !vanished && Boolean(currentMeta);
+  const canDeleteScreen = Boolean(currentMeta && currentMeta.kind !== "primary" && !vanished && hasScreenDelete);
+  const hasMoreActions = canDeleteScreen;
   // 触摸屏在接管时提示一次手势；鼠标操作不需要
   const [touch] = useState(() => window.matchMedia("(hover: none)").matches);
 
@@ -235,6 +249,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }, [filesEnabled, clearDrag]);
 
   useEffect(() => {
+    closeMoreMenu();
+    setConfirmDelete(null);
+    setDeleteError("");
     filesGen.current += 1;
     uploadGen.current += 1;
     filesAbort.current?.abort();
@@ -249,6 +266,39 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     setDeletingPath(null);
     setCopiedPath(null);
   }, [screen, clearDrag]);
+
+  useEffect(() => {
+    if (!hasMoreActions) {
+      closeMoreMenu();
+    }
+  }, [hasMoreActions]);
+
+  // 挂载期即注册捕获阶段 Escape：早于 useMenu 打开时才绑定的 window 监听器，确保按 Escape 关闭菜单后焦点稳妥回到「更多」按钮
+  useEffect(() => {
+    const onMoreEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !moreOpenRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      moreBtnRef.current?.focus({ preventScroll: true });
+      closeMoreMenuRef.current();
+      window.requestAnimationFrame(() => {
+        if (!moreOpenRef.current && document.activeElement === document.body) {
+          moreBtnRef.current?.focus({ preventScroll: true });
+        }
+      });
+    };
+    window.addEventListener("keydown", onMoreEscape, true);
+    return () => window.removeEventListener("keydown", onMoreEscape, true);
+  }, []);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      moreMenu.box.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [moreOpen, moreMenu.box]);
 
   useEffect(() => {
     if (!filesOpen) {
@@ -272,7 +322,8 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       lastKnownMeta.current.kind !== "primary" &&
       deletingScreen.current !== screen
     ) {
-      setConfirmDelete(false);
+      closeMoreMenu();
+      setConfirmDelete(null);
       setDeleteError("");
       setVanished({
         kind: lastKnownMeta.current.kind,
@@ -551,13 +602,70 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   };
 
   const selectScreen = (next: string) => {
+    closeMoreMenu();
     setVanished(null);
-    setConfirmDelete(false);
+    setConfirmDelete(null);
     setDeleteError("");
     setConfirmDeleteFile(null);
     setFilesError("");
     setFileBanner(null);
     setScreen(next);
+  };
+
+  const onMoreBtnKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!hasMoreActions || deleting) return;
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !moreOpen) {
+      event.preventDefault();
+      moreMenu.toggle(screen, event.currentTarget);
+    }
+  };
+
+  const onMoreMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      moreBtnRef.current?.focus({ preventScroll: true });
+      moreMenu.close();
+      return;
+    }
+    if (event.key === "Tab") {
+      moreMenu.close();
+      return;
+    }
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(current + 1) % items.length]?.focus({ preventScroll: true });
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(current - 1 + items.length) % items.length]?.focus({ preventScroll: true });
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus({ preventScroll: true });
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus({ preventScroll: true });
+    }
+  };
+
+  const onFileTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: FileTab) => {
+    let next: FileTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      next = current === "downloads" ? "inbox" : "downloads";
+    } else if (event.key === "Home") {
+      next = "downloads";
+    } else if (event.key === "End") {
+      next = "inbox";
+    }
+    if (!next) return;
+    event.preventDefault();
+    setFileTab(next);
+    setConfirmDeleteFile(null);
+    (next === "downloads" ? downloadsTabRef : inboxTabRef).current?.focus({ preventScroll: true });
   };
 
   async function copyDesktopPath(desktopPath: string) {
@@ -716,15 +824,20 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
 
   async function confirmRemove(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!currentMeta || currentMeta.kind === "primary" || deleting) return;
-    const targetId = currentMeta.id;
-    const fallback = primaryFor(currentMeta.assistantId);
+    if (!confirmDelete || confirmDelete.kind === "primary" || deleting) return;
+    if (confirmDelete.id !== currentScreen.current || !currentMeta || currentMeta.id !== confirmDelete.id) {
+      setConfirmDelete(null);
+      setDeleteError("");
+      return;
+    }
+    const targetId = confirmDelete.id;
+    const fallback = primaryFor(confirmDelete.assistantId);
     setDeleting(true);
     setDeleteError("");
     deletingScreen.current = targetId;
     try {
       await deleteDesktopScreen(targetId, id);
-      setConfirmDelete(false);
+      setConfirmDelete(null);
       setVanished(null);
       setControl({ taken: false, mine: false });
       mine.current = false;
@@ -817,54 +930,61 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         }}>{t("复制到本机")}</button></span> : null}
         {phase === "ready" && error && !vanished ? <span className="desktop-note bad" role="alert">{error}</span> : null}
         <span className="sp" />
-        <Select
-          className="desktop-open"
-          aria-label={t("屏幕")}
-          value={screen}
-          onChange={selectScreen}
-          options={screenOptions}
-          align="right"
-          minPopupWidth={screenOptions.some((option) => Boolean(option.meta)) ? 320 : 0}
-        />
-        {filesEnabled ? (
+        <div className="desktop-bar-acts">
+          <Select
+            className="desktop-open"
+            aria-label={t("屏幕")}
+            value={screen}
+            onChange={selectScreen}
+            options={screenOptions}
+            align="right"
+            minPopupWidth={screenOptions.some((option) => Boolean(option.meta)) ? 320 : 0}
+          />
+          {filesEnabled ? (
+            <button
+              type="button"
+              className={`hob-icon-btn desktop-bar-btn desktop-files-btn${filesOpen ? " on" : ""}`}
+              aria-expanded={filesOpen}
+              aria-pressed={filesOpen}
+              aria-controls="desktop-files-drawer"
+              title={t("桌面文件")}
+              aria-label={t("桌面文件")}
+              onClick={() => setFilesOpen((open) => !open)}
+            >
+              <Icon name="folder" size={16} />
+            </button>
+          ) : null}
+          {hasMoreActions ? (
+            <button
+              ref={moreBtnRef}
+              type="button"
+              className={`hob-icon-btn desktop-bar-btn desktop-more-btn${moreOpen ? " on" : ""}`}
+              disabled={deleting}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              aria-controls={moreOpen ? "desktop-more-menu" : undefined}
+              title={t("更多屏幕操作")}
+              aria-label={t("更多屏幕操作")}
+              onClick={(event) => moreMenu.toggle(screen, event.currentTarget)}
+              onKeyDown={onMoreBtnKeyDown}
+            >
+              <Icon name="more" size={16} />
+            </button>
+          ) : null}
+          {control.mine && touch ? <button type="button" className="hob-btn desktop-kbd-btn" onClick={() => input.current?.focus()}>{t("键盘")}</button> : null}
           <button
             type="button"
-            className={`hob-btn desktop-files-btn${filesOpen ? " on" : ""}`}
-            aria-expanded={filesOpen}
-            aria-controls="desktop-files-drawer"
-            title={t("桌面文件")}
-            aria-label={t("桌面文件")}
-            onClick={() => setFilesOpen((open) => !open)}
+            className="hob-btn hob-btn-primary desktop-primary-btn"
+            disabled={!canToggle}
+            title={takenByOther ? t("其他人正在接管") : !control.mine && liveUsedBy ? t("接管会打断「{where}」的操作", { where: liveUsedBy }) : undefined}
+            onClick={() => onDone && control.mine ? onDone() : void toggle()}
           >
-            <Icon name="folder" size={14} />
-            <span>{t("文件")}</span>
+            {onDone && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
           </button>
-        ) : null}
-        {currentMeta && currentMeta.kind !== "primary" && !vanished ? (
-          <button
-            type="button"
-            className="hob-btn hob-btn-danger-quiet desktop-del-btn"
-            disabled={deleting}
-            title={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
-            aria-label={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
-            onClick={() => { setDeleteError(""); setConfirmDelete(true); }}
-          >
-            <Icon name="trash" size={14} />
-            <span>{currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}</span>
+          <button type="button" className="hob-icon-btn desktop-bar-btn desktop-close-btn" title={t("关闭云桌面")} aria-label={t("关闭云桌面")} onClick={onClose}>
+            <Icon name="close" size={16} />
           </button>
-        ) : null}
-        {control.mine && touch ? <button className="hob-btn" onClick={() => input.current?.focus()}>{t("键盘")}</button> : null}
-        <button
-          className="hob-btn hob-btn-primary"
-          disabled={!canToggle}
-          title={takenByOther ? t("其他人正在接管") : !control.mine && liveUsedBy ? t("接管会打断「{where}」的操作", { where: liveUsedBy }) : undefined}
-          onClick={() => onDone && control.mine ? onDone() : void toggle()}
-        >
-          {onDone && control.mine ? t("完成") : control.mine ? t("交还") : t("接管")}
-        </button>
-        <button className="hob-icon-btn" title={t("关闭")} aria-label={t("关闭云桌面")} onClick={onClose}>
-          <Icon name="close" size={18} />
-        </button>
+        </div>
       </div>
       <div className={`desktop-body${filesOpen && filesEnabled ? " files-open" : ""}`}>
         <div className="desktop-stage">
@@ -962,56 +1082,73 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                   if (picked.length) void uploadFiles(picked, { switchToInbox: true });
                 }}
               />
-              <button
-                type="button"
-                className="hob-btn hob-btn-sm hob-btn-primary"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Icon name="upload" size={14} />
-                <span>{t("上传文件")}</span>
-              </button>
-              <button
-                type="button"
-                className="hob-icon-btn desktop-files-ic"
-                disabled={filesLoading}
-                title={t("刷新")}
-                aria-label={t("刷新文件列表")}
-                onClick={() => void refreshFiles(screen)}
-              >
-                <Icon name="retry" size={15} className={filesLoading ? "spin" : undefined} />
-              </button>
-              <button
-                type="button"
-                className="hob-icon-btn desktop-files-ic"
-                title={t("收起")}
-                aria-label={t("关闭文件抽屉")}
-                onClick={() => setFilesOpen(false)}
-              >
-                <Icon name="close" size={16} />
-              </button>
+              <div className="desktop-files-head-acts">
+                <button
+                  type="button"
+                  className="hob-btn desktop-files-upload"
+                  disabled={uploading}
+                  title={t("上传文件")}
+                  aria-label={t("上传文件")}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="upload" size={14} />
+                  <span>{t("上传")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="hob-icon-btn desktop-files-ic"
+                  disabled={filesLoading}
+                  title={t("刷新")}
+                  aria-label={t("刷新文件列表")}
+                  onClick={() => void refreshFiles(screen)}
+                >
+                  <Icon name="retry" size={15} className={filesLoading ? "spin" : undefined} />
+                </button>
+                <button
+                  type="button"
+                  className="hob-icon-btn desktop-files-ic"
+                  title={t("收起文件抽屉")}
+                  aria-label={t("收起文件抽屉")}
+                  onClick={() => setFilesOpen(false)}
+                >
+                  <Icon name="panel" size={15} />
+                </button>
+              </div>
             </div>
-            <div className="desktop-files-tabs" role="tablist" aria-label={t("桌面文件")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={fileTab === "downloads"}
-                className={`desktop-files-tab${fileTab === "downloads" ? " on" : ""}`}
-                onClick={() => { setFileTab("downloads"); setConfirmDeleteFile(null); }}
+            <div className="desktop-files-tabs">
+              <div
+                className="seg desktop-files-seg"
+                role="tablist"
+                aria-label={t("桌面文件")}
+                style={{ "--seg-count": 2, "--seg-index": fileTab === "inbox" ? 1 : 0 } as CSSProperties}
               >
-                <span>{tIn("desktop-files", "下载")}</span>
-                <small>{downloadEntries.length}</small>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={fileTab === "inbox"}
-                className={`desktop-files-tab${fileTab === "inbox" ? " on" : ""}`}
-                onClick={() => { setFileTab("inbox"); setConfirmDeleteFile(null); }}
-              >
-                <span>{t("收件")}</span>
-                <small>{inboxEntries.length}</small>
-              </button>
+                <button
+                  ref={downloadsTabRef}
+                  type="button"
+                  role="tab"
+                  aria-selected={fileTab === "downloads"}
+                  tabIndex={fileTab === "downloads" ? 0 : -1}
+                  className={fileTab === "downloads" ? "on" : ""}
+                  onClick={() => { setFileTab("downloads"); setConfirmDeleteFile(null); }}
+                  onKeyDown={(event) => onFileTabKeyDown(event, "downloads")}
+                >
+                  <span>{tIn("desktop-files", "下载")}</span>
+                  <small>{downloadEntries.length}</small>
+                </button>
+                <button
+                  ref={inboxTabRef}
+                  type="button"
+                  role="tab"
+                  aria-selected={fileTab === "inbox"}
+                  tabIndex={fileTab === "inbox" ? 0 : -1}
+                  className={fileTab === "inbox" ? "on" : ""}
+                  onClick={() => { setFileTab("inbox"); setConfirmDeleteFile(null); }}
+                  onKeyDown={(event) => onFileTabKeyDown(event, "inbox")}
+                >
+                  <span>{t("收件")}</span>
+                  <small>{inboxEntries.length}</small>
+                </button>
+              </div>
             </div>
             {currentMeta?.kind === "ephemeral" ? (
               <div className="desktop-files-notice" role="note">
@@ -1035,11 +1172,13 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                 <div className="desktop-files-empty">
                   <Icon name={fileTab === "downloads" ? "dl" : "folder"} size={20} />
                   <strong>{fileTab === "downloads" ? t("暂无下载文件") : t("收件箱为空")}</strong>
-                  <span>{fileTab === "downloads" ? t("云桌面浏览器下载的文件会显示在这里") : t("拖入本机文件或点击上方「上传文件」即可传到当前屏幕")}</span>
+                  <span>{fileTab === "downloads" ? t("云桌面浏览器下载的文件会显示在这里") : t("拖入本机文件或点击上方「上传」即可传到当前屏幕")}</span>
                 </div>
               ) : (
-                visibleEntries.map((entry) => (
-                  <div className={`desktop-file-row${entry.incomplete ? " incomplete" : ""}`} key={entry.path}>
+                visibleEntries.map((entry) => {
+                  const isConfirming = confirmDeleteFile?.screenId === screen && confirmDeleteFile.path === entry.path;
+                  return (
+                  <div className={`desktop-file-row${entry.incomplete ? " incomplete" : ""}${isConfirming ? " confirming" : ""}`} key={entry.path}>
                     <span className="desktop-file-ic">
                       <Icon name={fileEntryIcon(entry)} size={16} />
                     </span>
@@ -1054,19 +1193,21 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                       </div>
                     </div>
                     <div className="desktop-file-acts">
-                      {confirmDeleteFile?.screenId === screen && confirmDeleteFile.path === entry.path ? (
+                      {isConfirming ? (
                         <>
                           <button
+                            key="confirm-delete"
                             type="button"
-                            className="hob-btn hob-btn-sm hob-btn-danger desktop-file-confirm"
+                            className="hob-btn hob-btn-danger desktop-file-confirm"
                             disabled={deletingPath === entry.path}
                             onClick={() => void handleDeleteFile(entry)}
                           >
-                            {deletingPath === entry.path ? t("删除中…") : t("确认删除")}
+                            {deletingPath === entry.path ? t("删除中…") : tIn("desktop-files", "确认删除")}
                           </button>
                           <button
+                            key="cancel-delete"
                             type="button"
-                            className="hob-icon-btn desktop-file-act"
+                            className="hob-icon-btn desktop-file-act desktop-file-cancel"
                             disabled={deletingPath === entry.path}
                             title={t("取消")}
                             aria-label={t("取消删除")}
@@ -1078,6 +1219,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                       ) : (
                         <>
                           <button
+                            key="copy-path"
                             type="button"
                             className={`hob-icon-btn desktop-file-act${copiedPath === entry.desktopPath ? " ok" : ""}`}
                             title={copiedPath === entry.desktopPath ? t("已复制桌面路径") : t("复制桌面路径")}
@@ -1088,6 +1230,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                           </button>
                           {entry.type === "file" ? (
                             <a
+                              key="download-file"
                               className="hob-icon-btn desktop-file-act"
                               href={desktopScreenFileDownloadUrl(screen, entry.path)}
                               download={entry.name}
@@ -1098,6 +1241,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                             </a>
                           ) : null}
                           <button
+                            key="ask-delete"
                             type="button"
                             className="hob-icon-btn desktop-file-act danger"
                             title={t("删除文件")}
@@ -1110,7 +1254,8 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                       )}
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
             <div className="desktop-files-foot">
@@ -1167,7 +1312,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
                 {!filesOpen && (fileBanner.kind === "done" || (fileBanner.uploadedCount ?? 0) > 0) ? (
                   <button
                     type="button"
-                    className="hob-btn hob-btn-sm hob-btn-primary"
+                    className="hob-btn hob-btn-sm"
                     onClick={() => { setFileTab("inbox"); setFilesOpen(true); }}
                   >
                     {t("查看文件")}
@@ -1197,27 +1342,55 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
         ) : null}
       </div>
       {tip ? <div className="desktop-tip">{t("双指缩放，单指拖动画面")}</div> : null}
-      {confirmDelete && currentMeta && currentMeta.kind !== "primary" ? (
+      {moreMenu.menu && canDeleteScreen && currentMeta ? createPortal(
+        <div
+          id="desktop-more-menu"
+          className="amenu desktop-more-menu"
+          ref={moreMenu.box}
+          role="menu"
+          aria-label={t("更多屏幕操作")}
+          onKeyDown={onMoreMenuKeyDown}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            disabled={deleting}
+            onClick={() => {
+              const target = currentMeta;
+              moreMenu.close();
+              setDeleteError("");
+              setConfirmDelete(target);
+            }}
+          >
+            <Icon name="trash" size={14} />
+            <span>{currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}</span>
+          </button>
+        </div>,
+        document.body,
+      ) : null}
+      {confirmDelete && confirmDelete.kind !== "primary" && confirmDelete.id === screen ? (
         <DialogShell
-          label={currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
-          title={currentMeta.kind === "named"
-            ? t("删除屏幕「{name}」？", { name: currentMeta.name || currentMeta.id })
-            : currentMeta.name
-              ? t("关闭临时屏幕「{name}」？", { name: currentMeta.name })
+          className="desktop-delete-dialog"
+          label={confirmDelete.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+          title={confirmDelete.kind === "named"
+            ? t("删除屏幕「{name}」？", { name: confirmDelete.name || confirmDelete.id })
+            : confirmDelete.name
+              ? t("关闭临时屏幕「{name}」？", { name: confirmDelete.name })
               : t("关闭这个临时屏幕？")}
-          onClose={() => { if (!deleting) { setConfirmDelete(false); setDeleteError(""); } }}
+          onClose={() => { if (!deleting) { setConfirmDelete(null); setDeleteError(""); } }}
           onSubmit={(event) => void confirmRemove(event)}
           actions={
             <>
-              <button type="button" className="hob-btn" disabled={deleting} onClick={() => { setConfirmDelete(false); setDeleteError(""); }}>{t("取消")}</button>
+              <button type="button" className="hob-btn" disabled={deleting} onClick={() => { setConfirmDelete(null); setDeleteError(""); }}>{t("取消")}</button>
               <button type="submit" className="hob-btn hob-btn-danger" disabled={deleting}>
-                {deleting ? t("正在处理…") : currentMeta.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
+                {deleting ? t("正在处理…") : confirmDelete.kind === "named" ? t("删除屏幕") : t("关闭临时屏")}
               </button>
             </>
           }
         >
           <div className="gcreate-note">
-            {currentMeta.kind === "named"
+            {confirmDelete.kind === "named"
               ? hasScreenFiles
                 ? t("删除后将清除该屏幕保存的浏览器登录态、标签页，以及收件箱和下载目录中的所有文件，无法恢复。")
                 : t("删除后将清除该屏幕保存的浏览器登录态与标签页，无法恢复。")

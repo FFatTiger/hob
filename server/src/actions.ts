@@ -5,7 +5,7 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionDescriptor, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
 import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
@@ -15,7 +15,7 @@ import { clampDuty } from "./text.ts";
 import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
-import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
+import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
@@ -50,6 +50,17 @@ function isValidTime(value: string): boolean {
   const hour = Number(match[1]);
   const minute = Number(match[2]);
   return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
+function isValidDateTime(value: string): boolean {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return false;
+  if (!isValidDate(match[1]!) || !isValidTime(match[2]!)) return false;
+  if (match[3] !== undefined) {
+    const sec = Number(match[3]);
+    if (sec < 0 || sec > 59) return false;
+  }
+  return true;
 }
 
 /** 一张卡问了几个问题时的答案：每个问题都要有，缺一个就不收。 */
@@ -181,21 +192,60 @@ function cardDefaultValues(card: CardRecord): Record<string, unknown> {
   return values;
 }
 
+function dynamicCodeFence(text: string): string {
+  let maxRun = 2;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  return "`".repeat(maxRun + 1);
+}
+
+/** 格式化可能包含多行的字段值：单行直接返回，多行用自适应长度的代码围栏独立成块，避免与说明文字混在一起。 */
+export function formatBoundedCardValue(value: string, indent = "  "): { multiline: boolean; text: string } {
+  const normalized = value.replace(/\r\n?/g, "\n");
+  if (!normalized.includes("\n")) return { multiline: false, text: normalized };
+  const fence = dynamicCodeFence(normalized);
+  const body = normalized.split("\n").map((line) => `${indent}${line}`).join("\n");
+  return { multiline: true, text: `\n${indent}${fence}text\n${body}\n${indent}${fence}` };
+}
+
+/** 单选切回预设项后，清除遗留的 __custom 旧文字，避免进入草稿同步、结果快照或回执。 */
+function pruneStaleCustomValues(card: CardRecord, values: Record<string, unknown>, editedAt?: Record<string, string>): boolean {
+  let removed = false;
+  for (const element of cardElements(card)) {
+    if (element.tag !== "select_static" || !element.allow_custom || typeof element.name !== "string" || !element.name) continue;
+    const customKey = `${element.name}__custom`;
+    if (values[element.name] !== CUSTOM_OPTION_VALUE) {
+      if (Object.prototype.hasOwnProperty.call(values, customKey)) {
+        delete values[customKey];
+        removed = true;
+      }
+      if (editedAt && Object.prototype.hasOwnProperty.call(editedAt, customKey)) {
+        delete editedAt[customKey];
+      }
+    }
+  }
+  return removed;
+}
+
 function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
   return cardElements(card)
     .filter((element) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag))
     .flatMap((element) => {
       const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
       if (typeof raw.name !== "string" || !raw.name) return [];
-      const label = cardText(raw.label) || cardText(raw.text) || raw.name;
+      const label = (cardText(raw.label) || cardText(raw.text) || raw.name).replace(/[\r\n]+/g, " ");
       const val = values[raw.name];
+      let rendered: string;
       if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
-        return [`- ${label}：${cardValue(values[`${raw.name}__custom`])}`];
+        rendered = cardValue(values[`${raw.name}__custom`]);
+      } else if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
+        rendered = cardOption(card, raw.name, val);
+      } else {
+        rendered = cardValue(val);
       }
-      if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
-        return [`- ${label}：${cardOption(card, raw.name, val)}`];
-      }
-      return [`- ${label}：${cardValue(val)}`];
+      const bounded = formatBoundedCardValue(rendered, "  ");
+      return [bounded.multiline ? `- ${label}：${bounded.text}` : `- ${label}：${bounded.text}`];
     });
 }
 
@@ -256,11 +306,15 @@ function pluginCard(value: unknown): { card?: CardRecord["card"]; unsupported?: 
   return { card, unsupported: validation.value.unsupportedCount };
 }
 
+function nextCardVersion(record: CardRecord): number {
+  return (record.version ?? 0) + 1;
+}
+
 /** 把一张还开着的插件卡结算掉：锁成 done，写上结果或作废原因，推给界面。已经不是 open 的（用户刚答过）不动。 */
 export function settlePluginCard(runtime: HobRuntime, cardId: string, settlement: PluginCardSettlement): CardRecord | undefined {
   const current = runtime.store.card(cardId);
   if (!current || current.status !== "open") return undefined;
-  let next: CardRecord = { ...current, status: "done", updatedAt: new Date().toISOString() };
+  let next: CardRecord = { ...current, status: "done", version: nextCardVersion(current), updatedAt: new Date().toISOString() };
   if ("result" in settlement) {
     delete next.feedback;
     next.result = settlement.result;
@@ -287,6 +341,38 @@ export function retirePluginCards(runtime: HobRuntime, pluginId: string, reason?
 }
 
 const pluginCardCalls = new WeakMap<HobRuntime, Set<string>>();
+/** 记录每张卡最近若干次 PATCH 版本对应的 clientId，用于区分本页在途保存与其他设备的改动。 */
+const cardPatchClients = new WeakMap<HobRuntime, Map<string, Array<{ version: number; clientId?: string }>>>();
+
+function recordCardPatchClient(runtime: HobRuntime, cardId: string, version: number, clientId?: string): void {
+  let byCard = cardPatchClients.get(runtime);
+  if (!byCard) {
+    byCard = new Map();
+    cardPatchClients.set(runtime, byCard);
+  }
+  const list = byCard.get(cardId) ?? [];
+  list.push({ version, ...(clientId ? { clientId } : {}) });
+  if (list.length > 20) list.splice(0, list.length - 20);
+  byCard.set(cardId, list);
+}
+
+function versionsOnlyFromSameClient(runtime: HobRuntime, cardId: string, fromVersion: number, toVersion: number, clientId?: string): boolean {
+  if (!clientId || fromVersion >= toVersion) return false;
+  const list = cardPatchClients.get(runtime)?.get(cardId);
+  if (!list?.length) return false;
+  for (let ver = fromVersion + 1; ver <= toVersion; ver += 1) {
+    const entry = list.find((item) => item.version === ver);
+    if (!entry || entry.clientId !== clientId) return false;
+  }
+  return true;
+}
+
+function publicCardRecord(record: CardRecord): CardRecord {
+  if (!record.pendingDelivery) return record;
+  const copy = { ...record };
+  delete copy.pendingDelivery;
+  return copy;
+}
 
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
   const plugin = record.plugin;
@@ -298,7 +384,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
       return { status: 409, body: { error, card: settlePluginCard(runtime, record.id, { unavailable: error }) } };
     }
     if (!outcome.ok) {
-      const next: CardRecord = { ...record, feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
+      const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: outcome.errors }, updatedAt: new Date().toISOString() };
       runtime.store.saveCard(next);
       runtime.bus.emit({ type: "card", card: next });
       return { status: 200, body: { card: next } };
@@ -311,7 +397,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   const service = runtime.plugins.states(pluginId).find((item) => item.name === plugin.service);
   const unavailable = t("{plugin} 现在用不了", { plugin: plugin.pluginName });
   if (!installed?.enabled || !service || !["connected", "idle", "connecting"].includes(service.status)) {
-    const next = { ...record, feedback: { unavailable }, updatedAt: new Date().toISOString() };
+    const next = { ...record, version: nextCardVersion(record), feedback: { unavailable }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 409, body: { error: unavailable, card: next } };
@@ -320,7 +406,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   pluginCardCalls.set(runtime, calls);
   if (record.processing || calls.has(record.id)) return { status: 409, body: { error: t("这张卡正在处理中") } };
   calls.add(record.id);
-  const processing: CardRecord = { ...record, processing: true, updatedAt: new Date().toISOString() };
+  const processing: CardRecord = { ...record, version: nextCardVersion(record), processing: true, updatedAt: new Date().toISOString() };
   runtime.store.saveCard(processing);
   runtime.bus.emit({ type: "card", card: processing });
   const action = { ...(input.action as Record<string, unknown>), ...(input.form_value ? { form_value: input.form_value } : {}) } as Record<string, unknown>;
@@ -350,7 +436,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     const nextPlugin = nextCard.config && recordObject(nextCard.config) && typeof nextCard.config.callback_tool === "string"
       ? { ...plugin, callbackTool: nextCard.config.callback_tool }
       : plugin;
-    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, card: nextCard, plugin: nextPlugin, version: nextCardVersion(latest), updatedAt: new Date().toISOString() };
     if (Object.keys(feedback).length) next.feedback = feedback;
     else delete next.feedback;
     runtime.store.saveCard(next);
@@ -360,7 +447,8 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     return { status: 200, body: { card: next } };
   } catch (error) {
     const message = redact(error instanceof Error ? error.message : String(error));
-    const next: CardRecord = { ...record, feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
+    const latest = runtime.store.card(record.id) ?? processing;
+    const next: CardRecord = { ...record, version: nextCardVersion(latest), feedback: { toast: { type: "error", content: message } }, updatedAt: new Date().toISOString() };
     runtime.store.saveCard(next);
     runtime.bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -369,7 +457,7 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
     calls.delete(record.id);
     const current = runtime.store.card(record.id);
     if (current?.processing) {
-      const cleared = { ...current };
+      const cleared: CardRecord = { ...current, version: nextCardVersion(current), updatedAt: new Date().toISOString() };
       delete cleared.processing;
       runtime.store.saveCard(cleared);
       runtime.bus.emit({ type: "card", card: cleared });
@@ -394,7 +482,15 @@ export function formatCardFieldValue(card: CardRecord, name: string, value: unkn
   return cardValue(value);
 }
 
-function validateCardFieldValue(card: CardRecord, name: string, value: unknown): string | undefined {
+function isFieldValueEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function validateCardFieldValue(card: CardRecord, name: string, value: unknown, options: { strict?: boolean } = {}): string | undefined {
+  const strict = Boolean(options.strict);
   if (name.endsWith("__custom")) {
     const baseName = name.slice(0, -8);
     const base = cardField(card, baseName)?.element;
@@ -408,27 +504,106 @@ function validateCardFieldValue(card: CardRecord, name: string, value: unknown):
     case "checker":
       if (typeof value !== "boolean") return `卡片字段「${name}」需要布尔值`;
       return undefined;
-    case "multi_select_static":
+    case "multi_select_static": {
       if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return `卡片字段「${name}」需要字符串数组`;
+      const allowed = new Set(element.options.map((opt) => opt.value));
+      for (const item of value) {
+        if (!allowed.has(item)) return `卡片字段「${name}」包含无效选项：${item}`;
+      }
+      if (strict && element.required && value.length === 0) return `卡片字段「${name}」是必填项`;
       return undefined;
+    }
     case "select_static":
-    case "overflow":
+    case "overflow": {
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") {
+        if (strict && element.tag === "select_static" && element.required) return `卡片字段「${name}」是必填项`;
+        return undefined;
+      }
+      if (value === CUSTOM_OPTION_VALUE) {
+        if (element.tag === "select_static" && element.allow_custom) return undefined;
+        return `卡片字段「${name}」不支持自定义选项`;
+      }
+      if (!element.options.some((opt) => opt.value === value)) {
+        return `卡片字段「${name}」没有这个选项：${value}`;
+      }
+      return undefined;
+    }
     case "date_picker":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDate(value)) return `卡片字段「${name}」需要有效日期（YYYY-MM-DD）`;
+      return undefined;
     case "picker_time":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidTime(value)) return `卡片字段「${name}」需要有效时间（HH:MM）`;
+      return undefined;
     case "picker_datetime":
       if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDateTime(value)) return `卡片字段「${name}」需要有效日期时间`;
       return undefined;
     case "input":
       if (element.input_type === "number") {
-        if (value === "" || typeof value === "number") return undefined;
-        if (typeof value === "string" && Number.isFinite(Number(value))) return undefined;
-        return `卡片字段「${name}」需要数字`;
+        if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+        let num: number;
+        if (typeof value === "number") num = value;
+        else if (typeof value === "string" && value.trim() !== "") num = Number(value);
+        else return `卡片字段「${name}」需要数字`;
+        if (!Number.isFinite(num)) return `卡片字段「${name}」需要数字`;
+        if (element.min !== undefined && num < element.min) return `卡片字段「${name}」不能小于 ${element.min}`;
+        if (element.max !== undefined && num > element.max) return `卡片字段「${name}」不能大于 ${element.max}`;
+        return undefined;
       }
-      if (typeof value !== "string" && typeof value !== "number") return `卡片字段「${name}」的值无效`;
+      if (typeof value !== "string") return `卡片字段「${name}」的值无效`;
+      if (value.trim() === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (element.max_length !== undefined && [...value].length > element.max_length) {
+        return `卡片字段「${name}」最多 ${element.max_length} 个字`;
+      }
+      if (strict && element.min_length !== undefined && [...value].length < element.min_length) {
+        return `卡片字段「${name}」至少 ${element.min_length} 个字`;
+      }
       return undefined;
     default:
       return `卡片字段「${name}」不支持修改`;
   }
+}
+
+function validateCardSubmitRequired(record: CardRecord, combined: Record<string, unknown>): string | undefined {
+  for (const element of cardElements(record)) {
+    const raw = element as unknown as { name?: unknown; required?: boolean };
+    if (typeof raw.name !== "string" || !raw.name) continue;
+    const name = raw.name;
+    const val = combined[name];
+    if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
+      if (raw.required && isFieldValueEmpty(combined[`${name}__custom`])) {
+        return `卡片字段「${name}」需要填写自定义内容`;
+      }
+    }
+    if (val === undefined) {
+      if (raw.required) return `卡片字段「${name}」是必填项`;
+      continue;
+    }
+    const err = validateCardFieldValue(record, name, val, { strict: true });
+    if (err) return err;
+  }
+  return undefined;
+}
+
+function jsonByteLength(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function checkFieldByteLimit(name: string, value: unknown): string | undefined {
+  if (jsonByteLength(value) > MAX_CARD_FIELD_BYTES) {
+    return `卡片字段「${name}」内容不能超过 ${MAX_CARD_FIELD_BYTES} 字节`;
+  }
+  return undefined;
 }
 
 /** 保存助手卡片的字段值：只存值并同步给其他设备，不叫醒模型。 */
@@ -439,9 +614,14 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
   if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
   if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (jsonByteLength(input) > MAX_CARD_VALUES_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` } };
+  }
 
   const entries = Object.entries(input.values);
   for (const [name, value] of entries) {
+    const sizeErr = checkFieldByteLimit(name, value);
+    if (sizeErr) return { status: 413, body: { error: sizeErr } };
     const error = validateCardFieldValue(record, name, value);
     if (error) return { status: 400, body: { error } };
   }
@@ -460,18 +640,68 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
       changed = true;
     }
   }
+  if (pruneStaleCustomValues(record, nextValues, nextEditedAt)) changed = true;
   if (!changed) return { status: 200, body: { card: record } };
 
   const updated: CardRecord = {
     ...record,
+    version: nextCardVersion(record),
     values: nextValues,
     valuesUpdatedAt: now,
     valuesEditedAt: nextEditedAt,
     updatedAt: now,
   };
+  if (jsonByteLength(updated) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
+  }
   store.saveCard(updated);
+  recordCardPatchClient(runtime, cardId, updated.version!, typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined);
   bus.emit({ type: "card", card: updated });
   return { status: 200, body: { card: updated } };
+}
+
+/** 解析一次助手卡点击对应的动作描述：优先按 action_id 精确命中，旧请求按动作名、element_id 或唯一按钮文字匹配。 */
+function resolveCardAction(record: CardRecord, input: CardActionRequest): CardActionDescriptor | undefined {
+  const actions = record.actions ?? describeCardActions(record.card);
+  const action = input.action;
+  const requestedId = typeof input.action_id === "string" && input.action_id.trim()
+    ? input.action_id.trim()
+    : typeof action.action_id === "string" && action.action_id.trim()
+      ? action.action_id.trim()
+      : undefined;
+  if (requestedId) return actions.find((item) => item.id === requestedId);
+
+  const tag = typeof action.tag === "string" ? action.tag : "";
+  if (tag === "button") {
+    const buttons = actions.filter((item) => item.kind === "button");
+    if (!buttons.length) return undefined;
+    const actionName = typeof action.action === "string" && action.action.trim() ? action.action.trim() : undefined;
+    const elementId = typeof action.element_id === "string" && action.element_id.trim() ? action.element_id.trim() : undefined;
+    const buttonText = typeof input.button_text === "string" && input.button_text.trim()
+      ? input.button_text.trim()
+      : typeof action.text === "string" && action.text.trim()
+        ? action.text.trim()
+        : undefined;
+    let matches = buttons;
+    if (elementId) matches = matches.filter((item) => item.elementId === elementId);
+    if (actionName) matches = matches.filter((item) => item.actionName === actionName);
+    if (buttonText) matches = matches.filter((item) => item.label === buttonText);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  if (tag === "select_static") {
+    const name = typeof action.name === "string" ? action.name : undefined;
+    const rawValue = action.option ?? action.value;
+    if (typeof rawValue !== "string") return undefined;
+    return actions.find((item) => item.kind === "choice" && (!name || item.fieldName === name) && item.optionValue === rawValue);
+  }
+  return undefined;
+}
+
+/** 按钮回执首句：写清卡片标题、条目标题、按钮文字和动作名。 */
+function buttonReceiptPrefix(title: string, buttonText: string, descriptor?: CardActionDescriptor): string {
+  const itemPart = descriptor?.itemTitle ? `的条目「${descriptor.itemTitle}」` : "";
+  const actionPart = descriptor?.actionName ? `（动作：${descriptor.actionName}）` : "";
+  return `用户在卡片「${title}」${itemPart}上点了「${buttonText}」${actionPart}`;
 }
 
 /** 用户操作助手发的卡片：按按钮（或快捷提问点选项）时锁卡、带上整张卡的值，并以事件消息回到原来的助手。 */
@@ -479,72 +709,137 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const { store, bus, router } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
-  if (!input || typeof input.action !== "object" || Array.isArray(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
+  if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (jsonByteLength(input) > MAX_CARD_ACTION_BODY_BYTES) {
+    return { status: 413, body: { error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` } };
+  }
+  if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
+  if (input.version !== undefined && (typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 0)) {
+    return { status: 400, body: { error: "卡片版本号无效" } };
+  }
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
+  if (input.version !== undefined) {
+    const currentVersion = record.version ?? 0;
+    const clientId = typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined;
+    if (input.version !== currentVersion && !versionsOnlyFromSameClient(runtime, cardId, input.version, currentVersion, clientId)) {
+      return {
+        status: 409,
+        body: {
+          error: "卡片已被其他地方修改，请确认最新内容后再提交",
+          code: "version_conflict",
+          card: publicCardRecord(record),
+        },
+      };
+    }
+  }
   const action = input.action;
   const tag = typeof action.tag === "string" ? action.tag : "";
   const name = typeof action.name === "string" ? action.name : undefined;
   const title = cardTitle(record.card) || "未命名卡片";
-  const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : undefined;
+  const fields = input.form_value;
+  const descriptor = resolveCardAction(record, input);
+  if (!descriptor) return { status: 400, body: { error: "卡片操作无效或不存在" } };
+  if (descriptor.kind === "button" && tag && tag !== "button") return { status: 400, body: { error: "卡片操作类型无效" } };
+  if (descriptor.kind === "choice") {
+    if (tag && tag !== "select_static") return { status: 400, body: { error: "卡片操作类型无效" } };
+    if (name && descriptor.fieldName && name !== descriptor.fieldName) return { status: 400, body: { error: "卡片操作的字段不存在" } };
+    const givenOpt = action.option ?? action.value;
+    if (givenOpt !== undefined && givenOpt !== descriptor.optionValue) return { status: 400, body: { error: "卡片操作的选项不匹配" } };
+  }
+  if (fields) {
+    for (const [fieldName, fieldVal] of Object.entries(fields)) {
+      const sizeErr = checkFieldByteLimit(fieldName, fieldVal);
+      if (sizeErr) return { status: 413, body: { error: sizeErr } };
+      const err = validateCardFieldValue(record, fieldName, fieldVal, { strict: false });
+      if (err) return { status: 400, body: { error: err } };
+    }
+  }
   const now = new Date().toISOString();
   let text: string;
   let result: CardActionResult;
   let mergedValues: Record<string, unknown> | undefined = record.values;
-  if (tag === "button") {
-    const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
+  if (descriptor.kind === "button") {
+    const buttonText = descriptor.label || "提交";
     const defaults = cardDefaultValues(record);
-    const combined = { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    // 带 version 且提供完整快照时，完全以客户端屏幕上这一版为准，不偷偷把服务端未同步的旧值补进回执
+    const combined = input.version !== undefined && fields !== undefined
+      ? { ...fields }
+      : { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    pruneStaleCustomValues(record, combined);
+    if (descriptor.submit) {
+      const submitError = validateCardSubmitRequired(record, combined);
+      if (submitError) return { status: 400, body: { error: submitError } };
+    }
     const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
+    const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
+    const resultMeta = {
+      ...(record.actions ? { actionId: descriptor.id } : {}),
+      buttonText,
+      ...(descriptor.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
+      ...(descriptor.actionName ? { actionName: descriptor.actionName } : {}),
+    };
     if (hasFields) {
       mergedValues = combined;
       const lines = cardFormFields(record, combined);
-      text = `用户在卡片「${title}」上点了「${buttonText}」，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-      result = { action, buttonText, fields: combined, values: combined };
+      text = `${prefix}，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
+      result = { action, ...resultMeta, fields: combined, values: combined };
     } else {
-      text = `用户在卡片「${title}」上点了「${buttonText}」。`;
-      result = { action, buttonText };
+      text = `${prefix}。`;
+      result = { action, ...resultMeta };
     }
-  } else if (tag === "select_static" && cardIsQuickChoice(record.card)) {
-    const field = cardField(record, name);
+  } else if (descriptor.kind === "choice" && cardIsQuickChoice(record.card)) {
+    const fieldName = descriptor.fieldName ?? name;
+    const field = cardField(record, fieldName);
     if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = action.option ?? action.value;
+    const rawValue = descriptor.optionValue!;
     const isCustom = rawValue === CUSTOM_OPTION_VALUE;
-    const customText = isCustom && name && typeof fields?.[`${name}__custom`] === "string" ? String(fields[`${name}__custom`]).trim() : "";
-    const selected = isCustom ? (customText || "（没填）") : cardOption(record, name, rawValue);
+    const customRaw = isCustom && fieldName
+      ? (fields && Object.prototype.hasOwnProperty.call(fields, `${fieldName}__custom`) ? fields[`${fieldName}__custom`] : record.values?.[`${fieldName}__custom`])
+      : undefined;
+    const customText = typeof customRaw === "string" ? customRaw.trim() : "";
+    if (isCustom && !customText) return { status: 400, body: { error: "请填写自定义内容" } };
+    const selected = isCustom ? customText : cardOption(record, fieldName, rawValue);
     text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
     const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
-    if (name) {
-      nextVals[name] = rawValue;
-      if (isCustom) nextVals[`${name}__custom`] = customText;
+    if (fieldName) {
+      nextVals[fieldName] = rawValue;
+      if (isCustom) nextVals[`${fieldName}__custom`] = customText;
+      else delete nextVals[`${fieldName}__custom`];
     }
-    mergedValues = name ? nextVals : record.values;
+    mergedValues = fieldName ? nextVals : record.values;
     result = {
       action,
-      fields: name ? { [name]: selected } : undefined,
-      values: name ? (isCustom ? { [name]: CUSTOM_OPTION_VALUE, [`${name}__custom`]: customText } : { [name]: rawValue }) : undefined,
+      ...(record.actions ? { actionId: descriptor.id } : {}),
+      fields: fieldName ? { [fieldName]: selected } : undefined,
+      values: fieldName ? (isCustom ? { [fieldName]: CUSTOM_OPTION_VALUE, [`${fieldName}__custom`]: customText } : { [fieldName]: rawValue }) : undefined,
     };
   } else {
     return { status: 400, body: { error: "卡片操作类型无效" } };
   }
+  const pendingDelivery = { id: newId("cev-"), text, createdAt: now };
   const answered: CardRecord = {
     ...record,
+    version: nextCardVersion(record),
     status: "done",
     ...(mergedValues ? { values: mergedValues } : {}),
     valuesSeenAt: now,
     result,
+    pendingDelivery,
     updatedAt: now,
   };
-  store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
-  try {
-    await router.answerEvent(record.owner.assistantId, text, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
+  if (jsonByteLength(publicCardRecord(answered)) > MAX_CARD_RECORD_BYTES) {
+    return { status: 413, body: { error: `卡片记录总大小不能超过 ${MAX_CARD_RECORD_BYTES} 字节` } };
   }
-  return { status: 200, body: { card: answered } };
+  store.saveCard(answered);
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 密钥填写卡（request_secret）：只写服务端凭据，值和原输入绝不进卡片记录或对话。 */
@@ -555,26 +850,27 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const kind = typeof action.kind === "string" ? action.kind : "";
   if (kind === "cancel") {
     const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("取消");
+    const now = new Date().toISOString();
     const answered: CardRecord = {
       ...record,
+      version: nextCardVersion(record),
       status: "done",
       result: { action, buttonText },
-      updatedAt: new Date().toISOString(),
+      pendingDelivery: { id: newId("cev-"), text: `用户取消了填写「${secretSpec.label}」。`, createdAt: now },
+      updatedAt: now,
     };
     store.saveCard(answered);
-    bus.emit({ type: "card", card: answered });
-    try {
-      await router.answerEvent(record.owner.assistantId, `用户取消了填写「${secretSpec.label}」。`, placeOf(record));
-    } catch {
-      return { status: 503, body: { error: "卡片操作已保存，但没有送回助手" } };
-    }
-    return { status: 200, body: { card: answered } };
+    const publicAnswered = { ...answered };
+    delete publicAnswered.pendingDelivery;
+    bus.emit({ type: "card", card: publicAnswered });
+    await router.deliverCardAnswer(answered.id);
+    return { status: 200, body: { card: publicAnswered } };
   }
 
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : {};
   const rawValue = typeof fields.secret === "string" ? fields.secret : "";
   if (!rawValue.trim()) {
-    const next: CardRecord = { ...record, feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: t("这是必填项") } }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -590,7 +886,7 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
     );
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).split(rawValue.trim()).join("[已隐藏]");
-    const next: CardRecord = { ...record, feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
+    const next: CardRecord = { ...record, version: nextCardVersion(record), feedback: { errors: { secret: message } }, updatedAt: new Date().toISOString() };
     store.saveCard(next);
     bus.emit({ type: "card", card: next });
     return { status: 200, body: { card: next } };
@@ -599,23 +895,24 @@ async function answerSecretCard(runtime: HobRuntime, record: CardRecord, input: 
   const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || t("保存");
   const cleanRecord = { ...record };
   delete cleanRecord.feedback;
-  const answered: CardRecord = {
-    ...cleanRecord,
-    status: "done",
-    result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
-    updatedAt: new Date().toISOString(),
-  };
-  store.saveCard(answered);
-  bus.emit({ type: "card", card: answered });
+  const now = new Date().toISOString();
   const reply = outcome.testResult
     ? `用户已填写并保存「${outcome.label}」。${outcome.testResult}`
     : `用户已填写并保存「${outcome.label}」。`;
-  try {
-    await router.answerEvent(record.owner.assistantId, reply, placeOf(record));
-  } catch {
-    return { status: 503, body: { error: t("密钥已保存，但没有送回助手") } };
-  }
-  return { status: 200, body: { card: answered } };
+  const answered: CardRecord = {
+    ...cleanRecord,
+    version: nextCardVersion(record),
+    status: "done",
+    result: { action, buttonText, fields: { secret: "••••••" }, values: { secret: "••••••" } },
+    pendingDelivery: { id: newId("cev-"), text: reply, createdAt: now },
+    updatedAt: now,
+  };
+  store.saveCard(answered);
+  const publicAnswered = { ...answered };
+  delete publicAnswered.pendingDelivery;
+  bus.emit({ type: "card", card: publicAnswered });
+  await router.deliverCardAnswer(answered.id);
+  return { status: 200, body: { card: publicAnswered } };
 }
 
 /** 登录卡的答案记下以后：推给界面；任务里问的叫醒任务，其余回到助手（转交回合回到目标助手，群里回到群会话）。 */

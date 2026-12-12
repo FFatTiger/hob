@@ -108,6 +108,8 @@ export interface CardInput extends CardElementBase {
 export interface CardSelectOption {
   text: CardText;
   value: string;
+  /** 建记录时由服务端分配的稳定动作标识（快捷提问用）。 */
+  action_id?: string;
 }
 
 export interface CardSelectStatic extends CardElementBase {
@@ -125,6 +127,8 @@ export interface CardSelectStatic extends CardElementBase {
   /** Hob 扩展：允许不选预设项、改为自己写一句（提问卡用）。 */
   allow_custom?: boolean;
   custom_placeholder?: CardText;
+  /** 快捷提问开启 allow_custom 时，自定义项的稳定动作标识。 */
+  custom_action_id?: string;
 }
 
 export interface CardMultiSelectStatic extends CardElementBase {
@@ -184,6 +188,8 @@ export interface CardButton extends CardElementBase {
   confirm?: CardConfirm;
   /** 链接按钮写了无效地址（如缺协议）：保留链接意图，只显示成不能点的文字，不当作回话动作。 */
   invalid_url?: string;
+  /** 建记录时由服务端分配的稳定动作标识。 */
+  action_id?: string;
 }
 
 export interface CardOverflowOption {
@@ -410,6 +416,33 @@ export interface CardInlineSource {
   digest: string;
 }
 
+/** 建记录时为卡片上每个按钮或快捷提问选项分配的稳定动作描述。 */
+export interface CardActionDescriptor {
+  id: string;
+  kind: "button" | "choice";
+  /** 按钮或选项的可见文字。 */
+  label: string;
+  /** 按钮声明的 action 名（如有）。 */
+  actionName?: string;
+  /** 所属 item 的标题（按钮挂在条目上时）。 */
+  itemTitle?: string;
+  /** 按钮是否声明了 submit（提交前校验必填与范围）。 */
+  submit?: boolean;
+  /** 快捷提问的字段名。 */
+  fieldName?: string;
+  /** 快捷提问的选项值（自定义项为 "__custom__"）。 */
+  optionValue?: string;
+  /** 按钮声明的 element_id（如有）。 */
+  elementId?: string;
+}
+
+/** 卡片答案已保存、等待确认进入目标助手会话的待投递事件。 */
+export interface CardPendingDelivery {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface CardRecord {
   id: string;
   owner: CardOwner;
@@ -422,6 +455,10 @@ export interface CardRecord {
   groupId?: string;
   topicId?: string;
   card: Card;
+  /** 建记录时由服务端生成的合法动作列表（旧记录可能没有）。 */
+  actions?: CardActionDescriptor[];
+  /** 单调递增的版本号：每发生一次用户可见的状态或字段改动加 1（旧记录可能没有）。 */
+  version?: number;
   status: "open" | "done";
   /** 助手卡片的当前字段值（用户改字段时随时保存，刷新和跨设备同步都读它）。 */
   values?: Record<string, unknown>;
@@ -432,6 +469,8 @@ export interface CardRecord {
   /** 助手最近一次在对话里看到字段改动的时间（发给模型后推进，保证每次改动只告诉一次）。 */
   valuesSeenAt?: string;
   result?: CardActionResult;
+  /** 答案已保存但尚未确认进入目标会话的待投递事件（确认送达后由服务端清掉）。 */
+  pendingDelivery?: CardPendingDelivery;
   feedback?: CardFeedback;
   /** 插件回调进行中时由服务端设置，其他页面据此暂时禁用操作。 */
   processing?: boolean;
@@ -441,7 +480,13 @@ export interface CardRecord {
 
 export interface CardActionResult {
   action: Record<string, unknown>;
+  /** 触发动作的稳定标识（旧记录可能没有）。 */
+  actionId?: string;
   buttonText?: string;
+  /** 触发按钮所属的条目标题（如有）。 */
+  itemTitle?: string;
+  /** 触发按钮声明的动作名（如有）。 */
+  actionName?: string;
   fields?: Record<string, unknown>;
   /** 控件原始值（如选项 value、自定义输入）；旧数据没有时回退用 fields 匹配。 */
   values?: Record<string, unknown>;
@@ -449,12 +494,20 @@ export interface CardActionResult {
 
 export interface CardActionRequest {
   action: Record<string, unknown>;
+  /** 触发按钮或快捷选项的稳定标识。 */
+  action_id?: string;
+  /** 客户端提交时所看到的卡片版本号，用于防止覆盖其他设备的较新改动。 */
+  version?: number;
+  /** 发起请求的页面实例标识，用于区分本页在途保存与其他设备的改动。 */
+  clientId?: string;
   form_value?: Record<string, unknown>;
   button_text?: string;
 }
 
 export interface CardValuesRequest {
   values: Record<string, unknown>;
+  /** 发起请求的页面实例标识。 */
+  clientId?: string;
 }
 
 export interface CardFeedback {

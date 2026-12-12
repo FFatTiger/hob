@@ -8131,6 +8131,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         throw new ApiError(0, "演示：存值没发出去");
       }
       const now = new Date().toISOString();
+      card.version = (card.version ?? 1) + 1;
       card.values = { ...(card.values ?? {}), ...clone(values) };
       card.valuesUpdatedAt = now;
       card.updatedAt = now;
@@ -8150,11 +8151,13 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         }
       }
       const merged = { ...(card.values ?? {}), ...(action.form_value ? clone(action.form_value) : {}) };
+      card.version = (card.version ?? 1) + 1;
       card.status = "done";
       card.updatedAt = new Date().toISOString();
       if (Object.keys(merged).length) card.values = merged;
       card.result = {
         action: clone(action.action),
+        ...(action.action_id ? { actionId: action.action_id } : {}),
         ...(action.button_text ? { buttonText: action.button_text } : {}),
         ...(Object.keys(merged).length ? { fields: merged, values: merged } : {}),
       };

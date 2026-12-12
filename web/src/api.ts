@@ -137,9 +137,11 @@ export type AvatarDesignRole = { face: string; name: string; subject: string; ac
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  body?: Record<string, unknown>;
+  constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -152,13 +154,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let parsedBody: Record<string, unknown> | undefined;
     try {
-      const body = (await res.json()) as { error?: string };
-      if (body?.error) message = body.error;
+      const body = (await res.json()) as Record<string, unknown>;
+      if (body && typeof body === "object" && !Array.isArray(body)) {
+        parsedBody = body;
+        if (typeof body.error === "string" && body.error) message = body.error;
+      }
     } catch {
       /* 非 JSON 错误体，保留状态码 */
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, parsedBody);
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -418,7 +424,7 @@ export interface HobApi {
   answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<{ ok?: boolean; approval?: Approval; message?: string } | void>;
   answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
-  saveCardValues(cardId: string, values: Record<string, unknown>): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
+  saveCardValues(cardId: string, values: Record<string, unknown>, options?: { clientId?: string; keepalive?: boolean }): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
   dismissDraft(draftId: string): Promise<void>;
   createRoutine(body: Omit<Routine, "id" | "createdAt" | "runs">): Promise<{ routine: Routine }>;
@@ -807,8 +813,14 @@ export const realApi: HobApi = {
     req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
-  saveCardValues: (cardId, values) =>
-    req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}/values`, json({ values }, "PATCH")),
+  saveCardValues: (cardId, values, options) =>
+    req<{ card?: import("../../shared/cards.ts").CardRecord }>(
+      `/api/cards/${encodeURIComponent(cardId)}/values`,
+      {
+        ...json({ values, ...(options?.clientId ? { clientId: options.clientId } : {}) }, "PATCH"),
+        ...(options?.keepalive ? { keepalive: true } : {}),
+      },
+    ),
   createDraft: (draftId, options) =>
     req<void>(`/api/drafts/${encodeURIComponent(draftId)}/create`, options ? json(options) : { method: "POST" }),
   dismissDraft: (draftId) =>

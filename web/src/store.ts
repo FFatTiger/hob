@@ -1,6 +1,7 @@
 // 一个小的外部 store：bootstrap + 当前对话 + jobs/approvals/drafts 按 id 存，SSE 事件合并进来。
 import "./i18n/en/index.ts";
 import { parseRoute, type SettingsSection } from "./route.ts";
+import { mergeCardList, mergeCardRecord } from "./card-merge.ts";
 import { homeLayout, sessionEndedMark, type HomeLayout } from "./home.ts";
 import { clampSideWidth, SIDE_WIDTH_MAX, SIDE_WIDTH_MIN } from "./sidebar-resize.ts";
 import { useRef, useSyncExternalStore } from "react";
@@ -772,6 +773,8 @@ function index<T extends { id: string }>(list: T[]): Record<string, T> {
   for (const x of list) out[x.id] = x;
   return out;
 }
+
+export { mergeCardList, mergeCardRecord };
 
 /** 把这一页带来的任务/确认并进总表；一条都没有就把原来那张表原样返回，
  *  免得整张表换新、首页每一行都跟着重画一遍。 */
@@ -1719,7 +1722,7 @@ async function loadBootstrap(reconnect = false) {
       routines: boot.routines,
       approvals: index(boot.approvals),
       homeSuggestions: boot.homeSuggestions ?? [],
-      cards: {},
+      ...(reconnect ? {} : { cards: {} }),
       settings: boot.settings,
       update: boot.update ?? null,
       pluginUpdates: boot.pluginUpdates ?? [],
@@ -1994,7 +1997,11 @@ function applyEventState(ev: HobEvent) {
       set((s) => ({ drafts: { ...s.drafts, [ev.draft.id]: ev.draft } }));
       break;
     case "card":
-      set((s) => ({ cards: { ...s.cards, [ev.card.id]: ev.card } }));
+      set((s) => {
+        const prev = s.cards[ev.card.id];
+        const merged = mergeCardRecord(prev, ev.card);
+        return merged === prev ? s : { cards: { ...s.cards, [ev.card.id]: merged } };
+      });
       break;
     case "routine":
       set((s) => ({ routines: upsert(s.routines, ev.routine) }));
@@ -2920,7 +2927,7 @@ async function loadItems(id: string, topicId?: string | null, around?: string) {
       jobs: mergePage(s.jobs, page.jobs),
       approvals: mergePage(s.approvals, page.approvals),
       drafts: mergePage(s.drafts, page.drafts),
-      cards: mergePage(s.cards, page.cards ?? []),
+      cards: mergeCardList(s.cards, page.cards),
       delegations: mergePage(s.delegations, page.delegations ?? []),
       ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
@@ -2970,7 +2977,7 @@ export function loadOlderItems(id: string, retry = false, topicId?: string | nul
           itemPages: { ...s.itemPages, [key]: { ...prevPage, hasMore: page.hasMore, loading: false, error: null } },
           ...(page.starredIds?.length ? { conversationStars: { ...s.conversationStars, [starKey]: mergeStarIds(s.conversationStars[starKey], page.starredIds) } } : {}),
           jobs: { ...index(page.jobs), ...s.jobs }, approvals: { ...index(page.approvals), ...s.approvals },
-          cards: { ...index(page.cards ?? []), ...s.cards },
+          cards: mergeCardList(s.cards, page.cards),
           drafts: { ...index(page.drafts), ...s.drafts }, delegations: { ...index(page.delegations ?? []), ...s.delegations },
           ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
@@ -3018,7 +3025,7 @@ export function loadNewerItems(id: string, retry = false, topicId?: string | nul
           itemPages: { ...s.itemPages, [key]: { ...prevPage, hasMoreAfter: Boolean(page.hasMoreAfter), loadingAfter: false, afterError: null } },
           ...(page.starredIds?.length ? { conversationStars: { ...s.conversationStars, [starKey]: mergeStarIds(s.conversationStars[starKey], page.starredIds) } } : {}),
           jobs: mergePage(s.jobs, page.jobs), approvals: mergePage(s.approvals, page.approvals),
-          cards: mergePage(s.cards, page.cards ?? []),
+          cards: mergeCardList(s.cards, page.cards),
           drafts: mergePage(s.drafts, page.drafts), delegations: mergePage(s.delegations, page.delegations ?? []),
           ...(appended.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
@@ -3075,7 +3082,7 @@ async function loadGroupItems(id: string, around?: string) {
       conversationStars: { ...s.conversationStars, [starKey]: page.starredIds ?? [] },
       jobs: mergePage(s.jobs, page.jobs),
       approvals: mergePage(s.approvals, page.approvals),
-      cards: mergePage(s.cards, page.cards ?? []),
+      cards: mergeCardList(s.cards, page.cards),
       ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
     }));
     for (const event of events) applyEvent(event);
@@ -3124,7 +3131,7 @@ export function loadOlderGroupItems(id: string, retry = false): Promise<void> {
           ...(page.starredIds?.length ? { conversationStars: { ...s.conversationStars, [starKey]: mergeStarIds(s.conversationStars[starKey], page.starredIds) } } : {}),
           jobs: { ...index(page.jobs), ...s.jobs },
           approvals: { ...index(page.approvals), ...s.approvals },
-          cards: { ...index(page.cards ?? []), ...s.cards },
+          cards: mergeCardList(s.cards, page.cards),
           ...(page.items.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3167,7 +3174,7 @@ export function loadNewerGroupItems(id: string, retry = false): Promise<void> {
           ...(page.starredIds?.length ? { conversationStars: { ...s.conversationStars, [starKey]: mergeStarIds(s.conversationStars[starKey], page.starredIds) } } : {}),
           jobs: mergePage(s.jobs, page.jobs),
           approvals: mergePage(s.approvals, page.approvals),
-          cards: mergePage(s.cards, page.cards ?? []),
+          cards: mergeCardList(s.cards, page.cards),
           ...(appended.some((item) => item.kind === "assistant" && !item.streaming) ? { hasAssistantReply: true } : {}),
         };
       });
@@ -3505,22 +3512,33 @@ export async function answerCard(cardId: string, action: import("../../shared/ca
   const card = state.cards[cardId];
   if (!card) return { ok: false, error: new ApiError(404, t("卡片不存在")) };
   try {
-    const result = await api.answerCard(cardId, action);
+    const payload = action.clientId ? action : { ...action, clientId: CLIENT_ID };
+    const result = await api.answerCard(cardId, payload);
     if (result.card) applyEvent({ type: "card", card: result.card });
     return { ok: true };
   } catch (e) {
+    if (e instanceof ApiError && e.body?.card && typeof e.body.card === "object") {
+      applyEvent({ type: "card", card: e.body.card as CardRecord });
+    }
     return { ok: false, error: e };
   }
 }
 
-export async function saveCardValues(cardId: string, values: Record<string, unknown>): Promise<CardRequestResult> {
+export async function saveCardValues(
+  cardId: string,
+  values: Record<string, unknown>,
+  options?: { keepalive?: boolean },
+): Promise<CardRequestResult> {
   const card = state.cards[cardId];
   if (!card || card.status !== "open") return { ok: false, error: new ApiError(409, t("这张卡片已操作")) };
   try {
-    const result = await api.saveCardValues(cardId, values);
+    const result = await api.saveCardValues(cardId, values, { clientId: CLIENT_ID, ...(options?.keepalive ? { keepalive: true } : {}) });
     if (result.card) applyEvent({ type: "card", card: result.card });
     return { ok: true };
   } catch (e) {
+    if (e instanceof ApiError && e.body?.card && typeof e.body.card === "object") {
+      applyEvent({ type: "card", card: e.body.card as CardRecord });
+    }
     return { ok: false, error: e };
   }
 }

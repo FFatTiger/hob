@@ -2391,11 +2391,72 @@ export function replyCards(source: string): { card: Card; interactive: boolean }
   return parseReply(source).segments.flatMap((s) => (s.type === "card" ? [{ card: s.card, interactive: cardIsInteractive(s.card) }] : []));
 }
 
-/** 把写法问题写成给模型看的一两句：下一轮随上下文送给它，不另开一轮。没有问题返回空串。 */
+const MAX_CARD_ISSUES_CHARS = 2000;
+const MAX_CARD_ISSUES_LINES = 10;
+const MAX_CARD_ISSUES_PER_CODE = 2;
+
+/** 把写法问题写成给模型看的一两句：下一轮随上下文送给它，不另开一轮。没有问题返回空串；条目太多时合并同类错误并限制总长。 */
 export function formatCardIssues(issues: CardIssue[]): string {
   if (!issues.length) return "";
-  const lines = issues.map((item) => `- ${item.message}`);
-  return `上一条回复里的卡片已经尽量显示给用户了，有几处写法可以改对：\n${lines.join("\n")}`;
+  const header = "上一条回复里的卡片已经尽量显示给用户了，有几处写法可以改对：\n";
+  // 1. 先按完全相同的 (code, message) 去重计数
+  const deduped: { code: string; message: string; count: number }[] = [];
+  const exactIndex = new Map<string, number>();
+  for (const item of issues) {
+    const key = `${item.code}\0${item.message}`;
+    const idx = exactIndex.get(key);
+    if (idx !== undefined) {
+      deduped[idx]!.count += 1;
+    } else {
+      exactIndex.set(key, deduped.length);
+      deduped.push({ code: item.code, message: item.message, count: 1 });
+    }
+  }
+  const formatEntry = (entry: { message: string; count: number }) =>
+    entry.count > 1 ? `- ${entry.message}（共 ${entry.count} 处）` : `- ${entry.message}`;
+
+  let lines = deduped.map(formatEntry);
+  let output = `${header}${lines.join("\n")}`;
+
+  // 2. 仍然过长或条目过多时，按 code 合并同类错误（每类保留前 2 条示例，其余汇总条数）
+  if (lines.length > MAX_CARD_ISSUES_LINES || output.length > MAX_CARD_ISSUES_CHARS) {
+    const byCode = new Map<string, { code: string; message: string; count: number }[]>();
+    for (const entry of deduped) {
+      const group = byCode.get(entry.code);
+      if (group) group.push(entry);
+      else byCode.set(entry.code, [entry]);
+    }
+    const grouped: string[] = [];
+    for (const [code, entries] of byCode.entries()) {
+      const kept = entries.slice(0, MAX_CARD_ISSUES_PER_CODE);
+      for (const entry of kept) grouped.push(formatEntry(entry));
+      const omittedCount = entries.slice(MAX_CARD_ISSUES_PER_CODE).reduce((sum, entry) => sum + entry.count, 0);
+      if (omittedCount > 0) grouped.push(`- ……另有 ${omittedCount} 处同类问题（${code}）`);
+    }
+    lines = grouped;
+    output = `${header}${lines.join("\n")}`;
+  }
+
+  // 3. 兜底硬上限，防止单条超长或种类过多把反馈撑爆
+  if (output.length > MAX_CARD_ISSUES_CHARS) {
+    const kept: string[] = [];
+    let used = header.length;
+    let remaining = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      const tailReserve = 40;
+      if (used + line.length + 1 + tailReserve > MAX_CARD_ISSUES_CHARS) {
+        remaining = lines.length - i;
+        break;
+      }
+      kept.push(line);
+      used += line.length + 1;
+    }
+    if (remaining > 0) kept.push(`- ……其余 ${remaining} 条同类问题已省略`);
+    output = `${header}${kept.join("\n")}`;
+    if (output.length > MAX_CARD_ISSUES_CHARS) output = `${output.slice(0, MAX_CARD_ISSUES_CHARS - 1)}…`;
+  }
+  return output;
 }
 
 /** 卡片的文字版：复制、收藏、搜索历史和给模型看的摘要都用它。 */

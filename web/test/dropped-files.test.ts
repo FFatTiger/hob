@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { droppedFiles, isFileDrag } from "../src/dropped-files.ts";
+import { droppedFiles, isDesktopDropTarget, isFileDrag } from "../src/dropped-files.ts";
 
 function file(name: string, type = "image/png"): File {
   return new File(["x"], name, { type });
@@ -65,5 +65,26 @@ describe("拖动文件进浏览器", () => {
     expect(droppedFiles(null)).toEqual([]);
     expect(droppedFiles(undefined)).toEqual([]);
     expect(droppedFiles({ types: ["Files"] })).toEqual([]);
+  });
+
+  it("能识别事件目标是否落在云桌面拖放区内（含 Element 与文本节点）", () => {
+    const insideEl = {
+      closest: (sel: string) => (sel === "[data-desktop-drop-zone]" ? {} : null),
+    } as unknown as EventTarget;
+    const outsideEl = {
+      closest: () => null,
+    } as unknown as EventTarget;
+    const textNodeInside = {
+      parentElement: insideEl,
+    } as unknown as EventTarget;
+    const textNodeOutside = {
+      parentElement: outsideEl,
+    } as unknown as EventTarget;
+
+    expect(isDesktopDropTarget(insideEl)).toBe(true);
+    expect(isDesktopDropTarget(textNodeInside)).toBe(true);
+    expect(isDesktopDropTarget(outsideEl)).toBe(false);
+    expect(isDesktopDropTarget(textNodeOutside)).toBe(false);
+    expect(isDesktopDropTarget(null)).toBe(false);
   });
 });

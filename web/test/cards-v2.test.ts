@@ -334,9 +334,8 @@ describe("407 卡片样式与手机交互", () => {
         await page.waitForTimeout(500);
         expect(await qCard.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
 
-        // 2. 活卡片：有底部提示、改了会保存、不定格，且另一页实时同步
+        // 2. 活卡片：改了会保存、不定格，且另一页实时同步
         const liveCard = page.locator(".hc", { hasText: "揉面前准备清单" }).first();
-        expect(await liveCard.locator(".hc-live-hint").textContent()).toContain("改动会自动保存，助手下次回复时会看到");
         await liveCard.locator(".hc-checker", { hasText: "高筋面粉" }).locator("input").click();
         await page.waitForTimeout(500);
         expect(await liveCard.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);

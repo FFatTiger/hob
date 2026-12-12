@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
-import { cardIsLive, cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
+import { cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
 import { answerCard, saveCardValues } from "../store.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -1207,7 +1207,6 @@ export function CardView({
   const isSecretCard = Boolean(record.secret);
   const isAssistantCard = !plugin && !isSecretCard;
   const isQuickChoice = isAssistantCard && !onSubmit && cardIsQuickChoice(record.card);
-  const isLive = isAssistantCard && !onSubmit && cardIsLive(record.card);
   const persistValues = isAssistantCard && !onSubmit && !readOnly && !isQuickChoice;
   const [values, setValues] = useState<Record<string, unknown>>(() => ({ ...initialValues(record.card), ...(record.values ?? {}) }));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
@@ -1344,7 +1343,6 @@ export function CardView({
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
     <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={handleSetValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={isQuickChoice} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} formElements={bodyForm} formIncomplete={Boolean(bodyForm && disableIncompleteSubmit && !isFormComplete(bodyForm, values))} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
-    {isLive && !readOnly && !isDone ? <div className="hc-live-hint">{t("改动会自动保存，助手下次回复时会看到")}</div> : null}
     {!isDone && errorCount > 0 ? <div className="hc-error-summary" role="alert"><Icon name="alert" size={14} /><span>{t("有 {count} 项需要检查", { count: errorCount })}</span></div> : null}
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}

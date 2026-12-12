@@ -756,7 +756,6 @@ describe("CardView", () => {
     expect(openHtml).toContain("待你定");
     expect(openHtml).not.toContain("已提交");
     expect(openHtml).toContain('value="4"');
-    expect(openHtml).not.toContain("hc-live-hint");
 
     const questionDone: CardRecord = {
       ...questionOpen,
@@ -787,8 +786,7 @@ describe("CardView", () => {
       },
     };
     const liveHtml = renderToStaticMarkup(<CardView record={liveCard} fresh={false} bare />);
-    expect(liveHtml).toContain("hc-live-hint");
-    expect(liveHtml).toContain("改动会自动保存，助手下次回复时会看到");
+    expect(liveHtml).not.toContain("改动会自动保存");
     expect(liveHtml).toContain('checked=""');
 
     const quickCard: CardRecord = {
@@ -814,7 +812,6 @@ describe("CardView", () => {
     const quickOpenHtml = renderToStaticMarkup(<CardView record={quickCard} fresh={false} bare />);
     expect(quickOpenHtml).toContain("hc-quick-choices");
     expect(quickOpenHtml).toContain('<button type="button" class="hob-btn"');
-    expect(quickOpenHtml).not.toContain("hc-live-hint");
 
     const quickDoneHtml = renderToStaticMarkup(
       <CardView

@@ -7,6 +7,7 @@ import {
   cardNeedsRecord,
   cardHistorySummary,
   cardPlainText,
+  cardRecordPlainText,
   computeSharePercentages,
   formatCardIssues,
   parseReply,
@@ -959,5 +960,186 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
     expect(display[2]!.start).toBeCloseTo(0);
     const asc = prepareBarItems([{ label: "甲", value: 10 }, { label: "乙", value: 2 }], undefined, "asc");
     expect(asc.display.map((item) => item.label)).toEqual(["乙", "甲"]);
+  });
+
+  it("427-1：缺测位置保留空位，多条线按标签对齐，点数和标签数对不上记 issue", () => {
+    const gap = parseReply('<card title="t"><trend labels="一|二|三|四" values="10||20|30" unit="单" /></card>');
+    expect(gap.issues).toEqual([]);
+    const gapCard = cards(gap.segments)[0]!.card;
+    expect(validateCard(gapCard).ok).toBe(true);
+    expect(gapCard.body.elements[0]).toEqual({
+      tag: "trend",
+      unit: "单",
+      style: "line",
+      series: [{
+        points: [
+          { label: "一", value: 10, raw_value: "10" },
+          { label: "二", value: null },
+          { label: "三", value: 20, raw_value: "20" },
+          { label: "四", value: 30, raw_value: "30" },
+        ],
+      }],
+    });
+    expect(cardPlainText(gapCard)).toBe("t\n一 10 单、二 —、三 20 单、四 30 单");
+
+    // 标签比点多：记 issue，缺的尾部留空
+    const moreLabels = parseReply('<card title="t"><trend labels="一|二|三|四" values="10|20|30" /></card>');
+    expect(moreLabels.issues.some((i) => i.code === "trend_labels_mismatch")).toBe(true);
+    expect(cards(moreLabels.segments)[0]!.card.body.elements[0]).toMatchObject({
+      tag: "trend",
+      series: [{
+        points: [
+          { label: "一", value: 10 },
+          { label: "二", value: 20 },
+          { label: "三", value: 30 },
+          { label: "四", value: null },
+        ],
+      }],
+    });
+
+    // 多条线按各自标签合并对齐
+    const multi = parseReply([
+      '<card title="t">',
+      '<trend title="双线对比">',
+      '<series label="甲" labels="1月|3月|4月" values="10|30|40" />',
+      '<series label="乙" labels="1月|2月|3月" values="12|20|28" />',
+      "</trend>",
+      "</card>",
+    ].join("\n"));
+    expect(multi.issues).toEqual([]);
+    const multiCard = cards(multi.segments)[0]!.card;
+    expect(validateCard(multiCard).ok).toBe(true);
+    expect(multiCard.body.elements[0]).toEqual({
+      tag: "trend",
+      title: "双线对比",
+      style: "line",
+      series: [
+        {
+          label: "甲",
+          points: [
+            { label: "1月", value: 10, raw_value: "10" },
+            { label: "2月", value: null },
+            { label: "3月", value: 30, raw_value: "30" },
+            { label: "4月", value: 40, raw_value: "40" },
+          ],
+        },
+        {
+          label: "乙",
+          points: [
+            { label: "1月", value: 12, raw_value: "12" },
+            { label: "2月", value: 20, raw_value: "20" },
+            { label: "3月", value: 28, raw_value: "28" },
+            { label: "4月", value: null },
+          ],
+        },
+      ],
+    });
+
+    // 直接传给 prepareTrendSeries 的未对齐多序列也会按标签对齐
+    const aligned = prepareTrendSeries([
+      { label: "甲", points: [{ label: "1月", value: 10 }, { label: "3月", value: 30 }] },
+      { label: "乙", points: [{ label: "1月", value: 12 }, { label: "2月", value: 20 }, { label: "3月", value: 28 }] },
+    ], "单");
+    expect(aligned[0]!.points.map((p) => [p.label, p.value, p.valueText])).toEqual([
+      ["1月", 10, "10 单"],
+      ["2月", null, "—"],
+      ["3月", 30, "30 单"],
+    ]);
+  });
+
+  it("427-1：柱状模式的上下界一定包含 0（全负、正负混合、全零），折线保留局部范围", () => {
+    // 全负柱状
+    const allNegBar = tidyTrendDomain(trendDomain([{ points: [{ value: -101 }, { value: -102 }, { value: -103 }] }], "bar"));
+    expect(allNegBar.min).toBeLessThanOrEqual(-103);
+    expect(allNegBar.max).toBe(0);
+
+    // 正负混合柱状
+    const mixedBar = tidyTrendDomain(trendDomain([{ points: [{ value: -20 }, { value: 10 }, { value: 30 }] }], "bar"));
+    expect(mixedBar.min).toBeLessThanOrEqual(-20);
+    expect(mixedBar.max).toBeGreaterThanOrEqual(30);
+    expect(mixedBar.min).toBeLessThan(0);
+    expect(mixedBar.max).toBeGreaterThan(0);
+
+    // 全零柱状
+    const allZeroBar = tidyTrendDomain(trendDomain([{ points: [{ value: 0 }, { value: 0 }, { value: 0 }] }], "bar"));
+    expect(allZeroBar.min).toBeLessThanOrEqual(0);
+    expect(allZeroBar.max).toBeGreaterThan(0);
+
+    // 折线全负仍保留按数据定的局部范围，不强制拉到 0
+    const allNegLine = tidyTrendDomain(trendDomain([{ points: [{ value: -101 }, { value: -102 }, { value: -103 }] }], "line"));
+    expect(allNegLine.max).toBeLessThan(0);
+    expect(allNegLine.min).toBeLessThanOrEqual(-103);
+  });
+
+  it("427-5：文字版保留开关勾选、副标题和标题状态；复制时显式区分原始、当前值与定格快照", () => {
+    const src = [
+      "排班表如下：",
+      "",
+      '<card title="值班排班" subtitle="下周一至周三" badge="待确认" tone="warning">',
+      '<toggle name="night" checked label="夜班" />',
+      '<toggle name="backup" label="备勤" />',
+      '<choice name="room" label="值班室" options="东楼|西楼" />',
+      '<input name="note" label="备注" default="无" />',
+      "<button primary submit>确认排班</button>",
+      "</card>",
+    ].join("\n");
+    const parsedCard = cards(parseReply(src).segments)[0]!.card;
+
+    // 原始模式（用于历史搜索/收藏）：保留标题状态、副标题、checked 状态，不混入后来答案
+    const original = cardPlainText(parsedCard);
+    expect(original).toBe([
+      "值班排班 [待确认]",
+      "下周一至周三",
+      "☑ 夜班",
+      "☐ 备勤",
+      "值班室：东楼 / 西楼",
+      "备注：无",
+    ].join("\n"));
+
+    // 活卡当前值模式：使用当前 values
+    const liveRecord = {
+      id: "c-live",
+      owner: { type: "assistant" as const, assistantId: "hob" },
+      card: parsedCard,
+      status: "open" as const,
+      values: { night: false, backup: true, room: "西楼", note: "提前交接" },
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const currentText = cardRecordPlainText(liveRecord);
+    expect(currentText).toBe([
+      "值班排班 [待确认]",
+      "下周一至周三",
+      "☐ 夜班",
+      "☑ 备勤",
+      "值班室：西楼",
+      "备注：提前交接",
+    ].join("\n"));
+
+    // 定格快照模式：使用 result.values 快照和已提交标记，不采纳外部的 values 变动
+    const doneRecord = {
+      ...liveRecord,
+      id: "c-done",
+      status: "done" as const,
+      values: { night: true, backup: false, room: "东楼", note: "后来改动不应污染快照" },
+      result: {
+        action: { tag: "button" },
+        buttonText: "确认排班",
+        values: { night: false, backup: true, room: "西楼", note: "提交时备注" },
+      },
+    };
+    const snapshotText = cardRecordPlainText(doneRecord);
+    expect(snapshotText).toBe([
+      "值班排班 [已提交]",
+      "下周一至周三",
+      "☐ 夜班",
+      "☑ 备勤",
+      "值班室：西楼",
+      "备注：提交时备注",
+      "［确认排班］",
+    ].join("\n"));
+
+    // replyPlainText 不传 records 时保持原始历史；传入 records 时使用对应记录的当前/快照值
+    expect(replyPlainText(src)).toContain("值班排班 [待确认]\n下周一至周三\n☑ 夜班");
+    expect(replyPlainText(src, [doneRecord])).toContain("值班排班 [已提交]\n下周一至周三\n☐ 夜班\n☑ 备勤\n值班室：西楼\n备注：提交时备注\n［确认排班］");
   });
 });

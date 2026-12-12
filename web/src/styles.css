@@ -10534,12 +10534,17 @@ main.home { align-items: flex-start; }
   flex: none;
 }
 .hc-badge-line { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
-.hc-badge-success { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
-.hc-badge-active { color: color-mix(in srgb, var(--live) 70%, var(--text)); background: color-mix(in srgb, var(--live) 14%, transparent); }
-.dark .hc-badge-active { color: var(--live); background: color-mix(in srgb, var(--live) 16%, transparent); }
-.hc-badge-warning { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
-.hc-badge-danger { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
-.hc-badge-neutral { color: var(--text2); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
+/* 小字徽标（12px）在浅色与深色各配色主题下均满足 >= 4.5:1 对比度 */
+.hc-badge-success { color: color-mix(in srgb, var(--ok) 63%, var(--text)); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.dark .hc-badge-success { color: color-mix(in srgb, var(--ok) 70%, var(--text)); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.hc-badge-active { color: color-mix(in srgb, var(--live) 52%, var(--text)); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.dark .hc-badge-active { color: color-mix(in srgb, var(--live) 72%, var(--text)); background: color-mix(in srgb, var(--live) 16%, transparent); }
+.hc-badge-warning { color: color-mix(in srgb, var(--warn) 82%, var(--text)); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.dark .hc-badge-warning { color: color-mix(in srgb, var(--warn) 92%, var(--text)); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.hc-badge-danger { color: color-mix(in srgb, var(--danger) 82%, var(--text)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.dark .hc-badge-danger { color: color-mix(in srgb, var(--danger) 80%, var(--text)); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.hc-badge-neutral { color: color-mix(in srgb, var(--text2) 82%, var(--text)); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
+.dark .hc-badge-neutral { color: color-mix(in srgb, var(--text2) 80%, var(--text)); background: color-mix(in srgb, var(--text) var(--tint-2), transparent); }
 
 .hc-stats {
   display: grid;
@@ -10818,6 +10823,7 @@ main.home { align-items: flex-start; }
 
 /* 趋势（折线 / 柱子）：刻度由组件算，浅色与深色共用占比组件的色板 */
 .hc-trend {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
@@ -10848,8 +10854,10 @@ main.home { align-items: flex-start; }
 /* 只用来量纵轴标签（带单位那一格）有多宽，好定左边留多宽，不显示 */
 .hc-trend-yaxis > span.hc-trend-probe { visibility: hidden; }
 .hc-trend-cols { position: absolute; display: flex; align-items: flex-end; gap: 2px; }
+.hc-trend-bar-zero { position: absolute; left: 0; right: 0; height: 1px; background: color-mix(in srgb, var(--text) 24%, transparent); pointer-events: none; z-index: 1; }
 .hc-trend-col-slot { position: relative; flex: 1; height: 100%; min-width: 0; display: flex; justify-content: center; gap: 2px; }
 .hc-trend-col { position: absolute; bottom: 0; max-width: 22px; min-width: 2px; border-radius: 2px 2px 0 0; }
+.hc-trend-col.neg { border-radius: 0 0 2px 2px; }
 .hc-trend-xaxis { position: relative; height: 16px; }
 .hc-trend-xlabel {
   position: absolute;

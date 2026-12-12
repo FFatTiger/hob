@@ -571,11 +571,6 @@ describe("426-5: 自动修复不能改变交互", () => {
         expectedIssue: "unknown_tag",
       },
       {
-        name: "趋势图 values 有空位导致数值错位",
-        markup: '<card title="预算审批"><trend labels="一月|二月|三月|四月" values="10||20|30" /><button primary>批准</button></card>',
-        expectedIssue: "trend_empty_slot",
-      },
-      {
         name: "趋势图 labels 与 values 数量对不上",
         markup: '<card title="预算审批"><trend labels="一月|二月|三月|四月" values="10|20|30" /><button primary>批准</button></card>',
         expectedIssue: "trend_labels_mismatch",
@@ -586,6 +581,12 @@ describe("426-5: 自动修复不能改变交互", () => {
         expectedIssue: "stat_trend_empty_slot",
       },
     ];
+
+    // 票 427 以后趋势的空位原样保留成缺测（不再折叠），数值不会错位，交互照常
+    const gap = parseReply('<card title="预算审批"><trend labels="一月|二月|三月|四月" values="10||20|30" /><button primary>批准</button></card>');
+    const gapSeg = gap.segments[0]!;
+    if (gapSeg.type !== "card") throw new Error("expected card");
+    expect(gapSeg.interactionBroken).toBeFalsy();
 
     for (const tc of brokenCases) {
       const parsed = parseReply(tc.markup);

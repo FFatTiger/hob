@@ -50,8 +50,9 @@ export async function searchHistory(store: Store, options: { query?: string; sta
         ? groupNames.get(ref.id) ?? ref.id
         : topicNames.get(ref.id) ?? ref.id;
   const add = (ref: ConversationRef, rawItem: { id: string; speaker: string; at: string; text: string }) => {
-    // 助手回复里写的卡片换成文字：搜的是用户看得到的内容，不是卡片标签
-    const item = { ...rawItem, text: replyPlainText(redactWebhookSecrets(rawItem.text)) };
+    // 只把助手回复里的卡片换成文字；用户贴的卡片语法按原文搜
+    const redacted = redactWebhookSecrets(rawItem.text);
+    const item = { ...rawItem, text: rawItem.speaker === "user" ? redacted : replyPlainText(redacted) };
     if (!item.text.trim() || !words.every((word) => item.text.toLocaleLowerCase().includes(word))) return;
     const starred = marked.has(key(ref, item.id));
     if (options.starred && !starred) return;

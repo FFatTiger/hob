@@ -1,0 +1,742 @@
+// 每块配了出口代理的云桌面屏，在 desktopd 进程里起一个只听 127.0.0.1 随机端口的
+// 「本地代理桥」。浏览器和桌面程序只看得到无认证的 http://127.0.0.1:<端口>，真正的
+// 上游代理（http/https/socks5，可能带账密）由 desktopd 在内存里连：
+//   - Chrome 的 --proxy-server 不支持内联 user:pass@，撞上 407 会弹原生认证框，卡住无人值守；
+//   - Chromium 网络栈没实现 RFC 1929 的 SOCKS5 用户名/密码认证；
+//   - 凭据放进命令行，容器里 /proc/<pid>/cmdline 就能读到。
+// 桥把这三条都挡掉：本地侧无认证，上游认证在进程内存里做，凭据不落盘、不进日志。
+// 只用 node:net / node:tls / node:url，不引第三方依赖。
+import net from "node:net";
+import tls from "node:tls";
+import { URL } from "node:url";
+
+const LOOPBACK = "127.0.0.1";
+// socks5h 只是「域名交给上游解析」的写法，桥对 SOCKS5 一律这么做，所以归一成 socks5。
+const PROTOCOLS = new Map([
+  ["http:", "http"],
+  ["https:", "https"],
+  ["socks5:", "socks5"],
+  ["socks5h:", "socks5"],
+]);
+const DEFAULT_PORTS = { http: 80, https: 443, socks5: 1080 };
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_HEAD_BYTES = 64 * 1024;
+// 协议阶段（读请求头 / 握手）在缓冲里允许的字节上限，超了就当对端在灌数据
+const MAX_PROTOCOL_BYTES = 1024 * 1024;
+const REDACTED = "[已隐藏]";
+// 逐跳头不往上游转：Connection 系列由桥自己管，Proxy-* 由桥按上游配置注入。
+const HOP_BY_HOP = new Set(["connection", "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization"]);
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const FORBIDDEN_IN_URL = /[\s;,#]|[\x00-\x1f\x7f]/;
+
+/** 桥的报错：code 给调用方分支用，message 已脱敏，可直接进日志或回给界面。 */
+export class ProxyBridgeError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "ProxyBridgeError";
+    this.code = code;
+  }
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function tryDecode(text) {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * 校验并拆开一个上游代理地址。
+ * 只收 http / https / socks5 / socks5h；host 非空、端口 1..65535（没写端口按协议默认）；
+ * 不许带路径、查询串、空白、控制字符、分号和逗号；用户名密码按 percent-encoding 解码。
+ * 返回里带 info：只有 protocol/host/port/hasAuth，是给界面和日志看的脱敏结构。
+ */
+export function parseProxyUrl(raw) {
+  const fail = (detail) => {
+    throw new ProxyBridgeError("invalid_proxy_url", `代理地址不合法：${detail}`);
+  };
+  const value = String(raw ?? "").trim();
+  if (!value) fail("是空的");
+  if (FORBIDDEN_IN_URL.test(value)) fail("里有空白、控制字符、分号、逗号或 #");
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    fail("解析不了（要形如 socks5://user:pass@host:1080）");
+  }
+  const protocol = PROTOCOLS.get(url.protocol);
+  if (!protocol) fail(`协议只支持 http、https、socks5、socks5h，收到 ${url.protocol}`);
+  if (url.search || url.hash) fail("不许带查询串或片段");
+  if (url.pathname && url.pathname !== "/") fail("不许带路径");
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (!host || /[\s/@?]/.test(host)) fail("host 不合法");
+  let port = url.port ? Number(url.port) : DEFAULT_PORTS[protocol];
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`端口要在 1..65535，收到 ${url.port || "(空)"}`);
+  let username = "";
+  let password = "";
+  try {
+    username = url.username ? decodeURIComponent(url.username) : "";
+    password = url.password ? decodeURIComponent(url.password) : "";
+  } catch {
+    fail("用户名或密码的 percent-encoding 解不开");
+  }
+  return {
+    protocol,
+    host,
+    port,
+    username,
+    password,
+    hasAuth: Boolean(username || password),
+    // 不含凭据，打日志安全
+    upstream: `${protocol}://${host}:${port}`,
+    info: { protocol, host, port, hasAuth: Boolean(username || password) },
+  };
+}
+
+// 把「要擦掉的东西」摊成一组字面：原样、percent-encoding、解码后，以及 Basic 认证用到的
+// base64("user:pass") 和整条含密 URL。错误文本里出现哪种都擦得掉。
+function secretForms(input) {
+  const found = new Set();
+  const add = (value) => {
+    const text = String(value ?? "");
+    if (!text) return;
+    found.add(text);
+    const encoded = encodeURIComponent(text);
+    if (encoded !== text) found.add(encoded);
+    const decoded = tryDecode(text);
+    if (decoded !== text) found.add(decoded);
+  };
+  const walk = (value) => {
+    if (value == null) return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    if (typeof value === "string") {
+      add(value);
+      return;
+    }
+    if (typeof value !== "object") return;
+    for (const key of ["url", "proxyUrl", "href"]) add(value[key]);
+    const username = String(value.username ?? "");
+    const password = String(value.password ?? "");
+    add(username);
+    add(password);
+    if (username || password) add(Buffer.from(`${username}:${password}`, "utf8").toString("base64"));
+    if (value.host && value.port && (username || password)) {
+      const protocol = PROTOCOLS.get(`${value.protocol}:`) ?? String(value.protocol ?? "http");
+      add(`${protocol}://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${value.host}:${value.port}`);
+      add(`${protocol}://${username}:${password}@${value.host}:${value.port}`);
+    }
+  };
+  walk(input);
+  return [...found];
+}
+
+/** 把文本里的代理凭据（含 URL 编码与 Basic base64 形式）换成占位符，用于日志和报错。 */
+export function redactProxySecrets(text, secrets) {
+  let out = String(text ?? "");
+  for (const secret of secretForms(secrets)) {
+    out = out.replace(new RegExp(escapeRegExp(secret), "gi"), REDACTED);
+  }
+  return out;
+}
+
+// 一条 socket 上按协议逐段读：read(n) 读定长，readUntil(regexp) 读到分隔符。
+// 隧道接管前要把剩下的字节交回调用方，所以留 peek/take。
+function socketReader(socket) {
+  let buffer = Buffer.alloc(0);
+  let failure = null;
+  let rest = null;
+  const waiters = [];
+  const settle = (waiter, result) => {
+    const index = waiters.indexOf(waiter);
+    if (index >= 0) waiters.splice(index, 1);
+    if (waiter.timer) clearTimeout(waiter.timer);
+    if (result.error) waiter.reject(result.error);
+    else waiter.resolve(result.value);
+  };
+  const flush = () => {
+    for (const waiter of [...waiters]) {
+      const result = waiter.take(buffer);
+      if (result) settle(waiter, result);
+    }
+  };
+  const fail = (error) => {
+    failure = failure ?? error;
+    for (const waiter of [...waiters]) settle(waiter, { error });
+  };
+  // 协议阶段结束后（rest 设上了）字节直接给回调，不再堆在缓冲里：隧道会一直跑
+  socket.on("data", (chunk) => {
+    if (rest) {
+      if (buffer.length) {
+        const held = buffer;
+        buffer = Buffer.alloc(0);
+        rest(held);
+      }
+      rest(chunk);
+      return;
+    }
+    buffer = Buffer.concat([buffer, chunk]);
+    // 协议阶段等的是几十字节的头，堆到兆级说明对端在灌数据：直接判失败，别把内存吃光
+    if (buffer.length > MAX_PROTOCOL_BYTES) {
+      fail(new ProxyBridgeError("bad_request", "代理请求头太大，等不到完整的一行"));
+      return;
+    }
+    flush();
+  });
+  socket.on("error", fail);
+  socket.on("close", () => fail(new Error("连接被对端关闭")));
+  const add = (take, timeoutMs) =>
+    new Promise((resolve, reject) => {
+      if (failure) {
+        reject(failure);
+        return;
+      }
+      const waiter = {
+        take,
+        resolve,
+        reject,
+        timer: timeoutMs > 0 ? setTimeout(() => settle(waiter, { error: new Error("上游代理响应超时") }), timeoutMs) : null,
+      };
+      const immediate = take(buffer);
+      if (immediate) {
+        settle(waiter, immediate);
+        return;
+      }
+      waiters.push(waiter);
+    });
+  return {
+    // 协议阶段读完了：之后的字节交给 sink（通常是透传的另一端），不再进缓冲
+    setRest: (sink) => {
+      rest = typeof sink === "function" ? sink : () => {};
+    },
+    take: () => {
+      const out = buffer;
+      buffer = Buffer.alloc(0);
+      return out;
+    },
+    read: (size, timeoutMs = 0) =>
+      add((buf) => {
+        if (buf.length < size) return null;
+        buffer = buf.subarray(size); // 读过的字节不再留在缓冲里，detach 才能只拿到剩下的
+        return { value: buf.subarray(0, size) };
+      }, timeoutMs),
+    readUntil: (regexp, timeoutMs = 0) =>
+      add((buf) => {
+        const match = regexp.exec(buf.toString("latin1"));
+        if (!match) return null;
+        buffer = buf.subarray(match.index + match[0].length);
+        return { value: { text: buf.toString("latin1").slice(0, match.index), match, rest: buffer } };
+      }, timeoutMs),
+  };
+}
+
+// 协议字节读完了，这条 socket 接下来要双向透传：把剩下的字节交回给调用方补写，
+// 之后的字节由 reader 直接转给 sink（不再进缓冲，长连接才不会把内存吃光）。
+// 这里只 pause：pipe() 自己会 resume。
+function detach(reader, socket, sink) {
+  const leftover = reader.take();
+  socket.pause();
+  reader.setRest(sink);
+  return leftover;
+}
+
+function parseHead(text) {
+  const lines = String(text).split(/\r?\n/);
+  const [requestLine, ...headerLines] = lines;
+  const parts = String(requestLine).trim().split(/\s+/);
+  if (parts.length !== 3 || !/^[A-Za-z]{3,10}$/.test(parts[0]) || !/^HTTP\/1\.[01]$/i.test(parts[2])) return null;
+  const headers = [];
+  for (const line of headerLines) {
+    if (!line) continue;
+    const at = line.indexOf(":");
+    if (at <= 0) continue;
+    headers.push({ name: line.slice(0, at).trim().toLowerCase(), value: line.slice(at + 1).trim() });
+  }
+  return { method: parts[0].toUpperCase(), target: parts[1], version: parts[2], headers };
+}
+
+function getHeader(headers, name) {
+  return headers.find((h) => h.name === name)?.value ?? "";
+}
+
+function setHeader(headers, name, value) {
+  const kept = headers.filter((h) => h.name !== name);
+  kept.push({ name, value });
+  return kept;
+}
+
+function removeHeaders(headers, names) {
+  return headers.filter((h) => !names.has(h.name));
+}
+
+function serializeHead(headers) {
+  return headers.map((h) => `${h.name}: ${h.value}`).join("\r\n");
+}
+
+function reply(socket, status, phrase) {
+  socket.write(`HTTP/1.1 ${status} ${phrase}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`, () => socket.end());
+}
+
+function isIpv4(host) {
+  const m = IPV4_RE.exec(host);
+  return Boolean(m) && m.slice(1).every((part) => Number(part) <= 255);
+}
+
+function isIpv6(host) {
+  if (!host.includes(":")) return false;
+  const head = host.split("%")[0];
+  const groups = head.split(":");
+  return groups.length >= 3 && groups.every((g) => g === "" || /^[0-9a-f]{1,4}$/i.test(g));
+}
+
+// CONNECT 的 host:port，兼容 [::1]:443 这种 IPv6 字面量
+function parseConnectTarget(target) {
+  const text = String(target ?? "").trim();
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(text);
+  if (bracketed) return { host: bracketed[1], port: Number(bracketed[2] ?? 0) };
+  const at = text.lastIndexOf(":");
+  if (at <= 0) return { host: text, port: 0 };
+  return { host: text.slice(0, at), port: Number(text.slice(at + 1)) };
+}
+
+// IPv6 字面量转 16 字节（ATYP 0x04 要用）。 "::" 压缩段按 0 补齐，内嵌 IPv4 也认。
+function ipv6ToBytes(host) {
+  const text = host.split("%")[0];
+  const halves = text.split("::");
+  let groups;
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    groups = [...left, ...new Array(8 - left.length - right.length).fill("0"), ...right];
+  } else {
+    groups = text.split(":");
+  }
+  if (groups.length !== 8) throw new ProxyBridgeError("invalid_proxy_url", `IPv6 地址 ${host} 写不全`);
+  const bytes = [];
+  for (const group of groups) {
+    if (group.includes(".")) {
+      const octets = group.split(".").map(Number);
+      if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) throw new ProxyBridgeError("invalid_proxy_url", `IPv6 地址 ${host} 里内嵌的 IPv4 不对`);
+      bytes.push(...octets);
+      continue;
+    }
+    const value = Number.parseInt(group || "0", 16);
+    if (!Number.isFinite(value) || value < 0 || value > 0xffff) throw new ProxyBridgeError("invalid_proxy_url", `IPv6 地址 ${host} 里有非法段`);
+    bytes.push((value >> 8) & 0xff, value & 0xff);
+  }
+  return Buffer.from(bytes);
+}
+
+// RFC 1928 握手 + RFC 1929 用户名/密码认证，返回 { socket, reader }：socket 已连到 target，
+// reader 留着给调用方读后面的 HTTP 响应（SOCKS5 上游跑的是裸 TCP）。
+// 目标地址对非 IP 字面量一律发 ATYP=0x03 域名，由上游代理远程解析：桌面容器本地不查 DNS。
+async function socks5Tunnel(socket, target, credentials, timeoutMs) {
+  const { host, port } = target;
+  const wantsAuth = Boolean(credentials.username || credentials.password);
+  const reader = socketReader(socket);
+  const methods = wantsAuth ? [0x02, 0x00] : [0x00];
+  socket.write(Buffer.from([0x05, methods.length, ...methods]));
+  const hello = await reader.read(2, timeoutMs);
+  if (hello[0] !== 0x05) throw new ProxyBridgeError("upstream_handshake_failed", `上游 SOCKS5 代理版本不对（收到 0x${hello[0].toString(16)}）`);
+  if (hello[1] === 0xff) throw new ProxyBridgeError("upstream_auth_failed", "上游 SOCKS5 代理不接受任何认证方式（这里只支持无认证和用户名/密码）");
+  if (hello[1] === 0x02) {
+    if (!wantsAuth) throw new ProxyBridgeError("upstream_auth_failed", "上游 SOCKS5 代理要用户名/密码认证，但没给凭据");
+    const user = Buffer.from(credentials.username, "utf8");
+    const pass = Buffer.from(credentials.password, "utf8");
+    // RFC 1929 的长度字段只有 1 字节：超了会被上游截断成另一个密码，不如先挡住
+    if (user.length > 255 || pass.length > 255) throw new ProxyBridgeError("invalid_proxy_url", "上游 SOCKS5 代理的用户名或密码超过 255 字节");
+    socket.write(Buffer.concat([Buffer.from([0x01, user.length]), user, Buffer.from([pass.length]), pass]));
+    const verdict = await reader.read(2, timeoutMs);
+    if (verdict[0] !== 0x01) throw new ProxyBridgeError("upstream_handshake_failed", "上游 SOCKS5 代理的认证回复版本不对");
+    if (verdict[1] !== 0x00) throw new ProxyBridgeError("upstream_auth_failed", `上游 SOCKS5 代理拒绝了用户名/密码认证（status 0x${verdict[1].toString(16)}）`);
+  } else if (hello[1] !== 0x00) {
+    throw new ProxyBridgeError("upstream_handshake_failed", `上游 SOCKS5 代理选了这里不支持的认证方式（0x${hello[1].toString(16)}）`);
+  }
+  let address;
+  if (isIpv4(host)) {
+    address = Buffer.concat([Buffer.from([0x01]), Buffer.from(host.split(".").map(Number))]);
+  } else if (isIpv6(host)) {
+    address = Buffer.concat([Buffer.from([0x04]), ipv6ToBytes(host)]);
+  } else {
+    const bytes = Buffer.byteLength(host);
+    if (bytes > 255) throw new ProxyBridgeError("invalid_proxy_url", `目标域名超过 255 字节：${host}`);
+    address = Buffer.concat([Buffer.from([0x03, bytes]), Buffer.from(host, "utf8")]);
+  }
+  socket.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), address, Buffer.from([port >> 8, port & 0xff])]));
+  const head = await reader.read(4, timeoutMs);
+  if (head[0] !== 0x05) throw new ProxyBridgeError("upstream_handshake_failed", "上游 SOCKS5 代理的应答版本不对");
+  if (head[1] !== 0x00) throw new ProxyBridgeError("upstream_connect_failed", `上游 SOCKS5 代理拒绝建立到 ${host}:${port} 的隧道（rep 0x${head[1].toString(16)}）`);
+  const tail = head[3] === 0x01 ? 4 : head[3] === 0x04 ? 16 : head[3] === 0x03 ? 1 + (await reader.read(1, timeoutMs))[0] : -1;
+  if (tail < 0) throw new ProxyBridgeError("upstream_handshake_failed", `上游 SOCKS5 代理应答里地址类型不对（0x${head[3].toString(16)}）`);
+  // 应答里绑定地址后面还有 2 字节绑定端口，得一起吃掉：留着会混进后面的 HTTP 响应头里
+  await reader.read(tail + 2, timeoutMs);
+  return { socket, reader };
+}
+
+// 连上游代理：https 上游走 TLS（可选 options.tls 覆盖，测试里用来传自签 CA）
+function connectUpstream(state) {
+  return new Promise((resolve, reject) => {
+    const secure = state.protocol === "https";
+    const socket = secure
+      ? tls.connect({ host: state.host, port: state.port, servername: isIpv4(state.host) ? undefined : state.host, ...state.tlsOptions })
+      : net.connect({ host: state.host, port: state.port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new ProxyBridgeError("upstream_connect_failed", `连接上游代理 ${state.upstream} 超时`));
+    }, state.timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off("error", onError);
+      socket.off(secure ? "secureConnect" : "connect", onOpen);
+    };
+    const onError = (error) => {
+      cleanup();
+      socket.destroy();
+      reject(new ProxyBridgeError("upstream_connect_failed", `连不上上游代理 ${state.upstream}（${error.code || error.message}）`));
+    };
+    const onOpen = () => {
+      cleanup();
+      resolve(socket);
+    };
+    socket.once("error", onError);
+    socket.once(secure ? "secureConnect" : "connect", onOpen);
+  });
+}
+
+// 上游是 http/https 代理时，CONNECT 转发过去，等它回 2xx 再算隧道建成；返回 { socket, reader }
+async function httpProxyTunnel(socket, target, state) {
+  const reader = socketReader(socket);
+  const auth = state.authHeader ? `${state.authHeader}\r\n` : "";
+  socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
+  const { text } = await reader.readUntil(/\r?\n\r?\n/, state.timeoutMs);
+  const status = Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(text)?.[1] ?? 0);
+  if (status === 407) throw new ProxyBridgeError("upstream_auth_failed", `上游代理拒绝了凭据（407）：${state.upstream}`);
+  if (status < 200 || status > 299) throw new ProxyBridgeError("upstream_connect_failed", `上游代理没有为 ${target} 建隧道（HTTP ${status}）：${state.upstream}`);
+  return { socket, reader };
+}
+
+// 建一条到 target 的隧道：SOCKS5 上游走握手，http/https 上游转发 CONNECT。
+// target 是 { host, port }；返回 { socket, reader}
+async function openTunnel(target, state) {
+  const socket = await connectUpstream(state);
+  try {
+    if (state.protocol === "socks5") return await socks5Tunnel(socket, target, state, state.timeoutMs);
+    return await httpProxyTunnel(socket, `${target.host}:${target.port}`, state);
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}
+
+// 一次只服务一个请求，所以回给客户端的响应头要明说 Connection: close：
+// 不然浏览器以为这条连接还能复用，下次拿它发请求就没人应答了。
+function forceCloseResponseHead(text) {
+  const [headPart] = String(text).split(/\r?\n\r?\n/);
+  const lines = headPart.split(/\r?\n/);
+  const statusLine = lines.shift() ?? "";
+  const headers = [];
+  for (const line of lines) {
+    const at = line.indexOf(":");
+    if (at <= 0) continue;
+    const name = line.slice(0, at).trim().toLowerCase();
+    if (name === "connection") continue;
+    headers.push({ name, value: line.slice(at + 1).trim() });
+  }
+  headers.push({ name: "connection", value: "close" });
+  return `${statusLine}\r\n${serializeHead(headers)}\r\n\r\n`;
+}
+
+// chunked 请求体的终止块扫描：逐帧走，遇到 size 0 再读到空行才算结束。
+// 状态机式推进，内存里不留整个请求体。
+function chunkFrameTracker() {
+  let state = "size";
+  let size = 0;
+  let left = 0;
+  return {
+    feed(chunk) {
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (state === "size") {
+          const end = chunk.indexOf(0x0d, offset); // \r\n 的 \r
+          if (end < 0) return false;
+          const line = chunk.subarray(offset, end).toString("latin1");
+          const parsed = Number.parseInt(line.split(";")[0].trim(), 16);
+          if (!Number.isFinite(parsed) || parsed < 0) throw new ProxyBridgeError("bad_request", "请求体的 chunked 编码不合法");
+          offset = end + 2;
+          size = parsed;
+          left = parsed;
+          state = parsed === 0 ? "trailer" : "data";
+          continue;
+        }
+        if (state === "data") {
+          const take = Math.min(left, chunk.length - offset);
+          offset += take;
+          left -= take;
+          if (left === 0) state = "crlf";
+          continue;
+        }
+        if (state === "crlf") {
+          if (chunk.length - offset < 2) return false;
+          offset += 2;
+          state = "size";
+          continue;
+        }
+        // trailer：读到空行结束
+        const end = chunk.indexOf(0x0d, offset);
+        if (end < 0) return false;
+        if (end === offset) return true; // 空行
+        offset = end + 2;
+      }
+      return false;
+    },
+  };
+}
+
+// 把客户端请求体透传到上游，并在请求体结束时关掉上游写侧。
+// 浏览器 keep-alive 时不会关写侧，不能等它的 FIN，所以按 Content-Length 数满或扫 chunked 终止块。
+function pumpRequestBody(client, up, headers) {
+  const lengthHeader = getHeader(headers, "content-length").trim();
+  const known = /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : null;
+  const chunked = /(^|[\s,])chunked\s*$/i.test(getHeader(headers, "transfer-encoding"));
+  // 没有请求体就什么都不做，尤其不能半关上游写侧：有些代理收到 FIN 就当请求结束、
+  // 直接把连接关掉，响应就回不来了。请求体有多长由请求头说明，不需要靠 FIN 表达。
+  if (!chunked && !(known > 0)) return;
+  const tracker = chunked ? chunkFrameTracker() : null;
+  let remaining = known;
+  const done = () => {
+    if (!up.destroyed && !up.writableEnded) up.end();
+  };
+  const onData = (chunk) => {
+    if (up.destroyed) {
+      client.removeListener("data", onData);
+      return;
+    }
+    if (tracker) {
+      try {
+        if (tracker.feed(chunk)) {
+          client.removeListener("data", onData);
+          done();
+          return;
+        }
+      } catch (error) {
+        client.removeListener("data", onData);
+        client.destroy(error);
+        return;
+      }
+    } else if (remaining !== null) {
+      remaining -= chunk.length;
+      if (remaining <= 0) {
+        client.removeListener("data", onData);
+        done();
+        return;
+      }
+    }
+    if (!up.write(chunk)) client.pause();
+  };
+  client.on("data", onData);
+  client.on("end", () => {
+    client.removeListener("data", onData);
+    done();
+  });
+  up.on("drain", () => client.resume());
+  client.resume(); // detach 时 pause 过，得恢复才收得到请求体
+}
+
+/**
+ * 起一个本地代理桥：只监听 127.0.0.1 的随机端口，浏览器那边无认证，
+ * 上游按 parsed 协议连（http/https 注入 Basic，socks5 走 RFC 1928 + 1929）。
+ * 返回 { localUrl, port, info, close() }；info 是脱敏展示结构，不含凭据。
+ * options：timeoutMs（连上游与等上游应答的超时）、tls（覆盖 TLS 选项，测试传自签 CA）、
+ * onError（上游失败的脱敏错误回调，给调用方记日志用）。
+ */
+export async function createProxyBridge(upstreamUrl, options = {}) {
+  const parsed = parseProxyUrl(upstreamUrl);
+  const state = {
+    protocol: parsed.protocol,
+    host: parsed.host,
+    port: parsed.port,
+    upstream: parsed.upstream,
+    timeoutMs: Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TIMEOUT_MS,
+    tlsOptions: options.tls && typeof options.tls === "object" ? { ...options.tls } : {},
+    // 凭据只活在这里的闭包里：不落盘、不进命令行、不进日志
+    username: parsed.username,
+    password: parsed.password,
+    authHeader: parsed.hasAuth ? `Proxy-Authorization: Basic ${Buffer.from(`${parsed.username}:${parsed.password}`, "utf8").toString("base64")}` : "",
+  };
+  const active = new Set();
+  let closed = false;
+  const describe = (error) => new ProxyBridgeError(error?.code ?? "proxy_bridge_failed", redactProxySecrets(error?.message ?? String(error), state));
+  const report = (error) => {
+    if (typeof options.onError === "function") options.onError(describe(error));
+    return error;
+  };
+
+  async function serveConnect(socket, request) {
+    const { host, port } = parseConnectTarget(request.target);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      reply(socket, 400, "Bad Request");
+      socket.destroy();
+      return;
+    }
+    let opened;
+    try {
+      opened = await openTunnel({ host, port }, state);
+    } catch (error) {
+      report(error);
+      reply(socket, 502, "Bad Gateway");
+      socket.destroy();
+      return;
+    }
+    const tunnel = opened.socket;
+    if (socket.destroyed) {
+      tunnel.destroy();
+      return;
+    }
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    // 握手之后上游可能已经回了字节（比如 TLS 的 ServerHello），先补写给浏览器再透传
+    const leftover = detach(opened.reader, tunnel, socket);
+    if (leftover.length) socket.write(leftover);
+    tunnel.pipe(socket);
+    socket.pipe(tunnel);
+    socket.on("error", () => tunnel.destroy());
+    tunnel.on("error", () => socket.destroy());
+    socket.on("close", () => tunnel.destroy());
+    tunnel.on("close", () => socket.destroy());
+  }
+
+  async function servePlain(socket, request, leftover) {
+    let target;
+    try {
+      target = new URL(request.target);
+    } catch {
+      reply(socket, 400, "Bad Request");
+      socket.destroy();
+      return;
+    }
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      reply(socket, 400, "Bad Request");
+      socket.destroy();
+      return;
+    }
+    // 入站的 Proxy-Authorization 一律丢掉：本地桥不认认证，上游用什么由桥决定。
+    let headers = removeHeaders(request.headers, HOP_BY_HOP);
+    if (!getHeader(headers, "host")) headers = setHeader(headers, "host", target.host);
+    // SOCKS5 上游拿到的是裸 TCP，request-target 得写成路径形态
+    const requestTarget = state.protocol === "socks5" ? `${target.pathname}${target.search}` : request.target;
+    const lines = [`${request.method} ${requestTarget} HTTP/1.1`, ...headers.map((h) => `${h.name}: ${h.value}`)];
+    if (state.authHeader) lines.push(state.authHeader); // 认证头必须在空行之前
+    const head = `${lines.join("\r\n")}\r\n\r\n`;
+
+    let up;
+    let opened = null;
+    try {
+      if (state.protocol === "socks5") {
+        const targetPort = target.port ? Number(target.port) : target.protocol === "https:" ? 443 : 80;
+        // URL 里的 IPv6 字面量带方括号，SOCKS5 的地址字段要裸地址
+        const targetHost = target.hostname.replace(/^\[(.*)\]$/, "$1");
+        opened = await openTunnel({ host: targetHost, port: targetPort }, state);
+        up = opened.socket;
+      } else {
+        up = await connectUpstream(state);
+      }
+    } catch (error) {
+      report(error);
+      reply(socket, 502, "Bad Gateway");
+      socket.destroy();
+      return;
+    }
+    socket.on("close", () => up.destroy());
+    up.on("error", () => socket.destroy());
+    const reader = opened ? opened.reader : socketReader(up);
+    let responded = false;
+    try {
+      up.write(Buffer.concat([Buffer.from(head, "latin1"), leftover]));
+      pumpRequestBody(socket, up, request.headers);
+      const { text } = await reader.readUntil(/\r?\n\r?\n/, state.timeoutMs);
+      const status = Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(text)?.[1] ?? 0);
+      if (status === 407) throw new ProxyBridgeError("upstream_auth_failed", `上游代理拒绝了凭据（407）：${state.upstream}`);
+      if (!status) throw new ProxyBridgeError("upstream_bad_response", `上游代理的响应不是 HTTP（${state.upstream}）`);
+      socket.write(forceCloseResponseHead(text));
+      responded = true;
+      // 响应头之后的字节直接透传给浏览器，不再进缓冲
+      const rest = detach(reader, up, socket);
+      if (rest.length) socket.write(rest);
+      up.pipe(socket);
+    } catch (error) {
+      if (responded) {
+        // 响应头已经出去了，后面的断开不再当失败报，也不用再回 502
+        up.destroy();
+        socket.destroy();
+        return;
+      }
+      report(error);
+      up.destroy();
+      if (!socket.destroyed) reply(socket, 502, "Bad Gateway");
+      socket.destroy();
+    }
+  }
+
+  async function serveConnection(socket) {
+    const reader = socketReader(socket);
+    try {
+      const { text } = await reader.readUntil(/\r?\n\r?\n/, state.timeoutMs);
+      if (text.length > MAX_HEAD_BYTES) throw new ProxyBridgeError("bad_request", "代理请求头超过 64 KiB");
+      const request = parseHead(text);
+      if (!request) throw new ProxyBridgeError("bad_request", "代理请求行不合法");
+      const leftover = detach(reader, socket);
+      if (request.method === "CONNECT") await serveConnect(socket, request);
+      else await servePlain(socket, request, leftover);
+    } catch (error) {
+      if (!socket.destroyed) reply(socket, error.code === "bad_request" ? 400 : 502, error.code === "bad_request" ? "Bad Request" : "Bad Gateway");
+      socket.destroy();
+    }
+  }
+
+  const server = net.createServer((socket) => {
+    active.add(socket);
+    socket.on("close", () => active.delete(socket));
+    socket.on("error", () => socket.destroy());
+    serveConnection(socket);
+  });
+
+  await new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off("error", onError);
+      reject(new ProxyBridgeError("bridge_listen_failed", `本地代理桥监听失败：${error.message}`));
+    };
+    server.once("error", onError);
+    server.listen(0, LOOPBACK, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
+
+  const port = server.address().port;
+  return {
+    localUrl: `http://${LOOPBACK}:${port}`,
+    port,
+    info: parsed.info,
+    /** 停监听、销毁所有活跃隧道，并把闭包里的凭据引用清掉。可重复调用。 */
+    async close() {
+      if (closed) return;
+      closed = true;
+      for (const socket of active) socket.destroy();
+      active.clear();
+      await new Promise((resolve) => server.close(resolve));
+      state.username = "";
+      state.password = "";
+      state.authHeader = "";
+      parsed.username = "";
+      parsed.password = "";
+      parsed.hasAuth = false;
+      parsed.info.hasAuth = false;
+    },
+  };
+}

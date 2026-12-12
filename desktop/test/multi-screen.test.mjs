@@ -8,12 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { WebSocket } from "../desktopd/node_modules/ws/wrapper.mjs";
+import { WebSocket } from "ws";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.resolve(__dirname, "../desktopd/server.mjs");
 const DOCK_BROWSER_PATH = path.resolve(__dirname, "../desktopd/dock-browser.mjs");
-const WS_MODULE_PATH = path.resolve(__dirname, "../desktopd/node_modules/ws/wrapper.mjs");
+const WS_MODULE_URL = import.meta.resolve("ws");
 
 function cleanProxyEnv(base = process.env) {
   const env = { ...base };
@@ -148,7 +148,7 @@ process.exit(0);
     `#!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { WebSocketServer } from ${JSON.stringify(WS_MODULE_PATH)};
+import { WebSocketServer } from ${JSON.stringify(WS_MODULE_URL)};
 
 const args = process.argv.slice(2);
 const userDirArg = args.find((a) => a.startsWith("--user-data-dir="));

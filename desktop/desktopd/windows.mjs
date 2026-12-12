@@ -1,7 +1,16 @@
 // 屏幕级非浏览器 GUI 窗口控制、裁剪/缩放截图与定向输入模块（P2B-4）。
 // 所有 X11 命令通过 run(cmd, argv) 以独立参数执行，绝不经 shell 拼接。
-// 截图裁剪与等比缩小使用 Node 内置 node:zlib 纯 JS PNG 编解码实现，零额外依赖。
-import zlib from "node:zlib";
+// 截图裁剪与等比缩小复用 Node 22 内置 node:zlib 与 node:worker_threads（零额外依赖），
+// 高分辨率图像处理运行在独立 Worker 线程，不阻塞 desktopd 主事件循环与 VNC/CDP 转发。
+import { Worker } from "node:worker_threads";
+import {
+  PngError,
+  decodePng as decodePngCore,
+  encodePng as encodePngCore,
+  planScreenshotProcessing,
+  processScreenshotPngCore,
+  readPngHeader as readPngHeaderCore,
+} from "./png-worker.mjs";
 
 export class WindowError extends Error {
   constructor(status, code, message) {
@@ -81,361 +90,302 @@ export function hasNonAscii(text) {
   return typeof text === "string" && NON_ASCII_RE.test(text);
 }
 
-// ---------- 纯 JS PNG 读取 / 裁剪 / 等比缩小 / 编码 ----------
+// ---------- PNG 读取 / 裁剪 / 等比缩小 / Worker 线程异步池 ----------
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_WORKER_URL = new URL("./png-worker.mjs", import.meta.url);
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[n] = c >>> 0;
+function wrapPngError(err) {
+  if (err instanceof WindowError) return err;
+  if (err instanceof PngError || (err && typeof err.status === "number" && typeof err.code === "string")) {
+    return new WindowError(err.status, err.code, String(err.message || err));
   }
-  return table;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function makeChunk(type, data) {
-  const typeBuf = Buffer.from(type, "ascii");
-  const lenBuf = Buffer.alloc(4);
-  lenBuf.writeUInt32BE(data.length, 0);
-  const crcInput = Buffer.concat([typeBuf, data]);
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
-  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
+  return new WindowError(500, "screenshot_failed", String(err?.message || err));
 }
 
 /** 快速读取 PNG IHDR 元信息（无需解压像素）。 */
 export function readPngHeader(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new WindowError(500, "invalid_png", "截图输出不是有效的 PNG 图像。");
+  try {
+    return readPngHeaderCore(buf);
+  } catch (err) {
+    throw wrapPngError(err);
   }
-  const ihdrLen = buf.readUInt32BE(8);
-  const ihdrType = buf.subarray(12, 16).toString("ascii");
-  if (ihdrType !== "IHDR" || ihdrLen < 13 || buf.length < 16 + ihdrLen + 4) {
-    throw new WindowError(500, "invalid_png", "PNG 缺少有效的 IHDR 头。");
-  }
-  const width = buf.readUInt32BE(16);
-  const height = buf.readUInt32BE(20);
-  const bitDepth = buf[24];
-  const colorType = buf[25];
-  const compression = buf[26];
-  const filterMethod = buf[27];
-  const interlace = buf[28];
-  if (width === 0 || height === 0) {
-    throw new WindowError(500, "invalid_png", "PNG 尺寸无效。");
-  }
-  return { width, height, bitDepth, colorType, compression, filterMethod, interlace };
 }
 
-/** 解码非隔行 PNG（支持灰度/RGB/调色板/灰+透明/RGBA，1/2/4/8 位）为 RGBA 或 RGB 像素数组。 */
-export function decodePng(buf) {
-  const header = readPngHeader(buf);
-  const { width, height, bitDepth, colorType, compression, filterMethod, interlace } = header;
-  if (compression !== 0 || filterMethod !== 0 || interlace !== 0) {
-    throw new WindowError(500, "unsupported_png", "不支持隔行或非标准压缩的 PNG 截图。");
-  }
-  if (![0, 2, 3, 4, 6].includes(colorType)) {
-    throw new WindowError(500, "unsupported_png", `不支持的 PNG 色彩类型：${colorType}`);
-  }
-  const validDepths = colorType === 0 || colorType === 3 ? [1, 2, 4, 8] : [8];
-  if (!validDepths.includes(bitDepth)) {
-    throw new WindowError(500, "unsupported_png", `不支持的 PNG 位深：${bitDepth}`);
-  }
-
-  let offset = 8;
-  const idatChunks = [];
-  let palette = null;
-  let trns = null;
-  while (offset + 12 <= buf.length) {
-    const length = buf.readUInt32BE(offset);
-    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd + 4 > buf.length) {
-      throw new WindowError(500, "invalid_png", "PNG 数据块截断。");
-    }
-    const chunkData = buf.subarray(dataStart, dataEnd);
-    if (type === "IDAT") idatChunks.push(chunkData);
-    else if (type === "PLTE") palette = chunkData;
-    else if (type === "tRNS") trns = chunkData;
-    else if (type === "IEND") break;
-    offset = dataEnd + 4;
-  }
-  if (!idatChunks.length) {
-    throw new WindowError(500, "invalid_png", "PNG 缺少 IDAT 数据块。");
-  }
-
-  const samplesPerPixel = colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
-  const bitsPerPixel = samplesPerPixel * bitDepth;
-  const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
-  const rowBytes = Math.ceil((width * bitsPerPixel) / 8);
-
-  let inflated;
+/** 解码非隔行 PNG（支持灰度/RGB/调色板/灰+透明/RGBA，1/2/4/8 位）为 RGB 或 RGBA 像素数组。 */
+export function decodePng(buf, crop = null) {
   try {
-    inflated = zlib.inflateSync(Buffer.concat(idatChunks));
-  } catch (error) {
-    throw new WindowError(500, "invalid_png", `PNG 解压失败：${error.message || error}`);
+    return decodePngCore(buf, crop);
+  } catch (err) {
+    throw wrapPngError(err);
   }
-  if (inflated.length < height * (rowBytes + 1)) {
-    throw new WindowError(500, "invalid_png", "PNG 解压后像素长度不足。");
-  }
-
-  const unfiltered = new Uint8Array(height * rowBytes);
-  for (let y = 0; y < height; y++) {
-    const srcRowStart = y * (rowBytes + 1);
-    const filter = inflated[srcRowStart];
-    const dstRowStart = y * rowBytes;
-    const prevRowStart = (y - 1) * rowBytes;
-    for (let x = 0; x < rowBytes; x++) {
-      const raw = inflated[srcRowStart + 1 + x];
-      const left = x >= bpp ? unfiltered[dstRowStart + x - bpp] : 0;
-      const up = y > 0 ? unfiltered[prevRowStart + x] : 0;
-      const upLeft = y > 0 && x >= bpp ? unfiltered[prevRowStart + x - bpp] : 0;
-      let val;
-      if (filter === 0) val = raw;
-      else if (filter === 1) val = (raw + left) & 0xff;
-      else if (filter === 2) val = (raw + up) & 0xff;
-      else if (filter === 3) val = (raw + ((left + up) >>> 1)) & 0xff;
-      else if (filter === 4) val = (raw + paethPredictor(left, up, upLeft)) & 0xff;
-      else throw new WindowError(500, "invalid_png", `不支持的 PNG 行滤波器：${filter}`);
-      unfiltered[dstRowStart + x] = val;
-    }
-  }
-
-  // 直接输出 RGB（3 通道）或 RGBA（4 通道），方便裁剪与缩放并保留透明信息
-  const hasAlpha = colorType === 4 || colorType === 6 || (colorType === 3 && Boolean(trns));
-  const channels = hasAlpha ? 4 : 3;
-  const pixels = new Uint8Array(width * height * channels);
-
-  if (colorType === 2 && bitDepth === 8) {
-    pixels.set(unfiltered);
-    return { width, height, channels: 3, pixels };
-  }
-  if (colorType === 6 && bitDepth === 8) {
-    pixels.set(unfiltered);
-    return { width, height, channels: 4, pixels };
-  }
-
-  const mask = (1 << bitDepth) - 1;
-  const maxVal = mask;
-  for (let y = 0; y < height; y++) {
-    const rowOff = y * rowBytes;
-    for (let x = 0; x < width; x++) {
-      const dstOff = (y * width + x) * channels;
-      if (colorType === 0) {
-        let sample;
-        if (bitDepth === 8) {
-          sample = unfiltered[rowOff + x];
-        } else {
-          const bitIdx = x * bitDepth;
-          const byte = unfiltered[rowOff + (bitIdx >>> 3)];
-          const shift = 8 - bitDepth - (bitIdx & 7);
-          sample = Math.round((((byte >>> shift) & mask) * 255) / maxVal);
-        }
-        pixels[dstOff] = sample;
-        pixels[dstOff + 1] = sample;
-        pixels[dstOff + 2] = sample;
-      } else if (colorType === 4) {
-        const g = unfiltered[rowOff + x * 2];
-        const a = unfiltered[rowOff + x * 2 + 1];
-        pixels[dstOff] = g;
-        pixels[dstOff + 1] = g;
-        pixels[dstOff + 2] = g;
-        pixels[dstOff + 3] = a;
-      } else if (colorType === 3) {
-        if (!palette) throw new WindowError(500, "invalid_png", "调色板 PNG 缺少 PLTE 数据块。");
-        let idx;
-        if (bitDepth === 8) {
-          idx = unfiltered[rowOff + x];
-        } else {
-          const bitIdx = x * bitDepth;
-          const byte = unfiltered[rowOff + (bitIdx >>> 3)];
-          const shift = 8 - bitDepth - (bitIdx & 7);
-          idx = (byte >>> shift) & mask;
-        }
-        const pOff = idx * 3;
-        pixels[dstOff] = pOff + 2 < palette.length ? palette[pOff] : 0;
-        pixels[dstOff + 1] = pOff + 2 < palette.length ? palette[pOff + 1] : 0;
-        pixels[dstOff + 2] = pOff + 2 < palette.length ? palette[pOff + 2] : 0;
-        if (hasAlpha) {
-          pixels[dstOff + 3] = trns && idx < trns.length ? trns[idx] : 255;
-        }
-      }
-    }
-  }
-  return { width, height, channels, pixels };
 }
 
 /** 编码 RGB(3) 或 RGBA(4) 像素数组为标准 PNG Buffer。 */
-export function encodePng(pixels, width, height, channels = 3) {
-  const colorType = channels === 4 ? 6 : 2;
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bitDepth
-  ihdr[9] = colorType;
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
-
-  const rowBytes = width * channels;
-  const raw = Buffer.alloc(height * (rowBytes + 1));
-  // 使用 Sub 滤波器（filter=1），UI 截图的水平色块压缩率显著高于 filter=0 且速度很快
-  for (let y = 0; y < height; y++) {
-    const srcRow = y * rowBytes;
-    const dstRow = y * (rowBytes + 1);
-    raw[dstRow] = 1;
-    for (let x = 0; x < rowBytes; x++) {
-      const left = x >= channels ? pixels[srcRow + x - channels] : 0;
-      raw[dstRow + 1 + x] = (pixels[srcRow + x] - left) & 0xff;
-    }
+export function encodePng(pixels, width, height, channels = 3, opts) {
+  try {
+    return encodePngCore(pixels, width, height, channels, opts);
+  } catch (err) {
+    throw wrapPngError(err);
   }
-  const compressed = zlib.deflateSync(raw, { level: 6 });
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    makeChunk("IHDR", ihdr),
-    makeChunk("IDAT", compressed),
-    makeChunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
-function cropPixels(decoded, crop) {
-  const { width, channels, pixels } = decoded;
-  const out = new Uint8Array(crop.width * crop.height * channels);
-  const srcStride = width * channels;
-  const dstStride = crop.width * channels;
-  for (let y = 0; y < crop.height; y++) {
-    const srcStart = (crop.y + y) * srcStride + crop.x * channels;
-    out.set(pixels.subarray(srcStart, srcStart + dstStride), y * dstStride);
-  }
-  return { width: crop.width, height: crop.height, channels, pixels: out };
-}
-
-/** 面积加权盒式缩放（Area Averaging），下采样文字与 UI 界面线条更清晰无锯齿。 */
-function downscalePixels(image, targetW, targetH) {
-  const { width: srcW, height: srcH, channels, pixels: src } = image;
-  const dst = new Uint8Array(targetW * targetH * channels);
-  const scaleX = srcW / targetW;
-  const scaleY = srcH / targetH;
-  const acc = new Float64Array(channels);
-
-  for (let dy = 0; dy < targetH; dy++) {
-    const sy0 = dy * scaleY;
-    const sy1 = Math.min(srcH, (dy + 1) * scaleY);
-    const iy0 = Math.floor(sy0);
-    const iy1 = Math.min(srcH - 1, Math.ceil(sy1) - 1);
-
-    for (let dx = 0; dx < targetW; dx++) {
-      const sx0 = dx * scaleX;
-      const sx1 = Math.min(srcW, (dx + 1) * scaleX);
-      const ix0 = Math.floor(sx0);
-      const ix1 = Math.min(srcW - 1, Math.ceil(sx1) - 1);
-
-      acc.fill(0);
-      let weightSum = 0;
-      for (let sy = iy0; sy <= iy1; sy++) {
-        const wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
-        if (wy <= 0) continue;
-        const rowOff = sy * srcW * channels;
-        for (let sx = ix0; sx <= ix1; sx++) {
-          const wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
-          if (wx <= 0) continue;
-          const w = wx * wy;
-          weightSum += w;
-          const pOff = rowOff + sx * channels;
-          for (let c = 0; c < channels; c++) acc[c] += src[pOff + c] * w;
-        }
-      }
-
-      const dstOff = (dy * targetW + dx) * channels;
-      const inv = weightSum > 0 ? 1 / weightSum : 0;
-      for (let c = 0; c < channels; c++) {
-        dst[dstOff + c] = Math.max(0, Math.min(255, Math.round(acc[c] * inv)));
-      }
-    }
-  }
-  return { width: targetW, height: targetH, channels, pixels: dst };
 }
 
 /**
- * 对 PNG 进行可选裁剪与按 maxWidth 等比缩小。
- * 未裁剪且未触发缩小时走快路径，原样返回原始 PNG 字节流。
+ * 同步执行 PNG 裁剪与等比缩小（保留供单元测试与直接调用）。
+ * 服务端在线截图请使用 processScreenshotPngAsync / worker pool，避免阻塞主事件循环。
  */
-export function processScreenshotPng(pngBuffer, { crop = null, maxWidth = null } = {}) {
-  const header = readPngHeader(pngBuffer);
-  const screenW = header.width;
-  const screenH = header.height;
+export function processScreenshotPng(pngBuffer, opts = {}) {
+  try {
+    return processScreenshotPngCore(pngBuffer, opts);
+  } catch (err) {
+    throw wrapPngError(err);
+  }
+}
 
-  const originX = crop ? crop.x : 0;
-  const originY = crop ? crop.y : 0;
-  const sourceW = crop ? crop.width : screenW;
-  const sourceH = crop ? crop.height : screenH;
+/**
+ * 创建受限并发的 PNG 处理 Worker 线程池：
+ * - 无需裁剪和缩放时在主线程 O(1) 走快路径原样返回，零 Worker 开销；
+ * - 需要裁剪/缩放时交由后台 Worker 线程异步处理，彻底避免阻塞 desktopd 主事件循环；
+ * - 限制最大并发 Worker 数与等待队列深度，防止高分屏并发截图撑爆内存；
+ * - Worker 空闲自动退出并 unref()，不阻碍进程正常退出。
+ */
+export function createScreenshotWorkerPool({
+  maxWorkers = 2,
+  maxQueue = 16,
+  idleTimeoutMs = 15_000,
+  taskTimeoutMs = 30_000,
+} = {}) {
+  const slots = new Set();
+  const queue = [];
+  let closed = false;
+  let nextTaskId = 1;
 
-  if (originX < 0 || originY < 0 || sourceW < 1 || sourceH < 1 || originX + sourceW > screenW || originY + sourceH > screenH) {
-    throw new WindowError(400, "bad_request", `裁剪区域超出截图尺寸（${screenW}x${screenH}）。`);
+  function clearIdleTimer(slot) {
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = null;
+    }
   }
 
-  const needsCrop = Boolean(crop && (originX !== 0 || originY !== 0 || sourceW !== screenW || sourceH !== screenH));
-  const needsScale = Boolean(maxWidth && sourceW > maxWidth);
+  function scheduleIdleTimer(slot) {
+    clearIdleTimer(slot);
+    if (idleTimeoutMs <= 0 || closed) return;
+    slot.idleTimer = setTimeout(() => {
+      if (slot.busy) return;
+      terminateSlot(slot);
+    }, idleTimeoutMs);
+    slot.idleTimer.unref?.();
+  }
 
-  if (!needsCrop && !needsScale) {
-    return {
-      png: pngBuffer,
-      screen: { width: screenW, height: screenH },
-      origin: { x: 0, y: 0 },
-      source: { width: screenW, height: screenH },
-      output: { width: screenW, height: screenH },
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
+  function terminateSlot(slot) {
+    clearIdleTimer(slot);
+    slots.delete(slot);
+    try {
+      void slot.worker.terminate();
+    } catch {}
+  }
+
+  function finishTask(slot, task, err, result) {
+    if (task.settled) return;
+    task.settled = true;
+    if (task.timer) clearTimeout(task.timer);
+    if (slot.current === task) {
+      slot.current = null;
+      slot.busy = false;
+    }
+    if (err) task.reject(err);
+    else task.resolve(result);
+    if (!closed && slots.has(slot) && !slot.exited) {
+      if (queue.length > 0) dispatchToSlot(slot, queue.shift());
+      else scheduleIdleTimer(slot);
+    } else if (!closed) {
+      pumpQueue();
+    }
+  }
+
+  function spawnSlot() {
+    // 显式清空 execArgv，避免继承父进程的 --input-type=module / --test 等参数导致 Worker 启动失败
+    const worker = new Worker(PNG_WORKER_URL, { execArgv: [] });
+    worker.unref();
+    const slot = { worker, busy: false, exited: false, current: null, idleTimer: null };
+    slots.add(slot);
+
+    worker.on("message", (msg) => {
+      const task = slot.current;
+      if (!task || !msg || msg.id !== task.id) return;
+      if (msg.ok && msg.result) {
+        const rawOut = msg.result.png;
+        const png = Buffer.isBuffer(rawOut)
+          ? rawOut
+          : Buffer.from(rawOut.buffer, rawOut.byteOffset, rawOut.byteLength);
+        finishTask(slot, task, null, { ...msg.result, png });
+      } else {
+        const errInfo = msg.error || {};
+        finishTask(
+          slot,
+          task,
+          new WindowError(
+            typeof errInfo.status === "number" ? errInfo.status : 500,
+            typeof errInfo.code === "string" ? errInfo.code : "screenshot_failed",
+            String(errInfo.message || "截图处理失败。"),
+          ),
+        );
+      }
+    });
+
+    const handleWorkerFailure = (reason) => {
+      slot.exited = true;
+      const task = slot.current;
+      terminateSlot(slot);
+      if (task) {
+        finishTask(slot, task, new WindowError(500, "screenshot_failed", reason));
+      } else if (!closed) {
+        pumpQueue();
+      }
     };
+
+    worker.on("error", (err) => handleWorkerFailure(`截图处理线程异常：${err?.message || err}`));
+    worker.on("exit", (code) => {
+      if (slot.exited) return;
+      handleWorkerFailure(code === 0 ? "截图处理线程已退出。" : `截图处理线程意外退出（code=${code}）。`);
+    });
+
+    return slot;
   }
 
-  let img = decodePng(pngBuffer);
-  if (needsCrop) {
-    img = cropPixels(img, { x: originX, y: originY, width: sourceW, height: sourceH });
+  function dispatchToSlot(slot, task) {
+    clearIdleTimer(slot);
+    slot.busy = true;
+    slot.current = task;
+    task.timer = setTimeout(() => {
+      slot.exited = true;
+      terminateSlot(slot);
+      finishTask(slot, task, new WindowError(504, "screenshot_timeout", "截图裁剪/缩放处理超时。"));
+    }, taskTimeoutMs);
+    task.timer.unref?.();
+    try {
+      slot.worker.postMessage({
+        id: task.id,
+        pngBuffer: task.pngBuffer,
+        crop: task.crop,
+        maxWidth: task.maxWidth,
+        level: task.level,
+      });
+    } catch (err) {
+      slot.exited = true;
+      terminateSlot(slot);
+      finishTask(slot, task, new WindowError(500, "screenshot_failed", `向截图处理线程发送数据失败：${err?.message || err}`));
+    }
   }
-  let outW = sourceW;
-  let outH = sourceH;
-  if (needsScale) {
-    outW = maxWidth;
-    outH = Math.max(1, Math.round((sourceH * outW) / sourceW));
-    img = downscalePixels(img, outW, outH);
+
+  function pumpQueue() {
+    if (closed || queue.length === 0) return;
+    for (const slot of slots) {
+      if (!slot.busy && !slot.exited && queue.length > 0) {
+        dispatchToSlot(slot, queue.shift());
+      }
+    }
+    while (queue.length > 0 && slots.size < maxWorkers) {
+      const slot = spawnSlot();
+      dispatchToSlot(slot, queue.shift());
+    }
   }
-  const png = encodePng(img.pixels, img.width, img.height, img.channels);
-  const scaleX = Number((outW / sourceW).toFixed(6));
-  const scaleY = Number((outH / sourceH).toFixed(6));
+
+  async function process(pngBuffer, { crop = null, maxWidth = null, level = 3 } = {}) {
+    let plan;
+    try {
+      plan = planScreenshotProcessing(pngBuffer, { crop, maxWidth });
+    } catch (err) {
+      throw wrapPngError(err);
+    }
+
+    // 无需裁剪且无需缩小：主线程零拷贝直出，不唤醒 Worker
+    if (!plan.needsCrop && !plan.needsScale) {
+      return {
+        png: pngBuffer,
+        screen: { width: plan.screenW, height: plan.screenH },
+        origin: { x: 0, y: 0 },
+        source: { width: plan.screenW, height: plan.screenH },
+        output: { width: plan.screenW, height: plan.screenH },
+        scale: 1,
+        scaleX: 1,
+        scaleY: 1,
+      };
+    }
+
+    if (closed) {
+      throw new WindowError(503, "screenshot_closed", "截图处理服务正在关闭。");
+    }
+    if (queue.length >= maxQueue) {
+      throw new WindowError(503, "screenshot_busy", "当前高分辨率截图处理任务过多，请稍后重试。");
+    }
+
+    return await new Promise((resolve, reject) => {
+      const task = {
+        id: nextTaskId++,
+        pngBuffer,
+        crop: plan.effectiveCrop,
+        maxWidth: plan.needsScale ? maxWidth : null,
+        level,
+        settled: false,
+        timer: null,
+        resolve,
+        reject,
+      };
+      queue.push(task);
+      pumpQueue();
+    });
+  }
+
+  async function close() {
+    if (closed) return;
+    closed = true;
+    while (queue.length > 0) {
+      const task = queue.shift();
+      if (!task.settled) {
+        task.settled = true;
+        task.reject(new WindowError(503, "screenshot_closed", "截图处理服务正在关闭。"));
+      }
+    }
+    const terminations = [];
+    for (const slot of [...slots]) {
+      clearIdleTimer(slot);
+      slot.exited = true;
+      const task = slot.current;
+      slot.current = null;
+      slot.busy = false;
+      if (task && !task.settled) {
+        task.settled = true;
+        if (task.timer) clearTimeout(task.timer);
+        task.reject(new WindowError(503, "screenshot_closed", "截图处理服务正在关闭。"));
+      }
+      slots.delete(slot);
+      terminations.push(slot.worker.terminate().catch(() => {}));
+    }
+    await Promise.allSettled(terminations);
+  }
+
   return {
-    png,
-    screen: { width: screenW, height: screenH },
-    origin: { x: originX, y: originY },
-    source: { width: sourceW, height: sourceH },
-    output: { width: outW, height: outH },
-    scale: scaleX,
-    scaleX,
-    scaleY,
+    process,
+    close,
+    stats: () => ({ workers: slots.size, busy: [...slots].filter((s) => s.busy).length, queued: queue.length }),
   };
+}
+
+let defaultWorkerPool = null;
+
+/** 异步非阻塞处理 PNG 裁剪与等比缩小（复用模块级懒启动 Worker 池）。 */
+export function processScreenshotPngAsync(pngBuffer, opts = {}) {
+  if (!defaultWorkerPool) {
+    defaultWorkerPool = createScreenshotWorkerPool();
+  }
+  return defaultWorkerPool.process(pngBuffer, opts);
+}
+
+export async function closeDefaultScreenshotWorkers() {
+  if (!defaultWorkerPool) return;
+  const pool = defaultWorkerPool;
+  defaultWorkerPool = null;
+  await pool.close();
 }
 
 // ---------- X11 输出解析 ----------
@@ -810,7 +760,10 @@ export function createWindowController({
   captureRawPng,
   executeInputActionsUnlocked,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  screenshotWorkerPool = null,
 }) {
+  const ownsWorkerPool = !screenshotWorkerPool;
+  const workerPool = screenshotWorkerPool || createScreenshotWorkerPool();
   async function getActiveWindowId() {
     const active = await run("xdotool", ["getactivewindow"], { timeoutMs: 5000 });
     if (active.code !== 0) return null;
@@ -1022,16 +975,26 @@ export function createWindowController({
     const { width: displayWidth, height: displayHeight } = getDisplaySize();
     const opts = parseScreenshotQuery(searchParams, displayWidth, displayHeight);
 
-    const runCapture = async () => {
+    // 阶段 1：X11 采集（仅聚焦指定窗口时进同屏串行队列；若已是活跃非最小化窗口则跳过冗余聚焦与重绘等待）
+    const capturePhase = async () => {
       let targetWindow = null;
       if (opts.windowId) {
-        targetWindow = opts.focus
-          ? await focusWindowUnlocked(opts.windowId)
-          : await resolveTargetWindow(opts.windowId);
-        if (targetWindow.minimized) {
-          throw new WindowError(409, "window_minimized", `窗口 ${targetWindow.id} 处于最小化状态，无法截图；请先聚焦或省略 focus=0。`);
+        const initial = await resolveTargetWindow(opts.windowId);
+        if (!opts.focus) {
+          targetWindow = initial;
+          if (targetWindow.minimized) {
+            throw new WindowError(409, "window_minimized", `窗口 ${targetWindow.id} 处于最小化状态，无法截图；请先聚焦或省略 focus=0。`);
+          }
+        } else if (initial.active && !initial.minimized) {
+          // 活跃且未最小化的窗口免去冗余 wmctrl 切换和 80ms 等待，直接抓图
+          targetWindow = initial;
+        } else {
+          targetWindow = await focusWindowUnlocked(opts.windowId);
+          if (targetWindow.minimized) {
+            throw new WindowError(409, "window_minimized", `窗口 ${targetWindow.id} 处于最小化状态，无法截图；请先聚焦或省略 focus=0。`);
+          }
+          await sleep(80);
         }
-        if (opts.focus) await sleep(80);
       }
 
       const rawPng = await captureRawPng();
@@ -1039,7 +1002,7 @@ export function createWindowController({
 
       let crop = null;
       if (targetWindow) {
-        // 截前再次确认窗口未在聚焦等待期被挪动或消失（若已消失直接报错）
+        // 截前再次确认窗口未在等待期被挪动或消失（若已消失直接报错）
         const fresh = await resolveTargetWindow(targetWindow.id);
         if (fresh.minimized) {
           throw new WindowError(409, "window_minimized", `窗口 ${fresh.id} 处于最小化状态，无法截图。`);
@@ -1060,35 +1023,40 @@ export function createWindowController({
         crop = opts.region;
       }
 
-      const processed = processScreenshotPng(rawPng, { crop, maxWidth: opts.maxWidth });
-      const meta = {
-        mode: targetWindow ? "window" : opts.region ? "region" : "screen",
-        screen: processed.screen,
-        origin: processed.origin,
-        source: processed.source,
-        output: processed.output,
-        scale: processed.scale,
-        scaleX: processed.scaleX,
-        scaleY: processed.scaleY,
-        ...(targetWindow
-          ? {
-              window: {
-                id: targetWindow.id,
-                title: targetWindow.title,
-                wmClass: targetWindow.wmClass,
-                x: targetWindow.x,
-                y: targetWindow.y,
-                width: targetWindow.width,
-                height: targetWindow.height,
-              },
-            }
-          : {}),
-      };
-      return { png: processed.png, meta };
+      return { rawPng, targetWindow, crop };
     };
 
-    // 指定窗口截图涉及聚焦与重绘，进同屏串行队列避免与并发输入打架
-    return opts.windowId ? enqueueInput(runCapture) : runCapture();
+    // 仅在需要聚焦同步时占用 inputQueue，拿到原始 PNG 后立即释放队列，避免图像处理阻塞后续输入
+    const { rawPng, targetWindow, crop } = opts.windowId && opts.focus
+      ? await enqueueInput(capturePhase)
+      : await capturePhase();
+
+    // 阶段 2：在独立 Worker 线程异步完成 PNG 裁剪/等比缩小/编码，不阻塞 desktopd 主事件循环
+    const processed = await workerPool.process(rawPng, { crop, maxWidth: opts.maxWidth });
+    const meta = {
+      mode: targetWindow ? "window" : opts.region ? "region" : "screen",
+      screen: processed.screen,
+      origin: processed.origin,
+      source: processed.source,
+      output: processed.output,
+      scale: processed.scale,
+      scaleX: processed.scaleX,
+      scaleY: processed.scaleY,
+      ...(targetWindow
+        ? {
+            window: {
+              id: targetWindow.id,
+              title: targetWindow.title,
+              wmClass: targetWindow.wmClass,
+              x: targetWindow.x,
+              y: targetWindow.y,
+              width: targetWindow.width,
+              height: targetWindow.height,
+            },
+          }
+        : {}),
+    };
+    return { png: processed.png, meta };
   }
 
   async function executeInput(body) {
@@ -1122,5 +1090,8 @@ export function createWindowController({
     closeWindow,
     captureScreenshot,
     executeInput,
+    close: async () => {
+      if (ownsWorkerPool) await workerPool.close();
+    },
   };
 }

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
-import { DesktopToolSession, desktopScreenUsers, openDesktopBrowser } from "../src/desktop-tools.ts";
+import { DESKTOP_APPS_CAPABILITY, DesktopToolSession, desktopScreenUsers, openDesktopBrowser } from "../src/desktop-tools.ts";
 import { DESKTOP_WINDOWS_CAPABILITY, applyCoordScale, parseScreenshotMetaHeader } from "../src/desktop-windows.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { writeSecret } from "../src/secrets.ts";
@@ -53,7 +53,7 @@ interface MockDesktopd {
 async function startMockDesktopd(options: { capabilities?: string[] | null; token?: string } = {}): Promise<MockDesktopd> {
   const token = options.token ?? "win-mock-token";
   let capabilities: string[] | null = options.capabilities === undefined
-    ? [...MULTI_SCREEN_CAPABILITIES, "screen-files", DESKTOP_WINDOWS_CAPABILITY]
+    ? [...MULTI_SCREEN_CAPABILITIES, "screen-files", "exec", DESKTOP_APPS_CAPABILITY, DESKTOP_WINDOWS_CAPABILITY]
     : options.capabilities;
   let inputDelayMs = 0;
 
@@ -302,6 +302,59 @@ async function startMockDesktopd(options: { capabilities?: string[] | null; toke
         if (!win) return sendError(res, 404, "window_not_found", `窗口 ${payload.windowId} 不存在或已关闭`);
       }
       return sendJson(res, 200, {});
+    }
+
+    const filesM = /^\/api\/screens\/([^/]+)\/files$/.exec(pathname);
+    if (method === "GET" && filesM) {
+      if (!capabilities?.includes("screen-files")) return sendError(res, 404, "not_found", "legacy");
+      const id = decodeURIComponent(filesM[1]!);
+      return sendJson(res, 200, {
+        root: `/data/files/${id}`,
+        dir: "",
+        entries: [{ name: "demo.txt", path: "inbox/demo.txt", desktopPath: `/data/files/${id}/inbox/demo.txt`, type: "file", size: 12, modifiedAt: "2026-12-13T00:00:00Z" }],
+        truncated: false,
+        totalBytes: 12,
+      });
+    }
+
+    const execM = /^\/api\/screens\/([^/]+)\/exec$/.exec(pathname);
+    if (method === "POST" && execM) {
+      if (!capabilities?.includes("exec")) return sendError(res, 404, "not_found", "legacy");
+      return sendJson(res, 200, {
+        execId: "exec-1",
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout: "exec-coexist-ok\n",
+        stderr: "",
+        truncated: false,
+        durationMs: 12,
+      });
+    }
+
+    if (method === "GET" && pathname === "/api/desktop-apps") {
+      if (!capabilities?.includes(DESKTOP_APPS_CAPABILITY)) return sendError(res, 404, "not_found", "legacy");
+      return sendJson(res, 200, {
+        apps: [
+          {
+            id: "demo-editor",
+            name: "Demo Editor",
+            screenId: "hob",
+            command: "mousepad",
+            cwd: "/data/home",
+            autostart: false,
+            restartPolicy: "never",
+            desiredState: "running",
+            status: "running",
+            pid: 1423,
+            restartCount: 0,
+            startedAt: "2026-12-13T00:00:00Z",
+            lastExitCode: null,
+            lastSignal: null,
+            lastError: null,
+          },
+        ],
+      });
     }
 
     return sendError(res, 404, "not_found", `没有这个接口：${method} ${pathname}`);
@@ -828,5 +881,219 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
     expect(toolTitle("desktop_action", { actions: [{ type: "paste", text: "hi" }] })).toBe("Desktop · Paste");
     expect(activityLabel("desktop_window", { action: "close" })).toBe("Desktop · Close window");
     expect(activityLabel("desktop_action", { actions: [{ type: "click", x: 1, y: 1 }] })).toBe("Desktop · Click");
+    expect(toolTitle("desktop_exec", { command: "echo hi" })).toBe("Desktop · Run `echo hi`");
+    expect(activityLabel("desktop_exec", { command: "echo hi" })).toBe("Desktop run: echo hi");
+    expect(toolTitle("desktop_app", { action: "start", name: "App" })).toBe("Starting desktop app: App");
+    expect(toolTitle("desktop_app", { action: "logs", id: "app-1" })).toBe("Viewing desktop app logs: app-1");
+    expect(activityLabel("desktop_app", { action: "list" })).toBe("Viewing desktop apps");
+    expect(activityLabel("desktop_app", { action: "logs", id: "app-1" })).toBe("Viewing desktop app log…");
+  });
+
+  it("多能力共存回归：单聊/话题/群/Worker 零丢工具零重复，四族工具协同不抢焦点、禁执行/接管/脱敏与旧版均成立", async () => {
+    const desktopd = await startMockDesktopd({ token: "secret-desktop-tok-999" });
+    const hob = makeHob({}, {
+      memory: "off",
+      models: [{ id: "vision-pro", input: ["text", "image"] }],
+    });
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    vi.spyOn(hob.runtime.router, "event").mockResolvedValue();
+
+    const base = hob.runtime.store.assistant("hob")!;
+    hob.runtime.store.saveAssistant({
+      ...base,
+      id: "member",
+      name: "群成员",
+      duty: "协作",
+      primary: false,
+      pinned: false,
+      abilities: { exec: true, write: true, image: true },
+      topics: { enabledAt: "2026-12-13T00:00:00Z" },
+    });
+    hob.runtime.store.saveAssistant({
+      ...base,
+      id: "noexec",
+      name: "只读成员",
+      duty: "仅查看",
+      primary: false,
+      pinned: false,
+      abilities: { exec: false, write: false, image: false },
+    });
+    const topic = { id: "t-coexist", assistantId: "member", name: "窗口协作话题", createdAt: "2026-12-13T00:00:00Z" };
+    hob.runtime.store.saveAssistantTopic(topic);
+    const group = hob.runtime.groups.create({
+      name: "多能力协作群",
+      purpose: "验证多能力工具共存",
+      ownerId: "hob",
+      members: ["hob", "member", "noexec"],
+    });
+    const groupTopic = hob.runtime.groups.createTopic(group.id, "群内子话题", "user");
+
+    const ALL_SIX = [
+      "desktop_files",
+      "desktop_exec",
+      "desktop_app",
+      "desktop_window",
+      "desktop_screenshot",
+      "desktop_action",
+    ];
+    const EXEC_FIVE = [
+      "desktop_exec",
+      "desktop_app",
+      "desktop_window",
+      "desktop_screenshot",
+      "desktop_action",
+    ];
+
+    const opened: Array<{ file: string; active: string[]; custom: string[] }> = [];
+    const origOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
+    vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (opts) => {
+      const res = await origOpen(opts);
+      opened.push({
+        file: opts.file,
+        active: res.session.getActiveToolNames(),
+        custom: (opts.customTools ?? []).map((t) => t.name),
+      });
+      return res;
+    });
+
+    try {
+      // 1. Router：单聊、助手话题、群综合（群主 & 成员）、群话题、禁执行成员
+      await hob.runtime.router.ensure("hob");
+      await hob.runtime.router.ensure("member", { topicId: topic.id });
+      await hob.runtime.router.ensure("hob", { groupId: group.id });
+      await hob.runtime.router.ensure("member", { groupId: group.id });
+      await hob.runtime.router.ensure("member", { groupId: groupTopic.id });
+      await hob.runtime.router.ensure("noexec");
+      await hob.runtime.router.ensure("noexec", { groupId: group.id });
+
+      // 2. Worker：有执行权限 & 禁执行权限
+      hob.faux.setResponses([
+        call("report", { outcome: "done", result: "ok" }),
+        text("done"),
+        call("report", { outcome: "done", result: "ok" }),
+        text("done"),
+      ]);
+      await hob.runtime.jobs.start("hob", { title: "全能力任务", instruction: "测试" });
+      await hob.runtime.jobs.start("noexec", { title: "禁执行任务", instruction: "测试" });
+      await hob.runtime.jobs.waitIdle();
+
+      const assertNoDup = (list: string[], label: string) => {
+        expect(list.length, `${label} 不应存在重复注册工具: ${list.join(",")}`).toBe(new Set(list).size);
+      };
+
+      const fullPlaces = [
+        opened.find((o) => o.file.includes("/assistants/hob/") && o.file.endsWith("router.jsonl"))!,
+        opened.find((o) => o.file.includes(topic.id))!,
+        opened.find((o) => o.file.includes(`/groups/${group.id}/`) && o.file.endsWith("/hob.jsonl"))!,
+        opened.find((o) => o.file.includes(`/groups/${group.id}/`) && o.file.endsWith("/member.jsonl"))!,
+        opened.find((o) => o.file.includes(`/groups/${groupTopic.id}/`) && o.file.endsWith("/member.jsonl"))!,
+        opened.find((o) => o.file.includes("/assistants/hob/jobs/") && o.file.endsWith("worker.jsonl"))!,
+      ];
+      for (const item of fullPlaces) {
+        assertNoDup(item.active, item.file);
+        assertNoDup(item.custom, item.file);
+        for (const toolName of ALL_SIX) {
+          expect(item.active, `${item.file} 缺少 ${toolName}`).toContain(toolName);
+        }
+      }
+
+      const noExecPlaces = [
+        opened.find((o) => o.file.includes("/assistants/noexec/") && o.file.endsWith("router.jsonl"))!,
+        opened.find((o) => o.file.includes(`/groups/${group.id}/`) && o.file.endsWith("/noexec.jsonl"))!,
+        opened.find((o) => o.file.includes("/assistants/noexec/jobs/") && o.file.endsWith("worker.jsonl"))!,
+      ];
+      for (const item of noExecPlaces) {
+        assertNoDup(item.active, item.file);
+        expect(item.active).toContain("desktop_files");
+        for (const forbidden of EXEC_FIVE) {
+          expect(item.active, `${item.file} 禁执行时不应暴露 ${forbidden}`).not.toContain(forbidden);
+        }
+      }
+
+      // 3. allowExec=false 运行时直调防御（即使绕过工具列表也全部被拒）
+      const blockedSess = new DesktopToolSession(hob.runtime, "noexec", false, undefined, true, undefined, undefined, { allowExec: false });
+      try {
+        expect(blockedSess.tools()).toEqual([]);
+        const execBlocked = await blockedSess.execTool().execute("e1", { command: "echo hi" });
+        expect(execBlocked.isError).toBe(true);
+        expect(execBlocked.content[0].text).toContain("未开启执行能力");
+        const appBlocked = await blockedSess.appTool().execute("a1", { action: "list" });
+        expect(appBlocked.isError).toBe(true);
+        expect(appBlocked.content[0].text).toContain("未开启执行能力");
+      } finally {
+        await blockedSess.dispose();
+      }
+
+      // 4. 同会话连用 6 项桌面工具（files + exec + app + window + screenshot + action），验证零 browser/focus 抢焦点且脱敏生效
+      desktopd.screens.get("hob")!.windows[0]!.title = `文档编辑器 ${desktopd.token}`;
+      desktopd.requests.length = 0;
+      const sess = new DesktopToolSession(hob.runtime, "hob", true, "多能力协同", false);
+      try {
+        const filesTool = sess.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] });
+        const execTool = sess.execTool();
+        const appTool = sess.appTool();
+        const [shotTool, actionTool, winTool] = sess.tools();
+
+        const fRes = await filesTool.execute("f1", { action: "list" });
+        expect(fRes.isError).not.toBe(true);
+        expect(fRes.content[0].text).toContain("inbox/demo.txt");
+
+        const eRes = await execTool.execute("e1", { command: "echo ok" });
+        expect(eRes.isError).not.toBe(true);
+        expect(eRes.content[0].text).toContain("exec-coexist-ok");
+
+        const aRes = await appTool.execute("a1", { action: "list" });
+        expect(aRes.isError).not.toBe(true);
+        expect(aRes.content[0].text).toContain("demo-editor");
+
+        const wRes = await winTool!.execute("w1", { action: "list" });
+        expect(wRes.isError).not.toBe(true);
+        // 窗口标题中的 desktop token 已被统一脱敏
+        expect(wRes.content[0].text).not.toContain(desktopd.token);
+        expect(wRes.content[0].text).toContain("[已隐藏]");
+
+        const sRes = await shotTool!.execute("s1", { window_id: "0x01c00004", max_width: 400 });
+        expect(sRes.isError).not.toBe(true);
+        expect(sRes.content.some((c: any) => c.type === "image")).toBe(true);
+
+        const actRes = await actionTool!.execute("act1", {
+          window_id: "0x01c00004",
+          coord_space: "window",
+          actions: [{ type: "click", x: 10, y: 10 }],
+        });
+        expect(actRes.isError).not.toBe(true);
+
+        // 整个多能力流程绝不强制切回浏览器焦点
+        expect(desktopd.requests.some((r) => r.pathname.endsWith("/browser/focus"))).toBe(false);
+
+        // 5. 模拟切回旧版镜像（无新能力）：整屏无参截图和屏幕绝对坐标操作继续可用，新能力明确提示升级
+        desktopd.setCapabilities(null);
+        await hob.runtime.desktopScreens.refreshHealth();
+        desktopd.requests.length = 0;
+
+        const legacyShot = await shotTool!.execute("ls1", {});
+        expect(legacyShot.isError).not.toBe(true);
+        const legacyAct = await actionTool!.execute("la1", { actions: [{ type: "click", x: 50, y: 50 }] });
+        expect(legacyAct.isError).not.toBe(true);
+
+        const legacyWin = await winTool!.execute("lw1", { action: "list" });
+        expect(legacyWin.isError).toBe(true);
+        expect(legacyWin.content[0].text).toContain("升级");
+
+        const legacyExec = await execTool.execute("le1", { command: "echo hi" });
+        expect(legacyExec.isError).toBe(true);
+        expect(legacyExec.content[0].text).toContain("升级");
+
+        const legacyApp = await appTool.execute("la2", { action: "list" });
+        expect(legacyApp.isError).toBe(true);
+        expect(legacyApp.content[0].text).toContain("升级");
+      } finally {
+        await sess.dispose();
+      }
+    } finally {
+      await desktopd.close();
+      hob.close();
+    }
   });
 });

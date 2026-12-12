@@ -6,8 +6,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
+  createScreenshotWorkerPool,
+  createWindowController,
   decodePng,
   encodeHeaderJson,
   encodePng,
@@ -762,4 +765,293 @@ test("desktopd 窗口控制、跨屏隔离、窗口过期、dock 401、裁剪缩
   assert.equal(readLogs().some((l) => l.cmd === "xdotool" && (l.args[0] === "mousemove" || l.args[0] === "type")), false);
   assert.equal((await req("GET", "/api/screens/alpha/screenshot?windowId=0x01000002")).status, 404);
   assert.equal((await req("POST", "/api/screens/alpha/windows/0x01000002/focus")).status, 404);
+});
+
+test("高分辨率 4K Worker 线程异步裁剪缩放与活跃窗口免冗余聚焦：不阻塞事件循环与后续输入", async (t) => {
+  const pool = createScreenshotWorkerPool({ maxWorkers: 2, idleTimeoutMs: 5000 });
+  t.after(async () => {
+    await pool.close();
+  });
+
+  // 1. 构造 3840x2160 4K 四象限真实 PNG 并验证 Worker 线程异步裁剪+等比缩放不卡主事件循环
+  const bigPng = makeQuadrantPng(3840, 2160);
+  const crop = { x: 1920, y: 1080, width: 1600, height: 900 };
+  // 预热一次使统计聚焦在图像处理阶段本身
+  await pool.process(makeQuadrantPng(160, 120), { crop: { x: 0, y: 0, width: 80, height: 60 }, maxWidth: 64 });
+
+  let maxTimerLagMs = 0;
+  let timerTicks = 0;
+  let lastTick = performance.now();
+  const ticker = setInterval(() => {
+    const now = performance.now();
+    const lag = now - lastTick - 10;
+    if (lag > maxTimerLagMs) maxTimerLagMs = lag;
+    lastTick = now;
+    timerTicks++;
+  }, 10);
+
+  const startedAt = performance.now();
+  const asyncOut = await pool.process(bigPng, { crop, maxWidth: 640 });
+  const elapsedMs = performance.now() - startedAt;
+  clearInterval(ticker);
+
+  assert.deepEqual(asyncOut.screen, { width: 3840, height: 2160 });
+  assert.deepEqual(asyncOut.origin, { x: 1920, y: 1080 });
+  assert.deepEqual(asyncOut.source, { width: 1600, height: 900 });
+  assert.deepEqual(asyncOut.output, { width: 640, height: 360 });
+  assert.equal(asyncOut.scale, 0.4);
+  // 与同步版本按字节完全一致
+  const syncOut = processScreenshotPng(bigPng, { crop, maxWidth: 640 });
+  assert.equal(asyncOut.png.equals(syncOut.png), true);
+  // 像素落于右下黄色象限
+  const decoded = decodePng(asyncOut.png);
+  assert.deepEqual(pixelAt(decoded, 100, 100), [240, 220, 20]);
+  // 主线程定时器延迟远低于同步计算阻塞（CI 抖动留宽余量 < 45ms，且正常应在 1-5ms）
+  assert.ok(maxTimerLagMs < 45, `期望 Worker 异步处理不阻塞主线程，实测 maxTimerLagMs=${maxTimerLagMs.toFixed(1)}ms, elapsed=${elapsedMs.toFixed(1)}ms, ticks=${timerTicks}`);
+
+  // 2. 活跃且未最小化窗口截图：跳过冗余 wmctrl -a / sleep(80)，且采集后立刻释放 inputQueue 不阻塞后续输入
+  const events = [];
+  let releaseFakeWorker;
+  const fakeWorkerStarted = new Promise((resolve) => {
+    releaseFakeWorker = resolve;
+  });
+  let finishFakeWorker;
+  const fakeWorkerGate = new Promise((resolve) => {
+    finishFakeWorker = resolve;
+  });
+
+  const fakePool = {
+    async process(raw, opts) {
+      events.push("worker:start");
+      releaseFakeWorker();
+      await fakeWorkerGate;
+      events.push("worker:done");
+      return await pool.process(raw, opts);
+    },
+    async close() {},
+  };
+
+  let inputQueue = Promise.resolve();
+  const enqueueInput = (fn) => {
+    inputQueue = inputQueue.catch(() => {}).then(fn);
+    return inputQueue;
+  };
+  let sleepCalls = 0;
+  let wmctrlActivateCalls = 0;
+  const shotPng = makeQuadrantPng(400, 300);
+
+  const controller = createWindowController({
+    getDisplaySize: () => ({ width: 400, height: 300 }),
+    enqueueInput,
+    captureRawPng: async () => {
+      events.push("capture:scrot");
+      return shotPng;
+    },
+    executeInputActionsUnlocked: async () => {
+      events.push("input:exec");
+    },
+    sleep: async () => {
+      sleepCalls++;
+    },
+    screenshotWorkerPool: fakePool,
+    run: async (cmd, args) => {
+      if (cmd === "wmctrl" && args[0] === "-lGpx") {
+        return { code: 0, out: "0x01000001 0 201 10 10 180 100 mousepad.Mousepad host ActiveDoc\n", err: "" };
+      }
+      if (cmd === "wmctrl" && args[0] === "-i" && args[1] === "-a") {
+        wmctrlActivateCalls++;
+        return { code: 0, out: "", err: "" };
+      }
+      if (cmd === "xdotool" && args[0] === "getactivewindow") {
+        return { code: 0, out: String(0x01000001), err: "" };
+      }
+      if (cmd === "xdotool" && args[0] === "getwindowgeometry") {
+        return { code: 0, out: "WINDOW=16777217\nX=10\nY=10\nWIDTH=180\nHEIGHT=100\nSCREEN=0\n", err: "" };
+      }
+      if (cmd === "xprop") {
+        return {
+          code: 0,
+          out: [
+            "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL",
+            "_NET_WM_STATE(ATOM) = ",
+            "WM_STATE(WM_STATE): window state: Normal",
+          ].join("\n"),
+          err: "",
+        };
+      }
+      return { code: 0, out: "", err: "" };
+    },
+  });
+
+  const shotPromise = controller.captureScreenshot(new URLSearchParams("windowId=0x01000001&maxWidth=90"));
+  await fakeWorkerStarted;
+  // 此时 Worker 正在处理高分 PNG，但 inputQueue 已经释放：后续输入应立即执行而不必等 Worker 完成！
+  await controller.executeInput({ actions: [{ type: "key", keys: "Return" }] });
+  assert.ok(events.includes("input:exec"), "后续输入不应被后台 PNG 裁剪缩放阻塞");
+  assert.equal(events.includes("worker:done"), false, "输入完成时后台图像处理仍在进行");
+  assert.equal(wmctrlActivateCalls, 0, "活跃非最小化窗口截图不应冗余触发 wmctrl -a");
+  assert.equal(sleepCalls, 0, "活跃非最小化窗口截图不应冗余 sleep(80)");
+
+  finishFakeWorker();
+  const shotResult = await shotPromise;
+  assert.equal(shotResult.meta.output.width, 90);
+  assert.equal(shotResult.meta.scale, 0.5);
+});
+
+test("多能力共存与独立性：files + exec + desktop-apps + windows 同屏协同、并发健康检查不卡顿且 dockToken 全 401", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktopd-coexist-"));
+  const dataDir = path.join(tmpDir, "data");
+  const runtimeDir = path.join(tmpDir, "runtime");
+  const stateFile = path.join(tmpDir, "x11-state.json");
+  const logFile = path.join(tmpDir, "x11-log.jsonl");
+  const pngFile = path.join(tmpDir, "screen-1920x1080.png");
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.writeFileSync(pngFile, makeQuadrantPng(1920, 1080));
+
+  const initialState = {
+    displays: {
+      ":1": {
+        activeWindowId: "0x01000001",
+        clipboard: "",
+        windows: [
+          { id: "0x00800003", desktop: -1, pid: 10, x: 0, y: 1044, width: 1920, height: 36, wmClass: "tint2.Tint2", title: "tint2", types: ["_NET_WM_WINDOW_TYPE_DOCK"], skipTaskbar: true, system: true },
+          { id: "0x01000001", desktop: 0, pid: 201, x: 100, y: 60, width: 1400, height: 900, wmClass: "mousepad.Mousepad", title: "多能力共存窗口", minimized: false, maximized: false },
+        ],
+      },
+    },
+  };
+  fs.writeFileSync(stateFile, JSON.stringify(initialState, null, 2));
+  fs.writeFileSync(logFile, "");
+
+  const binDir = createWindowMockBin(tmpDir, dataDir, stateFile, logFile, pngFile);
+  // 覆盖 getdisplaygeometry 返回 1920x1080
+  const xdotoolPath = path.join(binDir, "xdotool");
+  fs.writeFileSync(xdotoolPath, fs.readFileSync(xdotoolPath, "utf8").replace('"400 300\\n"', '"1920 1080\\n"'), { mode: 0o755 });
+
+  const port = await getFreePort();
+  const masterToken = "coexist-master-token";
+  const env = cleanProxyEnv({
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+    DESKTOP_DATA: dataDir,
+    DESKTOP_RUNTIME_DIR: runtimeDir,
+    DESKTOP_PORT: String(port),
+    DESKTOP_TOKEN: masterToken,
+    DESKTOP_RESOLUTION: "1920x1080",
+    DESKTOP_AUTO_RESTORE_PACKAGES: "0",
+    TZ: "UTC",
+  });
+
+  const child = spawn(process.execPath, [SERVER_PATH], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (d) => { stderr += d.toString(); });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill("SIGTERM");
+      await new Promise((r) => {
+        const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} r(); }, 3000);
+        child.once("exit", () => { clearTimeout(timer); r(); });
+      });
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const req = async (method, urlPath, { auth = masterToken, body, rawBody, headers = {} } = {}) => {
+    const reqHeaders = { ...headers };
+    if (auth !== null) reqHeaders.authorization = `Bearer ${auth}`;
+    let payload;
+    if (rawBody !== undefined) {
+      payload = rawBody;
+    } else if (body !== undefined) {
+      reqHeaders["content-type"] = "application/json";
+      payload = JSON.stringify(body);
+    }
+    const res = await fetch(`${baseUrl}${urlPath}`, { method, headers: reqHeaders, body: payload });
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("application/json") ? await res.json() : Buffer.from(await res.arrayBuffer());
+    return { status: res.status, headers: res.headers, body: data };
+  };
+
+  await waitFor(async () => {
+    const r = await req("GET", "/api/health");
+    return r.status === 200;
+  }, { label: `coexist desktopd ready (${stderr})` });
+
+  // 1. /api/health 同时宣告全部多能力标记
+  const health = await req("GET", "/api/health");
+  assert.equal(health.status, 200);
+  for (const cap of ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps", "windows"]) {
+    assert.ok(health.body.capabilities.includes(cap), `health.capabilities 缺少 ${cap}`);
+  }
+
+  // 2. 启动屏幕 alpha 并验证 dockToken 对全部新能力均严格返回 401
+  assert.equal((await req("POST", "/api/screens/alpha/start", { body: {} })).status, 200);
+  const alphaDock = dockTokenFor(masterToken, "alpha");
+  for (const [m, p, b] of [
+    ["GET", "/api/screens/alpha/files", undefined],
+    ["POST", "/api/screens/alpha/exec", { command: "echo nope" }],
+    ["GET", "/api/desktop-apps", undefined],
+    ["GET", "/api/screens/alpha/windows", undefined],
+    ["GET", "/api/screens/alpha/screenshot?windowId=0x01000001", undefined],
+    ["POST", "/api/screens/alpha/input", { actions: [{ type: "key", keys: "Return" }] }],
+  ]) {
+    assert.equal((await req(m, p, { auth: alphaDock, body: b })).status, 401, `dockToken 必须被拒绝: ${m} ${p}`);
+  }
+
+  // 3. 同屏依次执行 files + exec + desktop-apps + windows 全部共存
+  const uploaded = await req("PUT", "/api/screens/alpha/files/content?path=inbox/note.txt", {
+    rawBody: Buffer.from("hello-coexist", "utf8"),
+    headers: { "content-type": "application/octet-stream" },
+  });
+  assert.equal(uploaded.status, 201);
+
+  const execRes = await req("POST", "/api/screens/alpha/exec", {
+    body: { command: "printf 'exec-ok:%s' \"$DISPLAY\"", timeoutMs: 5000 },
+  });
+  assert.equal(execRes.status, 200);
+  assert.equal(execRes.body.exitCode, 0);
+  assert.equal(execRes.body.stdout, "exec-ok::1");
+
+  const appRes = await req("POST", "/api/desktop-apps", {
+    body: {
+      id: "demo-coexist",
+      name: "Coexist App",
+      screenId: "alpha",
+      command: `${JSON.stringify(process.execPath)} -e "console.log('app-ready'); setInterval(() => {}, 60000);"`,
+      autostart: false,
+      restartPolicy: "never",
+    },
+  });
+  assert.equal(appRes.status, 201);
+  assert.equal(appRes.body.app.status, "running");
+
+  const winList = await req("GET", "/api/screens/alpha/windows");
+  assert.equal(winList.status, 200);
+  assert.equal(winList.body.windows.length, 1);
+  assert.equal(winList.body.windows[0].id, "0x01000001");
+
+  // 4. 并发执行 1920x1080 窗口裁剪+缩放截图与连续 /api/health 请求，确认桌面服务持续响应
+  const shotPromises = [
+    req("GET", "/api/screens/alpha/screenshot?windowId=0x01000001&maxWidth=640"),
+    req("GET", "/api/screens/alpha/screenshot?x=0&y=0&w=1920&h=1080&maxWidth=960"),
+  ];
+  const healthLatencies = [];
+  for (let i = 0; i < 4; i++) {
+    const t0 = performance.now();
+    const h = await req("GET", "/api/health");
+    healthLatencies.push(performance.now() - t0);
+    assert.equal(h.status, 200);
+  }
+  const [winShot, fullScaled] = await Promise.all(shotPromises);
+  assert.equal(winShot.status, 200);
+  assert.equal(JSON.parse(winShot.headers.get("x-hob-screenshot-meta")).output.width, 640);
+  assert.equal(fullScaled.status, 200);
+  assert.equal(JSON.parse(fullScaled.headers.get("x-hob-screenshot-meta")).output.width, 960);
+  assert.ok(Math.max(...healthLatencies) < 500, `并发高分截图期间 /api/health 不应长时间阻塞，实测=${healthLatencies.map((v) => v.toFixed(1)).join(",")}ms`);
+
+  // 清理托管应用
+  const rmApp = await req("DELETE", "/api/desktop-apps/demo-coexist");
+  assert.equal(rmApp.status, 200);
 });

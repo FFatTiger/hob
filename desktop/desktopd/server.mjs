@@ -14,7 +14,9 @@ import { WebSocket, WebSocketServer } from "ws";
 import { pointerEventLength } from "./pointer-event.mjs";
 import { ensureLocale } from "./locale.mjs";
 import { DEFAULT_RUNTIME_DIR, dockChildEnv, parseBoolEnv, probeSudoAvailable, screenExecEnv } from "./env.mjs";
+import { ExecError, ScreenExecManager, handleScreenExecRequest } from "./exec.mjs";
 import { PackageError, PackageManager, ensureSystemPackageDirs, isValidPackageName } from "./packages.mjs";
+import { DesktopAppError, DesktopAppManager, handleDesktopAppsRequest, parseAppTimingFromEnv } from "./apps.mjs";
 import { SharedLoginStore, changedCookies, cookieSite, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies } from "./shared-login.mjs";
 import {
   ScreenFileError,
@@ -45,7 +47,7 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "windows"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps", "windows"];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
@@ -137,6 +139,10 @@ const packageManager = new PackageManager({
   isSudoAvailable: () => sudoAvailable,
   onStateChange: publishPackagesRestore,
 });
+const execManager = new ScreenExecManager({
+  dataDir: DATA_DIR,
+  isSudoAvailable: () => sudoAvailable,
+});
 
 // ---------- 令牌 ----------
 function atomicWrite(file, content, mode) {
@@ -209,7 +215,7 @@ function watchCritical(name, child) {
     if (!screen.stopping && !shuttingDown && !deletingScreens.has(screen.id)) {
       console.error(`desktopd: ${screen.id} 的 ${name} 退出（${code}, ${sig}），重启屏幕`);
       const restartBrowser = !!browsers.get(screen.id);
-      stopScreen(screen.id)
+      stopScreen(screen.id, false, { internal: true })
         .then(() => (deletingScreens.has(screen.id) ? undefined : ensureScreen(screen.id)))
         .then((s) => (s && restartBrowser ? context.run(s, () => ensureBrowser(s.id, s.isolated)) : undefined))
         .catch(console.error);
@@ -256,13 +262,14 @@ function withScreenFilesDir(screen) {
   return { ...screen, filesDir: screenFilesRoot(DATA_DIR, screen.id) };
 }
 
-function execEnvFor(screen = context.getStore(), extraEnv) {
+function execEnvFor(screen = context.getStore(), extraEnv, extraOpts = {}) {
   return screenExecEnv(withScreenFilesDir(screen), extraEnv, {
     baseEnv: process.env,
     dataDir: DATA_DIR,
     runtimeDir: RUNTIME_DIR,
     tz: TZ,
     lang: LANG_SETTING,
+    ...extraOpts,
   });
 }
 
@@ -693,6 +700,7 @@ function screenList() {
   return listProfiles().map((id) => {
     const s = screens.get(id);
     const meta = readScreenMetaSafe(id);
+    const appSummary = appManager.screenAppsSummary(id);
     return {
       id,
       running: !!s && !s.stopping,
@@ -701,13 +709,44 @@ function screenList() {
       lastActiveAt: s?.lastActiveAt || null,
       isolated: !!(s?.isolated ?? meta?.isolated),
       ephemeral: !!(s?.ephemeral ?? meta?.ephemeral),
+      ...appSummary,
     };
   });
 }
-function publish() {
-  const msg = JSON.stringify({ type: "screens", screens: screenList() });
+function broadcastEvent(payload) {
+  const msg = JSON.stringify(payload);
   for (const ws of eventClients) if (ws.readyState === WebSocket.OPEN) ws.send(msg);
 }
+function publish() {
+  broadcastEvent({ type: "screens", screens: screenList() });
+}
+const appManager = new DesktopAppManager({
+  dataDir: DATA_DIR,
+  ensureScreen: (id) => ensureScreen(id, TZ, {}),
+  getScreen: (id) => screens.get(id) ?? null,
+  readScreenMeta: (id) => readScreenMetaSafe(id),
+  screenExists: (id) => {
+    if (screens.has(id)) return true;
+    try {
+      if (resolveSafeMetaFile(id).exists) return true;
+    } catch {}
+    try {
+      if (resolveSafeProfileDir(id).exists) return true;
+    } catch {}
+    return false;
+  },
+  execEnvFor: (screen, extraEnv) => execEnvFor(screen, extraEnv),
+  isSudoAvailable: () => sudoAvailable,
+  timing: parseAppTimingFromEnv(process.env),
+  onStateChange: (screenId) => {
+    const s = screens.get(screenId);
+    if (s) touch(s);
+    publish();
+  },
+  onAppFailed: (app) => {
+    broadcastEvent({ type: "desktop-app-failed", app });
+  },
+});
 function touch(s) { s.lastActiveAt = new Date().toISOString(); }
 /** 带 `preview=1` 的观看连接是右栏预览：只推画面，不算在看。老 Hob 不带参数，按普通观看算。 */
 function isPreview(req) {
@@ -759,15 +798,26 @@ function ensureScreen(id, timezone = TZ, opts = {}) {
   };
   touch(s);
   screens.set(id, s);
-  s.ready = context.run(s, () => startDisplay()).then(() => { publish(); return s; }).catch(async (e) => { if (!s.stopping) await stopScreen(id, true); throw e; }).finally(() => { s.activeRequests--; touch(s); });
+  s.ready = context.run(s, () => startDisplay()).then(() => { publish(); return s; }).catch(async (e) => { if (!s.stopping) await stopScreen(id, true, { internal: true }); throw e; }).finally(() => { s.activeRequests--; touch(s); });
   return s.ready;
 }
-function stopScreen(id, failed = false, { skipMetaStopUpdate = false } = {}) {
+async function stopScreen(id, failed = false, { skipMetaStopUpdate = false, force = false, internal = false } = {}) {
+  if (!internal && !failed) {
+    const runningApps = appManager.runningAppsForScreen(id);
+    if (runningApps.length > 0) {
+      if (!force) {
+        const list = runningApps.map((a) => `${a.name}（${a.id}）`).join("、");
+        throw new HttpError(409, "screen_has_managed_apps", `屏幕 ${id} 有 ${runningApps.length} 个运行中的常驻应用（${list}），请先停止它们或传 ?force=1 强制停止`);
+      }
+      await appManager.stopAppsForScreen(id, { preserveDesiredState: false });
+    }
+  }
   const s = screens.get(id);
-  if (!s) return Promise.resolve();
+  if (!s) return;
   if (s.stopping) return s.stopping;
   s.stopping = (async () => {
     if (!failed) await s.ready.catch(() => {});
+    await execManager.killScreen(id);
     await stopBrowser(id);
     for (const ws of s.sockets) ws.terminate();
     for (const stop of s.services) stop();
@@ -780,21 +830,30 @@ function stopScreen(id, failed = false, { skipMetaStopUpdate = false } = {}) {
   })();
   return s.stopping;
 }
-async function deleteScreen(id, { onlyIfStopped = false } = {}) {
+async function deleteScreen(id, { onlyIfStopped = false, force = false } = {}) {
   const initialProfile = resolveSafeProfileDir(id);
   const initialMeta = resolveSafeMetaFile(id);
   const initialFiles = validateScreenFilesDir(DATA_DIR, id);
   if (deletingScreens.has(id)) return deletingScreens.get(id);
+  if (!force) {
+    const runningApps = appManager.runningAppsForScreen(id);
+    if (runningApps.length > 0) {
+      const list = runningApps.map((a) => `${a.name}（${a.id}）`).join("、");
+      throw new HttpError(409, "screen_has_managed_apps", `屏幕 ${id} 有 ${runningApps.length} 个运行中的常驻应用（${list}），请先停止并移除它们或传 ?force=1 强制删屏`);
+    }
+  }
   const task = (async () => {
-    if (onlyIfStopped && (screens.has(id) || browsers.has(id))) return { deleted: false };
+    if (onlyIfStopped && (screens.has(id) || browsers.has(id) || appManager.managedAppsRunningCount(id) > 0)) return { deleted: false };
+    const removedApps = await appManager.removeAppsForScreen(id);
+    await execManager.killScreen(id);
     const wasRunning = screens.has(id) || browsers.has(id);
     if (wasRunning) {
-      await stopScreen(id, false, { skipMetaStopUpdate: true });
+      await stopScreen(id, false, { skipMetaStopUpdate: true, internal: true });
       await stopBrowser(id);
     }
     const profileInfo = resolveSafeProfileDir(id);
     const metaInfo = resolveSafeMetaFile(id);
-    let removedAny = wasRunning || initialProfile.exists || initialMeta.exists || initialFiles.exists;
+    let removedAny = wasRunning || removedApps > 0 || initialProfile.exists || initialMeta.exists || initialFiles.exists;
     if (profileInfo.exists) {
       fs.rmSync(profileInfo.userDir, { recursive: true, force: true });
       removedAny = true;
@@ -826,7 +885,16 @@ function runningScreen(id) {
 }
 setInterval(() => {
   for (const s of screens.values()) {
-    if (!s.stopping && !s.viewers && !s.cdpClients && !s.activeRequests && Date.now() - Date.parse(s.lastActiveAt) >= IDLE_MS) stopScreen(s.id).catch(console.error);
+    if (
+      !s.stopping
+      && !s.viewers
+      && !s.cdpClients
+      && !s.activeRequests
+      && appManager.managedAppsRunningCount(s.id) === 0
+      && Date.now() - Date.parse(s.lastActiveAt) >= IDLE_MS
+    ) {
+      stopScreen(s.id, false, { internal: true }).catch(console.error);
+    }
   }
 }, Math.max(250, Math.min(10000, IDLE_MS / 2))).unref();
 
@@ -1433,6 +1501,7 @@ const server = http.createServer(async (req, res) => {
   const isDock = !isMaster && dockAuthorized(req, pathname);
   if (!isMaster && !isDock) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
   const route = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|stop|screenshot|input|paste|browser\/(?:start|stop|focus|sync))$/.exec(pathname);
+  const execRoute = /^\/api\/screens\/([^/]+)\/exec(?:\/([^/]+)\/kill)?$/.exec(pathname);
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const windowRoute = matchWindowRoute(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
@@ -1453,6 +1522,32 @@ const server = http.createServer(async (req, res) => {
         limits: { maxFileBytes: FILE_LIMITS.maxFileBytes, maxScreenFilesBytes: FILE_LIMITS.maxScreenFilesBytes },
         screens: screenList(),
       });
+    }
+    if (pathname === "/api/desktop-apps" || pathname.startsWith("/api/desktop-apps/")) {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      const handled = await handleDesktopAppsRequest(req, res, {
+        pathname,
+        searchParams: reqUrl.searchParams,
+        readJson,
+        appManager,
+      });
+      if (handled) return;
+    }
+    if (execRoute) {
+      if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
+      await handleScreenExecRequest(req, res, {
+        screenId: execRoute[1],
+        killExecId: execRoute[2] ?? null,
+        execManager,
+        profileRe: PROFILE_RE,
+        readJson,
+        sendJson,
+        ensureScreen: (id) => ensureScreen(id, requestTimezone(req)),
+        isScreenStopping: (id, s) => s.stopping || deletingScreens.has(id) || screens.get(id) !== s,
+        execEnvFor: (s, extraEnv) => execEnvFor(s, extraEnv, { rejectForbiddenExtraEnv: true }),
+        touch,
+      });
+      return;
     }
     if (filesRoute) {
       if (!isMaster) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
@@ -1572,7 +1667,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "DELETE" && deleteRoute) {
       const id = deleteRoute[1];
-      const result = await deleteScreen(id);
+      const force = reqUrl.searchParams.get("force") === "1" || reqUrl.searchParams.get("force") === "true";
+      const result = await deleteScreen(id, { force });
       return sendJson(res, 200, result);
     }
     if (route) {
@@ -1583,7 +1679,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {});
       }
       if (req.method === "POST" && action === "stop") {
-        await stopScreen(id);
+        const body = await readJson(req);
+        const force = reqUrl.searchParams.get("force") === "1" || reqUrl.searchParams.get("force") === "true" || body?.force === true;
+        await stopScreen(id, false, { force });
         return sendJson(res, 200, {});
       }
       if (req.method === "POST" && action === "browser/start") {
@@ -1660,7 +1758,9 @@ const server = http.createServer(async (req, res) => {
       res.destroy();
       return;
     }
-    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof WindowError) return sendError(res, e.status, e.code, e.message);
+    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError || e instanceof ExecError || e instanceof WindowError) {
+      return sendError(res, e.status, e.code, e.message);
+    }
     if (e instanceof PackageError) {
       const status = e.code === "bad_package_name" || e.code === "invalid_path" || e.code === "bad_request"
         ? 400
@@ -1869,7 +1969,8 @@ function shutdown() {
   shuttingDown = true;
   console.log("desktopd: 收到停止信号，关闭中");
   server.close();
-  Promise.all([...screens.keys()].map((id) => stopScreen(id)))
+  Promise.allSettled([execManager.killAll(), appManager.shutdown(), windowController.close()])
+    .then(() => Promise.all([...screens.keys()].map((id) => stopScreen(id, false, { internal: true }))))
     .catch(console.error)
     .finally(() => process.exit(0));
 }
@@ -1881,5 +1982,10 @@ sudoAvailable = await probeSudoAvailable();
 console.log(`desktopd ${version}：display ${width}x${height}，TZ=${TZ}，语言 ${LANG_SETTING.tag}（${LANG_SETTING.LANG}${LANG_SETTING.generated ? "，本次生成" : ""}），数据目录 ${DATA_DIR}，sudo=${sudoAvailable ? "可用" : "不可用"}`);
 await new Promise((resolve) => server.listen(PORT, "0.0.0.0", resolve));
 console.log(`desktopd: 监听 0.0.0.0:${PORT}（访问控制靠令牌；映射到哪个接口由部署方决定）`);
-void packageManager.reconcileOnBoot({ autoRestore: AUTO_RESTORE_PACKAGES }).catch((error) => console.error(`desktopd: 启动自动补装系统包失败：${error.message || error}`));
+const bootPackagesTask = packageManager
+  .reconcileOnBoot({ autoRestore: AUTO_RESTORE_PACKAGES })
+  .catch((error) => console.error(`desktopd: 启动自动补装系统包失败：${error.message || error}`));
+void bootPackagesTask
+  .then(() => appManager.startAutostartApps())
+  .catch((error) => console.error(`desktopd: 启动自动拉起常驻应用失败：${error.message || error}`));
 void gcOrphanEphemeralScreens().catch((error) => console.error(`desktopd: 孤儿临时屏清理失败：${error.message || error}`));

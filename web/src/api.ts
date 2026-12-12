@@ -121,6 +121,46 @@ import type { PluginCatalogView, PluginLoginsView, PluginPatch, PluginToolLoginP
 
 export type KnowledgeQuery = { origin?: KnowledgeOrigin; collection?: string; kind?: KnowledgeGroup; assistantId?: string; groupId?: string; topicId?: string; exact?: boolean; q?: string; before?: string; limit?: number };
 export type ItemsQuery = string | { before?: string; around?: string; limit?: number };
+export type DesktopScreenFileConflict = "rename" | "overwrite" | "fail";
+export interface DesktopScreenFileEntry {
+  path: string;
+  desktopPath: string;
+  name: string;
+  dir?: string;
+  type: "file" | "dir";
+  size: number;
+  modifiedAt: string;
+  mtime?: string;
+  incomplete?: boolean;
+}
+export interface DesktopScreenFileList {
+  root: string;
+  dir: string;
+  entries: DesktopScreenFileEntry[];
+  truncated: boolean;
+  totalBytes: number;
+}
+export interface DesktopScreenFileUploadResult {
+  path: string;
+  desktopPath: string;
+  name: string;
+  size: number;
+  sha256: string;
+  file?: { path: string; desktopPath: string; name: string; size: number; sha256: string };
+  files?: Array<{ path: string; desktopPath: string; name: string; size: number; sha256: string }>;
+}
+export interface DesktopScreenFilesQuery {
+  dir?: string;
+  prefix?: string;
+  recursive?: boolean;
+  limit?: number;
+  signal?: AbortSignal;
+}
+export interface DesktopScreenFileUploadOptions {
+  dir?: string;
+  conflict?: DesktopScreenFileConflict;
+  signal?: AbortSignal;
+}
 
 function itemsQueryUrl(base: string, q?: ItemsQuery): string {
   const opts = typeof q === "string" ? { before: q } : (q ?? {});
@@ -269,6 +309,10 @@ export interface HobApi {
   desktop(): Promise<DesktopView>;
   desktopScreens(): Promise<DesktopScreensView>;
   deleteDesktopScreen(id: string, client?: string): Promise<{ ok: true; remoteDeleted: boolean }>;
+  desktopScreenFiles(screenId: string, opts?: DesktopScreenFilesQuery): Promise<DesktopScreenFileList>;
+  uploadDesktopScreenFile(screenId: string, file: File, opts?: DesktopScreenFileUploadOptions): Promise<DesktopScreenFileUploadResult>;
+  desktopScreenFileDownloadUrl(screenId: string, relPath: string): string;
+  deleteDesktopScreenFile(screenId: string, relPath: string): Promise<{ deleted: boolean }>;
 
   saveDesktop(body: { revision: number; url: string; enabled: boolean; token?: string }): Promise<DesktopView>;
   testDesktop(): Promise<DesktopTestResult>;
@@ -570,6 +614,44 @@ export const realApi: HobApi = {
   deleteDesktopScreen: (id, client) =>
     req<{ ok: true; remoteDeleted: boolean }>(
       `/api/desktop/screens/${encodeURIComponent(id)}${client ? `?client=${encodeURIComponent(client)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  desktopScreenFiles: (screenId, opts = {}) => {
+    const params = new URLSearchParams();
+    if (opts.dir) params.set("dir", opts.dir);
+    if (opts.prefix) params.set("prefix", opts.prefix);
+    if (opts.recursive) params.set("recursive", "1");
+    if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return req<DesktopScreenFileList>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files${qs ? `?${qs}` : ""}`,
+      opts.signal ? { signal: opts.signal } : undefined,
+    );
+  },
+  uploadDesktopScreenFile: (screenId, file, opts = {}) => {
+    const params = new URLSearchParams();
+    params.set("filename", file.name || "file");
+    if (opts.dir) params.set("dir", opts.dir);
+    if (opts.conflict) params.set("conflict", opts.conflict);
+    const rawType = (file.type || "").trim();
+    const contentType = rawType && !rawType.toLowerCase().startsWith("multipart/form-data")
+      ? rawType
+      : "application/octet-stream";
+    return req<DesktopScreenFileUploadResult>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files/upload?${params.toString()}`,
+      {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: file,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+    );
+  },
+  desktopScreenFileDownloadUrl: (screenId, relPath) =>
+    `/api/desktop/screens/${encodeURIComponent(screenId)}/files/download?path=${encodeURIComponent(relPath)}`,
+  deleteDesktopScreenFile: (screenId, relPath) =>
+    req<{ deleted: boolean }>(
+      `/api/desktop/screens/${encodeURIComponent(screenId)}/files?path=${encodeURIComponent(relPath)}`,
       { method: "DELETE" },
     ),
   saveDesktop: (body) => req<DesktopView>("/api/desktop", json(body, "PUT")),

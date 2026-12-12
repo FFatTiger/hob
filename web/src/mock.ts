@@ -93,7 +93,7 @@ import { defaultSearch } from "../../shared/search.ts";
 import { knowledgeGroup, type KnowledgeCollection, type KnowledgeEntry } from "../../shared/knowledge.ts";
 import type { PluginLoginView, PluginUpdate, PluginView } from "../../shared/types.ts";
 import type { AssistantSkill } from "../../shared/skills.ts";
-import { ApiError, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
+import { ApiError, type DesktopScreenFileEntry, type FeedPost, type HobApi, type ItemsQuery } from "./api.ts";
 import type { WebhookAttempt, WebhookCredential, WebhookView } from "../../shared/webhooks.ts";
 
 function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defaultLimit = 50) {
@@ -756,7 +756,7 @@ export function initialMockDesktopScreens(): DesktopScreensView {
       },
       connected: scene !== "failed",
       maxScreens: 6,
-      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"],
     };
   }
   const connected = scene === "ready" || scene === "deployed";
@@ -5681,6 +5681,65 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
   let mockDesktopState: DesktopScreensView = clone(initialMockDesktopScreens());
+  const mockDesktopFileEntry = (
+    screenId: string,
+    relPath: string,
+    size: number,
+    modifiedAt: string,
+    incomplete?: boolean,
+  ): DesktopScreenFileEntry => {
+    const slash = relPath.lastIndexOf("/");
+    const name = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+    const dir = slash >= 0 ? relPath.slice(0, slash) : "";
+    return {
+      path: relPath,
+      desktopPath: `/data/files/${screenId}/${relPath}`,
+      name,
+      dir,
+      type: "file",
+      size,
+      modifiedAt,
+      mtime: modifiedAt,
+      ...(incomplete ? { incomplete: true } : {}),
+    };
+  };
+  const mockDesktopFiles: Record<string, DesktopScreenFileEntry[]> = {
+    hob: [
+      mockDesktopFileEntry("hob", "downloads/release-notes.pdf", 1_482_240, minsAgo(12)),
+      mockDesktopFileEntry("hob", "downloads/example-report.csv", 49_766, minsAgo(35)),
+      mockDesktopFileEntry("hob", "downloads/demo-bundle.zip.crdownload", 19_293_798, minsAgo(1), true),
+      mockDesktopFileEntry("hob", "inbox/contract-draft.docx", 221_184, minsAgo(18)),
+      mockDesktopFileEntry("hob", "inbox/design-tokens.json", 14_540, minsAgo(64)),
+    ],
+    "sc-demo01": [
+      mockDesktopFileEntry("sc-demo01", "downloads/release-notes.pdf", 1_482_240, minsAgo(6)),
+      mockDesktopFileEntry("sc-demo01", "downloads/example-report.csv", 49_766, minsAgo(24)),
+      mockDesktopFileEntry("sc-demo01", "downloads/dataset-export.tar.gz.crdownload", 13_421_772, minsAgo(1), true),
+      mockDesktopFileEntry("sc-demo01", "inbox/contract-draft.docx", 221_184, minsAgo(10)),
+      mockDesktopFileEntry("sc-demo01", "inbox/demo-banner.png", 393_216, minsAgo(42)),
+    ],
+    "ep-task01": [
+      mockDesktopFileEntry("ep-task01", "downloads/site-audit-summary.csv", 33_178, minsAgo(2)),
+      mockDesktopFileEntry("ep-task01", "inbox/docs-checklist.md", 6_963, minsAgo(3)),
+    ],
+  };
+  const mockDesktopDownloadUrls = new Map<string, string>();
+  const pickMockUploadName = (screenId: string, dir: string, rawName: string, conflict: "rename" | "overwrite" | "fail"): string => {
+    const list = mockDesktopFiles[screenId] ?? [];
+    const safeName = rawName.split(/[/\\]/).filter(Boolean).pop() || "file";
+    const exists = (name: string) => list.some((entry) => entry.path === `${dir}/${name}`);
+    if (!exists(safeName)) return safeName;
+    if (conflict === "overwrite") return safeName;
+    if (conflict === "fail") throw new ApiError(409, `目标文件已存在：${dir}/${safeName}`);
+    const dot = safeName.lastIndexOf(".");
+    const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
+    const ext = dot > 0 ? safeName.slice(dot) : "";
+    for (let n = 2; n <= 999; n++) {
+      const candidate = `${stem}-${n}${ext}`;
+      if (!exists(candidate)) return candidate;
+    }
+    return `${stem}-${Date.now()}${ext}`;
+  };
   const providersView = (): ProvidersView => ({
     providers: db.settings.settings.providers.map((provider) => ({ ...provider, keyConfigured: keys.has(provider.id) })),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
@@ -6419,10 +6478,78 @@ export function createMock(scene: SceneId = "s1"): HobApi {
         catalog: mockDesktopState.catalog.filter((item) => item.id !== id),
         users: Object.fromEntries(Object.entries(mockDesktopState.users ?? {}).filter(([key]) => key !== id)),
       };
+      delete mockDesktopFiles[id];
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
       }
       return { ok: true as const, remoteDeleted: true };
+    },
+    desktopScreenFiles: async (screenId, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const all = mockDesktopFiles[screenId] ?? [];
+      const dir = (opts.dir ?? "").replace(/^\/+|\/+$/g, "");
+      let entries = dir
+        ? all.filter((entry) => entry.path === dir || entry.path.startsWith(`${dir}/`))
+        : [...all];
+      if (opts.prefix) {
+        entries = entries.filter((entry) =>
+          dir
+            ? entry.path.slice(dir.length + 1).startsWith(opts.prefix!) || entry.path.startsWith(opts.prefix!)
+            : entry.path.startsWith(opts.prefix!),
+        );
+      }
+      entries.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
+      const limit = opts.limit ?? 200;
+      const truncated = entries.length > limit;
+      const sliced = truncated ? entries.slice(0, limit) : entries;
+      const totalBytes = all.reduce((sum, entry) => sum + (entry.type === "file" ? entry.size : 0), 0);
+      return {
+        root: `/data/files/${screenId}`,
+        dir,
+        entries: clone(sliced),
+        truncated,
+        totalBytes,
+      };
+    },
+    uploadDesktopScreenFile: async (screenId, file, opts = {}) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const dir = (opts.dir ?? "inbox").replace(/^\/+|\/+$/g, "") || "inbox";
+      const conflict = opts.conflict ?? "rename";
+      const finalName = pickMockUploadName(screenId, dir, file.name, conflict);
+      const relPath = `${dir}/${finalName}`;
+      const now = new Date().toISOString();
+      const entry = mockDesktopFileEntry(screenId, relPath, file.size, now, /\.(?:crdownload|part|tmp)$/i.test(finalName));
+      const prev = mockDesktopFiles[screenId] ?? [];
+      mockDesktopFiles[screenId] = [entry, ...prev.filter((item) => item.path !== relPath)];
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        mockDesktopDownloadUrls.set(`${screenId}:${relPath}`, URL.createObjectURL(file));
+      }
+      const uploaded = {
+        path: relPath,
+        desktopPath: entry.desktopPath,
+        name: finalName,
+        size: file.size,
+        sha256: "0".repeat(64),
+      };
+      return { ...uploaded, file: uploaded, files: [uploaded] };
+    },
+    desktopScreenFileDownloadUrl: (screenId, relPath) =>
+      mockDesktopDownloadUrls.get(`${screenId}:${relPath}`)
+      ?? `data:text/plain;charset=utf-8,${encodeURIComponent(`Mock desktop file: /data/files/${screenId}/${relPath}\n`)}`,
+    deleteDesktopScreenFile: async (screenId, relPath) => {
+      const exists = mockDesktopState.catalog.some((item) => item.id === screenId);
+      if (!exists) throw new ApiError(404, "屏幕不存在或已销毁。");
+      const clean = relPath.replace(/^\/+|\/+$/g, "");
+      if (clean === "inbox" || clean === "downloads") {
+        throw new ApiError(400, `不能删除顶层目录 ${clean}。`);
+      }
+      const prev = mockDesktopFiles[screenId] ?? [];
+      const next = prev.filter((item) => item.path !== clean);
+      mockDesktopFiles[screenId] = next;
+      mockDesktopDownloadUrls.delete(`${screenId}:${clean}`);
+      return { deleted: next.length !== prev.length };
     },
     saveDesktop: async (body) => {
       desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };

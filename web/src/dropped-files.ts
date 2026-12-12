@@ -25,6 +25,14 @@ export function isFileDrag(data: DragData | null | undefined): boolean {
   return (data.files?.length ?? 0) > 0;
 }
 
+export function isDesktopDropTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = typeof (target as Element).closest === "function"
+    ? (target as Element)
+    : ((target as Node).parentElement ?? null);
+  return Boolean(el?.closest?.("[data-desktop-drop-zone]"));
+}
+
 /**
  * 拖进来的文件，由调用方决定拿去做什么；拖的是文件夹就跳过。
  * 浏览器只给文件夹一个名字，里面的文件读不到，硬塞进附件流程只会得到一个 0 字节的空壳。

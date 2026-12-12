@@ -49,7 +49,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
 import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
-import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, recoverInlineCards, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -1834,14 +1834,17 @@ export class RouterManager {
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
       const interactiveIds: string[] = [];
       let skippedDueToStop = false;
+      let cardIndex = 0;
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
+        const index = cardIndex;
+        cardIndex += 1;
         if (!cardNeedsRecord(s.card)) return [null];
         if (!cardSegmentCanActivate(s, stopReason)) {
           if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
           return [null];
         }
-        const id = this.recordInlineCard(assistantId, state.place, s.card);
+        const id = this.recordInlineCard(assistantId, state.place, s.card, { itemId, cardIndex: index, digest: s.digest });
         if (cardIsInteractive(s.card)) interactiveIds.push(id);
         return [id];
       });
@@ -2440,12 +2443,13 @@ export class RouterManager {
    * 回复正文里写的一张交互卡片：建记录（状态、提交的值都在它上面），不另往时间线加条目——卡片就在那条回复里显示。
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
-  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
+  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"], source?: CardRecord["source"]): string {
     const validated = validateCard(card);
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "assistant", assistantId },
       ...placeFields(place),
+      ...(source ? { source } : {}),
       card: validated.ok ? validated.value.card : card,
       status: "open",
       createdAt: new Date().toISOString(),
@@ -3586,10 +3590,21 @@ export class RouterManager {
     const approvalIds = new Set(
       page.filter((item) => item.kind === "question").map((item) => (item as { approvalId: string }).approvalId),
     );
-    const cardIds = new Set(
-      page.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    const allCards = this.store.cards();
+    const scopedSourceCards = allCards.filter(
+      (card) => card.source && card.owner.type === "assistant" && card.owner.assistantId === assistantId && samePlace(placeOf(card), place),
     );
-    const ids = new Set(page.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
+    const resolvedPage = scopedSourceCards.length
+      ? page.map((item) => {
+        if (item.kind !== "assistant" || item.cards?.length) return item;
+        const recovered = recoverInlineCards(item.id, item.text, scopedSourceCards);
+        return recovered ? { ...item, cards: recovered } : item;
+      })
+      : page;
+    const cardIds = new Set(
+      resolvedPage.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    );
+    const ids = new Set(resolvedPage.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
     const delegations = ids.size ? this.store.delegations().filter((item) => ids.has(item.id)) : [];
     for (const delegation of delegations) {
       for (const id of delegation.jobIds) jobIds.add(id);
@@ -3597,17 +3612,17 @@ export class RouterManager {
     }
     const convKind = place?.topicId ? "topic" : "assistant";
     const convId = place?.topicId ?? assistantId;
-    const pageIds = new Set(page.map((item) => item.id));
+    const pageIds = new Set(resolvedPage.map((item) => item.id));
     const starredIds = pageIds.size
       ? this.store.stars().filter((star) => star.conversation.kind === convKind && star.conversation.id === convId && pageIds.has(star.itemId)).map((star) => star.itemId)
       : [];
     return {
       ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
-      items: page,
+      items: resolvedPage,
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
       drafts: draftIds.size ? this.store.drafts().filter((draft) => draftIds.has(draft.id)) : [],
-      cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),

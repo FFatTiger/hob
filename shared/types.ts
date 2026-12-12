@@ -31,6 +31,7 @@ export type {
   CardForm,
   CardHeader,
   CardImg,
+  CardInlineSource,
   CardInput,
   CardInputType,
   CardInteractiveContainer,

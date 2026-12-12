@@ -286,3 +286,95 @@ describe("426-2: 链接按钮和回话按钮分开", () => {
     }
   });
 });
+
+describe("426-3: 大小写统一入口与记录来源核对", () => {
+  it("大写 <CARD> 和代码块里的大写 <CARD> 流式与写完都能识别，单聊和群聊都存 source（itemId、cardIndex、digest）", async () => {
+    const upper = '<CARD title="大标签"><button primary>选择</button></CARD>';
+    const fencedUpper = ["```xml", '<CARD title="围栏大标签"><button primary>确认</button></CARD>', "```"].join("\n");
+
+    const parsedFenced = parseReply(fencedUpper);
+    expect(parsedFenced.segments).toHaveLength(1);
+    expect(parsedFenced.segments[0]?.type).toBe("card");
+
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([text(upper)]);
+      await hob.runtime.router.send("hob", { text: "给张卡" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.cards?.length));
+      const dmReply = hob.runtime.router.items("hob").items.find((item) => item.kind === "assistant");
+      if (!dmReply || dmReply.kind !== "assistant") throw new Error("没找到单聊回复");
+      const dmCardId = dmReply.cards?.[0];
+      expect(dmCardId).toMatch(/^c-/);
+      const dmRecord = hob.runtime.store.card(dmCardId!)!;
+      expect(dmRecord.source).toEqual({
+        itemId: dmReply.id,
+        cardIndex: 0,
+        digest: expect.any(String),
+      });
+      expect(dmRecord.source!.digest.length).toBeGreaterThanOrEqual(8);
+
+      // 群聊同样存 source（itemId 为群条目 g-N）
+      const grp = hob.runtime.groups.create({ name: "大写群", purpose: "测试", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([text(`前面一句。\n\n<card title="展示"><stat label="A" value="1" /></card>\n\n${upper}`)]);
+      await hob.runtime.groups.send(grp.id, { text: "来两张卡" });
+      await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && !item.streaming));
+      await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+      const grpReply = hob.runtime.groups.items(grp.id).items.find((item) => item.kind === "assistant");
+      if (!grpReply || grpReply.kind !== "assistant") throw new Error("没找到群回复");
+      expect(grpReply.cards).toHaveLength(2);
+      expect(grpReply.cards![0]).toBeNull();
+      const grpRecord = hob.runtime.store.card(grpReply.cards![1]!)!;
+      expect(grpRecord.source).toEqual({
+        itemId: grpReply.id,
+        cardIndex: 1,
+        digest: expect.any(String),
+      });
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("写 hob.item.update 前中断后重载：只有来源消息 id、位置和原文摘要全对上才补关联，对不上不猜", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const cardText = '<card title="恢复卡"><button primary>继续</button></card>';
+      hob.faux.setResponses([text(cardText)]);
+      await hob.runtime.router.send("hob", { text: "测试恢复" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.cards?.length));
+
+      const beforeReply = hob.runtime.router.items("hob").items.find((item) => item.kind === "assistant");
+      if (!beforeReply || beforeReply.kind !== "assistant") throw new Error("没找到回复");
+      const recordId = beforeReply.cards![0]!;
+      const saved = hob.runtime.store.card(recordId)!;
+      expect(saved.source?.itemId).toBe(beforeReply.id);
+
+      // 模拟写 hob.item.update 前进程退出：删掉会话文件里的 hob.item.update，重新读页面
+      const { writeFileSync } = await import("node:fs");
+      const file = hob.runtime.store.routerFile("hob");
+      const stripped = readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line && !line.includes("hob.item.update"))
+        .join("\n") + "\n";
+      writeFileSync(file, stripped);
+      hob.runtime.router.disposeAll();
+
+      const recoveredPage = hob.runtime.router.items("hob");
+      const recoveredReply = recoveredPage.items.find((item) => item.kind === "assistant");
+      if (!recoveredReply || recoveredReply.kind !== "assistant") throw new Error("重载后没找到回复");
+      expect(recoveredReply.cards).toEqual([recordId]);
+      expect(recoveredPage.cards?.map((c) => c.id)).toContain(recordId);
+
+      // 篡改记录里的 digest：对不上就不再补关联
+      hob.runtime.store.saveCard({ ...saved, source: { ...saved.source!, digest: "mismatch-digest" } });
+      hob.runtime.router.disposeAll();
+      const mismatchedPage = hob.runtime.router.items("hob");
+      const mismatchedReply = mismatchedPage.items.find((item) => item.kind === "assistant");
+      if (!mismatchedReply || mismatchedReply.kind !== "assistant") throw new Error("没找到回复");
+      expect((mismatchedReply.cards ?? []).filter(Boolean)).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+});

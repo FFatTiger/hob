@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
+import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardInlineSource, CardItem, CardRecord, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -28,6 +28,8 @@ export type ReplySegment =
       closed: boolean;
       /** 解析或自动修复是否影响了字段、按钮等交互语义；为 true 时交互部分只读、不建记录 */
       interactionBroken: boolean;
+      /** 这张卡在回复里的原文摘要，用来与记录里的 source 核对归属 */
+      digest: string;
     };
 
 export interface ParsedReply {
@@ -74,6 +76,56 @@ const HR_LINE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
 const BLOCK_START = /^\s*(#|[-*+]\s|\d+[.)]\s|\||>|```|~~~|!\[|---|<\w|\+\+\+)/;
 /** 卡片开头的前缀：`<`、`<c`、`<ca`… 或 ```、```x、```xm…（流式时先不进气泡） */
 const PARTIAL_FENCE = /^\s*`{1,3}[a-z]*$/i;
+const HAS_CARD_TAG = /<card(?=[\s/>]|$)/i;
+
+/** 正文里是否可能包含卡片标签（大小写不敏感），流式和落定共用同一入口判定。 */
+export function mayHaveInlineCards(text: string): boolean {
+  return HAS_CARD_TAG.test(text);
+}
+
+/** 计算卡片原文切片的稳定摘要（前后端共用、同步无依赖），用于核对记录与回复里的哪张卡对应。 */
+export function inlineCardDigest(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${normalized.length}`;
+}
+
+/** 核对卡片记录的来源定位是否与当前回复位置和原文摘要完全一致。 */
+export function inlineCardRecordMatches(record: Pick<CardRecord, "source">, expected: CardInlineSource): boolean {
+  const src = record.source;
+  if (!src) return false;
+  return src.itemId === expected.itemId && src.cardIndex === expected.cardIndex && src.digest === expected.digest;
+}
+
+/**
+ * 消息条目缺少 cards 对应表（如写 hob.item.update 前进程退出）时，
+ * 严格按来源消息 id、卡片位置和原文摘要三项补齐对应关系，不凭次序猜。
+ */
+export function recoverInlineCards(
+  itemId: string,
+  text: string,
+  candidates: readonly CardRecord[],
+): (string | null)[] | undefined {
+  if (!candidates.length || !mayHaveInlineCards(text)) return undefined;
+  const forItem = candidates.filter((card) => card.source?.itemId === itemId);
+  if (!forItem.length) return undefined;
+  const cardSegments = parseReply(text).segments.filter(
+    (s): s is Extract<ReplySegment, { type: "card" }> => s.type === "card",
+  );
+  if (!cardSegments.length) return undefined;
+  const recovered = cardSegments.map((seg, cardIndex) => {
+    if (!cardSegmentCanActivate(seg) || !cardNeedsRecord(seg.card)) return null;
+    const match = forItem.find((card) => inlineCardRecordMatches(card, { itemId, cardIndex, digest: seg.digest }));
+    return match ? match.id : null;
+  });
+  return recovered.some((id) => id !== null) ? recovered : undefined;
+}
 
 const BADGE_TONES: Record<string, CardBadgeTone> = {
   success: "success", active: "active", info: "active", running: "active", ok: "success", good: "success", green: "success", done: "success", 完成: "success", 成功: "success", 进行中: "active",
@@ -400,6 +452,7 @@ interface Block {
   text?: string;
   attrs?: AttrMap;
   body?: string;
+  raw?: string;
   closed?: boolean;
   beforeNext?: boolean;
 }
@@ -426,12 +479,13 @@ function splitBlocks(source: string, streaming: boolean): { blocks: Block[]; pen
       if (code.fence && line.next > i) {
         const close = findFenceEnd(src, line.next, code.fence!, code.fenceLen);
         const inner = src.slice(line.next, close?.bodyEnd ?? len).trim();
-        const looksLikeCard = inner.startsWith("<card") || "<card".startsWith(inner) || /^<card[")\s][\s\S]*/.test(inner);
+        const lowerInner = inner.toLowerCase();
+        const looksLikeCard = lowerInner.startsWith("<card") || "<card".startsWith(lowerInner) || /^<card[")\s][\s\S]*/i.test(inner);
         if (close && looksLikeCard) {
           const parsed = cardOnlyInFence(inner);
           if (parsed && (!streaming || close.closed)) {
             pushText(src.slice(textStart, i));
-            blocks.push(parsed);
+            blocks.push({ ...parsed, raw: src.slice(i, close.end) });
             code.fence = null;
             code.fenceLen = 0;
             i = close.end;
@@ -459,7 +513,7 @@ function splitBlocks(source: string, streaming: boolean): { blocks: Block[]; pen
       if (open?.name === "card") {
         const found = open.selfClosing ? { body: "", end: open.end, closed: true, beforeNext: false } : findCardEnd(src, open.end);
         pushText(src.slice(textStart, i));
-        blocks.push({ kind: "card", attrs: open.attrs, body: found.body, closed: found.closed, beforeNext: found.beforeNext });
+        blocks.push({ kind: "card", attrs: open.attrs, body: found.body, raw: src.slice(i, found.end), closed: found.closed, beforeNext: found.beforeNext });
         i = found.end;
         textStart = i;
         continue;
@@ -2200,7 +2254,15 @@ function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment,
       issue(ctx, "interaction_readonly", "卡片里有字段或按钮解析异常，交互部分已按只读显示、未启用操作");
     }
   }
-  return { type: "card", card, issues: ctx.issues, streaming: open, closed, interactionBroken: ctx.interactionBroken };
+  return {
+    type: "card",
+    card,
+    issues: ctx.issues,
+    streaming: open,
+    closed,
+    interactionBroken: ctx.interactionBroken,
+    digest: inlineCardDigest(block.raw ?? ""),
+  };
 }
 
 /** 解析一条回复（完整或流式中）：切成文字段和卡片段，收齐写法问题。 */

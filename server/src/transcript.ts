@@ -226,6 +226,8 @@ export function desktopScreenLabel(args: Record<string, unknown>): string {
     }
     case "use":
       return args.screen_id === "primary" ? t("桌面 · 切回主屏") : t("桌面 · 切换屏幕");
+    case "update":
+      return t("桌面 · 更新屏幕");
     case "close":
       return t("桌面 · 关闭屏幕");
     default:

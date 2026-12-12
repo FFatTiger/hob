@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import type {
   ClaudeCodeSettings,
+  DesktopProxyPreset,
   MemoryConfig,
   MemoryProvider,
   ModelPick,
@@ -29,6 +30,7 @@ import { checkTimezone } from "./time.ts";
 import { systemDir } from "./config.ts";
 import { checkPrice } from "./usage-prices.ts";
 import { checkProxy, DEFAULT_NO_PROXY, normalizeNoProxy, normalizeProxy } from "./network-proxy.ts";
+import { normalizeDesktopProxyPreset, normalizeDesktopProxyPresets, normalizeStoredDesktopProxyPresets } from "./desktop-proxy.ts";
 import { DEFAULT_PROACTIVE, isClockTime, isProactiveDailyLimit, isProactiveInterval, proactiveSettings } from "../../shared/proactive.ts";
 import { DEFAULT_FEED, feedSettings, isFeedDailyLimit, isFeedSearchBudget } from "../../shared/feed.ts";
 import { backgroundSettings, BACKGROUND_SWITCHES, DEFAULT_BACKGROUND } from "../../shared/background.ts";
@@ -330,10 +332,16 @@ function normalize(raw: unknown, base: Settings): Settings {
     image: normalizeImageSettings(input.image, base.image),
     knowledge: { embedding: normalizeEmbeddingSettings(input.knowledge?.embedding, base.knowledge?.embedding ?? { source: "off" }) },
     search: normalizeSearch(input.search ?? base.search),
-    desktop: {
-      url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
-      enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
-    },
+    desktop: (() => {
+      const proxyPresets = normalizeStoredDesktopProxyPresets(
+        input.desktop?.proxyPresets !== undefined ? input.desktop.proxyPresets : base.desktop?.proxyPresets,
+      );
+      return {
+        url: typeof input.desktop?.url === "string" ? input.desktop.url : (base.desktop?.url ?? ""),
+        enabled: typeof input.desktop?.enabled === "boolean" ? input.desktop.enabled : (base.desktop?.enabled ?? false),
+        ...(proxyPresets.length ? { proxyPresets } : {}),
+      };
+    })(),
     claude: {
       enabled: input.claude?.enabled === true,
       plan: input.claude?.plan === "max" ? "max" : "pro",
@@ -623,11 +631,81 @@ export class SettingsStore {
     return this.get();
   }
 
-  setDesktop(revision: number, desktop: { url: string; enabled: boolean }): SettingsFile | undefined {
+  setDesktop(revision: number, desktop: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] }): SettingsFile | undefined {
     if (revision !== this.file.revision) return undefined;
-    this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: { ...this.get().settings.desktop, ...desktop } } };
+    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const nextPresets = desktop.proxyPresets !== undefined
+      ? normalizeDesktopProxyPresets(desktop.proxyPresets)
+      : (prev.proxyPresets ? normalizeStoredDesktopProxyPresets(prev.proxyPresets) : []);
+    const nextDesktop: NonNullable<Settings["desktop"]> = {
+      url: desktop.url,
+      enabled: desktop.enabled,
+      ...(nextPresets.length ? { proxyPresets: nextPresets } : {}),
+    };
+    this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } };
     this.write();
     return this.get();
+  }
+
+  /** 批量替换云桌面出口代理预设（仅非敏感字段，凭据在 secrets.json）。 */
+  setDesktopProxyPresets(revision: number, presets: unknown): SettingsFile | undefined {
+    if (revision !== this.file.revision) return undefined;
+    const normalized = normalizeDesktopProxyPresets(presets);
+    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const nextDesktop: NonNullable<Settings["desktop"]> = {
+      url: prev.url,
+      enabled: prev.enabled,
+      ...(normalized.length ? { proxyPresets: normalized } : {}),
+    };
+    this.file = { revision: this.file.revision + 1, settings: { ...this.get().settings, desktop: nextDesktop } };
+    this.write();
+    return this.get();
+  }
+
+  /** 新建或更新单个云桌面出口代理预设（同 id 原地替换，新的排到末尾；可选 revision 做 CAS）。 */
+  setDesktopProxyPreset(presetInput: DesktopProxyPreset, revision?: number): SettingsFile | undefined {
+    if (revision !== undefined && revision !== this.file.revision) return undefined;
+    const preset = normalizeDesktopProxyPreset(presetInput);
+    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const existing = normalizeStoredDesktopProxyPresets(prev.proxyPresets);
+    const nextPresets = existing.some((item) => item.id === preset.id)
+      ? existing.map((item) => (item.id === preset.id ? preset : item))
+      : [...existing, preset];
+    const normalized = normalizeDesktopProxyPresets(nextPresets);
+    this.file = {
+      revision: this.file.revision + 1,
+      settings: {
+        ...this.get().settings,
+        desktop: {
+          url: prev.url,
+          enabled: prev.enabled,
+          ...(normalized.length ? { proxyPresets: normalized } : {}),
+        },
+      },
+    };
+    this.write();
+    return this.get();
+  }
+
+  /** 删除指定 id 的出口代理预设；不存在返回 false。 */
+  removeDesktopProxyPreset(id: string): boolean {
+    const prev = this.get().settings.desktop ?? { url: "", enabled: false };
+    const existing = normalizeStoredDesktopProxyPresets(prev.proxyPresets);
+    if (!existing.some((item) => item.id === id)) return false;
+    const remaining = existing.filter((item) => item.id !== id);
+    this.file = {
+      revision: this.file.revision + 1,
+      settings: {
+        ...this.get().settings,
+        desktop: {
+          url: prev.url,
+          enabled: prev.enabled,
+          ...(remaining.length ? { proxyPresets: remaining } : {}),
+        },
+      },
+    };
+    this.write();
+    return true;
   }
 
   setSearch(revision: number, search: unknown): SettingsFile | undefined {

@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import type { DesktopScreen, Place } from "../../shared/types.ts";
+import { sanitizeDesktopScreenProxyInfo, toRemoteDesktopProxyMeta } from "./desktop-proxy.ts";
 import { desktopScreenUsers, redactDesktopOutput } from "./desktop-tools.ts";
 import { placeOf } from "./place.ts";
 import type { HobRuntime } from "./runtime.ts";
@@ -68,7 +69,16 @@ export class DesktopEvents {
   get connected() { return this.open; }
 
   private publish(screens: DesktopScreen[]) {
-    this.screens = screens;
+    this.screens = screens.map((screen) => {
+      if (!screen || typeof screen !== "object" || screen.proxy === undefined) return screen;
+      try {
+        const safeProxy = toRemoteDesktopProxyMeta(sanitizeDesktopScreenProxyInfo(screen.proxy));
+        return { ...screen, proxy: safeProxy };
+      } catch {
+        const { proxy: _drop, ...rest } = screen;
+        return rest;
+      }
+    });
     this.emit();
   }
 

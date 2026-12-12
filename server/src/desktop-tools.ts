@@ -16,6 +16,7 @@ import type {
   Place,
 } from "../../shared/types.ts";
 import { DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS, DesktopHttpError } from "./desktop.ts";
+import { collectStoredDesktopProxySecrets, redactDesktopProxySecrets } from "./desktop-proxy.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
@@ -243,11 +244,13 @@ export function filledSecretsFor(runtime: HobRuntime, screenId: string): string[
   return [...(filledSecrets.get(runtime)?.get(desktopProfile(screenId)) ?? [])];
 }
 
-/** 对云桌面输出、日志与告警文本做统一脱敏：抹掉桌面访问令牌和对应屏幕刚代填的凭据。 */
+/** 对云桌面输出、日志与告警文本做统一脱敏：抹掉桌面访问令牌、出口代理凭据和对应屏幕刚代填的凭据。 */
 export function redactDesktopOutput(runtime: HobRuntime, screenIds: string | string[], text: string): string {
-  let output = text;
   const token = runtime.desktop.token();
-  if (token) output = output.split(token).join("[已隐藏]");
+  let output = redactDesktopProxySecrets(text, [
+    ...(token ? [token] : []),
+    ...collectStoredDesktopProxySecrets(runtime.home),
+  ]);
   const ids = Array.isArray(screenIds) ? screenIds : [screenIds];
   const secrets: string[] = [];
   for (const id of ids) {

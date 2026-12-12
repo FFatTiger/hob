@@ -498,12 +498,15 @@ export function listScreenFiles(dataDir, screenId, { dir = "", prefix = "", recu
 
   const filtered = cleanPrefix
     ? collected.filter((entry) => {
-        if (entry.path.startsWith(cleanPrefix)) return true;
-        if (resolved.relPath) {
-          const relToDir = entry.path.slice(resolved.relPath.length + 1);
-          if (relToDir.startsWith(cleanPrefix)) return true;
-        }
-        return false;
+        // Without a dir, prefix matches the entry path relative to the screen root.
+        if (!resolved.relPath) return entry.path.startsWith(cleanPrefix);
+        // With a dir, prefix matches the path relative to the dir. A prefix that
+        // explicitly carries the dir path (e.g. dir=inbox, prefix=inbox/in) also
+        // matches against the full path; matching the full path unconditionally
+        // would let prefix=in hit every inbox/* entry.
+        const relToDir = entry.path.slice(resolved.relPath.length + 1);
+        if (relToDir.startsWith(cleanPrefix)) return true;
+        return cleanPrefix.startsWith(`${resolved.relPath}/`) && entry.path.startsWith(cleanPrefix);
       })
     : collected;
 
@@ -543,22 +546,38 @@ function trimUtf8ToBytes(str, maxBytes) {
 
 function pickRenamedTarget(parentDir, originalName) {
   const { stem, ext } = splitNameAndExt(originalName);
-  const extBytes = Buffer.byteLength(ext, "utf8");
+
+  // Assemble stem' + suffix + ext' so the name always fits one path segment
+  // (<= MAX_SEGMENT_BYTES) and cuts only on UTF-8 character boundaries. When the
+  // extension alone leaves no room for a stem (over-long extension), trim the
+  // extension instead of forcing a 1-byte stem, otherwise the name would exceed
+  // 255 bytes and rename would fail with ENAMETOOLONG on Linux.
+  const buildCandidate = (suffix) => {
+    let budget = MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8");
+    let extPart = ext;
+    if (Buffer.byteLength(extPart, "utf8") > budget) {
+      extPart = trimUtf8ToBytes(extPart, budget);
+    }
+    budget -= Buffer.byteLength(extPart, "utf8");
+    const stemPart = Buffer.byteLength(stem, "utf8") > budget ? trimUtf8ToBytes(stem, budget) : stem;
+    return `${stemPart}${suffix}${extPart}`;
+  };
+
   for (let n = 2; n <= 10000; n++) {
-    const suffix = `-${n}${ext}`;
-    const maxStemBytes = Math.max(1, MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, "utf8"));
-    const safeStem = Buffer.byteLength(stem, "utf8") > maxStemBytes ? trimUtf8ToBytes(stem, maxStemBytes) : stem;
-    const candidateName = `${safeStem}-${n}${ext}`;
+    const candidateName = buildCandidate(`-${n}`);
+    // Digits are hex, so a stem of ".hob-up" with ext ".tmp" would make every
+    // numbered candidate look like an internal temp file (hidden from listings,
+    // rejected on later uploads); skip those shapes.
+    if (TEMP_FILE_RE.test(candidateName)) continue;
     const candidatePath = path.join(parentDir, candidateName);
     if (!lstatOrNull(candidatePath)) {
       return { name: candidateName, fullPath: candidatePath };
     }
   }
+  // Random fallback. "r" is not a hex digit, so this shape can never match
+  // TEMP_FILE_RE even when every numbered candidate would collide.
   const rand = crypto.randomBytes(4).toString("hex");
-  const suffix = `-${rand}${ext}`;
-  const maxStemBytes = Math.max(1, MAX_SEGMENT_BYTES - extBytes - 9);
-  const safeStem = Buffer.byteLength(stem, "utf8") > maxStemBytes ? trimUtf8ToBytes(stem, maxStemBytes) : stem;
-  const candidateName = `${safeStem}${suffix}`;
+  const candidateName = buildCandidate(`-r${rand}`);
   return { name: candidateName, fullPath: path.join(parentDir, candidateName) };
 }
 

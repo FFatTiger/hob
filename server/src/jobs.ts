@@ -669,6 +669,7 @@ export class JobManager {
     const knowledge = await boundKnowledge(this.runtime, job.assistantId);
     const ownDir = this.store.workDir(job.id, job.assistantId);
     const workerCwd = job.cwd ?? ownDir;
+    const workerWriteRoots = () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])];
     const agentsFiles = job.cwd && job.cwd !== ownDir ? loadWorkspaceAgentsFile(job.cwd) : [];
     const customTools = [
       registerReportTool(this.runtime, job.id, sediment, Boolean(job.appPublish)),
@@ -700,7 +701,14 @@ export class JobManager {
       const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
-      if (desktop) customTools.push(...desktop.tools());
+      if (desktop) {
+        customTools.push(...desktop.tools());
+        customTools.push(desktop.filesTool({
+          cwd: workerCwd,
+          allowedWriteRoots: workerWriteRoots,
+          canWrite: sediment || abilities.write,
+        }));
+      }
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));
@@ -746,7 +754,7 @@ export class JobManager {
       file: this.store.workerFile(job.id),
       cwd: job.cwd ?? homedir(),
       agentsFiles,
-      writeGuard: { home: this.runtime.home, roots: () => [...new Set([ownDir, ...(job.cwd ? [job.cwd] : [])])] },
+      writeGuard: { home: this.runtime.home, roots: workerWriteRoots },
       model: job.model ?? this.runtime.settings.settings.models.work.ref,
       thinking: job.thinking ?? this.runtime.settings.settings.models.work.thinking,
       memory: memoryProvider,

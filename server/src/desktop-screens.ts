@@ -87,6 +87,11 @@ export interface DeleteDesktopScreenResult {
   remoteDeleted: boolean;
 }
 
+export interface DesktopFileLimits {
+  maxFileBytes: number;
+  maxScreenFilesBytes: number;
+}
+
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const n = Number(raw);
@@ -187,6 +192,7 @@ export class DesktopScreenManager {
   private healthLoaded = false;
   private _capabilities?: string[];
   private _maxScreens?: number;
+  private _fileLimits?: DesktopFileLimits;
   private reconcileInFlight?: Promise<void>;
   private pendingReconcileScreens?: DesktopScreen[];
   private reconcileQueued = false;
@@ -350,8 +356,8 @@ export class DesktopScreenManager {
     if (this.sessionBindings.delete(sessionKey)) this.save();
   }
 
-  /** 同步 desktopd /api/health 返回的能力集与最大并发屏幕上限。 */
-  updateHealth(health: { capabilities?: unknown; maxScreens?: unknown }): void {
+  /** 同步 desktopd /api/health 返回的能力集、最大并发屏幕上限与文件传输配额。 */
+  updateHealth(health: { capabilities?: unknown; maxScreens?: unknown; limits?: unknown }): void {
     this.healthLoaded = true;
     this._capabilities = Array.isArray(health.capabilities)
       ? health.capabilities.filter((item): item is string => typeof item === "string")
@@ -359,12 +365,27 @@ export class DesktopScreenManager {
     this._maxScreens = typeof health.maxScreens === "number" && Number.isFinite(health.maxScreens) && health.maxScreens > 0
       ? Math.floor(health.maxScreens)
       : undefined;
+    if (health.limits && typeof health.limits === "object" && !Array.isArray(health.limits)) {
+      const raw = health.limits as { maxFileBytes?: unknown; maxScreenFilesBytes?: unknown };
+      const maxFileBytes = typeof raw.maxFileBytes === "number" && Number.isSafeInteger(raw.maxFileBytes) && raw.maxFileBytes > 0
+        ? raw.maxFileBytes
+        : undefined;
+      const maxScreenFilesBytes = typeof raw.maxScreenFilesBytes === "number" && Number.isSafeInteger(raw.maxScreenFilesBytes) && raw.maxScreenFilesBytes > 0
+        ? raw.maxScreenFilesBytes
+        : undefined;
+      this._fileLimits = maxFileBytes !== undefined && maxScreenFilesBytes !== undefined
+        ? { maxFileBytes, maxScreenFilesBytes }
+        : undefined;
+    } else {
+      this._fileLimits = undefined;
+    }
   }
 
   resetHealth(): void {
     this.healthLoaded = false;
     this._capabilities = undefined;
     this._maxScreens = undefined;
+    this._fileLimits = undefined;
   }
 
   capabilities(): string[] | undefined {
@@ -373,6 +394,10 @@ export class DesktopScreenManager {
 
   maxScreens(): number | undefined {
     return this._maxScreens;
+  }
+
+  fileLimits(): DesktopFileLimits | undefined {
+    return this._fileLimits ? { ...this._fileLimits } : undefined;
   }
 
   hasCapability(capability: string): boolean {
@@ -384,7 +409,7 @@ export class DesktopScreenManager {
   }
 
   /** 主动拉取一次 desktopd /api/health 刷新能力与上限缓存。 */
-  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number }> {
+  async refreshHealth(signal?: AbortSignal): Promise<{ screens?: DesktopScreen[]; capabilities: string[]; maxScreens?: number; limits?: DesktopFileLimits }> {
     signal?.throwIfAborted();
     const response = await this.runtime.desktop.request("/api/health", { signal });
     signal?.throwIfAborted();
@@ -396,13 +421,15 @@ export class DesktopScreenManager {
     const data = raw as {
       capabilities?: unknown;
       maxScreens?: unknown;
+      limits?: unknown;
       screens?: unknown;
     };
-    this.updateHealth({ capabilities: data.capabilities, maxScreens: data.maxScreens });
+    this.updateHealth({ capabilities: data.capabilities, maxScreens: data.maxScreens, limits: data.limits });
     return {
       screens: Array.isArray(data.screens) ? data.screens as DesktopScreen[] : undefined,
       capabilities: this.capabilities() ?? [],
       maxScreens: this._maxScreens,
+      ...(this._fileLimits ? { limits: this.fileLimits() } : {}),
     };
   }
 

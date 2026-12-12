@@ -13,6 +13,14 @@ import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
 import { placeOf } from "./place.ts";
 import { closePlaywrightSessions } from "./playwright-cli.ts";
+import {
+  deleteScreenFile,
+  formatBytes,
+  listScreenFiles,
+  normalizeDesktopRelPath,
+  pullFileFromScreen,
+  pushFileToScreen,
+} from "./desktop-files.ts";
 
 const TAKEN = "用户正在操作云桌面，等用户操作完再试；着急的话，用 ask_user 问一声。";
 const SCREEN_SWITCHED = "当前会话已切换云桌面屏幕，请重新执行命令。";
@@ -112,6 +120,29 @@ export interface DesktopToolSessionOptions {
   screenId?: string;
   ownerJobId?: string;
 }
+
+export interface DesktopFilesToolOptions {
+  /** 解析相对 local_path 与 pull 默认落盘目录的基准工作目录 */
+  cwd: string;
+  /** 允许写入的目录白名单（供 write-protection 校验 pull 落盘路径） */
+  allowedWriteRoots: string[] | (() => string[]);
+  /** 是否允许向本机写文件（对应 abilities.write；false 时拦截 pull，允许 list/push/delete） */
+  canWrite?: boolean | (() => boolean);
+}
+
+const desktopFilesParams = Type.Object({
+  action: Type.Union([
+    Type.Literal("list"),
+    Type.Literal("push"),
+    Type.Literal("pull"),
+    Type.Literal("delete"),
+  ], { description: "操作类型：list 列出当前屏幕文件区、push 上传本机文件到云桌面、pull 从云桌面拉回本机、delete 删除云桌面内文件。" }),
+  dir: Type.Optional(Type.String({ description: "仅 list 可选：downloads、inbox 或相对子目录；不填默认列出 downloads/ 与 inbox/ 下的文件。" })),
+  local_path: Type.Optional(Type.String({ description: "本机文件路径（相对路径按当前工作目录解析）。push 必填；pull 不填默认保存到 <工作目录>/desktop-downloads/<原文件名>。" })),
+  remote_path: Type.Optional(Type.String({ description: "云桌面文件区相对路径（如 downloads/export.csv、inbox/doc.pdf），也支持本屏绝对路径 /data/files/<当前屏幕>/...。pull/delete 必填；push 不填默认落入 inbox/<原文件名>。" })),
+  overwrite: Type.Optional(Type.Boolean({ description: "默认 false（同名冲突自动追加 -2、-3 后缀避免覆盖）；显式传 true 才覆盖。" })),
+  allow_incomplete: Type.Optional(Type.Boolean({ description: "仅 pull 可选：默认 false，遇到 .crdownload/.part/.tmp 临时下载文件时提醒稍后再确认；确需拉取时传 true。" })),
+});
 
 /**
  * 每块屏幕现在给谁用：正连着浏览器的助手会话和任务，加上还挂着的登录卡（助手在等用户到这块屏幕上登录，
@@ -696,6 +727,119 @@ export class DesktopToolSession {
         return "桌面操作已完成。";
       }),
     ];
+  }
+
+  /**
+   * 当前会话绑定的云桌面屏幕文件双向工具：
+   * - 动态读取 this.currentScreenId（切屏后自动跟随新屏幕）；
+   * - 遵守 this.check()（接管期间返回统一 TAKEN 提示），但不拉起 X/Chrome、不抢占浏览器 CDP 占用锁；
+   * - Router 与 Worker 两端共用，按角色给出后续提示。
+   */
+  filesTool(options: DesktopFilesToolOptions): ToolDefinition<any, any> {
+    return {
+      name: "desktop_files",
+      label: "桌面文件",
+      description: "在 Hob 本机与当前云桌面屏幕文件区（inbox/、downloads/）之间列出、上传、拉回或删除文件。自动绑定当前屏幕，不需要传屏幕 ID；上传后会返回桌面内路径（如 /data/files/<屏幕>/inbox/...），可直接用于网页文件选择或桌面程序。",
+      parameters: desktopFilesParams,
+      execute: async (_id, params, signal) => {
+        const operation = (async () => {
+          try {
+            const screen = this.currentScreenId;
+            this.check(screen);
+            signal?.throwIfAborted();
+
+            const input = (params ?? {}) as {
+              action?: string;
+              dir?: string;
+              local_path?: string;
+              remote_path?: string;
+              overwrite?: boolean;
+              allow_incomplete?: boolean;
+            };
+            const actionName = input.action;
+            const resolveRoots = () => typeof options.allowedWriteRoots === "function"
+              ? options.allowedWriteRoots()
+              : options.allowedWriteRoots;
+            const canWrite = () => typeof options.canWrite === "function"
+              ? options.canWrite()
+              : options.canWrite !== false;
+
+            let text: string;
+            if (actionName === "list") {
+              const result = await listScreenFiles(this.runtime, screen, {
+                ...(typeof input.dir === "string" && input.dir.trim() ? { dir: input.dir } : {}),
+                signal,
+              });
+              if (!result.entries.length) {
+                const scope = result.dir ? `${result.root}/${result.dir}` : `${result.root}（inbox/ 与 downloads/）`;
+                text = `当前目录为空：${scope}（屏幕总占用 ${formatBytes(result.totalBytes)}）。`;
+              } else {
+                const lines = result.entries.map((entry) => {
+                  const kind = entry.type === "dir" ? "目录" : formatBytes(entry.size);
+                  const incomplete = entry.incomplete ? " [下载中，未完成]" : "";
+                  return `- ${entry.path}（${kind}，${entry.modifiedAt}${incomplete}）→ 桌面路径：${entry.desktopPath}`;
+                });
+                const header = `云桌面屏幕 ${screen} 文件列表（根目录 ${result.root}${result.dir ? `/${result.dir}` : ""}，共 ${result.entries.length} 项${result.truncated ? "，已截断" : ""}，总占用 ${formatBytes(result.totalBytes)}）：`;
+                text = `${header}\n${lines.join("\n")}`;
+              }
+            } else if (actionName === "push") {
+              if (typeof input.local_path !== "string" || !input.local_path.trim()) {
+                throw new Error("push 操作必须提供 local_path（要上传的本机文件路径）。");
+              }
+              const uploaded = await pushFileToScreen(this.runtime, screen, input.local_path, input.remote_path, {
+                cwd: options.cwd,
+                overwrite: Boolean(input.overwrite),
+                signal,
+              });
+              text = [
+                `已上传至云桌面屏幕 ${screen}：`,
+                `- 桌面内路径：${uploaded.desktopPath}`,
+                `- 相对路径：${uploaded.path}`,
+                `- 大小：${formatBytes(uploaded.size)}（${uploaded.size} 字节）`,
+                `- SHA-256：${uploaded.sha256}`,
+                `网页文件选择（<input type="file">）或桌面程序可直接使用桌面内路径 ${uploaded.desktopPath}。`,
+              ].join("\n");
+            } else if (actionName === "pull") {
+              if (!canWrite()) {
+                throw new Error("当前助手未开启写入本地文件的权限，无法将云桌面文件拉回本地。");
+              }
+              if (typeof input.remote_path !== "string" || !input.remote_path.trim()) {
+                throw new Error("pull 操作必须提供 remote_path（要拉取的云桌面文件路径，如 downloads/export.csv）。");
+              }
+              const pulled = await pullFileFromScreen(this.runtime, screen, input.remote_path, input.local_path, {
+                cwd: options.cwd,
+                allowedWriteRoots: resolveRoots(),
+                overwrite: Boolean(input.overwrite),
+                allowIncomplete: Boolean(input.allow_incomplete),
+                signal,
+              });
+              const nextStep = this.router
+                ? "可直接用 read 查看，或用 send_file 发给用户。"
+                : "可直接用 read 查看，或放入 report 的 files 交回助手。";
+              text = `已拉回至 ${pulled.localPath}（${formatBytes(pulled.size)}）。${nextStep}`;
+            } else if (actionName === "delete") {
+              if (typeof input.remote_path !== "string" || !input.remote_path.trim()) {
+                throw new Error("delete 操作必须提供 remote_path（要删除的云桌面文件路径）。");
+              }
+              const normalized = normalizeDesktopRelPath(screen, input.remote_path, { allowEmpty: false, stripTrailingSlash: true });
+              const deleted = await deleteScreenFile(this.runtime, screen, normalized, { signal });
+              text = deleted.deleted
+                ? `已删除云桌面文件：${normalized}`
+                : `云桌面文件不存在，无需删除：${normalized}`;
+            } else {
+              throw new Error("不支持的 action：仅支持 list、push、pull 或 delete。");
+            }
+
+            signal?.throwIfAborted();
+            return { content: [{ type: "text" as const, text }], details: undefined };
+          } catch (error) {
+            return { content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+          }
+        })();
+        this.active.add(operation);
+        try { return await operation; } finally { this.active.delete(operation); }
+      },
+    };
   }
 
   async dispose(): Promise<void> {

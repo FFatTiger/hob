@@ -18,6 +18,7 @@ import type {
   AvatarGenView,
   PixelAvatarResult,
   Delegation,
+  DesktopScreensView,
   DesktopView,
   Draft,
   EffectiveRule,
@@ -695,19 +696,80 @@ function mockUsageRows(timezone: string): { rows: UsageRow[]; assistants: UsageA
   return { rows, assistants: USAGE_ASSISTANTS.map(({ id, name, archived }) => ({ id, name, archived })) };
 }
 
-/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed。 */
+/** 演示模式里的云桌面状态，地址栏 ?desktop=none（缺省）/ ready / deployed / failed，或 ?mock_desktop=multi。 */
 type DesktopScene = "none" | "ready" | "deployed" | "failed";
+
+export function desktopMockMulti(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("mock_desktop") === "multi";
+}
 
 export function desktopMockScene(): DesktopScene {
   const value = new URLSearchParams(globalThis.location?.search ?? "").get("desktop");
-  return value === "ready" || value === "deployed" || value === "failed" ? value : "none";
+  if (value === "ready" || value === "deployed" || value === "failed") return value;
+  if (desktopMockMulti()) return "ready";
+  return "none";
 }
 
 const DESKTOP_HEALTH = {
-  version: "1.27.0",
+  version: "1.28.0",
   display: { width: 1280, height: 800 },
   screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+  maxScreens: 6,
+  capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
 };
+
+export function initialMockDesktopScreens(): DesktopScreensView {
+  const scene = desktopMockScene();
+  if (desktopMockMulti()) {
+    return {
+      screens: [
+        { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+        { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: false },
+        { id: "ep-task01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: false, ephemeral: true },
+      ],
+      profiles: { hob: "hob", page: "page" },
+      catalog: [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        {
+          id: "sc-demo01",
+          assistantId: "hob",
+          kind: "named",
+          name: "项目演示后台",
+          purpose: "维护开源项目演示站点的独立后台账号",
+          loginIsolation: "isolated",
+          createdAt: minsAgo(120),
+        },
+        {
+          id: "ep-task01",
+          assistantId: "hob",
+          kind: "ephemeral",
+          name: "文档站核查",
+          loginIsolation: "shared",
+          owner: { kind: "job", jobId: "job-multi-ephemeral", title: "核查开源文档站演示页" },
+          createdAt: minsAgo(3),
+        },
+        { id: "page", assistantId: "page", kind: "primary", loginIsolation: "shared" },
+      ],
+      users: {
+        "sc-demo01": [{ assistantId: "hob", place: {} }],
+        "ep-task01": [{ assistantId: "hob", jobId: "job-multi-ephemeral", place: {} }],
+      },
+      connected: scene !== "failed",
+      maxScreens: 6,
+      capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+    };
+  }
+  const connected = scene === "ready" || scene === "deployed";
+  return {
+    screens: scene === "failed" ? [] : [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+    profiles: { hob: "hob" },
+    catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
+    users: connected ? { hob: [{ assistantId: "hob", place: {} }] } : {},
+    connected,
+    maxScreens: 6,
+    capabilities: ["screen-delete", "screen-isolation", "screen-ephemeral"],
+  };
+}
 
 const DESKTOP_VIEWS: Record<DesktopScene, DesktopView> = {
   none: { revision: 1, url: "", enabled: false, deployed: false, tokenConfigured: false },
@@ -5336,6 +5398,94 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     { id: "dev-r3", text: L("新增第三方依赖前先说明原因和替代方案", "Explain the reason and alternatives before adding a new dependency"), changedAt: minsAgo(45) },
   ];
   if (new URLSearchParams(globalThis.location?.search ?? "").has("citation")) (db.items.hob ??= []).push({ kind: "assistant", id: "mock-citation", at: new Date().toISOString(), text: "这里是资料里的结论：[工作记录.md](#k/k-2/0)。" });
+  if (desktopMockMulti()) {
+    for (const existing of Object.values(db.jobs)) {
+      if (existing.assistantId === "hob" && !existing.groupId && existing.status === "running") {
+        existing.status = "done";
+        existing.endedAt = minsAgo(15);
+      }
+    }
+    const multiRunJob: Job = {
+      id: "job-multi-ephemeral",
+      assistantId: "hob",
+      title: "核查开源文档站演示页",
+      instruction: "使用独立临时屏幕访问 https://docs.example.org/demo，检查导航、示例链接和移动端排版是否正常。",
+      status: "running",
+      createdAt: minsAgo(4),
+      startedAt: minsAgo(4),
+      stats: { reads: 2, commands: 3, edits: 0 },
+      desktop: { mode: "ephemeral", screenId: "ep-task01", loginIsolation: "shared" },
+      activity: [
+        { at: minsAgo(4), verb: "读", text: "docs/checklist.md" },
+        { at: minsAgo(3), verb: "跑", text: "浏览器 打开 https://docs.example.org/demo" },
+        { at: minsAgo(1), verb: "搜", text: "broken links · mobile layout" },
+      ],
+    };
+    const multiDoneEphemeralJob: Job = {
+      id: "job-multi-done-ephemeral",
+      assistantId: "hob",
+      title: "验证公开文档站访客视角",
+      instruction: "用独立登录的临时屏幕以未登录访客身份验证 https://docs.example.org/getting-started 页面展示。",
+      status: "done",
+      summary: "已完成未登录访客视角验证：文档首页、快速开始与 API 参考均可正常匿名访问，无登录跳转拦截。",
+      createdAt: minsAgo(25),
+      startedAt: minsAgo(25),
+      endedAt: minsAgo(18),
+      durationMs: 7 * 60_000,
+      stats: { reads: 1, commands: 2, edits: 0 },
+      desktop: { mode: "ephemeral", screenId: "ep-old99", loginIsolation: "isolated", destroyedAt: minsAgo(18) },
+      activity: [
+        { at: minsAgo(24), verb: "跑", text: "浏览器 打开 https://docs.example.org/getting-started" },
+        { at: minsAgo(19), verb: "说", text: "访客视角核验完成" },
+      ],
+    };
+    const multiNamedJob: Job = {
+      id: "job-multi-named",
+      assistantId: "hob",
+      title: "更新项目演示后台配置",
+      instruction: "在长期屏幕「项目演示后台」中核对演示站环境变量和构建状态。",
+      status: "done",
+      summary: "已核对演示后台配置，等待完成本次账号验证后同步最新预览版本。",
+      createdAt: minsAgo(40),
+      startedAt: minsAgo(40),
+      endedAt: minsAgo(34),
+      durationMs: 6 * 60_000,
+      stats: { reads: 1, commands: 2, edits: 0 },
+      desktop: { mode: "named", screenId: "sc-demo01", loginIsolation: "isolated" },
+      activity: [
+        { at: minsAgo(39), verb: "跑", text: "浏览器 打开 https://demo.example.org/admin" },
+        { at: minsAgo(35), verb: "说", text: "演示后台配置检查完成" },
+      ],
+    };
+    db.jobs[multiRunJob.id] = multiRunJob;
+    db.jobs[multiDoneEphemeralJob.id] = multiDoneEphemeralJob;
+    db.jobs[multiNamedJob.id] = multiNamedJob;
+    const multiLoginApproval: Approval = {
+      id: "ap-multi-login",
+      assistantId: "hob",
+      title: "需要登录：demo.example.org",
+      detail: "该页面需要独立账号登录，完成后继续检查演示后台构建状态。",
+      options: [{ key: "A", label: "已登录" }],
+      recommended: "A",
+      status: "pending",
+      source: "router",
+      createdAt: minsAgo(2),
+      login: {
+        site: "demo.example.org",
+        reason: "在隔离的演示后台屏幕里登录演示账号，避免影响主屏登录态",
+        screenId: "sc-demo01",
+      },
+    };
+    db.approvals[multiLoginApproval.id] = multiLoginApproval;
+    db.items.hob = [
+      { kind: "user", id: "multi-u1", at: minsAgo(26), text: "先用访客视角核对公开文档站，再同时开一块临时屏检查演示页，并帮我查看项目演示后台的配置。" },
+      { kind: "assistant", id: "multi-a1", at: minsAgo(25), text: "好的，我先用独立登录的临时屏幕完成访客视角检查，再把演示页核查放到单独的临时屏幕并行执行，后台核对留在「项目演示后台」长期屏幕里，互不干扰。" },
+      { kind: "job", id: "multi-j-done", at: minsAgo(25), jobId: multiDoneEphemeralJob.id },
+      { kind: "job", id: "multi-j-named", at: minsAgo(16), jobId: multiNamedJob.id },
+      { kind: "job", id: "multi-j-run", at: minsAgo(4), jobId: multiRunJob.id },
+      { kind: "question", id: "multi-q-login", at: minsAgo(2), approvalId: multiLoginApproval.id },
+    ];
+  }
   let collections: KnowledgeCollection[] = [{ id: "kc-1", name: L("工作资料", "Work docs"), createdAt: minsAgo(1000), count: 0 }, { id: "kc-2", name: L("灵感收藏", "Ideas"), createdAt: minsAgo(900), count: 0 }];
   let entries: KnowledgeEntry[] = [
     ["项目封面.png", "Project cover.png"],
@@ -5484,6 +5634,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   /** 模拟模式里的记忆设置：没配 Lore 时缺省本地记忆。 */
   const keys = new Set<string>(["anthropic", "my-proxy"]);
   let desktop = clone(DESKTOP_VIEWS[desktopMockScene()]);
+  let mockDesktopState: DesktopScreensView = clone(initialMockDesktopScreens());
   const providersView = (): ProvidersView => ({
     providers: db.settings.settings.providers.map((provider) => ({ ...provider, keyConfigured: keys.has(provider.id) })),
     ...(mockPluginProviderSummaries.length ? { pluginProviders: clone(mockPluginProviderSummaries) } : {}),
@@ -6211,12 +6362,22 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     deleteSkill: async () => {},
     rollbackGeneralSkill: async (name) => ({ name, title: name, description: "回退后的技能", path: `/skills/${name}/SKILL.md`, version: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), uses: 0, enabled: true }),
     desktop: async () => clone(desktop),
-    desktopScreens: async () => ({
-      screens: desktopMockScene() === "failed" ? [] : [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
-      profiles: { hob: "hob" },
-      catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
-      connected: desktopMockScene() === "ready" || desktopMockScene() === "deployed",
-    }),
+    desktopScreens: async () => clone(mockDesktopState),
+    deleteDesktopScreen: async (id) => {
+      const target = mockDesktopState.catalog.find((item) => item.id === id);
+      if (!target) throw new Error("屏幕不存在。");
+      if (target.kind === "primary") throw new Error("默认主屏不能删除。");
+      mockDesktopState = {
+        ...mockDesktopState,
+        screens: mockDesktopState.screens.filter((item) => item.id !== id),
+        catalog: mockDesktopState.catalog.filter((item) => item.id !== id),
+        users: Object.fromEntries(Object.entries(mockDesktopState.users ?? {}).filter(([key]) => key !== id)),
+      };
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: clone(mockDesktopState) }));
+      }
+      return { ok: true as const, remoteDeleted: true };
+    },
     saveDesktop: async (body) => {
       desktop = { ...desktop, revision: desktop.revision + 1, url: body.url, enabled: body.enabled, tokenConfigured: desktop.tokenConfigured || Boolean(body.token) };
       return clone(desktop);
@@ -6224,7 +6385,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     testDesktop: async () => {
       if (desktopMockScene() === "failed") return { ok: false, error: `无法连接 ${desktop.url}，请确认云桌面已部署并启动。` };
       if (!desktop.url) return { ok: false, error: "请先填写云桌面地址。" };
-      return { ok: true, health: clone(DESKTOP_HEALTH) };
+      return { ok: true, health: clone({ ...DESKTOP_HEALTH, screens: clone(mockDesktopState.screens) }) };
     },
     backup: async () => clone(mockBackup),
     saveBackup: async (body) => {

@@ -871,3 +871,66 @@ test("DELETE /api/screens/:id 与孤儿临时屏 GC 同步清理 /data/files/<id
   assert.equal(fs.existsSync(path.join(dataDir, "files", "ep-running", "inbox", "a.txt")), true);
   assert.equal(fs.existsSync(path.join(dataDir, "files", "perm-stopped", "inbox", "a.txt")), true);
 });
+
+test("dir+prefix 组合筛选边界与超长扩展名冲突重命名不超 255 字节", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hob-desktop-files-edge-"));
+  const dataDir = path.join(root, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const { binDir } = createMockBinDir(root, dataDir);
+  const srv = await startDesktopd({ dataDir, binDir });
+  t.after(async () => {
+    await srv.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // 1. dir+prefix：prefix 按相对 dir 的子路径匹配；显式带目录路径的 prefix 才按完整路径匹配
+  assert.equal((await srv.req("PUT", "/api/screens/e1/files/content?path=inbox/invoice.txt", { rawBody: Buffer.from("inv") })).status, 201);
+  assert.equal((await srv.req("PUT", "/api/screens/e1/files/content?path=inbox/abc.txt", { rawBody: Buffer.from("abc") })).status, 201);
+  assert.equal((await srv.req("PUT", "/api/screens/e1/files/content?path=inbox/nested/in-deep.txt", { rawBody: Buffer.from("deep") })).status, 201);
+
+  const listIn = await srv.req("GET", "/api/screens/e1/files?dir=inbox&prefix=in");
+  assert.equal(listIn.status, 200);
+  assert.deepEqual(listIn.json.entries.map((e) => e.path), ["inbox/invoice.txt"]);
+
+  const listFull = await srv.req("GET", "/api/screens/e1/files?dir=inbox&prefix=inbox/in");
+  assert.equal(listFull.status, 200);
+  assert.deepEqual(listFull.json.entries.map((e) => e.path), ["inbox/invoice.txt"]);
+
+  // 仅传 prefix（无 dir）仍按屏幕根起的完整路径匹配
+  const listNoDir = await srv.req("GET", "/api/screens/e1/files?prefix=inbox/abc");
+  assert.equal(listNoDir.status, 200);
+  assert.deepEqual(listNoDir.json.entries.map((e) => e.path), ["inbox/abc.txt"]);
+
+  // 2. 超长扩展名冲突重命名：扩展名本身吃掉 stem 空间时截断扩展名，名字恒 <= 255 字节且真实落盘
+  const nameAscii = `a.${"x".repeat(253)}`; // ext 254 字节，整名 255 字节
+  const upA1 = await srv.req("PUT", `/api/screens/e1/files/content?path=${encodeURIComponent(`inbox/${nameAscii}`)}`, { rawBody: Buffer.from("v1") });
+  assert.equal(upA1.status, 201);
+  const upA2 = await srv.req("PUT", `/api/screens/e1/files/content?path=${encodeURIComponent(`inbox/${nameAscii}`)}`, { rawBody: Buffer.from("v2") });
+  assert.equal(upA2.status, 201);
+  assert.notEqual(upA2.json.name, upA1.json.name);
+  assert.ok(Buffer.byteLength(upA2.json.name, "utf8") <= 255, `重命名后应为 <=255 字节，实际 ${Buffer.byteLength(upA2.json.name, "utf8")}`);
+  assert.equal(fs.readFileSync(path.join(dataDir, "files", "e1", "inbox", upA2.json.name), "utf8"), "v2");
+  assert.equal(fs.readFileSync(path.join(dataDir, "files", "e1", "inbox", upA1.json.name), "utf8"), "v1");
+
+  // 多字节 UTF-8 超长扩展名：截断落在完整字符边界，不产生半个字符
+  const nameMb = `a.${"é".repeat(126)}x`; // ext 1+252+1=254 字节，整名 255 字节
+  assert.equal(Buffer.byteLength(nameMb, "utf8"), 255);
+  const upB1 = await srv.req("PUT", `/api/screens/e1/files/content?path=${encodeURIComponent(`inbox/${nameMb}`)}`, { rawBody: Buffer.from("m1") });
+  assert.equal(upB1.status, 201);
+  const upB2 = await srv.req("PUT", `/api/screens/e1/files/content?path=${encodeURIComponent(`inbox/${nameMb}`)}`, { rawBody: Buffer.from("m2") });
+  assert.equal(upB2.status, 201);
+  assert.ok(Buffer.byteLength(upB2.json.name, "utf8") <= 255, `重命名后应为 <=255 字节，实际 ${Buffer.byteLength(upB2.json.name, "utf8")}`);
+  assert.ok(!upB2.json.name.includes("\uFFFD"), "截断不得产生非法字符");
+  assert.equal(fs.readFileSync(path.join(dataDir, "files", "e1", "inbox", upB2.json.name), "utf8"), "m2");
+
+  // 3. 冲突重命名不与内部临时文件正则相撞：.hob-up.tmp 可上传，重命名后两个文件都在列表中可见
+  assert.equal((await srv.req("PUT", "/api/screens/e1/files/content?path=inbox/.hob-up.tmp", { rawBody: Buffer.from("t1") })).status, 201);
+  const upT2 = await srv.req("PUT", "/api/screens/e1/files/content?path=inbox/.hob-up.tmp", { rawBody: Buffer.from("t2") });
+  assert.equal(upT2.status, 201);
+  assert.notEqual(upT2.json.name, ".hob-up.tmp");
+  assert.ok(!/^\.hob-up-[0-9a-f]+\.tmp$/.test(upT2.json.name), `重命名后不应匹配临时文件正则：${upT2.json.name}`);
+  const listT = await srv.req("GET", "/api/screens/e1/files?dir=inbox");
+  assert.equal(listT.status, 200);
+  const listNames = listT.json.entries.map((e) => e.name);
+  assert.ok(listNames.includes(".hob-up.tmp") && listNames.includes(upT2.json.name), "两个文件都应在列表中可见");
+});

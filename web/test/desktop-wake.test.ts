@@ -107,4 +107,83 @@ describe("云桌面唤醒时自动展开右栏", () => {
     see(tracker, false, { nowWide: true });
     expect(see(tracker, true, { nowWide: true })).toBeUndefined();
   });
+
+  it("会话运行中新建且直接处于 running + active 的临时屏能触发自动展开并记录新屏 ID", () => {
+    const tracker = new DesktopWakeTracker();
+    // 首次观察当前会话（主屏在跑但空闲）
+    expect(tracker.observe([screen(true, "hob")], ["hob"], [], true, false, false, "a:hob", true)).toBeUndefined();
+    expect(tracker.lastWokenScreen).toBeUndefined();
+
+    // 会话运行中新建临时屏 ep-1，首次出现即 running + active
+    expect(
+      tracker.observe(
+        [screen(true, "hob"), screen(true, "ep-1")],
+        ["hob", "ep-1"],
+        ["ep-1"],
+        true,
+        false,
+        false,
+        "a:hob",
+        true,
+      ),
+    ).toBe("expand");
+    expect(tracker.lastWokenScreen).toBe("ep-1");
+
+    // 展开后临时屏任务结束被销毁：自动收回右栏
+    expect(
+      tracker.observe([screen(true, "hob")], ["hob"], [], true, false, true, "a:hob", true),
+    ).toBe("restore");
+  });
+
+  it("切到已有活跃临时屏的新会话时不会误展开；页面不可见期间新建的临时屏回来也不补弹", () => {
+    const tracker = new DesktopWakeTracker();
+    expect(tracker.observe([screen(true, "hob")], ["hob"], [], true, false, false, "a:hob", true)).toBeUndefined();
+    // 切到 dev 会话时 dev 已有活跃临时屏 ep-dev：新 sessionKey 初次加载不自动展开
+    expect(
+      tracker.observe(
+        [screen(true, "hob"), screen(true, "ep-dev")],
+        ["dev", "ep-dev"],
+        ["ep-dev"],
+        true,
+        false,
+        false,
+        "a:dev",
+        true,
+      ),
+    ).toBeUndefined();
+
+    // 离开主界面（eligible=false）期间新建临时屏 ep-2，回到主界面不补弹
+    expect(
+      tracker.observe(
+        [screen(true, "hob"), screen(true, "ep-dev"), screen(true, "ep-2")],
+        ["dev", "ep-dev", "ep-2"],
+        ["ep-2"],
+        false,
+        false,
+        false,
+        "a:dev",
+        true,
+      ),
+    ).toBeUndefined();
+    expect(
+      tracker.observe(
+        [screen(true, "hob"), screen(true, "ep-dev"), screen(true, "ep-2")],
+        ["dev", "ep-dev", "ep-2"],
+        ["ep-2"],
+        true,
+        false,
+        false,
+        "a:dev",
+        true,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("已连上云桌面但尚无运行屏幕时，首个新建临时屏也能自动展开并在销毁后收回", () => {
+    const tracker = new DesktopWakeTracker();
+    expect(tracker.observe([], ["hob"], [], true, false, false, "a:hob", true)).toBeUndefined();
+    expect(tracker.observe([screen(true, "ep-only")], ["hob", "ep-only"], ["ep-only"], true, false, false, "a:hob", true)).toBe("expand");
+    expect(tracker.lastWokenScreen).toBe("ep-only");
+    expect(tracker.observe([], ["hob"], [], true, false, true, "a:hob", true)).toBe("restore");
+  });
 });

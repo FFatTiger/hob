@@ -1,5 +1,5 @@
 import { t } from "../../shared/i18n.ts";
-import type { DesktopScreenUser, Place } from "../../shared/types.ts";
+import type { DesktopScreenMeta, DesktopScreenUser, Place } from "../../shared/types.ts";
 
 export interface FilePreviewState {
   path: string;
@@ -63,15 +63,54 @@ export function panelAssistant(stack: readonly PanelPage[], sel: string | null):
  */
 export type PanelDeskStatus = "active" | "elsewhere" | "idle" | "asleep" | "off";
 
+export interface PanelDeskScreen {
+  id: string;
+  assistantId: string;
+  meta: DesktopScreenMeta;
+  running: boolean;
+  status: PanelDeskStatus;
+  usedBy?: DesktopScreenUser;
+}
+
 export interface PanelDeskState {
   aid: string;
   screenId?: string;
+  meta?: DesktopScreenMeta;
   /** 屏幕没休眠：右栏显示小屏（预览连接），不管当前对话用没用 */
   awake: boolean;
   status: PanelDeskStatus;
   usedBy?: DesktopScreenUser;
   watch: string[];
   activeWatch: string[];
+  /** 当前上下文可见屏幕列表；多于 1 块时右栏展示多屏胶囊切换条 */
+  screens: PanelDeskScreen[];
+}
+
+const KIND_ORDER: Record<DesktopScreenMeta["kind"], number> = {
+  primary: 0,
+  named: 1,
+  ephemeral: 2,
+};
+
+/** 归一屏幕目录：优先使用服务端 catalog，兼容仅有 profiles 的旧快照。 */
+export function desktopCatalogOf(desktop: {
+  profiles: Record<string, string>;
+  catalog?: readonly DesktopScreenMeta[];
+}): DesktopScreenMeta[] {
+  const list = desktop.catalog ? [...desktop.catalog] : [];
+  const seen = new Set(list.map((item) => item.id));
+  const missingPrimaries: DesktopScreenMeta[] = [];
+  for (const [assistantId, screenId] of Object.entries(desktop.profiles)) {
+    if (!screenId || seen.has(screenId)) continue;
+    seen.add(screenId);
+    missingPrimaries.push({
+      id: screenId,
+      assistantId,
+      kind: "primary",
+      loginIsolation: "shared",
+    });
+  }
+  return missingPrimaries.length ? [...missingPrimaries, ...list] : list;
 }
 
 /**
@@ -81,7 +120,8 @@ export interface PanelDeskState {
  * - idle：屏幕没休眠，当前没人用 → 小屏标「空闲」
  * - asleep：云桌面连着，但屏幕休眠了或从没开过 → 收成一行「云桌面 · 已休眠」
  * - off：云桌面未配置或连不上 → 不显示
- * 群信息页（选中群或话题、没推进成员页）：先挑正被这个会话用着的成员，其次屏幕没休眠的，综合汇总本群及全部话题。
+ * 默认自动选中优先级：用户手动选中（未删除） > 当前会话活跃屏 > 其他运行中屏 > 主屏。
+ * 群信息页（选中群或话题、没推进成员页）：watch/activeWatch 覆盖全体成员全部屏幕，可见列表仅展示运行中屏幕（≥2 块才出现切换条）。
  */
 export function panelDesk(
   stack: readonly PanelPage[], sel: string | null, gsel: string | null,
@@ -89,11 +129,13 @@ export function panelDesk(
   desktop: {
     screens: readonly { id: string; running: boolean }[];
     profiles: Record<string, string>;
+    catalog?: readonly DesktopScreenMeta[];
     users?: Record<string, readonly DesktopScreenUser[]>;
     connected?: boolean;
   },
   place?: Place,
   multiTopic = false,
+  selectedScreenId?: string | null,
 ): PanelDeskState {
   const isRunning = (screenId?: string) => !!screenId && desktop.screens.some((screen) => screen.id === screenId && screen.running);
   const usersOf = (screenId?: string) => (screenId ? desktop.users?.[screenId] ?? [] : []);
@@ -103,7 +145,15 @@ export function panelDesk(
   const selected = currentGroup && !memberOpen ? currentGroup : undefined;
   const root = selected?.parentId ? groups.find((group) => group.id === selected.parentId) ?? selected : selected;
   const ids = root ? [root.ownerId, ...root.members.filter((id) => id !== root.ownerId)] : [panelAssistant(stack, sel)];
-  const watch = ids.flatMap((id) => desktop.profiles[id] ? [desktop.profiles[id]!] : []);
+
+  const catalog = desktopCatalogOf(desktop);
+  const allMeta: DesktopScreenMeta[] = [];
+  for (const id of ids) {
+    const owned = catalog.filter((item) => item.assistantId === id);
+    owned.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+    allMeta.push(...owned);
+  }
+  const watch = allMeta.map((item) => item.id);
 
   const matchesHere = (user: DesktopScreenUser): boolean => {
     if (gsel) {
@@ -117,38 +167,61 @@ export function panelDesk(
     return !user.place.groupId && !user.place.topicId;
   };
 
-  const activeWatch = ids.flatMap((id) => {
-    const screenId = desktop.profiles[id];
-    if (!screenId || !isRunning(screenId)) return [];
-    return usersOf(screenId).some(matchesHere) ? [screenId] : [];
+  const entries: PanelDeskScreen[] = allMeta.map((meta) => {
+    const running = isRunning(meta.id);
+    const users = usersOf(meta.id);
+    const activeHere = running && users.some(matchesHere);
+    const elsewhereUser = running && !activeHere ? users.find((user) => !matchesHere(user)) : undefined;
+    const status: PanelDeskStatus = activeHere
+      ? "active"
+      : elsewhereUser
+        ? "elsewhere"
+        : running
+          ? "idle"
+          : desktop.connected
+            ? "asleep"
+            : "off";
+    return {
+      id: meta.id,
+      assistantId: meta.assistantId,
+      meta,
+      running,
+      status,
+      ...(elsewhereUser ? { usedBy: elsewhereUser } : {}),
+    };
   });
 
-  const activeAid = ids.find((id) => {
-    const screenId = desktop.profiles[id];
-    return isRunning(screenId) && usersOf(screenId).some(matchesHere);
-  });
-  if (activeAid) {
-    return { aid: activeAid, screenId: desktop.profiles[activeAid], awake: true, status: "active", watch, activeWatch };
+  const activeWatch = entries.filter((entry) => entry.status === "active").map((entry) => entry.id);
+
+  const visibleScreens = root
+    ? (() => {
+        const runningEntries = entries.filter((entry) => entry.running);
+        return runningEntries.length > 0 ? runningEntries : entries[0] ? [entries[0]] : [];
+      })()
+    : entries;
+
+  const manual = selectedScreenId ? visibleScreens.find((entry) => entry.id === selectedScreenId) : undefined;
+  const activeEntry = visibleScreens.find((entry) => entry.status === "active");
+  const elsewhereEntry = visibleScreens.find((entry) => entry.status === "elsewhere");
+  const idleEntry = visibleScreens.find((entry) => entry.status === "idle");
+  const primaryEntry = visibleScreens.find((entry) => entry.meta.kind === "primary") ?? visibleScreens[0];
+  const picked = manual ?? activeEntry ?? elsewhereEntry ?? idleEntry ?? primaryEntry;
+
+  if (!picked) {
+    return { aid: ids[0]!, awake: false, status: "off", watch, activeWatch, screens: visibleScreens };
   }
 
-  // 屏幕没休眠就显示画面：先挑别处在用的，再挑没人用的。自动展开只看 active（本会话在用）。
-  const elsewhereAid = ids.find((id) => isRunning(desktop.profiles[id]) && usersOf(desktop.profiles[id]).some((user) => !matchesHere(user)));
-  if (elsewhereAid) {
-    const screenId = desktop.profiles[elsewhereAid];
-    const usedBy = usersOf(screenId).find((user) => !matchesHere(user))!;
-    return { aid: elsewhereAid, ...(screenId ? { screenId } : {}), awake: true, status: "elsewhere", usedBy, watch, activeWatch };
-  }
-
-  const awakeAid = ids.find((id) => isRunning(desktop.profiles[id]));
-  if (awakeAid) {
-    return { aid: awakeAid, screenId: desktop.profiles[awakeAid], awake: true, status: "idle", watch, activeWatch };
-  }
-
-  const fallbackAid = ids[0]!;
-  const screenId = desktop.profiles[fallbackAid];
-  // 连着云桌面才分得清「屏幕都休眠」和「连不上」；连不上时照旧不显示。
-  const status: PanelDeskStatus = desktop.connected && screenId ? "asleep" : "off";
-  return { aid: fallbackAid, ...(screenId ? { screenId } : {}), awake: false, status, watch, activeWatch };
+  return {
+    aid: picked.assistantId,
+    screenId: picked.id,
+    meta: picked.meta,
+    awake: picked.running,
+    status: picked.status,
+    ...(picked.usedBy ? { usedBy: picked.usedBy } : {}),
+    watch,
+    activeWatch,
+    screens: visibleScreens,
+  };
 }
 
 /** 格式化「别处正在用」的会话名称，供右栏显示「「{where}」正在用」。 */

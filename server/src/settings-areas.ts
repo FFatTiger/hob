@@ -27,6 +27,8 @@ import type {
   BackupTestResult,
   ClaudeCodeSettings,
   ClaudeCodeView,
+  DesktopProxyPreset,
+  DesktopProxyPresetView,
   DesktopTestResult,
   DesktopView,
   EmbeddingSettingsSaved,
@@ -49,6 +51,16 @@ import { join } from "node:path";
 import { claudeStatus } from "./claude-status.ts";
 import { cacheDir } from "./config.ts";
 import { checkDesktopUrl } from "./desktop.ts";
+import {
+  deleteProxyPresetSecret,
+  hasForbiddenProxyCredentialKey,
+  normalizeDesktopProxyCredentials,
+  normalizeDesktopProxyPreset,
+  normalizeDesktopProxyPresets,
+  normalizeProxyPresetId,
+  proxyPresetSecretKey,
+  writeProxyCredentials,
+} from "./desktop-proxy.ts";
 import { checkEmbeddingSettings, embed, embeddingKey, embeddingModel, EMBEDDING_KEY_SECRET } from "./embedding.ts";
 import { newId } from "./ids.ts";
 import { checkImageSettings, generateImage, imageConfigured, imageKey, IMAGE_KEY_SECRET } from "./image.ts";
@@ -420,6 +432,245 @@ export function updateDesktopSettings(
   return ctx.runtime.desktop.view();
 }
 
+function formatPresetReferenceList(ctx: SettingsAreaContext, presetId: string): string {
+  const refs = ctx.runtime.desktopScreens.findProxyPresetReferences(presetId);
+  const parts: string[] = [];
+  if (refs.screens.length) {
+    parts.push(`屏幕：${refs.screens.map((s) => `${s.name ? `「${s.name}」` : ""}${s.id}`).join("、")}`);
+  }
+  if (refs.jobs.length) {
+    parts.push(`任务：${refs.jobs.map((j) => `「${j.title}」（${j.id}）`).join("、")}`);
+  }
+  return parts.join("；");
+}
+
+export interface UpsertDesktopProxyPresetInput {
+  id: string;
+  name: unknown;
+  protocol: unknown;
+  host: unknown;
+  port: unknown;
+  hasAuth?: unknown;
+  username?: unknown;
+  password?: unknown;
+  clearCredentials?: unknown;
+  defaultTimezone?: unknown;
+  defaultLang?: unknown;
+  revision?: number;
+}
+
+export function upsertDesktopProxyPreset(
+  ctx: SettingsAreaContext,
+  input: UpsertDesktopProxyPresetInput,
+): {
+  preset: DesktopProxyPresetView;
+  proxyPresets: DesktopProxyPresetView[];
+  revision: number;
+  affectedRunningScreens: string[];
+} {
+  let id: string;
+  try {
+    id = normalizeProxyPresetId(input.id);
+  } catch (error) {
+    throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+  }
+  const existing = ctx.runtime.desktop.proxyPreset(id);
+  const hasUserOrPass = input.username !== undefined || input.password !== undefined;
+  const clearCredentials = input.clearCredentials === true;
+  if (input.clearCredentials !== undefined && typeof input.clearCredentials !== "boolean") {
+    throw new SettingsActionError("clearCredentials 须为布尔值。", 400);
+  }
+  if (clearCredentials && hasUserOrPass) {
+    throw new SettingsActionError("不能同时清除凭据并传入新的用户名或密码。", 400);
+  }
+  if (input.hasAuth === false && hasUserOrPass) {
+    const u = typeof input.username === "string" ? input.username.trim() : "";
+    const p = typeof input.password === "string" ? input.password : "";
+    if (u || p) {
+      throw new SettingsActionError("hasAuth 为 false 时不能同时提供代理用户名或密码。", 400);
+    }
+  }
+
+  let parsedCreds: { username: string; password: string } | undefined;
+  if (hasUserOrPass) {
+    const u = typeof input.username === "string" ? input.username.trim() : "";
+    const p = typeof input.password === "string" ? input.password : "";
+    if (u || p) {
+      try {
+        parsedCreds = normalizeDesktopProxyCredentials(input.username, input.password);
+      } catch (error) {
+        throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+      }
+    }
+  }
+
+  const effectiveHasAuth = clearCredentials
+    ? false
+    : parsedCreds
+      ? true
+      : typeof input.hasAuth === "boolean"
+        ? input.hasAuth
+        : (existing?.hasAuth ?? false);
+
+  let preset: DesktopProxyPreset;
+  try {
+    preset = normalizeDesktopProxyPreset({
+      id,
+      name: input.name,
+      protocol: input.protocol,
+      host: input.host,
+      port: input.port,
+      hasAuth: effectiveHasAuth,
+      ...(input.defaultTimezone !== undefined ? { defaultTimezone: input.defaultTimezone } : {}),
+      ...(input.defaultLang !== undefined ? { defaultLang: input.defaultLang } : {}),
+    });
+  } catch (error) {
+    throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+  }
+
+  const saved = ctx.runtime.settings.setDesktopProxyPreset(preset, input.revision);
+  if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
+
+  if (clearCredentials || !preset.hasAuth) {
+    deleteProxyPresetSecret(ctx.home, preset.id);
+  } else if (parsedCreds) {
+    writeProxyCredentials(ctx.home, proxyPresetSecretKey(preset.id), parsedCreds);
+  }
+
+  emitSettingsChanged(ctx);
+  ctx.runtime.desktopEvents?.emit();
+
+  const proxyPresets = ctx.runtime.desktop.proxyPresetViews();
+  const savedView = proxyPresets.find((item) => item.id === preset.id)!;
+  const affectedRunningScreens = ctx.runtime.desktopScreens
+    .runningScreensForProxyPreset(preset.id)
+    .map((meta) => meta.id);
+  return {
+    preset: savedView,
+    proxyPresets,
+    revision: saved.revision,
+    affectedRunningScreens,
+  };
+}
+
+export function deleteDesktopProxyPreset(
+  ctx: SettingsAreaContext,
+  idInput: string,
+  options: { force?: boolean } = {},
+): { deleted: true; revision: number; proxyPresets: DesktopProxyPresetView[] } {
+  let id: string;
+  try {
+    id = normalizeProxyPresetId(idInput);
+  } catch (error) {
+    throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+  }
+  const existing = ctx.runtime.desktop.proxyPreset(id);
+  if (!existing) {
+    throw new SettingsActionError(`出口代理预设不存在：${id}。`, 404);
+  }
+
+  const refs = ctx.runtime.desktopScreens.findProxyPresetReferences(id);
+  if (!options.force && (refs.screens.length > 0 || refs.jobs.length > 0)) {
+    const detail = formatPresetReferenceList(ctx, id);
+    throw new SettingsActionError(
+      `出口代理预设「${existing.name}」（${id}）正在被引用（${detail}），请先更换或关闭这些屏幕/任务后再删除，或传入 force=true 强制删除（强制删除后原屏幕不会降级为直连，将拒绝启动）。`,
+      409,
+    );
+  }
+
+  ctx.runtime.settings.removeDesktopProxyPreset(id);
+  deleteProxyPresetSecret(ctx.home, id);
+  emitSettingsChanged(ctx);
+  ctx.runtime.desktopEvents?.emit();
+  return {
+    deleted: true,
+    revision: ctx.runtime.settings.get().revision,
+    proxyPresets: ctx.runtime.desktop.proxyPresetViews(),
+  };
+}
+
+export function updateDesktopProxyPresets(
+  ctx: SettingsAreaContext,
+  revision: number,
+  presetsInput: unknown,
+  options: { forceDeleteReferenced?: boolean } = {},
+): {
+  proxyPresets: DesktopProxyPresetView[];
+  revision: number;
+  removedIds: string[];
+  affectedRunningScreens: string[];
+} {
+  if (!Array.isArray(presetsInput)) {
+    throw new SettingsActionError("proxyPresets 须为数组。", 400);
+  }
+  for (const item of presetsInput) {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const forbidden = hasForbiddenProxyCredentialKey(item as Record<string, unknown>);
+      if (forbidden || "url" in (item as Record<string, unknown>)) {
+        throw new SettingsActionError(
+          "出口代理预设的用户名和密码不能写进 update_settings：请先保存不含凭据的预设，再用 request_secret(area=\"desktop\", field=\"proxy:<预设id>\", reason=\"...\") 请用户填写。",
+          400,
+        );
+      }
+    }
+  }
+  let normalized: DesktopProxyPreset[];
+  try {
+    normalized = normalizeDesktopProxyPresets(presetsInput);
+  } catch (error) {
+    throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+  }
+
+  const before = ctx.runtime.desktop.proxyPresets();
+  const nextIds = new Set(normalized.map((item) => item.id));
+  const removed = before.filter((item) => !nextIds.has(item.id));
+  if (!options.forceDeleteReferenced) {
+    for (const item of removed) {
+      const refs = ctx.runtime.desktopScreens.findProxyPresetReferences(item.id);
+      if (refs.screens.length > 0 || refs.jobs.length > 0) {
+        const detail = formatPresetReferenceList(ctx, item.id);
+        throw new SettingsActionError(
+          `出口代理预设「${item.name}」（${item.id}）正在被引用（${detail}），不能直接移除；请先更换或关闭这些屏幕/任务后再删除。`,
+          409,
+        );
+      }
+    }
+  }
+
+  const saved = ctx.runtime.settings.setDesktopProxyPresets(revision, normalized);
+  if (!saved) throw new SettingsActionError(CONFLICT_ERROR, 409);
+
+  for (const item of removed) {
+    deleteProxyPresetSecret(ctx.home, item.id);
+  }
+  for (const item of normalized) {
+    if (!item.hasAuth) {
+      deleteProxyPresetSecret(ctx.home, item.id);
+    }
+  }
+
+  emitSettingsChanged(ctx);
+  ctx.runtime.desktopEvents?.emit();
+
+  const beforeMap = new Map(before.map((item) => [item.id, item]));
+  const affectedSet = new Set<string>();
+  for (const item of normalized) {
+    const prev = beforeMap.get(item.id);
+    if (prev && JSON.stringify(prev) !== JSON.stringify(item)) {
+      for (const meta of ctx.runtime.desktopScreens.runningScreensForProxyPreset(item.id)) {
+        affectedSet.add(meta.id);
+      }
+    }
+  }
+
+  return {
+    proxyPresets: ctx.runtime.desktop.proxyPresetViews(),
+    revision: saved.revision,
+    removedIds: removed.map((item) => item.id),
+    affectedRunningScreens: [...affectedSet],
+  };
+}
+
 export async function testDesktopConnection(ctx: SettingsAreaContext): Promise<DesktopTestResult> {
   try {
     const health = await (await ctx.runtime.desktop.request("/api/health")).json();
@@ -713,6 +964,7 @@ const FIELD_LABELS: Record<string, string> = {
   disabled: "停用的技能",
   enabled: "启用状态",
   url: "云桌面地址",
+  proxyPresets: "出口代理预设",
   maxJobs: "最大并行任务数",
   jobStallMinutes: "任务无响应判定时间",
   routerStallMinutes: "助手无响应判定时间",
@@ -1510,50 +1762,95 @@ const SKILLS_AREA: SettingsArea = {
 const DESKTOP_AREA: SettingsArea = {
   id: "desktop",
   name: "云桌面",
-  summary: "云桌面服务开关与服务地址。",
+  summary: "云桌面服务开关、服务地址与每屏可选出口代理预设。",
   where: "设置 → 云桌面",
   editable: true,
   settingsKeys: ["desktop"],
   fields: [
     { name: "enabled", label: "启用状态", type: "boolean", description: "是否启用云桌面" },
     { name: "url", label: "云桌面地址", type: "string", description: "不含路径的 http:// 或 https:// 地址" },
+    {
+      name: "proxyPresets",
+      label: "出口代理预设",
+      type: "array",
+      description: "命名出口代理预设列表：{ id, name, protocol (http|https|socks5), host, port, hasAuth?, defaultTimezone?, defaultLang? }；严禁在此写用户名或密码，带认证预设保存后用 request_secret(area=\"desktop\", field=\"proxy:<id>\") 请用户填写凭据",
+    },
   ],
   secrets: [
     { field: "token", label: "云桌面访问令牌", description: "云桌面服务的访问令牌" },
+    { field: "proxy:<presetId>", label: "出口代理预设凭据", description: "填写指定出口代理预设的用户名与密码（把 <presetId> 换成预设 id，如 proxy:jp-exit）", prefix: true },
   ],
   read: async (ctx) => {
     const view = ctx.runtime.desktop.view();
+    const presets = view.proxyPresets ?? [];
     return {
       values: view,
-      secrets: [{ field: "token", label: "云桌面访问令牌", configured: view.tokenConfigured, description: "云桌面服务的访问令牌" }],
+      secrets: [
+        { field: "token", label: "云桌面访问令牌", configured: view.tokenConfigured, description: "云桌面服务的访问令牌" },
+        ...presets.map((preset) => ({
+          field: `proxy:${preset.id}`,
+          label: `出口代理「${preset.name}」凭据`,
+          configured: preset.credentialsConfigured,
+          description: `使用 request_secret(area="desktop", field="proxy:${preset.id}", reason="...") 请用户填写代理用户名与密码`,
+        })),
+      ],
     };
   },
   update: async (ctx, changes) => {
     checkAllowedKeys(DESKTOP_AREA, changes);
     const before = ctx.runtime.desktop.view();
-    const url = "url" in changes ? changes.url : before.url;
-    const enabled = "enabled" in changes ? changes.enabled : before.enabled;
-    if (typeof url !== "string" || typeof enabled !== "boolean") {
-      throw new SettingsActionError("云桌面配置无效。", 400);
-    }
-    const saved = updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url, enabled });
     const changed: string[] = [];
-    if (saved.enabled !== before.enabled) changed.push(labelOf("enabled"));
-    if (saved.url !== before.url) changed.push(labelOf("url"));
+    const details: string[] = [];
+    const notes: string[] = [];
+
+    const wantsConnChange = "url" in changes || "enabled" in changes;
+    let savedConn = before;
+    if (wantsConnChange) {
+      const url = "url" in changes ? changes.url : before.url;
+      const enabled = "enabled" in changes ? changes.enabled : before.enabled;
+      if (typeof url !== "string" || typeof enabled !== "boolean") {
+        throw new SettingsActionError("云桌面配置无效。", 400);
+      }
+      savedConn = updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url, enabled });
+      if (savedConn.enabled !== before.enabled) changed.push(labelOf("enabled"));
+      if (savedConn.url !== before.url) changed.push(labelOf("url"));
+      details.push(`云桌面：${savedConn.enabled ? "已启用" : "未启用"}（${savedConn.url || "未填地址"}）`);
+    }
+
+    if ("proxyPresets" in changes) {
+      const beforeJson = JSON.stringify(ctx.runtime.desktop.proxyPresets());
+      const res = updateDesktopProxyPresets(ctx, ctx.runtime.settings.get().revision, changes.proxyPresets);
+      const afterJson = JSON.stringify(ctx.runtime.desktop.proxyPresets());
+      if (beforeJson !== afterJson) changed.push(labelOf("proxyPresets"));
+      details.push(`出口代理预设：共 ${res.proxyPresets.length} 个`);
+      const missingAuth = res.proxyPresets.filter((p) => p.hasAuth && !p.credentialsConfigured);
+      if (missingAuth.length) {
+        notes.push(
+          ...missingAuth.map(
+            (p) => `预设「${p.name}」（${p.id}）需要认证且尚未填写凭据，请用 request_secret(area="desktop", field="proxy:${p.id}", reason="...") 请用户填写。`,
+          ),
+        );
+      }
+      if (res.affectedRunningScreens.length) {
+        notes.push(`已更新的预设正被运行中的屏幕（${res.affectedRunningScreens.join("、")}）引用，需在空闲时停止/重启屏幕后生效。`);
+      }
+    }
+
     let testResult: string | undefined;
-    if (saved.enabled) {
-      if (saved.tokenConfigured) {
+    if (wantsConnChange && savedConn.enabled) {
+      if (savedConn.tokenConfigured) {
         const res = await testDesktopConnection(ctx);
         testResult = res.ok ? `云桌面连通测试通过（版本 ${res.health.version}）。` : `云桌面连通测试未通过：${res.error}`;
       } else {
         testResult = "尚未填写云桌面令牌，可用 request_secret(area=\"desktop\", field=\"token\", reason=\"...\") 请用户填写。";
       }
     }
+    const combinedTest = [testResult, ...notes].filter(Boolean).join("\n");
     return {
       changed,
-      details: [`云桌面：${saved.enabled ? "已启用" : "未启用"}（${saved.url || "未填地址"}）`],
+      details,
       effectiveNote: "已立即生效。",
-      ...(testResult ? { testResult } : {}),
+      ...(combinedTest ? { testResult: combinedTest } : {}),
     };
   },
   test: async (ctx) => {
@@ -2021,6 +2318,7 @@ export interface ResolvedSecretField {
   area: SettingsArea;
   field: string;
   label: string;
+  inputKind?: "secret" | "credentials";
 }
 
 export async function resolveSecretField(
@@ -2071,8 +2369,31 @@ export async function resolveSecretField(
     return { area, field: `key:${name}`, label: `联网搜索「${name}」的 API Key` };
   }
 
-  if (area.id === "desktop" && ctx.runtime.desktop.deployed) {
-    throw new SettingsActionError("云桌面由部署配置，不能在此修改令牌。", 403);
+  if (area.id === "desktop") {
+    if (field === "token") {
+      if (ctx.runtime.desktop.deployed) {
+        throw new SettingsActionError("云桌面由部署配置，不能在此修改令牌。", 403);
+      }
+      return { area, field: "token", label: "云桌面访问令牌", inputKind: "secret" };
+    }
+    if (field.startsWith("proxy:")) {
+      const rawId = field.slice("proxy:".length).trim().toLowerCase();
+      let presetId: string;
+      try {
+        presetId = normalizeProxyPresetId(rawId);
+      } catch {
+        throw new SettingsActionError("出口代理凭据字段请写成 proxy:<预设id>（如 proxy:jp-exit）。", 400);
+      }
+      const preset = ctx.runtime.desktop.proxyPreset(presetId);
+      if (!preset) {
+        throw new SettingsActionError(
+          `未找到出口代理预设「${presetId}」：请先在「设置 → 云桌面」或用 update_settings(area="desktop", changes={ proxyPresets: [...] }) 添加该预设，再调用 request_secret。`,
+          400,
+        );
+      }
+      return { area, field: `proxy:${preset.id}`, label: `出口代理「${preset.name}」凭据`, inputKind: "credentials" };
+    }
+    throw new SettingsActionError("「云桌面」支持的密钥字段为 token 或 proxy:<预设id>（如 proxy:jp-exit）。", 400);
   }
   if (area.id === "memory" && field === "kioku.apiKey" && ctx.runtime.settings.memory().kioku.deployed) {
     throw new SettingsActionError("Kioku 由部署配置，不能在此修改 API Key。", 403);
@@ -2145,6 +2466,40 @@ export async function saveSecretField(
   }
 
   if (areaId === "desktop") {
+    if (resolved.field.startsWith("proxy:")) {
+      const presetId = resolved.field.slice("proxy:".length);
+      const preset = ctx.runtime.desktop.proxyPreset(presetId);
+      if (!preset) {
+        throw new SettingsActionError(`出口代理预设不存在：${presetId}。`, 404);
+      }
+      let parsed: { username?: unknown; password?: unknown };
+      try {
+        const obj = JSON.parse(rawValue) as unknown;
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+          throw new Error();
+        }
+        parsed = obj as { username?: unknown; password?: unknown };
+      } catch {
+        throw new SettingsActionError("代理凭据格式无效，请通过凭据表单填写用户名与密码。", 400);
+      }
+      let creds: { username: string; password: string };
+      try {
+        creds = normalizeDesktopProxyCredentials(parsed.username, parsed.password);
+      } catch (error) {
+        throw new SettingsActionError(error instanceof Error ? error.message : String(error), 400);
+      }
+      writeProxyCredentials(ctx.home, proxyPresetSecretKey(preset.id), creds);
+      if (!preset.hasAuth) {
+        ctx.runtime.settings.setDesktopProxyPreset({ ...preset, hasAuth: true });
+      }
+      emitSettingsChanged(ctx);
+      ctx.runtime.desktopEvents?.emit();
+      const running = ctx.runtime.desktopScreens.runningScreensForProxyPreset(preset.id).map((s) => s.id);
+      const testResult = running.length
+        ? `凭据已安全保存至本机密钥库。正在运行的屏幕（${running.join("、")}）需停止或重启后才会启用新凭据。`
+        : "凭据已安全保存至本机密钥库（未执行外部代理连通探测）。";
+      return { label: resolved.label, testResult };
+    }
     const current = ctx.runtime.settings.settings.desktop ?? { url: "", enabled: false };
     updateDesktopSettings(ctx, { revision: ctx.runtime.settings.get().revision, url: current.url, enabled: current.enabled, token: value });
     let testResult: string | undefined;

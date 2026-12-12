@@ -2080,8 +2080,8 @@ export interface Settings {
   models: ModelSettings;
   image: ImageSettings;
   search: SearchSettings;
-  /** 云桌面令牌保存在 secrets.json，不包含在设置中。 */
-  desktop?: { url: string; enabled: boolean };
+  /** 云桌面令牌与出口代理凭据保存在 secrets.json，不包含在设置中。 */
+  desktop?: { url: string; enabled: boolean; proxyPresets?: DesktopProxyPreset[] };
   claude?: ClaudeCodeSettings;
   /** 停用的技能，键为来源和技能名。 */
   skills?: { disabled: string[] };
@@ -2114,6 +2114,37 @@ export interface EmbeddingSettingsSaved {
 /** POST /api/knowledge/embedding/test：失败也是 200，原因在这里。 */
 export type EmbeddingTestResult = { ok: true; dims: number } | { ok: false; error: string };
 
+export type DesktopProxyProtocol = "http" | "https" | "socks5";
+
+/** 脱敏后的代理展示信息：类型层面就不包含 username / password / 完整含密 URL */
+export interface DesktopScreenProxyInfo {
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth: boolean;
+  /** 若引用了「设置 → 云桌面」中的命名代理预设，记录预设 id 与名称 */
+  presetId?: string;
+  presetName?: string;
+}
+
+/** 设置 → 云桌面 中的命名出口代理预设（非敏感部分存 settings.json，凭据存 secrets.json） */
+export interface DesktopProxyPreset {
+  id: string;
+  name: string;
+  protocol: DesktopProxyProtocol;
+  host: string;
+  port: number;
+  hasAuth: boolean;
+  /** 可选默认建议：选用该预设建屏时，若未显式填 timezone/lang 可自动带出 */
+  defaultTimezone?: string;
+  defaultLang?: string;
+}
+
+/** 设置视图返回的代理预设摘要（仅标明凭据是否已配置，永不含明文） */
+export interface DesktopProxyPresetView extends DesktopProxyPreset {
+  credentialsConfigured: boolean;
+}
+
 /** HOB_HOME/settings.json：界面可改的设置，写入走 revision 比对（CAS）。 */
 export interface DesktopView {
   revision: number;
@@ -2121,6 +2152,7 @@ export interface DesktopView {
   enabled: boolean;
   deployed: boolean;
   tokenConfigured: boolean;
+  proxyPresets?: DesktopProxyPresetView[];
 }
 
 /**
@@ -2145,6 +2177,9 @@ export interface DesktopScreenMeta {
   loginIsolation: DesktopLoginIsolation;
   owner?: DesktopScreenOwner;
   instanceId?: string;
+  proxy?: DesktopScreenProxyInfo;
+  timezone?: string;
+  lang?: string;
   createdAt?: Iso;
 }
 
@@ -2156,6 +2191,9 @@ export interface DesktopScreen {
   lastActiveAt: string | null;
   isolated?: boolean;
   ephemeral?: boolean;
+  proxy?: Pick<DesktopScreenProxyInfo, "protocol" | "host" | "port" | "hasAuth">;
+  timezone?: string;
+  lang?: string;
   managedAppsRunning?: number;
   managedAppsTotal?: number;
   managedAppNames?: string[];
@@ -2207,6 +2245,9 @@ export interface JobDesktopConfig {
   mode: "primary" | "ephemeral" | "named";
   screenId?: string;
   loginIsolation?: DesktopLoginIsolation;
+  proxy?: DesktopScreenProxyInfo;
+  timezone?: string;
+  lang?: string;
   destroyedAt?: Iso;
 }
 

@@ -47,7 +47,15 @@ import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
 import { DesktopHttpError } from "./desktop.ts";
 import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
-import { DesktopScreenError, SCREEN_ID_RE } from "./desktop-screens.ts";
+import {
+  collectStoredDesktopProxySecrets,
+  hasForbiddenProxyCredentialKey,
+  normalizeDesktopProxyCredentials,
+  parseDesktopProxyUrl,
+  redactDesktopProxySecrets,
+  sanitizeDesktopScreenProxyInfo,
+} from "./desktop-proxy.ts";
+import { DesktopScreenError, SCREEN_ID_RE, type UpdateDesktopScreenPatch } from "./desktop-screens.ts";
 import {
   deleteScreenFile,
   ensureScreenFilesReady,
@@ -86,6 +94,7 @@ import type { HobRuntime } from "./runtime.ts";
 import { readSecrets } from "./secrets.ts";
 import {
   applySettingsPatch,
+  deleteDesktopProxyPreset,
   SettingsActionError,
   testBackupConnection,
   testDesktopConnection,
@@ -96,6 +105,7 @@ import {
   updateBackupSettings,
   updateClaudeSettings,
   updateDesktopSettings,
+  upsertDesktopProxyPreset,
   updateEmbeddingSettings,
   updateGlobalRules,
   updateImageSettings,
@@ -492,10 +502,70 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return settingsErr(c, error);
     }
   });
+  app.get("/api/desktop/proxies", (c) =>
+    c.json({
+      revision: runtime.settings.get().revision,
+      presets: runtime.desktop.proxyPresetViews(),
+    }));
+  app.put("/api/desktop/proxies/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: "出口代理预设请求体无效。" }, 400);
+    }
+    const obj = body as Record<string, unknown>;
+    if (obj.revision !== undefined && typeof obj.revision !== "number") {
+      return c.json({ error: "revision 须为数字。" }, 400);
+    }
+    if ("proxyUrl" in obj || "url" in obj) {
+      return c.json({ error: "请使用 protocol、host、port 与可选 username/password 字段，不要传完整 proxyUrl。" }, 400);
+    }
+    try {
+      const result = upsertDesktopProxyPreset(settingsCtx, {
+        id,
+        name: obj.name,
+        protocol: obj.protocol,
+        host: obj.host,
+        port: obj.port,
+        ...(obj.hasAuth !== undefined ? { hasAuth: obj.hasAuth } : {}),
+        ...(obj.username !== undefined ? { username: obj.username } : {}),
+        ...(obj.password !== undefined ? { password: obj.password } : {}),
+        ...(obj.clearCredentials !== undefined ? { clearCredentials: obj.clearCredentials } : {}),
+        ...(obj.defaultTimezone !== undefined ? { defaultTimezone: obj.defaultTimezone } : {}),
+        ...(obj.defaultLang !== undefined ? { defaultLang: obj.defaultLang } : {}),
+        ...(typeof obj.revision === "number" ? { revision: obj.revision } : {}),
+      });
+      return c.json(result);
+    } catch (error) {
+      return settingsErr(c, error);
+    }
+  });
+  app.delete("/api/desktop/proxies/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({})) as { force?: unknown };
+    const queryForce = c.req.query("force");
+    const force = queryForce === "1" || queryForce === "true" || body?.force === true;
+    try {
+      const result = deleteDesktopProxyPreset(settingsCtx, id, { force });
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      return settingsErr(c, error);
+    }
+  });
   const validScreen = (id: string) => Boolean(runtime.desktopScreens.resolve(id));
   const desktopErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
-    const status = error instanceof DesktopScreenError ? error.status : fallback;
-    return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
+    if (error instanceof DesktopScreenError) {
+      return c.json({ error: error.message, code: error.code }, error.status as 400);
+    }
+    if (error instanceof DesktopHttpError) {
+      const passthrough = [400, 403, 404, 409, 429, 503].includes(error.status);
+      const status = passthrough ? error.status : fallback;
+      return c.json(
+        { error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) },
+        status as 400,
+      );
+    }
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, fallback as 400);
   };
   const desktopFilesErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
     if (error instanceof DesktopScreenError) {
@@ -559,6 +629,128 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const parsed = await c.req.json().catch(() => null);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   };
+  app.patch("/api/desktop/screens/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const parsed = await c.req.json().catch(() => null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "请求体须为 JSON 对象。" }, 400);
+    }
+    const body = parsed as Record<string, unknown>;
+    if ("isolated" in body || "loginIsolation" in body || "ephemeral" in body || "kind" in body || "assistantId" in body) {
+      return c.json({ error: "屏幕类型、归属和登录隔离方式创建后不可修改。" }, 400);
+    }
+    if ("proxyUrl" in body || "proxy_url" in body) {
+      return c.json({ error: "不支持直接传 proxyUrl；请使用 proxyPresetId 或结构化 proxy 字段。" }, 400);
+    }
+
+    const patch: UpdateDesktopScreenPatch = {};
+    let hasAnyField = false;
+
+    if ("name" in body && body.name !== undefined) {
+      if (typeof body.name !== "string") return c.json({ error: "name 须为字符串。" }, 400);
+      patch.name = body.name;
+      hasAnyField = true;
+    }
+    if ("purpose" in body && body.purpose !== undefined) {
+      if (body.purpose !== null && typeof body.purpose !== "string") return c.json({ error: "purpose 须为字符串或 null。" }, 400);
+      patch.purpose = body.purpose;
+      hasAnyField = true;
+    }
+    if ("timezone" in body && body.timezone !== undefined) {
+      if (body.timezone !== null && typeof body.timezone !== "string") return c.json({ error: "timezone 须为字符串或 null。" }, 400);
+      patch.timezone = body.timezone;
+      hasAnyField = true;
+    }
+    if ("lang" in body && body.lang !== undefined) {
+      if (body.lang !== null && typeof body.lang !== "string") return c.json({ error: "lang 须为字符串或 null。" }, 400);
+      patch.lang = body.lang;
+      hasAnyField = true;
+    }
+    const rawPreset = "proxyPresetId" in body ? body.proxyPresetId : ("proxy_preset" in body ? body.proxy_preset : undefined);
+    if (rawPreset !== undefined) {
+      if (rawPreset !== null && typeof rawPreset !== "string") return c.json({ error: "proxyPresetId 须为字符串或 null。" }, 400);
+      patch.proxyPresetId = rawPreset;
+      hasAnyField = true;
+    }
+    if ("proxy" in body && body.proxy !== undefined) {
+      hasAnyField = true;
+      if (body.proxy === null) {
+        patch.proxy = null;
+      } else if (typeof body.proxy === "string") {
+        try {
+          patch.proxy = parseDesktopProxyUrl(body.proxy, { allowCredentials: false }).info;
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+        }
+      } else if (typeof body.proxy === "object" && !Array.isArray(body.proxy)) {
+        const pObj = body.proxy as Record<string, unknown>;
+        if ("proxyUrl" in pObj || "url" in pObj) {
+          return c.json({ error: "proxy 对象不支持 proxyUrl/url 字段，请分字段填写 protocol、host、port。" }, 400);
+        }
+        const clearCreds = pObj.clearCredentials === true;
+        const hasCredInput = pObj.username !== undefined || pObj.password !== undefined;
+        if (clearCreds && hasCredInput) {
+          return c.json({ error: "不能同时清除凭据并传入新的用户名或密码。" }, 400);
+        }
+        let creds: { username: string; password: string } | null | undefined;
+        if (clearCreds) {
+          creds = null;
+        } else if (hasCredInput) {
+          const u = typeof pObj.username === "string" ? pObj.username.trim() : "";
+          const p = typeof pObj.password === "string" ? pObj.password : "";
+          if (u || p) {
+            try {
+              creds = normalizeDesktopProxyCredentials(pObj.username, pObj.password);
+            } catch (error) {
+              return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+            }
+          }
+        }
+        if (pObj.hasAuth === false && creds) {
+          return c.json({ error: "hasAuth 为 false 时不能同时提供代理用户名或密码。" }, 400);
+        }
+        const effectiveHasAuth = clearCreds
+          ? false
+          : creds
+            ? true
+            : pObj.hasAuth === true;
+        try {
+          patch.proxy = sanitizeDesktopScreenProxyInfo({
+            protocol: pObj.protocol,
+            host: pObj.host,
+            port: pObj.port,
+            hasAuth: effectiveHasAuth,
+          });
+        } catch (error) {
+          return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+        }
+        if (creds !== undefined) patch.proxyCredentials = creds;
+      } else {
+        return c.json({ error: "proxy 须为对象、无认证代理地址或 null。" }, 400);
+      }
+    } else if (hasForbiddenProxyCredentialKey(body)) {
+      return c.json({ error: "代理凭据请放在受保护的代理预设配置或 proxy 对象中。" }, 400);
+    }
+
+    if (!hasAnyField) {
+      return c.json({ error: "请至少提供一个要更新的字段（name、purpose、proxyPresetId、proxy、timezone、lang）。" }, 400);
+    }
+
+    try {
+      const result = await runtime.desktopScreens.updateScreen(id, patch);
+      return c.json({
+        ok: true,
+        screen: result.meta,
+        envChanged: result.envChanged,
+        restarted: result.restarted,
+        effectiveTiming: result.effectiveTiming,
+        ...(result.restartError ? { restartError: result.restartError } : {}),
+      });
+    } catch (error) {
+      return desktopErr(c, error, 502);
+    }
+  });
   app.delete("/api/desktop/screens/:id", async (c) => {
     const id = c.req.param("id");
     if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
@@ -2070,12 +2262,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = topic ? `${assistant.name} · ${topic.name}` : assistant.name;
     const subtitle = topic ? (topic.closeNote || assistant.duty || undefined) : (assistant.duty || undefined);
     const now = new Date();
-    const content = redactWebhookSecrets(formatConversationMarkdown({
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      exportedAt: formatExportTime(now.toISOString()),
-      messages,
-    }));
+    const content = redactDesktopProxySecrets(
+      redactWebhookSecrets(formatConversationMarkdown({
+        title,
+        ...(subtitle ? { subtitle } : {}),
+        exportedAt: formatExportTime(now.toISOString()),
+        messages,
+      })),
+      collectStoredDesktopProxySecrets(runtime.home),
+    );
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });
@@ -2623,12 +2818,15 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const title = parent ? `${parent.name} · ${group.name}` : group.name;
     const subtitle = parent ? (group.closeNote || parent.purpose || undefined) : (group.purpose || undefined);
     const now = new Date();
-    const content = redactWebhookSecrets(formatConversationMarkdown({
-      title,
-      ...(subtitle ? { subtitle } : {}),
-      exportedAt: formatExportTime(now.toISOString()),
-      messages,
-    }));
+    const content = redactDesktopProxySecrets(
+      redactWebhookSecrets(formatConversationMarkdown({
+        title,
+        ...(subtitle ? { subtitle } : {}),
+        exportedAt: formatExportTime(now.toISOString()),
+        messages,
+      })),
+      collectStoredDesktopProxySecrets(runtime.home),
+    );
     const filename = safeExportFilename(title, formatExportDate(now));
     return c.json({ filename, content });
   });

@@ -569,6 +569,31 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
+/**
+ * 演示页把卡片上改的值存进浏览器本地（按场景和卡片分开），刷新后还在（票 420）。
+ * 只给 ?mock=1 用：真后端的值存在 HOB_HOME 里。
+ */
+const CARD_VALUES_KEY = "hob.mock.card-values.";
+
+function storedCardValues(scene: SceneId): Record<string, Record<string, unknown>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${CARD_VALUES_KEY}${scene}`) ?? "{}") as unknown;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, Record<string, unknown>> : {};
+  } catch {
+    return {};
+  }
+}
+
+function storeCardValues(scene: SceneId, cardId: string, values: Record<string, unknown>) {
+  const all = storedCardValues(scene);
+  all[cardId] = { ...(all[cardId] ?? {}), ...clone(values) };
+  try {
+    localStorage.setItem(`${CARD_VALUES_KEY}${scene}`, JSON.stringify(all));
+  } catch {
+    // 存不下（隐私模式、配额满了）就当没存：演示页不报错
+  }
+}
+
 /** 消耗页的假数据：四个模型、三个助手（一个有归档），一年的用量；工作日多、周末少，最近几个月用得更多。 */
 const USAGE_MODELS: { id: string; provider: string; input: number; output: number; cache: number; weight: number; price: TokenPrice }[] = [
   { id: "claude-sonnet-4-5", provider: "anthropic", input: 3200, output: 350, cache: 0.68, weight: 1, price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
@@ -4062,6 +4087,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
   const db = buildDb(scene);
   const en = englishDemo(scene);
   const L: Say = (zh, english) => (en ? english : zh);
+  // 票 420：演示页上改的卡片值从浏览器本地读回来，刷新后还在
+  const savedCardValues = storedCardValues(scene);
+  for (const [cardId, values] of Object.entries(savedCardValues)) {
+    const card = db.cards[cardId];
+    if (card) card.values = { ...(card.values ?? {}), ...clone(values) };
+  }
+  // 票 420：?saveFail=1 存值一律失败，用来看失败提示和重试；?saveFail=once 每张卡头一次失败、重试能成功
+  const saveFail = new URLSearchParams(globalThis.location?.search ?? "").get("saveFail");
+  const saveFailedOnce = new Set<string>();
   // 首页推荐：像一个真在用的账号那样，从手上的事里想出几件具体的事（不是「帮我看看 X」）；
   // 只放 s1 / s6：这两套数据里写作、服务器、记账都在
   const homeSuggestions: HomeSuggestion[] = scene === "s1" || scene === "s6"
@@ -7775,10 +7809,15 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       if (!card) throw new ApiError(404, "卡片不存在");
       if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
       if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
+      if (saveFail === "1" || (saveFail === "once" && !saveFailedOnce.has(cardId))) {
+        saveFailedOnce.add(cardId);
+        throw new ApiError(0, "演示：存值没发出去");
+      }
       const now = new Date().toISOString();
       card.values = { ...(card.values ?? {}), ...clone(values) };
       card.valuesUpdatedAt = now;
       card.updatedAt = now;
+      storeCardValues(scene, cardId, values);
       emit({ type: "card", card: clone(card) });
       return { card: clone(card) };
     },

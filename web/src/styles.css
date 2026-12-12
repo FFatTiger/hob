@@ -11000,6 +11000,32 @@ main.home { align-items: flex-start; }
   font-weight: 500;
 }
 .hc-done-badge { margin-left: auto; }
+/* 存值、按按钮没成：平时不显示，失败时在卡片底部出一行，带一个重试（票 420） */
+.hc-fail {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-5);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+.hc-fail > svg { flex: none; }
+.hc-fail-text { flex: 1; min-width: 0; }
+.hc-fail-retry {
+  flex: none;
+  min-height: 34px;
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-sm);
+  color: var(--danger);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.hc-fail-retry:disabled { color: var(--text3); background: none; }
 .hc-field.has-error .hc-input, .hc-field.has-error .hc-input-wrap, .hc-field.has-error .hc-select-button, .hc-field.has-error .hc-date, .hc-field.has-error .hc-option-rows { box-shadow: inset 0 0 0 1.5px var(--danger); }
 
 /* 手机端选项很多时的底部选择面板 */
@@ -11303,6 +11329,7 @@ main.home { align-items: flex-start; }
   .hc-checker,
   .hc-option-row,
   .hc-collapse > .disclosure-row,
+  .hc-fail-retry,
   .hc .hob-btn {
     min-height: 44px;
   }

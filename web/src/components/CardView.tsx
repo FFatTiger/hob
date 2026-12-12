@@ -294,6 +294,13 @@ function isFieldEmpty(element: any, values: Record<string, unknown>): boolean {
   return false;
 }
 
+/** 正文里直接写了提交按钮、没包 form（回复里写的卡片都是这样）：整张卡片是一个表单，改字段不单独提交。 */
+function hasLooseSubmit(elements: any[]): boolean {
+  return elements.some((el) => el?.tag === "button"
+    ? el.form_action_type === "submit"
+    : el?.tag !== "form" && hasLooseSubmit([...(el?.elements ?? []), ...(el?.columns ?? []).flatMap((column: any) => column.elements ?? [])]));
+}
+
 function isFormComplete(elements: any[], values: Record<string, unknown>): boolean {
   for (const element of elements) {
     if (typeof element.name === "string" && element.required) {
@@ -917,6 +924,7 @@ export function CardView({
     setBusy(false);
   };
   const elements = record.card.body.elements;
+  const bodyForm = hasLooseSubmit(elements) ? elements : undefined;
   const unavailable = record.feedback?.unavailable;
   const showTopUnavailable = !isDone && Boolean(unavailable);
   const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
@@ -932,7 +940,7 @@ export function CardView({
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
-    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={isSecretCard} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={isSecretCard} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} formElements={bodyForm} formIncomplete={Boolean(bodyForm && disableIncompleteSubmit && !isFormComplete(bodyForm, values))} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
     {!isDone && errorCount > 0 ? <div className="hc-error-summary" role="alert"><Icon name="alert" size={14} /><span>{t("有 {count} 项需要检查", { count: errorCount })}</span></div> : null}
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}

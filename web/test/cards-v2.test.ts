@@ -220,4 +220,24 @@ describe("407 卡片样式与手机交互", () => {
       await context.close();
     }
   }, TIMEOUT);
+
+  it("回复里写的表单卡片：点选项、拨开关只改值，点提交按钮才一起交", async () => {
+    const page = await browser.newPage({ viewport: DESKTOP, locale: "zh-CN" });
+    try {
+      await page.goto(`${base}/?mock=1&scene=inline-cards`, { waitUntil: "load" });
+      const card = page.locator(".hc", { hasText: "定下一期的时间" }).first();
+      await card.waitFor();
+      await card.locator(".hc-option-row", { hasText: "周日 10:00–12:00" }).click();
+      await card.locator(".hc-checker input").click();
+      await page.waitForTimeout(300);
+      expect(await card.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+      expect(await card.locator(".hc-option-row.active").textContent()).toContain("周日 10:00–12:00");
+      await card.getByRole("button", { name: "就定这个时间" }).click();
+      await page.locator(".hc.hc-disabled", { hasText: "定下一期的时间" }).waitFor();
+      expect(await card.locator(".hc-option-row.active").textContent()).toContain("周日 10:00–12:00");
+      expect(await card.locator(".hc-checker input").isChecked()).toBe(false);
+    } finally {
+      await page.close();
+    }
+  }, TIMEOUT);
 });

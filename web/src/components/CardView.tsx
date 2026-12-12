@@ -1395,9 +1395,7 @@ export function CardView({
       form_value: Object.keys(nextValues).length ? nextValues : undefined,
       button_text: element?.tag === "button" ? cardText(element.text) : undefined,
     };
-    setBusy(true);
     await sendAction(request);
-    setBusy(false);
   };
   const elements = record.card.body.elements;
   // 助手的问题卡和活卡片：整张卡片的字段只改值不单独提交（快捷提问除外）；插件卡照旧看是否包在 form 里

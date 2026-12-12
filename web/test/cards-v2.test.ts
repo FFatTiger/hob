@@ -357,6 +357,8 @@ describe("407 卡片样式与手机交互", () => {
 
         // 3. 问题卡按按钮定格：「已提交」顶替「待你定」，显示交上去的值和按下的按钮
         await qCardReloaded.getByRole("button", { name: "确认报名" }).click();
+        // 等「已提交」出来：点下去先 busy（也带 hc-disabled），定格要等服务端回话
+        await qCardReloaded.locator(".hc-head", { hasText: "已提交" }).waitFor();
         await page.locator(".hc.hc-disabled", { hasText: "烘焙工作坊报名" }).waitFor();
         const qHeadText = await qCardReloaded.locator(".hc-head").textContent();
         expect(qHeadText).toContain("已提交");
@@ -368,6 +370,7 @@ describe("407 卡片样式与手机交互", () => {
         const quickCard = page.locator(".hc", { hasText: "先发哪一份食谱" }).first();
         expect(await quickCard.locator(".hc-quick-choices .hob-btn").count()).toBe(3);
         await quickCard.locator(".hc-quick-choices .hob-btn", { hasText: "低温发酵吐司" }).click();
+        await quickCard.locator(".hc-head", { hasText: "已提交" }).waitFor();
         await page.locator(".hc.hc-disabled", { hasText: "先发哪一份食谱" }).waitFor();
         expect(await quickCard.locator(".hc-head").textContent()).toContain("已提交");
         expect(await quickCard.locator(".hc-quick-choices .hob-btn.hc-btn-chosen").textContent()).toContain("低温发酵吐司");
@@ -555,6 +558,7 @@ describe("420 卡片存值失败要说出来；演示页的值刷新后还在", 
         expect(await reloaded.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
         await page.unroute("**/api/cards/*");
         await submitRow.getByRole("button", { name: "重试" }).click();
+        await reloaded.locator(".hc-head", { hasText: "已提交" }).waitFor();
         await page.locator(".hc.hc-disabled", { hasText: "周末工作坊报名" }).waitFor();
         expect(await reloaded.locator(".hc-fail").count()).toBe(0);
         expect(await reloaded.locator(".hc-head").textContent()).toContain("已提交");

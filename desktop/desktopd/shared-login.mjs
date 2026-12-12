@@ -42,7 +42,7 @@ export function pageMatchesCookieSite(url, site) {
 
 export async function pushCookiesToBrowsers(source, browsers, cookies, setCookies, removed = []) {
   await Promise.all([...browsers.entries()].map(async ([profile, entry]) => {
-    if (profile === source || !entry.settledOk || entry.stopping || (!cookies.length && !removed.length)) return;
+    if (profile === source || !entry.settledOk || entry.stopping || entry.isolated || (!cookies.length && !removed.length)) return;
     try {
       await setCookies(entry, cookies, removed);
     } catch {
@@ -153,6 +153,18 @@ export class SharedLoginStore {
       state.profiles[profile] = true;
       this.#write(merged, state);
       return merged;
+    });
+  }
+
+  /** Remove a deleted profile's sync tracking marker without touching shared cookies. */
+  forgetProfile(profile) {
+    return this.#locked(() => {
+      const state = this.#readState();
+      if (!Object.hasOwn(state.profiles, profile)) return false;
+      delete state.profiles[profile];
+      fs.mkdirSync(this.#paths.dir, { recursive: true, mode: 0o700 });
+      atomicWrite(this.#paths.state, state);
+      return true;
     });
   }
 }

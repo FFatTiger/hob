@@ -339,7 +339,8 @@ describe("群里的卡片和结果回流", () => {
       await hob.runtime.groups.send(group.id, { text: "你好" });
       await settled(hob, group.id, 1);
       const state = await hob.runtime.router.ensure("hob", { groupId: group.id });
-      expect(state.session!.getActiveToolNames()).toContain("memory_read");
+      expect(state.session!.getActiveToolNames()).toContain("memory_search");
+      expect(state.session!.getActiveToolNames()).toContain("memory_write");
     } finally {
       hob.close();
     }

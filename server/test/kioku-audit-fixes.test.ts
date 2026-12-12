@@ -930,11 +930,11 @@ describe("P1-9、P1-11、P1-12 与 Web P0-2 后端加固", () => {
         })(),
       );
       try {
-        expect(opened.session.resourceLoader.getSystemPrompt()).toContain("memory_read");
+        expect(opened.session.resourceLoader.getSystemPrompt()).toContain("memory_search");
         // 运行中把全局记忆提供者切为 off
         hob.runtime.settings.setMemoryProvider(hob.runtime.settings.get().revision, "off");
         // Worker 提示词仍锁定在启动时的 local，不与已冻结的本地记忆工具矛盾
-        expect(opened.session.resourceLoader.getSystemPrompt()).toContain("memory_read");
+        expect(opened.session.resourceLoader.getSystemPrompt()).toContain("memory_search");
       } finally {
         opened.session.dispose();
       }

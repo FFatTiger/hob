@@ -176,11 +176,11 @@ export function desktopFilesLabel(args: Record<string, unknown>): string {
     case "list":
       return t("桌面 · 列出文件");
     case "push": {
-      const name = desktopFileTargetName(args.local_path ?? args.remote_path);
+      const name = desktopFileTargetName(args.local_path) || desktopFileTargetName(args.remote_path);
       return name ? t("桌面 · 上传 {name}", { name }) : t("桌面 · 上传文件");
     }
     case "pull": {
-      const name = desktopFileTargetName(args.remote_path ?? args.local_path);
+      const name = desktopFileTargetName(args.remote_path) || desktopFileTargetName(args.local_path);
       return name ? t("桌面 · 拉取 {name}", { name }) : t("桌面 · 拉取文件");
     }
     case "delete":

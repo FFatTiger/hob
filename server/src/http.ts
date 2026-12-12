@@ -44,8 +44,21 @@ import { setPassword, assistantFilesDir } from "./config.ts";
 import { newId } from "./ids.ts";
 import { claudeStatus } from "./claude-status.ts";
 import { NewerBackupVersionError } from "./backup-restore.ts";
+import { DesktopHttpError } from "./desktop.ts";
 import { desktopScreenUsers, openDesktopBrowserScreen } from "./desktop-tools.ts";
 import { DesktopScreenError, SCREEN_ID_RE } from "./desktop-screens.ts";
+import {
+  deleteScreenFile,
+  ensureScreenFilesReady,
+  formatBytes,
+  listScreenFiles,
+  normalizeDesktopRelPath,
+  openScreenFileDownload,
+  sanitizeUploadFilename,
+  uploadScreenFileStream,
+  type DesktopFileConflictMode,
+  type DesktopFileUploadResult,
+} from "./desktop-files.ts";
 import { listJobFiles, lookupFile, MAX_TEXT_BYTES } from "./files.ts";
 import { allowedWorkspaceDirs, CWD_IMMUTABLE, isWorkspaceCwdChanged, PRIMARY_CWD_FORBIDDEN } from "./workspace.ts";
 import { pluginSeriesIds } from "./avatar-series-registry.ts";
@@ -400,6 +413,30 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
     const status = error instanceof DesktopScreenError ? error.status : fallback;
     return c.json({ error: error instanceof Error ? error.message : String(error) }, status as 400);
   };
+  const desktopFilesErr = (c: Context, error: unknown, fallback: 400 | 404 | 409 | 502 = 502) => {
+    if (error instanceof DesktopScreenError) {
+      return c.json({ error: error.message, code: error.code }, error.status as 400);
+    }
+    if (error instanceof DesktopHttpError) {
+      const passthrough = [400, 403, 404, 409, 413, 429, 507].includes(error.status);
+      const status = passthrough ? error.status : fallback;
+      return c.json({ error: error.detail || error.message, ...(error.code ? { code: error.code } : {}) }, status as 400);
+    }
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, fallback as 400);
+  };
+  const decodeHeaderFilename = (raw: string): string => {
+    if (!raw.includes("%")) return raw;
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  };
+  const filenameFromDisposition = (raw: string | undefined): string | undefined => {
+    if (!raw) return undefined;
+    const extMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\s]+)/i.exec(raw);
+    if (extMatch?.[1]) return decodeHeaderFilename(extMatch[1]);
+    const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(raw);
+    if (quotedMatch?.[1]) return quotedMatch[1];
+    const bareMatch = /filename\s*=\s*([^;\s]+)/i.exec(raw);
+    return bareMatch?.[1];
+  };
   app.get("/api/desktop/screens", (c) => {
     const maxScreens = runtime.desktopScreens.maxScreens();
     const capabilities = runtime.desktopScreens.capabilities();
@@ -442,6 +479,176 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
       return c.json({ ok: true, remoteDeleted: result.remoteDeleted });
     } catch (error) {
       return desktopErr(c, error, 502);
+    }
+  });
+  app.get("/api/desktop/screens/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const recursiveRaw = c.req.query("recursive");
+    let recursive = false;
+    if (recursiveRaw !== undefined && recursiveRaw !== "") {
+      if (recursiveRaw === "1" || recursiveRaw === "true") recursive = true;
+      else if (recursiveRaw === "0" || recursiveRaw === "false") recursive = false;
+      else return c.json({ error: "recursive 参数仅支持 true/false/1/0。" }, 400);
+    }
+    const limitRaw = c.req.query("limit");
+    let limit: number | undefined;
+    if (limitRaw !== undefined && limitRaw !== "") {
+      if (!/^\d+$/.test(limitRaw) || Number(limitRaw) < 1) return c.json({ error: "limit 须为正整数。" }, 400);
+      limit = Number(limitRaw);
+    }
+    try {
+      const result = await listScreenFiles(runtime, id, {
+        dir: c.req.query("dir") ?? undefined,
+        prefix: c.req.query("prefix") ?? undefined,
+        recursive,
+        ...(limit !== undefined ? { limit } : {}),
+        signal: c.req.raw.signal,
+      });
+      return c.json(result);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.post("/api/desktop/screens/:id/files/upload", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const conflictRaw = c.req.query("conflict") ?? "rename";
+    if (conflictRaw !== "rename" && conflictRaw !== "overwrite" && conflictRaw !== "fail") {
+      return c.json({ error: "conflict 参数仅支持 rename、overwrite 或 fail。" }, 400);
+    }
+    const conflict: DesktopFileConflictMode = conflictRaw;
+    const dirRaw = c.req.query("dir");
+    let uploadDir = "inbox";
+    try {
+      if (dirRaw !== undefined && dirRaw.trim() !== "") {
+        uploadDir = normalizeDesktopRelPath(id, dirRaw, { allowEmpty: false, stripTrailingSlash: true });
+      }
+      const { limits } = await ensureScreenFilesReady(runtime, id, c.req.raw.signal);
+      const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+
+      if (contentType.startsWith("multipart/form-data")) {
+        const rawLength = c.req.header("content-length")?.trim();
+        if (rawLength && /^\d+$/.test(rawLength)) {
+          const totalBytes = Number(rawLength);
+          if (totalBytes > limits.maxScreenFilesBytes + 16 * 1024 * 1024) {
+            return c.json({ error: "上传内容超出屏幕配额上限。", code: "file_too_large" }, 413);
+          }
+        }
+        let formData: FormData;
+        try {
+          formData = await c.req.raw.formData();
+        } catch {
+          return c.json({ error: "上传表单格式无效。" }, 400);
+        }
+        const files = [...formData.values()].filter((value): value is File => value instanceof File);
+        if (!files.length) return c.json({ error: "没有收到文件。" }, 400);
+        for (const file of files) {
+          if (file.size > limits.maxFileBytes) {
+            return c.json(
+              {
+                error: `文件「${file.name}」过大（${formatBytes(file.size)}），超过云桌面单文件上限（${formatBytes(limits.maxFileBytes)}）。`,
+                code: "file_too_large",
+              },
+              413,
+            );
+          }
+        }
+        const uploaded: DesktopFileUploadResult[] = [];
+        for (const file of files) {
+          const safeName = sanitizeUploadFilename(file.name);
+          const result = await uploadScreenFileStream(
+            runtime,
+            id,
+            `${uploadDir}/${safeName}`,
+            file.size === 0 ? new Uint8Array(0) : (file.stream() as unknown as ReadableStream<Uint8Array>),
+            {
+              conflict,
+              contentLength: file.size,
+              contentType: file.type || "application/octet-stream",
+              signal: c.req.raw.signal,
+            },
+          );
+          uploaded.push(result);
+        }
+        return c.json({ ...uploaded[0]!, file: uploaded[0]!, files: uploaded }, 201);
+      }
+
+      const rawFilename = (
+        c.req.query("filename")
+        ?? c.req.query("name")
+        ?? (c.req.header("x-file-name") ? decodeHeaderFilename(c.req.header("x-file-name")!) : undefined)
+        ?? (c.req.header("x-filename") ? decodeHeaderFilename(c.req.header("x-filename")!) : undefined)
+        ?? filenameFromDisposition(c.req.header("content-disposition"))
+      )?.trim();
+      if (!rawFilename) {
+        return c.json({ error: "缺少文件名（请通过 filename 查询参数或 X-File-Name 请求头传入）。" }, 400);
+      }
+      const rawLength = c.req.header("content-length")?.trim();
+      let parsedLength: number | undefined;
+      if (rawLength !== undefined && rawLength !== "") {
+        if (!/^\d+$/.test(rawLength)) return c.json({ error: "Content-Length 无效。" }, 400);
+        parsedLength = Number(rawLength);
+        if (parsedLength > limits.maxFileBytes) {
+          return c.json(
+            {
+              error: `上传文件过大（${formatBytes(parsedLength)}），超过云桌面单文件上限（${formatBytes(limits.maxFileBytes)}）。`,
+              code: "file_too_large",
+            },
+            413,
+          );
+        }
+      }
+      const safeName = sanitizeUploadFilename(rawFilename);
+      const uploaded = await uploadScreenFileStream(
+        runtime,
+        id,
+        `${uploadDir}/${safeName}`,
+        c.req.raw.body,
+        {
+          conflict,
+          ...(parsedLength !== undefined ? { contentLength: parsedLength } : {}),
+          contentType: c.req.header("content-type") || "application/octet-stream",
+          signal: c.req.raw.signal,
+        },
+      );
+      return c.json({ ...uploaded, file: uploaded, files: [uploaded] }, 201);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.get("/api/desktop/screens/:id/files/download", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const rawPath = c.req.query("path");
+    if (!rawPath || !rawPath.trim()) return c.json({ error: "缺少 path 参数。" }, 400);
+    try {
+      const download = await openScreenFileDownload(runtime, id, rawPath, { signal: c.req.raw.signal });
+      const headers: Record<string, string> = {
+        "content-type": download.contentType,
+        "content-disposition": download.contentDisposition,
+        "x-content-type-options": "nosniff",
+        "cache-control": "private, no-store",
+        "x-desktop-path": download.desktopPathHeader,
+      };
+      if (download.contentLength !== undefined) {
+        headers["content-length"] = download.contentLength;
+      }
+      return new Response(download.response.body, { status: 200, headers });
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
+    }
+  });
+  app.delete("/api/desktop/screens/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!SCREEN_ID_RE.test(id)) return c.json({ error: "屏幕 id 无效。" }, 400);
+    const rawPath = c.req.query("path");
+    if (!rawPath || !rawPath.trim()) return c.json({ error: "缺少 path 参数。" }, 400);
+    try {
+      const result = await deleteScreenFile(runtime, id, rawPath, { signal: c.req.raw.signal });
+      return c.json(result);
+    } catch (error) {
+      return desktopFilesErr(c, error, 502);
     }
   });
   app.get("/api/desktop/control", (c) => {

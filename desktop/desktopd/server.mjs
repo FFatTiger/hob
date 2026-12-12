@@ -14,6 +14,18 @@ import { WebSocket, WebSocketServer } from "ws";
 import { pointerEventLength } from "./pointer-event.mjs";
 import { ensureLocale } from "./locale.mjs";
 import { SharedLoginStore, changedCookies, cookieSite, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies } from "./shared-login.mjs";
+import {
+  ScreenFileError,
+  alignChromiumPreferences,
+  ensureScreenFilesDirs,
+  gcOrphanEphemeralFiles,
+  handleScreenFilesRequest,
+  initFilesBaseDir,
+  parseScreenFilesLimits,
+  removeScreenFiles,
+  screenFilesRoot,
+  validateScreenFilesDir,
+} from "./screen-files.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version;
@@ -25,7 +37,7 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"];
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
 const context = new AsyncLocalStorage();
 const screens = new Map();
@@ -71,6 +83,12 @@ if (!Number.isFinite(ORPHAN_MINUTES) || ORPHAN_MINUTES <= 0) {
   fail(`无效的 DESKTOP_EPHEMERAL_ORPHAN_MINUTES "${rawOrphanMinutes}"（要大于 0 的数字，允许小数）`);
 }
 const ORPHAN_MS = ORPHAN_MINUTES * 60000;
+let FILE_LIMITS;
+try {
+  FILE_LIMITS = parseScreenFilesLimits(process.env);
+} catch (e) {
+  fail(e.message);
+}
 // 桌面语言（BCP 47）：决定的程序和浏览器看到的语言，见 locale.mjs。
 let LANG_SETTING;
 try {
@@ -86,6 +104,7 @@ const SCREEN_META_DIR = path.join(DATA_DIR, "screen-meta");
 fs.mkdirSync(PROFILES_DIR, { recursive: true });
 fs.mkdirSync(SCREEN_META_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(path.join(DATA_DIR, "home"), { recursive: true });
+initFilesBaseDir(DATA_DIR);
 
 // ---------- 令牌 ----------
 function atomicWrite(file, content, mode) {
@@ -203,7 +222,7 @@ function childEnv() {
   const screen = context.getStore();
   const { DESKTOP_TOKEN: _token, DESKTOP_TOKEN_EXPORT: _export, ...env } = process.env;
   // 桌面里所有程序（dock、文件管理器、终端、浏览器）的语言都由 DESKTOP_LANG 定。
-  return { ...env, DISPLAY: screen?.display, DESKTOP_SCREEN: screen?.id, DESKTOP_DOCK_TOKEN: screen ? dockToken(screen.id) : "", DESKTOP_PORT: String(PORT), TZ: screen?.timezone ?? TZ, LANG: LANG_SETTING.LANG, LANGUAGE: LANG_SETTING.LANGUAGE };
+  return { ...env, DISPLAY: screen?.display, DESKTOP_SCREEN: screen?.id, DESKTOP_DOCK_TOKEN: screen ? dockToken(screen.id) : "", DESKTOP_FILES_DIR: screen ? screenFilesRoot(DATA_DIR, screen.id) : "", DESKTOP_PORT: String(PORT), TZ: screen?.timezone ?? TZ, LANG: LANG_SETTING.LANG, LANGUAGE: LANG_SETTING.LANGUAGE };
 }
 
 function run(cmd, args, { timeoutMs = 15000, input, maxOutput = 65536 } = {}) {
@@ -236,6 +255,7 @@ function run(cmd, args, { timeoutMs = 15000, input, maxOutput = 65536 } = {}) {
 }
 
 async function startDisplay() {
+  ensureScreenFilesDirs(DATA_DIR, context.getStore().id);
   const vnc = spawn(
     "Xtigervnc",
     [
@@ -615,6 +635,7 @@ function stopScreen(id, failed = false, { skipMetaStopUpdate = false } = {}) {
 async function deleteScreen(id, { onlyIfStopped = false } = {}) {
   const initialProfile = resolveSafeProfileDir(id);
   const initialMeta = resolveSafeMetaFile(id);
+  const initialFiles = validateScreenFilesDir(DATA_DIR, id);
   if (deletingScreens.has(id)) return deletingScreens.get(id);
   const task = (async () => {
     if (onlyIfStopped && (screens.has(id) || browsers.has(id))) return { deleted: false };
@@ -625,13 +646,16 @@ async function deleteScreen(id, { onlyIfStopped = false } = {}) {
     }
     const profileInfo = resolveSafeProfileDir(id);
     const metaInfo = resolveSafeMetaFile(id);
-    let removedAny = wasRunning || initialProfile.exists || initialMeta.exists;
+    let removedAny = wasRunning || initialProfile.exists || initialMeta.exists || initialFiles.exists;
     if (profileInfo.exists) {
       fs.rmSync(profileInfo.userDir, { recursive: true, force: true });
       removedAny = true;
     }
     if (metaInfo.exists) {
       fs.rmSync(metaInfo.metaFile, { force: true });
+      removedAny = true;
+    }
+    if (removeScreenFiles(DATA_DIR, id)) {
       removedAny = true;
     }
     const forgot = await sharedLogin.forgetProfile(id);
@@ -667,7 +691,7 @@ async function gcOrphanEphemeralScreens() {
     try {
       entries = fs.readdirSync(SCREEN_META_DIR, { withFileTypes: true });
     } catch {
-      return;
+      entries = [];
     }
     const now = Date.now();
     for (const entry of entries) {
@@ -686,6 +710,10 @@ async function gcOrphanEphemeralScreens() {
       } catch (error) {
         console.error(`desktopd: 清理孤儿临时屏幕 ${id} 失败：${error.message || error}`);
       }
+    }
+    const skipIds = new Set([...screens.keys(), ...browsers.keys(), ...deletingScreens.keys(), ...listProfiles()]);
+    for (const id of gcOrphanEphemeralFiles(DATA_DIR, { orphanMs: ORPHAN_MS, now, skipIds })) {
+      console.log(`desktopd: 清理过期孤儿临时屏文件区 ${id}`);
     }
   } finally {
     orphanGcRunning = false;
@@ -756,6 +784,8 @@ function waitPortFile(child, file, ms, errRef) {
 
 async function launchBrowser(profile, entry) {
   const { userDir } = resolveSafeProfileDir(profile, { create: true });
+  const screenFiles = ensureScreenFilesDirs(DATA_DIR, profile);
+  alignChromiumPreferences(userDir, screenFiles);
   // 容器被 SIGKILL（如 docker rm -f）时 Chromium 没清锁；换容器后主机名不同，
   // Chromium 会认为 profile 被别的机器锁着而不敢用。启动前清掉 Singleton 残留（会自动重建）。
   for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
@@ -797,6 +827,15 @@ async function launchBrowser(profile, entry) {
         continue;
       }
       throw new HttpError(500, "start_failed", msg);
+    }
+    try {
+      await cdpCommand(entry, "Browser.setDownloadBehavior", {
+        behavior: "allow",
+        downloadPath: screenFiles.downloadsDir,
+        eventsEnabled: false,
+      });
+    } catch (e) {
+      console.error(`desktopd: chromium[${profile}] 设置下载目录失败：${e.message || e}`);
     }
     entry.settledOk = true;
     if (!entry.isolated) {
@@ -1217,11 +1256,13 @@ function listProfiles() {
 }
 
 const server = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url, "http://localhost").pathname;
+  const reqUrl = new URL(req.url, "http://localhost");
+  const pathname = reqUrl.pathname;
   const isMaster = authorized(req);
   const isDock = !isMaster && dockAuthorized(req, pathname);
   if (!isMaster && !isDock) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
   const route = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|stop|screenshot|input|paste|browser\/(?:start|stop|focus|sync))$/.exec(pathname);
+  const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   try {
@@ -1234,8 +1275,20 @@ const server = http.createServer(async (req, res) => {
         lang: { tag: LANG_SETTING.tag, locale: LANG_SETTING.LANG, acceptLanguage: LANG_SETTING.acceptLanguage },
         maxScreens: MAX_SCREENS,
         capabilities: CAPABILITIES,
+        limits: { maxFileBytes: FILE_LIMITS.maxFileBytes, maxScreenFilesBytes: FILE_LIMITS.maxScreenFilesBytes },
         screens: screenList(),
       });
+    }
+    if (filesRoute) {
+      if (!isMaster) return sendError(res, 401, "unauthorized", "缺 Bearer 令牌");
+      await handleScreenFilesRequest(req, res, {
+        screenId: filesRoute[1],
+        isContent: pathname.endsWith("/files/content"),
+        searchParams: reqUrl.searchParams,
+        dataDir: DATA_DIR,
+        limits: FILE_LIMITS,
+      });
+      return;
     }
     if (req.method === "PATCH" && metaRoute) {
       const id = metaRoute[1];
@@ -1352,7 +1405,11 @@ const server = http.createServer(async (req, res) => {
     }
     return sendError(res, 404, "not_found", `没有这个接口：${req.method} ${pathname}`);
   } catch (e) {
-    if (e instanceof HttpError) return sendError(res, e.status, e.code, e.message);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    if (e instanceof HttpError || e instanceof ScreenFileError) return sendError(res, e.status, e.code, e.message);
     console.error("desktopd:", e);
     return sendError(res, 500, "internal", String(e.message || e));
   }

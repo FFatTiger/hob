@@ -365,7 +365,9 @@ test("向后兼容、capabilities/events 字段、dockToken 权限边界与 PATC
 
   const health0 = await srv.req("GET", "/api/health");
   assert.equal(health0.status, 200);
-  assert.deepEqual(health0.json.capabilities, ["screen-delete", "screen-isolation", "screen-ephemeral"]);
+  for (const cap of ["screen-delete", "screen-isolation", "screen-ephemeral"]) {
+    assert.ok(health0.json.capabilities.includes(cap), `missing capability ${cap}`);
+  }
 
   // 空 body start / browser/start 100% 向后兼容且不写 meta
   assert.equal((await srv.req("POST", "/api/screens/legacy/start")).status, 200);

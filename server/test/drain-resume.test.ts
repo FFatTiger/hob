@@ -122,8 +122,12 @@ describe("立刻退出后的续跑（票 410 问题 3）", () => {
       rmSync(home, { recursive: true, force: true });
     });
 
-    // 续跑提示发给模型（会话里能看到），这一轮接着做完
-    await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("接着把用户交代的事做完"));
+    // 续跑提示发给模型（会话里能看到），这一轮接着做完。
+    // 提示和回复是先后落盘的两条：负载下回复可能还没进会话，等两条都到了再断言
+    await waitFor(() => {
+      const all = JSON.stringify(restarted.runtime.router.sessionEntries("hob"));
+      return all.includes("接着把用户交代的事做完") && all.includes("接着说完了");
+    });
     const raw = JSON.stringify(restarted.runtime.router.sessionEntries("hob"));
     expect(raw).toContain("Hob 刚刚重启");
     expect(raw).toContain("接着说完了");

@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 import { fileIcon } from "../src/file-icons.ts";
 import { numericColumns } from "../src/csv-columns.ts";
 
@@ -32,7 +31,7 @@ describe("数字列", () => {
 });
 
 describe("Markdown 预览表格自适应", () => {
-  let server: ViteDevServer;
+  let server: TestViteServer;
   let browser: Browser;
   let base: string;
   const BROWSER_TEST_TIMEOUT = 90_000;
@@ -50,11 +49,8 @@ describe("Markdown 预览表格自适应", () => {
 `;
 
   beforeAll(async () => {
-    server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-    await server.listen();
-    const address = server.httpServer!.address();
-    if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-    base = `http://127.0.0.1:${address.port}`;
+    server = await startTestVite("hob-file-preview-vite-");
+    base = server.url;
     browser = await launchTestBrowser();
   }, BROWSER_TEST_TIMEOUT);
 

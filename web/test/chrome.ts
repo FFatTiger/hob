@@ -1,5 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { createServer, type InlineConfig, type ViteDevServer } from "vite";
 
 const CANDIDATES = [
   "/usr/bin/google-chrome",
@@ -21,6 +24,40 @@ export function launchTestBrowser(extraArgs: string[] = []): Promise<Browser> {
     ...(executablePath ? { executablePath } : {}),
     args: ["--no-sandbox", ...extraArgs],
   });
+}
+
+export interface TestViteServer {
+  server: ViteDevServer;
+  url: string;
+  close: () => Promise<void>;
+}
+
+/**
+ * 启动带独立依赖预构建缓存（cacheDir）的 Vite 开发服务器。
+ * 多 worker 并发跑浏览器测试时共用 node_modules/.vite 会互相顶掉预构建结果（504 Outdated Optimize Dep），导致页面白屏超时。
+ */
+export async function startTestVite(prefix = "hob-web-vite-", config: InlineConfig = {}): Promise<TestViteServer> {
+  const cacheDir = mkdtempSync(join(tmpdir(), prefix));
+  const server = await createServer({
+    ...config,
+    cacheDir,
+    server: { port: 0, host: "127.0.0.1", ...config.server },
+  });
+  await server.listen();
+  const address = server.httpServer?.address();
+  if (!address || typeof address === "string") {
+    await server.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+    throw new Error("测试服务器没有端口");
+  }
+  return {
+    server,
+    url: `http://127.0.0.1:${address.port}`,
+    close: async () => {
+      await server.close();
+      rmSync(cacheDir, { recursive: true, force: true });
+    },
+  };
 }
 
 /**

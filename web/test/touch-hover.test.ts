@@ -1,15 +1,14 @@
 // 350：动态从首页模块搬成了一整页。操作（聊聊 / 收藏 / 不感兴趣）常驻在每张卡片底下，
 // 不用悬停——触屏和鼠标都一样。这里看真页面：手机上切到「动态」标签，电脑上点竖栏「动态」。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };
 const TIMEOUT = 90_000;
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let base: string;
 let phone: Page;
@@ -30,11 +29,8 @@ async function useNoHover(page: Page) {
 }
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-  await server.listen();
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  base = `http://127.0.0.1:${address.port}`;
+  server = await startTestVite("hob-touch-hover-vite-");
+  base = server.url;
   browser = await launchTestBrowser();
   const context = await browser.newContext({ viewport: PHONE, hasTouch: true, locale: "zh-CN" });
   phone = await context.newPage();

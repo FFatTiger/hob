@@ -1,19 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
-import { launchTestBrowser } from "./chrome.ts";
+import { launchTestBrowser, startTestVite, type TestViteServer } from "./chrome.ts";
 
-let server: ViteDevServer;
+let server: TestViteServer;
 let browser: Browser;
 let page: Page;
 let base: string;
 
 beforeAll(async () => {
-  server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
-  await server.listen();
-  const address = server.httpServer!.address();
-  if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
-  base = `http://127.0.0.1:${address.port}`;
+  server = await startTestVite("hob-assistant-look-vite-");
+  base = server.url;
   browser = await launchTestBrowser();
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
 });

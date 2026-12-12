@@ -16,6 +16,10 @@ services:
       # 空闲回收时间（分钟，可用小数）：DESKTOP_IDLE_MINUTES: 30
       # 同时运行的屏幕上限：DESKTOP_MAX_SCREENS: 6
       # 孤儿临时屏回收时间（分钟，默认 60，可用小数）：DESKTOP_EPHEMERAL_ORPHAN_MINUTES: 60
+      # 完全开放云电脑模式：默认 uid 1000（hob）+ 免密 sudo，便于在容器内自由安装系统软件与运行桌面应用；
+      # 安全边界由 Docker 容器与宿主机隔离承担——请勿加 --privileged、勿挂载宿主机敏感目录、保持 127.0.0.1 绑定或走 HTTPS 反代。
+      # 如需关闭容器内提权（同时附加 --no-new-privs 锁死 setuid）：DESKTOP_ALLOW_SUDO: 0
+      # 容器重建时是否在后台非阻塞自动补装 /data/system-packages 清单中的系统包（默认 1）：DESKTOP_AUTO_RESTORE_PACKAGES: 1
     ports:
       # 默认只监听本机：Hob 部署在同机时填 http://127.0.0.1:6080。
       # 改成 "6080:6080" 会对局域网监听——令牌是明文 Bearer，跨机器请走 HTTPS 反代或内网/隧道。

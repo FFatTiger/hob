@@ -331,7 +331,7 @@ export interface State {
   update: UpdateCheck | null; // 服务端 npm 版本检查结果
   updateReady: boolean; // 新版本装好了，等用户点「刷新」
   loggingIn: boolean;
-  desktopLogin: { approvalId: string; assistantId: string } | null;
+  desktopLogin: { approvalId: string; assistantId: string; screenId?: string } | null;
   /** 电脑上在右栏展开里就地接管的屏幕 */
   deskTake: string | null;
   scrollTarget: ScrollTarget | null;
@@ -3563,10 +3563,10 @@ export async function saveLoginCapture(approvalId: string, input: import("../../
  * 登录卡的「去登录」：电脑上把右栏展开成这块屏幕就地接管，左边对话还在；手机上全屏。
  * 同时把这个助手的浏览器拉起来、提到最前（浏览器可能已被空闲回收），用户一进去看到的就是要登录的页面。
  */
-export function openLoginDesktop(approvalId: string, assistantId: string) {
+export function openLoginDesktop(approvalId: string, assistantId: string, screenId?: string) {
   if (!isNarrow()) { closePanelPages(); showNowWide(); }
-  set({ desktopLogin: { approvalId, assistantId } });
-  api.openDesktopBrowser(assistantId).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
+  set({ desktopLogin: { approvalId, assistantId, ...(screenId ? { screenId } : {}) } });
+  api.openDesktopBrowser(screenId ? { screen: screenId } : { assistantId }).catch((e) => set({ notice: t("没能打开云桌面里的浏览器：{error}", { error: errText(e) }) }));
 }
 
 /** 登录视图里点「完成」：用户登完了，卡答「已登录」。 */
@@ -3577,7 +3577,7 @@ export function finishLoginDesktop() {
 }
 
 /** 电脑上点过「去登录」、卡还挂着、右栏展开着：右栏放这块屏幕的登录视图。 */
-export function panelLogin(s: Pick<State, "desktopLogin" | "approvals" | "nowWide" | "collapsed">): { approvalId: string; assistantId: string } | null {
+export function panelLogin(s: Pick<State, "desktopLogin" | "approvals" | "nowWide" | "collapsed">): { approvalId: string; assistantId: string; screenId?: string } | null {
   const login = s.desktopLogin;
   return login && s.nowWide && !s.collapsed && s.approvals[login.approvalId]?.status === "pending" ? login : null;
 }

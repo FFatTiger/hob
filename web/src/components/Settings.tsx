@@ -531,7 +531,14 @@ function DesktopSection() {
         return;
       }
       const profiles = result.health.screens.filter((item) => item.browserRunning).map((item) => item.id).join(t("、"));
-      setTest({ ok: true, text: t("已连接 · {width}×{height} · 浏览器：{profiles}", { width: result.health.display.width, height: result.health.display.height, profiles: profiles || t("无") }) });
+      const caps = result.health.capabilities ?? [];
+      const multiReady = ["screen-delete", "screen-isolation", "screen-ephemeral"].every((cap) => caps.includes(cap));
+      const multi = multiReady
+        ? (typeof result.health.maxScreens === "number"
+          ? t("支持多屏幕（最多 {max} 块）", { max: result.health.maxScreens })
+          : t("支持多屏幕"))
+        : t("不支持多屏幕（请升级云桌面镜像）");
+      setTest({ ok: true, text: t("已连接 · {width}×{height} · 浏览器：{profiles} · {multi}", { width: result.health.display.width, height: result.health.display.height, profiles: profiles || t("无"), multi }) });
     } catch (e) {
       setTest({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {

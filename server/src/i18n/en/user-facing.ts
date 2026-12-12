@@ -679,4 +679,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "话题自动起名": "auto topic naming",
   "新建助手时选头像标志物": "new assistant emblems",
   "头像自动生成": "auto-generate avatars",
+  "这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。": "The cloud desktop screen for this login request has been closed or destroyed, so this action cannot continue on it.",
+  "独立登录屏幕不支持「这个网站以后都允许」，请改选「这次允许」或「不允许」。": "Isolated login screens do not support “Always allow this website”. Choose “Allow once” or “Don't allow” instead.",
+  "添加通行密钥不支持「这个网站以后都允许」，请改选「允许」或「不允许」。": "Adding a passkey does not support “Always allow this website”. Choose “Allow” or “Don't allow” instead.",
 };

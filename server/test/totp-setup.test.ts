@@ -68,6 +68,14 @@ describe("save_2fa_secret", () => {
     try {
       const runtime = {
         ...hob.runtime,
+        desktopScreens: {
+          primaryScreenId: (id: string) => id,
+          resolve: (screenId: string) => screenId === "sc-totp427"
+            ? { id: "sc-totp427", assistantId: "hob", kind: "named", loginIsolation: "isolated" }
+            : screenId === "sc-other-assistant"
+              ? { id: "sc-other-assistant", assistantId: "other", kind: "named", loginIsolation: "shared" }
+              : undefined,
+        },
         plugins: {
           credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
           fillsTotp: () => true,
@@ -90,6 +98,21 @@ describe("save_2fa_secret", () => {
       // 脱敏仅记在目标 screenId，不串到主屏 hob
       expect(filledSecretsFor(runtime, "sc-totp427")).toEqual(expect.arrayContaining([KEY, filled[0]]));
       expect(filledSecretsFor(runtime, "hob")).toEqual([]);
+
+      // 屏幕不存在或归属其他助手时拒绝执行，不触碰浏览器也不写密码库
+      await expect(saveTotpFromPage(runtime, "hob", "bank.example.org", "alt@example.com", { screenId: "sc-missing" })).rejects.toThrow("不存在或不属于当前助手");
+      await expect(saveTotpFromPage(runtime, "hob", "bank.example.org", "alt@example.com", { screenId: "sc-other-assistant" })).rejects.toThrow("不存在或不属于当前助手");
+
+      // 异步过程中切屏时中止，不保存 TOTP 也不填表
+      let calls = 0;
+      await expect(saveTotpFromPage(runtime, "hob", "bank.example.org", "alt@example.com", {
+        screenId: "sc-totp427",
+        assertScreenUnchanged: () => {
+          calls += 1;
+          if (calls >= 3) throw new Error("当前会话在登录操作期间已切换屏幕");
+        },
+      })).rejects.toThrow("已切换屏幕");
+      expect(savedCalls).toHaveLength(1);
     } finally {
       spy.mockRestore();
       disposeSpy.mockRestore();

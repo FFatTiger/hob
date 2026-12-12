@@ -169,9 +169,15 @@ export class PasskeySession {
       screenId?: string;
       ownerJobId?: string;
       place?: Place;
+      assertScreenUnchanged?: () => void;
     },
   ): Promise<PasskeySession> {
     const screenId = options.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+    const meta = runtime.desktopScreens?.resolve(screenId);
+    if (runtime.desktopScreens && (!meta || meta.assistantId !== assistantId)) {
+      throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+    }
+    options.assertScreenUnchanged?.();
     const user = options.ownerJobId || options.place
       ? { ...(options.ownerJobId ? { jobId: options.ownerJobId } : {}), ...(options.place ? { place: options.place } : {}) }
       : undefined;
@@ -188,6 +194,7 @@ export class PasskeySession {
     let handle: Awaited<ReturnType<DesktopToolSession["openCurrentPage"]>> | undefined;
     try {
       handle = await session.openCurrentPage();
+      options.assertScreenUnchanged?.();
       const page = handle.page;
       const currentUrl = page.url();
       const parsed = parseUrl(currentUrl);

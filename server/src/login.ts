@@ -39,7 +39,7 @@ export type LoginPreparation =
   | { kind: "message"; text: string }
   | { kind: "failed"; text: string }
   | { kind: "mismatch"; text: string; approval: FillLoginApproval }
-  | { kind: "approval"; approval: FillLoginApproval; title: string; detail: string; totp?: boolean; passkey?: boolean }
+  | { kind: "approval"; approval: FillLoginApproval; title: string; detail: string; totp?: boolean; passkey?: boolean; isolated?: boolean }
   | { kind: "entry"; approval: LoginEntryApproval; title: string; detail: string }
   | { kind: "self"; title: string; note?: string; why?: string; detail?: string; endTurn?: string };
 
@@ -49,6 +49,8 @@ export interface LoginDesktopTarget {
   screenId?: string;
   ownerJobId?: string;
   place?: Place;
+  /** 可选：调用方在异步步骤后复核会话是否已切屏或屏幕已失效，避免对旧屏继续操作或出卡。 */
+  assertScreenUnchanged?: () => void;
 }
 
 /**
@@ -76,6 +78,27 @@ export function isIsolatedScreen(runtime: HobRuntime, screenId: string): boolean
   return runtime.desktopScreens?.resolve(screenId)?.loginIsolation === "isolated";
 }
 
+/** 校验目标屏幕仍存在且归属当前助手（测试里的轻量 mock 无 desktopScreens 时跳过）。 */
+export function assertScreenBelongsToAssistant(runtime: HobRuntime, assistantId: string, screenId: string): void {
+  const screens = runtime.desktopScreens;
+  if (!screens) return;
+  const meta = screens.resolve(screenId);
+  if (!meta || meta.assistantId !== assistantId) {
+    throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+  }
+}
+
+/** 删屏或归档助手时清掉该屏幕的短时登录复用与无框缓存，避免内存残留。 */
+export function clearLoginScreenCache(runtime: HobRuntime, screenId: string): void {
+  const prefix = `${screenId}:`;
+  for (const store of [recentAllowed.get(runtime), noFieldsSeen.get(runtime)]) {
+    if (!store) continue;
+    for (const key of [...store.keys()]) {
+      if (key.startsWith(prefix)) store.delete(key);
+    }
+  }
+}
+
 function desktopSessionOptions(screenId: string, ownerJobId?: string): { screenId: string; ownerJobId?: string } {
   return ownerJobId ? { screenId, ownerJobId } : { screenId };
 }
@@ -84,31 +107,30 @@ function candidateKey(candidate: Pick<FillLoginCandidate, "provider" | "id">): s
   return `${candidate.provider}:${candidate.id}`;
 }
 
+function recentKey(screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string, username = ""): string {
+  return `${screenId}:${candidateKey(candidate)}:${username.trim().toLowerCase()}:${scope}`;
+}
+
 function autoFor(home: string, candidate: FillLoginCandidate, scope: string): LoginAutoEntry | undefined {
   return readLoginAuto(home).find((entry) => entry.provider === candidate.provider && entry.itemId === candidate.id && entry.host === scope && entry.username === candidate.username);
 }
 
-function markRecent(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string): void {
+function markRecent(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string, username = ""): void {
   let entries = recentAllowed.get(runtime);
   if (!entries) recentAllowed.set(runtime, entries = new Map());
-  entries.set(`${screenId}:${candidateKey(candidate)}:${scope}`, Date.now() + RECENT_MS);
-}
-
-/** 记录同屏 10 分钟内已批准的账号（用于两步登录及独立屏内短期复用，按 screenId 隔离不串屏）。 */
-export function rememberRecentLogin(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string): void {
-  markRecent(runtime, screenId, candidate, scope);
+  entries.set(recentKey(screenId, candidate, scope, username), Date.now() + RECENT_MS);
 }
 
 /** 通行密钥的批准卡答了「这次允许」或「以后都允许」以后记下来：和填密码一样，10 分钟内、「以后都允许」的网站不再问（独立屏不写跨屏以后都允许）。 */
-export function rememberPasskeyApproval(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string, always: boolean, screenId?: string): void {
-  const isolated = screenId ? isIsolatedScreen(runtime, screenId) : false;
+export function rememberPasskeyApproval(runtime: HobRuntime, candidate: FillLoginCandidate, scope: string, always: boolean, screenId: string): void {
+  const isolated = isIsolatedScreen(runtime, screenId);
   if (always && !isolated) saveLoginAuto(runtime.home, { provider: candidate.provider, itemId: candidate.id, host: scope, username: candidate.username });
-  markRecent(runtime, screenId ?? "", candidate, scope);
+  markRecent(runtime, screenId, candidate, scope, candidate.username);
 }
 
-function recentFor(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id">, scope: string): boolean {
+function recentFor(runtime: HobRuntime, screenId: string, candidate: Pick<FillLoginCandidate, "provider" | "id" | "username">, scope: string): boolean {
   const entries = recentAllowed.get(runtime);
-  const key = `${screenId}:${candidateKey(candidate)}:${scope}`;
+  const key = recentKey(screenId, candidate, scope, candidate.username);
   const until = entries?.get(key) ?? 0;
   if (until < Date.now()) entries?.delete(key);
   return until >= Date.now();
@@ -216,6 +238,7 @@ export async function pageInfo(page: Page): Promise<PageInfo> {
 
 export async function inspectCurrentPage(runtime: HobRuntime, assistantId: string, target: LoginDesktopTarget = {}): Promise<PageInfo> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
   try { return await session.withCurrentPage(pageInfo); }
   finally { await session.dispose(); }
@@ -346,9 +369,11 @@ async function openSiteForLogin(runtime: HobRuntime, assistantId: string, site: 
   const parsed = parseUrl(site);
   const host = parsed && /^https?:$/.test(parsed.protocol) && parsed.hostname.includes(".") ? parsed.hostname.toLowerCase() : undefined;
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
   try {
     await session.withCurrentPage(async (page) => {
+      target.assertScreenUnchanged?.();
       if (!host) return;
       const current = parseUrl(page.url());
       const web = current !== undefined && /^https?:$/.test(current.protocol);
@@ -357,6 +382,7 @@ async function openSiteForLogin(runtime: HobRuntime, assistantId: string, site: 
       await tab.goto(parsed!.href, { waitUntil: "commit", timeout: 20_000 });
       await tab.bringToFront();
     });
+    target.assertScreenUnchanged?.();
     await openDesktopBrowserScreen(runtime, screenId);
     return undefined;
   } catch (error) {
@@ -370,16 +396,21 @@ export async function prepareLogin(
   site: string,
   account?: string,
   self = false,
-  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string } = {},
+  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string; assertScreenUnchanged?: () => void } = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, options.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  options.assertScreenUnchanged?.();
   const target: LoginDesktopTarget = {
     screenId,
     ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}),
     ...(options.place ? { place: options.place } : {}),
+    ...(options.assertScreenUnchanged ? { assertScreenUnchanged: options.assertScreenUnchanged } : {}),
   };
   if (self || !runtime.plugins.hasCredentialProvider(assistantId)) {
     const failed = await openSiteForLogin(runtime, assistantId, site, target);
+    assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+    options.assertScreenUnchanged?.();
     return { kind: "self", title: selfTitle(site), note: failed ? `但没能在云桌面里打开它：${failed}。把这个情况告诉用户` : "页面已在云桌面的浏览器里打开" };
   }
   return decideLogin(runtime, assistantId, site, account, await inspect(runtime, assistantId, target), { ...options, screenId });
@@ -392,13 +423,16 @@ export async function decideLogin(
   site: string,
   account: string | undefined,
   info: PageInfo,
-  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string } = {},
+  options: { passkey?: boolean; place?: Place; screenId?: string; ownerJobId?: string; assertScreenUnchanged?: () => void } = {},
 ): Promise<LoginPreparation> {
   const screenId = resolveScreenId(runtime, assistantId, options.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  options.assertScreenUnchanged?.();
   const target: LoginDesktopTarget = {
     screenId,
     ...(options.ownerJobId ? { ownerJobId: options.ownerJobId } : {}),
     ...(options.place ? { place: options.place } : {}),
+    ...(options.assertScreenUnchanged ? { assertScreenUnchanged: options.assertScreenUnchanged } : {}),
   };
   // 助手明说这个页面要用通行密钥 / 安全密钥：不管页面上有没有框，按通行密钥走
   if (options.passkey) return preparePasskeyLogin(runtime, assistantId, site, account, info, undefined, options.place, target);
@@ -408,6 +442,7 @@ export async function decideLogin(
   let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
   // 登录框在别的网站的 iframe 里（统一登录这类）：用户说的网站名对不上 frame 的网址时，按 frame 的网址再找一次
   if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+  target.assertScreenUnchanged?.();
   const matched = matchingCandidates(candidates, info.url);
   const hasFields = info.usernameIndex !== undefined || info.passwordIndex !== undefined;
   // 没有账号密码框的页面（起始页、别的网站的普通页面）骗不走密码，只是还没打开登录页，不按仿冒处理
@@ -426,16 +461,19 @@ export async function decideLogin(
       if (matched.some((candidate) => candidate.hasPasskey)) return preparePasskeyLogin(runtime, assistantId, site, account, info, matched, options.place, target);
       return noFieldsAgain(runtime, screenId, siteHost) ? { kind: "self", title: selfTitle(site) } : { kind: "message", text: noFieldsText(info) };
     }
-    const allowAuto = !isIsolatedScreen(runtime, screenId);
+    const isolated = isIsolatedScreen(runtime, screenId);
+    const allowAuto = !isolated;
     const auto = matched.filter((candidate) => {
       const hit = matchCandidateUris(candidate.uris, info.url);
       return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
     });
     if (auto.length === 1) {
-      try { return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, target)).text }; }
-      catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
+      try {
+        target.assertScreenUnchanged?.();
+        return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, target)).text };
+      } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
     }
-    return { kind: "approval", approval: { host: siteHost, pageUrl: info.url, candidates: matched, state: "pending" }, title: `在 ${siteHost} 登录`, detail: approvalDetail(matched) };
+    return { kind: "approval", approval: { host: siteHost, pageUrl: info.url, candidates: matched, state: "pending" }, title: `在 ${siteHost} 登录`, detail: approvalDetail(matched), ...(isolated ? { isolated: true } : {}) };
   }
   // 密码管理器里没有这个网站：有能填的框、又有能存的提供者，就请用户在卡上填一次
   const providers = entryProviders(runtime, assistantId);
@@ -466,6 +504,7 @@ export async function prepareTotpLogin(
   const self = (detail: string, why: string): LoginPreparation => ({ kind: "self", title: selfTitle(site), detail, why });
   let candidates = await credentialCandidates(runtime, assistantId, site, account, info.url);
   if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+  resolvedTarget.assertScreenUnchanged?.();
   const matched = matchingCandidates(candidates, info.url);
   if (!matched.length) {
     if (!candidates.length) return self(t("密码管理器里没有 {site} 的登录，两步验证码只能你自己填。", { site: siteHost }), `密码管理器里没有 ${siteHost} 的登录，两步验证码只能用户自己填。`);
@@ -487,14 +526,17 @@ export async function prepareTotpLogin(
       `密码管理器里 ${siteHost} 的登录（${entries}）没有存两步验证密钥，验证码只能用户自己填；把密钥存进密码管理器、在插件里打开「代填两步验证码」以后 Hob 才能代填。`,
     );
   }
-  const allowAuto = !isIsolatedScreen(runtime, screenId);
+  const isolated = isIsolatedScreen(runtime, screenId);
+  const allowAuto = !isolated;
   const auto = ready.filter((candidate) => {
     const hit = matchCandidateUris(candidate.uris, info.url);
     return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
   });
   if (auto.length === 1) {
-    try { return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, resolvedTarget)).text }; }
-    catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
+    try {
+      resolvedTarget.assertScreenUnchanged?.();
+      return { kind: "message", text: (await fillCandidate(runtime, assistantId, auto[0]!, siteHost, info.url, resolvedTarget)).text };
+    } catch (error) { return { kind: "failed", text: `没有填写：${error instanceof Error ? error.message : String(error)}` }; }
   }
   return {
     kind: "approval",
@@ -502,6 +544,7 @@ export async function prepareTotpLogin(
     title: t("在 {site} 填两步验证码", { site: siteHost }),
     detail: t("Hob 从 {providers} 取出两步验证密钥，算出当前的验证码填进页面，助手看不到。", { providers: providerNamesOf(ready) }),
     totp: true,
+    ...(isolated ? { isolated: true } : {}),
   };
 }
 
@@ -549,6 +592,8 @@ export async function presentPasskeyLogin(
   const passkeys = readPasskeys(secret.passkeys);
   if (!passkeys.length) throw new Error(`${candidate.providerName} 里这条登录没有存通行密钥。`);
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
   const session = await PasskeySession.mount(runtime, assistantId, {
     uris: candidate.uris,
     expectedUrl,
@@ -558,6 +603,7 @@ export async function presentPasskeyLogin(
     screenId,
     ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
     ...(target.place ? { place: target.place } : {}),
+    ...(target.assertScreenUnchanged ? { assertScreenUnchanged: target.assertScreenUnchanged } : {}),
   });
   trackPasskeySession(runtime, key, session);
   const scope = matchCandidateUris(candidate.uris, expectedUrl ?? host)?.scope ?? host;
@@ -577,6 +623,8 @@ export async function registerPasskey(
   target: LoginDesktopTarget = {},
 ): Promise<string> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
   const session = await PasskeySession.mount(runtime, assistantId, {
     uris: candidate.uris,
     expectedUrl,
@@ -586,6 +634,7 @@ export async function registerPasskey(
     screenId,
     ...(target.ownerJobId ? { ownerJobId: target.ownerJobId } : {}),
     ...(target.place ? { place: target.place } : {}),
+    ...(target.assertScreenUnchanged ? { assertScreenUnchanged: target.assertScreenUnchanged } : {}),
   });
   trackPasskeySession(runtime, key, session);
   void session.done.then((outcome) => onOutcome(outcome)).catch((error) => console.error("通行密钥这一轮收尾失败：", error instanceof Error ? error.message : error));
@@ -699,13 +748,15 @@ export async function preparePasskeyLogin(
       `密码管理器里 ${siteHost} 的登录（${entries}）没有存通行密钥，Hob 没有钥匙可用，请用户自己登录；在网站上添加通行密钥时让助手用 add_passkey 办，新钥匙存进密码管理器以后 Hob 才能代办。`,
     );
   }
-  const allowAuto = !isIsolatedScreen(runtime, screenId);
+  const isolated = isIsolatedScreen(runtime, screenId);
+  const allowAuto = !isolated;
   const auto = ready.filter((candidate) => {
     const hit = matchCandidateUris(candidate.uris, info.url);
     return hit !== null && ((allowAuto && Boolean(autoFor(runtime.home, candidate, hit.scope))) || recentFor(runtime, screenId, candidate, hit.scope));
   });
   if (auto.length === 1) {
     try {
+      resolvedTarget.assertScreenUnchanged?.();
       const candidate = auto[0]!;
       await presentPasskeyLogin(runtime, assistantId, candidate, siteHost, info.url, `auto:${screenId}:${candidateKey(candidate)}:${siteHost}`, (outcome) => autoPasskeyOutcome(runtime, assistantId, candidate, siteHost, place, outcome), resolvedTarget);
       return { kind: "message", text: passkeyAutoText(candidate.username, siteHost) };
@@ -717,6 +768,7 @@ export async function preparePasskeyLogin(
     title: t("用通行密钥登录 {site}", { site: siteHost }),
     detail: t("Hob 从 {providers} 取出 {site} 的通行密钥，批准后交给云桌面的浏览器代为验证，助手看不到。", { providers: providerNamesOf(ready), site: siteHost }),
     passkey: true,
+    ...(isolated ? { isolated: true } : {}),
   };
 }
 
@@ -783,16 +835,24 @@ export function loginCard(
   site: string,
   reason: string,
   screenId?: string,
+  isolated?: boolean,
 ): { title: string; detail?: string; options: ApprovalOption[]; login: NonNullable<Approval["login"]>; endTurn: string } {
   const screen = screenId ? { screenId } : {};
   if (prepared.kind === "approval") {
+    const register = Boolean(prepared.approval.passkey?.register);
+    const isIsolated = isolated ?? Boolean(prepared.isolated);
+    const options: ApprovalOption[] = register
+      ? [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }]
+      : isIsolated
+        ? [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]
+        : [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }];
     return {
       title: prepared.title,
       detail: prepared.detail,
-      options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }, { key: "C", label: "这个网站以后都允许", always: true }],
+      options,
       login: { site, reason, ...screen, fillLogin: prepared.approval },
       endTurn: prepared.passkey
-        ? prepared.approval.passkey?.register
+        ? register
           ? `已请用户批准在 ${prepared.approval.host} 添加通行密钥，这一轮先到这里；用户批准后 Hob 会挂上认证器并告诉你。`
           : `已请用户批准用通行密钥登录 ${prepared.approval.host}，这一轮先到这里；用户批准后 Hob 会把通行密钥挂到页面上并告诉你。`
         : prepared.totp
@@ -906,11 +966,13 @@ export async function fillLoginPage(
   target: LoginDesktopTarget = {},
 ): Promise<FillLoginResult> {
   const screenId = resolveScreenId(runtime, assistantId, target.screenId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
   const session = new DesktopToolSession(runtime, assistantId, false, undefined, false, undefined, undefined, desktopSessionOptions(screenId, target.ownerJobId));
   let password = "";
   let code = "";
   try {
     return await session.withCurrentPage(async (page) => {
+      target.assertScreenUnchanged?.();
       const current = await pageInfo(page);
       const currentSite = displayHostOf(current.url) ?? current.host;
       const expectedParsed = parseUrl(expectedUrl ?? host);
@@ -925,6 +987,7 @@ export async function fillLoginPage(
       const hasOtp = fields.otpIndex !== undefined;
       if (fields.usernameIndex === undefined && fields.passwordIndex === undefined && !hasOtp) throw new Error(`当前页面（${current.url}）上没有找到登录框。先打开登录表单再调 login。`);
       const secret = await credentials();
+      target.assertScreenUnchanged?.();
       const username = secret.username;
       password = secret.password;
       if (!password && fields.passwordIndex !== undefined) throw new Error("密码管理器没有存密码。");
@@ -933,7 +996,7 @@ export async function fillLoginPage(
       if (fields.passwordIndex === undefined && !hasOtp) {
         const problem = await verifyLoginFill(page, current, { usernameIndex: fields.usernameIndex }, username, 0);
         if (problem) throw new Error(problem);
-        markRecent(runtime, screenId, candidate, matched.scope);
+        markRecent(runtime, screenId, candidate, matched.scope, username);
         return { kind: "username", host: currentSite, scope: matched.scope, username, text: `已在 ${currentSite} 填好用户名 ${username}，点下一步后再调一次 login 填密码。` };
       }
       if (fields.passwordIndex !== undefined) {

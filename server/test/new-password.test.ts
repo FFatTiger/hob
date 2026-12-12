@@ -14,6 +14,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../src/login.ts", () => ({
+  assertScreenBelongsToAssistant: (runtime: { desktopScreens?: { resolve: (id: string) => { assistantId: string } | undefined } }, assistantId: string, screenId: string) => {
+    const screens = runtime.desktopScreens;
+    if (!screens) return;
+    const meta = screens.resolve(screenId);
+    if (!meta || meta.assistantId !== assistantId) throw new Error("目标云桌面屏幕不存在或不属于当前助手。");
+  },
   credentialCandidates: mocks.candidates,
   inspectCurrentPage: mocks.inspect,
   pageInfo: mocks.pageInfo,

@@ -70,6 +70,11 @@ describe("passkey credentials", () => {
       return { page: fakePage as any, browser: fakeBrowser as any, close: async () => {} };
     });
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    const resolveSpy = vi.spyOn(hob.runtime.desktopScreens, "resolve").mockImplementation((screenId: string) => {
+      if (screenId === "ep-pk427") return { id: "ep-pk427", assistantId: "hob", kind: "ephemeral", loginIsolation: "isolated" } as any;
+      if (screenId === "ep-other") return { id: "ep-other", assistantId: "other", kind: "ephemeral", loginIsolation: "shared" } as any;
+      return undefined;
+    });
     try {
       const session = await PasskeySession.mount(hob.runtime, "hob", {
         uris: ["https://example.org/"],
@@ -85,7 +90,43 @@ describe("passkey credentials", () => {
       expect(mountedTargets).toEqual([{ screenId: "ep-pk427", ownerJobId: "t-pk427" }]);
       expect(cdpSent.map((c) => c.method)).toEqual(["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.addCredential"]);
       await session.dispose();
+
+      // 不存在或跨助手屏幕拒绝挂载，不调用 openCurrentPage
+      await expect(PasskeySession.mount(hob.runtime, "hob", {
+        uris: ["https://example.org/"],
+        expectedUrl: "https://example.org/login",
+        host: "example.org",
+        passkeys: [key()],
+        purpose: "present",
+        screenId: "ep-missing",
+      })).rejects.toThrow("不存在或不属于当前助手");
+      await expect(PasskeySession.mount(hob.runtime, "hob", {
+        uris: ["https://example.org/"],
+        expectedUrl: "https://example.org/login",
+        host: "example.org",
+        passkeys: [key()],
+        purpose: "present",
+        screenId: "ep-other",
+      })).rejects.toThrow("不存在或不属于当前助手");
+      expect(mountedTargets).toHaveLength(1);
+
+      // 异步打开页面后若切屏，中止在 addVirtualAuthenticator 之前
+      let checks = 0;
+      await expect(PasskeySession.mount(hob.runtime, "hob", {
+        uris: ["https://example.org/"],
+        expectedUrl: "https://example.org/login",
+        host: "example.org",
+        passkeys: [key()],
+        purpose: "present",
+        screenId: "ep-pk427",
+        assertScreenUnchanged: () => {
+          checks += 1;
+          if (checks >= 2) throw new Error("已切换屏幕");
+        },
+      })).rejects.toThrow("已切换屏幕");
+      expect(cdpSent.filter((c) => c.method === "WebAuthn.addVirtualAuthenticator")).toHaveLength(1);
     } finally {
+      resolveSpy.mockRestore();
       openSpy.mockRestore();
       disposeSpy.mockRestore();
       hob.close();

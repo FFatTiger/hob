@@ -18,6 +18,7 @@ import {
   desktopProfile,
   desktopScreenUsers,
 } from "./desktop-tools.ts";
+import { clearLoginScreenCache } from "./login.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
@@ -841,6 +842,7 @@ export class DesktopScreenManager {
 
     this.runtime.desktopControl.clearScreen(screenId);
     clearFilledSecrets(this.runtime, screenId);
+    clearLoginScreenCache(this.runtime, screenId);
     this.clearBindingsForScreens(new Set([screenId]));
 
     const now = new Date().toISOString();
@@ -1021,6 +1023,7 @@ export class DesktopScreenManager {
     for (const id of screenIds) {
       this.runtime.desktopControl.clearScreen(id);
       clearFilledSecrets(this.runtime, id);
+      clearLoginScreenCache(this.runtime, id);
     }
     const bindingsChanged = this.clearBindingsForScreens(screenIds, assistantId);
 

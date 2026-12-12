@@ -3,7 +3,7 @@ name: hob-routine-check
 description: 给定时任务写检查脚本（create_routine、update_routine 的 check）之前读：输出怎么处理、怎么记住上次看到哪里、脚本里怎么调你的工具、存之前怎么验。
 metadata:
   title: 写检查脚本
-  # 2026-12-13 核过：427 仅改造 router-tools.ts 登录/2FA/通行密钥/新密码工具按 screenId 接线，与检查脚本写法无关
+  # 2026-12-13 核过：427 补修 router-tools.ts 独立屏审批可选项与异步切屏校验，与检查脚本写法无关
   checked: 2026-12-13
   sources: server/src/router-tools.ts server/src/routines.ts server/src/script-tools.ts
 ---

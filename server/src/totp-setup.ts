@@ -1,7 +1,7 @@
 import type { Frame, Page } from "playwright-core";
 import type { HobRuntime } from "./runtime.ts";
 import { desktopProfile, DesktopToolSession, pageFunction, rememberFilledSecret } from "./desktop-tools.ts";
-import { credentialCandidates, fillInputAt, hideSecrets, matchingCandidates, pageInfo, type LoginDesktopTarget } from "./login.ts";
+import { assertScreenBelongsToAssistant, credentialCandidates, fillInputAt, hideSecrets, matchingCandidates, pageInfo, type LoginDesktopTarget } from "./login.ts";
 import { credentialUriText, displayHostOf } from "./uri-match.ts";
 import { encodeBase32, parseTotpSecret, totpCode } from "./totp.ts";
 
@@ -131,6 +131,8 @@ export async function saveTotpFromPage(
       : "没有能存登录的密码管理插件，Hob 存不了两步验证密钥。请用户自己把密钥填进验证器应用。";
   }
   const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId) ?? desktopProfile(assistantId);
+  assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
   const session = new DesktopToolSession(
     runtime,
     assistantId,
@@ -144,10 +146,12 @@ export async function saveTotpFromPage(
   const secrets: string[] = [];
   try {
     return await session.withCurrentPage(async (page) => {
+      target.assertScreenUnchanged?.();
       const info = await pageInfo(page);
       const host = displayHostOf(info.url) ?? info.host;
       let candidates = await credentialCandidates(runtime, assistantId, (site ?? "").trim() || info.host, account, info.url);
       if (!candidates.length && info.frameUrl !== info.pageUrl) candidates = await credentialCandidates(runtime, assistantId, info.host, account, info.url);
+      target.assertScreenUnchanged?.();
       const matched = matchingCandidates(candidates, info.url).filter((candidate) => providers.some((provider) => provider.pluginId === candidate.provider));
       if (!matched.length) throw new Error(`密码管理器里没有 ${host} 的登录，不知道把两步验证密钥存到哪一条。先用 login 的录入卡或密码管理插件的保存登录把账号存进去，再调一次。`);
       if (matched.length > 1) throw new Error(`密码管理器里有几条 ${host} 的登录（${[...new Set(matched.map((candidate) => candidate.username))].join("、")}），说不清是哪一条：account 写明用户名再调一次。`);
@@ -162,6 +166,7 @@ export async function saveTotpFromPage(
       secrets.push(password);
       const totp = await findSecretOnPage(page);
       if (!totp) throw new Error(`当前页面（${info.url}）上没有找到文字或 otpauth:// 链接形式的密钥（只显示二维码的页面现在读不了）。请用户在网站上点「无法扫码／手动输入」把密钥显示成文字后再调一次，或者让用户自己把密钥填进验证器应用。`);
+      target.assertScreenUnchanged?.();
       // 页面上显示这串密钥的几种原样（链接、分组文字）都记下：助手后面的快照里要抹掉；报错里也不带
       const shown = [...new Set(totp.shown.flatMap((value) => [value, value.replace(/[\s-]/g, "")]))];
       secrets.push(...shown);
@@ -177,6 +182,7 @@ export async function saveTotpFromPage(
         totp: totp.value,
       });
       // 存好以后网站一般要输一次当前验证码确认开启：Hob 算出来填进去
+      target.assertScreenUnchanged?.();
       const after = await pageInfo(page);
       const saved = `已把 ${host} 的两步验证密钥存进 ${provider.providerName}（${candidate.name} · ${candidate.username}），其余信息不变`;
       if (after.otpIndex === undefined) return `${saved}。页面上没有验证码框；网站要输入一次当前验证码确认时，调 login 让 Hob 填。`;

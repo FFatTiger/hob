@@ -752,23 +752,20 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
     });
     const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
     try {
-      const candidate = { provider: "vault", providerName: "测试密码库", id: "acc-b", name: "Example 论坛", username: "alt@example.com", uris: ["https://forum.example.net/"] };
+      const candidate = { provider: "vault", providerName: "测试密码库", id: "acc-b", name: "Example 论坛", username: "alt@example.com", uris: ["https://forum.example.net/"], hasTotp: true, hasPasskey: true, rpIds: ["forum.example.net"] };
+      const otherAccount = { provider: "vault", providerName: "测试密码库", id: "acc-b", name: "Example 论坛", username: "other@example.com", uris: ["https://forum.example.net/"] };
       const origPlugins = hob.runtime.plugins;
+      let listedCandidates: any[] = [candidate];
       (hob.runtime as any).plugins = {
         hasCredentialProvider: () => true,
         credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
         callCredential: async (provider: { role: string }) => provider.role === "list"
-          ? { logins: [candidate] }
-          : { username: "alt@example.com", password: "IsoBPassword#427" },
-        fillsTotp: () => false,
-        usesPasskeys: () => false,
+          ? { logins: listedCandidates }
+          : { username: "alt@example.com", password: "IsoBPassword#427", totp: "JBSWY3DPEHPK3PXP" },
+        fillsTotp: () => true,
+        usesPasskeys: () => true,
       };
       try {
-        // 第一步：在 isoA 上填用户名（写 isoA 的 recentFor）
-        mode = "username";
-        const step1 = await fillLoginPage(hob.runtime, "hob", candidate, "forum.example.net", async () => ({ username: "alt@example.com", password: "IsoBPassword#427" }), "https://forum.example.net/login", { screenId: isoA.id });
-        expect(step1.kind).toBe("username");
-
         const pwStepPage: PageInfo = {
           url: "https://forum.example.net/login",
           pageUrl: "https://forum.example.net/login",
@@ -779,12 +776,56 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
           inputs: [{ index: 0, type: "password", autocomplete: "current-password", name: "password", id: "password", value: "", beforePassword: false }],
           passwordIndex: 0,
         };
+        const otpPage: PageInfo = {
+          url: "https://forum.example.net/verify",
+          pageUrl: "https://forum.example.net/verify",
+          host: "forum.example.net",
+          port: "443",
+          frameUrl: "https://forum.example.net/verify",
+          frameOrdinal: 0,
+          inputs: [{ index: 0, type: "text", autocomplete: "one-time-code", name: "otp", id: "otp", value: "", beforePassword: false }],
+          otpIndex: 0,
+        };
+        const passkeyPage: PageInfo = {
+          url: "https://forum.example.net/login",
+          pageUrl: "https://forum.example.net/login",
+          host: "forum.example.net",
+          port: "443",
+          frameUrl: "https://forum.example.net/login",
+          frameOrdinal: 0,
+          inputs: [],
+        };
 
-        // 跨屏检查：主屏 hob 和另一块独立屏 isoB 都拿不到 isoA 的 recentFor，必须出审批卡
+        // 0. 独立屏下密码、验证码、通行密钥登录卡均仅给出 A/B（无 C），共享/主屏保留 A/B/C
+        const isoPwPrepared = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: isoA.id });
+        expect(isoPwPrepared.kind).toBe("approval");
+        expect(loginCard(isoPwPrepared as any, "forum.example.net", "登录", isoA.id).options).toEqual([{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]);
+        const isoOtpPrepared = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, otpPage, { screenId: isoA.id });
+        expect(isoOtpPrepared.kind).toBe("approval");
+        expect(loginCard(isoOtpPrepared as any, "forum.example.net", "验证码", isoA.id).options).toEqual([{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]);
+        const isoPkPrepared = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, passkeyPage, { screenId: isoA.id, passkey: true });
+        expect(isoPkPrepared.kind).toBe("approval");
+        expect(loginCard(isoPkPrepared as any, "forum.example.net", "通行密钥", isoA.id).options).toEqual([{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]);
+        const primaryPwPrepared = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: "hob" });
+        expect(loginCard(primaryPwPrepared as any, "forum.example.net", "登录", "hob").options).toEqual([
+          { key: "A", label: "不允许" },
+          { key: "B", label: "这次允许" },
+          { key: "C", label: "这个网站以后都允许", always: true },
+        ]);
+
+        // 第一步：在 isoA 上填用户名（写 isoA + alt@example.com 的 recentFor）
+        mode = "username";
+        const step1 = await fillLoginPage(hob.runtime, "hob", candidate, "forum.example.net", async () => ({ username: "alt@example.com", password: "IsoBPassword#427" }), "https://forum.example.net/login", { screenId: isoA.id });
+        expect(step1.kind).toBe("username");
+
+        // 跨屏与跨账号检查：主屏 hob、另一独立屏 isoB 以及同屏 isoA 上的不同账号都拿不到 recentFor，必须出审批卡
         expect((await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: "hob" })).kind).toBe("approval");
         expect((await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: isoB.id })).kind).toBe("approval");
+        listedCandidates = [otherAccount];
+        expect((await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: isoA.id })).kind).toBe("approval");
+        listedCandidates = [candidate];
 
-        // 同屏检查：isoA 命中自己的 recentFor，自动填密码，脱敏只落 isoA
+        // 同屏同账号检查：isoA 命中自己的 recentFor，自动填密码，脱敏只落 isoA
         mode = "password";
         const step2 = await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: isoA.id });
         expect(step2.kind).toBe("message");
@@ -792,10 +833,15 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
         expect(filledSecretsFor(hob.runtime, isoB.id)).toEqual([]);
         expect(filledSecretsFor(hob.runtime, "hob")).toEqual([]);
 
-        // 在独立屏 isoB 上答复审批卡选 C（以后都允许）：不污染全局 login-auto.json（主屏不受影响）
+        // 删屏时清空该屏 recentFor 缓存（不残留到后续同 id 场景）
+        await hob.runtime.desktopScreens.deleteScreen(isoA.id, { force: true });
+        expect(hob.runtime.desktopScreens.resolve(isoA.id)).toBeUndefined();
+
+        // 在独立屏 isoB 上：旧卡（options 含 C）与新卡（options 无 C）的长期授权请求都必须被 400 拒绝，不写 login-auto.json、不填表，卡维持 pending 可继续选 B 或 A
         mode = "both";
-        const approval = {
-          id: "q-iso-c",
+        const filledBeforeReject = filled.length;
+        const legacyIsoApproval = {
+          id: "q-iso-legacy-c",
           assistantId: "hob",
           title: "在 forum.example.net 登录",
           options: [{ key: "A" as const, label: "不允许" }, { key: "B" as const, label: "这次允许" }, { key: "C" as const, label: "这个网站以后都允许", always: true }],
@@ -803,19 +849,72 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
           source: "router" as const,
           login: {
             site: "forum.example.net",
-            reason: "测试独立屏 C 选项",
+            reason: "测试独立屏旧卡 C 拒绝",
             screenId: isoB.id,
             fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" as const },
           },
           createdAt: new Date().toISOString(),
         };
-        hob.runtime.store.saveApproval(approval);
-        const ans = await answerApproval(hob.runtime, approval.id, { key: "C" });
-        expect(ans.status).toBe(200);
+        hob.runtime.store.saveApproval(legacyIsoApproval);
+        const rejLegacyC = await answerApproval(hob.runtime, legacyIsoApproval.id, { key: "C" });
+        expect(rejLegacyC.status).toBe(400);
+        expect((rejLegacyC.body as { error: string }).error).toContain("独立登录屏幕不支持「这个网站以后都允许」");
+        expect(hob.runtime.store.approval(legacyIsoApproval.id)?.status).toBe("pending");
         expect(readLoginAuto(hob.home)).toEqual([]);
-        // 但同屏 isoB 记了 recentFor，主屏仍不自动填
-        expect((await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: "hob" })).kind).toBe("approval");
-        expect((await decideLogin(hob.runtime, "hob", "forum.example.net", undefined, pwStepPage, { screenId: isoB.id })).kind).toBe("message");
+        expect(filled.length).toBe(filledBeforeReject);
+
+        // 重选 B（这次允许）正常执行填表，仍不写 login-auto.json
+        const allowB = await answerApproval(hob.runtime, legacyIsoApproval.id, { key: "B" });
+        expect(allowB.status).toBe(200);
+        expect(hob.runtime.store.approval(legacyIsoApproval.id)?.status).toBe("answered");
+        expect(hob.runtime.store.approval(legacyIsoApproval.id)?.login?.fillLogin?.result).toBe("已登录 · 这次允许");
+        expect(readLoginAuto(hob.home)).toEqual([]);
+
+        // 新卡（options 仅 A/B）上收到异常 key:"C" 请求同样 400 拒绝并可改选 A 拒绝结案
+        const newIsoApproval = {
+          id: "q-iso-new-c",
+          assistantId: "hob",
+          title: "用通行密钥登录 forum.example.net",
+          options: [{ key: "A" as const, label: "不允许" }, { key: "B" as const, label: "这次允许" }],
+          status: "pending" as const,
+          source: "router" as const,
+          login: {
+            site: "forum.example.net",
+            reason: "测试独立屏通行密钥异常 C 拒绝",
+            screenId: isoB.id,
+            fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" as const, passkey: { rpIds: ["forum.example.net"] } },
+          },
+          createdAt: new Date().toISOString(),
+        };
+        hob.runtime.store.saveApproval(newIsoApproval);
+        const rejNewC = await answerApproval(hob.runtime, newIsoApproval.id, { key: "C" });
+        expect(rejNewC.status).toBe(400);
+        expect((rejNewC.body as { error: string }).error).toContain("独立登录屏幕不支持「这个网站以后都允许」");
+        expect(hob.runtime.store.approval(newIsoApproval.id)?.status).toBe("pending");
+        expect((await answerApproval(hob.runtime, newIsoApproval.id, { key: "A" })).status).toBe(200);
+        expect(hob.runtime.store.approval(newIsoApproval.id)?.login?.fillLogin?.state).toBe("rejected");
+
+        // 添加通行密钥卡（即使在主屏）拒绝异常 C，保持单次语义
+        const regApproval = {
+          id: "q-reg-pk-c",
+          assistantId: "hob",
+          title: "在 forum.example.net 添加通行密钥",
+          options: [{ key: "A" as const, label: "不允许" }, { key: "B" as const, label: "允许" }],
+          status: "pending" as const,
+          source: "router" as const,
+          login: {
+            site: "forum.example.net",
+            reason: "测试注册通行密钥异常 C",
+            screenId: "hob",
+            fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/account/passkeys", candidates: [candidate], state: "pending" as const, passkey: { rpIds: [], register: true } },
+          },
+          createdAt: new Date().toISOString(),
+        };
+        hob.runtime.store.saveApproval(regApproval);
+        const rejRegC = await answerApproval(hob.runtime, regApproval.id, { key: "C" });
+        expect(rejRegC.status).toBe(400);
+        expect((rejRegC.body as { error: string }).error).toContain("添加通行密钥不支持「这个网站以后都允许」");
+        expect(hob.runtime.store.approval(regApproval.id)?.status).toBe("pending");
       } finally {
         (hob.runtime as any).plugins = origPlugins;
       }
@@ -1158,6 +1257,114 @@ describe("多屏幕登录解耦与隔离（票 427）", () => {
       ws.close();
       await workerSession.dispose();
       await waitFor(() => !desktopScreenUsers(hob.runtime)[ep.id]?.some((u) => !hob.runtime.store.approval("q-dedup")), 5_000).catch(() => {});
+      await desktopd.close();
+      hob.close();
+    }
+  });
+
+  it("审批边界：屏幕归属变化返回 409；审批挂起期间会话切屏后仍按原 screenId 填表；异步工具执行中切屏直接中止且不落脏卡", async () => {
+    const desktopd = await startMultiScreenDesktopd();
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    hob.runtime.store.saveAssistant({ id: "ops", name: "运维", duty: "运维", createdAt: new Date().toISOString() });
+    const screenA = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "独立屏甲", loginIsolation: "isolated" });
+    const screenB = await hob.runtime.desktopScreens.createScreen({ assistantId: "hob", kind: "named", name: "独立屏乙", loginIsolation: "isolated" });
+    const opsScreen = await hob.runtime.desktopScreens.createScreen({ assistantId: "ops", kind: "named", name: "运维屏", loginIsolation: "isolated" });
+
+    const filled: Array<{ screenId: string; value: string }> = [];
+    const seenScreens: string[] = [];
+    let switchMidFlight = false;
+    const withPageSpy = vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async function (this: DesktopToolSession, run) {
+      const targetScreen = this.screenId;
+      seenScreens.push(targetScreen);
+      if (switchMidFlight) {
+        switchMidFlight = false;
+        hob.runtime.desktopScreens.setSessionScreen("hob", screenB.id);
+      }
+      return run(makeFakeLoginPage(() => "https://forum.example.net/login", "both", filled, () => targetScreen));
+    });
+    const disposeSpy = vi.spyOn(DesktopToolSession.prototype, "dispose").mockResolvedValue();
+    const origPlugins = hob.runtime.plugins;
+    const candidate = { provider: "vault", providerName: "测试密码库", id: "acc-1", name: "Example 论坛", username: "lin@example.com", uris: ["https://forum.example.net/"] };
+    let credentialCalls = 0;
+    (hob.runtime as any).plugins = {
+      hasCredentialProvider: () => true,
+      credentialProviders: (_assistant: string, role: string) => [{ pluginId: "vault", providerName: "测试密码库", service: "vault", tool: role, role }],
+      callCredential: async (provider: { role: string }) => {
+        credentialCalls += 1;
+        return provider.role === "list"
+          ? { logins: [candidate] }
+          : { username: "lin@example.com", password: "BoundaryPassword#427" };
+      },
+      fillsTotp: () => false,
+      usesPasskeys: () => false,
+      supportsPasskeys: () => false,
+      credentialRolesForPlugin: () => ["list", "secret", "save"],
+      hasPasswordGenerator: () => false,
+    };
+    try {
+      // 1. 屏幕归属变化（卡的 assistantId 是 hob，但 screenId 属于 ops）：返回 409，不触碰浏览器也不读密码库
+      hob.runtime.store.saveApproval({
+        id: "q-wrong-owner",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "归属变化测试",
+          screenId: opsScreen.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" },
+        },
+        createdAt: new Date().toISOString(),
+      });
+      const wrongOwnerRes = await answerApproval(hob.runtime, "q-wrong-owner", { key: "B" });
+      expect(wrongOwnerRes.status).toBe(409);
+      expect((wrongOwnerRes.body as { error: string }).error).toContain("屏幕已关闭或销毁");
+      expect(seenScreens).toEqual([]);
+      expect(credentialCalls).toBe(0);
+
+      // 2. 会话在审批挂起期间从 screenA 切到 screenB：批准 screenA 的卡仍精准填在 screenA，绝不误填 screenB 或主屏
+      hob.runtime.desktopScreens.setSessionScreen("hob", screenA.id);
+      hob.runtime.store.saveApproval({
+        id: "q-switched-session",
+        assistantId: "hob",
+        title: "在 forum.example.net 登录",
+        options: [{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }],
+        status: "pending",
+        source: "router",
+        login: {
+          site: "forum.example.net",
+          reason: "挂起期间切屏",
+          screenId: screenA.id,
+          fillLogin: { host: "forum.example.net", pageUrl: "https://forum.example.net/login", candidates: [candidate], state: "pending" },
+        },
+        createdAt: new Date().toISOString(),
+      });
+      hob.runtime.desktopScreens.setSessionScreen("hob", screenB.id);
+      const switchedAns = await answerApproval(hob.runtime, "q-switched-session", { key: "B" });
+      expect(switchedAns.status).toBe(200);
+      expect(seenScreens).toEqual([screenA.id]);
+      expect(filled.every((f) => f.screenId === screenA.id)).toBe(true);
+      expect(filledSecretsFor(hob.runtime, screenA.id)).toContain("BoundaryPassword#427");
+      expect(filledSecretsFor(hob.runtime, screenB.id)).toEqual([]);
+      expect(filledSecretsFor(hob.runtime, "hob")).toEqual([]);
+
+      // 3. 异步 login 工具执行期间会话切屏：直接中止报错，不创建挂起审批卡
+      hob.runtime.desktopScreens.setSessionScreen("hob", screenA.id);
+      switchMidFlight = true;
+      const beforeApprovals = hob.runtime.store.approvals().length;
+      const loginTool = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "login")!;
+      const midResult = await loginTool.execute("c-mid-switch", { site: "forum.example.net", reason: "测试异步切屏" });
+      expect((midResult as { isError?: boolean }).isError).toBe(true);
+      expect((midResult.content[0] as { text: string }).text).toContain("已切换屏幕");
+      expect(hob.runtime.store.approvals()).toHaveLength(beforeApprovals);
+    } finally {
+      (hob.runtime as any).plugins = origPlugins;
+      withPageSpy.mockRestore();
+      disposeSpy.mockRestore();
       await desktopd.close();
       hob.close();
     }

@@ -1,6 +1,6 @@
 import type { FillLoginCandidate, FillNewPasswordApproval, PasswordCharacter } from "../../shared/types.ts";
 import type { HobRuntime } from "./runtime.ts";
-import { credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type LoginDesktopTarget, type PageInfo } from "./login.ts";
+import { assertScreenBelongsToAssistant, credentialCandidates, fillInputAt, inspectCurrentPage, pageInfo, type LoginDesktopTarget, type PageInfo } from "./login.ts";
 import { DesktopToolSession, rememberFilledSecret } from "./desktop-tools.ts";
 import { displayHostOf, parseUrl, portOfUrl, urisMatchUrl } from "./uri-match.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -111,6 +111,7 @@ export async function prepareFillNewPassword(
   if (invalid) return { kind: "message", text: `characters 里没有这种字符种类：${invalid}。` };
   const siteHost = displayHostOf(info.url) ?? info.host;
   const allCandidates = await credentialCandidates(runtime, assistantId, "");
+  target.assertScreenUnchanged?.();
   const listed = matching(allCandidates, info.url, username);
   const recent = recentForAny(runtime.home, siteHost, username, runtime.plugins.credentialProviders(assistantId, "generate").map((provider) => provider.pluginId));
   // 30 分钟内刚由 fill_new_password 存进去的那一条（网站拒收后的重试）：还是注册，只是更新它，不多存
@@ -172,6 +173,9 @@ export async function generateSaveAndFill(
   folder?: string,
   target: LoginDesktopTarget = {},
 ): Promise<void> {
+  const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId);
+  if (screenId) assertScreenBelongsToAssistant(runtime, assistantId, screenId);
+  target.assertScreenUnchanged?.();
   const generateProvider = providerFor(runtime, assistantId, "generate", approval.provider);
   const saveProvider = providerFor(runtime, assistantId, "save", approval.provider);
   if (!generateProvider || !saveProvider) throw new NewPasswordError(`${approval.providerName} 的凭据工具现在不可用。`, false, approval.providerName, approval.name);
@@ -195,6 +199,7 @@ export async function generateSaveAndFill(
       oldPassword = typeof secret.password === "string" ? secret.password : "";
       if (!oldPassword) throw new Error("密码管理器没有存原来的密码。");
     }
+    target.assertScreenUnchanged?.();
     const savedValue = await runtime.plugins.callCredential(saveProvider, {
       ...(approval.candidate ? { id: approval.candidate.id } : {}),
       name: approval.name,
@@ -208,7 +213,6 @@ export async function generateSaveAndFill(
     saved = true;
     const savedFolder = approval.mode === "change" ? approval.candidate?.folder : folder || undefined;
     rememberRecent(runtime.home, { provider: approval.provider, itemId: savedId, host: approval.host, username: approval.username, name: approval.name, ...(savedFolder ? { folder: savedFolder } : {}) });
-    const screenId = target.screenId ?? runtime.desktopScreens?.primaryScreenId(assistantId);
     const session = new DesktopToolSession(
       runtime,
       assistantId,
@@ -221,6 +225,7 @@ export async function generateSaveAndFill(
     );
     try {
       await session.withCurrentPage(async (page) => {
+        target.assertScreenUnchanged?.();
         const current = await pageInfo(page);
         const currentSite = displayHostOf(current.url) ?? current.host;
         const expectedParsed = parseUrl(approval.pageUrl || approval.origin || approval.host);

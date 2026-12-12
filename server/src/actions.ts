@@ -17,7 +17,7 @@ import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, validateCard, type PluginCardSettlement } from "./cards.ts";
 import { desktopProfile } from "./desktop-tools.ts";
-import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, rememberRecentLogin, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -631,8 +631,6 @@ async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answer
   else await routeAnswer(runtime, approval, reply, delegationId);
 }
 
-const LOGIN_SCREEN_GONE = "这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。";
-
 function approvalScreenId(approval: Approval): string {
   return approval.login?.screenId ?? desktopProfile(approval.assistantId);
 }
@@ -641,7 +639,7 @@ function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenI
   const screenId = approvalScreenId(approval);
   const meta = runtime.desktopScreens.resolve(screenId);
   if (!meta || meta.assistantId !== approval.assistantId) {
-    return { error: { status: 409, body: { error: LOGIN_SCREEN_GONE } } };
+    return { error: { status: 409, body: { error: t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。") } } };
   }
   return { screenId };
 }
@@ -682,9 +680,9 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   const fill = approval.login?.fillLogin;
   if (!fill) return { status: 400, body: { error: "登录批准卡数据不完整" } };
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  if (!option) return { status: 400, body: { error: "没有这个选项" } };
   // 换成自己登录卡以后，用户点的是「已登录」（选项 A）
   if (fill.state === "self") {
+    if (!option) return { status: 400, body: { error: "没有这个选项" } };
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
     const checked = checkApprovalScreen(runtime, approval);
     if ("error" in checked) return checked.error;
@@ -692,6 +690,18 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${approval.login!.site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
   }
+  const wantsAlways = input.key === "C" || Boolean(option?.always);
+  if (wantsAlways) {
+    if (fill.passkey?.register) {
+      return { status: 400, body: { error: t("添加通行密钥不支持「这个网站以后都允许」，请改选「允许」或「不允许」。") } };
+    }
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    if (isIsolatedScreen(runtime, checked.screenId)) {
+      return { status: 400, body: { error: t("独立登录屏幕不支持「这个网站以后都允许」，请改选「这次允许」或「不允许」。") } };
+    }
+  }
+  if (!option) return { status: 400, body: { error: "没有这个选项" } };
   const selectedId = input.candidateId || fill.chosenId || (fill.candidates.length === 1 ? candidateId(fill.candidates[0]!) : undefined);
   const candidate = selectedId ? fill.candidates.find((item) => candidateId(item) === selectedId) : undefined;
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
@@ -705,6 +715,7 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     if ("error" in checked) return checked.error;
     const { screenId } = checked;
     const target = approvalDesktopTarget(approval, screenId);
+    const allowAlways = option.key === "C" || Boolean(option.always);
     if (fill.passkey?.register) {
       // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
       try {
@@ -720,7 +731,7 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
       // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
       try {
         const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
-        rememberPasskeyApproval(runtime, candidate!, scope, option.key === "C", screenId);
+        rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
         nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
         reply = text;
       } catch (error) {
@@ -731,11 +742,8 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
     } else {
       try {
         const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, target);
-        nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${option.key === "C" ? "以后都允许" : "这次允许"}` : option.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
-        if (option.key === "C") {
-          if (isIsolatedScreen(runtime, screenId)) rememberRecentLogin(runtime, screenId, candidate!, result.scope);
-          else rememberAutoLogin(runtime, candidate!, result.scope);
-        }
+        nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}` : allowAlways ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
+        if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
         reply = result.kind === "username"
           ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
           : result.kind === "totp"

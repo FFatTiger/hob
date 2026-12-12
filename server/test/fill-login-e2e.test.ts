@@ -1661,8 +1661,17 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
     await routerTurn("login", { site: "forum.example.net", reason: "副屏登录小号" });
     const isoAppr = pendingApprovals().at(-1)!;
     expect(isoAppr.login?.screenId).toBe(scIso.id);
+    // 独立登录屏不提供「这个网站以后都允许」选项
+    expect(isoAppr.options).toEqual([{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]);
     expect(desktopScreenUsers(hob.runtime)[scIso.id]).toEqual([{ assistantId: "hob", place: {} }]);
     expect(desktopScreenUsers(hob.runtime).hob).toBeUndefined();
+    // 异常提交 key:"C" 时服务端 400 拒绝、不写 login-auto.json、不填表，卡仍 pending 可重选 B
+    const isoRejC = await answerApproval(hob.runtime, isoAppr.id, { key: "C", candidateId: "vault:login-forum-alt" });
+    expect(isoRejC.status).toBe(400);
+    expect((isoRejC.body as { error: string }).error).toContain("独立登录屏幕不支持「这个网站以后都允许」");
+    expect(hob.runtime.store.approval(isoAppr.id)?.status).toBe("pending");
+    expect(readLoginAuto(hob.home).some((e) => e.username === "lin.alt@example.com")).toBe(false);
+    expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("");
     const isoAns = await approveLatest({ key: "B", candidateId: "vault:login-forum-alt" });
     expect(isoAns.status).toBe(200);
     expect(await pageSecondary.locator('input[name="email"]').inputValue()).toBe("lin.alt@example.com");
@@ -1818,6 +1827,11 @@ describeE2E("多屏幕登录/改密/2FA/通行密钥/抓密端到端（票 427�
         await waitFor(() => hob.runtime.store.job(job.id)?.status === "waiting", 10_000);
         const jobAppr = hob.runtime.store.approvals().find((a) => a.jobId === job.id && a.status === "pending")!;
         expect(jobAppr.login?.screenId).toBe(epWorkerId);
+        expect(jobAppr.options).toEqual([{ key: "A", label: "不允许" }, { key: "B", label: "这次允许" }]);
+        const workerRejC = await answerApproval(hob.runtime, jobAppr.id, { key: "C", candidateId: "vault:login-forum-alt" });
+        expect(workerRejC.status).toBe(400);
+        expect((workerRejC.body as { error: string }).error).toContain("独立登录屏幕不支持「这个网站以后都允许」");
+        expect(hob.runtime.store.approval(jobAppr.id)?.status).toBe("pending");
         // 跨任务访问同一屏幕仍互斥
         await expect(inspectCurrentPage(hob.runtime, "hob", { screenId: epWorkerId, ownerJobId: "t-another" })).rejects.toThrow("任务「副屏后台任务」正在用浏览器");
         // 同任务答复审批（liveCliWs 仍连着）：不触发自锁，精准填到 Chrome #2，主屏空白

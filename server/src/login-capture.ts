@@ -75,6 +75,8 @@ class LoginCaptureWatcher {
 
   async start(): Promise<void> {
     const screen = this.screenId;
+    const meta = this.runtime.desktopScreens.resolve(screen);
+    if (!meta || meta.assistantId !== this.assistantId) return;
     try {
       const started = await this.runtime.desktopScreens.ensureScreenReady(screen, "browser");
       if (this.closed) return;

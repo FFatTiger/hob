@@ -24,7 +24,7 @@ import { buildAdminTools } from "./admin-tools.ts";
 import { buildSettingsTools } from "./settings-tools.ts";
 import { buildWebhookTools } from "./webhook-tools.ts";
 import type { Approval, ApprovalQuestion, ApprovalQuestionInput, AssistantTopic, CustomProp, Job, Place, Routine, RoutineCheck } from "../../shared/types.ts";
-import { ADD_PASSKEY_DESCRIPTION, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
+import { ADD_PASSKEY_DESCRIPTION, isIsolatedScreen, LOGIN_DESCRIPTION, LOGIN_DESCRIPTION_PLAIN, loginCard, prepareLogin, preparePasskeyAdd } from "./login.ts";
 import { prepareFillNewPassword } from "./new-password.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { SAVE_2FA_DESCRIPTION, saveTotpFromPage, totpSetupAvailable } from "./totp-setup.ts";
@@ -419,6 +419,15 @@ export function buildRouterTools(
   const activeScreenId = (): string =>
     router.sessionDesktop(assistantId, place)?.screenId
     ?? runtime.desktopScreens.sessionScreen(sessionKey(assistantId, place), assistantId);
+  const assertScreenUnchanged = (expectedScreenId: string) => () => {
+    const meta = runtime.desktopScreens.resolve(expectedScreenId);
+    if (!meta || meta.assistantId !== assistantId) {
+      throw new Error("目标云桌面屏幕已关闭或不再属于当前助手，本次登录操作已取消。");
+    }
+    if (activeScreenId() !== expectedScreenId) {
+      throw new Error("当前会话在登录操作期间已切换屏幕，本次登录操作已取消，请在新屏幕确认页面后再试。");
+    }
+  };
   const topicScope = isGroupTopic ? ("group" as const) : isAssistantTopic ? ("assistant" as const) : undefined;
   const scopeSchema = topicScope
     ? Type.Union([Type.Literal("topic"), Type.Literal(topicScope)], {
@@ -699,9 +708,11 @@ export function buildRouterTools(
         if (!site || !reason) return fail("site 和 reason 都要填写清楚。");
         try {
           const screenId = activeScreenId();
-          const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, place, screenId });
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await prepareLogin(runtime, assistantId, site, account, params.self === true, { passkey: params.passkey === true, place, screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind === "message") return ok(prepared.text);
           if (prepared.kind === "failed") return fail(prepared.text);
+          checkScreen();
           if (prepared.kind === "mismatch") {
             const approval: Approval = {
               id: newId("q-"), assistantId, title: "没有填写密码", detail: prepared.text, options: [], status: "answered", source: "router",
@@ -712,7 +723,7 @@ export function buildRouterTools(
             bus.emit({ type: "approval", approval });
             return ok(prepared.text);
           }
-          const card = loginCard(prepared, site, reason, screenId);
+          const card = loginCard(prepared, site, reason, screenId, isIsolatedScreen(runtime, screenId));
           const approval: Approval = {
             id: newId("q-"), assistantId, title: card.title, ...(card.detail ? { detail: card.detail } : {}),
             options: card.options, status: "pending", source: "router", ...placeFields(place), login: card.login, createdAt: new Date().toISOString(),
@@ -740,7 +751,7 @@ export function buildRouterTools(
         const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
         try {
           const screenId = activeScreenId();
-          return ok(await saveTotpFromPage(runtime, assistantId, site, account, { screenId }));
+          return ok(await saveTotpFromPage(runtime, assistantId, site, account, { screenId, assertScreenUnchanged: assertScreenUnchanged(screenId) }));
         } catch (error) {
           return fail(error instanceof Error ? error.message : String(error));
         }
@@ -759,12 +770,14 @@ export function buildRouterTools(
         const account = typeof params.account === "string" && params.account.trim() ? params.account.trim() : undefined;
         try {
           const screenId = activeScreenId();
-          const prepared = await preparePasskeyAdd(runtime, assistantId, site, account, { screenId });
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await preparePasskeyAdd(runtime, assistantId, site, account, { screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind !== "approval") return prepared.kind === "failed" ? fail(prepared.text) : ok((prepared as { text: string }).text);
-          const card = loginCard(prepared, prepared.approval.host, prepared.detail, screenId);
+          checkScreen();
+          const card = loginCard(prepared, prepared.approval.host, prepared.detail, screenId, isIsolatedScreen(runtime, screenId));
           const approval: Approval = {
             id: newId("q-"), assistantId, title: card.title, detail: card.detail,
-            options: [{ key: "A", label: "不允许" }, { key: "B", label: "允许" }],
+            options: card.options,
             status: "pending", source: "router", ...placeFields(place),
             login: { site: prepared.approval.host, reason: card.detail!, screenId, fillLogin: prepared.approval },
             createdAt: new Date().toISOString(),
@@ -795,8 +808,10 @@ export function buildRouterTools(
         const characters = Array.isArray(params.characters) ? params.characters as ("lowercase" | "uppercase" | "numbers" | "symbols")[] : undefined;
         try {
           const screenId = activeScreenId();
-          const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined, { screenId });
+          const checkScreen = assertScreenUnchanged(screenId);
+          const prepared = await prepareFillNewPassword(runtime, assistantId, username, params.length === undefined ? undefined : Number(params.length), characters, typeof params.name === "string" ? params.name : undefined, { screenId, assertScreenUnchanged: checkScreen });
           if (prepared.kind === "message") return ok(prepared.text);
+          checkScreen();
           const approval: Approval = {
             id: newId("q-"), assistantId, title: prepared.title, detail: prepared.detail,
             options: [{ key: "A", label: "不允许" }, { key: "B", label: "生成并填写" }],

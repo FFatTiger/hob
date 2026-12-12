@@ -1470,8 +1470,21 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
       }
       if (close?.name === "br") { prose += "\n"; i = close.end; continue; }
       if (open.name === "br") { prose += "\n"; i = open.end; continue; }
-      // 行内徽标（`血常规：<badge tone="success">正常</badge>`）：这一行前面已经有字，就留在这一行里跟着文字排，不单独占一块
-      if (open.name === "badge" && prose.slice(prose.lastIndexOf("\n") + 1).trim()) { prose += body[i]!; i += 1; continue; }
+      // 行内徽标（`血常规：<badge>正常</badge>` 或 `<badge text="甲"/> 和 <badge>乙</badge>`）：这一行前后有别的字（不含紧接的其它卡片组件标签）就留在这一行里跟着文字排，只有独占一行才单独成块
+      if (open.name === "badge") {
+        const beforeHasText = Boolean(prose.slice(prose.lastIndexOf("\n") + 1).trim());
+        const found = open.selfClosing ? null : findMatchingClose(body, open.end, "badge", ctx.streaming);
+        const endPos = open.selfClosing ? open.end : (found?.closed ? found.end : open.end);
+        const nl = body.indexOf("\n", endPos);
+        const rest = (nl === -1 ? body.slice(endPos) : body.slice(endPos, nl)).trim();
+        const nextTag = rest[0] === "<" ? scanTagAt(rest, 0) : null;
+        const afterHasText = Boolean(rest) && (!nextTag || nextTag.name === "badge" || nextTag.name === "br");
+        if (beforeHasText || afterHasText) {
+          prose += body.slice(i, endPos);
+          i = endPos;
+          continue;
+        }
+      }
 
       const readInner = (): { inner: string; next: number; closed: boolean } => {
         if (open.selfClosing) return { inner: "", next: open.end, closed: true };

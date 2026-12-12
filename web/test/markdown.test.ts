@@ -245,4 +245,63 @@ describe("renderMarkdown", () => {
       lexer.mockRestore();
     }
   });
+
+  it("427-3：图片只放 https://，不合规地址显示成转义文字，原有链接与 HTML 转义保留", () => {
+    // 合法 https 图片正常出 <img>
+    expect(renderMarkdown("![架构图](https://example.org/arch.png)")).toContain('<img src="https://example.org/arch.png" alt="架构图">');
+    expect(renderInlineMarkdown("看 ![图标](https://example.org/i.png)")).toContain('<img src="https://example.org/i.png" alt="图标">');
+
+    // http / javascript / data / 相对路径都不出 <img>，输出转义后的原文
+    for (const bad of [
+      "![示例](http://example.org/p.png)",
+      "![<b>恶</b>](http://example.org/p.png)",
+      "![脚本](javascript:alert(1))",
+      "![数据](data:image/svg+xml,<svg/>)",
+      "![本地](/local/a.png)",
+    ]) {
+      const block = renderMarkdown(bad);
+      const inline = renderInlineMarkdown(bad);
+      expect(block, bad).not.toContain("<img");
+      expect(inline, bad).not.toContain("<img");
+      expect(block, bad).not.toContain("<b>");
+      expect(block, bad).not.toContain("<svg");
+    }
+    expect(renderMarkdown("![示例](http://example.org/p.png)")).toContain("![示例](http://example.org/p.png)");
+    expect(renderMarkdown("![<b>图</b>](http://example.org/p.png)")).toContain("&lt;b&gt;图&lt;/b&gt;");
+
+    // 原有 HTML 转义和链接协议检查保留
+    const linkAndHtml = renderMarkdown('<img src="x" onerror="alert(1)"> [坏链](javascript:alert(1)) [好链](https://example.org)');
+    expect(linkAndHtml).not.toContain("<img");
+    expect(linkAndHtml).toContain("&lt;img src=&quot;x&quot; onerror=&quot;alert(1)&quot;&gt;");
+    expect(linkAndHtml).not.toContain('href="javascript:');
+    expect(linkAndHtml).toContain('href="https://example.org"');
+  });
+
+  it("427-3：徽标先认自闭合，成对规则不吃自闭合开头；行首、行中与列表均正常渲染", () => {
+    // 行首混写
+    const startLine = renderMarkdown('<badge text="甲"/> 和 <badge>乙</badge>');
+    expect(startLine).toContain('<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>');
+    // 行中混写
+    const midLine = renderMarkdown('状态 <badge tone="success" text="甲"/> 和 <badge tone="warning">乙</badge>');
+    expect(midLine).toContain('状态 <span class="hc-badge hc-badge-success">甲</span> 和 <span class="hc-badge hc-badge-warning">乙</span>');
+    // 独占一行的自闭合徽标（不被 HTML 块吞掉）与后续段落
+    const standalone = renderMarkdown('<badge tone="active" text="甲"/>\n\n<badge>乙</badge>');
+    expect(standalone).toContain('<span class="hc-badge hc-badge-active">甲</span>');
+    expect(standalone).toContain('<span class="hc-badge hc-badge-neutral">乙</span>');
+    expect(standalone).not.toContain("&lt;badge");
+    // 行内渲染器一致
+    expect(renderInlineMarkdown('<badge text="甲"/> 和 <badge>乙</badge>')).toBe(
+      '<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>',
+    );
+    // 缺文字的自闭合不吞掉后面的成对徽标
+    const emptySelf = renderMarkdown('<badge/> 和 <badge>乙</badge>');
+    expect(emptySelf).toContain("&lt;badge/&gt;");
+    expect(emptySelf).toContain('<span class="hc-badge hc-badge-neutral">乙</span>');
+    // 徽标内部 HTML 转义、未知 tone 回退 neutral
+    const safe = renderMarkdown('<badge tone="nope"><b>粗体</b></badge> <badge tone="weird" text="<i>斜体</i>"/>');
+    expect(safe).toContain('<span class="hc-badge hc-badge-neutral">&lt;b&gt;粗体&lt;/b&gt;</span>');
+    expect(safe).toContain('<span class="hc-badge hc-badge-neutral">&lt;i&gt;斜体&lt;/i&gt;</span>');
+    expect(safe).not.toContain("<b>");
+    expect(safe).not.toContain("<i>");
+  });
 });

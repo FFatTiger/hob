@@ -1370,7 +1370,11 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     return <div className="hc-div">{cardText(element.text)}</div>;
   }
   if (element.tag === "hr") return <hr className="hc-hr" />;
-  if (element.tag === "img") return <img className="hc-img" src={element.src} alt={cardText(element.alt)} />;
+  if (element.tag === "img") {
+    const src = typeof element.src === "string" ? element.src.trim() : "";
+    if (!/^https:\/\/\S+$/i.test(src)) return <div className="hc-div">{cardText(element.alt) || src}</div>;
+    return <img className="hc-img" src={src} alt={cardText(element.alt)} />;
+  }
   if (element.tag === "badge") return <div className="hc-badge-line"><CardBadgeView badge={element} /></div>;
   if (element.tag === "stat") return <div className="hc-stats" data-count={1}><CardStatView element={element} /></div>;
   if (element.tag === "progress") return <CardProgressView element={element} />;

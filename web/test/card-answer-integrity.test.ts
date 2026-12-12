@@ -325,4 +325,51 @@ describe("425 卡片作答完整性 · 浏览器端", () => {
       await env.close();
     }
   }, TIMEOUT);
+
+  it("第 14 条前半：250ms 防抖内立即刷新页面，未发出的改动通过 keepalive 发往服务端不丢失", async () => {
+    const env = await startRealApp();
+    try {
+      const reply = [
+        '<card title="刷新保值清单">',
+        '<input name="note" label="临时记录" placeholder="输入后立即刷新" />',
+        '<toggle name="ready" label="已准备好" />',
+        "</card>",
+      ].join("\n");
+      env.hob.faux.setResponses([text(reply)]);
+      await env.hob.runtime.router.send("hob", { text: "给我一份清单" });
+      await env.hob.runtime.router.waitIdle("hob");
+      await waitFor(() => env.hob.runtime.store.cards().length === 1);
+      const cardId = env.hob.runtime.store.cards()[0]!.id;
+
+      const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
+      await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+      const page = await context.newPage();
+      page.setDefaultTimeout(60_000);
+      try {
+        const loginRes = await context.request.post(`${env.url}/api/login`, { data: { password: "test" } });
+        expect(loginRes.status()).toBe(200);
+        await page.goto(`${env.url}/#/chat/hob`, { waitUntil: "load" });
+        const card = page.locator(".hc", { hasText: "刷新保值清单" }).first();
+        await card.waitFor();
+
+        // 在 250ms 防抖触发前立刻输入并刷新页面
+        const input = card.locator('input[placeholder="输入后立即刷新"]');
+        await input.fill("临刷新前最后一笔");
+        await card.locator(".hc-checker input").click();
+        // 不等 250ms，立刻 reload
+        await page.reload({ waitUntil: "load" });
+
+        // 服务端已收到 keepalive PATCH，刷新后的页面直接显示最后一下改动
+        await waitFor(() => env.hob.runtime.store.card(cardId)?.values?.note === "临刷新前最后一笔", 3000);
+        const reloadedCard = page.locator(".hc", { hasText: "刷新保值清单" }).first();
+        await reloadedCard.waitFor();
+        expect(await reloadedCard.locator('input[placeholder="输入后立即刷新"]').inputValue()).toBe("临刷新前最后一笔");
+        expect(await reloadedCard.locator(".hc-checker input").isChecked()).toBe(true);
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await env.close();
+    }
+  }, TIMEOUT);
 });

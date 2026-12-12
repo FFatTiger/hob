@@ -1394,7 +1394,7 @@ export function CardView({
   };
 
   /** 把还没存上的值发给服务端；失败时在卡片底部留一行，等用户点重试。只管保存失败，不清提交失败。 */
-  const persist = (delta: Record<string, unknown>) => {
+  const persist = (delta: Record<string, unknown>, options?: { keepalive?: boolean }) => {
     const merged = { ...unsavedRef.current, ...delta };
     const keys = Object.keys(merged);
     if (!keys.length) return;
@@ -1403,7 +1403,7 @@ export function CardView({
       sentSeq[name] = fieldEditSeqRef.current[name] ?? 0;
       delete unsavedRef.current[name];
     }
-    void saveCardValues(recordRef.current.id, merged).then((result) => {
+    void saveCardValues(recordRef.current.id, merged, options).then((result) => {
       if (recordRef.current.status !== "open") return;
       if (result.ok) {
         for (const name of keys) {
@@ -1429,6 +1429,20 @@ export function CardView({
       saveRetryRef.current = next.final ? null : () => persist({ ...unsavedRef.current });
       setSaveFailure(next);
     });
+  };
+
+  /** 立刻把防抖队列和上次失败的改动发出去（页面隐藏/卸载时带 keepalive，防止最后一下丢掉）。 */
+  const flushPendingRef = useRef<(keepalive: boolean) => void>(() => {});
+  flushPendingRef.current = (keepalive: boolean) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+    const delta = { ...unsavedRef.current, ...pendingDirtyRef.current };
+    if (Object.keys(delta).length && persistValues && recordRef.current.status === "open") {
+      pendingDirtyRef.current = {};
+      persist(delta, keepalive ? { keepalive: true } : undefined);
+    }
   };
 
   /** 把这张卡的一次操作交给服务端；失败时在底部出一行，可以重试。只管提交失败，不清保存失败。 */
@@ -1516,17 +1530,22 @@ export function CardView({
     });
   }, [record.values, record.valuesUpdatedAt, record.version]);
 
-  // 卸载前把还没发出的防抖改动、和存失败的改动立刻存掉
-  useEffect(() => () => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = undefined;
-    }
-    const delta = { ...unsavedRef.current, ...pendingDirtyRef.current };
-    if (Object.keys(delta).length && persistValues && recordRef.current.status === "open") {
-      pendingDirtyRef.current = {};
-      persist(delta);
-    }
+  // 页面隐藏或卸载时用 keepalive 把还没发出的改动发出去，避免 250ms 防抖内刷新丢失最后一下
+  useEffect(() => {
+    if (!persistValues) return;
+    const onUnload = () => flushPendingRef.current(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushPendingRef.current(true);
+    };
+    window.addEventListener("pagehide", onUnload);
+    window.addEventListener("beforeunload", onUnload);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", onUnload);
+      window.removeEventListener("beforeunload", onUnload);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      flushPendingRef.current(true);
+    };
   }, [persistValues]);
 
   useEffect(() => { setErrors(record.feedback?.errors ?? {}); }, [record.feedback?.errors]);

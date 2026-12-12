@@ -1,5 +1,5 @@
-// 本地记忆（local / pi-memory）适配器：
-// 收编 PI_MEMORY_DIR、PI_MEMORY_EXIT_SUMMARY=0、memory_search 过滤、快照去抖、工具分类以及 MEMORY.md 纯解析。
+// 本地记忆（local / @tea-agent/pi-agent-memory）适配器：
+// 收编 PI_MEMORY_DIR、PI_MEMORY_IMPORT_LEGACY=1、PI_MEMORY_AUTO_CAPTURE=0、工具分类以及 MEMORY.md 纯解析。
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -12,8 +12,6 @@ import type { MemoryExtensionSpec, MemoryProviderAdapter, MemoryToolInfo } from 
 export const LOCAL_MEMORY_MAX_BYTES = 2 * 1024 * 1024;
 const LOCAL_MEMORY_STAMP_RE =
   /^<!-- (?:(last updated: )?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})|HANDOFF (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})) \[([^\]\r\n]+)\] -->$/;
-const MEMORY_SNAPSHOT_BOILERPLATE =
-  /((?:^|\n\n)## Memory\n)(?:\(Snapshot [^\n]*\)\n)?(?:The following memory files have been loaded[^\n]*\n(?:- [^\n]*\n)*\n?)?/;
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/;
 
 export interface ParsedLocalMemoryEntry {
@@ -25,11 +23,6 @@ export interface ParsedLocalMemoryEntry {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
-}
-
-/** 去掉 pi-memory 注入的动态快照头与过时英文说明（含已过滤的 memory_search 提示），只留记忆正文。 */
-export function stabilizeMemorySnapshot(text: string): string {
-  return text.replace(MEMORY_SNAPSHOT_BOILERPLATE, "$1");
 }
 
 function deriveEntryTitle(content: string): string {
@@ -291,7 +284,7 @@ export function readLocalMemoryEntries(home: string, maxBytes = LOCAL_MEMORY_MAX
 
 const LOCAL_PROMPT_LINES = [
   "## 记忆",
-  "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_read 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
+  "你和用户是长期合作。用户过去的偏好、决定和约定，先用 memory_search / memory_list 查，免得让用户再说一遍；新出现的、以后还用得上的事实，用 memory_write 记下来。记忆写短一些，过时的及时改掉或删掉。",
 ];
 
 export class LocalMemoryAdapter implements MemoryProviderAdapter {
@@ -319,18 +312,17 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
   }
 
   allowedToolPatterns(): string[] {
-    return ["memory_*", "scratchpad"];
+    return ["memory_*"];
   }
 
   getExtensionSpec(): MemoryExtensionSpec {
     return {
-      path: bundledPluginEntry("pi-memory"),
-      // 会话被频繁回收，退出总结只会白花一次模型调用（和参考产品一致）
-      env: { PI_MEMORY_EXIT_SUMMARY: "0" },
-      // pi-memory 没带 qmd，memory_search 只会报错，在注册前过滤掉
-      filterTool: (toolName) => toolName !== "memory_search",
-      stabilizePrompt: stabilizeMemorySnapshot,
-      freezePromptInSession: true,
+      path: bundledPluginEntry("@tea-agent/pi-agent-memory"),
+      // 首次加载由插件幂等导入旧 pi-memory 数据；关闭插件自动沉淀，由助手按需显式调用工具写入
+      env: {
+        PI_MEMORY_IMPORT_LEGACY: "1",
+        PI_MEMORY_AUTO_CAPTURE: "0",
+      },
     };
   }
 
@@ -344,7 +336,15 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
           activityLabel: () => t("搜索记忆"),
           transcriptLabel: () => t("搜索记忆"),
         };
-      case "memory_read":
+      case "memory_list":
+        return {
+          kind: "read",
+          readOnly: true,
+          metaTool: true,
+          activityLabel: () => t("搜索记忆"),
+          transcriptLabel: () => t("列出记忆"),
+        };
+      case "memory_get":
         return {
           kind: "read",
           readOnly: true,
@@ -352,21 +352,38 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
           activityLabel: () => t("搜索记忆"),
           transcriptLabel: () => t("读取记忆"),
         };
-      case "memory_status":
+      case "memory_history":
         return {
-          kind: "meta",
+          kind: "read",
           readOnly: true,
           metaTool: true,
           activityLabel: () => t("搜索记忆"),
-          transcriptLabel: () => t("查看记忆状态"),
+          transcriptLabel: () => t("查看记忆历史"),
         };
       case "memory_write":
+      case "memory_store":
         return {
           kind: "write",
           readOnly: false,
           metaTool: true,
           activityLabel: () => t("保存记忆"),
           transcriptLabel: () => t("保存记忆"),
+        };
+      case "memory_log":
+        return {
+          kind: "write",
+          readOnly: false,
+          metaTool: true,
+          activityLabel: () => t("保存记忆"),
+          transcriptLabel: () => t("记录记忆"),
+        };
+      case "memory_update":
+        return {
+          kind: "write",
+          readOnly: false,
+          metaTool: true,
+          activityLabel: () => t("保存记忆"),
+          transcriptLabel: () => t("更新记忆"),
         };
       case "memory_forget":
         return {
@@ -375,22 +392,6 @@ export class LocalMemoryAdapter implements MemoryProviderAdapter {
           metaTool: true,
           activityLabel: () => t("保存记忆"),
           transcriptLabel: () => t("删除记忆"),
-        };
-      case "memory_restore":
-        return {
-          kind: "write",
-          readOnly: false,
-          metaTool: true,
-          activityLabel: () => t("保存记忆"),
-          transcriptLabel: () => t("恢复记忆"),
-        };
-      case "scratchpad":
-        return {
-          kind: "meta",
-          readOnly: false,
-          metaTool: true,
-          activityLabel: () => t("搜索记忆"),
-          transcriptLabel: () => t("搜索记忆"),
         };
       default:
         if (!name.startsWith("memory_")) return undefined;

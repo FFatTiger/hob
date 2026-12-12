@@ -400,7 +400,7 @@ export class RoutineScheduler {
     });
     const binDirs = [join(engineDir(this.runtime.home), "bin"), ...this.runtime.plugins.binDirsForAssistant(routine.assistantId)];
     const env = this.runtime.scriptTools.environment(
-      proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory), this.runtime.settings.settings.general),
+      proxyEnvironment(scrubSubprocessEnv(process.env, this.runtime.memory, { home: this.runtime.home }), this.runtime.settings.settings.general),
       credential.token,
       binDirs,
     );

@@ -4,7 +4,8 @@ description: 写一个应用、改已有应用的程序，或者给应用换图�
 metadata:
   title: 做应用
   requires: exec
-  checked: 2026-12-10
+  # 2026-12-13 核过：仅在 apps.ts 启动子进程环境传 home 给 scrubSubprocessEnv，与应用写法无关
+  checked: 2026-12-13
   sources: server/src/apps-tools.ts server/src/apps.ts server/src/app-icon.ts shared/app-icons.ts server/src/script-tools.ts
 ---
 

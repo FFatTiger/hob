@@ -504,7 +504,7 @@ export class PluginHost {
       for (const key of plugin.secretCommands ?? []) {
         const command = values[key];
         if (typeof command !== "string" || !command.startsWith("!")) throw new Error(`配置项 ${key} 的命令无效`);
-        try { values[key] = (await execSecret(command.slice(1), { timeout: 10_000, maxBuffer: 64 * 1024, env: scrubSubprocessEnv(process.env, this.memory) })).stdout.trim(); }
+        try { values[key] = (await execSecret(command.slice(1), { timeout: 10_000, maxBuffer: 64 * 1024, env: scrubSubprocessEnv(process.env, this.memory, { home: this.store.home, userTools: false }) })).stdout.trim(); }
         catch { throw new Error(`配置项 ${key} 的取值命令执行失败`); }
       }
     } catch (error) {
@@ -657,7 +657,7 @@ export class PluginHost {
           inheritEnv: false,
           env: {
             ...parsed.config.env,
-            ...proxyEnvironment(scrubSubprocessEnv(process.env, this.memory), this.proxySettings()),
+            ...proxyEnvironment(scrubSubprocessEnv(process.env, this.memory, { home: this.store.home }), this.proxySettings()),
           },
         })
       : new StreamableHttpTransport({ url: parsed.config.url, headers: parsed.config.headers, authProvider: pluginOAuthProvider(this.oauthTarget(service.pluginId, service.name)) });

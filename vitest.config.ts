@@ -46,6 +46,7 @@ const ISOLATED_SERVER_TESTS = [
   "server/test/thinking.test.ts",
   "server/test/tool-timeout.test.ts",
   "server/test/update-check.test.ts",
+  "server/test/user-tools.test.ts",
 ];
 
 // 测试在仓库根跑（vite.config.ts 的 root 是 web，这里不跟着走）

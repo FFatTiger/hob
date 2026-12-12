@@ -4,7 +4,7 @@ import type { BackupCategory, StorageCategoryKey } from "../../shared/types.ts";
 import { isDirectoryPath, listSubdirs } from "./fs-scan.ts";
 
 export const ALWAYS_SKIP_NAMES = new Set(["node_modules", ".venv", "__pycache__"]);
-export const ROOT_SKIP_NAMES = new Set(["cache", ".restore-pending"]);
+export const ROOT_SKIP_NAMES = new Set(["cache", "local", ".restore-pending"]);
 export const ROOT_SKIP_PREFIXES = ["backup-", ".backup-stage-", ".plugin-stage-", ".restore-pending-stage-"];
 
 export function isInside(root: string, target: string): boolean {

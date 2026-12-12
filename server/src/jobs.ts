@@ -734,11 +734,11 @@ export class JobManager {
       : undefined;
     try {
       const credentialsEnabled = !!desktop && this.runtime.plugins.hasCredentialProvider(job.assistantId);
-      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled));
-      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment));
+      customTools.push(registerLoginTool(this.runtime, job.id, sediment, credentialsEnabled, desktop));
+      if (desktop && this.runtime.plugins.hasPasswordGenerator(job.assistantId)) customTools.push(registerFillNewPasswordTool(this.runtime, job.id, sediment, desktop));
       const totpSetup = !!desktop && totpSetupAvailable(this.runtime, job.assistantId);
-      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
-      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
+      if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment, desktop));
+      if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment, desktop));
       if (desktop) {
         if (abilities.exec !== false) {
           customTools.push(...desktop.tools());

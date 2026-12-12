@@ -191,7 +191,13 @@ const desktopFilesParams = Type.Object({
  */
 export function desktopScreenUsers(runtime: HobRuntime): Record<string, DesktopScreenUser[]> {
   const users: Record<string, DesktopScreenUser[]> = {};
-  const add = (screen: string, user: DesktopScreenUser) => { (users[screen] ??= []).push(user); };
+  const seen = new Set<string>();
+  const add = (screen: string, user: DesktopScreenUser) => {
+    const key = `${screen}\0${user.assistantId}\0${user.jobId ?? ""}\0${user.place.groupId ?? ""}\0${user.place.topicId ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    (users[screen] ??= []).push(user);
+  };
   for (const [screen, entries] of jobConnections.get(runtime) ?? []) for (const entry of entries.values()) add(screen, entry.user);
   for (const approval of runtime.store.approvals()) {
     if (approval.status !== "pending" || !approval.login) continue;

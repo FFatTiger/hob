@@ -2164,13 +2164,15 @@ svg.i {
   .hob-btn.hob-btn-ghost:not(:disabled):hover { background: transparent; color: var(--text); }
 }
 .qacts .qfill-self { margin-right: auto; }
-/* 手机上四颗登录批准按钮改整齐排：主操作占满第一行，次要两颗并排，「我自己登录」安静置底 */
-.mmsgs .qfill .qacts.qfill-acts-multi {
+/* 手机上登录批准按钮改整齐排：四颗排 1+2+1（主操作置顶），独立屏三颗排 2+1，「我自己登录」安静置底 */
+.mmsgs .qfill .qacts.qfill-acts-multi,
+.mmsgs .qfill .qacts.qfill-acts-three {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-3);
 }
-.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn {
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn,
+.mmsgs .qfill .qacts.qfill-acts-three .hob-btn {
   width: 100%;
   min-width: 0;
 }
@@ -2178,11 +2180,15 @@ svg.i {
   grid-column: 1 / -1;
   grid-row: 1;
 }
-.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self {
+.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self,
+.mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
   grid-column: 1 / -1;
   grid-row: 3;
   margin-right: 0;
   background: transparent;
+}
+.mmsgs .qfill .qacts.qfill-acts-three .qfill-self {
+  grid-row: 2;
 }
 .mmsgs .qfill-label { width: 64px; }
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */

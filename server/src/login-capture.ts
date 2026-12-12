@@ -68,18 +68,21 @@ class LoginCaptureWatcher {
     private readonly runtime: HobRuntime,
     private readonly approvalId: string,
     private readonly assistantId: string,
+    private readonly screenId: string,
   ) {}
 
   get isReady(): boolean { return this.ready; }
 
   async start(): Promise<void> {
-    const screen = desktopProfile(this.assistantId);
+    const screen = this.screenId;
+    const meta = this.runtime.desktopScreens.resolve(screen);
+    if (!meta || meta.assistantId !== this.assistantId) return;
     try {
-      const response = await this.runtime.desktop.request(`/api/screens/${screen}/browser/start`, { method: "POST" });
-      const started = await response.json() as { cdp?: string };
+      const started = await this.runtime.desktopScreens.ensureScreenReady(screen, "browser");
       if (this.closed) return;
       const connection = this.runtime.desktop.connection();
-      const endpoint = new URL(started.cdp ?? `/cdp/${screen}`, connection.url);
+      const cdp = typeof started.cdp === "string" && started.cdp ? started.cdp : `/cdp/${encodeURIComponent(screen)}`;
+      const endpoint = new URL(cdp, connection.url);
       endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
       const socket = new WebSocket(endpoint, { headers: { Authorization: `Bearer ${connection.token}` }, perMessageDeflate: false });
       this.socket = socket;
@@ -209,7 +212,7 @@ class LoginCaptureWatcher {
         const secretProvider = runtime.plugins.credentialProviders(this.assistantId, "secret").find((provider) => provider.pluginId === existing!.provider);
         const stored = secretProvider ? await runtime.plugins.callCredential(secretProvider, { id: existing.id }) : undefined;
         if (typeof stored?.password === "string" && stored.password === password) {
-          rememberFilledSecret(runtime, this.assistantId, password);
+          rememberFilledSecret(runtime, this.screenId, password);
           return;
         }
       } catch { /* 读不到原来的密码：照常提示保存 */ }
@@ -217,7 +220,7 @@ class LoginCaptureWatcher {
     const previous = capturedStore(runtime).get(this.approvalId);
     capturedStore(runtime).set(this.approvalId, { host, pageUrl, username, password, at: Date.now() });
     // 抓到的密码也进抹除清单：助手的浏览器命令输出里是「••••」
-    rememberFilledSecret(runtime, this.assistantId, password);
+    rememberFilledSecret(runtime, this.screenId, password);
     // 同一个账号密码又提交了一次（比如第一次登录失败重试）：已经存好的那一块不用重来
     if (previous && previous.username === username && previous.password === password && current.login?.capture?.state === "saved") return;
     publishCapture(runtime, current, { host, username, providers, ...(existing ? { existing } : {}), state: "pending" });
@@ -300,7 +303,8 @@ export function watchLoginCaptures(runtime: HobRuntime): void {
       && runtime.desktop.view().enabled
       && runtime.plugins.credentialProviders(approval.assistantId, "save").length > 0;
     if (shouldWatch && !current) {
-      const watcher = new LoginCaptureWatcher(runtime, approval.id, approval.assistantId);
+      const screenId = approval.login?.screenId ?? desktopProfile(approval.assistantId);
+      const watcher = new LoginCaptureWatcher(runtime, approval.id, approval.assistantId, screenId);
       active.set(approval.id, watcher);
       void watcher.start();
     } else if (!shouldWatch && current) {

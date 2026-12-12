@@ -16,7 +16,8 @@ import { monthDayText } from "./time.ts";
 import { cronToChinese } from "./cron-text.ts";
 import { validate } from "./routines.ts";
 import { cardTitle, describeCardActions, MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_FIELD_BYTES, MAX_CARD_RECORD_BYTES, MAX_CARD_VALUES_BODY_BYTES, validateCard, type PluginCardSettlement } from "./cards.ts";
-import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf } from "./login.ts";
+import { desktopProfile } from "./desktop-tools.ts";
+import { candidateId, fillCandidate, fillLoginPage, findMatchingCredential, hideSecrets, isIsolatedScreen, MAX_LOGIN_NOTES, presentPasskeyLogin, registerPasskey, rememberAutoLogin, rememberPasskeyApproval, savedUriFor, settlePasskeyOutcome, siteNameOf, type LoginDesktopTarget } from "./login.ts";
 import type { PasskeyOutcome } from "./passkey.ts";
 import { credentialUriText } from "./uri-match.ts";
 import { generateSaveAndFill, newPasswordModeText, passwordCharactersText, NewPasswordError } from "./new-password.ts";
@@ -927,16 +928,40 @@ async function settleLoginAnswer(runtime: HobRuntime, approval: Approval, answer
   else await routeAnswer(runtime, approval, reply, delegationId);
 }
 
+function approvalScreenId(approval: Approval): string {
+  return approval.login?.screenId ?? desktopProfile(approval.assistantId);
+}
+
+function checkApprovalScreen(runtime: HobRuntime, approval: Approval): { screenId: string } | { error: ActionResult } {
+  const screenId = approvalScreenId(approval);
+  const meta = runtime.desktopScreens.resolve(screenId);
+  if (!meta || meta.assistantId !== approval.assistantId) {
+    return { error: { status: 409, body: { error: t("这个登录请求对应的云桌面屏幕已关闭或销毁，无法继续在此屏幕上操作。") } } };
+  }
+  return { screenId };
+}
+
+function approvalDesktopTarget(approval: Approval, screenId: string): LoginDesktopTarget {
+  return {
+    screenId,
+    ...(approval.source === "job" && approval.jobId ? { ownerJobId: approval.jobId } : {}),
+    place: placeOf(approval),
+  };
+}
+
 /** 用户在卡上点「我自己登录」：同一张卡换成自己登录卡的样子，还挂着等用户登完，不回模型。 */
 function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResult {
   const { store, bus } = runtime;
   const login = approval.login!;
   if (!login.fillLogin && !login.entry) return { status: 400, body: { error: "这张卡没有「我自己登录」" } };
   if (login.fillLogin?.passkey?.register) return { status: 400, body: { error: "添加通行密钥的卡没有「我自己登录」" } };
+  const checked = checkApprovalScreen(runtime, approval);
+  if ("error" in checked) return checked.error;
   const switched: Approval = {
     ...approval,
     login: {
       ...login,
+      screenId: checked.screenId,
       ...(login.fillLogin ? { fillLogin: { ...login.fillLogin, state: "self" } } : {}),
       ...(login.entry ? { entry: { ...login.entry, state: "self" } } : {}),
     },
@@ -949,19 +974,33 @@ function switchLoginToSelf(runtime: HobRuntime, approval: Approval): ActionResul
 
 /** 填登录批准卡的答案：凭据只在这次 CDP 操作里取用，不进入审批记录。 */
 async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, input: AnswerApprovalBody): Promise<ActionResult> {
-  const { store } = runtime;
   const fill = approval.login?.fillLogin;
   if (!fill) return { status: 400, body: { error: "登录批准卡数据不完整" } };
   const option = input.key ? approval.options.find((item) => item.key === input.key) : undefined;
-  if (!option) return { status: 400, body: { error: "没有这个选项" } };
   // 换成自己登录卡以后，用户点的是「已登录」（选项 A）
   if (fill.state === "self") {
+    if (!option) return { status: 400, body: { error: "没有这个选项" } };
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${approval.login!.site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
   }
-  const selectedId = input.candidateId || fill.chosenId || (fill.candidates.length === 1 ? candidateId(fill.candidates[0]!) : undefined);
+  const wantsAlways = input.key === "C" || Boolean(option?.always);
+  if (wantsAlways) {
+    if (fill.passkey?.register) {
+      return { status: 400, body: { error: t("添加通行密钥不支持「这个网站以后都允许」，请改选「允许」或「不允许」。") } };
+    }
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    if (isIsolatedScreen(runtime, checked.screenId)) {
+      return { status: 400, body: { error: t("独立登录屏幕不支持「这个网站以后都允许」，请改选「这次允许」或「不允许」。") } };
+    }
+  }
+  if (!option) return { status: 400, body: { error: "没有这个选项" } };
+  const uniqueIds = new Set(fill.candidates.map(candidateId));
+  const selectedId = input.candidateId || fill.chosenId || (uniqueIds.size === 1 ? candidateId(fill.candidates[0]!) : undefined);
   const candidate = selectedId ? fill.candidates.find((item) => candidateId(item) === selectedId) : undefined;
   if (option.key !== "A" && !candidate) return { status: 400, body: { error: "请选择要填写的账号" } };
   let reply: string;
@@ -969,43 +1008,50 @@ async function answerFillLoginApproval(runtime: HobRuntime, approval: Approval, 
   if (option.key === "A") {
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
     reply = `用户没有允许在 ${fill.host} ${fill.passkey?.register ? "添加通行密钥" : fill.passkey ? "用通行密钥登录" : "填写登录"}。`;
-  } else if (fill.passkey?.register) {
-    // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
-    try {
-      const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"));
-      nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
-      reply = text;
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
-      reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
-    }
-  } else if (fill.passkey) {
-    // 用通行密钥登录：把这条登录的通行密钥挂到云桌头的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
-    try {
-      const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome));
-      rememberPasskeyApproval(runtime, candidate!, scope, option.key === "C");
-      nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
-      reply = text;
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
-      reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
-    }
   } else {
-    try {
-      const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl);
-      nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${option.key === "C" ? "以后都允许" : "这次允许"}` : option.key === "C" ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
-      if (option.key === "C") rememberAutoLogin(runtime, candidate!, result.scope);
-      reply = result.kind === "username"
-        ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
-        : result.kind === "totp"
-          ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
-          : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
-      reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const { screenId } = checked;
+    const target = approvalDesktopTarget(approval, screenId);
+    const allowAlways = option.key === "C" || Boolean(option.always);
+    if (fill.passkey?.register) {
+      // 添加通行密钥：挂上空的认证器，马上告诉模型去点「添加」；网站创建好或超时以后再收尾（存钥匙、改卡、告诉模型）
+      try {
+        const text = await registerPasskey(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome, "register"), target);
+        nextFill = { ...nextFill, state: "filled", result: "认证器已挂上 · 等网站创建通行密钥" };
+        reply = text;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有挂上：${reason}` };
+        reply = `用户允许了在 ${fill.host} 添加通行密钥，但没有挂上认证器：${reason}`;
+      }
+    } else if (fill.passkey) {
+      // 用通行密钥登录：把这条登录的通行密钥挂到云桌面的浏览器上，马上告诉模型去点登录按钮；网站回应或超时以后再收尾（存计数、改卡、必要时告诉模型）
+      try {
+        const { scope, text } = await presentPasskeyLogin(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, approval.id, (outcome) => settlePasskeyApproval(runtime, approval, candidate!, fill.host, outcome), target);
+        rememberPasskeyApproval(runtime, candidate!, scope, allowAlways, screenId);
+        nextFill = { ...nextFill, state: "filled", result: "通行密钥已挂上 · 等网站验证" };
+        reply = text;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有出示：${reason}` };
+        reply = `用户允许了用通行密钥登录 ${fill.host}，但没有出示：${reason}`;
+      }
+    } else {
+      try {
+        const result = await fillCandidate(runtime, approval.assistantId, candidate!, fill.host, fill.pageUrl, target);
+        nextFill = { ...nextFill, state: "filled", result: result.kind === "username" ? `已填好用户名 ${result.username}` : result.kind === "totp" ? `验证码已填好 · ${allowAlways ? "以后都允许" : "这次允许"}` : allowAlways ? "已登录 · 以后都允许" : "已登录 · 这次允许" };
+        if (allowAlways) rememberAutoLogin(runtime, candidate!, result.scope);
+        reply = result.kind === "username"
+          ? `用户允许了在 ${fill.host} 登录，Hob 已填好用户名 ${result.username}，点下一步后再调一次 login 填密码。`
+          : result.kind === "totp"
+            ? `用户允许了在 ${fill.host} 填两步验证码，Hob 已填好，接下来点验证按钮。`
+            : `用户允许了在 ${fill.host} 登录，Hob 已填好 ${result.username} 的账号和密码，接下来点登录按钮。`;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        nextFill = { ...nextFill, state: "failed", result: `没有填写：${reason}` };
+        reply = `用户允许了在 ${fill.host} 登录，但没有填上：${reason}`;
+      }
     }
   }
   const answered: Approval = { ...approval, status: "answered", chosen: option.key, login: { ...approval.login!, fillLogin: nextFill }, answeredAt: new Date().toISOString() };
@@ -1038,6 +1084,8 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
   const site = approval.login!.site;
   if (entry.state === "self") {
     if (option.key !== "A") return { status: 400, body: { error: "这张卡在等用户自己登录" } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
     const answered: Approval = { ...approval, status: "answered", chosen: option.key, answeredAt: new Date().toISOString() };
     await settleLoginAnswer(runtime, approval, answered, `用户已在「${site}」完成登录。`);
     return { status: 200, body: { approval: answered } };
@@ -1055,6 +1103,9 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     const notes = typeof input.notes === "string" ? input.notes.trim() : "";
     if (!username || !password) return { status: 400, body: { error: "用户名和密码都要填。" } };
     if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const target = approvalDesktopTarget(approval, checked.screenId);
     const chosen = entry.providers.find((item) => item.provider === (input.provider ?? entry.providers[0]?.provider));
     const provider = chosen && runtime.plugins.credentialProviders(approval.assistantId, "save").find((item) => item.pluginId === chosen.provider);
     if (!chosen || !provider) {
@@ -1088,7 +1139,7 @@ async function answerLoginEntryApproval(runtime: HobRuntime, approval: Approval,
     }
     const candidate = { provider: provider.pluginId, providerName: provider.providerName, id: savedId, uris: candidateUris };
     try {
-      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl);
+      const result = await fillLoginPage(runtime, approval.assistantId, candidate, entry.host, async () => ({ username, password }), entry.pageUrl, target);
       const withoutError = { ...entry };
       delete withoutError.error;
       next = { ...withoutError, provider: provider.pluginId, username, twoStep: result.kind === "username", state: "filled", result: result.kind === "username" ? "已填好用户名" : "已填好" };
@@ -1125,8 +1176,11 @@ async function answerFillNewPasswordApproval(runtime: HobRuntime, approval: Appr
     nextFill = { ...nextFill, state: "rejected", result: "已拒绝" };
     reply = `用户没有允许在 ${fill.host} ${mode}。`;
   } else {
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
+    const target = approvalDesktopTarget(approval, checked.screenId);
     try {
-      await generateSaveAndFill(runtime, approval.assistantId, fill, folder);
+      await generateSaveAndFill(runtime, approval.assistantId, fill, folder, target);
       nextFill = { ...nextFill, state: "filled", ...(fill.mode === "register" && folder ? { folder } : {}), result: `已填写，已存进 ${fill.providerName}「${folderText}」` };
       reply = `用户允许了在 ${fill.host} ${mode}，Hob 已生成 ${fill.length} 位新密码（${characters}），存进 ${fill.providerName}「${folderText}」的「${fill.name}」，并填好了密码框。接下来提交表单；网站不接受这个密码的话，照页面提示的要求再调一次 fill_new_password，会更新同一条，不会多存。`;
     } catch (error) {
@@ -1179,6 +1233,10 @@ export async function answerApproval(runtime: HobRuntime, approvalId: string, in
   if (!questions && !option) {
     if (!text) return { status: 400, body: { error: "其他想法不能为空" } };
     if (text.length > MAX_ANSWER_TEXT) return { status: 400, body: { error: `其他想法最多 ${MAX_ANSWER_TEXT} 字` } };
+  }
+  if (approval.login) {
+    const checked = checkApprovalScreen(runtime, approval);
+    if ("error" in checked) return checked.error;
   }
 
   const answered: Approval = {

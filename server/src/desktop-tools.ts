@@ -15,7 +15,7 @@ import type {
   DesktopScreenUser,
   Place,
 } from "../../shared/types.ts";
-import { DesktopHttpError } from "./desktop.ts";
+import { DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS, DesktopHttpError } from "./desktop.ts";
 import type { HobRuntime } from "./runtime.ts";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
 import { scrubSubprocessEnv } from "./subprocess-env.ts";
@@ -42,6 +42,17 @@ const DESKTOP_APP_STATUS_LABEL: Record<DesktopAppStatus, string> = {
   stopped: "已停止",
   failed: "出错熔断",
 };
+
+const DESKTOP_EXEC_HTTP_FINISH_MS = 15_000;
+/** 吸收 undici fastTimer 约 500ms 精度偏差，确保 AbortSignal.timeout 优先于底层 headersTimeout 触发。 */
+const DESKTOP_EXEC_HEADERS_TIMEOUT_SLACK_MS = 5_000;
+
+/** 仅当单次 desktop_exec 的 HTTP 等待预算可能触及或超过默认 5 分钟 headersTimeout 时返回按请求预算。 */
+export function desktopExecHeadersTimeoutMs(timeoutSec: number): number | undefined {
+  const budgetMs = timeoutSec * 1000 + DESKTOP_EXEC_HTTP_FINISH_MS + DESKTOP_EXEC_HEADERS_TIMEOUT_SLACK_MS;
+  return budgetMs > DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS ? budgetMs : undefined;
+}
+
 const CDP_GENERATION_PATH_RE = /^\/cdp\/[a-z0-9-]{1,64}\/g\d+$/;
 const PLAYWRIGHT_CACHE_ENTRY_RE = /^hob-[a-f0-9]+(?:-g\d+)?$/;
 const point = Type.Object({ x: Type.Integer(), y: Type.Integer() });
@@ -1259,8 +1270,10 @@ export class DesktopToolSession {
               this.check(screen);
               signal?.throwIfAborted();
 
-              const httpTimeout = AbortSignal.timeout(timeoutMs + 15_000);
+              const httpTimeoutMs = timeoutMs + DESKTOP_EXEC_HTTP_FINISH_MS;
+              const httpTimeout = AbortSignal.timeout(httpTimeoutMs);
               const requestSignal = signal ? AbortSignal.any([signal, httpTimeout]) : httpTimeout;
+              const headersTimeoutMs = desktopExecHeadersTimeoutMs(timeoutSec);
               const response = await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screen)}/exec`, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
@@ -1270,6 +1283,7 @@ export class DesktopToolSession {
                   timeoutMs,
                 }),
                 signal: requestSignal,
+                ...(headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
               });
               signal?.throwIfAborted();
 

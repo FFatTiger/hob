@@ -103,6 +103,7 @@ describe("回复正文里的卡片：服务端", () => {
         '<item icon="siren" title="华东节点" badge="在线" value="18ms" />',
         '<choice name="plan" label="下一步" options="扩容|观察" required />',
         "<button primary submit>确定</button>",
+        "</card>",
       ];
       hob.faux.setResponses([text(wrappedReply(body))]);
       await hob.runtime.router.send("hob", { text: "巡检结果呢" });

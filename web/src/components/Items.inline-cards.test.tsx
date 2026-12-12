@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CardRecord, Item } from "../../../shared/types.ts";
+import { parseReply } from "../../../shared/inline-cards.ts";
 
 const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
 
@@ -133,5 +134,93 @@ describe("回复正文里的卡片", () => {
     expect(html).toContain("原料");
     expect(html).not.toContain("&lt;share");
     expect(html).not.toContain("&lt;part");
+  });
+
+  it("纯展示卡里的合法链接可以点；地址无效的链接显示成不能点的文字；url 与 submit 冲突按链接渲染", () => {
+    // 纯合法链接：没建记录（只读展示卡），但链接按钮不是 disabled
+    const validLink = render({
+      kind: "assistant",
+      id: "a-link-1",
+      at,
+      text: '<card title="文档"><button url="https://example.org/">阅读</button></card>',
+    });
+    expect(validLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(validLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+
+    // 地址缺协议：显示成不能点的文字，不渲染成 <button>
+    const badLink = render({
+      kind: "assistant",
+      id: "a-link-2",
+      at,
+      text: '<card title="文档"><button url="example.org">阅读</button></card>',
+    });
+    expect(badLink).toContain("hc-invalid-link");
+    expect(badLink).toContain("阅读");
+    expect(badLink).toContain("链接无效");
+    expect(badLink).not.toMatch(/<button[^>]*>阅读<\/button>/);
+
+    // url 和 submit 同时写：按链接按钮渲染（type="button" 且可点）
+    const conflictLink = render({
+      kind: "assistant",
+      id: "a-link-3",
+      at,
+      text: '<card title="文档"><button url="https://example.org/" submit>阅读</button></card>',
+    });
+    expect(conflictLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*type="submit"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+  });
+
+  it("大写 <CARD> 流式和写完都走同一入口渲染成卡片；source 对不上时只读，不凭次序猜", () => {
+    const upper = '<CARD title="大标签"><button primary>选择</button></CARD>';
+    const streamed = render({ kind: "assistant", id: "a-up", at, text: upper, streaming: true });
+    const settled = render({ kind: "assistant", id: "a-up", at, text: upper });
+    expect(streamed).toContain("大标签");
+    expect(streamed).not.toContain("&lt;CARD");
+    expect(settled).toContain("大标签");
+    expect(settled).not.toContain("&lt;CARD");
+    expect(order(settled)).toEqual(["card"]);
+
+    // 构造带 source 的记录，验证 itemId / cardIndex / digest 全对上才可操作，任一项对不上就只读
+    const parsedCard = {
+      schema: "2.0" as const,
+      header: { title: "大标签" },
+      body: { elements: [{ tag: "button" as const, text: "选择", type: "primary_filled" as const }] },
+    };
+    const makeRec = (source: { itemId: string; cardIndex: number; digest: string }): CardRecord => ({
+      id: "c-src",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      card: parsedCard,
+      source,
+      createdAt: at,
+    });
+    // itemId 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-other", cardIndex: 0, digest: "any" }) };
+    const wrongItem = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongItem).toContain("hc-disabled");
+    expect(wrongItem).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // cardIndex 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 1, digest: "any" }) };
+    const wrongIdx = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongIdx).toContain("hc-disabled");
+    expect(wrongIdx).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // digest 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 0, digest: "wrong-digest" }) };
+    const wrongDigest = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongDigest).toContain("hc-disabled");
+    expect(wrongDigest).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // 三项全对上 -> 可操作
+    const seg = parseReply(upper).segments[0]!;
+    if (seg.type !== "card") throw new Error("expected card");
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 0, digest: seg.digest }) };
+    const matched = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(matched).not.toContain("hc-disabled");
+    expect(matched).not.toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    state.cards = {};
   });
 });

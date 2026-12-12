@@ -71,7 +71,7 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardIsInteractive, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
+import { cardNeedsRecord, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -1139,10 +1139,36 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
 
 /**
  * 回复正文里写的一张卡片。交互卡片按服务端记录显示（提交后锁成「已提交」，刷新了也还是）；
- * 记录还没建好（正在写）或是纯展示的卡片时，直接用解析出来的内容画，不能操作。
+ * 记录还没建好（正在写）、纯展示卡片、或记录来源与当前回复对不上时，直接按解析结果只读显示。
  */
-const InlineCard = memo(function InlineCard({ card, recordId, streaming }: { card: CardRecord["card"]; recordId: string | null; streaming: boolean }) {
-  const record = useAppSelect((s) => (recordId ? s.cards[recordId] : undefined));
+const InlineCard = memo(function InlineCard({
+  card,
+  recordId,
+  itemId,
+  cardIndex,
+  digest,
+  closed,
+  interactionBroken,
+  streaming,
+}: {
+  card: CardRecord["card"];
+  recordId: string | null;
+  itemId: string;
+  cardIndex: number;
+  digest: string;
+  closed: boolean;
+  interactionBroken: boolean;
+  streaming: boolean;
+}) {
+  const record = useAppSelect((s) => {
+    if (!recordId || !closed || interactionBroken) return undefined;
+    const candidate = s.cards[recordId];
+    if (!candidate) return undefined;
+    if (candidate.source) {
+      return inlineCardRecordMatches(candidate, { itemId, cardIndex, digest }) ? candidate : undefined;
+    }
+    return cardNeedsRecord(card) ? candidate : undefined;
+  });
   if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
   const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
   return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
@@ -1270,7 +1296,8 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
-    const parts = item.streaming || item.text.includes("<card") ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
+    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text);
+    const parts = hasCards ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
     return (
       <>
         {item.routine ? (
@@ -1285,7 +1312,17 @@ const ItemView = memo(function ItemView({
           <div className={`hov msg${enter}`}>
           {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
           {parts.map(({ part, card, cardIndex }, i) => card ? (
-            <InlineCard key={`c${i}`} card={card.card} recordId={item.cards?.[cardIndex] ?? null} streaming={card.streaming} />
+            <InlineCard
+              key={`c${i}`}
+              card={card.card}
+              recordId={item.cards?.[cardIndex] ?? null}
+              itemId={item.id}
+              cardIndex={cardIndex}
+              digest={card.digest}
+              closed={card.closed}
+              interactionBroken={card.interactionBroken}
+              streaming={card.streaming}
+            />
           ) : part.table ? (
             <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
               <Markdown text={part.md} />
@@ -1297,7 +1334,7 @@ const ItemView = memo(function ItemView({
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}
-          <Tools text={item.text.includes("<card") ? replyPlainText(item.text) : item.text} itemId={item.id} />
+          <Tools text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text} itemId={item.id} />
           </div>
         </div>
       </>

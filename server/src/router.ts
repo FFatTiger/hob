@@ -49,7 +49,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
 import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
-import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, recoverInlineCards, replyPlainText, type ReplySegment } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -117,6 +117,27 @@ const TERMINATING_TOOLS = new Set([
   "manage_topic",
   "show_page",
 ]);
+
+/**
+ * 判断一条助手消息里有没有要等用户回应的卡片（问题卡或快捷提问，且已完整闭合、未损坏、非异常结束）。
+ * 有的话返回卡片标题列表（可能为空数组）；没有返回 null。
+ */
+function waitingCardTitles(message: unknown): string[] | null {
+  if (!message || typeof message !== "object") return null;
+  const msg = message as { role?: unknown; stopReason?: string; errorMessage?: string; content: unknown };
+  if (msg.role !== "assistant") return null;
+  if (isAbnormalStopReason(msg.stopReason)) return null;
+  const raw = errorEcho(msg) ? "" : messageText(msg.content).trim();
+  const clean = stripNoReply(redactWebhookSecrets(raw));
+  if (!clean || !mayHaveInlineCards(clean)) return null;
+  const parsed = parseReply(clean);
+  const waiting = parsed.segments.filter(
+    (seg): seg is Extract<ReplySegment, { type: "card" }> =>
+      seg.type === "card" && cardSegmentCanActivate(seg, msg.stopReason) && cardIsInteractive(seg.card),
+  );
+  if (!waiting.length) return null;
+  return waiting.map((seg) => cardTitle(seg.card)).filter(Boolean);
+}
 
 /** 会话条目的 id 和 at 由会话文件给出，写卡片时不用传。 */
 /** 事件附带的信息，落在会话的事件条目上：routine 给回复挂「⏱ 名字」，cont 见 walk。 */
@@ -309,6 +330,8 @@ interface RouterState {
   terminatingTools?: Set<string>;
   /** 本轮已经查看过的任务快照，用于无变化时压缩 check_job 返回。 */
   checkJobSnapshots?: Map<string, string>;
+  /** 同一条消息里因发出等待用户回应的卡片而被代码拦下的工具调用，不当作失败提示给用户 */
+  cardBlockedTools?: Set<string>;
   /** 进程退出释放中：禁止再往对话写错误提示或发推送。 */
   disposed?: boolean;
   scriptRevokes?: Set<() => void>;
@@ -587,7 +610,9 @@ function inspectInterruptedSession(
           interruptedToolNames = [...new Set(danglingTools.map((tc) => tc.name))];
         }
       } else if (toolCalls.length > 0) {
-        const terminatedNormally = toolResults.length > 0 && toolResults.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError);
+        const terminatedNormally =
+          (toolResults.length > 0 && toolResults.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError))
+          || Boolean(waitingCardTitles(assistantMsg));
         if (fromShutdown || !terminatedNormally) {
           interruptedReason = "after_tool";
           interruptedToolNames = [...new Set(toolResults.map((res) => res.toolName))];
@@ -713,8 +738,9 @@ function inspectInterruptedSession(
       const hasToolCalls = blocks.some((part) => part && typeof part === "object" && part.type === "toolCall");
       if (!hasToolCalls) break;
       const terminatedPreviousTurn =
-        pendingToolResultsAfterTrigger.length > 0 &&
-        pendingToolResultsAfterTrigger.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError);
+        (pendingToolResultsAfterTrigger.length > 0 &&
+          pendingToolResultsAfterTrigger.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError))
+        || Boolean(waitingCardTitles(src.message));
       if (terminatedPreviousTurn) break;
       if (pendingToolResultsAfterTrigger.length === 0 && (src.message.stopReason === "error" || src.message.stopReason === "aborted")) {
         break;
@@ -1417,6 +1443,30 @@ export class RouterManager {
       },
     });
     state.toolLabels = new Map(tools.map((tool) => [tool.name, tool.label]));
+    const agent = opened.session.agent;
+    const prevBeforeToolCall = agent.beforeToolCall;
+    agent.beforeToolCall = async (context, signal) => {
+      const waiting = waitingCardTitles(context.assistantMessage);
+      if (waiting) {
+        (state.cardBlockedTools ??= new Set()).add(context.toolCall.id);
+        const titles = waiting.length ? `「${waiting.join("」「")}」` : "";
+        return {
+          block: true,
+          reason: `这一轮的回复里已经发出等待用户回应的卡片${titles}，所以这次「${context.toolCall.name}」调用没有执行。等用户回应后再继续。`,
+          terminate: true,
+        };
+      }
+      return prevBeforeToolCall?.(context, signal);
+    };
+    const prevFinishTurn = agent.finishTurn;
+    agent.finishTurn = async (turn, signal) => {
+      if (waitingCardTitles(turn.message)) {
+        await prevFinishTurn?.(turn, signal);
+        return { action: "end" as const };
+      }
+      const decision = await prevFinishTurn?.(turn, signal);
+      return decision ?? undefined;
+    };
     state.session = opened.session;
     if (!state.knowledgeNames.length) refreshSystemPrompt(opened.session, opened.session.getActiveToolNames().filter((name) => name !== "search_knowledge"));
     state.manager = opened.manager;
@@ -1725,13 +1775,14 @@ export class RouterManager {
     }
     if (event.type === "tool_execution_end") {
       if (event.toolName === "bash") { state.scriptRevokes?.forEach((revoke) => revoke()); state.scriptRevokes?.clear(); }
-      // 有副作用的调用：失败了先记着，后面同一个对象成功了就划掉
+      const blockedByCard = Boolean(state.cardBlockedTools?.delete(event.toolCallId));
+      // 有副作用的调用：失败了先记着，后面同一个对象成功了就划掉；被等用户卡片拦下的调用不算工具执行失败
       const subject = state.callSubjects?.get(event.toolCallId);
       if (subject) {
         state.callSubjects!.delete(event.toolCallId);
         const label = state.toolLabels!.get(event.toolName)!;
-        if (event.isError) (state.turnCalls ??= new Map()).set(subject, label);
-        else state.turnCalls?.delete(subject);
+        if (event.isError && !blockedByCard) (state.turnCalls ??= new Map()).set(subject, label);
+        else if (!event.isError) state.turnCalls?.delete(subject);
       }
       if (event.toolName === "show_page") {
         const result = event.result as { details?: { path?: string }; content?: { text?: string }[] } | undefined;
@@ -1828,7 +1879,7 @@ export class RouterManager {
       }
       if (state.place.groupId) {
         // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
-        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text)) state.turnDispatched = true;
+        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text, event.message.stopReason)) state.turnDispatched = true;
         return;
       }
       const streaming = state.streaming;
@@ -1845,17 +1896,31 @@ export class RouterManager {
         return;
       }
       // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+      const stopReason = event.message.stopReason;
       const parsed = parseReply(clean);
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
       const interactiveIds: string[] = [];
+      let skippedDueToStop = false;
+      let cardIndex = 0;
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
+        const index = cardIndex;
+        cardIndex += 1;
         if (!cardNeedsRecord(s.card)) return [null];
-        const id = this.recordInlineCard(assistantId, state.place, s.card);
+        if (!cardSegmentCanActivate(s, stopReason)) {
+          if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
+          return [null];
+        }
+        const id = this.recordInlineCard(assistantId, state.place, s.card, { itemId, cardIndex: index, digest: s.digest });
         if (cardIsInteractive(s.card)) interactiveIds.push(id);
         return [id];
       });
-      this.noteCardIssues(state, parsed.issues);
+      const issues = [...parsed.issues];
+      if (skippedDueToStop) {
+        const stopIssue = inlineCardStopIssue(stopReason);
+        if (stopIssue) issues.push(stopIssue);
+      }
+      this.noteCardIssues(state, issues);
       // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
       if (interactiveIds.length) {
         state.turnDispatched = true;
@@ -2445,12 +2510,13 @@ export class RouterManager {
    * 回复正文里写的一张交互卡片：建记录（状态、提交的值都在它上面），不另往时间线加条目——卡片就在那条回复里显示。
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
-  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
+  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"], source?: CardRecord["source"]): string {
     const validated = validateCard(card);
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "assistant", assistantId },
       ...placeFields(place),
+      ...(source ? { source } : {}),
       card: validated.ok ? validated.value.card : card,
       status: "open",
       createdAt: new Date().toISOString(),
@@ -3591,10 +3657,21 @@ export class RouterManager {
     const approvalIds = new Set(
       page.filter((item) => item.kind === "question").map((item) => (item as { approvalId: string }).approvalId),
     );
-    const cardIds = new Set(
-      page.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    const allCards = this.store.cards();
+    const scopedSourceCards = allCards.filter(
+      (card) => card.source && card.owner.type === "assistant" && card.owner.assistantId === assistantId && samePlace(placeOf(card), place),
     );
-    const ids = new Set(page.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
+    const resolvedPage = scopedSourceCards.length
+      ? page.map((item) => {
+        if (item.kind !== "assistant" || item.cards?.length) return item;
+        const recovered = recoverInlineCards(item.id, item.text, scopedSourceCards);
+        return recovered ? { ...item, cards: recovered } : item;
+      })
+      : page;
+    const cardIds = new Set(
+      resolvedPage.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    );
+    const ids = new Set(resolvedPage.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
     const delegations = ids.size ? this.store.delegations().filter((item) => ids.has(item.id)) : [];
     for (const delegation of delegations) {
       for (const id of delegation.jobIds) jobIds.add(id);
@@ -3602,17 +3679,17 @@ export class RouterManager {
     }
     const convKind = place?.topicId ? "topic" : "assistant";
     const convId = place?.topicId ?? assistantId;
-    const pageIds = new Set(page.map((item) => item.id));
+    const pageIds = new Set(resolvedPage.map((item) => item.id));
     const starredIds = pageIds.size
       ? this.store.stars().filter((star) => star.conversation.kind === convKind && star.conversation.id === convId && pageIds.has(star.itemId)).map((star) => star.itemId)
       : [];
     return {
       ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
-      items: page,
+      items: resolvedPage,
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
       drafts: draftIds.size ? this.store.drafts().filter((draft) => draftIds.has(draft.id)) : [],
-      cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),

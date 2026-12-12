@@ -10971,6 +10971,8 @@ main.home { align-items: flex-start; }
 .hc-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--sp-4); }
 .hc-actions.stack { flex-direction: column; align-items: stretch; gap: var(--sp-3); }
 .hc-actions.stack .hob-btn { width: 100%; }
+.hc-invalid-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: var(--r-sm); font-size: 13px; color: var(--text3); cursor: default; user-select: text; }
+.hc-invalid-link-note { font-size: 12px; color: var(--text3); opacity: .85; }
 .hc-quick-choices { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: var(--sp-1); }
 .hc-quick-choices.stack { flex-direction: column; align-items: stretch; gap: var(--sp-3); }
 .hc-quick-choices.stack .hob-btn { width: 100%; justify-content: flex-start; text-align: left; }

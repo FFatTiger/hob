@@ -182,6 +182,8 @@ export interface CardButton extends CardElementBase {
   form_action_type?: "submit" | "reset";
   behaviors?: CardBehavior[];
   confirm?: CardConfirm;
+  /** 链接按钮写了无效地址（如缺协议）：保留链接意图，只显示成不能点的文字，不当作回话动作。 */
+  invalid_url?: string;
 }
 
 export interface CardOverflowOption {
@@ -398,6 +400,16 @@ export interface CardOwnerPlugin {
 
 export type CardOwner = CardOwnerAssistant | CardOwnerPlugin;
 
+/** 回复正文里建出的卡片记录的来源定位：核对页面解析出来的卡和记录是不是同一张，对不上就只读。 */
+export interface CardInlineSource {
+  /** 来源助手消息的条目 id（单聊 a-N、群聊 g-N） */
+  itemId: string;
+  /** 这张卡在该条回复里的卡片序号（从 0 开始） */
+  cardIndex: number;
+  /** 这张卡在回复里的原文摘要 */
+  digest: string;
+}
+
 export interface CardRecord {
   id: string;
   owner: CardOwner;
@@ -405,6 +417,8 @@ export interface CardRecord {
   plugin?: { service: string; callbackTool?: string; pluginName: string; elicitation?: true };
   /** 密钥填写卡（request_secret）：用户输入直接写进服务端凭据，不进入对话。 */
   secret?: { area: string; field: string; label: string };
+  /** 回复正文里建出的卡片来源定位（消息 id、位置、原文摘要）；旧记录可能没有。 */
+  source?: CardInlineSource;
   groupId?: string;
   topicId?: string;
   card: Card;

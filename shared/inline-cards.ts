@@ -6,7 +6,7 @@
  * 宽松原则：写错了不吃亏——能用的部分照常显示，问题记进 issues；不认识的属性忽略，漏了结束标签到结尾补上，
  * 解析不了的部分当普通文字。只有 T 写法；另外代码块里只有一张 `<card>…</card>`、没有别的内容时也当卡片（模型常这么包）。
  */
-import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardItem, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
+import type { Card, CardBadge, CardBadgeTone, CardBarItem, CardBars, CardButton, CardCalloutTone, CardElement, CardInlineSource, CardItem, CardRecord, CardShare, CardShareItem, CardShareStyle, CardStat, CardStatTone, CardTable, CardText, CardTextWithBadges, CardTimeline, CardTimelineEvent, CardTrend, CardTrendPoint, CardTrendSeries, CardTrendStyle } from "./cards.ts";
 
 export interface CardIssue {
   severity: "warning" | "error";
@@ -18,7 +18,19 @@ export interface CardIssue {
 /** 回复切开的一段：文字照旧是气泡，卡片用 CardView。 */
 export type ReplySegment =
   | { type: "text"; text: string }
-  | { type: "card"; card: Card; issues: CardIssue[]; /** 还在写：没闭合、最后一个标签可能没写完 */ streaming: boolean };
+  | {
+      type: "card";
+      card: Card;
+      issues: CardIssue[];
+      /** 还在写：没闭合、最后一个标签可能没写完 */
+      streaming: boolean;
+      /** 卡片是否真的闭合（写了 </card> 或自闭合 <card …/>） */
+      closed: boolean;
+      /** 解析或自动修复是否影响了字段、按钮等交互语义；为 true 时交互部分只读、不建记录 */
+      interactionBroken: boolean;
+      /** 这张卡在回复里的原文摘要，用来与记录里的 source 核对归属 */
+      digest: string;
+    };
 
 export interface ParsedReply {
   segments: ReplySegment[];
@@ -64,6 +76,56 @@ const HR_LINE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/;
 const BLOCK_START = /^\s*(#|[-*+]\s|\d+[.)]\s|\||>|```|~~~|!\[|---|<\w|\+\+\+)/;
 /** 卡片开头的前缀：`<`、`<c`、`<ca`… 或 ```、```x、```xm…（流式时先不进气泡） */
 const PARTIAL_FENCE = /^\s*`{1,3}[a-z]*$/i;
+const HAS_CARD_TAG = /<card(?=[\s/>]|$)/i;
+
+/** 正文里是否可能包含卡片标签（大小写不敏感），流式和落定共用同一入口判定。 */
+export function mayHaveInlineCards(text: string): boolean {
+  return HAS_CARD_TAG.test(text);
+}
+
+/** 计算卡片原文切片的稳定摘要（前后端共用、同步无依赖），用于核对记录与回复里的哪张卡对应。 */
+export function inlineCardDigest(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${normalized.length}`;
+}
+
+/** 核对卡片记录的来源定位是否与当前回复位置和原文摘要完全一致。 */
+export function inlineCardRecordMatches(record: Pick<CardRecord, "source">, expected: CardInlineSource): boolean {
+  const src = record.source;
+  if (!src) return false;
+  return src.itemId === expected.itemId && src.cardIndex === expected.cardIndex && src.digest === expected.digest;
+}
+
+/**
+ * 消息条目缺少 cards 对应表（如写 hob.item.update 前进程退出）时，
+ * 严格按来源消息 id、卡片位置和原文摘要三项补齐对应关系，不凭次序猜。
+ */
+export function recoverInlineCards(
+  itemId: string,
+  text: string,
+  candidates: readonly CardRecord[],
+): (string | null)[] | undefined {
+  if (!candidates.length || !mayHaveInlineCards(text)) return undefined;
+  const forItem = candidates.filter((card) => card.source?.itemId === itemId);
+  if (!forItem.length) return undefined;
+  const cardSegments = parseReply(text).segments.filter(
+    (s): s is Extract<ReplySegment, { type: "card" }> => s.type === "card",
+  );
+  if (!cardSegments.length) return undefined;
+  const recovered = cardSegments.map((seg, cardIndex) => {
+    if (!cardSegmentCanActivate(seg) || !cardNeedsRecord(seg.card)) return null;
+    const match = forItem.find((card) => inlineCardRecordMatches(card, { itemId, cardIndex, digest: seg.digest }));
+    return match ? match.id : null;
+  });
+  return recovered.some((id) => id !== null) ? recovered : undefined;
+}
 
 const BADGE_TONES: Record<string, CardBadgeTone> = {
   success: "success", active: "active", info: "active", running: "active", ok: "success", good: "success", green: "success", done: "success", 完成: "success", 成功: "success", 进行中: "active",
@@ -390,6 +452,7 @@ interface Block {
   text?: string;
   attrs?: AttrMap;
   body?: string;
+  raw?: string;
   closed?: boolean;
   beforeNext?: boolean;
 }
@@ -416,12 +479,13 @@ function splitBlocks(source: string, streaming: boolean): { blocks: Block[]; pen
       if (code.fence && line.next > i) {
         const close = findFenceEnd(src, line.next, code.fence!, code.fenceLen);
         const inner = src.slice(line.next, close?.bodyEnd ?? len).trim();
-        const looksLikeCard = inner.startsWith("<card") || "<card".startsWith(inner) || /^<card[")\s][\s\S]*/.test(inner);
+        const lowerInner = inner.toLowerCase();
+        const looksLikeCard = lowerInner.startsWith("<card") || "<card".startsWith(lowerInner) || /^<card[")\s][\s\S]*/i.test(inner);
         if (close && looksLikeCard) {
           const parsed = cardOnlyInFence(inner);
           if (parsed && (!streaming || close.closed)) {
             pushText(src.slice(textStart, i));
-            blocks.push(parsed);
+            blocks.push({ ...parsed, raw: src.slice(i, close.end) });
             code.fence = null;
             code.fenceLen = 0;
             i = close.end;
@@ -449,7 +513,7 @@ function splitBlocks(source: string, streaming: boolean): { blocks: Block[]; pen
       if (open?.name === "card") {
         const found = open.selfClosing ? { body: "", end: open.end, closed: true, beforeNext: false } : findCardEnd(src, open.end);
         pushText(src.slice(textStart, i));
-        blocks.push({ kind: "card", attrs: open.attrs, body: found.body, closed: found.closed, beforeNext: found.beforeNext });
+        blocks.push({ kind: "card", attrs: open.attrs, body: found.body, raw: src.slice(i, found.end), closed: found.closed, beforeNext: found.beforeNext });
         i = found.end;
         textStart = i;
         continue;
@@ -503,6 +567,7 @@ interface Ctx {
   issues: CardIssue[];
   streaming: boolean;
   auto: number;
+  interactionBroken: boolean;
 }
 
 function issue(ctx: Ctx, code: string, message: string, severity: CardIssue["severity"] = "warning"): void {
@@ -535,6 +600,10 @@ export function badgeToneName(raw: string | undefined): CardBadgeTone {
 function statTrend(ctx: Ctx, raw: string | undefined): number[] | undefined {
   const trimmed = trim(raw);
   if (!trimmed) return undefined;
+  if (!ctx.streaming && (/[|｜,，;；]\s*[|｜,，;；]|^[|｜,，;；]|[|｜,，;；]$/.test(trimmed))) {
+    issue(ctx, "stat_trend_empty_slot", `<stat> 的 trend 里有空位（${trimmed}），可能改变数值对应的位置；请去掉空位或改用列表`);
+    ctx.interactionBroken = true;
+  }
   const tokens = trimmed.split(/[|｜,，;；\s]+/).map((item) => item.trim()).filter(Boolean);
   const values = tokens.map((token) => parseNumericToken(token)?.num);
   const bad = tokens.filter((_, idx) => values[idx] === undefined);
@@ -702,8 +771,25 @@ type Button = Extract<CardElement, { tag: "button" }>;
 const isField = (el: CardElement): el is Field =>
   ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag);
 
+export type CardButtonAction =
+  | { kind: "link"; url: string }
+  | { kind: "invalid_link"; rawUrl: string }
+  | { kind: "action" };
+
+/** 按钮的统一行为判定：分类和点击共用。链接优先于 submit，无效链接保留链接意图，不当作回话动作。 */
+export function cardButtonAction(button: Pick<CardButton, "behaviors" | "invalid_url">): CardButtonAction {
+  if (typeof button.invalid_url === "string") {
+    return { kind: "invalid_link", rawUrl: button.invalid_url };
+  }
+  const url = button.behaviors?.find((b) => b.type === "open_url")?.default_url;
+  if (url !== undefined) {
+    return HTTP_URL.test(url) ? { kind: "link", url } : { kind: "invalid_link", rawUrl: url };
+  }
+  return { kind: "action" };
+}
+
 const isActionButton = (button: Button): boolean =>
-  button.form_action_type === "submit" || !button.behaviors?.some((b) => b.type === "open_url");
+  cardButtonAction(button).kind === "action";
 
 /** 递归收集字段和按钮 */
 function collect(elements: CardElement[], fields: Field[], buttons: Button[]): void {
@@ -727,37 +813,52 @@ function fieldName(ctx: Ctx, attrs: AttrMap, tag: string): string {
   return name;
 }
 
-interface RawEl {
-  el: CardElement;
-  /** 排序用：字段和按钮归到各自的位置 */
-  kind: "normal" | "field" | "button" | "item";
-}
-
 function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | null {
   unknownAttrs(ctx, "button", attrs);
   const label = trim(inner) ?? trim(attrStr(attrs, "text"));
   if (!label) {
     issue(ctx, "empty_button", "<button> 没写按钮文字，已忽略");
+    ctx.interactionBroken = true;
     return null;
   }
-  let url = trim(attrStr(attrs, "url"));
-  if (url && !HTTP_URL.test(url)) {
-    issue(ctx, "invalid_url", `按钮「${label}」的 url 不是 http(s)://，已去掉`);
-    url = undefined;
-  }
+  const hasUrl = Object.prototype.hasOwnProperty.call(attrs, "url");
+  const rawUrl = trim(attrStr(attrs, "url"));
+  const hasSubmit = attrFlag(attrs, "submit");
+  const action = trim(attrStr(attrs, "action"));
   const variant = trim(attrStr(attrs, "variant"))?.toLowerCase();
   let type: CardButton["type"] | undefined;
   if (attrFlag(attrs, "danger") || variant === "danger") type = "danger";
   else if (attrFlag(attrs, "primary") || variant === "primary") type = "primary_filled";
   else if (attrFlag(attrs, "ghost") || variant === "text" || variant === "ghost") type = "text";
   else if (variant && variant !== "secondary" && variant !== "default") issue(ctx, "invalid_variant", `<button> 的 variant="${variant}" 不认识，按次要按钮显示（可选 primary、secondary、text、danger）`);
-  const action = trim(attrStr(attrs, "action"));
+  if (hasUrl) {
+    if (hasSubmit || action) {
+      const conflict = hasSubmit && action ? "submit 和 action" : hasSubmit ? "submit" : "action";
+      issue(ctx, "button_url_submit_conflict", `按钮「${label}」同时写了 url 和 ${conflict}：链接只打开网址、不会提交表单或回传动作，已按链接处理`);
+      ctx.interactionBroken = true;
+    }
+    if (rawUrl && HTTP_URL.test(rawUrl)) {
+      return {
+        tag: "button",
+        text: label,
+        ...(type ? { type } : {}),
+        behaviors: [{ type: "open_url" as const, default_url: rawUrl }],
+      };
+    }
+    issue(ctx, "invalid_url", `按钮「${label}」的 url${rawUrl ? `「${rawUrl}」` : ""}不是 http(s)://，已显示成不能点的文字，不会提交`);
+    return {
+      tag: "button",
+      text: label,
+      ...(type ? { type } : {}),
+      invalid_url: rawUrl ?? "",
+    };
+  }
   return {
     tag: "button",
     text: label,
     ...(type ? { type } : {}),
-    ...(attrFlag(attrs, "submit") ? { form_action_type: "submit" as const } : {}),
-    ...(url ? { behaviors: [{ type: "open_url" as const, default_url: url }] } : action ? { behaviors: [{ type: "callback" as const, value: { action } }] } : {}),
+    ...(hasSubmit ? { form_action_type: "submit" as const } : {}),
+    ...(action ? { behaviors: [{ type: "callback" as const, value: { action } }] } : {}),
   };
 }
 
@@ -1058,14 +1159,18 @@ function trendStyle(ctx: Ctx, raw: string | undefined): CardTrendStyle {
   return mapped;
 }
 
-/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分。 */
-const splitTrendList = (raw: string | undefined): string[] => {
+/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分；同时记下是否折叠了空位。 */
+const splitTrendRaw = (raw: string | undefined): { items: string[]; hasEmptySlot: boolean } => {
   const trimmed = raw?.trim();
-  if (!trimmed) return [];
-  if (/[|｜;；]/.test(trimmed)) return trimmed.split(/[|｜;；]+/).map((item) => item.trim()).filter(Boolean);
+  if (!trimmed) return { items: [], hasEmptySlot: false };
+  if (/[|｜;；]/.test(trimmed)) {
+    const parts = trimmed.split(/[|｜;；]/).map((item) => item.trim());
+    return { items: parts.filter(Boolean), hasEmptySlot: parts.some((item) => !item) };
+  }
   // 整串就是一个带千分位的数（如 1,240）时不拆
-  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return [trimmed];
-  return trimmed.split(/[,，]+/).map((item) => item.trim()).filter(Boolean);
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return { items: [trimmed], hasEmptySlot: false };
+  const parts = trimmed.split(/[,，]/).map((item) => item.trim());
+  return { items: parts.filter(Boolean), hasEmptySlot: parts.some((item) => !item) };
 };
 
 interface RawTrendEntry { label?: string; token: string }
@@ -1100,7 +1205,9 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
   const title = trim(attrStr(attrs, "title", "label"));
   const unit = trim(attrStr(attrs, "unit"));
   const style = trendStyle(ctx, trim(attrStr(attrs, "style", "type")));
-  let labels = splitTrendList(attrStr(attrs, "labels"));
+  const parsedLabels = splitTrendRaw(attrStr(attrs, "labels"));
+  let labels = parsedLabels.items;
+  let hasEmptySlot = parsedLabels.hasEmptySlot;
   const series: RawTrendSeries[] = [];
   const loosePoints: Array<{ label?: string; token: string; series?: string }> = [];
 
@@ -1118,9 +1225,12 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
         }
         unknownAttrs(ctx, "series", child.attrs);
         const seriesLabel = trim(attrStr(child.attrs, "label", "name", "title"));
-        const seriesLabels = splitTrendList(attrStr(child.attrs, "labels"));
-        if (!labels.length && seriesLabels.length) labels = seriesLabels;
-        const values = splitTrendList(attrStr(child.attrs, "values"));
+        const parsedSeriesLabels = splitTrendRaw(attrStr(child.attrs, "labels"));
+        if (parsedSeriesLabels.hasEmptySlot) hasEmptySlot = true;
+        if (!labels.length && parsedSeriesLabels.items.length) labels = parsedSeriesLabels.items;
+        const parsedValues = splitTrendRaw(attrStr(child.attrs, "values"));
+        if (parsedValues.hasEmptySlot) hasEmptySlot = true;
+        const values = parsedValues.items;
         const points = values.length ? [] : trendPointEntries(cInner, ctx);
         series.push({
           ...(seriesLabel ? { label: seriesLabel } : {}),
@@ -1163,8 +1273,14 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
     }
     if (named) issue(ctx, "trend_series_points", "<trend> 里用 <point series=\"名字\"> 分了几条线，已兼容；规范写法是 <series label=\"名字\" values=\"12|15|11\" />");
   } else if (!series.length) {
-    const values = splitTrendList(attrStr(attrs, "values"));
-    if (values.length) series.push({ entries: values.map((token): RawTrendEntry => ({ token })) });
+    const parsedValues = splitTrendRaw(attrStr(attrs, "values"));
+    if (parsedValues.hasEmptySlot) hasEmptySlot = true;
+    if (parsedValues.items.length) series.push({ entries: parsedValues.items.map((token): RawTrendEntry => ({ token })) });
+  }
+
+  if (hasEmptySlot && !ctx.streaming) {
+    issue(ctx, "trend_empty_slot", "<trend> 的 labels 或 values 里有空位，折叠后会改变数值对应的位置；缺测请写清或改用列表");
+    ctx.interactionBroken = true;
   }
 
   if (!series.length || series.every((item) => !item.entries.length)) {
@@ -1175,6 +1291,7 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
   const bad: string[] = [];
   const points: CardTrendSeries[] = [];
   let labelsShort = false;
+  let labelsLong = false;
   for (const raw of series) {
     const built: CardTrendPoint[] = [];
     raw.entries.forEach((entry, idx) => {
@@ -1183,12 +1300,21 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
       if (!parsed) bad.push(`${label}=${entry.token || "（空）"}`);
       else built.push({ label, value: parsed.num, ...(parsed.raw ? { raw_value: parsed.raw } : {}) });
     });
-    if (raw.entries.some((entry) => entry.label === undefined) && labels.length < raw.entries.length) labelsShort = true;
+    const usesOuterLabels = raw.entries.some((entry) => entry.label === undefined);
+    if (usesOuterLabels && labels.length < raw.entries.length) labelsShort = true;
+    if (usesOuterLabels && labels.length > raw.entries.length) labelsLong = true;
     points.push({ ...(raw.label ? { label: raw.label } : {}), points: built });
   }
   if (labelsShort) {
     if (!labels.length) issue(ctx, "trend_labels_missing", '<trend> 没写 labels（横轴的时间），已用序号顶替；写成 labels="1月|2月|3月"');
-    else issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+    else {
+      issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+      if (!ctx.streaming) ctx.interactionBroken = true;
+    }
+  }
+  if (labelsLong && !ctx.streaming) {
+    issue(ctx, "trend_labels_mismatch", "<trend> 的 labels 比数据点多，数值和标签位置可能对不上；labels 用 | 隔开，和点一样多");
+    ctx.interactionBroken = true;
   }
   if (bad.length) {
     issue(ctx, "trend_invalid_values", `<trend> 里有不是数字的值（${bad.join("、")}），没法画图，已按条目列出；value 请填数字`);
@@ -1324,16 +1450,16 @@ function trendPointEntries(inner: string, ctx: Ctx): Array<{ label?: string; tok
 
 /** 卡片正文 → 组件；字段名去重、缺提交按钮补一个、多个主按钮留第一个。 */
 function parseBody(body: string, ctx: Ctx): CardElement[] {
-  const raw: RawEl[] = [];
+  const raw: CardElement[] = [];
   let prose = "";
   let i = 0;
   const len = body.length;
   const code = new CodeTracker(body);
   const flushProse = () => {
-    if (prose.trim()) raw.push(...parseProse(prose, ctx).map((el) => ({ el, kind: "normal" as const })));
+    if (prose.trim()) raw.push(...parseProse(prose, ctx));
     prose = "";
   };
-  const push = (el: CardElement, kind: RawEl["kind"] = "normal") => raw.push({ el, kind });
+  const push = (el: CardElement) => raw.push(el);
 
   while (i < len) {
     const line = code.line(i);
@@ -1381,7 +1507,10 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
       const readInner = (): { inner: string; next: number; closed: boolean } => {
         if (open.selfClosing) return { inner: "", next: open.end, closed: true };
         const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
-        if (!found.closed && !ctx.streaming) issue(ctx, "missing_close_tag", `<${open.name}> 缺少结束标签 </${open.name}>，已自动补齐`);
+        if (!found.closed && !ctx.streaming) {
+          issue(ctx, "missing_close_tag", `<${open.name}> 缺少结束标签 </${open.name}>，已自动补齐`);
+          if (open.name === "button" || open.name === "form") ctx.interactionBroken = true;
+        }
         return { inner: found.body, next: found.end, closed: found.closed };
       };
       // 单行控件常写成 `<stat … />` 或 `<stat …>` 不闭合：后面没有同一标签的配对就当自闭合
@@ -1470,9 +1599,12 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const aside = [badge, value, childButton].filter((x) => x !== undefined);
           if (aside.length > 1) {
             issue(ctx, "item_aside_conflict", `<item title="${title ?? ""}"> 右侧只能放一样：badge、value 或子 <button> 三选一，现在写了 ${aside.length} 样，只显示第一样`);
+            if (childButton && aside[0] !== childButton) ctx.interactionBroken = true;
           }
-          if (!title) issue(ctx, "item_missing_title", "<item> 没写 title，已忽略");
-          else {
+          if (!title) {
+            issue(ctx, "item_missing_title", "<item> 没写 title，已忽略");
+            if (childButton) ctx.interactionBroken = true;
+          } else {
             const iconValue = icon(ctx, attrStr(open.attrs, "icon"));
             const thumb = trim(attrStr(open.attrs, "thumb"));
             if (thumb && !IMAGE_URL.test(thumb)) issue(ctx, "invalid_thumb_url", `<item title="${title}"> 的 thumb 不是 https:// 地址，已忽略`);
@@ -1483,7 +1615,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
               ...(iconValue ? { icon: iconValue } : {}),
               ...(thumb && IMAGE_URL.test(thumb) ? { thumb } : {}),
               ...(aside[0] !== undefined ? (badge ? { badge } : value ? { value } : { button: aside[0] as CardButton }) : {}),
-            }, "item");
+            });
           }
           i = next;
           continue;
@@ -1709,7 +1841,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
                 title: part.label || "—",
                 ...(part.note ? { description: part.note } : {}),
                 ...(displayVal ? { value: displayVal } : {}),
-              }, "item");
+              });
             }
           } else {
             const shareEl: CardShare = {
@@ -1735,7 +1867,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const note = trim(attrStr(open.attrs, "sub", "note", "description")) ?? (attrLabel ? trim(inner) : undefined);
           const val = trim(attrStr(open.attrs, "value"));
           if (label) {
-            push({ tag: "item", title: label, ...(note ? { description: note } : {}), ...(val ? { value: val } : {}) }, "item");
+            push({ tag: "item", title: label, ...(note ? { description: note } : {}), ...(val ? { value: val } : {}) });
           }
           i = next;
           continue;
@@ -1797,7 +1929,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           // 落单的 <col>（不在 columns 里）：里面的东西照常解析，容器本身丢掉
           const { inner, next } = readInner();
           flushProse();
-          for (const el of parseBody(inner, ctx)) raw.push({ el, kind: isField(el) ? "field" : el.tag === "button" ? "button" : "normal" });
+          raw.push(...parseBody(inner, ctx));
           i = next;
           continue;
         }
@@ -1825,7 +1957,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           flushProse();
           const { inner, next } = readInner();
           const btn = buildButton(ctx, open.attrs, inner.trim());
-          if (btn) push(btn, "button");
+          if (btn) push(btn);
           i = next;
           continue;
         }
@@ -1836,6 +1968,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const type = trim(attrStr(open.attrs, "type"))?.toLowerCase() ?? "text";
           if (type === "password") {
             issue(ctx, "assistant_password_forbidden", `<input name="${attrStr(open.attrs, "name") ?? ""}"> 写了 type="password"：助手写的卡片里不能放密码框，密码和密钥这类值交给插件的卡片收（比如密码管理插件），这个字段已去掉`, "error");
+            ctx.interactionBroken = true;
             i = next;
             continue;
           }
@@ -1858,7 +1991,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             ...(max !== undefined ? { max } : {}),
             ...(inputType !== "text" ? { input_type: inputType } : {}),
             ...(attrFlag(open.attrs, "required") ? { required: true } : {}),
-          }, "field");
+          });
           i = next;
           continue;
         }
@@ -1875,6 +2008,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const label = trim(attrStr(open.attrs, "label"));
           if (!options.length) {
             issue(ctx, "choice_missing_options", `<choice> 没写 options（写成 options="选项1|选项2"），按普通文字显示`);
+            ctx.interactionBroken = true;
             if (label) prose += `${label}\n`;
             i = next;
             continue;
@@ -1890,7 +2024,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const placeholder = trim(attrStr(open.attrs, "placeholder"));
           push(multiple
             ? { tag: "multi_select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_options: defaults } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}) }
-            : { tag: "select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_option: defaults[0]! } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}), ...(allowCustom ? { allow_custom: true, custom_placeholder: trim(attrStr(open.attrs, "custom-placeholder")) ?? placeholder } : {}) }, "field");
+            : { tag: "select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_option: defaults[0]! } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}), ...(allowCustom ? { allow_custom: true, custom_placeholder: trim(attrStr(open.attrs, "custom-placeholder")) ?? placeholder } : {}) });
           i = next;
           continue;
         }
@@ -1909,7 +2043,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             ? { tag: "date_picker", ...base, ...(defaultValue ? { initial_date: defaultValue } : {}) }
             : open.name === "time"
               ? { tag: "picker_time", ...base, ...(defaultValue ? { initial_time: defaultValue } : {}) }
-              : { tag: "picker_datetime", ...base, ...(defaultValue ? { initial_datetime: defaultValue } : {}) }, "field");
+              : { tag: "picker_datetime", ...base, ...(defaultValue ? { initial_datetime: defaultValue } : {}) });
           i = next;
           continue;
         }
@@ -1921,7 +2055,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           unknownAttrs(ctx, "toggle", open.attrs);
           const name = fieldName(ctx, open.attrs, "toggle");
           const label = trim(attrStr(open.attrs, "label")) ?? trim(inner) ?? name;
-          push({ tag: "checker", name, text: label, ...(attrFlag(open.attrs, "checked") ? { checked: true } : {}) }, "field");
+          push({ tag: "checker", name, text: label, ...(attrFlag(open.attrs, "checked") ? { checked: true } : {}) });
           i = next;
           continue;
         }
@@ -1944,6 +2078,9 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             prose += readable || open.raw;
           } else {
             const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
+            if (found.closed && /<(?:input|choice|select|multiselect|date|time|datetime|toggle|checkbox|button|form)(?=[\s/>]|$)/i.test(found.body)) {
+              ctx.interactionBroken = true;
+            }
             prose += (found.closed ? found.body.trim() : open.raw);
             if (found.closed) { i = found.end; continue; }
           }
@@ -1959,7 +2096,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
 
   // 字段名去重（整个卡片范围内）
   const fields: Field[] = [];
-  collect(raw.map((r) => r.el), fields, []);
+  collect(raw, fields, []);
   const seen = new Set<string>();
   for (const f of fields) {
     const name = f.name;
@@ -1973,7 +2110,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
     }
     seen.add(f.name!);
   }
-  return raw.map((r) => r.el);
+  return raw;
 }
 
 function parseOptionChildren(inner: string): Array<{ text: string; value: string }> {
@@ -2023,52 +2160,81 @@ function finalizeForm(ctx: Ctx, elements: CardElement[], top = false): void {
   }
 }
 
-/** 快捷提问：只有一道单选、没有别的字段、也没有动作按钮，选项画成按钮，点一个就是回答。 */
-export function cardIsQuickChoice(card: Card): boolean {
+export type CardKind = "display" | "live" | "quick_choice" | "question";
+
+/** 一次遍历把卡片分成四类：问题卡（有动作按钮）、快捷提问（仅一道单选无动作按钮）、活卡片（其余有字段无动作按钮）、纯展示。 */
+export function classifyCard(card: Card): CardKind {
   const fields: Field[] = [];
   const buttons: Button[] = [];
   collect(card.body.elements, fields, buttons);
-  return fields.length === 1 && fields[0]!.tag === "select_static" && !buttons.some(isActionButton);
+  if (buttons.some(isActionButton)) return "question";
+  if (fields.length === 1 && fields[0]!.tag === "select_static") return "quick_choice";
+  if (fields.length > 0) return "live";
+  return "display";
 }
+
+/** 快捷提问：只有一道单选、没有别的字段、也没有动作按钮，选项画成按钮，点一个就是回答。 */
+export const cardIsQuickChoice = (card: Card): boolean => classifyCard(card) === "quick_choice";
 
 /** 活卡片：有字段、没有动作按钮，且不是快捷提问；永远不定格，随时存值。 */
-export function cardIsLive(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  if (!fields.length || buttons.some(isActionButton)) return false;
-  return !(fields.length === 1 && fields[0]!.tag === "select_static");
-}
+export const cardIsLive = (card: Card): boolean => classifyCard(card) === "live";
 
 /** 卡片里有没有动作按钮（不含纯打开链接的按钮）。 */
-export function cardHasActionButtons(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  return buttons.some(isActionButton);
-}
+export const cardHasActionButtons = (card: Card): boolean => classifyCard(card) === "question";
 
 /** 卡片是否要这一轮停下来等用户：有动作按钮（问题卡）或快捷提问。活卡片不让这一轮停下。 */
-export function cardIsInteractive(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  if (buttons.some(isActionButton)) return true;
-  return fields.length === 1 && fields[0]!.tag === "select_static";
-}
+export const cardIsInteractive = (card: Card): boolean => {
+  const kind = classifyCard(card);
+  return kind === "question" || kind === "quick_choice";
+};
 
 /** 卡片是否需要在服务端建记录：问题卡、快捷提问、活卡片都要；纯展示卡不需要。 */
-export function cardNeedsRecord(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  return fields.length > 0 || buttons.some(isActionButton);
+export const cardNeedsRecord = (card: Card): boolean => classifyCard(card) !== "display";
+
+/** 这一轮的结束原因是否属于异常中断（超长、中止、出错）：异常结束时卡片交互部分一律只读。 */
+export function isAbnormalStopReason(stopReason?: string): boolean {
+  return stopReason === "length" || stopReason === "aborted" || stopReason === "error";
+}
+
+/** 一张已解析的卡片是否可以启用交互记录：这一轮正常结束、卡片真的闭合、且没有破坏交互语义的解析错误。 */
+export function cardSegmentCanActivate(
+  segment: Extract<ReplySegment, { type: "card" }>,
+  stopReason?: string,
+): boolean {
+  return !isAbnormalStopReason(stopReason) && segment.closed && !segment.interactionBroken;
+}
+
+/** 这一轮因异常结束而把交互卡片降为只读时，给下一轮看的写法反馈。 */
+export function inlineCardStopIssue(stopReason?: string): CardIssue | null {
+  if (stopReason === "length") {
+    return {
+      severity: "warning",
+      code: "turn_truncated_length",
+      message: "上一条回复因输出达到长度上限而中断，里面的交互卡片已按只读显示、未启用操作；下次写精简一点并完整写出 </card>",
+    };
+  }
+  if (stopReason === "aborted") {
+    return {
+      severity: "warning",
+      code: "turn_aborted",
+      message: "上一条回复中途被中断，里面的交互卡片已按只读显示、未启用操作",
+    };
+  }
+  if (stopReason === "error") {
+    return {
+      severity: "warning",
+      code: "turn_error",
+      message: "上一条回复生成出错中断，里面的交互卡片已按只读显示、未启用操作",
+    };
+  }
+  return null;
 }
 
 function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment, { type: "card" }> {
-  const ctx: Ctx = { issues: [], streaming: streaming && !block.closed, auto: 0 };
+  const ctx: Ctx = { issues: [], streaming: streaming && !block.closed, auto: 0, interactionBroken: false };
   const open = streaming && !block.closed;
-  if (!block.closed && !open) issue(ctx, "unclosed_card", block.beforeNext ? "上一张卡片缺少 </card>，已在新卡片前补上" : "卡片缺少结束标签 </card>，已补到回复结尾");
+  const closed = Boolean(block.closed);
+  if (!closed && !open) issue(ctx, "unclosed_card", block.beforeNext ? "上一张卡片缺少 </card>，已在新卡片前补上" : "卡片缺少结束标签 </card>，已补到回复结尾");
   unknownAttrs(ctx, "card", block.attrs ?? {});
   let body = block.body ?? "";
   if (open) body = trimPartialTag(body);
@@ -2096,7 +2262,23 @@ function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment,
     ...(title ? { header: { title, ...(subtitle ? { subtitle } : {}), ...(badge ? { badge } : {}) } } : {}),
     body: { elements },
   };
-  return { type: "card", card, issues: ctx.issues, streaming: open };
+  if (!open && cardNeedsRecord(card)) {
+    if (!closed) {
+      const unclosed = ctx.issues.find((entry) => entry.code === "unclosed_card");
+      if (unclosed) unclosed.message += "；交互部分已按只读显示、未启用操作";
+    } else if (ctx.interactionBroken) {
+      issue(ctx, "interaction_readonly", "卡片里有字段或按钮解析异常，交互部分已按只读显示、未启用操作");
+    }
+  }
+  return {
+    type: "card",
+    card,
+    issues: ctx.issues,
+    streaming: open,
+    closed,
+    interactionBroken: ctx.interactionBroken,
+    digest: inlineCardDigest(block.raw ?? ""),
+  };
 }
 
 /** 解析一条回复（完整或流式中）：切成文字段和卡片段，收齐写法问题。 */

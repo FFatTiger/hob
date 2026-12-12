@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { parseReply, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
@@ -375,6 +375,153 @@ describe("426-3: 大小写统一入口与记录来源核对", () => {
       expect((mismatchedReply.cards ?? []).filter(Boolean)).toEqual([]);
     } finally {
       hob.close();
+    }
+  });
+});
+
+describe("426-4: 写完等用户的卡，这一轮就停", () => {
+  it("单聊里同一条消息写了按钮卡又调多个工具：工具不执行、每个调用都给工具结果说明原因、这一轮结束", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const cardReply = '<card title="确认发布"><button primary>发布</button><button>取消</button></card>';
+      hob.faux.setResponses([
+        fauxAssistantMessage(
+          [
+            { type: "text", text: cardReply },
+            fauxToolCall("set_rule", { text: "不应写入的规则" }),
+            fauxToolCall("update_todos", { items: [{ text: "不应写入的待办", status: "todo" }] }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        text("如果第二轮跑了，这句话就会出现"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "准备发布" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.cards?.length));
+
+      // 第二轮没有开始
+      expect(hob.faux.state.callCount).toBe(1);
+      // 工具都没有执行
+      expect(hob.runtime.store.rules("hob")).toEqual([]);
+      expect(hob.runtime.store.state("hob").todos ?? []).toEqual([]);
+      // 卡片照常建好且可操作
+      const page = hob.runtime.router.items("hob");
+      expect(page.cards).toHaveLength(1);
+      expect(page.cards![0]?.status).toBe("open");
+      // 时间线上没有误报工具执行失败
+      expect(page.items.some((item) => item.kind === "note" && item.text.includes("执行失败"))).toBe(false);
+      // 会话文件里每个 toolCall 都有对应的 toolResult，写明正在等用户回应卡片、未执行
+      const entries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      const toolResults = entries.filter((entry) => entry.type === "message" && entry.message?.role === "toolResult");
+      expect(toolResults).toHaveLength(2);
+      for (const tr of toolResults) {
+        const resultText = tr.message.content.map((p: { text?: string }) => p.text ?? "").join("");
+        expect(resultText).toContain("等");
+        expect(resultText).toContain("没有执行");
+      }
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("快捷提问卡同一条消息里调工具也会被挡住并停轮", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      hob.faux.setResponses([
+        fauxAssistantMessage(
+          [
+            { type: "text", text: '<card title="选环境"><choice name="env" options="测试|正式" /></card>' },
+            fauxToolCall("set_rule", { text: "不应写入" }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        text("不应进入第二轮"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "选一下环境" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && item.cards?.length));
+
+      expect(hob.faux.state.callCount).toBe(1);
+      expect(hob.runtime.store.rules("hob")).toEqual([]);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("群聊里成员同一条消息写了按钮卡又调工具：工具不执行、这一轮结束", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const grp = hob.runtime.groups.create({ name: "发布群", purpose: "发布确认", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([
+        fauxAssistantMessage(
+          [
+            { type: "text", text: '<card title="群里确认"><button primary>同意</button></card>' },
+            fauxToolCall("set_rule", { text: "群里不应执行的规则" }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        text("群里不应进入第二轮"),
+      ]);
+      await hob.runtime.groups.send(grp.id, { text: "帮我确认下" });
+      await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && !item.streaming));
+      await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+
+      expect(hob.faux.state.callCount).toBe(1);
+      expect(hob.runtime.store.group(grp.id)?.rules ?? []).toEqual([]);
+      const grpPage = hob.runtime.groups.items(grp.id);
+      expect(grpPage.cards).toHaveLength(1);
+      expect(grpPage.cards![0]?.groupId).toBe(grp.id);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("对照：纯展示卡和活卡片同一条消息里调工具不受影响，工具照常执行并继续下一轮", async () => {
+    // 1. 纯展示卡 + 工具调用
+    {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        hob.faux.setResponses([
+          fauxAssistantMessage(
+            [
+              { type: "text", text: '<card title="概览"><stat label="在线" value="12" /></card>' },
+              fauxToolCall("set_rule", { text: "展示卡后的规则照常写入" }),
+            ],
+            { stopReason: "toolUse" },
+          ),
+          text("已把规则记下。"),
+        ]);
+        await hob.runtime.router.send("hob", { text: "看下概览" });
+        await hob.runtime.router.waitIdle("hob");
+        expect(hob.faux.state.callCount).toBe(2);
+        expect(hob.runtime.store.rules("hob").map((r) => r.text)).toEqual(["展示卡后的规则照常写入"]);
+      } finally {
+        hob.close();
+      }
+    }
+
+    // 2. 活卡片 + 工具调用
+    {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        hob.faux.setResponses([
+          fauxAssistantMessage(
+            [
+              { type: "text", text: '<card title="检查清单"><toggle name="a" label="配置" /><toggle name="b" label="备份" /></card>' },
+              fauxToolCall("set_rule", { text: "活卡片后的规则照常写入" }),
+            ],
+            { stopReason: "toolUse" },
+          ),
+          text("清单已备好。"),
+        ]);
+        await hob.runtime.router.send("hob", { text: "列个清单" });
+        await hob.runtime.router.waitIdle("hob");
+        expect(hob.faux.state.callCount).toBe(2);
+        expect(hob.runtime.store.rules("hob").map((r) => r.text)).toEqual(["活卡片后的规则照常写入"]);
+        expect(hob.runtime.store.cards()).toHaveLength(1);
+      } finally {
+        hob.close();
+      }
     }
   });
 });

@@ -2153,6 +2153,38 @@ export interface DesktopScreen {
   lastActiveAt: string | null;
   isolated?: boolean;
   ephemeral?: boolean;
+  managedAppsRunning?: number;
+  managedAppsTotal?: number;
+  managedAppNames?: string[];
+}
+
+export type DesktopAppRestartPolicy = "on-failure" | "always" | "never";
+export type DesktopAppStatus = "running" | "restarting" | "stopped" | "failed";
+
+export interface DesktopAppLogLine {
+  at: Iso;
+  stream: "stdout" | "stderr";
+  text: string;
+}
+
+export interface DesktopAppSummary {
+  id: string;
+  name: string;
+  screenId: string;
+  command: string;
+  cwd: string;
+  autostart: boolean;
+  restartPolicy: DesktopAppRestartPolicy;
+  desiredState: "running" | "stopped";
+  status: DesktopAppStatus;
+  pid: number | null;
+  startedAt: Iso | null;
+  restartCount: number;
+  lastExitCode: number | null;
+  lastSignal: string | null;
+  lastError: string | null;
+  createdAt: Iso;
+  updatedAt: Iso;
 }
 
 export interface DesktopScreenUser { assistantId: string; jobId?: string; place: Place }

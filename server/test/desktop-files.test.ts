@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleScreenFilesRequest, removeScreenFiles } from "../../desktop/desktopd/screen-files.mjs";
 import { setLocale } from "../../shared/i18n.ts";
@@ -13,11 +14,14 @@ import {
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_SCREEN_FILES_BYTES,
   DESKTOP_FILES_CAPABILITY,
+  MULTIPART_HARD_MAX_BYTES,
   UPGRADE_DESKTOP_FILES_ERROR,
   deleteScreenFile,
   listScreenFiles,
+  multipartRequestLimitBytes,
   pullFileFromScreen,
   pushFileToScreen,
+  sanitizeUploadFilename,
 } from "../src/desktop-files.ts";
 import { MULTI_SCREEN_CAPABILITIES } from "../src/desktop-screens.ts";
 import { DesktopToolSession, desktopScreenUsers } from "../src/desktop-tools.ts";
@@ -661,14 +665,21 @@ describe("desktop-files service & desktop_files tool", () => {
         await session.dispose();
       }
 
-      // transcript 与 router-activity 标签核对（中英文）
+      // transcript 与 router-activity 标签核对（中英文 + 空字符串兜底）
       expect(toolTitle("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
       expect(toolTitle("desktop_files", { action: "push", local_path: "/tmp/work/report.pdf" })).toBe("桌面 · 上传 report.pdf");
+      expect(toolTitle("desktop_files", { action: "push", local_path: "", remote_path: "inbox/fallback.pdf" })).toBe("桌面 · 上传 fallback.pdf");
+      expect(toolTitle("desktop_files", { action: "push", local_path: "   ", remote_path: "/data/files/hob/inbox/notes.txt" })).toBe("桌面 · 上传 notes.txt");
+      expect(toolTitle("desktop_files", { action: "push", local_path: "", remote_path: "" })).toBe("桌面 · 上传文件");
       expect(toolTitle("desktop_files", { action: "pull", remote_path: "/data/files/hob/downloads/data.csv" })).toBe("桌面 · 拉取 data.csv");
+      expect(toolTitle("desktop_files", { action: "pull", remote_path: "", local_path: "/tmp/out.csv" })).toBe("桌面 · 拉取 out.csv");
+      expect(toolTitle("desktop_files", { action: "pull", remote_path: "  ", local_path: "" })).toBe("桌面 · 拉取文件");
       expect(toolTitle("desktop_files", { action: "delete", remote_path: "inbox/old.txt" })).toBe("桌面 · 删除文件");
       expect(activityLabel("desktop_files", { action: "list" })).toBe("桌面 · 列出文件");
       expect(activityLabel("desktop_files", { action: "push", local_path: "a/b.png" })).toBe("桌面 · 上传 b.png");
+      expect(activityLabel("desktop_files", { action: "push", local_path: "", remote_path: "inbox/a.png" })).toBe("桌面 · 上传 a.png");
       expect(activityLabel("desktop_files", { action: "pull", remote_path: "downloads/c.pdf" })).toBe("桌面 · 拉取 c.pdf");
+      expect(activityLabel("desktop_files", { action: "pull", remote_path: "", local_path: "/tmp/b.pdf" })).toBe("桌面 · 拉取 b.pdf");
       expect(activityLabel("desktop_files", { action: "delete", remote_path: "inbox/d.txt" })).toBe("桌面 · 删除文件");
 
       setLocale("en");
@@ -860,6 +871,514 @@ describe("desktop-files service & desktop_files tool", () => {
       expect(delProtected.status).toBe(400);
     } finally {
       await smallLimitDesktopd.close();
+      hob.close();
+    }
+  });
+
+  it("真实本地 HTTP 服务：multipart 有无 Content-Length 均强制有界预算、超限返回 413 且无残留、空文件名按备选头兜底", async () => {
+    // 1. 预算公式校验：按单文件上限 + 少量开销并设硬封顶，绝不拿 1 GiB 整屏磁盘配额当内存预算
+    const defaultBudget = multipartRequestLimitBytes({
+      maxFileBytes: DEFAULT_MAX_FILE_BYTES,
+      maxScreenFilesBytes: DEFAULT_MAX_SCREEN_FILES_BYTES,
+    });
+    expect(defaultBudget).toBe(MULTIPART_HARD_MAX_BYTES);
+    expect(defaultBudget).toBeGreaterThan(DEFAULT_MAX_FILE_BYTES);
+    expect(defaultBudget).toBeLessThan(DEFAULT_MAX_SCREEN_FILES_BYTES / 8);
+
+    expect(multipartRequestLimitBytes({
+      maxFileBytes: 500 * 1024 * 1024,
+      maxScreenFilesBytes: 2 * 1024 * 1024 * 1024,
+    })).toBe(MULTIPART_HARD_MAX_BYTES);
+
+    const smallLimits = { maxFileBytes: 64 * 1024, maxScreenFilesBytes: 128 * 1024 };
+    const smallBudget = multipartRequestLimitBytes(smallLimits);
+    expect(smallBudget).toBe(80 * 1024);
+
+    const desktopd = await startMockFilesDesktopd({ limits: smallLimits });
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    const app = createApp(hob.runtime, { home: hob.home });
+    const server = serve({
+      fetch: app.fetch,
+      port: 0,
+      hostname: "127.0.0.1",
+      overrideGlobalObjects: false,
+    });
+    await new Promise<void>((resolveReady) => server.once("listening", resolveReady));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const inboxDir = join(desktopd.dataDir, "files", "hob", "inbox");
+    const listDiskInbox = () => (existsSync(inboxDir) ? readdirSync(inboxDir).sort() : []);
+    const waitNoTempResidue = async () => {
+      for (let i = 0; i < 40; i++) {
+        if (!listDiskInbox().some((name) => name.startsWith(".hob-up-"))) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(listDiskInbox().filter((name) => name.startsWith(".hob-up-"))).toEqual([]);
+    };
+
+    try {
+      // 登录拿真实 Cookie
+      const loginRes = await fetch(`${baseUrl}/api/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: "test" }),
+      });
+      expect(loginRes.status).toBe(200);
+      const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+      expect(cookie).toContain("hob=");
+
+      const boundary = "----hobHardeningBoundary";
+      const partHeader = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="huge.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      );
+      const partFooter = Buffer.from(`\r\n--${boundary}--\r\n`);
+      const countDesktopdPuts = () => desktopd.requests.filter((r) => r.method === "PUT").length;
+
+      // 2. 分块传输（无 Content-Length）超过 multipart 预算（80 KiB）→ 413（不误吞 400），零 desktopd 写入、零残留
+      const putBeforeChunked = countDesktopdPuts();
+      let chunkedWritesSent = 0;
+      const chunkedRes = await new Promise<{ status: number; body: Record<string, unknown>; connection?: string }>((resolveResp, rejectResp) => {
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "/api/desktop/screens/hob/files/upload",
+            method: "POST",
+            headers: {
+              cookie,
+              "content-type": `multipart/form-data; boundary=${boundary}`,
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => {
+              resolveResp({
+                status: res.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+                connection: res.headers.connection,
+              });
+            });
+          },
+        );
+        req.on("error", () => {
+          // 服务端提前返回 413 并关闭连接后，客户端继续写可能触发 EPIPE/ECONNRESET
+        });
+        req.write(partHeader);
+        const timer = setInterval(() => {
+          if (req.destroyed || req.writableEnded || chunkedWritesSent >= 24) {
+            clearInterval(timer);
+            if (!req.destroyed && !req.writableEnded) req.end(partFooter);
+            return;
+          }
+          chunkedWritesSent += 1;
+          req.write(Buffer.alloc(16 * 1024, 0x41));
+        }, 4);
+        req.on("close", () => clearInterval(timer));
+        setTimeout(() => {
+          clearInterval(timer);
+          rejectResp(new Error("chunked multipart 413 timed out"));
+        }, 10_000).unref();
+      });
+      expect(chunkedRes.status).toBe(413);
+      expect(chunkedRes.body.code).toBe("file_too_large");
+      expect(String(chunkedRes.body.error)).toContain("顺序提交");
+      expect(chunkedRes.connection).toBe("close");
+      expect(countDesktopdPuts()).toBe(putBeforeChunked);
+      expect(listDiskInbox()).toEqual([]);
+
+      // 校验底层 ReadableStream 在超限时立即 cancel 并停止拉取后续块
+      let pulledChunks = 0;
+      let sourceCancelled = false;
+      const trackedMultipartStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulledChunks === 0) {
+            pulledChunks += 1;
+            controller.enqueue(partHeader);
+            return;
+          }
+          if (pulledChunks <= 40) {
+            pulledChunks += 1;
+            controller.enqueue(Buffer.alloc(16 * 1024, 0x42));
+            return;
+          }
+          controller.enqueue(partFooter);
+          controller.close();
+        },
+        cancel() {
+          sourceCancelled = true;
+        },
+      });
+      const abortCheckRes = await app.request(new Request("http://localhost/api/desktop/screens/hob/files/upload", {
+        method: "POST",
+        headers: { cookie, "content-type": `multipart/form-data; boundary=${boundary}` },
+        body: trackedMultipartStream,
+        duplex: "half",
+      } as RequestInit));
+      expect(abortCheckRes.status).toBe(413);
+      expect(sourceCancelled).toBe(true);
+      expect(pulledChunks).toBeLessThan(12);
+      expect(listDiskInbox()).toEqual([]);
+
+      // 3. 声明 Content-Length 超限 → 解析前直接返回 413，不等发完正文，零残留
+      const declaredTotal = partHeader.length + 120 * 1024 + partFooter.length;
+      const declaredRes = await new Promise<{ status: number; body: Record<string, unknown>; connection?: string }>((resolveResp, rejectResp) => {
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "/api/desktop/screens/hob/files/upload",
+            method: "POST",
+            headers: {
+              cookie,
+              "content-type": `multipart/form-data; boundary=${boundary}`,
+              "content-length": String(declaredTotal),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => {
+              resolveResp({
+                status: res.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+                connection: res.headers.connection,
+              });
+            });
+          },
+        );
+        req.on("error", () => {});
+        req.write(partHeader);
+        req.write(Buffer.alloc(4 * 1024, 0x43));
+        setTimeout(() => rejectResp(new Error("declared multipart 413 timed out")), 10_000).unref();
+      });
+      expect(declaredRes.status).toBe(413);
+      expect(declaredRes.body.code).toBe("file_too_large");
+      expect(String(declaredRes.body.error)).toContain("顺序提交");
+      expect(declaredRes.connection).toBe("close");
+      expect(countDesktopdPuts()).toBe(putBeforeChunked);
+      expect(listDiskInbox()).toEqual([]);
+
+      // 4. 总请求体在 80 KiB 预算内但单文件（70 KiB）超 64 KiB 单文件上限 → 413 且前面小文件也不会被部分上传
+      const mixedForm = new FormData();
+      mixedForm.append("files", new File([Buffer.alloc(2048, 0x31)], "small-ok.txt", { type: "text/plain" }));
+      mixedForm.append("files", new File([Buffer.alloc(70 * 1024, 0x32)], "too-big.bin", { type: "application/octet-stream" }));
+      const mixedRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload`, {
+        method: "POST",
+        headers: { cookie },
+        body: mixedForm,
+      });
+      expect(mixedRes.status).toBe(413);
+      expect(countDesktopdPuts()).toBe(putBeforeChunked);
+      expect(listDiskInbox()).toEqual([]);
+
+      // 4b. 批量多文件各自不超过单文件 64 KiB，但总和（2 x 45 KiB = 90 KiB）超 80 KiB 单次预算 → 413 提示按单个文件顺序提交且零残留
+      const batchTooBig = new FormData();
+      batchTooBig.append("files", new File([Buffer.alloc(45 * 1024, 0x33)], "part-a.bin", { type: "application/octet-stream" }));
+      batchTooBig.append("files", new File([Buffer.alloc(45 * 1024, 0x34)], "part-b.bin", { type: "application/octet-stream" }));
+      const batchTooBigRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload`, {
+        method: "POST",
+        headers: { cookie },
+        body: batchTooBig,
+      });
+      expect(batchTooBigRes.status).toBe(413);
+      const batchTooBigJson = await batchTooBigRes.json() as { code?: string; error?: string };
+      expect(batchTooBigJson.code).toBe("file_too_large");
+      expect(batchTooBigJson.error).toContain("顺序提交");
+      expect(countDesktopdPuts()).toBe(putBeforeChunked);
+      expect(listDiskInbox()).toEqual([]);
+
+      // 5. 畸形 multipart（未超限）→ 仍准确返回 400（不和 413 混淆）；非法 Content-Length → 400
+      const malformedRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload`, {
+        method: "POST",
+        headers: { cookie, "content-type": `multipart/form-data; boundary=${boundary}` },
+        body: "not-a-valid-multipart-payload",
+      });
+      expect(malformedRes.status).toBe(400);
+
+      const badClRes = await app.request(new Request("http://localhost/api/desktop/screens/hob/files/upload", {
+        method: "POST",
+        headers: { cookie, "content-type": `multipart/form-data; boundary=${boundary}`, "content-length": "not-a-number" },
+        body: "abc",
+      }));
+      expect(badClRes.status).toBe(400);
+
+      // 6. raw 分块传输（无 Content-Length）超 64 KiB 单文件上限 → 413，且 desktopd 磁盘无文件与无 .hob-up-*.tmp 残留
+      const rawChunkedRes = await new Promise<{ status: number; body: Record<string, unknown> }>((resolveResp, rejectResp) => {
+        const req = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "/api/desktop/screens/hob/files/upload?filename=raw-overflow.bin",
+            method: "POST",
+            headers: {
+              cookie,
+              "content-type": "application/octet-stream",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => {
+              resolveResp({
+                status: res.statusCode ?? 0,
+                body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+              });
+            });
+          },
+        );
+        req.on("error", () => {});
+        let n = 0;
+        const timer = setInterval(() => {
+          if (req.destroyed || req.writableEnded || n >= 10) {
+            clearInterval(timer);
+            if (!req.destroyed && !req.writableEnded) req.end();
+            return;
+          }
+          n += 1;
+          req.write(Buffer.alloc(16 * 1024, 0x44));
+        }, 4);
+        req.on("close", () => clearInterval(timer));
+        setTimeout(() => {
+          clearInterval(timer);
+          rejectResp(new Error("raw chunked 413 timed out"));
+        }, 10_000).unref();
+      });
+      expect(rawChunkedRes.status).toBe(413);
+      expect(rawChunkedRes.body.code).toBe("file_too_large");
+      await waitNoTempResidue();
+      expect(listDiskInbox()).toEqual([]);
+
+      // 7. 正常单文件（刚好贴近 64 KiB 单文件上限）与多文件 multipart、raw 流式上传均照常成功
+      const exactLimitPayload = randomBytes(64 * 1024);
+      const exactForm = new FormData();
+      exactForm.append("file", new File([exactLimitPayload], "exact-64k.bin", { type: "application/octet-stream" }));
+      const exactRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload`, {
+        method: "POST",
+        headers: { cookie },
+        body: exactForm,
+      });
+      expect(exactRes.status).toBe(201);
+      const exactJson = await exactRes.json() as { path: string; size: number; sha256: string };
+      expect(exactJson.path).toBe("inbox/exact-64k.bin");
+      expect(exactJson.size).toBe(64 * 1024);
+      expect(exactJson.sha256).toBe(sha256(exactLimitPayload));
+
+      // 删除 exact-64k.bin 释放屏幕配额，再测多文件 multipart（两份共 40 KiB）
+      expect((await fetch(`${baseUrl}/api/desktop/screens/hob/files?path=inbox/exact-64k.bin`, { method: "DELETE", headers: { cookie } })).status).toBe(200);
+
+      const multiA = randomBytes(20 * 1024);
+      const multiB = randomBytes(20 * 1024);
+      const multiForm = new FormData();
+      multiForm.append("files", new File([multiA], "batch-1.bin", { type: "application/octet-stream" }));
+      multiForm.append("files", new File([multiB], "batch-2.bin", { type: "application/octet-stream" }));
+      const multiRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload`, {
+        method: "POST",
+        headers: { cookie },
+        body: multiForm,
+      });
+      expect(multiRes.status).toBe(201);
+      const multiJson = await multiRes.json() as { files: Array<{ path: string; sha256: string }> };
+      expect(multiJson.files).toHaveLength(2);
+      expect(multiJson.files[0]).toMatchObject({ path: "inbox/batch-1.bin", sha256: sha256(multiA) });
+      expect(multiJson.files[1]).toMatchObject({ path: "inbox/batch-2.bin", sha256: sha256(multiB) });
+
+      // 8. 空串 / 空白文件名查询参数按可用备选参数与请求头兜底（raw 流式）
+      const fallbackCases: Array<{ path: string; headers: Record<string, string>; expectedPath: string; body: string }> = [
+        {
+          path: "/api/desktop/screens/hob/files/upload?filename=",
+          headers: { "x-file-name": "from-x-file-name.txt" },
+          expectedPath: "inbox/from-x-file-name.txt",
+          body: "v-x-file-name",
+        },
+        {
+          path: "/api/desktop/screens/hob/files/upload?filename=%20%20&name=from-name.txt",
+          headers: {},
+          expectedPath: "inbox/from-name.txt",
+          body: "v-name",
+        },
+        {
+          path: "/api/desktop/screens/hob/files/upload?filename=&name=",
+          headers: { "x-file-name": "   ", "x-filename": encodeURIComponent("测试备选.txt") },
+          expectedPath: "inbox/测试备选.txt",
+          body: "v-x-filename",
+        },
+        {
+          path: "/api/desktop/screens/hob/files/upload?filename=",
+          headers: { "content-disposition": 'attachment; filename="from-disp.csv"' },
+          expectedPath: "inbox/from-disp.csv",
+          body: "a,b\n1,2",
+        },
+        {
+          path: "/api/desktop/screens/hob/files/upload?filename=",
+          headers: { "content-disposition": `attachment; filename=""; filename*=UTF-8''${encodeURIComponent("合同.pdf")}` },
+          expectedPath: "inbox/合同.pdf",
+          body: "%PDF-1.4",
+        },
+      ];
+      for (const item of fallbackCases) {
+        const res = await fetch(`${baseUrl}${item.path}`, {
+          method: "POST",
+          headers: { cookie, "content-type": "application/octet-stream", ...item.headers },
+          body: item.body,
+        });
+        expect(res.status, item.expectedPath).toBe(201);
+        const json = await res.json() as { path: string };
+        expect(json.path).toBe(item.expectedPath);
+      }
+
+      // 全部候选均为空串/空白时返回 400
+      const allEmptyRes = await fetch(`${baseUrl}/api/desktop/screens/hob/files/upload?filename=&name=%20`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/octet-stream", "content-disposition": 'attachment; filename=""' },
+        body: "nope",
+      });
+      expect(allEmptyRes.status).toBe(400);
+      await waitNoTempResidue();
+    } finally {
+      await new Promise<void>((resolveClosed) => {
+        server.close(() => resolveClosed());
+        server.closeAllConnections();
+      });
+      await desktopd.close();
+      hob.close();
+    }
+  });
+
+  it("pull 同名冲突重命名处理超长扩展名与多字节 UTF-8（恒 <=255 字节、字符完整、默认不覆盖既有文件）", async () => {
+    const desktopd = await startMockFilesDesktopd();
+    const hob = makeHob();
+    enableDesktop(hob, desktopd.url, desktopd.token);
+
+    const workDir = join(hob.home, "assistants", "hob", "work");
+    const dlLocalDir = join(workDir, "desktop-downloads");
+    const dlRemoteDir = join(desktopd.dataDir, "files", "hob", "downloads");
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(dlRemoteDir, { recursive: true });
+
+    const hasLoneSurrogate = (str: string) => /[\uD800-\uDFFF]/.test(str.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""));
+
+    try {
+      // 1. ASCII 超长扩展名（255 字节，扩展名占 254 字节）
+      const asciiName = `a.${"x".repeat(253)}`;
+      expect(Buffer.byteLength(asciiName, "utf8")).toBe(255);
+      writeFileSync(join(dlRemoteDir, asciiName), "ascii-v1");
+      const a1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${asciiName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      expect(a1.name).toBe(asciiName);
+      expect(readFileSync(a1.localPath, "utf8")).toBe("ascii-v1");
+
+      writeFileSync(join(dlRemoteDir, asciiName), "ascii-v2");
+      const a2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${asciiName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      expect(a2.name).not.toBe(a1.name);
+      expect(Buffer.byteLength(a2.name, "utf8")).toBeLessThanOrEqual(255);
+      expect(readFileSync(a1.localPath, "utf8")).toBe("ascii-v1");
+      expect(readFileSync(a2.localPath, "utf8")).toBe("ascii-v2");
+
+      // 2. 2 字节 UTF-8 超长扩展名（255 字节）连续拉取 3 次，全部 <=255 字节、不截断半字符、不覆盖前两份
+      const mb2Name = `a.${"é".repeat(126)}x`;
+      expect(Buffer.byteLength(mb2Name, "utf8")).toBe(255);
+      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v1");
+      const b1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v2");
+      const b2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      writeFileSync(join(dlRemoteDir, mb2Name), "mb2-v3");
+      const b3 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${mb2Name}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      expect(new Set([b1.name, b2.name, b3.name]).size).toBe(3);
+      for (const item of [b1, b2, b3]) {
+        expect(Buffer.byteLength(item.name, "utf8")).toBeLessThanOrEqual(255);
+        expect(item.name).not.toContain("\uFFFD");
+        expect(hasLoneSurrogate(item.name)).toBe(false);
+      }
+      expect(readFileSync(b1.localPath, "utf8")).toBe("mb2-v1");
+      expect(readFileSync(b2.localPath, "utf8")).toBe("mb2-v2");
+      expect(readFileSync(b3.localPath, "utf8")).toBe("mb2-v3");
+
+      // 3. 3 字节中文与 4 字节 emoji 超长扩展名冲突重命名
+      const cjkName = `报.${"测".repeat(83)}a`;
+      expect(Buffer.byteLength(cjkName, "utf8")).toBe(254);
+      writeFileSync(join(dlRemoteDir, cjkName), "cjk-v1");
+      const c1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${cjkName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      writeFileSync(join(dlRemoteDir, cjkName), "cjk-v2");
+      const c2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${cjkName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      expect(c2.name).not.toBe(c1.name);
+      expect(Buffer.byteLength(c2.name, "utf8")).toBeLessThanOrEqual(255);
+      expect(c2.name).not.toContain("\uFFFD");
+      expect(readFileSync(c1.localPath, "utf8")).toBe("cjk-v1");
+      expect(readFileSync(c2.localPath, "utf8")).toBe("cjk-v2");
+
+      const emojiName = `a.${"😀".repeat(63)}`;
+      expect(Buffer.byteLength(emojiName, "utf8")).toBe(254);
+      writeFileSync(join(dlRemoteDir, emojiName), "emoji-v1");
+      const e1 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${emojiName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      writeFileSync(join(dlRemoteDir, emojiName), "emoji-v2");
+      const e2 = await pullFileFromScreen(hob.runtime, "hob", `downloads/${emojiName}`, undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+      });
+      expect(e2.name).not.toBe(e1.name);
+      expect(Buffer.byteLength(e2.name, "utf8")).toBeLessThanOrEqual(255);
+      expect(e2.name).not.toContain("\uFFFD");
+      expect(hasLoneSurrogate(e2.name)).toBe(false);
+      expect(readFileSync(e1.localPath, "utf8")).toBe("emoji-v1");
+      expect(readFileSync(e2.localPath, "utf8")).toBe("emoji-v2");
+
+      // 4. .hob-pull.tmp 同名冲突不生成与内部拉取临时文件正则相撞的文件名
+      writeFileSync(join(dlRemoteDir, ".hob-pull.tmp"), "tmp-v1");
+      const t1 = await pullFileFromScreen(hob.runtime, "hob", "downloads/.hob-pull.tmp", undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+        allowIncomplete: true,
+      });
+      writeFileSync(join(dlRemoteDir, ".hob-pull.tmp"), "tmp-v2");
+      const t2 = await pullFileFromScreen(hob.runtime, "hob", "downloads/.hob-pull.tmp", undefined, {
+        cwd: workDir,
+        allowedWriteRoots: [workDir],
+        allowIncomplete: true,
+      });
+      expect(t2.name).not.toBe(".hob-pull.tmp");
+      expect(t2.name).not.toMatch(/^\.hob-pull-[0-9a-f]+\.tmp$/i);
+      expect(readFileSync(t1.localPath, "utf8")).toBe("tmp-v1");
+      expect(readFileSync(t2.localPath, "utf8")).toBe("tmp-v2");
+
+      // 5. sanitizeUploadFilename 处理多字节 stem + 254 字节超长扩展名绝不超 255 字节
+      const sanitizedOverlong = sanitizeUploadFilename(`中文.${"x".repeat(253)}`);
+      expect(Buffer.byteLength(sanitizedOverlong, "utf8")).toBeLessThanOrEqual(255);
+      expect(sanitizedOverlong).not.toContain("\uFFFD");
+      expect(sanitizedOverlong).not.toBe(".");
+      expect(sanitizedOverlong).not.toBe("..");
+
+      // 本地下载目录无任何 .hob-pull-*.tmp 临时文件残留
+      expect(readdirSync(dlLocalDir).filter((name) => /^\.hob-pull-[0-9a-f]+\.tmp$/i.test(name))).toEqual([]);
+    } finally {
+      await desktopd.close();
       hob.close();
     }
   });

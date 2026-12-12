@@ -1,4 +1,5 @@
 import { t } from "../../shared/i18n.ts";
+import { commandSummary } from "../../shared/command.ts";
 import { redactWebhookSecrets } from "../../shared/redact.ts";
 import { basename } from "node:path";
 import { memoryRegistry, type MemoryRegistry } from "./memory/registry.ts";
@@ -17,6 +18,7 @@ export function activityLabel(
   switch (name) {
     case "read": labelText = withValue(t("正在读取"), basename(value("path"))); break;
     case "bash": labelText = browserCommandLabel(value("command")) ?? withValue(t("正在运行"), value("command")); break;
+    case "desktop_exec": labelText = withValue(t("云桌面运行"), commandSummary(value("command")).split(/\r?\n/, 1)[0]?.trim() ?? ""); break;
     case "edit": labelText = withValue(t("正在修改"), basename(value("path"))); break;
     case "write": labelText = withValue(t("正在写入"), basename(value("path"))); break;
     case "start_job": labelText = withValue(t("分派任务"), value("title")); break;
@@ -49,6 +51,17 @@ export function activityLabel(
     case "browser_press": labelText = t("浏览器 · 按键"); break;
     case "browser_back": labelText = t("浏览器 · 返回"); break;
     case "browser_screenshot": labelText = t("浏览器 · 截图"); break;
+    case "desktop_app": {
+      const action = value("action");
+      const target = value("name") || value("id");
+      if (action === "start") labelText = withValue(t("启动桌面应用"), target);
+      else if (action === "stop") labelText = withValue(t("停止桌面应用"), target);
+      else if (action === "restart") labelText = withValue(t("重启桌面应用"), target);
+      else if (action === "remove") labelText = withValue(t("移除桌面应用"), target);
+      else if (action === "logs") labelText = withValue(t("查看桌面应用日志"), target);
+      else labelText = t("查看桌面应用");
+      break;
+    }
     case "desktop_files": labelText = desktopFilesLabel(args); break;
     case "desktop_screen": labelText = desktopScreenLabel(args); break;
     case "generate_image": labelText = t("生成图片"); break;

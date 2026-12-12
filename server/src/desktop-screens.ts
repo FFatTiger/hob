@@ -55,6 +55,8 @@ export interface StoredDesktopScreen {
   status: "active" | "deleting";
   createdAt: Iso;
   deletingSince?: Iso;
+  /** 归档助手等强制清理路径落盘 tombstone 时标记，重连补删时附带 ?force=1 */
+  forceDelete?: boolean;
 }
 
 interface DesktopScreensFile {
@@ -80,6 +82,8 @@ export interface DeleteDesktopScreenOptions {
   allowReleaseClient?: string;
   /** 内部清理路径（归档助手等）跳过常规占用与能力拒绝 */
   force?: boolean;
+  /** 仅对 ephemeral 临时屏生效：在通过全部占用/接管/登录卡校验后，允许级联停止并清理该屏的一次性托管应用（严禁放宽主屏与长期屏保护） */
+  allowStopEphemeralApps?: boolean;
   /** 忽略指定任务自身（任务结束自动销毁自有临时屏时使用） */
   ignoreJobId?: string;
   /** 忽略指定会话自身（会话主动关闭自己当前所在屏前的预检使用） */
@@ -167,6 +171,7 @@ function isValidStoredScreen(raw: unknown): raw is StoredDesktopScreen {
   if (obj.purpose !== undefined && typeof obj.purpose !== "string") return false;
   if (obj.instanceId !== undefined && typeof obj.instanceId !== "string") return false;
   if (obj.deletingSince !== undefined && typeof obj.deletingSince !== "string") return false;
+  if (obj.forceDelete !== undefined && typeof obj.forceDelete !== "boolean") return false;
   if (obj.owner !== undefined && !isValidStoredOwner(obj.owner)) return false;
   return true;
 }
@@ -742,10 +747,17 @@ export class DesktopScreenManager {
 
   private runningScreenSummary(screens?: DesktopScreen[]): string {
     const list = (screens ?? this.runtime.desktopEvents.screens).filter((s) => s.running);
-    return list.map((s) => this.describeScreenId(s.id)).join("、");
+    return list.map((s) => {
+      const base = this.describeScreenId(s.id);
+      if ((s.managedAppsRunning ?? 0) > 0) {
+        const names = s.managedAppNames?.length ? `：${s.managedAppNames.join("、")}` : "";
+        return `${base}[常驻应用 ${s.managedAppsRunning} 个${names}]`;
+      }
+      return base;
+    }).join("、");
   }
 
-  /** 挑选 1 块运行中且完全空闲（无观看者、无活跃任务/CDP、未被接管、无待答登录卡）的最久未活动屏幕。 */
+  /** 挑选 1 块运行中且完全空闲（无观看者、无常驻应用、无活跃任务/CDP、未被接管、无待答登录卡）的最久未活动屏幕。 */
   private async pickIdleVictim(
     targetScreenId: string,
     signal?: AbortSignal,
@@ -762,6 +774,7 @@ export class DesktopScreenManager {
     const eligible = candidatesSource.filter((screen) => {
       if (!screen.running || screen.id === targetScreenId) return false;
       if (screen.viewers > 0) return false;
+      if ((screen.managedAppsRunning ?? 0) > 0) return false;
       if (this.runtime.desktopControl.state("", screen.id).taken) return false;
       if ((usersByScreen[screen.id]?.length ?? 0) > 0) return false;
       if (this.hasActiveJobOnScreen(screen.id)) return false;
@@ -795,9 +808,10 @@ export class DesktopScreenManager {
     this.save();
   }
 
-  private async tryDeleteRemote(screenId: string): Promise<boolean> {
+  private async tryDeleteRemote(screenId: string, force = false): Promise<boolean> {
+    const path = `/api/screens/${encodeURIComponent(screenId)}${force ? "?force=1" : ""}`;
     try {
-      await this.runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}`, { method: "DELETE" });
+      await this.runtime.desktop.request(path, { method: "DELETE" });
       this.removeTombstone(screenId);
       return true;
     } catch (error) {
@@ -813,7 +827,7 @@ export class DesktopScreenManager {
    * 校验屏幕当前是否可安全删除（不执行任何删除或状态变更）：
    * 1. 校验屏幕存在且非主屏（除非 allowPrimary）；
    * 2. 检查镜像删除能力（离线允许走 tombstone，旧镜像直接报错）；
-   * 3. 校验无活跃任务、无 CDP 占用、无待答登录卡、无他人接管。
+   * 3. 校验无运行中常驻应用（除非对 ephemeral 屏显式传 allowStopEphemeralApps）、无活跃任务、无 CDP 占用、无待答登录卡、无他人接管。
    */
   async assertDeletable(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DesktopScreenMeta> {
     let meta = this.resolve(screenId);
@@ -825,9 +839,10 @@ export class DesktopScreenManager {
     }
 
     if (!options.force) {
-      if (!this.healthLoaded && this.isDesktopConfigured()) {
+      let remoteScreens: DesktopScreen[] | undefined;
+      if ((!this.healthLoaded || this.hasCapability("desktop-apps")) && this.isDesktopConfigured()) {
         try {
-          await this.refreshHealth();
+          remoteScreens = (await this.refreshHealth()).screens;
         } catch {
           // desktopd 离线或暂不可达：允许走离线 tombstone 队列，待重连后 reconcile 补删
         }
@@ -842,6 +857,19 @@ export class DesktopScreenManager {
       }
       if (this.healthLoaded && !this.hasCapability("screen-delete")) {
         throw new DesktopScreenError(409, "desktop_upgrade_required", UPGRADE_DESKTOP_IMAGE_ERROR);
+      }
+
+      const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
+      if (!allowCascadeEphemeralApps) {
+        const liveScreen = (remoteScreens ?? this.runtime.desktopEvents.screens).find((s) => s.id === screenId);
+        if ((liveScreen?.managedAppsRunning ?? 0) > 0) {
+          const names = liveScreen?.managedAppNames?.length ? `（${liveScreen.managedAppNames.join("、")}）` : "";
+          throw new DesktopScreenError(
+            409,
+            "screen_has_managed_apps",
+            `屏幕上仍有 ${liveScreen!.managedAppsRunning} 个运行中的常驻应用${names}，请先停掉后再删除。`,
+          );
+        }
       }
 
       const activeJob = this.hasActiveJobOnScreen(screenId, options.ignoreJobId);
@@ -874,12 +902,13 @@ export class DesktopScreenManager {
    * 删除屏幕：
    * 1. 拒绝删除活跃助手主屏（除非 allowPrimary: true）；
    * 2. 检查镜像删除能力（离线允许落 deleting tombstone，已连旧镜像则诚实报错）；
-   * 3. 校验无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
+   * 3. 校验无运行中常驻应用（ephemeral 传入 allowStopEphemeralApps 可级联停掉一次性应用）、无活跃任务、无 CDP 占用、无待答登录审批卡、无他人接管（允许释放当前操作者自己的锁）；
    * 4. 清理接管锁、内存脱敏凭据与会话绑定，写入 deleting tombstone 并广播事件；
-   * 5. 尝试远程 DELETE /api/screens/:id（200/404 清除 tombstone，离线/网络失败保留待重连补删）。
+   * 5. 尝试远程 DELETE /api/screens/:id（force 时带 ?force=1；200/404 清除 tombstone，离线/网络失败保留待重连补删）。
    */
   async deleteScreen(screenId: string, options: DeleteDesktopScreenOptions = {}): Promise<DeleteDesktopScreenResult> {
     const meta = await this.assertDeletable(screenId, options);
+    const allowCascadeEphemeralApps = Boolean(options.allowStopEphemeralApps && meta.kind === "ephemeral");
 
     this.runtime.desktopControl.clearScreen(screenId);
     clearFilledSecrets(this.runtime, screenId);
@@ -888,8 +917,9 @@ export class DesktopScreenManager {
 
     const now = new Date().toISOString();
     const existing = this.screens.get(screenId);
+    const forceDelete = Boolean(options.force || allowCascadeEphemeralApps || existing?.forceDelete);
     const tombstone: StoredDesktopScreen = existing
-      ? { ...existing, status: "deleting", deletingSince: existing.deletingSince ?? now }
+      ? { ...existing, status: "deleting", deletingSince: existing.deletingSince ?? now, ...(forceDelete ? { forceDelete: true } : {}) }
       : {
           id: screenId,
           assistantId: meta.assistantId,
@@ -902,6 +932,7 @@ export class DesktopScreenManager {
           status: "deleting",
           createdAt: meta.createdAt ?? now,
           deletingSince: now,
+          ...(forceDelete ? { forceDelete: true } : {}),
         };
     this.screens.set(screenId, tombstone);
     this.save();
@@ -910,7 +941,7 @@ export class DesktopScreenManager {
 
     let remoteDeleted = false;
     if (this.hasCapability("screen-delete")) {
-      remoteDeleted = await this.tryDeleteRemote(screenId);
+      remoteDeleted = await this.tryDeleteRemote(screenId, forceDelete);
     }
     return { deleted: true, remoteDeleted };
   }
@@ -944,6 +975,7 @@ export class DesktopScreenManager {
       if (!activeAssistants.has(record.assistantId)) {
         record.status = "deleting";
         record.deletingSince = now;
+        record.forceDelete = true;
         removedScreenIds.add(id);
         changed = true;
         continue;
@@ -953,6 +985,7 @@ export class DesktopScreenManager {
           if (!this.isJobLive(record.owner.jobId)) {
             record.status = "deleting";
             record.deletingSince = now;
+            record.forceDelete = true;
             removedScreenIds.add(id);
             changed = true;
             const job = this.runtime.store.job(record.owner.jobId);
@@ -963,6 +996,7 @@ export class DesktopScreenManager {
         } else if (!pendingLoginScreens.has(id)) {
           record.status = "deleting";
           record.deletingSince = now;
+          record.forceDelete = true;
           removedScreenIds.add(id);
           changed = true;
         }
@@ -1019,7 +1053,7 @@ export class DesktopScreenManager {
     const activePrimaryIds = new Set(this.runtime.store.assistants().map((a) => this.primaryScreenId(a.id)));
     const tombstones = [...this.screens.values()]
       .filter((record) => record.status === "deleting")
-      .map((record) => ({ id: record.id, kind: record.kind }));
+      .map((record) => ({ id: record.id, kind: record.kind, forceDelete: Boolean(record.forceDelete) }));
     const deletedInThisPass = new Set<string>();
     for (const item of tombstones) {
       if (item.kind === "primary" && activePrimaryIds.has(item.id)) {
@@ -1027,7 +1061,7 @@ export class DesktopScreenManager {
         this.removeTombstone(item.id);
         continue;
       }
-      if (await this.tryDeleteRemote(item.id)) {
+      if (await this.tryDeleteRemote(item.id, item.forceDelete)) {
         deletedInThisPass.add(item.id);
       }
     }
@@ -1041,6 +1075,7 @@ export class DesktopScreenManager {
     for (const screen of observed) {
       if (!screen.ephemeral || knownIds.has(screen.id)) continue;
       if (screen.viewers > 0) continue;
+      if ((screen.managedAppsRunning ?? 0) > 0) continue;
       if (this.runtime.desktopControl.state("", screen.id).taken) continue;
       if ((usersByScreen[screen.id]?.length ?? 0) > 0) continue;
       const stale = !screen.running
@@ -1079,6 +1114,7 @@ export class DesktopScreenManager {
     for (const record of ownedRecords) {
       record.status = "deleting";
       record.deletingSince ??= now;
+      record.forceDelete = true;
     }
     if (desktopConfigured && !this.screens.has(primaryId)) {
       this.screens.set(primaryId, {
@@ -1089,6 +1125,7 @@ export class DesktopScreenManager {
         status: "deleting",
         createdAt: now,
         deletingSince: now,
+        forceDelete: true,
       });
     }
 
@@ -1106,7 +1143,7 @@ export class DesktopScreenManager {
     if (this.hasCapability("screen-delete")) {
       for (const id of screenIds) {
         if (this.screens.get(id)?.status === "deleting") {
-          await this.tryDeleteRemote(id);
+          await this.tryDeleteRemote(id, true);
         }
       }
     }

@@ -51,6 +51,17 @@ export function activityLabel(
     case "browser_press": labelText = t("浏览器 · 按键"); break;
     case "browser_back": labelText = t("浏览器 · 返回"); break;
     case "browser_screenshot": labelText = t("浏览器 · 截图"); break;
+    case "desktop_app": {
+      const action = value("action");
+      const target = value("name") || value("id");
+      if (action === "start") labelText = withValue(t("启动桌面应用"), target);
+      else if (action === "stop") labelText = withValue(t("停止桌面应用"), target);
+      else if (action === "restart") labelText = withValue(t("重启桌面应用"), target);
+      else if (action === "remove") labelText = withValue(t("移除桌面应用"), target);
+      else if (action === "logs") labelText = withValue(t("查看桌面应用日志"), target);
+      else labelText = t("查看桌面应用");
+      break;
+    }
     case "desktop_files": labelText = desktopFilesLabel(args); break;
     case "generate_image": labelText = t("生成图片"); break;
     case "overview": labelText = t("查看工作概况"); break;

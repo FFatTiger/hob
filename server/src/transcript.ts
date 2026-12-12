@@ -73,6 +73,23 @@ export function toolArgs(name: string, raw: Record<string, unknown>, cwd = "", r
         ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
         ...(raw.timeout !== undefined ? { timeout: raw.timeout } : {}),
       };
+    case "desktop_app": {
+      const envObj = raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+        ? Object.keys(raw.env as Record<string, unknown>)
+        : undefined;
+      return {
+        ...(raw.action !== undefined ? { action: String(raw.action) } : {}),
+        ...(raw.id !== undefined ? { id: String(raw.id) } : {}),
+        ...(raw.name !== undefined ? { name: String(raw.name) } : {}),
+        ...(raw.command !== undefined ? { command: String(raw.command) } : {}),
+        ...(raw.cwd !== undefined ? { cwd: String(raw.cwd) } : {}),
+        ...(raw.screen_id !== undefined ? { screen_id: String(raw.screen_id) } : {}),
+        ...(raw.autostart !== undefined ? { autostart: raw.autostart } : {}),
+        ...(raw.restart !== undefined ? { restart: raw.restart } : {}),
+        ...(raw.lines !== undefined ? { lines: raw.lines } : {}),
+        ...(envObj && envObj.length ? { envKeys: envObj } : {}),
+      };
+    }
     case "read":
       return {
         path,
@@ -239,6 +256,17 @@ export function toolTitle(
       const names: Record<string, string> = { click: "点击", move: "移动", drag: "拖动", type: "输入", key: "按键", scroll: "滚动", wait: "等待" };
       const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;
       return `${t("桌面 · {action}", { action: names[first?.type ?? ""] ?? "操作" })}`;
+    }
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = oneLine(String(args.name ?? args.id ?? ""), 60);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return target ? t("{label}：{text}", { label, text: target }) : label;
     }
     case "desktop_files": return desktopFilesLabel(args);
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });

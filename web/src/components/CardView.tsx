@@ -1,9 +1,9 @@
 import { t, tIn } from "../../../shared/i18n.ts";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, Fragment, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
-import { cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
+import { cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices, trendXPositions } from "../../../shared/inline-cards.ts";
 import { answerCard, saveCardValues } from "../store.ts";
 import { ApiError } from "../api.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
@@ -13,7 +13,9 @@ import { useMenu } from "./use-menu.ts";
 import { Icon, isIconName, type IconName } from "../icons.tsx";
 
 const MASKED_VALUE = "••••••";
-const NUMERIC_CELL_RE = /^[+-]?\s*(?:[¥$€£]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*\/\s*\d[\d,]*(?:\.\d+)?)?(?:\s*(?:%|‰|元|万元|万|亿|千|单|项|人|次|个|份|分|秒|小时|天|年|月|周|k|K|M|G|KB|MB|GB|ms|s))?$/;
+/** 数字后面可以跟的单位："1,899 元"、"15 天"、"10.4 元/个" 都当数字列，右对齐、不断行。 */
+const NUMERIC_UNIT = "%|‰|元|万元|万|亿|千|单|项|人|次|个|份|分|秒|小时|分钟|天|年|月|周|k|K|M|G|KB|MB|GB|ms|s|km|kg|g|ml|L";
+const NUMERIC_CELL_RE = new RegExp(`^[+-]?\\s*(?:[¥$€£]\\s*)?\\d[\\d,]*(?:\\.\\d+)?(?:\\s*\\/\\s*\\d[\\d,]*(?:\\.\\d+)?)?(?:\\s*(?:${NUMERIC_UNIT})(?:\\s*\\/\\s*(?:${NUMERIC_UNIT}))?)?$`);
 
 function isNumericCell(value: unknown): boolean {
   if (typeof value === "number") return Number.isFinite(value);
@@ -24,6 +26,10 @@ function isNumericCell(value: unknown): boolean {
 
 function isBadgeValue(value: unknown): value is { tag: "badge"; text: unknown; tone?: string } {
   return Boolean(value && typeof value === "object" && !Array.isArray(value) && (value as { tag?: unknown }).tag === "badge");
+}
+
+function isTextWithBadges(value: unknown): value is { parts: Array<string | { text: unknown; tone?: string }> } {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value) && (value as { tag?: unknown }).tag === "text_with_badges" && Array.isArray((value as { parts?: unknown }).parts));
 }
 
 function columnIsNumeric(rows: any[], name: string): boolean {
@@ -766,7 +772,17 @@ function CardTrendView({ element }: { element: any }) {
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const chartWidth = width || 340;
   const narrow = chartWidth < 420;
-  const gutter = narrow ? 40 : Math.min(58, Math.max(44, Math.round(chartWidth * 0.14)));
+  const ticks = [domain.max, (domain.max + domain.min) / 2, domain.min];
+  const tickTexts = ticks.map((tick, index) => `${formatShareNumber(tick)}${index === 0 && unit ? ` ${unit}` : ""}`);
+  // 纵轴标签靠左边留白放：先量出最长那一格（带单位的那格）有多宽，再定留白，手机上不会顶到卡片边框
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  const widestTick = tickTexts.reduce((longest, text) => (text.length > longest.length ? text : longest), "");
+  const [labelWidth, setLabelWidth] = useState(0);
+  useEffect(() => {
+    const el = probeRef.current;
+    if (el) setLabelWidth(el.clientWidth);
+  }, [widestTick, chartWidth]);
+  const gutter = Math.min(76, Math.max(narrow ? 40 : Math.min(58, Math.max(44, Math.round(chartWidth * 0.14))), labelWidth ? labelWidth + 12 : 0));
   const rightPad = 4;
   const plotWidth = Math.max(40, chartWidth - gutter - rightPad);
   const height = 168;
@@ -775,10 +791,10 @@ function CardTrendView({ element }: { element: any }) {
   const plotHeight = height - padTop - padBottom;
   const xAt = (index: number) => gutter + (maxPoints > 1 ? (index / (maxPoints - 1)) * plotWidth : plotWidth / 2);
   const yAt = (value: number) => padTop + (1 - (value - domain.min) / span) * plotHeight;
-  const ticks = [domain.max, (domain.max + domain.min) / 2, domain.min];
   const zeroY = domain.min < 0 && domain.max > 0 ? yAt(0) : undefined;
   const labelIdx = new Set(trendLabelIndices(maxPoints, narrow ? 4 : 6));
   const xLabels = prepared.reduce((longest, item) => (item.points.length > longest.points.length ? item : longest), prepared[0]!).points;
+  const xPositions = trendXPositions(maxPoints, plotWidth, style);
   const zeroPct = ((0 - domain.min) / span) * 100;
   const showDots = maxPoints <= 12;
 
@@ -794,8 +810,9 @@ function CardTrendView({ element }: { element: any }) {
           key={seriesIndex}
           className={`hc-trend-col${point.value < 0 ? " neg" : ""}`}
           style={{
-            left: `${prepared.length === 1 ? 20 : seriesIndex * groupWidth}%`,
-            width: `${prepared.length === 1 ? 60 : groupWidth * 0.68}%`,
+            left: `${seriesIndex * groupWidth + groupWidth / 2}%`,
+            width: `${groupWidth * 0.68}%`,
+            transform: "translateX(-50%)",
             bottom: `${bottom}%`,
             height: `${Math.max(ratio * 100, point.value === 0 ? 0 : 1)}%`,
             background: prepared.length === 1 ? SHARE_COLORS[0] : SHARE_COLORS[seriesIndex % SHARE_COLORS.length],
@@ -821,14 +838,15 @@ function CardTrendView({ element }: { element: any }) {
     <div className="hc-trend-body" style={{ height }}>
       {plot}
       <div className="hc-trend-yaxis" aria-hidden="true" style={{ width: gutter }}>
-        {ticks.map((tick, index) => <span key={index} className={index === 1 ? "mid" : undefined} style={{ top: `${yAt(tick)}px` }}>{formatShareNumber(tick)}{index === 0 && unit ? ` ${unit}` : ""}</span>)}
+        <span ref={probeRef} className="hc-trend-probe" style={{ top: 0 }}>{widestTick}</span>
+        {ticks.map((tick, index) => <span key={index} className={index === 1 ? "mid" : undefined} style={{ top: `${yAt(tick)}px` }}>{tickTexts[index]}</span>)}
       </div>
     </div>
     <div className="hc-trend-xaxis" aria-hidden="true" style={{ marginLeft: gutter }}>
       {xLabels.map((point, index) => labelIdx.has(index) ? <span
         key={index}
-        className={`hc-trend-xlabel${index === 0 ? " first" : index === xLabels.length - 1 ? " last" : ""}`}
-        style={{ left: `${((xAt(index) - gutter) / Math.max(1, plotWidth)) * 100}%` }}
+        className={`hc-trend-xlabel${style === "line" && index === 0 ? " first" : style === "line" && index === xLabels.length - 1 ? " last" : ""}`}
+        style={{ left: `${xPositions[index] ?? 0}px` }}
       >{point.label}</span> : null)}
     </div>
     {prepared.length > 1 ? <div className="hc-trend-legend">
@@ -857,8 +875,36 @@ function CardTableValue({ value, disabled }: { value: unknown; disabled?: boolea
   const [checked, setChecked] = useState(typeof value === "boolean" ? value : false);
   if (typeof value === "boolean") return <button type="button" className={`hc-table-switch${checked ? " on" : ""}`} role="switch" aria-checked={checked} disabled={disabled} onClick={() => setChecked((current) => !current)}><span /></button>;
   if (isBadgeValue(value)) return <CardBadgeView badge={value} />;
+  // 文字和徽标混写：文字照旧，徽标画成胶囊，和前面的字同一行
+  if (isTextWithBadges(value)) return <>{value.parts.map((part, index) => <Fragment key={index}>{index ? " " : null}{typeof part === "string" ? part : <CardBadgeView badge={part} />}</Fragment>)}</>;
   if (value === undefined || value === null || value === "") return <span className="hc-empty">—</span>;
   return <span>{String(value)}</span>;
+}
+
+/** 表格：宽了就在框里左右滑，右边还有内容时压一层渐隐，看得出可以往右滑。 */
+function CardTableView({ columns, rows, disabled }: { columns: any[]; rows: any[]; disabled?: boolean }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const apply = () => setEdges({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+    apply();
+    el.addEventListener("scroll", apply, { passive: true });
+    if (typeof ResizeObserver === "undefined") return () => el.removeEventListener("scroll", apply);
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => { el.removeEventListener("scroll", apply); observer.disconnect(); };
+  }, []);
+  const numericCols = new Set(columns.filter((column) => columnIsNumeric(rows, column.name)).map((column) => column.name));
+  return <div className={`hc-table-shell${edges.left ? " more-left" : ""}${edges.right ? " more-right" : ""}`}>
+    <div className={`hc-table-wrap${columns.length >= 4 ? " hc-table-sticky" : ""}`} ref={ref}>
+      <table className="hc-table">
+        <thead><tr>{columns.map((column: any) => <th key={column.name} className={numericCols.has(column.name) ? "num" : undefined}>{cardText(column.display_name)}</th>)}</tr></thead>
+        <tbody>{rows.map((row: any, index: number) => <tr key={index}>{columns.map((column: any) => <td key={column.name} className={numericCols.has(column.name) ? "num" : undefined}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody>
+      </table>
+    </div>
+  </div>;
 }
 
 function generatedPassword(): string {
@@ -1117,12 +1163,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
       {element.badge ? <div className="hc-item-aside"><CardBadgeView badge={element.badge} /></div> : element.value !== undefined ? <div className="hc-item-aside"><span className="hc-item-value">{cardText(element.value)}</span></div> : element.button ? <div className="hc-item-aside" onClick={(event) => event.stopPropagation()}><CardElementView element={{ ...element.button, tag: "button" }} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div> : null}
     </div>;
   }
-  if (element.tag === "table") {
-    const columns: any[] = element.columns ?? [];
-    const rows: any[] = element.rows ?? [];
-    const numericCols = new Set(columns.filter((column) => columnIsNumeric(rows, column.name)).map((column) => column.name));
-    return <div className={`hc-table-wrap${columns.length >= 4 ? " hc-table-sticky" : ""}`}><table className="hc-table"><thead><tr>{columns.map((column: any) => <th key={column.name} className={numericCols.has(column.name) ? "num" : undefined}>{cardText(column.display_name)}</th>)}</tr></thead><tbody>{rows.map((row: any, index: number) => <tr key={index}>{columns.map((column: any) => <td key={column.name} className={numericCols.has(column.name) ? "num" : undefined}><CardTableValue value={row[column.name]} disabled={disabled} /></td>)}</tr>)}</tbody></table></div>;
-  }
+  if (element.tag === "table") return <CardTableView columns={element.columns ?? []} rows={element.rows ?? []} disabled={disabled} />;
   if (element.tag === "form") {
     const children: any[] = element.elements ?? [];
     const incomplete = Boolean(disableIncompleteSubmit && !isFormComplete(children, values));

@@ -15,6 +15,7 @@ import {
   prepareTrendSeries,
   trendDomain,
   trendLabelIndices,
+  trendXPositions,
   tidyTrendDomain,
   replyCards,
   replyPlainText,
@@ -216,6 +217,66 @@ describe("正文里的卡片：组件", () => {
       { tag: "badge", text: "已完成", tone: "success" },
       { tag: "item", icon: "doc", title: "构建日志" },
     ]);
+  });
+});
+
+describe("正文里的卡片：表格和行内徽标", () => {
+  const tableReply = [
+    '<card title="年度体检档案">',
+    "| 检查项 | 橘座 | 煤球 |",
+    "| --- | --- | --- |",
+    "| 体重 | 5.6 kg <badge tone=\"warning\">建议控食</badge> | <badge tone=\"success\">标准</badge> |",
+    "| 常规指标 | 血常规 <badge tone=\"success\">正常</badge> 其余待查 | 各项全绿 |",
+    "| 狂犬疫苗 | 下月到期 | <badge>已续</badge> |",
+    "</card>",
+  ].join("\n");
+
+  it("单元格里文字和徽标混写的，照样画成徽标；整格只有一颗徽标的还是徽标", () => {
+    const res = parseReply(tableReply);
+    expect(res.issues).toEqual([]);
+    const card = cards(res.segments)[0]!.card;
+    expect(validateCard(card).ok).toBe(true);
+    const table = card.body.elements[0] as { tag: string; rows: Record<string, unknown>[] };
+    expect(table.tag).toBe("table");
+    expect(table.rows[0]).toEqual({
+      c0: "体重",
+      c1: { tag: "text_with_badges", parts: ["5.6 kg", { tag: "badge", text: "建议控食", tone: "warning" }] },
+      c2: { tag: "badge", text: "标准", tone: "success" },
+    });
+    expect(table.rows[1]!.c1).toEqual({
+      tag: "text_with_badges",
+      parts: ["血常规", { tag: "badge", text: "正常", tone: "success" }, "其余待查"],
+    });
+    expect(table.rows[1]!.c2).toBe("各项全绿");
+    expect(table.rows[2]!.c2).toEqual({ tag: "badge", text: "已续", tone: "neutral" });
+    // 文字版：徽标写成 [词]
+    expect(cardPlainText(card)).toContain("体重 | 5.6 kg [建议控食] | [标准]");
+  });
+
+  it("单元格里的徽标写坏了当文字显示，不吃亏", () => {
+    const res = parseReply('<card title="t">\n| a | b |\n| --- | --- |\n| 1 | <badge tone="neon">待定</badge> |\n</card>');
+    const table = cards(res.segments)[0]!.card.body.elements[0] as { rows: Record<string, unknown>[] };
+    expect(table.rows[0]!.c1).toEqual({ tag: "badge", text: "待定", tone: "neutral" });
+    expect(res.issues.some((i) => i.code === "invalid_tone")).toBe(true);
+  });
+
+  it("写在列表、段落里的行内徽标留在那一行里，不单独占一块", () => {
+    const reply = [
+      '<card title="两只猫体检">',
+      "- 血常规：<badge tone=\"success\">正常</badge>",
+      "- 狂犬疫苗：<badge tone=\"warning\">下月到期</badge>",
+      "",
+      "整体状态 <badge>良好</badge>，下月复诊。",
+      "",
+      "<badge>单独一行</badge>",
+      "</card>",
+    ].join("\n");
+    const res = parseReply(reply);
+    const elements = cards(res.segments)[0]!.card.body.elements;
+    // 前两行列表和下面那句都留在同一个 markdown 段里，徽标不拆出来
+    expect(elements[0]).toEqual({ tag: "markdown", content: "- 血常规：<badge tone=\"success\">正常</badge>\n- 狂犬疫苗：<badge tone=\"warning\">下月到期</badge>\n\n整体状态 <badge>良好</badge>，下月复诊。" });
+    // 单独占一行的还是块级徽标
+    expect(elements[1]).toEqual({ tag: "badge", text: "单独一行", tone: "neutral" });
   });
 });
 
@@ -588,6 +649,17 @@ describe("正文里的卡片：占比组件 <share>", () => {
     const plain = cardPlainText(cards(parsed.segments)[0]!.card);
     expect(plain).toBe(["展馆面积", "主展厅 90 ㎡（60%）", "特展室 45 ㎡（30%）", "互动区 15 ㎡（10%）"].join("\n"));
   });
+
+  it("环形中间的总数带上写的单位，百分比还是百分比", () => {
+    const money = prepareShareItems([{ label: "花盆", value: 150, raw_value: "150" }, { label: "营养土", value: 120, raw_value: "120" }], "元", "其他");
+    expect(money.totalText).toBe("270 元");
+    const plainNumber = prepareShareItems([{ label: "甲", value: 6 }, { label: "乙", value: 4 }], undefined, "其他");
+    expect(plainNumber.totalText).toBe("10");
+    const percent = prepareShareItems([{ label: "甲", value: 60, raw_value: "60%" }, { label: "乙", value: 40, raw_value: "40%" }], undefined, "其他");
+    expect(percent.totalText).toBe("100%");
+    const percentUnit = prepareShareItems([{ label: "甲", value: 60, raw_value: "60" }, { label: "乙", value: 40, raw_value: "40" }], "%", "其他");
+    expect(percentUnit.totalText).toBe("100%");
+  });
 });
 
 describe("正文里的卡片：趋势组件 <trend>", () => {
@@ -852,6 +924,22 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
     expect(trendLabelIndices(7)).toEqual([0, 2, 4, 6]);
     expect(trendLabelIndices(30)).toEqual([0, 6, 12, 18, 24, 29]);
     expect(trendLabelIndices(0)).toEqual([]);
+  });
+
+  it("横轴标签对着柱子中心；折线还是对着点", () => {
+    // 折线：第一个点在左边、最后一个在右边
+    expect(trendXPositions(4, 300, "line")).toEqual([0, 100, 200, 300]);
+    expect(trendXPositions(1, 300, "line")).toEqual([150]);
+    // 柱子：等宽槽位（槽位之间 2px），标签对着槽位中心
+    const bar = trendXPositions(6, 500, "bar");
+    const slot = (500 - 5 * 2) / 6;
+    bar.forEach((px, index) => expect(px).toBeCloseTo(index * (slot + 2) + slot / 2, 6));
+    // 柱子中心在槽位正中：离槽位左右边一样远
+    bar.forEach((px, index) => {
+      const left = index * (slot + 2);
+      expect(px - left).toBeCloseTo(left + slot - px, 6);
+    });
+    expect(trendXPositions(0, 500, "bar")).toEqual([]);
   });
 
   it("条形长度按绝对值最大的那一项算满格，负数从零轴往左，可按大小排序", () => {

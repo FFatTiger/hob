@@ -440,8 +440,8 @@ describe("CardView", () => {
     expect(html).toContain('<div class="hc-md"><h3>第一节</h3>');
     expect(html).toContain("<p>第一段正文。</p>");
     expect(html).toContain('<p>第二段正文，详情见 <a target="_blank" rel="noreferrer" href="https://example.org/report">报告</a>。</p>');
-    expect(html).toContain('</div><div class="hc-table-wrap">');
-    expect(html).toContain('</table></div><div class="hc-md"><h3>第二节</h3>');
+    expect(html).toContain('</div><div class="hc-table-shell"><div class="hc-table-wrap"><table class="hc-table">');
+    expect(html).toContain('</table></div></div><div class="hc-md"><h3>第二节</h3>');
     expect(html).toContain("</p>\n<h3>第三节</h3>\n<p>段落后正文。</p>");
 
     const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
@@ -581,6 +581,34 @@ describe("CardView", () => {
     expect(html).toContain("hob-btn hob-btn-primary");
   });
 
+  it("表格里文字和徽标混写的格子：文字和胶囊同一行，整格只有徽标的还是胶囊", () => {
+    const mixedCard: CardRecord = {
+      id: "c-mixed",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "体检档案" },
+        body: {
+          elements: [{
+            tag: "table",
+            columns: [{ name: "k", display_name: "项目" }, { name: "v", display_name: "结果" }, { name: "p", display_name: "单价" }],
+            rows: [
+              { k: "体重", v: { tag: "text_with_badges", parts: ["5.6 kg", { tag: "badge", text: "建议控食", tone: "warning" }] }, p: "10.4 元/个" },
+              { k: "疫苗", v: { tag: "badge", text: "下月到期", tone: "danger" }, p: "12 元/个" },
+            ],
+          }],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<CardView record={mixedCard} fresh={false} bare />);
+    expect(html).toContain('<td>5.6 kg <span class="hc-badge hc-badge-warning">建议控食</span></td>');
+    expect(html).toContain('<td><span class="hc-badge hc-badge-danger">下月到期</span></td>');
+    // 「10.4 元/个」这种带单位的数也算数字列：右对齐、不折成两行
+    expect(html).toContain('<td class="num"><span>10.4 元/个</span></td>');
+  });
+
   it("renders radio option rows with only left radio dot (no right checkmark) and deduplicates identical checker label", () => {
     const html = renderToStaticMarkup(
       <CardView
@@ -681,7 +709,8 @@ describe("CardView", () => {
     expect(html).toContain("hc-share hc-share-ring");
     expect(html).toContain("hc-share hc-share-bar");
     expect(html).toContain("总预算");
-    expect(html).toContain(">30<");
+    // 环形中间的总数带上写的单位
+    expect(html).toContain('<span class="hc-share-total">30 万元</span>');
     expect(html).toContain("18 万元");
     expect(html).toContain("60%");
     expect(html).toContain("30%");

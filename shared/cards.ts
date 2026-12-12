@@ -207,6 +207,12 @@ export interface CardBadge extends CardElementBase {
   tone?: CardBadgeTone;
 }
 
+/** Hob 扩展：表格单元格里文字和徽标混写（`5.6 kg <badge tone="warning">建议控食</badge>`），按写的先后排。 */
+export interface CardTextWithBadges {
+  tag: "text_with_badges";
+  parts: Array<string | CardBadge>;
+}
+
 export interface CardStat extends CardElementBase {
   tag: "stat";
   label: CardText;

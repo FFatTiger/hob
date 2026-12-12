@@ -191,6 +191,15 @@ function validateElement(value: unknown, path: string, context: ValidationContex
           const badgeError = validateBadge(cell, `${path}第 ${rowIndex + 1} 行「${column.name}」的 badge`);
           if (badgeError) return badgeError;
         }
+        // 文字和徽标混写的格子：里面的徽标照样校验
+        if (isObject(cell) && cell.tag === "text_with_badges") {
+          if (!Array.isArray(cell.parts) || !cell.parts.length) return typeFailure(`${path}第 ${rowIndex + 1} 行「${column.name}」`, "parts");
+          for (const [partIndex, part] of (cell.parts as unknown[]).entries()) {
+            if (typeof part === "string") continue;
+            const badgeError = validateBadge(part, `${path}第 ${rowIndex + 1} 行「${column.name}」第 ${partIndex + 1} 段`);
+            if (badgeError) return badgeError;
+          }
+        }
       }
     }
     return value as CardElement;

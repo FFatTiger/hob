@@ -1,4 +1,5 @@
 // 对话里的 markdown 渲染；原始 HTML 不进入 DOM。
+import { badgeToneName, parseAttrs } from "../../shared/inline-cards.ts";
 import { t } from "../../shared/i18n.ts";
 import { isMentionNameContinuation, isMentionPrefixBoundary } from "../../shared/mention.ts";
 import { Marked } from "marked";
@@ -91,6 +92,25 @@ function hasBareCjk(source: string): boolean {
 
 const markdown = new Marked({
   extensions: [
+    {
+      // 卡片里写在行内的 `<badge tone="…">词</badge>`：和卡片上的徽标一个样子，跟着文字排在同一行。
+      // 没配对的当普通文字显示（宽松规则：写坏了不吃亏）
+      name: "cardBadge", level: "inline",
+      start(src) { return src.indexOf("<badge"); },
+      tokenizer(src) {
+        const paired = /^<badge(?:\s+([^<>]*?))?\s*>([\s\S]*?)<\/badge>/.exec(src);
+        if (paired) {
+          const attrs = parseAttrs(paired[1] ?? "");
+          return { type: "cardBadge", raw: paired[0], text: paired[2] ?? "", tone: badgeToneName(typeof attrs.tone === "string" ? attrs.tone : undefined) };
+        }
+        const selfClosing = /^<badge(?:\s+([^<>]*?))?\s*\/>/.exec(src);
+        if (!selfClosing) return;
+        const attrs = parseAttrs(selfClosing[1] ?? "");
+        if (typeof attrs.text !== "string" || !attrs.text.trim()) return;
+        return { type: "cardBadge", raw: selfClosing[0], text: attrs.text, tone: badgeToneName(typeof attrs.tone === "string" ? attrs.tone : undefined) };
+      },
+      renderer(token) { return `<span class="hc-badge hc-badge-${token.tone}">${escapeHtml(String(token.text))}</span>`; },
+    },
     {
       name: "displayMath", level: "block",
       start(src) { return src.search(/\$\$|\\\[/); },

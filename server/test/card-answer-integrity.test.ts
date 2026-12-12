@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { answerCard } from "../src/actions.ts";
+import { answerCard, saveCardValues } from "../src/actions.ts";
 import { createRuntime } from "../src/runtime.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
@@ -222,6 +222,103 @@ describe("425 卡片作答完整性 · 服务端", () => {
       expect(errSpy.mock.calls.flat().map(String).join("\n")).toContain("ghost-assistant");
     } finally {
       errSpy.mockRestore();
+      hob.close();
+    }
+  });
+
+  it("第 5 条：拒绝活卡片按钮、畸形 action:null、未知动作/字段、非法选项、超范围数字与无效日期时间", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const liveReply = [
+        '<card title="纯活卡清单">',
+        '<toggle name="done" label="已完成" />',
+        '<choice name="level" label="档位" options="低|高" />',
+        '<input name="count" label="数量" type="number" min="1" max="6" />',
+        '<date name="day" label="日期" />',
+        '<time name="at" label="时间" />',
+        '<datetime name="dt" label="日期时间" />',
+        '<choice name="tags" label="标签" options="红|蓝" multiple />',
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(liveReply)]);
+      await hob.runtime.router.send("hob", { text: "给我一份清单" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const live = hob.runtime.store.cards()[0]!;
+
+      // 1. 活卡片没有按钮，POST button 必须被拒且保持 open
+      expect((await answerCard(hob.runtime, live.id, { action: { tag: "button" }, button_text: "提交" })).status).toBe(400);
+      expect(hob.runtime.store.card(live.id)?.status).toBe("open");
+
+      // 2. action: null 等畸形请求返回 400，不抛异常
+      expect((await answerCard(hob.runtime, live.id, { action: null as unknown as Record<string, unknown> })).status).toBe(400);
+      expect((await answerCard(hob.runtime, live.id, { action: { tag: "button" }, form_value: "bad" as unknown as Record<string, unknown> })).status).toBe(400);
+
+      // 3. PATCH 拒绝不在选项里的值、非 allow_custom 的 __custom__、超范围数字、无效日期/时间/多选
+      expect(saveCardValues(hob.runtime, live.id, { values: { level: "中" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { level: "__custom__" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { count: 9 } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { count: 0 } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { day: "2026-02-30" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { day: "not-a-date" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { at: "25:00" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { dt: "2026-13-01T99:00" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, live.id, { values: { tags: ["绿"] } }).status).toBe(400);
+
+      // 4. PATCH 合法草稿（含留空）正常通过
+      expect(saveCardValues(hob.runtime, live.id, { values: { level: "", count: "", day: "", at: "", dt: "", tags: [] } }).status).toBe(200);
+      expect(saveCardValues(hob.runtime, live.id, { values: { level: "高", count: 3, day: "2026-06-15", at: "09:30", dt: "2026-06-15T09:30", tags: ["红"] } }).status).toBe(200);
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("第 5 条：问题卡按 submit 语义校验必填、范围和日期，非 submit 按钮允许留空；快捷提问核对选项集", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const formReply = [
+        '<card title="预约确认">',
+        '<input name="people" label="人数" type="number" min="1" max="6" required />',
+        '<date name="date" label="日期" required />',
+        '<choice name="meal" label="餐食" options="标准|素食" allow-custom required />',
+        "<button primary submit>确认预约</button>",
+        "<button>先不约了</button>",
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(formReply), text("好的，先不约。")]);
+      await hob.runtime.router.send("hob", { text: "预约一下" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+      const [submitBtn, cancelBtn] = record.actions!;
+
+      // 未知 action_id / 未知按钮 / 未知字段都被拒
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: "act-nope" })).status).toBe(400);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, button_text: "不存在的按钮" })).status).toBe(400);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: submitBtn!.id, form_value: { ghost: "x", people: 2, date: "2026-06-15", meal: "标准" } })).status).toBe(400);
+
+      // submit 按钮：必填留空、范围不对、日期无效、自定义未填内容都拒绝
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: submitBtn!.id, form_value: { people: "", date: "", meal: "" } })).status).toBe(400);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: submitBtn!.id, form_value: { people: 9, date: "2026-06-15", meal: "标准" } })).status).toBe(400);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: submitBtn!.id, form_value: { people: 2, date: "2026-02-30", meal: "标准" } })).status).toBe(400);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: submitBtn!.id, form_value: { people: 2, date: "2026-06-15", meal: "__custom__", meal__custom: "   " } })).status).toBe(400);
+      expect(hob.runtime.store.card(record.id)?.status).toBe("open");
+
+      // 非 submit 按钮允许必填留空
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, action_id: cancelBtn!.id, form_value: { people: "", date: "", meal: "" } })).status).toBe(200);
+      expect(hob.runtime.store.card(record.id)?.status).toBe("done");
+
+      // 快捷提问拒绝不在选项里的选项值和非 allow_custom 的 __custom__
+      const quickReply = '<card title="选颜色"><choice name="color" label="颜色" options="红|蓝" /></card>';
+      hob.faux.setResponses([text(quickReply), text("选了红。")]);
+      await hob.runtime.router.send("hob", { text: "选个颜色" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 2);
+      const quick = hob.runtime.store.cards().find((c) => c.id !== record.id)!;
+      expect((await answerCard(hob.runtime, quick.id, { action: { tag: "select_static", name: "color", option: "绿" } })).status).toBe(400);
+      expect((await answerCard(hob.runtime, quick.id, { action: { tag: "select_static", name: "color", option: "__custom__" } })).status).toBe(400);
+      expect(hob.runtime.store.card(quick.id)?.status).toBe("open");
+    } finally {
       hob.close();
     }
   });

@@ -52,6 +52,17 @@ function isValidTime(value: string): boolean {
   return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
 }
 
+function isValidDateTime(value: string): boolean {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return false;
+  if (!isValidDate(match[1]!) || !isValidTime(match[2]!)) return false;
+  if (match[3] !== undefined) {
+    const sec = Number(match[3]);
+    if (sec < 0 || sec > 59) return false;
+  }
+  return true;
+}
+
 /** 一张卡问了几个问题时的答案：每个问题都要有，缺一个就不收。 */
 function readAnswers(questions: ApprovalQuestion[], input: AnswerApprovalBody): { answers: ApprovalAnswer[] } | { error: string } {
   const given = Array.isArray(input.answers) ? input.answers : [];
@@ -394,7 +405,15 @@ export function formatCardFieldValue(card: CardRecord, name: string, value: unkn
   return cardValue(value);
 }
 
-function validateCardFieldValue(card: CardRecord, name: string, value: unknown): string | undefined {
+function isFieldValueEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+function validateCardFieldValue(card: CardRecord, name: string, value: unknown, options: { strict?: boolean } = {}): string | undefined {
+  const strict = Boolean(options.strict);
   if (name.endsWith("__custom")) {
     const baseName = name.slice(0, -8);
     const base = cardField(card, baseName)?.element;
@@ -408,27 +427,91 @@ function validateCardFieldValue(card: CardRecord, name: string, value: unknown):
     case "checker":
       if (typeof value !== "boolean") return `卡片字段「${name}」需要布尔值`;
       return undefined;
-    case "multi_select_static":
+    case "multi_select_static": {
       if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return `卡片字段「${name}」需要字符串数组`;
+      const allowed = new Set(element.options.map((opt) => opt.value));
+      for (const item of value) {
+        if (!allowed.has(item)) return `卡片字段「${name}」包含无效选项：${item}`;
+      }
+      if (strict && element.required && value.length === 0) return `卡片字段「${name}」是必填项`;
       return undefined;
+    }
     case "select_static":
-    case "overflow":
+    case "overflow": {
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") {
+        if (strict && element.tag === "select_static" && element.required) return `卡片字段「${name}」是必填项`;
+        return undefined;
+      }
+      if (value === CUSTOM_OPTION_VALUE) {
+        if (element.tag === "select_static" && element.allow_custom) return undefined;
+        return `卡片字段「${name}」不支持自定义选项`;
+      }
+      if (!element.options.some((opt) => opt.value === value)) {
+        return `卡片字段「${name}」没有这个选项：${value}`;
+      }
+      return undefined;
+    }
     case "date_picker":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDate(value)) return `卡片字段「${name}」需要有效日期（YYYY-MM-DD）`;
+      return undefined;
     case "picker_time":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidTime(value)) return `卡片字段「${name}」需要有效时间（HH:MM）`;
+      return undefined;
     case "picker_datetime":
       if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (!isValidDateTime(value)) return `卡片字段「${name}」需要有效日期时间`;
       return undefined;
     case "input":
       if (element.input_type === "number") {
-        if (value === "" || typeof value === "number") return undefined;
-        if (typeof value === "string" && Number.isFinite(Number(value))) return undefined;
-        return `卡片字段「${name}」需要数字`;
+        if (value === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+        let num: number;
+        if (typeof value === "number") num = value;
+        else if (typeof value === "string" && value.trim() !== "") num = Number(value);
+        else return `卡片字段「${name}」需要数字`;
+        if (!Number.isFinite(num)) return `卡片字段「${name}」需要数字`;
+        if (element.min !== undefined && num < element.min) return `卡片字段「${name}」不能小于 ${element.min}`;
+        if (element.max !== undefined && num > element.max) return `卡片字段「${name}」不能大于 ${element.max}`;
+        return undefined;
       }
-      if (typeof value !== "string" && typeof value !== "number") return `卡片字段「${name}」的值无效`;
+      if (typeof value !== "string") return `卡片字段「${name}」的值无效`;
+      if (value.trim() === "") return strict && element.required ? `卡片字段「${name}」是必填项` : undefined;
+      if (element.max_length !== undefined && [...value].length > element.max_length) {
+        return `卡片字段「${name}」最多 ${element.max_length} 个字`;
+      }
+      if (strict && element.min_length !== undefined && [...value].length < element.min_length) {
+        return `卡片字段「${name}」至少 ${element.min_length} 个字`;
+      }
       return undefined;
     default:
       return `卡片字段「${name}」不支持修改`;
   }
+}
+
+function validateCardSubmitRequired(record: CardRecord, combined: Record<string, unknown>): string | undefined {
+  for (const element of cardElements(record)) {
+    const raw = element as unknown as { name?: unknown; required?: boolean };
+    if (typeof raw.name !== "string" || !raw.name) continue;
+    const name = raw.name;
+    const val = combined[name];
+    if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
+      if (raw.required && isFieldValueEmpty(combined[`${name}__custom`])) {
+        return `卡片字段「${name}」需要填写自定义内容`;
+      }
+    }
+    if (val === undefined) {
+      if (raw.required) return `卡片字段「${name}」是必填项`;
+      continue;
+    }
+    const err = validateCardFieldValue(record, name, val, { strict: true });
+    if (err) return err;
+  }
+  return undefined;
 }
 
 /** 保存助手卡片的字段值：只存值并同步给其他设备，不叫醒模型。 */
@@ -524,7 +607,9 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
   if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
-  if (!input || typeof input.action !== "object" || Array.isArray(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
+  if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
+  if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
@@ -532,23 +617,41 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const tag = typeof action.tag === "string" ? action.tag : "";
   const name = typeof action.name === "string" ? action.name : undefined;
   const title = cardTitle(record.card) || "未命名卡片";
-  const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : undefined;
+  const fields = input.form_value;
   const descriptor = resolveCardAction(record, input);
+  if (!descriptor) return { status: 400, body: { error: "卡片操作无效或不存在" } };
+  if (descriptor.kind === "button" && tag && tag !== "button") return { status: 400, body: { error: "卡片操作类型无效" } };
+  if (descriptor.kind === "choice") {
+    if (tag && tag !== "select_static") return { status: 400, body: { error: "卡片操作类型无效" } };
+    if (name && descriptor.fieldName && name !== descriptor.fieldName) return { status: 400, body: { error: "卡片操作的字段不存在" } };
+    const givenOpt = action.option ?? action.value;
+    if (givenOpt !== undefined && givenOpt !== descriptor.optionValue) return { status: 400, body: { error: "卡片操作的选项不匹配" } };
+  }
+  if (fields) {
+    for (const [fieldName, fieldVal] of Object.entries(fields)) {
+      const err = validateCardFieldValue(record, fieldName, fieldVal, { strict: false });
+      if (err) return { status: 400, body: { error: err } };
+    }
+  }
   const now = new Date().toISOString();
   let text: string;
   let result: CardActionResult;
   let mergedValues: Record<string, unknown> | undefined = record.values;
-  if (tag === "button" || descriptor?.kind === "button") {
-    const buttonText = descriptor?.label || input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
+  if (descriptor.kind === "button") {
+    const buttonText = descriptor.label || "提交";
     const defaults = cardDefaultValues(record);
     const combined = { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    if (descriptor.submit) {
+      const submitError = validateCardSubmitRequired(record, combined);
+      if (submitError) return { status: 400, body: { error: submitError } };
+    }
     const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
     const prefix = buttonReceiptPrefix(title, buttonText, descriptor);
     const resultMeta = {
-      ...(descriptor && record.actions ? { actionId: descriptor.id } : {}),
+      ...(record.actions ? { actionId: descriptor.id } : {}),
       buttonText,
-      ...(descriptor?.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
-      ...(descriptor?.actionName ? { actionName: descriptor.actionName } : {}),
+      ...(descriptor.itemTitle ? { itemTitle: descriptor.itemTitle } : {}),
+      ...(descriptor.actionName ? { actionName: descriptor.actionName } : {}),
     };
     if (hasFields) {
       mergedValues = combined;
@@ -559,14 +662,18 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
       text = `${prefix}。`;
       result = { action, ...resultMeta };
     }
-  } else if ((tag === "select_static" || descriptor?.kind === "choice") && cardIsQuickChoice(record.card)) {
-    const fieldName = descriptor?.fieldName ?? name;
+  } else if (descriptor.kind === "choice" && cardIsQuickChoice(record.card)) {
+    const fieldName = descriptor.fieldName ?? name;
     const field = cardField(record, fieldName);
     if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = descriptor?.optionValue ?? action.option ?? action.value;
+    const rawValue = descriptor.optionValue!;
     const isCustom = rawValue === CUSTOM_OPTION_VALUE;
-    const customText = isCustom && fieldName && typeof fields?.[`${fieldName}__custom`] === "string" ? String(fields[`${fieldName}__custom`]).trim() : "";
-    const selected = isCustom ? (customText || "（没填）") : cardOption(record, fieldName, rawValue);
+    const customRaw = isCustom && fieldName
+      ? (fields && Object.prototype.hasOwnProperty.call(fields, `${fieldName}__custom`) ? fields[`${fieldName}__custom`] : record.values?.[`${fieldName}__custom`])
+      : undefined;
+    const customText = typeof customRaw === "string" ? customRaw.trim() : "";
+    if (isCustom && !customText) return { status: 400, body: { error: "请填写自定义内容" } };
+    const selected = isCustom ? customText : cardOption(record, fieldName, rawValue);
     text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
     const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
     if (fieldName) {
@@ -576,7 +683,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
     mergedValues = fieldName ? nextVals : record.values;
     result = {
       action,
-      ...(descriptor && record.actions ? { actionId: descriptor.id } : {}),
+      ...(record.actions ? { actionId: descriptor.id } : {}),
       fields: fieldName ? { [fieldName]: selected } : undefined,
       values: fieldName ? (isCustom ? { [fieldName]: CUSTOM_OPTION_VALUE, [`${fieldName}__custom`]: customText } : { [fieldName]: rawValue }) : undefined,
     };

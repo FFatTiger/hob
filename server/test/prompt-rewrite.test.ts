@@ -33,16 +33,26 @@ describe("工具说明和确认选项", () => {
     try {
       const router = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "login")!;
       const ask = vi.spyOn(hob.runtime.jobs, "askQuestion").mockResolvedValue("用户已完成登录");
+      hob.runtime.store.saveJob({
+        id: "t-login",
+        assistantId: "hob",
+        title: "登录测试",
+        instruction: "",
+        status: "running",
+        createdAt: new Date().toISOString(),
+        stats: { reads: 0, commands: 0, edits: 0 },
+        activity: [],
+      });
       const worker = registerLoginTool(hob.runtime, "t-login");
       const params = { site: "测试站", reason: "需要用户完成两步验证" };
       expect(router.parameters.properties).not.toHaveProperty("account");
       expect(worker.parameters.properties).not.toHaveProperty("account");
       await router.execute("r", params);
       const approval = hob.runtime.store.approvals()[0];
-      expect(approval).toMatchObject({ title: "需要登录：测试站", login: params, source: "router", options: [{ key: "A", label: "已登录" }] });
+      expect(approval).toMatchObject({ title: "需要登录：测试站", login: { ...params, screenId: "hob" }, source: "router", options: [{ key: "A", label: "已登录" }] });
       expect(hob.runtime.router.items("hob").items).toContainEqual(expect.objectContaining({ kind: "question", approvalId: approval.id }));
       await worker.execute("w", params);
-      expect(ask.mock.calls[0]).toEqual(["t-login", { title: "需要登录：测试站", detail: params.reason, options: [{ key: "A", label: "已登录" }], login: params }, undefined]);
+      expect(ask.mock.calls[0]).toEqual(["t-login", { title: "需要登录：测试站", detail: params.reason, options: [{ key: "A", label: "已登录" }], login: { ...params, screenId: "hob" } }, undefined]);
     } finally { hob.close(); }
   });
 

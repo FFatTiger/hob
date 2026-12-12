@@ -195,7 +195,7 @@ describe("login safety boundaries", () => {
       const tool = buildRouterTools(hob.runtime, "hob").find((tool) => tool.name === "login")!;
       expect(tool).toBeDefined();
       expect(tool.parameters.properties).toEqual({ site: expect.anything(), reason: expect.anything() });
-      expect(tool.description).toBe("请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；登录信息所有助手共用，登一次就行。site 写哪个网站，reason 一句话写为什么要登录。");
+      expect(tool.description).toBe("请用户在云桌面里登录一个网站：会出一张卡，用户登录完会告诉你；共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存。site 写哪个网站，reason 一句话写为什么要登录。");
       expect(buildRouterTools(hob.runtime, "hob").some((tool) => tool.name === "login")).toBe(true);
     } finally { hob.close(); }
   });

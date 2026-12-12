@@ -98,7 +98,7 @@ function builtinSkill(dir: string, file: string): VisibleSkill[] {
 }
 
 /**
- * 自带技能：Hob 自己的那几份，加上云桌面开着时的 playwright-cli。
+ * 自带技能：Hob 自己的那几份，加上云桌面开着且允许执行命令时的 playwright-cli。
  * 技能讲的事要某项能力才做得了时，frontmatter 的 metadata.requires 写那项能力（exec、write、image，和助手设置里的一样）：
  * 助手没开这项能力，这份就不列。
  */
@@ -114,7 +114,7 @@ function builtinSkills(desktop: boolean, abilities: Partial<NonNullable<Assistan
     out.push(...builtinSkill(join(root, name), file));
   }
   const playwright = bundledPlaywrightSkillDir();
-  if (desktop && isDirectoryPath(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
+  if (desktop && abilities.exec !== false && isDirectoryPath(playwright)) out.push(...builtinSkill(playwright, join(playwright, "SKILL.md")));
   return out;
 }
 

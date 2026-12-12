@@ -194,6 +194,8 @@ describe("自带技能 hob-guide", () => {
         ...buildRouterTools(hob.runtime, "hob", { groupId: group.id }).map((t) => t.name),
         ...buildRouterTools(hob.runtime, "hob", { groupId: groupTopic.id }).map((t) => t.name),
         ...desktopSession.tools().map((t) => t.name),
+        desktopSession.execTool().name,
+        desktopSession.appTool().name,
         desktopSession.filesTool({ cwd: hob.home, allowedWriteRoots: [hob.home] }).name,
         ...searchTools(hob.home, () => [{ name: "searxng", enabled: true, baseUrl: "http://127.0.0.1:8888" }]).map((t) => t.name),
         ...STATIC_KIOKU_TOOLS.map((t) => t.name),

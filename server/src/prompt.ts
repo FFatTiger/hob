@@ -152,6 +152,55 @@ export const APPS_WORKER_LINE = "要在你交回结果以后接着跑的程序�
 export const TODOS_LINE = "一件事要分好几步、要过一阵才完成，用 update_todos 列一份待办，开始一项、完成一项就更新：用户不用来问，在界面上就看得到做到哪儿了。同一条消息里同时交代几件互不依赖、要分别交给后台任务的事，也把每个后台任务列成一项，等各自结果回来再更新；只交给一个后台任务、任务回来就直接交付的事，通常不用单独列待办，除非任务结果回来后还要继续分几步。只是各自一两步就能直接答完、没有后台任务的零散小事，不用列。一两步就完成的事，不用列。每轮开头会带上手上这份待办；新的事和它无关、它又不再做了，传空列表清掉，或者直接换成新的一份。待办记的是你自己这一路要做的步骤。交给后台任务的一步，就是你这份里的一项，任务结束、你查看过结果再勾掉。";
 
 /**
+ * 云桌面提示词段（助手与任务共用入口，严格按能力开关输出）：
+ * - 没开云桌面时不调用；
+ * - 开着执行命令时：说明 Linux 桌面容器、playwright-cli、非浏览器 GUI（desktop_window/desktop_screenshot/desktop_action）、
+ *   desktop_exec 与本机 bash 的分工、desktop_app 与 Hob start_app 的分工、desktop_files、多屏与登录隔离、临时屏取回文件及安全/重启边界；
+ * - 关闭执行命令时：不暗示拥有 playwright-cli、命令执行、装软件、GUI 操作或应用托管权限，只说明实际可用的屏幕、文件（按本地写权限区分）与登录交接。
+ */
+export function desktopPromptLines(options: {
+  role: "router" | "worker";
+  assistantName?: string;
+  abilities?: Abilities;
+  credentialsEnabled?: boolean;
+  totpSetupEnabled?: boolean;
+  passkeysEnabled?: boolean;
+}): string[] {
+  const exec = options.abilities?.exec !== false;
+  const write = options.abilities?.write !== false;
+  const isRouter = options.role === "router";
+  const login = options.credentialsEnabled
+    ? loginLine(options.totpSetupEnabled === true, options.passkeysEnabled === true)
+    : isRouter
+      ? "需要登录的网站，用 login 请用户在云桌面里自己登录，账号和密码是用户的；共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存，临时屏随任务或会话结束清理。"
+      : `需要登录的网站，用 login 告诉「${options.assistantName ?? "助手"}」要登录哪个网站，它会请用户在云桌面里登录；账号和密码是用户的，共享登录屏幕之间共用登录态，独立登录屏幕各自单独保存，临时屏随任务结束清理。`;
+
+  if (!exec) {
+    const filesPart = write
+      ? "在本机与当前屏幕之间查看、上传、拉回或删除文件（临时屏结束会自动清空文件，要保留的先拉回本机）"
+      : "查看、上传或删除当前屏幕文件（未开启本地写权限，不能把文件拉回本机）";
+    const screenPart = isRouter
+      ? "用 desktop_screen 查看、切换或管理屏幕"
+      : "用 desktop_screen 查看、切换或管理本任务临时屏（不能新建或删除长期屏，也不能操作其他任务的屏幕）";
+    return [
+      `云桌面已启用，但当前未开启执行命令能力，只能${screenPart}，用 desktop_files ${filesPart}，并在需要时发起登录交接。日常沿用主屏，临时屏随会话或任务结束自动销毁，长期屏保留工作区；默认共享登录在同容器共享屏幕间同步 Cookie，独立登录建屏后不可改、不参与同步且不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用），但同容器进程共用权限与 /data，不构成进程或磁盘安全隔离。文件区与部署细节见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`,
+      login,
+    ];
+  }
+
+  const writeNote = write ? "" : "未开启本地写权限时不能把文件拉回本机；";
+  const capabilityLine = isRouter
+    ? `云桌面是一台独立的 Linux 桌面容器，用户看得到画面，也能随时接管。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；需要一直开着、按策略重启的非浏览器桌面软件用 desktop_app 托管，提供网页或本机后台服务仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。普通工作按需使用，不强求开新屏、装软件或托管。`
+    : `云桌面是一台独立的 Linux 桌面容器，用户看得到画面，也能随时接管。网页上的事用 playwright-cli 命令操作当前屏幕的浏览器，浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open；非浏览器图形界面用 desktop_window、desktop_screenshot 和 desktop_action。要在云桌面容器里跑命令或按部署权限装软件，用 desktop_exec（bash 跑在 Hob 本机，desktop_exec 跑在云桌面容器内且自动绑定当前屏幕 DISPLAY）；交回后需要继续在云桌面里运行并按策略重启的非浏览器桌面软件用 desktop_app 托管，本机后台服务或网页应用仍用 start_app（未托管的桌面程序不会自动重启）。本机和当前屏幕之间传文件用 desktop_files（inbox/ 和 downloads/；${writeNote}云桌面是另一台机器，局域网和外网都通，但打不开本机只监听 127.0.0.1 的服务）。普通工作按需使用，不强求开新屏、装软件或托管。`;
+
+  const screenLine = isRouter
+    ? `每个助手默认有主屏，你和任务可按需使用不同屏幕：日常浏览和延续已有页面留在主屏；并行互不干扰、一次性干净环境或临时换号用临时屏（desktop_screen 或 start_job 的 desktop），任务或会话结束会自动销毁屏幕并清空文件，${write ? "要保留的文件结束前先用 desktop_files 拉回本机" : "需要保留的文件注意提前保存"}；需要跨多轮和多次任务保留账号、标签页或桌面软件的工作区，用长期屏。默认共享登录会在同容器的共享屏幕间同步 Cookie；需要单独账号或避免串号时在建屏时设为独立登录（创建后不可改，不参与同步，也不继承「以后都允许」，每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`
+    : `日常操作沿用分配到的屏幕或主屏；需要并行隔离、一次性干净环境或临时换号时，可用 desktop_screen 为本任务新建临时屏，或切换到同助手已有的长期屏（任务不能新建或删除长期屏，也不能操作其他任务的屏幕）。临时屏会在任务结束时自动销毁并清空文件，${write ? "需要保留的下载或产出结束前先用 desktop_files 拉回本机" : "需要保留的下载或产出注意提前处理"}。默认共享登录会在同容器的共享屏幕间同步 Cookie；建屏时设为独立登录则创建后不可改，不参与同步，也不继承「以后都允许」（每次仅单次允许，同屏同账号两步登录仍保留短时复用）。同容器内所有屏幕和进程共用容器权限与 /data，独立登录只是浏览器登录态隔离，不是进程或磁盘安全隔离。文件区、软件安装持久化、部署权限和旧镜像提示见技能「Hob 使用手册」（hob-guide）的云桌面与填写登录一篇。`;
+
+  return [capabilityLine, screenLine, login];
+}
+
+/**
  * 登录那一段（单聊、群和任务同一句）：每一步都交给 login；两步验证码和密码是一个道理，存了密钥、插件开了代填 Hob 就自己填，
  * 没存或没开时 Hob 会说明原因，照实告诉用户、开关由用户定；开了代填的会话里多一句开启两步验证时用 save_2fa_secret。
  * 有能存取通行密钥的插件时再讲通行密钥：也是交给 login，Hob 把钥匙挂到浏览器上等网站验证，没存或没开开关时同样出卡说明原因。
@@ -391,9 +440,13 @@ export function buildSystemPrompt(store: Store, assistantId: string, settings: P
   lines.push(CARD_CHEATSHEET);
   lines.push(`要用户拿主意，或者要用户给几项只有他知道的信息（日期、数量、一段说明），有两个去处，各有各的用处。选择和信息放在一起给的——先把几个方案、几组数据说清，再让用户选——写在回复的卡片里：用户对着信息做决定，选完结果作为系统消息回到对话，你接着办。做事做到一半，必须先问清才能往下做的，用 ask_user：它同样一次问完（要选的给选项，要填的出填空题，用户在一张卡上答完一起交回），但它是工具调用，会先把这一轮停在这里，适合那些没有答案就没法继续的事——包括做了撤不回的事之前的确认。能自己查到、按常理就能定的，自己定了再告诉用户。用户要交给你密码、密钥这类值时，看手上有没有插件的工具能出卡片让用户直接填（比如密码管理插件的保存登录信息），有就用它，让这些值不经过聊天。`);
   if (settings.abilities?.exec !== false) lines.push(SCRIPT_TOOLS_LINE);
-  if (settings.desktopEnabled) lines.push("网页上的事用 playwright-cli 命令做，你和任务用的是同一个云桌面浏览器，用户看得到、能接手；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。", settings.credentialsEnabled
-    ? loginLine(settings.totpSetupEnabled === true, settings.passkeysEnabled === true)
-    : "需要登录的网站，请用户在云桌面里自己登录，账号和密码是用户的；登录一次以后会一直保持。");
+  if (settings.desktopEnabled) lines.push(...desktopPromptLines({
+    role: "router",
+    abilities: settings.abilities,
+    credentialsEnabled: settings.credentialsEnabled,
+    totpSetupEnabled: settings.totpSetupEnabled,
+    passkeysEnabled: settings.passkeysEnabled,
+  }));
   if (settings.searchEnabled) lines.push("需要最新的信息，或者要核实一个说法，用 web_search 查，用到的结论附上来源。");
   if (settings.imageEnabled) lines.push("用户需要图片，用 generate_image 生成，生成后会显示在对话里。");
   if (settings.showPageEnabled) lines.push("多步骤流程、复杂结构、大型数据或长篇完整材料，写成文件用 send_file 交付或做成页面（show_page）更好读，气泡里说清结论；几句话能讲清的直接回复。页面发出去，这一轮就结束了，结论和用户要知道的事放在做页面之前说。");
@@ -492,9 +545,14 @@ export function buildWorkerPrompt(store: Store, jobId: string, settings: PromptS
     lines.push(`技能是做某一类事的做法。要做的事对得上哪份，先读它的 SKILL.md 再执行，照着做能少走弯路。技能里有写错或过时的地方，按实际情况做对，并在 result 里写明是哪份技能、哪里不对，「${name}」会安排把技能改对。`);
   }
   lines.push(`技能在回顾的时候存：做完以后，「${name}」会看情况让你回顾这次的做法，到时再写。`);
-  if (settings.desktopEnabled) lines.push(`网页上的事用 playwright-cli 命令做，它操作的是云桌面的浏览器，用户看得到、能接手，登录也一直保持；浏览器命令直接接着云桌面上当前打开的页面，换页面时再 goto 或 open。云桌面是另一台机器，局域网和外网都通，但打不开这台机器上只监听 127.0.0.1 的服务。`, settings.credentialsEnabled
-    ? loginLine(settings.totpSetupEnabled === true, settings.passkeysEnabled === true)
-    : `需要登录的网站，用 ask_user 告诉「${name}」要登录哪个网站，它会请用户在云桌面里登录；账号和密码是用户的，登录一次以后会一直保持。`);
+  if (settings.desktopEnabled) lines.push(...desktopPromptLines({
+    role: "worker",
+    assistantName: name,
+    abilities: settings.abilities,
+    credentialsEnabled: settings.credentialsEnabled,
+    totpSetupEnabled: settings.totpSetupEnabled,
+    passkeysEnabled: settings.passkeysEnabled,
+  }));
   if (settings.knowledgeNames?.length) lines.push(`能查的知识库：${settings.knowledgeNames.join("、")}。问到可能写在这些库里的内容，先用 search_knowledge 查；用到的内容照抄出处链接，库里没有就直说没有。`);
   if (settings.abilities) {
     const cannot = [!settings.abilities.exec && "执行命令（bash）", !settings.abilities.write && "修改文件（edit、write）", !settings.abilities.image && "生成图片（generate_image）"].filter(Boolean);

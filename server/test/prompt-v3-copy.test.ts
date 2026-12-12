@@ -95,7 +95,13 @@ describe.skipIf(!doc)("第三版逐字对照", () => {
       const outcomeSource = workerSource.split("\n").find((item) => item.startsWith("- `outcome`："))!.split("：").slice(1).join("：");
       expect(worker[0]!.parameters.properties.outcome.description).toBe(outcomeSource);
       const desktop = new DesktopToolSession(hob.runtime, "hob", true, "任务").tools();
-      for (const tool of desktop) expect(tool.description, tool.name).toBe(line(workerSource, tool.name));
+      // P2B-4 已将桌面 GUI 工具扩展为窗口管理 + 裁剪/缩放截图 + 窗口定向输入，这里核对演进后的稳定说明且不带 promptSnippet
+      const expectedDesktop: Record<string, string> = {
+        desktop_screenshot: "截取当前云桌面屏幕、指定窗口或指定区域，支持按 max_width 等比缩小；返回图片（视觉模型可见）及落盘路径、区域原点、原始/输出尺寸和坐标换算说明。",
+        desktop_action: "按顺序执行桌面动作：click、move、drag、type（中文与非 ASCII 自动走剪贴板粘贴）、paste（支持自定义快捷键）、key、scroll、wait。可选指定 window_id 先聚焦目标窗口、coord_space（screen/window）与 coord_scale；不会自动切回浏览器。",
+        desktop_window: "查看或操作当前云桌面屏幕上的普通应用窗口（网页操作仍用 playwright-cli）：list 列出可见窗口（稳定 ID、标题、类别、位置尺寸、聚焦与最小化状态）；focus 聚焦置前；geometry 移动/调整尺寸或切换 normal/maximized/minimized 状态；close 请求正常关闭窗口。",
+      };
+      for (const tool of desktop) expect(tool.description, tool.name).toBe(expectedDesktop[tool.name] ?? line(workerSource, tool.name));
       for (const tool of [...router, ...secondary, ...worker, ...desktop]) expect(tool.promptSnippet, tool.name).toBeUndefined();
     } finally { hob.close(); }
   });

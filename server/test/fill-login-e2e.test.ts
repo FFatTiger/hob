@@ -824,17 +824,22 @@ describeE2E("login / 新密码端到端（真 Chrome）", () => {
   it("self 登录一个别的网站：Hob 开新标签页打开它，助手原来的页面留着；用户点「去登录」看到的就是它", async () => {
     await goto("http://forum.example.net/about?search=1");
     const result = await login({ site: "http://wiki.example.org/login", self: true }, "用户要自己登录维基");
-    expect(result.text).toBe(OPENED("http://wiki.example.org/login"));
-    const pages = page.context().pages();
-    expect(pages.map((item) => item.url())).toEqual(["http://forum.example.net/about?search=1", "http://wiki.example.org/login"]);
-    // 登录卡挂着：右栏把这块屏幕算作这个会话在用；答完就不算了
-    expect(desktopScreenUsers(hob.runtime)).toEqual({ hob: [{ assistantId: "hob", place: {} }] });
-    const pushed = events.filter((event) => event.type === "desktop-screens").at(-1);
-    expect(pushed).toMatchObject({ users: { hob: [{ assistantId: "hob", place: {} }] } });
-    await approve({ key: "A" });
-    expect(desktopScreenUsers(hob.runtime)).toEqual({});
-    // 端到端的浏览器只留一个标签页（见 architecture「当前页面」一节）
-    await pages[1]!.close();
+    try {
+      expect(result.text).toBe(OPENED("http://wiki.example.org/login"));
+      // openSiteForLogin 用独立的 CDP 连接导航；测试侧这条 Playwright 连接异步收到目标与导航事件，等新标签页 URL 同步到位再断言
+      await waitFor(() => page.context().pages().some((item) => item.url() === "http://wiki.example.org/login"), 5_000);
+      const pages = page.context().pages();
+      expect(pages.map((item) => item.url())).toEqual(["http://forum.example.net/about?search=1", "http://wiki.example.org/login"]);
+      // 登录卡挂着：右栏把这块屏幕算作这个会话在用；答完就不算了
+      expect(desktopScreenUsers(hob.runtime)).toEqual({ hob: [{ assistantId: "hob", place: {} }] });
+      const pushed = events.filter((event) => event.type === "desktop-screens").at(-1);
+      expect(pushed).toMatchObject({ users: { hob: [{ assistantId: "hob", place: {} }] } });
+      await approve({ key: "A" });
+      expect(desktopScreenUsers(hob.runtime)).toEqual({});
+    } finally {
+      // 端到端的浏览器只留一个标签页（见 architecture「当前页面」一节）
+      for (const extra of page.context().pages().slice(1)) await extra.close().catch(() => undefined);
+    }
   });
 
   it("自己登录时抓到用户手动登录：卡上出现保存提示，存进密码库；密码不进审批、事件、日志，助手命令的输出里是「••••」", async () => {

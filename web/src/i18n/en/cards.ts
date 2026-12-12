@@ -30,4 +30,5 @@ export const cardsEn: Record<string, string> = {
   "条形图": "Bar chart",
   "其他": "Other",
   "其余 {count} 项": "{count} others",
+  "改动会自动保存，助手下次回复时会看到": "Changes are saved automatically and visible to the assistant on its next reply",
 };

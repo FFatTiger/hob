@@ -417,6 +417,7 @@ export interface HobApi {
   answerApproval(approvalId: string, answer: AnswerApprovalBody): Promise<{ ok?: boolean; approval?: Approval; message?: string } | void>;
   answerLoginCapture(approvalId: string, answer: import("../../shared/types.ts").LoginCaptureAnswer): Promise<{ approval?: import("../../shared/types.ts").Approval }>;
   answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
+  saveCardValues(cardId: string, values: Record<string, unknown>): Promise<{ card?: import("../../shared/cards.ts").CardRecord }>;
   createDraft(draftId: string, options?: { topics?: boolean }): Promise<void>;
   dismissDraft(draftId: string): Promise<void>;
   createRoutine(body: Omit<Routine, "id" | "createdAt" | "runs">): Promise<{ routine: Routine }>;
@@ -793,6 +794,8 @@ export const realApi: HobApi = {
     req<{ approval?: import("../../shared/types.ts").Approval }>(`/api/approvals/${encodeURIComponent(approvalId)}/capture`, json(answer)),
   answerCard: (cardId, action) =>
     req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}`, json(action)),
+  saveCardValues: (cardId, values) =>
+    req<{ card?: import("../../shared/cards.ts").CardRecord }>(`/api/cards/${encodeURIComponent(cardId)}/values`, json({ values }, "PATCH")),
   createDraft: (draftId, options) =>
     req<void>(`/api/drafts/${encodeURIComponent(draftId)}/create`, options ? json(options) : { method: "POST" }),
   dismissDraft: (draftId) =>

@@ -181,4 +181,223 @@ describe("回复正文里的卡片：服务端", () => {
       hob.close();
     }
   });
+
+  it("存值不叫醒模型、广播给其他设备；按按钮带整张卡的值并定格，定格后再存值/再按都被拒", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const events: HobEvent[] = [];
+    const stop = hob.runtime.bus.subscribe((event) => events.push(event));
+    try {
+      const replyText = [
+        '<card title="露营报名" badge="待确认" tone="warning">',
+        '<input name="people" label="人数" type="number" default="2" />',
+        '<choice name="tent" label="帐篷" options="自带|租借" default="自带" />',
+        '<toggle name="carpool" label="需要拼车" />',
+        "<button primary submit>确认报名</button>",
+        "<button>这次不去</button>",
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(replyText)]);
+      await hob.runtime.router.send("hob", { text: "周末去露营" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+      expect(hob.faux.state.callCount).toBe(1);
+
+      const { answerCard, saveCardValues } = await import("../src/actions.ts");
+      // 1. 未知字段 / 类型错误被拒
+      expect(saveCardValues(hob.runtime, record.id, { values: { unknown_field: "x" } }).status).toBe(400);
+      expect(saveCardValues(hob.runtime, record.id, { values: { carpool: "yes" } }).status).toBe(400);
+
+      // 2. 助手卡不允许表单外单个控件直接 answerCard 提交
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "checker", name: "carpool", checked: true } })).status).toBe(400);
+
+      // 3. 存值：卡片仍是 open，不叫醒模型，推送 card 事件给其他设备
+      const saved = saveCardValues(hob.runtime, record.id, { values: { people: 4, carpool: true } });
+      expect(saved.status).toBe(200);
+      expect(hob.runtime.store.card(record.id)).toMatchObject({ status: "open", values: { people: 4, carpool: true } });
+      expect(hob.faux.state.callCount).toBe(1);
+      expect(events.some((e) => e.type === "card" && e.card.id === record.id && e.card.values?.people === 4)).toBe(true);
+
+      // 4. 按按钮：带上整张卡的值（含之前存的值和默认值），定格成 done，叫醒模型
+      hob.faux.setResponses([text("收到报名，4 个人需要拼车。")]);
+      const answered = await answerCard(hob.runtime, record.id, { action: { tag: "button" }, button_text: "确认报名" });
+      expect(answered.status).toBe(200);
+      const locked = hob.runtime.store.card(record.id)!;
+      expect(locked.status).toBe("done");
+      expect(locked.result?.buttonText).toBe("确认报名");
+      expect(locked.result?.fields).toMatchObject({ people: 4, tent: "自带", carpool: true });
+      await waitFor(() => hob.faux.state.callCount >= 2);
+      await hob.runtime.router.waitIdle("hob");
+
+      // 5. 定格后再存值、再按按钮都返回 409
+      expect(saveCardValues(hob.runtime, record.id, { values: { people: 5 } }).status).toBe(409);
+      expect((await answerCard(hob.runtime, record.id, { action: { tag: "button" }, button_text: "这次不去" })).status).toBe(409);
+
+      // 6. 按钮提交已经带了所有值，下一轮不再重复附带「修改了以下字段值」
+      const transcript = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      expect(transcript).toContain("- 人数：4");
+      expect(transcript).toContain("- 帐篷：自带");
+      expect(transcript).toContain("- 需要拼车：开");
+      expect(transcript).not.toContain("修改了以下字段值");
+    } finally {
+      stop();
+      hob.close();
+    }
+  });
+
+  it("活卡片建记录、不推交互通知、不定格；改的值在助手下一轮出现且只出现一次（单聊和群里一样）", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
+      const liveReply = [
+        "行前清单放这里，随时勾就行：",
+        '<card title="出发前检查">',
+        '<toggle name="passport" label="护照与签证" />',
+        '<toggle name="adapter" label="转换插头" />',
+        '<input name="flight" label="航班号" placeholder="可后补" />',
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(liveReply)]);
+      await hob.runtime.router.send("hob", { text: "给我一份行前清单" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+
+      const record = hob.runtime.store.cards()[0]!;
+      expect(record.status).toBe("open");
+      expect(record.card.header?.title).toBe("出发前检查");
+      // 活卡片不推「等待你的操作」
+      expect(push.mock.calls.some((call) => (call[0] as { body?: string }).body?.includes("等待你的操作"))).toBe(false);
+
+      const { saveCardValues } = await import("../src/actions.ts");
+      expect(saveCardValues(hob.runtime, record.id, { values: { passport: true, flight: "CA981" } }).status).toBe(200);
+      expect(hob.faux.state.callCount).toBe(1);
+      expect(hob.runtime.store.card(record.id)?.status).toBe("open");
+
+      // 用户开口发下一条消息：模型这一轮收到卡片修改事实
+      hob.faux.setResponses([text("看到护照和航班号都填好了。")]);
+      await hob.runtime.router.send("hob", { text: "帮我查一下值机柜台" });
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.faux.state.callCount).toBe(2);
+
+      const transcript1 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      const firstMatches = transcript1.match(/修改了以下字段值/g) ?? [];
+      expect(firstMatches).toHaveLength(1);
+      expect(transcript1).toContain(`卡片「出发前检查」（${record.id}）`);
+      expect(transcript1).toContain("护照与签证（passport）= 开");
+      expect(transcript1).toContain("航班号（flight）= CA981");
+
+      // 用户再发一条消息（期间没改卡片）：不再重复出现那句事实
+      hob.faux.setResponses([text("好的，还有什么要查？")]);
+      await hob.runtime.router.send("hob", { text: "谢谢" });
+      await hob.runtime.router.waitIdle("hob");
+      const transcript2 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      expect(transcript2.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
+
+      // 活卡片始终不定格，之后再改另一个字段：下一轮只报告新改的那个字段
+      expect(saveCardValues(hob.runtime, record.id, { values: { adapter: true } }).status).toBe(200);
+      hob.faux.setResponses([text("转换插头也收好了。")]);
+      await hob.runtime.router.send("hob", { text: "准备差不多了" });
+      await hob.runtime.router.waitIdle("hob");
+      const transcript3 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      expect(transcript3.match(/修改了以下字段值/g) ?? []).toHaveLength(2);
+      const lastChunk = transcript3.slice(transcript3.lastIndexOf("修改了以下字段值"));
+      expect(lastChunk).toContain("转换插头（adapter）= 开");
+      expect(lastChunk).not.toContain("CA981");
+
+      // 群聊里也一样
+      const grp = hob.runtime.groups.create({ name: "出差群", purpose: "安排出行", ownerId: "hob", members: ["hob"] });
+      hob.faux.setResponses([text(liveReply)]);
+      await hob.runtime.groups.send(grp.id, { text: "群里也放一份清单" });
+      await waitFor(() => hob.runtime.store.cards().some((c) => c.groupId === grp.id));
+      await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+      const groupCard = hob.runtime.store.cards().find((c) => c.groupId === grp.id)!;
+      expect(saveCardValues(hob.runtime, groupCard.id, { values: { passport: true } }).status).toBe(200);
+      hob.faux.setResponses([text("群里清单看到了。")]);
+      await hob.runtime.groups.send(grp.id, { text: "进度怎么样" });
+      await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && item.text.includes("群里清单看到了")));
+      const groupSession = readFileSync(hob.runtime.store.groupMemberFile(grp.id, "hob"), "utf8");
+      expect(groupSession).toContain(`卡片「出发前检查」（${groupCard.id}）`);
+      expect(groupSession).toContain("护照与签证（passport）= 开");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("快捷提问（一道单选、无按钮）点选项即交并定格", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const quickReply = '<card title="会议时间"><choice name="slot" label="选哪个时段" options="周三上午|周四下午|周五上午" /></card>';
+      hob.faux.setResponses([text(quickReply)]);
+      await hob.runtime.router.send("hob", { text: "约个会" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+
+      const { answerCard } = await import("../src/actions.ts");
+      hob.faux.setResponses([text("好的，定在周四下午。")]);
+      const res = await answerCard(hob.runtime, record.id, {
+        action: { tag: "select_static", name: "slot", option: "周四下午" },
+      });
+      expect(res.status).toBe(200);
+      expect(hob.runtime.store.card(record.id)).toMatchObject({
+        status: "done",
+        result: { fields: { slot: "周四下午" }, values: { slot: "周四下午" } },
+      });
+      await waitFor(() => hob.faux.state.callCount >= 2);
+      await hob.runtime.router.waitIdle("hob");
+    } finally {
+      hob.close();
+    }
+  });
+
+  it("PATCH /api/cards/:id/values 可保存问题卡未提交的值，事件触发下一轮也能收到且只收一次", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const { createApp } = await import("../src/http.ts");
+      const app = createApp(hob.runtime, { home: hob.home });
+      const login = await app.request("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: "test" }),
+      });
+      const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const questionReply = [
+        '<card title="发布窗口">',
+        '<input name="branch" label="分支名" />',
+        "<button primary submit>开始发布</button>",
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(questionReply)]);
+      await hob.runtime.router.send("hob", { text: "准备发版" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+
+      // 通过 HTTP PATCH 保存问题卡的值（还没点按钮）
+      const patchRes = await app.request(`/api/cards/${record.id}/values`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ values: { branch: "release/2.4" } }),
+      });
+      expect(patchRes.status).toBe(200);
+      expect(hob.faux.state.callCount).toBe(1);
+
+      // 由外部事件（如定时/任务回来）唤醒下一轮：模型照样收到这张未提交问题卡的字段改动
+      hob.faux.setResponses([text("测试跑完了，也看到你填了 release/2.4。")]);
+      await hob.runtime.router.event("hob", "定时检查：测试环境已空闲。");
+      await hob.runtime.router.waitIdle("hob");
+      const transcript = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      expect(transcript.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
+      expect(transcript).toContain("分支名（branch）= release/2.4");
+
+      // 再来一次事件：不再重复
+      hob.faux.setResponses([text("知道了。")]);
+      await hob.runtime.router.event("hob", "另一个提醒。");
+      await hob.runtime.router.waitIdle("hob");
+      const transcript2 = readFileSync(hob.runtime.store.routerFile("hob"), "utf8");
+      expect(transcript2.match(/修改了以下字段值/g) ?? []).toHaveLength(1);
+    } finally {
+      hob.close();
+    }
+  });
 });

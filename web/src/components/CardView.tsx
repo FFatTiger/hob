@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
-import { formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
-import { answerCard } from "../store.ts";
+import { cardIsLive, cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
+import { answerCard, saveCardValues } from "../store.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -293,13 +293,6 @@ function isFieldEmpty(element: any, values: Record<string, unknown>): boolean {
   if (typeof value === "string") return value.trim() === "";
   if (Array.isArray(value)) return value.length === 0;
   return false;
-}
-
-/** 正文里直接写了提交按钮、没包 form（回复里写的卡片都是这样）：整张卡片是一个表单，改字段不单独提交。 */
-function hasLooseSubmit(elements: any[]): boolean {
-  return elements.some((el) => el?.tag === "button"
-    ? el.form_action_type === "submit"
-    : el?.tag !== "form" && hasLooseSubmit([...(el?.elements ?? []), ...(el?.columns ?? []).flatMap((column: any) => column.elements ?? [])]));
 }
 
 function isFormComplete(elements: any[], values: Record<string, unknown>): boolean {
@@ -857,9 +850,11 @@ function CardInputControl({
   onChange,
   disabled,
   isDone,
+  quickChoice = false,
   onCommit,
   customValue,
   onCustomChange,
+  onCustomSubmit,
 }: {
   element: any;
   value: unknown;
@@ -867,9 +862,11 @@ function CardInputControl({
   onChange: (value: unknown) => void;
   disabled: boolean;
   isDone: boolean;
+  quickChoice?: boolean;
   onCommit?: () => void;
   customValue?: unknown;
   onCustomChange?: (value: string) => void;
+  onCustomSubmit?: () => void;
 }) {
   const [show, setShow] = useState(false);
   const text = value === undefined ? "" : String(value);
@@ -885,13 +882,49 @@ function CardInputControl({
   }
   if (element.tag === "select_static") {
     const options = element.options ?? [];
+    const selected = String(value ?? "");
+    const allowCustom = Boolean(element.allow_custom);
+    const customSelected = allowCustom && selected === CUSTOM_OPTION_VALUE;
+    if (quickChoice) {
+      const totalChars = options.reduce((sum: number, option: any) => sum + cardText(option.text).length, 0) + (allowCustom ? 3 : 0);
+      const hasLong = options.some((option: any) => cardText(option.text).length > 10);
+      const stack = options.length + (allowCustom ? 1 : 0) > 4 || hasLong || totalChars > 26;
+      const quickCustomInput = customSelected ? (
+        disabled
+          ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>
+          : <div className="hc-inline-form hc-custom-input">
+              <div className="hc-inline-input">
+                <input
+                  className="hc-input"
+                  type="text"
+                  disabled={disabled}
+                  autoFocus
+                  placeholder={cardText(element.custom_placeholder) || t("自己写这个问题的答案")}
+                  value={customValue === undefined ? "" : String(customValue)}
+                  onChange={(event) => onCustomChange?.(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && String(customValue ?? "").trim()) { event.preventDefault(); onCustomSubmit?.(); } }}
+                />
+              </div>
+              <button type="button" className="hob-btn hob-btn-primary" disabled={!String(customValue ?? "").trim()} onClick={() => onCustomSubmit?.()}>{t("提交")}</button>
+            </div>
+      ) : null;
+      return <>
+        <div className={`hc-quick-choices${stack ? " stack" : ""}`}>
+          {options.map((option: any) => {
+            const active = selected === option.value;
+            const chosen = isDone && active;
+            return <button type="button" className={`hob-btn${chosen ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={active} onClick={() => onChange(option.value)} key={option.value}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(option.text)}</button>;
+          })}
+          {allowCustom ? <button type="button" className={`hob-btn${isDone && customSelected ? " hc-btn-chosen" : ""}`} disabled={disabled} aria-pressed={customSelected} onClick={() => onChange(CUSTOM_OPTION_VALUE)}><Icon name={isDone && customSelected ? "check" : "edit"} size={13} />{t("自己写")}</button> : null}
+        </div>
+        {quickCustomInput}
+        {fallbackDisplay}
+      </>;
+    }
     if (element.display === "dropdown" || (element.display !== "chips" && options.length > 5)) {
       return <CardMenuField element={element} value={value} fallbackValue={value === CUSTOM_OPTION_VALUE ? customValue : unmatchedValue} onChange={onChange} disabled={disabled} />;
     }
     const short = element.display === "chips" || options.every((option: any) => cardText(option.text).length <= 8);
-    const selected = String(value ?? "");
-    const allowCustom = Boolean(element.allow_custom);
-    const customSelected = allowCustom && selected === CUSTOM_OPTION_VALUE;
     const customInput = customSelected ? (
       disabled
         ? <div className="hc-input hc-custom-input hc-custom-readonly">{customValue === undefined || customValue === "" ? <span className="hc-empty">{t("（没填）")}</span> : String(customValue)}</div>
@@ -965,7 +998,7 @@ const isRow = (element: any) => element?.tag === "interactive_container" || (ele
 
 type Submit = (element?: any, formElements?: any[], directValue?: unknown) => void;
 
-function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementList({ elements, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, quickChoice, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { elements: any[]; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; quickChoice?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const result: ReactNode[] = [];
   for (let index = 0; index < elements.length;) {
     if (elements[index]?.tag === "stat") {
@@ -977,27 +1010,27 @@ function CardElementList({ elements, values, unmatchedValues, setValue, errors, 
     if (elements[index]?.tag === "item") {
       const items: any[] = [];
       while (elements[index]?.tag === "item") items.push(elements[index++]);
-      result.push(<div className="hc-items" key={`items-${index}`}>{items.map((element, itemIndex) => <CardElementView key={element.element_id ?? itemIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className="hc-items" key={`items-${index}`}>{items.map((element, itemIndex) => <CardElementView key={element.element_id ?? itemIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     if (elements[index]?.tag === "button") {
       const buttons: any[] = [];
-      // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点；密钥卡保留提交按钮用于展示选择结果
+      // 结束后提交按钮不再显示：答案已经填在各项里，留着只会像还能点；助手问题卡和密钥卡保留提交按钮用于展示按下的按钮
       while (elements[index]?.tag === "button") { const button = elements[index++]; if (!(isDone && !keepSubmitOnDone && button.form_action_type === "submit")) buttons.push(button); }
       if (!buttons.length) continue;
       // 三个以上、或字多到一行放不下的按钮：竖着排成一列，不让它们折成参差的两行
       const textLength = buttons.reduce((sum, element) => sum + String(typeof element.text === "string" ? element.text : element.text?.content ?? "").length, 0);
-      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className={`hc-actions${buttons.length >= 3 || textLength > 20 ? " stack" : ""}`} key={`actions-${index}`}>{buttons.map((element, buttonIndex) => <CardElementView key={element.element_id ?? buttonIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     if (isRow(elements[index])) {
       const rows: any[] = [];
       while (isRow(elements[index]) || elements[index]?.tag === "collapsible_panel") rows.push(elements[index++]);
-      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
+      result.push(<div className="hc-group" key={`group-${index}`}>{rows.map((element, rowIndex) => <CardElementView key={element.element_id ?? rowIndex} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>);
       continue;
     }
     const element = elements[index++];
-    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
+    result.push(<CardElementView key={element.element_id ?? index} element={element} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />);
   }
   return <>{result}</>;
 }
@@ -1019,7 +1052,7 @@ function actionFor(element: any, value?: unknown): Record<string, unknown> {
   return action;
 }
 
-function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
+function CardElementView({ element, values, unmatchedValues, setValue, errors, disabled, isDone, keepSubmitOnDone, quickChoice, chosenButton, submit, openUrl, formElements, formIncomplete, disableIncompleteSubmit }: { element: any; values: Record<string, unknown>; unmatchedValues: Record<string, unknown>; setValue: (name: string, value: unknown) => void; errors: Record<string, string>; disabled: boolean; isDone: boolean; keepSubmitOnDone?: boolean; quickChoice?: boolean; chosenButton?: any; submit: Submit; openUrl: (url: string) => void; formElements?: any[]; formIncomplete?: boolean; disableIncompleteSubmit?: boolean }) {
   const field = typeof element.name === "string" ? element.name : undefined;
   const interactive = ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag);
   const inForm = Boolean(formElements);
@@ -1056,7 +1089,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         <div className="hc-item-title">{cardText(element.title)}</div>
         {desc ? <div className="hc-item-desc">{desc}</div> : null}
       </div>
-      {element.badge ? <div className="hc-item-aside"><CardBadgeView badge={element.badge} /></div> : element.value !== undefined ? <div className="hc-item-aside"><span className="hc-item-value">{cardText(element.value)}</span></div> : element.button ? <div className="hc-item-aside" onClick={(event) => event.stopPropagation()}><CardElementView element={{ ...element.button, tag: "button" }} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div> : null}
+      {element.badge ? <div className="hc-item-aside"><CardBadgeView badge={element.badge} /></div> : element.value !== undefined ? <div className="hc-item-aside"><span className="hc-item-value">{cardText(element.value)}</span></div> : element.button ? <div className="hc-item-aside" onClick={(event) => event.stopPropagation()}><CardElementView element={{ ...element.button, tag: "button" }} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div> : null}
     </div>;
   }
   if (element.tag === "table") {
@@ -1082,16 +1115,16 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
           <div className="hc-inline-input">
             <CardInputControl element={inputEl} value={values[inputName]} unmatchedValue={unmatchedValues[inputName]} onChange={(value) => setValue(inputName, value)} disabled={disabled} isDone={isDone} />
           </div>
-          <CardElementView element={btnEl} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
+          <CardElementView element={btnEl} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} />
         </form>
       );
     }
-    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
+    return <form className="hc-form" onSubmit={(event) => { event.preventDefault(); submit(element, children); }}><CardElementList elements={children} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={children} formIncomplete={incomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></form>;
   }
-  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
-  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
+  if (element.tag === "column_set") return <div className="hc-columns">{(element.columns ?? []).map((column: any, index: number) => <div className="hc-column" key={index} style={typeof column.weight === "number" && column.weight > 0 ? { flex: column.weight } : undefined}><CardElementList elements={column.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></div>)}</div>;
+  if (element.tag === "collapsible_panel") return <CardCollapse title={cardText(element.header?.title)} expanded={Boolean(element.expanded)}><CardElementList elements={element.elements ?? []} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} /></CardCollapse>;
   // 整块可点的容器才有手型光标；只是拿它拼一行的（两行字 + 右侧小字）没有 behaviors，不像能点
-  if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
+  if (element.tag === "interactive_container") return <div className={`hc-interactive${!disabled && element.behaviors?.length ? " hc-clickable" : ""}`} onClick={() => { if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); }}>{(element.elements ?? []).map((child: any, index: number) => <CardElementView key={child.element_id ?? index} element={child} values={values} unmatchedValues={unmatchedValues} setValue={setValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={quickChoice} chosenButton={chosenButton} submit={submit} openUrl={openUrl} formElements={formElements} formIncomplete={formIncomplete} disableIncompleteSubmit={disableIncompleteSubmit} />)}</div>;
   if (element.tag === "button") {
     if (isDone && !keepSubmitOnDone && element.form_action_type === "submit") return null;
     const buttonDisabled = disabled || Boolean(element.form_action_type === "submit" && formIncomplete);
@@ -1106,8 +1139,16 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     return <button type={element.form_action_type === "submit" ? "submit" : "button"} className={`hob-btn${buttonTypeClass}${chosen ? " hc-btn-chosen" : ""}`} disabled={buttonDisabled} aria-pressed={chosen ? true : undefined} onClick={(event) => { event.preventDefault(); if (disabled) return; const url = element.behaviors?.find((behavior: any) => behavior.type === "open_url")?.default_url; if (url) openUrl(url); else submit(element, formElements); }}>{chosen ? <Icon name="check" size={14} /> : null}{cardText(element.text)}</button>;
   }
   if (interactive && field) {
-    const change = (value: unknown) => { setValue(field, value); if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value); };
-    const commit = inForm ? undefined : () => { if (element.tag === "input") submit({ ...element, value: undefined }, undefined, values[field]); };
+    const isQuickSelect = Boolean(quickChoice && element.tag === "select_static");
+    const change = (value: unknown) => {
+      setValue(field, value);
+      if (isQuickSelect) {
+        if (value !== CUSTOM_OPTION_VALUE) submit({ ...element, value: undefined }, undefined, value);
+        return;
+      }
+      if (!inForm && element.tag !== "input") submit({ ...element, value: undefined }, undefined, value);
+    };
+    const commit = inForm || isQuickSelect ? undefined : () => { if (element.tag === "input") submit({ ...element, value: undefined }, undefined, values[field]); };
     const isChoiceGroup = element.tag === "select_static" || element.tag === "multi_select_static" || element.tag === "overflow" || element.tag === "checker";
     const Wrapper = isChoiceGroup ? "div" : "label";
     const hint = element.hint ? cardText(element.hint) : "";
@@ -1116,7 +1157,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
     const showLabel = element.tag === "checker" ? Boolean(fieldLabel && fieldLabel !== checkerRowText) : true;
     return <Wrapper className={`hc-field${errors[field] ? " has-error" : ""}`}>
       {showLabel ? <span className="hc-label">
-        <span>{fieldLabel}{element.required && !isDone ? <b>*</b> : null}</span>
+        <span>{fieldLabel}{element.required && !isDone && !isQuickSelect ? <b>*</b> : null}</span>
         {element.min_length !== undefined ? <span className="hc-aside">{t("至少 {count} 位", { count: element.min_length })}</span> : element.tag === "multi_select_static" ? <span className="hc-aside">{t("可多选")}</span> : null}
       </span> : null}
       {hint ? <span className="hc-hint">{hint}</span> : null}
@@ -1127,9 +1168,11 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
         onChange={change}
         disabled={disabled}
         isDone={isDone}
+        quickChoice={isQuickSelect}
         onCommit={commit}
         customValue={values[`${field}__custom`]}
         onCustomChange={(value) => setValue(`${field}__custom`, value)}
+        onCustomSubmit={isQuickSelect ? () => submit({ ...element, value: undefined }, undefined, CUSTOM_OPTION_VALUE) : undefined}
       />
       {errors[field] ? <span className="hc-error" role="alert"><Icon name="alert" size={13} /><span>{errors[field]}</span></span> : null}
     </Wrapper>;
@@ -1162,29 +1205,69 @@ export function CardView({
 }) {
   const plugin = record.owner.type === "plugin";
   const isSecretCard = Boolean(record.secret);
-  const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(record.card));
+  const isAssistantCard = !plugin && !isSecretCard;
+  const isQuickChoice = isAssistantCard && !onSubmit && cardIsQuickChoice(record.card);
+  const isLive = isAssistantCard && !onSubmit && cardIsLive(record.card);
+  const persistValues = isAssistantCard && !onSubmit && !readOnly && !isQuickChoice;
+  const [values, setValues] = useState<Record<string, unknown>>(() => ({ ...initialValues(record.card), ...(record.values ?? {}) }));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const previousCard = useRef(record.card);
+  const pendingDirtyRef = useRef<Record<string, unknown>>({});
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastSyncedAtRef = useRef<string | undefined>(record.valuesUpdatedAt);
+  const recordRef = useRef(record);
+  recordRef.current = record;
+
   useEffect(() => {
     const previous = fieldDefinitions(previousCard.current);
     const next = fieldDefinitions(record.card);
     const changed = [...new Set([...previous.keys(), ...next.keys()])].filter((name) => previous.get(name)?.signature !== next.get(name)?.signature);
     if (changed.length) {
       setValues((current) => {
-        const values = { ...current };
+        const nextValues = { ...current };
         for (const name of changed) {
           const field = next.get(name);
-          if (!field) delete values[name];
-          else if (field.initial === undefined) delete values[name];
-          else values[name] = field.initial;
+          if (!field) delete nextValues[name];
+          else if (record.values && Object.prototype.hasOwnProperty.call(record.values, name)) nextValues[name] = record.values[name];
+          else if (field.initial === undefined) delete nextValues[name];
+          else nextValues[name] = field.initial;
         }
-        return values;
+        return nextValues;
       });
     }
     previousCard.current = record.card;
   }, [record.card]);
+
+  // 实时同步其他设备改过的字段值（不覆盖本机正在输入、还没发出防抖请求的字段）
+  useEffect(() => {
+    if (!record.values || record.valuesUpdatedAt === lastSyncedAtRef.current) return;
+    lastSyncedAtRef.current = record.valuesUpdatedAt;
+    setValues((current) => {
+      const next = { ...current };
+      for (const [k, v] of Object.entries(record.values!)) {
+        if (!Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k)) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+  }, [record.values, record.valuesUpdatedAt]);
+
+  // 卸载前把还没发出的防抖改动立刻存掉
+  useEffect(() => () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+    const delta = pendingDirtyRef.current;
+    if (Object.keys(delta).length && persistValues && recordRef.current.status === "open") {
+      pendingDirtyRef.current = {};
+      void saveCardValues(recordRef.current.id, delta);
+    }
+  }, [persistValues]);
+
   useEffect(() => { setErrors(record.feedback?.errors ?? {}); }, [record.feedback?.errors]);
   const title = cardText(record.card.header?.title) || t("未命名卡片");
   const subtitle = cardText(record.card.header?.subtitle);
@@ -1194,6 +1277,22 @@ export function CardView({
   const displayValues = doneState ? doneState.values : values;
   const unmatchedValues = doneState ? doneState.unmatchedValues : {};
   const openUrl = (url: string) => { if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener"); };
+  const handleSetValue = (name: string, value: unknown) => {
+    setValues((current) => ({ ...current, [name]: value }));
+    setErrors((current) => { const next = { ...current }; delete next[name]; return next; });
+    if (persistValues && record.status === "open") {
+      pendingDirtyRef.current[name] = value;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = undefined;
+        const delta = pendingDirtyRef.current;
+        pendingDirtyRef.current = {};
+        if (Object.keys(delta).length && recordRef.current.status === "open") {
+          void saveCardValues(recordRef.current.id, delta);
+        }
+      }, 250);
+    }
+  };
   const submit: Submit = async (element, formElements, directValue) => {
     if (disabled) return;
     if (disableIncompleteSubmit && formElements && !isFormComplete(formElements, values)) return;
@@ -1206,12 +1305,18 @@ export function CardView({
       });
       return;
     }
-    if (element && directValue !== undefined) setValues((current) => ({ ...current, ...(element.name ? { [element.name]: directValue } : {}) }));
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = undefined;
+    }
+    pendingDirtyRef.current = {};
+    const nextValues = element?.name && directValue !== undefined ? { ...values, [element.name]: directValue } : values;
+    if (element && directValue !== undefined) setValues(nextValues);
     const actionElement = element ?? { tag: "button" };
     const action = actionFor(actionElement, directValue);
     const request: CardActionRequest = {
       action,
-      form_value: Object.keys(values).length ? { ...values, ...(element?.name && directValue !== undefined ? { [element.name]: directValue } : {}) } : undefined,
+      form_value: Object.keys(nextValues).length ? nextValues : undefined,
       button_text: element?.tag === "button" ? cardText(element.text) : undefined,
     };
     setBusy(true);
@@ -1220,23 +1325,26 @@ export function CardView({
     setBusy(false);
   };
   const elements = record.card.body.elements;
-  const bodyForm = hasLooseSubmit(elements) ? elements : undefined;
+  // 助手的问题卡和活卡片：整张卡片的字段只改值不单独提交（快捷提问除外）；插件卡照旧看是否包在 form 里
+  const bodyForm = isAssistantCard && !onSubmit && !isQuickChoice ? elements : undefined;
+  const keepSubmitOnDone = isSecretCard || (isAssistantCard && !onSubmit);
   const unavailable = record.feedback?.unavailable;
   const showTopUnavailable = !isDone && Boolean(unavailable);
   const showEndedReason = Boolean(doneState?.ended && unavailable && unavailable !== t("已结束"));
   const visibleExtraFields = (doneState?.extraFields ?? []).filter(([key]) => !isSecretCard || key !== record.secret?.label);
   const errorCount = Object.keys(errors).length;
+  const showSubmittedBadge = !readOnly && isDone && !doneState?.ended;
   const body = <div ref={cardRef} className={`b q hc${plugin ? " hc-plugin" : ""}${disabled ? " hc-disabled" : ""}${skeleton ? " hc-skeleton" : ""}${bare && fresh ? " enter" : ""}${className ? ` ${className}` : ""}`}>
     {plugin ? <div className="hc-source"><PluginIcon pluginId={record.owner.type === "plugin" ? record.owner.pluginId : ""} />{record.plugin?.pluginName ?? (record.owner.type === "plugin" ? record.owner.pluginId : tIn("来源", "插件"))}{hasPassword(record.card) ? <span className="hc-lock"><Icon name="lock" size={16} />{t("填写的内容只交给 {plugin}", { plugin: record.plugin?.pluginName ?? t("插件") })}</span> : null}</div> : isSecretCard ? <div className="hc-source"><Icon name="key" size={16} />{t("Hob · 设置密钥")}<span className="hc-lock"><Icon name="lock" size={16} />{t("内容只保存到本机，助手看不到")}</span></div> : null}
     <div className="hc-head">
       <div className="qt">{skeleton && !record.card.header?.title ? <span className="hc-skeleton-title" aria-label={t("正在写卡片…")} /> : title}</div>
-      {record.card.header?.badge ? <CardBadgeView badge={record.card.header.badge} /> : null}
-      {!readOnly && isDone && !doneState?.ended && !record.card.header?.badge ? <span className="hc-badge hc-badge-success hc-done-badge">{t("已提交")}</span> : null}
+      {showSubmittedBadge ? <span className="hc-badge hc-badge-success hc-done-badge">{t("已提交")}</span> : record.card.header?.badge ? <CardBadgeView badge={record.card.header.badge} /> : null}
       {doneState?.ended ? <span className="hob-tag hc-ended-tag">{t("已结束")}</span> : null}
     </div>
     {subtitle ? <Markdown className="qs" text={subtitle} inline /> : null}
     {showTopUnavailable ? <div className="hc-unavailable">{unavailable}</div> : null}
-    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={(name, value) => { setValues((current) => ({ ...current, [name]: value })); setErrors((current) => { const next = { ...current }; delete next[name]; return next; }); }} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={isSecretCard} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} formElements={bodyForm} formIncomplete={Boolean(bodyForm && disableIncompleteSubmit && !isFormComplete(bodyForm, values))} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    <div className="hc-elements"><CardElementList elements={elements} values={displayValues} unmatchedValues={unmatchedValues} setValue={handleSetValue} errors={errors} disabled={disabled} isDone={isDone} keepSubmitOnDone={keepSubmitOnDone} quickChoice={isQuickChoice} chosenButton={doneState?.chosenButton} submit={submit} openUrl={openUrl} formElements={bodyForm} formIncomplete={Boolean(bodyForm && disableIncompleteSubmit && !isFormComplete(bodyForm, values))} disableIncompleteSubmit={disableIncompleteSubmit} /></div>
+    {isLive && !readOnly && !isDone ? <div className="hc-live-hint">{t("改动会自动保存，助手下次回复时会看到")}</div> : null}
     {!isDone && errorCount > 0 ? <div className="hc-error-summary" role="alert"><Icon name="alert" size={14} /><span>{t("有 {count} 项需要检查", { count: errorCount })}</span></div> : null}
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}

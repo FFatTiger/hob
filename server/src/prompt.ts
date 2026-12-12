@@ -265,8 +265,9 @@ const CARD_CHEATSHEET = [
   "- 时间线：`<timeline><event time=\"时间\" title=\"发生了什么\" sub=\"一两句说明\" tone=\"success|warning|danger\" /></timeline>`（几件事按时间先后发生，每件一两句；固定的几步走到第几步，用进度）",
   "- 提示框：`<callout tone=\"info|warning|danger\" title=\"题\">内容</callout>`（要特别留意的提醒或风险）",
   "- 分栏、折叠：`<columns><col>…</col></columns>`（并排对比少量内容）；`<details><summary>题</summary>…</details>`（默认收起的次要细节）",
-  "- 交互：`<input name=\"…\" label=\"…\" />`、`<choice name=\"…\" label=\"…\" options=\"A|B|C\" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date>`、`<time>`、`<toggle name=\"…\" label=\"…\" />`，最后 `<button primary submit>动作</button>`；每个字段有不重复的 `name`，结果按 name 回到对话",
-  "完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。卡片里写了要操作的东西，写完卡片这一轮就停下等用户提交；卡片不能放密码框。",
+  "- 交互：`<input name=\"…\" label=\"…\" />`、`<choice name=\"…\" label=\"…\" options=\"A|B|C\" required />`（加 `multiple` 多选、`allow-custom` 允许自己写）、`<date>`、`<time>`、`<toggle name=\"…\" label=\"…\" />`，每个字段有不重复的 `name`；`<button primary submit>动作</button>` 是用户回话的地方",
+  "- 用户在卡片里改字段，值会保存下来，你下次开口时会看到改了什么，但不会因此被叫醒；用户按下按钮才算回话：整张卡的值作为一条消息回到对话，卡片随之定格。要用户答一个问题、拿一个主意，就放按钮；给用户一份他自己随时改着用的东西，可以不放按钮。只有一道单选、没有别的字段时，选项就是按钮，用户点一个就是回答。",
+  "完整属性、全部图标名和表单细节在技能「写卡片」（hob-cards）里。卡片里有按钮，写完卡片这一轮就停下等用户按；卡片不能放密码框。",
 ].join("\n");
 
 export function buildSystemPrompt(store: Store, assistantId: string, settings: PromptSettings): string {

@@ -344,7 +344,7 @@ describe("助手说明", () => {
     const assistant = { id: "hob", name: "Hob", duty: "主助手", primary: true };
     const store = { assistant: () => assistant, rules: () => [], globalRules: () => [], routines: () => [], assistants: () => [assistant], groups: () => [] } as unknown as Store;
     const prompt = buildSystemPrompt(store, "hob", { timezone: "UTC", aboutYou: { name: "", language: "", notes: "" }, memory: "off" });
-    expect(createHash("sha256").update(prompt).digest("hex")).toBe("c6f0970c2626da40aee907499882e215257275f97c43e57ce7c96bdd9a6d13c5");
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe("dcb0bfd81e433c469c607e03815187a670830c0afc0118651c8a3f72ee8e7a90");
   });
   it("创建、查看、替换和清空说明，长文本在重启迁移后保留", async () => {
     const { hob } = setup();

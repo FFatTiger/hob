@@ -20,6 +20,7 @@ import type {
   ImageKeyView,
   AnswerApprovalBody,
   CardActionRequest,
+  CardValuesRequest,
   FileMeta,
   JobStatus,
   ModelThinkingPatch,
@@ -31,7 +32,7 @@ import type {
   UsagePricePatch,
   UsageRange,
 } from "../../shared/types.ts";
-import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, updateAssistant } from "./actions.ts";
+import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
 import { installMarketApp, rollbackMarketApp, updateMarketApp } from "./app-market.ts";
@@ -2350,6 +2351,12 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   app.post("/api/cards/:id", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CardActionRequest;
     const result = await answerCard(runtime, c.req.param("id"), body);
+    return c.json(result.body as Record<string, unknown>, result.status as 200);
+  });
+
+  app.patch("/api/cards/:id/values", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as CardValuesRequest;
+    const result = saveCardValues(runtime, c.req.param("id"), body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 

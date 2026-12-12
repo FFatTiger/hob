@@ -678,11 +678,14 @@ function childrenOf(el: CardElement): CardElement[] {
   return [];
 }
 
-type Field = Extract<CardElement, { tag: "input" | "select_static" | "multi_select_static" | "date_picker" | "picker_time" | "picker_datetime" | "checker" }>;
+type Field = Extract<CardElement, { tag: "input" | "select_static" | "multi_select_static" | "date_picker" | "picker_time" | "picker_datetime" | "checker" | "overflow" }>;
 type Button = Extract<CardElement, { tag: "button" }>;
 
 const isField = (el: CardElement): el is Field =>
-  ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker"].includes(el.tag);
+  ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag);
+
+const isActionButton = (button: Button): boolean =>
+  button.form_action_type === "submit" || !button.behaviors?.some((b) => b.type === "open_url");
 
 /** 递归收集字段和按钮 */
 function collect(elements: CardElement[], fields: Field[], buttons: Button[]): void {
@@ -1968,22 +1971,15 @@ function parseOptionChildren(inner: string): Array<{ text: string; value: string
   return options;
 }
 
-/** 一张卡片（或一个表单）里的收尾：有字段却没有提交按钮时补一个；多个主按钮留第一个。 */
+/** 一张卡片（或一个表单）里的收尾：有字段且有主按钮时标成提交按钮；多个主按钮留第一个。有字段但没写按钮是合法的活卡片，不再补提交按钮。 */
 function finalizeForm(ctx: Ctx, elements: CardElement[], top = false): void {
   const fields: Field[] = [];
   const buttons: Button[] = [];
   collect(elements, fields, buttons);
-  const loneChoice = fields.length === 1 && fields[0]!.tag === "select_static" && !ctx.streaming;
-  if (fields.length && !loneChoice && !ctx.streaming && !buttons.some((b) => b.form_action_type === "submit")) {
-    const primary = buttons.find((b) => b.type === "primary_filled" && !b.behaviors?.some((x) => x.type === "open_url"));
+  const actionButtons = buttons.filter(isActionButton);
+  if (fields.length && actionButtons.length && !ctx.streaming && !actionButtons.some((b) => b.form_action_type === "submit")) {
+    const primary = actionButtons.find((b) => b.type === "primary_filled");
     if (primary) primary.form_action_type = "submit";
-    else {
-      issue(ctx, "missing_submit_button", "卡片里有要填的字段，但没有写提交按钮（<button primary submit>…</button>），已在底部补一个「提交」");
-      const last = elements.at(-1);
-      const submitBtn: CardElement = { tag: "button", text: "提交", type: "primary_filled", form_action_type: "submit" };
-      if (last?.tag === "button") elements.push(submitBtn);
-      else elements.push(submitBtn);
-    }
   }
   if (top) {
     let primarySeen = false;
@@ -1997,15 +1993,46 @@ function finalizeForm(ctx: Ctx, elements: CardElement[], top = false): void {
   }
 }
 
-/** 卡片有没有要用户操作的东西：有就要建记录、这一轮停在这里等用户。 */
+/** 快捷提问：只有一道单选、没有别的字段、也没有动作按钮，选项画成按钮，点一个就是回答。 */
+export function cardIsQuickChoice(card: Card): boolean {
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(card.body.elements, fields, buttons);
+  return fields.length === 1 && fields[0]!.tag === "select_static" && !buttons.some(isActionButton);
+}
+
+/** 活卡片：有字段、没有动作按钮，且不是快捷提问；永远不定格，随时存值。 */
+export function cardIsLive(card: Card): boolean {
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(card.body.elements, fields, buttons);
+  if (!fields.length || buttons.some(isActionButton)) return false;
+  return !(fields.length === 1 && fields[0]!.tag === "select_static");
+}
+
+/** 卡片里有没有动作按钮（不含纯打开链接的按钮）。 */
+export function cardHasActionButtons(card: Card): boolean {
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(card.body.elements, fields, buttons);
+  return buttons.some(isActionButton);
+}
+
+/** 卡片是否要这一轮停下来等用户：有动作按钮（问题卡）或快捷提问。活卡片不让这一轮停下。 */
 export function cardIsInteractive(card: Card): boolean {
-  const visit = (elements: CardElement[]): boolean => elements.some((el) => {
-    if (isField(el)) return true;
-    if (el.tag === "button") return el.form_action_type === "submit" || !el.behaviors?.some((b) => b.type === "open_url");
-    if (el.tag === "item" && el.button) return visit([el.button]);
-    return visit(childrenOf(el));
-  });
-  return visit(card.body.elements);
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(card.body.elements, fields, buttons);
+  if (buttons.some(isActionButton)) return true;
+  return fields.length === 1 && fields[0]!.tag === "select_static";
+}
+
+/** 卡片是否需要在服务端建记录：问题卡、快捷提问、活卡片都要；纯展示卡不需要。 */
+export function cardNeedsRecord(card: Card): boolean {
+  const fields: Field[] = [];
+  const buttons: Button[] = [];
+  collect(card.body.elements, fields, buttons);
+  return fields.length > 0 || buttons.some(isActionButton);
 }
 
 function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment, { type: "card" }> {

@@ -48,7 +48,8 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
-import { cardIsInteractive, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
+import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -1833,9 +1834,9 @@ export class RouterManager {
       const interactiveIds: string[] = [];
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
-        if (!cardIsInteractive(s.card)) return [null];
+        if (!cardNeedsRecord(s.card)) return [null];
         const id = this.recordInlineCard(assistantId, state.place, s.card);
-        interactiveIds.push(id);
+        if (cardIsInteractive(s.card)) interactiveIds.push(id);
         return [id];
       });
       this.noteCardIssues(state, parsed.issues);
@@ -2420,6 +2421,52 @@ export class RouterManager {
     return record.id;
   }
 
+  /** 查出这个对话里自助手上一轮以后被用户改过的卡片字段（问题卡、活卡片都算），拼成发给模型的事实。 */
+  private peekCardValueChanges(assistantId: string, place: Place | undefined): { text: string; seen: { cardId: string; seenAt: string }[] } {
+    const timezone = this.runtime.settings.settings.general.timezone;
+    const clock = (iso: string) => new Intl.DateTimeFormat("sv-SE", {
+      timeZone: timezone, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(new Date(iso));
+    const lines: string[] = [];
+    const seen: { cardId: string; seenAt: string }[] = [];
+    for (const card of this.store.cards()) {
+      if (card.owner.type !== "assistant" || card.owner.assistantId !== assistantId) continue;
+      if (!samePlace(placeOf(card), place)) continue;
+      const editedAt = card.valuesEditedAt;
+      if (!editedAt) continue;
+      const lastSeen = card.valuesSeenAt ?? "";
+      const changed = Object.entries(editedAt)
+        .filter(([, at]) => at > lastSeen)
+        .sort((a, b) => a[1].localeCompare(b[1]));
+      if (!changed.length) continue;
+      const maxAt = changed[changed.length - 1]![1];
+      const values = card.values ?? {};
+      const parts = changed.map(([fieldName, at]) => {
+        const label = cardFieldLabel(card, fieldName);
+        const val = formatCardFieldValue(card, fieldName, values[fieldName]);
+        return `${label}（${fieldName}）= ${val}（${clock(at)}）`;
+      });
+      const title = cardTitle(card.card) || "未命名卡片";
+      lines.push(`- 卡片「${title}」（${card.id}）：${parts.join("；")}`);
+      seen.push({ cardId: card.id, seenAt: maxAt });
+    }
+    if (!lines.length) return { text: "", seen: [] };
+    return {
+      text: `\n\n[hob-event] 自你上一轮以后，用户在卡片里修改了以下字段值：\n${lines.join("\n")}`,
+      seen,
+    };
+  }
+
+  /** 标记这些卡片字段改动已经告诉过模型，保证每次改动只告诉一次。 */
+  private markCardValueChangesSeen(seen: { cardId: string; seenAt: string }[]): void {
+    for (const { cardId, seenAt } of seen) {
+      const current = this.store.card(cardId);
+      if (!current) continue;
+      if ((current.valuesSeenAt ?? "") >= seenAt) continue;
+      this.store.saveCard({ ...current, valuesSeenAt: seenAt });
+    }
+  }
+
   /** 卡片写法上的问题：记进会话（不开一轮），模型下一轮看得到哪里写错了、该怎么写。没有问题就什么都不记。 */
   private noteCardIssues(state: RouterState, issues: Parameters<typeof formatCardIssues>[0]): void {
     const note = formatCardIssues(issues);
@@ -2680,7 +2727,8 @@ export class RouterManager {
       }
       await this.refreshTools(state);
       await this.applyConversationModel(state);
-      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${memoryInitial}${knowledge}${memoryRecall}`;
+      const cardChanges = this.peekCardValueChanges(assistantId, state.place);
+      const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
       const message = { customType: EVENT_TYPE, content, display: false, details };
       if (session.isStreaming) {
@@ -2688,11 +2736,13 @@ export class RouterManager {
         if (onOutcome) state.turnOnOutcome = onOutcome;
         await session.sendCustomMessage(message, { deliverAs: "followUp" });
         if (memoryInitial) this.markMemoryInitialInjected(state);
+        if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         await session.waitForIdle();
       } else if (draining) {
         // 排空期间不开始新的一轮：事件正文已存进会话（不叫模型），排着等重启后（或排空取消后）再开
         await session.sendCustomMessage(message, { triggerTurn: false });
         if (memoryInitial) this.markMemoryInitialInjected(state);
+        if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         this.enqueueQueuedTurn(state, {
           run: () => this.pushEventNow(state, text, details, knowledgeQuery, onOutcome),
           note: { text: this.eventText(text, details) },
@@ -2714,6 +2764,7 @@ export class RouterManager {
         state.turnFailure = undefined;
         await session.sendCustomMessage(message, { triggerTurn: true });
         if (memoryInitial) this.markMemoryInitialInjected(state);
+        if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
       }
       return true;
     } catch (error) {
@@ -3126,13 +3177,16 @@ export class RouterManager {
   async steerMember(groupId: string, assistantId: string, text: string, files: string[] = [], received?: () => void): Promise<boolean> {
     const state = this.routers.get(sessionKey(assistantId, { groupId }));
     if (!state?.session?.isStreaming) return false;
+    const cardChanges = this.peekCardValueChanges(assistantId, { groupId });
+    const fullText = `${text}${cardChanges.text}`;
     const images = state.session.model?.input.includes("image") ? imageContents(this.safeImageFiles(files)) : [];
-    const unsubscribe = this.onUserReceived(state, text, received);
+    const unsubscribe = this.onUserReceived(state, fullText, received);
     if (state.manager) {
       state.manager.appendCustomEntry(TURN_ORIGIN_TYPE, { userInitiated: true, externalDriven: false });
     }
-    try { await state.session.steer(text, images.length ? images : undefined); }
+    try { await state.session.steer(fullText, images.length ? images : undefined); }
     catch (error) { unsubscribe(); throw error; }
+    if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
     state.turnWorkDone = true;
     state.turnDispatched = false;
     state.turnUserInitiated = true;
@@ -3183,7 +3237,8 @@ export class RouterManager {
       }
       if (state.memoryBootRefresh) await state.memoryBootRefresh;
       const memoryInitial = this.peekMemoryInitialContext(state);
-      const promptText = `${text}${memoryInitial}${knowledge}${memoryRecall}`;
+      const cardChanges = this.peekCardValueChanges(state.assistantId, state.place);
+      const promptText = `${text}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       await this.applyConversationModel(state);
       await this.refreshTools(state);
       // 对话模型能看图就把图片直接给它（路径照样写在「附件」里，派任务时还能交出去）；看不了图就只有路径
@@ -3191,9 +3246,10 @@ export class RouterManager {
       unsubscribeReceived = this.onUserReceived(state, promptText, options.received);
       let committedInitial = false;
       const commitInitial = () => {
-        if (!committedInitial && memoryInitial) {
+        if (!committedInitial) {
           committedInitial = true;
-          this.markMemoryInitialInjected(state);
+          if (memoryInitial) this.markMemoryInitialInjected(state);
+          if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         }
       };
       if (!state.place.groupId) {

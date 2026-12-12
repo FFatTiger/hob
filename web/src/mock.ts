@@ -116,7 +116,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
-import { parseReply } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, parseReply } from "../../shared/inline-cards.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -212,7 +212,9 @@ export type SceneId = "cards-demo" | "cards-gallery" | "cards-gallery-dark" | "c
   | "charts-trend" | "charts-trend-dark" | "charts-trend-columns" | "charts-trend-columns-dark"
   | "charts-bars" | "charts-bars-dark" | "charts-timeline" | "charts-timeline-dark"
   | "charts-stat" | "charts-stat-dark" | "charts-stat-mixed"
-  | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline";
+  | "charts-edge-trend" | "charts-edge-bars" | "charts-edge-timeline"
+  // 416：卡片三种状态演示（问题卡、快捷提问、活卡片）
+  | "card-states" | "card-states-dark";
 
 /** 每个截图场景对应的界面状态（选中哪个助手或群、右栏开什么）。 */
 export const SCENE_UI: Record<
@@ -250,6 +252,8 @@ export const SCENE_UI: Record<
   "charts-edge-trend": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-edge-bars": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "charts-edge-timeline": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-states": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
+  "card-states-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "cards-doc": { sel: "hob", panel: "now", collapsed: true, dark: false, mobile: "chat" },
   "cards-doc-dark": { sel: "hob", panel: "now", collapsed: true, dark: true, mobile: "chat" },
   "ask-cards-single": { sel: "hob", panel: "now", collapsed: false, dark: false, mobile: "chat" },
@@ -2999,6 +3003,64 @@ cp now.txt "$seen"`,
     ];
   }
 
+  if (scene === "card-states" || scene === "card-states-dark") {
+    // 票 416：一个对话里三张卡——问题卡、快捷提问、活卡片
+    const now = new Date().toISOString();
+    const questionMd = [
+      '<card title="木工体验课报名" subtitle="周日 14:00 · 城东木作工坊" badge="待你定" tone="warning">',
+      '<choice name="wood" label="选一块木料" options="黑胡桃木|白橡木|樱桃木" default="黑胡桃木" required />',
+      '<input name="engraving" label="托盘底部刻字" placeholder="名字缩写或日期（可选）" />',
+      '<toggle name="apron" label="现场借用围裙和护目镜" checked />',
+      "<button primary submit>确认报名</button>",
+      "<button>这周先不去</button>",
+      "</card>",
+    ].join("\n");
+    const quickMd = [
+      '<card title="中场茶歇喝点什么" subtitle="工坊提供一杯现冲饮品">',
+      '<choice name="drink" label="挑一杯" options="手冲单品咖啡|桂花乌龙茶|气泡苹果汁" />',
+      "</card>",
+    ].join("\n");
+    const liveMd = [
+      '<card title="进工坊前准备清单" subtitle="边收拾边勾，随时改">',
+      '<choice name="pack" label="要带的东西" options="包头防滑鞋|大号帆布袋|保温杯|发圈袖套" multiple />',
+      '<toggle name="remind" label="开课前 2 小时提醒我出发" checked />',
+      "</card>",
+    ].join("\n");
+    const qCard = parseReply(questionMd).segments.find((s) => s.type === "card")!.card;
+    const quickCard = parseReply(quickMd).segments.find((s) => s.type === "card")!.card;
+    const liveCard = parseReply(liveMd).segments.find((s) => s.type === "card")!.card;
+    cards["mock-cs-question"] = { id: "mock-cs-question", owner: { type: "assistant", assistantId: "hob" }, card: qCard, status: "open", createdAt: now };
+    cards["mock-cs-quick"] = { id: "mock-cs-quick", owner: { type: "assistant", assistantId: "hob" }, card: quickCard, status: "open", createdAt: now };
+    cards["mock-cs-live"] = { id: "mock-cs-live", owner: { type: "assistant", assistantId: "hob" }, card: liveCard, status: "open", createdAt: now };
+    const hob = assistants.find((item) => item.id === "hob");
+    if (hob) {
+      hob.busy = false;
+      hob.last = { text: "周日木工体验课的报名表、饮品和准备清单都整理好了。", at: minsAgo(1) };
+    }
+    groups.length = 0;
+    for (const key of Object.keys(jobs)) delete jobs[key];
+    for (const key of Object.keys(approvals)) delete approvals[key];
+    for (const key of Object.keys(delegations)) delete delegations[key];
+    items.hob = [
+      { kind: "user", id: "cs-u1", at: minsAgo(6), text: "周日下午城东那家木工体验课帮我安排一下，顺便列一份准备清单。" },
+      {
+        kind: "assistant",
+        id: "cs-a1",
+        at: minsAgo(5),
+        text: [
+          "问过工坊了，周日下午 14:00 还有名额。报名表、茶歇和准备清单都放下面了：",
+          "",
+          questionMd,
+          "",
+          quickMd,
+          "",
+          liveMd,
+        ].join("\n"),
+        cards: ["mock-cs-question", "mock-cs-quick", "mock-cs-live"],
+      },
+    ];
+  }
+
   if (
     scene === "share-ring" || scene === "share-ring-dark"
     || scene === "share-bar" || scene === "share-bar-dark"
@@ -4024,7 +4086,7 @@ export function createMock(scene: SceneId = "s1"): HobApi {
     ["house", "stock", "把仓库里的货扫一遍记下来，月底和货架对一遍。", "做好了，不过应用端口没对外开放，现在从外面打不开；部署那边把 30149 映射出来就能用。"],
   ];
   // README 截图用的场景内容是挑过的，不往里加；卡片写法的演示（412）也只要卡片那一条回复
-  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") ? [] : appTalk) {
+  for (const [aid, appId, ask, reply] of scene.startsWith("readme") || scene.startsWith("cards-380-") || scene.startsWith("inline-cards") || scene.startsWith("share-") || scene.startsWith("charts-") || scene.startsWith("card-states") ? [] : appTalk) {
     const app = appList.find((entry) => entry.id === appId);
     if (!app) continue;
     app.itemId = `app-card-${appId}`;
@@ -7708,13 +7770,38 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       pushItem("hob", { kind: "delegation", id: uid("item-"), at: next.createdAt, delegationId: next.id });
       pushItem(next.to, { kind: "user", id: uid("item-"), at: next.createdAt, text: next.text, from: { assistantId: "hob", name: "Hob", delegationId: next.id } });
     },
+    saveCardValues: async (cardId, values) => {
+      const card = db.cards[cardId];
+      if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
+      const now = new Date().toISOString();
+      card.values = { ...(card.values ?? {}), ...clone(values) };
+      card.valuesUpdatedAt = now;
+      card.updatedAt = now;
+      emit({ type: "card", card: clone(card) });
+      return { card: clone(card) };
+    },
     answerCard: async (cardId, action) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.owner.type === "assistant" && !card.secret) {
+        const tag = typeof action.action?.tag === "string" ? action.action.tag : "";
+        if (tag !== "button" && !(tag === "select_static" && cardIsQuickChoice(card.card))) {
+          throw new ApiError(400, "卡片操作类型无效");
+        }
+      }
+      const merged = { ...(card.values ?? {}), ...(action.form_value ? clone(action.form_value) : {}) };
       card.status = "done";
       card.updatedAt = new Date().toISOString();
-      card.result = { action: clone(action.action), ...(action.button_text ? { buttonText: action.button_text } : {}), ...(action.form_value ? { fields: clone(action.form_value) } : {}) };
+      if (Object.keys(merged).length) card.values = merged;
+      card.result = {
+        action: clone(action.action),
+        ...(action.button_text ? { buttonText: action.button_text } : {}),
+        ...(Object.keys(merged).length ? { fields: merged, values: merged } : {}),
+      };
       emit({ type: "card", card: clone(card) });
       return { card: clone(card) };
     },

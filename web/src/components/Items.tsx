@@ -2,7 +2,7 @@
 import { t, tIn } from "../../../shared/i18n.ts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
+import type { Approval, ApprovalOption, AssistantSummary, Delegation, Draft, FillLoginCandidate, GroupItem, GroupSummary, Item, Job, NoteIcon, SedimentStatus } from "../../../shared/types.ts";
 import { attachmentName, isImagePath } from "../../../shared/media.ts";
 import { plainText as plain } from "../../../shared/plain-text.ts";
 import { isRoutineDueNote } from "../../../shared/routine-note.ts";
@@ -607,6 +607,77 @@ function useLoginScreenInfo(approval: Approval): { name: string; isolated: boole
   return { name, isolated, isolationText };
 }
 
+function candidateHostOf(candidate: FillLoginCandidate): string {
+  for (const entry of candidate.uris) {
+    const uri = typeof entry === "string" ? entry : entry.uri;
+    if (!uri) continue;
+    try { return new URL(uri).host || uri; } catch { return uri; }
+  }
+  return "";
+}
+
+/** 兜底去重：同一个提供者的同一条凭据（provider:id）只留一条，历史已存卡片也能正确显示。 */
+function uniqueFillCandidates(candidates: FillLoginCandidate[]): FillLoginCandidate[] {
+  const seen = new Set<string>();
+  const unique: FillLoginCandidate[] = [];
+  for (const candidate of candidates) {
+    const key = `${candidate.provider}:${candidate.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(candidate);
+  }
+  return unique;
+}
+
+/**
+ * 多个候选账号时每行的主标题和补充说明：
+ * 用户名相同时带出条目名、文件夹和来源；若仍撞行再补保存的网址或条目编号后缀，避免两行一模一样。
+ */
+function formatFillCandidateRows(candidates: FillLoginCandidate[]): Array<{ candidate: FillLoginCandidate; id: string; primary: string; meta: string }> {
+  const userCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    const key = candidate.username.trim().toLowerCase();
+    userCounts.set(key, (userCounts.get(key) ?? 0) + 1);
+  }
+  const multiProviders = new Set(candidates.map((candidate) => candidate.provider)).size > 1;
+  const rows = candidates.map((candidate) => {
+    const primary = candidate.username.trim() || candidate.name.trim();
+    const sharedUser = (userCounts.get(candidate.username.trim().toLowerCase()) ?? 0) > 1;
+    const name = candidate.name.trim();
+    const folder = candidate.folder?.trim() ?? "";
+    const providerName = candidate.providerName.trim();
+    const parts: string[] = [];
+    if (sharedUser && name && name !== primary) parts.push(name);
+    if (folder) parts.push(folder);
+    if (sharedUser || multiProviders) {
+      if (providerName) parts.push(providerName);
+    }
+    return { candidate, id: `${candidate.provider}:${candidate.id}`, primary, parts };
+  });
+  const signature = (row: { primary: string; parts: string[] }) => `${row.primary}\0${row.parts.join(" · ")}`;
+  const countMap = (list: typeof rows) => {
+    const map = new Map<string, number>();
+    for (const row of list) {
+      const sig = signature(row);
+      map.set(sig, (map.get(sig) ?? 0) + 1);
+    }
+    return map;
+  };
+  const firstCounts = countMap(rows);
+  for (const row of rows) {
+    if ((firstCounts.get(signature(row)) ?? 0) <= 1) continue;
+    const host = candidateHostOf(row.candidate);
+    if (host && !row.parts.includes(host)) row.parts.push(host);
+  }
+  const secondCounts = countMap(rows);
+  for (const row of rows) {
+    if ((secondCounts.get(signature(row)) ?? 0) <= 1) continue;
+    const shortId = row.candidate.id.trim().slice(0, 6);
+    if (shortId) row.parts.push(`#${shortId}`);
+  }
+  return rows.map(({ candidate, id, primary, parts }) => ({ candidate, id, primary, meta: parts.join(" · ") }));
+}
+
 function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const fill = approval.login!.fillNewPassword!;
   const screenInfo = useLoginScreenInfo(approval);
@@ -628,10 +699,10 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
       </div>
       {approval.detail ? <div className="qs">{approval.detail}</div> : null}
       <div className="qfill-group">
-        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span></div>
-        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div> : null}
-        <div className="qfill-row"><span className="qfill-label">{t("用户名")}</span><span className="qfill-value">{fill.username}</span></div>
-        <div className="qfill-row"><span className="qfill-label">{t("密码")}</span><span className="qfill-value">{t("{provider} 生成", { provider: fill.providerName })}</span><span className="qfill-provider">{t("{length} 位 · {characters}", { length: fill.length, characters: passwordCharacterText(fill.characters) })}</span></div>
+        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{websiteMatch}</span></div></div>
+        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
+        <div className="qfill-row"><span className="qfill-label">{t("用户名")}</span><div className="qfill-main"><span className="qfill-value">{fill.username}</span></div></div>
+        <div className="qfill-row"><span className="qfill-label">{t("密码")}</span><div className="qfill-main"><span className="qfill-value">{t("{provider} 生成", { provider: fill.providerName })}</span><span className="qfill-provider">{t("{length} 位 · {characters}", { length: fill.length, characters: passwordCharacterText(fill.characters) })}</span></div></div>
         {fill.mode === "register" ? <div className="qfill-row"><span className="qfill-label">{t("存到")}</span><span className="qfill-selectwrap"><select className="qfill-select" disabled={disabled} value={disabled ? (fill.folder ?? "") : folder} onChange={(event) => setFolder(event.target.value)}><option value="">{t("不放进文件夹")}</option>{fill.folders.map((item) => <option key={item} value={item}>{item}</option>)}</select><Icon name="down" size={13} /></span></div> : null}
       </div>
       {fill.state === "failed" ? <div className="qfill-result bad">{fill.result}</div> : done ? <div className="qfill-result"><Icon name="check" size={15} />{fill.result}</div> : fill.state === "rejected" ? <div className="qfill-result">{t("已拒绝")}</div> : null}
@@ -645,23 +716,40 @@ function FillNewPasswordCard({ approval, fresh }: { approval: Approval; fresh: b
 
 function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean }) {
   const fill = approval.login!.fillLogin!;
+  const candidates = uniqueFillCandidates(fill.candidates);
   const screenInfo = useLoginScreenInfo(approval);
   // 先调完所有 hook 再按状态换成自己登录卡：同一张卡点了「我自己登录」会就地换样子，hook 数不能变
-  const [selected, setSelected] = useState(fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : ""));
+  const [selected, setSelected] = useState(fill.chosenId ?? (candidates.length === 1 ? `${candidates[0]!.provider}:${candidates[0]!.id}` : ""));
   if (approval.status !== "answered" && fill.state === "self") return <SelfLoginCard approval={approval} fresh={fresh} />;
-  const chosen = fill.candidates.find((candidate) => `${candidate.provider}:${candidate.id}` === (fill.chosenId ?? selected)) ?? fill.candidates[0];
+  const chosen = candidates.find((candidate) => `${candidate.provider}:${candidate.id}` === (fill.chosenId ?? selected)) ?? candidates[0];
   const pending = approval.status === "pending" && fill.state !== "mismatch";
+  const answered = approval.status === "answered";
   const expired = approval.status === "expired";
   const disabled = approval.status !== "pending";
-  const status = fill.state === "failed" ? fill.result : fill.state === "rejected" ? t("已拒绝") : fill.state === "self" ? t("已选择自己登录") : fill.state === "filled" ? fill.result : undefined;
-  const providerNames = [...new Set(fill.candidates.map((candidate) => candidate.providerName))].join(t("、"));
-  const savedHosts = [...new Set(fill.candidates.flatMap((candidate) => candidate.uris.map((entry) => {
+  const chosenOptionLabel = approval.chosen ? approval.options.find((item) => item.key === approval.chosen)?.label : undefined;
+  const status = fill.state === "failed"
+    ? fill.result
+    : fill.state === "rejected"
+      ? t("已拒绝")
+      : fill.state === "self"
+        ? t("已选择自己登录")
+        : fill.state === "filled"
+          ? (fill.result || (chosenOptionLabel ? t(chosenOptionLabel) : undefined))
+          : answered && chosenOptionLabel
+            ? t(chosenOptionLabel)
+            : undefined;
+  const providerNames = [...new Set(candidates.map((candidate) => candidate.providerName))].join(t("、"));
+  const savedHosts = [...new Set(candidates.flatMap((candidate) => candidate.uris.map((entry) => {
     const uri = typeof entry === "string" ? entry : entry.uri;
     try { return new URL(uri).host || uri; } catch { return uri; }
   })))];
-  const activeCandidateId = expired ? "" : disabled ? (fill.chosenId ?? (fill.candidates.length === 1 ? `${fill.candidates[0]!.provider}:${fill.candidates[0]!.id}` : "")) : selected;
-  const chosenSelf = !expired && approval.status === "answered" && fill.state === "self";
-  const chosenKey = !expired && approval.status === "answered" && fill.state !== "self" ? approval.chosen : undefined;
+  const activeCandidateId = expired ? "" : disabled ? (fill.chosenId ?? (candidates.length === 1 ? `${candidates[0]!.provider}:${candidates[0]!.id}` : "")) : selected;
+  const candidateRows = candidates.length > 1 ? formatFillCandidateRows(candidates) : [];
+  const chosenRowMeta = chosen && candidateRows.length
+    ? candidateRows.find((row) => row.id === `${chosen.provider}:${chosen.id}`)?.meta
+    : chosen
+      ? [chosen.providerName, chosen.folder].filter(Boolean).join(" · ")
+      : "";
   return (
     <div className={`b q qfill${disabled ? " hc-disabled" : ""}${fresh ? " enter" : ""}`}>
       <div className="qfill-source"><Icon name="key" size={16} />{fill.passkey ? t("Hob · 通行密钥") : t("Hob · 填写登录")}</div>
@@ -673,29 +761,47 @@ function FillLoginCard({ approval, fresh }: { approval: Approval; fresh: boolean
       {fill.state === "mismatch" ? (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><span className="qfill-value">{fill.currentHost ?? fill.host}</span><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div>
-            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><span className="qfill-value">{savedHosts.join("、")}</span></div>
-            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div> : null}
+            <div className="qfill-row"><span className="qfill-label">{t("当前页面")}</span><div className="qfill-main"><span className="qfill-value">{fill.currentHost ?? fill.host}</span><span className="qfill-bad"><Icon name="alert" size={13} />{t("对不上")}</span></div></div>
+            <div className="qfill-row"><span className="qfill-label">{t("保存的网址")}</span><div className="qfill-main"><span className="qfill-value">{savedHosts.join("、")}</span></div></div>
+            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
           </div>
           <div className="qfill-hint">{t("登录页的网址和 {provider} 里保存的不一致，可能是仿冒的页面。", { provider: providerNames })}</div>
         </>
       ) : (
         <>
           <div className="qfill-group">
-            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div>
-            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div> : null}
-            {chosen && (fill.candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><span className="qfill-value">{chosen.username}</span><span className="qfill-provider">{chosen.providerName}{chosen.folder ? ` · ${chosen.folder}` : ""}</span></div> : null}
+            <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{fill.host}</span><span className="qfill-ok"><Icon name="check" size={13} />{t("和保存的网址一致")}</span></div></div>
+            {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
+            {chosen && (candidates.length === 1 || (!pending && Boolean(fill.chosenId))) ? <div className="qfill-row"><span className="qfill-label">{t("账号")}</span><div className="qfill-main"><span className="qfill-value">{chosen.username}</span>{chosenRowMeta ? <span className="qfill-provider">{chosenRowMeta}</span> : null}</div></div> : null}
           </div>
-          {fill.candidates.length > 1 ? <div className="opts qfill-options">{fill.candidates.map((candidate) => { const id = `${candidate.provider}:${candidate.id}`; const active = activeCandidateId === id; return <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={id} onClick={() => setSelected(id)}><span className="key">{candidate.username.slice(0, 1).toUpperCase()}</span><span className="olabel">{candidate.username}{candidate.folder ? ` · ${candidate.folder}` : ""}</span>{active ? <span className="ck"><Icon name="check" size={16} /></span> : null}</button>; })}</div> : null}
-          {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" ? null : <Icon name="check" size={15} />}{status}</div> : null}
-          <div className="qfoot qacts">
-            {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
-            {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} disabled={!pending} chosen={chosenSelf} />}
-            <button className={`hob-btn${chosenKey === "A" ? " hc-btn-chosen" : ""}`} disabled={!pending} aria-pressed={chosenKey === "A" ? true : undefined} onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{chosenKey === "A" ? <Icon name="check" size={14} /> : null}{t("不允许")}</button>
-            <button className={`hob-btn${fill.passkey?.register ? " hob-btn-primary" : ""}${chosenKey === "B" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "B" ? true : undefined} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{chosenKey === "B" ? <Icon name="check" size={14} /> : null}{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
-            {/* 添加通行密钥是一次性的事，没有「以后都允许」 */}
-            {fill.passkey?.register ? null : <button className={`hob-btn hob-btn-primary${chosenKey === "C" ? " hc-btn-chosen" : ""}`} disabled={!pending || !selected} aria-pressed={chosenKey === "C" ? true : undefined} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{chosenKey === "C" ? <Icon name="check" size={14} /> : null}{t("这个网站以后都允许")}</button>}
-          </div>
+          {candidates.length > 1 && !answered ? (
+            <div className="opts qfill-options">
+              {candidateRows.map((row, index) => {
+                const active = activeCandidateId === row.id;
+                return (
+                  <button className={`opt${active ? " chosen" : ""}`} disabled={!pending} aria-pressed={active} key={row.id} onClick={() => setSelected(row.id)}>
+                    <span className="key">{index + 1}</span>
+                    <span className="olabel">
+                      <span className="qfill-opt-user">{row.primary}</span>
+                      {row.meta ? <span className="qfill-opt-meta">{row.meta}</span> : null}
+                    </span>
+                    {active ? <span className="ck"><Icon name="check" size={16} /></span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {status ? <div className={`qfill-result${fill.state === "failed" ? " bad" : ""}`}>{fill.state === "failed" || fill.state === "rejected" ? null : <Icon name="check" size={15} />}{status}</div> : null}
+          {pending ? (
+            <div className={`qfoot qacts${fill.passkey?.register ? "" : " qfill-acts-multi"}`}>
+              {/* 添加通行密钥的卡没有「我自己登录」这回事（用户要自己加就在网站上加） */}
+              {fill.passkey?.register ? null : <SelfLoginButton approvalId={approval.id} />}
+              <button className="hob-btn" onClick={() => void answer(approval.id, { key: "A", ...(selected ? { candidateId: selected } : {}) })}>{t("不允许")}</button>
+              <button className={`hob-btn${fill.passkey?.register ? " hob-btn-primary" : ""}`} disabled={!selected} onClick={() => void answer(approval.id, { key: "B", candidateId: selected })}>{fill.passkey?.register ? t("允许") : t("这次允许")}</button>
+              {/* 添加通行密钥是一次性的事，没有「以后都允许」 */}
+              {fill.passkey?.register ? null : <button className="hob-btn hob-btn-primary" disabled={!selected} onClick={() => void answer(approval.id, { key: "C", candidateId: selected })}>{t("这个网站以后都允许")}</button>}
+            </div>
+          ) : null}
         </>
       )}
     </div>
@@ -814,8 +920,8 @@ function LoginEntryCard({ approval, fresh }: { approval: Approval; fresh: boolea
       </div>
       <div className="qs">{t("密码管理器里还没有这个网站的账号。在这里填一次，Hob 存进{provider}再填进登录页，助手看不到。", { provider: disabled && entry.provider ? savedName : providerName })}</div>
       <div className="qfill-group">
-        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><span className="qfill-value">{entry.host}</span></div>
-        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div> : null}
+        <div className="qfill-row"><span className="qfill-label">{t("网站")}</span><div className="qfill-main"><span className="qfill-value">{entry.host}</span></div></div>
+        {screenInfo ? <div className="qfill-row"><span className="qfill-label">{t("屏幕")}</span><div className="qfill-main"><span className="qfill-value">{screenInfo.name}</span>{screenInfo.isolationText ? <span className="qfill-provider">{screenInfo.isolated ? <Icon name="lock" size={12} /> : null}{screenInfo.isolationText}</span> : null}</div></div> : null}
         <form className="qfill-form" onSubmit={(event) => { event.preventDefault(); if (!disabled) void submit(); }}>
           <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-user-${approval.id}`}>{t("用户名")}</label><span className="qfill-inputwrap"><input id={`entry-user-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("用户名或邮箱")} value={disabled ? (account ?? username) : username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} /></span></div>
           <div className="qfill-row"><label className="qfill-label" htmlFor={`entry-pass-${approval.id}`}>{t("密码")}</label><span className="qfill-inputwrap"><input id={`entry-pass-${approval.id}`} className="qfill-input" disabled={disabled} placeholder={t("这个网站的密码")} type={!disabled && show ? "text" : "password"} value={disabled ? storedPasswordValue : password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" /><button type="button" className="qfill-toggle" disabled={disabled} aria-label={show ? t("隐藏密码") : t("显示密码")} title={show ? t("隐藏密码") : t("显示密码")} onClick={() => setShow(!show)}><Icon name={show ? "eyeoff" : "eye"} size={15} /></button></span></div>

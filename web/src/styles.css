@@ -2113,27 +2113,39 @@ svg.i {
   padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-2);
 }
 .qfill-row {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  row-gap: var(--sp-1);
+  align-items: baseline;
   gap: var(--sp-5);
-  padding: var(--sp-4) var(--sp-5);
+  padding: var(--sp-3) var(--sp-5);
   border-radius: var(--r-md);
   font-size: var(--fs-base);
 }
-.qfill-label { color: var(--text2); width: 76px; flex: none; font-size: var(--fs-md); }
-.qfill-value { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.qfill-provider { color: var(--text2); font-size: var(--fs-sm); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--sp-2); }
+.qfill-row:has(.qfill-inputwrap, .qfill-selectwrap) {
+  align-items: center;
+}
+.qfill-row:has(.qfill-notes) {
+  align-items: flex-start;
+}
+.qfill-label { color: var(--text2); width: 72px; flex: none; font-size: var(--fs-md); line-height: 1.5; }
+.qfill-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.qfill-value { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; }
+.qfill-provider { color: var(--text2); font-size: var(--fs-sm); line-height: 1.4; display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; overflow-wrap: anywhere; }
 .qfill-selectwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); color: var(--text2); }
 .qfill-select { flex: 1; min-width: 0; appearance: none; border: 0; background: transparent; color: var(--text); font: inherit; padding: 0; outline: none; }
-.qfill-ok, .qfill-bad { display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; font-size: var(--fs-sm); }
+.qfill-ok, .qfill-bad { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); line-height: 1.4; }
+.qfill-ok svg, .qfill-bad svg, .qfill-provider svg { flex: none; }
 .qfill-ok { color: var(--ok); }
 .qfill-bad, .qfill-result.bad { color: var(--danger); }
 .qfill-options { margin-top: var(--sp-4); }
+.qfill-options .opt { align-items: flex-start; }
+.qfill-options .opt .key { margin-top: 1px; }
+.qfill-options .opt .olabel { display: flex; flex-direction: column; gap: var(--sp-1); text-align: left; }
+.qfill-opt-user { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qfill-opt-meta { display: block; font-size: var(--fs-sm); color: var(--text2); line-height: 1.4; overflow-wrap: anywhere; }
+.qfill-options .opt .ck { align-self: center; }
 .qfill-hint { color: var(--text3); font-size: var(--fs-sm); line-height: 1.55; margin-top: var(--sp-5); }
 .qfill-entry-error { margin-top: var(--sp-5); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); background: color-mix(in srgb, var(--danger) 10%, var(--card)); color: var(--danger); font-size: var(--fs-md); }
 /* 自己登录卡上抓到登录以后多出来的一块：用户名可改、备注选填、选存到哪个提供者 */
@@ -2152,6 +2164,27 @@ svg.i {
   .hob-btn.hob-btn-ghost:not(:disabled):hover { background: transparent; color: var(--text); }
 }
 .qacts .qfill-self { margin-right: auto; }
+/* 手机上四颗登录批准按钮改整齐排：主操作占满第一行，次要两颗并排，「我自己登录」安静置底 */
+.mmsgs .qfill .qacts.qfill-acts-multi {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn {
+  width: 100%;
+  min-width: 0;
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .hob-btn-primary {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.mmsgs .qfill .qacts.qfill-acts-multi .qfill-self {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-right: 0;
+  background: transparent;
+}
+.mmsgs .qfill-label { width: 64px; }
 /* 录入卡的用户名、密码、存到：照行组里的行，输入框不另加边框 */
 .qfill-form { display: flex; flex-direction: column; gap: var(--sp-4); }
 .qfill-inputwrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }

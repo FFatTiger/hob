@@ -47,9 +47,9 @@ import { nowBlock } from "./now.ts";
 import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, validateWorkspaceCwd } from "./workspace.ts";
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
-import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
-import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
-import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardInteractive, cardSummary, cardTitle, prepareCardActions, validateCard } from "./cards.ts";
+import { cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
+import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, mayHaveInlineCards, parseReply, recoverInlineCards, replyPlainText, type ReplySegment } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -83,6 +83,10 @@ import { backgroundSettings } from "../../shared/background.ts";
 export const IDLE_COMPACTION_IDLE_MS = 6 * 60 * 60 * 1000;
 export const IDLE_COMPACTION_TOKEN_THRESHOLD = 150_000;
 const IDLE_COMPACTION_INTERVAL_MS = 10 * 60 * 1000;
+/** 群会话里记录已送达卡片答案事件的自定义条目类型（与单聊 hob.event details.deliveryId 一同作为去重依据）。 */
+const CARD_DELIVERY_TYPE = "hob.card.delivery";
+const CARD_DELIVERY_RETRY_BASE_MS = 150;
+const CARD_DELIVERY_RETRY_MAX_MS = 30_000;
 /**
  * 重启后自动接着做的用户消息时间窗（1 小时）：
  * 足够覆盖升级/部署/崩溃重启期间用户刚交代的长活，又避免把几小时或几天前已搁置的会话意外拉起。
@@ -117,6 +121,27 @@ const TERMINATING_TOOLS = new Set([
   "manage_topic",
   "show_page",
 ]);
+
+/**
+ * 判断一条助手消息里有没有要等用户回应的卡片（问题卡或快捷提问，且已完整闭合、未损坏、非异常结束）。
+ * 有的话返回卡片标题列表（可能为空数组）；没有返回 null。
+ */
+function waitingCardTitles(message: unknown): string[] | null {
+  if (!message || typeof message !== "object") return null;
+  const msg = message as { role?: unknown; stopReason?: string; errorMessage?: string; content: unknown };
+  if (msg.role !== "assistant") return null;
+  if (isAbnormalStopReason(msg.stopReason)) return null;
+  const raw = errorEcho(msg) ? "" : messageText(msg.content).trim();
+  const clean = stripNoReply(redactWebhookSecrets(raw));
+  if (!clean || !mayHaveInlineCards(clean)) return null;
+  const parsed = parseReply(clean);
+  const waiting = parsed.segments.filter(
+    (seg): seg is Extract<ReplySegment, { type: "card" }> =>
+      seg.type === "card" && cardSegmentCanActivate(seg, msg.stopReason) && cardIsInteractive(seg.card),
+  );
+  if (!waiting.length) return null;
+  return waiting.map((seg) => cardTitle(seg.card)).filter(Boolean);
+}
 
 /** 会话条目的 id 和 at 由会话文件给出，写卡片时不用传。 */
 /** 事件附带的信息，落在会话的事件条目上：routine 给回复挂「⏱ 名字」，cont 见 walk。 */
@@ -162,6 +187,8 @@ export interface EventDetails {
   urgent?: boolean;
   /** 主动看一眼的事实清单 */
   proactive?: true;
+  /** 卡片答案事件的稳定投递 id（用于接收端按 id 去重与确认入会话后清掉待投递标记） */
+  deliveryId?: string;
 }
 
 /** 一轮结束时的推送判定结果：单聊由 Router 直接发，群会话交给 GroupManager 按波次收口判定。 */
@@ -309,6 +336,8 @@ interface RouterState {
   terminatingTools?: Set<string>;
   /** 本轮已经查看过的任务快照，用于无变化时压缩 check_job 返回。 */
   checkJobSnapshots?: Map<string, string>;
+  /** 同一条消息里因发出等待用户回应的卡片而被代码拦下的工具调用，不当作失败提示给用户 */
+  cardBlockedTools?: Set<string>;
   /** 进程退出释放中：禁止再往对话写错误提示或发推送。 */
   disposed?: boolean;
   scriptRevokes?: Set<() => void>;
@@ -587,7 +616,9 @@ function inspectInterruptedSession(
           interruptedToolNames = [...new Set(danglingTools.map((tc) => tc.name))];
         }
       } else if (toolCalls.length > 0) {
-        const terminatedNormally = toolResults.length > 0 && toolResults.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError);
+        const terminatedNormally =
+          (toolResults.length > 0 && toolResults.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError))
+          || Boolean(waitingCardTitles(assistantMsg));
         if (fromShutdown || !terminatedNormally) {
           interruptedReason = "after_tool";
           interruptedToolNames = [...new Set(toolResults.map((res) => res.toolName))];
@@ -713,8 +744,9 @@ function inspectInterruptedSession(
       const hasToolCalls = blocks.some((part) => part && typeof part === "object" && part.type === "toolCall");
       if (!hasToolCalls) break;
       const terminatedPreviousTurn =
-        pendingToolResultsAfterTrigger.length > 0 &&
-        pendingToolResultsAfterTrigger.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError);
+        (pendingToolResultsAfterTrigger.length > 0 &&
+          pendingToolResultsAfterTrigger.every((res) => TERMINATING_TOOLS.has(res.toolName) && !res.isError))
+        || Boolean(waitingCardTitles(src.message));
       if (terminatedPreviousTurn) break;
       if (pendingToolResultsAfterTrigger.length === 0 && (src.message.stopReason === "error" || src.message.stopReason === "aborted")) {
         break;
@@ -855,6 +887,12 @@ export class RouterManager {
   private pendingResumes = new Map<string, { assistantId: string; place: Place; cancelled: boolean; userInitiated?: boolean; externalDriven?: boolean }>();
   private resumeQueue: Promise<void> = Promise.resolve();
   private recoveringPromise?: Promise<void>;
+  /** 卡片答案事件的投递回调与重试状态（按 deliveryId / cardId 管理，disposeAll 时统一清理）。 */
+  private deliveredCardEventIds = new Set<string>();
+  private cardDeliveryInFlight = new Set<string>();
+  private cardDeliveryCallbacks = new Map<string, { onDelivered: () => void; onFailed: () => void }>();
+  private cardDeliveryTimers = new Map<string, NodeJS.Timeout>();
+  private cardDeliveryAttempts = new Map<string, number>();
 
   private liveUpdate(assistantId: string, callId: string, args: Record<string, unknown>, flush = false, place?: Place): void {
     const key = sessionKey(assistantId, place);
@@ -1417,6 +1455,30 @@ export class RouterManager {
       },
     });
     state.toolLabels = new Map(tools.map((tool) => [tool.name, tool.label]));
+    const agent = opened.session.agent;
+    const prevBeforeToolCall = agent.beforeToolCall;
+    agent.beforeToolCall = async (context, signal) => {
+      const waiting = waitingCardTitles(context.assistantMessage);
+      if (waiting) {
+        (state.cardBlockedTools ??= new Set()).add(context.toolCall.id);
+        const titles = waiting.length ? `「${waiting.join("」「")}」` : "";
+        return {
+          block: true,
+          reason: `这一轮的回复里已经发出等待用户回应的卡片${titles}，所以这次「${context.toolCall.name}」调用没有执行。等用户回应后再继续。`,
+          terminate: true,
+        };
+      }
+      return prevBeforeToolCall?.(context, signal);
+    };
+    const prevFinishTurn = agent.finishTurn;
+    agent.finishTurn = async (turn, signal) => {
+      if (waitingCardTitles(turn.message)) {
+        await prevFinishTurn?.(turn, signal);
+        return { action: "end" as const };
+      }
+      const decision = await prevFinishTurn?.(turn, signal);
+      return decision ?? undefined;
+    };
     state.session = opened.session;
     if (!state.knowledgeNames.length) refreshSystemPrompt(opened.session, opened.session.getActiveToolNames().filter((name) => name !== "search_knowledge"));
     state.manager = opened.manager;
@@ -1685,6 +1747,7 @@ export class RouterManager {
     }
     if (event.type === "message_start" && event.message.role === "custom" && event.message.customType === EVENT_TYPE) {
       const details = event.message.details as EventDetails | undefined;
+      if (details?.deliveryId) this.notifyCardDelivered(details.deliveryId);
       if (!state.place.groupId) {
         // 若此前刚跑完一段用户单聊回合（本事件以 followUp 紧随其后），先结算上报用户回合，避免串台或被吞
         this.flushMemoryTurn(state);
@@ -1725,13 +1788,14 @@ export class RouterManager {
     }
     if (event.type === "tool_execution_end") {
       if (event.toolName === "bash") { state.scriptRevokes?.forEach((revoke) => revoke()); state.scriptRevokes?.clear(); }
-      // 有副作用的调用：失败了先记着，后面同一个对象成功了就划掉
+      const blockedByCard = Boolean(state.cardBlockedTools?.delete(event.toolCallId));
+      // 有副作用的调用：失败了先记着，后面同一个对象成功了就划掉；被等用户卡片拦下的调用不算工具执行失败
       const subject = state.callSubjects?.get(event.toolCallId);
       if (subject) {
         state.callSubjects!.delete(event.toolCallId);
         const label = state.toolLabels!.get(event.toolName)!;
-        if (event.isError) (state.turnCalls ??= new Map()).set(subject, label);
-        else state.turnCalls?.delete(subject);
+        if (event.isError && !blockedByCard) (state.turnCalls ??= new Map()).set(subject, label);
+        else if (!event.isError) state.turnCalls?.delete(subject);
       }
       if (event.toolName === "show_page") {
         const result = event.result as { details?: { path?: string }; content?: { text?: string }[] } | undefined;
@@ -1828,7 +1892,7 @@ export class RouterManager {
       }
       if (state.place.groupId) {
         // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
-        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text)) state.turnDispatched = true;
+        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text, event.message.stopReason)) state.turnDispatched = true;
         return;
       }
       const streaming = state.streaming;
@@ -1845,17 +1909,35 @@ export class RouterManager {
         return;
       }
       // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+      const stopReason = event.message.stopReason;
       const parsed = parseReply(clean);
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
       const interactiveIds: string[] = [];
+      let skippedDueToStop = false;
+      let cardIndex = 0;
+      const issues = [...parsed.issues];
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
+        const index = cardIndex;
+        cardIndex += 1;
         if (!cardNeedsRecord(s.card)) return [null];
-        const id = this.recordInlineCard(assistantId, state.place, s.card);
-        if (cardIsInteractive(s.card)) interactiveIds.push(id);
-        return [id];
+        if (!cardSegmentCanActivate(s, stopReason)) {
+          if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
+          return [null];
+        }
+        const recorded = this.recordInlineCard(assistantId, state.place, s.card, { itemId, cardIndex: index, digest: s.digest });
+        if (!recorded.ok) {
+          issues.push({ severity: "error", code: "card_invalid", message: `卡片「${cardTitle(s.card) || "未命名"}」未通过校验，已按只读显示：${recorded.error}` });
+          return [null];
+        }
+        if (cardIsInteractive(s.card)) interactiveIds.push(recorded.id);
+        return [recorded.id];
       });
-      this.noteCardIssues(state, parsed.issues);
+      if (skippedDueToStop) {
+        const stopIssue = inlineCardStopIssue(stopReason);
+        if (stopIssue) issues.push(stopIssue);
+      }
+      this.noteCardIssues(state, issues);
       // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
       if (interactiveIds.length) {
         state.turnDispatched = true;
@@ -2418,7 +2500,7 @@ export class RouterManager {
   }
 
   async addCard(assistantId: string, record: CardRecord, place?: Place): Promise<Item> {
-    const card: CardRecord = redactDeep({ ...record, ...placeFields(place) });
+    const card: CardRecord = redactDeep({ ...record, version: record.version ?? 1, ...placeFields(place) });
     this.store.saveCard(card);
     const item = await this.addItem(assistantId, { kind: "card", cardId: card.id }, place);
     this.bus.emit({ type: "card", card });
@@ -2436,29 +2518,36 @@ export class RouterManager {
   }
 
   updateCard(record: CardRecord): void {
-    const safe = redactDeep(record);
+    const existing = this.store.card(record.id);
+    const nextVersion = Math.max((existing?.version ?? 0) + 1, record.version ?? 1);
+    const safe = redactDeep({ ...record, version: nextVersion });
     this.store.saveCard(safe);
     this.bus.emit({ type: "card", card: safe });
   }
 
   /**
-   * 回复正文里写的一张交互卡片：建记录（状态、提交的值都在它上面），不另往时间线加条目——卡片就在那条回复里显示。
+   * 回复正文里写的一张交互卡片：先做完整校验，校验失败不建可交互记录（前端按只读显示），返回失败原因记给模型下一轮看。
    * 记录 id 由会话里的 hob.item.update 对应到回复的第几张卡片（见 session-tail 的 walk）。
    */
-  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"]): string {
+  recordInlineCard(assistantId: string, place: Place | undefined, card: CardRecord["card"], source?: CardRecord["source"]): { ok: true; id: string } | { ok: false; error: string } {
     const validated = validateCard(card);
+    if (!validated.ok) return { ok: false, error: validated.error.error };
+    const prepared = prepareCardActions(validated.value.card);
     const record: CardRecord = {
       id: newId("c-"),
       owner: { type: "assistant", assistantId },
       ...placeFields(place),
-      card: validated.ok ? validated.value.card : card,
+      ...(source ? { source } : {}),
+      card: prepared.card,
+      ...(prepared.actions.length ? { actions: prepared.actions } : {}),
+      version: 1,
       status: "open",
       createdAt: new Date().toISOString(),
     };
     const safe = redactDeep(record);
     this.store.saveCard(safe);
     this.bus.emit({ type: "card", card: safe });
-    return record.id;
+    return { ok: true, id: record.id };
   }
 
   /** 查出这个对话里自助手上一轮以后被用户改过的卡片字段（问题卡、活卡片都算），拼成发给模型的事实。 */
@@ -2479,15 +2568,25 @@ export class RouterManager {
         .filter(([, at]) => at > lastSeen)
         .sort((a, b) => a[1].localeCompare(b[1]));
       if (!changed.length) continue;
-      const maxAt = changed[changed.length - 1]![1];
       const values = card.values ?? {};
-      const parts = changed.map(([fieldName, at]) => {
-        const label = cardFieldLabel(card, fieldName);
-        const val = formatCardFieldValue(card, fieldName, values[fieldName]);
-        return `${label}（${fieldName}）= ${val}（${clock(at)}）`;
+      const filtered = changed.filter(([fieldName]) => {
+        if (!fieldName.endsWith("__custom")) return true;
+        const baseName = fieldName.slice(0, -8);
+        return values[baseName] === "__custom__";
       });
-      const title = cardTitle(card.card) || "未命名卡片";
-      lines.push(`- 卡片「${title}」（${card.id}）：${parts.join("；")}`);
+      if (!filtered.length) continue;
+      const maxAt = filtered[filtered.length - 1]![1];
+      const title = (cardTitle(card.card) || "未命名卡片").replace(/[\r\n]+/g, " ");
+      const fieldLines = filtered.map(([fieldName, at]) => {
+        const label = cardFieldLabel(card, fieldName).replace(/[\r\n]+/g, " ");
+        const rawVal = formatCardFieldValue(card, fieldName, values[fieldName]);
+        const bounded = formatBoundedCardValue(rawVal, "    ");
+        if (bounded.multiline) {
+          return `  - ${label}（${fieldName}）（${clock(at)}）=${bounded.text}`;
+        }
+        return `  - ${label}（${fieldName}）= ${bounded.text}（${clock(at)}）`;
+      });
+      lines.push(`- 卡片「${title}」（${card.id}）：\n${fieldLines.join("\n")}`);
       seen.push({ cardId: card.id, seenAt: maxAt });
     }
     if (!lines.length) return { text: "", seen: [] };
@@ -2611,8 +2710,13 @@ export class RouterManager {
   }
 
   async event(assistantId: string, text: string, details?: EventDetails, place?: Place, onOutcome?: (outcome: TurnOutcome) => void): Promise<boolean> {
+    const deliveryId = details?.deliveryId;
     const group = this.groupFor(assistantId, place);
     if (group) {
+      if (deliveryId && this.hasDeliveredEvent(assistantId, { groupId: group.id }, deliveryId)) {
+        this.notifyCardDelivered(deliveryId);
+        return true;
+      }
       // 进它的群会话，并且让 GroupManager 开一轮：它说的话才写得到时间线上；事件正文在真正开轮时再按任务状态取。
       void this.runtime.groups
         .deliverEvent(group.id, assistantId, () => this.eventText(text, details), "", {
@@ -2620,18 +2724,40 @@ export class RouterManager {
           userInitiated: Boolean(details?.userInitiated),
           externalDriven: Boolean(details?.externalDriven || details?.webhookId),
           bypassBusy: Boolean(details?.userInitiated || details?.urgent || details?.routine || details?.routineTrigger),
+          ...(deliveryId ? { deliveryId, onDelivered: () => this.notifyCardDelivered(deliveryId) } : {}),
         })
-        .catch((error) => console.error("群事件投递失败：", error));
+        .then(() => {
+          if (deliveryId && !this.hasDeliveredEvent(assistantId, { groupId: group.id }, deliveryId)) {
+            this.notifyCardDeliveryFailed(deliveryId);
+          }
+        })
+        .catch((error) => {
+          console.error("群事件投递失败：", error);
+          if (deliveryId) this.notifyCardDeliveryFailed(deliveryId);
+        });
       return true;
     }
     const fallback = place?.groupId ? undefined : place;
+    if (deliveryId && this.hasDeliveredEvent(assistantId, fallback, deliveryId)) {
+      this.notifyCardDelivered(deliveryId);
+      return true;
+    }
     try {
       const state = await this.ensure(assistantId, fallback);
       // 同步把事件放进 pendingEvents 并把 running 加 1，避免返回后（调用方的 pendingNotifications 清空）
       // 到 pushEvent 二次 ensure 完成之间出现「两边都不忙」的空档
-      void this.enqueueEvent(state, text, details, undefined, onOutcome).catch((error) => {
-        console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
-      });
+      void this.enqueueEvent(state, text, details, undefined, onOutcome)
+        .then((ok) => {
+          if (!ok && deliveryId && !this.hasDeliveredEvent(assistantId, fallback, deliveryId)) {
+            this.notifyCardDeliveryFailed(deliveryId);
+          }
+        })
+        .catch((error) => {
+          console.error(`事件投递失败（${sessionKey(assistantId, fallback)}）：`, error);
+          if (deliveryId && !this.hasDeliveredEvent(assistantId, fallback, deliveryId)) {
+            this.notifyCardDeliveryFailed(deliveryId);
+          }
+        });
       return true;
     } catch (error) {
       console.error(`事件投递失败（无法打开会话 ${sessionKey(assistantId, fallback)}）：`, error);
@@ -2671,6 +2797,15 @@ export class RouterManager {
   ): Promise<boolean> {
     this.setInFlight(state.assistantId, state.place, true);
     return new Promise<boolean>((resolve) => {
+      const deliveryId = details?.deliveryId;
+      if (deliveryId) {
+        const dup = state.pendingEvents?.find((event) => event.details?.deliveryId === deliveryId);
+        if (dup) {
+          dup.waiters.push(resolve);
+          this.drainEvents(state);
+          return;
+        }
+      }
       const jobId = details?.job?.id;
       const existing = jobId ? state.pendingEvents?.find((event) => event.jobId === jobId) : undefined;
       if (existing) {
@@ -2778,6 +2913,10 @@ export class RouterManager {
       }
       await this.refreshTools(state);
       await this.applyConversationModel(state);
+      if (details?.deliveryId && this.hasDeliveredEvent(assistantId, state.place, details.deliveryId)) {
+        this.notifyCardDelivered(details.deliveryId);
+        return true;
+      }
       const cardChanges = this.peekCardValueChanges(assistantId, state.place);
       const prompt = `${nowBlock(this.runtime, assistantId, state.place)}\n\n[hob-event] ${this.eventText(text, details)}${cardChanges.text}${memoryInitial}${knowledge}${memoryRecall}`;
       const content = await eventContent(prompt, details?.files, session.model, this.safeImageFiles(details?.files));
@@ -2786,6 +2925,7 @@ export class RouterManager {
         // 上面几步等待的空当里用户的话先开了一轮：排在它后面，不插进那一轮中间，也不提前污染正在跑的用户回合
         if (onOutcome) state.turnOnOutcome = onOutcome;
         await session.sendCustomMessage(message, { deliverAs: "followUp" });
+        if (details?.deliveryId) this.notifyCardDelivered(details.deliveryId);
         if (memoryInitial) this.markMemoryInitialInjected(state);
         if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         await session.waitForIdle();
@@ -2803,6 +2943,7 @@ export class RouterManager {
         state.turnCardTitle = undefined;
         state.turnFailure = undefined;
         await session.sendCustomMessage(message, { triggerTurn: true });
+        if (details?.deliveryId) this.notifyCardDelivered(details.deliveryId);
         if (memoryInitial) this.markMemoryInitialInjected(state);
         if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
       }
@@ -3168,7 +3309,7 @@ export class RouterManager {
     received?: () => void,
     files: string[] = [],
     workDone = true,
-    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; memoryRecallQuery?: string } = {},
+    origin: { userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; memoryRecallQuery?: string; deliveryId?: string; onDelivered?: () => void } = {},
   ): Promise<TurnOutcome | undefined> {
     const state = await this.ensure(assistantId, { groupId });
     return this.deliver(state, text, {
@@ -3179,6 +3320,8 @@ export class RouterManager {
       ...(origin.externalDriven ? { externalDriven: true } : {}),
       ...(origin.bypassBusy ? { bypassBusy: true } : {}),
       ...(origin.memoryRecallQuery !== undefined ? { memoryRecallQuery: origin.memoryRecallQuery } : {}),
+      ...(origin.deliveryId ? { deliveryId: origin.deliveryId } : {}),
+      ...(origin.onDelivered ? { onDelivered: origin.onDelivered } : {}),
     });
   }
 
@@ -3240,8 +3383,12 @@ export class RouterManager {
   private async deliver(
     state: RouterState,
     text: string,
-    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean } = {},
+    options: { files?: string[]; knowledgeQuery?: string; memoryRecallQuery?: string; memoryUserText?: string; received?: () => void; workDone?: boolean; userInitiated?: boolean; externalDriven?: boolean; bypassBusy?: boolean; deliveryId?: string; onDelivered?: () => void } = {},
   ): Promise<TurnOutcome | undefined> {
+    if (options.deliveryId && this.hasDeliveredEvent(state.assistantId, state.place, options.deliveryId)) {
+      options.onDelivered?.();
+      return undefined;
+    }
     this.clearSuggestions(state.assistantId, state.place);
     const previousDelivery = state.pendingDelivery;
     let releaseDelivery!: () => void;
@@ -3285,6 +3432,11 @@ export class RouterManager {
       const commitInitial = () => {
         if (!committedInitial) {
           committedInitial = true;
+          if (options.deliveryId) {
+            this.deliveredCardEventIds.add(options.deliveryId);
+            state.manager?.appendCustomEntry(CARD_DELIVERY_TYPE, { deliveryId: options.deliveryId });
+            options.onDelivered?.();
+          }
           if (memoryInitial) this.markMemoryInitialInjected(state);
           if (cardChanges.seen.length) this.markCardValueChangesSeen(cardChanges.seen);
         }
@@ -3591,10 +3743,21 @@ export class RouterManager {
     const approvalIds = new Set(
       page.filter((item) => item.kind === "question").map((item) => (item as { approvalId: string }).approvalId),
     );
-    const cardIds = new Set(
-      page.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    const allCards = this.store.cards();
+    const scopedSourceCards = allCards.filter(
+      (card) => card.source && card.owner.type === "assistant" && card.owner.assistantId === assistantId && samePlace(placeOf(card), place),
     );
-    const ids = new Set(page.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
+    const resolvedPage = scopedSourceCards.length
+      ? page.map((item) => {
+        if (item.kind !== "assistant" || item.cards?.length) return item;
+        const recovered = recoverInlineCards(item.id, item.text, scopedSourceCards);
+        return recovered ? { ...item, cards: recovered } : item;
+      })
+      : page;
+    const cardIds = new Set(
+      resolvedPage.flatMap((item) => (item.kind === "card" ? [item.cardId] : item.kind === "assistant" ? (item.cards ?? []).filter((id): id is string => Boolean(id)) : [])),
+    );
+    const ids = new Set(resolvedPage.filter((item) => item.kind === "delegation").map((item) => (item as { delegationId: string }).delegationId));
     const delegations = ids.size ? this.store.delegations().filter((item) => ids.has(item.id)) : [];
     for (const delegation of delegations) {
       for (const id of delegation.jobIds) jobIds.add(id);
@@ -3602,17 +3765,17 @@ export class RouterManager {
     }
     const convKind = place?.topicId ? "topic" : "assistant";
     const convId = place?.topicId ?? assistantId;
-    const pageIds = new Set(page.map((item) => item.id));
+    const pageIds = new Set(resolvedPage.map((item) => item.id));
     const starredIds = pageIds.size
       ? this.store.stars().filter((star) => star.conversation.kind === convKind && star.conversation.id === convId && pageIds.has(star.itemId)).map((star) => star.itemId)
       : [];
     return {
       ...(!options.before && !options.around ? { pageLive: [...(this.livePages.get(sessionKey(assistantId, place))?.values() ?? [])].map((live) => live.page) } : {}),
-      items: page,
+      items: resolvedPage,
       approvals: approvalIds.size ? this.store.approvals().filter((approval) => approvalIds.has(approval.id)) : [],
       jobs: [...jobIds].flatMap((id) => { const job = this.store.job(id); return job ? [job] : []; }),
       drafts: draftIds.size ? this.store.drafts().filter((draft) => draftIds.has(draft.id)) : [],
-      cards: cardIds.size ? this.store.cards().filter((card) => cardIds.has(card.id)) : [],
+      cards: cardIds.size ? allCards.filter((card) => cardIds.has(card.id)) : [],
       delegations,
       hasMore,
       ...(hasMoreAfter !== undefined ? { hasMoreAfter } : {}),
@@ -4129,6 +4292,10 @@ export class RouterManager {
       if (this.recoveringPromise === lock) this.recoveringPromise = undefined;
     }
 
+    if (!this.disposed) {
+      await this.recoverPendingCardDeliveries();
+    }
+
     if (!tasks.length || this.disposed) return;
     this.resumeQueue = this.resumeQueue.then(async () => {
       for (const task of tasks) {
@@ -4209,6 +4376,11 @@ export class RouterManager {
     this.disposed = true;
     for (const pending of this.pendingResumes.values()) pending.cancelled = true;
     this.pendingResumes.clear();
+    for (const timer of this.cardDeliveryTimers.values()) clearTimeout(timer);
+    this.cardDeliveryTimers.clear();
+    this.cardDeliveryInFlight.clear();
+    this.cardDeliveryCallbacks.clear();
+    this.cardDeliveryAttempts.clear();
     if (this.idleCompactionTimer) clearInterval(this.idleCompactionTimer);
     this.idleCompactionTimer = undefined;
     for (const state of this.routers.values()) {
@@ -4263,9 +4435,152 @@ export class RouterManager {
   }
 
   /** 审批答案或卡片操作回到 Router（router 来源的审批，答案作为事件进入上下文；群/话题里提的问题回对应会话）。 */
-  async answerEvent(assistantId: string, text: string, place?: Place): Promise<void> {
+  async answerEvent(assistantId: string, text: string, place?: Place, deliveryId?: string): Promise<boolean> {
     if (place?.topicId) await this.reopenForEvent(assistantId, place, t("提问有了回答，话题已重新打开"));
     else if (place?.groupId) this.runtime.groups.reopenForResult(place.groupId, t("提问有了回答，话题已重新打开"));
-    await this.event(assistantId, text, { userInitiated: true }, place);
+    return await this.event(assistantId, text, { userInitiated: true, ...(deliveryId ? { deliveryId } : {}) }, place);
+  }
+
+  /** 检查同一个 deliveryId 是否已经进入目标会话（单聊看 hob.event details，群会话看 hob.card.delivery 自定义条目）。 */
+  hasDeliveredEvent(assistantId: string, place: Place | undefined, deliveryId: string): boolean {
+    if (this.deliveredCardEventIds.has(deliveryId)) return true;
+    const target = placeOf(place);
+    const found = this.entries(assistantId, target).some((entry) => {
+      if (entry.type === "custom_message" && entry.customType === EVENT_TYPE) {
+        return (entry.details as EventDetails | undefined)?.deliveryId === deliveryId;
+      }
+      if (entry.type === "custom" && entry.customType === CARD_DELIVERY_TYPE) {
+        return (entry.data as { deliveryId?: unknown } | undefined)?.deliveryId === deliveryId;
+      }
+      return false;
+    });
+    if (found) this.deliveredCardEventIds.add(deliveryId);
+    return found;
+  }
+
+  private clearCardPendingDelivery(cardId: string, deliveryId: string): void {
+    const current = this.store.card(cardId);
+    if (!current || current.pendingDelivery?.id !== deliveryId) return;
+    const cleaned = { ...current };
+    delete cleaned.pendingDelivery;
+    this.store.saveCard(cleaned);
+  }
+
+  private notifyCardDelivered(deliveryId: string): void {
+    this.deliveredCardEventIds.add(deliveryId);
+    const cb = this.cardDeliveryCallbacks.get(deliveryId);
+    if (!cb) return;
+    this.cardDeliveryCallbacks.delete(deliveryId);
+    cb.onDelivered();
+  }
+
+  private notifyCardDeliveryFailed(deliveryId: string): void {
+    const cb = this.cardDeliveryCallbacks.get(deliveryId);
+    if (!cb) return;
+    this.cardDeliveryCallbacks.delete(deliveryId);
+    cb.onFailed();
+  }
+
+  private scheduleCardDeliveryRetry(cardId: string): void {
+    if (this.disposed) return;
+    if (this.cardDeliveryTimers.has(cardId)) return;
+    const attempt = (this.cardDeliveryAttempts.get(cardId) ?? 0) + 1;
+    this.cardDeliveryAttempts.set(cardId, attempt);
+    const delay = Math.min(CARD_DELIVERY_RETRY_MAX_MS, CARD_DELIVERY_RETRY_BASE_MS * Math.pow(2, attempt - 1));
+    const timer = setTimeout(() => {
+      this.cardDeliveryTimers.delete(cardId);
+      if (this.disposed) return;
+      void this.deliverCardAnswer(cardId);
+    }, delay);
+    timer.unref?.();
+    this.cardDeliveryTimers.set(cardId, timer);
+  }
+
+  /**
+   * 投递一张已保存答案、仍挂着 pendingDelivery 的卡片事件。
+   * 确认进入目标会话才清掉待投递；瞬时失败自动重试；目标助手/群已不存在则记日志并清理。
+   */
+  async deliverCardAnswer(cardId: string): Promise<void> {
+    if (this.disposed) return;
+    const record = this.store.card(cardId);
+    const pending = record?.pendingDelivery;
+    if (!record || !pending) return;
+
+    const assistantId = record.owner.assistantId;
+    const place = placeOf(record);
+    const assistant = this.store.assistant(assistantId);
+    if (!assistant) {
+      console.error(`卡片答案永久无法投递（助手 ${assistantId} 已不存在，card=${cardId}，delivery=${pending.id}）`);
+      this.clearCardPendingDelivery(cardId, pending.id);
+      this.cardDeliveryAttempts.delete(cardId);
+      return;
+    }
+    if (place.groupId) {
+      const group = this.store.group(place.groupId);
+      if (!group || !group.members.includes(assistantId)) {
+        console.error(`卡片答案永久无法投递（群 ${place.groupId} 不存在或助手 ${assistantId} 不在群内，card=${cardId}，delivery=${pending.id}）`);
+        this.clearCardPendingDelivery(cardId, pending.id);
+        this.cardDeliveryAttempts.delete(cardId);
+        return;
+      }
+    }
+    if (place.topicId && !this.store.assistantTopic(assistantId, place.topicId)) {
+      console.error(`卡片答案永久无法投递（话题 ${place.topicId} 已不存在，card=${cardId}，delivery=${pending.id}）`);
+      this.clearCardPendingDelivery(cardId, pending.id);
+      this.cardDeliveryAttempts.delete(cardId);
+      return;
+    }
+
+    if (this.hasDeliveredEvent(assistantId, place, pending.id)) {
+      this.clearCardPendingDelivery(cardId, pending.id);
+      this.cardDeliveryAttempts.delete(cardId);
+      return;
+    }
+    if (this.cardDeliveryInFlight.has(pending.id)) return;
+
+    const pendingTimer = this.cardDeliveryTimers.get(cardId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.cardDeliveryTimers.delete(cardId);
+    }
+
+    this.cardDeliveryInFlight.add(pending.id);
+    const onDelivered = () => {
+      this.cardDeliveryInFlight.delete(pending.id);
+      this.cardDeliveryAttempts.delete(cardId);
+      const timer = this.cardDeliveryTimers.get(cardId);
+      if (timer) {
+        clearTimeout(timer);
+        this.cardDeliveryTimers.delete(cardId);
+      }
+      this.clearCardPendingDelivery(cardId, pending.id);
+    };
+    const onFailed = () => {
+      this.cardDeliveryInFlight.delete(pending.id);
+      if (this.hasDeliveredEvent(assistantId, place, pending.id)) {
+        onDelivered();
+        return;
+      }
+      this.scheduleCardDeliveryRetry(cardId);
+    };
+    this.cardDeliveryCallbacks.set(pending.id, { onDelivered, onFailed });
+
+    try {
+      const accepted = await this.answerEvent(assistantId, pending.text, place, pending.id);
+      if (!accepted) this.notifyCardDeliveryFailed(pending.id);
+    } catch (error) {
+      console.error(`卡片答案投递失败（card=${cardId}，delivery=${pending.id}）：`, error);
+      this.notifyCardDeliveryFailed(pending.id);
+    }
+  }
+
+  /** 启动恢复：重投所有尚未确认进入目标会话的卡片答案事件。 */
+  async recoverPendingCardDeliveries(): Promise<void> {
+    if (this.disposed) return;
+    const pendingCards = this.store.cards().filter((card) => Boolean(card.pendingDelivery));
+    for (const card of pendingCards) {
+      if (this.disposed) break;
+      await this.deliverCardAnswer(card.id);
+    }
   }
 }

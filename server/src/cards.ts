@@ -1,18 +1,27 @@
 import type {
   Card,
+  CardActionDescriptor,
   CardActionResult,
+  CardButton,
   CardElement,
+  CardSelectStatic,
   CardText,
   CardValidationMode,
   CardValidationResult,
   ValidatedCard,
 } from "../../shared/cards.ts";
+import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 
 /** 一张插件卡怎么结算：用户答了（结果留在卡上），或者没法再答了（写明原因）。 */
 export type PluginCardSettlement = { result: CardActionResult } | { unavailable: string };
 
 export const MAX_CARD_BYTES = 100 * 1024;
 export const MAX_CARD_ELEMENTS = 200;
+/** 卡片提交/存值接口的请求体、单字段与合并后记录大小上限。 */
+export const MAX_CARD_ACTION_BODY_BYTES = 64 * 1024;
+export const MAX_CARD_VALUES_BODY_BYTES = 64 * 1024;
+export const MAX_CARD_FIELD_BYTES = 16 * 1024;
+export const MAX_CARD_RECORD_BYTES = 160 * 1024;
 const ELEMENT_ID = /^[A-Za-z][A-Za-z0-9_]{0,19}$/;
 const CARD_TAGS = new Set([
   "markdown", "div", "hr", "img", "table", "form", "column_set", "collapsible_panel", "interactive_container",
@@ -250,6 +259,7 @@ function validateElement(value: unknown, path: string, context: ValidationContex
       const behaviorError = validateBehavior(value.behaviors, path);
       if (behaviorError) return behaviorError;
     }
+    if (value.invalid_url !== undefined && typeof value.invalid_url !== "string") return typeFailure(path, "invalid_url");
     if (value.confirm !== undefined) {
       if (!isObject(value.confirm)) return typeFailure(path, "confirm");
       const titleError = requireText(value.confirm, "title", `${path}的 confirm`);
@@ -385,6 +395,7 @@ function validateElement(value: unknown, path: string, context: ValidationContex
     if (value.style !== undefined && value.style !== "line" && value.style !== "bar") return failure(path, "的 style 只能是 line 或 bar");
     if (!Array.isArray(value.series) || !value.series.length) return typeFailure(path, "series");
     let pointCount = 0;
+    let validCount = 0;
     for (const [index, series] of value.series.entries()) {
       const seriesPath = `${path}的第 ${index + 1} 条线`;
       if (!isObject(series)) return failure(seriesPath, "不是对象");
@@ -398,12 +409,13 @@ function validateElement(value: unknown, path: string, context: ValidationContex
         if (!isObject(point)) return failure(pointPath, "不是对象");
         const labelError = requireText(point, "label", pointPath);
         if (labelError) return labelError;
-        if (typeof point.value !== "number" || !Number.isFinite(point.value)) return typeFailure(pointPath, "value");
+        if (point.value !== null && (typeof point.value !== "number" || !Number.isFinite(point.value))) return typeFailure(pointPath, "value");
         if (point.raw_value !== undefined && typeof point.raw_value !== "string") return typeFailure(pointPath, "raw_value");
         pointCount += 1;
+        if (point.value !== null) validCount += 1;
       }
     }
-    if (pointCount < 3) return failure(path, "至少要 3 个数据点才画趋势图（一两个点用条目或一句话说清）");
+    if (pointCount < 3 || validCount < 1) return failure(path, "至少要 3 个数据点才画趋势图（一两个点用条目或一句话说清）");
     return value as CardElement;
   }
   if (tag === "bars") {
@@ -598,4 +610,105 @@ export function cardComponentSummary(card: Card): string {
 
 export function cardHistoryLine(card: Card): string {
   return `（卡片「${cardTitle(card) || "未命名卡片"}」：${cardSummary(card) || cardComponentSummary(card)}）`;
+}
+
+const CUSTOM_OPTION_VALUE = "__custom__";
+
+function buttonOpenUrl(button: CardButton): boolean {
+  return Array.isArray(button.behaviors) && button.behaviors.some((behavior) => behavior.type === "open_url");
+}
+
+function buttonActionName(button: CardButton): string | undefined {
+  if (!Array.isArray(button.behaviors)) return undefined;
+  const cb = button.behaviors.find((behavior) => behavior.type === "callback" && behavior.value && typeof behavior.value === "object");
+  if (!cb || cb.type !== "callback" || !cb.value) return undefined;
+  return typeof cb.value.action === "string" && cb.value.action.trim() ? cb.value.action.trim() : undefined;
+}
+
+/**
+ * 建记录时为卡片里的每个可交互按钮和快捷提问选项分配稳定动作标识，并记录所属条目标题。
+ * 返回带 action_id 的新卡片副本和对应的动作清单（不修改传入对象）。
+ */
+export function prepareCardActions(card: Card): { card: Card; actions: CardActionDescriptor[] } {
+  const actions: CardActionDescriptor[] = [];
+  const quickChoice = cardIsQuickChoice(card);
+  let seq = 0;
+  const nextId = (existing?: string): string => {
+    seq += 1;
+    return typeof existing === "string" && existing.trim() ? existing.trim() : `act-${seq}`;
+  };
+
+  const assignButton = (button: CardButton, itemTitle?: string): CardButton => {
+    if (buttonOpenUrl(button)) return { ...button };
+    const id = nextId(button.action_id);
+    const label = textContent(button.text) || "按钮";
+    const actionName = buttonActionName(button);
+    actions.push({
+      id,
+      kind: "button",
+      label,
+      ...(actionName ? { actionName } : {}),
+      ...(itemTitle ? { itemTitle } : {}),
+      ...(button.form_action_type === "submit" ? { submit: true } : {}),
+      ...(typeof button.element_id === "string" && button.element_id ? { elementId: button.element_id } : {}),
+    });
+    return { ...button, action_id: id };
+  };
+
+  const assignQuickChoice = (element: CardSelectStatic): CardSelectStatic => {
+    const fieldName = typeof element.name === "string" ? element.name : undefined;
+    const options = element.options.map((option) => {
+      const id = nextId(option.action_id);
+      const label = textContent(option.text) || option.value;
+      actions.push({
+        id,
+        kind: "choice",
+        label,
+        ...(fieldName ? { fieldName } : {}),
+        optionValue: option.value,
+      });
+      return { ...option, action_id: id };
+    });
+    if (element.allow_custom) {
+      const customId = nextId(element.custom_action_id);
+      actions.push({
+        id: customId,
+        kind: "choice",
+        label: "自己写",
+        ...(fieldName ? { fieldName } : {}),
+        optionValue: CUSTOM_OPTION_VALUE,
+      });
+      return { ...element, options, custom_action_id: customId };
+    }
+    return { ...element, options };
+  };
+
+  const walk = (elements: CardElement[]): CardElement[] => elements.map((element) => {
+    if (element.tag === "button") return assignButton(element);
+    if (element.tag === "item" && element.button) {
+      const title = textContent(element.title).trim() || undefined;
+      return { ...element, button: assignButton(element.button, title) };
+    }
+    if (element.tag === "select_static" && quickChoice) {
+      return assignQuickChoice(element);
+    }
+    if (element.tag === "form" || element.tag === "collapsible_panel" || element.tag === "interactive_container") {
+      return { ...element, elements: walk(element.elements) };
+    }
+    if (element.tag === "column_set") {
+      return { ...element, columns: element.columns.map((column) => ({ ...column, elements: walk(column.elements) })) };
+    }
+    return element;
+  });
+
+  const nextCard: Card = {
+    ...card,
+    body: { ...card.body, elements: walk(card.body.elements) },
+  };
+  return { card: nextCard, actions };
+}
+
+/** 从现有卡片结构推导动作清单（用于没有保存 actions 的旧记录）。 */
+export function describeCardActions(card: Card): CardActionDescriptor[] {
+  return prepareCardActions(card).actions;
 }

@@ -32,6 +32,7 @@ import type {
   UsagePricePatch,
   UsageRange,
 } from "../../shared/types.ts";
+import { MAX_CARD_ACTION_BODY_BYTES, MAX_CARD_VALUES_BODY_BYTES } from "./cards.ts";
 import { answerApproval, answerCard, archiveAssistant, retirePluginCards, createFromDraft, dismissDraft, enableAssistantTopics, saveCardValues, updateAssistant } from "./actions.ts";
 import { answerLoginCapture } from "./login-capture.ts";
 import { iconUploadExt } from "./app-icon.ts";
@@ -2718,13 +2719,47 @@ export function createApp(runtime: HobRuntime, options: { webDir?: string; home:
   });
 
   app.post("/api/cards/:id", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as CardActionRequest;
+    const contentLength = Number(c.req.header("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > MAX_CARD_ACTION_BODY_BYTES) {
+      return c.json({ error: `卡片操作请求不能超过 ${MAX_CARD_ACTION_BODY_BYTES} 字节` }, 413);
+    }
+    let raw: Buffer;
+    try {
+      raw = await readLimitedBody(c.req.raw, MAX_CARD_ACTION_BODY_BYTES);
+    } catch (error) {
+      const status = (error as { status?: number })?.status === 413 ? 413 : 400;
+      const message = error instanceof Error ? error.message : "读取请求正文失败";
+      return c.json({ error: message }, status as 400 | 413);
+    }
+    let body: CardActionRequest;
+    try {
+      body = (raw.length ? JSON.parse(raw.toString("utf8")) : {}) as CardActionRequest;
+    } catch {
+      return c.json({ error: "卡片操作请求不是有效的 JSON" }, 400);
+    }
     const result = await answerCard(runtime, c.req.param("id"), body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });
 
   app.patch("/api/cards/:id/values", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as CardValuesRequest;
+    const contentLength = Number(c.req.header("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > MAX_CARD_VALUES_BODY_BYTES) {
+      return c.json({ error: `卡片存值请求不能超过 ${MAX_CARD_VALUES_BODY_BYTES} 字节` }, 413);
+    }
+    let raw: Buffer;
+    try {
+      raw = await readLimitedBody(c.req.raw, MAX_CARD_VALUES_BODY_BYTES);
+    } catch (error) {
+      const status = (error as { status?: number })?.status === 413 ? 413 : 400;
+      const message = error instanceof Error ? error.message : "读取请求正文失败";
+      return c.json({ error: message }, status as 400 | 413);
+    }
+    let body: CardValuesRequest;
+    try {
+      body = (raw.length ? JSON.parse(raw.toString("utf8")) : {}) as CardValuesRequest;
+    } catch {
+      return c.json({ error: "卡片存值请求不是有效的 JSON" }, 400);
+    }
     const result = saveCardValues(runtime, c.req.param("id"), body);
     return c.json(result.body as Record<string, unknown>, result.status as 200);
   });

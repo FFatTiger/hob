@@ -71,7 +71,7 @@ import { CardView } from "./CardView.tsx";
 import { approvalAnswerFromAction, approvalToCardRecord } from "../approval-card.ts";
 import type { CardActionRequest, CardText } from "../../../shared/cards.ts";
 import type { CardRecord } from "../../../shared/types.ts";
-import { cardIsInteractive, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
+import { cardNeedsRecord, cardRecordPlainText, inlineCardRecordMatches, mayHaveInlineCards, parseReply, replyPlainText, type ReplySegment } from "../../../shared/inline-cards.ts";
 
 /* ---------------- markdown ---------------- */
 
@@ -141,11 +141,13 @@ function isStarredInState(
 
 const Tools = memo(function Tools({
   text,
+  getCopyText,
   itemId,
   menu = false,
   close,
 }: {
   text: string;
+  getCopyText?: () => string;
   itemId: string;
   menu?: boolean;
   close?: () => void;
@@ -164,7 +166,7 @@ const Tools = memo(function Tools({
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const copy = async () => {
-    if (!(await copyText(text))) {
+    if (!(await copyText(getCopyText ? getCopyText() : text))) {
       setNotice(t("复制失败：浏览器不允许写入剪贴板"));
       return;
     }
@@ -1139,10 +1141,36 @@ const CardItem = memo(function CardItem({ cardId, fresh, itemId }: { cardId: str
 
 /**
  * 回复正文里写的一张卡片。交互卡片按服务端记录显示（提交后锁成「已提交」，刷新了也还是）；
- * 记录还没建好（正在写）或是纯展示的卡片时，直接用解析出来的内容画，不能操作。
+ * 记录还没建好（正在写）、纯展示卡片、或记录来源与当前回复对不上时，直接按解析结果只读显示。
  */
-const InlineCard = memo(function InlineCard({ card, recordId, streaming }: { card: CardRecord["card"]; recordId: string | null; streaming: boolean }) {
-  const record = useAppSelect((s) => (recordId ? s.cards[recordId] : undefined));
+const InlineCard = memo(function InlineCard({
+  card,
+  recordId,
+  itemId,
+  cardIndex,
+  digest,
+  closed,
+  interactionBroken,
+  streaming,
+}: {
+  card: CardRecord["card"];
+  recordId: string | null;
+  itemId: string;
+  cardIndex: number;
+  digest: string;
+  closed: boolean;
+  interactionBroken: boolean;
+  streaming: boolean;
+}) {
+  const record = useAppSelect((s) => {
+    if (!recordId || !closed || interactionBroken) return undefined;
+    const candidate = s.cards[recordId];
+    if (!candidate) return undefined;
+    if (candidate.source) {
+      return inlineCardRecordMatches(candidate, { itemId, cardIndex, digest }) ? candidate : undefined;
+    }
+    return cardNeedsRecord(card) ? candidate : undefined;
+  });
   if (record) return <CardView record={record} fresh={false} bare className="inline-card" />;
   const live: CardRecord = { id: "inline", owner: { type: "assistant", assistantId: "" }, card, status: "open", createdAt: "" };
   return <CardView record={live} fresh={false} bare readOnly skeleton={streaming} className="inline-card" />;
@@ -1270,7 +1298,8 @@ const ItemView = memo(function ItemView({
   }
 
   if (item.kind === "assistant") {
-    const parts = item.streaming || item.text.includes("<card") ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
+    const hasCards = Boolean(item.streaming) || Boolean(item.cards?.length) || mayHaveInlineCards(item.text);
+    const parts = hasCards ? replyParts(item.text, Boolean(item.streaming)) : splitTables(item.text).map((part) => ({ part, card: null, cardIndex: -1 }));
     return (
       <>
         {item.routine ? (
@@ -1285,7 +1314,17 @@ const ItemView = memo(function ItemView({
           <div className={`hov msg${enter}`}>
           {/* 表格单独成卡片（框内左右滑），前后的文字照旧是气泡；正文里的 <card> 按顺序画成卡片；第一块接住滑动回复和菜单定位 */}
           {parts.map(({ part, card, cardIndex }, i) => card ? (
-            <InlineCard key={`c${i}`} card={card.card} recordId={item.cards?.[cardIndex] ?? null} streaming={card.streaming} />
+            <InlineCard
+              key={`c${i}`}
+              card={card.card}
+              recordId={item.cards?.[cardIndex] ?? null}
+              itemId={item.id}
+              cardIndex={cardIndex}
+              digest={card.digest}
+              closed={card.closed}
+              interactionBroken={card.interactionBroken}
+              streaming={card.streaming}
+            />
           ) : part.table ? (
             <div key={i} className="tablecard" ref={i === 0 ? bubble : undefined} style={i === 0 ? swipeStyle : undefined}>
               <Markdown text={part.md} />
@@ -1297,7 +1336,7 @@ const ItemView = memo(function ItemView({
               {inlineDraftId && i === parts.length - 1 ? <InlineDraft draftId={inlineDraftId} /> : null}
             </div>
           ))}
-          <Tools text={item.text.includes("<card") ? replyPlainText(item.text) : item.text} itemId={item.id} />
+          <Tools text={mayHaveInlineCards(item.text) ? replyPlainText(item.text) : item.text} getCopyText={() => itemCopyText(item)} itemId={item.id} />
           </div>
         </div>
       </>
@@ -1382,6 +1421,25 @@ const GestureCard = memo(function GestureCard({ item, touch, onTouchStartItem, c
 function opensGroup(prev: Item | undefined, cur: Item): boolean {
   if (!prev) return false;
   return (prev.kind === "user") !== (cur.kind === "user") || Boolean(cur.lead);
+}
+
+/** 复制当前消息的文字版：助手消息里的卡片按当前值（open）或定格快照（done）生成，不改写原始历史。 */
+export function itemCopyText(item: Item | GroupItem): string {
+  const st = typeof getState === "function" ? getState() : undefined;
+  if (item.kind === "job") return st?.jobs[item.jobId]?.title ?? "";
+  if (item.kind === "question") return st?.approvals[item.approvalId]?.title ?? "";
+  if (item.kind === "card") {
+    const rec = st?.cards[item.cardId];
+    return rec ? cardRecordPlainText(rec) : "";
+  }
+  if (item.kind === "image") return t("图片");
+  if (item.kind === "file") return item.name;
+  if (item.kind === "assistant") {
+    if (!item.cards?.length && !/<card\b/i.test(item.text)) return item.text;
+    const records = item.cards?.map((id) => (id ? st?.cards[id] : undefined));
+    return replyPlainText(item.text, records);
+  }
+  return "text" in item ? item.text : "";
 }
 
 /**
@@ -1469,8 +1527,7 @@ function useItemGestures() {
     if (!anchor || selected === anchor || popupRef.current?.anchor === anchor) return;
     if (press.current) { window.clearTimeout(press.current.timer); press.current.anchor.classList.remove("message-press"); }
     anchor.classList.add("message-press");
-    const st = typeof getState === "function" ? getState() : undefined;
-    const text = item.kind === "job" ? st?.jobs[item.jobId]?.title ?? "" : item.kind === "question" ? st?.approvals[item.approvalId]?.title ?? "" : item.kind === "image" ? t("图片") : item.kind === "file" ? item.name : "text" in item ? item.text : "";
+    const text = itemCopyText(item);
     const { clientX: x, clientY: y, pointerId } = event;
     const timer = window.setTimeout(() => {
       press.current = null;

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CardRecord, Item } from "../../../shared/types.ts";
+import { parseReply } from "../../../shared/inline-cards.ts";
 
 const state = vi.hoisted(() => ({ cards: {} as Record<string, CardRecord> }));
 
@@ -23,7 +24,7 @@ vi.mock("../store.ts", () => {
 vi.mock("./Markdown.tsx", () => ({ Markdown: ({ text }: { text: string }) => <span className="md-text">{text}</span> }));
 vi.mock("./ImageGen.tsx", () => ({ ImageGenCard: () => null }));
 
-import { ItemList } from "./Items.tsx";
+import { ItemList, itemCopyText } from "./Items.tsx";
 
 const at = "2026-01-01T00:00:00Z";
 const DISPLAY = '<card title="本周汇总" badge="需关注" tone="warning">\n<stat label="平均棚温" value="24.6°C" note="达标" tone="good" />\n</card>';
@@ -133,5 +134,141 @@ describe("回复正文里的卡片", () => {
     expect(html).toContain("原料");
     expect(html).not.toContain("&lt;share");
     expect(html).not.toContain("&lt;part");
+  });
+
+  it("纯展示卡里的合法链接可以点；地址无效的链接显示成不能点的文字；url 与 submit 冲突按链接渲染", () => {
+    // 纯合法链接：没建记录（只读展示卡），但链接按钮不是 disabled
+    const validLink = render({
+      kind: "assistant",
+      id: "a-link-1",
+      at,
+      text: '<card title="文档"><button url="https://example.org/">阅读</button></card>',
+    });
+    expect(validLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(validLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+
+    // 地址缺协议：显示成不能点的文字，不渲染成 <button>
+    const badLink = render({
+      kind: "assistant",
+      id: "a-link-2",
+      at,
+      text: '<card title="文档"><button url="example.org">阅读</button></card>',
+    });
+    expect(badLink).toContain("hc-invalid-link");
+    expect(badLink).toContain("阅读");
+    expect(badLink).toContain("链接无效");
+    expect(badLink).not.toMatch(/<button[^>]*>阅读<\/button>/);
+
+    // url 和 submit 同时写：按链接按钮渲染（type="button" 且可点）
+    const conflictLink = render({
+      kind: "assistant",
+      id: "a-link-3",
+      at,
+      text: '<card title="文档"><button url="https://example.org/" submit>阅读</button></card>',
+    });
+    expect(conflictLink).toMatch(/<button[^>]*type="button"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*type="submit"[^>]*>阅读<\/button>/);
+    expect(conflictLink).not.toMatch(/<button[^>]*disabled=""[^>]*>阅读<\/button>/);
+  });
+
+  it("大写 <CARD> 流式和写完都走同一入口渲染成卡片；source 对不上时只读，不凭次序猜", () => {
+    const upper = '<CARD title="大标签"><button primary>选择</button></CARD>';
+    const streamed = render({ kind: "assistant", id: "a-up", at, text: upper, streaming: true });
+    const settled = render({ kind: "assistant", id: "a-up", at, text: upper });
+    expect(streamed).toContain("大标签");
+    expect(streamed).not.toContain("&lt;CARD");
+    expect(settled).toContain("大标签");
+    expect(settled).not.toContain("&lt;CARD");
+    expect(order(settled)).toEqual(["card"]);
+
+    // 构造带 source 的记录，验证 itemId / cardIndex / digest 全对上才可操作，任一项对不上就只读
+    const parsedCard = {
+      schema: "2.0" as const,
+      header: { title: "大标签" },
+      body: { elements: [{ tag: "button" as const, text: "选择", type: "primary_filled" as const }] },
+    };
+    const makeRec = (source: { itemId: string; cardIndex: number; digest: string }): CardRecord => ({
+      id: "c-src",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      card: parsedCard,
+      source,
+      createdAt: at,
+    });
+    // itemId 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-other", cardIndex: 0, digest: "any" }) };
+    const wrongItem = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongItem).toContain("hc-disabled");
+    expect(wrongItem).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // cardIndex 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 1, digest: "any" }) };
+    const wrongIdx = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongIdx).toContain("hc-disabled");
+    expect(wrongIdx).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // digest 对不上 -> 只读
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 0, digest: "wrong-digest" }) };
+    const wrongDigest = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(wrongDigest).toContain("hc-disabled");
+    expect(wrongDigest).toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+
+    // 三项全对上 -> 可操作
+    const seg = parseReply(upper).segments[0]!;
+    if (seg.type !== "card") throw new Error("expected card");
+    state.cards = { "c-src": makeRec({ itemId: "a-up", cardIndex: 0, digest: seg.digest }) };
+    const matched = render({ kind: "assistant", id: "a-up", at, text: upper, cards: ["c-src"] });
+    expect(matched).not.toContain("hc-disabled");
+    expect(matched).not.toMatch(/<button[^>]*disabled=""[^>]*>选择<\/button>/);
+    state.cards = {};
+  });
+
+  it("427-5：复制助手卡片消息时按当前值或定格快照生成文字，用户消息保留原文", () => {
+    const rawUserSyntax = '<card title="排班"><toggle name="shift" checked label="夜班" /></card>';
+    expect(itemCopyText({ kind: "user", id: "u-1", at, text: rawUserSyntax })).toBe(rawUserSyntax);
+
+    const cardReply = '请核对：\n\n<card title="排班" subtitle="下周" badge="待确认" tone="warning"><toggle name="shift" checked label="夜班" /><button primary submit>确认</button></card>';
+    const cardDef: CardRecord["card"] = {
+      schema: "2.0",
+      header: { title: "排班", subtitle: "下周", badge: { text: "待确认", tone: "warning" } },
+      body: {
+        elements: [
+          { tag: "checker", name: "shift", text: "夜班", checked: true },
+          { tag: "button", text: "确认", type: "primary_filled", form_action_type: "submit" },
+        ],
+      },
+    };
+
+    // 活卡：复制用当前修改后的值
+    state.cards = {
+      "c-open": {
+        id: "c-open",
+        owner: { type: "assistant", assistantId: "hob" },
+        card: cardDef,
+        status: "open",
+        values: { shift: false },
+        createdAt: at,
+      },
+    };
+    expect(itemCopyText({ kind: "assistant", id: "a-open", at, text: cardReply, cards: ["c-open"] })).toBe(
+      "请核对：\n\n排班 [待确认]\n下周\n☐ 夜班",
+    );
+
+    // 已定格卡：复制用定格时的快照
+    state.cards = {
+      "c-done": {
+        id: "c-done",
+        owner: { type: "assistant", assistantId: "hob" },
+        card: cardDef,
+        status: "done",
+        values: { shift: false },
+        result: { action: { tag: "button" }, buttonText: "确认", values: { shift: true } },
+        createdAt: at,
+      },
+    };
+    expect(itemCopyText({ kind: "assistant", id: "a-done", at, text: cardReply, cards: ["c-done"] })).toBe(
+      "请核对：\n\n排班 [已提交]\n下周\n☑ 夜班\n［确认］",
+    );
+    state.cards = {};
   });
 });

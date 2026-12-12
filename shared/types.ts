@@ -9,6 +9,7 @@ import type { Face } from "./faces.ts";
 export type { Face };
 export type {
   Card,
+  CardActionDescriptor,
   CardActionRequest,
   CardActionResult,
   CardBadge,
@@ -31,6 +32,7 @@ export type {
   CardForm,
   CardHeader,
   CardImg,
+  CardInlineSource,
   CardInput,
   CardInputType,
   CardInteractiveContainer,
@@ -42,6 +44,7 @@ export type {
   CardOwnerPlugin,
   CardOverflow,
   CardOverflowOption,
+  CardPendingDelivery,
   CardProgress,
   CardProgressStep,
   CardProgressStepStatus,

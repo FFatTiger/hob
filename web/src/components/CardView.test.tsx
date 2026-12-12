@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
+import { parseReply } from "../../../shared/inline-cards.ts";
 
 vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 
@@ -860,5 +861,33 @@ describe("CardView", () => {
     );
     expect(quickDoneHtml).toContain("已提交");
     expect(quickDoneHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""[^>]*>.*?面馆<\/button>/);
+  });
+
+  it("427-3：卡片内 Markdown 混排时非 https 图片不渲染 img，自闭合与成对徽标同时画出", () => {
+    const reply = [
+      '<card title="混排检查">',
+      "![示例](http://example.org/p.png)",
+      "",
+      '<badge text="甲"/> 和 <badge>乙</badge>',
+      "",
+      '状态 <badge tone="success" text="丙"/> 和 <badge tone="danger">丁</badge>',
+      "</card>",
+    ].join("\n");
+    const parsed = parseReply(reply);
+    const seg = parsed.segments.find((s) => s.type === "card");
+    expect(seg?.type).toBe("card");
+    if (!seg || seg.type !== "card") return;
+    const html = renderToStaticMarkup(
+      <CardView
+        record={{ id: "c-mix", owner: { type: "assistant", assistantId: "hob" }, card: seg.card, status: "open", createdAt: "2026-01-01T00:00:00Z" }}
+        fresh={false}
+        bare
+        readOnly
+      />,
+    );
+    expect(html).not.toContain("<img");
+    expect(html).toContain("![示例](http://example.org/p.png)");
+    expect(html).toContain('<span class="hc-badge hc-badge-neutral">甲</span> 和 <span class="hc-badge hc-badge-neutral">乙</span>');
+    expect(html).toContain('<span class="hc-badge hc-badge-success">丙</span> 和 <span class="hc-badge hc-badge-danger">丁</span>');
   });
 });

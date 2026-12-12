@@ -1,6 +1,27 @@
 import { readFileSync } from "node:fs";
+import { fetch as undiciFetch, getGlobalDispatcher, type Dispatcher, type RequestInit as UndiciRequestInit } from "undici";
 import { readSecrets } from "./secrets.ts";
 import type { SettingsStore } from "./settings.ts";
+
+/** Node 22 / undici 默认的 HTTP 响应头等待上限（5 分钟）。 */
+export const DESKTOP_DEFAULT_HEADERS_TIMEOUT_MS = 300_000;
+
+export interface DesktopRequestInit extends RequestInit {
+  /**
+   * 仅对本次请求生效的 HTTP 响应头等待上限（毫秒，正整数）。
+   * 用于已知耗时的长命令，不修改全局 dispatcher 超时。
+   */
+  headersTimeoutMs?: number;
+}
+
+function withHeadersTimeout(dispatcher: Dispatcher, headersTimeout: number): Dispatcher {
+  if (typeof dispatcher.compose === "function") {
+    return dispatcher.compose((dispatch) => (opts, handler) => dispatch({ ...opts, headersTimeout }, handler));
+  }
+  return {
+    dispatch: (opts, handler) => dispatcher.dispatch({ ...opts, headersTimeout }, handler),
+  } as Dispatcher;
+}
 
 export class DesktopHttpError extends Error {
   constructor(
@@ -59,14 +80,37 @@ export class DesktopService {
     return { url: checkDesktopUrl(url), token };
   }
 
-  async request(path: string, init: RequestInit = {}): Promise<Response> {
+  async request(path: string, init: DesktopRequestInit = {}): Promise<Response> {
     const { url, token } = this.connection();
-    const response = await fetch(new URL(path, url), {
-      ...init,
-      headers: { "x-hob-timezone": this.settings.settings.general.timezone, ...init.headers, Authorization: `Bearer ${token}` },
-      signal: init.signal ?? AbortSignal.timeout(10_000),
-      redirect: "error",
-    });
+    const { headersTimeoutMs, ...requestInit } = init;
+    if (headersTimeoutMs !== undefined && (!Number.isInteger(headersTimeoutMs) || headersTimeoutMs <= 0)) {
+      throw new Error("headersTimeoutMs 须为正整数毫秒。");
+    }
+    const target = new URL(path, url);
+    const mergedHeaders = new Headers(requestInit.headers);
+    if (!mergedHeaders.has("x-hob-timezone")) {
+      mergedHeaders.set("x-hob-timezone", this.settings.settings.general.timezone);
+    }
+    mergedHeaders.delete("authorization");
+    const headers: Record<string, string> = {
+      ...Object.fromEntries(mergedHeaders.entries()),
+      Authorization: `Bearer ${token}`,
+    };
+    const signal = requestInit.signal ?? AbortSignal.timeout(10_000);
+    const response = headersTimeoutMs !== undefined
+      ? await undiciFetch(target, {
+          ...(requestInit as UndiciRequestInit),
+          headers,
+          signal,
+          redirect: "error",
+          dispatcher: withHeadersTimeout(getGlobalDispatcher(), headersTimeoutMs),
+        }) as unknown as Response
+      : await fetch(target, {
+          ...requestInit,
+          headers,
+          signal,
+          redirect: "error",
+        });
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
       const code = typeof body?.error?.code === "string" ? body.error.code : undefined;

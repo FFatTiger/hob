@@ -641,7 +641,6 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "取消": "Cancel",
   "保存": "Save",
   "密钥": "Secret",
-  "密钥已保存，但没有送回助手": "The secret was saved, but could not notify the assistant.",
   "设置已修改 · {summary}": "Updated settings · {summary}",
   "、": ", ",
   "{first}{sep}{second} 等 {n} 项": "{first}{sep}{second} ({n} items)",

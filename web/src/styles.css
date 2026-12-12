@@ -346,7 +346,10 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .desktop-note { font-size: var(--fs-sm); color: var(--text2); }
 .desktop-note.bad { color: var(--danger, #d93f2f); }
 .desktop-bar .sp { flex: 1; }
-.desktop-open { flex: none; width: auto; max-width: 180px; }
+.desktop-bar .desktop-open { flex: none; width: auto; max-width: 240px; }
+.desktop-screen-tag { flex: none; }
+.desktop-iso-tag svg { flex: none; }
+.desktop-del-btn { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
 .desktop-stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--sp-10); container-type: size; }
 .desktop-frame { position: relative; aspect-ratio: 16 / 10; width: min(100%, calc(100cqh * 1.6)); max-height: 100%; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px #ffffff14; }
 .desktop-canvas { width: 100%; height: 100%; }
@@ -355,10 +358,15 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 .desktop-msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-6); padding: var(--sp-10); text-align: center; color: #b7b7bd; font-size: var(--fs-md); }
 .desktop-msg .badline { max-width: 420px; line-height: 1.6; color: #ff9a90; }
 .desktop-msg .hob-btn { background: #ffffff17; color: #f1f1f3; }
+.desktop-msg .hob-btn.hob-btn-primary { background: var(--accent); color: #ffffff; }
+.desktop-msg-acts { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-2); }
 .desktop-tip { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); padding: var(--sp-3) var(--sp-6); border-radius: var(--r-pill); background: #000000a6; color: #ffffff; font-size: var(--fs-sm); }
 @media (max-width: 700px) {
   .desktop-bar { gap: var(--sp-2); padding: var(--sp-4); padding-top: max(8px, env(safe-area-inset-top)); flex-wrap: wrap; }
-  .desktop-open { max-width: 85px; }
+  .desktop-bar .sp { flex-basis: 100%; height: 0; }
+  .desktop-bar .desktop-open { flex: 1 1 120px; min-width: 0; max-width: 220px; }
+  .desktop-del-btn { padding: 0 var(--sp-3); }
+  .desktop-del-btn span { display: none; }
   .desktop-note { display: none; }
   .desktop-stage { padding: 0; }
   .desktop-frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
@@ -366,14 +374,31 @@ button.hob-row:not(:disabled):active, a.hob-row:active { transform: none; backgr
 
 /* 右栏「正在做」：云桌面能用时顶部是桌面小屏（只看），下面一条命令行；点小屏在侧栏展开成宽栏 */
 .now-desk { flex: none; display: flex; flex-direction: column; gap: var(--sp-3); }
+.now-screen-tabs { display: flex; align-items: center; gap: var(--sp-2); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; padding-bottom: 1px; }
+.now-screen-tabs::-webkit-scrollbar { display: none; }
+.now-screen-tab { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); height: 26px; max-width: 180px; padding: 0 var(--sp-4); border-radius: var(--r-pill); background: var(--bg); color: var(--text2); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; scroll-snap-align: start; transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.now-screen-tab.on { background: var(--text); color: var(--bg); font-weight: 500; }
+@media (hover: hover) { .now-screen-tab:not(.on):hover { background: var(--sel); color: var(--text); } }
+.now-screen-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.now-screen-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.now-screen-dot.active { background: var(--live); }
+.now-screen-dot.running { background: color-mix(in srgb, currentColor 45%, transparent); }
+.now-screen-iso { flex: none; font-size: 10px; opacity: 0.72; padding-left: 1px; }
+.now-asleep-row { display: flex; align-items: center; gap: var(--sp-4); width: 100%; padding: var(--sp-5) var(--sp-6); border-radius: var(--r-md); background: var(--bg); color: var(--text); font-size: var(--fs-md); text-align: left; transition: background var(--t-fast) var(--ease-out); }
+.now-asleep-row svg { flex: none; color: var(--text2); }
+.now-asleep-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-asleep-row small { flex: none; color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; }
+.now-asleep-row b { flex: none; color: var(--text3); font-weight: 400; font-size: 16px; line-height: 1; }
+@media (hover: hover) { .now-asleep-row:hover { background: var(--sel); } }
 .now-screen { position: relative; aspect-ratio: 16 / 10; border-radius: var(--r-lg); overflow: hidden; background: #0d0d10; box-shadow: 0 0 0 1px var(--line); }
 .now-screen .desktop-canvas { position: absolute; inset: 0; }
 .desktop-shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .now-hit { position: absolute; inset: 0; z-index: var(--z-base); cursor: zoom-in; }
 .now-hit:not(:disabled):active { transform: none; }
 .wide .now-hit { cursor: zoom-out; }
-.now-live { position: absolute; left: 8px; top: 8px; z-index: var(--z-base); pointer-events: none; display: flex; align-items: center; gap: var(--sp-2); height: 22px; padding: 0 var(--sp-4) 0 var(--sp-3); border-radius: var(--r-pill); background: #000000a6; color: #fff; font-size: var(--fs-xs); backdrop-filter: blur(8px); }
-.now-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #34c759; animation: blink 2s ease-in-out infinite; }
+.now-live { position: absolute; left: 8px; top: 8px; z-index: var(--z-base); pointer-events: none; display: flex; align-items: center; gap: var(--sp-2); max-width: calc(100% - 144px); height: 22px; padding: 0 var(--sp-4) 0 var(--sp-3); border-radius: var(--r-pill); background: #000000a6; color: #fff; font-size: var(--fs-xs); backdrop-filter: blur(8px); }
+.now-live::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #34c759; animation: blink 2s ease-in-out infinite; }
+.now-live-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .now-acts { position: absolute; right: 8px; top: 8px; z-index: var(--z-base); display: flex; gap: var(--sp-3); }
 .now-btn { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); height: 26px; min-width: 26px; border-radius: var(--r-md); background: #000000a6; color: #fff; font-size: var(--fs-sm); backdrop-filter: blur(8px); }
 .now-btn.txt { padding: 0 var(--sp-4) 0 var(--sp-3); }
@@ -2119,6 +2144,8 @@ svg.i {
 .qfill-input.qfill-notes { height: auto; }
 .qfill-result { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-5); color: var(--text2); font-size: var(--fs-base); overflow-wrap: anywhere; }
 .qfill-result svg { flex: none; }
+.qlogin-screen { display: flex; align-items: center; gap: var(--sp-2); color: var(--text2); }
+.qlogin-screen svg { flex: none; color: var(--text3); }
 .qfill .qacts .hob-btn:not(.hob-btn-primary) { background: var(--card); }
 /* 文字按钮（效果图 .btn.ghost）：批准卡、录入卡的「我自己登录」，放按钮行最左边；手机上放不下就换行 */
 @media (hover: hover) {
@@ -4734,8 +4761,12 @@ html:not([data-layout="flat"]) ::-webkit-scrollbar-track {
 .focus-head { height: 56px; display: flex; align-items: center; gap: var(--sp-4); }
 .focus-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .focus-head .sp { flex: 1; }
-.focus-live { color: var(--text2); font-size: var(--fs-sm); white-space: nowrap; }
+.focus-live { color: var(--text2); font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .focus-live::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: var(--sp-2); border-radius: 50%; background: #34c759; }
+.focus-asleep { color: var(--text3); font-size: var(--fs-sm); white-space: nowrap; }
+.focus-desktop .now-screen-tabs { margin-bottom: var(--sp-4); }
+.focus-desktop .now-screen-tab { background: var(--field); }
+.focus-desktop .now-screen-tab.on { background: var(--text); color: var(--bg); }
 .focus-take { display: flex; width: auto; padding: 0 var(--sp-4); white-space: nowrap; }
 .focus-job { display: flex; align-items: center; gap: var(--sp-6); width: 100%; height: 44px; color: var(--text2); text-align: left; }
 .focus-job span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6598,6 +6629,9 @@ button.screen,
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+}
+.jd-desktop-tag svg {
+  flex: none;
 }
 .jt-st {
   display: inline-flex;

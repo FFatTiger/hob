@@ -3,7 +3,24 @@ import { describe, expect, it, vi } from "vitest";
 import type { Approval, ApprovalQuestion, Draft, Item, JobStatus, SedimentStatus } from "../../../shared/types.ts";
 import { ROUTINE_DUE_TEXT_LEGACY } from "../../../shared/routine-note.ts";
 
-const state = vi.hoisted(() => ({ sediment: undefined as SedimentStatus | undefined, status: "done" as JobStatus, statusReason: undefined as string | undefined, approvals: {} as Record<string, Approval>, drafts: {} as Record<string, Draft> }));
+const state = vi.hoisted(() => ({
+  sediment: undefined as SedimentStatus | undefined,
+  status: "done" as JobStatus,
+  statusReason: undefined as string | undefined,
+  approvals: {} as Record<string, Approval>,
+  drafts: {} as Record<string, Draft>,
+  desktop: {
+    screens: [] as any[],
+    profiles: { hob: "hob" } as Record<string, string>,
+    catalog: [
+      { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+      { id: "sc-demo", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated" },
+    ] as any[],
+    users: {} as Record<string, any[]>,
+    connected: true,
+  },
+}));
+vi.mock("../desktop-screens.ts", () => ({ useDesktopScreens: () => state.desktop }));
 
 vi.mock("../store.ts", () => {
   const get = () => ({ assistants: [], approvals: state.approvals, drafts: state.drafts, delegations: {}, livePages: {}, stars: [], sel: "hob", gsel: null, tsel: null, tick: 0, settings: { revision: 1, settings: { general: { avatarSeries: "flame" } } }, jobs: { "t-1": { id: "t-1", title: "测试任务", status: state.status, statusReason: state.statusReason, sediment: state.sediment, assistantId: "hob", createdAt: "2026-01-01T00:00:00Z", stats: { reads: 0, commands: 0, edits: 0 } } } });
@@ -500,6 +517,45 @@ describe("对话卡片出处", () => {
       expect(unbound).not.toContain("工作目录");
     } finally {
       state.drafts = {};
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("登录审批卡仅在 screenId 指向非主屏时显示屏幕名称与隔离属性", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const at = "2026-01-01T00:00:00Z";
+    try {
+      state.approvals = {
+        "ap-primary": {
+          id: "ap-primary",
+          assistantId: "hob",
+          title: "需要登录：docs.example.org",
+          options: [{ key: "A", label: "已登录" }],
+          status: "pending",
+          source: "router",
+          createdAt: at,
+          login: { site: "docs.example.org", reason: "查看文档", screenId: "hob" },
+        },
+        "ap-named": {
+          id: "ap-named",
+          assistantId: "hob",
+          title: "需要登录：demo.example.org",
+          options: [{ key: "A", label: "已登录" }],
+          status: "pending",
+          source: "router",
+          createdAt: at,
+          login: { site: "demo.example.org", reason: "登录演示后台", screenId: "sc-demo" },
+        },
+      };
+      const primaryHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q1", at, approvalId: "ap-primary" }]} />);
+      expect(primaryHtml).not.toContain("qlogin-screen");
+      expect(primaryHtml).not.toContain("项目演示后台");
+
+      const namedHtml = renderToStaticMarkup(<ItemList items={[{ kind: "question", id: "q2", at, approvalId: "ap-named" }]} />);
+      expect(namedHtml).toContain("qlogin-screen");
+      expect(namedHtml).toContain("屏幕：项目演示后台（独立登录）");
+    } finally {
+      state.approvals = {};
       vi.unstubAllGlobals();
     }
   });

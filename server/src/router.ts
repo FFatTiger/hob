@@ -212,7 +212,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
  */
 const GROUP_TOOL_NAMES = new Set([
   "read", "bash", "desktop_exec", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
-  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password",
+  "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files",
   "open_topic", "close_topic", "report_back",
 ]);
 
@@ -1284,7 +1284,21 @@ export class RouterManager {
     state.memoryBoot = openedBoot && (openedBoot.stablePrompt || openedBoot.initialContext)
       ? { ...openedBoot, initialInjected: false }
       : undefined;
+    const writeRoots = () => [
+      ...new Set([
+        sessionCwd,
+        ownWorkDir,
+        ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
+      ]),
+    ];
     const customTools = buildRouterTools(this.runtime, assistant.id, place, sessionCwd, ownWorkDir);
+    if (state.desktop) {
+      customTools.push(state.desktop.filesTool({
+        cwd: sessionCwd,
+        allowedWriteRoots: writeRoots,
+        canWrite: abilities.write,
+      }));
+    }
     if (state.desktop && abilities.exec !== false) customTools.push(state.desktop.execTool());
     const memoryTools = await this.runtime.memory.getCustomTools(openMemoryCtx);
     const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search"]);
@@ -1321,13 +1335,7 @@ export class RouterManager {
       agentsFiles,
       writeGuard: {
         home: this.runtime.home,
-        roots: () => [
-          ...new Set([
-            sessionCwd,
-            ownWorkDir,
-            ...this.store.jobs().filter((job) => job.assistantId === assistant.id).map((job) => job.cwd ?? this.store.workDirPath(job.id, job.assistantId)),
-          ]),
-        ],
+        roots: writeRoots,
       },
       model: pick.ref,
       thinking: thinkingForPick(pick, this.runtime.models),

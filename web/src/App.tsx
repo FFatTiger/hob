@@ -246,10 +246,12 @@ function AppShell() {
   }, [s.desktopLogin, s.approvals]);
 
   const loginApproval = s.desktopLogin ? s.approvals[s.desktopLogin.approvalId] : undefined;
-  const loginProfile = s.desktopLogin ? desktop.profiles[s.desktopLogin.assistantId] ?? s.desktopLogin.assistantId : undefined;
+  const loginProfile = s.desktopLogin
+    ? (s.desktopLogin.screenId ?? desktop.profiles[s.desktopLogin.assistantId] ?? s.desktopLogin.assistantId)
+    : undefined;
   // 电脑上登录视图在右栏展开里（Panel），这里只管手机的全屏
   const loginOverlay = narrow && s.desktopLogin && loginApproval?.status === "pending" && loginProfile ? (
-    <Suspense fallback={null}><LoginDesktop initialScreen={loginProfile} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
+    <Suspense fallback={null}><LoginDesktop key={`${s.desktopLogin.approvalId}:${loginProfile}`} initialScreen={loginProfile} takeOver onDone={finishLoginDesktop} onClose={closeLoginDesktop} /></Suspense>
   ) : null;
 
 

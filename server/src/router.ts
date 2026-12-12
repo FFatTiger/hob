@@ -1263,7 +1263,13 @@ export class RouterManager {
         true,
         join(ownWorkDir, "screenshots"),
         { place },
-        { screenId, allowExec: abilities.exec },
+        {
+          screenId,
+          allowExec: () => {
+            const current = this.store.assistant(assistant.id);
+            return current ? current.abilities?.exec !== false : abilities.exec !== false;
+          },
+        },
       );
       await state.desktop.preparePlaywrightCli();
     }

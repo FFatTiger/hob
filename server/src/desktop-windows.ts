@@ -367,13 +367,33 @@ function rethrowWindowError(error: unknown): never {
 
 // ---------- desktopd 客户端调用 ----------
 
+export interface DesktopWindowCallOptions {
+  signal?: AbortSignal;
+  verifyCurrent?: () => void;
+}
+
+function isAbortSignal(value: AbortSignal | DesktopWindowCallOptions): value is AbortSignal {
+  return "aborted" in value && typeof value.aborted === "boolean";
+}
+
+function normalizeWindowCallOptions(options?: AbortSignal | DesktopWindowCallOptions): DesktopWindowCallOptions {
+  if (!options) return {};
+  if (isAbortSignal(options)) return { signal: options };
+  return options;
+}
+
 export async function listDesktopWindows(
   runtime: HobRuntime,
   screenId: string,
-  signal?: AbortSignal,
+  options?: AbortSignal | DesktopWindowCallOptions,
 ): Promise<DesktopWindowListResult> {
+  const { signal, verifyCurrent } = normalizeWindowCallOptions(options);
+  verifyCurrent?.();
   ensureDesktopScreenKnown(runtime, screenId);
   await ensureDesktopWindowsCapability(runtime, signal);
+  verifyCurrent?.();
+  ensureDesktopScreenKnown(runtime, screenId);
+  signal?.throwIfAborted();
   try {
     const response = await runtime.desktop.request(`/api/screens/${encodeURIComponent(screenId)}/windows`, {
       signal: boundedSignal(signal, DEFAULT_WINDOW_TIMEOUT_MS),
@@ -388,10 +408,15 @@ export async function focusDesktopWindow(
   runtime: HobRuntime,
   screenId: string,
   windowId: string,
-  signal?: AbortSignal,
+  options?: AbortSignal | DesktopWindowCallOptions,
 ): Promise<DesktopWindowFocusResult> {
+  const { signal, verifyCurrent } = normalizeWindowCallOptions(options);
+  verifyCurrent?.();
   ensureDesktopScreenKnown(runtime, screenId);
   await ensureDesktopWindowsCapability(runtime, signal);
+  verifyCurrent?.();
+  ensureDesktopScreenKnown(runtime, screenId);
+  signal?.throwIfAborted();
   const wid = normalizeWindowIdInput(windowId);
   try {
     const response = await runtime.desktop.request(
@@ -409,10 +434,15 @@ export async function setDesktopWindowGeometry(
   screenId: string,
   windowId: string,
   geometry: { x?: number; y?: number; width?: number; height?: number; state?: "normal" | "maximized" | "minimized" },
-  signal?: AbortSignal,
+  options?: AbortSignal | DesktopWindowCallOptions,
 ): Promise<DesktopWindowGeometryResult> {
+  const { signal, verifyCurrent } = normalizeWindowCallOptions(options);
+  verifyCurrent?.();
   ensureDesktopScreenKnown(runtime, screenId);
   await ensureDesktopWindowsCapability(runtime, signal);
+  verifyCurrent?.();
+  ensureDesktopScreenKnown(runtime, screenId);
+  signal?.throwIfAborted();
   const wid = normalizeWindowIdInput(windowId);
   const hasCoord = geometry.x !== undefined || geometry.y !== undefined || geometry.width !== undefined || geometry.height !== undefined;
   const hasState = geometry.state !== undefined;
@@ -453,10 +483,15 @@ export async function closeDesktopWindow(
   runtime: HobRuntime,
   screenId: string,
   windowId: string,
-  signal?: AbortSignal,
+  options?: AbortSignal | DesktopWindowCallOptions,
 ): Promise<DesktopWindowCloseResult> {
+  const { signal, verifyCurrent } = normalizeWindowCallOptions(options);
+  verifyCurrent?.();
   ensureDesktopScreenKnown(runtime, screenId);
   await ensureDesktopWindowsCapability(runtime, signal);
+  verifyCurrent?.();
+  ensureDesktopScreenKnown(runtime, screenId);
+  signal?.throwIfAborted();
   const wid = normalizeWindowIdInput(windowId);
   try {
     const response = await runtime.desktop.request(
@@ -480,6 +515,7 @@ export async function captureDesktopScreenshot(
   },
 ): Promise<{ png: Buffer; meta?: DesktopScreenshotMeta }> {
   const { ensureScreen, verifyCurrent, signal } = hooks;
+  verifyCurrent();
   const hasNewParams = usesWindowScreenshotParams(params);
   const query = new URLSearchParams();
   let hasWindowId = false;
@@ -523,6 +559,7 @@ export async function captureDesktopScreenshot(
     await ensureScreen();
   }
   verifyCurrent();
+  ensureDesktopScreenKnown(runtime, screenId);
   signal?.throwIfAborted();
 
   const qs = query.toString();
@@ -532,6 +569,7 @@ export async function captureDesktopScreenshot(
   });
   const meta = parseScreenshotMetaHeader(response.headers.get("x-hob-screenshot-meta"));
   const png = Buffer.from(await response.arrayBuffer());
+  verifyCurrent();
   return { png, ...(meta ? { meta } : {}) };
 }
 
@@ -546,6 +584,7 @@ export async function executeDesktopAction(
   },
 ): Promise<string> {
   const { ensureScreen, verifyCurrent, signal } = hooks;
+  verifyCurrent();
   const actions = params.actions;
   if (!Array.isArray(actions) || actions.length === 0) {
     throw new DesktopScreenError(400, "bad_request", "actions 必须为非空数组。");
@@ -574,6 +613,7 @@ export async function executeDesktopAction(
     await ensureScreen();
   }
   verifyCurrent();
+  ensureDesktopScreenKnown(runtime, screenId);
   signal?.throwIfAborted();
 
   const body: Record<string, unknown> = { actions: mappedActions };

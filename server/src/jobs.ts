@@ -722,7 +722,14 @@ export class JobManager {
           job.title,
           join(this.store.workDir(job.id), "screenshots"),
           { jobId: job.id, place: placeOf(job) },
-          { screenId, ownerJobId: job.id, allowExec: abilities.exec },
+          {
+            screenId,
+            ownerJobId: job.id,
+            allowExec: () => {
+              const current = this.store.assistant(job.assistantId);
+              return current ? current.abilities?.exec !== false : abilities.exec !== false;
+            },
+          },
         )
       : undefined;
     try {

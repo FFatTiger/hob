@@ -74,7 +74,8 @@ export function readPngHeader(buf) {
   if (width === 0 || height === 0) {
     throw new PngError(500, "invalid_png", "PNG 尺寸无效。");
   }
-  if (width * height > MAX_PNG_PIXELS) {
+  const pixelCount = width * height;
+  if (!Number.isSafeInteger(pixelCount) || pixelCount > MAX_PNG_PIXELS) {
     throw new PngError(500, "invalid_png", `PNG 分辨率超出处理上限（${width}x${height}）。`);
   }
   return { width, height, bitDepth, colorType, compression, filterMethod, interlace };
@@ -203,17 +204,32 @@ export function decodePng(buf, crop = null) {
   const samplesPerPixel = colorType === 0 || colorType === 3 ? 1 : colorType === 2 ? 3 : colorType === 4 ? 2 : 4;
   const bitsPerPixel = samplesPerPixel * bitDepth;
   const bpp = Math.max(1, Math.ceil(bitsPerPixel / 8));
-  const rowBytes = Math.ceil((width * bitsPerPixel) / 8);
+  const rowBits = width * bitsPerPixel;
+  const rowBytes = Math.ceil(rowBits / 8);
+  const expectedBytes = height * (rowBytes + 1);
+  if (
+    !Number.isSafeInteger(rowBits) ||
+    !Number.isSafeInteger(rowBytes) ||
+    rowBytes <= 0 ||
+    !Number.isSafeInteger(expectedBytes) ||
+    expectedBytes <= 0
+  ) {
+    throw new PngError(500, "invalid_png", "PNG 像素尺寸超出安全范围。");
+  }
 
   const idatBuf = idatChunks.length === 1 ? idatChunks[0] : Buffer.concat(idatChunks);
   let inflated;
   try {
-    inflated = zlib.inflateSync(idatBuf);
+    inflated = zlib.inflateSync(idatBuf, { maxOutputLength: expectedBytes });
   } catch (error) {
     throw new PngError(500, "invalid_png", `PNG 解压失败：${error.message || error}`);
   }
-  if (inflated.length < height * (rowBytes + 1)) {
-    throw new PngError(500, "invalid_png", "PNG 解压后像素长度不足。");
+  if (inflated.length !== expectedBytes) {
+    throw new PngError(
+      500,
+      "invalid_png",
+      `PNG 解压后像素长度异常（期望 ${expectedBytes} 字节，实际 ${inflated.length} 字节）。`,
+    );
   }
 
   const rowsToDecode = crop ? crop.y + crop.height : height;

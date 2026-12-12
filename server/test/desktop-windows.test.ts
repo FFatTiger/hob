@@ -1096,4 +1096,261 @@ describe("Hob 云桌面非浏览器 GUI 窗口工具（P2B-4）", () => {
       hob.close();
     }
   });
+
+  it("异步确认能力或唤醒屏幕期间发生切屏 A→B→A、接管或权限撤回时，绝不向 desktopd 发出窗口/输入/截图请求", async () => {
+    const desktopd = await startMockDesktopd();
+    const hob = makeHob({}, {
+      memory: "off",
+      models: [{ id: "vision-pro", input: ["text", "image"] }],
+    });
+    enableDesktop(hob, desktopd.url, desktopd.token);
+    await hob.runtime.desktopScreens.refreshHealth();
+    const scB = await hob.runtime.desktopScreens.createScreen({
+      assistantId: "hob",
+      kind: "named",
+      name: "工作台B",
+      loginIsolation: "isolated",
+    });
+    desktopd.screens.set(scB.id, {
+      running: true,
+      browserRunning: false,
+      windows: [
+        {
+          id: "0x01c00004", // 与主屏使用相同窗口 ID，确保必须靠代次/会话校验拦截
+          title: "B屏同名ID窗口",
+          wmClass: "demo.Demo",
+          pid: 2001,
+          x: 10,
+          y: 10,
+          width: 400,
+          height: 300,
+          active: true,
+          focused: true,
+          minimized: false,
+          maximized: false,
+        },
+      ],
+    });
+
+    const viewerId = "00000000-0000-4000-8000-000000000099";
+    const isActionEndpoint = (pathname: string) =>
+      /\/api\/screens\/[^/]+\/(windows(?:\/[^/]+\/(?:focus|geometry|close))?|input|screenshot)$/.test(pathname);
+
+    try {
+      // 1. 异步确认能力（refreshHealth）期间：切屏 A→B→A（回到同屏、同窗口 ID，但代次 1→2→3 变化）
+      const windowOps: Array<{
+        label: string;
+        run: (tools: ReturnType<DesktopToolSession["tools"]>) => Promise<any>;
+      }> = [
+        { label: "list", run: (ts) => ts.find((t) => t.name === "desktop_window")!.execute("r", { action: "list" }) },
+        { label: "focus", run: (ts) => ts.find((t) => t.name === "desktop_window")!.execute("r", { action: "focus", window_id: "0x01c00004" }) },
+        { label: "geometry", run: (ts) => ts.find((t) => t.name === "desktop_window")!.execute("r", { action: "geometry", window_id: "0x01c00004", x: 10, y: 10 }) },
+        { label: "close", run: (ts) => ts.find((t) => t.name === "desktop_window")!.execute("r", { action: "close", window_id: "0x01c00004" }) },
+        { label: "window_input", run: (ts) => ts.find((t) => t.name === "desktop_action")!.execute("r", { window_id: "0x01c00004", coord_space: "window", actions: [{ type: "click", x: 10, y: 10 }] }) },
+        { label: "window_screenshot", run: (ts) => ts.find((t) => t.name === "desktop_screenshot")!.execute("r", { window_id: "0x01c00004" }) },
+      ];
+
+      const origRefresh = hob.runtime.desktopScreens.refreshHealth.bind(hob.runtime.desktopScreens);
+      const origEnsure = hob.runtime.desktopScreens.ensureScreenReady.bind(hob.runtime.desktopScreens);
+
+      let allowExec = true;
+      const session = new DesktopToolSession(
+        hob.runtime,
+        "hob",
+        true,
+        "并发竞态测试",
+        false,
+        undefined,
+        { jobId: "j-race", place: {} },
+        { screenId: "hob", ownerJobId: "j-race", allowExec: () => allowExec },
+      );
+
+      try {
+        const tools = session.tools();
+
+        // 1a. A→B→A 竞态覆盖全部 6 类窗口/输入/截图动作
+        for (const op of windowOps) {
+          hob.runtime.desktopScreens.resetHealth();
+          desktopd.requests.length = 0;
+
+          let enterRefresh!: () => void;
+          let releaseRefresh!: () => void;
+          const entered = new Promise<void>((r) => { enterRefresh = r; });
+          const gate = new Promise<void>((r) => { releaseRefresh = r; });
+          const refreshSpy = vi.spyOn(hob.runtime.desktopScreens, "refreshHealth").mockImplementationOnce(async (sig) => {
+            enterRefresh();
+            await gate;
+            return await origRefresh(sig);
+          });
+
+          const pending = op.run(tools);
+          await entered;
+          await session.switchScreen(scB.id);
+          await session.switchScreen("hob");
+          expect(session.screenId).toBe("hob"); // 已切回同屏，仅靠代次拦截
+          releaseRefresh();
+
+          const res = await pending;
+          refreshSpy.mockRestore();
+          expect(res.isError, `${op.label} 应在 A→B→A 后报错`).toBe(true);
+          expect(res.content[0].text).toContain("当前会话已切换云桌面屏幕");
+          expect(desktopd.requests.filter((r) => isActionEndpoint(r.pathname)), `${op.label} 不得发出实际请求`).toEqual([]);
+        }
+        // 目标窗口 0x01c00004 未被 close 误关
+        expect(desktopd.screens.get("hob")!.windows.some((w) => w.id === "0x01c00004")).toBe(true);
+
+        // 1b. 异步确认能力期间被用户接管：close / focus / window_input / window_screenshot 均被拦在请求前
+        for (const label of ["focus", "close", "window_input", "window_screenshot"] as const) {
+          const op = windowOps.find((o) => o.label === label)!;
+          hob.runtime.desktopScreens.resetHealth();
+          desktopd.requests.length = 0;
+
+          let enterRefresh!: () => void;
+          let releaseRefresh!: () => void;
+          const entered = new Promise<void>((r) => { enterRefresh = r; });
+          const gate = new Promise<void>((r) => { releaseRefresh = r; });
+          const refreshSpy = vi.spyOn(hob.runtime.desktopScreens, "refreshHealth").mockImplementationOnce(async (sig) => {
+            enterRefresh();
+            await gate;
+            return await origRefresh(sig);
+          });
+
+          const pending = op.run(tools);
+          await entered;
+          hob.runtime.desktopControl.connected(viewerId, "hob");
+          hob.runtime.desktopControl.take(viewerId, "hob");
+          releaseRefresh();
+
+          const res = await pending;
+          refreshSpy.mockRestore();
+          hob.runtime.desktopControl.release(viewerId, "hob");
+          hob.runtime.desktopControl.disconnected(viewerId, "hob");
+
+          expect(res.isError, `${label} 接管时应报错`).toBe(true);
+          expect(res.content[0].text).toContain("用户正在操作云桌面");
+          expect(desktopd.requests.filter((r) => isActionEndpoint(r.pathname)), `${label} 接管后不得发出实际请求`).toEqual([]);
+        }
+
+        // 1c. 异步确认能力期间执行权限被撤回：window_input 与 close 均被拦在请求前
+        for (const label of ["close", "window_input"] as const) {
+          const op = windowOps.find((o) => o.label === label)!;
+          hob.runtime.desktopScreens.resetHealth();
+          desktopd.requests.length = 0;
+          allowExec = true;
+
+          let enterRefresh!: () => void;
+          let releaseRefresh!: () => void;
+          const entered = new Promise<void>((r) => { enterRefresh = r; });
+          const gate = new Promise<void>((r) => { releaseRefresh = r; });
+          const refreshSpy = vi.spyOn(hob.runtime.desktopScreens, "refreshHealth").mockImplementationOnce(async (sig) => {
+            enterRefresh();
+            await gate;
+            return await origRefresh(sig);
+          });
+
+          const pending = op.run(tools);
+          await entered;
+          allowExec = false;
+          releaseRefresh();
+
+          const res = await pending;
+          refreshSpy.mockRestore();
+          allowExec = true;
+
+          expect(res.isError, `${label} 权限撤回后应报错`).toBe(true);
+          expect(res.content[0].text).toContain("未开启执行能力");
+          expect(desktopd.requests.filter((r) => isActionEndpoint(r.pathname)), `${label} 撤权后不得发出实际请求`).toEqual([]);
+        }
+
+        // 2. 异步唤醒屏幕（ensureScreenReady）期间：A→B→A、接管、撤权均阻止无 window_id 的截图与输入
+        await hob.runtime.desktopScreens.refreshHealth();
+        const wakeOps: Array<{
+          label: string;
+          run: () => Promise<any>;
+        }> = [
+          { label: "screen_screenshot", run: () => tools.find((t) => t.name === "desktop_screenshot")!.execute("ws", {}) },
+          { label: "screen_input", run: () => tools.find((t) => t.name === "desktop_action")!.execute("wa", { actions: [{ type: "click", x: 10, y: 10 }] }) },
+        ];
+
+        for (const kind of ["aba", "takeover", "revoke"] as const) {
+          for (const op of wakeOps) {
+            desktopd.requests.length = 0;
+            allowExec = true;
+
+            let enterWake!: () => void;
+            let releaseWake!: () => void;
+            const entered = new Promise<void>((r) => { enterWake = r; });
+            const gate = new Promise<void>((r) => { releaseWake = r; });
+            const wakeSpy = vi.spyOn(hob.runtime.desktopScreens, "ensureScreenReady").mockImplementationOnce(async (id, mode, sig) => {
+              enterWake();
+              await gate;
+              return await origEnsure(id, mode, sig);
+            });
+
+            const pending = op.run();
+            await entered;
+            if (kind === "aba") {
+              await session.switchScreen(scB.id);
+              await session.switchScreen("hob");
+            } else if (kind === "takeover") {
+              hob.runtime.desktopControl.connected(viewerId, "hob");
+              hob.runtime.desktopControl.take(viewerId, "hob");
+            } else {
+              allowExec = false;
+            }
+            releaseWake();
+
+            const res = await pending;
+            wakeSpy.mockRestore();
+            if (kind === "takeover") {
+              hob.runtime.desktopControl.release(viewerId, "hob");
+              hob.runtime.desktopControl.disconnected(viewerId, "hob");
+            }
+            allowExec = true;
+
+            expect(res.isError, `${op.label}/${kind} 应报错`).toBe(true);
+            if (kind === "aba") expect(res.content[0].text).toContain("当前会话已切换云桌面屏幕");
+            else if (kind === "takeover") expect(res.content[0].text).toContain("用户正在操作云桌面");
+            else expect(res.content[0].text).toContain("未开启执行能力");
+            expect(desktopd.requests.filter((r) => isActionEndpoint(r.pathname)), `${op.label}/${kind} 不得发出实际请求`).toEqual([]);
+          }
+        }
+
+        // 3. 切屏回主屏后的新代次正常请求照常可用，且不破坏其他工具
+        const freshList = await tools.find((t) => t.name === "desktop_window")!.execute("ok", { action: "list" });
+        expect(freshList.isError).not.toBe(true);
+        expect(freshList.content[0].text).toContain("0x01c00004");
+      } finally {
+        await session.dispose();
+      }
+
+      // 4. Router 真实会话：动态在 store 关闭 abilities.exec 后，在异步确认能力前/后立即拦截
+      const routerState = await hob.runtime.router.ensure("hob");
+      const routerWinTool = routerState.desktop!.tools().find((t) => t.name === "desktop_window")!;
+      hob.runtime.desktopScreens.resetHealth();
+      desktopd.requests.length = 0;
+      let enterRouterRefresh!: () => void;
+      let releaseRouterRefresh!: () => void;
+      const routerEntered = new Promise<void>((r) => { enterRouterRefresh = r; });
+      const routerGate = new Promise<void>((r) => { releaseRouterRefresh = r; });
+      const routerRefreshSpy = vi.spyOn(hob.runtime.desktopScreens, "refreshHealth").mockImplementationOnce(async (sig) => {
+        enterRouterRefresh();
+        await routerGate;
+        return await origRefresh(sig);
+      });
+      const pendingRouter = routerWinTool.execute("r-close", { action: "close", window_id: "0x01c00004" });
+      await routerEntered;
+      const curHob = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...curHob, abilities: { exec: false, write: true, image: true } });
+      releaseRouterRefresh();
+      const routerRes = await pendingRouter;
+      routerRefreshSpy.mockRestore();
+      expect(routerRes.isError).toBe(true);
+      expect(routerRes.content[0].text).toContain("未开启执行能力");
+      expect(desktopd.requests.filter((r) => isActionEndpoint(r.pathname))).toEqual([]);
+    } finally {
+      await desktopd.close();
+      hob.close();
+    }
+  });
 });

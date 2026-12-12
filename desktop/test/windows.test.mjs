@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import {
   createScreenshotWorkerPool,
   createWindowController,
@@ -1054,4 +1055,86 @@ test("多能力共存与独立性：files + exec + desktop-apps + windows 同屏
   // 清理托管应用
   const rmApp = await req("DELETE", "/api/desktop-apps/demo-coexist");
   assert.equal(rmApp.status, 200);
+});
+
+/** 构造最小合成 PNG（有效签名/IHDR/IDAT/IEND），用于确定性测试解压字节长度边界。 */
+function makeSyntheticRgbPng(width, height, rawScanlines) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunk = (type, data) => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const out = Buffer.allocUnsafe(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    typeBuf.copy(out, 4);
+    data.copy(out, 8);
+    out.writeUInt32BE(zlib.crc32(data, zlib.crc32(typeBuf)) >>> 0, 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bitDepth
+  ihdr[9] = 2; // RGB
+  return Buffer.concat([
+    sig,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", zlib.deflateSync(rawScanlines)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("PNG 解压严格校验 expectedBytes 与 maxOutputLength：多 1 字节/少 1 字节报 invalid_png，正常裁剪缩放不回退", async (t) => {
+  const pool = createScreenshotWorkerPool({ maxWorkers: 1, idleTimeoutMs: 5000 });
+  t.after(async () => {
+    await pool.close();
+  });
+
+  // 2x2 RGB：rowBytes = 6, expectedBytes = 2 * (6 + 1) = 14
+  const expectedBytes = 2 * (2 * 3 + 1);
+  const exactRaw = Buffer.alloc(expectedBytes, 0);
+  // 两行 filter=0，填确定性像素
+  exactRaw.set([0, 10, 20, 30, 40, 50, 60, 0, 70, 80, 90, 100, 110, 120]);
+  const extraOneByteRaw = Buffer.concat([exactRaw, Buffer.from([0xff])]);
+  const shortOneByteRaw = exactRaw.subarray(0, expectedBytes - 1);
+
+  const exactPng = makeSyntheticRgbPng(2, 2, exactRaw);
+  const extraBytePng = makeSyntheticRgbPng(2, 2, extraOneByteRaw);
+  const shortBytePng = makeSyntheticRgbPng(2, 2, shortOneByteRaw);
+
+  const isInvalidPng = (err) => err && err.status === 500 && err.code === "invalid_png";
+
+  // 多 1 字节：同步 decodePng / processScreenshotPng 与异步 Worker 线程池均按 invalid_png 拒绝
+  assert.throws(() => decodePng(extraBytePng), isInvalidPng);
+  assert.throws(
+    () => processScreenshotPng(extraBytePng, { crop: { x: 0, y: 0, width: 1, height: 1 } }),
+    isInvalidPng,
+  );
+  await assert.rejects(
+    () => pool.process(extraBytePng, { crop: { x: 0, y: 0, width: 1, height: 1 } }),
+    isInvalidPng,
+  );
+
+  // 少 1 字节：同样按 invalid_png 拒绝
+  assert.throws(() => decodePng(shortBytePng), isInvalidPng);
+  await assert.rejects(
+    () => pool.process(shortBytePng, { crop: { x: 0, y: 0, width: 1, height: 1 } }),
+    isInvalidPng,
+  );
+
+  // 长度精确匹配：正常解码与裁剪/缩放不回退
+  const decExact = decodePng(exactPng);
+  assert.equal(decExact.width, 2);
+  assert.equal(decExact.height, 2);
+  assert.deepEqual(pixelAt(decExact, 0, 0), [10, 20, 30]);
+  assert.deepEqual(pixelAt(decExact, 1, 1), [100, 110, 120]);
+
+  const quad = makeQuadrantPng(160, 120);
+  const croppedScaled = await pool.process(quad, {
+    crop: { x: 80, y: 60, width: 80, height: 60 },
+    maxWidth: 64,
+  });
+  assert.deepEqual(croppedScaled.output, { width: 64, height: 48 });
+  assert.equal(
+    croppedScaled.png.equals(processScreenshotPng(quad, { crop: { x: 80, y: 60, width: 80, height: 60 }, maxWidth: 64 }).png),
+    true,
+  );
 });

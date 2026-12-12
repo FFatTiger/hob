@@ -1046,7 +1046,7 @@ export class DesktopToolSession {
 
   /** 非浏览器图形界面桌面工具：窗口管理、裁剪/缩放截图与定向输入（受 abilities.exec 约束）。 */
   tools(canSeeImages = this.canSeeImages): ToolDefinition<any, any>[] {
-    if (this.allowExec === false) return [];
+    if (!this.execAllowed()) return [];
     const saveScreenshot = (png: Buffer): string => {
       const dir = resolve(this.screenshotDir);
       mkdirSync(dir, { recursive: true });
@@ -1069,22 +1069,30 @@ export class DesktopToolSession {
       label: string,
       description: string,
       parameters: any,
-      run: (params: any, signal?: AbortSignal) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta }>,
+      run: (params: any, ctx: { screen: string; verifyCurrent: () => void; signal?: AbortSignal }) => Promise<string | { png: Buffer; meta?: DesktopScreenshotMeta }>,
     ): ToolDefinition<any, any> => ({
       name, label, description, parameters,
       execute: async (_id, params, signal) => {
         const operation = (async () => {
           let release: Release | undefined;
           const screen = this.currentScreenId;
-          try {
+          const generation = this.generation;
+          const verifyCurrent = () => {
             if (!this.execAllowed()) throw new Error(EXEC_DISABLED);
+            if (this.currentScreenId !== screen || this.generation !== generation) throw new Error(SCREEN_SWITCHED);
+            this.check(screen);
+            signal?.throwIfAborted();
+          };
+          try {
+            verifyCurrent();
             release = this.claim(screen);
             signal?.throwIfAborted();
-            const value = await run(params ?? {}, signal);
+            const value = await run(params ?? {}, { screen, verifyCurrent, signal });
             signal?.throwIfAborted();
             if (typeof value === "string") {
               return { content: [{ type: "text" as const, text: redactDesktopOutput(this.runtime, screen, value) }], details: undefined };
             }
+            verifyCurrent();
             const filePath = saveScreenshot(value.png);
             const seesImages = typeof canSeeImages === "function" ? canSeeImages() : canSeeImages;
             const text = redactDesktopOutput(
@@ -1115,13 +1123,7 @@ export class DesktopToolSession {
         "桌面截图",
         "截取当前云桌面屏幕、指定窗口或指定区域，支持按 max_width 等比缩小；返回图片（视觉模型可见）及落盘路径、区域原点、原始/输出尺寸和坐标换算说明。",
         desktopScreenshotParams,
-        async (params: DesktopScreenshotParamsInput, signal) => {
-          const screen = this.currentScreenId;
-          const verifyCurrent = () => {
-            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-            this.check(screen);
-            signal?.throwIfAborted();
-          };
+        async (params: DesktopScreenshotParamsInput, { screen, verifyCurrent, signal }) => {
           return await captureDesktopScreenshot(this.runtime, screen, params, {
             ensureScreen: async () => {
               await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
@@ -1136,13 +1138,7 @@ export class DesktopToolSession {
         "操作桌面",
         "按顺序执行桌面动作：click、move、drag、type（中文与非 ASCII 自动走剪贴板粘贴）、paste（支持自定义快捷键）、key、scroll、wait。可选指定 window_id 先聚焦目标窗口、coord_space（screen/window）与 coord_scale；不会自动切回浏览器。",
         desktopActionParams,
-        async (params: DesktopActionParamsInput, signal) => {
-          const screen = this.currentScreenId;
-          const verifyCurrent = () => {
-            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-            this.check(screen);
-            signal?.throwIfAborted();
-          };
+        async (params: DesktopActionParamsInput, { screen, verifyCurrent, signal }) => {
           return await executeDesktopAction(this.runtime, screen, params, {
             ensureScreen: async () => {
               await this.runtime.desktopScreens.ensureScreenReady(screen, "screen", bounded(signal));
@@ -1157,16 +1153,10 @@ export class DesktopToolSession {
         "桌面窗口",
         "查看或操作当前云桌面屏幕上的普通应用窗口（网页操作仍用 playwright-cli）：list 列出可见窗口（稳定 ID、标题、类别、位置尺寸、聚焦与最小化状态）；focus 聚焦置前；geometry 移动/调整尺寸或切换 normal/maximized/minimized 状态；close 请求正常关闭窗口。",
         desktopWindowParams,
-        async (params: DesktopWindowParamsInput, signal) => {
-          const screen = this.currentScreenId;
-          const verifyCurrent = () => {
-            if (this.currentScreenId !== screen) throw new Error(SCREEN_SWITCHED);
-            this.check(screen);
-            signal?.throwIfAborted();
-          };
+        async (params: DesktopWindowParamsInput, { screen, verifyCurrent, signal }) => {
           const actionName = params.action;
           if (actionName === "list") {
-            const listed = await listDesktopWindows(this.runtime, screen, signal);
+            const listed = await listDesktopWindows(this.runtime, screen, { signal, verifyCurrent });
             verifyCurrent();
             return formatWindowList(screen, listed);
           }
@@ -1174,7 +1164,7 @@ export class DesktopToolSession {
             throw new Error(`${actionName} 操作必须提供 window_id（可先用 action="list" 获取）。`);
           }
           if (actionName === "focus") {
-            const focused = await focusDesktopWindow(this.runtime, screen, params.window_id, signal);
+            const focused = await focusDesktopWindow(this.runtime, screen, params.window_id, { signal, verifyCurrent });
             verifyCurrent();
             return `已聚焦窗口：\n${formatWindowLine(focused.window)}`;
           }
@@ -1185,12 +1175,12 @@ export class DesktopToolSession {
               width: params.width,
               height: params.height,
               state: params.state,
-            }, signal);
+            }, { signal, verifyCurrent });
             verifyCurrent();
             return `已更新窗口几何/状态：\n${formatWindowLine(updated.window)}`;
           }
           if (actionName === "close") {
-            const closed = await closeDesktopWindow(this.runtime, screen, params.window_id, signal);
+            const closed = await closeDesktopWindow(this.runtime, screen, params.window_id, { signal, verifyCurrent });
             verifyCurrent();
             return closed.closed
               ? `已关闭窗口 ${closed.windowId}。`

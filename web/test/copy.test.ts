@@ -29,6 +29,8 @@ function hits(files: string[], words: string[]): string[] {
   for (const file of files) {
     for (const line of readFileSync(file, "utf8").split("\n")) {
       for (const word of words) {
+        // 418 卡片展示集保存的是真实模型的原始回复，不属于界面文案。
+        if (file.endsWith("web/src/mock-card-showcase.ts") && words === BANNED) continue;
         // 模型提示词与工具描述照第三版定稿，不属于界面文案。
         if (file.endsWith("server/src/prompt.ts") && words === BANNED) continue;
         if (file.endsWith("server/src/router-tools.ts") && word === "直接做" && (line.includes("这类事以后可以不再问时") || line.includes("记下用户对某类事的处理方式"))) continue;

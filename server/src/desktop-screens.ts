@@ -9,6 +9,7 @@ import type {
   DesktopScreenOwner,
   Iso,
   Job,
+  Place,
 } from "../../shared/types.ts";
 import { desktopScreensPath } from "./config.ts";
 import { DesktopHttpError } from "./desktop.ts";
@@ -20,6 +21,7 @@ import {
   type DesktopToolSession,
 } from "./desktop-tools.ts";
 import { clearLoginScreenCache } from "./login.ts";
+import { placeOf, sessionKey } from "./place.ts";
 import type { HobRuntime } from "./runtime.ts";
 
 export const SCREEN_ID_RE = /^[a-z0-9-]{1,64}$/;
@@ -946,24 +948,69 @@ export class DesktopScreenManager {
     return { deleted: true, remoteDeleted };
   }
 
+  private isRouterSessionValid(assistantId: string, place: Place, activeAssistants: Set<string>): boolean {
+    if (!activeAssistants.has(assistantId)) return false;
+    if (place.groupId) {
+      const group = this.runtime.store.group(place.groupId);
+      return Boolean(group && group.members.includes(assistantId));
+    }
+    if (place.topicId) {
+      return Boolean(this.runtime.store.assistantTopic(assistantId, place.topicId));
+    }
+    return true;
+  }
+
   /**
    * 进程启动恢复（必须在 jobs.recover() 之后执行）：
    * - 清理所属助手已不存在的残留屏；
    * - 清理死亡/已完成任务的 ephemeral 屏；
-   * - 保护仍有 pending 登录审批卡的会话临时屏，无登录卡的会话临时屏标为 deleting；
-   * - 清理失效的 sessionBindings，保留未完成的 deleting tombstone 等待 reconcile 补删。
+   * - 仅保护归属匹配的待答 Router 登录审批卡对应的会话临时屏，并精确恢复其会话绑定（多待答按最新卡）；
+   * - 无有效待答登录卡、已过期或归属已变化的临时屏标为 deleting（forceDelete），绝不无条件保留；
+   * - 清理失效或跨助手错配的 sessionBindings，保留未完成的 deleting tombstone 等待 reconcile 补删。
    */
   recover(): void {
     const now = new Date().toISOString();
     const activeAssistants = new Set(this.runtime.store.assistants().map((a) => a.id));
-    const pendingLoginScreens = new Set<string>();
+    type PendingRouterLogin = {
+      assistantId: string;
+      sessionKey: string;
+      createdAt: string;
+      approvalId: string;
+    };
+    const pendingRouterLoginsByScreen = new Map<string, PendingRouterLogin[]>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login) continue;
-      pendingLoginScreens.add(approval.login.screenId ?? this.primaryScreenId(approval.assistantId));
+      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      const place = placeOf(approval);
+      if (!this.isRouterSessionValid(approval.assistantId, place, activeAssistants)) continue;
+      const screenId = approval.login.screenId ?? this.primaryScreenId(approval.assistantId);
+      const sKey = sessionKey(approval.assistantId, place);
+      const list = pendingRouterLoginsByScreen.get(screenId) ?? [];
+      list.push({
+        assistantId: approval.assistantId,
+        sessionKey: sKey,
+        createdAt: approval.createdAt ?? "",
+        approvalId: approval.id,
+      });
+      pendingRouterLoginsByScreen.set(screenId, list);
     }
 
     let changed = false;
     const removedScreenIds = new Set<string>();
+    const restoredBindings = new Map<string, { screenId: string; approvalAt: string; screenCreatedAt: string }>();
+    const registerRestoredBinding = (sKey: string, screenId: string, approvalAt: string, screenCreatedAt: string) => {
+      const current = restoredBindings.get(sKey);
+      if (!current) {
+        restoredBindings.set(sKey, { screenId, approvalAt, screenCreatedAt });
+        return;
+      }
+      const cmp = approvalAt.localeCompare(current.approvalAt)
+        || screenCreatedAt.localeCompare(current.screenCreatedAt)
+        || screenId.localeCompare(current.screenId);
+      if (cmp > 0) {
+        restoredBindings.set(sKey, { screenId, approvalAt, screenCreatedAt });
+      }
+    };
+
     for (const [id, record] of this.screens) {
       if (record.status === "deleting") {
         if (!record.deletingSince) {
@@ -993,22 +1040,40 @@ export class DesktopScreenManager {
               this.runtime.store.saveJob({ ...job, desktop: { ...job.desktop, destroyedAt: now } });
             }
           }
-        } else if (!pendingLoginScreens.has(id)) {
-          record.status = "deleting";
-          record.deletingSince = now;
-          record.forceDelete = true;
-          removedScreenIds.add(id);
-          changed = true;
+        } else {
+          const candidates = (pendingRouterLoginsByScreen.get(id) ?? []).filter((item) => {
+            if (item.assistantId !== record.assistantId) return false;
+            if (record.owner?.kind === "session") {
+              return item.sessionKey === record.owner.sessionKey;
+            }
+            return true;
+          });
+          if (candidates.length > 0) {
+            for (const match of candidates) {
+              registerRestoredBinding(match.sessionKey, id, match.createdAt, record.createdAt);
+            }
+          } else {
+            record.status = "deleting";
+            record.deletingSince = now;
+            record.forceDelete = true;
+            removedScreenIds.add(id);
+            changed = true;
+          }
         }
       }
     }
 
     this.ephemeralSessionBindings.clear();
+    for (const [sKey, entry] of restoredBindings) {
+      this.ephemeralSessionBindings.set(sKey, entry.screenId);
+    }
     if (removedScreenIds.size > 0 && this.clearBindingsForScreens(removedScreenIds)) {
       changed = true;
     }
     for (const [key, screenId] of this.sessionBindings) {
-      if (!this.resolve(screenId)) {
+      const meta = this.resolve(screenId);
+      const inferred = key.includes("@") ? key.slice(0, key.indexOf("@")) : key;
+      if (!meta || (inferred && activeAssistants.has(inferred) && meta.assistantId !== inferred)) {
         this.sessionBindings.delete(key);
         changed = true;
       }

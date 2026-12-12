@@ -152,6 +152,8 @@ export class PasskeySession {
 
   /** 挂载所在的云桌面屏幕 id。 */
   get screenId(): string { return this.session.screenId; }
+  /** 关联任务 id（任务发起的通行密钥挂载）。 */
+  get ownerJobId(): string | undefined { return this.session.ownerJobId; }
 
   /**
    * 连上当前页面，核对网址（用户批准期间页面可能跳走，对不上按仿冒页处理），挂上认证器，装上这个网站的钥匙。
@@ -276,6 +278,27 @@ export function passkeysAvailable(runtime: HobRuntime, assistantId: string): boo
     const roles = runtime.plugins.credentialRolesForPlugin(provider.pluginId);
     return roles.includes("secret") && roles.includes("save") && runtime.plugins.supportsPasskeys(provider.pluginId);
   });
+}
+
+/** 摘掉指定审批/键对应的通行密钥认证器。 */
+export async function disposePasskeySessionByKey(runtime: HobRuntime, key: string): Promise<void> {
+  const map = mounted.get(runtime);
+  const session = map?.get(key);
+  if (!session) return;
+  map?.delete(key);
+  await session.dispose().catch(() => {});
+}
+
+/** 摘掉属于指定任务的全部挂载通行密钥认证器。 */
+export async function disposePasskeySessionsForJob(runtime: HobRuntime, jobId: string): Promise<void> {
+  const map = mounted.get(runtime);
+  if (!map) return;
+  const targets: Array<[string, PasskeySession]> = [];
+  for (const [key, session] of map) {
+    if (session.ownerJobId === jobId) targets.push([key, session]);
+  }
+  for (const [key] of targets) map.delete(key);
+  await Promise.all(targets.map(([, session]) => session.dispose().catch(() => {})));
 }
 
 /** 摘掉所有认证器（测试收尾、进程退出）；不等它们摘完。 */

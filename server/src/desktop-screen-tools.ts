@@ -540,7 +540,10 @@ export function buildRouterDesktopScreenTool(
                 if (runtime.desktopScreens.resolve(prevScreenId)) {
                   try { runtime.desktopScreens.setSessionScreen(sKey, prevScreenId); } catch { /* ignore */ }
                 }
-                await runtime.desktopScreens.deleteScreen(created.id).catch(() => undefined);
+                await runtime.desktopScreens.deleteScreen(
+                  created.id,
+                  kind === "ephemeral" ? { allowStopEphemeralApps: true } : {},
+                ).catch(() => undefined);
                 return fail(`新建屏幕后切换失败，已自动回滚删除该屏幕：${errorMessage(switchError)}`);
               }
             }
@@ -599,7 +602,10 @@ export function buildRouterDesktopScreenTool(
             if (meta.owner?.kind === "session" && meta.owner.sessionKey !== sKey) {
               return fail(`临时屏幕 ${meta.id} 属于其他会话，不能在这里关闭。`);
             }
-            await runtime.desktopScreens.assertDeletable(meta.id, { ignoreSession: desktop });
+            await runtime.desktopScreens.assertDeletable(meta.id, {
+              ignoreSession: desktop,
+              allowStopEphemeralApps: true,
+            });
 
             const primaryId = runtime.desktopScreens.primaryScreenId(assistantId);
             const wasCurrent = currentScreenId() === meta.id;
@@ -610,7 +616,7 @@ export function buildRouterDesktopScreenTool(
               runtime.desktopScreens.setSessionScreen(sKey, primaryId);
             }
             try {
-              await runtime.desktopScreens.deleteScreen(meta.id);
+              await runtime.desktopScreens.deleteScreen(meta.id, { allowStopEphemeralApps: true });
             } catch (deleteError) {
               if (wasCurrent && runtime.desktopScreens.resolve(meta.id)) {
                 if (desktop && !desktop.isDisposed) {
@@ -758,7 +764,10 @@ export function buildWorkerDesktopScreenTool(
                 if (!desktop.isDisposed && desktop.screenId === created.id && runtime.desktopScreens.resolve(prevScreenId)) {
                   await desktop.switchScreen(prevScreenId).catch(() => undefined);
                 }
-                await runtime.desktopScreens.deleteScreen(created.id, { ignoreJobId: jobId }).catch(() => undefined);
+                await runtime.desktopScreens.deleteScreen(created.id, {
+                  ignoreJobId: jobId,
+                  allowStopEphemeralApps: true,
+                }).catch(() => undefined);
                 return fail(`新建临时屏幕后切换失败，已自动回滚删除该屏幕：${errorMessage(switchError)}`);
               }
             }
@@ -808,7 +817,11 @@ export function buildWorkerDesktopScreenTool(
             return fail("后台任务只能关闭自己名下的临时屏幕，不能动其他任务或会话的屏幕。");
           }
 
-          await runtime.desktopScreens.assertDeletable(meta.id, { ignoreJobId: jobId, ignoreSession: desktop });
+          await runtime.desktopScreens.assertDeletable(meta.id, {
+            ignoreJobId: jobId,
+            ignoreSession: desktop,
+            allowStopEphemeralApps: true,
+          });
 
           const latestJob = runtime.store.job(jobId) ?? job;
           const pickFallback = (): string => {
@@ -836,7 +849,10 @@ export function buildWorkerDesktopScreenTool(
             await desktop.switchScreen(fallbackId);
           }
           try {
-            await runtime.desktopScreens.deleteScreen(meta.id, { ignoreJobId: jobId });
+            await runtime.desktopScreens.deleteScreen(meta.id, {
+              ignoreJobId: jobId,
+              allowStopEphemeralApps: true,
+            });
           } catch (deleteError) {
             if (wasCurrent && !desktop.isDisposed && runtime.desktopScreens.resolve(meta.id)) {
               await desktop.switchScreen(meta.id).catch(() => undefined);

@@ -704,4 +704,7 @@ export const userFacingEn: Record<string, TranslationEntry> = {
   "确认删除": "Delete screen",
   "先不删除": "Keep it",
   "目标屏幕归属或类型不匹配，无法删除。": "Target screen ownership or type does not match; cannot delete.",
+  "这个审批已失效": "This approval has expired.",
+  "这个审批正在处理中": "This approval is already being processed.",
+  "关联任务已结束，这个审批已失效": "The associated job has ended, so this approval has expired.",
 };

@@ -1997,7 +1997,9 @@ export class RouterManager {
     if (!screens.length) return;
     const pendingLoginScreens = new Set<string>();
     for (const approval of this.runtime.store.approvals()) {
-      if (approval.status !== "pending" || !approval.login) continue;
+      if (approval.status !== "pending" || !approval.login || approval.source !== "router") continue;
+      if (approval.assistantId !== assistantId) continue;
+      if (sessionKey(approval.assistantId, placeOf(approval)) !== key) continue;
       pendingLoginScreens.add(approval.login.screenId ?? this.runtime.desktopScreens.primaryScreenId(approval.assistantId));
     }
     for (const meta of screens) {

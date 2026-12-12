@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../../shared/i18n.ts";
 import type { Approval, DesktopScreen } from "../../shared/types.ts";
 import { answerApproval } from "../src/actions.ts";
-import { MULTI_SCREEN_CAPABILITIES, UPGRADE_DESKTOP_IMAGE_ERROR } from "../src/desktop-screens.ts";
-import { DesktopToolSession } from "../src/desktop-tools.ts";
+import { DesktopScreenManager, MULTI_SCREEN_CAPABILITIES, UPGRADE_DESKTOP_IMAGE_ERROR } from "../src/desktop-screens.ts";
+import { DESKTOP_APPS_CAPABILITY, DesktopToolSession } from "../src/desktop-tools.ts";
 import { DESKTOP_FILES_CAPABILITY } from "../src/desktop-files.ts";
+import { readLoginAuto } from "../src/login-auto.ts";
+import { answerLoginCapture } from "../src/login-capture.ts";
+import { PasskeySession, passkeySessions, trackPasskeySession } from "../src/passkey.ts";
 import { sessionKey } from "../src/place.ts";
 import { activityLabel } from "../src/router-activity.ts";
 import { buildRouterTools } from "../src/router-tools.ts";
@@ -14,7 +17,7 @@ import { scriptToolList } from "../src/script-tools.ts";
 import { writeSecret } from "../src/secrets.ts";
 import { toolTitle } from "../src/transcript.ts";
 import { registerDesktopScreenTool } from "../src/worker-tools.ts";
-import { call, makeHob, text, type TestHob } from "./helpers.ts";
+import { call, makeHob, text, waitFor, type TestHob } from "./helpers.ts";
 
 afterEach(() => {
   setLocale("zh-CN");
@@ -45,15 +48,28 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
 async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
   const token = options.token ?? "test-428-token";
   let capabilities = options.capabilities === undefined
-    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY]
+    ? [...MULTI_SCREEN_CAPABILITIES, DESKTOP_FILES_CAPABILITY, "exec", DESKTOP_APPS_CAPABILITY]
     : options.capabilities;
+  let offline = false;
   const maxScreens = options.maxScreens ?? 6;
   const screens = new Map<string, FakeDesktopdScreen>();
-  const requests: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
+  const managedAppsByScreen = new Map<string, string[]>();
+  const requests: Array<{ method: string; pathname: string; search: string; body: Record<string, unknown> | null }> = [];
 
   const sendJson = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
+  };
+
+  const serializeScreen = (screen: FakeDesktopdScreen): DesktopScreen => {
+    const { title: _title, ...rest } = screen;
+    const names = managedAppsByScreen.get(screen.id) ?? [];
+    return {
+      ...rest,
+      managedAppsRunning: names.length,
+      managedAppsTotal: names.length,
+      managedAppNames: names.slice(0, 3),
+    };
   };
 
   const server = createServer(async (req, res) => {
@@ -62,8 +78,13 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
     }
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
+    const search = url.search;
     const body = req.method === "POST" || req.method === "PATCH" ? await readJson(req) : null;
-    requests.push({ method: req.method ?? "GET", pathname, body });
+    requests.push({ method: req.method ?? "GET", pathname, search, body });
+
+    if (offline) {
+      return sendJson(res, 503, { error: { code: "unavailable", message: "desktopd offline" } });
+    }
 
     if (req.method === "GET" && pathname === "/api/health") {
       return sendJson(res, 200, {
@@ -71,7 +92,7 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
         display: { width: 1280, height: 800 },
         maxScreens,
         ...(capabilities !== null ? { capabilities } : {}),
-        screens: [...screens.values()].map(({ title: _title, ...rest }) => ({ ...rest })),
+        screens: [...screens.values()].map(serializeScreen),
       });
     }
 
@@ -80,7 +101,19 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
       if (!capabilities?.includes("screen-delete")) {
         return sendJson(res, 404, { error: { code: "not_found", message: "not found" } });
       }
-      const deleted = screens.delete(delMatch[1]!);
+      const screenId = delMatch[1]!;
+      const force = url.searchParams.get("force") === "1";
+      const runningNames = managedAppsByScreen.get(screenId) ?? [];
+      if (runningNames.length > 0 && !force) {
+        return sendJson(res, 409, {
+          error: {
+            code: "screen_has_managed_apps",
+            message: `屏幕 ${screenId} 上仍有运行中的常驻应用（${runningNames.join("、")}），请先停止应用或使用 force=1`,
+          },
+        });
+      }
+      managedAppsByScreen.delete(screenId);
+      const deleted = screens.delete(screenId);
       return sendJson(res, 200, { deleted });
     }
 
@@ -146,7 +179,28 @@ async function startFakeDesktopd(options: FakeDesktopdOptions = {}) {
     setCapabilities(next: string[] | null) {
       capabilities = next;
     },
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    setOffline(next: boolean) {
+      offline = next;
+    },
+    setManagedApps(screenId: string, names: string[]) {
+      if (!names.length) managedAppsByScreen.delete(screenId);
+      else managedAppsByScreen.set(screenId, [...names]);
+      if (!screens.has(screenId)) {
+        screens.set(screenId, {
+          id: screenId,
+          running: true,
+          browserRunning: false,
+          viewers: 0,
+          lastActiveAt: new Date().toISOString(),
+          isolated: false,
+          ephemeral: screenId.startsWith("ep-"),
+        });
+      }
+    },
+    close: () => new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
   };
 }
 
@@ -1132,5 +1186,942 @@ describe("ticket 428: Worker desktop_screen boundaries, cleanup, sediment exclus
     expect(activityLabel("desktop_screen", { action: "use", screen_id: "primary" })).toBe("Desktop · Switch to pri…");
     expect(toolTitle("desktop_screen", { action: "use", screen_id: "primary" })).toBe("Desktop · Switch to primary screen");
     expect(toolTitle("desktop_screen", { action: "close", screen_id: "ep-12345678" })).toBe("Desktop · Close screen");
+  });
+});
+
+function createFakeLoginPage(url = "https://example.test/login") {
+  const values: [string, string] = ["", ""];
+  const filled: Array<{ index: number; value: string }> = [];
+  const frame = {
+    url: () => url,
+    locator: (selector: string) => {
+      if (selector !== "input") throw new Error(`unexpected selector ${selector}`);
+      return {
+        evaluateAll: async (_fn: unknown, arg?: unknown) => {
+          if (arg && typeof arg === "object") {
+            return {
+              username: values[0],
+              passwordLength: values[1].length,
+              submitDisabled: false,
+            };
+          }
+          return [
+            {
+              index: 0,
+              type: "text",
+              name: "username",
+              id: "user",
+              autocomplete: "username",
+              placeholder: "Username",
+              label: "Username",
+              value: values[0],
+            },
+            {
+              index: 1,
+              type: "password",
+              name: "password",
+              id: "pass",
+              autocomplete: "current-password",
+              placeholder: "Password",
+              label: "Password",
+              value: values[1],
+            },
+          ];
+        },
+        nth: (index: number) => ({
+          fill: async (val: string) => {
+            if (index === 0 || index === 1) values[index] = val;
+            filled.push({ index, value: val });
+          },
+          click: async () => undefined,
+          evaluate: async () => undefined,
+        }),
+      };
+    },
+  };
+  const page = {
+    url: () => url,
+    mainFrame: () => frame,
+    frames: () => [frame],
+  };
+  return { page, filled, values };
+}
+
+function installFakeVaultPlugin(
+  hob: TestHob,
+  options: { onSecret?: () => Promise<void> } = {},
+) {
+  let listCalls = 0;
+  let secretCalls = 0;
+  let saveCalls = 0;
+  const providerBase = {
+    pluginId: "vault",
+    providerName: "Fake Vault",
+    toolName: "vault_tool",
+  };
+  vi.spyOn(hob.runtime.plugins, "hasCredentialProvider").mockReturnValue(true);
+  vi.spyOn(hob.runtime.plugins, "hasPasswordGenerator").mockReturnValue(false);
+  vi.spyOn(hob.runtime.plugins, "fillsTotp").mockReturnValue(false);
+  vi.spyOn(hob.runtime.plugins, "usesPasskeys").mockReturnValue(false);
+  vi.spyOn(hob.runtime.plugins, "supportsPasskeys").mockReturnValue(false);
+  vi.spyOn(hob.runtime.plugins, "credentialRolesForPlugin").mockReturnValue(["list", "secret", "save"] as never);
+  vi.spyOn(hob.runtime.plugins, "credentialProviders").mockImplementation((_assistantId, role) => {
+    if (role === "list" || role === "secret" || role === "save") {
+      return [{ ...providerBase, role, toolName: `vault_${role}` }] as never;
+    }
+    return [];
+  });
+  vi.spyOn(hob.runtime.plugins, "callCredential").mockImplementation(async (provider: { role?: string }) => {
+    if (provider.role === "list") {
+      listCalls += 1;
+      return {
+        logins: [
+          {
+            id: "cred-fake-1",
+            name: "Example Test",
+            username: "alice@example.test",
+            uris: ["https://example.test/login"],
+          },
+        ],
+      };
+    }
+    if (provider.role === "secret") {
+      secretCalls += 1;
+      if (options.onSecret) await options.onSecret();
+      return {
+        username: "alice@example.test",
+        password: "fake-secret-password",
+      };
+    }
+    if (provider.role === "save") {
+      saveCalls += 1;
+      return { id: "cred-fake-saved" };
+    }
+    return {};
+  });
+  return {
+    counts: () => ({ listCalls, secretCalls, saveCalls }),
+  };
+}
+
+describe("ticket 428 QA remediation regressions", () => {
+  it("Defect 1a: stopping a job waiting on login approval expires only that job's card, cleans its ephemeral screen, rejects expired card without fetching secrets, and preserves takeover guard", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      const fakePage = createFakeLoginPage("https://example.test/login");
+      const vault = installFakeVaultPlugin(hob);
+      vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async function (this: DesktopToolSession, fn) {
+        return fn(fakePage.page as never, {} as never);
+      });
+
+      // 不相关审批 1：Router 会话临时屏上的挂起登录卡
+      const routerEph = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "会话临时登录",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+      const unrelatedLoginCard: Approval = {
+        id: "q-unrelated-router-login",
+        assistantId: "hob",
+        title: "登录无关站",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "other.test", reason: "测试无关会话", screenId: routerEph.id },
+        createdAt: "2026-12-12T10:00:00.000Z",
+      };
+      // 不相关审批 2：Router 普通确认卡
+      const unrelatedPlainCard: Approval = {
+        id: "q-unrelated-router-plain",
+        assistantId: "hob",
+        title: "无关确认",
+        options: [{ key: "A", label: "好" }, { key: "B", label: "不" }],
+        status: "pending",
+        source: "router",
+        createdAt: "2026-12-12T10:00:01.000Z",
+      };
+      hob.runtime.store.saveApproval(unrelatedLoginCard);
+      hob.runtime.store.saveApproval(unrelatedPlainCard);
+
+      // 任务 1：在独立临时屏调用假登录工具，进入 waiting 并产生 fillLogin 待答卡
+      hob.faux.setResponses([
+        call("login", { site: "example.test", reason: "登录测试站" }),
+        text("等审批"),
+      ]);
+      const job1 = await hob.runtime.jobs.start("hob", {
+        title: "假登录任务1",
+        instruction: "打开测试站并登录",
+        desktop: { mode: "ephemeral", loginIsolation: "isolated" },
+      });
+      const job1ScreenId = job1.desktop?.screenId;
+      expect(job1ScreenId).toMatch(/^ep-/);
+      await waitFor(() => hob.runtime.store.job(job1.id)?.status === "waiting");
+      const job1Card = hob.runtime.store.pendingApprovals().find((a) => a.jobId === job1.id && a.login?.fillLogin);
+      expect(job1Card).toBeDefined();
+      expect(job1Card?.login?.screenId).toBe(job1ScreenId);
+      expect(vault.counts().secretCalls).toBe(0);
+      expect(fakePage.filled).toHaveLength(0);
+
+      // 停止任务 1：应安全失效其待答登录卡，并清理该任务的临时屏
+      hob.faux.setResponses([text("已停止任务1")]);
+      await hob.runtime.jobs.stop(job1.id, "用户取消");
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.job(job1.id)?.status).toBe("stopped");
+      expect(hob.runtime.store.job(job1.id)?.desktop?.destroyedAt).toBeTruthy();
+      expect(hob.runtime.store.approval(job1Card!.id)?.status).toBe("expired");
+      expect(hob.runtime.desktopScreens.resolve(job1ScreenId!)).toBeUndefined();
+      expect(
+        desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${job1ScreenId}` && r.search === "?force=1"),
+      ).toBe(true);
+
+      // 补答已失效登录卡：必须 409，绝不取密也不碰页面
+      const lateRes = await answerApproval(hob.runtime, job1Card!.id, { key: "B", candidateId: "vault:cred-fake-1" });
+      expect(lateRes.status).toBe(409);
+      expect(vault.counts().secretCalls).toBe(0);
+      expect(fakePage.filled).toHaveLength(0);
+
+      // 无关审批与会话临时屏完全不受影响
+      expect(hob.runtime.store.approval(unrelatedLoginCard.id)?.status).toBe("pending");
+      expect(hob.runtime.store.approval(unrelatedPlainCard.id)?.status).toBe("pending");
+      expect(hob.runtime.desktopScreens.resolve(routerEph.id)?.id).toBe(routerEph.id);
+
+      // 接管保护不得放松：用户正接管任务 2 的临时屏时 stop 任务，待答卡仍失效，但屏幕不被强制删掉
+      hob.faux.setResponses([
+        call("login", { site: "example.test", reason: "登录测试站2" }),
+        text("等审批2"),
+      ]);
+      const job2 = await hob.runtime.jobs.start("hob", {
+        title: "接管保护任务2",
+        instruction: "测试接管护栏",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      const job2ScreenId = job2.desktop!.screenId!;
+      await waitFor(() => hob.runtime.store.job(job2.id)?.status === "waiting");
+      await hob.runtime.router.waitIdle("hob");
+      const job2Card = hob.runtime.store.pendingApprovals().find((a) => a.jobId === job2.id && a.login?.fillLogin);
+      expect(job2Card).toBeDefined();
+
+      const takeoverClient = takeScreen(hob, job2ScreenId);
+      hob.faux.setResponses([text("已停止任务2")]);
+      await hob.runtime.jobs.stop(job2.id, "接管中停止");
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.job(job2.id)?.status).toBe("stopped");
+      expect(hob.runtime.store.approval(job2Card!.id)?.status).toBe("expired");
+      // 用户接管中：屏幕仍保留，desktopd 未收到 DELETE
+      expect(hob.runtime.desktopScreens.resolve(job2ScreenId)?.id).toBe(job2ScreenId);
+      expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${job2ScreenId}`)).toBe(false);
+
+      // 用户交还接管后，可正常销毁该屏幕
+      hob.runtime.desktopControl.release(takeoverClient, job2ScreenId);
+      const afterRelease = await hob.runtime.desktopScreens.deleteScreen(job2ScreenId, { allowStopEphemeralApps: true });
+      expect(afterRelease.deleted).toBe(true);
+      expect(hob.runtime.desktopScreens.resolve(job2ScreenId)).toBeUndefined();
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+
+  it("Defect 1b: avoids stop vs in-flight answerApproval race, cleans passkey/capture/done/stuck/failed termination paths", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      const fakePage = createFakeLoginPage("https://example.test/login");
+      vi.spyOn(DesktopToolSession.prototype, "withCurrentPage").mockImplementation(async function (this: DesktopToolSession, fn) {
+        return fn(fakePage.page as never, {} as never);
+      });
+
+      let resolveSecretEntered!: () => void;
+      const secretEntered = new Promise<void>((resolve) => { resolveSecretEntered = resolve; });
+      let releaseSecret!: () => void;
+      const secretGate = new Promise<void>((resolve) => { releaseSecret = resolve; });
+      let gateActive = true;
+      const vault = installFakeVaultPlugin(hob, {
+        onSecret: async () => {
+          if (!gateActive) return;
+          resolveSecretEntered();
+          await secretGate;
+        },
+      });
+
+      // 场景 1：stop 与在途 answerApproval(C: 以后都允许) 竞态
+      // Router 收到任务提问后通过 ask_user 留住待用户处理态，避免 finishUnansweredQuestions 提前将任务置为 stuck
+      hob.faux.setResponses([
+        call("login", { site: "example.test", reason: "竞态登录" }),
+        call("ask_user", { title: "请确认任务登录", options: [{ label: "已处理" }, { label: "取消" }] }),
+        text("已停止竞态任务"),
+      ]);
+      const raceJob = await hob.runtime.jobs.start("hob", {
+        title: "在途竞态任务",
+        instruction: "测试 stop 与 answerApproval 竞态",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      const raceScreenId = raceJob.desktop!.screenId!;
+      await waitFor(() => hob.runtime.store.job(raceJob.id)?.status === "waiting");
+      await hob.runtime.router.waitIdle("hob");
+      const raceCard = hob.runtime.store.pendingApprovals().find((a) => a.jobId === raceJob.id && a.login?.fillLogin)!;
+      expect(raceCard).toBeDefined();
+
+      // 发起在途审批（选 C：这个网站以后都允许），阻塞在 secret 读取中
+      const ansPromise = answerApproval(hob.runtime, raceCard.id, { key: "C", candidateId: "vault:cred-fake-1" });
+      await secretEntered;
+
+      // 同一张卡并发重复答复：立即 409「正在处理中」
+      const dupRes = await answerApproval(hob.runtime, raceCard.id, { key: "B", candidateId: "vault:cred-fake-1" });
+      expect(dupRes.status).toBe(409);
+
+      // 在途期间触发 jobs.stop：必须等待在途审批收敛，未收敛前绝不提前删屏
+      let stopSettled = false;
+      const stopPromise = hob.runtime.jobs.stop(raceJob.id, "竞态停止").then(() => { stopSettled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(stopSettled).toBe(false);
+      expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${raceScreenId}`)).toBe(false);
+
+      // 放行 secret 读取：approvalDesktopTarget.assertScreenUnchanged 拦截在填表之前，返回 409，不写浏览器、不落 answered、不记 auto-login，随后 stop 完成并删屏
+      gateActive = false;
+      releaseSecret();
+      const [ansRes] = await Promise.all([ansPromise, stopPromise]);
+      await hob.runtime.router.waitIdle("hob");
+      expect(ansRes.status).toBe(409);
+      expect(stopSettled).toBe(true);
+      expect(fakePage.filled).toHaveLength(0);
+      expect(hob.runtime.store.approval(raceCard.id)?.status).toBe("expired");
+      expect(readLoginAuto(hob.home)).toHaveLength(0);
+      expect(hob.runtime.desktopScreens.resolve(raceScreenId)).toBeUndefined();
+
+      // 清理场景 1 Router 的辅助 ask_user 卡，便于后续场景 3 验证 finishUnansweredQuestions
+      for (const a of hob.runtime.store.pendingApprovals()) {
+        if (a.source === "router") hob.runtime.jobs.expireApproval(a.id);
+      }
+
+      // 场景 2：done 终态清理残留任务审批 + 挂载的 PasskeySession + 任务临时屏，且 answerLoginCapture 拒绝已结束任务
+      let releaseDone!: () => void;
+      const doneGate = new Promise<void>((resolve) => { releaseDone = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          await doneGate;
+          return call("report", { outcome: "done", result: "已完成" });
+        },
+        text("好"),
+        text("收到完成"),
+      ]);
+      const doneJob = await hob.runtime.jobs.start("hob", {
+        title: "正常结束清理任务",
+        instruction: "测试 done 终态",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      const doneScreenId = doneJob.desktop!.screenId!;
+      await waitFor(() => hob.runtime.store.job(doneJob.id)?.status === "running");
+      const lingeringCapture: Approval = {
+        id: "q-done-capture",
+        assistantId: "hob",
+        title: "保存刚抓到的登录",
+        options: [{ key: "A", label: "不保存" }, { key: "B", label: "保存" }],
+        status: "pending",
+        source: "job",
+        jobId: doneJob.id,
+        login: {
+          site: "example.test",
+          reason: "抓取保存",
+          screenId: doneScreenId,
+          capture: {
+            host: "example.test",
+            pageUrl: "https://example.test/login",
+            username: "alice@example.test",
+            providers: [{ provider: "vault", name: "Fake Vault" }],
+            state: "pending",
+          },
+        },
+        createdAt: new Date().toISOString(),
+      };
+      hob.runtime.store.saveApproval(lingeringCapture);
+      const disposePasskey = vi.fn(async () => undefined);
+      const fakePasskey = {
+        ownerJobId: doneJob.id,
+        done: new Promise(() => undefined),
+        dispose: disposePasskey,
+      } as unknown as PasskeySession;
+      trackPasskeySession(hob.runtime, "pk-done-job", fakePasskey);
+      releaseDone();
+
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.job(doneJob.id)?.status).toBe("done");
+      expect(hob.runtime.store.approval(lingeringCapture.id)?.status).toBe("expired");
+      expect(disposePasskey).toHaveBeenCalledTimes(1);
+      expect(passkeySessions(hob.runtime)).toHaveLength(0);
+      expect(hob.runtime.desktopScreens.resolve(doneScreenId)).toBeUndefined();
+      const captureLate = await answerLoginCapture(hob.runtime, lingeringCapture.id, { action: "save", provider: "vault" });
+      expect(captureLate.status).toBe(409);
+      expect(vault.counts().saveCalls).toBe(0);
+
+      // 场景 3：stuck 终态（Router 收到登录提问后未答复，finishUnansweredQuestions 自动收尾为 stuck）同样失效登录卡并清理临时屏
+      hob.faux.setResponses([
+        call("login", { site: "example.test", reason: "未答复登录" }),
+        text("暂时不处理这个提问"),
+        text("收到受阻"),
+      ]);
+      const stuckJob = await hob.runtime.jobs.start("hob", {
+        title: "未答复受阻任务",
+        instruction: "测试 stuck 终态",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      const stuckScreenId = stuckJob.desktop!.screenId!;
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+      const stuckCards = hob.runtime.store.approvals().filter((a) => a.jobId === stuckJob.id && a.login?.fillLogin);
+      expect(stuckCards).toHaveLength(1);
+      expect(hob.runtime.store.job(stuckJob.id)?.status).toBe("stuck");
+      expect(stuckCards[0]?.status).toBe("expired");
+      expect(hob.runtime.desktopScreens.resolve(stuckScreenId)).toBeUndefined();
+
+      // 场景 4：failed 终态（模型调用报错）同样失效任务待答登录卡并清理临时屏
+      let releaseFailed!: () => void;
+      const failedGate = new Promise<void>((resolve) => { releaseFailed = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          await failedGate;
+          return { ...text(""), stopReason: "error" as const, errorMessage: "simulated model failure" };
+        },
+        { ...text(""), stopReason: "error" as const, errorMessage: "simulated model failure 2" },
+        text("收到失败"),
+      ]);
+      const failedJob = await hob.runtime.jobs.start("hob", {
+        title: "失败终态任务",
+        instruction: "测试 failed 终态",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      const failedScreenId = failedJob.desktop!.screenId!;
+      await waitFor(() => hob.runtime.store.job(failedJob.id)?.status === "running");
+      const failedCard: Approval = {
+        id: "q-failed-login",
+        assistantId: "hob",
+        title: "失败残留登录卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "job",
+        jobId: failedJob.id,
+        login: { site: "example.test", reason: "失败测试", screenId: failedScreenId },
+        createdAt: new Date().toISOString(),
+      };
+      hob.runtime.store.saveApproval(failedCard);
+      releaseFailed();
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.job(failedJob.id)?.status).toBe("failed");
+      expect(hob.runtime.store.approval(failedCard.id)?.status).toBe("expired");
+      expect(hob.runtime.desktopScreens.resolve(failedScreenId)).toBeUndefined();
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+
+  it("Defect 2: crash recovery restores exact session ephemeral screen bindings across single chat, topic, group, and multi-pending cards while discarding invalid ephemeral screens", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      createSecondAssistant(hob, "coder", "开发");
+      // 开启 hob 的多话题
+      const hobMeta = hob.runtime.store.assistant("hob")!;
+      hob.runtime.store.saveAssistant({ ...hobMeta, topics: { enabledAt: "2026-12-01T00:00:00.000Z" } });
+      const { topic: topicA } = await hob.runtime.assistantTopics.create("hob", { title: "账号话题" });
+      const grp1 = hob.runtime.groups.create({
+        name: "登录协作群",
+        purpose: "验证群会话恢复",
+        ownerId: "hob",
+        members: ["hob", "coder"],
+      });
+      const grp2 = hob.runtime.groups.create({
+        name: "成员变更群",
+        purpose: "验证移出群成员失效",
+        ownerId: "hob",
+        members: ["hob", "coder"],
+      });
+
+      // hob 单聊先持久绑定一块长期屏，验证重启恢复后挂起登录卡的临时屏优先覆盖旧持久化绑定
+      const namedHob = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "named",
+        name: "长期旧屏",
+        loginIsolation: "shared",
+      });
+      hob.runtime.desktopScreens.setSessionScreen("hob", namedHob.id);
+
+      // 合法待保留临时屏 1 & 2：hob 单聊两张待答登录卡（旧卡 + 新卡）
+      const epOld = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "单聊旧登录",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+      const epNew = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "单聊新登录",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+      const qOld: Approval = {
+        id: "q-rec-old",
+        assistantId: "hob",
+        title: "登录旧站",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "old.test", reason: "旧卡", screenId: epOld.id },
+        createdAt: "2026-12-12T08:00:00.000Z",
+      };
+      const qNew: Approval = {
+        id: "q-rec-new",
+        assistantId: "hob",
+        title: "登录新站",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "new.test", reason: "新卡", screenId: epNew.id },
+        createdAt: "2026-12-12T09:00:00.000Z",
+      };
+      hob.runtime.store.saveApproval(qOld);
+      hob.runtime.store.saveApproval(qNew);
+
+      // 合法待保留临时屏 3：hob 助手话题
+      const topicKey = sessionKey("hob", { topicId: topicA.id });
+      const epTopic = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "话题登录",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: topicKey, place: { topicId: topicA.id } },
+      });
+      const qTopic: Approval = {
+        id: "q-rec-topic",
+        assistantId: "hob",
+        topicId: topicA.id,
+        title: "登录话题站",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "topic.test", reason: "话题卡", screenId: epTopic.id },
+        createdAt: "2026-12-12T09:10:00.000Z",
+      };
+      hob.runtime.store.saveApproval(qTopic);
+
+      // 合法待保留临时屏 4：群聊 coder 成员
+      const groupKey = sessionKey("coder", { groupId: grp1.id });
+      const epGroup = await hob.runtime.desktopScreens.createScreen({
+        assistantId: "coder",
+        kind: "ephemeral",
+        name: "群登录",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: groupKey, place: { groupId: grp1.id } },
+      });
+      const qGroup: Approval = {
+        id: "q-rec-group",
+        assistantId: "coder",
+        groupId: grp1.id,
+        title: "登录群站",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "group.test", reason: "群卡", screenId: epGroup.id },
+        createdAt: "2026-12-12T09:20:00.000Z",
+      };
+      hob.runtime.store.saveApproval(qGroup);
+
+      // 阶段 A：在默认并发配额下（hob 3 块、coder 1 块，共 4 块）模拟重启恢复并验证全部正例 + 答复后落屏路由
+      await hob.runtime.router.releaseSessions();
+      const restarted = new DesktopScreenManager(hob.runtime);
+      (hob.runtime as { desktopScreens: DesktopScreenManager }).desktopScreens = restarted;
+      restarted.recover();
+      await restarted.refreshHealth();
+      await restarted.reconcile();
+
+      // 验证精确恢复：合法 4 块临时屏 + 1 块长期屏均保留，且各会话默认绑定对齐到对应临时屏（非主屏、非旧长期屏）
+      expect(restarted.resolve(namedHob.id)?.id).toBe(namedHob.id);
+      expect(restarted.resolve(epOld.id)?.id).toBe(epOld.id);
+      expect(restarted.resolve(epNew.id)?.id).toBe(epNew.id);
+      expect(restarted.resolve(epTopic.id)?.id).toBe(epTopic.id);
+      expect(restarted.resolve(epGroup.id)?.id).toBe(epGroup.id);
+
+      expect(restarted.sessionScreen("hob", "hob")).toBe(epNew.id);
+      expect(restarted.sessionScreen(topicKey, "hob")).toBe(epTopic.id);
+      expect(restarted.sessionScreen(groupKey, "coder")).toBe(epGroup.id);
+
+      // 验证同会话多张挂起登录卡：先打开 hob 会话（此时停在 epNew），答复旧卡 qOld 后下一步浏览器/文件动作必须落在 epOld
+      await hob.runtime.router.ensure("hob");
+      expect(hob.runtime.router.sessionDesktop("hob")?.screenId).toBe(epNew.id);
+      desktopd.requests.length = 0;
+
+      hob.faux.setResponses([
+        call("desktop_files", { action: "list" }),
+        text("旧卡后续已执行"),
+      ]);
+      const ansOld = await answerApproval(hob.runtime, qOld.id, { key: "A" });
+      expect(ansOld.status).toBe(200);
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.router.sessionDesktop("hob")?.screenId).toBe(epOld.id);
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epOld.id}/files`,
+      ]);
+
+      // 再答复新卡 qNew：Router 自动切回 epNew 执行后续操作
+      desktopd.requests.length = 0;
+      hob.faux.setResponses([
+        call("desktop_files", { action: "list" }),
+        text("新卡后续已执行"),
+      ]);
+      const ansNew = await answerApproval(hob.runtime, qNew.id, { key: "A" });
+      expect(ansNew.status).toBe(200);
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.router.sessionDesktop("hob")?.screenId).toBe(epNew.id);
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epNew.id}/files`,
+      ]);
+
+      // 答复助手话题登录卡与群聊登录卡：各自落在原话题临时屏与原群临时屏
+      desktopd.requests.length = 0;
+      hob.faux.setResponses([
+        call("desktop_files", { action: "list" }),
+        text("话题后续已执行"),
+      ]);
+      const ansTopic = await answerApproval(hob.runtime, qTopic.id, { key: "A" });
+      expect(ansTopic.status).toBe(200);
+      await hob.runtime.router.waitIdle("hob", 10_000, { topicId: topicA.id });
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epTopic.id}/files`,
+      ]);
+
+      desktopd.requests.length = 0;
+      hob.faux.setResponses([
+        call("desktop_files", { action: "list" }),
+        text("群后续已执行"),
+      ]);
+      const ansGroup = await answerApproval(hob.runtime, qGroup.id, { key: "A" });
+      expect(ansGroup.status).toBe(200);
+      await hob.runtime.router.waitIdle("coder", 10_000, { groupId: grp1.id });
+      expect(desktopd.requests.filter((r) => r.pathname.endsWith("/files")).map((r) => r.pathname)).toEqual([
+        `/api/screens/${epGroup.id}/files`,
+      ]);
+
+      // 阶段 B：释放会话后（以上 4 张卡均已答复），构造 6 类反例临时屏（expired / answered / idle / 跨会话错绑 / 群成员已移出 / 崩溃任务）再做一次崩溃恢复，验证全部清扫且绝不无条件保留
+      await hob.runtime.router.releaseSessions();
+      const afterAnswered = new DesktopScreenManager(hob.runtime);
+      (hob.runtime as { desktopScreens: DesktopScreenManager }).desktopScreens = afterAnswered;
+      afterAnswered.recover();
+      await afterAnswered.refreshHealth();
+      await afterAnswered.reconcile();
+      // 已答复的 4 块临时屏在本次重启时被回收
+      for (const answeredEphId of [epOld.id, epNew.id, epTopic.id, epGroup.id]) {
+        expect(afterAnswered.resolve(answeredEphId)).toBeUndefined();
+      }
+
+      const epExpired = await afterAnswered.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "过期卡临时屏",
+        loginIsolation: "shared",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+      hob.runtime.store.saveApproval({
+        id: "q-rec-expired",
+        assistantId: "hob",
+        title: "过期卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "expired",
+        source: "router",
+        login: { site: "exp.test", reason: "已过期", screenId: epExpired.id },
+        createdAt: "2026-12-12T07:00:00.000Z",
+      });
+
+      const epAnswered = await afterAnswered.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "已答卡临时屏",
+        loginIsolation: "shared",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+      hob.runtime.store.saveApproval({
+        id: "q-rec-answered",
+        assistantId: "hob",
+        title: "已答卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "answered",
+        chosen: "A",
+        source: "router",
+        login: { site: "ans.test", reason: "已答", screenId: epAnswered.id },
+        createdAt: "2026-12-12T07:05:00.000Z",
+        answeredAt: "2026-12-12T07:06:00.000Z",
+      });
+
+      const epIdle = await afterAnswered.createScreen({
+        assistantId: "hob",
+        kind: "ephemeral",
+        name: "无登录卡临时屏",
+        loginIsolation: "shared",
+        owner: { kind: "session", sessionKey: "hob", place: {} },
+      });
+
+      const epCrossSession = await afterAnswered.createScreen({
+        assistantId: "coder",
+        kind: "ephemeral",
+        name: "跨会话错绑临时屏",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: groupKey, place: { groupId: grp1.id } },
+      });
+      const qCrossSession: Approval = {
+        id: "q-rec-cross",
+        assistantId: "coder",
+        title: "跨会话伪造卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "cross.test", reason: "跨会话", screenId: epCrossSession.id },
+        createdAt: "2026-12-12T09:30:00.000Z",
+      };
+      hob.runtime.store.saveApproval(qCrossSession);
+
+      const removedGroupKey = sessionKey("coder", { groupId: grp2.id });
+      const epRemovedMember = await afterAnswered.createScreen({
+        assistantId: "coder",
+        kind: "ephemeral",
+        name: "被移出成员临时屏",
+        loginIsolation: "isolated",
+        owner: { kind: "session", sessionKey: removedGroupKey, place: { groupId: grp2.id } },
+      });
+      const qRemovedMember: Approval = {
+        id: "q-rec-removed-member",
+        assistantId: "coder",
+        groupId: grp2.id,
+        title: "移出成员卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "removed.test", reason: "群成员已移出", screenId: epRemovedMember.id },
+        createdAt: "2026-12-12T09:35:00.000Z",
+      };
+      hob.runtime.store.saveApproval(qRemovedMember);
+      // 模拟重启前 coder 已从 grp2 移出
+      hob.runtime.store.saveGroup({ ...hob.runtime.store.group(grp2.id)!, members: ["hob"] });
+
+      const epCrashedJob = await afterAnswered.createScreen({
+        assistantId: "coder",
+        kind: "ephemeral",
+        name: "崩溃任务临时屏",
+        loginIsolation: "shared",
+        owner: { kind: "job", jobId: "t-crashed-job" },
+      });
+      hob.runtime.store.saveApproval({
+        id: "q-rec-job",
+        assistantId: "coder",
+        title: "崩溃任务登录卡",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "job",
+        jobId: "t-crashed-job",
+        login: { site: "job.test", reason: "任务崩溃", screenId: epCrashedJob.id },
+        createdAt: "2026-12-12T09:40:00.000Z",
+      });
+
+      const restartedNeg = new DesktopScreenManager(hob.runtime);
+      (hob.runtime as { desktopScreens: DesktopScreenManager }).desktopScreens = restartedNeg;
+      restartedNeg.recover();
+      await restartedNeg.refreshHealth();
+      await restartedNeg.reconcile();
+
+      // 6 个反例临时屏全部被清扫，且长期屏仍在
+      expect(restartedNeg.resolve(namedHob.id)?.id).toBe(namedHob.id);
+      for (const staleId of [epExpired.id, epAnswered.id, epIdle.id, epCrossSession.id, epRemovedMember.id, epCrashedJob.id]) {
+        expect(restartedNeg.resolve(staleId), `stale screen ${staleId} should be removed`).toBeUndefined();
+      }
+      // 跨会话/移出成员卡答复返回 409，绝不回退主屏
+      expect((await answerApproval(hob.runtime, qCrossSession.id, { key: "A" })).status).toBe(409);
+      expect((await answerApproval(hob.runtime, qRemovedMember.id, { key: "A" })).status).toBe(409);
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
+  });
+
+  it("Item 3: integrates managed-app delete guards across Router/Worker ephemeral close, offline tombstone reconcile, named confirmation, and group/topic tool coexistence", async () => {
+    const desktopd = await startFakeDesktopd();
+    const hob = makeHob();
+    try {
+      enableDesktop(hob, desktopd.url, desktopd.token);
+      createSecondAssistant(hob, "coder", "开发");
+      installFakeVaultPlugin(hob);
+
+      // 1. Router 关闭自己的临时屏：允许级联停止一次性 GUI 应用 (?force=1)，但不绕过接管与待答登录卡护栏
+      const routerSession = new DesktopToolSession(hob.runtime, "hob", false, undefined, false, undefined, undefined, { place: {} });
+      const routerTools = buildRouterTools(hob.runtime, "hob", undefined, undefined, undefined, routerSession);
+      const screenTool = routerTools.find((t) => t.name === "desktop_screen")!;
+      expect(screenTool).toBeDefined();
+
+      const createRes = await screenTool.execute("c-eph", { action: "create", kind: "ephemeral", name: "带应用临时屏" });
+      const routerEphId = extractScreenId(resultText(createRes), "ep-");
+      desktopd.setManagedApps(routerEphId, ["temp-gui"]);
+
+      // 接管中：仍被拦截
+      const client = takeScreen(hob, routerEphId);
+      const takenClose = await screenTool.execute("c-taken", { action: "close", screen_id: routerEphId });
+      expect(resultText(takenClose)).toContain("接管");
+      expect(hob.runtime.desktopScreens.resolve(routerEphId)?.id).toBe(routerEphId);
+      hob.runtime.desktopControl.release(client, routerEphId);
+
+      // 有挂起登录卡：仍被拦截
+      const holdCard: Approval = {
+        id: "q-hold-eph",
+        assistantId: "hob",
+        title: "待答登录",
+        options: [{ key: "A", label: "已登录" }],
+        status: "pending",
+        source: "router",
+        login: { site: "hold.test", reason: "占屏", screenId: routerEphId },
+        createdAt: new Date().toISOString(),
+      };
+      hob.runtime.store.saveApproval(holdCard);
+      const loginBlocked = await screenTool.execute("c-login-block", { action: "close", screen_id: routerEphId });
+      expect(resultText(loginBlocked)).toContain("登录");
+      expect(hob.runtime.desktopScreens.resolve(routerEphId)?.id).toBe(routerEphId);
+      hob.runtime.jobs.expireApproval(holdCard.id);
+
+      // 护栏解除后：成功级联删除 (?force=1)
+      const okClose = await screenTool.execute("c-ok", { action: "close", screen_id: routerEphId });
+      expect(resultText(okClose)).toContain("已关闭");
+      expect(hob.runtime.desktopScreens.resolve(routerEphId)).toBeUndefined();
+      expect(
+        desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${routerEphId}` && r.search === "?force=1"),
+      ).toBe(true);
+
+      // 2. 离线关闭带常驻应用的临时屏：tombstone 持久化 forceDelete=true，恢复连通后 reconcile 携带 ?force=1 补删
+      const offCreate = await screenTool.execute("c-off", { action: "create", kind: "ephemeral", name: "离线临时屏" });
+      const offEphId = extractScreenId(resultText(offCreate), "ep-");
+      desktopd.setManagedApps(offEphId, ["offline-gui"]);
+      await hob.runtime.desktopScreens.refreshHealth();
+      desktopd.setOffline(true);
+
+      const offClose = await screenTool.execute("c-off-close", { action: "close", screen_id: offEphId });
+      expect(resultText(offClose)).toContain("已关闭");
+      expect(hob.runtime.desktopScreens.resolve(offEphId)).toBeUndefined();
+
+      // 模拟重连并执行 reconcile：应携带 ?force=1 补删远端屏幕
+      desktopd.requests.length = 0;
+      desktopd.setOffline(false);
+      await hob.runtime.desktopScreens.refreshHealth();
+      await hob.runtime.desktopScreens.reconcile();
+      expect(
+        desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${offEphId}` && r.search === "?force=1"),
+      ).toBe(true);
+
+      // 3. 长期屏 named：有运行中常驻应用时，预检拦截不出卡；出卡后再起应用，确认答复 A 也 409 拦截；停掉应用后不带 ?force=1 删除
+      const namedCreate = await screenTool.execute("c-named", { action: "create", kind: "named", name: "常驻办公屏" });
+      const namedId = extractScreenId(resultText(namedCreate), "sc-");
+      desktopd.setManagedApps(namedId, ["thunderbird"]);
+
+      const preBlocked = await screenTool.execute("c-named-pre", { action: "close", screen_id: namedId });
+      expect(resultText(preBlocked)).toContain("常驻应用");
+      expect(hob.runtime.store.pendingApprovals().filter((a) => a.desktopScreenDelete?.screenId === namedId)).toHaveLength(0);
+
+      desktopd.setManagedApps(namedId, []);
+      const askDel = await screenTool.execute("c-named-ask", { action: "close", screen_id: namedId });
+      expect(resultText(askDel)).toContain("确认");
+      const delCard = hob.runtime.store.pendingApprovals().find((a) => a.desktopScreenDelete?.screenId === namedId)!;
+      expect(delCard).toBeDefined();
+
+      // 出卡后再起常驻应用：答复 A 仍被 409 拦截，且绝不带 ?force=1
+      desktopd.setManagedApps(namedId, ["late-app"]);
+      const blockedAns = await answerApproval(hob.runtime, delCard.id, { key: "A" });
+      expect(blockedAns.status).toBe(409);
+      expect(hob.runtime.desktopScreens.resolve(namedId)?.id).toBe(namedId);
+      expect(desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${namedId}`)).toBe(false);
+
+      // 停掉应用后答复 A：正常删除且不带 ?force=1
+      desktopd.setManagedApps(namedId, []);
+      hob.faux.setResponses([text("已收到删除结果")]);
+      const okAns = await answerApproval(hob.runtime, delCard.id, { key: "A" });
+      expect(okAns.status).toBe(200);
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.desktopScreens.resolve(namedId)).toBeUndefined();
+      expect(
+        desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${namedId}` && r.search === ""),
+      ).toBe(true);
+      await routerSession.dispose();
+
+      // 4. Worker 关闭自己创建的临时屏（带运行中常驻应用）：允许级联 ?force=1 删除
+      let workerEphId = "";
+      let releaseWorker!: () => void;
+      const workerGate = new Promise<void>((resolve) => { releaseWorker = resolve; });
+      hob.faux.setResponses([
+        async () => {
+          await workerGate;
+          return call("desktop_screen", { action: "close", screen_id: workerEphId });
+        },
+        call("report", { outcome: "done", result: "Worker 已关闭带应用的临时屏" }),
+        text("完成"),
+      ]);
+      const workerJob = await hob.runtime.jobs.start("hob", {
+        title: "Worker关带应用临时屏",
+        instruction: "测试 Worker 关闭临时屏",
+        desktop: { mode: "ephemeral", loginIsolation: "shared" },
+      });
+      workerEphId = workerJob.desktop!.screenId!;
+      desktopd.setManagedApps(workerEphId, ["worker-gui"]);
+      releaseWorker();
+      await hob.runtime.jobs.waitIdle();
+      await hob.runtime.router.waitIdle("hob");
+      expect(hob.runtime.store.job(workerJob.id)?.status).toBe("done");
+      expect(hob.runtime.desktopScreens.resolve(workerEphId)).toBeUndefined();
+      expect(
+        desktopd.requests.some((r) => r.method === "DELETE" && r.pathname === `/api/screens/${workerEphId}` && r.search === "?force=1"),
+      ).toBe(true);
+
+      // 5. 群综合与群话题同时暴露 desktop_screen / desktop_files / desktop_exec / desktop_app / login，无遗漏无重复
+      const grp = hob.runtime.groups.create({
+        name: "全能力群",
+        purpose: "验证合并后群工具共存",
+        ownerId: "hob",
+        members: ["hob", "coder"],
+      });
+      const grpTopic = hob.runtime.groups.createTopic(grp.id, "桌面子话题");
+
+      const opened: Array<{ file: string; allowed: string[]; custom: string[] }> = [];
+      const originalOpen = hob.runtime.pi.open.bind(hob.runtime.pi);
+      vi.spyOn(hob.runtime.pi, "open").mockImplementation(async (options) => {
+        opened.push({
+          file: options.file,
+          allowed: [...(options.tools ?? [])],
+          custom: (options.customTools ?? []).map((t) => t.name),
+        });
+        return originalOpen(options);
+      });
+
+      await hob.runtime.router.ensure("hob", { groupId: grp.id });
+      await hob.runtime.router.ensure("hob", { groupId: grpTopic.id });
+
+      const groupSession = opened.find((o) => o.file.includes(`/groups/${grp.id}/`))!;
+      const topicSession = opened.find((o) => o.file.includes(`/groups/${grpTopic.id}/`))!;
+      expect(groupSession).toBeDefined();
+      expect(topicSession).toBeDefined();
+
+      const expectedTools = ["desktop_screen", "desktop_files", "desktop_exec", "desktop_app", "login"];
+      for (const session of [groupSession, topicSession]) {
+        expect(session.allowed).toEqual(expect.arrayContaining(expectedTools));
+        expect(session.custom).toEqual(expect.arrayContaining(expectedTools));
+        for (const name of expectedTools) {
+          expect(session.allowed.filter((n) => n === name), `duplicate allowed tool ${name}`).toHaveLength(1);
+          expect(session.custom.filter((n) => n === name), `duplicate custom tool ${name}`).toHaveLength(1);
+        }
+      }
+    } finally {
+      hob.close();
+      await desktopd.close();
+    }
   });
 });

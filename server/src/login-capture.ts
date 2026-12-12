@@ -319,6 +319,17 @@ export function loginCaptureReady(runtime: HobRuntime, approvalId: string): bool
   return watchers.get(runtime)?.get(approvalId)?.isReady === true;
 }
 
+/** 停掉单个审批卡对应的登录抓取并清掉内存里的临时密码（审批失效或任务终止时调用）。 */
+export function stopLoginCaptureForApproval(runtime: HobRuntime, approvalId: string): void {
+  const active = watchers.get(runtime);
+  const watcher = active?.get(approvalId);
+  if (watcher) {
+    active?.delete(approvalId);
+    watcher.stop();
+  }
+  captured.get(runtime)?.delete(approvalId);
+}
+
 /** 停掉所有盯着浏览器的会话（测试收尾、进程退出）。 */
 export function stopLoginCaptures(runtime: HobRuntime): void {
   for (const watcher of watchers.get(runtime)?.values() ?? []) watcher.stop();
@@ -335,61 +346,94 @@ export type LoginCaptureResult = { status: number; body: Record<string, unknown>
 export async function answerLoginCapture(runtime: HobRuntime, approvalId: string, input: LoginCaptureAnswer): Promise<LoginCaptureResult> {
   const approval = runtime.store.approval(approvalId);
   if (!approval) return { status: 404, body: { error: "审批不存在" } };
-  if (approval.status !== "pending") return { status: 409, body: { error: "这个审批已答复" } };
-  const capture = approval.login?.capture;
-  if (!capture || !isSelfLoginCard(approval)) return { status: 400, body: { error: "这张卡没有要保存的登录" } };
-  const store = capturedStore(runtime);
-  const entry = store.get(approvalId);
-  if (!entry || Date.now() - entry.at > CAPTURE_TTL) {
-    store.delete(approvalId);
-    return { status: 400, body: { error: "这次登录的信息已经过期，重新登录一次。" } };
+  if (approval.status !== "pending") {
+    return { status: 409, body: { error: approval.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
   }
-  if (input.action === "dismiss") {
-    store.delete(approvalId);
-    publishCapture(runtime, approval, { host: capture.host, username: capture.username, providers: capture.providers, ...(capture.existing ? { existing: capture.existing } : {}), state: "dismissed" });
-    return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
+  const ownerJobId = approval.source === "job" ? approval.jobId : undefined;
+  if (ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId)) {
+    runtime.jobs.expireApproval(approval.id);
+    return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
   }
-  const username = typeof input.username === "string" ? input.username.trim() : capture.username;
-  const notes = typeof input.notes === "string" ? input.notes.trim() : "";
-  if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
-  const providers = runtime.plugins.credentialProviders(approval.assistantId, "save");
-  const wanted = input.provider ?? capture.existing?.provider ?? capture.providers[0]?.provider;
-  const provider = providers.find((item) => item.pluginId === wanted);
-  if (!provider) {
-    publishCapture(runtime, approval, { ...capture, state: "failed", error: t("{provider} 的凭据保存工具现在不可用。", { provider: capture.providers.find((item) => item.provider === wanted)?.providerName ?? wanted ?? "" }) });
-    return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
+  const release = runtime.jobs?.beginApprovalAnswer?.(approval.id, ownerJobId);
+  if (release === null) {
+    return { status: 409, body: { error: t("这个审批正在处理中") } };
   }
-  const matching = await findMatchingCredential(runtime, approval.assistantId, provider.pluginId, entry.pageUrl, capture.host, username).catch(() => undefined);
-  const existing = matching
-    ? { id: matching.id, name: matching.name, uris: matching.uris.map(credentialUriText) }
-    : capture.existing && capture.existing.provider === provider.pluginId && username === capture.username
-      ? capture.existing
-      : undefined;
-  const name = existing?.name || siteNameOf(approval.login!.site, capture.host);
-  const uris = existing?.uris.length ? existing.uris : [savedUriFor(capture.host, entry.pageUrl)];
-  let next: LoginCapture;
   try {
-    await runtime.plugins.callCredential(provider, {
-      ...(existing ? { id: existing.id } : {}),
-      name,
-      uris,
-      username,
-      password: entry.password,
-      // 用户没写备注就不传：更新已有条目时保留原来的备注
-      ...(notes ? { notes } : {}),
-    });
-    store.delete(approvalId);
-    next = {
-      ...capture,
-      username,
-      provider: provider.pluginId,
-      providerName: provider.providerName,
-      state: "saved",
-      result: existing ? t("已更新{provider}里的密码", { provider: provider.providerName }) : t("已存进{provider}", { provider: provider.providerName }),
-    };
-  } catch (error) {
-    next = { ...capture, username, state: "failed", error: t("{provider} 没有保存：{error}", { provider: provider.providerName, error: hideSecrets(error, [entry.password]) }) };
+    const latest = runtime.store.approval(approvalId);
+    if (!latest || latest.status !== "pending") {
+      return { status: 409, body: { error: latest?.status === "expired" ? t("这个审批已失效") : "这个审批已答复" } };
+    }
+    if (ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId)) {
+      runtime.jobs.expireApproval(latest.id);
+      return { status: 409, body: { error: t("关联任务已结束，这个审批已失效") } };
+    }
+    const capture = latest.login?.capture;
+    if (!capture || !isSelfLoginCard(latest)) return { status: 400, body: { error: "这张卡没有要保存的登录" } };
+    const store = capturedStore(runtime);
+    const entry = store.get(approvalId);
+    if (!entry || Date.now() - entry.at > CAPTURE_TTL) {
+      store.delete(approvalId);
+      return { status: 400, body: { error: "这次登录的信息已经过期，重新登录一次。" } };
+    }
+    if (input.action === "dismiss") {
+      store.delete(approvalId);
+      publishCapture(runtime, latest, { host: capture.host, username: capture.username, providers: capture.providers, ...(capture.existing ? { existing: capture.existing } : {}), state: "dismissed" });
+      return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
+    }
+    const username = typeof input.username === "string" ? input.username.trim() : capture.username;
+    const notes = typeof input.notes === "string" ? input.notes.trim() : "";
+    if (notes.length > MAX_LOGIN_NOTES) return { status: 400, body: { error: t("备注最多 {n} 字", { n: MAX_LOGIN_NOTES }) } };
+    const providers = runtime.plugins.credentialProviders(latest.assistantId, "save");
+    const wanted = input.provider ?? capture.existing?.provider ?? capture.providers[0]?.provider;
+    const provider = providers.find((item) => item.pluginId === wanted);
+    if (!provider) {
+      publishCapture(runtime, latest, { ...capture, state: "failed", error: t("{provider} 的凭据保存工具现在不可用。", { provider: capture.providers.find((item) => item.provider === wanted)?.providerName ?? wanted ?? "" }) });
+      return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
+    }
+    const matching = await findMatchingCredential(runtime, latest.assistantId, provider.pluginId, entry.pageUrl, capture.host, username).catch(() => undefined);
+    const afterMatch = runtime.store.approval(approvalId);
+    if (!afterMatch || afterMatch.status !== "pending" || (ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId))) {
+      if (afterMatch?.status === "pending") runtime.jobs?.expireApproval?.(approvalId);
+      return { status: 409, body: { error: ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId) ? t("关联任务已结束，这个审批已失效") : t("这个审批已失效") } };
+    }
+    const existing = matching
+      ? { id: matching.id, name: matching.name, uris: matching.uris.map(credentialUriText) }
+      : capture.existing && capture.existing.provider === provider.pluginId && username === capture.username
+        ? capture.existing
+        : undefined;
+    const name = existing?.name || siteNameOf(latest.login!.site, capture.host);
+    const uris = existing?.uris.length ? existing.uris : [savedUriFor(capture.host, entry.pageUrl)];
+    let next: LoginCapture;
+    try {
+      await runtime.plugins.callCredential(provider, {
+        ...(existing ? { id: existing.id } : {}),
+        name,
+        uris,
+        username,
+        password: entry.password,
+        // 用户没写备注就不传：更新已有条目时保留原来的备注
+        ...(notes ? { notes } : {}),
+      });
+      store.delete(approvalId);
+      next = {
+        ...capture,
+        username,
+        provider: provider.pluginId,
+        providerName: provider.providerName,
+        state: "saved",
+        result: existing ? t("已更新{provider}里的密码", { provider: provider.providerName }) : t("已存进{provider}", { provider: provider.providerName }),
+      };
+    } catch (error) {
+      next = { ...capture, username, state: "failed", error: t("{provider} 没有保存：{error}", { provider: provider.providerName, error: hideSecrets(error, [entry.password]) }) };
+    }
+    const afterSave = runtime.store.approval(approvalId);
+    if (!afterSave || afterSave.status !== "pending" || (ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId))) {
+      if (afterSave?.status === "pending") runtime.jobs?.expireApproval?.(approvalId);
+      return { status: 409, body: { error: ownerJobId && runtime.jobs?.isStoppingOrEnded?.(ownerJobId) ? t("关联任务已结束，这个审批已失效") : t("这个审批已失效") } };
+    }
+    publishCapture(runtime, afterSave, next);
+    return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
+  } finally {
+    release?.();
   }
-  publishCapture(runtime, approval, next);
-  return { status: 200, body: { approval: runtime.store.approval(approvalId) } };
 }

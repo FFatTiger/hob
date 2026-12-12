@@ -701,6 +701,7 @@ export class JobManager {
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
       if (desktop) customTools.push(...desktop.tools());
+      if (desktop && abilities.exec) customTools.push(desktop.appTool());
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
     if (assistant?.primary) customTools.push(overviewTool(this.runtime));

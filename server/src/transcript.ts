@@ -204,6 +204,17 @@ export function toolTitle(
       const first = Array.isArray(args.actions) ? args.actions[0] as { type?: string } | undefined : undefined;
       return `${t("桌面 · {action}", { action: names[first?.type ?? ""] ?? "操作" })}`;
     }
+    case "desktop_app": {
+      const action = typeof args.action === "string" ? args.action : "";
+      const target = oneLine(String(args.name ?? args.id ?? ""), 60);
+      const label = action === "start" ? t("启动桌面应用")
+        : action === "stop" ? t("停止桌面应用")
+        : action === "restart" ? t("重启桌面应用")
+        : action === "remove" ? t("移除桌面应用")
+        : action === "logs" ? t("查看桌面应用日志")
+        : t("查看桌面应用");
+      return target ? t("{label}：{text}", { label, text: target }) : label;
+    }
     case "tool_search": return t("搜索可用工具：{query}", { query: oneLine(String(args.query ?? ""), 60) });
     case "list_mcp_resources": return t("列出 MCP 资源");
     case "list_mcp_resource_templates": return t("列出 MCP 资源模板");

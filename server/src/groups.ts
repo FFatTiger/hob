@@ -32,7 +32,7 @@ import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
 import { cardHistoryLine, cardTitle, validateCard } from "./cards.ts";
-import { cardIsInteractive, formatCardIssues, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
@@ -1479,21 +1479,22 @@ export class GroupManager {
     }
     const plain = replyPlainText(visible);
     turn.text = turn.text ? `${turn.text}\n${plain}` : plain;
-    const cards = this.inlineCards(gid, assistantId, visible);
+    const { cards, interactive } = this.inlineCards(gid, assistantId, visible);
     const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.length ? { cards } : {}) }, id ?? this.nextId(gid));
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
-    return cards.some(Boolean);
+    return interactive;
   }
 
-  /** 回复正文里的卡片：要用户操作的那几张建记录（记下群 id，操作回到这个群），返回写到条目上的 cards；写法问题记给模型。 */
-  private inlineCards(gid: string, assistantId: string, text: string): (string | null)[] {
+  /** 回复正文里的卡片：问题卡、快捷提问、活卡片都建记录（记下群 id，操作回到这个群）；只有问题卡/快捷提问算停下等用户。 */
+  private inlineCards(gid: string, assistantId: string, text: string): { cards: (string | null)[]; interactive: boolean } {
     const parsed = parseReply(text);
     const cardSegments = parsed.segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
-    if (!cardSegments.length) return [];
+    if (!cardSegments.length) return { cards: [], interactive: false };
+    let interactive = false;
     const cards = cardSegments.map((segment) => {
-      if (!cardIsInteractive(segment.card)) return null;
+      if (!cardNeedsRecord(segment.card)) return null;
       const validated = validateCard(segment.card);
       const record: CardRecord = {
         id: newId("c-"),
@@ -1506,12 +1507,15 @@ export class GroupManager {
       const safe = redactDeep(record);
       this.store.saveCard(safe);
       this.bus.emit({ type: "card", card: safe });
-      pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: record.id, place: { groupId: gid }, title: cardTitle(record.card) });
+      if (cardIsInteractive(segment.card)) {
+        interactive = true;
+        pushInteractiveCard({ push: this.runtime.push, store: this.store }, { assistantId, cardId: record.id, place: { groupId: gid }, title: cardTitle(record.card) });
+      }
       return record.id;
     });
     const note = formatCardIssues(parsed.issues);
     if (note) void this.runtime.router.remember(assistantId, note, { groupId: gid }).catch((error) => console.error("记卡片写法问题失败：", error));
-    return cards;
+    return { cards, interactive };
   }
 
   /** 卡片、文件、图片从会话落进时间线：发言人是这个成员，id 照 g-N 分配。 */

@@ -5,7 +5,8 @@ import { faceById } from "../../shared/faces.ts";
 import { spriteForFace } from "./faces.ts";
 import { ensureFacePicture } from "./avatar-auto.ts";
 import { EMBLEM_MAX, clampLookText } from "../../shared/look.ts";
-import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import type { AnswerApprovalBody, Approval, ApprovalAnswer, ApprovalQuestion, Assistant, CardActionRequest, CardActionResult, CardElement, CardRecord, CardValuesRequest, Draft, FillLoginCandidate, LoginEntryApproval } from "../../shared/types.ts";
+import { cardIsQuickChoice } from "../../shared/inline-cards.ts";
 import { newId, slugify } from "./ids.ts";
 import { placeOf } from "./place.ts";
 import { checkAssistantModels } from "./models.ts";
@@ -162,6 +163,24 @@ function cardValue(value: unknown): string {
   return String(value);
 }
 
+const CUSTOM_OPTION_VALUE = "__hob_custom__";
+
+function cardDefaultValues(card: CardRecord): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const element of cardElements(card)) {
+    const raw = element as unknown as Record<string, unknown>;
+    if (typeof raw.name !== "string" || !raw.name) continue;
+    if (element.tag === "input" && raw.default_value !== undefined) values[raw.name] = raw.default_value;
+    else if (element.tag === "select_static" && raw.initial_option !== undefined) values[raw.name] = raw.initial_option;
+    else if (element.tag === "multi_select_static" && Array.isArray(raw.initial_options)) values[raw.name] = [...raw.initial_options];
+    else if (["date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
+      const init = raw.initial_date ?? raw.initial_time ?? raw.initial_datetime;
+      if (init !== undefined) values[raw.name] = init;
+    } else if (element.tag === "checker" && raw.checked !== undefined) values[raw.name] = raw.checked;
+  }
+  return values;
+}
+
 function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
   return cardElements(card)
     .filter((element) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag))
@@ -169,7 +188,14 @@ function cardFormFields(card: CardRecord, values: Record<string, unknown>): stri
       const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
       if (typeof raw.name !== "string" || !raw.name) return [];
       const label = cardText(raw.label) || cardText(raw.text) || raw.name;
-      return [`- ${label}：${cardValue(values[raw.name])}`];
+      const val = values[raw.name];
+      if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
+        return [`- ${label}：${cardValue(values[`${raw.name}__custom`])}`];
+      }
+      if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
+        return [`- ${label}：${cardOption(card, raw.name, val)}`];
+      }
+      return [`- ${label}：${cardValue(val)}`];
     });
 }
 
@@ -351,7 +377,104 @@ async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: 
   }
 }
 
-/** 用户操作助手发的卡片：锁卡、保存结果，并以事件消息回到原来的助手。 */
+export function cardFieldLabel(card: CardRecord, name: string): string {
+  if (name.endsWith("__custom")) {
+    const base = name.slice(0, -8);
+    const label = cardField(card, base)?.label ?? base;
+    return `${label}（自定义）`;
+  }
+  return cardField(card, name)?.label ?? name;
+}
+
+export function formatCardFieldValue(card: CardRecord, name: string, value: unknown): string {
+  const element = cardField(card, name)?.element;
+  if (element && ["select_static", "multi_select_static", "overflow"].includes(element.tag)) {
+    return cardOption(card, name, value);
+  }
+  return cardValue(value);
+}
+
+function validateCardFieldValue(card: CardRecord, name: string, value: unknown): string | undefined {
+  if (name.endsWith("__custom")) {
+    const baseName = name.slice(0, -8);
+    const base = cardField(card, baseName)?.element;
+    if (!base || base.tag !== "select_static" || !base.allow_custom) return `卡片字段「${name}」不存在`;
+    if (typeof value !== "string") return `卡片字段「${name}」的值无效`;
+    return undefined;
+  }
+  const element = cardField(card, name)?.element;
+  if (!element) return `卡片字段「${name}」不存在`;
+  switch (element.tag) {
+    case "checker":
+      if (typeof value !== "boolean") return `卡片字段「${name}」需要布尔值`;
+      return undefined;
+    case "multi_select_static":
+      if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) return `卡片字段「${name}」需要字符串数组`;
+      return undefined;
+    case "select_static":
+    case "overflow":
+    case "date_picker":
+    case "picker_time":
+    case "picker_datetime":
+      if (typeof value !== "string") return `卡片字段「${name}」需要字符串`;
+      return undefined;
+    case "input":
+      if (element.input_type === "number") {
+        if (value === "" || typeof value === "number") return undefined;
+        if (typeof value === "string" && Number.isFinite(Number(value))) return undefined;
+        return `卡片字段「${name}」需要数字`;
+      }
+      if (typeof value !== "string" && typeof value !== "number") return `卡片字段「${name}」的值无效`;
+      return undefined;
+    default:
+      return `卡片字段「${name}」不支持修改`;
+  }
+}
+
+/** 保存助手卡片的字段值：只存值并同步给其他设备，不叫醒模型。 */
+export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardValuesRequest): ActionResult {
+  const { store, bus } = runtime;
+  const record = store.card(cardId);
+  if (!record) return { status: 404, body: { error: "卡片不存在" } };
+  if (record.owner.type !== "assistant" || record.secret) return { status: 400, body: { error: "这张卡片不支持保存字段值" } };
+  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
+  if (!input || !recordObject(input.values)) return { status: 400, body: { error: "卡片字段值无效" } };
+
+  const entries = Object.entries(input.values);
+  for (const [name, value] of entries) {
+    const error = validateCardFieldValue(record, name, value);
+    if (error) return { status: 400, body: { error } };
+  }
+
+  const now = new Date().toISOString();
+  const defaults = cardDefaultValues(record);
+  const prevValues = record.values ?? {};
+  const nextValues: Record<string, unknown> = { ...prevValues };
+  const nextEditedAt: Record<string, string> = { ...(record.valuesEditedAt ?? {}) };
+  let changed = false;
+  for (const [name, value] of entries) {
+    const effectivePrev = Object.prototype.hasOwnProperty.call(prevValues, name) ? prevValues[name] : defaults[name];
+    if (JSON.stringify(effectivePrev) !== JSON.stringify(value)) {
+      nextValues[name] = value;
+      nextEditedAt[name] = now;
+      changed = true;
+    }
+  }
+  if (!changed) return { status: 200, body: { card: record } };
+
+  const updated: CardRecord = {
+    ...record,
+    values: nextValues,
+    valuesUpdatedAt: now,
+    valuesEditedAt: nextEditedAt,
+    updatedAt: now,
+  };
+  store.saveCard(updated);
+  bus.emit({ type: "card", card: updated });
+  return { status: 200, body: { card: updated } };
+}
+
+/** 用户操作助手发的卡片：按按钮（或快捷提问点选项）时锁卡、带上整张卡的值，并以事件消息回到原来的助手。 */
 export async function answerCard(runtime: HobRuntime, cardId: string, input: CardActionRequest): Promise<ActionResult> {
   const { store, bus, router } = runtime;
   const record = store.card(cardId);
@@ -366,28 +489,54 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const name = typeof action.name === "string" ? action.name : undefined;
   const title = cardTitle(record.card) || "未命名卡片";
   const fields = input.form_value && typeof input.form_value === "object" ? input.form_value : undefined;
+  const now = new Date().toISOString();
   let text: string;
   let result: CardActionResult;
-  if (tag === "button" && fields) {
+  let mergedValues: Record<string, unknown> | undefined = record.values;
+  if (tag === "button") {
     const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "提交";
-    const lines = cardFormFields(record, fields);
-    text = `用户在卡片「${title}」上点了「${buttonText}」，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
-    result = { action, ...(input.button_text ? { buttonText: input.button_text } : { buttonText }), fields };
-  } else if (tag === "button") {
-    const buttonText = input.button_text || (typeof action.text === "string" ? action.text : undefined) || name || "按钮";
-    text = `用户在卡片「${title}」上点了「${buttonText}」。`;
-    result = { action, buttonText };
-  } else if (["select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow", "input"].includes(tag)) {
+    const defaults = cardDefaultValues(record);
+    const combined = { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    const hasFields = Object.keys(combined).length > 0 || cardElements(record).some((el) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(el.tag));
+    if (hasFields) {
+      mergedValues = combined;
+      const lines = cardFormFields(record, combined);
+      text = `用户在卡片「${title}」上点了「${buttonText}」，填写的内容：${lines.length ? `\n${lines.join("\n")}` : ""}`;
+      result = { action, buttonText, fields: combined, values: combined };
+    } else {
+      text = `用户在卡片「${title}」上点了「${buttonText}」。`;
+      result = { action, buttonText };
+    }
+  } else if (tag === "select_static" && cardIsQuickChoice(record.card)) {
     const field = cardField(record, name);
     if (!field) return { status: 400, body: { error: "卡片操作的字段不存在" } };
-    const rawValue = action.option ?? action.options ?? action.value ?? action.checked;
-    const selected = ["select_static", "multi_select_static", "overflow"].includes(tag) ? cardOption(record, name, rawValue) : cardValue(rawValue);
+    const rawValue = action.option ?? action.value;
+    const isCustom = rawValue === CUSTOM_OPTION_VALUE;
+    const customText = isCustom && name && typeof fields?.[`${name}__custom`] === "string" ? String(fields[`${name}__custom`]).trim() : "";
+    const selected = isCustom ? (customText || "（没填）") : cardOption(record, name, rawValue);
     text = `用户在卡片「${title}」的「${field.label}」里选了「${selected}」。`;
-    result = { action, fields: name ? { [name]: rawValue } : undefined };
+    const nextVals: Record<string, unknown> = { ...(record.values ?? {}) };
+    if (name) {
+      nextVals[name] = rawValue;
+      if (isCustom) nextVals[`${name}__custom`] = customText;
+    }
+    mergedValues = name ? nextVals : record.values;
+    result = {
+      action,
+      fields: name ? { [name]: selected } : undefined,
+      values: name ? (isCustom ? { [name]: CUSTOM_OPTION_VALUE, [`${name}__custom`]: customText } : { [name]: rawValue }) : undefined,
+    };
   } else {
     return { status: 400, body: { error: "卡片操作类型无效" } };
   }
-  const answered: CardRecord = { ...record, status: "done", result, updatedAt: new Date().toISOString() };
+  const answered: CardRecord = {
+    ...record,
+    status: "done",
+    ...(mergedValues ? { values: mergedValues } : {}),
+    valuesSeenAt: now,
+    result,
+    updatedAt: now,
+  };
   store.saveCard(answered);
   bus.emit({ type: "card", card: answered });
   try {

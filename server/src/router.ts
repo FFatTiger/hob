@@ -48,7 +48,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle, prepareCardActions, validateCard } from "./cards.ts";
-import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
+import { cardFieldLabel, formatBoundedCardValue, formatCardFieldValue } from "./actions.ts";
 import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
@@ -2481,15 +2481,25 @@ export class RouterManager {
         .filter(([, at]) => at > lastSeen)
         .sort((a, b) => a[1].localeCompare(b[1]));
       if (!changed.length) continue;
-      const maxAt = changed[changed.length - 1]![1];
       const values = card.values ?? {};
-      const parts = changed.map(([fieldName, at]) => {
-        const label = cardFieldLabel(card, fieldName);
-        const val = formatCardFieldValue(card, fieldName, values[fieldName]);
-        return `${label}（${fieldName}）= ${val}（${clock(at)}）`;
+      const filtered = changed.filter(([fieldName]) => {
+        if (!fieldName.endsWith("__custom")) return true;
+        const baseName = fieldName.slice(0, -8);
+        return values[baseName] === "__custom__";
       });
-      const title = cardTitle(card.card) || "未命名卡片";
-      lines.push(`- 卡片「${title}」（${card.id}）：${parts.join("；")}`);
+      if (!filtered.length) continue;
+      const maxAt = filtered[filtered.length - 1]![1];
+      const title = (cardTitle(card.card) || "未命名卡片").replace(/[\r\n]+/g, " ");
+      const fieldLines = filtered.map(([fieldName, at]) => {
+        const label = cardFieldLabel(card, fieldName).replace(/[\r\n]+/g, " ");
+        const rawVal = formatCardFieldValue(card, fieldName, values[fieldName]);
+        const bounded = formatBoundedCardValue(rawVal, "    ");
+        if (bounded.multiline) {
+          return `  - ${label}（${fieldName}）（${clock(at)}）=${bounded.text}`;
+        }
+        return `  - ${label}（${fieldName}）= ${bounded.text}（${clock(at)}）`;
+      });
+      lines.push(`- 卡片「${title}」（${card.id}）：\n${fieldLines.join("\n")}`);
       seen.push({ cardId: card.id, seenAt: maxAt });
     }
     if (!lines.length) return { text: "", seen: [] };

@@ -192,21 +192,60 @@ function cardDefaultValues(card: CardRecord): Record<string, unknown> {
   return values;
 }
 
+function dynamicCodeFence(text: string): string {
+  let maxRun = 2;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  return "`".repeat(maxRun + 1);
+}
+
+/** 格式化可能包含多行的字段值：单行直接返回，多行用自适应长度的代码围栏独立成块，避免与说明文字混在一起。 */
+export function formatBoundedCardValue(value: string, indent = "  "): { multiline: boolean; text: string } {
+  const normalized = value.replace(/\r\n?/g, "\n");
+  if (!normalized.includes("\n")) return { multiline: false, text: normalized };
+  const fence = dynamicCodeFence(normalized);
+  const body = normalized.split("\n").map((line) => `${indent}${line}`).join("\n");
+  return { multiline: true, text: `\n${indent}${fence}text\n${body}\n${indent}${fence}` };
+}
+
+/** 单选切回预设项后，清除遗留的 __custom 旧文字，避免进入草稿同步、结果快照或回执。 */
+function pruneStaleCustomValues(card: CardRecord, values: Record<string, unknown>, editedAt?: Record<string, string>): boolean {
+  let removed = false;
+  for (const element of cardElements(card)) {
+    if (element.tag !== "select_static" || !element.allow_custom || typeof element.name !== "string" || !element.name) continue;
+    const customKey = `${element.name}__custom`;
+    if (values[element.name] !== CUSTOM_OPTION_VALUE) {
+      if (Object.prototype.hasOwnProperty.call(values, customKey)) {
+        delete values[customKey];
+        removed = true;
+      }
+      if (editedAt && Object.prototype.hasOwnProperty.call(editedAt, customKey)) {
+        delete editedAt[customKey];
+      }
+    }
+  }
+  return removed;
+}
+
 function cardFormFields(card: CardRecord, values: Record<string, unknown>): string[] {
   return cardElements(card)
     .filter((element) => ["input", "select_static", "multi_select_static", "date_picker", "picker_time", "picker_datetime", "checker", "overflow"].includes(element.tag))
     .flatMap((element) => {
       const raw = element as unknown as { name?: unknown; label?: unknown; text?: unknown };
       if (typeof raw.name !== "string" || !raw.name) return [];
-      const label = cardText(raw.label) || cardText(raw.text) || raw.name;
+      const label = (cardText(raw.label) || cardText(raw.text) || raw.name).replace(/[\r\n]+/g, " ");
       const val = values[raw.name];
+      let rendered: string;
       if (element.tag === "select_static" && val === CUSTOM_OPTION_VALUE) {
-        return [`- ${label}：${cardValue(values[`${raw.name}__custom`])}`];
+        rendered = cardValue(values[`${raw.name}__custom`]);
+      } else if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
+        rendered = cardOption(card, raw.name, val);
+      } else {
+        rendered = cardValue(val);
       }
-      if (["select_static", "multi_select_static", "overflow"].includes(element.tag) && val !== undefined && val !== null && val !== "") {
-        return [`- ${label}：${cardOption(card, raw.name, val)}`];
-      }
-      return [`- ${label}：${cardValue(val)}`];
+      const bounded = formatBoundedCardValue(rendered, "  ");
+      return [bounded.multiline ? `- ${label}：${bounded.text}` : `- ${label}：${bounded.text}`];
     });
 }
 
@@ -581,6 +620,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
       changed = true;
     }
   }
+  if (pruneStaleCustomValues(record, nextValues, nextEditedAt)) changed = true;
   if (!changed) return { status: 200, body: { card: record } };
 
   const updated: CardRecord = {
@@ -701,6 +741,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
     const combined = input.version !== undefined && fields !== undefined
       ? { ...fields }
       : { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    pruneStaleCustomValues(record, combined);
     if (descriptor.submit) {
       const submitError = validateCardSubmitRequired(record, combined);
       if (submitError) return { status: 400, body: { error: submitError } };
@@ -739,6 +780,7 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
     if (fieldName) {
       nextVals[fieldName] = rawValue;
       if (isCustom) nextVals[`${fieldName}__custom`] = customText;
+      else delete nextVals[`${fieldName}__custom`];
     }
     mergedValues = fieldName ? nextVals : record.values;
     result = {

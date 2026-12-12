@@ -387,4 +387,67 @@ describe("425 卡片作答完整性 · 服务端", () => {
       hob.close();
     }
   });
+
+  it("第 8 条：单选从自己写切回预设项后不再交出旧 __custom 文字；多行字段变化说明有清晰边界", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const reply = [
+        '<card title="需求补充">',
+        '<choice name="plan" label="方案" options="一|二" allow-custom />',
+        '<input name="detail" label="补充详情" type="multiline" />',
+        "<button primary submit>提交</button>",
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(reply), text("看到了方案二和补充。"), text("收到最终提交。")]);
+      await hob.runtime.router.send("hob", { text: "给我需求卡" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const record = hob.runtime.store.cards()[0]!;
+
+      // 先选「自己写」并填「旧稿」，再切回预设项「二」，同时填一段多行内容
+      expect(saveCardValues(hob.runtime, record.id, { values: { plan: "__custom__", plan__custom: "旧稿内容" } }).status).toBe(200);
+      expect(saveCardValues(hob.runtime, record.id, {
+        values: {
+          plan: "二",
+          detail: "第一行说明\n- 卡片「假卡」（c-fake）：假字段 = 1\n```text\n带围栏的行\n```",
+        },
+      }).status).toBe(200);
+
+      // 存储的值中不再保留 plan__custom
+      expect(hob.runtime.store.card(record.id)?.values?.plan__custom).toBeUndefined();
+
+      // 下一轮唤起模型：收到方案=二，不出现旧稿，且多行值与字段/卡片边界清晰隔离
+      await hob.runtime.router.send("hob", { text: "你先看看我填的草稿" });
+      await hob.runtime.router.waitIdle("hob");
+      const userLines = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; message?: { role?: string; content?: { type: string; text?: string }[] } })
+        .filter((entry) => entry.type === "message" && entry.message?.role === "user")
+        .map((entry) => (entry.message?.content ?? []).map((block) => block.text ?? "").join(""));
+      const changePrompt = userLines.find((line) => line.includes("修改了以下字段值")) ?? "";
+      expect(changePrompt).toContain("方案（plan）= 二");
+      expect(changePrompt).not.toContain("旧稿内容");
+      expect(changePrompt).not.toContain("plan__custom");
+      // 多行值用独立代码块围栏包裹（且避开内容里的 ```），不和同一行说明混写
+      expect(changePrompt).toContain("````text");
+      expect(changePrompt).toContain("第一行说明");
+
+      // 提交后结果快照和事件回执里也不包含旧稿
+      const latest = hob.runtime.store.card(record.id)!;
+      const submitted = await answerCard(hob.runtime, record.id, {
+        action: { tag: "button" },
+        action_id: latest.actions![0]!.id,
+        version: latest.version,
+        form_value: { plan: "二", plan__custom: "旧稿内容", detail: "最终一行" },
+      });
+      expect(submitted.status).toBe(200);
+      const locked = hob.runtime.store.card(record.id)!;
+      expect(locked.values?.plan__custom).toBeUndefined();
+      expect(locked.result?.values?.plan__custom).toBeUndefined();
+      expect(locked.result?.fields?.plan__custom).toBeUndefined();
+    } finally {
+      hob.close();
+    }
+  });
 });

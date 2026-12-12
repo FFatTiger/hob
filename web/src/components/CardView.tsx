@@ -1555,12 +1555,26 @@ export function CardView({
       submitRetryRef.current = null;
       setSubmitFailure(null);
     }
-    setValues((current) => ({ ...current, [name]: value }));
+    const clearCustomKey = value !== CUSTOM_OPTION_VALUE && !name.endsWith("__custom")
+      ? `${name}__custom`
+      : undefined;
+    setValues((current) => {
+      const next = { ...current, [name]: value };
+      if (clearCustomKey && Object.prototype.hasOwnProperty.call(next, clearCustomKey)) {
+        delete next[clearCustomKey];
+      }
+      return next;
+    });
     setErrors((current) => { const next = { ...current }; delete next[name]; return next; });
     if (persistValues && record.status === "open") {
       fieldEditSeqRef.current[name] = ++editSeqRef.current;
       delete unsavedRef.current[name];
       pendingDirtyRef.current[name] = value;
+      if (clearCustomKey) {
+        delete fieldEditSeqRef.current[clearCustomKey];
+        delete unsavedRef.current[clearCustomKey];
+        delete pendingDirtyRef.current[clearCustomKey];
+      }
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = undefined;

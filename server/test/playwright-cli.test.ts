@@ -170,7 +170,7 @@ describe("playwright-cli", () => {
     const hob = makeHob();
     hob.runtime.settings.setDesktop(hob.runtime.settings.get().revision, { url: "http://127.0.0.1:1", enabled: true });
     writeSecret(hob.home, "desktop:token", "token");
-    vi.spyOn(hob.runtime.desktop, "request").mockResolvedValue(new Response("image"));
+    vi.spyOn(hob.runtime.desktop, "request").mockImplementation(async () => new Response("image"));
     const dir = join(hob.home, "assistants", "hob", "jobs", "t-test", "work", "screenshots");
     const session = new DesktopToolSession(hob.runtime, "hob", true, "截图", false, dir);
     try {

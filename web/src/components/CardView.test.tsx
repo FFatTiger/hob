@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
 
-vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => true) }));
+vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => true), saveCardValues: vi.fn(async () => true) }));
 
 import { approvalToCardRecord } from "../approval-card.ts";
 import { CardView } from "./CardView.tsx";
@@ -731,5 +731,103 @@ describe("CardView", () => {
     );
     expect(html.match(/68%/g)?.length).toBe(2); // 1 in title attr, 1 in visible pct-main (no duplicate val-sub)
     expect(html).not.toContain("hc-share-val-sub");
+  });
+
+  it("replaces header.badge with 已提交 on done question cards, shows saved values on live cards with hint, and renders quick-choice as buttons", () => {
+    const questionOpen: CardRecord = {
+      id: "c-q-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      values: { count: 4 },
+      card: {
+        schema: "2.0",
+        header: { title: "周末团建", badge: { text: "待你定", tone: "warning" } },
+        body: {
+          elements: [
+            { tag: "input", name: "count", label: "人数", input_type: "number", default_value: 2 },
+            { tag: "button", text: "确认方案", type: "primary_filled", form_action_type: "submit" },
+            { tag: "button", text: "暂缓", type: "default" },
+          ],
+        },
+      },
+    };
+    const openHtml = renderToStaticMarkup(<CardView record={questionOpen} fresh={false} bare />);
+    expect(openHtml).toContain("待你定");
+    expect(openHtml).not.toContain("已提交");
+    expect(openHtml).toContain('value="4"');
+    expect(openHtml).not.toContain("hc-live-hint");
+
+    const questionDone: CardRecord = {
+      ...questionOpen,
+      status: "done",
+      result: { action: { tag: "button" }, buttonText: "确认方案", fields: { count: 4 }, values: { count: 4 } },
+    };
+    const doneHtml = renderToStaticMarkup(<CardView record={questionDone} fresh={false} bare />);
+    expect(doneHtml).toContain("已提交");
+    expect(doneHtml).not.toContain("待你定");
+    expect(doneHtml).toContain('value="4"');
+    expect(doneHtml).toMatch(/class="hob-btn hob-btn-primary hc-btn-chosen"[^>]*disabled=""/);
+
+    const liveCard: CardRecord = {
+      id: "c-live-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      values: { water: true },
+      card: {
+        schema: "2.0",
+        header: { title: "露营装备清单" },
+        body: {
+          elements: [
+            { tag: "checker", name: "water", text: "饮用水", checked: false },
+            { tag: "checker", name: "lamp", text: "营地灯", checked: false },
+          ],
+        },
+      },
+    };
+    const liveHtml = renderToStaticMarkup(<CardView record={liveCard} fresh={false} bare />);
+    expect(liveHtml).toContain("hc-live-hint");
+    expect(liveHtml).toContain("改动会自动保存，助手下次回复时会看到");
+    expect(liveHtml).toContain('checked=""');
+
+    const quickCard: CardRecord = {
+      id: "c-quick-1",
+      owner: { type: "assistant", assistantId: "hob" },
+      status: "open",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      card: {
+        schema: "2.0",
+        header: { title: "选一家餐厅" },
+        body: {
+          elements: [
+            {
+              tag: "select_static",
+              name: "place",
+              label: "今晚去哪",
+              options: [{ text: "川菜馆", value: "川菜馆" }, { text: "面馆", value: "面馆" }],
+            },
+          ],
+        },
+      },
+    };
+    const quickOpenHtml = renderToStaticMarkup(<CardView record={quickCard} fresh={false} bare />);
+    expect(quickOpenHtml).toContain("hc-quick-choices");
+    expect(quickOpenHtml).toContain('<button type="button" class="hob-btn"');
+    expect(quickOpenHtml).not.toContain("hc-live-hint");
+
+    const quickDoneHtml = renderToStaticMarkup(
+      <CardView
+        record={{
+          ...quickCard,
+          status: "done",
+          result: { action: { tag: "select_static", name: "place", option: "面馆" }, fields: { place: "面馆" }, values: { place: "面馆" } },
+        }}
+        fresh={false}
+        bare
+      />,
+    );
+    expect(quickDoneHtml).toContain("已提交");
+    expect(quickDoneHtml).toMatch(/class="hob-btn hc-btn-chosen"[^>]*disabled=""[^>]*>.*?面馆<\/button>/);
   });
 });

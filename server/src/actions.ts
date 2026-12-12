@@ -163,7 +163,7 @@ function cardValue(value: unknown): string {
   return String(value);
 }
 
-const CUSTOM_OPTION_VALUE = "__hob_custom__";
+const CUSTOM_OPTION_VALUE = "__custom__";
 
 function cardDefaultValues(card: CardRecord): Record<string, unknown> {
   const values: Record<string, unknown> = {};

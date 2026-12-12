@@ -116,7 +116,7 @@ function mockSlice<T extends { id: string }>(all: T[], query?: ItemsQuery, defau
   return { slice: all.slice(start, end), hasMore: start > 0, hasMoreAfter: undefined as boolean | undefined };
 }
 import { currentLocale } from "../../shared/i18n.ts";
-import { parseReply } from "../../shared/inline-cards.ts";
+import { cardIsQuickChoice, parseReply } from "../../shared/inline-cards.ts";
 import { readGroupDefaultModel, readGroupMemberModel } from "../../shared/group-models.ts";
 import { allowAlwaysRuleText, matchesRememberRule } from "../../shared/rules.ts";
 import { formatConversationMarkdown, itemsToExportMessages, safeExportFilename } from "../../shared/export-markdown.ts";
@@ -7674,13 +7674,38 @@ export function createMock(scene: SceneId = "s1"): HobApi {
       pushItem("hob", { kind: "delegation", id: uid("item-"), at: next.createdAt, delegationId: next.id });
       pushItem(next.to, { kind: "user", id: uid("item-"), at: next.createdAt, text: next.text, from: { assistantId: "hob", name: "Hob", delegationId: next.id } });
     },
+    saveCardValues: async (cardId, values) => {
+      const card = db.cards[cardId];
+      if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.owner.type !== "assistant" || card.secret) throw new ApiError(400, "这张卡片不支持保存字段值");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
+      const now = new Date().toISOString();
+      card.values = { ...(card.values ?? {}), ...clone(values) };
+      card.valuesUpdatedAt = now;
+      card.updatedAt = now;
+      emit({ type: "card", card: clone(card) });
+      return { card: clone(card) };
+    },
     answerCard: async (cardId, action) => {
       const card = db.cards[cardId];
       if (!card) throw new ApiError(404, "卡片不存在");
+      if (card.status !== "open") throw new ApiError(409, "这张卡片已操作");
       if (cardId.includes("processing")) await new Promise((resolve) => setTimeout(resolve, 5_000));
+      if (card.owner.type === "assistant" && !card.secret) {
+        const tag = typeof action.action?.tag === "string" ? action.action.tag : "";
+        if (tag !== "button" && !(tag === "select_static" && cardIsQuickChoice(card.card))) {
+          throw new ApiError(400, "卡片操作类型无效");
+        }
+      }
+      const merged = { ...(card.values ?? {}), ...(action.form_value ? clone(action.form_value) : {}) };
       card.status = "done";
       card.updatedAt = new Date().toISOString();
-      card.result = { action: clone(action.action), ...(action.button_text ? { buttonText: action.button_text } : {}), ...(action.form_value ? { fields: clone(action.form_value) } : {}) };
+      if (Object.keys(merged).length) card.values = merged;
+      card.result = {
+        action: clone(action.action),
+        ...(action.button_text ? { buttonText: action.button_text } : {}),
+        ...(Object.keys(merged).length ? { fields: merged, values: merged } : {}),
+      };
       emit({ type: "card", card: clone(card) });
       return { card: clone(card) };
     },

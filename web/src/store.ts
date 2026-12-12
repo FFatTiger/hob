@@ -3508,6 +3508,19 @@ export async function answerCard(cardId: string, action: import("../../shared/ca
   }
 }
 
+export async function saveCardValues(cardId: string, values: Record<string, unknown>) {
+  const card = state.cards[cardId];
+  if (!card || card.status !== "open") return false;
+  try {
+    const result = await api.saveCardValues(cardId, values);
+    if (result.card) applyEvent({ type: "card", card: result.card });
+    return true;
+  } catch (e) {
+    set({ notice: t("保存失败：{error}", { error: errText(e) }) });
+    return false;
+  }
+}
+
 /** 登录卡上点「我自己登录」：同一张卡换成自己登录卡的样子，不先把它标成已答（卡还挂着等用户登完） */
 export async function switchLoginSelf(approvalId: string) {
   try {

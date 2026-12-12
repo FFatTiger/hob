@@ -1,9 +1,13 @@
+import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import type { Browser, Page } from "playwright-core";
 import { launchTestBrowser } from "./chrome.ts";
 import { CARDS_V2_ENTRIES } from "../src/mock-cards-v2.ts";
 import { validateCard } from "../../server/src/cards.ts";
+import { createApp } from "../../server/src/http.ts";
+import { attachWebSockets } from "../../server/src/main.ts";
+import { makeHob, text, waitFor } from "../../server/test/helpers.ts";
 
 const PHONE = { width: 390, height: 844 };
 const DESKTOP = { width: 1440, height: 900 };
@@ -238,6 +242,144 @@ describe("407 卡片样式与手机交互", () => {
       expect(await card.locator(".hc-checker input").isChecked()).toBe(false);
     } finally {
       await page.close();
+    }
+  }, TIMEOUT);
+
+  it("416 卡片三种形态：问题卡改值刷新不丢且按按钮定格、活卡片保存并跨页同步且不定格、快捷提问点选即交", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const app = createApp(hob.runtime, { home: hob.home });
+    const apiServer = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+    const detachWs = attachWebSockets(apiServer, hob.runtime);
+    let proxyVite: ViteDevServer | undefined;
+    try {
+      await new Promise<void>((resolve) => {
+        if (apiServer.listening) resolve();
+        else apiServer.once("listening", () => resolve());
+      });
+      const apiAddr = apiServer.address();
+      if (!apiAddr || typeof apiAddr === "string") throw new Error("API server address missing");
+      const apiTarget = `http://127.0.0.1:${apiAddr.port}`;
+      proxyVite = await createServer({
+        server: {
+          port: 0,
+          host: "127.0.0.1",
+          proxy: {
+            "/api": {
+              target: apiTarget,
+              changeOrigin: true,
+              ws: true,
+              configure: (proxy) => {
+                const forwardHost = (proxyReq: { setHeader: (name: string, value: string) => void }, req: { headers: { host?: string } }) => {
+                  if (req.headers.host) proxyReq.setHeader("x-forwarded-host", req.headers.host);
+                };
+                proxy.on("proxyReq", forwardHost);
+                proxy.on("proxyReqWs", forwardHost);
+              },
+            },
+          },
+        },
+      });
+      await proxyVite.listen();
+      const webAddr = proxyVite.httpServer!.address();
+      if (!webAddr || typeof webAddr === "string") throw new Error("Vite proxy port missing");
+      const url = `http://127.0.0.1:${webAddr.port}`;
+
+      const threeCardsReply = [
+        "先把这三张卡放这里：",
+        "",
+        '<card title="烘焙工作坊报名" subtitle="周六下午社区厨房" badge="待你定" tone="warning">',
+        '<input name="note" label="口味偏好" placeholder="少糖 / 坚果过敏等" />',
+        '<choice name="bread" label="想做什么" options="酸种欧包|碱水结|肉桂卷" default="酸种欧包" />',
+        '<toggle name="apron" label="需要现场借围裙" />',
+        "<button primary submit>确认报名</button>",
+        "<button>下次再参加</button>",
+        "</card>",
+        "",
+        '<card title="先发哪一份食谱">',
+        '<choice name="recipe" label="挑一个先看" options="零失败法棍|低温发酵吐司|家庭可颂" />',
+        "</card>",
+        "",
+        '<card title="揉面前准备清单">',
+        '<toggle name="flour" label="高筋面粉 500g 已称好" />',
+        '<toggle name="yeast" label="耐高糖酵母 5g" />',
+        '<toggle name="oven" label="烤箱已提前预热" />',
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(threeCardsReply), text("收到，已记录！"), text("好，食谱这就发给你。")]);
+      await hob.runtime.router.send("hob", { text: "准备周末烘焙工作坊" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 3);
+
+      const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
+      await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+      const page = await context.newPage();
+      const page2 = await context.newPage();
+      page.setDefaultTimeout(60_000);
+      page2.setDefaultTimeout(60_000);
+      try {
+        // 登录（两个页面共享同一 context 的登录 cookie）
+        const loginRes = await context.request.post(`${url}/api/login`, { data: { password: "test" } });
+        expect(loginRes.status()).toBe(200);
+        await page.goto(`${url}/#/chat/hob`, { waitUntil: "load" });
+        await page2.goto(`${url}/#/chat/hob`, { waitUntil: "load" });
+        await page.locator(".hc", { hasText: "烘焙工作坊报名" }).waitFor();
+        await page2.locator(".hc", { hasText: "揉面前准备清单" }).waitFor();
+
+        // 1. 问题卡：改字段不定格，刷新后值还在
+        const qCard = page.locator(".hc", { hasText: "烘焙工作坊报名" }).first();
+        expect(await qCard.locator(".hc-head").textContent()).toContain("待你定");
+        await qCard.locator('input[placeholder*="少糖"]').fill("少糖不要核桃");
+        await qCard.locator(".hob-chip", { hasText: "肉桂卷" }).click();
+        await qCard.locator(".hc-checker input").click();
+        await page.waitForTimeout(500);
+        expect(await qCard.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+
+        // 2. 活卡片：有底部提示、改了会保存、不定格，且另一页实时同步
+        const liveCard = page.locator(".hc", { hasText: "揉面前准备清单" }).first();
+        expect(await liveCard.locator(".hc-live-hint").textContent()).toContain("改动会自动保存，助手下次回复时会看到");
+        await liveCard.locator(".hc-checker", { hasText: "高筋面粉" }).locator("input").click();
+        await page.waitForTimeout(500);
+        expect(await liveCard.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+        const liveCardPage2 = page2.locator(".hc", { hasText: "揉面前准备清单" }).first();
+        await waitFor(async () => await liveCardPage2.locator(".hc-checker", { hasText: "高筋面粉" }).locator("input").isChecked(), 5000);
+
+        // 刷新页面：问题卡和活卡片的值都还在，且都没定格
+        await page.reload({ waitUntil: "load" });
+        const qCardReloaded = page.locator(".hc", { hasText: "烘焙工作坊报名" }).first();
+        await qCardReloaded.waitFor();
+        expect(await qCardReloaded.locator('input[placeholder*="少糖"]').inputValue()).toBe("少糖不要核桃");
+        expect(await qCardReloaded.locator(".hob-chip.on").textContent()).toContain("肉桂卷");
+        expect(await qCardReloaded.locator(".hc-checker input").isChecked()).toBe(true);
+        expect(await qCardReloaded.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+
+        const liveCardReloaded = page.locator(".hc", { hasText: "揉面前准备清单" }).first();
+        expect(await liveCardReloaded.locator(".hc-checker", { hasText: "高筋面粉" }).locator("input").isChecked()).toBe(true);
+        expect(await liveCardReloaded.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+
+        // 3. 问题卡按按钮定格：「已提交」顶替「待你定」，显示交上去的值和按下的按钮
+        await qCardReloaded.getByRole("button", { name: "确认报名" }).click();
+        await page.locator(".hc.hc-disabled", { hasText: "烘焙工作坊报名" }).waitFor();
+        const qHeadText = await qCardReloaded.locator(".hc-head").textContent();
+        expect(qHeadText).toContain("已提交");
+        expect(qHeadText).not.toContain("待你定");
+        expect(await qCardReloaded.locator(".hob-btn.hc-btn-chosen").textContent()).toContain("确认报名");
+        expect(await qCardReloaded.locator('input[placeholder*="少糖"]').inputValue()).toBe("少糖不要核桃");
+
+        // 4. 快捷提问：选项是按钮，点一下就交、定格并显示选中项
+        const quickCard = page.locator(".hc", { hasText: "先发哪一份食谱" }).first();
+        expect(await quickCard.locator(".hc-quick-choices .hob-btn").count()).toBe(3);
+        await quickCard.locator(".hc-quick-choices .hob-btn", { hasText: "低温发酵吐司" }).click();
+        await page.locator(".hc.hc-disabled", { hasText: "先发哪一份食谱" }).waitFor();
+        expect(await quickCard.locator(".hc-head").textContent()).toContain("已提交");
+        expect(await quickCard.locator(".hc-quick-choices .hob-btn.hc-btn-chosen").textContent()).toContain("低温发酵吐司");
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await proxyVite?.close();
+      detachWs();
+      apiServer.close();
+      hob.close();
     }
   }, TIMEOUT);
 });

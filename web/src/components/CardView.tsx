@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
+import { prepareShareItems } from "../../../shared/inline-cards.ts";
 import { answerCard } from "../store.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -530,6 +531,123 @@ function CardProgressView({ element }: { element: any }) {
   </div>;
 }
 
+export const SHARE_COLORS = [
+  "var(--share-c0)",
+  "var(--share-c1)",
+  "var(--share-c2)",
+  "var(--share-c3)",
+  "var(--share-c4)",
+  "var(--share-c5)",
+  "var(--share-c6)",
+  "var(--share-c7)",
+] as const;
+
+function ringMobileLayout(): "a" | "b" {
+  if (typeof window === "undefined" || !window.location?.search) return "b";
+  const param = new URLSearchParams(window.location.search).get("ringmobile");
+  return param === "a" ? "a" : "b";
+}
+
+function CardShareView({ element }: { element: any }) {
+  const rawItems = Array.isArray(element.items) ? element.items : [];
+  if (!rawItems.length) return null;
+  const title = element.title ? cardText(element.title) : "";
+  const unit = element.unit ? cardText(element.unit) : undefined;
+  const totalLabel = element.total_label ? cardText(element.total_label) : t("总计");
+  const style: "ring" | "bar" = element.style === "bar" ? "bar" : "ring";
+  const { display, total, totalText } = prepareShareItems(rawItems, unit, t("其他"));
+  if (total <= 0) return null;
+
+  if (style === "bar") {
+    return <div className="hc-share hc-share-bar">
+      {title ? <div className="hc-share-title">{title}</div> : null}
+      <div className="hc-share-bar-track" role="img" aria-label={title || t("总计")}>
+        {display.map((item, idx) => item.value > 0 ? (
+          <span
+            key={idx}
+            className="hc-share-bar-seg"
+            style={{ flex: `${item.value} 1 0%`, background: SHARE_COLORS[idx % SHARE_COLORS.length] }}
+            title={item.valueText === item.pctText ? `${item.label} ${item.pctText}` : `${item.label} ${item.valueText}（${item.pctText}）`}
+          />
+        ) : null)}
+      </div>
+      <div className="hc-share-legend">
+        {display.map((item, idx) => {
+          const note = item.merged && item.mergedCount ? t("其余 {count} 项", { count: item.mergedCount }) : item.note;
+          return <div className="hc-share-row" key={idx}>
+            <span className="hc-share-dot" style={{ background: SHARE_COLORS[idx % SHARE_COLORS.length] }} aria-hidden="true" />
+            <div className="hc-share-info">
+              <div className="hc-share-name">{item.label}</div>
+              {note ? <div className="hc-share-sub">{note}</div> : null}
+            </div>
+            <div className="hc-share-nums hc-share-nums-stack">
+              <span className="hc-share-pct-main">{item.pctText}</span>
+              {item.valueText !== item.pctText ? <span className="hc-share-val-sub">{item.valueText}</span> : null}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const positiveCount = display.filter((item) => item.value > 0).length;
+  let offset = 0;
+  const mobileVariant = ringMobileLayout();
+
+  return <div className={`hc-share hc-share-ring hc-share-ring-m-${mobileVariant}`}>
+    {title ? <div className="hc-share-title">{title}</div> : null}
+    <div className="hc-share-ring-body">
+      <div className="hc-share-donut" role="img" aria-label={`${totalLabel} ${totalText}`}>
+        <svg viewBox="0 0 132 132" aria-hidden="true">
+          <circle className="hc-share-donut-bg" cx="66" cy="66" r={radius} fill="none" strokeWidth="18" />
+          {display.map((item, idx) => {
+            if (item.value <= 0) return null;
+            const segLen = (item.value / total) * circumference;
+            const gap = positiveCount > 1 ? Math.min(2, segLen * 0.25) : 0;
+            const dash = Math.max(1.5, segLen - gap);
+            const currentOffset = offset;
+            offset += segLen;
+            return <circle
+              key={idx}
+              cx="66"
+              cy="66"
+              r={radius}
+              fill="none"
+              stroke={SHARE_COLORS[idx % SHARE_COLORS.length]}
+              strokeWidth="18"
+              strokeDasharray={`${dash} ${circumference}`}
+              strokeDashoffset={-currentOffset}
+              transform="rotate(-90 66 66)"
+            />;
+          })}
+        </svg>
+        <div className="hc-share-center">
+          <span className={`hc-share-total${totalText.length >= 6 ? " hc-share-total-sm" : ""}`}>{totalText}</span>
+          <span className="hc-share-total-label">{totalLabel}</span>
+        </div>
+      </div>
+      <div className="hc-share-legend">
+        {display.map((item, idx) => {
+          const note = item.merged && item.mergedCount ? t("其余 {count} 项", { count: item.mergedCount }) : item.note;
+          return <div className="hc-share-row" key={idx}>
+            <span className="hc-share-dot" style={{ background: SHARE_COLORS[idx % SHARE_COLORS.length] }} aria-hidden="true" />
+            <div className="hc-share-info">
+              <div className="hc-share-name">{item.label}</div>
+              {note ? <div className="hc-share-sub">{note}</div> : null}
+            </div>
+            <div className="hc-share-nums">
+              <span className="hc-share-val">{item.valueText}</span>
+              {item.valueText !== item.pctText ? <span className="hc-share-pct">{item.pctText}</span> : null}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>
+  </div>;
+}
+
 function CardCalloutView({ element }: { element: any }) {
   const tone = element.tone === "warning" || element.tone === "danger" ? element.tone : "info";
   const icon: IconName = tone === "info" ? "info" : "alert";
@@ -743,6 +861,7 @@ function CardElementView({ element, values, unmatchedValues, setValue, errors, d
   if (element.tag === "badge") return <div className="hc-badge-line"><CardBadgeView badge={element} /></div>;
   if (element.tag === "stat") return <div className="hc-stats" data-count={1}><CardStatView element={element} /></div>;
   if (element.tag === "progress") return <CardProgressView element={element} />;
+  if (element.tag === "share") return <CardShareView element={element} />;
   if (element.tag === "callout") return <CardCalloutView element={element} />;
   if (element.tag === "item") {
     const desc = element.description ? cardText(element.description) : "";

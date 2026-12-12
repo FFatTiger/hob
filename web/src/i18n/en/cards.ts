@@ -25,4 +25,7 @@ export const cardsEn: Record<string, string> = {
   "正在写卡片…": "Writing card…",
   "已选 {count} 项": "{count} selected",
   "有 {count} 项需要检查": "{count} field(s) need attention",
+  "总计": "Total",
+  "其他": "Other",
+  "其余 {count} 项": "{count} others",
 };

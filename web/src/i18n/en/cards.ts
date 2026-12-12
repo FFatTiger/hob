@@ -40,4 +40,5 @@ export const cardsEn: Record<string, string> = {
   "没交上：{reason}": "Not submitted: {reason}",
   "卡片已经交过了，刚才的改动没存": "This card was already submitted, so the change wasn't saved",
   "卡片已经交过了，这次操作没交上": "This card was already submitted, so this action didn't go through",
+  "卡片内容已被其他设备更新，已合并最新内容，请确认后再提交": "This card was updated on another device. The latest values are now shown — please review and submit again",
 };

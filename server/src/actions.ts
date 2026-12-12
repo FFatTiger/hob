@@ -302,6 +302,38 @@ export function retirePluginCards(runtime: HobRuntime, pluginId: string, reason?
 }
 
 const pluginCardCalls = new WeakMap<HobRuntime, Set<string>>();
+/** 记录每张卡最近若干次 PATCH 版本对应的 clientId，用于区分本页在途保存与其他设备的改动。 */
+const cardPatchClients = new WeakMap<HobRuntime, Map<string, Array<{ version: number; clientId?: string }>>>();
+
+function recordCardPatchClient(runtime: HobRuntime, cardId: string, version: number, clientId?: string): void {
+  let byCard = cardPatchClients.get(runtime);
+  if (!byCard) {
+    byCard = new Map();
+    cardPatchClients.set(runtime, byCard);
+  }
+  const list = byCard.get(cardId) ?? [];
+  list.push({ version, ...(clientId ? { clientId } : {}) });
+  if (list.length > 20) list.splice(0, list.length - 20);
+  byCard.set(cardId, list);
+}
+
+function versionsOnlyFromSameClient(runtime: HobRuntime, cardId: string, fromVersion: number, toVersion: number, clientId?: string): boolean {
+  if (!clientId || fromVersion >= toVersion) return false;
+  const list = cardPatchClients.get(runtime)?.get(cardId);
+  if (!list?.length) return false;
+  for (let ver = fromVersion + 1; ver <= toVersion; ver += 1) {
+    const entry = list.find((item) => item.version === ver);
+    if (!entry || entry.clientId !== clientId) return false;
+  }
+  return true;
+}
+
+function publicCardRecord(record: CardRecord): CardRecord {
+  if (!record.pendingDelivery) return record;
+  const copy = { ...record };
+  delete copy.pendingDelivery;
+  return copy;
+}
 
 async function answerPluginCard(runtime: HobRuntime, record: CardRecord, input: CardActionRequest): Promise<ActionResult> {
   const plugin = record.plugin;
@@ -560,6 +592,7 @@ export function saveCardValues(runtime: HobRuntime, cardId: string, input: CardV
     updatedAt: now,
   };
   store.saveCard(updated);
+  recordCardPatchClient(runtime, cardId, updated.version!, typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined);
   bus.emit({ type: "card", card: updated });
   return { status: 200, body: { card: updated } };
 }
@@ -613,13 +646,30 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   const { store, bus, router } = runtime;
   const record = store.card(cardId);
   if (!record) return { status: 404, body: { error: "卡片不存在" } };
-  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作" } };
+  if (record.status !== "open") return { status: 409, body: { error: "这张卡片已操作", card: publicCardRecord(record) } };
   if (!input || !recordObject(input.action)) return { status: 400, body: { error: "卡片操作无效" } };
   if (input.form_value !== undefined && !recordObject(input.form_value)) return { status: 400, body: { error: "卡片字段值无效" } };
   if (input.action_id !== undefined && typeof input.action_id !== "string") return { status: 400, body: { error: "卡片动作标识无效" } };
+  if (input.version !== undefined && (typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 0)) {
+    return { status: 400, body: { error: "卡片版本号无效" } };
+  }
   if (record.owner.type === "plugin") return answerPluginCard(runtime, record, input);
   if (record.owner.type !== "assistant") return { status: 400, body: { error: "卡片主人无效" } };
   if (record.secret) return answerSecretCard(runtime, record, input);
+  if (input.version !== undefined) {
+    const currentVersion = record.version ?? 0;
+    const clientId = typeof input.clientId === "string" && input.clientId.trim() ? input.clientId.trim() : undefined;
+    if (input.version !== currentVersion && !versionsOnlyFromSameClient(runtime, cardId, input.version, currentVersion, clientId)) {
+      return {
+        status: 409,
+        body: {
+          error: "卡片已被其他地方修改，请确认最新内容后再提交",
+          code: "version_conflict",
+          card: publicCardRecord(record),
+        },
+      };
+    }
+  }
   const action = input.action;
   const tag = typeof action.tag === "string" ? action.tag : "";
   const name = typeof action.name === "string" ? action.name : undefined;
@@ -647,7 +697,10 @@ export async function answerCard(runtime: HobRuntime, cardId: string, input: Car
   if (descriptor.kind === "button") {
     const buttonText = descriptor.label || "提交";
     const defaults = cardDefaultValues(record);
-    const combined = { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
+    // 带 version 且提供完整快照时，完全以客户端屏幕上这一版为准，不偷偷把服务端未同步的旧值补进回执
+    const combined = input.version !== undefined && fields !== undefined
+      ? { ...fields }
+      : { ...defaults, ...(record.values ?? {}), ...(fields ?? {}) };
     if (descriptor.submit) {
       const submitError = validateCardSubmitRequired(record, combined);
       if (submitError) return { status: 400, body: { error: submitError } };

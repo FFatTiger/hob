@@ -322,4 +322,69 @@ describe("425 卡片作答完整性 · 服务端", () => {
       hob.close();
     }
   });
+
+  it("第 7 条：POST 带完整快照与版本号；别的设备改过后版本号过期返回 409 version_conflict 及最新卡片，显式空值不被服务端旧值补回", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      const reply = [
+        '<card title="双端同步表单">',
+        '<input name="title" label="标题" default="默认标题" />',
+        '<input name="note" label="备注" />',
+        '<toggle name="urgent" label="加急" />',
+        "<button primary submit>提交</button>",
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(reply), text("收到表单。")]);
+      await hob.runtime.router.send("hob", { text: "给我表单" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 1);
+      const initial = hob.runtime.store.cards()[0]!;
+      expect(initial.version).toBe(1);
+      const btnId = initial.actions![0]!.id;
+
+      // 设备 B 修改备注，版本升到 2
+      const savedB = saveCardValues(hob.runtime, initial.id, { values: { note: "设备B写的备注", urgent: true }, clientId: "client-b" });
+      expect(savedB.status).toBe(200);
+      expect(hob.runtime.store.card(initial.id)?.version).toBe(2);
+
+      // 设备 A 拿着过期的 version=1 提交 → 拒绝 409 并返回 code=version_conflict 和最新 card
+      const conflict = await answerCard(hob.runtime, initial.id, {
+        action: { tag: "button" },
+        action_id: btnId,
+        version: 1,
+        clientId: "client-a",
+        form_value: { title: "默认标题", note: "", urgent: false },
+      });
+      expect(conflict.status).toBe(409);
+      expect(conflict.body).toMatchObject({
+        code: "version_conflict",
+        card: { id: initial.id, version: 2, values: { note: "设备B写的备注", urgent: true } },
+      });
+      expect(hob.runtime.store.card(initial.id)?.status).toBe("open");
+
+      // 设备 A 确认最新内容后，故意把 note 清空（显式 ""）并用 version=2 提交 → 服务端不把旧的 note 补回来
+      const ok = await answerCard(hob.runtime, initial.id, {
+        action: { tag: "button" },
+        action_id: btnId,
+        version: 2,
+        clientId: "client-a",
+        form_value: { title: "最终标题", note: "", urgent: true },
+      });
+      expect(ok.status).toBe(200);
+      const locked = hob.runtime.store.card(initial.id)!;
+      expect(locked.status).toBe("done");
+      expect(locked.result?.values).toEqual({ title: "最终标题", note: "", urgent: true });
+      await waitFor(() => hob.faux.state.callCount >= 2);
+      await hob.runtime.router.waitIdle("hob");
+      const events = readFileSync(hob.runtime.store.routerFile("hob"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; customType?: string; content?: string })
+        .filter((entry) => entry.type === "custom_message" && entry.customType === "hob.event");
+      expect(events[0]?.content).toContain("最终标题");
+      expect(events[0]?.content).not.toContain("设备B写的备注");
+    } finally {
+      hob.close();
+    }
+  });
 });

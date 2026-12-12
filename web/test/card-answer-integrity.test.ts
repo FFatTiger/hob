@@ -165,4 +165,164 @@ describe("425 卡片作答完整性 · 浏览器端", () => {
       await env.close();
     }
   }, TIMEOUT);
+
+  it("第 7 条：两个设备改不同字段与同一字段后提交，版本冲突合入最新值并提示，确认后再交；编辑作废旧提交重试且保存/提交失败互不清", async () => {
+    const env = await startRealApp();
+    try {
+      const reply = [
+        '<card title="双端不同字段">',
+        '<input name="note" label="备注" placeholder="输入备注" />',
+        '<toggle name="apron" label="借围裙" />',
+        "<button primary submit>确认报名</button>",
+        "</card>",
+        "",
+        '<card title="双端同一字段">',
+        '<input name="city" label="城市" placeholder="输入城市" />',
+        "<button primary submit>定下来</button>",
+        "</card>",
+        "",
+        '<card title="重试与失败隔离">',
+        '<input name="memo" label="留言" placeholder="输入留言" />',
+        "<button primary submit>发出去</button>",
+        "</card>",
+      ].join("\n");
+      env.hob.faux.setResponses([text(reply), text("收到不同字段。"), text("收到城市。"), text("收到留言。")]);
+      await env.hob.runtime.router.send("hob", { text: "发三张卡" });
+      await env.hob.runtime.router.waitIdle("hob");
+      await waitFor(() => env.hob.runtime.store.cards().length === 3);
+
+      const [diffCard, sameCard, retryCard] = env.hob.runtime.store.cards();
+      const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
+      await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+      pageA.setDefaultTimeout(60_000);
+      pageB.setDefaultTimeout(60_000);
+      try {
+        const loginRes = await context.request.post(`${env.url}/api/login`, { data: { password: "test" } });
+        expect(loginRes.status()).toBe(200);
+        await pageA.goto(`${env.url}/#/chat/hob`, { waitUntil: "load" });
+        await pageB.goto(`${env.url}/#/chat/hob`, { waitUntil: "load" });
+        await pageA.locator(".hc", { hasText: "双端不同字段" }).waitFor();
+        await pageB.locator(".hc", { hasText: "双端不同字段" }).waitFor();
+
+        // 场景 1：不同字段冲突（设备 B 先改 apron=true，通过 HTTP 直接模拟设备 B 已落盘而设备 A 尚未收到推送）
+        // 为了稳定复现「设备 A 收到推送前就按提交」，先拦截设备 A 的 POST 请求把设备 A 的 version 保持在旧值 1，
+        // 同时让设备 B 通过真实 PATCH 保存 apron=true（版本 1 → 2）
+        const cardA1 = pageA.locator(".hc", { hasText: "双端不同字段" }).first();
+        const cardB1 = pageB.locator(".hc", { hasText: "双端不同字段" }).first();
+        // 先让设备 A 暂停接收 card 推送？直接让设备 A 改 note（还在 250ms 防抖内）并立刻把 POST version 锁定为 1
+        // 先由设备 B 勾选 apron 并等服务端版本升到 2
+        const diffInitialVersion = env.hob.runtime.store.card(diffCard!.id)!.version!;
+        // 拦截 pageA 第一次 POST，把 body.version 改成 diffInitialVersion 以确定性复现 WS 未到前的竞态
+        let forceStaleOnce1 = true;
+        await pageA.route(`**/api/cards/${diffCard!.id}`, async (route) => {
+          if (route.request().method() === "POST" && forceStaleOnce1) {
+            forceStaleOnce1 = false;
+            const jsonBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+            jsonBody.version = diffInitialVersion;
+            await route.continue({ postData: JSON.stringify(jsonBody) });
+            return;
+          }
+          await route.continue();
+        });
+
+        await cardB1.locator(".hc-checker input").click();
+        await waitFor(() => env.hob.runtime.store.card(diffCard!.id)?.version === diffInitialVersion + 1);
+
+        // 设备 A 填自己的 note 并提交 → 触发 409 version_conflict → 合并 apron=true，保留 note="A的备注"
+        const noteA = cardA1.locator('input[placeholder="输入备注"]');
+        await noteA.fill("A的备注");
+        await cardA1.getByRole("button", { name: "确认报名" }).click();
+        await cardA1.locator(".hc-fail-submit").waitFor();
+        expect(await cardA1.locator(".hc-fail-submit .hc-fail-text").textContent()).toContain("其他设备更新");
+        expect(await cardA1.locator(".hc-fail-submit .hc-fail-retry").count()).toBe(0);
+        expect(await noteA.inputValue()).toBe("A的备注");
+        expect(await cardA1.locator(".hc-checker input").isChecked()).toBe(true);
+        expect(env.hob.runtime.store.card(diffCard!.id)?.status).toBe("open");
+
+        // 用户确认后再按一次 → 提交成功，服务端收到双方合并后的完整结果
+        await cardA1.getByRole("button", { name: "确认报名" }).click();
+        await cardA1.locator(".hc-done-badge", { hasText: "已提交" }).waitFor();
+        expect(env.hob.runtime.store.card(diffCard!.id)?.result?.values).toMatchObject({ note: "A的备注", apron: true });
+
+        // 场景 2：同一字段冲突（设备 B 改 city="南京"，设备 A 改 city="上海" 并以旧版本提交 → 表单合并成"南京"）
+        const cardA2 = pageA.locator(".hc", { hasText: "双端同一字段" }).first();
+        const cardB2 = pageB.locator(".hc", { hasText: "双端同一字段" }).first();
+        const sameInitialVersion = env.hob.runtime.store.card(sameCard!.id)!.version!;
+        let forceStaleOnce2 = true;
+        await pageA.route(`**/api/cards/${sameCard!.id}`, async (route) => {
+          if (route.request().method() === "POST" && forceStaleOnce2) {
+            forceStaleOnce2 = false;
+            const jsonBody = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+            jsonBody.version = sameInitialVersion;
+            await route.continue({ postData: JSON.stringify(jsonBody) });
+            return;
+          }
+          await route.continue();
+        });
+        await cardB2.locator('input[placeholder="输入城市"]').fill("南京");
+        await waitFor(() => env.hob.runtime.store.card(sameCard!.id)?.values?.city === "南京");
+
+        const cityA = cardA2.locator('input[placeholder="输入城市"]');
+        await cityA.fill("上海");
+        await cardA2.getByRole("button", { name: "定下来" }).click();
+        await cardA2.locator(".hc-fail-submit").waitFor();
+        expect(await cityA.inputValue()).toBe("南京");
+        expect(env.hob.runtime.store.card(sameCard!.id)?.status).toBe("open");
+        await cardA2.getByRole("button", { name: "定下来" }).click();
+        await cardA2.locator(".hc-done-badge", { hasText: "已提交" }).waitFor();
+        expect(env.hob.runtime.store.card(sameCard!.id)?.result?.values).toMatchObject({ city: "南京" });
+
+        // 场景 3：保存成功不清提交失败，改过输入后旧的提交重试作废
+        const cardA3 = pageA.locator(".hc", { hasText: "重试与失败隔离" }).first();
+        const patchHeld = deferred<void>();
+        const releasePatch3 = deferred<void>();
+        let holdPatch3 = true;
+        await pageA.route(`**/api/cards/${retryCard!.id}/values`, async (route) => {
+          if (holdPatch3) {
+            holdPatch3 = false;
+            const res = await route.fetch();
+            const body = await res.text();
+            patchHeld.resolve();
+            await releasePatch3.promise;
+            await route.fulfill({ status: res.status(), contentType: res.headers()["content-type"] ?? "application/json", body });
+            return;
+          }
+          await route.continue();
+        });
+        let failPostOnce = true;
+        await pageA.route(`**/api/cards/${retryCard!.id}`, async (route) => {
+          if (route.request().method() === "POST" && failPostOnce) {
+            failPostOnce = false;
+            await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "模拟提交失败" }) });
+            return;
+          }
+          await route.continue();
+        });
+
+        const memoInput = cardA3.locator('input[placeholder="输入留言"]');
+        await memoInput.fill("第一版留言");
+        await patchHeld.promise;
+        // 在途 PATCH 还没回来时点提交，提交失败出现「重试」
+        await cardA3.getByRole("button", { name: "发出去" }).click();
+        await cardA3.locator(".hc-fail-submit .hc-fail-retry").waitFor();
+        // 放行在途 PATCH 成功：不能把提交失败提示清掉
+        releasePatch3.resolve();
+        await pageA.waitForTimeout(150);
+        expect(await cardA3.locator(".hc-fail-submit .hc-fail-retry").count()).toBe(1);
+
+        // 用户修改输入：旧的提交重试立刻作废（消失），再点主按钮交出的是新值
+        await memoInput.fill("修改后的留言");
+        expect(await cardA3.locator(".hc-fail-submit").count()).toBe(0);
+        await cardA3.getByRole("button", { name: "发出去" }).click();
+        await cardA3.locator(".hc-done-badge", { hasText: "已提交" }).waitFor();
+        expect(env.hob.runtime.store.card(retryCard!.id)?.result?.values).toMatchObject({ memo: "修改后的留言" });
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await env.close();
+    }
+  }, TIMEOUT);
 });

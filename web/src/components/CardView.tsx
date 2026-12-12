@@ -86,6 +86,42 @@ function initialValues(card: CardRecord["card"]): Record<string, unknown> {
   return values;
 }
 
+/** 采集用户屏幕上完整的字段快照，所有空值显式写出来（不留缺键让服务端补旧值）。 */
+function collectCardSnapshot(card: CardRecord["card"], values: Record<string, unknown>): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {};
+  const visit = (elements: any[]) => {
+    for (const element of elements) {
+      if (typeof element.name === "string" && element.name) {
+        const name = element.name;
+        const val = values[name];
+        if (element.tag === "checker") {
+          snapshot[name] = Boolean(val);
+        } else if (element.tag === "multi_select_static") {
+          snapshot[name] = Array.isArray(val) ? [...val] : [];
+        } else if (element.tag === "select_static") {
+          const str = val === undefined || val === null ? "" : String(val);
+          snapshot[name] = str;
+          if (element.allow_custom && str === CUSTOM_OPTION_VALUE) {
+            const custom = values[`${name}__custom`];
+            snapshot[`${name}__custom`] = custom === undefined || custom === null ? "" : String(custom);
+          }
+        } else if (element.tag === "input") {
+          if (element.input_type === "number") {
+            snapshot[name] = val === undefined || val === null ? "" : val;
+          } else {
+            snapshot[name] = val === undefined || val === null ? "" : String(val);
+          }
+        } else if (["overflow", "date_picker", "picker_time", "picker_datetime"].includes(element.tag)) {
+          snapshot[name] = val === undefined || val === null ? "" : String(val);
+        }
+      }
+      visit(cardElementChildren(element));
+    }
+  };
+  visit(card.body.elements);
+  return snapshot;
+}
+
 /** 没答就结束的卡：保留输入默认值，清空所有选择和开关，保证任何选项都不选中。 */
 function expiredValues(card: CardRecord["card"]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
@@ -407,6 +443,12 @@ type CardFailure = {
  */
 function cardFailureText(error: unknown, action: "save" | "submit"): CardFailure {
   const status = error instanceof ApiError ? error.status : 0;
+  if (status === 409 && error instanceof ApiError && error.body?.code === "version_conflict") {
+    return {
+      text: t("卡片内容已被其他设备更新，已合并最新内容，请确认后再提交"),
+      final: true,
+    };
+  }
   if (status === 409) {
     return {
       text: action === "save" ? t("卡片已经交过了，刚才的改动没存") : t("卡片已经交过了，这次操作没交上"),
@@ -1299,7 +1341,8 @@ export function CardView({
   const [values, setValues] = useState<Record<string, unknown>>(() => ({ ...initialValues(record.card), ...(record.values ?? {}) }));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<CardFailure | null>(null);
+  const [saveFailure, setSaveFailure] = useState<CardFailure | null>(null);
+  const [submitFailure, setSubmitFailure] = useState<CardFailure | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const previousCard = useRef(record.card);
   const pendingDirtyRef = useRef<Record<string, unknown>>({});
@@ -1308,14 +1351,49 @@ export function CardView({
   const fieldEditSeqRef = useRef<Record<string, number>>({});
   // 没存上的改动：留在界面上（不回滚、不被别的设备推来的值盖掉），点「重试」时再发一次
   const unsavedRef = useRef<Record<string, unknown>>({});
-  const retryRef = useRef<(() => void) | null>(null);
+  const saveRetryRef = useRef<(() => void) | null>(null);
+  const submitRetryRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastSyncedAtRef = useRef<string | undefined>(record.valuesUpdatedAt);
   const lastSyncedVersionRef = useRef<number>(record.version ?? 0);
+  const lastServerValuesRef = useRef<Record<string, unknown>>({ ...(record.values ?? {}) });
   const recordRef = useRef(record);
   recordRef.current = record;
 
-  /** 把还没存上的值发给服务端；失败时在卡片底部留一行，等用户点重试。 */
+  /** 版本冲突时把服务端最新值合进表单：其他设备改过的字段用服务端最新值覆盖，本机改的其他字段保留。 */
+  const applyConflictCard = (latest: CardRecord) => {
+    const prevSyncedAt = lastSyncedAtRef.current ?? "";
+    const prevServer = lastServerValuesRef.current;
+    const latestServer = latest.values ?? {};
+    const maxEditedAt = latest.valuesUpdatedAt ?? "";
+    lastSyncedVersionRef.current = Math.max(lastSyncedVersionRef.current, latest.version ?? 0);
+    lastSyncedAtRef.current = latest.valuesUpdatedAt;
+    lastServerValuesRef.current = { ...latestServer };
+    setValues((current) => {
+      const next = { ...current };
+      for (const [k, v] of Object.entries(latestServer)) {
+        const editedAt = latest.valuesEditedAt?.[k] ?? "";
+        const changedOnServer =
+          JSON.stringify(prevServer[k]) !== JSON.stringify(v) ||
+          (Boolean(editedAt) && (editedAt > prevSyncedAt || (Boolean(maxEditedAt) && editedAt >= maxEditedAt)));
+        if (changedOnServer) {
+          next[k] = v;
+          delete fieldEditSeqRef.current[k];
+          delete pendingDirtyRef.current[k];
+          delete unsavedRef.current[k];
+        } else if (
+          !Object.prototype.hasOwnProperty.call(fieldEditSeqRef.current, k) &&
+          !Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k) &&
+          !Object.prototype.hasOwnProperty.call(unsavedRef.current, k)
+        ) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+  };
+
+  /** 把还没存上的值发给服务端；失败时在卡片底部留一行，等用户点重试。只管保存失败，不清提交失败。 */
   const persist = (delta: Record<string, unknown>) => {
     const merged = { ...unsavedRef.current, ...delta };
     const keys = Object.keys(merged);
@@ -1335,8 +1413,8 @@ export function CardView({
           }
         }
         if (Object.keys(unsavedRef.current).length) return;
-        retryRef.current = null;
-        setFailure(null);
+        saveRetryRef.current = null;
+        setSaveFailure(null);
         return;
       }
       let keptAny = false;
@@ -1348,12 +1426,12 @@ export function CardView({
       }
       if (!keptAny) return;
       const next = cardFailureText(result.error, "save");
-      retryRef.current = next.final ? null : () => persist({ ...unsavedRef.current });
-      setFailure(next);
+      saveRetryRef.current = next.final ? null : () => persist({ ...unsavedRef.current });
+      setSaveFailure(next);
     });
   };
 
-  /** 把这张卡的一次操作交给服务端；失败时同样在底部出一行，可以重试。 */
+  /** 把这张卡的一次操作交给服务端；失败时在底部出一行，可以重试。只管提交失败，不清保存失败。 */
   const sendAction = async (request: CardActionRequest): Promise<boolean> => {
     setBusy(true);
     try {
@@ -1363,14 +1441,27 @@ export function CardView({
       }
       const result = await answerCard(record.id, request);
       if (result.ok) {
+        fieldEditSeqRef.current = {};
+        pendingDirtyRef.current = {};
         unsavedRef.current = {};
-        retryRef.current = null;
-        setFailure(null);
+        saveRetryRef.current = null;
+        submitRetryRef.current = null;
+        setSaveFailure(null);
+        setSubmitFailure(null);
         return true;
       }
+      if (
+        result.error instanceof ApiError &&
+        result.error.status === 409 &&
+        result.error.body?.code === "version_conflict" &&
+        result.error.body.card &&
+        typeof result.error.body.card === "object"
+      ) {
+        applyConflictCard(result.error.body.card as CardRecord);
+      }
       const next = cardFailureText(result.error, "submit");
-      retryRef.current = next.final ? null : () => { void sendAction(request); };
-      setFailure(next);
+      submitRetryRef.current = next.final ? null : () => { void sendAction(request); };
+      setSubmitFailure(next);
       return false;
     } finally {
       setBusy(false);
@@ -1409,6 +1500,7 @@ export function CardView({
       return;
     }
     lastSyncedAtRef.current = record.valuesUpdatedAt;
+    lastServerValuesRef.current = { ...record.values };
     setValues((current) => {
       const next = { ...current };
       for (const [k, v] of Object.entries(record.values!)) {
@@ -1444,8 +1536,10 @@ export function CardView({
     fieldEditSeqRef.current = {};
     pendingDirtyRef.current = {};
     unsavedRef.current = {};
-    retryRef.current = null;
-    setFailure(null);
+    saveRetryRef.current = null;
+    submitRetryRef.current = null;
+    setSaveFailure(null);
+    setSubmitFailure(null);
   }, [record.status]);
   const title = cardText(record.card.header?.title) || t("未命名卡片");
   const subtitle = cardText(record.card.header?.subtitle);
@@ -1456,6 +1550,11 @@ export function CardView({
   const unmatchedValues = doneState ? doneState.unmatchedValues : {};
   const openUrl = (url: string) => { if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener"); };
   const handleSetValue = (name: string, value: unknown) => {
+    // 改过输入以后，旧的提交重试作废
+    if (submitRetryRef.current || submitFailure) {
+      submitRetryRef.current = null;
+      setSubmitFailure(null);
+    }
     setValues((current) => ({ ...current, [name]: value }));
     setErrors((current) => { const next = { ...current }; delete next[name]; return next; });
     if (persistValues && record.status === "open") {
@@ -1493,10 +1592,24 @@ export function CardView({
     const actionElement = element ?? { tag: "button" };
     const action = actionFor(actionElement, directValue);
     const actionId = explicitActionId ?? (typeof element?.action_id === "string" ? element.action_id : undefined);
+    let formValue: Record<string, unknown> | undefined;
+    if (isAssistantCard && !onSubmit) {
+      if (isQuickChoice && element?.name && directValue !== undefined) {
+        formValue = directValue === CUSTOM_OPTION_VALUE
+          ? { [element.name]: CUSTOM_OPTION_VALUE, [`${element.name}__custom`]: String(nextValues[`${element.name}__custom`] ?? "") }
+          : { [element.name]: directValue };
+      } else {
+        const snapshot = collectCardSnapshot(recordRef.current.card, nextValues);
+        formValue = Object.keys(snapshot).length ? snapshot : undefined;
+      }
+    } else {
+      formValue = Object.keys(nextValues).length ? nextValues : undefined;
+    }
     const request: CardActionRequest = {
       action,
       ...(actionId ? { action_id: actionId } : {}),
-      form_value: Object.keys(nextValues).length ? nextValues : undefined,
+      ...(isAssistantCard && !onSubmit && typeof recordRef.current.version === "number" ? { version: recordRef.current.version } : {}),
+      form_value: formValue,
       button_text: element?.tag === "button" ? cardText(element.text) : undefined,
     };
     await sendAction(request);
@@ -1525,10 +1638,15 @@ export function CardView({
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}
     {showEndedReason ? <div className="hc-unavailable">{unavailable}</div> : null}
-    {failure ? <div className="hc-fail" role="alert">
+    {submitFailure ? <div className="hc-fail hc-fail-submit" role="alert">
       <Icon name="alert" size={14} />
-      <span className="hc-fail-text">{failure.text}</span>
-      {failure.final ? null : <button type="button" className="hc-fail-retry" disabled={busy} onClick={() => retryRef.current?.()}>{t("重试")}</button>}
+      <span className="hc-fail-text">{submitFailure.text}</span>
+      {submitFailure.final ? null : <button type="button" className="hc-fail-retry" disabled={busy} onClick={() => submitRetryRef.current?.()}>{t("重试")}</button>}
+    </div> : null}
+    {saveFailure ? <div className="hc-fail hc-fail-save" role="alert">
+      <Icon name="alert" size={14} />
+      <span className="hc-fail-text">{saveFailure.text}</span>
+      {saveFailure.final ? null : <button type="button" className="hc-fail-retry" disabled={busy} onClick={() => saveRetryRef.current?.()}>{t("重试")}</button>}
     </div> : null}
     {record.feedback?.toast ? <div className={`hc-toast ${record.feedback.toast.type}`}>{record.feedback.toast.content}</div> : null}
     {busy ? <div className="hc-loading"><Icon name="spin" className="spin" size={14} />{t("处理中…")}</div> : null}

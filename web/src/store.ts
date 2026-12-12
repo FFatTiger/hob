@@ -3512,22 +3512,33 @@ export async function answerCard(cardId: string, action: import("../../shared/ca
   const card = state.cards[cardId];
   if (!card) return { ok: false, error: new ApiError(404, t("卡片不存在")) };
   try {
-    const result = await api.answerCard(cardId, action);
+    const payload = action.clientId ? action : { ...action, clientId: CLIENT_ID };
+    const result = await api.answerCard(cardId, payload);
     if (result.card) applyEvent({ type: "card", card: result.card });
     return { ok: true };
   } catch (e) {
+    if (e instanceof ApiError && e.body?.card && typeof e.body.card === "object") {
+      applyEvent({ type: "card", card: e.body.card as CardRecord });
+    }
     return { ok: false, error: e };
   }
 }
 
-export async function saveCardValues(cardId: string, values: Record<string, unknown>): Promise<CardRequestResult> {
+export async function saveCardValues(
+  cardId: string,
+  values: Record<string, unknown>,
+  options?: { keepalive?: boolean },
+): Promise<CardRequestResult> {
   const card = state.cards[cardId];
   if (!card || card.status !== "open") return { ok: false, error: new ApiError(409, t("这张卡片已操作")) };
   try {
-    const result = await api.saveCardValues(cardId, values);
+    const result = await api.saveCardValues(cardId, values, { clientId: CLIENT_ID, ...(options?.keepalive ? { keepalive: true } : {}) });
     if (result.card) applyEvent({ type: "card", card: result.card });
     return { ok: true };
   } catch (e) {
+    if (e instanceof ApiError && e.body?.card && typeof e.body.card === "object") {
+      applyEvent({ type: "card", card: e.body.card as CardRecord });
+    }
     return { ok: false, error: e };
   }
 }

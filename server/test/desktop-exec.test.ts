@@ -475,6 +475,107 @@ describe("desktop_exec 工具与权限边界", () => {
     }
   });
 
+  it("Router 对话层：desktop_exec 显式 timeout 不被 routerStall 提早切断，未指定仍受限，停止对话立即断连", async () => {
+    let hangEntered!: () => void;
+    let hangDisconnected = false;
+    let defaultDisconnected = false;
+    const fake = await startFakeExecDesktopd({
+      onExec: ({ body, res }) => {
+        const cmd = String(body?.command ?? "");
+        if (cmd.includes("slow-explicit")) {
+          const t = setTimeout(() => {
+            if (res.destroyed || res.writableEnded) return;
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({
+              execId: "ex-slowexp1",
+              exitCode: 0,
+              signal: null,
+              timedOut: false,
+              stdout: "explicit-ok\n",
+              stderr: "",
+              truncated: false,
+              durationMs: 160,
+            }));
+          }, 160);
+          res.on("close", () => clearTimeout(t));
+          return;
+        }
+        if (cmd.includes("slow-default")) {
+          res.on("close", () => {
+            if (!res.writableEnded) defaultDisconnected = true;
+          });
+          return;
+        }
+        if (cmd.includes("cancel-explicit")) {
+          res.on("close", () => {
+            if (!res.writableEnded) hangDisconnected = true;
+          });
+          hangEntered();
+          return;
+        }
+      },
+    });
+    const hob = makeHob({}, { memory: "off" });
+    try {
+      enableDesktop(hob, fake.url, fake.token);
+      // 模拟短对话层默认时限（80ms）：显式 timeout=10 的命令耗时 160ms 仍应正常完成
+      hob.runtime.router.stallOverrideMs = 80;
+
+      // 1. 显式合法 timeout (10s) 耗时 160ms > 80ms → 不被对话层默认时限切断
+      hob.faux.setResponses([
+        call("desktop_exec", { command: "echo slow-explicit", timeout: 10 }),
+        text("已完成长命令"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "执行显式超时命令" });
+      await hob.runtime.router.waitIdle("hob");
+      const session = (await hob.runtime.router.ensure("hob")).session!;
+      const explicitResult = session.messages.find((m) => m.role === "toolResult" && m.toolName === "desktop_exec");
+      expect(explicitResult).toBeDefined();
+      expect(explicitResult!.isError).toBe(false);
+      const explicitText = explicitResult!.content
+        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+        .map((b) => b.text)
+        .join("");
+      expect(explicitText).toContain("explicit-ok");
+
+      // 2. 未指定 timeout 耗时超过 80ms → 仍按对话层默认时限切断并释放锁
+      hob.faux.setResponses([
+        call("desktop_exec", { command: "echo slow-default" }),
+        text("超时后继续"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "执行未指定超时命令" });
+      await hob.runtime.router.waitIdle("hob");
+      const toolResults = session.messages.filter((m) => m.role === "toolResult" && m.toolName === "desktop_exec");
+      expect(toolResults.length).toBe(2);
+      expect(toolResults[1]!.isError).toBe(true);
+      const defaultText = toolResults[1]!.content
+        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+        .map((b) => b.text)
+        .join("");
+      expect(defaultText).toContain("没有结束，Hob 停掉了这次调用");
+      await waitFor(() => defaultDisconnected, 3000);
+      expect(desktopScreenUsers(hob.runtime).hob).toBeUndefined();
+
+      // 3. 显式合法 timeout=600 执行中用户停止对话 → 立即断开 HTTP 并释放 claim 锁
+      const entered = new Promise<void>((resolve) => { hangEntered = resolve; });
+      hob.faux.setResponses([
+        call("desktop_exec", { command: "echo cancel-explicit", timeout: 600 }),
+        text("不会到达"),
+      ]);
+      await hob.runtime.router.send("hob", { text: "执行可取消的长命令" });
+      await entered;
+      expect(desktopScreenUsers(hob.runtime).hob?.length).toBe(1);
+      await hob.runtime.router.stop("hob");
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hangDisconnected, 3000);
+      expect(hangDisconnected).toBe(true);
+      await waitFor(() => desktopScreenUsers(hob.runtime).hob === undefined, 3000);
+    } finally {
+      hob.close();
+      await fake.close();
+    }
+  });
+
   it("router-activity 与 transcript 为 desktop_exec 生成正确的中英文文案", () => {
     expect(activityLabel("desktop_exec", { command: "cd /tmp && ls -la\necho next" })).toBe("云桌面运行：ls -la");
     expect(activityLabel("desktop_exec", {})).toBe("云桌面运行");

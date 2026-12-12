@@ -709,15 +709,27 @@ export class JobManager {
     if (abilities.exec) customTools.push(...appTools(this.runtime, job.assistantId, placeOf(job), workerCwd));
     customTools.push(...searchTools(this.runtime.home, () => this.runtime.settings.settings.search, () => this.runtime.settings.settings.providers));
     const screenId = await this.resolveWorkerDesktopScreen(job, sediment);
+    let workerSession: AgentSession | undefined;
+    const workerCanSeeImages = () => {
+      if (workerSession?.model) return Boolean(workerSession.model.input?.includes("image"));
+      return Boolean(this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"));
+    };
     const desktop = screenId
       ? await availableDesktopTools(
           this.runtime,
           job.assistantId,
-          !!this.runtime.models.find(job.model ?? this.runtime.settings.settings.models.work.ref)?.input.includes("image"),
+          workerCanSeeImages,
           job.title,
           join(this.store.workDir(job.id), "screenshots"),
           { jobId: job.id, place: placeOf(job) },
-          { screenId, ownerJobId: job.id },
+          {
+            screenId,
+            ownerJobId: job.id,
+            allowExec: () => {
+              const current = this.store.assistant(job.assistantId);
+              return current ? current.abilities?.exec !== false : abilities.exec !== false;
+            },
+          },
         )
       : undefined;
     try {
@@ -728,16 +740,16 @@ export class JobManager {
       if (totpSetup) customTools.push(registerSave2faTool(this.runtime, job.id, sediment));
       if (desktop && passkeysAvailable(this.runtime, job.assistantId)) customTools.push(registerAddPasskeyTool(this.runtime, job.id, sediment));
       if (desktop) {
-        customTools.push(...desktop.tools());
+        if (abilities.exec !== false) {
+          customTools.push(...desktop.tools());
+          customTools.push(desktop.execTool());
+          customTools.push(desktop.appTool());
+        }
         customTools.push(desktop.filesTool({
           cwd: workerCwd,
           allowedWriteRoots: workerWriteRoots,
           canWrite: sediment || abilities.write,
         }));
-      }
-      if (desktop && abilities.exec !== false) {
-        customTools.push(desktop.execTool());
-        customTools.push(desktop.appTool());
       }
       if (desktop) await desktop.preparePlaywrightCli();
     // 定时跑的就是 Worker：主助手的任务要看得到各助这段时间的动静才能写早报
@@ -851,6 +863,7 @@ export class JobManager {
       },
       toolSearch,
     });
+    workerSession = opened.session;
     return { session: opened.session, manager: opened.manager, mcpServers: pluginToolDisplayNames(this.runtime.plugins), scriptRevokes, ...(desktop ? { desktop } : {}) };
     } catch (error) {
       await desktop?.dispose();

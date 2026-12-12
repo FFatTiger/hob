@@ -170,9 +170,11 @@ describe("desktop_exec 工具与权限边界", () => {
       expect(openedTools.router).not.toContain("desktop_exec");
       expect(openedTools.group).not.toContain("desktop_exec");
       expect(openedTools.worker).not.toContain("desktop_exec");
+      expect(openedTools.router).not.toContain("desktop_screenshot");
+      expect(openedTools.worker).not.toContain("desktop_screenshot");
       await hob.runtime.router.releaseSessions();
 
-      // 3. 开启云桌面且 abilities.exec === true：Router 单聊、群聊（GROUP_TOOL_NAMES）与 Worker 全部暴露 desktop_exec
+      // 3. 开启云桌面且 abilities.exec === true：Router 单聊、群聊（GROUP_TOOL_NAMES）与 Worker 全部暴露 desktop_exec 及 P2B-4 窗口工具
       hob.runtime.store.saveAssistant({ ...assistant, abilities: { exec: true, write: true, image: true } });
       await hob.runtime.router.ensure("hob");
       await hob.runtime.router.ensure("hob", { groupId: group.id });
@@ -183,9 +185,10 @@ describe("desktop_exec 工具与权限边界", () => {
       expect(openedTools.router).toContain("desktop_exec");
       expect(openedTools.group).toContain("desktop_exec");
       expect(openedTools.worker).toContain("desktop_exec");
-      // Router 仍不提前暴露 desktop_screenshot/desktop_action（归 P2B-4）
-      expect(openedTools.router).not.toContain("desktop_screenshot");
+      expect(openedTools.router).toContain("desktop_screenshot");
+      expect(openedTools.router).toContain("desktop_window");
       expect(openedTools.worker).toContain("desktop_screenshot");
+      expect(openedTools.worker).toContain("desktop_window");
     } finally {
       hob.close();
       await fake.close();

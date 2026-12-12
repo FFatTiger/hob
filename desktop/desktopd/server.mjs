@@ -30,6 +30,12 @@ import {
   screenFilesRoot,
   validateScreenFilesDir,
 } from "./screen-files.mjs";
+import {
+  WindowError,
+  createWindowController,
+  encodeHeaderJson,
+  matchWindowRoute,
+} from "./windows.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8")).version;
@@ -41,7 +47,7 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps", "windows"];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
@@ -1379,32 +1385,46 @@ function actionArgs(a) {
 }
 
 function doInput(actions) {
+  return enqueueScreenInput(() => executeActionsUnlocked(actions));
+}
+
+function enqueueScreenInput(fn) {
   const screen = context.getStore();
-  screen.inputQueue = screen.inputQueue.catch(() => {}).then(async () => {
-    for (let i = 0; i < actions.length; i++) {
-      const a = actions[i];
-      if (a.type === "wait") {
-        await sleep(a.ms);
-        continue;
-      }
-      const r = await run("xdotool", actionArgs(a), { timeoutMs: 20000 });
-      if (r.code !== 0) throw new HttpError(500, "input_failed", `actions[${i}]（${a.type}）执行失败：${firstLine(r.err || r.out)}`);
-    }
-  });
+  screen.inputQueue = screen.inputQueue.catch(() => {}).then(fn);
   return screen.inputQueue;
 }
 
+async function pasteTextUnlocked(text, pasteKeys = "ctrl+v") {
+  const written = await run("xclip", ["-selection", "clipboard", "-in"], { input: text });
+  if (written.code !== 0) throw new HttpError(500, "clipboard_failed", `写入剪贴板失败：${firstLine(written.err)}`);
+  const read = await run("xclip", ["-selection", "clipboard", "-out"], { maxOutput: 1024 * 1024 });
+  if (read.code !== 0 || read.out !== text) throw new HttpError(500, "clipboard_failed", "无法确认云桌面剪贴板内容。");
+  const pasted = await run("xdotool", ["key", "--clearmodifiers", pasteKeys]);
+  if (pasted.code !== 0) throw new HttpError(500, "input_failed", `粘贴失败：${firstLine(pasted.err)}`);
+}
+
+async function executeActionsUnlocked(actions) {
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i];
+    if (a.type === "wait") {
+      await sleep(a.ms);
+      continue;
+    }
+    if (a.type === "paste") {
+      await pasteTextUnlocked(a.text, a.keys || "ctrl+v");
+      continue;
+    }
+    if (a.type === "type" && typeof a.text === "string" && /[^\x00-\x7f]/.test(a.text)) {
+      await pasteTextUnlocked(a.text, "ctrl+v");
+      continue;
+    }
+    const r = await run("xdotool", actionArgs(a), { timeoutMs: 20000 });
+    if (r.code !== 0) throw new HttpError(500, "input_failed", `actions[${i}]（${a.type}）执行失败：${firstLine(r.err || r.out)}`);
+  }
+}
+
 function pasteText(text) {
-  const screen = context.getStore();
-  screen.inputQueue = screen.inputQueue.catch(() => {}).then(async () => {
-    const written = await run("xclip", ["-selection", "clipboard", "-in"], { input: text });
-    if (written.code !== 0) throw new HttpError(500, "clipboard_failed", `写入剪贴板失败：${firstLine(written.err)}`);
-    const read = await run("xclip", ["-selection", "clipboard", "-out"], { maxOutput: 1024 * 1024 });
-    if (read.code !== 0 || read.out !== text) throw new HttpError(500, "clipboard_failed", "无法确认云桌面剪贴板内容。");
-    const pasted = await run("xdotool", ["key", "--clearmodifiers", "ctrl+v"]);
-    if (pasted.code !== 0) throw new HttpError(500, "input_failed", `粘贴失败：${firstLine(pasted.err)}`);
-  });
-  return screen.inputQueue;
+  return enqueueScreenInput(() => pasteTextUnlocked(text));
 }
 
 // ---------- HTTP / WS ----------
@@ -1465,6 +1485,15 @@ function listProfiles() {
   return [...new Set([...dirs, ...metas, ...screens.keys()])];
 }
 
+const windowController = createWindowController({
+  run,
+  getDisplaySize: () => ({ width, height }),
+  enqueueInput: enqueueScreenInput,
+  captureRawPng: screenshot,
+  executeInputActionsUnlocked: executeActionsUnlocked,
+  sleep,
+});
+
 const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, "http://localhost");
   const pathname = reqUrl.pathname;
@@ -1474,6 +1503,7 @@ const server = http.createServer(async (req, res) => {
   const route = /^\/api\/screens\/([a-z0-9-]{1,64})\/(start|stop|screenshot|input|paste|browser\/(?:start|stop|focus|sync))$/.exec(pathname);
   const execRoute = /^\/api\/screens\/([^/]+)\/exec(?:\/([^/]+)\/kill)?$/.exec(pathname);
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
+  const windowRoute = matchWindowRoute(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
@@ -1529,6 +1559,44 @@ const server = http.createServer(async (req, res) => {
         limits: FILE_LIMITS,
       });
       return;
+    }
+    if (windowRoute) {
+      if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
+      const id = windowRoute.screenId;
+      if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
+      if (windowRoute.kind === "list" && req.method === "GET") {
+        const running = screens.get(id);
+        if (!running || running.stopping) {
+          return sendJson(res, 200, { screenRunning: false, display: { width, height }, activeWindowId: null, windows: [] });
+        }
+        touch(running);
+        running.activeRequests++;
+        try {
+          await running.ready;
+          const includeAll = reqUrl.searchParams.get("all") === "1" || reqUrl.searchParams.get("all") === "true";
+          const result = await context.run(running, () => windowController.listWindows({ includeAll }));
+          return sendJson(res, 200, result);
+        } finally {
+          running.activeRequests--;
+          touch(running);
+        }
+      }
+      if (req.method === "POST" && (windowRoute.kind === "focus" || windowRoute.kind === "geometry" || windowRoute.kind === "close")) {
+        const s = runningScreen(id);
+        s.activeRequests++;
+        try {
+          await s.ready;
+          return await context.run(s, async () => {
+            if (windowRoute.kind === "focus") return sendJson(res, 200, await windowController.focusWindow(windowRoute.rawWindowId));
+            if (windowRoute.kind === "geometry") return sendJson(res, 200, await windowController.setWindowGeometry(windowRoute.rawWindowId, await readJson(req)));
+            return sendJson(res, 200, await windowController.closeWindow(windowRoute.rawWindowId));
+          });
+        } finally {
+          s.activeRequests--;
+          touch(s);
+        }
+      }
+      return sendError(res, 404, "not_found", `没有这个接口：${req.method} ${pathname}`);
     }
     if (req.method === "GET" && pathname === "/api/packages") {
       if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
@@ -1652,8 +1720,12 @@ const server = http.createServer(async (req, res) => {
         await s.ready;
         return await context.run(s, async () => {
           if (req.method === "GET" && action === "screenshot") {
-            const png = await screenshot();
-            res.writeHead(200, { "content-type": "image/png" });
+            if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
+            const { png, meta } = await windowController.captureScreenshot(reqUrl.searchParams);
+            res.writeHead(200, {
+              "content-type": "image/png",
+              "x-hob-screenshot-meta": encodeHeaderJson(meta),
+            });
             return res.end(png);
           }
           if (req.method === "POST" && action === "paste") {
@@ -1665,10 +1737,9 @@ const server = http.createServer(async (req, res) => {
             return sendJson(res, 200, {});
           }
           if (req.method === "POST" && action === "input") {
+            if (!isMaster) return sendError(res, 401, "unauthorized", "仅限总令牌访问");
             const body = await readJson(req);
-            const invalid = validateActions(body?.actions);
-            if (invalid) return sendError(res, 400, "bad_request", invalid);
-            await doInput(body.actions);
+            await windowController.executeInput(body);
             touch(s);
             return sendJson(res, 200, {});
           }
@@ -1696,7 +1767,7 @@ const server = http.createServer(async (req, res) => {
       res.destroy();
       return;
     }
-    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError || e instanceof ExecError) {
+    if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError || e instanceof ExecError || e instanceof WindowError) {
       return sendError(res, e.status, e.code, e.message);
     }
     if (e instanceof PackageError) {
@@ -1907,7 +1978,7 @@ function shutdown() {
   shuttingDown = true;
   console.log("desktopd: 收到停止信号，关闭中");
   server.close();
-  Promise.allSettled([execManager.killAll(), appManager.shutdown()])
+  Promise.allSettled([execManager.killAll(), appManager.shutdown(), windowController.close()])
     .then(() => Promise.all([...screens.keys()].map((id) => stopScreen(id, false, { internal: true }))))
     .catch(console.error)
     .finally(() => process.exit(0));

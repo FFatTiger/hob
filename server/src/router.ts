@@ -213,6 +213,7 @@ async function eventContent(text: string, files: string[] | undefined, model: Ag
 const GROUP_TOOL_NAMES = new Set([
   "read", "bash", "desktop_exec", "desktop_app", "edit", "write", "search_history", "search_plugins", "check_job", "start_job", "reply_job", "stop_job", "ask_user", "send_file", "react", "save_skill", "review_job", "set_rule", "remove_rule", "create_routine", "update_routine", "delete_routine", "show_webhook", "create_webhook", "update_webhook", "delete_webhook", "delete_skill", "update_todos", "start_app", "stop_app", "show_app", "delete_app",
   "find_knowledge", "search_knowledge", "web_search", "web_fetch", "generate_image", "login", "fill_new_password", "desktop_files",
+  "desktop_window", "desktop_screenshot", "desktop_action",
   "open_topic", "close_topic", "report_back",
 ]);
 
@@ -1238,26 +1239,40 @@ export class RouterManager {
     const effectiveAssistant = assistantForPlace(this.store, assistant, place, this.runtime.models, this.runtime.settings.settings.models);
     const pick = conversationPick(this.runtime.settings.settings.models, effectiveAssistant);
     state.knowledgeNames = (await boundKnowledge(this.runtime, assistant.id)).map((collection) => collection.name);
-    const desktop = this.runtime.desktop.view();
-    const desktopEnabled = desktop.enabled && !!desktop.url && desktop.tokenConfigured;
-    if (desktopEnabled) {
-      const screenId = this.runtime.desktopScreens.sessionScreen(state.key, assistant.id);
-      state.desktop = new DesktopToolSession(
-        this.runtime,
-        assistant.id,
-        false,
-        undefined,
-        true,
-        undefined,
-        { place },
-        { screenId },
-      );
-      await state.desktop.preparePlaywrightCli();
-    }
     const abilities = assistant.abilities ?? { exec: true, write: true, image: true };
     const directToolNames = ["read", ...(abilities.exec ? ["bash"] : []), ...(abilities.write ? ["edit", "write"] : [])];
     const ownWorkDir = assistantWorkDir(this.runtime.home, assistant.id);
     mkdirSync(ownWorkDir, { recursive: true });
+    const desktop = this.runtime.desktop.view();
+    const desktopEnabled = desktop.enabled && !!desktop.url && desktop.tokenConfigured;
+    if (desktopEnabled) {
+      const screenId = this.runtime.desktopScreens.sessionScreen(state.key, assistant.id);
+      const canSeeImages = () => {
+        const liveModel = state.session?.model;
+        if (liveModel) return Boolean(liveModel.input?.includes("image"));
+        const currentAssistant = this.store.assistant(assistant.id) ?? assistant;
+        const effective = assistantForPlace(this.store, currentAssistant, place, this.runtime.models, this.runtime.settings.settings.models);
+        const currentPick = conversationPick(this.runtime.settings.settings.models, effective);
+        return Boolean(this.runtime.models.find(currentPick.ref)?.input.includes("image"));
+      };
+      state.desktop = new DesktopToolSession(
+        this.runtime,
+        assistant.id,
+        canSeeImages,
+        undefined,
+        true,
+        join(ownWorkDir, "screenshots"),
+        { place },
+        {
+          screenId,
+          allowExec: () => {
+            const current = this.store.assistant(assistant.id);
+            return current ? current.abilities?.exec !== false : abilities.exec !== false;
+          },
+        },
+      );
+      await state.desktop.preparePlaywrightCli();
+    }
     const resolved = resolveWorkspaceCwd(this.store, this.runtime.home, assistant.id, place);
     let sessionCwd = resolved.sessionCwd;
     let workspacePrompt: { cwd: string; source: "topic" | "group" | "assistant"; ownDir: string } | undefined;
@@ -1293,15 +1308,16 @@ export class RouterManager {
     ];
     const customTools = buildRouterTools(this.runtime, assistant.id, place, sessionCwd, ownWorkDir);
     if (state.desktop) {
+      if (abilities.exec !== false) {
+        customTools.push(...state.desktop.tools());
+        customTools.push(state.desktop.execTool());
+        customTools.push(state.desktop.appTool());
+      }
       customTools.push(state.desktop.filesTool({
         cwd: sessionCwd,
         allowedWriteRoots: writeRoots,
         canWrite: abilities.write,
       }));
-    }
-    if (state.desktop && abilities.exec !== false) {
-      customTools.push(state.desktop.execTool());
-      customTools.push(state.desktop.appTool());
     }
     const memoryTools = await this.runtime.memory.getCustomTools(openMemoryCtx);
     const existingNames = new Set([...directToolNames, ...customTools.map(tool => tool.name), ...memoryTools.map(tool => tool.name), "tool_search"]);

@@ -49,7 +49,7 @@ import { allowedWorkspaceDirs, loadWorkspaceAgentsFile, resolveWorkspaceCwd, val
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
 import { cardInteractive, cardSummary, cardTitle, validateCard } from "./cards.ts";
 import { cardFieldLabel, formatCardFieldValue } from "./actions.ts";
-import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, replyPlainText } from "../../shared/inline-cards.ts";
 import { browserShellEnv, DesktopToolSession } from "./desktop-tools.ts";
 import { passkeysAvailable } from "./passkey.ts";
 import { textOfContent } from "./transcript.ts";
@@ -1812,7 +1812,7 @@ export class RouterManager {
       }
       if (state.place.groupId) {
         // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
-        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text)) state.turnDispatched = true;
+        if (this.runtime.groups?.settle(state.place.groupId, state.assistantId, text, event.message.stopReason)) state.turnDispatched = true;
         return;
       }
       const streaming = state.streaming;
@@ -1829,17 +1829,28 @@ export class RouterManager {
         return;
       }
       // 正文里写的卡片：要用户操作的那几张建记录，写法问题记给模型下一轮看；记录 id 追加在会话里，和这条回复对上
+      const stopReason = event.message.stopReason;
       const parsed = parseReply(clean);
       const itemId = streaming?.itemId ?? `a-${this.assistantCount(assistantId, state.place)}`;
       const interactiveIds: string[] = [];
+      let skippedDueToStop = false;
       const cards = parsed.segments.flatMap((s) => {
         if (s.type !== "card") return [];
         if (!cardNeedsRecord(s.card)) return [null];
+        if (!cardSegmentCanActivate(s, stopReason)) {
+          if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
+          return [null];
+        }
         const id = this.recordInlineCard(assistantId, state.place, s.card);
         if (cardIsInteractive(s.card)) interactiveIds.push(id);
         return [id];
       });
-      this.noteCardIssues(state, parsed.issues);
+      const issues = [...parsed.issues];
+      if (skippedDueToStop) {
+        const stopIssue = inlineCardStopIssue(stopReason);
+        if (stopIssue) issues.push(stopIssue);
+      }
+      this.noteCardIssues(state, issues);
       // 这一段里有要用户操作的卡片：这一轮算交出去了（收尾不推「做完了」，卡片自己推「等待你的操作」）
       if (interactiveIds.length) {
         state.turnDispatched = true;

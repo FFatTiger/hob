@@ -18,7 +18,17 @@ export interface CardIssue {
 /** 回复切开的一段：文字照旧是气泡，卡片用 CardView。 */
 export type ReplySegment =
   | { type: "text"; text: string }
-  | { type: "card"; card: Card; issues: CardIssue[]; /** 还在写：没闭合、最后一个标签可能没写完 */ streaming: boolean };
+  | {
+      type: "card";
+      card: Card;
+      issues: CardIssue[];
+      /** 还在写：没闭合、最后一个标签可能没写完 */
+      streaming: boolean;
+      /** 卡片是否真的闭合（写了 </card> 或自闭合 <card …/>） */
+      closed: boolean;
+      /** 解析或自动修复是否影响了字段、按钮等交互语义；为 true 时交互部分只读、不建记录 */
+      interactionBroken: boolean;
+    };
 
 export interface ParsedReply {
   segments: ReplySegment[];
@@ -503,6 +513,7 @@ interface Ctx {
   issues: CardIssue[];
   streaming: boolean;
   auto: number;
+  interactionBroken: boolean;
 }
 
 function issue(ctx: Ctx, code: string, message: string, severity: CardIssue["severity"] = "warning"): void {
@@ -738,6 +749,7 @@ function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | nul
   const label = trim(inner) ?? trim(attrStr(attrs, "text"));
   if (!label) {
     issue(ctx, "empty_button", "<button> 没写按钮文字，已忽略");
+    ctx.interactionBroken = true;
     return null;
   }
   let url = trim(attrStr(attrs, "url"));
@@ -1381,7 +1393,10 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
       const readInner = (): { inner: string; next: number; closed: boolean } => {
         if (open.selfClosing) return { inner: "", next: open.end, closed: true };
         const found = findMatchingClose(body, open.end, open.name, ctx.streaming);
-        if (!found.closed && !ctx.streaming) issue(ctx, "missing_close_tag", `<${open.name}> 缺少结束标签 </${open.name}>，已自动补齐`);
+        if (!found.closed && !ctx.streaming) {
+          issue(ctx, "missing_close_tag", `<${open.name}> 缺少结束标签 </${open.name}>，已自动补齐`);
+          if (open.name === "button" || open.name === "form") ctx.interactionBroken = true;
+        }
         return { inner: found.body, next: found.end, closed: found.closed };
       };
       // 单行控件常写成 `<stat … />` 或 `<stat …>` 不闭合：后面没有同一标签的配对就当自闭合
@@ -1470,9 +1485,12 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const aside = [badge, value, childButton].filter((x) => x !== undefined);
           if (aside.length > 1) {
             issue(ctx, "item_aside_conflict", `<item title="${title ?? ""}"> 右侧只能放一样：badge、value 或子 <button> 三选一，现在写了 ${aside.length} 样，只显示第一样`);
+            if (childButton && aside[0] !== childButton) ctx.interactionBroken = true;
           }
-          if (!title) issue(ctx, "item_missing_title", "<item> 没写 title，已忽略");
-          else {
+          if (!title) {
+            issue(ctx, "item_missing_title", "<item> 没写 title，已忽略");
+            if (childButton) ctx.interactionBroken = true;
+          } else {
             const iconValue = icon(ctx, attrStr(open.attrs, "icon"));
             const thumb = trim(attrStr(open.attrs, "thumb"));
             if (thumb && !IMAGE_URL.test(thumb)) issue(ctx, "invalid_thumb_url", `<item title="${title}"> 的 thumb 不是 https:// 地址，已忽略`);
@@ -1836,6 +1854,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const type = trim(attrStr(open.attrs, "type"))?.toLowerCase() ?? "text";
           if (type === "password") {
             issue(ctx, "assistant_password_forbidden", `<input name="${attrStr(open.attrs, "name") ?? ""}"> 写了 type="password"：助手写的卡片里不能放密码框，密码和密钥这类值交给插件的卡片收（比如密码管理插件），这个字段已去掉`, "error");
+            ctx.interactionBroken = true;
             i = next;
             continue;
           }
@@ -1875,6 +1894,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const label = trim(attrStr(open.attrs, "label"));
           if (!options.length) {
             issue(ctx, "choice_missing_options", `<choice> 没写 options（写成 options="选项1|选项2"），按普通文字显示`);
+            ctx.interactionBroken = true;
             if (label) prose += `${label}\n`;
             i = next;
             continue;
@@ -2065,10 +2085,50 @@ export function cardNeedsRecord(card: Card): boolean {
   return fields.length > 0 || buttons.some(isActionButton);
 }
 
+/** 这一轮的结束原因是否属于异常中断（超长、中止、出错）：异常结束时卡片交互部分一律只读。 */
+export function isAbnormalStopReason(stopReason?: string): boolean {
+  return stopReason === "length" || stopReason === "aborted" || stopReason === "error";
+}
+
+/** 一张已解析的卡片是否可以启用交互记录：这一轮正常结束、卡片真的闭合、且没有破坏交互语义的解析错误。 */
+export function cardSegmentCanActivate(
+  segment: Extract<ReplySegment, { type: "card" }>,
+  stopReason?: string,
+): boolean {
+  return !isAbnormalStopReason(stopReason) && segment.closed && !segment.interactionBroken;
+}
+
+/** 这一轮因异常结束而把交互卡片降为只读时，给下一轮看的写法反馈。 */
+export function inlineCardStopIssue(stopReason?: string): CardIssue | null {
+  if (stopReason === "length") {
+    return {
+      severity: "warning",
+      code: "turn_truncated_length",
+      message: "上一条回复因输出达到长度上限而中断，里面的交互卡片已按只读显示、未启用操作；下次写精简一点并完整写出 </card>",
+    };
+  }
+  if (stopReason === "aborted") {
+    return {
+      severity: "warning",
+      code: "turn_aborted",
+      message: "上一条回复中途被中断，里面的交互卡片已按只读显示、未启用操作",
+    };
+  }
+  if (stopReason === "error") {
+    return {
+      severity: "warning",
+      code: "turn_error",
+      message: "上一条回复生成出错中断，里面的交互卡片已按只读显示、未启用操作",
+    };
+  }
+  return null;
+}
+
 function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment, { type: "card" }> {
-  const ctx: Ctx = { issues: [], streaming: streaming && !block.closed, auto: 0 };
+  const ctx: Ctx = { issues: [], streaming: streaming && !block.closed, auto: 0, interactionBroken: false };
   const open = streaming && !block.closed;
-  if (!block.closed && !open) issue(ctx, "unclosed_card", block.beforeNext ? "上一张卡片缺少 </card>，已在新卡片前补上" : "卡片缺少结束标签 </card>，已补到回复结尾");
+  const closed = Boolean(block.closed);
+  if (!closed && !open) issue(ctx, "unclosed_card", block.beforeNext ? "上一张卡片缺少 </card>，已在新卡片前补上" : "卡片缺少结束标签 </card>，已补到回复结尾");
   unknownAttrs(ctx, "card", block.attrs ?? {});
   let body = block.body ?? "";
   if (open) body = trimPartialTag(body);
@@ -2096,7 +2156,15 @@ function parseCardBlock(block: Block, streaming: boolean): Extract<ReplySegment,
     ...(title ? { header: { title, ...(subtitle ? { subtitle } : {}), ...(badge ? { badge } : {}) } } : {}),
     body: { elements },
   };
-  return { type: "card", card, issues: ctx.issues, streaming: open };
+  if (!open && cardNeedsRecord(card)) {
+    if (!closed) {
+      const unclosed = ctx.issues.find((entry) => entry.code === "unclosed_card");
+      if (unclosed) unclosed.message += "；交互部分已按只读显示、未启用操作";
+    } else if (ctx.interactionBroken) {
+      issue(ctx, "interaction_readonly", "卡片里有字段或按钮解析异常，交互部分已按只读显示、未启用操作");
+    }
+  }
+  return { type: "card", card, issues: ctx.issues, streaming: open, closed, interactionBroken: ctx.interactionBroken };
 }
 
 /** 解析一条回复（完整或流式中）：切成文字段和卡片段，收齐写法问题。 */

@@ -1,0 +1,225 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { parseReply, cardIsInteractive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
+import { deriveItems } from "../src/router.ts";
+import { makeHob, text, waitFor } from "./helpers.ts";
+
+const HALF_FORM = '<card title="位置"><choice name="x" options="东|西"/><inp';
+
+describe("426-1: 写到一半或损坏的交互卡不能变成可交的卡", () => {
+  it("假模型输出写到一半的卡，分别以 length、aborted、error、正常结束落定，单聊都不建交互记录也不推等待操作通知", async () => {
+    for (const stopReason of ["length", "aborted", "error", "stop"] as const) {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
+        hob.faux.setResponses([fauxAssistantMessage(HALF_FORM, { stopReason, ...(stopReason === "error" ? { errorMessage: "upstream reset" } : {}) })]);
+        await hob.runtime.router.send("hob", { text: "帮我安排一下" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+
+        const page = hob.runtime.router.items("hob");
+        const reply = page.items.find((item) => item.kind === "assistant");
+        if (!reply || reply.kind !== "assistant") throw new Error(`stopReason=${stopReason}: 没找到回复`);
+        // 已经写出的展示/文字内容仍在回复里
+        expect(reply.text, stopReason).toContain("位置");
+        // 不建可交互的卡片记录
+        expect(hob.runtime.store.cards(), stopReason).toEqual([]);
+        expect(page.cards ?? [], stopReason).toEqual([]);
+        expect((reply.cards ?? []).filter(Boolean), stopReason).toEqual([]);
+        // 不推「等待你的操作」通知
+        const cardPushes = push.mock.calls.filter((call) => String((call[0] as { body?: string }).body ?? "").includes("等待你的操作"));
+        expect(cardPushes, stopReason).toEqual([]);
+
+        // 原因记进下一轮的写法反馈
+        await waitFor(() => {
+          const lines = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+          return lines.some((entry) => entry.type === "custom_message" && entry.customType === "hob.context");
+        });
+        const contexts = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+          .filter((entry) => entry.type === "custom_message" && entry.customType === "hob.context");
+        expect(contexts.at(-1)?.content, stopReason).toContain("只读");
+      } finally {
+        hob.close();
+      }
+    }
+  });
+
+  it("群聊里输出写到一半的卡（length / aborted / 正常未闭合），同样不建交互记录也不推等待操作通知", async () => {
+    for (const stopReason of ["length", "aborted", "stop"] as const) {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        const grp = hob.runtime.groups.create({ name: "调度群", purpose: "排班", ownerId: "hob", members: ["hob"] });
+        const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
+        hob.faux.setResponses([fauxAssistantMessage(HALF_FORM, { stopReason })]);
+        await hob.runtime.groups.send(grp.id, { text: "定一下位置" });
+        await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && !item.streaming));
+        await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+
+        const page = hob.runtime.groups.items(grp.id);
+        const reply = page.items.find((item) => item.kind === "assistant");
+        if (!reply || reply.kind !== "assistant") throw new Error(`group stopReason=${stopReason}: 没找到回复`);
+        expect(reply.text, stopReason).toContain("位置");
+        expect(hob.runtime.store.cards(), stopReason).toEqual([]);
+        expect(page.cards ?? [], stopReason).toEqual([]);
+        expect((reply.cards ?? []).filter(Boolean), stopReason).toEqual([]);
+        const cardPushes = push.mock.calls.filter((call) => String((call[0] as { body?: string }).body ?? "").includes("等待你的操作"));
+        expect(cardPushes, stopReason).toEqual([]);
+      } finally {
+        hob.close();
+      }
+    }
+  });
+
+  it("单选后跟被解析错误丢弃的字段（如密码框或空 choice），不能降成可立即作答的快捷提问", async () => {
+    const cases = [
+      '<card title="环境"><choice name="env" options="测试|正式" /><input name="pwd" label="口令" type="password" /></card>',
+      '<card title="环境"><choice name="env" options="测试|正式" /><choice name="region" label="机房" /></card>',
+      '<card title="确认"><choice name="env" options="测试|正式" /><button></button></card>',
+    ];
+    for (const body of cases) {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        const push = vi.spyOn(hob.runtime.push, "send").mockResolvedValue({ sent: 1, removed: 0 });
+        hob.faux.setResponses([text(body)]);
+        await hob.runtime.router.send("hob", { text: "帮我确认" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+
+        expect(hob.runtime.store.cards(), body).toEqual([]);
+        const cardPushes = push.mock.calls.filter((call) => String((call[0] as { body?: string }).body ?? "").includes("等待你的操作"));
+        expect(cardPushes, body).toEqual([]);
+      } finally {
+        hob.close();
+      }
+    }
+  });
+
+  it("对照：正常闭合快捷提问可点；只漏展示属性的卡照样可交互；两张卡里只有最后一张断了时第一张照常", async () => {
+    // 1. 正常闭合的快捷提问
+    {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        hob.faux.setResponses([text('<card title="位置"><choice name="x" options="东|西" /></card>')]);
+        await hob.runtime.router.send("hob", { text: "选方向" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+        const page = hob.runtime.router.items("hob");
+        const reply = page.items.find((item) => item.kind === "assistant");
+        if (!reply || reply.kind !== "assistant") throw new Error("没找到回复");
+        expect(reply.cards).toHaveLength(1);
+        expect(reply.cards![0]).toMatch(/^c-/);
+        const record = hob.runtime.store.card(reply.cards![0]!)!;
+        expect(cardIsQuickChoice(record.card)).toBe(true);
+        expect(record.status).toBe("open");
+      } finally {
+        hob.close();
+      }
+    }
+
+    // 2. 只漏展示属性（生造图标、不认识的属性、不认识的 tone）的卡照样可交互
+    {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        hob.faux.setResponses([text('<card title="选场地" theme="dark"><item icon="unicorn" title="礼堂" badge="推荐" tone="neon" /><choice name="venue" options="礼堂|展厅" /><button primary submit>定下来</button></card>')]);
+        await hob.runtime.router.send("hob", { text: "选场地" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+        const page = hob.runtime.router.items("hob");
+        const reply = page.items.find((item) => item.kind === "assistant");
+        if (!reply || reply.kind !== "assistant") throw new Error("没找到回复");
+        expect(reply.cards).toHaveLength(1);
+        expect(reply.cards![0]).toMatch(/^c-/);
+        expect(cardIsInteractive(hob.runtime.store.card(reply.cards![0]!)!.card)).toBe(true);
+      } finally {
+        hob.close();
+      }
+    }
+
+    // 3. 一条回复里两张卡、只有最后一张断了：第一张照常建记录，第二张只读
+    {
+      const hob = makeHob({}, { memory: "off" });
+      try {
+        const twoCards = [
+          '<card title="第一步"><choice name="step1" options="甲|乙" /></card>',
+          "",
+          '<card title="第二步"><choice name="step2" options="丙|丁" /><inp',
+        ].join("\n");
+        hob.faux.setResponses([text(twoCards)]);
+        await hob.runtime.router.send("hob", { text: "分两步" });
+        await hob.runtime.router.waitIdle("hob");
+        await waitFor(() => hob.runtime.router.items("hob").items.some((item) => item.kind === "assistant" && !item.streaming));
+        const page = hob.runtime.router.items("hob");
+        const reply = page.items.find((item) => item.kind === "assistant");
+        if (!reply || reply.kind !== "assistant") throw new Error("没找到回复");
+        expect(reply.cards).toHaveLength(2);
+        expect(reply.cards![0]).toMatch(/^c-/);
+        expect(reply.cards![1]).toBeNull();
+        expect(hob.runtime.store.cards()).toHaveLength(1);
+        expect(hob.runtime.store.card(reply.cards![0]!)?.card.header?.title).toBe("第一步");
+      } finally {
+        hob.close();
+      }
+    }
+  });
+
+  it("同一回复逐字符截断，流式、写完（length/aborted/stop）、重载和群聊的段数与能否操作一致", async () => {
+    const full = '先看下：\n\n<card title="选择"><choice name="dir" options="东|西" /><input name="note" label="备注" /><button primary submit>提交</button></card>';
+    // 选取覆盖各阶段的关键截断点（卡片开头前、标题内、第一个字段后、半截标签、末尾缺闭合、完整闭合）
+    const cutPoints = [
+      full.indexOf("<card") + 2,
+      full.indexOf("选择") + 1,
+      full.indexOf("<input") + 4,
+      full.indexOf("</card>"),
+      full.length,
+    ];
+    for (const cut of cutPoints) {
+      const sample = full.slice(0, cut);
+      const streamed = parseReply(sample, { streaming: true });
+      const settled = parseReply(sample, { streaming: false });
+      const cardSegs = settled.segments.filter((s) => s.type === "card");
+      const allComplete = cut === full.length;
+
+      // 逐字符未闭合截断：流式阶段卡片是 streaming=true（前端只读）；落定时未闭合的也不该激活
+      if (!allComplete) {
+        for (const seg of streamed.segments) {
+          if (seg.type === "card") expect(seg.streaming).toBe(true);
+        }
+        // 单聊与群聊以 length / aborted / stop 落定，未闭合截断均不可操作
+        for (const stopReason of ["length", "aborted", "stop"] as const) {
+          const hob = makeHob({}, { memory: "off" });
+          try {
+            const grp = hob.runtime.groups.create({ name: "对照群", purpose: "测截断", ownerId: "hob", members: ["hob"] });
+            hob.faux.setResponses([fauxAssistantMessage(sample, { stopReason })]);
+            await hob.runtime.router.send("hob", { text: "测试" });
+            await hob.runtime.router.waitIdle("hob");
+            const dmPage = hob.runtime.router.items("hob");
+            const dmReply = dmPage.items.find((item) => item.kind === "assistant");
+            const dmParsed = dmReply && dmReply.kind === "assistant" ? parseReply(dmReply.text) : { segments: [] };
+            expect(dmParsed.segments.length, `cut=${cut} stop=${stopReason}`).toBe(settled.segments.length);
+            expect((dmReply?.kind === "assistant" ? dmReply.cards ?? [] : []).filter(Boolean), `dm cut=${cut} stop=${stopReason}`).toEqual([]);
+            const rawEntries = readFileSync(hob.runtime.store.routerFile("hob"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+            const reloaded = deriveItems(rawEntries.filter((entry) => entry.type !== "session")).find((item) => item.kind === "assistant");
+            expect(reloaded?.kind === "assistant" ? parseReply(reloaded.text).segments.length : 0, `reload cut=${cut} stop=${stopReason}`).toBe(settled.segments.length);
+            expect((reloaded?.kind === "assistant" ? reloaded.cards ?? [] : []).filter(Boolean), `reload cards cut=${cut} stop=${stopReason}`).toEqual([]);
+
+            hob.faux.setResponses([fauxAssistantMessage(sample, { stopReason })]);
+            await hob.runtime.groups.send(grp.id, { text: "测试" });
+            await waitFor(() => hob.runtime.groups.items(grp.id).items.some((item) => item.kind === "assistant" && !item.streaming));
+            await waitFor(() => hob.runtime.groups.summary(grp.id).busy.length === 0);
+            const grpPage = hob.runtime.groups.items(grp.id);
+            const grpReply = grpPage.items.find((item) => item.kind === "assistant");
+            const grpParsed = grpReply && grpReply.kind === "assistant" ? parseReply(grpReply.text) : { segments: [] };
+            expect(grpParsed.segments.length, `grp cut=${cut} stop=${stopReason}`).toBe(settled.segments.length);
+            expect((grpReply?.kind === "assistant" ? grpReply.cards ?? [] : []).filter(Boolean), `grp cut=${cut} stop=${stopReason}`).toEqual([]);
+          } finally {
+            hob.close();
+          }
+        }
+      } else {
+        expect(cardSegs).toHaveLength(1);
+        expect(cardNeedsRecord(cardSegs[0]!.card)).toBe(true);
+      }
+    }
+  });
+});

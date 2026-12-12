@@ -32,7 +32,7 @@ import { clearTodos, readTodos, todosBusy } from "./todos.ts";
 import { groupTodosPath } from "./config.ts";
 import { nowBlock } from "./now.ts";
 import { cardHistoryLine, cardTitle, validateCard } from "./cards.ts";
-import { cardIsInteractive, cardNeedsRecord, formatCardIssues, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
+import { cardIsInteractive, cardNeedsRecord, cardSegmentCanActivate, formatCardIssues, inlineCardStopIssue, isAbnormalStopReason, parseReply, replyHistoryText, replyPlainText } from "../../shared/inline-cards.ts";
 import { checkAssistantModels } from "./models.ts";
 import type { EventText, NewItem, TurnOutcome } from "./router.ts";
 import { pushAssistantTurnEnd, pushInteractiveCard } from "./push.ts";
@@ -1457,7 +1457,7 @@ export class GroupManager {
   }
 
   /** 说完一条：完整正文按同一个 id 再写一行（后者覆盖前面的）；下一段文字是另一条。正文里的交互卡片建记录，id 跟着条目走。 */
-  settle(gid: string, assistantId: string, rawText: string): boolean {
+  settle(gid: string, assistantId: string, rawText: string, stopReason?: string): boolean {
     const turn = this.turns.get(`${gid}@${assistantId}`);
     if (!turn) return false;
     const text = redactWebhookSecrets(rawText);
@@ -1479,8 +1479,8 @@ export class GroupManager {
     }
     const plain = replyPlainText(visible);
     turn.text = turn.text ? `${turn.text}\n${plain}` : plain;
-    const { cards, interactive } = this.inlineCards(gid, assistantId, visible);
-    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.length ? { cards } : {}) }, id ?? this.nextId(gid));
+    const { cards, interactive } = this.inlineCards(gid, assistantId, visible, stopReason);
+    const item = this.append(gid, { kind: "assistant", speaker: assistantId, text: visible, ...(cards.some((cid) => cid !== null) ? { cards } : {}) }, id ?? this.nextId(gid));
     turn.lastId = item.id;
     this.bus.emit({ type: "group-item", groupId: gid, item });
     this.publish(gid);
@@ -1488,13 +1488,18 @@ export class GroupManager {
   }
 
   /** 回复正文里的卡片：问题卡、快捷提问、活卡片都建记录（记下群 id，操作回到这个群）；只有问题卡/快捷提问算停下等用户。 */
-  private inlineCards(gid: string, assistantId: string, text: string): { cards: (string | null)[]; interactive: boolean } {
+  private inlineCards(gid: string, assistantId: string, text: string, stopReason?: string): { cards: (string | null)[]; interactive: boolean } {
     const parsed = parseReply(text);
     const cardSegments = parsed.segments.filter((s): s is Extract<typeof s, { type: "card" }> => s.type === "card");
     if (!cardSegments.length) return { cards: [], interactive: false };
     let interactive = false;
+    let skippedDueToStop = false;
     const cards = cardSegments.map((segment) => {
       if (!cardNeedsRecord(segment.card)) return null;
+      if (!cardSegmentCanActivate(segment, stopReason)) {
+        if (isAbnormalStopReason(stopReason)) skippedDueToStop = true;
+        return null;
+      }
       const validated = validateCard(segment.card);
       const record: CardRecord = {
         id: newId("c-"),
@@ -1513,7 +1518,12 @@ export class GroupManager {
       }
       return record.id;
     });
-    const note = formatCardIssues(parsed.issues);
+    const issues = [...parsed.issues];
+    if (skippedDueToStop) {
+      const stopIssue = inlineCardStopIssue(stopReason);
+      if (stopIssue) issues.push(stopIssue);
+    }
+    const note = formatCardIssues(issues);
     if (note) void this.runtime.router.remember(assistantId, note, { groupId: gid }).catch((error) => console.error("记卡片写法问题失败：", error));
     return { cards, interactive };
   }

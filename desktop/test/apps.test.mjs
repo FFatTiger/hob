@@ -967,5 +967,3 @@ test("不同屏同名应用互不串扰，且 exec + files + desktop-apps 同屏
   assert.equal(s2Detail.status, 200);
   assert.equal(s2Detail.json.app.status, "running");
 });
-
-

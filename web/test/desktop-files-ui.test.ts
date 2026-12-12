@@ -555,4 +555,115 @@ describe.skipIf(!CHROME)("云桌面拖放上传与顶栏文件抽屉（真实浏
       await mobilePage.context().close();
     }
   }, TIMEOUT);
+
+  it("非主屏从非空 catalog 消失时幂等处理且零更新循环，关闭更多菜单并支持恢复后再次消失与切回主屏", async () => {
+    const page = await newPage(DESKTOP);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+    const pushDesktop = (detail: Record<string, unknown>) =>
+      page.evaluate((payload) => {
+        window.dispatchEvent(new CustomEvent("hob-mock-desktop", { detail: payload }));
+      }, detail);
+    try {
+      await page.goto(`${server.url}/?mock=1&mock_desktop=multi`, { waitUntil: "load" });
+      await page.waitForSelector(".now-desk .now-screen");
+
+      // 全屏打开非主屏临时屏 ep-task01（文档站核查），并先打开「更多」菜单
+      await page.locator(".now-screen-tab", { hasText: "文档站核查" }).click();
+      await page.locator('.now-desk button[aria-label="全屏查看云桌面"]').click();
+      await page.waitForSelector(".desktop-overlay .desktop-more-btn");
+      await page.locator(".desktop-overlay .desktop-more-btn").click();
+      await page.waitForSelector("#desktop-more-menu");
+
+      const caps = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"];
+      const baseCatalog = [
+        { id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" },
+        { id: "sc-demo01", assistantId: "hob", kind: "named", name: "项目演示后台", loginIsolation: "isolated" },
+      ];
+      const epMeta = { id: "ep-task01", assistantId: "hob", kind: "ephemeral", name: "文档站核查", loginIsolation: "shared" };
+      const withoutEp = {
+        screens: [
+          { id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null },
+          { id: "sc-demo01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: true, ephemeral: false },
+        ],
+        profiles: { hob: "hob" },
+        catalog: baseCatalog,
+        users: {},
+        connected: true,
+        capabilities: caps,
+      };
+
+      // 1. 临时屏从非空 catalog 消失：提示出现、「更多」菜单自动关闭；重复推非空 catalog 快照仍保持幂等，零 React 无限循环报错
+      await pushDesktop(withoutEp);
+      await page.waitForSelector(".desktop-vanished", { timeout: 5_000 });
+      expect(await page.locator(".desktop-vanished").textContent()).toContain("该临时屏幕已随任务结束关闭");
+      expect(await page.locator("#desktop-more-menu").count()).toBe(0);
+
+      await pushDesktop({
+        ...withoutEp,
+        catalog: [...baseCatalog],
+      });
+      await page.waitForTimeout(200);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
+      // 2. 屏幕恢复回 catalog：消失提示自动清除，操作恢复可用
+      await pushDesktop({
+        ...withoutEp,
+        screens: [
+          ...withoutEp.screens,
+          { id: "ep-task01", running: true, browserRunning: true, viewers: 0, lastActiveAt: null, isolated: false, ephemeral: true },
+        ],
+        catalog: [...baseCatalog, epMeta],
+      });
+      await page.waitForFunction(() => document.querySelectorAll(".desktop-vanished").length === 0, undefined, { timeout: 5_000 });
+      expect(await page.locator(".desktop-bar .desktop-more-btn").isVisible()).toBe(true);
+
+      // 3. 恢复后再次从非空 catalog 消失：仍能正常再次提示，且保持零错误
+      await pushDesktop(withoutEp);
+      await page.waitForSelector(".desktop-vanished", { timeout: 5_000 });
+      expect(await page.locator(".desktop-vanished").textContent()).toContain("该临时屏幕已随任务结束关闭");
+      await page.waitForTimeout(200);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
+      // 4. 点「切回主屏」恢复主屏视图
+      await page.locator(".desktop-vanished button", { hasText: "切回主屏" }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".desktop-vanished").length === 0, undefined, { timeout: 5_000 });
+      expect(await page.locator(".desktop-bar .desktop-primary-btn").isDisabled()).toBe(false);
+
+      // 5. 切到长期非主屏 sc-demo01 并从非空 catalog 移除：同样幂等处理且零循环报错，切回主屏恢复
+      await page.locator(".desktop-bar .select-trigger").click();
+      await page.locator('[role="option"]', { hasText: "项目演示后台" }).click();
+      await page.waitForSelector(".desktop-iso-tag", { timeout: 5_000 });
+
+      await pushDesktop({
+        screens: [{ id: "hob", running: true, browserRunning: true, viewers: 0, lastActiveAt: null }],
+        profiles: { hob: "hob" },
+        catalog: [{ id: "hob", assistantId: "hob", kind: "primary", loginIsolation: "shared" }],
+        users: {},
+        connected: true,
+        capabilities: caps,
+      });
+      await page.waitForSelector(".desktop-vanished", { timeout: 5_000 });
+      expect(await page.locator(".desktop-vanished").textContent()).toContain("该屏幕已被删除");
+      await page.waitForTimeout(200);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
+      await page.locator(".desktop-vanished button", { hasText: "切回主屏" }).click();
+      await page.waitForFunction(() => document.querySelectorAll(".desktop-vanished").length === 0, undefined, { timeout: 5_000 });
+      expect(await page.locator(".desktop-bar .desktop-primary-btn").isDisabled()).toBe(false);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.context().close();
+    }
+  }, TIMEOUT);
 });

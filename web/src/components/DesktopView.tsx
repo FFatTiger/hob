@@ -160,6 +160,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   const currentScreen = useRef(screen);
   const viewActive = useRef(false);
   const lastKnownMeta = useRef<DesktopScreenMeta | null>(null);
+  const handledVanishedScreen = useRef<string | null>(null);
   const deletingScreen = useRef<string | null>(null);
   const filesOpenRef = useRef(false);
   const dragDepth = useRef(0);
@@ -249,6 +250,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   }, [filesEnabled, clearDrag]);
 
   useEffect(() => {
+    if (handledVanishedScreen.current !== screen) {
+      handledVanishedScreen.current = null;
+    }
     closeMoreMenu();
     setConfirmDelete(null);
     setDeleteError("");
@@ -312,17 +316,20 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   useEffect(() => {
     if (currentMeta) {
       lastKnownMeta.current = currentMeta;
-      if (vanished) setVanished(null);
+      handledVanishedScreen.current = null;
+      setVanished((cur) => (cur ? null : cur));
       return;
     }
     if (
+      handledVanishedScreen.current !== screen &&
       desktop.catalog &&
       desktop.catalog.length > 0 &&
       lastKnownMeta.current?.id === screen &&
       lastKnownMeta.current.kind !== "primary" &&
       deletingScreen.current !== screen
     ) {
-      closeMoreMenu();
+      handledVanishedScreen.current = screen;
+      closeMoreMenuRef.current();
       setConfirmDelete(null);
       setDeleteError("");
       setVanished({
@@ -335,7 +342,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
       rfb.current?.disconnect();
       rfb.current = null;
     }
-  }, [currentMeta, desktop.catalog, screen, vanished]);
+  }, [currentMeta, desktop.catalog, screen]);
 
   useEffect(() => {
     if (!control.mine || !touch) return;
@@ -602,7 +609,9 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
   };
 
   const selectScreen = (next: string) => {
+    if (next === screen) return;
     closeMoreMenu();
+    handledVanishedScreen.current = null;
     setVanished(null);
     setConfirmDelete(null);
     setDeleteError("");
@@ -838,6 +847,7 @@ export function DesktopView({ onClose, takeOver = false, initialScreen = "hob", 
     try {
       await deleteDesktopScreen(targetId, id);
       setConfirmDelete(null);
+      handledVanishedScreen.current = null;
       setVanished(null);
       setControl({ taken: false, mine: false });
       mine.current = false;

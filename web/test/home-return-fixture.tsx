@@ -109,9 +109,6 @@ async function run(scenario: Scenario): Promise<{ beforeReturn: Frame; frames: F
   // 模拟点下返回：这次导航没有再改首页数据。
   getState().mobile = "list";
   update("quiet", { last: getState().assistants.find((item) => item.id === "quiet")!.last });
-  // React 的提交是异步的：等两帧，让「返回」这一刻的 DOM 落定再记基准，
-  // 不然基准拿到的是切换前的旧布局，后面的帧和它对不上
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const beforeReturn = frame();
   const frames: Frame[] = [];
   for (let i = 0; i < 21; i += 1) {

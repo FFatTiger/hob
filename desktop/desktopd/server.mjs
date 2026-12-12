@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { pointerEventLength } from "./pointer-event.mjs";
 import { ensureLocale } from "./locale.mjs";
+import { DEFAULT_RUNTIME_DIR, dockChildEnv, parseBoolEnv, probeSudoAvailable, screenExecEnv } from "./env.mjs";
+import { PackageError, PackageManager, ensureSystemPackageDirs, isValidPackageName } from "./packages.mjs";
 import { SharedLoginStore, changedCookies, cookieSite, pageMatchesCookieSite, pushCookiesToBrowsers, refreshAllowed, removedCookies } from "./shared-login.mjs";
 import {
   ScreenFileError,
@@ -37,7 +39,9 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files"];
+const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages"];
+const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
+const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
 const context = new AsyncLocalStorage();
 const screens = new Map();
@@ -103,8 +107,30 @@ const PROFILES_DIR = path.join(DATA_DIR, "profiles");
 const SCREEN_META_DIR = path.join(DATA_DIR, "screen-meta");
 fs.mkdirSync(PROFILES_DIR, { recursive: true });
 fs.mkdirSync(SCREEN_META_DIR, { recursive: true, mode: 0o700 });
-fs.mkdirSync(path.join(DATA_DIR, "home"), { recursive: true });
+fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+for (const dir of [
+  path.join(DATA_DIR, "home"),
+  path.join(DATA_DIR, "home", ".local", "bin"),
+  path.join(DATA_DIR, "home", ".config"),
+  path.join(DATA_DIR, "home", ".local", "share"),
+  path.join(DATA_DIR, "home", ".cache"),
+  path.join(DATA_DIR, "apps", "bin"),
+]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
 initFilesBaseDir(DATA_DIR);
+ensureSystemPackageDirs(DATA_DIR);
+
+let sudoAvailable = false;
+function publishPackagesRestore(state) {
+  const msg = JSON.stringify({ type: "packages-restore", packagesRestore: state });
+  for (const ws of eventClients) if (ws.readyState === WebSocket.OPEN) ws.send(msg);
+}
+const packageManager = new PackageManager({
+  dataDir: DATA_DIR,
+  isSudoAvailable: () => sudoAvailable,
+  onStateChange: publishPackagesRestore,
+});
 
 // ---------- 令牌 ----------
 function atomicWrite(file, content, mode) {
@@ -186,7 +212,8 @@ function watchCritical(name, child) {
 }
 
 // 监督一个常驻的辅助进程：退出后在 2 秒后重新拉起，直到进程停。
-function watchService(name, cmd, args) {
+function watchService(name, cmd, args, { envFn = execEnvFor } = {}) {
+  const screen = context.getStore();
   let child = null;
   let timer = null;
   let stopping = false;
@@ -197,7 +224,7 @@ function watchService(name, cmd, args) {
   };
   const start = () => {
     if (stopping) return;
-    child = spawn(cmd, args, { env: childEnv(), stdio: ["ignore", "inherit", "inherit"] });
+    child = spawn(cmd, args, { env: envFn(screen), stdio: ["ignore", "inherit", "inherit"] });
     child.on("error", (e) => {
       child = null;
       console.error(`desktopd: ${name} 启动失败：${e.message}`);
@@ -211,24 +238,137 @@ function watchService(name, cmd, args) {
     });
   };
   start();
-  context.getStore().services.add(() => {
+  screen.services.add(() => {
     stopping = true;
     clearTimeout(timer);
     try { child?.kill("SIGTERM"); } catch {}
   });
 }
 
-function childEnv() {
-  const screen = context.getStore();
-  const { DESKTOP_TOKEN: _token, DESKTOP_TOKEN_EXPORT: _export, ...env } = process.env;
-  // 桌面里所有程序（dock、文件管理器、终端、浏览器）的语言都由 DESKTOP_LANG 定。
-  return { ...env, DISPLAY: screen?.display, DESKTOP_SCREEN: screen?.id, DESKTOP_DOCK_TOKEN: screen ? dockToken(screen.id) : "", DESKTOP_FILES_DIR: screen ? screenFilesRoot(DATA_DIR, screen.id) : "", DESKTOP_PORT: String(PORT), TZ: screen?.timezone ?? TZ, LANG: LANG_SETTING.LANG, LANGUAGE: LANG_SETTING.LANGUAGE };
+function withScreenFilesDir(screen) {
+  if (!screen || !screen.id || screen.filesDir) return screen;
+  return { ...screen, filesDir: screenFilesRoot(DATA_DIR, screen.id) };
+}
+
+function execEnvFor(screen = context.getStore(), extraEnv) {
+  return screenExecEnv(withScreenFilesDir(screen), extraEnv, {
+    baseEnv: process.env,
+    dataDir: DATA_DIR,
+    runtimeDir: RUNTIME_DIR,
+    tz: TZ,
+    lang: LANG_SETTING,
+  });
+}
+
+function dockEnvFor(screen = context.getStore()) {
+  return dockChildEnv(withScreenFilesDir(screen), {
+    baseEnv: process.env,
+    dataDir: DATA_DIR,
+    runtimeDir: RUNTIME_DIR,
+    tz: TZ,
+    lang: LANG_SETTING,
+    port: PORT,
+    dockToken: screen ? dockToken(screen.id) : "",
+  });
+}
+
+function screenDbusSocketPath(screenId) {
+  const direct = path.join(RUNTIME_DIR, `dbus-${screenId}.sock`);
+  if (Buffer.byteLength(direct) <= 96) return direct;
+  const hash = crypto.createHash("sha256").update(screenId).digest("hex").slice(0, 16);
+  return path.join(RUNTIME_DIR, `dbus-${hash}.sock`);
+}
+
+async function startScreenDbus(screen) {
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  const sockPath = screenDbusSocketPath(screen.id);
+  const address = `unix:path=${sockPath}`;
+  try { fs.rmSync(sockPath, { force: true }); } catch {}
+
+  let stopping = false;
+  let restartTimer = null;
+  let child = null;
+
+  const spawnDbus = () => {
+    if (stopping || screen.stopping || shuttingDown) return null;
+    try { fs.rmSync(sockPath, { force: true }); } catch {}
+    const proc = spawn(
+      "dbus-daemon",
+      ["--session", "--nofork", "--nopidfile", `--address=${address}`],
+      { env: execEnvFor(screen), stdio: ["ignore", "ignore", "pipe"] },
+    );
+    child = proc;
+    screen.children.add(proc);
+    let errTail = "";
+    proc.stderr?.on("data", (d) => { errTail = (errTail + d).slice(-2048); });
+    proc.on("error", (e) => {
+      screen.children.delete(proc);
+      if (child === proc) child = null;
+      console.error(`desktopd: ${screen.id} dbus-daemon 启动失败：${e.message}`);
+    });
+    proc.on("exit", (code, sig) => {
+      screen.children.delete(proc);
+      if (child === proc) child = null;
+      if (stopping || screen.stopping || shuttingDown) return;
+      console.error(`desktopd: ${screen.id} dbus-daemon 退出（code=${code} signal=${sig}）：${firstLine(errTail)}，2 秒后重启`);
+      clearTimeout(restartTimer);
+      restartTimer = setTimeout(spawnDbus, 2000);
+      restartTimer.unref?.();
+    });
+    return proc;
+  };
+
+  const first = spawnDbus();
+  if (!first) return;
+
+  const ready = await new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      clearTimeout(timer);
+      first.removeListener("error", onFail);
+      first.removeListener("exit", onFail);
+      resolve(ok);
+    };
+    const onFail = () => finish(false);
+    first.once("error", onFail);
+    first.once("exit", onFail);
+    const poll = setInterval(() => {
+      if (fs.existsSync(sockPath)) finish(true);
+    }, 25);
+    const timer = setTimeout(() => finish(fs.existsSync(sockPath)), 2000);
+  });
+
+  if (!ready) {
+    stopping = true;
+    clearTimeout(restartTimer);
+    if (child) {
+      try { child.kill("SIGTERM"); } catch {}
+    }
+    screen.dbusAddress = null;
+    screen.dbusSocketPath = null;
+    try { fs.rmSync(sockPath, { force: true }); } catch {}
+    return;
+  }
+
+  screen.dbusAddress = address;
+  screen.dbusSocketPath = sockPath;
+  screen.services.add(() => {
+    stopping = true;
+    clearTimeout(restartTimer);
+    if (child) {
+      try { child.kill("SIGTERM"); } catch {}
+    }
+    try { fs.rmSync(sockPath, { force: true }); } catch {}
+  });
 }
 
 function run(cmd, args, { timeoutMs = 15000, input, maxOutput = 65536 } = {}) {
   return new Promise((resolve) => {
     let settled = false;
-    const child = spawn(cmd, args, { env: childEnv() });
+    const child = spawn(cmd, args, { env: execEnvFor() });
     let out = Buffer.alloc(0);
     let err = "";
     child.stdout.on("data", (d) => {
@@ -276,7 +416,7 @@ async function startDisplay() {
       "-nolisten",
       "tcp",
     ],
-    { env: childEnv(), stdio: ["ignore", "inherit", "inherit"] }
+    { env: execEnvFor(), stdio: ["ignore", "inherit", "inherit"] }
   );
   watchCritical("Xtigervnc", vnc);
   for (let i = 0; i < 30; i++) {
@@ -289,11 +429,12 @@ async function startDisplay() {
     if (i === 29) throw new Error("Xtigervnc 15 秒内没有就绪");
     await sleep(500);
   }
-  const wm = spawn("openbox", [], { env: childEnv(), stdio: ["ignore", "inherit", "inherit"] });
+  await startScreenDbus(context.getStore());
+  const wm = spawn("openbox", [], { env: execEnvFor(), stdio: ["ignore", "inherit", "inherit"] });
   watchCritical("openbox", wm);
   await sleep(500);
   await setWallpaper();
-  watchService("tint2", "tint2", ["-c", path.join(ASSETS, "dock", "tint2rc")]);
+  watchService("tint2", "tint2", ["-c", path.join(ASSETS, "dock", "tint2rc")], { envFn: dockEnvFor });
   startBrowserTitles();
 }
 
@@ -607,6 +748,7 @@ function ensureScreen(id, timezone = TZ, opts = {}) {
   const s = {
     id, number, display: `:${number}`, vncPort: 5900 + number, timezone,
     isolated: plan.isolated, ephemeral: plan.ephemeral, title: plan.title,
+    filesDir: screenFilesRoot(DATA_DIR, id),
     children: new Set(), services: new Set(), viewers: 0, cdpClients: 0, activeRequests: 1, sockets: new Set(), inputQueue: Promise.resolve(),
   };
   touch(s);
@@ -798,7 +940,7 @@ async function launchBrowser(profile, entry) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     const child = spawn(BROWSER === "chrome" ? "google-chrome-stable" : "chromium", chromiumArgs(profile, userDir, entry.noSandbox), {
       // 界面语言两头都设：这个 Debian 构建只认 LANG/LANGUAGE（实测），--lang 给认它的构建
-      env: childEnv(),
+      env: execEnvFor(),
       stdio: ["ignore", "ignore", "pipe"],
     });
     entry.child = child;
@@ -1265,6 +1407,7 @@ const server = http.createServer(async (req, res) => {
   const filesRoute = /^\/api\/screens\/([^/]+)\/files(?:\/content)?$/.exec(pathname);
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
+  const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
   try {
     if (req.method === "GET" && pathname === "/api/health") {
       return sendJson(res, 200, {
@@ -1274,6 +1417,8 @@ const server = http.createServer(async (req, res) => {
         timezone: TZ,
         lang: { tag: LANG_SETTING.tag, locale: LANG_SETTING.LANG, acceptLanguage: LANG_SETTING.acceptLanguage },
         maxScreens: MAX_SCREENS,
+        sudoAvailable,
+        packagesRestore: packageManager.getRestoreState(),
         capabilities: CAPABILITIES,
         limits: { maxFileBytes: FILE_LIMITS.maxFileBytes, maxScreenFilesBytes: FILE_LIMITS.maxScreenFilesBytes },
         screens: screenList(),
@@ -1289,6 +1434,41 @@ const server = http.createServer(async (req, res) => {
         limits: FILE_LIMITS,
       });
       return;
+    }
+    if (req.method === "GET" && pathname === "/api/packages") {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      return sendJson(res, 200, {
+        sudoAvailable,
+        manifest: packageManager.readManifest(),
+        restoreState: packageManager.getRestoreState(),
+      });
+    }
+    if (req.method === "POST" && pathname === "/api/packages/restore") {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      const wait = reqUrl.searchParams.get("wait") === "1" || reqUrl.searchParams.get("wait") === "true";
+      const alreadyRunning = packageManager.isRestoring();
+      const task = packageManager.restore();
+      if (wait) {
+        const restoreState = await task;
+        return sendJson(res, 200, { started: !alreadyRunning, restoreState });
+      }
+      void task.catch((error) => console.error(`desktopd: 系统包补装失败：${error.message || error}`));
+      return sendJson(res, 202, { started: !alreadyRunning, restoreState: packageManager.getRestoreState() });
+    }
+    if (req.method === "DELETE" && packageDeleteRoute) {
+      if (!isMaster) throw new HttpError(401, "unauthorized", "仅限总令牌访问");
+      let pkgName;
+      try {
+        pkgName = decodeURIComponent(packageDeleteRoute[1]);
+      } catch {
+        throw new HttpError(400, "bad_package_name", "无效的包名编码");
+      }
+      if (!isValidPackageName(pkgName)) {
+        throw new HttpError(400, "bad_package_name", `非法的系统包名：${pkgName}`);
+      }
+      const uninstall = reqUrl.searchParams.get("uninstall") === "1" || reqUrl.searchParams.get("uninstall") === "true";
+      const result = await packageManager.removePackage(pkgName, { uninstall });
+      return sendJson(res, 200, result);
     }
     if (req.method === "PATCH" && metaRoute) {
       const id = metaRoute[1];
@@ -1410,6 +1590,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (e instanceof HttpError || e instanceof ScreenFileError) return sendError(res, e.status, e.code, e.message);
+    if (e instanceof PackageError) {
+      const status = e.code === "bad_package_name" || e.code === "invalid_path" || e.code === "bad_request"
+        ? 400
+        : e.code === "sudo_unavailable"
+          ? 403
+          : 500;
+      return sendError(res, status, e.code, e.message);
+    }
     console.error("desktopd:", e);
     return sendError(res, 500, "internal", String(e.message || e));
   }
@@ -1618,7 +1806,9 @@ process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
 // ---------- main ----------
-console.log(`desktopd ${version}：display ${width}x${height}，TZ=${TZ}，语言 ${LANG_SETTING.tag}（${LANG_SETTING.LANG}${LANG_SETTING.generated ? "，本次生成" : ""}），数据目录 ${DATA_DIR}`);
+sudoAvailable = await probeSudoAvailable();
+console.log(`desktopd ${version}：display ${width}x${height}，TZ=${TZ}，语言 ${LANG_SETTING.tag}（${LANG_SETTING.LANG}${LANG_SETTING.generated ? "，本次生成" : ""}），数据目录 ${DATA_DIR}，sudo=${sudoAvailable ? "可用" : "不可用"}`);
 await new Promise((resolve) => server.listen(PORT, "0.0.0.0", resolve));
 console.log(`desktopd: 监听 0.0.0.0:${PORT}（访问控制靠令牌；映射到哪个接口由部署方决定）`);
+void packageManager.reconcileOnBoot({ autoRestore: AUTO_RESTORE_PACKAGES }).catch((error) => console.error(`desktopd: 启动自动补装系统包失败：${error.message || error}`));
 void gcOrphanEphemeralScreens().catch((error) => console.error(`desktopd: 孤儿临时屏清理失败：${error.message || error}`));

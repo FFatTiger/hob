@@ -46,6 +46,11 @@ services:
       # TZ 是 IANA 名（默认 UTC），DESKTOP_LANG 是 BCP 47 标签（默认 zh-CN）。分辨率另用 DESKTOP_RESOLUTION（默认 1280x800）。
       TZ: ${TZ:-UTC}
       DESKTOP_LANG: ${DESKTOP_LANG:-zh-CN}
+      # 完全开放云电脑模式：容器内默认 uid 1000（hob）+ 免密 sudo，安全边界由 Docker 容器与宿主机隔离承担；
+      # 请勿加 --privileged 或挂载宿主机敏感目录。设为 0 可关闭免密 sudo 并在降权时加 --no-new-privs：
+      # DESKTOP_ALLOW_SUDO: 1
+      # 容器重建时在后台非阻塞自动补装 /data/system-packages 清单中的系统包（默认 1，设为 0 关闭）：
+      # DESKTOP_AUTO_RESTORE_PACKAGES: 1
     volumes:
       - hob-desktop-data:/data
       - hob-shared:/shared

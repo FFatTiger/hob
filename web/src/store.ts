@@ -3495,29 +3495,33 @@ export async function answer(approvalId: string, answer: AnswerApprovalBody) {
   }
 }
 
-export async function answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest) {
+/**
+ * 卡片上的一次请求（存值、按按钮）结果。失败不弹全局提示：错误交回卡片自己，
+ * 在卡片底部出一行给用户看的话，还能重试（票 420）。
+ */
+export type CardRequestResult = { ok: true } | { ok: false; error: unknown };
+
+export async function answerCard(cardId: string, action: import("../../shared/cards.ts").CardActionRequest): Promise<CardRequestResult> {
   const card = state.cards[cardId];
-  if (!card) return false;
+  if (!card) return { ok: false, error: new ApiError(404, t("卡片不存在")) };
   try {
     const result = await api.answerCard(cardId, action);
     if (result.card) applyEvent({ type: "card", card: result.card });
-    return true;
+    return { ok: true };
   } catch (e) {
-    set({ notice: t("提交失败：{error}", { error: errText(e) }) });
-    return false;
+    return { ok: false, error: e };
   }
 }
 
-export async function saveCardValues(cardId: string, values: Record<string, unknown>) {
+export async function saveCardValues(cardId: string, values: Record<string, unknown>): Promise<CardRequestResult> {
   const card = state.cards[cardId];
-  if (!card || card.status !== "open") return false;
+  if (!card || card.status !== "open") return { ok: false, error: new ApiError(409, t("这张卡片已操作")) };
   try {
     const result = await api.saveCardValues(cardId, values);
     if (result.card) applyEvent({ type: "card", card: result.card });
-    return true;
+    return { ok: true };
   } catch (e) {
-    set({ notice: t("保存失败：{error}", { error: errText(e) }) });
-    return false;
+    return { ok: false, error: e };
   }
 }
 

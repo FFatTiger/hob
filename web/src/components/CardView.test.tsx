@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, CardRecord } from "../../../shared/types.ts";
 
-vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => true), saveCardValues: vi.fn(async () => true) }));
+vi.mock("../store.ts", () => ({ answerCard: vi.fn(async () => ({ ok: true })), saveCardValues: vi.fn(async () => ({ ok: true })) }));
 
 import { approvalToCardRecord } from "../approval-card.ts";
 import { CardView } from "./CardView.tsx";

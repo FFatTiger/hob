@@ -357,6 +357,8 @@ describe("407 卡片样式与手机交互", () => {
 
         // 3. 问题卡按按钮定格：「已提交」顶替「待你定」，显示交上去的值和按下的按钮
         await qCardReloaded.getByRole("button", { name: "确认报名" }).click();
+        // 等「已提交」出来：点下去先 busy（也带 hc-disabled），定格要等服务端回话
+        await qCardReloaded.locator(".hc-head", { hasText: "已提交" }).waitFor();
         await page.locator(".hc.hc-disabled", { hasText: "烘焙工作坊报名" }).waitFor();
         const qHeadText = await qCardReloaded.locator(".hc-head").textContent();
         expect(qHeadText).toContain("已提交");
@@ -368,9 +370,198 @@ describe("407 卡片样式与手机交互", () => {
         const quickCard = page.locator(".hc", { hasText: "先发哪一份食谱" }).first();
         expect(await quickCard.locator(".hc-quick-choices .hob-btn").count()).toBe(3);
         await quickCard.locator(".hc-quick-choices .hob-btn", { hasText: "低温发酵吐司" }).click();
+        await quickCard.locator(".hc-head", { hasText: "已提交" }).waitFor();
         await page.locator(".hc.hc-disabled", { hasText: "先发哪一份食谱" }).waitFor();
         expect(await quickCard.locator(".hc-head").textContent()).toContain("已提交");
         expect(await quickCard.locator(".hc-quick-choices .hob-btn.hc-btn-chosen").textContent()).toContain("低温发酵吐司");
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await proxyVite?.close();
+      detachWs();
+      apiServer.close();
+      hob.close();
+    }
+  }, TIMEOUT);
+});
+
+describe("420 卡片存值失败要说出来；演示页的值刷新后还在", () => {
+  let server: ViteDevServer;
+  let browser: Browser;
+  let base: string;
+
+  beforeAll(async () => {
+    server = await createServer({ server: { port: 0, host: "127.0.0.1" } });
+    await server.listen();
+    const address = server.httpServer!.address();
+    if (!address || typeof address === "string") throw new Error("测试服务器没有端口");
+    base = `http://127.0.0.1:${address.port}`;
+    browser = await launchTestBrowser();
+  });
+
+  afterAll(async () => {
+    await browser?.close();
+    await server?.close();
+  });
+
+  /** 多选胶囊：看这一项是不是选中（一次选了好几项，不能拿 .on 的个数算）。 */
+  async function chipPressed(card: import("playwright-core").Locator, text: string) {
+    return await card.locator(".hob-chip", { hasText: text }).first().getAttribute("aria-pressed");
+  }
+
+  it("演示页上改的卡片值刷新后还在；saveFail 能看失败提示和重试", async () => {
+    const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
+    await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+    const page = await context.newPage();
+    page.setDefaultTimeout(60_000);
+    try {
+      // 1. 改一个值，刷新后还在（假接口把值存进浏览器本地）
+      await page.goto(`${base}/?mock=1&scene=card-states`, { waitUntil: "load" });
+      const live = page.locator(".hc", { hasText: "进工坊前准备清单" }).first();
+      await live.waitFor();
+      await live.locator(".hob-chip", { hasText: "大号帆布袋" }).click();
+      await live.locator(".hc-checker", { hasText: "开课前 2 小时提醒" }).locator("input").click();
+      await page.waitForTimeout(500);
+      expect(await live.locator(".hc-fail").count()).toBe(0);
+      await page.reload({ waitUntil: "load" });
+      const liveReloaded = page.locator(".hc", { hasText: "进工坊前准备清单" }).first();
+      await liveReloaded.waitFor();
+      expect(await chipPressed(liveReloaded, "大号帆布袋")).toBe("true");
+      expect(await liveReloaded.locator(".hc-checker input").isChecked()).toBe(false);
+
+      // 2. ?saveFail=1：存值一律失败，底部出一行，值不丢，点重试还是失败
+      await page.goto(`${base}/?mock=1&scene=card-states&saveFail=1`, { waitUntil: "load" });
+      const failing = page.locator(".hc", { hasText: "进工坊前准备清单" }).first();
+      await failing.waitFor();
+      await failing.locator(".hob-chip", { hasText: "保温杯" }).click();
+      const failRow = failing.locator(".hc-fail");
+      await failRow.waitFor();
+      expect(await failRow.textContent()).toContain("没保存上：网络断了");
+      expect(await chipPressed(failing, "保温杯")).toBe("true");
+      await failRow.getByRole("button", { name: "重试" }).click();
+      await page.waitForTimeout(500);
+      expect(await failing.locator(".hc-fail").count()).toBe(1);
+      expect(await chipPressed(failing, "保温杯")).toBe("true");
+
+      // 3. ?saveFail=once：第一次存不上，点重试存上，提示消失，刷新后还在
+      await page.goto(`${base}/?mock=1&scene=card-states&saveFail=once`, { waitUntil: "load" });
+      const once = page.locator(".hc", { hasText: "进工坊前准备清单" }).first();
+      await once.waitFor();
+      await once.locator(".hob-chip", { hasText: "发圈袖套" }).click();
+      await once.locator(".hc-fail").waitFor();
+      await once.locator(".hc-fail").getByRole("button", { name: "重试" }).click();
+      await once.locator(".hc-fail").waitFor({ state: "detached" });
+      expect(await chipPressed(once, "发圈袖套")).toBe("true");
+      await page.reload({ waitUntil: "load" });
+      const onceReloaded = page.locator(".hc", { hasText: "进工坊前准备清单" }).first();
+      await onceReloaded.waitFor();
+      expect(await chipPressed(onceReloaded, "发圈袖套")).toBe("true");
+    } finally {
+      await context.close();
+    }
+  }, TIMEOUT);
+
+  it("存值失败出提示、值不丢、重试成功后提示消失；已定格和提交失败各说各的", async () => {
+    const hob = makeHob({}, { memory: "off" });
+    const app = createApp(hob.runtime, { home: hob.home });
+    const apiServer = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+    const detachWs = attachWebSockets(apiServer, hob.runtime);
+    let proxyVite: ViteDevServer | undefined;
+    try {
+      await new Promise<void>((resolve) => {
+        if (apiServer.listening) resolve();
+        else apiServer.once("listening", () => resolve());
+      });
+      const apiAddr = apiServer.address();
+      if (!apiAddr || typeof apiAddr === "string") throw new Error("API server address missing");
+      proxyVite = await createServer({
+        server: {
+          port: 0,
+          host: "127.0.0.1",
+          proxy: { "/api": { target: `http://127.0.0.1:${apiAddr.port}`, changeOrigin: true, ws: true } },
+        },
+      });
+      await proxyVite.listen();
+      const webAddr = proxyVite.httpServer!.address();
+      if (!webAddr || typeof webAddr === "string") throw new Error("Vite proxy port missing");
+      const url = `http://127.0.0.1:${webAddr.port}`;
+
+      const reply = [
+        "两张卡放这里：",
+        "",
+        '<card title="周末工作坊报名" subtitle="周六下午社区厨房" badge="待你定" tone="warning">',
+        '<input name="note" label="口味偏好" placeholder="少糖 / 坚果过敏等" />',
+        '<choice name="bread" label="想做什么" options="酸种欧包|碱水结|肉桂卷" default="酸种欧包" />',
+        '<toggle name="apron" label="需要现场借围裙" />',
+        "<button primary submit>确认报名</button>",
+        "</card>",
+        "",
+        '<card title="揉面前准备清单">',
+        '<toggle name="flour" label="高筋面粉 500g 已称好" />',
+        '<toggle name="yeast" label="耐高糖酵母 5g" />',
+        "</card>",
+      ].join("\n");
+      hob.faux.setResponses([text(reply), text("收到，已记录！")]);
+      await hob.runtime.router.send("hob", { text: "准备周末的烘焙工作坊" });
+      await hob.runtime.router.waitIdle("hob");
+      await waitFor(() => hob.runtime.store.cards().length === 2);
+
+      const context = await browser.newContext({ viewport: DESKTOP, locale: "zh-CN" });
+      await context.addInitScript(() => localStorage.setItem("hob.push-prompt-dismissed", "1"));
+      const page = await context.newPage();
+      page.setDefaultTimeout(60_000);
+      try {
+        const loginRes = await context.request.post(`${url}/api/login`, { data: { password: "test" } });
+        expect(loginRes.status()).toBe(200);
+        await page.goto(`${url}/#/chat/hob`, { waitUntil: "load" });
+        const card = page.locator(".hc", { hasText: "周末工作坊报名" }).first();
+        await card.waitFor();
+
+        // 1. 网络断了：底部出一行，值留在界面上，点重试存上以后这一行消失
+        await page.route("**/api/cards/*/values", (route) => route.abort("failed"));
+        await card.locator('input[placeholder*="少糖"]').fill("少糖不要核桃");
+        await card.locator(".hob-chip", { hasText: "肉桂卷" }).click();
+        const failRow = card.locator(".hc-fail");
+        await failRow.waitFor();
+        expect(await failRow.textContent()).toContain("没保存上：网络断了");
+        expect(await card.locator('input[placeholder*="少糖"]').inputValue()).toBe("少糖不要核桃");
+        expect(await card.locator(".hob-chip.on").textContent()).toContain("肉桂卷");
+        expect(await card.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+
+        await page.unroute("**/api/cards/*/values");
+        await failRow.getByRole("button", { name: "重试" }).click();
+        await failRow.waitFor({ state: "detached" });
+        await page.reload({ waitUntil: "load" });
+        const reloaded = page.locator(".hc", { hasText: "周末工作坊报名" }).first();
+        await reloaded.waitFor();
+        expect(await reloaded.locator('input[placeholder*="少糖"]').inputValue()).toBe("少糖不要核桃");
+        expect(await reloaded.locator(".hob-chip.on").textContent()).toContain("肉桂卷");
+
+        // 2. 卡片已经交过了（409）：讲清卡已经交过、刚才的改动没存，不给重试
+        await page.route("**/api/cards/*/values", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "这张卡片已操作" }) }));
+        await reloaded.locator(".hc-checker input").click();
+        const doneRow = reloaded.locator(".hc-fail");
+        await doneRow.waitFor();
+        expect(await doneRow.textContent()).toContain("卡片已经交过了，刚才的改动没存");
+        expect(await doneRow.getByRole("button").count()).toBe(0);
+        expect(await reloaded.locator(".hc-checker input").isChecked()).toBe(true);
+        await page.unroute("**/api/cards/*/values");
+
+        // 3. 按按钮提交失败：同一行、同一种说法（没交上），重试以后卡片定格
+        await page.route("**/api/cards/*", (route) => route.request().method() === "POST"
+          ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal" }) })
+          : route.continue());
+        await reloaded.getByRole("button", { name: "确认报名" }).click();
+        const submitRow = reloaded.locator(".hc-fail", { hasText: "没交上：Hob 这边出错了" });
+        await submitRow.waitFor();
+        expect(await reloaded.evaluate((el) => el.classList.contains("hc-disabled"))).toBe(false);
+        await page.unroute("**/api/cards/*");
+        await submitRow.getByRole("button", { name: "重试" }).click();
+        await reloaded.locator(".hc-head", { hasText: "已提交" }).waitFor();
+        await page.locator(".hc.hc-disabled", { hasText: "周末工作坊报名" }).waitFor();
+        expect(await reloaded.locator(".hc-fail").count()).toBe(0);
+        expect(await reloaded.locator(".hc-head").textContent()).toContain("已提交");
       } finally {
         await context.close();
       }

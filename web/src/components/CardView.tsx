@@ -5,6 +5,7 @@ import type { CardElement, CardRecord } from "../../../shared/types.ts";
 import type { CardActionRequest } from "../../../shared/cards.ts";
 import { cardIsQuickChoice, formatShareNumber, prepareBarItems, prepareShareItems, prepareTrendSeries, tidyTrendDomain, trendDomain, trendLabelIndices } from "../../../shared/inline-cards.ts";
 import { answerCard, saveCardValues } from "../store.ts";
+import { ApiError } from "../api.ts";
 import { CUSTOM_OPTION_VALUE } from "../approval-card.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Disclosure } from "./Disclosure.tsx";
@@ -371,6 +372,30 @@ function formatDateValue(value: string): string {
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches);
+}
+
+/** 卡片底部那一行失败提示。 */
+type CardFailure = {
+  /** 给用户看的一句话，比如「没保存上：网络断了」 */
+  text: string;
+  /** 卡片已经交过了：重试也存不上，不给重试按钮 */
+  final: boolean;
+};
+
+/**
+ * 存值、按按钮失败时给用户看的一句话：说清是哪一类，不把服务端给模型的报错原文搬过来。
+ * 卡片已经交过（409）要讲明白：卡已经交了，刚才那一下没算上。
+ */
+function cardFailureText(error: unknown, action: "save" | "submit"): CardFailure {
+  const status = error instanceof ApiError ? error.status : 0;
+  if (status === 409) {
+    return {
+      text: action === "save" ? t("卡片已经交过了，刚才的改动没存") : t("卡片已经交过了，这次操作没交上"),
+      final: true,
+    };
+  }
+  const reason = status === 0 ? t("网络断了") : status >= 500 ? t("Hob 这边出错了") : t("服务端没收下这次改动");
+  return { text: action === "save" ? t("没保存上：{reason}", { reason }) : t("没交上：{reason}", { reason }), final: false };
 }
 
 function CardMenuField({ element, value, fallbackValue, onChange, disabled }: { element: any; value: unknown; fallbackValue?: unknown; onChange: (value: unknown) => void; disabled: boolean }) {
@@ -1211,13 +1236,60 @@ export function CardView({
   const [values, setValues] = useState<Record<string, unknown>>(() => ({ ...initialValues(record.card), ...(record.values ?? {}) }));
   const [errors, setErrors] = useState<Record<string, string>>(record.feedback?.errors ?? {});
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<CardFailure | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const previousCard = useRef(record.card);
   const pendingDirtyRef = useRef<Record<string, unknown>>({});
+  // 没存上的改动：留在界面上（不回滚、不被别的设备推来的值盖掉），点「重试」时再发一次
+  const unsavedRef = useRef<Record<string, unknown>>({});
+  const retryRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastSyncedAtRef = useRef<string | undefined>(record.valuesUpdatedAt);
   const recordRef = useRef(record);
   recordRef.current = record;
+
+  /** 把还没存上的值发给服务端；失败时在卡片底部留一行，等用户点重试。 */
+  const persist = (delta: Record<string, unknown>) => {
+    const merged = { ...unsavedRef.current, ...delta };
+    if (!Object.keys(merged).length) return;
+    void saveCardValues(recordRef.current.id, merged).then((result) => {
+      if (result.ok) {
+        for (const name of Object.keys(merged)) delete unsavedRef.current[name];
+        if (Object.keys(unsavedRef.current).length) return;
+        retryRef.current = null;
+        setFailure(null);
+        return;
+      }
+      Object.assign(unsavedRef.current, merged);
+      const next = cardFailureText(result.error, "save");
+      retryRef.current = next.final ? null : () => persist({ ...unsavedRef.current });
+      setFailure(next);
+    });
+  };
+
+  /** 把这张卡的一次操作交给服务端；失败时同样在底部出一行，可以重试。 */
+  const sendAction = async (request: CardActionRequest): Promise<boolean> => {
+    setBusy(true);
+    try {
+      if (onSubmit) {
+        await onSubmit(request);
+        return true;
+      }
+      const result = await answerCard(record.id, request);
+      if (result.ok) {
+        unsavedRef.current = {};
+        retryRef.current = null;
+        setFailure(null);
+        return true;
+      }
+      const next = cardFailureText(result.error, "submit");
+      retryRef.current = next.final ? null : () => { void sendAction(request); };
+      setFailure(next);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     const previous = fieldDefinitions(previousCard.current);
@@ -1239,14 +1311,14 @@ export function CardView({
     previousCard.current = record.card;
   }, [record.card]);
 
-  // 实时同步其他设备改过的字段值（不覆盖本机正在输入、还没发出防抖请求的字段）
+  // 实时同步其他设备改过的字段值（不覆盖本机正在输入、还没存上的字段）
   useEffect(() => {
     if (!record.values || record.valuesUpdatedAt === lastSyncedAtRef.current) return;
     lastSyncedAtRef.current = record.valuesUpdatedAt;
     setValues((current) => {
       const next = { ...current };
       for (const [k, v] of Object.entries(record.values!)) {
-        if (!Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k)) {
+        if (!Object.prototype.hasOwnProperty.call(pendingDirtyRef.current, k) && !Object.prototype.hasOwnProperty.call(unsavedRef.current, k)) {
           next[k] = v;
         }
       }
@@ -1254,20 +1326,27 @@ export function CardView({
     });
   }, [record.values, record.valuesUpdatedAt]);
 
-  // 卸载前把还没发出的防抖改动立刻存掉
+  // 卸载前把还没发出的防抖改动、和存失败的改动立刻存掉
   useEffect(() => () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = undefined;
     }
-    const delta = pendingDirtyRef.current;
+    const delta = { ...unsavedRef.current, ...pendingDirtyRef.current };
     if (Object.keys(delta).length && persistValues && recordRef.current.status === "open") {
       pendingDirtyRef.current = {};
-      void saveCardValues(recordRef.current.id, delta);
+      persist(delta);
     }
   }, [persistValues]);
 
   useEffect(() => { setErrors(record.feedback?.errors ?? {}); }, [record.feedback?.errors]);
+  // 卡片已经交过或结束（别的设备交的、过了时间）：没存上的改动和提示都没意义了
+  useEffect(() => {
+    if (record.status === "open") return;
+    unsavedRef.current = {};
+    retryRef.current = null;
+    setFailure(null);
+  }, [record.status]);
   const title = cardText(record.card.header?.title) || t("未命名卡片");
   const subtitle = cardText(record.card.header?.subtitle);
   const isDone = record.status === "done";
@@ -1286,9 +1365,7 @@ export function CardView({
         saveTimerRef.current = undefined;
         const delta = pendingDirtyRef.current;
         pendingDirtyRef.current = {};
-        if (Object.keys(delta).length && recordRef.current.status === "open") {
-          void saveCardValues(recordRef.current.id, delta);
-        }
+        if (Object.keys(delta).length && recordRef.current.status === "open") persist(delta);
       }, 250);
     }
   };
@@ -1318,10 +1395,7 @@ export function CardView({
       form_value: Object.keys(nextValues).length ? nextValues : undefined,
       button_text: element?.tag === "button" ? cardText(element.text) : undefined,
     };
-    setBusy(true);
-    if (onSubmit) await onSubmit(request);
-    else await answerCard(record.id, request);
-    setBusy(false);
+    await sendAction(request);
   };
   const elements = record.card.body.elements;
   // 助手的问题卡和活卡片：整张卡片的字段只改值不单独提交（快捷提问除外）；插件卡照旧看是否包在 form 里
@@ -1347,6 +1421,11 @@ export function CardView({
     {visibleExtraFields.length ? <div className="hc-result-list">{visibleExtraFields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{key}</span><b><CardValue value={value} /></b></div>)}</div> : null}
     {doneState?.unmatchedButtonText ? <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{doneState.unmatchedButtonText}</span></div> : null}
     {showEndedReason ? <div className="hc-unavailable">{unavailable}</div> : null}
+    {failure ? <div className="hc-fail" role="alert">
+      <Icon name="alert" size={14} />
+      <span className="hc-fail-text">{failure.text}</span>
+      {failure.final ? null : <button type="button" className="hc-fail-retry" disabled={busy} onClick={() => retryRef.current?.()}>{t("重试")}</button>}
+    </div> : null}
     {record.feedback?.toast ? <div className={`hc-toast ${record.feedback.toast.type}`}>{record.feedback.toast.content}</div> : null}
     {busy ? <div className="hc-loading"><Icon name="spin" className="spin" size={14} />{t("处理中…")}</div> : null}
   </div>;

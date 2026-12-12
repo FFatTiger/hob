@@ -958,4 +958,113 @@ describe("正文里的卡片：趋势、条形、时间线的文字摘要和刻�
     const asc = prepareBarItems([{ label: "甲", value: 10 }, { label: "乙", value: 2 }], undefined, "asc");
     expect(asc.display.map((item) => item.label)).toEqual(["乙", "甲"]);
   });
+
+  it("427-1：缺测位置保留空位，多条线按标签对齐，点数和标签数对不上记 issue", () => {
+    const gap = parseReply('<card title="t"><trend labels="一|二|三|四" values="10||20|30" unit="单" /></card>');
+    expect(gap.issues).toEqual([]);
+    const gapCard = cards(gap.segments)[0]!.card;
+    expect(validateCard(gapCard).ok).toBe(true);
+    expect(gapCard.body.elements[0]).toEqual({
+      tag: "trend",
+      unit: "单",
+      style: "line",
+      series: [{
+        points: [
+          { label: "一", value: 10, raw_value: "10" },
+          { label: "二", value: null },
+          { label: "三", value: 20, raw_value: "20" },
+          { label: "四", value: 30, raw_value: "30" },
+        ],
+      }],
+    });
+    expect(cardPlainText(gapCard)).toBe("t\n一 10 单、二 —、三 20 单、四 30 单");
+
+    // 标签比点多：记 issue，缺的尾部留空
+    const moreLabels = parseReply('<card title="t"><trend labels="一|二|三|四" values="10|20|30" /></card>');
+    expect(moreLabels.issues.some((i) => i.code === "trend_labels_mismatch")).toBe(true);
+    expect(cards(moreLabels.segments)[0]!.card.body.elements[0]).toMatchObject({
+      tag: "trend",
+      series: [{
+        points: [
+          { label: "一", value: 10 },
+          { label: "二", value: 20 },
+          { label: "三", value: 30 },
+          { label: "四", value: null },
+        ],
+      }],
+    });
+
+    // 多条线按各自标签合并对齐
+    const multi = parseReply([
+      '<card title="t">',
+      '<trend title="双线对比">',
+      '<series label="甲" labels="1月|3月|4月" values="10|30|40" />',
+      '<series label="乙" labels="1月|2月|3月" values="12|20|28" />',
+      "</trend>",
+      "</card>",
+    ].join("\n"));
+    expect(multi.issues).toEqual([]);
+    const multiCard = cards(multi.segments)[0]!.card;
+    expect(validateCard(multiCard).ok).toBe(true);
+    expect(multiCard.body.elements[0]).toEqual({
+      tag: "trend",
+      title: "双线对比",
+      style: "line",
+      series: [
+        {
+          label: "甲",
+          points: [
+            { label: "1月", value: 10, raw_value: "10" },
+            { label: "2月", value: null },
+            { label: "3月", value: 30, raw_value: "30" },
+            { label: "4月", value: 40, raw_value: "40" },
+          ],
+        },
+        {
+          label: "乙",
+          points: [
+            { label: "1月", value: 12, raw_value: "12" },
+            { label: "2月", value: 20, raw_value: "20" },
+            { label: "3月", value: 28, raw_value: "28" },
+            { label: "4月", value: null },
+          ],
+        },
+      ],
+    });
+
+    // 直接传给 prepareTrendSeries 的未对齐多序列也会按标签对齐
+    const aligned = prepareTrendSeries([
+      { label: "甲", points: [{ label: "1月", value: 10 }, { label: "3月", value: 30 }] },
+      { label: "乙", points: [{ label: "1月", value: 12 }, { label: "2月", value: 20 }, { label: "3月", value: 28 }] },
+    ], "单");
+    expect(aligned[0]!.points.map((p) => [p.label, p.value, p.valueText])).toEqual([
+      ["1月", 10, "10 单"],
+      ["2月", null, "—"],
+      ["3月", 30, "30 单"],
+    ]);
+  });
+
+  it("427-1：柱状模式的上下界一定包含 0（全负、正负混合、全零），折线保留局部范围", () => {
+    // 全负柱状
+    const allNegBar = tidyTrendDomain(trendDomain([{ points: [{ value: -101 }, { value: -102 }, { value: -103 }] }], "bar"));
+    expect(allNegBar.min).toBeLessThanOrEqual(-103);
+    expect(allNegBar.max).toBe(0);
+
+    // 正负混合柱状
+    const mixedBar = tidyTrendDomain(trendDomain([{ points: [{ value: -20 }, { value: 10 }, { value: 30 }] }], "bar"));
+    expect(mixedBar.min).toBeLessThanOrEqual(-20);
+    expect(mixedBar.max).toBeGreaterThanOrEqual(30);
+    expect(mixedBar.min).toBeLessThan(0);
+    expect(mixedBar.max).toBeGreaterThan(0);
+
+    // 全零柱状
+    const allZeroBar = tidyTrendDomain(trendDomain([{ points: [{ value: 0 }, { value: 0 }, { value: 0 }] }], "bar"));
+    expect(allZeroBar.min).toBeLessThanOrEqual(0);
+    expect(allZeroBar.max).toBeGreaterThan(0);
+
+    // 折线全负仍保留按数据定的局部范围，不强制拉到 0
+    const allNegLine = tidyTrendDomain(trendDomain([{ points: [{ value: -101 }, { value: -102 }, { value: -103 }] }], "line"));
+    expect(allNegLine.max).toBeLessThan(0);
+    expect(allNegLine.min).toBeLessThanOrEqual(-103);
+  });
 });

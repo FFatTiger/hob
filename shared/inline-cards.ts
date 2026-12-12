@@ -844,7 +844,7 @@ export function parseNumericToken(raw: string | undefined): { num: number; raw: 
 
 export interface TrendPointDisplay {
   label: string;
-  value: number;
+  value: number | null;
   raw_value?: string;
   valueText: string;
 }
@@ -854,25 +854,70 @@ export interface TrendSeriesDisplay {
   points: TrendPointDisplay[];
 }
 
-/** 供渲染使用：把趋势的点整理成显示文本，数值照模型写的原样拼上单位。 */
+/** 把多条线的标签按原有先后合并成一条横轴，不打乱任何一条线里的顺序。 */
+function mergeTrendLabels(sequences: string[][]): string[] {
+  const axis: string[] = [];
+  for (const seq of sequences) {
+    for (let i = 0; i < seq.length; i += 1) {
+      const label = seq[i]!;
+      if (axis.includes(label)) continue;
+      let insertAt = -1;
+      for (let j = i + 1; j < seq.length; j += 1) {
+        const pos = axis.indexOf(seq[j]!);
+        if (pos !== -1) { insertAt = pos; break; }
+      }
+      if (insertAt === -1) axis.push(label);
+      else axis.splice(insertAt, 0, label);
+    }
+  }
+  return axis;
+}
+
+/** 供渲染使用：把趋势的点整理成显示文本，多条线按标签对齐（缺测保留 null），数值照模型写的原样拼上单位。 */
 export function prepareTrendSeries(series: CardTrendSeries[], unit?: string): TrendSeriesDisplay[] {
-  return series.map((item) => ({
+  const raw: TrendSeriesDisplay[] = series.map((item) => ({
     ...(item.label ? { label: textOf(item.label) } : {}),
     points: item.points.map((point) => ({
       label: textOf(point.label),
-      value: point.value,
+      value: point.value === null ? null : point.value,
       ...(point.raw_value ? { raw_value: point.raw_value } : {}),
-      valueText: formatShareValue(point, unit),
+      valueText: point.value === null ? "—" : formatShareValue({ value: point.value, raw_value: point.raw_value }, unit),
     })),
   }));
+  if (raw.length <= 1) return raw;
+  const firstLabels = raw[0]!.points.map((p) => p.label);
+  const alreadyAligned = raw.every(
+    (item) => item.points.length === firstLabels.length && item.points.every((p, idx) => p.label === firstLabels[idx]),
+  );
+  if (alreadyAligned) return raw;
+  const axis = mergeTrendLabels(raw.map((item) => item.points.map((p) => p.label)));
+  return raw.map((item) => {
+    const byLabel = new Map<string, TrendPointDisplay>();
+    for (const pt of item.points) byLabel.set(pt.label, pt);
+    return {
+      ...(item.label ? { label: item.label } : {}),
+      points: axis.map((label) => byLabel.get(label) ?? { label, value: null, valueText: "—" }),
+    };
+  });
 }
 
-/** 趋势图的纵轴范围：按数据的最小最大值上下留一点空；只有一个值的在它上下各留一点。 */
-export function trendDomain(series: Array<{ points: Array<{ value: number }> }>): { min: number; max: number } {
-  const values = series.flatMap((item) => item.points.map((point) => point.value)).filter((value) => Number.isFinite(value));
+/** 趋势图的纵轴范围：折线按数据的最小最大值上下留一点空；柱状模式的上下界一定包含 0（全负、混合、全零都在图里）。 */
+export function trendDomain(
+  series: Array<{ points: Array<{ value: number | null }> }>,
+  style: CardTrendStyle = "line",
+): { min: number; max: number } {
+  const values = series
+    .flatMap((item) => item.points.map((point) => point.value))
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   if (!values.length) return { min: 0, max: 1 };
   const min = Math.min(...values);
   const max = Math.max(...values);
+  if (style === "bar") {
+    const rawMin = Math.min(0, min);
+    const rawMax = Math.max(0, max);
+    if (rawMin === 0 && rawMax === 0) return { min: 0, max: 1 };
+    return { min: rawMin, max: rawMax };
+  }
   if (min === max) {
     const pad = Math.abs(min) * 0.1 || 1;
     return { min: min - pad, max: max + pad };
@@ -889,7 +934,7 @@ export function tidyTrendDomain(domain: { min: number; max: number }): { min: nu
   const exp = Math.floor(Math.log10(rough));
   const base = rough / 10 ** exp;
   const step = (base <= 1 ? 1 : base <= 2 ? 2 : base <= 5 ? 5 : 10) * 10 ** exp;
-  return { min: Math.floor(domain.min / step) * step, max: Math.ceil(domain.max / step) * step };
+  return { min: Math.floor(domain.min / step) * step || 0, max: Math.ceil(domain.max / step) * step || 0 };
 }
 
 /** 横轴标签最多显示几个：点太多时隔几个显示一个，第一个和最后一个总是显示。 */
@@ -1058,18 +1103,18 @@ function trendStyle(ctx: Ctx, raw: string | undefined): CardTrendStyle {
   return mapped;
 }
 
-/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分。 */
+/** 趋势/条形的列表写法：优先按 `|` 分（千分位逗号不被拆开），没有 `|` 才按逗号分；保留 `||` 之间的空位以便缺测对齐。 */
 const splitTrendList = (raw: string | undefined): string[] => {
   const trimmed = raw?.trim();
   if (!trimmed) return [];
-  if (/[|｜;；]/.test(trimmed)) return trimmed.split(/[|｜;；]+/).map((item) => item.trim()).filter(Boolean);
+  if (/[|｜;；]/.test(trimmed)) return trimmed.split(/[|｜;；]/).map((item) => item.trim());
   // 整串就是一个带千分位的数（如 1,240）时不拆
   if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) return [trimmed];
-  return trimmed.split(/[,，]+/).map((item) => item.trim()).filter(Boolean);
+  return trimmed.split(/[,，]/).map((item) => item.trim());
 };
 
 interface RawTrendEntry { label?: string; token: string }
-interface RawTrendSeries { label?: string; entries: RawTrendEntry[] }
+interface RawTrendSeries { label?: string; ownLabels?: string[]; entries: RawTrendEntry[] }
 
 const TREND_POINT_TAGS = new Set(["point", "dot", "value", "data"]);
 const TREND_SERIES_TAGS = new Set(["series", "line"]);
@@ -1082,11 +1127,11 @@ function trendFallback(title: string | undefined, labels: string[], series: RawT
   if (title) els.push({ tag: "div", text: title });
   for (const raw of series) {
     raw.entries.forEach((entry, idx) => {
-      const label = entry.label ?? labels[idx] ?? String(idx + 1);
+      const label = entry.label ?? (labels[idx] || String(idx + 1));
       els.push({
         tag: "item",
         title: raw.label ? `${textOf(raw.label)} · ${label}` : label,
-        value: formatShareValue({ value: 0, raw_value: entry.token }, unit),
+        value: entry.token ? formatShareValue({ value: 0, raw_value: entry.token }, unit) : "—",
       });
     });
   }
@@ -1100,7 +1145,7 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
   const title = trim(attrStr(attrs, "title", "label"));
   const unit = trim(attrStr(attrs, "unit"));
   const style = trendStyle(ctx, trim(attrStr(attrs, "style", "type")));
-  let labels = splitTrendList(attrStr(attrs, "labels"));
+  const labels = splitTrendList(attrStr(attrs, "labels"));
   const series: RawTrendSeries[] = [];
   const loosePoints: Array<{ label?: string; token: string; series?: string }> = [];
 
@@ -1119,13 +1164,16 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
         unknownAttrs(ctx, "series", child.attrs);
         const seriesLabel = trim(attrStr(child.attrs, "label", "name", "title"));
         const seriesLabels = splitTrendList(attrStr(child.attrs, "labels"));
-        if (!labels.length && seriesLabels.length) labels = seriesLabels;
         const values = splitTrendList(attrStr(child.attrs, "values"));
         const points = values.length ? [] : trendPointEntries(cInner, ctx);
         series.push({
           ...(seriesLabel ? { label: seriesLabel } : {}),
+          ...(seriesLabels.length ? { ownLabels: seriesLabels } : {}),
           entries: values.length
-            ? values.map((token): RawTrendEntry => ({ token }))
+            ? values.map((token, idx): RawTrendEntry => ({
+                ...(seriesLabels.length && seriesLabels[idx] ? { label: seriesLabels[idx] } : {}),
+                token,
+              }))
             : points.map((point): RawTrendEntry => ({ ...(point.label ? { label: point.label } : {}), token: point.token })),
         });
         k = next;
@@ -1167,33 +1215,80 @@ function trendElements(ctx: Ctx, attrs: AttrMap, inner: string, alias: string | 
     if (values.length) series.push({ entries: values.map((token): RawTrendEntry => ({ token })) });
   }
 
-  if (!series.length || series.every((item) => !item.entries.length)) {
+  if (!series.length || series.every((item) => !item.entries.length || item.entries.every((entry) => !entry.token))) {
     issue(ctx, "trend_empty", '<trend> 里没有写数据；写成 <trend labels="1月|2月|3月" values="12|15|11" unit="℃" />');
     return [];
   }
 
   const bad: string[] = [];
-  const points: CardTrendSeries[] = [];
+  const rawBuilt: Array<{ label?: string; positional: boolean; points: CardTrendPoint[] }> = [];
+  let labelsMissing = false;
   let labelsShort = false;
+  let labelsLong = false;
   for (const raw of series) {
+    const seriesLabels = raw.ownLabels ?? labels;
+    const positional = raw.entries.some((entry) => entry.label === undefined);
     const built: CardTrendPoint[] = [];
     raw.entries.forEach((entry, idx) => {
-      const label = entry.label ?? labels[idx] ?? String(idx + 1);
+      const label = entry.label ?? (seriesLabels[idx] || String(idx + 1));
+      if (!entry.token) {
+        built.push({ label, value: null });
+        return;
+      }
       const parsed = parseNumericToken(entry.token);
-      if (!parsed) bad.push(`${label}=${entry.token || "（空）"}`);
+      if (!parsed) bad.push(`${label}=${entry.token}`);
       else built.push({ label, value: parsed.num, ...(parsed.raw ? { raw_value: parsed.raw } : {}) });
     });
-    if (raw.entries.some((entry) => entry.label === undefined) && labels.length < raw.entries.length) labelsShort = true;
-    points.push({ ...(raw.label ? { label: raw.label } : {}), points: built });
+    if (raw.ownLabels) {
+      if (raw.ownLabels.length < raw.entries.length) labelsShort = true;
+      else if (raw.ownLabels.length > raw.entries.length) labelsLong = true;
+    } else if (positional) {
+      if (!labels.length) labelsMissing = true;
+      else if (labels.length < raw.entries.length) labelsShort = true;
+      else if (labels.length > raw.entries.length) labelsLong = true;
+    }
+    rawBuilt.push({ ...(raw.label ? { label: raw.label } : {}), positional, points: built });
   }
-  if (labelsShort) {
-    if (!labels.length) issue(ctx, "trend_labels_missing", '<trend> 没写 labels（横轴的时间），已用序号顶替；写成 labels="1月|2月|3月"');
-    else issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+  if (labelsMissing) {
+    issue(ctx, "trend_labels_missing", '<trend> 没写 labels（横轴的时间），已用序号顶替；写成 labels="1月|2月|3月"');
+  } else if (labelsShort) {
+    issue(ctx, "trend_labels_short", "<trend> 的 labels 比数据点少，缺的标签用序号顶替；labels 用 | 隔开，和点一样多");
+  }
+  if (labelsLong) {
+    issue(ctx, "trend_labels_mismatch", '<trend> 的数据点比 labels 少，缺少的位置已留空；如果某期缺测，请写成 values="10||20|30"');
   }
   if (bad.length) {
     issue(ctx, "trend_invalid_values", `<trend> 里有不是数字的值（${bad.join("、")}），没法画图，已按条目列出；value 请填数字`);
     return trendFallback(title, labels, series, unit);
   }
+
+  // 对齐横轴：多条线或与父 labels 长度不同时，统一补齐缺测位置为 null
+  const parentLabels = labels.map((l, idx) => l || String(idx + 1));
+  const needsLabelAlign =
+    rawBuilt.some((item) => !item.positional) && (rawBuilt.length > 1 || parentLabels.length > 0);
+  let points: CardTrendSeries[];
+  if (needsLabelAlign) {
+    const seqs: string[][] = [];
+    if (parentLabels.length) seqs.push(parentLabels);
+    for (const item of rawBuilt) seqs.push(item.points.map((p) => textOf(p.label)));
+    const axis = mergeTrendLabels(seqs);
+    points = rawBuilt.map((item) => {
+      const byLabel = new Map<string, CardTrendPoint>();
+      for (const pt of item.points) byLabel.set(textOf(pt.label), pt);
+      return {
+        ...(item.label ? { label: item.label } : {}),
+        points: axis.map((label) => byLabel.get(label) ?? { label, value: null }),
+      };
+    });
+  } else {
+    const maxLen = Math.max(parentLabels.length, ...rawBuilt.map((item) => item.points.length));
+    const axis = Array.from({ length: maxLen }, (_, idx) => parentLabels[idx] || String(idx + 1));
+    points = rawBuilt.map((item) => ({
+      ...(item.label ? { label: item.label } : {}),
+      points: axis.map((label, idx) => item.points[idx] ?? { label, value: null }),
+    }));
+  }
+
   const longest = Math.max(...points.map((item) => item.points.length));
   if (longest < 3 && !ctx.streaming) return trendFallback(title, labels, series, unit);
   if (series.length > 3) issue(ctx, "trend_too_many_series", `<trend> 画了 ${series.length} 条线，超过三条会挤在一起看不清；留一到三条主线的数据`);
@@ -2171,7 +2266,7 @@ export function cardPlainText(card: Card): string {
           const u = el.unit ? t(el.unit) : undefined;
           for (const item of el.series) {
             const name = item.label ? `${t(item.label)}：` : "";
-            lines.push(`${name}${item.points.map((point) => `${t(point.label)} ${formatShareValue(point, u)}`).join("、")}`);
+            lines.push(`${name}${item.points.map((point) => `${t(point.label)} ${point.value === null ? "—" : formatShareValue({ value: point.value, raw_value: point.raw_value }, u)}`).join("、")}`);
           }
           break;
         }

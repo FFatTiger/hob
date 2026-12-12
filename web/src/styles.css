@@ -10798,8 +10798,10 @@ main.home { align-items: flex-start; }
 /* 只用来量纵轴标签（带单位那一格）有多宽，好定左边留多宽，不显示 */
 .hc-trend-yaxis > span.hc-trend-probe { visibility: hidden; }
 .hc-trend-cols { position: absolute; display: flex; align-items: flex-end; gap: 2px; }
+.hc-trend-bar-zero { position: absolute; left: 0; right: 0; height: 1px; background: color-mix(in srgb, var(--text) 24%, transparent); pointer-events: none; z-index: 1; }
 .hc-trend-col-slot { position: relative; flex: 1; height: 100%; min-width: 0; display: flex; justify-content: center; gap: 2px; }
 .hc-trend-col { position: absolute; bottom: 0; max-width: 22px; min-width: 2px; border-radius: 2px 2px 0 0; }
+.hc-trend-col.neg { border-radius: 0 0 2px 2px; }
 .hc-trend-xaxis { position: relative; height: 16px; }
 .hc-trend-xlabel {
   position: absolute;

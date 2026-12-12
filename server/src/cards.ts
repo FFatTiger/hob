@@ -385,6 +385,7 @@ function validateElement(value: unknown, path: string, context: ValidationContex
     if (value.style !== undefined && value.style !== "line" && value.style !== "bar") return failure(path, "的 style 只能是 line 或 bar");
     if (!Array.isArray(value.series) || !value.series.length) return typeFailure(path, "series");
     let pointCount = 0;
+    let validCount = 0;
     for (const [index, series] of value.series.entries()) {
       const seriesPath = `${path}的第 ${index + 1} 条线`;
       if (!isObject(series)) return failure(seriesPath, "不是对象");
@@ -398,12 +399,13 @@ function validateElement(value: unknown, path: string, context: ValidationContex
         if (!isObject(point)) return failure(pointPath, "不是对象");
         const labelError = requireText(point, "label", pointPath);
         if (labelError) return labelError;
-        if (typeof point.value !== "number" || !Number.isFinite(point.value)) return typeFailure(pointPath, "value");
+        if (point.value !== null && (typeof point.value !== "number" || !Number.isFinite(point.value))) return typeFailure(pointPath, "value");
         if (point.raw_value !== undefined && typeof point.raw_value !== "string") return typeFailure(pointPath, "raw_value");
         pointCount += 1;
+        if (point.value !== null) validCount += 1;
       }
     }
-    if (pointCount < 3) return failure(path, "至少要 3 个数据点才画趋势图（一两个点用条目或一句话说清）");
+    if (pointCount < 3 || validCount < 1) return failure(path, "至少要 3 个数据点才画趋势图（一两个点用条目或一句话说清）");
     return value as CardElement;
   }
   if (tag === "bars") {

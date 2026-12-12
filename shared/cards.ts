@@ -276,7 +276,7 @@ export interface CardShare extends CardElementBase {
 
 export interface CardTrendPoint {
   label: CardText;
-  value: number;
+  value: number | null;
   /** 模型写的原始数值文本（如 "21.5"、"22℃"），原样显示 */
   raw_value?: string;
 }

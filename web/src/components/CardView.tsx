@@ -764,11 +764,10 @@ function CardTrendView({ element }: { element: any }) {
   const unit = element.unit ? cardText(element.unit) : undefined;
   const style = element.style === "bar" ? "bar" : "line";
   const prepared = prepareTrendSeries(series, unit);
-  const values = prepared.flatMap((item) => item.points.map((point) => point.value));
-  const allNonNegative = values.every((value) => value >= 0);
-  const domain = tidyTrendDomain(allNonNegative && style === "bar" ? { min: 0, max: Math.max(...values) } : trendDomain(prepared));
+  const domain = tidyTrendDomain(trendDomain(prepared, style));
   const span = domain.max - domain.min || 1;
   const maxPoints = Math.max(...prepared.map((item) => item.points.length));
+  const allZero = prepared.every((item) => item.points.every((point) => point.value === null || point.value === 0));
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const chartWidth = width || 340;
   const narrow = chartWidth < 420;
@@ -799,12 +798,15 @@ function CardTrendView({ element }: { element: any }) {
   const showDots = maxPoints <= 12;
 
   const plot = style === "bar" ? <div className="hc-trend-cols" aria-hidden="true" style={{ left: gutter, width: plotWidth, top: padTop, height: plotHeight }}>
+    {(domain.min < 0 && domain.max >= 0) || allZero ? <span className="hc-trend-bar-zero" style={{ bottom: `${zeroPct}%` }} /> : null}
     {Array.from({ length: maxPoints }, (_, index) => <div className="hc-trend-col-slot" key={index}>
       {prepared.map((item, seriesIndex) => {
         const point = item.points[index];
-        if (!point) return null;
+        if (!point || point.value === null) return null;
         const ratio = Math.abs(point.value) / span;
-        const bottom = point.value >= 0 ? zeroPct : zeroPct - ratio * 100;
+        const rawPct = point.value === 0 ? 0 : Math.max(ratio * 100, 1);
+        const barPct = point.value >= 0 ? Math.min(rawPct, 100 - zeroPct) : Math.min(rawPct, zeroPct);
+        const bottom = point.value >= 0 ? zeroPct : zeroPct - barPct;
         const groupWidth = 100 / prepared.length;
         return <span
           key={seriesIndex}
@@ -814,7 +816,7 @@ function CardTrendView({ element }: { element: any }) {
             width: `${groupWidth * 0.68}%`,
             transform: "translateX(-50%)",
             bottom: `${bottom}%`,
-            height: `${Math.max(ratio * 100, point.value === 0 ? 0 : 1)}%`,
+            height: `${barPct}%`,
             background: prepared.length === 1 ? SHARE_COLORS[0] : SHARE_COLORS[seriesIndex % SHARE_COLORS.length],
           }}
         />;
@@ -825,10 +827,30 @@ function CardTrendView({ element }: { element: any }) {
     {zeroY !== undefined ? <line className="hc-trend-zeroline" x1={gutter} x2={gutter + plotWidth} y1={zeroY} y2={zeroY} /> : null}
     {prepared.map((item, seriesIndex) => {
       const color = prepared.length === 1 ? SHARE_COLORS[0] : SHARE_COLORS[seriesIndex % SHARE_COLORS.length];
-      const path = item.points.map((point, index) => `${index ? "L" : "M"}${xAt(index).toFixed(1)} ${yAt(point.value).toFixed(1)}`).join(" ");
+      const runs: Array<Array<{ index: number; value: number }>> = [];
+      let current: Array<{ index: number; value: number }> = [];
+      item.points.forEach((point, index) => {
+        if (point.value === null) {
+          if (current.length) runs.push(current);
+          current = [];
+        } else {
+          current.push({ index, value: point.value });
+        }
+      });
+      if (current.length) runs.push(current);
       return <g key={seriesIndex}>
-        <path d={path} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-        {showDots ? item.points.map((point, index) => <circle key={index} cx={xAt(index).toFixed(1)} cy={yAt(point.value).toFixed(1)} r="2.6" fill={color} />) : null}
+        {runs.map((run, runIndex) => run.length > 1 ? <path
+          key={runIndex}
+          d={run.map((pt, idx) => `${idx ? "L" : "M"}${xAt(pt.index).toFixed(1)} ${yAt(pt.value).toFixed(1)}`).join(" ")}
+          fill="none"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        /> : null)}
+        {runs.flatMap((run) => (showDots || run.length === 1) ? run.map((pt) => (
+          <circle key={pt.index} cx={xAt(pt.index).toFixed(1)} cy={yAt(pt.value).toFixed(1)} r="2.6" fill={color} />
+        )) : [])}
       </g>;
     })}
   </svg>;

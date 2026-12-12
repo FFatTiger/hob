@@ -15,6 +15,7 @@ import { createMemoryManager, type MemoryManager } from "./memory/registry.ts";
 import { KnowledgeStore } from "./knowledge.ts";
 import { DesktopControl } from "./desktop-control.ts";
 import { DesktopEvents } from "./desktop-events.ts";
+import { DesktopScreenManager } from "./desktop-screens.ts";
 import { DelegationManager } from "./delegations.ts";
 import type { GroupManager } from "./groups.ts";
 import type { AssistantTopicManager } from "./assistant-topics.ts";
@@ -104,6 +105,7 @@ export interface HobRuntime {
   memory: MemoryManager;
   desktop: DesktopService;
   desktopControl: DesktopControl;
+  desktopScreens: DesktopScreenManager;
   desktopEvents: DesktopEvents;
   /** 服务商：设置里存不敏感的，Key 存 secrets.json，变动套进引擎 */
   providers: ProviderService;
@@ -266,6 +268,7 @@ export function createRuntime(options: CreateRuntimeOptions): HobRuntime {
     models,
   } as HobRuntime;
   runtime.desktopControl = new DesktopControl(runtime);
+  runtime.desktopScreens = new DesktopScreenManager(runtime, options.env ?? process.env);
   runtime.desktopEvents = new DesktopEvents(runtime);
   runtime.router = new RouterManagerImpl(runtime);
   runtime.apps = new AppHost(runtime, (app) => appScriptTools(runtime, app));

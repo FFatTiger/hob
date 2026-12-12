@@ -1,11 +1,21 @@
 import { useEffect, useState } from "react";
-import type { DesktopScreen, DesktopScreenUser } from "../../shared/types.ts";
+import type { DesktopScreen, DesktopScreenMeta, DesktopScreenUser } from "../../shared/types.ts";
 import { desktopMockScene } from "./mock.ts";
 import { realApi as api } from "./api.ts";
 import { MOCK, liveConnected, subscribeConnection, subscribeEvents } from "./store.ts";
 import { t } from "../../shared/i18n.ts";
 
-export interface DesktopScreensSnapshot { screens: DesktopScreen[]; profiles: Record<string, string>; users: Record<string, DesktopScreenUser[]>; /** Hob 当刻连着 desktopd 没有；不知道时留空，右栏不据此判断休眠 */ connected?: boolean; error?: string }
+export interface DesktopScreensSnapshot {
+  screens: DesktopScreen[];
+  profiles: Record<string, string>;
+  catalog?: DesktopScreenMeta[];
+  users: Record<string, DesktopScreenUser[]>;
+  /** Hob 当刻连着 desktopd 没有；不知道时留空，右栏不据此判断休眠 */
+  connected?: boolean;
+  maxScreens?: number;
+  capabilities?: string[];
+  error?: string;
+}
 
 const EMPTY: DesktopScreensSnapshot = { screens: [], profiles: {}, users: {} };
 
@@ -36,8 +46,11 @@ async function refreshShared() {
     setShared((old) => ({
       profiles: result.profiles,
       screens: version === pushed ? result.screens : old.screens,
+      catalog: version === pushed ? result.catalog : old.catalog,
       users: version === pushed ? (result.users ?? {}) : old.users,
       connected: result.connected,
+      maxScreens: version === pushed ? result.maxScreens : old.maxScreens,
+      capabilities: version === pushed ? result.capabilities : old.capabilities,
     }));
   } catch (error) {
     if (stale()) return;
@@ -53,8 +66,11 @@ function attachShared() {
       setShared((old) => ({
         profiles: old.profiles,
         screens: value.screens,
+        catalog: Array.isArray(value.catalog) ? value.catalog : old.catalog,
         users: value.users && typeof value.users === "object" ? value.users : old.users,
         ...(typeof value.connected === "boolean" ? { connected: value.connected } : {}),
+        ...(typeof value.maxScreens === "number" ? { maxScreens: value.maxScreens } : old.maxScreens !== undefined ? { maxScreens: old.maxScreens } : {}),
+        ...(Array.isArray(value.capabilities) ? { capabilities: value.capabilities } : old.capabilities !== undefined ? { capabilities: old.capabilities } : {}),
       }));
     } else if (value.type === "assistant" || value.type === "assistant_removed") {
       void refreshShared();

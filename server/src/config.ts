@@ -217,6 +217,11 @@ export function movesFile(home: string): string {
   return join(systemDir(home), "moves.json");
 }
 
+/** 云桌面屏幕元数据注册表（HOB_HOME/system/desktop-screens.json）。 */
+export function desktopScreensPath(home: string): string {
+  return join(systemDir(home), "desktop-screens.json");
+}
+
 export function layoutFile(home: string): string {
   return join(home, "layout.json");
 }

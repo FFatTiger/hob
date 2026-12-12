@@ -203,6 +203,7 @@ export async function startHob(options: StartOptions = {}): Promise<HobServer> {
     // 通用技能目录里可能放着从别处来的技能：启动时给没登记的补上索引，之后改、删、回退都按索引走
     syncGeneralIndex(generalSkillsDir(home));
     runtime.jobs.recover();
+    runtime.desktopScreens.recover();
     runtime.delegations.recover();
     // 重启后插件那边挂着的请求没了：开着的表单卡作废（回调卡不靠它，照常能点）
     const restarted = t("服务已重启，这项确认已失效，请让助手重新发起。");

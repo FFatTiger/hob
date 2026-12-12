@@ -181,7 +181,9 @@ function httpProxyHandler({ username = null, password = null, toPort, rejectAuth
       const forwarded = [`${method} ${url.pathname}${url.search} HTTP/1.1`];
       for (const line of headerLines) {
         const name = line.slice(0, line.indexOf(":")).trim().toLowerCase();
-        if (name === "proxy-authorization" || name === "connection" || name === "proxy-connection" || name === "keep-alive") continue;
+        // connection 照原样转给假源站：桥发的是 Connection: close，源站回完就该收尾。
+        // 剥掉它的话源站按默认 5s keepAliveTimeout 挂着连接，每条用例白等六秒。
+        if (name === "proxy-authorization" || name === "proxy-connection") continue;
         forwarded.push(line);
       }
       peer.write(`${forwarded.join("\r\n")}\r\n\r\n`);
@@ -1334,4 +1336,92 @@ test("CONNECT 请求头和首段数据在同一个包里：隧道建好后这段
   } finally {
     await bridge.close();
   }
+});
+
+// ── 取消与收尾：客户端 RST、握手期取消、close() 之后的过期上报 ──
+
+// 假上游：接了 TCP 之后一个字节都不发。当 https 上游用时，TLS 握手就一直挂着
+// （客户端发完 ClientHello 等 ServerHello），正好造「在飞的上游连接」这种场景。
+async function startStalledUpstream() {
+  const sockets = new Set();
+  let closed = 0;
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    // 请求照读（真上游就是这样）：不读的话这条连接停在 paused，对端关了它感觉不到，
+    // 关不掉也计数不到，测的就成了假上游而不是桥。
+    socket.on("data", () => {});
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      sockets.delete(socket);
+      closed++;
+    });
+  });
+  const port = await listen(server);
+  return { port, get open() { return sockets.size; }, get closed() { return closed; } };
+}
+
+// 轮询等一个异步事件发生，不用固定延时凑时长
+async function until(predicate, timeoutMs = 1_500) {
+  const started = Date.now();
+  while (!predicate() && Date.now() - started < timeoutMs) await delay(20);
+  return Date.now() - started;
+}
+
+// 客户端发 TCP RST 是明确取消（不是半关闭等响应），在飞的上游连接要立刻收掉
+test("慢握手期间客户端发 RST：在飞的上游连接立刻释放，不等握手走完", async () => {
+  const origin = await startOrigin();
+  const proxy = await startSocks5ReplyProxy({ replyAddress: IPV4_REPLY, toPort: origin.port, delayMs: 1_500 });
+  const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`, { timeoutMs: 10_000 });
+  try {
+    const socket = net.connect(bridge.port, "127.0.0.1");
+    await once(socket, "connect");
+    socket.write("GET http://origin.example.test/hello HTTP/1.1\r\nHost: origin.example.test\r\n\r\n");
+    await delay(80); // 上游还在慢慢握手
+    socket.resetAndDestroy();
+    const elapsed = await until(() => proxy.log.closed >= 1);
+    assert.ok(proxy.log.closed >= 1, "上游连接在握手期没被释放");
+    assert.ok(elapsed < 1_000, `上游连接拖到握手快结束才收掉，用了 ${elapsed}ms`);
+    assert.equal(origin.seen.length, 0, "客户端都取消了，目标站不该收到请求");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游挂着不回响应时客户端发 RST：上游连接立刻释放", async () => {
+  const upstream = await startStalledUpstream();
+  const bridge = await createProxyBridge(`http://127.0.0.1:${upstream.port}`, { timeoutMs: 10_000 });
+  try {
+    const socket = net.connect(bridge.port, "127.0.0.1");
+    await once(socket, "connect");
+    socket.write("GET http://origin.example.test/hello HTTP/1.1\r\nHost: origin.example.test\r\n\r\n");
+    await delay(80); // 请求已发出去，桥正在等响应
+    socket.resetAndDestroy();
+    const elapsed = await until(() => upstream.closed >= 1);
+    assert.ok(upstream.closed >= 1, "上游连接没被释放");
+    assert.ok(elapsed < 1_000, `上游连接拖了 ${elapsed}ms 才收掉`);
+  } finally {
+    await bridge.close();
+  }
+});
+
+// close() 收掉在飞的连接时只触发 close、不触发 error：不接住的话，握手期的
+// Promise 和定时器要悬到超时才结束，close() 很久之后还会冒出一条超时错误
+test("上游 TLS 握手挂住时关桥：连接立刻释放，close() 之后不再报过期超时", async () => {
+  const upstream = await startStalledUpstream();
+  const errors = [];
+  const bridge = await createProxyBridge(`https://127.0.0.1:${upstream.port}`, {
+    tls: { ca: cert },
+    timeoutMs: 1_200,
+    onError: (error) => errors.push(error),
+  });
+  const socket = net.connect(bridge.port, "127.0.0.1");
+  await once(socket, "connect");
+  socket.write("GET http://origin.example.test/hello HTTP/1.1\r\nHost: origin.example.test\r\n\r\n");
+  await delay(80); // 上游握手还挂着
+  await bridge.close();
+  const elapsed = await until(() => upstream.open === 0);
+  assert.equal(upstream.open, 0, `close() 要把在飞的上游连接收掉（等了 ${elapsed}ms 还在）`);
+  // 等过 timeoutMs 再核对：桥都关了，不该再冒出超时错误
+  await delay(1_600);
+  assert.deepEqual(errors, [], `close() 之后还报了过期错误：${JSON.stringify(errors)}`);
 });

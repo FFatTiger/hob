@@ -391,38 +391,49 @@ async function socks5Tunnel(socket, target, credentials, timeoutMs) {
 }
 
 // 连上游代理：https 上游走 TLS（可选 options.tls 覆盖，测试里用来传自签 CA）
-function connectUpstream(state) {
+function connectUpstream(state, inFlight) {
   return new Promise((resolve, reject) => {
     const secure = state.protocol === "https";
     // servername 只给域名：IP 字面量（IPv4、IPv6 都一样）走证书里的 IP SAN，
-    // 传进去会触发 DEP0123，校验也对不上
-    const literalIp = net.isIP(state.host.split("%")[0]) !== 0;
+    // 传进去会触发 DEP0123，校验也对不上；%zone 也不进证书比对
+    const host = state.host.split("%")[0];
+    const literalIp = net.isIP(host) !== 0;
     const options = { host: state.host, port: state.port, servername: literalIp ? undefined : state.host, ...state.tlsOptions };
     // 调用方给了自己的校验逻辑就用它的；没给就补上 IPv6 IP SAN 的比对
-    if (!options.checkServerIdentity) options.checkServerIdentity = (host, cert) => checkIdentity(state.host, cert);
+    if (!options.checkServerIdentity) options.checkServerIdentity = (h, cert) => checkIdentity(host, cert);
     const socket = secure ? tls.connect(options) : net.connect({ host: state.host, port: state.port });
-    // 握手还没结束就可能被 close() 收掉，连上就先登记
+    // 握手还没结束就可能被 close() 或客户端取消收掉：先登记，让调用方能找到它
     state.track?.(socket);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new ProxyBridgeError("upstream_connect_failed", `连接上游代理 ${state.upstream} 超时`));
-    }, state.timeoutMs);
+    inFlight?.add(socket);
+    let timer = null;
+    let settled = false;
     const cleanup = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       socket.off("error", onError);
       socket.off(secure ? "secureConnect" : "connect", onOpen);
+      socket.off("close", onClosed);
     };
-    const onError = (error) => {
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       socket.destroy();
-      reject(new ProxyBridgeError("upstream_connect_failed", `连不上上游代理 ${state.upstream}（${error.code || error.message}）`));
+      reject(error);
     };
+    const onError = (error) => fail(new ProxyBridgeError("upstream_connect_failed", `连不上上游代理 ${state.upstream}（${error.code || error.message}）`));
+    // close() 或客户端取消收掉在飞的连接时只触发 close、不触发 error：不接住的话，
+    // 这个 Promise 和定时器要悬到超时才结束，close() 很久之后还会误报一次超时
+    const onClosed = () => fail(new ProxyBridgeError("upstream_connect_failed", `连接上游代理 ${state.upstream} 时连接被关掉`));
     const onOpen = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       resolve(socket);
     };
+    timer = setTimeout(() => fail(new ProxyBridgeError("upstream_connect_failed", `连接上游代理 ${state.upstream} 超时`)), state.timeoutMs);
     socket.once("error", onError);
     socket.once(secure ? "secureConnect" : "connect", onOpen);
+    socket.once("close", onClosed);
   });
 }
 
@@ -474,8 +485,8 @@ function connectTarget({ host, port }) {
 
 // 建一条到 target 的隧道：SOCKS5 上游走握手，http/https 上游转发 CONNECT。
 // target 是 { host, port }；返回 { socket, reader}
-async function openTunnel(target, state) {
-  const socket = await connectUpstream(state);
+async function openTunnel(target, state, inFlight) {
+  const socket = await connectUpstream(state, inFlight);
   try {
     if (state.protocol === "socks5") return await socks5Tunnel(socket, target, state, state.timeoutMs);
     return await httpProxyTunnel(socket, connectTarget(target), state);
@@ -558,6 +569,8 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
   let closed = false;
   const describe = (error) => new ProxyBridgeError(error?.code ?? "proxy_bridge_failed", redactProxySecrets(error?.message ?? String(error), state));
   const report = (error) => {
+    // 桥已经关了：在飞连接结算出来的错误是收尾的副产品，不是要给人看的问题
+    if (closed) return error;
     if (typeof options.onError === "function") options.onError(describe(error));
     return error;
   };
@@ -570,14 +583,27 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
       return;
     }
     let opened;
+    // 上游握手可能要一会儿：客户端在这期间断了（RST 或关连接），得立刻把在飞的上游
+    // 连接收掉，不能等握手走完才发现。握手结束后由下面的正常清理接管。
+    const inFlight = new Set();
+    const onClientGone = () => {
+      for (const socket of inFlight) socket.destroy();
+      inFlight.clear();
+    };
+    socket.once("close", onClientGone);
+    socket.once("error", onClientGone);
     try {
-      opened = await openTunnel({ host, port }, state);
+      opened = await openTunnel({ host, port }, state, inFlight);
     } catch (error) {
+      // 客户端自己走了不是上游的错，不当失败报
+      if (socket.destroyed) return;
       report(error);
-      reply(socket, 502, "Bad Gateway");
+      if (!socket.destroyed) reply(socket, 502, "Bad Gateway");
       socket.destroy();
       return;
     }
+    socket.off("close", onClientGone);
+    socket.off("error", onClientGone);
     const tunnel = opened.socket;
     if (socket.destroyed) {
       tunnel.destroy();
@@ -624,22 +650,35 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
 
     let up;
     let opened = null;
+    // 上游握手可能要一会儿：客户端在这期间断了（RST 或关连接），得立刻把在飞的上游
+    // 连接收掉，不能等握手走完才发现。握手结束后由下面的正常清理接管。
+    const inFlight = new Set();
+    const onClientGone = () => {
+      for (const socket of inFlight) socket.destroy();
+      inFlight.clear();
+    };
+    socket.once("close", onClientGone);
+    socket.once("error", onClientGone);
     try {
       if (state.protocol === "socks5") {
         const targetPort = target.port ? Number(target.port) : target.protocol === "https:" ? 443 : 80;
         // URL 里的 IPv6 字面量带方括号，SOCKS5 的地址字段要裸地址
         const targetHost = target.hostname.replace(/^\[(.*)\]$/, "$1");
-        opened = await openTunnel({ host: targetHost, port: targetPort }, state);
+        opened = await openTunnel({ host: targetHost, port: targetPort }, state, inFlight);
         up = opened.socket;
       } else {
-        up = await connectUpstream(state);
+        up = await connectUpstream(state, inFlight);
       }
     } catch (error) {
+      // 客户端自己走了不是上游的错，不当失败报
+      if (socket.destroyed) return;
       report(error);
-      reply(socket, 502, "Bad Gateway");
+      if (!socket.destroyed) reply(socket, 502, "Bad Gateway");
       socket.destroy();
       return;
     }
+    socket.off("close", onClientGone);
+    socket.off("error", onClientGone);
     // 上游握手花了时间，浏览器可能早就不等了：这时别再往上游发请求，两边一起收掉
     if (socket.destroyed) {
       up.destroy();

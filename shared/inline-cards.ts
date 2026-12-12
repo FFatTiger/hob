@@ -813,12 +813,6 @@ function fieldName(ctx: Ctx, attrs: AttrMap, tag: string): string {
   return name;
 }
 
-interface RawEl {
-  el: CardElement;
-  /** 排序用：字段和按钮归到各自的位置 */
-  kind: "normal" | "field" | "button" | "item";
-}
-
 function buildButton(ctx: Ctx, attrs: AttrMap, inner: string): CardElement | null {
   unknownAttrs(ctx, "button", attrs);
   const label = trim(inner) ?? trim(attrStr(attrs, "text"));
@@ -1456,16 +1450,16 @@ function trendPointEntries(inner: string, ctx: Ctx): Array<{ label?: string; tok
 
 /** 卡片正文 → 组件；字段名去重、缺提交按钮补一个、多个主按钮留第一个。 */
 function parseBody(body: string, ctx: Ctx): CardElement[] {
-  const raw: RawEl[] = [];
+  const raw: CardElement[] = [];
   let prose = "";
   let i = 0;
   const len = body.length;
   const code = new CodeTracker(body);
   const flushProse = () => {
-    if (prose.trim()) raw.push(...parseProse(prose, ctx).map((el) => ({ el, kind: "normal" as const })));
+    if (prose.trim()) raw.push(...parseProse(prose, ctx));
     prose = "";
   };
-  const push = (el: CardElement, kind: RawEl["kind"] = "normal") => raw.push({ el, kind });
+  const push = (el: CardElement) => raw.push(el);
 
   while (i < len) {
     const line = code.line(i);
@@ -1621,7 +1615,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
               ...(iconValue ? { icon: iconValue } : {}),
               ...(thumb && IMAGE_URL.test(thumb) ? { thumb } : {}),
               ...(aside[0] !== undefined ? (badge ? { badge } : value ? { value } : { button: aside[0] as CardButton }) : {}),
-            }, "item");
+            });
           }
           i = next;
           continue;
@@ -1847,7 +1841,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
                 title: part.label || "—",
                 ...(part.note ? { description: part.note } : {}),
                 ...(displayVal ? { value: displayVal } : {}),
-              }, "item");
+              });
             }
           } else {
             const shareEl: CardShare = {
@@ -1873,7 +1867,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const note = trim(attrStr(open.attrs, "sub", "note", "description")) ?? (attrLabel ? trim(inner) : undefined);
           const val = trim(attrStr(open.attrs, "value"));
           if (label) {
-            push({ tag: "item", title: label, ...(note ? { description: note } : {}), ...(val ? { value: val } : {}) }, "item");
+            push({ tag: "item", title: label, ...(note ? { description: note } : {}), ...(val ? { value: val } : {}) });
           }
           i = next;
           continue;
@@ -1935,7 +1929,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           // 落单的 <col>（不在 columns 里）：里面的东西照常解析，容器本身丢掉
           const { inner, next } = readInner();
           flushProse();
-          for (const el of parseBody(inner, ctx)) raw.push({ el, kind: isField(el) ? "field" : el.tag === "button" ? "button" : "normal" });
+          raw.push(...parseBody(inner, ctx));
           i = next;
           continue;
         }
@@ -1963,7 +1957,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           flushProse();
           const { inner, next } = readInner();
           const btn = buildButton(ctx, open.attrs, inner.trim());
-          if (btn) push(btn, "button");
+          if (btn) push(btn);
           i = next;
           continue;
         }
@@ -1997,7 +1991,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             ...(max !== undefined ? { max } : {}),
             ...(inputType !== "text" ? { input_type: inputType } : {}),
             ...(attrFlag(open.attrs, "required") ? { required: true } : {}),
-          }, "field");
+          });
           i = next;
           continue;
         }
@@ -2030,7 +2024,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           const placeholder = trim(attrStr(open.attrs, "placeholder"));
           push(multiple
             ? { tag: "multi_select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_options: defaults } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}) }
-            : { tag: "select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_option: defaults[0]! } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}), ...(allowCustom ? { allow_custom: true, custom_placeholder: trim(attrStr(open.attrs, "custom-placeholder")) ?? placeholder } : {}) }, "field");
+            : { tag: "select_static", name, ...(label ? { label } : {}), options, ...(defaults.length ? { initial_option: defaults[0]! } : {}), ...(placeholder ? { placeholder } : {}), ...(attrFlag(open.attrs, "required") ? { required: true } : {}), ...(display === "chips" || display === "dropdown" ? { display } : {}), ...(allowCustom ? { allow_custom: true, custom_placeholder: trim(attrStr(open.attrs, "custom-placeholder")) ?? placeholder } : {}) });
           i = next;
           continue;
         }
@@ -2049,7 +2043,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
             ? { tag: "date_picker", ...base, ...(defaultValue ? { initial_date: defaultValue } : {}) }
             : open.name === "time"
               ? { tag: "picker_time", ...base, ...(defaultValue ? { initial_time: defaultValue } : {}) }
-              : { tag: "picker_datetime", ...base, ...(defaultValue ? { initial_datetime: defaultValue } : {}) }, "field");
+              : { tag: "picker_datetime", ...base, ...(defaultValue ? { initial_datetime: defaultValue } : {}) });
           i = next;
           continue;
         }
@@ -2061,7 +2055,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
           unknownAttrs(ctx, "toggle", open.attrs);
           const name = fieldName(ctx, open.attrs, "toggle");
           const label = trim(attrStr(open.attrs, "label")) ?? trim(inner) ?? name;
-          push({ tag: "checker", name, text: label, ...(attrFlag(open.attrs, "checked") ? { checked: true } : {}) }, "field");
+          push({ tag: "checker", name, text: label, ...(attrFlag(open.attrs, "checked") ? { checked: true } : {}) });
           i = next;
           continue;
         }
@@ -2102,7 +2096,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
 
   // 字段名去重（整个卡片范围内）
   const fields: Field[] = [];
-  collect(raw.map((r) => r.el), fields, []);
+  collect(raw, fields, []);
   const seen = new Set<string>();
   for (const f of fields) {
     const name = f.name;
@@ -2116,7 +2110,7 @@ function parseBody(body: string, ctx: Ctx): CardElement[] {
     }
     seen.add(f.name!);
   }
-  return raw.map((r) => r.el);
+  return raw;
 }
 
 function parseOptionChildren(inner: string): Array<{ text: string; value: string }> {
@@ -2166,47 +2160,36 @@ function finalizeForm(ctx: Ctx, elements: CardElement[], top = false): void {
   }
 }
 
-/** 快捷提问：只有一道单选、没有别的字段、也没有动作按钮，选项画成按钮，点一个就是回答。 */
-export function cardIsQuickChoice(card: Card): boolean {
+export type CardKind = "display" | "live" | "quick_choice" | "question";
+
+/** 一次遍历把卡片分成四类：问题卡（有动作按钮）、快捷提问（仅一道单选无动作按钮）、活卡片（其余有字段无动作按钮）、纯展示。 */
+export function classifyCard(card: Card): CardKind {
   const fields: Field[] = [];
   const buttons: Button[] = [];
   collect(card.body.elements, fields, buttons);
-  return fields.length === 1 && fields[0]!.tag === "select_static" && !buttons.some(isActionButton);
+  if (buttons.some(isActionButton)) return "question";
+  if (fields.length === 1 && fields[0]!.tag === "select_static") return "quick_choice";
+  if (fields.length > 0) return "live";
+  return "display";
 }
+
+/** 快捷提问：只有一道单选、没有别的字段、也没有动作按钮，选项画成按钮，点一个就是回答。 */
+export const cardIsQuickChoice = (card: Card): boolean => classifyCard(card) === "quick_choice";
 
 /** 活卡片：有字段、没有动作按钮，且不是快捷提问；永远不定格，随时存值。 */
-export function cardIsLive(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  if (!fields.length || buttons.some(isActionButton)) return false;
-  return !(fields.length === 1 && fields[0]!.tag === "select_static");
-}
+export const cardIsLive = (card: Card): boolean => classifyCard(card) === "live";
 
 /** 卡片里有没有动作按钮（不含纯打开链接的按钮）。 */
-export function cardHasActionButtons(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  return buttons.some(isActionButton);
-}
+export const cardHasActionButtons = (card: Card): boolean => classifyCard(card) === "question";
 
 /** 卡片是否要这一轮停下来等用户：有动作按钮（问题卡）或快捷提问。活卡片不让这一轮停下。 */
-export function cardIsInteractive(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  if (buttons.some(isActionButton)) return true;
-  return fields.length === 1 && fields[0]!.tag === "select_static";
-}
+export const cardIsInteractive = (card: Card): boolean => {
+  const kind = classifyCard(card);
+  return kind === "question" || kind === "quick_choice";
+};
 
 /** 卡片是否需要在服务端建记录：问题卡、快捷提问、活卡片都要；纯展示卡不需要。 */
-export function cardNeedsRecord(card: Card): boolean {
-  const fields: Field[] = [];
-  const buttons: Button[] = [];
-  collect(card.body.elements, fields, buttons);
-  return fields.length > 0 || buttons.some(isActionButton);
-}
+export const cardNeedsRecord = (card: Card): boolean => classifyCard(card) !== "display";
 
 /** 这一轮的结束原因是否属于异常中断（超长、中止、出错）：异常结束时卡片交互部分一律只读。 */
 export function isAbnormalStopReason(stopReason?: string): boolean {

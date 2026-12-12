@@ -342,28 +342,6 @@ function validateElements(elements: any[], values: Record<string, unknown>): Rec
   return errors;
 }
 
-function CardResult({ record }: { record: CardRecord }) {
-  const result = record.result;
-  if (!result) return null;
-  const findLabel = (elements: any[], name: string): string | undefined => {
-    for (const element of elements) {
-      if (element.name === name) return cardLabel(element);
-      const nested = cardElementChildren(element);
-      const found = findLabel(nested, name);
-      if (found) return found;
-    }
-    return undefined;
-  };
-  const fields = Object.entries(result.fields ?? {});
-  if (!fields.length) {
-    if (!result.buttonText) return null;
-    return <div className="hc-result hc-done-result"><Icon name="check" size={15} /><span>{result.buttonText}</span></div>;
-  }
-  return <div className="hc-result-list">
-    {fields.map(([key, value]) => <div className="hc-result-row" key={key}><span>{findLabel(record.card.body.elements, key) ?? key}</span><b><CardValue value={value} /></b></div>)}
-  </div>;
-}
-
 function formatDateValue(value: string): string {
   if (!value) return "";
   const date = new Date(`${value}T00:00:00`);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { parseReply, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
+import { parseReply, classifyCard, cardHasActionButtons, cardIsInteractive, cardIsLive, cardIsQuickChoice, cardNeedsRecord } from "../../shared/inline-cards.ts";
 import { deriveItems } from "../src/router.ts";
 import { makeHob, text, waitFor } from "./helpers.ts";
 
@@ -605,6 +605,27 @@ describe("426-5: 自动修复不能改变交互", () => {
       } finally {
         hob.close();
       }
+    }
+  });
+});
+
+describe("426-6: 卡片分类统一入口 classifyCard", () => {
+  it("一次遍历返回 display / live / quick_choice / question 四种分类，并和派生判断一致", () => {
+    const cases: Array<{ markup: string; expected: ReturnType<typeof classifyCard> }> = [
+      { markup: '<card title="展示"><stat label="A" value="1" /><button url="https://example.org/">看原文</button></card>', expected: "display" },
+      { markup: '<card title="活卡"><toggle name="a" label="甲" /><toggle name="b" label="乙" /></card>', expected: "live" },
+      { markup: '<card title="快捷"><choice name="x" options="东|西" /></card>', expected: "quick_choice" },
+      { markup: '<card title="问题"><choice name="x" options="东|西" /><button primary submit>确认</button></card>', expected: "question" },
+    ];
+    for (const tc of cases) {
+      const seg = parseReply(tc.markup).segments[0]!;
+      if (seg.type !== "card") throw new Error("expected card");
+      expect(classifyCard(seg.card)).toBe(tc.expected);
+      expect(cardIsQuickChoice(seg.card)).toBe(tc.expected === "quick_choice");
+      expect(cardIsLive(seg.card)).toBe(tc.expected === "live");
+      expect(cardHasActionButtons(seg.card)).toBe(tc.expected === "question");
+      expect(cardIsInteractive(seg.card)).toBe(tc.expected === "question" || tc.expected === "quick_choice");
+      expect(cardNeedsRecord(seg.card)).toBe(tc.expected !== "display");
     }
   });
 });

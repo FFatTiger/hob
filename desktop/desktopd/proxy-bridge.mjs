@@ -8,6 +8,7 @@
 // 只用 node:net / node:tls / node:url，不引第三方依赖。
 import net from "node:net";
 import tls from "node:tls";
+import { X509Certificate } from "node:crypto";
 import { URL } from "node:url";
 
 const LOOPBACK = "127.0.0.1";
@@ -396,9 +397,12 @@ function connectUpstream(state) {
     // servername 只给域名：IP 字面量（IPv4、IPv6 都一样）走证书里的 IP SAN，
     // 传进去会触发 DEP0123，校验也对不上
     const literalIp = net.isIP(state.host.split("%")[0]) !== 0;
-    const socket = secure
-      ? tls.connect({ host: state.host, port: state.port, servername: literalIp ? undefined : state.host, ...state.tlsOptions })
-      : net.connect({ host: state.host, port: state.port });
+    const options = { host: state.host, port: state.port, servername: literalIp ? undefined : state.host, ...state.tlsOptions };
+    // 调用方给了自己的校验逻辑就用它的；没给就补上 IPv6 IP SAN 的比对
+    if (!options.checkServerIdentity) options.checkServerIdentity = (host, cert) => checkIdentity(state.host, cert);
+    const socket = secure ? tls.connect(options) : net.connect({ host: state.host, port: state.port });
+    // 握手还没结束就可能被 close() 收掉，连上就先登记
+    state.track?.(socket);
     const timer = setTimeout(() => {
       socket.destroy();
       reject(new ProxyBridgeError("upstream_connect_failed", `连接上游代理 ${state.upstream} 超时`));
@@ -420,6 +424,35 @@ function connectUpstream(state) {
     socket.once("error", onError);
     socket.once(secure ? "secureConnect" : "connect", onOpen);
   });
+}
+
+// Node 22 在 IPv6 字面量上比对证书里的 IP SAN 会对不上：握手回调里拿到的证书是旧式对象，
+// 只有小写的 subjectaltname，直接交给 tls.checkServerIdentity 会说地址不在证书里
+// （::1 和证书里的 0:0:0:0:0:0:0:1 被当成两个地址）。这里把证书还原成 X509Certificate、
+// 按 16 字节比 IP SAN，压缩写法和展开写法都能对上；对不上时仍旧走 Node 自己的比对，
+// 校验强度不降。
+function checkIdentity(host, cert) {
+  if (net.isIP(host) === 6) {
+    let want = null;
+    try {
+      want = ipv6ToBytes(host);
+    } catch {
+      want = null;
+    }
+    // 只为了读 SAN 才重建证书；交给 Node 自己比对时仍旧用它给的原对象
+    const x509 = cert instanceof X509Certificate ? cert : new X509Certificate(cert.raw);
+    const listed = [...String(x509.subjectAltName ?? "").matchAll(/IP Address:\s*([^,]+)/gi)]
+      .map((item) => {
+        try {
+          return ipv6ToBytes(item[1].trim());
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    if (want && listed.some((bytes) => bytes.equals(want))) return undefined;
+  }
+  return tls.checkServerIdentity(host, cert);
 }
 
 // 上游是 http/https 代理时，CONNECT 转发过去，等它回 2xx 再算隧道建成；返回 { socket, reader }
@@ -476,7 +509,8 @@ function forceCloseResponseHead(text) {
 // 结束块），框架交给上游自己解析：桥不数帧、也不提前半关上游写侧。
 //   - 请求体和请求头分开发送（慢客户端、TCP 分片）时，最后一块照样送到；
 //   - 头后面紧跟半个块体也不会错位（自己数 chunked 框架时，一分片就错位、请求就废了）。
-// 只有客户端真把连接关完了才 end()：有些代理把 FIN 当请求结束，提前半关它就不回响应了。
+// 客户端写完就半关（发完请求直接 FIN）时不再往上游发 FIN：请求有多长由请求头说明，
+// 提前半关会让上游以为连接没了、把还没发的响应体切断。
 function pumpRequestBody(client, up) {
   let stopped = false;
   const onData = (chunk) => {
@@ -484,10 +518,7 @@ function pumpRequestBody(client, up) {
     if (!up.write(chunk)) client.pause(); // 上游顶住了就先别读客户端
   };
   const onDrain = () => client.resume();
-  const onEnd = () => {
-    stop();
-    if (!up.destroyed && !up.writableEnded) up.end();
-  };
+  const onEnd = () => stop();
   function stop() {
     if (stopped) return;
     stopped = true;
@@ -499,11 +530,17 @@ function pumpRequestBody(client, up) {
   client.on("end", onEnd);
   up.on("drain", onDrain);
   client.resume(); // detach 时 pause 过，得恢复才收得到请求体
-  return stop; // 响应头出去之后调它：后面的字节只往浏览器方向流
+  return stop; // 最终响应头出去之后调它：后面的字节只往浏览器方向流
 }
 
 export async function createProxyBridge(upstreamUrl, options = {}) {
   const parsed = parseProxyUrl(upstreamUrl);
+  // 握手阶段的上游 socket：还没挂到客户端连接上，close() 时要单独收掉
+  const pending = new Set();
+  const track = (socket) => {
+    pending.add(socket);
+    socket.once("close", () => pending.delete(socket));
+  };
   const state = {
     protocol: parsed.protocol,
     host: parsed.host,
@@ -511,6 +548,7 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     upstream: parsed.upstream,
     timeoutMs: Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TIMEOUT_MS,
     tlsOptions: options.tls && typeof options.tls === "object" ? { ...options.tls } : {},
+    track,
     // 凭据只活在这里的闭包里：不落盘、不进命令行、不进日志
     username: parsed.username,
     password: parsed.password,
@@ -524,7 +562,7 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     return error;
   };
 
-  async function serveConnect(socket, request) {
+  async function serveConnect(socket, request, leftover = Buffer.alloc(0)) {
     const { host, port } = parseConnectTarget(request.target);
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
       reply(socket, 400, "Bad Request");
@@ -546,9 +584,11 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
       return;
     }
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    // CONNECT 头和首段数据可能在同一个包里：跟过来的那段得补写进隧道，不能丢
+    if (leftover.length) tunnel.write(leftover);
     // 握手之后上游可能已经回了字节（比如 TLS 的 ServerHello），先补写给浏览器再透传
-    const leftover = detach(opened.reader, tunnel, socket);
-    if (leftover.length) socket.write(leftover);
+    const rest = detach(opened.reader, tunnel, () => {});
+    if (rest.length) socket.write(rest);
     tunnel.pipe(socket);
     socket.pipe(tunnel);
     socket.on("error", () => tunnel.destroy());
@@ -574,11 +614,13 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     // 入站的 Proxy-Authorization 一律丢掉：本地桥不认认证，上游用什么由桥决定。
     let headers = removeHeaders(request.headers, HOP_BY_HOP);
     if (!getHeader(headers, "host")) headers = setHeader(headers, "host", target.host);
+    // 明说发完就关：上游回完响应会自己收尾，这条连接才不会两边都留着。
+    headers = setHeader(headers, "connection", "close");
     // SOCKS5 上游拿到的是裸 TCP，request-target 得写成路径形态
     const requestTarget = state.protocol === "socks5" ? `${target.pathname}${target.search}` : request.target;
     const lines = [`${request.method} ${requestTarget} HTTP/1.1`, ...headers.map((h) => `${h.name}: ${h.value}`)];
     if (state.authHeader) lines.push(state.authHeader); // 认证头必须在空行之前
-    const head = `${lines.join("\r\n")}\r\n\r\n`;
+    const requestHead = `${lines.join("\r\n")}\r\n\r\n`;
 
     let up;
     let opened = null;
@@ -608,21 +650,30 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     const reader = opened ? opened.reader : socketReader(up);
     let responded = false;
     try {
-      up.write(Buffer.concat([Buffer.from(head, "latin1"), leftover]));
+      up.write(Buffer.concat([Buffer.from(requestHead, "latin1"), leftover]));
       const stopPumping = pumpRequestBody(socket, up);
-      const { text } = await reader.readUntil(/\r?\n\r?\n/, state.timeoutMs);
-      const status = Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(text)?.[1] ?? 0);
-      if (status === 407) throw new ProxyBridgeError("upstream_auth_failed", `上游代理拒绝了凭据（407）：${state.upstream}`);
-      if (!status) throw new ProxyBridgeError("upstream_bad_response", `上游代理的响应不是 HTTP（${state.upstream}）`);
-      stopPumping(); // 请求体到此为止，后面的字节只往浏览器方向流
-      socket.write(forceCloseResponseHead(text));
+      // 上游可能先回 1xx（Expect: 100-continue 的 100 Continue 这类）：原样转给客户端，
+      // 请求体接着发，一直读到最终响应头为止。
+      let head = "";
+      for (;;) {
+        const read = await reader.readUntil(/\r?\n\r?\n/, state.timeoutMs);
+        head = read.text;
+        const status = Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(head)?.[1] ?? 0);
+        if (status === 407) throw new ProxyBridgeError("upstream_auth_failed", `上游代理拒绝了凭据（407）：${state.upstream}`);
+        if (!status) throw new ProxyBridgeError("upstream_bad_response", `上游代理的响应不是 HTTP（${state.upstream}）`);
+        if (status < 200) {
+          if (!socket.destroyed) socket.write(`${head}\r\n\r\n`);
+          continue;
+        }
+        break;
+      }
+      stopPumping(); // 最终响应头到了，请求体到此为止，后面的字节只往浏览器方向流
+      if (!socket.destroyed) socket.write(forceCloseResponseHead(head));
       responded = true;
-      // 上游既然回了话，请求它已经收全了：半关我们的写侧，让它把响应发完就收尾。
-      // 不这么做的话上游一直留着连接，浏览器那边也就一直等着，这条连接谁都关不掉。
-      if (!up.destroyed && !up.writableEnded) up.end();
-      // 响应头之后的字节直接透传给浏览器，不再进缓冲
-      const rest = detach(reader, up, socket);
-      if (rest.length) socket.write(rest);
+      // 响应头之后的字节直接透传，等上游把响应发完：它发了 Connection: close 就会自己收尾，
+      // 上游一关，pipe 顺手把浏览器这边也收掉。这里不能提前半关上游——那会把还没发的响应体切断。
+      const rest = detach(reader, up, () => {});
+      if (rest.length && !socket.destroyed) socket.write(rest);
       up.pipe(socket);
     } catch (error) {
       if (responded) {
@@ -646,7 +697,7 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
       const request = parseHead(text);
       if (!request) throw new ProxyBridgeError("bad_request", "代理请求行不合法");
       const leftover = detach(reader, socket);
-      if (request.method === "CONNECT") await serveConnect(socket, request);
+      if (request.method === "CONNECT") await serveConnect(socket, request, leftover);
       else await servePlain(socket, request, leftover);
     } catch (error) {
       if (!socket.destroyed) reply(socket, error.code === "bad_request" ? 400 : 502, error.code === "bad_request" ? "Bad Request" : "Bad Gateway");
@@ -654,7 +705,8 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
     }
   }
 
-  const server = net.createServer((socket) => {
+  // allowHalfOpen：客户端写完请求就半关（发完 FIN）时，这条连接还得能收响应。
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     active.add(socket);
     socket.on("close", () => active.delete(socket));
     socket.on("error", () => socket.destroy());
@@ -684,6 +736,9 @@ export async function createProxyBridge(upstreamUrl, options = {}) {
       closed = true;
       for (const socket of active) socket.destroy();
       active.clear();
+      // 握手阶段的上游 socket 还没挂到客户端连接上，得单独收掉
+      for (const socket of pending) socket.destroy();
+      pending.clear();
       await new Promise((resolve) => server.close(resolve));
       state.username = "";
       state.password = "";

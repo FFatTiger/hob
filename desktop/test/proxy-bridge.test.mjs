@@ -875,12 +875,10 @@ test("上游是 IPv6 字面量的 https 代理：不把 IP 当 servername，隧�
   const server = tls.createServer({ cert: cert6, key: fs.readFileSync(key6Path) }, handler);
   const proxyPort = await listen(server, "::1");
   const before = deprecationWarnings.length;
-  // 校验关掉是因为这台机器上 Node 对 IPv6 的 IP SAN 比对不通过（IPv4 的能过）；
-  // 这个用例要验的是「IP 字面量不当 servername」和「IPv6 上游整条链路能走通」，
-  // 前者靠下面的弃用警告断言，后者靠这里的真流量。
-  const bridge = await createProxyBridge(`https://[::1]:${proxyPort}`, {
-    tls: { ca: cert6, rejectUnauthorized: false },
-  });
+  // 证书校验开着：IPv6 字面量走证书里的 IP SAN，桥自己按 16 字节比（Node 自带的比对
+  // 在 IPv6 上对不上）。这条用例验的是「IP 字面量不当 servername」和「IPv6 上游整条链路
+  // 在严格校验下能走通」。
+  const bridge = await createProxyBridge(`https://[::1]:${proxyPort}`, { tls: { ca: cert6 } });
   try {
     const response = await proxyRequest(bridge.port, "http://origin.example.test/hello");
     assert.equal(response.status, 200);
@@ -948,21 +946,34 @@ test("脱敏：很短的字面只在独立出现时才擦，不把 IP 和单词�
   assert.equal(redactProxySecrets("user:12 pass:a host", { protocol: "socks5", host: "h", port: 1, username: "12", password: "a" }), "user:[已隐藏] pass:[已隐藏] host");
 });
 
-test("客户端在上游握手期间断开：桥不再往上游发请求", async () => {
+// 客户端写完请求就把写端收了（半关闭）时，桥从这条连接上看不出它还要不要读响应，
+// 只能按「还要读」处理：把请求发完、把响应送完，再把两边连接收干净。
+test("客户端写完请求就半关闭、上游握手又慢：响应照样送完，两边连接都收掉", async () => {
   const origin = await startOrigin();
   const proxy = await startSocks5ReplyProxy({ replyAddress: IPV4_REPLY, toPort: origin.port, delayMs: 250 });
   const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`, { timeoutMs: 2_000 });
   try {
     const socket = net.connect(bridge.port, "127.0.0.1");
+    let buffer = Buffer.alloc(0);
+    const settled = new Promise((resolve) => {
+      socket.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+      });
+      socket.on("end", resolve);
+      socket.on("close", resolve);
+      socket.on("error", resolve);
+    });
     socket.on("connect", () => {
       socket.write("GET http://origin.example.test/hello HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
-      setTimeout(() => socket.destroy(), 40); // 上游还没握手完，客户端先走了
+      socket.end(); // 半关闭：不再发，但读端还在
     });
-    await new Promise((resolve) => socket.once("close", resolve));
-    await delay(500); // 等上游那边的握手慢慢做完，看桥会不会继续发
-    assert.equal(proxy.log.bytesAfterReply, 0, "客户端都走了，桥还往上游隧道里写请求");
-    assert.equal(origin.seen.length, 0, "目标站不该收到这个请求");
-    assert.ok(proxy.log.closed >= 1, "上游那条连接没被释放");
+    await Promise.race([settled, delay(3_000)]);
+    const text = buffer.toString("latin1");
+    assert.match(text, /^HTTP\/1\.[01] 200/, "半关闭之后响应照样送回来");
+    assert.match(text, /origin GET \/hello/, "正文完整");
+    // 上游那头的 FIN 要一会儿才走到代理这边，轮询等它，不等固定时长
+    for (let i = 0; i < 50 && proxy.log.closed === 0; i++) await delay(20);
+    assert.ok(proxy.log.closed >= 1, "上游那条连接收掉了，没挂着等超时");
   } finally {
     await bridge.close();
   }
@@ -1032,6 +1043,294 @@ test("大流量下载照常流完：2 MiB 响应一字不少", async () => {
     assert.equal(response.status, 200);
     assert.equal(Buffer.byteLength(response.body), payload.length, "响应字节数不对");
     assert.equal(response.body, payload.toString("utf8"));
+  } finally {
+    await bridge.close();
+  }
+});
+
+// ── HTTP 生命周期：响应完整性、客户端半关闭、100-continue、握手期收尾 ──
+// 这几条盯的是「拿到响应头不算完」：响应体分几段、隔一会儿才到，桥必须把每一段都转完，
+// 不能因为上游或客户端提前收了写端就把响应截断。
+
+/** 假目标站：响应头先到，正文分成几段、段与段之间隔一会儿再发。 */
+async function startDelayedOrigin({ framing = "chunked", parts = ["alpha-", "beta-", "gamma"], gapMs = 40 } = {}) {
+  const server = http.createServer((request, response) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", async () => {
+      const wait = () => new Promise((resolve) => setTimeout(resolve, gapMs));
+      if (framing === "chunked") {
+        // 不给 Content-Length：Node 自动用分块编码，正文一段一段推出去
+        response.writeHead(200, { "Content-Type": "text/plain" });
+        response.flushHeaders();
+        for (const part of parts) {
+          await wait();
+          response.write(part);
+        }
+        response.end();
+        return;
+      }
+      const body = parts.join("");
+      response.writeHead(200, { "Content-Type": "text/plain", "Content-Length": String(Buffer.byteLength(body)) });
+      response.flushHeaders();
+      const split = Math.ceil(Buffer.byteLength(body) / 2);
+      response.write(body.slice(0, split));
+      await wait();
+      response.end(body.slice(split));
+    });
+  });
+  return { port: await listen(server) };
+}
+
+/** 分块编码的响应：逐帧取出正文，用来比“几段是不是都到了”。 */
+function chunkedBody(text) {
+  const at = text.indexOf("\r\n\r\n");
+  let rest = at < 0 ? "" : text.slice(at + 4);
+  let out = "";
+  for (;;) {
+    const nl = rest.indexOf("\r\n");
+    if (nl < 0) break;
+    const size = Number.parseInt(rest.slice(0, nl), 16);
+    if (!Number.isFinite(size) || size === 0) break;
+    out += rest.slice(nl + 2, nl + 2 + size);
+    rest = rest.slice(nl + 2 + size + 2);
+  }
+  return out;
+}
+
+/** 经桥发一条原始请求，读到连接结束为止；closeAfterWrite 是写完就半关闭自己的写端。 */
+function rawThroughBridge(port, text, { closeAfterWrite = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let buffer = Buffer.alloc(0);
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error);
+      else resolve(buffer.toString("latin1"));
+    };
+    const timer = setTimeout(() => finish(new Error("响应测试超时")), 10_000);
+    socket.on("error", finish);
+    socket.on("end", () => finish());
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+    });
+    socket.once("connect", () => {
+      socket.write(text);
+      if (closeAfterWrite) socket.end(); // 半关闭：不再发，但还要读
+    });
+  });
+}
+
+/** 假目标站：收到 Expect: 100-continue 时先回 100，读完正文再回 200；reject 时直接回 400。 */
+async function startContinueOrigin({ reject = false } = {}) {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      seen.push(body);
+      response.writeHead(200, { "Content-Type": "text/plain", "Content-Length": String(Buffer.byteLength(body)) });
+      response.end(`uploaded:${body}`);
+    });
+  });
+  server.on("checkContinue", (request, response) => {
+    if (reject) {
+      response.writeHead(400, { "Content-Type": "text/plain", "Content-Length": 9 });
+      response.end("rejected!");
+      return;
+    }
+    response.writeContinue();
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      seen.push(body);
+      response.writeHead(200, { "Content-Type": "text/plain", "Content-Length": String(Buffer.byteLength(body)) });
+      response.end(`uploaded:${body}`);
+    });
+  });
+  return { port: await listen(server), seen };
+}
+
+/** 经桥走一遍 100-continue：头发出去等回信，收到 100 才发正文，最终响应读到底。 */
+function continueUpload(port, body) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let buffer = Buffer.alloc(0);
+    let settled = false;
+    let sentBody = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error);
+      else resolve(buffer.toString("latin1"));
+    };
+    const timer = setTimeout(() => finish(new Error("100-continue 测试超时")), 10_000);
+    socket.on("error", finish);
+    socket.on("end", () => finish());
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (sentBody) return;
+      const match = /\r?\n\r?\n/.exec(buffer.toString("latin1"));
+      if (!match) return;
+      const status = Number(/^HTTP\/1\.[01]\s+(\d{3})/.exec(buffer.toString("latin1").slice(0, match.index))?.[1] ?? 0);
+      sentBody = true;
+      socket.write(body); // 上游回 100 就发正文；直接回最终响应也照发（对端会按分帧丢掉）
+    });
+    socket.once("connect", () => {
+      socket.write(
+        `POST http://origin.example.test/upload HTTP/1.1\r\nHost: origin.example.test\r\n` +
+          `Content-Length: ${Buffer.byteLength(body)}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n`,
+      );
+    });
+  });
+}
+
+test("延迟分段的分块响应体：三段正文都要转完，不能拿到响应头就收工", async () => {
+  const origin = await startDelayedOrigin({ framing: "chunked", parts: ["alpha-", "beta-", "gamma"] });
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await rawThroughBridge(bridge.port, "GET http://origin.example.test/slow HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
+    assert.match(response, /^HTTP\/1\.[01] 200/);
+    assert.equal(chunkedBody(response), "alpha-beta-gamma", "分块编码的三段正文都要到齐，拿到响应头不算完");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("延迟分段的定长响应体：分两段发的正文也要拼完整", async () => {
+  const origin = await startDelayedOrigin({ framing: "length", parts: ["0123456789abcdef"], gapMs: 40 });
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await rawThroughBridge(bridge.port, "GET http://origin.example.test/slow HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
+    assert.match(response, /^HTTP\/1\.[01] 200/);
+    assert.match(response, /0123456789abcdef/, "定长响应分两段发也要拼完整");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游 socks5 隧道里的延迟分段响应：同样要转完整段", async () => {
+  const origin = await startDelayedOrigin({ framing: "chunked", parts: ["one-", "two-", "three-"] });
+  const proxy = await startSocks5ReplyProxy({ replyAddress: IPV4_REPLY, toPort: origin.port });
+  const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await rawThroughBridge(bridge.port, "GET http://origin.example.test/slow HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
+    assert.match(response, /^HTTP\/1\.[01] 200/);
+    assert.equal(chunkedBody(response), "one-two-three-", "隧道里的分段正文也要到齐");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("客户端写完请求就半关闭写端：仍然读回完整响应", async () => {
+  const origin = await startDelayedOrigin({ framing: "chunked", parts: ["alpha-", "beta-", "gamma"] });
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await rawThroughBridge(
+      bridge.port,
+      "POST http://origin.example.test/echo HTTP/1.1\r\nHost: origin.example.test\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+      { closeAfterWrite: true },
+    );
+    assert.match(response, /^HTTP\/1\.\d 200/, "半关闭之后还要给回响应");
+    assert.equal(chunkedBody(response), "alpha-beta-gamma", "响应正文要完整");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("Expect: 100-continue：上游的 100 转给客户端，正文照传，最终响应完整", async () => {
+  const origin = await startContinueOrigin();
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await continueUpload(bridge.port, "payload-123");
+    assert.match(response, /100/, "上游的 100 Continue 要转给客户端");
+    assert.match(response, /HTTP\/1\.[01] 200/, "正文发完后要给最终响应");
+    assert.match(response, /uploaded:payload-123/, "最终响应正文要完整");
+    assert.deepEqual(origin.seen, ["payload-123"], "目标站收到的正文就是客户端发的那份");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("上游直接拒绝 100-continue：回 400，不挂在等正文上", async () => {
+  const origin = await startContinueOrigin({ reject: true });
+  const proxy = await startHttpProxy({ toPort: origin.port });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const response = await continueUpload(bridge.port, "payload-123");
+    assert.match(response, /HTTP\/1\.[01] 400/, "拒绝要原样转回去");
+    assert.match(response, /rejected!/, "拒绝的正文也要转回去");
+    assert.deepEqual(origin.seen, [], "被拒绝时不该有请求落到目标站");
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("握手还没完成就关桥：在飞的连接立刻释放，不等上游超时", async () => {
+  const origin = await startOrigin();
+  const proxy = await startSocks5ReplyProxy({ replyAddress: IPV4_REPLY, toPort: origin.port, delayMs: 5_000 });
+  const bridge = await createProxyBridge(`socks5://127.0.0.1:${proxy.port}`, { timeoutMs: 30_000 });
+  const socket = net.connect(bridge.port, "127.0.0.1");
+  await once(socket, "connect");
+  socket.write("GET http://origin.example.test/x HTTP/1.1\r\nHost: origin.example.test\r\nConnection: close\r\n\r\n");
+  await delay(200); // 上游握手还在等应答
+  let closedAt = 0;
+  const started = Date.now();
+  socket.on("close", () => {
+    closedAt = Date.now();
+  });
+  await bridge.close();
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 3_000);
+    const check = () => {
+      if (closedAt) {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      setTimeout(check, 50);
+    };
+    check();
+  });
+  socket.destroy();
+  assert.ok(closedAt > 0, "关桥之后在飞的连接要被释放");
+  assert.ok(closedAt - started < 2_000, `关桥后 ${closedAt - started}ms 就释放了，不该等上游超时`);
+  assert.equal(proxy.log.replies, 0, "关桥时上游还没应答，不该等到应答");
+  await bridge.close();
+});
+
+test("CONNECT 请求头和首段数据在同一个包里：隧道建好后这段数据不丢", async () => {
+  const received = [];
+  const target = net.createServer((socket) => {
+    socket.on("data", (chunk) => received.push(chunk.toString("utf8")));
+    socket.on("error", () => {});
+  });
+  const targetPort = await listen(target);
+  const proxy = await startHttpProxy({ toPort: targetPort });
+  const bridge = await createProxyBridge(`http://127.0.0.1:${proxy.port}`);
+  try {
+    const socket = net.connect(bridge.port, "127.0.0.1");
+    await once(socket, "connect");
+    // 头和首段数据一起发：桥不能把 CONNECT 头之后的字节丢掉
+    socket.write(`CONNECT 127.0.0.1:${targetPort} HTTP/1.1\r\nHost: 127.0.0.1:${targetPort}\r\n\r\nPING`);
+    await delay(300);
+    socket.write("GET /after HTTP/1.1\r\nHost: inside.example\r\nConnection: close\r\n\r\n");
+    await delay(300);
+    socket.destroy();
+    assert.ok(received.join("").includes("PING"), `隧道里收到了：${JSON.stringify(received.join(""))}`);
+    assert.ok(received.join("").includes("/after"), "隧道后续的请求也照送");
   } finally {
     await bridge.close();
   }

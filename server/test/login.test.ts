@@ -209,6 +209,26 @@ describe("login safety boundaries", () => {
     expect(await ids("wiki.example.org")).toEqual([]);
   });
 
+  it("deduplicates identical provider+id entries while preserving distinct entries that share a username", async () => {
+    const runtime = {
+      plugins: {
+        credentialProviders: () => [
+          { pluginId: "bitwarden", providerName: "Bitwarden" },
+          { pluginId: "bitwarden", providerName: "Bitwarden" },
+        ],
+        callCredential: async () => ({
+          logins: [
+            { id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+            { id: "bw-1", name: "云盘（个人）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+            { id: "bw-2", name: "云盘（备用）", username: "13800138000", uris: ["https://cloud.example.org/"] },
+          ],
+        }),
+      },
+    } as any;
+    const list = await credentialCandidates(runtime, "hob", "cloud.example.org");
+    expect(list.map((candidate) => `${candidate.provider}:${candidate.id}`)).toEqual(["bitwarden:bw-1", "bitwarden:bw-2"]);
+  });
+
   it("filters same-IP different-port accounts when provider returns Host match, while supporting legacy strings and other match modes", async () => {
     const makeRuntime = (logins: unknown[]) => ({
       plugins: { credentialProviders: () => [{ pluginId: "bitwarden", providerName: "Bitwarden" }], callCredential: async () => ({ logins }) },

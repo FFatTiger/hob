@@ -232,4 +232,37 @@ describe("排空期间开始的新活（票 411：先排队，重启后续上）
     });
     await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("总结写好了"));
   });
+
+  it("排空期间新会话来了用户消息后触发 releaseSessions：消息已落盘不丢失，重启后仍得到回复", async () => {
+    const { home, pi } = makeTempHome();
+    const prevEnvPassword = process.env.HOB_PASSWORD;
+    process.env.HOB_PASSWORD = "test";
+    const server = await startHob({ home, port: 0, pi });
+    cleanups.push(async () => {
+      await server.close();
+      if (prevEnvPassword === undefined) delete process.env.HOB_PASSWORD;
+      else process.env.HOB_PASSWORD = prevEnvPassword;
+      rmSync(home, { recursive: true, force: true });
+    });
+    server.runtime.assistantLook.autoWrite = false;
+
+    server.requestDrain(() => undefined);
+    expect(server.runtime.draining).toBe(true);
+
+    // 模拟启动期间默认插件异步连上后触发 releaseSessions()：排空下排着队的新会话不能被释放、已写入的用户消息不能丢
+    await server.runtime.router.send("hob", { text: "插件就绪前发来的那一条" });
+    await waitFor(() => !server.runtime.router.hasActiveWork());
+    server.runtime.router.releaseSessions();
+    expect(JSON.stringify(server.runtime.router.sessionEntries("hob"))).toContain("插件就绪前发来的那一条");
+
+    await server.close();
+
+    const pi2 = restartPi(home, [text("重启后照常回复这一条")]);
+    const restarted = await startHob({ home, port: 0, pi: pi2 });
+    cleanups.push(async () => {
+      await restarted.close();
+    });
+    await waitFor(() => JSON.stringify(restarted.runtime.router.sessionEntries("hob")).includes("重启后照常回复这一条"));
+    expect(JSON.stringify(restarted.runtime.router.sessionEntries("hob"))).toContain("插件就绪前发来的那一条");
+  });
 });

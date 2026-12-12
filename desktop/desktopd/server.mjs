@@ -12,7 +12,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { pointerEventLength } from "./pointer-event.mjs";
-import { ensureLocale } from "./locale.mjs";
+import { LangError, ensureLocale, ensureLocaleAsync, parseLang } from "./locale.mjs";
+import { ProxyBridgeError, createProxyBridge, parseProxyUrl, redactProxySecrets } from "./proxy-bridge.mjs";
 import { DEFAULT_RUNTIME_DIR, dockChildEnv, parseBoolEnv, probeSudoAvailable, screenExecEnv } from "./env.mjs";
 import { ExecError, ScreenExecManager, handleScreenExecRequest } from "./exec.mjs";
 import { PackageError, PackageManager, ensureSystemPackageDirs, isValidPackageName } from "./packages.mjs";
@@ -47,27 +48,51 @@ const MAX_SCREENS = Number(process.env.DESKTOP_MAX_SCREENS || 6);
 const IDLE_MS = Number(process.env.DESKTOP_IDLE_MINUTES || 30) * 60000;
 const rawOrphanMinutes = process.env.DESKTOP_EPHEMERAL_ORPHAN_MINUTES;
 const ORPHAN_MINUTES = rawOrphanMinutes === undefined || rawOrphanMinutes === "" ? 60 : Number(rawOrphanMinutes);
-const CAPABILITIES = ["screen-delete", "screen-isolation", "screen-ephemeral", "screen-files", "system-packages", "exec", "desktop-apps", "windows"];
+const CAPABILITIES = [
+  "screen-delete",
+  "screen-isolation",
+  "screen-ephemeral",
+  "screen-files",
+  "screen-proxy",
+  "screen-locale",
+  "system-packages",
+  "exec",
+  "desktop-apps",
+  "windows",
+];
 const AUTO_RESTORE_PACKAGES = parseBoolEnv(process.env.DESKTOP_AUTO_RESTORE_PACKAGES, true);
 const RUNTIME_DIR = process.env.DESKTOP_RUNTIME_DIR || (DATA_DIR === "/data" ? DEFAULT_RUNTIME_DIR : path.join(DATA_DIR, "runtime"));
 const BROWSER = process.env.DESKTOP_BROWSER || (fs.existsSync("/app/browser-kind") ? fs.readFileSync("/app/browser-kind", "utf8").trim() : "chromium");
 const context = new AsyncLocalStorage();
 const screens = new Map();
 const eventClients = new Set();
+const RUNTIME_DIGEST_KEY = crypto.randomBytes(32);
 const TZ = process.env.TZ || "UTC";
+const ZONEINFO_DIR = "/usr/share/zoneinfo";
 function validTimezone(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed !== value || /[\s\0\\]/.test(trimmed) || trimmed.includes("..") || trimmed.startsWith("/")) {
+    return false;
+  }
   try {
-    new Intl.DateTimeFormat("en", { timeZone: value }).format();
-    return true;
+    new Intl.DateTimeFormat("en", { timeZone: trimmed }).format();
   } catch {
     return false;
   }
+  if (trimmed.includes("/")) {
+    const resolved = path.resolve(ZONEINFO_DIR, trimmed);
+    if (!resolved.startsWith(ZONEINFO_DIR + path.sep) || !fs.existsSync(resolved)) {
+      return false;
+    }
+  }
+  return true;
 }
-function requestTimezone(req) {
+function requestTimezoneHeader(req) {
   const raw = req.headers["x-hob-timezone"];
   const value = Array.isArray(raw) ? raw[0] : raw;
   if (typeof value === "string" && validTimezone(value)) return value;
-  return TZ;
+  return null;
 }
 // 壁纸、dock 配置和启动器 .desktop 随镜像走（镜像里在 /app/desktop）
 const ASSETS = process.env.DESKTOP_ASSETS || path.join(__dirname, "..", "desktop");
@@ -212,13 +237,13 @@ function watchCritical(name, child) {
   console.log(`desktopd: ${screen.id} ${name} pid=${child.pid}`);
   child.on("exit", (code, sig) => {
     screen.children.delete(child);
-    if (!screen.stopping && !shuttingDown && !deletingScreens.has(screen.id)) {
+    if (!screen.stopping && !screen.starting && !shuttingDown && !deletingScreens.has(screen.id)) {
       console.error(`desktopd: ${screen.id} 的 ${name} 退出（${code}, ${sig}），重启屏幕`);
       const restartBrowser = !!browsers.get(screen.id);
       stopScreen(screen.id, false, { internal: true })
-        .then(() => (deletingScreens.has(screen.id) ? undefined : ensureScreen(screen.id)))
+        .then(() => (deletingScreens.has(screen.id) ? undefined : ensureScreen(screen.id, screen.requestTimezone ?? null)))
         .then((s) => (s && restartBrowser ? context.run(s, () => ensureBrowser(s.id, s.isolated)) : undefined))
-        .catch(console.error);
+        .catch((error) => console.error(`desktopd: 重启屏幕 ${screen.id} 失败：${firstLine(error?.message || error)}`));
     }
   });
 }
@@ -268,7 +293,7 @@ function execEnvFor(screen = context.getStore(), extraEnv, extraOpts = {}) {
     dataDir: DATA_DIR,
     runtimeDir: RUNTIME_DIR,
     tz: TZ,
-    lang: LANG_SETTING,
+    lang: screen?.langSetting || LANG_SETTING,
     ...extraOpts,
   });
 }
@@ -279,7 +304,7 @@ function dockEnvFor(screen = context.getStore()) {
     dataDir: DATA_DIR,
     runtimeDir: RUNTIME_DIR,
     tz: TZ,
-    lang: LANG_SETTING,
+    lang: screen?.langSetting || LANG_SETTING,
     port: PORT,
     dockToken: screen ? dockToken(screen.id) : "",
   });
@@ -433,11 +458,17 @@ async function startDisplay() {
   );
   watchCritical("Xtigervnc", vnc);
   for (let i = 0; i < 30; i++) {
+    if (vnc.exitCode !== null || vnc.signalCode !== null) {
+      throw new Error(`Xtigervnc 启动即退出（code=${vnc.exitCode} signal=${vnc.signalCode}）`);
+    }
     const r = await run("xdotool", ["getdisplaygeometry"], { timeoutMs: 5000 });
     if (r.code === 0) {
       const got = r.out.trim();
       if (got !== `${width} ${height}`) console.error(`desktopd: 实际几何 ${got} 与请求的 ${width}x${height} 不一致`);
       break;
+    }
+    if (vnc.exitCode !== null || vnc.signalCode !== null) {
+      throw new Error(`Xtigervnc 启动即退出（code=${vnc.exitCode} signal=${vnc.signalCode}）`);
     }
     if (i === 29) throw new Error("Xtigervnc 15 秒内没有就绪");
     await sleep(500);
@@ -500,6 +531,197 @@ const sharedLogin = new SharedLoginStore(DATA_DIR);
 const PROFILE_RE = /^[a-z0-9-]{1,64}$/;
 const SCREEN_META_VERSION = 1;
 const deletingScreens = new Map();
+const metaUpdatingScreens = new Map();
+
+const FORBIDDEN_PROXY_META_KEYS = new Set([
+  "username",
+  "password",
+  "user",
+  "pass",
+  "auth",
+  "credentials",
+  "secret",
+  "token",
+  "url",
+  "proxyurl",
+  "href",
+]);
+const ALLOWED_PROXY_META_KEYS = new Set(["protocol", "host", "port", "hasAuth", "presetId", "presetName"]);
+const ALLOWED_PROXY_PROTOCOLS = new Set(["http", "https", "socks5", "socks5h"]);
+
+function cloneProxyInfo(info) {
+  if (!info) return null;
+  return {
+    protocol: info.protocol,
+    host: info.host,
+    port: info.port,
+    hasAuth: Boolean(info.hasAuth),
+  };
+}
+
+function proxyInfoEqual(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.protocol === b.protocol
+    && a.host.toLowerCase() === b.host.toLowerCase()
+    && a.port === b.port
+    && Boolean(a.hasAuth) === Boolean(b.hasAuth);
+}
+
+function buildUnauthProxyUrl(info) {
+  const host = info.host.includes(":") && !info.host.startsWith("[") ? `[${info.host}]` : info.host;
+  return `${info.protocol}://${host}:${info.port}`;
+}
+
+function digestParsedProxyUrl(parsed) {
+  const canonical = JSON.stringify([
+    parsed.protocol,
+    parsed.host.toLowerCase(),
+    parsed.port,
+    parsed.username,
+    parsed.password,
+  ]);
+  return crypto.createHmac("sha256", RUNTIME_DIGEST_KEY).update(canonical).digest();
+}
+
+function digestEqual(a, b) {
+  if (!a || !b) return !a && !b;
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractRawProxySecrets(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const secrets = [];
+  if (typeof body.proxyUrl === "string" && body.proxyUrl.trim()) {
+    const raw = body.proxyUrl.trim();
+    secrets.push(raw);
+    try {
+      const parsed = parseProxyUrl(raw);
+      if (parsed.username || parsed.password) {
+        secrets.push({ username: parsed.username, password: parsed.password });
+      }
+    } catch {
+      // 地址本身可能畸形（如漏了协议导致 user:pass 被 URL 当成 protocol），按分隔符拆段一起脱敏
+      const atIdx = raw.indexOf("@");
+      if (atIdx > 0) {
+        const beforeAt = raw.slice(0, atIdx).replace(/^[a-zA-Z0-9+.-]+:\/\//, "");
+        if (beforeAt) {
+          secrets.push(beforeAt);
+          const colonIdx = beforeAt.indexOf(":");
+          if (colonIdx >= 0) {
+            secrets.push({ username: beforeAt.slice(0, colonIdx), password: beforeAt.slice(colonIdx + 1) });
+          }
+        }
+      }
+    }
+  }
+  if (body.proxy && typeof body.proxy === "object" && !Array.isArray(body.proxy)) {
+    for (const [key, val] of Object.entries(body.proxy)) {
+      if (FORBIDDEN_PROXY_META_KEYS.has(key.toLowerCase()) && typeof val === "string" && val) {
+        secrets.push(val);
+      }
+    }
+  }
+  return secrets.length ? secrets : null;
+}
+
+function parseRuntimeProxyUrl(raw) {
+  if (typeof raw !== "string") {
+    throw new HttpError(400, "invalid_proxy_url", "proxyUrl 须为代理地址字符串");
+  }
+  const value = raw.trim();
+  if (!value) {
+    throw new HttpError(400, "invalid_proxy_url", "代理地址不合法：不能为空");
+  }
+  if (!/^(?:https?|socks5h?):\/\//i.test(value)) {
+    throw new HttpError(400, "invalid_proxy_url", "代理地址不合法：协议只支持 http、https、socks5、socks5h");
+  }
+  try {
+    return parseProxyUrl(value);
+  } catch (e) {
+    const rawSecrets = extractRawProxySecrets({ proxyUrl: value });
+    const msg = e instanceof ProxyBridgeError
+      ? redactProxySecrets(e.message, rawSecrets)
+      : "代理地址不合法";
+    throw new HttpError(400, "invalid_proxy_url", msg);
+  }
+}
+
+function parseProxyMeta(raw, { forDisk = false } = {}) {
+  const failProxy = (msg) => {
+    if (forDisk) throw new HttpError(500, "bad_screen_meta", msg);
+    throw new HttpError(400, "invalid_proxy", msg);
+  };
+  if (raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    failProxy("proxy 须为包含 protocol、host、port、hasAuth 的对象或 null");
+  }
+  for (const key of Object.keys(raw)) {
+    if (FORBIDDEN_PROXY_META_KEYS.has(key.toLowerCase())) {
+      failProxy("proxy 元信息不能包含凭据字段，仅允许 protocol、host、port、hasAuth");
+    }
+    if (!ALLOWED_PROXY_META_KEYS.has(key)) {
+      failProxy(`proxy 元信息包含不支持的字段：${key}`);
+    }
+  }
+  if (typeof raw.protocol !== "string" || !ALLOWED_PROXY_PROTOCOLS.has(raw.protocol.toLowerCase())) {
+    failProxy("proxy.protocol 仅支持 http、https、socks5");
+  }
+  if (typeof raw.host !== "string" || !raw.host.trim() || /[\s/@?#;,\0]/.test(raw.host)) {
+    failProxy("proxy.host 不合法");
+  }
+  if (!Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535) {
+    failProxy("proxy.port 须为 1..65535 的整数");
+  }
+  if (raw.hasAuth !== undefined && typeof raw.hasAuth !== "boolean") {
+    failProxy("proxy.hasAuth 须为布尔值");
+  }
+  const hostTrimmed = raw.host.trim().replace(/^\[|\]$/g, "");
+  const formattedHost = hostTrimmed.includes(":") ? `[${hostTrimmed}]` : hostTrimmed;
+  let parsed;
+  try {
+    parsed = parseProxyUrl(`${raw.protocol.toLowerCase()}://${formattedHost}:${raw.port}`);
+  } catch {
+    failProxy("proxy 元信息中的 host 或 port 不合法");
+  }
+  if (parsed.hasAuth) {
+    failProxy("proxy 元信息不能包含凭据");
+  }
+  return {
+    protocol: parsed.protocol,
+    host: parsed.host,
+    port: parsed.port,
+    hasAuth: Boolean(raw.hasAuth),
+  };
+}
+
+async function resolveScreenLocale(rawLang) {
+  try {
+    const parsed = parseLang(rawLang);
+    if (parsed.tag === LANG_SETTING.tag) return LANG_SETTING;
+    return await ensureLocaleAsync(parsed.tag);
+  } catch (e) {
+    if (e instanceof LangError) {
+      if (/^生成\s/.test(e.message)) {
+        throw new HttpError(500, "locale_failed", e.message);
+      }
+      throw new HttpError(400, "invalid_lang", e.message);
+    }
+    throw e;
+  }
+}
+
+function formatMetaResponse(record) {
+  return {
+    isolated: record.isolated,
+    ephemeral: record.ephemeral,
+    title: record.title,
+    ...(record.timezone ? { timezone: record.timezone } : {}),
+    ...(record.lang ? { lang: record.lang } : {}),
+    ...(record.proxy ? { proxy: cloneProxyInfo(record.proxy) } : {}),
+  };
+}
 
 function normalizeTitle(value) {
   if (value === null || value === undefined) return null;
@@ -593,9 +815,34 @@ function readScreenMeta(id) {
     throw new HttpError(500, "bad_screen_meta", `屏幕元数据格式不对：${metaFile}`);
   }
   const title = raw.title === undefined || raw.title === null ? null : (typeof raw.title === "string" ? normalizeTitle(raw.title) : null);
+  let timezone = null;
+  if (raw.timezone !== undefined && raw.timezone !== null) {
+    if (typeof raw.timezone !== "string" || !validTimezone(raw.timezone)) {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据时区字段不合法：${metaFile}`);
+    }
+    timezone = raw.timezone;
+  }
+  let lang = null;
+  if (raw.lang !== undefined && raw.lang !== null) {
+    if (typeof raw.lang !== "string") {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据语言字段不合法：${metaFile}`);
+    }
+    try {
+      lang = parseLang(raw.lang).tag;
+    } catch {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据语言字段不合法：${metaFile}`);
+    }
+  }
+  let proxy = null;
+  if (raw.proxy !== undefined && raw.proxy !== null) {
+    proxy = parseProxyMeta(raw.proxy, { forDisk: true });
+    if (proxy && !raw.isolated) {
+      throw new HttpError(500, "bad_screen_meta", `屏幕元数据中非独立登录屏包含代理配置：${metaFile}`);
+    }
+  }
   const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : null;
   const stoppedAt = typeof raw.stoppedAt === "string" ? raw.stoppedAt : null;
-  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, title, createdAt, stoppedAt };
+  return { version: SCREEN_META_VERSION, isolated: raw.isolated, ephemeral: raw.ephemeral, title, timezone, lang, proxy, createdAt, stoppedAt };
 }
 
 function readScreenMetaSafe(id) {
@@ -610,16 +857,22 @@ function readScreenMetaSafe(id) {
 function writeScreenMeta(id, meta) {
   const { metaFile } = resolveSafeMetaFile(id);
   fs.mkdirSync(SCREEN_META_DIR, { recursive: true, mode: 0o700 });
+  const timezone = typeof meta.timezone === "string" && meta.timezone ? meta.timezone : null;
+  const lang = typeof meta.lang === "string" && meta.lang ? meta.lang : null;
+  const proxy = meta.proxy ? cloneProxyInfo(meta.proxy) : null;
   const record = {
     version: SCREEN_META_VERSION,
     isolated: Boolean(meta.isolated),
     ephemeral: Boolean(meta.ephemeral),
     title: normalizeTitle(meta.title),
+    ...(timezone ? { timezone } : {}),
+    ...(lang ? { lang } : {}),
+    ...(proxy ? { proxy } : {}),
     createdAt: typeof meta.createdAt === "string" ? meta.createdAt : new Date().toISOString(),
     stoppedAt: typeof meta.stoppedAt === "string" ? meta.stoppedAt : null,
   };
   atomicWrite(metaFile, JSON.stringify(record, null, 2) + "\n", 0o600);
-  return record;
+  return { ...record, timezone, lang, proxy };
 }
 
 function markScreenMetaStopped(id) {
@@ -648,13 +901,76 @@ function parseStartOptions(body) {
     opts.hasTitle = true;
     opts.title = normalizeTitle(body.title);
   }
+  if (Object.hasOwn(body, "timezone") && body.timezone !== undefined) {
+    opts.hasTimezone = true;
+    if (body.timezone === null) {
+      opts.timezone = null;
+    } else if (typeof body.timezone !== "string" || !validTimezone(body.timezone)) {
+      throw new HttpError(400, "invalid_timezone", "无效的时区（需为有效 IANA 时区名，如 Asia/Tokyo、America/New_York）");
+    } else {
+      opts.timezone = body.timezone;
+    }
+  }
+  if (Object.hasOwn(body, "lang") && body.lang !== undefined) {
+    opts.hasLang = true;
+    if (body.lang === null) {
+      opts.lang = null;
+    } else if (typeof body.lang !== "string") {
+      throw new HttpError(400, "invalid_lang", "lang 须为 BCP 47 语言标签字符串或 null");
+    } else {
+      try {
+        opts.lang = parseLang(body.lang).tag;
+      } catch (e) {
+        throw new HttpError(400, "invalid_lang", e instanceof LangError ? e.message : "无效的 lang");
+      }
+    }
+  }
+  if (Object.hasOwn(body, "proxy") && body.proxy !== undefined) {
+    opts.hasProxy = true;
+    opts.proxy = parseProxyMeta(body.proxy);
+  }
+  if (Object.hasOwn(body, "proxyUrl") && body.proxyUrl !== undefined) {
+    if (body.proxyUrl !== null) {
+      const parsed = parseRuntimeProxyUrl(body.proxyUrl);
+      opts.hasProxyUrl = true;
+      opts.proxyUrl = body.proxyUrl.trim();
+      opts.proxyUrlInfo = cloneProxyInfo(parsed.info);
+      opts.proxyUrlDigest = digestParsedProxyUrl(parsed);
+    }
+  }
+  if (opts.hasProxy && opts.proxy === null && opts.hasProxyUrl) {
+    throw new HttpError(400, "proxy_mismatch", "请求同时指定了 proxy: null 与 proxyUrl，配置矛盾");
+  }
+  if (opts.hasProxy && opts.proxy !== null && opts.hasProxyUrl && !proxyInfoEqual(opts.proxy, opts.proxyUrlInfo)) {
+    throw new HttpError(400, "proxy_mismatch", "proxy 元信息与运行时 proxyUrl 不一致");
+  }
   return opts;
+}
+
+function assertScreenIdleForConfigChange(id) {
+  if (deletingScreens.has(id)) {
+    throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+  }
+  const s = screens.get(id);
+  if (s?.stopping) {
+    throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止`);
+  }
+  if (s && (s.viewers > 0 || s.cdpClients > 0 || s.activeRequests > 0)) {
+    throw new HttpError(409, "screen_busy", `屏幕 ${id} 正在使用中，请等待空闲或停止后再修改代理、时区或语言`);
+  }
+  if (execManager.list(id).length > 0) {
+    throw new HttpError(409, "screen_busy", `屏幕 ${id} 上有正在运行的命令，暂不能修改代理、时区或语言`);
+  }
+  if (appManager.managedAppsRunningCount(id) > 0) {
+    throw new HttpError(409, "screen_busy", `屏幕 ${id} 上有运行中的常驻应用，请先停止应用后再修改代理、时区或语言`);
+  }
 }
 
 function prepareScreenMeta(id, opts = {}) {
   const { exists: profileExists } = resolveSafeProfileDir(id);
   const existingMeta = readScreenMeta(id);
   const running = screens.get(id);
+  const screenAlreadyExists = Boolean(existingMeta || profileExists || running);
 
   if (existingMeta) {
     if (opts.isolated !== undefined && opts.isolated !== existingMeta.isolated) {
@@ -677,18 +993,82 @@ function prepareScreenMeta(id, opts = {}) {
   const isolated = existingMeta ? existingMeta.isolated : (running ? Boolean(running.isolated) : (opts.isolated ?? false));
   const ephemeral = existingMeta ? existingMeta.ephemeral : (running ? Boolean(running.ephemeral) : (opts.ephemeral ?? false));
   const title = opts.hasTitle ? opts.title : (existingMeta ? existingMeta.title : (running ? running.title : null));
-  const shouldPersist = Boolean(existingMeta) || opts.isolated !== undefined || opts.ephemeral !== undefined || opts.hasTitle;
+
+  const currentTimezone = running ? running.metaTimezone : (existingMeta ? existingMeta.timezone : null);
+  const currentLang = running ? running.metaLang : (existingMeta ? existingMeta.lang : null);
+  const currentProxy = running ? running.proxyInfo : (existingMeta ? existingMeta.proxy : null);
+
+  const timezone = opts.hasTimezone ? opts.timezone : currentTimezone;
+  const lang = opts.hasLang ? opts.lang : currentLang;
+  const requestedProxy = opts.hasProxy ? opts.proxy : (opts.hasProxyUrl ? opts.proxyUrlInfo : undefined);
+  const proxy = requestedProxy !== undefined ? cloneProxyInfo(requestedProxy) : cloneProxyInfo(currentProxy);
+
+  if ((proxy || opts.hasProxyUrl) && !isolated) {
+    throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+  }
+
+  const envChanged = timezone !== currentTimezone || lang !== currentLang || !proxyInfoEqual(proxy, currentProxy);
+
+  if (screenAlreadyExists && ephemeral && envChanged) {
+    throw new HttpError(409, "screen_ephemeral_immutable", `临时屏幕 ${id} 创建后不能修改代理、时区或语言`);
+  }
+
+  if (running) {
+    if (envChanged) {
+      throw new HttpError(409, "screen_config_conflict", `屏幕 ${id} 正在运行，不能覆盖其代理、时区或语言配置；请先停止屏幕后再变更`);
+    }
+    if (opts.hasProxyUrl && !digestEqual(opts.proxyUrlDigest, running.proxyUrlDigest)) {
+      throw new HttpError(409, "screen_config_conflict", `屏幕 ${id} 正在运行，代理凭据与当前本地代理桥不一致；请先停止屏幕后重新启动`);
+    }
+    if (running.proxyInfo && !running.starting && (!running.proxyBridge || running.proxyBridgeClosed || !running.localProxyUrl)) {
+      throw new HttpError(502, "proxy_bridge_failed", `屏幕 ${id} 的本地代理桥不可用，请重启屏幕`);
+    }
+  } else if (screenAlreadyExists && envChanged) {
+    assertScreenIdleForConfigChange(id);
+  }
+
+  let runtimeProxyUrl = null;
+  let proxyUrlDigest = null;
+  if (!running && proxy) {
+    if (opts.hasProxyUrl) {
+      runtimeProxyUrl = opts.proxyUrl;
+      proxyUrlDigest = opts.proxyUrlDigest;
+    } else if (proxy.hasAuth) {
+      throw new HttpError(409, "proxy_credentials_required", `屏幕 ${id} 配置了需要认证的出口代理，请通过 Hob 重新唤醒以注入凭据`);
+    } else {
+      runtimeProxyUrl = buildUnauthProxyUrl(proxy);
+      proxyUrlDigest = digestParsedProxyUrl(parseProxyUrl(runtimeProxyUrl));
+    }
+  }
+
+  const shouldPersist = Boolean(existingMeta)
+    || opts.isolated !== undefined
+    || opts.ephemeral !== undefined
+    || opts.hasTitle
+    || timezone !== null
+    || lang !== null
+    || proxy !== null;
 
   return {
     isolated,
     ephemeral,
     title,
+    timezone,
+    lang,
+    proxy,
+    runtimeProxyUrl,
+    proxyUrlDigest,
+    existingMeta,
+    shouldPersist,
     persist: () => {
       if (!shouldPersist) return null;
       return writeScreenMeta(id, {
         isolated,
         ephemeral,
         title,
+        timezone,
+        lang,
+        proxy,
         createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
         stoppedAt: null,
       });
@@ -701,6 +1081,9 @@ function screenList() {
     const s = screens.get(id);
     const meta = readScreenMetaSafe(id);
     const appSummary = appManager.screenAppsSummary(id);
+    const timezone = s ? s.metaTimezone : (meta?.timezone ?? null);
+    const lang = s ? s.metaLang : (meta?.lang ?? null);
+    const proxy = s ? s.proxyInfo : (meta?.proxy ?? null);
     return {
       id,
       running: !!s && !s.stopping,
@@ -709,6 +1092,9 @@ function screenList() {
       lastActiveAt: s?.lastActiveAt || null,
       isolated: !!(s?.isolated ?? meta?.isolated),
       ephemeral: !!(s?.ephemeral ?? meta?.ephemeral),
+      ...(timezone ? { timezone } : {}),
+      ...(lang ? { lang } : {}),
+      ...(proxy ? { proxy: cloneProxyInfo(proxy) } : {}),
       ...appSummary,
     };
   });
@@ -722,7 +1108,7 @@ function publish() {
 }
 const appManager = new DesktopAppManager({
   dataDir: DATA_DIR,
-  ensureScreen: (id) => ensureScreen(id, TZ, {}),
+  ensureScreen: (id) => ensureScreen(id, null, {}),
   getScreen: (id) => screens.get(id) ?? null,
   readScreenMeta: (id) => readScreenMetaSafe(id),
   screenExists: (id) => {
@@ -766,39 +1152,155 @@ function attachViewer(s, ws, preview) {
   s.viewers++; touch(s); publish();
   ws.on("close", () => { s.viewers--; s.sockets.delete(ws); touch(s); publish(); });
 }
-function ensureScreen(id, timezone = TZ, opts = {}) {
+function ensureScreen(id, reqTz = null, opts = {}) {
   const deleting = deletingScreens.get(id);
-  if (deleting) return deleting.catch(() => {}).then(() => ensureScreen(id, timezone, opts));
+  if (deleting) return deleting.catch(() => {}).then(() => ensureScreen(id, reqTz, opts));
+  const updatingMeta = metaUpdatingScreens.get(id);
+  if (updatingMeta) return updatingMeta.catch(() => {}).then(() => ensureScreen(id, reqTz, opts));
   if (shuttingDown) return Promise.reject(new HttpError(503, "shutting_down", "桌面正在关闭"));
   const existing = screens.get(id);
-  if (existing?.stopping) return existing.stopping.catch(() => {}).then(() => ensureScreen(id, timezone, opts));
+  if (existing?.stopping) return existing.stopping.catch(() => {}).then(() => ensureScreen(id, reqTz, opts));
   let plan;
   try {
     plan = prepareScreenMeta(id, opts);
   } catch (e) {
     return Promise.reject(e);
   }
+  const normalizedReqTz = typeof reqTz === "string" && validTimezone(reqTz) ? reqTz : null;
   if (existing) {
-    existing.timezone = timezone;
+    if (normalizedReqTz) existing.requestTimezone = normalizedReqTz;
+    existing.timezone = existing.metaTimezone || existing.requestTimezone || TZ;
+    const titleChanged = existing.title !== plan.title;
     existing.title = plan.title;
-    try { plan.persist(); } catch (e) { return Promise.reject(e); }
+    if (!existing.starting && (titleChanged || (opts.hasTitle && !existing.metaPersisted))) {
+      try {
+        if (plan.persist()) existing.metaPersisted = true;
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
     touch(existing);
     return existing.ready;
   }
   if (screens.size >= MAX_SCREENS) return Promise.reject(new HttpError(429, "too_many_screens", "屏幕数量已达上限"));
-  try { plan.persist(); } catch (e) { return Promise.reject(e); }
   const used = new Set([...screens.values()].map((s) => s.number));
   let number = 1;
   while (used.has(number)) number++;
+  const effectiveTimezone = plan.timezone || normalizedReqTz || TZ;
   const s = {
-    id, number, display: `:${number}`, vncPort: 5900 + number, timezone,
-    isolated: plan.isolated, ephemeral: plan.ephemeral, title: plan.title,
+    id,
+    number,
+    display: `:${number}`,
+    vncPort: 5900 + number,
+    timezone: effectiveTimezone,
+    metaTimezone: plan.timezone,
+    requestTimezone: normalizedReqTz,
+    metaLang: plan.lang,
+    langSetting: LANG_SETTING,
+    proxyInfo: plan.proxy ? cloneProxyInfo(plan.proxy) : null,
+    proxyBridge: null,
+    localProxyUrl: null,
+    localProxyPort: null,
+    proxyBridgeClosed: false,
+    proxyUrlDigest: plan.proxyUrlDigest,
+    starting: true,
+    metaPersisted: false,
+    hadExistingMeta: Boolean(plan.existingMeta),
+    previousMeta: plan.existingMeta ? { ...plan.existingMeta, proxy: cloneProxyInfo(plan.existingMeta.proxy) } : null,
+    isolated: plan.isolated,
+    ephemeral: plan.ephemeral,
+    title: plan.title,
     filesDir: screenFilesRoot(DATA_DIR, id),
-    children: new Set(), services: new Set(), viewers: 0, cdpClients: 0, activeRequests: 1, sockets: new Set(), inputQueue: Promise.resolve(),
+    children: new Set(),
+    services: new Set(),
+    viewers: 0,
+    cdpClients: 0,
+    activeRequests: 1,
+    sockets: new Set(),
+    inputQueue: Promise.resolve(),
   };
+  let runtimeProxyUrl = plan.runtimeProxyUrl;
+  plan.runtimeProxyUrl = null;
+  if (opts && Object.hasOwn(opts, "proxyUrl")) opts.proxyUrl = undefined;
   touch(s);
   screens.set(id, s);
-  s.ready = context.run(s, () => startDisplay()).then(() => { publish(); return s; }).catch(async (e) => { if (!s.stopping) await stopScreen(id, true, { internal: true }); throw e; }).finally(() => { s.activeRequests--; touch(s); });
+  s.ready = (async () => {
+    if (plan.lang) {
+      s.langSetting = await resolveScreenLocale(plan.lang);
+    } else {
+      s.langSetting = LANG_SETTING;
+    }
+    if (s.stopping || shuttingDown || deletingScreens.has(id) || screens.get(id) !== s) {
+      throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止或删除`);
+    }
+
+    if (plan.proxy) {
+      if (!runtimeProxyUrl) {
+        throw new HttpError(409, "proxy_credentials_required", `屏幕 ${id} 配置了需要认证的出口代理，请通过 Hob 重新唤醒以注入凭据`);
+      }
+      let bridge;
+      try {
+        bridge = await createProxyBridge(runtimeProxyUrl, {
+          onError: (err) => {
+            console.error(`desktopd: ${id} 本地代理桥错误（${err?.code || "proxy_bridge_failed"}）：${firstLine(err?.message || "代理转发失败")}`);
+          },
+        });
+      } catch (err) {
+        const secrets = extractRawProxySecrets({ proxyUrl: runtimeProxyUrl });
+        const code = err?.code === "invalid_proxy_url" ? "invalid_proxy_url" : "proxy_bridge_failed";
+        const status = code === "invalid_proxy_url" ? 400 : 502;
+        const msg = redactProxySecrets(err?.message || "本地代理桥启动失败", secrets);
+        throw new HttpError(status, code, msg);
+      } finally {
+        runtimeProxyUrl = null;
+      }
+      if (s.stopping || shuttingDown || deletingScreens.has(id) || screens.get(id) !== s) {
+        await bridge.close().catch(() => {});
+        throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止或删除`);
+      }
+      s.proxyBridge = bridge;
+      s.localProxyUrl = bridge.localUrl;
+      s.localProxyPort = bridge.port;
+      s.proxyBridgeClosed = false;
+    }
+
+    if (plan.shouldPersist) {
+      writeScreenMeta(id, {
+        isolated: s.isolated,
+        ephemeral: s.ephemeral,
+        title: s.title,
+        timezone: s.metaTimezone,
+        lang: s.metaLang,
+        proxy: s.proxyInfo,
+        createdAt: plan.existingMeta?.createdAt ?? new Date().toISOString(),
+        stoppedAt: null,
+      });
+      s.metaPersisted = true;
+    }
+    await context.run(s, () => startDisplay());
+    s.starting = false;
+    publish();
+    return s;
+  })().catch(async (e) => {
+    runtimeProxyUrl = null;
+    if (!s.stopping) {
+      await stopScreen(id, true, { internal: true, skipMetaStopUpdate: true });
+    }
+    if (s.metaPersisted && !deletingScreens.has(id) && !screens.has(id)) {
+      try {
+        if (s.hadExistingMeta && s.previousMeta) {
+          writeScreenMeta(id, s.previousMeta);
+        } else {
+          const { metaFile, exists } = resolveSafeMetaFile(id);
+          if (exists) fs.rmSync(metaFile, { force: true });
+        }
+      } catch {}
+    }
+    throw e;
+  }).finally(() => {
+    s.activeRequests--;
+    touch(s);
+  });
   return s.ready;
 }
 async function stopScreen(id, failed = false, { skipMetaStopUpdate = false, force = false, internal = false } = {}) {
@@ -821,6 +1323,19 @@ async function stopScreen(id, failed = false, { skipMetaStopUpdate = false, forc
     await stopBrowser(id);
     for (const ws of s.sockets) ws.terminate();
     for (const stop of s.services) stop();
+    if (s.proxyBridge) {
+      const bridge = s.proxyBridge;
+      s.proxyBridge = null;
+      s.localProxyUrl = null;
+      s.localProxyPort = null;
+      s.proxyUrlDigest = null;
+      s.proxyBridgeClosed = true;
+      try {
+        await bridge.close();
+      } catch (e) {
+        console.error(`desktopd: 关闭屏幕 ${id} 本地代理桥失败：${firstLine(e?.message || e)}`);
+      }
+    }
     await Promise.all([...s.children].map((child) => killAndWait(child, "SIGTERM", 3000)));
     if (screens.get(id) === s) screens.delete(id);
     if (!skipMetaStopUpdate) {
@@ -843,6 +1358,8 @@ async function deleteScreen(id, { onlyIfStopped = false, force = false } = {}) {
     }
   }
   const task = (async () => {
+    const pendingMetaUpdate = metaUpdatingScreens.get(id);
+    if (pendingMetaUpdate) await pendingMetaUpdate.catch(() => {});
     if (onlyIfStopped && (screens.has(id) || browsers.has(id) || appManager.managedAppsRunningCount(id) > 0)) return { deleted: false };
     const removedApps = await appManager.removeAppsForScreen(id);
     await execManager.killScreen(id);
@@ -941,16 +1458,17 @@ const orphanGcTimer = setInterval(() => {
 }, ORPHAN_GC_INTERVAL_MS);
 orphanGcTimer.unref();
 
-function chromiumArgs(profile, userDir, noSandbox) {
+function chromiumArgs(profile, userDir, noSandbox, screen = null) {
+  const langSetting = screen?.langSetting || LANG_SETTING;
   const args = [
     `--user-data-dir=${userDir}`,
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-crash-reporter",
     // --lang 是界面语言；--accept-lang 是发给网站的 Accept-Language 和 navigator.languages
-    // （两者都传，已有的 profile 也按部署配置，用户在浏览器设置里改的会被盖掉）。
-    `--lang=${LANG_SETTING.tag}`,
-    `--accept-lang=${LANG_SETTING.acceptLanguage}`,
+    // （两者都传，已有的 profile 也按部署或单屏配置，用户在浏览器设置里改的会被盖掉）。
+    `--lang=${langSetting.tag}`,
+    `--accept-lang=${langSetting.acceptLanguage}`,
     `--class=hob-${profile}`,
     `--name=hob-${profile}`,
     "--start-maximized",
@@ -965,6 +1483,10 @@ function chromiumArgs(profile, userDir, noSandbox) {
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
   ];
+  if (screen?.localProxyUrl) {
+    args.push(`--proxy-server=${screen.localProxyUrl}`);
+    args.push("--proxy-bypass-list=localhost;127.0.0.1;[::1]");
+  }
   if (noSandbox) args.push("--no-sandbox");
   return args;
 }
@@ -999,6 +1521,11 @@ function waitPortFile(child, file, ms, errRef) {
 }
 
 async function launchBrowser(profile, entry) {
+  const screen = context.getStore();
+  const expectedProxy = screen?.proxyInfo ?? readScreenMeta(profile)?.proxy ?? null;
+  if (expectedProxy && (!screen?.localProxyUrl || !screen?.proxyBridge || screen?.proxyBridgeClosed)) {
+    throw new HttpError(502, "proxy_bridge_failed", `屏幕 ${profile} 的本地代理桥不可用，已拒绝直连启动浏览器`);
+  }
   const { userDir } = resolveSafeProfileDir(profile, { create: true });
   const screenFiles = ensureScreenFilesDirs(DATA_DIR, profile);
   alignChromiumPreferences(userDir, screenFiles);
@@ -1012,9 +1539,9 @@ async function launchBrowser(profile, entry) {
   let errTail = "";
   const errRef = () => errTail;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const child = spawn(BROWSER === "chrome" ? "google-chrome-stable" : "chromium", chromiumArgs(profile, userDir, entry.noSandbox), {
+    const child = spawn(BROWSER === "chrome" ? "google-chrome-stable" : "chromium", chromiumArgs(profile, userDir, entry.noSandbox, screen), {
       // 界面语言两头都设：这个 Debian 构建只认 LANG/LANGUAGE（实测），--lang 给认它的构建
-      env: execEnvFor(),
+      env: execEnvFor(screen),
       stdio: ["ignore", "ignore", "pipe"],
     });
     entry.child = child;
@@ -1507,6 +2034,7 @@ const server = http.createServer(async (req, res) => {
   const metaRoute = /^\/api\/screens\/([^/]+)\/meta$/.exec(pathname);
   const deleteRoute = /^\/api\/screens\/([^/]+)$/.exec(pathname);
   const packageDeleteRoute = /^\/api\/packages\/([^/]+)$/.exec(pathname);
+  let requestSecrets = null;
   try {
     if (req.method === "GET" && pathname === "/api/health") {
       return sendJson(res, 200, {
@@ -1542,7 +2070,7 @@ const server = http.createServer(async (req, res) => {
         profileRe: PROFILE_RE,
         readJson,
         sendJson,
-        ensureScreen: (id) => ensureScreen(id, requestTimezone(req)),
+        ensureScreen: (id) => ensureScreen(id, requestTimezoneHeader(req)),
         isScreenStopping: (id, s) => s.stopping || deletingScreens.has(id) || screens.get(id) !== s,
         execEnvFor: (s, extraEnv) => execEnvFor(s, extraEnv, { rejectForbiddenExtraEnv: true }),
         touch,
@@ -1637,33 +2165,130 @@ const server = http.createServer(async (req, res) => {
       const id = metaRoute[1];
       if (!PROFILE_RE.test(id)) throw new HttpError(400, "bad_profile", "无效的屏幕 ID");
       const body = await readJson(req);
+      requestSecrets = extractRawProxySecrets(body);
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         throw new HttpError(400, "bad_request", "请求体须为 JSON 对象");
       }
       if (Object.hasOwn(body, "isolated") || Object.hasOwn(body, "ephemeral")) {
         throw new HttpError(400, "immutable_field", "isolated 和 ephemeral 创建后不可修改");
       }
+      if (Object.hasOwn(body, "proxyUrl")) {
+        throw new HttpError(400, "invalid_proxy", "PATCH /meta 仅保存脱敏元信息，不接受 proxyUrl");
+      }
       if (Object.hasOwn(body, "title") && body.title !== null && body.title !== undefined && typeof body.title !== "string") {
         throw new HttpError(400, "bad_request", "title 须为字符串或 null");
       }
-      const { exists: profileExists } = resolveSafeProfileDir(id);
-      const existingMeta = readScreenMeta(id);
-      const running = screens.get(id);
-      if (!existingMeta && !profileExists && !running) {
-        throw new HttpError(404, "not_found", `屏幕 ${id} 不存在`);
+      const hasTimezone = Object.hasOwn(body, "timezone") && body.timezone !== undefined;
+      let parsedTimezone;
+      if (hasTimezone) {
+        if (body.timezone === null) {
+          parsedTimezone = null;
+        } else if (typeof body.timezone !== "string" || !validTimezone(body.timezone)) {
+          throw new HttpError(400, "invalid_timezone", "无效的时区（需为有效 IANA 时区名，如 Asia/Tokyo、America/New_York）");
+        } else {
+          parsedTimezone = body.timezone;
+        }
       }
-      const title = Object.hasOwn(body, "title")
-        ? normalizeTitle(body.title)
-        : (existingMeta ? existingMeta.title : (running?.title ?? null));
-      const updated = writeScreenMeta(id, {
-        isolated: existingMeta ? existingMeta.isolated : Boolean(running?.isolated),
-        ephemeral: existingMeta ? existingMeta.ephemeral : Boolean(running?.ephemeral),
-        title,
-        createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
-        stoppedAt: running ? null : (existingMeta?.stoppedAt ?? null),
-      });
-      if (running) running.title = updated.title;
-      return sendJson(res, 200, { isolated: updated.isolated, ephemeral: updated.ephemeral, title: updated.title });
+      const hasLang = Object.hasOwn(body, "lang") && body.lang !== undefined;
+      let parsedLang;
+      if (hasLang) {
+        if (body.lang === null) {
+          parsedLang = null;
+        } else if (typeof body.lang !== "string") {
+          throw new HttpError(400, "invalid_lang", "lang 须为 BCP 47 语言标签字符串或 null");
+        } else {
+          try {
+            parsedLang = parseLang(body.lang).tag;
+          } catch (e) {
+            throw new HttpError(400, "invalid_lang", e instanceof LangError ? e.message : "无效的 lang");
+          }
+        }
+      }
+      const hasProxy = Object.hasOwn(body, "proxy") && body.proxy !== undefined;
+      const parsedProxy = hasProxy ? parseProxyMeta(body.proxy) : undefined;
+      const touchesEnvField = hasTimezone || hasLang || hasProxy;
+
+      const prevLock = metaUpdatingScreens.get(id);
+      let releaseLock;
+      const myLock = new Promise((resolve) => { releaseLock = resolve; });
+      const chained = (prevLock ? prevLock.catch(() => {}) : Promise.resolve()).then(() => myLock);
+      metaUpdatingScreens.set(id, chained);
+      try {
+        if (prevLock) await prevLock.catch(() => {});
+        if (deletingScreens.has(id)) {
+          throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+        }
+        const { exists: profileExists } = resolveSafeProfileDir(id);
+        const existingMeta = readScreenMeta(id);
+        const running = screens.get(id);
+        if (!existingMeta && !profileExists && !running) {
+          throw new HttpError(404, "not_found", `屏幕 ${id} 不存在`);
+        }
+        const isolated = existingMeta ? existingMeta.isolated : Boolean(running?.isolated);
+        const ephemeral = existingMeta ? existingMeta.ephemeral : Boolean(running?.ephemeral);
+
+        if (ephemeral && touchesEnvField) {
+          throw new HttpError(409, "screen_ephemeral_immutable", `临时屏幕 ${id} 创建后不能修改代理、时区或语言`);
+        }
+
+        const currentTimezone = running ? running.metaTimezone : (existingMeta?.timezone ?? null);
+        const currentLang = running ? running.metaLang : (existingMeta?.lang ?? null);
+        const currentProxy = running ? running.proxyInfo : (existingMeta?.proxy ?? null);
+
+        const nextTimezone = hasTimezone ? parsedTimezone : currentTimezone;
+        const nextLang = hasLang ? parsedLang : currentLang;
+        const nextProxy = hasProxy ? parsedProxy : cloneProxyInfo(currentProxy);
+
+        if (nextProxy && !isolated) {
+          throw new HttpError(400, "proxy_requires_isolation", "只有独立登录屏幕（isolated: true）才能配置出口代理");
+        }
+
+        const envChanged = nextTimezone !== currentTimezone
+          || nextLang !== currentLang
+          || !proxyInfoEqual(nextProxy, currentProxy);
+
+        if (envChanged) {
+          assertScreenIdleForConfigChange(id);
+        }
+
+        if (envChanged && nextLang) {
+          await resolveScreenLocale(nextLang);
+        }
+
+        let stoppedForConfig = false;
+        if (envChanged) {
+          assertScreenIdleForConfigChange(id);
+          const cur = screens.get(id);
+          if (cur) {
+            await stopScreen(id, false, { internal: true, skipMetaStopUpdate: true });
+            stoppedForConfig = true;
+          }
+          if (deletingScreens.has(id)) {
+            throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在删除`);
+          }
+        }
+
+        const liveAfter = screens.get(id);
+        const title = Object.hasOwn(body, "title")
+          ? normalizeTitle(body.title)
+          : (existingMeta ? existingMeta.title : (liveAfter?.title ?? running?.title ?? null));
+        const updated = writeScreenMeta(id, {
+          isolated,
+          ephemeral,
+          title,
+          timezone: nextTimezone,
+          lang: nextLang,
+          proxy: nextProxy,
+          createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
+          stoppedAt: liveAfter ? null : (stoppedForConfig ? new Date().toISOString() : (existingMeta?.stoppedAt ?? null)),
+        });
+        if (liveAfter) liveAfter.title = updated.title;
+        if (envChanged) publish();
+        return sendJson(res, 200, formatMetaResponse(updated));
+      } finally {
+        releaseLock();
+        if (metaUpdatingScreens.get(id) === chained) metaUpdatingScreens.delete(id);
+      }
     }
     if (req.method === "DELETE" && deleteRoute) {
       const id = deleteRoute[1];
@@ -1674,8 +2299,10 @@ const server = http.createServer(async (req, res) => {
     if (route) {
       const [, id, action] = route;
       if (req.method === "POST" && action === "start") {
-        const options = parseStartOptions(await readJson(req));
-        const s = await ensureScreen(id, requestTimezone(req), options);
+        const body = await readJson(req);
+        requestSecrets = extractRawProxySecrets(body);
+        const options = parseStartOptions(body);
+        const s = await ensureScreen(id, requestTimezoneHeader(req), options);
         // ensureScreen 返回到这里之间有事件循环空档：并发停屏/删屏可能已介入，
         // 此时不能误报成功，统一按 409 拒绝。
         if (s.stopping || deletingScreens.has(id) || screens.get(id) !== s) {
@@ -1695,9 +2322,11 @@ const server = http.createServer(async (req, res) => {
           const raw = await readRawBody(req);
           if (raw.length > 0) throw new HttpError(403, "forbidden", "dock 令牌调用 browser/start 仅允许空请求体");
         } else {
-          options = parseStartOptions(await readJson(req));
+          const body = await readJson(req);
+          requestSecrets = extractRawProxySecrets(body);
+          options = parseStartOptions(body);
         }
-        const s = await ensureScreen(id, requestTimezone(req), options);
+        const s = await ensureScreen(id, requestTimezoneHeader(req), options);
         if (s.stopping || deletingScreens.has(id) || screens.get(id) !== s) {
           throw new HttpError(409, "screen_stopping", `屏幕 ${id} 正在停止或删除`);
         }
@@ -1767,8 +2396,11 @@ const server = http.createServer(async (req, res) => {
       res.destroy();
       return;
     }
+    const safeMessage = requestSecrets
+      ? redactProxySecrets(String(e?.message || e), requestSecrets)
+      : String(e?.message || e);
     if (e instanceof HttpError || e instanceof ScreenFileError || e instanceof DesktopAppError || e instanceof ExecError || e instanceof WindowError) {
-      return sendError(res, e.status, e.code, e.message);
+      return sendError(res, e.status, e.code, safeMessage);
     }
     if (e instanceof PackageError) {
       const status = e.code === "bad_package_name" || e.code === "invalid_path" || e.code === "bad_request"
@@ -1776,10 +2408,12 @@ const server = http.createServer(async (req, res) => {
         : e.code === "sudo_unavailable"
           ? 403
           : 500;
-      return sendError(res, status, e.code, e.message);
+      return sendError(res, status, e.code, safeMessage);
     }
-    console.error("desktopd:", e);
-    return sendError(res, 500, "internal", String(e.message || e));
+    console.error(`desktopd: ${firstLine(safeMessage)}`);
+    return sendError(res, 500, "internal", safeMessage);
+  } finally {
+    requestSecrets = null;
   }
 });
 

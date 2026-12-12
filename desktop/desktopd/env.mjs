@@ -35,6 +35,7 @@ export const STRIPPED_ENV_KEYS = new Set([
 ]);
 
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1";
 const PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
 
 export function parseBoolEnv(raw, defaultValue = true) {
@@ -99,21 +100,39 @@ export function buildPersistentPath({ dataDir = "/data", basePath = "" } = {}) {
   return out.join(":");
 }
 
+function sanitizeProxyEnvUrl(raw) {
+  const url = String(raw ?? "").trim();
+  if (!url) return "";
+  if (/[\s\0\r\n]/.test(url)) {
+    throw new Error("屏幕进程环境变量不允许注入非法的代理地址");
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("屏幕进程环境变量不允许注入非法的代理地址");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("屏幕进程环境变量不允许注入带凭据的代理地址");
+  }
+  return url;
+}
+
 function applyProxyEnv(env, proxy) {
   if (proxy === null || proxy === false || (proxy && typeof proxy === "object" && proxy.enabled === false)) {
     for (const k of PROXY_KEYS) delete env[k];
     return;
   }
   if (typeof proxy === "string" && proxy.trim()) {
-    const url = proxy.trim();
+    const url = sanitizeProxyEnvUrl(proxy);
     env.HTTP_PROXY = url;
     env.HTTPS_PROXY = url;
     env.ALL_PROXY = url;
     env.http_proxy = url;
     env.https_proxy = url;
     env.all_proxy = url;
-    if (!env.NO_PROXY) env.NO_PROXY = "127.0.0.1,localhost";
-    if (!env.no_proxy) env.no_proxy = env.NO_PROXY;
+    env.NO_PROXY = DEFAULT_NO_PROXY;
+    env.no_proxy = DEFAULT_NO_PROXY;
     return;
   }
   if (proxy && typeof proxy === "object") {
@@ -121,21 +140,31 @@ function applyProxyEnv(env, proxy) {
     const https = proxy.https ?? proxy.HTTPS_PROXY;
     const all = proxy.all ?? proxy.ALL_PROXY;
     const noProxy = proxy.noProxy ?? proxy.NO_PROXY;
+    let setAny = false;
     if (typeof http === "string" && http.trim()) {
-      env.HTTP_PROXY = http.trim();
-      env.http_proxy = http.trim();
+      const clean = sanitizeProxyEnvUrl(http);
+      env.HTTP_PROXY = clean;
+      env.http_proxy = clean;
+      setAny = true;
     }
     if (typeof https === "string" && https.trim()) {
-      env.HTTPS_PROXY = https.trim();
-      env.https_proxy = https.trim();
+      const clean = sanitizeProxyEnvUrl(https);
+      env.HTTPS_PROXY = clean;
+      env.https_proxy = clean;
+      setAny = true;
     }
     if (typeof all === "string" && all.trim()) {
-      env.ALL_PROXY = all.trim();
-      env.all_proxy = all.trim();
+      const clean = sanitizeProxyEnvUrl(all);
+      env.ALL_PROXY = clean;
+      env.all_proxy = clean;
+      setAny = true;
     }
     if (typeof noProxy === "string" && noProxy.trim()) {
       env.NO_PROXY = noProxy.trim();
       env.no_proxy = noProxy.trim();
+    } else if (setAny) {
+      env.NO_PROXY = DEFAULT_NO_PROXY;
+      env.no_proxy = DEFAULT_NO_PROXY;
     }
   }
 }
@@ -179,8 +208,9 @@ export function screenExecEnv(screen, extraEnv, opts = {}) {
   env.npm_config_prefix = path.join(homeDir, ".local");
   env.PATH = buildPersistentPath({ dataDir, basePath: baseEnv?.PATH || "" });
   env.TZ = screen?.timezone || tz;
-  env.LANG = screen?.lang?.LANG || screen?.locale?.LANG || lang?.LANG || "zh_CN.UTF-8";
-  env.LANGUAGE = screen?.lang?.LANGUAGE || screen?.locale?.LANGUAGE || lang?.LANGUAGE || "zh_CN:zh";
+  const effectiveLang = screen?.langSetting || (screen?.lang && typeof screen.lang === "object" ? screen.lang : null) || screen?.locale || lang;
+  env.LANG = effectiveLang?.LANG || "zh_CN.UTF-8";
+  env.LANGUAGE = effectiveLang?.LANGUAGE || "zh_CN:zh";
 
   if (screen?.display) env.DISPLAY = screen.display;
   else delete env.DISPLAY;
@@ -191,9 +221,11 @@ export function screenExecEnv(screen, extraEnv, opts = {}) {
   if (screen?.dbusAddress) env.DBUS_SESSION_BUS_ADDRESS = screen.dbusAddress;
   else delete env.DBUS_SESSION_BUS_ADDRESS;
 
-  // Track A 预留：每屏代理与每屏文件交换目录
+  // 每屏代理（仅本地回环无凭据地址）与每屏文件交换目录
   if (screen && Object.hasOwn(screen, "proxy")) {
     applyProxyEnv(env, screen.proxy);
+  } else if (typeof screen?.localProxyUrl === "string" && screen.localProxyUrl.trim()) {
+    applyProxyEnv(env, screen.localProxyUrl);
   }
   if (typeof screen?.filesDir === "string" && screen.filesDir.trim()) {
     env.DESKTOP_FILES_DIR = screen.filesDir.trim();
